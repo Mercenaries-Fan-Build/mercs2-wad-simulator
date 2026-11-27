@@ -211,6 +211,16 @@ impl Watermap {
         self.cell_size
     }
 
+    /// Layer 0, row-major (`iz * width + ix`): the surface height of every cell.
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// Layer 1, row-major (`iz * width + ix`): the wet byte of every cell, as the file holds it.
+    pub fn wet(&self) -> &[u8] {
+        &self.wet
+    }
+
     /// How many cells carry a water column (Layer 1 == [`WET`]). Retail Maracaibo: 38,070 of 66,049.
     pub fn wet_cell_count(&self) -> usize {
         self.wet.iter().filter(|w| **w == WET).count()
