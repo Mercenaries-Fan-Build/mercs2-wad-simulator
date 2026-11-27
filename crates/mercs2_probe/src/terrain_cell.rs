@@ -40,7 +40,7 @@ pub fn terrain_cell(wadpath: &str, hash: u32, centre: Option<[f32; 2]>, at: Opti
             println!("TerrainFade keys {:08X?} {:?}", r.keys, g.decode(&r.payload).map_err(|e| format!("TerrainFade: {e}"))?);
         }
     }
-    let c = assets.resolve(TYPE_HASH_TERRAIN_MESH, hash).ok_or_else(|| format!("0x{hash:08X}: no terrainmesh in {:?}", assets.paths()))?;
+    let c = assets.resolve(TYPE_HASH_TERRAIN_MESH, hash)?.ok_or_else(|| format!("0x{hash:08X}: no terrainmesh in {:?}", assets.paths()))?;
     let cell = TerrainCell::decode(&c)?;
     println!("cell 0x{hash:08X}: {} materials, {} patches", cell.mtrl.materials.len(), cell.geoms.len());
     for (i, m) in cell.mtrl.materials.iter().enumerate() {
