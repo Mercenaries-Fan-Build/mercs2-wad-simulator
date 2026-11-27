@@ -197,7 +197,7 @@ function (Havok's own prefix for its physics classes):
   two waterline queries, which `mercs2_water::waterline` ports), and what it sends the game is
   returned (`BuoyancyEffects`). `hkp::gravity_scaler` is the gravity scaler action (vtable
   `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20`. `hkp::body` holds the two D3DX
-  imports the buoyancy action calls (`d3dx_vec3_transform_coord` with `RCPPS_ONE`,
+  imports the buoyancy action calls (`d3dx_vec3_transform_coord` with `RCPPS_ONE_CAPTURE_CPU`,
   `d3dx_vec3_transform_normal`). Gates: `hkp::buoyancy_gate_n10` on the tables of
   `hkp/gate_data/n10_buoyancy/` (148 captured action objects rebuilt byte for byte; 12,000 steps of
   applyAction and 1,600 runs of the scaler executed from the image; the dry path's captured state).
