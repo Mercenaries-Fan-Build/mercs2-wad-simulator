@@ -4,11 +4,16 @@
 //!
 //! Every function here is the exe's, gated by `tests/graph_gates.rs` against the bytes run in the notes
 //! emulator (`gates/a1a_graph_emu.py`): Blend Update `0x7386A0`, fade in `0x738360`, fade out `0x7383C0`,
-//! remove `0x7387A0`, track allocation `0x738500`; sampler Advance `0x745680` with the event window
-//! `0x67AF20` and the queue push `0x67BE70`; the rate draw `0x743950`. All arithmetic is the scalar
-//! `f32` SSE the exe uses.
+//! remove `0x7387A0`, track allocation `0x738500` (and `0x7385A0`, the same routine with the weight fixed
+//! at 1.0); sampler Advance `0x745680` with the event window `0x67AF20` and the queue push `0x67BE70`;
+//! the rate draw `0x743950`; Blend Evaluate `0x736EC0` ([`Blend::evaluate`]); GlobalSRT Fixup Evaluate
+//! `0x744120` ([`GlobalSrt`]). The Result node (`0x738980`) has no arithmetic: it hands its input's pose
+//! on. All arithmetic is the scalar `f32` SSE the exe uses, in the exe's order of operations; the
+//! reciprocal square root and the CRT sine and cosine are x87 / double routines, evaluated in `f64`
+//! (x87 precision control 53 bits, the main thread's control word `0x027F`).
 
 use mercs2_formats::anim_select::LookupRow;
+use std::rc::Rc;
 
 /// Track flag `+0x1E` bit 3: the track fades IN (its eased weight follows the rising curve).
 pub const TRACK_FADING_IN: u8 = 0x08;
@@ -150,6 +155,7 @@ impl Blend {
 
     /// `0x738500`: take the first free slot as a fully faded-in track of weight `weight`
     /// (progress 1, eased 1, flags `(old & 0xE8) | 0x28`, no source, no rate, no mask) and activate it.
+    /// `0x7385A0` is this routine with `weight` = 1.0 (`[0xB9B664]`); its callers pass 1.0.
     /// An error when every slot is taken: the exe then appends a null track to the active list.
     pub fn add_track(&mut self, weight: f32) -> Result<usize, String> {
         let slot = self
@@ -255,6 +261,179 @@ impl Blend {
         self.active[pos] = self.active[last];
         self.active.truncate(last);
         source
+    }
+}
+
+/// One bone of a node's output pose: the `0x30` bytes the graph passes between nodes, three 4-lane
+/// vectors (the fourth lane is carried through every sum and product).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BonePose {
+    /// `+0x00`.
+    pub translation: [f32; 4],
+    /// `+0x10`: x y z w.
+    pub rotation: [f32; 4],
+    /// `+0x20`.
+    pub scale: [f32; 4],
+}
+
+impl BonePose {
+    /// All twelve lanes zero: the accumulator `0x736F70` clears.
+    pub const ZERO: BonePose = BonePose { translation: [0.0; 4], rotation: [0.0; 4], scale: [0.0; 4] };
+}
+
+/// A node's output pose, shared by the nodes that read it.
+pub type PoseRef = Rc<Vec<BonePose>>;
+
+impl Blend {
+    /// `0x736EC0 Evaluate`: the pose of the blend. With one weighted track (`+0x6E`) its source's pose
+    /// is passed through untouched, whatever the track's mode and mask. Otherwise each mode-0 track
+    /// whose weight (`weight * eased`) exceeds [`WEIGHT_EPSILON`] is summed per bone with the bone's
+    /// weight `mask[bone] * weight` (bones below the epsilon are skipped): translation, scale and
+    /// quaternion are accumulated scaled by it, the quaternion flipped into the accumulator's
+    /// hemisphere first (the sign of the 4-dot decides, `-0 - w` when negative); the bone's weights are
+    /// totalled. Then per bone with a total above the epsilon translation and scale are divided by it
+    /// and the quaternion normalised (`1 / sqrt` of the squared length in x87 doubles, 0 for a zero
+    /// length); a bone with less weight takes `reference`'s bone.
+    ///
+    /// `source_pose` is asked for the pose of a track's source node, once per track that needs it, in
+    /// active order: a weightless track's source is never asked for (it is neither evaluated nor
+    /// sampled).
+    ///
+    /// Tracks in an additive mode (low flag bits 1 or 2, the second pass `0x737423..0x73817F`) are an
+    /// error when they carry weight: that pass is not ported.
+    pub fn evaluate<F>(&self, reference: &[BonePose], mut source_pose: F) -> Result<PoseRef, String>
+    where
+        F: FnMut(u32) -> Result<PoseRef, String>,
+    {
+        let source_of = |slot: usize| self.slots[slot].source.ok_or_else(|| format!("blend track in slot {slot} carries weight and has no source"));
+        if let Some(i) = self.single {
+            let slot = *self.active.get(i).ok_or_else(|| format!("blend single index {i} of {} active tracks", self.active.len()))?;
+            return source_pose(source_of(slot)?);
+        }
+        let n = reference.len();
+        let mut acc = vec![BonePose::ZERO; n];
+        let mut totals = vec![0.0f32; n];
+        for &slot in &self.active {
+            let t = &self.slots[slot];
+            if t.flags & 7 != 0 {
+                continue;
+            }
+            let w = t.weight * t.eased;
+            if !(w > WEIGHT_EPSILON) {
+                continue;
+            }
+            let src = source_pose(source_of(slot)?)?;
+            if src.len() < n {
+                return Err(format!("blend track in slot {slot}: the source pose has {} bones, the skeleton {n}", src.len()));
+            }
+            for j in 0..n {
+                let m = match &t.mask {
+                    Some(mask) => *mask.get(j).ok_or_else(|| format!("blend track in slot {slot}: mask of {} bones, the skeleton {n}", mask.len()))?,
+                    None => 1.0,
+                };
+                let wb = m * w;
+                if !(wb > WEIGHT_EPSILON) {
+                    continue;
+                }
+                let (s, a) = (&src[j], &mut acc[j]);
+                let add_scaled = |acc: &mut [f32; 4], src: &[f32; 4], by: f32| {
+                    for (d, v) in acc.iter_mut().zip(src) {
+                        *d = *v * by + *d;
+                    }
+                };
+                add_scaled(&mut a.translation, &s.translation, wb);
+                add_scaled(&mut a.scale, &s.scale, wb);
+                let dot = ((a.rotation[3] * s.rotation[3] + a.rotation[2] * s.rotation[2]) + a.rotation[1] * s.rotation[1])
+                    + a.rotation[0] * s.rotation[0];
+                let sign_weight = if 0.0 > dot { -0.0 - wb } else { wb };
+                add_scaled(&mut a.rotation, &s.rotation, sign_weight);
+                totals[j] += wb;
+            }
+        }
+        for ((a, &total), r) in acc.iter_mut().zip(&totals).zip(reference) {
+            if total > WEIGHT_EPSILON {
+                let inv = 1.0 / total;
+                for v in a.translation.iter_mut().chain(a.scale.iter_mut()) {
+                    *v *= inv;
+                }
+                let q = a.rotation;
+                let len2 = ((q[3] * q[3] + q[1] * q[1]) + q[2] * q[2]) + q[0] * q[0];
+                let inv_len = if len2 == 0.0 { 0.0 } else { (1.0f64 / f64::from(len2).sqrt()) as f32 };
+                for (d, v) in a.rotation.iter_mut().zip(q) {
+                    *d = inv_len * v;
+                }
+            } else {
+                *a = *r;
+            }
+        }
+        for &slot in &self.active {
+            let t = &self.slots[slot];
+            let mode = t.flags & 7;
+            if (mode == 1 || mode == 2) && t.weight * t.eased > WEIGHT_EPSILON {
+                return Err(format!("blend track in slot {slot} has the additive mode {mode}: the second pass 0x737423..0x73817F is not ported"));
+            }
+        }
+        Ok(Rc::new(acc))
+    }
+}
+
+/// The GlobalSRT Fixup node (`0xBD33A8`): sets one bone of its input pose, the skeleton's `GlobalSRT`
+/// bone, to a root transform made of a yaw about Y and a lean about Z (`0x744120`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlobalSrt {
+    /// `+0x28`: the bone it sets.
+    pub bone: usize,
+    /// `+0x2C`: yaw in radians about the Y axis.
+    pub yaw: f32,
+    /// `+0x30`: lean in radians about the Z axis.
+    pub lean: f32,
+    /// `+0x34`: the bone's Y translation.
+    pub y_offset: f32,
+    /// `+0x40`: the bone's translation x y z before the last [`GlobalSrt::apply`].
+    pub saved_translation: [f32; 3],
+    /// `+0x50`: the bone's rotation x y z w before the last [`GlobalSrt::apply`].
+    pub saved_rotation: [f32; 4],
+}
+
+impl GlobalSrt {
+    /// `0x744460` for the resolved bone: yaw, lean and offset 0, the saved transform identity.
+    pub fn new(bone: usize) -> GlobalSrt {
+        GlobalSrt { bone, yaw: 0.0, lean: 0.0, y_offset: 0.0, saved_translation: [0.0; 3], saved_rotation: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    /// `0x88D400`: the quaternion of `angle` about `axis`, `(axis.xyz * sin(angle/2), cos(angle/2))`.
+    /// The half angle is stored as a float; sine and cosine are the CRT's, taken as the double
+    /// functions rounded to a float.
+    fn axis_angle(axis: [f32; 4], angle: f32) -> [f32; 4] {
+        let half = (f64::from(angle) * 0.5) as f32;
+        let s = f64::from(half).sin() as f32;
+        let c = f64::from(half).cos() as f32;
+        [axis[0] * s, axis[1] * s, axis[2] * s, c]
+    }
+
+    /// `0x744120`: records the bone's current translation and rotation, then replaces the bone with
+    /// translation `(0, y_offset, 0, 0)`, rotation `yaw-about-Y * lean-about-Z` (the Hamilton product in
+    /// the exe's SSE order) and unit scale. Returns the input pose with that one bone changed.
+    pub fn apply(&mut self, input: &[BonePose]) -> Result<PoseRef, String> {
+        let bone = *input.get(self.bone).ok_or_else(|| format!("GlobalSRT bone {} of a {}-bone pose", self.bone, input.len()))?;
+        self.saved_translation = [bone.translation[0], bone.translation[1], bone.translation[2]];
+        self.saved_rotation = bone.rotation;
+        let a = Self::axis_angle([0.0, 1.0, 0.0, 0.0], self.yaw);
+        let b = Self::axis_angle([0.0, 0.0, 1.0, 0.0], self.lean);
+        let c0 = a[1] * b[2] - a[2] * b[1];
+        let c1 = a[2] * b[0] - b[2] * a[0];
+        let c2 = b[1] * a[0] - a[1] * b[0];
+        let p0 = a[3] * b[0] + c0;
+        let p1 = a[3] * b[1] + c1;
+        let p2 = a[3] * b[2] + c2;
+        let x = b[3] * a[0] + p0;
+        let y = a[1] * b[3] + p1;
+        let z = a[2] * b[3] + p2;
+        let w = a[3] * b[3] - ((a[2] * b[2] + a[1] * b[1]) + a[0] * b[0]);
+        let mut out = input.to_vec();
+        out[self.bone] =
+            BonePose { translation: [0.0, self.y_offset, 0.0, 0.0], rotation: [x, y, z, w], scale: [1.0, 1.0, 1.0, 1.0] };
+        Ok(Rc::new(out))
     }
 }
 
