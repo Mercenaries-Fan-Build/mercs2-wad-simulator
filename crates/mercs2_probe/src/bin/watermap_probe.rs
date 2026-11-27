@@ -62,9 +62,6 @@ fn main() {
     }
     println!("(reference open-water plateau: {OPEN_WATER_SURFACE_M} m)");
 
-    let (pos, idx) = wm.surface_mesh();
-    println!("surface mesh: {} verts / {} tris", pos.len(), idx.len() / 3);
-
     raw_layer_crosstab(&watr, w, h);
 }
 
