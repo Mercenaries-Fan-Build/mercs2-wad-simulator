@@ -50,10 +50,6 @@ const LINEREGION_TYPE_HASH: u32 = 0x6310_807F;
 /// The entity whose `default` record the game applies when the viewer is in no region: the tick's
 /// `Change(0x900000CF, "default")`. It is in the `worldentity`, named `Atmosphere`.
 pub const GLOBAL_ENTITY: u32 = 0x9000_00CF;
-/// The live atmosphere's `LightAngle` (`+0x18`), in degrees. No record holds it: only
-/// `Graphics.Atmosphere.SetLightAngle` writes it, and it reads -150 in all five retail captures read.
-pub const LIGHT_ANGLE_DEGREES: f32 = -150.0;
-
 /// One `AtmosphereBase` record: a named setting of an entity.
 #[derive(Debug, Clone)]
 pub struct Setting {
@@ -64,64 +60,27 @@ pub struct Setting {
 }
 
 impl Setting {
-    fn field(&self, name: &str) -> Result<FieldValue, String> {
-        let hash = data::hash(name);
-        self.fields.iter().find(|(h, _)| *h == hash).map(|(_, v)| *v).ok_or_else(|| format!("{CLASS} has no field {name}"))
-    }
-
-    fn float(&self, name: &str) -> Result<f32, String> {
-        match self.field(name)? {
-            FieldValue::F32(v) => Ok(v),
-            v => Err(format!("{CLASS}.{name} is {v:?}, not a float")),
-        }
-    }
-
-    /// A colour field times its multiplier field: a packed RGBA word, red in the low byte, each
-    /// byte / 255 (the record reader `FUN_004ed6f0`).
-    fn color(&self, name: &str) -> Result<[f32; 3], String> {
-        let word = match self.field(name)? {
-            FieldValue::U32(v) => v,
-            v => return Err(format!("{CLASS}.{name} is {v:?}, not a packed colour")),
-        };
-        let scale = self.float(&format!("{name}Multiplier"))? / 255.0;
-        let bytes = word.to_le_bytes();
-        Ok([f32::from(bytes[0]) * scale, f32::from(bytes[1]) * scale, f32::from(bytes[2]) * scale])
-    }
-
-    /// The light block of this setting once the live atmosphere has settled on it.
-    ///
-    /// The ambient faces and the rim colour are the record's own values, as the block holds them.
-    /// Two fields are derived, and their producer in the exe is not found:
-    ///
-    /// - the sun's direction, from `LightTime` and [`LIGHT_ANGLE_DEGREES`]: with θ = π · time and
-    ///   A the angle, toward the sun is `(-cos θ · cos A, sin θ, -cos θ · sin A)` in game axes. A
-    ///   fit that holds in five captures to 3e-4;
-    /// - the light's colour, as `LightMultiplier × LightIntensity`. The game's is that times a tint
-    ///   that reddens as the sun gets lower: in the captures it is 1.03 to 1.10 of this in red and
-    ///   0.82 to 0.94 in blue.
+    /// The light block of this setting once the live atmosphere has settled on it: the record read
+    /// by `mercs2_formats::atmosphere_base` (the exe's colour order) and written over the default
+    /// live params (LightAngle −150, the constructor's), then the exe's derive and block builder
+    /// (`mercs2_engine::atmosphere_regions`, `FUN_004654D0` / `FUN_00465630`, gated bit-exact against
+    /// the captures): `−dirLightDir`, `dirLightColor`, `rimLightColor` and the six ambient faces.
     pub fn atmosphere(&self) -> Result<Atmosphere, String> {
-        let time = self.float("LightTime")?;
-        let (theta, angle) = (std::f32::consts::PI * time, LIGHT_ANGLE_DEGREES.to_radians());
-        let toward_sun = [-theta.cos() * angle.cos(), theta.sin(), -theta.cos() * angle.sin()];
-        let intensity = self.float("LightIntensity")?;
-        let light_color = [
-            self.float("LightMultiplier_X")? * intensity,
-            self.float("LightMultiplier_Y")? * intensity,
-            self.float("LightMultiplier_Z")? * intensity,
-        ];
-        let ambient_color = self.color("AmbientColor")?;
-        let mut ambient = [[0.0f32; 3]; 6];
-        for (face, out) in ambient.iter_mut().enumerate() {
-            let cube = self.color(&format!("AmbientCube{face}"))?;
-            *out = std::array::from_fn(|c| cube[c] * ambient_color[c]);
-        }
+        use mercs2_engine::atmosphere_regions::{derive, light_block, ShadowRange};
+        let record = mercs2_formats::atmosphere_base::AtmosphereBase::from_fields(self.entity, &self.fields)?;
+        let mut live = mercs2_formats::atmosphere::Atmosphere::default();
+        record.apply_to(&mut live);
+        let derived = derive(&live);
+        // Rows 0–8 do not read the shadow range.
+        let block = light_block(&live, &derived, &ShadowRange::from_base(0.0, 0.0));
+        let rgb = |row: [f32; 4]| [row[0], row[1], row[2]];
         Ok(Atmosphere {
-            time,
-            toward_sun: space::direction(toward_sun),
-            light_color,
-            rim_color: self.color("RimColor")?,
-            ambient,
-            mie_g: self.float("ScatterHGg")?,
+            time: live.time,
+            toward_sun: space::direction([derived.sun[0], derived.sun[1], derived.sun[2]]),
+            light_color: rgb(block[1]),
+            rim_color: rgb(block[2]),
+            ambient: std::array::from_fn(|face| rgb(block[3 + face])),
+            mie_g: live.scatter.henyey_greenstein,
             entity: self.entity,
         })
     }
@@ -381,21 +340,41 @@ mod tests {
         }
     }
 
-    /// A record of the fields [`Setting::atmosphere`] reads, with every colour 0x80FF8040 (red 0x40,
-    /// green 0x80, blue 0xFF) and every multiplier 2.
+    /// A whole `AtmosphereBase` record, every colour 0x80FF8040 (red 0x40, green 0x80, blue 0xFF) and
+    /// every multiplier 2, the floats [`Setting::atmosphere`] reads set and the rest 0.
     fn record(time: f32) -> Setting {
         let mut fields = vec![(data::hash("Name"), FieldValue::U32(data::hash("default")))];
-        let mut float = |name: &str, v: f32| fields.push((data::hash(name), FieldValue::F32(v)));
-        float("LightTime", time);
-        float("LightIntensity", 1.5);
-        float("LightMultiplier_X", 1.0);
-        float("LightMultiplier_Y", 0.5);
-        float("LightMultiplier_Z", 0.25);
-        float("ScatterHGg", 0.7);
+        let set = [
+            ("LightTime", time),
+            ("LightIntensity", 1.5),
+            ("LightMultiplier_X", 1.0),
+            ("LightMultiplier_Y", 0.5),
+            ("LightMultiplier_Z", 0.25),
+            ("ScatterHGg", 0.7),
+            ("AtmosphereLimit", 100.0),
+            ("HazeLimit", 100.0),
+        ];
+        let floats = [
+            "InterpolateTime", "LightMultiplier_W", "SunEmissiveColor_X", "SunEmissiveColor_Y", "SunEmissiveColor_Z",
+            "SunEmissiveColor_W", "ScatterTurbinity", "ScatterInscatteringMultiplier", "ScatterExtinctionMultiplier",
+            "ScatterBetaRayMultiplier", "ScatterBetaMieMultiplier", "AtmosphereForce", "HazeForce", "BloomAmount",
+            "BloomMultiplier", "BloomThreshold", "BloomBlurRadius", "BloomTargetLuminance", "BloomContastMultiplier",
+            "BloomContastLimit", "BloomAdaptiveLuminanceScale", "BloomAdaptiveLuminancePercent", "WindDirection_X",
+            "WindDirection_Y", "WindForce",
+        ];
+        for (name, v) in set {
+            fields.push((data::hash(name), FieldValue::F32(v)));
+        }
+        for name in floats {
+            fields.push((data::hash(name), FieldValue::F32(0.0)));
+        }
         let colors = ["AmbientColor", "AmbientCube0", "AmbientCube1", "AmbientCube2", "AmbientCube3", "AmbientCube4", "AmbientCube5", "RimColor"];
         for name in colors {
             fields.push((data::hash(name), FieldValue::U32(0x80FF_8040)));
             fields.push((data::hash(&format!("{name}Multiplier")), FieldValue::F32(2.0)));
+        }
+        for name in ["Gradient0_Color2", "Gradient1_Color1"] {
+            fields.push((data::hash(name), FieldValue::U32(0)));
         }
         Setting { entity: 7, name: data::hash("default"), fields }
     }
@@ -405,8 +384,17 @@ mod tests {
         let a = record(0.5).atmosphere().unwrap();
         // Time 0.5: the sun overhead, which is Unreal's +Z.
         assert!(a.toward_sun[0].abs() < 1e-6 && a.toward_sun[1].abs() < 1e-6 && (a.toward_sun[2] - 1.0).abs() < 1e-6, "{:?}", a.toward_sun);
-        assert_eq!(a.light_color, [1.5, 0.75, 0.375]);
-        let color = [64.0 / 255.0 * 2.0, 128.0 / 255.0 * 2.0, 2.0f32];
+        // The light colour is the exe's sun colour (`FUN_00464D40`, gated in mercs2_engine's
+        // `n13_atmosphere_blocks`): LightMultiplier × LightIntensity times the air's attenuation, not
+        // the product alone.
+        let mut live = mercs2_formats::atmosphere::Atmosphere::default();
+        mercs2_formats::atmosphere_base::AtmosphereBase::from_fields(7, &record(0.5).fields).unwrap().apply_to(&mut live);
+        let sun = mercs2_engine::atmosphere_regions::derive(&live).sun_colour;
+        assert_eq!(a.light_color, [sun[0], sun[1], sun[2]]);
+        assert_ne!(a.light_color, [1.5, 0.75, 0.375]);
+        // Colours in the record reader's order (`atmosphere_base::colour`).
+        let c = mercs2_formats::atmosphere_base::colour(0x80FF_8040, 2.0);
+        let color = [c[0], c[1], c[2]];
         assert_eq!(a.rim_color, color);
         // A face is its cube colour times the ambient colour.
         assert_eq!(a.ambient, [[color[0] * color[0], color[1] * color[1], color[2] * color[2]]; 6]);
