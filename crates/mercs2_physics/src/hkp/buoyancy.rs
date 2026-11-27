@@ -118,9 +118,10 @@ impl Record {
     const ZERO: Record = Record { local: [0.0; 3], max_quarter: 0.0, fraction: 0.0, buoyancy: 0.0, drag: 0.0, flood: 0.0, world: [0.0; 3], quarter: [0.0; 3], area: [0.0; 3], velocity: [0.0; 3] };
 }
 
-/// The owner a link points at (`link + 0x40`), as the action reads it.
+/// The owner a game link points at (`link + 0x40`): the placed entity's object of whichever owner
+/// class (static, terrain, dynamic prop, boat, human, …), as the link's readers read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BuoyancyOwner {
+pub struct LinkOwner {
     /// `owner + 0x10`: the entity's guid.
     pub guid: u32,
     /// What the owner's vtable slot `+0xE0` answers: its type id.
@@ -133,7 +134,7 @@ pub struct BuoyancyOwner {
 /// (`FUN_00407BC0`): its owner, null on a link without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuoyancyLink {
-    pub owner: Option<BuoyancyOwner>,
+    pub owner: Option<LinkOwner>,
 }
 
 /// The two waterline queries the action makes.
