@@ -760,6 +760,71 @@ impl LookupKey {
             in_use_equipment_name: 0,
         }
     }
+
+    /// The key builder `FUN_00743B20` (past its fetch of the table's key object), from what it reads of
+    /// one human:
+    ///
+    /// - `identity`: the human's `HumanAnimationSet`; `Gender` and `CharacterName` each go into the key
+    ///   only when non-zero (`0x743C16..0x743C2C`).
+    /// - `held`: its `RuntimeInventory` record, `None` when it has none. With no record, or a zero
+    ///   primary item, the primary class is [`EQUIPMENT_BARE`] and the name is left unset
+    ///   (`0x743B92`, `0x743B98` → `0x743BC9` / `0x743BFC`). Otherwise the primary item's `Equipment`
+    ///   record gives class (`+4`) and name (`+8`); an item without one leaves both unset
+    ///   (`0x743BBE`, a lookup whose result is unused). A non-zero in-use item (`+0x20`) with an
+    ///   `Equipment` record writes its class and name to the in-use cells (`0x743BD3..0x743BFA`).
+    /// - `equipment`: the `Equipment` record of an item guid (container `0x17BCDB8`).
+    ///
+    /// The exe writes the record's words into the key as they are; here a zero reads as "unset", so an
+    /// `Equipment` record with a zero class or name is an error, not a different key.
+    pub fn of_human(
+        identity: Option<AnimIdentity>,
+        held: Option<HeldItems>,
+        equipment: impl Fn(u32) -> Option<EquipmentWords>,
+    ) -> Result<LookupKey, String> {
+        let words = |item: u32| -> Result<(u32, u32), String> {
+            match equipment(item) {
+                None => Ok((0, 0)),
+                Some(e) if e.class == 0 || e.name == 0 => Err(format!(
+                    "Equipment record of item 0x{item:08X} has class 0x{:08X} and name 0x{:08X}: a zero cell is a written zero in the exe's key, unset in LookupKey",
+                    e.class, e.name
+                )),
+                Some(e) => Ok((e.class, e.name)),
+            }
+        };
+        let (gender, character) = identity.map_or((0, 0), |i| (i.gender, i.character));
+        let mut key = LookupKey {
+            character,
+            gender,
+            primary_equipment_class: EQUIPMENT_BARE,
+            primary_equipment_name: 0,
+            in_use_equipment_class: 0,
+            in_use_equipment_name: 0,
+        };
+        if let Some(h) = held {
+            if h.primary != 0 {
+                (key.primary_equipment_class, key.primary_equipment_name) = words(h.primary)?;
+            }
+            if h.in_use != 0 {
+                (key.in_use_equipment_class, key.in_use_equipment_name) = words(h.in_use)?;
+            }
+        }
+        Ok(key)
+    }
+}
+
+/// The two item guids of a `RuntimeInventory` record the key builder reads: `+0x00` the primary item,
+/// `+0x20` the item in use; `0` = none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldItems {
+    pub primary: u32,
+    pub in_use: u32,
+}
+
+/// An item's `Equipment` record words: `+4` the class, `+8` the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EquipmentWords {
+    pub class: u32,
+    pub name: u32,
 }
 
 /// A template's animation identity — its `HumanAnimationSet` component: the `Gender` and
