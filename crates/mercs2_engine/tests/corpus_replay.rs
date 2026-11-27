@@ -50,9 +50,17 @@ fn replay_host() -> Option<(ScriptHost, Rc<RefCell<GameScriptHost>>)> {
         eprintln!("{}", mercs2_script::corpus::skip_notice("corpus-replay"));
         return None;
     }
+    // The sound bootstrap the corpus imports opens the install's stream files (`Sound.OpenStreamFile`,
+    // as `MrxSoundBanks._OpenStreamFiles` does), so these tests need the discovered install like the
+    // other WAD-dependent tests, and say so when there is none.
+    let Some(game) = mercs2_engine::paths::resolve_game_dir(None) else {
+        eprintln!("SKIPPING: no game install discovered (MERCS2_GAME_DIR / VZ_WAD); the boot Lua opens its stream files");
+        return None;
+    };
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     // The HUD's viewport table exists from start-up (`[0x00DFC2F8]`); the widget triggers need it.
     host.borrow_mut().set_display([1600, 900]).expect("the display");
+    host.borrow_mut().set_game_dir(game);
     let sh = ScriptHost::new(roots).expect("lua");
     sh.register_engine(host.clone()).expect("bindings");
     // The join's bind (`mrxplayer.lua:193`): the boot roster's player is local only once bound
