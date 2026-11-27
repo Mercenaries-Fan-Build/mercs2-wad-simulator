@@ -3136,8 +3136,9 @@ impl StreamingWorld {
     }
 
     /// The fixed-timestep animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
-    /// advances its clip controls by `sim_dt` and is posed (`FUN_00695D10`: reference pose, the
-    /// controllers' layers in priority order, model space) into its `SkinPalette` and `NodeMatrices`.
+    /// is posed (`FUN_00695D10`: reference pose, the controllers' layers in priority order, model space)
+    /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
+    /// `sim_dt`.
     /// Then each layer-placed Character entity that plays a stand-in clip
     /// ([`Self::stand_in_character_anim`]) advances it and poses it in place.
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
@@ -3152,10 +3153,12 @@ impl StreamingWorld {
             let moved = destructible.is_some_and(|d| !d.delivered.is_empty());
             let entity = rt.controllers().entity();
             let template = mercs2_formats::orchestrator::TemplateStates::new();
-            rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
+            // The pose is sampled before this tick's step: the captured node matrices are the clip's at
+            // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
             let posed = rt.pose(ma)?;
             palette.mats = posed.palette;
             nodes.mats = posed.nodes;
+            rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
         }
         for (state, palette, mref) in world
             .query::<(&mut AnimState, &mut SkinPalette, &ModelRef)>()
