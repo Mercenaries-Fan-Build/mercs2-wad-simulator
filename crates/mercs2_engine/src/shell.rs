@@ -154,6 +154,8 @@ impl Shell {
         })
         .map_err(|e| format!("shell script host: {e}"))?;
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        // Before any script runs: the display the widgets are placed on is the configured one.
+        host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
         // Before any script runs: the intros start as `ShellBootstrap` loads.
         let movies = MovieStage::new(movies, host.borrow_mut().widgets(), first_run);
         host.borrow_mut().attach_options(options);
@@ -301,8 +303,9 @@ impl Shell {
 
     /// One frame: the game states the scripts asked for, their timers and callbacks, the GUI's events,
     /// then the movies.
-    /// `screen` is the surface in pixels, where movies are placed when they start.
+    /// `screen` is the surface in pixels: the viewport the widgets are placed on is set to it first.
     pub fn tick(&mut self, dt: f32, pointer: crate::flash::Pointer, screen: [f32; 2]) -> Result<Option<ShellExit>, String> {
+        self.host.borrow_mut().set_display([screen[0] as u32, screen[1] as u32]).map_err(|e| format!("shell display: {e}"))?;
         let shared: SharedHost = self.host.clone();
         let states = self.host.borrow_mut().take_pending_game_states();
         for state in states {
@@ -326,7 +329,7 @@ impl Shell {
         if SKIP_BUTTONS.iter().any(|b| self.held.contains(b)) {
             self.movies.skip(self.host.borrow_mut().widgets());
         }
-        self.movies.advance(self.host.borrow_mut().widgets(), dt, screen)?;
+        self.movies.advance(self.host.borrow_mut().widgets(), dt)?;
         self.step_startup(dt)?;
         for (command, argument) in self.flash.take_commands() {
             if command.starts_with("Sound.") {
