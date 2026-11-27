@@ -62,15 +62,27 @@ pub struct BootSaveState {
     /// * **empty** (at the hub) → `{"Pmc_Entry1","Pmc_Entry2"}` + `_bPmcRequired = true` — the PMC HQ
     ///   entrance, then teleported inside via `WifPmcInterior.Enter`/`MrxHq._TeleportHero`.
     pub retry_locations: Vec<String>,
+    /// The profile's upgrade tier, header `@0x4E` = runtime profile `+0x62` (`mercs2_formats::save`'s
+    /// `upgrade_index`): the join's `iUpgrade`.
+    pub upgrade: u8,
+    /// The profile's costume, header `@0x4F` = runtime profile `+0x63` (`costume_index`; a memory
+    /// capture of a loaded save holds the header byte there): what `OnPlayerJoined` reads back through
+    /// `Player.GetProfileCostume` (`mrxplayer.lua:179`).
+    pub costume: u8,
 }
 
 impl BootSaveState {
-    /// The boot save of a parsed `.profile`: its payload, decompressed.
+    /// The boot save of a parsed `.profile`: its payload, decompressed, and its header's look bytes.
     pub fn from_profile(profile: &mercs2_formats::save::Profile) -> Result<BootSaveState, String> {
         let table = profile.decompress_lua()?;
         let state = mercs2_formats::save::parse_save_state(&String::from_utf8_lossy(&table))?;
         let payload = [b"return ".as_slice(), &table].concat();
-        Ok(BootSaveState { payload, retry_locations: state.retry_locations })
+        Ok(BootSaveState {
+            payload,
+            retry_locations: state.retry_locations,
+            upgrade: profile.upgrade_index,
+            costume: profile.costume_index,
+        })
     }
 }
 
@@ -481,6 +493,18 @@ fn hero_identity_label(hero: &str) -> Option<&'static str> {
     }
 }
 
+/// The profile's character byte for a hero: 1 Mattias, 2 Chris, 3 Jen — the values `FUN_00634810`
+/// names (`SHELL.SelectCharacter.*`) and the save header's `@0x4D` stores, and the 1-based index into
+/// `MrxPlayer._tCharacterMap` (`mrxplayer.lua:20-…`).
+pub fn hero_index(hero: &str) -> Option<u8> {
+    match hero.to_ascii_lowercase().as_str() {
+        "mattias" => Some(1),
+        "chris" => Some(2),
+        "jen" | "jennifer" => Some(3),
+        _ => None,
+    }
+}
+
 /// The heading of a rotation in degrees, as `0x823BC0` reads it from a quaternion `(x, y, z, w)`:
 /// `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` with `n` the squared length, 0 when both terms are 0.
 fn yaw_degrees(q: [f32; 4]) -> f32 {
@@ -741,7 +765,14 @@ impl GameScriptHost {
     /// Hand the boot the save it is resuming, or `None` for a **new game**. Call before
     /// [`run_boot_flow`] — this is the input the master script branches on, so it decides both the
     /// unlocked-mission set and the hero's start marker. See [`BootSaveState`].
+    ///
+    /// The save's upgrade and costume bytes become the profile's (`+0x62`/`+0x63`), which the join
+    /// hands `MrxPlayer.OnPlayerJoined`; a new game starts them at 0. The hero byte comes from
+    /// the hero [`BootFlow::start`] is given.
     pub fn set_boot_save_state(&mut self, save: Option<BootSaveState>) {
+        let (upgrade, costume) = save.as_ref().map_or((0, 0), |s| (s.upgrade, s.costume));
+        self.player.profile.upgrade = upgrade;
+        self.player.profile.costume = costume;
         self.boot_save_state = save;
     }
 
@@ -2168,7 +2199,6 @@ pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, charac
 /// The boot flow one servicing round at a time ([`run_boot_flow`] is the whole of it in one call), for
 /// a caller that draws frames between rounds.
 pub struct BootFlow {
-    character: String,
     joined: bool,
     idle_rounds: u32,
 }
@@ -2182,9 +2212,14 @@ impl BootFlow {
     const IDLE_ROUNDS: u32 = 20;
 
     /// Run the scripts' boot entry (see [`run_boot_flow`]); the rounds then carry it to its end.
+    ///
+    /// `character` is the hero the front end chose (or the save's): it becomes the profile's character
+    /// byte (`+0x61`), which the join hands `OnPlayerJoined` as `iIndex` ([`player_joined`]).
     pub fn start(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str) -> BootFlow {
+        host.borrow_mut().player.profile.character =
+            hero_index(character).unwrap_or_else(|| lua_fatal(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
         start_boot_flow(sh, host, master);
-        BootFlow { character: character.to_string(), joined: false, idle_rounds: 0 }
+        BootFlow { joined: false, idle_rounds: 0 }
     }
 
     /// One round: `service` the world, pump the scripts by `dt` seconds, join the player once its
@@ -2197,7 +2232,7 @@ impl BootFlow {
         let world_settled = service();
         pump_resident(sh, host, dt);
         if !self.joined && host.borrow().player_joined_callback_bound() {
-            player_joined(sh, &self.character);
+            player_joined(host);
             self.joined = true;
         }
         let serviced = service_game_states(sh, host);
@@ -2214,7 +2249,7 @@ impl BootFlow {
         self.idle_rounds >= Self::IDLE_ROUNDS
     }
 
-    /// Whether the player has joined (`CreatePlayerCharacter` ran).
+    /// Whether the player has joined (the join callback is queued; the next pump runs it).
     pub fn joined(&self) -> bool {
         self.joined
     }
@@ -2324,10 +2359,6 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
          import(\"MrxGui\")\n\
          import(\"LevelBootstrap\")\n\
          LevelBootstrap.LoadLevel(\"{level}\", \"{level}\")\n\
-         -- Shell-bootstrap fade setup (MrxGuiShellBootstrap.LoadMovieLayouts -> _InitFadeFlash) that we\n\
-         -- skip by not running the shell: create the fade-flash widget the GlobalEnter fade uses.\n\
-         local fe, fi = pcall(MrxGui._InitFadeFlash)\n\
-         if not fe then Debug.Printf(\"_InitFadeFlash aborted: \" .. tostring(fi)) end\n\
          -- The engine's save-restore role. Retail `Pg.LoadGame(sName)` reads the profile and hands it to\n\
          -- the master script's LoadSingleton; returning false means \"no save\", which is the signal Init\n\
          -- uses to call LoadSingleton(nil) itself (the NEW GAME branch). We must call LoadSingleton from\n\
@@ -2347,12 +2378,10 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
          --   MrxState.EnableFade(false) + MrxPlayer.Reset + Pg.LoadGame -> LoadSingleton -> _LoadLayers ->\n\
          --   MrxLayerManager.Add -> the layer streaming the pump completes (Pg.LoadLayer callback) ->\n\
          --   _AttemptGameplaySetup static/dynamic -> MrxPlayer.Start (spawn) + _CompleteGameplaySetup\n\
-         --   (act staging). We only supply the two async gates the non-rendering load can't signal.\n\
+         --   (act staging). `MrxBootstrap._GuiLoaded` fires from MrxGuiManager.CreateGui once the join has\n\
+         --   built the player's GUI (mrxguimanager.lua:75-79, via SetLoadingCompleteCallback).\n\
          local me, mi = pcall(import, \"{master}\")\n\
-         if not me then Debug.Printf(\"master script (vz) aborted: \" .. tostring(mi)) end\n\
-         -- GUI-load-complete gate (the shell's GUI-file loads finish).\n\
-         local ge, ie = pcall(MrxBootstrap._GuiLoaded)\n\
-         if not ge then Debug.Printf(\"_GuiLoaded aborted: \" .. tostring(ie)) end\n",
+         if not me then Debug.Printf(\"master script (vz) aborted: \" .. tostring(mi)) end\n",
     );
     match sh.exec(&src, "@boot_flow") {
         Ok(()) => println!("[world] ===== boot flow started; servicing layers + state machine ====="),
@@ -2368,21 +2397,32 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
 /// and `_AttemptGameplaySetup("static")` calls `MrxPlayer.Start` again (`xQ!L.lua:470-478, 714-720`).
 /// So the spawn markers — which live in static layers — are named by the time the player joins.
 ///
-/// `OnPlayerJoined` resolves the character config, reads `_tSpawnLocations[iPlayerId + 1]`, and calls
-/// `CreatePlayerCharacter` with it (`mrxplayer.lua:185-188`). This calls `CreatePlayerCharacter` with
-/// those same two arguments rather than `OnPlayerJoined` itself: the co-op/GUI/AI bookkeeping it does
-/// around the spawn (`Player.BindToLocal`, `MrxGuiManager.CreateGui`, `Ai.AddSubject`) has no backing
-/// yet and would abort the callback before `Pg.Spawn` ran. The spawn-deciding half — marker name →
-/// `Pg.GetGuidByName` → `Object.GetPosition` → `Pg.Spawn` — is verbatim vanilla.
-fn player_joined(sh: &ScriptHost, character: &str) {
-    let src = format!(
-        "local tSpawnLocs = MrxPlayer._tSpawnLocations\n\
-         local vLoc = tSpawnLocs and tSpawnLocs[1] or Player.GetPlayerStart()\n\
-         Debug.Printf(\"boot spawn marker: \" .. tostring(vLoc))\n\
-         MrxPlayer.CreatePlayerCharacter(true, 0, \"{character}\", vLoc)\n"
-    );
-    if let Err(e) = sh.exec(&src, "@player_joined") {
-        lua_fatal(format_args!("CreatePlayerCharacter: {e:?}"));
+/// The engine calls the stored callback with `(iPlayerId, sPlayerName, tCharacterConfig, bLocalPlayer,
+/// iLocalId)` (x360 `FUN_82467230`, the local join: `pushnumber(+0x40)`, `pushstring(record)`, a new
+/// table `{iIndex = +0x44, iUpgrade = +0x45, iCostume = +0x46}`, `pushboolean(+0x47)`, `pushnumber(0)`,
+/// then `FUN_82309000(…, 5, …)`). The port fills the three bytes from the profile's `+0x61`/`+0x62`/
+/// `+0x63`; the code that writes the join record is not read, so that source is inferred. The name is
+/// `""`, the answer `Player.GetName` gives; what retail's PC record holds there is not read.
+///
+/// The callback is queued on the player's join sink 0 and runs at the next pump's callback dispatch.
+fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
+    use mercs2_player::callbacks::{CallbackArg, CallbackSlot};
+    let mut h = host.borrow_mut();
+    let p = h.player.profile;
+    let config = vec![
+        ("iIndex".to_string(), CallbackArg::Number(f64::from(p.character))),
+        ("iUpgrade".to_string(), CallbackArg::Number(f64::from(p.upgrade))),
+        ("iCostume".to_string(), CallbackArg::Number(f64::from(p.costume))),
+    ];
+    let args = vec![
+        CallbackArg::Number(0.0),
+        CallbackArg::Text(String::new()),
+        CallbackArg::Table(config),
+        CallbackArg::Bool(true),
+        CallbackArg::Number(0.0),
+    ];
+    if !h.player.callbacks.fire(CallbackSlot::PlayerJoined(0), args) {
+        lua_fatal(format_args!("the player joined with no join callback bound"));
     }
 }
 
@@ -3934,6 +3974,113 @@ mod tests {
             // A completed load must still have run the game's Lua deep — `complete` alone could in
             // principle be reached by a state machine that skipped the content.
             assert!(lines > 3_000, "a real load runs the game's Lua deep; got {lines} `[lua]` lines");
+        }
+
+        /// The boot joins the player the way retail does: the engine calls the stored
+        /// `MrxPlayer.OnPlayerJoined` with `(0, name, {iIndex, iUpgrade, iCostume}, true, 0)` (x360
+        /// `FUN_82467230`), which spawns the hero, binds the local player, and has
+        /// `MrxGuiManager.CreateGui` request the four GUI layouts. The layouts answer on a later script
+        /// update (the drain, x360 `FUN_8230A838`), after the rest of `OnPlayerJoined` has run
+        /// (`mrxplayer.lua:176-227`, `mrxguimanager.lua:4-16`), and `MrxBootstrap._GuiLoaded` fires once
+        /// all four are in (`mrxguimanager.lua:75-79`).
+        ///
+        /// The widgets the boot leaves are retail's at the same point. The new-game first-mission-start
+        /// capture's widget manager holds 372 widgets: 87 base, 228 image, 41 text, 7 sprite, 2 movie,
+        /// 6 flash and 1 minimap ([`widgets_20261103_new-game-first-mission-start.tsv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hud_pda/gates/widgets_20261103_new-game-first-mission-start.tsv),
+        /// the `type` column).
+        #[test]
+        fn boot_joins_through_on_player_joined_and_builds_the_gui() {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let sh = resident_script_host(host.clone())
+                .expect("the resident script host starts over the vendored Lua corpus");
+            // Note each step as it runs. The callbacks the scripts store by value (`OnPlayerJoined`,
+            // `_LocalPlayerJoined`, `_GuiLoaded`) are wrapped before `MrxBootstrap.Start` stores them.
+            sh.exec(
+                r#"import("MrxBootstrap")
+                   import("MrxPlayer")
+                   __order = {}
+                   local function note(s) __order[table.getn(__order) + 1] = s end
+                   local function wrap(t, k, label)
+                     local f = t[k]
+                     assert(type(f) == "function", k)
+                     t[k] = function(...) note(label(...)); return f(...) end
+                   end
+                   wrap(MrxPlayer, "OnPlayerJoined", function(id, name, cfg, isLocal, localId)
+                     return "OnPlayerJoined " .. id .. " '" .. name .. "' " .. cfg.iIndex .. "," .. cfg.iUpgrade
+                       .. "," .. cfg.iCostume .. " " .. tostring(isLocal) .. " " .. localId
+                   end)
+                   wrap(Player, "GetProfileCostume", function() return "Player.GetProfileCostume" end)
+                   wrap(Pg, "Spawn", function(s) return "Pg.Spawn " .. tostring(s) end)
+                   wrap(Player, "BindToLocal", function(i, l) return "Player.BindToLocal " .. i .. " " .. l end)
+                   wrap(Ai, "AddSubject", function() return "Ai.AddSubject" end)
+                   wrap(MrxBootstrap, "_LocalPlayerJoined", function() return "_LocalPlayerJoined" end)
+                   wrap(Event, "Post", function(s) return "Event.Post " .. tostring(s) end)
+                   wrap(MrxBootstrap, "_GuiLoaded", function() return "_GuiLoaded" end)
+                   local fImport = dynamic_import
+                   dynamic_import = function(sName, fCallback, tData)
+                     note("dynamic_import " .. sName)
+                     local fNoted = fCallback and function(...) note("loaded " .. sName); return fCallback(...) end
+                     return fImport(sName, fNoted, tData)
+                   end"#,
+                "@g5",
+            )
+            .expect("the G5 notes install");
+            host.borrow_mut().set_boot_context("chris");
+            boot(&sh, &host, &sw, "chris");
+
+            let order: String = sh.eval("return table.concat(__order, '\\n')").expect("the notes read back");
+            let want = [
+                "OnPlayerJoined 0 '' 2,0,0 true 0",
+                "Player.GetProfileCostume",
+                "Pg.Spawn chris",
+                "Player.BindToLocal 0 0",
+                "dynamic_import MrxGuiHudLayout2",
+                "dynamic_import MrxGuiBinocularsLayout",
+                "dynamic_import MrxGuiSatelliteLayout",
+                "dynamic_import MrxGuiPdaLayout",
+                "Ai.AddSubject",
+                "_LocalPlayerJoined",
+                "Event.Post mpPlayerJoin",
+                "loaded MrxGuiHudLayout2",
+                "loaded MrxGuiBinocularsLayout",
+                "loaded MrxGuiSatelliteLayout",
+                "loaded MrxGuiPdaLayout",
+                "_GuiLoaded",
+            ];
+            let mut rest = order.lines();
+            for step in want {
+                assert!(rest.any(|l| l == step), "the boot never reached {step:?} in retail order; the notes:\n{order}");
+            }
+
+            // `CreateGui` cached the local player's named widgets (`mrxguimanager.lua:58-64`).
+            let cached: bool = sh
+                .eval("return MessageBox ~= nil and Minimap ~= nil and ObjectiveTray ~= nil and SubtitleBuffer ~= nil and MapLabel ~= nil")
+                .unwrap();
+            assert!(cached, "CreateGui did not cache MessageBox/Minimap/ObjectiveTray/SubtitleBuffer/MapLabel");
+
+            let mut kinds: HashMap<&str, usize> = HashMap::new();
+            {
+                let mut h = host.borrow_mut();
+                let tree = h.widgets();
+                let live = tree.len();
+                for w in (1..).filter_map(|handle| tree.get(handle)).take(live) {
+                    use crate::widgets::WidgetKind as K;
+                    let kind = match w.kind {
+                        K::Container => "base",
+                        K::Image => "image",
+                        K::Text => "text",
+                        K::Sprite => "sprite",
+                        K::Movie => "movie",
+                        K::Flash => "flash",
+                        K::Minimap => "minimap",
+                    };
+                    *kinds.entry(kind).or_default() += 1;
+                }
+            }
+            let retail: HashMap<&str, usize> =
+                [("base", 87), ("image", 228), ("text", 41), ("sprite", 7), ("movie", 2), ("flash", 6), ("minimap", 1)].into();
+            assert_eq!(kinds, retail, "the boot's widgets by type, against the new-game first-mission-start capture");
         }
 
         /// The models awake around the new-game start (the boot flow above, then
