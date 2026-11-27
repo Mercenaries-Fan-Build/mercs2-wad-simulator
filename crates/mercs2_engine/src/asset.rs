@@ -608,7 +608,7 @@ mod tests {
             // The tables those requests hold, read again from the same stack for the first-hop engine.
             let mut assets = AssetSource::discover(&path, &[]).expect("mount the stack");
             let mut table = |ty: u32, name: &str| {
-                let c = assets.resolve(ty, mercs2_formats::hash::pandemic_hash_m2(name)).unwrap_or_else(|| panic!("{name} 0x{ty:08X}"));
+                let c = assets.resolve(ty, mercs2_formats::hash::pandemic_hash_m2(name)).unwrap_or_else(|e| panic!("{name} 0x{ty:08X}: {e}")).unwrap_or_else(|| panic!("{name} 0x{ty:08X}"));
                 mercs2_formats::ucfx::extract_chunk_body(&c, b"data").unwrap_or_else(|| panic!("{name}: no data chunk"))
             };
             let mut bare = crate::audio::AudioEngine::default();
