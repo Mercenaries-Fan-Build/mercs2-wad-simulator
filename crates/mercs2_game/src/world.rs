@@ -3259,12 +3259,13 @@ impl Mercs2Game {
         if let (_, Some((_, ambient))) = atmosphere_for(self.spawn_interior) {
             ctx.scene.set_sun(atmo.light_intensity, ambient);
         }
+        let shadow_sun = mercs2_engine::atmosphere_regions::derive(&atmo).shadow_sun;
         ctx.scene.set_atmosphere(atmo);
 
-        // Directional shadow key light, centred on the player (overhead indoors, sun-aligned outdoors).
-        // The data does not determine its direction: retail's azimuth is `SetLightAngle`'s, and the
-        // elevation from the time of day is not known.
-        let shadow_dir = if self.spawn_interior { [-0.15, -1.0, 0.1] } else { [-0.4, -0.7, 0.5] };
+        // Directional shadow key light, centred on the player. Outdoors it travels away from the shadow
+        // sun, `−(L+0x30)` (`0x466BEA`–`0x466C40`); the interior keeps its overhead light, since what
+        // switches retail to the interior settings is not read.
+        let shadow_dir = if self.spawn_interior { [-0.15, -1.0, 0.1] } else { [-shadow_sun[0], -shadow_sun[1], -shadow_sun[2]] };
         ctx.scene.set_shadow(self.player.pos.to_array(), shadow_dir, 18.0);
     }
 }
