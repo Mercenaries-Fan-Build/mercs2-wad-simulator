@@ -49,9 +49,11 @@ fn tank_assembles_across_its_lod_block_chain() {
     let hash = mercs2_formats::hash::pandemic_hash_m2("ch_veh_tank_ztz98");
     let m = Model::load(&mut w, hash).expect("tank assembles");
 
-    // Three blocks: resident 4,435 tri + P001 18,333 + P002 28,620.
+    // Three blocks of colour (`PRMT` list-A) triangles: resident 2,427 + P001 14,802 + P002 29,847.
     assert_eq!(m.rungs.len(), 3, "tank ships a 3-block LOD chain");
-    assert!(m.triangles() > 50_000, "whole chain, not one block: {}", m.triangles());
+    let per_rung: Vec<u32> = m.rungs.iter().map(|r| r.draws.iter().map(|d| d.index_count / 3).sum()).collect();
+    assert_eq!(per_rung, [2_427, 14_802, 29_847]);
+    assert_eq!(m.triangles(), 47_076, "whole chain, not one block");
 
     // The resident SEGM is the master table for every rung — 130 records for 12+35+63 groups.
     assert_eq!(m.segm.len(), 130);
@@ -105,32 +107,19 @@ fn wrecking_a_vehicle_swaps_geometry_rather_than_adding_it() {
 }
 
 #[test]
-fn rungs_refine_each_other_instead_of_double_drawing() {
+fn every_group_keeps_its_segm_rows_lod_mask() {
     let mut w = open_vz_wad();
-    // The resident block is a COMPLETE low-detail model spanning every tier; the finer blocks
-    // re-author some of its nodes. Pooling them draws the same part twice at two detail levels — on
-    // the car van that was 11,604 of 19,107 triangles. A finer block can also ADD a part to a node
-    // (the PMC hall's trim on its walls; the ztz98's node 19 below), so two rungs on one node at one
-    // tier is not by itself a double draw. One part at two detail levels is: the same material on the
-    // same node from two rungs at once.
+    // Retail's draw gate (`FUN_00472A50`, `0x472C32`) and its per-rung lists (`M+0x94`) read the
+    // resident SEGM row's byte 3 as the file has it, and draw a row of every resident block that
+    // passes it: two blocks may both carry a rung on one node (render distance §B, the WI capture's
+    // rock `0xB9C902E6` draws rows of `_P000` and `_P001` on node 0 at rung 2). So every group's mask
+    // is its row's byte, whichever block it came from.
     for name in ["civ_veh_car_van_crappy", "ch_veh_tank_ztz98", "vz_veh_tank_scorpion90"] {
         let hash = mercs2_formats::hash::pandemic_hash_m2(name);
         let m = Model::load(&mut w, hash).expect("assembles");
-        for tier in 0..8u8 {
-            let bit = 1u8 << tier;
-            let mut owner: std::collections::HashMap<(i16, Option<u32>), u8> = Default::default();
-            for r in &m.rungs {
-                for d in r.draws.iter().filter(|d| d.node >= 0 && d.lod_mask & bit != 0) {
-                    if let Some(&prev) = owner.get(&(d.node, d.diffuse)) {
-                        assert_eq!(
-                            prev, r.level,
-                            "{name}: node {} at tier {tier} draws diffuse {:08X?} from rung {prev} AND rung {} \
-                             — two detail levels of one part in the same space",
-                            d.node, d.diffuse, r.level
-                        );
-                    }
-                    owner.insert((d.node, d.diffuse), r.level);
-                }
+        for r in &m.rungs {
+            for d in &r.draws {
+                assert_eq!(d.lod_mask, m.segm[d.segm_row].state_mask, "{name} P{:03} row {}", r.level, d.segm_row);
             }
         }
     }
