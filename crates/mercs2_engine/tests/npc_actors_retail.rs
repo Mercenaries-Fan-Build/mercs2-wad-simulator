@@ -104,7 +104,6 @@ fn the_population_spawn_flags_give_the_fade_in() {
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     let data = mercs2_engine::game_world::load_streaming_world_data(
         &path,
-        mercs2_core::streaming::StreamingConfig::default(),
         templates,
         &mercs2_engine::render::LoadProgress::new(8),
     )
