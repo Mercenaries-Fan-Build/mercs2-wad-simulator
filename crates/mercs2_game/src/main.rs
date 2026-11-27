@@ -172,6 +172,20 @@ fn main() {
         .find(|(i, a)| !a.starts_with("--") && !value_idxs.contains(i) && !is_shot_value(&args, *i))
         .map(|(_, a)| PathBuf::from(a));
 
+    // `--level <name>`: the New Game's level, as the front end's `Sys.SetLevelName` /
+    // `Sys.SetMasterScriptName` / `Sys.StartSingleplayer` would pick it. A diagnostic of the offscreen
+    // run, with `--new-game`.
+    let level = args.iter().position(|a| a == "--level").map(|at| {
+        let ok = args.iter().any(|a| a == "--offscreen") && args.iter().any(|a| a == "--new-game");
+        match args.get(at + 1).filter(|v| !v.starts_with("--")) {
+            Some(name) if ok => name.clone(),
+            _ => {
+                eprintln!("mercs2_game: --level <name> goes with --offscreen and --new-game");
+                std::process::exit(2);
+            }
+        }
+    });
+
     // `--new-game`: a New Game without the front end, as an explicit .profile boots a save without
     // it. Mattias in his default skin, which is what the front end's New Game starts with.
     if args.iter().any(|a| a == "--new-game") {
@@ -193,6 +207,12 @@ fn main() {
             hero::player_model_candidates(1, 0),
             None,
         );
+        if let Some(name) = &level {
+            game.pick_level(name, name).unwrap_or_else(|e| {
+                eprintln!("mercs2_game: --level {name}: {e}");
+                std::process::exit(1);
+            });
+        }
         game.apply_boot(None);
         pollster::block_on(mercs2_engine::app::run(game));
         return;
@@ -399,7 +419,7 @@ fn main() {
 
 /// The flags that take a VALUE. Their values must not be mistaken for the positional `.profile` path
 /// — without this, `mercs2_game --game-dir <install>` would try to load the install folder as a save.
-const VALUE_FLAGS: &[&str] = &["--game-dir", "--wad", "--saves-dir", "--saves"];
+const VALUE_FLAGS: &[&str] = &["--game-dir", "--wad", "--saves-dir", "--saves", "--level"];
 
 /// Whether `arg` is a value of `--shell-shot` or of a `--world-shot`, which each take two.
 fn is_shot_value(args: &[String], index: usize) -> bool {
