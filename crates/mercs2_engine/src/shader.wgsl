@@ -1,14 +1,14 @@
 // Shader: textured + tangent-space normal mapping + Blinn-Phong specular + a sun/ambient
 // term + a forward array of up to 32 dynamic point lights (radius/distance attenuated).
 // Game space is left-handed, +Y up (docs/coordinate_systems.md); MVP built LH.
+// The module is `haze.wgsl` followed by this file: `FrameAtmosphere` and `haze()` come from there.
 
-// Distance fog is a PLACEHOLDER for the game's real PgSky/PgSun/PgCloud shader stack.
 struct Camera {
     mvp: mat4x4<f32>,             // model -> clip (fit * view * proj folded)
     model: mat4x4<f32>,          // model -> WORLD (for world-space position + normals; lights live here)
-    cam_pos: vec4<f32>,          // xyz = camera world position (for specular view vector)
-    fog_color_density: vec4<f32>, // rgb = fog color, w = density
-    fog_misc: vec4<f32>,          // x = fog enable 0/1, y = fog start distance, w = sun intensity
+    cam_pos: vec4<f32>,          // xyz = camera world position; w = ambient fill
+    sun: vec4<f32>,              // x = 1 when the scene has an atmosphere (the game), 0 for a tool's
+                                 // preview, which draws unhazed; w = sun intensity
     overlay: vec4<f32>,           // x = model alpha (1 = opaque); yzw = the alphas of the object's
                                   // three instance-alpha records (shared, finer rung, coarser rung)
 };
@@ -83,6 +83,25 @@ struct Spots {
 };
 @group(3) @binding(4) var<uniform> spots: Spots;
 
+// The frame's atmosphereData and globalLightData (`FUN_00465630`), built from the live atmosphere.
+@group(3) @binding(5) var<uniform> frame: FrameAtmosphere;
+
+// The vertex stage's haze at a world point, from the frame's blocks (globalLightData rows 0 and 1).
+fn vertex_haze(wpos: vec3<f32>) -> Haze {
+    return haze(wpos, cam.cam_pos.xyz, frame.atmosphere_data, frame.global_light[0].xyz, frame.global_light[1].xyz);
+}
+
+// The pixel stage's last step in every lit world shader: `clamp(col · Lex + Lin, 1e-5, 30000)`. A blended
+// material draws with no in-scatter: the draw re-uploads ScatteringTermMultiplier with y = 0 when the
+// material's blend bits (`+0xA0 & 0x0E`) are set (`0x8558D6`–`0x855947`); the port's blended materials are
+// those with an output alpha (`material.alpha.y >= 0`).
+fn apply_haze(col: vec3<f32>, lex: vec3<f32>, lin: vec3<f32>) -> vec3<f32> {
+    if (cam.sun.x < 0.5) { return col; }
+    var scattered = lin;
+    if (material.alpha.y >= 0.0) { scattered = vec3<f32>(0.0); }
+    return clamp(col * lex + scattered, vec3<f32>(0.00001), vec3<f32>(30000.0));
+}
+
 // 3×3 PCF sample of ONE atlas tile (cascade `c`). `uv_tile` is the fragment's [0,1] UV within the
 // tile; the atlas stacks 4 tiles vertically, so tile `c` maps to atlas-v in [c*0.25, (c+1)*0.25].
 // PCF texel steps: 1/1024 in u, 1/4096 in v (a whole atlas is 1024×4096). No derivatives → valid under
@@ -131,6 +150,8 @@ struct VSOut {
     @location(5) color: vec4<f32>,   // vertex color (albedo modulation; markers category-tint), alpha
     @location(6) wpos: vec3<f32>,    // WORLD-space fragment position (point-light attenuation)
     @location(7) @interpolate(flat) record: u32, // which of overlay.yzw scales the output alpha
+    @location(8) lex: vec3<f32>,     // the vertex haze's extinction (PgMeshVP o6)
+    @location(9) lin: vec3<f32>,     // and in-scatter (o7)
 };
 
 @vertex
@@ -179,6 +200,9 @@ fn vs_main(
     out.t = mw * tng;
     out.b = cross(out.n, out.t) * tangent.w; // bitangent, handedness from tangent.w
     out.wpos = (cam.model * vec4<f32>(skinned.xyz, 1.0)).xyz;
+    let h = vertex_haze(out.wpos);
+    out.lex = h.lex;
+    out.lin = h.lin;
     return out;
 }
 
@@ -214,6 +238,9 @@ fn vs_scrub(
     out.t = mw * (tangent.xyz * rows);
     out.b = cross(out.n, out.t) * tangent.w;
     out.wpos = (cam.model * vec4<f32>(local, 1.0)).xyz;
+    let h = vertex_haze(out.wpos);
+    out.lex = h.lex;
+    out.lin = h.lin;
     return out;
 }
 
@@ -225,6 +252,8 @@ struct BillboardOut {
     @location(3) view_depth: f32,
     @location(4) wpos: vec3<f32>,
     @location(5) @interpolate(flat) fade: f32, // the tree's far fade, one value per tree
+    @location(6) lex: vec3<f32>,
+    @location(7) lin: vec3<f32>,
 };
 
 // Which way a tile of a billboard atlas faces, for a tile `at` of the way round the tree.
@@ -265,6 +294,10 @@ fn vs_billboard(
     // `PgBillboardTreeVP_3`: o4.w = saturate((dot(c1, v0) + c1.w) · 0.004) on the tree's base point,
     // c1 the live far plane (the billboard camera's `overlay`, `projection::billboard_far_plane`).
     out.fade = saturate((dot(cam.overlay.xyz, tree.xyz) + cam.overlay.w) * 0.004);
+    // `PgBillboardTreeVP_3` lines 112–155: the same haze block as PgMeshVP, by listing.
+    let h = vertex_haze(out.wpos);
+    out.lex = h.lex;
+    out.lin = h.lin;
     return out;
 }
 
@@ -288,22 +321,15 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
         tile_normal(textureSample(t_normal, s_linear, in.uvs.zw).rgb, in.tile_b),
         blend,
     ));
-    let sun_i = cam.fog_misc.w;
+    let sun_i = cam.sun.w;
     let sun_dir = normalize(vec3<f32>(0.4, 0.7, -0.5));
     var shadow = 1.0;
     if (sun_i > 0.0) {
         shadow = max(shadow_factor(in.wpos), shadowp.params.x);
     }
-    var rgb = (tex.rgb * material.data[2].rgb * cam.cam_pos.w
+    let rgb = (tex.rgb * material.data[2].rgb * cam.cam_pos.w
         + tex.rgb * material.data[0].rgb * sun_i * max(dot(N, sun_dir), 0.0)) * shadow;
-    if (cam.fog_misc.x > 0.5) {
-        let f = clamp(
-            1.0 - exp(-cam.fog_color_density.w * max(in.view_depth - cam.fog_misc.y, 0.0)),
-            0.0, 1.0,
-        );
-        rgb = mix(rgb, cam.fog_color_density.rgb, f);
-    }
-    return vec4<f32>(rgb, tex.a * fade);
+    return vec4<f32>(apply_haze(rgb, in.lex, in.lin), tex.a * fade);
 }
 
 @fragment
@@ -396,10 +422,10 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // shader applies dirLightColor unconditionally; a vertex COLOR scales the result (`*AmbOcc*`) or the
     // ambient, and never stands in for the sun. Dynamic point lights (below) add to it.
     let sun_dir = normalize(vec3<f32>(0.4, 0.7, -0.5));
-    // Sun intensity (`fog_misc.w`) and ambient (`cam_pos.w`) are SCENE-controlled: the exterior sets a
+    // Sun intensity (`sun.w`) and ambient (`cam_pos.w`) are SCENE-controlled: the exterior sets a
     // bright sun; the INTERIOR sets sun = 0 (no sun indoors) and a higher ambient fill, so the room is
     // lit only by baked vertex colour + the interior point lights, not a phantom outdoor sun.
-    let sun_i = cam.fog_misc.w;
+    let sun_i = cam.sun.w;
     let ambient = cam.cam_pos.w;
     let sun_ndl = max(dot(N, sun_dir), 0.0);
     // Split lighting into an unshadowed FLOOR (ambient) and the shadowable DIRECT term, so the shadow map
@@ -500,17 +526,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     if (sun_i > 0.0) {
         shadow = max(shadow_factor(in.wpos), shadowp.params.x);
     }
-    var lit = (ambient_floor + direct + spec_light) * shadow + emissive;
-
-    // Distance fog (PLACEHOLDER for PgSky/PgSun/PgCloud): exponential falloff past the start distance.
-    var rgb = lit;
-    if (cam.fog_misc.x > 0.5) {
-        let f = clamp(
-            1.0 - exp(-cam.fog_color_density.w * max(in.view_depth - cam.fog_misc.y, 0.0)),
-            0.0, 1.0,
-        );
-        rgb = mix(rgb, cam.fog_color_density.rgb, f);
-    }
+    let lit = (ambient_floor + direct + spec_light) * shadow + emissive;
+    let rgb = apply_haze(lit, in.lex, in.lin);
     // A blended material's output alpha, as its retail pixel shader writes oC0.w (`OutputAlpha`).
     // An opaque material's pixel shader output alpha is not modelled: 1, scaled by the record.
     var alpha = record_alpha;
