@@ -1,0 +1,3494 @@
+//! The game's side of the Havok world (`mercs2_physics::hkp::HavokWorld`): the bodies the streamer
+//! builds through `mercs2_physics::hkp::body` (pc-v10's `FUN_0041B0D0` and CreatePhysics
+//! `FUN_00430E90`) when a unit wakes, the game's add queue, the link each game body carries with its
+//! two listeners, and the frame's physics step.
+//!
+//! Sources: the notes repo's [`docs/reverse_engineer/havok_contact/body_construction.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/body_construction.md) (§0 the call
+//! chain, §2.2 the layer records, §4 fixed bodies), `README.md` §1.5 (the filter),
+//! [`islands_followup.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/islands_followup.md)
+//! §5 with `n9/game/game_side_activation.md` (the add queue, the link's listeners, the actions'
+//! "may sleep"), and the captures they read (`20261103_new-game-first-mission-start`,
+//! `20261021_chris-jacobs-flying-winch`).
+//!
+//! **The add queue** ([`HavokGame`]; the game's `[0x117504C]`): an owner's "physics on" (slot 7,
+//! `0x4301A0`) queues each of its links' bodies once (the enqueue `0x413260` → `0x2912000` first
+//! cancels a pending add of the same body, `0x413190`); a queue that holds 64 is flushed by the
+//! enqueue itself (`0x291203E`: `cmp [queue+4], 0x40; jl`, else a call of the flush); the flush
+//! (`0x413E90` → `0x247EDB0`), which the frame runs once before its physics step (`0x403694`), adds
+//! what is queued with activation 0: each body by the single add when there are 6 or fewer
+//! (`0x247EF19`), else all in one batch add (`0x247EEEA`). "Physics off" (slot 8, `0x430280` → `0x41D630`, body `0x51DA80`)
+//! cancels a pending add (`0x41D580`, moved code `0x247EC40`: `0x413190`) or takes a body that is in
+//! the world out at once (`FUN_008D75D0`). The queue's remove list (`queue + 0x10C`), which the flush
+//! empties first, has no enqueuer among these paths (`0x60D294` is not read) and is not kept.
+//!
+//! **The link** ([`Link`]; 0x68 bytes, ctor `0x41C530`) is on every game body as its entity listener
+//! and its activation listener ([`Links`]): when its body is added it adds its actions and wakes the
+//! body if its `+0x5A` is set or the body moves (`0x41C190`); when the body's island is put to sleep
+//! it asks each action whether the body may sleep and wakes it again on a no (`0x41C270`).
+//!
+//! **Bodies on this path**: the fixed bodies of streamed units, the boats, and the bodies of the
+//! dynamic props: an entity whose physics component is `_PropPhysics` gets the dynamic prop's owner
+//! ([`prop_unit`]), each of whose link bodies carries a buoyancy action
+//! (`mercs2_physics::hkp::buoyancy`). The owner classes of the other physics components are not
+//! built ([`placed_owner`]). The hero, the camera, wheel rays and bullets query the engine's
+//! `StaticCollision` triangles, and cars, tanks and helicopters keep their own drive models.
+
+use std::collections::{BTreeSet, HashMap};
+
+use mercs2_core::glam::{Quat, Vec3};
+use mercs2_core::{Entity, World};
+use mercs2_physics::hkp::body::{
+    build_bodies, create_physics, d3dx_matrix_rotation_quaternion, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
+    ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM,
+};
+use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyOwner, BuoyancyWater, SplashRecord, SunkRecord, WorldTarget};
+use mercs2_physics::hkp::gravity_scaler::{self, GravityScalerAction};
+use mercs2_physics::hkp::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
+use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+use mercs2_physics::hkp::ground::{ground_query, CellTable, GroundAnswer, GroundTrace};
+use mercs2_physics::hkp::shape::{motion_transform, Aabb, RootShape, SHAPE_BOX, SHAPE_CONVEX_TRANSFORM, SHAPE_CONVEX_TRANSLATE, SHAPE_CONVEX_VERTICES, SHAPE_LIST, SHAPE_MOPP, SHAPE_TRANSFORM, SHAPE_TRIANGLE};
+use mercs2_physics::hkp::{EntityListener, HavokWorld, DO_NOT_ACTIVATE};
+use mercs2_vehicle::boat::Boat;
+use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
+
+/// The boat owner's vtable (`0xBA9200`, written by the owner ctor `0x435460` at `0x435493`).
+pub const BOAT_OWNER: u32 = 0x00BA_9200;
+/// The static / building owner's vtable.
+pub const STATIC_OWNER: u32 = 0x00BA_9368;
+/// The terrain cell owner's vtable.
+pub const TERRAIN_OWNER: u32 = 0x00BA_A0A0;
+/// The dynamic prop owner's vtable: the owner of every non-fixed prop body of the two captures.
+pub const DYNAMIC_PROP_OWNER: u32 = 0x00BA_9C28;
+
+/// The buoyancy action's vtable (`mercs2_physics::hkp::buoyancy`).
+pub const BUOYANCY_ACTION: u32 = mercs2_physics::hkp::buoyancy::VTABLE;
+/// The gravity scaler action's vtable (`mercs2_physics::hkp::gravity_scaler`), which the common owner
+/// setup `0x431760` attaches to every link of an entity that has a `PhysicsPropertyGravityScaler` row
+/// (`0x4318C4`).
+pub const GRAVITY_SCALER_ACTION: u32 = gravity_scaler::VTABLE;
+/// The type id the dynamic prop owner's vtable slot `+0xE0` answers (`0x6D5640`: `xor eax, eax; ret` in
+/// the flying-winch capture; the unpacked image holds SecuROM stub bytes there).
+pub const DYNAMIC_PROP_TYPE: i32 = 0;
+
+/// Why a [`ClassRecord`] slot of [`CLASS_RECORDS`] is unset.
+const NOT_IN_THE_CAPTURES: &str = "the captures do not establish";
+
+/// One owner class's arguments to body construction: the 8-dword layer record CreatePhysics passes at
+/// `[ebp+0xC]` (REQ `+0x00`..`+0x1F`) and the quality at `[ebp+0x10]`. `None` is a slot or a quality
+/// that is not known ([`Self::unset`] says why); construction reading one is an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassRecord {
+    pub owner_vtable: u32,
+    pub name: &'static str,
+    pub layer_record: [Option<i32>; 8],
+    /// What an unset slot of [`Self::layer_record`] is, for the refusal that names it.
+    pub unset: &'static str,
+    pub quality: Option<i32>,
+    /// What the owner vtable's slot `+0xA4` answers, read from the image: `0x772570`
+    /// (`mov al, 1; ret`) or `0x4F2900` (`xor al, al; ret`). `0x431080(owner)` asks it (the slot load
+    /// is a SecuROM split at `0x431088` whose stolen instruction `mov edx, [eax+0xA4]` is at
+    /// `0x585FEB`) and, on a yes, gives every link of the owner that has a body a buoyancy action
+    /// ([`BUOYANCY_ACTION`]: `0x43112A` calls its constructor), which it adds to the world when the
+    /// body is in it (`0x431188`).
+    pub attaches_buoyancy: bool,
+}
+
+/// The owner classes' layer records and qualities. They are **reconstructed from the two captures**
+/// (`body_construction.md` §2.2, LAYERTAB of `v2_*.txt`): every captured (class, slot) pair the layer
+/// selector read maps to one layer, and the quality is the captured bodies' `+0x2A` before the
+/// rigid-body ctor's fixed rule. **The code that supplies them (the callers of CreatePhysics' second-
+/// vtable slot) is not determined** (§7 item 1). The exceptions the captures show are left out as
+/// unset: statics' `+0x08` is 3 with 3 bodies at 1, kept as 3; dynamic props' `+0x08` is 18 or 13 by
+/// template, unset; the rope's quality 4 comes from a setter that is not determined, unset.
+///
+/// The dynamic prop's row is not from the captures: its build slot `0x43CCD0` is read
+/// ([`prop_record`]), and the row here is the first of its two layer records.
+pub const CLASS_RECORDS: [ClassRecord; 7] = [
+    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: [Some(29), None, Some(8), None, Some(28), None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: false },
+    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: [Some(4), Some(7), Some(3), None, Some(2), Some(5), Some(19), None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false },
+    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: PROP_RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true },
+    ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true },
+    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true },
+    ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false },
+    ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false },
+];
+
+/// Why a slot of a [`PROP_LAYER_RECORDS`] record is unset.
+const PROP_RECORD_MINUS_ONE: &str = "FUN_00417A10 sets to -1 (what construction does with a layer of -1 is not read)";
+
+/// The two layer records the dynamic prop's build slot `0x43CCD0` passes CreatePhysics: the record
+/// `FUN_00417A10` writes for index 1 (`0x417A3E`: 14, 17, 13, 16, 12, 15, 19, −1) and, when the owner's
+/// `+0x132` is set (`0x43CD87`), for index 2 (`0x417A76`: 14, 17, 18 and five −1). The function's jump
+/// table `0x417B08` sends indices 1 and 2 through SecuROM gadgets (`0x5889F7`, `0x5889E6`) that
+/// resolve to those two blocks with the values both captures hold. A slot of −1 is `None`.
+pub const PROP_LAYER_RECORDS: [[Option<i32>; 8]; 2] =
+    [[Some(14), Some(17), Some(13), Some(16), Some(12), Some(15), Some(19), None], [Some(14), Some(17), Some(18), None, None, None, None, None]];
+
+/// The quality the dynamic prop's build slot passes CreatePhysics (`push 0x3` at `0x43CDE3`).
+const PROP_QUALITY: i32 = 3;
+/// `f32 [0xBEB690]`: 56.0, which the dynamic prop's build slot writes, as an `hkUFloat8`
+/// (`FUN_0043D080`), to the motion's maxLinearVelocity (`body + 0x18C`) of every link body
+/// (`0x43CE2F`–`0x43CE48`).
+const PROP_MAX_LINEAR_VELOCITY: f32 = 56.0;
+
+/// The class record of a dynamic prop whose `_PropPhysics` row is `row`: the record of
+/// [`CLASS_RECORDS`] with the layer record its build slot `0x43CCD0` picks by the owner's `+0x132`,
+/// which the common owner setup takes from `FUN_00405F50` (`0x431804`). With `[0xD2E804]` = 1 and
+/// `u8 [0xDFBD75]` = 0, as in the image and in both captures, that function answers by the row alone
+/// (`0x405F7E`–`0x405FC4`): 0 for a `Mass` of 0, 0 for `HasRealPhysics` = 1, and 1 otherwise.
+pub fn prop_record(row: &mercs2_formats::physics_components::PropPhysics) -> Result<ClassRecord, String> {
+    let second = row.mass != 0.0 && row.has_real_physics != 1;
+    Ok(ClassRecord { layer_record: PROP_LAYER_RECORDS[usize::from(second)], quality: Some(PROP_QUALITY), ..*class_record(DYNAMIC_PROP_OWNER)? })
+}
+
+/// The class record of the owner class whose vtable is `owner_vtable`; a class the table does not
+/// cover is an error naming it.
+pub fn class_record(owner_vtable: u32) -> Result<&'static ClassRecord, String> {
+    CLASS_RECORDS.iter().find(|r| r.owner_vtable == owner_vtable).ok_or_else(|| format!("owner class vtable 0x{owner_vtable:08X} has no layer record in CLASS_RECORDS"))
+}
+
+/// The class's quality; one the table leaves unset is an error naming the class.
+fn quality(record: &ClassRecord) -> Result<i32, String> {
+    record.quality.ok_or_else(|| format!("owner class {} (vtable 0x{:08X}) has no quality in CLASS_RECORDS", record.name, record.owner_vtable))
+}
+
+/// `[0x2460574]`: 30 in both captures (0 in the image file, so written at run time by code not read),
+/// the layer the selector gives a non-mesh shape whose flags have `0x40`.
+pub const LAYER_GLOBAL: i32 = 30;
+
+/// `WpMeshShape16` getCollisionFilterInfo (container slot 4, `0x811D30`): 0 for every triangle key.
+const TRIANGLE_COLLISION_FILTER_INFO: u32 = 0;
+
+/// The world's pair filter: the captured layer table ([`OPENING_LEVEL_LAYER_TABLE`]).
+pub fn opening_level_filter() -> GroupFilter {
+    GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }
+}
+
+/// A model's physics as the streamer keeps it: its `PHY2` records and shapes, and its intact node-enable
+/// table.
+pub struct UnitModel {
+    pub physics: ModelPhysics,
+    /// The model's activation node-enable table (`mercs2_formats::render_node::activation_enable`, the
+    /// table the render-node sphere is posed with): the machine's `InitState` targets when it has a
+    /// state machine, else every HIER node enabled.
+    pub intact: Vec<bool>,
+}
+
+impl UnitModel {
+    /// The physics of the model container `container` (`PHY2`, `HIER`, the `SWIT` machine); `None` for
+    /// a container without a `PHY2`.
+    pub fn from_container(container: &[u8]) -> Result<Option<UnitModel>, String> {
+        let Some(body) = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2") else { return Ok(None) };
+        let physics = ModelPhysics::from_phy2(&body)?;
+        let intact = mercs2_formats::render_node::activation_enable(container)?;
+        Ok(Some(UnitModel { physics, intact }))
+    }
+
+    /// The node-enable bitset CreatePhysics copies from `[[owner+0xB0]+0x30]` (`0x430F8D`–`0x430FB7`:
+    /// `+0x10` the bit count, `+0x14` the words) for an instance whose node-enable table is `table`
+    /// (the instance's `Destructible::node_enable` when it has one, else [`Self::intact`]): bit K set
+    /// when HIER node K is enabled, and set for every K past the table. The opening boat's is
+    /// 0xFFFFFC1F, 0xFFFFFF87 and then all ones over its 0x400 bits (`0x1EBC0000` in
+    /// `20261103_new-game-first-mission-start`): its break-piece nodes clear, the bits past its HIER
+    /// set. The words cover the table and every node index of the `PHY2` records.
+    pub fn enable_bits(&self, table: &[bool]) -> EnableBits {
+        let top = self.physics.records.nodes.iter().map(|n| usize::try_from(n.hier_index).map_or(0, |k| k + 1)).max().unwrap_or(0);
+        let bits = table.len().max(top);
+        let words = (0..bits.div_ceil(32))
+            .map(|w| (0..32).fold(0u32, |acc, b| if table.get(32 * w + b).copied().unwrap_or(true) { acc | 1 << b } else { acc }))
+            .collect();
+        EnableBits { words }
+    }
+}
+
+/// The D3DX matrix of an entity at `pos` turned by the unit quaternion `quat` (x, y, z, w): its rotation
+/// rows and the translation in row 3.
+pub fn entity_matrix(pos: [f32; 3], quat: [f32; 4]) -> Matrix {
+    let mut m = d3dx_matrix_rotation_quaternion(quat);
+    m[12..15].copy_from_slice(&pos);
+    m
+}
+
+/// CreatePhysics' arguments for an owner of class `record`: the entity matrix (CreatePhysics multiplies
+/// `FUN_004017A0()` into it; that factor is taken as the identity, INFERRED), no extra shape (whether any
+/// class passes one is not determined, §7 item 10), subsystem bits 0, no merge (`owner+0x15` and the
+/// owner vtable `+0x104` value are 0 on every captured owner), no quality promotion (`[0x117502A]` is
+/// 0 in both captures) and the stabilized flag 0 (CreatePhysics' `push 0` at `0x430FE1`).
+fn build_args(record: &ClassRecord, matrix: Matrix, enable: EnableBits) -> Result<BuildArgs, String> {
+    Ok(BuildArgs {
+        matrix,
+        layer_record: record.layer_record,
+        quality: quality(record)?,
+        extra_shape: None,
+        subsystem_bits: 0,
+        owner_merges: false,
+        enable,
+        quality_promotion: false,
+        layer_global: LAYER_GLOBAL,
+        stabilized: false,
+    })
+}
+
+/// What a unit's model gives the Havok world.
+pub enum FixedUnit {
+    /// Its fixed bodies (a body without a shape has no collidable and is not among them) and the
+    /// instance's system-group slots.
+    Bodies { bodies: Vec<WorldBody>, groups: [u16; GROUP_SLOTS] },
+    /// The port cannot build or collide its bodies yet ([`interim_unsupported`]): the reason.
+    Interim(String),
+}
+
+/// The fixed bodies of one awake instance of `model` whose owner is of class `owner_vtable`, at
+/// `matrix`, with the node-enable bitset `enable`: [`build_bodies`] with the class's layer record and
+/// quality, the instance's 17 system-group slots `groups` (`FUN_0041AF50`), each body with a shape in
+/// the world's form ([`BuiltBody::into_world_body`]). A model
+/// [`interim_unsupported`] refuses before the build, or whose built bodies hold an `hkpTransformShape`
+/// ([`interim_transform_shape`]), is not in the world. A fixed body's pairs with the boats are the
+/// boats' to answer for ([`interim_unsupported_boat`]).
+pub fn fixed_unit(model: &UnitModel, owner_vtable: u32, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<FixedUnit, String> {
+    let record = class_record(owner_vtable)?;
+    if let Some(reason) = interim_unsupported(&model.physics, record, &enable)? {
+        return Ok(FixedUnit::Interim(reason));
+    }
+    let (built, slots) = build_bodies(&model.physics, &build_args(record, matrix, enable)?, groups)?;
+    if let Some(reason) = interim_transform_shape(&built) {
+        return Ok(FixedUnit::Interim(reason));
+    }
+    let mut out = Vec::new();
+    for b in built {
+        out.extend(b.into_world_body()?);
+    }
+    Ok(FixedUnit::Bodies { bodies: out, groups: slots })
+}
+
+/// The owner vtable each physics component's Activate builds
+/// ([spec §3.8](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md)),
+/// by the component's data class (`mercs2_formats::physics_components::OWNER_COMPONENTS`).
+pub const COMPONENT_OWNERS: [(&str, u32); 12] = [
+    ("_PropPhysics", DYNAMIC_PROP_OWNER),
+    ("_BuildingPhysics", STATIC_OWNER),
+    ("_DebrisPhysics", 0x00BA_95E8),
+    ("_BoatPhysics", BOAT_OWNER),
+    ("_CarPhysicsV2", 0x00BA_94A0),
+    ("_TankPhysics", 0x00BA_9F68),
+    ("_HelicopterPhysics", 0x00BA_9720),
+    ("_JetPhysics", 0x00BA_9880),
+    ("_HumanPhysics", 0x00BA_8D90),
+    ("Winch", 0x00BA_A1D8),
+    ("TerrainObject", TERRAIN_OWNER),
+    ("LowResTerrainObject", 0x00BA_99B8),
+];
+
+/// The owner a streamed prop entity gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlacedOwner {
+    /// The static owner's fixed bodies ([`fixed_unit`] with [`STATIC_OWNER`]).
+    Static,
+    /// The dynamic prop's owner ([`prop_unit`]).
+    Prop,
+    /// No bodies in the world: the reason.
+    Out(String),
+}
+
+/// The owner of a streamed prop entity from its physics components (`physics`, the entity's own and
+/// its template's): `_PropPhysics` gives the dynamic prop's owner and `_BuildingPhysics` the static
+/// one. An entity with another physics component, whose owner class the streamer does not build, or
+/// with several, stays out of the world. An entity with none is given the static owner: that a
+/// placed entity without a physics component has one is INFERRED from the captures, where every such
+/// fixed owner is one.
+pub fn placed_owner(physics: &crate::worldutil::EntityPhysics) -> PlacedOwner {
+    match physics.owner_classes().as_slice() {
+        [] | ["_BuildingPhysics"] => PlacedOwner::Static,
+        ["_PropPhysics"] => PlacedOwner::Prop,
+        [class] => {
+            let vtable = COMPONENT_OWNERS.iter().find(|(c, _)| c == class).map_or(0, |(_, v)| *v);
+            PlacedOwner::Out(format!("its physics component {class} builds the owner class 0x{vtable:08X}, which the streamer does not build"))
+        }
+        many => PlacedOwner::Out(format!("it carries the physics components {many:?}: which component's Activate builds its owner is not read")),
+    }
+}
+
+/// The bodies of one dynamic prop's owner, built: what [`HavokGame::insert_owner`] takes.
+pub struct UnitBuild {
+    /// The bodies with a shape, in the order body construction built them.
+    pub bodies: Vec<WorldBody>,
+    /// The instance's system-group slots.
+    pub groups: [u16; GROUP_SLOTS],
+    /// Each body's buoyancy action, in the bodies' order.
+    pub buoyancy: Vec<BuoyancyAction>,
+    /// Each body's gravity scaler, in the bodies' order: `None` for an entity without a
+    /// `PhysicsPropertyGravityScaler` row and for a body the attach loop skips.
+    pub gravity: Vec<Option<GravityScalerAction>>,
+    /// The owner as the actions read it through their bodies' links.
+    pub owner: BuoyancyOwner,
+    /// The links' `+0x5A`.
+    pub wake_on_add: bool,
+}
+
+/// What a dynamic prop's model gives the Havok world.
+pub enum PropUnit {
+    Built(UnitBuild),
+    /// The port cannot build or collide its bodies yet: the reason.
+    Interim(String),
+}
+
+/// The bodies of one awake entity `guid` whose owner is the dynamic prop's (vtable `0xBA9C28`, built by
+/// the `PropPhysics` component's Activate `0x669AF0`), an instance of `model` at `matrix` with the
+/// node-enable bitset `enable`, from the entity's physics rows `physics`:
+///
+/// - the owner's constructor `0x43CBE0`: its `+0x144` is the `_PropPhysics` row's `Mass`;
+/// - the build slot `0x43CCD0`: CreatePhysics ([`create_physics`]) with the layer record of
+///   [`prop_record`], quality 3 and that mass (a negative mass leaves the model's own; a mass of 0 on
+///   a body that moves calls `FUN_0041D490`, which is `hkpRigidBody::setMotionType(7)` `0x8D50D0`
+///   and is not ported: refused); then every link body's maxLinearVelocity is the `hkUFloat8` of 56.0
+///   (`0x43CE2F`);
+/// - `0x431080`: a buoyancy action on every link body, constructed and initialised with the entity's
+///   guid, the body's mass and inertia as CreatePhysics left them, and the entity's `Buoyancy` row
+///   ([`BuoyancyAction::init`]);
+/// - the common owner setup `0x431760`: the links' `+0x5A` is set when the entity's
+///   `PhysicsDefaultActivator` byte is not 0 (`0x43184E`–`0x4318AF`; its other source, bit 3 of the
+///   guid's row in the container `0xDF9C10`, is not read and taken as clear, as on every prop link
+///   of the two captures); an entity with a `PhysicsPropertyGravityScaler` row gets a gravity scaler
+///   of that scale on every link whose body is neither fixed nor keyframed (`0x4318C4`–`0x431A37`,
+///   [`GravityScalerAction`]), after the buoyancy action on the link's list.
+///
+/// The interim refusals of [`interim_unsupported`] and [`interim_transform_shape`] apply, and two of
+/// its own: a unit with more than one body that moves (which of them places the unit's entity is not
+/// read), and a body that could meet another in a pair whose agent is not ported
+/// ([`interim_unsupported_prop`]).
+pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<PropUnit, String> {
+    let row = physics.prop.ok_or_else(|| format!("entity 0x{guid:08X} is built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)"))?;
+    let record = prop_record(&row)?;
+    if let Some(reason) = interim_unsupported(&model.physics, &record, &enable)? {
+        return Ok(PropUnit::Interim(reason));
+    }
+    let nodes = &model.physics.records.nodes;
+    let mut first = None;
+    for root in model.physics.records.roots() {
+        if enable.test(nodes, root)? {
+            first = Some(root);
+            break;
+        }
+    }
+    if let Some(root) = first {
+        let mass = model.physics.records.masses[nodes[root].mass.expect("a root carries a mass record")].mass;
+        if row.mass == 0.0 && mass > 0.0 {
+            return Ok(PropUnit::Interim(format!("node {root}: the _PropPhysics Mass is 0 on a body that moves, for which CreatePhysics calls FUN_0041D490 (hkpRigidBody::setMotionType(7), 0x8D50D0), which is not ported")));
+        }
+    }
+    let (mut built, slots) = create_physics(&model.physics, &build_args(&record, matrix, enable)?, groups, row.mass)?;
+    if let Some(reason) = interim_transform_shape(&built) {
+        return Ok(PropUnit::Interim(reason));
+    }
+    let moving = built.iter().filter(|b| !b.body.is_fixed()).count();
+    if moving > 1 {
+        return Ok(PropUnit::Interim(format!("the model builds {moving} bodies that move: which of them places the unit's entity is not read")));
+    }
+    let mut bodies = Vec::new();
+    for b in &mut built {
+        b.body.motion.max_linear_velocity = mercs2_physics::hkp::ufloat8::encode(PROP_MAX_LINEAR_VELOCITY);
+    }
+    for b in built {
+        bodies.extend(b.into_world_body()?);
+    }
+    for b in &bodies {
+        if let Some(why) = interim_unsupported_prop(b).first() {
+            return Ok(PropUnit::Interim(format!("a body could meet another in a pair the port does not collide: {why}")));
+        }
+    }
+    let component = physics.buoyancy.map(|b| b.floats());
+    let buoyancy = bodies
+        .iter()
+        .map(|b| {
+            let mut a = BuoyancyAction::new();
+            a.init(guid, Some(&b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(DYNAMIC_PROP_TYPE));
+            a
+        })
+        .collect();
+    let gravity = bodies.iter().map(|b| physics.gravity_scale.filter(|_| gravity_scaler::attaches_to(b.body.motion.motion_type)).map(GravityScalerAction::new)).collect();
+    let owner = BuoyancyOwner { guid, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
+    Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
+}
+
+/// The convex shape types the per-root build path (`FUN_00418000`) gives the shipped `PHY2` records
+/// (`pair_order_and_broadphase.md` §6.1, the census of every chunk of `vz.wad`): bare
+/// `hkpConvexVerticesShape` and `hkpBoxShape`, and the `hkpConvexTranslateShape` /
+/// `hkpConvexTransformShape` `FUN_00417C60` wraps boxes, capsules and spheres in. No capsule or sphere
+/// is bare there. The retail census `every_placed_model_builds_or_is_refused_by_the_interim_check`
+/// checks every built fixed body's kinds against [`world_fixed_sides`].
+const FIXED_CONVEX_TYPES: [u8; 4] = [SHAPE_CONVEX_VERTICES, SHAPE_BOX, SHAPE_CONVEX_TRANSLATE, SHAPE_CONVEX_TRANSFORM];
+
+/// The owner classes whose bodies the streamer puts in the world as fixed bodies ([`fixed_unit`]'s
+/// callers: placed props and c3 cells as static owners, terrain tiles as terrain owners).
+const FIXED_OWNERS: [u32; 2] = [STATIC_OWNER, TERRAIN_OWNER];
+
+/// What a fixed body of the world can bring to a pair with a boat, from the world's rules: for each
+/// fixed owner class, every layer its record sets, the global layer ([`LAYER_GLOBAL`]) and the disabled
+/// layer ([`DISABLED_LAYER`]), less layer 19 (refused, [`interim_unsupported`]); on each, any convex
+/// shape construction builds ([`FIXED_CONVEX_TYPES`]) as a bare root or as a list child, and a MOPP as
+/// a list child; a list root on any of them or on layer 0 (the body layer of children that disagree,
+/// `FUN_0041ACD0`) with any one child kind of its class (each child pair is dispatched on its own).
+fn world_fixed_sides() -> Vec<Side> {
+    let mut sides = Vec::new();
+    for owner in FIXED_OWNERS {
+        record_sides(&class_record(owner).unwrap_or_else(|e| panic!("{e}")).layer_record, &mut sides);
+    }
+    sides
+}
+
+/// What a body that moves can bring to a pair with another body of the world, by the same rules as
+/// [`world_fixed_sides`]: the sides of the dynamic prop's two layer records ([`PROP_LAYER_RECORDS`])
+/// and of the boat's.
+fn world_moving_sides() -> Vec<Side> {
+    let mut sides = Vec::new();
+    for record in PROP_LAYER_RECORDS.iter().chain([&class_record(BOAT_OWNER).unwrap_or_else(|e| panic!("{e}")).layer_record]) {
+        record_sides(record, &mut sides);
+    }
+    sides
+}
+
+/// The sides of one layer record ([`world_fixed_sides`]), appended to `sides`.
+fn record_sides(layer_record: &[Option<i32>; 8], sides: &mut Vec<Side>) {
+    let mut layers: BTreeSet<u32> = layer_record.iter().flatten().map(|&l| l as u32).collect();
+    layers.insert(LAYER_GLOBAL as u32);
+    layers.insert(DISABLED_LAYER);
+    layers.remove(&ATTACHMENT_LAYER);
+    let kinds: Vec<u8> = FIXED_CONVEX_TYPES.iter().copied().chain([SHAPE_MOPP]).collect();
+    let children: Vec<(u8, u32)> = layers.iter().flat_map(|&l| kinds.iter().map(move |&t| (t, l))).collect();
+    for &l in &layers {
+        for t in FIXED_CONVEX_TYPES {
+            sides.push(Side { ty: t, info: l, children: Vec::new() });
+        }
+    }
+    for l in std::iter::once(0).chain(layers.iter().copied()) {
+        for &c in &children {
+            sides.push(Side { ty: SHAPE_LIST, info: l, children: vec![c] });
+        }
+    }
+}
+
+/// **INTERIM, with [`interim_unsupported`].** Whether the port can collide the boat body `c`
+/// against the world's fixed bodies ([`world_fixed_sides`]), decided from the boat's shapes and filter
+/// infos with the dispatcher's agent3 table (`mercs2_physics::hkp::dispatch`) and the filter: every
+/// unported pair it could meet, or none.
+///
+/// A pair is tested in either order the broadphase may report it: at the top level the filter's
+/// collidable test on the body infos (`0x6AF0B0`) and the dispatch of `FUN_00909000` with its flip,
+/// where the bridge #1 (`0x8D20E0`) and every type but #8, #9 and #10 are refused (`FUN_009090C0`'s
+/// create); under #9 each child pair the child filter admits (`FUN_006AF0D0`), under #8 each list
+/// child against the convex root (`FUN_006AF110` on the root's info); a child agent #10 is ported, #3
+/// and #2 (convex vs MOPP) descend to the triangles (their filter: info 0 against the convex's,
+/// `0x811D30`) where #10 is ported and the capsule-triangle agent #14/#13 (`0x907720`) is not; MOPP vs
+/// MOPP (#9 under #9, the tree branch of `FUN_00927710`) descends to the pairs of the two meshes'
+/// triangles ([`nested`]); box vs box (#12, `0x902C40`), the bridge #1 and a flipped TIM entry
+/// (command 5, `0x90D570`, `0x90C812`) are refused. The narrowphase's own hard errors stay behind this
+/// for any pair it misses.
+pub fn interim_unsupported_boat(c: &WorldBody) -> Vec<String> {
+    unported_pairs(c, &world_fixed_sides())
+}
+
+/// **INTERIM, with [`interim_unsupported`].** Whether the port can collide a dynamic prop's body `c`
+/// with what it can meet: every unported pair, or none, by [`interim_unsupported_boat`]'s walk. A
+/// body that moves is tested against the world's fixed bodies ([`world_fixed_sides`]) and against
+/// the bodies that move ([`world_moving_sides`]: other props and the boats); a prop's fixed body
+/// against the bodies that move only.
+pub fn interim_unsupported_prop(c: &WorldBody) -> Vec<String> {
+    let mut against = world_moving_sides();
+    if !c.body.is_fixed() {
+        against.extend(world_fixed_sides());
+    }
+    unported_pairs(c, &against)
+}
+
+/// The body `c` as a [`Side`].
+fn side_of(c: &WorldBody) -> Side {
+    let children = match &c.shape {
+        RootShape::List(l) => l.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info)).collect(),
+        RootShape::Convex(_) => Vec::new(),
+    };
+    Side { ty: c.shape.shape_type(), info: c.collision_filter_info, children }
+}
+
+/// Every pair of the body `c` with a side of `against`, in either order, that [`walk_top`] refuses.
+fn unported_pairs(c: &WorldBody, against: &[Side]) -> Vec<String> {
+    let filter = opening_level_filter();
+    let body = side_of(c);
+    let mut out = BTreeSet::new();
+    for other in against {
+        for (a, b) in [(other, &body), (&body, other)] {
+            if let Err(why) = walk_top(a, b, &filter) {
+                out.insert(why);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// **INTERIM, with [`interim_unsupported`].** An `hkpTransformShape` (type 28) anywhere in a built body:
+/// only the merged-model path `FUN_00417DD0` (owner `+0x15` set) builds one around a MOPP, and its
+/// agent2 agents (#25/#26 through the bridge `0x8D20E0`) are not ported.
+pub fn interim_transform_shape(built: &[BuiltBody]) -> Option<String> {
+    built.iter().find(|b| b.shape.as_ref().is_some_and(contains_transform_shape)).map(|b| {
+        format!("node {}: an hkpTransformShape (type {SHAPE_TRANSFORM}): only the merged-model path FUN_00417DD0 builds one, and its agent2 agents (#25/#26 through the bridge 0x8D20E0) are not ported", b.node)
+    })
+}
+
+/// **INTERIM, deleted when the remaining agents and shapes are ported.** Whether the port can build the
+/// fixed bodies an instance of `model` gets under `record` and `enable`, decided from the model's
+/// records before the build: the reason it cannot, or `None`. In each enabled root's body (the root's
+/// own shape and those of its subtree down to the next node with a mass record, as `FUN_00418000`
+/// gathers them):
+///
+/// - a root whose mass record's mass is above 0 is a dynamic body. Under a class the streamer gives
+///   fixed bodies ([`FIXED_OWNERS`]) it is refused: the static class's build slot `0x435E30` and the
+///   terrain class's `0x441EB0` are not read, so what they do for a body that moves is not known (the
+///   flying-winch capture holds one static owner with two moving bodies, guid `0x000B3882`). The
+///   dynamic prop class ([`prop_unit`]) takes it;
+/// - a shape whose layer the selector takes from a slot of the class's layer record that the captures
+///   do not establish (left unset in [`CLASS_RECORDS`]);
+/// - a shape on layer 19: the attachment `0x41B670` (SecuROM-moved) is not ported (body construction
+///   refuses it).
+///
+/// The built bodies then go through [`interim_transform_shape`]. The pairs whose agents are not ported
+/// are kept out on the boats' side: [`boat`] refuses a boat whose body could meet a fixed body of the
+/// world in one ([`interim_unsupported_boat`]).
+pub fn interim_unsupported(model: &ModelPhysics, record: &ClassRecord, enable: &EnableBits) -> Result<Option<String>, String> {
+    let nodes = &model.records.nodes;
+    for root in model.records.roots() {
+        let k = nodes[root].hier_index;
+        let word = usize::try_from(k >> 5).ok().and_then(|w| enable.words.get(w)).ok_or_else(|| format!("node {root}: HIER index {k} outside the enable bitset"))?;
+        if word & (1 << (k & 31)) == 0 {
+            continue;
+        }
+        let mass = model.records.masses[nodes[root].mass.expect("a root carries a mass record")].mass;
+        if mass > 0.0 && FIXED_OWNERS.contains(&record.owner_vtable) {
+            return Ok(Some(format!(
+                "node {root} (0x{:08X}, mass {mass}): a dynamic body under the {} class (vtable 0x{:08X}), whose build slot (owner vtable +0x120) is not read for a body that moves; a c3 block's own instance of a model is no entity and has no physics component to give it another class",
+                nodes[root].hash, record.name, record.owner_vtable
+            )));
+        }
+        let mut shapes = Vec::new();
+        gather(model, root, true, &mut shapes);
+        for n in shapes {
+            let unset = |off: usize| record.layer_record[off / 4].is_none();
+            let read = match selector(model, n)? {
+                Selected::Slot { offset, .. } => Some(offset),
+                Selected::Zero | Selected::Global | Selected::Disabled => None,
+            };
+            if let Some(off) = [Some(0x08), read].into_iter().flatten().find(|&off| unset(off)) {
+                return Ok(Some(format!("node {n}: the layer selector reads the {} class's layer record slot +0x{off:02X}, which {}", record.name, record.unset)));
+            }
+            if node_layer(model, &record.layer_record, LAYER_GLOBAL, n)? as u32 == ATTACHMENT_LAYER {
+                return Ok(Some(format!("node {n}: layer {ATTACHMENT_LAYER} takes the attachment 0x41B670 (SecuROM-moved), which is not ported")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `shape` is or holds an `hkpTransformShape`.
+fn contains_transform_shape(shape: &BodyShape) -> bool {
+    match shape {
+        BodyShape::Transform { .. } => true,
+        BodyShape::List(l) => l.children.iter().any(|c| contains_transform_shape(&c.shape)),
+        BodyShape::Convex(_) | BodyShape::Mopp(_) => false,
+    }
+}
+
+/// One body of a pair as the dispatch sees it: its root's shape type and filter info, and a list's
+/// children (shape type, filter info).
+struct Side {
+    ty: u8,
+    info: u32,
+    children: Vec<(u8, u32)>,
+}
+
+/// The agent3 type `t` named for a refusal: its create and process, and what the spec names it.
+fn unported(t: u8) -> String {
+    let r = agent3_record(t);
+    let what = match t {
+        AGENT_BRIDGE => "the bridge to the agent2 table",
+        12 => "box vs box",
+        13 | 14 => "capsule vs triangle",
+        _ => "an agent",
+    };
+    format!("agent3 #{t} ({what}; create 0x{:06X}, process 0x{:06X}), which is not ported", r.create, r.process)
+}
+
+/// The top level of a pair (a, b) in the broadphase's order (see [`interim_unsupported_boat`]).
+fn walk_top(a: &Side, b: &Side, filter: &GroupFilter) -> Result<(), String> {
+    if !filter.is_collision_enabled(b.info, a.info) {
+        return Ok(());
+    }
+    let t = agent3_type(a.ty, b.ty);
+    if t == AGENT_BRIDGE {
+        return Err(format!("shape types ({}, {}) dispatch to {}", a.ty, b.ty, unported(t)));
+    }
+    let flip = agent3_record(t).flip == FLIP;
+    let (a, b, t) = if flip { (b, a, agent3_type(b.ty, a.ty)) } else { (a, b, t) };
+    match t {
+        AGENT_LIST_LIST => {
+            for &ca in &a.children {
+                for &cb in &b.children {
+                    if filter.is_collision_enabled(cb.1, ca.1) {
+                        walk_child(ca, cb, filter)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        AGENT_SHAPE_LIST => {
+            for &cb in &b.children {
+                if filter.is_collision_enabled(cb.1, a.info) {
+                    walk_child((a.ty, a.info), cb, filter)?;
+                }
+            }
+            Ok(())
+        }
+        AGENT_CONVEX => Ok(()),
+        _ => Err(format!("shape types ({}, {}) dispatch at the top level to {}", a.ty, b.ty, unported(t))),
+    }
+}
+
+/// A child pair (a, b), each (shape type, the filter info of its cdBody), as `FUN_0090CF30` or
+/// `FUN_0090C290` creates it.
+fn walk_child(a: (u8, u32), b: (u8, u32), filter: &GroupFilter) -> Result<(), String> {
+    let t = agent3_type(a.0, b.0);
+    let r = agent3_record(t);
+    let (la, lb) = (a.1 & 31, b.1 & 31);
+    if r.flip == FLIP && r.sep_normal != 0 {
+        return Err(format!("child shape types ({}, {}) on layers ({la}, {lb}) dispatch to agent3 #{t}, a flipped TIM entry (command 5, 0x90D570 / 0x90C812), which is not ported", a.0, b.0));
+    }
+    match t {
+        AGENT_CONVEX => Ok(()),
+        AGENT_BV_TREE => triangles(a, filter),
+        AGENT_BV_TREE_FLIPPED => triangles(b, filter),
+        AGENT_LIST_LIST => nested(a, b, filter),
+        _ => Err(format!("child shape types ({}, {}) on layers ({la}, {lb}) dispatch to {}", a.0, b.0, unported(t))),
+    }
+}
+
+/// A child pair (a, b) that dispatches to agent3 #9 again (`FUN_00927710` on the two child cdBodies:
+/// the narrowphase's nested list-vs-list entry, whose tree branch queries one side and enumerates the
+/// other): the pairs of the two sides' container children. The narrowphase has the container of a
+/// MOPP, its `WpMeshShape16`'s: triangles, each of filter info 0 (`0x811D30`); a side of another shape
+/// type is refused. A triangle pair the child filter admits (`FUN_006AF0D0`) is dispatched as any
+/// child pair.
+fn nested(a: (u8, u32), b: (u8, u32), filter: &GroupFilter) -> Result<(), String> {
+    let (ta, tb) = (a.0, b.0);
+    let child = |s: (u8, u32)| -> Result<(u8, u32), String> {
+        match s.0 {
+            SHAPE_MOPP => Ok((SHAPE_TRIANGLE, TRIANGLE_COLLISION_FILTER_INFO)),
+            t => Err(format!("child shape types ({ta}, {tb}) on layers ({}, {}) dispatch to agent3 #{AGENT_LIST_LIST} (process 0x{:06X}) with a side of shape type {t}, whose container the port does not have", a.1 & 31, b.1 & 31, agent3_record(AGENT_LIST_LIST).process)),
+        }
+    };
+    let (ca, cb) = (child(a)?, child(b)?);
+    if !filter.is_collision_enabled(cb.1, ca.1) {
+        return Ok(());
+    }
+    walk_child(ca, cb, filter)
+}
+
+/// A convex (shape type, its cdBody's filter info) against a MOPP's triangles: the 1n filter (the
+/// triangle's info 0 against the convex's) and the agent of (convex, triangle).
+fn triangles(c: (u8, u32), filter: &GroupFilter) -> Result<(), String> {
+    if !filter.is_collision_enabled(TRIANGLE_COLLISION_FILTER_INFO, c.1) {
+        return Ok(());
+    }
+    let t = agent3_type(c.0, SHAPE_TRIANGLE);
+    let r = agent3_record(t);
+    let l = c.1 & 31;
+    if r.flip == FLIP && r.sep_normal != 0 {
+        return Err(format!("shape types ({}, {SHAPE_TRIANGLE}) under a MOPP, the convex on layer {l}, dispatch to agent3 #{t}, a flipped TIM entry (command 5, 0x90C812), which is not ported", c.0));
+    }
+    match t {
+        AGENT_CONVEX => Ok(()),
+        _ => Err(format!("shape types ({}, {SHAPE_TRIANGLE}) under a MOPP, the convex on layer {l}, dispatch to {}", c.0, unported(t))),
+    }
+}
+
+/// The nodes whose shapes `FUN_00418000` gathers for node `n`: a non-top node with a mass record gives
+/// none; the children first (first-child, next-sibling), then the node's own shape record whose pass
+/// bit is 0.
+fn gather(model: &ModelPhysics, n: usize, top: bool, out: &mut Vec<usize>) {
+    let node = &model.records.nodes[n];
+    if !top && node.mass.is_some() {
+        return;
+    }
+    let mut c = node.first_child;
+    while let Some(i) = c {
+        gather(model, i, false, out);
+        c = model.records.nodes[i].next_sibling;
+    }
+    if let Some(s) = node.shape {
+        if model.records.shapes[s].pass_flags() & 1 == 0 {
+            out.push(n);
+        }
+    }
+}
+
+/// The boat of `physics` on `model` at `matrix`: CreatePhysics (`create_physics`) with the record's
+/// `Mass` (the owner's `+0x144`, 8000 in the capture as the Speed Boat record's is; that the owner takes
+/// it from the record is INFERRED), the boat class's layer record and quality, the node-enable bitset
+/// `enable` and the system groups `groups` (the slots it took are left in `slots`); then the hull setup
+/// ([`Boat::from_body`]). A boat model that builds other than one body is an error, and so is a body
+/// that could meet a fixed body of the world in a pair whose agent is not ported
+/// ([`interim_unsupported_boat`], the first such pair named).
+pub fn boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>) -> Result<(Boat, WorldBody), String> {
+    let (b, body) = build_boat(physics, model, matrix, enable, groups, slots)?;
+    if let Some(why) = interim_unsupported_boat(&body).first() {
+        return Err(format!("the boat's body could meet a fixed body of the world in a pair the port does not collide: {why}"));
+    }
+    Ok((b, body))
+}
+
+/// [`boat`] before its interim check: CreatePhysics and the hull setup.
+fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>) -> Result<(Boat, WorldBody), String> {
+    let record = class_record(BOAT_OWNER)?;
+    let (bodies, taken) = create_physics(&model.physics, &build_args(record, matrix, enable)?, groups, physics.mass)?;
+    *slots = Some(taken);
+    let n = bodies.len();
+    let [built]: [_; 1] = bodies.try_into().map_err(|_| format!("the boat's model builds {n} bodies"))?;
+    Boat::from_body(physics, built)
+}
+
+/// The 17 system-group slots of an instance: the ones it took before (the owner's copy, `owner+0x16`)
+/// or new ones from the world's counter (`[[0x117504C]+0x39C]`).
+pub fn groups<'a>(held: Option<[u16; GROUP_SLOTS]>, counter: &'a mut u16) -> SystemGroups<'a> {
+    match held {
+        Some(slots) => SystemGroups::Owner(slots),
+        None => SystemGroups::Allocate { counter },
+    }
+}
+
+// ───────────────────────────── the game's side of the world ─────────────────────────────
+
+/// The add queue's capacity: the enqueue flushes a queue that holds this many (`0x291203E`).
+pub const ADD_QUEUE_CAPACITY: usize = 0x40;
+/// The flush adds this many queued bodies or fewer one at a time, and more in one batch.
+pub const SINGLE_ADD_LIMIT: usize = 6;
+/// `f32 [0xB92B58]`: the squared linear or angular speed above which the link's entity-added
+/// callback wakes its body (`0x41C200`, `0x41C23A`).
+const WAKE_ON_ADD_SPEED_SQUARED: f32 = 0.1;
+
+/// The game's link on one body (0x68 bytes, constructor `0x41C530`), as far as the world's
+/// listeners and the owner's physics on and off read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The list at `+0x08`: the actions on the body, which the entity-added callback adds to the
+    /// world in the list's order.
+    pub actions: Vec<usize>,
+    /// `+0x5A`: the entity-added callback wakes the body whatever its velocity.
+    pub wake_on_add: bool,
+    /// `+0x64`: the owner's physics is on for the body, which waits in the add queue or is in the
+    /// world.
+    pub physics_on: bool,
+}
+
+/// Every link by its body's handle, and what its two callbacks need: the world's listener.
+///
+/// - **Entity added** (`0x41C190`, the link's `+4` vtable `0xBA8CC4` slot 1, called by
+///   `FUN_008F4930` at the end of both adds with the world locked): `FUN_008DAE30` for each action of
+///   the list (queued as operation 0x0A under the lock); then the wake `FUN_008DDA50` when `+0x5A` is
+///   set, or (vx·vx + vy·vy) + vz·vz of the body's linear velocity is above 0.1, or the same of its
+///   angular velocity is (SSE f32, `comiss`, ordered: a NaN does not wake). Its tail call of the
+///   owner's slot `+0xF8` (`0x4324A0` in all seven owner classes) latches `owner + 0x14` once every
+///   body of the owner is in the world and posts an event record (type `0xDF7688`, the owner's
+///   `+0x10`) through `0x649A80`, whose subscribers are not read: nothing is posted here.
+/// - **Entity removed** (`0x41C260`, slot 2): the owner's slot `+0xFC` (`0x6CF630`), which clears
+///   that latch.
+/// - **Deactivated** (`0x41C270`, the link's vtable `0xBA8CB4` slot 1, called by `FUN_008EAA90`
+///   after the island's sleep zeroed the velocities): `link + 0x58` = 0 and the link off the list at
+///   `[0x117504C] + 0x244`; then each action is asked its slot `+0x20` and a 0 wakes the body
+///   (`0x41C2C0`–`0x41C2CD`); then, when no other body of the owner is in an island marked active
+///   (`0x8DD630`), the owner leaves the list at `[0x117504C] + 0x38A8`. The answers are the ones
+///   [`step`] takes from the actions before the world's step; an action with no answer is a hard
+///   error.
+/// - **Activated** (`0x41C3A0`, slot 2): `link + 0x58` = 1, the link and its owner onto those two
+///   lists. No wake.
+///
+/// The two lists and `link + 0x58` have no reader among the functions read; they are not kept.
+#[derive(Default)]
+pub struct Links {
+    by_body: HashMap<usize, Link>,
+    /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`).
+    may_sleep: HashMap<usize, bool>,
+}
+
+impl Links {
+    /// The link on `body`.
+    pub fn get(&self, body: usize) -> Option<&Link> {
+        self.by_body.get(&body)
+    }
+
+    /// The link on `body`, which every body the game adds carries.
+    fn of(&self, body: usize, when: &str) -> &Link {
+        self.by_body.get(&body).unwrap_or_else(|| panic!("entity {body} was {when} without a game link (0x41C530): every body of the game's adds carries one"))
+    }
+}
+
+impl EntityListener for Links {
+    fn entity_added(&mut self, world: &mut HavokWorld, entity: usize) {
+        let link = self.of(entity, "added to the world");
+        let (actions, wake_on_add) = (link.actions.clone(), link.wake_on_add);
+        for action in actions {
+            world.add_action(action, self);
+        }
+        let squared = |v: Vec3| (v.x * v.x + v.y * v.y) + v.z * v.z;
+        let motion = world.motion(entity);
+        if wake_on_add || squared(motion.linear_velocity()) > WAKE_ON_ADD_SPEED_SQUARED || squared(motion.angular_velocity()) > WAKE_ON_ADD_SPEED_SQUARED {
+            world.activate(entity);
+        }
+    }
+
+    fn entity_removed(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+
+    fn entity_activated(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+
+    fn entity_deactivated(&mut self, world: &mut HavokWorld, entity: usize) {
+        for action in self.of(entity, "put to sleep").actions.clone() {
+            let may_sleep = *self.may_sleep.get(&action).unwrap_or_else(|| panic!("0x41C2C0: action {action} on entity {entity} has no answer to its slot +0x20 (may the body sleep)"));
+            if !may_sleep {
+                world.activate(entity);
+            }
+        }
+    }
+}
+
+/// One streamed unit's bodies in the world.
+struct Unit {
+    /// The bodies in the order body construction built them.
+    bodies: Vec<usize>,
+    /// The unit's one body that is not fixed, and that body's place in the unit's entity's frame
+    /// when it was built (translation, rotation): the entity follows the body rigidly.
+    follows: Option<(usize, Vec3, Quat)>,
+    /// A terrain owner's unit: its bodies are cells of [`HavokGame::cells`].
+    terrain: bool,
+}
+
+/// One buoyancy action of the world: the action, its body, and what the action reads and writes
+/// through its body's link.
+pub struct LinkedBuoyancy {
+    pub action: BuoyancyAction,
+    pub body: usize,
+    /// `link + 0x40`: the owner.
+    pub owner: BuoyancyOwner,
+    /// `f32 [link + 0x50]`: the body's submerged fraction, which the action writes every step.
+    pub submerged: f32,
+}
+
+/// What the buoyancy actions sent the game since the world began: the records of their two event
+/// queues, whose consumers are not read, so nothing follows from them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BuoyancyEvents {
+    /// The splash records handed to `FUN_004598F0`, counted, and the last of them.
+    pub splashes: u64,
+    pub last_splash: Option<SplashRecord>,
+    /// The sunk records handed to `FUN_00410DB0`, in order.
+    pub sunk: Vec<SunkRecord>,
+}
+
+/// The game's side of the Havok world: the add queue, the links, the streamed units' bodies and the
+/// boats' (see the module).
+#[derive(Default)]
+pub struct HavokGame {
+    /// `queue + 0x0C`: the bodies waiting for the flush, `queue + 4` of them.
+    queue: Vec<usize>,
+    pub links: Links,
+    units: HashMap<u64, Unit>,
+    /// Each boat entity's body and action in the world.
+    boats: HashMap<Entity, (usize, usize)>,
+    /// The buoyancy actions by their handles in the world.
+    buoyancy: HashMap<usize, LinkedBuoyancy>,
+    /// The gravity scalers by their handles in the world, each with its body.
+    gravity: HashMap<usize, (GravityScalerAction, usize)>,
+    pub buoyancy_events: BuoyancyEvents,
+    /// The terrain cell table `0xE793A0` (`mercs2_physics::hkp::ground`), of the terrain owners' bodies.
+    pub cells: CellTable<usize>,
+}
+
+impl HavokGame {
+    /// The bodies waiting in the add queue, in its order.
+    pub fn queued(&self) -> &[usize] {
+        &self.queue
+    }
+
+    /// The bodies of unit `unit`, in the order body construction built them.
+    pub fn unit_bodies(&self, unit: u64) -> Option<&[usize]> {
+        self.units.get(&unit).map(|u| u.bodies.as_slice())
+    }
+
+    /// The body and the action of the boat entity `e`.
+    pub fn boat(&self, e: Entity) -> Option<(usize, usize)> {
+        self.boats.get(&e).copied()
+    }
+
+    /// A woken unit's bodies become entities of `world`, each with its link, and the owner's physics
+    /// goes on ([`Self::physics_on`] in the bodies' order). `at` is the unit's entity's translation
+    /// and rotation, which the bodies were built at. A unit's link carries no action and `+0x5A` = 0
+    /// (0 on every prop body of the two captures; its writer `0x4318AF` sets it on a component test
+    /// that is not read). A unit that is in the world already is an error, and so is one with several
+    /// bodies that are not fixed: which of them places the unit's entity is not read.
+    pub fn insert_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
+        for e in self.create_unit(world, unit, bodies, at)? {
+            self.physics_on(world, e);
+        }
+        Ok(())
+    }
+
+    /// [`Self::insert_unit`] before the owner's physics goes on: the unit's bodies as entities of
+    /// `world`, each with its link; their handles.
+    fn create_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<Vec<usize>, String> {
+        if self.units.contains_key(&unit) {
+            return Err(format!("unit 0x{unit:X} is put in the Havok world twice"));
+        }
+        let moving = bodies.iter().filter(|b| !b.body.is_fixed()).count();
+        if moving > 1 {
+            return Err(format!("unit 0x{unit:X} has {moving} bodies that are not fixed: which of them places the unit's entity is not read"));
+        }
+        let mut handles = Vec::with_capacity(bodies.len());
+        let mut follows = None;
+        for b in bodies {
+            let moves = !b.body.is_fixed();
+            let e = world.create_entity(b.body, b.shape, b.collision_filter_info, b.quality_type);
+            if moves {
+                let (p, q) = world.motion(e).transform();
+                let inverse = at.1.inverse();
+                follows = Some((e, inverse * (p - at.0), inverse * q));
+            }
+            self.links.by_body.insert(e, Link::default());
+            handles.push(e);
+        }
+        self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false });
+        Ok(handles)
+    }
+
+    /// A woken terrain owner's unit (vtable `0xBAA0A0`): its slot 72 `FUN_00441EB0` builds the bodies
+    /// (`FUN_0041B0D0`), turns the owner's physics on ([`Self::insert_unit`]'s course) and then stores
+    /// each link's body in the cell table by its root shape's box (`0x441FEE`..`0x44201F` →
+    /// `FUN_00442030`, [`CellTable::store`]), in the bodies' order. A body that moves is refused (the
+    /// port's check, not the exe's: `0x441EB0` places each cell once, by its box at that time, and every
+    /// captured cell is a fixed body).
+    pub fn insert_terrain_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
+        if let Some(b) = bodies.iter().position(|b| !b.body.is_fixed()) {
+            return Err(format!("terrain unit 0x{unit:X}: body {b} is not fixed; a terrain owner's cells are fixed bodies"));
+        }
+        self.insert_unit(world, unit, bodies, at)?;
+        let u = self.units.get_mut(&unit).expect("insert_unit put the unit in");
+        u.terrain = true;
+        for &e in &u.bodies {
+            self.cells.store(&cell_box(world, e), Some(e));
+        }
+        Ok(())
+    }
+
+    /// `FUN_004423A0(x, z, &h, &n)` on the cell table and the cells' bodies in `world`
+    /// (`mercs2_physics::hkp::ground::ground_query`). A table entry that is not a terrain body of this
+    /// game is an error.
+    pub fn ground(&self, world: &HavokWorld, x: f32, z: f32) -> Result<GroundAnswer, String> {
+        self.ground_traced(world, x, z, None)
+    }
+
+    /// [`Self::ground`] with the query's trace.
+    pub fn ground_traced(&self, world: &HavokWorld, x: f32, z: f32, trace: Option<&mut GroundTrace<usize>>) -> Result<GroundAnswer, String> {
+        let cell = |e: usize| -> Result<(&RootShape, [f32; 3]), String> {
+            if !self.units.values().any(|u| u.terrain && u.bodies.contains(&e)) {
+                return Err(format!("FUN_004423A0: the cell table holds entity {e}, which is no terrain owner's body"));
+            }
+            let t = world.motion(e).translation;
+            Ok((&world.narrowphase.body(e).shape, [t[0], t[1], t[2]]))
+        };
+        ground_query(&self.cells, &cell, x, z, trace)
+    }
+
+    /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course), each
+    /// with its buoyancy action on its link (`0x431080`: the action's node goes on the link's list
+    /// `+0x08`; the link's entity-added callback adds the action when the body enters the world) and
+    /// the build's `+0x5A`.
+    pub fn insert_owner(&mut self, world: &mut HavokWorld, unit: u64, build: UnitBuild, at: (Vec3, Quat)) -> Result<(), String> {
+        let UnitBuild { bodies, buoyancy, gravity, owner, wake_on_add, groups: _ } = build;
+        if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() {
+            return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions and {} gravity scaler slots", bodies.len(), buoyancy.len(), gravity.len()));
+        }
+        let handles = self.create_unit(world, unit, bodies, at)?;
+        for ((&body, action), scaler) in handles.iter().zip(buoyancy).zip(gravity) {
+            let handle = world.create_action(vec![body]);
+            self.buoyancy.insert(handle, LinkedBuoyancy { action, body, owner, submerged: 0.0 });
+            let link = self.links.by_body.get_mut(&body).expect("create_unit gave the body its link");
+            link.actions.push(handle);
+            link.wake_on_add = wake_on_add;
+            if let Some(scaler) = scaler {
+                let handle = world.create_action(vec![body]);
+                self.gravity.insert(handle, (scaler, body));
+                link.actions.push(handle);
+            }
+        }
+        for e in handles {
+            self.physics_on(world, e);
+        }
+        Ok(())
+    }
+
+    /// The buoyancy action on `body`, when it has one.
+    pub fn buoyancy_of(&self, body: usize) -> Option<&LinkedBuoyancy> {
+        self.links.get(body)?.actions.iter().find_map(|a| self.buoyancy.get(a))
+    }
+
+    /// How many buoyancy actions the game holds.
+    pub fn buoyancy_actions(&self) -> usize {
+        self.buoyancy.len()
+    }
+
+    /// A unit that hibernates or unloads: the owner's physics goes off ([`Self::physics_off`] in the
+    /// bodies' order) and the bodies are released with their links and the links' actions. A unit
+    /// that is not in the world is an error.
+    pub fn remove_unit(&mut self, world: &mut HavokWorld, unit: u64) -> Result<(), String> {
+        let u = self.units.remove(&unit).ok_or_else(|| format!("unit 0x{unit:X} is taken out of the Havok world without being in it"))?;
+        // A terrain owner's destructor (`0x602E00`): 0 stored in each link's slot by its box
+        // (`push 0; ...; push 0x442030; ret` at `0x602E48`), before the owner's teardown `0x42F340`.
+        if u.terrain {
+            for &e in &u.bodies {
+                self.cells.store(&cell_box(world, e), None);
+            }
+        }
+        for e in u.bodies {
+            self.physics_off(world, e);
+            if let Some(link) = self.links.by_body.remove(&e) {
+                for action in link.actions {
+                    self.buoyancy.remove(&action);
+                    self.gravity.remove(&action);
+                    world.release_action(action);
+                }
+            }
+            world.release_entity(e);
+        }
+        Ok(())
+    }
+
+    /// The owner's "physics on" (slot 7, `0x4301A0`) for one link's body: a body whose `+0x64` is 0 is
+    /// queued for the next flush (`0x413260`) and its `+0x64` set.
+    pub fn physics_on(&mut self, world: &mut HavokWorld, body: usize) {
+        if self.links.of(body, "given physics").physics_on {
+            return;
+        }
+        self.enqueue(world, body);
+        self.links.by_body.get_mut(&body).expect("the link was read above").physics_on = true;
+    }
+
+    /// The owner's "physics off" (slot 8, `0x430280`) for one link (`0x41D630`, body `0x51DA80`):
+    /// a pending add of the body is cancelled (`0x41D580`, moved code `0x247EC40`: `0x413190`, which
+    /// also drops the queue's reference) and `+0x64` cleared; else a body whose `+0x64` is set is
+    /// removed from the world at once (`FUN_008D75D0`) and `+0x64` cleared.
+    pub fn physics_off(&mut self, world: &mut HavokWorld, body: usize) {
+        if self.cancel_add(world, body) {
+            self.links.by_body.get_mut(&body).unwrap_or_else(|| panic!("0x247EC40: the queued entity {body} has no game link")).physics_on = false;
+        }
+        if !self.links.of(body, "taken out").physics_on {
+            return;
+        }
+        world.remove_entity(body, &mut self.links);
+        self.links.by_body.get_mut(&body).expect("the link was read above").physics_on = false;
+    }
+
+    /// `0x413190(queue, entity)`: a pending add of `body` is taken off the queue by swap-with-last
+    /// and its reference dropped (`0x8DC750`); whether there was one.
+    fn cancel_add(&mut self, world: &mut HavokWorld, body: usize) -> bool {
+        let Some(k) = self.queue.iter().position(|&q| q == body) else { return false };
+        self.queue.swap_remove(k);
+        world.release_entity(body);
+        true
+    }
+
+    /// The enqueue `0x413260(queue, entity)` (body `0x2912000`): a pending add of the same entity is
+    /// cancelled; a queue that holds [`ADD_QUEUE_CAPACITY`] is flushed (`0x291203E`); the entity is
+    /// stored at the queue's end and referenced (`FUN_008DC740`).
+    fn enqueue(&mut self, world: &mut HavokWorld, body: usize) {
+        self.cancel_add(world, body);
+        if self.queue.len() >= ADD_QUEUE_CAPACITY {
+            self.flush(world);
+        }
+        self.queue.push(body);
+        world.add_reference(body);
+    }
+
+    /// The flush `0x413E90(queue)` (body `0x247EDB0`): the queue is emptied and its bodies added
+    /// with activation 0, one at a time in the queue's order when there are [`SINGLE_ADD_LIMIT`] or
+    /// fewer (`0x247EF19`) and else in one batch (`0x247EEEA`); then the queue's reference on each is
+    /// dropped (`0x247EF35`).
+    pub fn flush(&mut self, world: &mut HavokWorld) {
+        let queued = std::mem::take(&mut self.queue);
+        if queued.len() > SINGLE_ADD_LIMIT {
+            world.add_entities(&queued, DO_NOT_ACTIVATE, &mut self.links);
+        } else {
+            for &e in &queued {
+                world.add_entity(e, DO_NOT_ACTIVATE, &mut self.links);
+            }
+        }
+        for e in queued {
+            world.release_entity(e);
+        }
+    }
+
+    /// The boats of `ecs` against the world: a boat built since the last call (its entity carries
+    /// its [`Boat`] and the [`WorldBody`] CreatePhysics built) becomes an entity of `world` with its
+    /// action ([`BoatHavok::new`], which the entity then carries) and its link, whose `+0x5A` is the
+    /// boats' ([`LINK_WAKES_ON_ADD`]); a boat that is not
+    /// [`Dormant`](mercs2_vehicle::components::Dormant) has its physics on, a dormant one off; a
+    /// boat whose entity is gone, or no longer carries its [`BoatHavok`], has its physics off and its
+    /// body, action and link released. In the order of the bodies' handles.
+    pub fn sync_boats(&mut self, ecs: &mut World, world: &mut HavokWorld) {
+        let built: Vec<Entity> = ecs.query::<(Entity, &Boat, &WorldBody)>().iter().map(|(e, _, _)| e).collect();
+        for e in built {
+            let body = ecs.remove_one::<WorldBody>(e).expect("the query found the entity's body");
+            let havok = BoatHavok::new(world, body);
+            self.links.by_body.insert(havok.body, Link { actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
+            self.boats.insert(e, (havok.body, havok.action));
+            ecs.insert_one(e, havok).expect("the query found the entity");
+        }
+        let present: HashMap<Entity, bool> = ecs.query::<(Entity, &BoatHavok, Option<&mercs2_vehicle::components::Dormant>)>().iter().map(|(e, _, dormant)| (e, dormant.is_none())).collect();
+        let mut known: Vec<(Entity, usize, usize)> = self.boats.iter().map(|(&e, &(body, action))| (e, body, action)).collect();
+        known.sort_by_key(|k| k.1);
+        for (e, body, action) in known {
+            match present.get(&e) {
+                Some(true) => self.physics_on(world, body),
+                Some(false) => self.physics_off(world, body),
+                None => {
+                    self.physics_off(world, body);
+                    self.links.by_body.remove(&body);
+                    self.boats.remove(&e);
+                    world.release_action(action);
+                    world.release_entity(body);
+                }
+            }
+        }
+    }
+
+    /// Where each unit with a body that is not fixed and is in the world stands: the unit, and the
+    /// translation and rotation of its entity that put the body where the world has it (the body's
+    /// place in the entity's frame is the one it was built with). In the units' order.
+    pub fn unit_transforms(&self, world: &HavokWorld) -> Vec<(u64, Vec3, Quat)> {
+        let mut out: Vec<(u64, Vec3, Quat)> = self
+            .units
+            .iter()
+            .filter_map(|(&unit, u)| {
+                let (body, offset, turn) = u.follows?;
+                if !world.entities.bodies[body].in_world() {
+                    return None;
+                }
+                let (p, q) = world.motion(body).transform();
+                let rotation = q * turn.inverse();
+                Some((unit, p - rotation * offset, rotation))
+            })
+            .collect();
+        out.sort_by_key(|t| t.0);
+        out
+    }
+}
+
+/// `FUN_0041E6A0(cell, key 0xEEEEFFFF, 1)`: the box of entity `e`'s root shape, its getAabb under the
+/// body's transform (`FUN_0041DC50` reads the motion state `+0xE0`..`+0x11C`, `0x893010` copies it with w
+/// lanes 0) with tolerance 0 (`fldz` at `0x41E7D0`).
+fn cell_box(world: &HavokWorld, e: usize) -> Aabb {
+    world.narrowphase.body(e).shape.get_aabb(&motion_transform(world.motion(e)), 0.0)
+}
+
+/// One physics step of the frame, of the game's `dt`, on the water of `around`:
+///
+/// 1. the boats against the world ([`HavokGame::sync_boats`]);
+/// 2. the wake the boat's command handler asks for (`mercs2_vehicle::boat_wake_system`: the handler
+///    runs in the game layer's pump, before this step);
+/// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
+/// 4. the add queue's flush (`0x403694`: the frame function flushes before its job loop);
+/// 5. each boat's pre-step (`FUN_00446BD0`) on `around`'s water and the ground query through the
+///    terrain cells of the world ([`HavokGame::ground`], `crate::riding::BoatAround`), and each boat
+///    action's "may sleep" answer taken for the links ([`Links`]);
+/// 6. the world's step with the links as its listeners; each action the world applies is a buoyancy
+///    action (`mercs2_physics::hkp::buoyancy`, on `around`'s two waterline queries; what it sends
+///    the game goes to its link's fraction and to [`HavokGame::buoyancy_events`]) or a boat's, and any
+///    other is an error;
+/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
+///
+/// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
+pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
+    game.sync_boats(ecs, world);
+    mercs2_vehicle::boat_wake_system(ecs, world);
+    mercs2_vehicle::boat_place_system(ecs, world);
+    game.flush(world);
+    mercs2_vehicle::boat_pre_step_system(ecs, &crate::riding::BoatAround { water: around, terrain: game, world }, world, dt)?;
+    let HavokGame { links, buoyancy, gravity, buoyancy_events, .. } = game;
+    links.may_sleep.clear();
+    for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
+        links.may_sleep.insert(havok.action, boat.may_sleep());
+    }
+    // The buoyancy action's and the gravity scaler's slot `+0x20` is `0x772570` (`mov al, 1; ret`):
+    // the body may sleep.
+    links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).map(|&a| (a, true)));
+    let mut failed: Option<String> = None;
+    world.step(dt, links, &mut |w, action, step| {
+        if let Some((scaler, body)) = gravity.get(&action) {
+            scaler.apply(&mut WorldTarget { world: w, body: *body }, &step.info);
+            return;
+        }
+        if let Some(b) = buoyancy.get_mut(&action) {
+            let link = BuoyancyLink { owner: Some(b.owner) };
+            match b.action.apply(&mut WorldTarget { world: w, body: b.body }, Some(&link), around, &step.info) {
+                Ok(effects) => {
+                    if let Some(f) = effects.fraction {
+                        b.submerged = f;
+                    }
+                    if let Some(s) = effects.splash {
+                        buoyancy_events.splashes += 1;
+                        buoyancy_events.last_splash = Some(s);
+                    }
+                    if let Some(s) = effects.sunk {
+                        eprintln!("[havok] buoyancy: sunk record for owner 0x{:08X} (FUN_004591B0 to the queue of FUN_00410DB0, whose consumer is not read)", s.owner);
+                        buoyancy_events.sunk.push(s);
+                    }
+                }
+                Err(e) => {
+                    failed.get_or_insert(format!("the buoyancy action {action} on entity {}: {e}", b.body));
+                }
+            }
+            return;
+        }
+        match mercs2_vehicle::boat_action_system(ecs, w, action, &step.info) {
+            Ok(true) => {}
+            Ok(false) => {
+                failed.get_or_insert(format!("the Havok world applies action {action}, which is no boat's, buoyancy action or gravity scaler: no other action is ported"));
+            }
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
+        }
+    });
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    mercs2_vehicle::boat_transform_system(ecs, world);
+    Ok(())
+}
+
+/// One frame's water clock and physics step in the game's order. The master tick `FUN_004C9740(T)`
+/// starts the frame graph at `0x4C974D`; the graph's job `0xE4FBF71F` (`0x46A2F0` → `0x46A8B0` →
+/// `FUN_00466B80`) adds the frame's `T` to the water clock `[0x11759FC]` and latches it into the water
+/// object's `+0xCA0` (`0x466BBA`–`0x466BD1`, `0x48620C`); the tick waits for that job (`0x4C9847`) and
+/// then calls the physics stepper `FUN_004036F0(world, T)` (`0x4C988F`). So the clock has the frame's
+/// time before the boats' pre-step and the Havok step read it, once per frame.
+///
+/// `around` makes the step's water ([`step`]) from the water once its clock is advanced.
+pub fn frame<'a, W: BuoyancyWater + 'a>(
+    world: &mut HavokWorld,
+    game: &mut HavokGame,
+    ecs: &mut World,
+    water: &'a mut crate::water_sim::WaterWorld,
+    around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W,
+    dt: f32,
+) -> Result<(), String> {
+    water.advance_waterline_clock(dt);
+    let water: &'a crate::water_sim::WaterWorld = water;
+    step(world, game, ecs, &around(water), dt)
+}
+
+/// A Havok world with its game side and an ECS world, stepped as the runtime steps them.
+#[cfg(test)]
+mod rig {
+    use super::*;
+    use mercs2_physics::hkp::entity::RESPONSE_SIMPLE_CONTACT;
+    use mercs2_physics::hkp::shape::{Convex, ConvexVerticesShape};
+    use mercs2_physics::hkp::{Deactivator, Material, Motion, RigidBody};
+
+    pub const STEP: f32 = 1.0 / 60.0;
+
+    /// A convex vertices shape of the box `lo`..`hi` shrunk by its convex radius 0.05, so that its
+    /// getAabb is the box: eight vertices in two blocks of four.
+    fn hull(lo: Vec3, hi: Vec3) -> RootShape {
+        const RADIUS: f32 = 0.05;
+        let (a, b) = (lo + Vec3::splat(RADIUS), hi - Vec3::splat(RADIUS));
+        let v: Vec<Vec3> = (0..8).map(|i| Vec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z })).collect();
+        let block = |k: usize| [0, 1, 2].map(|c| [0, 1, 2, 3].map(|l| v[4 * k + l][c]));
+        let (he, c) = ((b - a) * 0.5, (a + b) * 0.5);
+        RootShape::Convex(Convex::Vertices(ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8 }))
+    }
+
+    const MATERIAL: Material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+
+    /// A hull box of half extents `half` and mass `mass` at `at`, turned by `turn`, with the linear
+    /// velocity `velocity` and the angular velocity `spin`, sampling for deactivation as a built body
+    /// does; on layer 0, which the filter admits against every layer.
+    pub fn block(at: Vec3, turn: Quat, half: Vec3, mass: f32, velocity: Vec3, spin: Vec3) -> WorldBody {
+        let mut m = Motion::new([at.x, at.y, at.z, 0.0], turn.to_array(), 0x79, 0x51, 2);
+        m.set_mass(mass);
+        let i = |a: f32, b: f32| mass / 3.0 * (a * a + b * b);
+        m.set_inertia_local([i(half.y, half.z), i(half.x, half.z), i(half.x, half.y)]);
+        m.set_linear_velocity([velocity.x, velocity.y, velocity.z, 0.0]);
+        m.set_angular_velocity([spin.x, spin.y, spin.z, 0.0]);
+        let mut body = RigidBody::new(m, MATERIAL, 0xFFFF_FFFF, 0xFFFF);
+        body.set_deactivator(Deactivator::Spatial, None);
+        WorldBody { body, shape: hull(-half, half), collision_filter_info: 0, quality_type: 3 }
+    }
+
+    /// A fixed hull box `lo`..`hi`, on layer 0.
+    pub fn fixed_block(lo: Vec3, hi: Vec3) -> WorldBody {
+        let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), MATERIAL, 0xFFFF_FFFF, 0xFFFF);
+        WorldBody { body, shape: hull(lo, hi), collision_filter_info: 0, quality_type: 1 }
+    }
+
+    #[derive(Default)]
+    pub struct Rig {
+        pub world: HavokWorld,
+        pub game: HavokGame,
+        pub ecs: World,
+    }
+
+    impl Rig {
+        /// Unit `unit` of `bodies`, its entity at `at`, woken as the streamer wakes it; its bodies'
+        /// handles.
+        pub fn unit(&mut self, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Vec<usize> {
+            self.game.insert_unit(&mut self.world, unit, bodies, at).unwrap_or_else(|e| panic!("{e}"));
+            self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
+        }
+
+        /// [`Self::unit`] for a terrain owner's unit ([`HavokGame::insert_terrain_unit`]): its bodies
+        /// enter the cell table.
+        pub fn terrain(&mut self, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Vec<usize> {
+            self.game.insert_terrain_unit(&mut self.world, unit, bodies, at).unwrap_or_else(|e| panic!("{e}"));
+            self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
+        }
+
+        /// One physics step ([`step`]) on a world that has no water clock to advance.
+        pub fn step<W: BuoyancyWater>(&mut self, around: &W) {
+            step(&mut self.world, &mut self.game, &mut self.ecs, around, STEP).unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        /// The island `body` is in.
+        pub fn island_of(&self, body: usize) -> usize {
+            self.world.entities.bodies[body].island().unwrap_or_else(|| panic!("entity {body} is in no island"))
+        }
+    }
+
+    /// The boats', whose bodies the retail models build, and the level's water.
+    #[cfg(feature = "retail")]
+    impl Rig {
+        /// One frame as the runtime runs it ([`frame`]): `water`'s clock, then the physics step on the
+        /// water `around` makes of it.
+        pub fn frame_on<'a, W: BuoyancyWater + 'a>(&mut self, water: &'a mut crate::water_sim::WaterWorld, around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W) {
+            frame(&mut self.world, &mut self.game, &mut self.ecs, water, around, STEP).unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        /// [`Self::frame_on`] with the water's two queries.
+        pub fn frame(&mut self, water: &mut crate::water_sim::WaterWorld) {
+            self.frame_on(water, |water| crate::riding::Waters { water });
+        }
+
+        /// A boat entity at `at` with idle controls, as the streamer spawns it, and its body and
+        /// action in the world.
+        pub fn boat(&mut self, boat: (Boat, WorldBody), at: (Vec3, Quat)) -> (Entity, usize, usize) {
+            let mut t = mercs2_core::Transform::from_translation(at.0);
+            t.rotation = at.1;
+            let e = self.ecs.spawn((t, mercs2_vehicle::components::VehicleControls::default(), boat.0, boat.1));
+            self.game.sync_boats(&mut self.ecs, &mut self.world);
+            let (body, action) = self.game.boat(e).expect("the boat was registered");
+            (e, body, action)
+        }
+
+        /// The bodies of each agent entry on the track of `body`'s island.
+        pub fn entries(&self, body: usize) -> Vec<(usize, usize)> {
+            self.world.island(self.island_of(body)).track.iter().map(|e| e.bodies()).collect()
+        }
+
+        /// The translation and rotation of the entity `e`.
+        pub fn at(&self, e: Entity) -> (Vec3, Quat) {
+            let t = self.ecs.get::<&mercs2_core::Transform>(e).expect("the entity has a Transform");
+            (t.translation, t.rotation)
+        }
+
+        /// The boat entity `e`'s controls set to `input`.
+        pub fn drive(&mut self, e: Entity, input: mercs2_vehicle::boat::BoatInput) {
+            let mut c = self.ecs.get::<&mut mercs2_vehicle::components::VehicleControls>(e).expect("the boat has controls");
+            (c.boat_throttle, c.boat_brake, c.boat_turn, c.boat_handbrake) = (input.throttle, input.brake, input.turn, input.handbrake);
+        }
+
+        /// The boat entity `e`'s actor.
+        pub fn actor(&self, e: Entity) -> Boat {
+            Boat::clone(&self.ecs.get::<&Boat>(e).expect("the entity is a boat"))
+        }
+
+        /// The contact points the boat entity `e`'s listener counts.
+        pub fn contact_points(&self, e: Entity) -> i32 {
+            self.ecs.get::<&BoatHavok>(e).expect("the entity is a boat in the world").contact_points()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rig::{block, fixed_block, Rig};
+    use super::*;
+    use mercs2_physics::hkp::body::matrix_to_quaternion;
+
+    /// No water: nothing here floats.
+    struct Dry;
+
+    impl BuoyancyWater for Dry {
+        fn full(&self, _: [f32; 3]) -> Option<f32> {
+            None
+        }
+        fn first(&self, _: [f32; 3]) -> Option<f32> {
+            None
+        }
+    }
+
+    fn cube_turned(at: Vec3, turn: Quat, velocity: Vec3, spin: Vec3) -> WorldBody {
+        block(at, turn, Vec3::splat(0.5), 100.0, velocity, spin)
+    }
+
+    /// A hull cube of side 1 and mass 100 at `at` with the linear velocity `velocity`.
+    fn cube(at: Vec3, velocity: Vec3) -> WorldBody {
+        cube_turned(at, Quat::IDENTITY, velocity, Vec3::ZERO)
+    }
+
+    /// A fixed slab 100 m wide whose top is the plane y = 0.
+    fn slab() -> WorldBody {
+        fixed_block(Vec3::new(-50.0, -1.0, -50.0), Vec3::new(50.0, 0.0, 50.0))
+    }
+
+    const ORIGIN: (Vec3, Quat) = (Vec3::ZERO, Quat::IDENTITY);
+
+    /// The flush (`0x413E90`): six queued bodies are added one at a time, each asleep in an island of
+    /// its own and with the next uid, in the queue's order; seven are added as one batch, asleep in
+    /// one island flagged for a split check; and the queue's reference on each is dropped, so that a
+    /// unit taken out afterwards deletes its body. No retail gate for the course: the winch capture's
+    /// never-woken batch islands and single islands show the two results
+    /// (`mercs2_physics`' `n9_islands_gate`).
+    #[test]
+    fn the_flush_adds_six_queued_bodies_one_at_a_time_and_seven_as_a_batch() {
+        let mut r = Rig::default();
+        let six: Vec<usize> = (0..6).map(|k| r.unit(k, vec![cube(Vec3::new(5.0 * k as f32, 0.0, 0.0), Vec3::ZERO)], ORIGIN)[0]).collect();
+        assert_eq!(r.game.queued(), six);
+        assert!(six.iter().all(|&e| !r.world.entities.bodies[e].in_world()));
+        r.game.flush(&mut r.world);
+        assert!(r.game.queued().is_empty());
+        assert_eq!(six.iter().map(|&e| r.world.entities.bodies[e].uid).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(r.world.inactive_islands(), six.iter().map(|&e| r.island_of(e)).collect::<Vec<_>>());
+        assert!(six.iter().all(|&e| r.world.island(r.island_of(e)).entities == [e] && !r.world.island(r.island_of(e)).split_requested()));
+
+        let seven: Vec<usize> = (6..13).map(|k| r.unit(k, vec![cube(Vec3::new(5.0 * k as f32, 0.0, 0.0), Vec3::ZERO)], ORIGIN)[0]).collect();
+        r.game.flush(&mut r.world);
+        assert_eq!(seven.iter().map(|&e| r.world.entities.bodies[e].uid).collect::<Vec<_>>(), [6, 7, 8, 9, 10, 11, 12]);
+        let batch = r.island_of(seven[0]);
+        assert_eq!(r.world.island(batch).entities, seven);
+        assert!(r.world.island(batch).split_requested() && !r.world.island(batch).is_active() && !r.world.island(batch).is_marked_active());
+        assert_eq!(r.world.inactive_islands().len(), 7);
+        assert!(r.world.active_islands().is_empty());
+
+        r.game.remove_unit(&mut r.world, 0).unwrap();
+        assert!(r.world.entities.bodies.get(six[0]).is_none(), "the queue kept a reference on a flushed body");
+        assert_eq!(r.world.inactive_islands().len(), 6);
+    }
+
+    /// The enqueue (`0x413260`) flushes a queue that holds 64 before it stores the 65th body
+    /// (`0x291203E`): the 64 enter the world as one batch island, the 65th waits. No retail gate: no
+    /// capture holds a full queue.
+    #[test]
+    fn a_full_queue_is_flushed_by_the_enqueue() {
+        let mut r = Rig::default();
+        let bodies: Vec<usize> = (0..ADD_QUEUE_CAPACITY as u64).map(|k| r.unit(k, vec![cube(Vec3::new(3.0 * k as f32, 0.0, 0.0), Vec3::ZERO)], ORIGIN)[0]).collect();
+        assert_eq!(r.game.queued().len(), ADD_QUEUE_CAPACITY);
+        assert!(bodies.iter().all(|&e| !r.world.entities.bodies[e].in_world()));
+        let last = r.unit(ADD_QUEUE_CAPACITY as u64, vec![cube(Vec3::new(0.0, 0.0, 9.0), Vec3::ZERO)], ORIGIN)[0];
+        assert_eq!(r.game.queued(), [last]);
+        assert!(!r.world.entities.bodies[last].in_world());
+        assert_eq!(r.world.inactive_islands(), [r.island_of(bodies[0])]);
+        assert_eq!(r.world.island(r.island_of(bodies[0])).entities, bodies);
+    }
+
+    /// The owner's "physics off" (`0x41D630`): a body that waits in the queue has its add cancelled,
+    /// the queue's last entry taking its place (`0x413190`), and never enters the world; a body in
+    /// the world is removed at once (`FUN_008D75D0`), its island with it. A unit put in twice or
+    /// taken out twice is an error. No retail gate: no capture holds a removal.
+    #[test]
+    fn physics_off_cancels_a_pending_add_and_takes_a_body_out_of_the_world() {
+        let mut r = Rig::default();
+        let [a, b, c] = [1, 2, 3].map(|k| r.unit(k, vec![cube(Vec3::new(5.0 * k as f32, 0.0, 0.0), Vec3::ZERO)], ORIGIN)[0]);
+        assert_eq!(r.game.queued(), [a, b, c]);
+        r.game.remove_unit(&mut r.world, 1).unwrap();
+        assert_eq!(r.game.queued(), [c, b]);
+        assert!(r.world.entities.bodies.get(a).is_none() && r.game.links.get(a).is_none());
+        r.game.flush(&mut r.world);
+        assert_eq!((r.world.entities.bodies[c].uid, r.world.entities.bodies[b].uid), (0, 1));
+        assert!(r.world.broadphase().contains(b) && r.game.links.get(b).is_some_and(|l| l.physics_on));
+        r.game.remove_unit(&mut r.world, 2).unwrap();
+        assert!(!r.world.broadphase().contains(b) && r.world.entities.bodies.get(b).is_none());
+        assert_eq!(r.world.inactive_islands(), [r.island_of(c)]);
+        assert!(r.game.remove_unit(&mut r.world, 2).unwrap_err().contains("0x2"));
+        assert!(r.game.insert_unit(&mut r.world, 3, vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN).unwrap_err().contains("twice"));
+    }
+
+    /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
+    /// of its linear or of its angular velocity is above 0.1, and not at 0.0961, at rest or by a NaN;
+    /// the woken body's island is marked and on the dirty list, and the next stepBegin moves it to the
+    /// active array. No retail gate for the callback's course; the captures' never-woken bodies all
+    /// have zero velocities (`n9/game/gate_activation.py` G2).
+    #[test]
+    fn the_link_wakes_an_added_body_that_moves() {
+        let mut r = Rig::default();
+        let at = |k: usize| Vec3::new(5.0 * k as f32, 0.0, 0.0);
+        let still = r.unit(0, vec![cube(at(0), Vec3::ZERO)], ORIGIN)[0];
+        let slow = r.unit(1, vec![cube(at(1), Vec3::new(0.31, 0.0, 0.0))], ORIGIN)[0];
+        let fast = r.unit(2, vec![cube(at(2), Vec3::new(0.32, 0.0, 0.0))], ORIGIN)[0];
+        let spinning = r.unit(3, vec![cube_turned(at(3), Quat::IDENTITY, Vec3::ZERO, Vec3::new(0.0, 0.32, 0.0))], ORIGIN)[0];
+        let nan = r.unit(4, vec![cube(at(4), Vec3::new(f32::NAN, 0.0, 0.0))], ORIGIN)[0];
+        r.game.flush(&mut r.world);
+        let marked = |r: &Rig, e: usize| r.world.island(r.island_of(e)).is_marked_active();
+        assert_eq!([still, slow, fast, spinning, nan].map(|e| marked(&r, e)), [false, false, true, true, false]);
+        assert!(r.world.active_islands().is_empty(), "a woken island moves at the next stepBegin");
+        assert_eq!(r.world.dirty_islands(), [Some(r.island_of(fast)), Some(r.island_of(spinning))]);
+        r.game.remove_unit(&mut r.world, 4).unwrap();
+        r.step(&Dry);
+        assert_eq!([still, slow, fast, spinning].map(|e| r.world.island(r.island_of(e)).is_active()), [false, false, true, true]);
+        assert_eq!(r.world.motion(still).translation[1], 0.0, "a sleeping body is not stepped");
+        assert!(r.world.motion(fast).translation[1] < 0.0, "a woken body falls");
+    }
+
+    /// One flush of more than six bodies puts them in one island, so one moving body among them
+    /// wakes them all (`islands_followup.md` §5.3): seven cubes resting apart on a slab, one of them
+    /// sliding, are one active island after the first step; the split check gives each its own island
+    /// within eight steps; and each then goes to sleep by its own counters. No retail gate: no
+    /// capture holds a batch island awake.
+    #[test]
+    fn a_moving_body_in_a_batch_wakes_the_batch_island_which_then_splits() {
+        let mut r = Rig::default();
+        r.unit(100, vec![slab()], ORIGIN);
+        let cubes: Vec<usize> = (0..7).map(|k| r.unit(k, vec![cube(Vec3::new(5.0 * k as f32 - 15.0, 0.52, 0.0), if k == 3 { Vec3::new(0.0, 0.0, 0.5) } else { Vec3::ZERO })], ORIGIN)[0]).collect();
+        r.step(&Dry);
+        let batch = r.island_of(cubes[0]);
+        assert_eq!(r.world.active_islands(), [batch]);
+        assert_eq!(r.world.island(batch).entities, cubes);
+        let mut split_at = None;
+        let mut asleep_at = None;
+        for n in 1..1200 {
+            r.step(&Dry);
+            let islands: std::collections::BTreeSet<usize> = cubes.iter().map(|&e| r.island_of(e)).collect();
+            if split_at.is_none() && islands.len() == 7 {
+                split_at = Some(n);
+            }
+            if r.world.active_islands().is_empty() {
+                asleep_at = Some(n);
+                break;
+            }
+        }
+        assert!(split_at.is_some_and(|n| n <= 8), "the batch island split at step {split_at:?}");
+        assert!(asleep_at.is_some(), "the cubes never slept");
+        assert_eq!(r.world.inactive_islands().len(), 7);
+        for &e in &cubes {
+            let m = r.world.motion(e);
+            assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
+            assert!((m.translation[1] - 0.5).abs() < 0.05, "entity {e} rests on the slab at {}", m.translation[1]);
+        }
+        assert!(r.world.motion(cubes[3]).translation[2] > 0.0, "the sliding cube moved");
+    }
+
+    /// An owner's bodies with their actions ([`HavokGame::insert_owner`]): the link's list holds the
+    /// buoyancy action and then the gravity scaler, the link's entity-added callback adds both to the
+    /// world, and the scaler makes its body fall by its scale: over ten steps in the air, a cube under
+    /// a scaler of 1.5 gains 1.5 times the downward speed of a cube without one (the buoyancy action
+    /// over no water applies nothing). Taken out, the unit leaves no action behind. No retail gate: the
+    /// two actions have theirs in `mercs2_physics` (`buoyancy_gate_n10`).
+    #[test]
+    fn an_owners_actions_enter_the_world_with_its_body_and_the_scaler_scales_its_fall() {
+        let mut r = Rig::default();
+        let falling = Vec3::new(0.0, -1.0, 0.0);
+        let plain = r.unit(1, vec![cube(Vec3::new(0.0, 50.0, 0.0), falling)], ORIGIN)[0];
+        let body = cube(Vec3::new(5.0, 50.0, 0.0), falling);
+        let mut action = BuoyancyAction::new();
+        action.init(7, Some(&body.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
+        let owner = BuoyancyOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
+        let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], owner, wake_on_add: false };
+        r.game.insert_owner(&mut r.world, 2, build, ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        let scaled = r.game.unit_bodies(2).expect("the unit is in")[0];
+        let actions = r.game.links.get(scaled).expect("its link").actions.clone();
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|&a| !r.world.action(a).in_world()), "the actions wait for their body");
+        for _ in 0..10 {
+            r.step(&Dry);
+        }
+        assert!(actions.iter().all(|&a| r.world.action(a).in_world()));
+        let gained = |e: usize| r.world.motion(e).linear_velocity().y - falling.y;
+        assert!(gained(plain) < -1.0, "the plain cube fell: {}", gained(plain));
+        assert!((gained(scaled) / gained(plain) - 1.5).abs() < 1e-4, "{} against {}", gained(scaled), gained(plain));
+        let linked = r.game.buoyancy_of(scaled).expect("its buoyancy action");
+        assert_eq!((linked.action.counter, linked.submerged), (7 + 10, 0.0));
+        r.game.remove_unit(&mut r.world, 2).unwrap();
+        assert_eq!(r.game.buoyancy_actions(), 0);
+        assert!(r.world.entities.bodies.get(scaled).is_none());
+    }
+
+    /// A unit's entity follows its one moving body rigidly ([`HavokGame::unit_transforms`]): the
+    /// body's place in the entity's frame is the one it was built with. A unit of fixed bodies and a
+    /// unit that waits in the queue place nothing, and a unit with two moving bodies is refused. No
+    /// retail gate: the rule is the port's bookkeeping, not the game's.
+    #[test]
+    fn a_units_entity_follows_its_moving_body() {
+        let mut r = Rig::default();
+        let entity = (Vec3::new(10.0, 20.0, -5.0), Quat::from_axis_angle(Vec3::new(0.2, 1.0, 0.1).normalize(), 0.9));
+        let (offset, turn) = (Vec3::new(0.0, 1.5, 0.25), Quat::from_rotation_x(0.3));
+        let body = cube_turned(entity.0 + entity.1 * offset, entity.1 * turn, Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO);
+        let e = r.unit(7, vec![body], entity)[0];
+        r.unit(8, vec![slab()], ORIGIN);
+        assert!(r.game.unit_transforms(&r.world).is_empty());
+        r.game.flush(&mut r.world);
+        let close = |a: (Vec3, Quat), b: (Vec3, Quat)| (a.0 - b.0).length() < 1e-4 && a.1.dot(b.1).abs() > 1.0 - 1e-6;
+        let [(unit, p, q)] = r.game.unit_transforms(&r.world)[..] else { panic!("one unit has a moving body") };
+        assert!(unit == 7 && close((p, q), entity), "{p:?} {q:?} against {entity:?}");
+        for _ in 0..30 {
+            r.step(&Dry);
+        }
+        let [(_, p, q)] = r.game.unit_transforms(&r.world)[..] else { panic!("one unit has a moving body") };
+        let (bp, bq) = r.world.motion(e).transform();
+        assert!(close((p + q * offset, q * turn), (bp, bq)), "the body {bp:?} {bq:?} against the entity {p:?} {q:?}");
+        assert!(p.y < entity.0.y - 1.0 && p.x > entity.0.x + 0.3, "the entity fell and drifted with its body: {p:?}");
+        let two = vec![cube(Vec3::ZERO, Vec3::ZERO), cube(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO)];
+        assert!(r.game.insert_unit(&mut r.world, 9, two, ORIGIN).unwrap_err().contains("2 bodies that are not fixed"));
+    }
+
+    /// An entity matrix turns a body the way the entity's quaternion turns its model: the cinfo's
+    /// rotation (`FUN_008231D0` of the matrix) is the quaternion back, up to its sign.
+    #[test]
+    fn the_entity_matrix_carries_the_entitys_turn() {
+        let q = Quat::from_axis_angle(Vec3::new(0.3, 1.0, -0.2).normalize(), 0.7);
+        let m = entity_matrix([5.0, -2.0, 9.0], q.to_array());
+        let back = Quat::from_array(matrix_to_quaternion(&m));
+        assert!(back.dot(q).abs() > 1.0 - 1e-6, "{back:?} against {q:?}");
+        assert_eq!(&m[12..15], &[5.0, -2.0, 9.0]);
+    }
+
+    /// A slot the class record leaves unset and a class the table does not cover are errors naming
+    /// them.
+    #[test]
+    fn unset_classes_and_qualities_are_errors() {
+        assert!(class_record(0x00BA_0000).unwrap_err().contains("0x00BA0000"));
+        let rope = class_record(0x00BA_A1D8).unwrap();
+        assert!(quality(rope).unwrap_err().contains("rope/hook"));
+    }
+}
+
+/// Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
+/// `.mercs2-local.toml`, and fails when it is absent.
+#[cfg(all(test, feature = "retail"))]
+mod retail {
+    use super::rig::Rig;
+    use super::*;
+    use crate::worldutil::schema_wire_tests::retail::{open_vz_wad, vz_wad_path};
+    use mercs2_core::glam::Vec2;
+    use mercs2_physics::hkp::body::IDENTITY_MATRIX;
+    use mercs2_vehicle::boat::BoatInput;
+
+    /// The opening Speed Boat: placed key `0x000B378F`, template `Speed Boat` `0x80006A22`, model
+    /// `0xB1EB099F`.
+    const SPEED_BOAT_TEMPLATE: u32 = 0x8000_6A22;
+    const SPEED_BOAT_MODEL: u32 = 0xB1EB_099F;
+    /// The boat templates (template, model) whose bodies [`interim_unsupported_boat`] refuses: the
+    /// output of `the_boat_colliders_hold_the_opening_boats`, pinned.
+    const REFUSED_BOATS: [(u32, u32); 0] = [];
+    /// The small fishing boat's templates (template, model): the one boat model whose body holds a MOPP
+    /// child on layer 8, which meets a fixed MOPP on layer 1 (terrain), 2, 3 or 5 (statics).
+    const SMALL_FISHING_BOATS: [(u32, u32); 4] = [(0x8000_75DE, 0x4D72_B2BC), (0x8000_75E0, 0x4D72_B2BC), (0x8000_9FD2, 0x4D72_B2BC), (0x8000_9FD3, 0x4D72_B2BC)];
+    /// Body `0x1EBB8000` of `20261103_new-game-first-mission-start`: its motion state's translation
+    /// `+0x110` and rot1 `+0x150` ([`havok_contact/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/README.md) §1.1).
+    const CAPTURED_POSITION: [u32; 3] = [0xC4D7_DEED, 0xC211_6D8A, 0x4501_4CA7];
+    const CAPTURED_ROTATION: [u32; 4] = [0x3A53_4E96, 0x3EAB_C8D4, 0x3BAC_9CC2, 0x3F71_282C];
+    /// The terrain cell under it: terrainmesh `0x80EA11C2` of block `c30829_P000_Q3` (body `0x1EC16A00`).
+    const CELL_MODEL: u32 = 0x80EA_11C2;
+
+    fn unit(w: &mut crate::wad::Wad, hash: u32) -> UnitModel {
+        let c = crate::wad::extract_container(w, hash).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}"));
+        UnitModel::from_container(&c).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}")).unwrap_or_else(|| panic!("model 0x{hash:08X} has no PHY2"))
+    }
+
+    /// The intact bitset ([`UnitModel::enable_bits`] of [`UnitModel::intact`]) is the bitset the
+    /// captured owners' CreatePhysics copied (`[[owner+0xB0]+0x30]` `+0x14`; the words
+    /// `mercs2_physics`' construction tests take): the opening boat's first two words, and the first
+    /// word of the flying-winch capture's boat-class vehicle, static, prop and car, each built intact.
+    #[test]
+    fn the_intact_bitset_is_the_captured_owners() {
+        let mut w = open_vz_wad();
+        for (model, words) in [
+            (SPEED_BOAT_MODEL, &[0xFFFF_FC1Fu32, 0xFFFF_FF87][..]),
+            (0xFB89_A3B1, &[0xC1FF_FFE7][..]),
+            (0x1CFD_CEC5, &[0xFFFF_F807][..]),
+            (0x6EC1_7D1D, &[0xFFFF_F883][..]),
+            (0x7E01_3B43, &[0xE06F_FFFF][..]),
+        ] {
+            let m = unit(&mut w, model);
+            let bits = m.enable_bits(&m.intact);
+            assert_eq!(&bits.words[..words.len()], words, "model 0x{model:08X}");
+        }
+    }
+
+    /// The template records and the Speed Boat's.
+    fn speed_boat_physics() -> mercs2_formats::boat_physics::BoatPhysics {
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        *templates.boats.get(&SPEED_BOAT_TEMPLATE).expect("the Speed Boat template has a _BoatPhysics record")
+    }
+
+    fn captured_at() -> (Vec3, Quat) {
+        (Vec3::from(CAPTURED_POSITION.map(f32::from_bits)), Quat::from_array(CAPTURED_ROTATION.map(f32::from_bits)))
+    }
+
+    /// The opening boat built as the game builds it, at its captured transform.
+    fn speed_boat(w: &mut crate::wad::Wad) -> (Boat, WorldBody) {
+        let m = unit(w, SPEED_BOAT_MODEL);
+        let (p, q) = captured_at();
+        let mut counter = 182;
+        let mut slots = None;
+        boat(speed_boat_physics(), &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The Speed Boat as the streamer builds it, against body `0x1EBB8000`: its inverse inertia and mass
+    /// `+0x190`, comLocal `+0x160`, objectRadius `+0x180`, friction `+0x84` (`HullFriction` 0.3), filter
+    /// info `+0x2C` (group 183 of a counter that held 182), quality 3, and the owner's box `+0xC8`.
+    #[test]
+    fn the_speed_boat_is_built_as_the_capture_holds_it() {
+        let mut w = open_vz_wad();
+        let mut r = Rig::default();
+        let (e, body, _) = r.boat(speed_boat(&mut w), captured_at());
+        let b = r.actor(e);
+        let motion = r.world.motion(body);
+        assert_eq!(motion.inertia_and_mass_inv.map(f32::to_bits), [0x376F_39A3, 0x376C_107F, 0x394A_F837, 0x3903_126F]);
+        assert_eq!(motion.com_local.map(f32::to_bits), [0x0000_0000, 0x3F53_A036, 0xBCD9_2000, 0x0000_0000]);
+        assert_eq!(motion.object_radius.to_bits(), 0x40CF_EB04);
+        assert_eq!(r.world.entities.bodies[body].material.friction.to_bits(), 0x3E99_999A);
+        assert_eq!(r.world.entities.bodies[body].process_contact_callback_delay, 0);
+        let boat = r.world.narrowphase.body(body);
+        assert_eq!((boat.collision_filter_info, boat.quality_type), (0x00B7_0000, 3));
+        let mercs2_physics::hkp::shape::RootShape::List(list) = &boat.shape else { panic!("the Speed Boat's root is a list") };
+        assert_eq!(list.children.len(), 13);
+        let live = (Vec3::new(-1.378_57, -0.577_66, -6.218_77), Vec3::new(1.378_57, 2.230_99, 6.165_76));
+        assert!((b.box_min - live.0).abs().max_element() < 1e-5 && (b.box_max - live.1).abs().max_element() < 1e-5, "{:?} .. {:?}", b.box_min, b.box_max);
+    }
+
+    /// Every boat template with a model builds its body by CreatePhysics and the hull setup but those
+    /// listed, with why: a model that builds several bodies, and one model the archive has no ASET row
+    /// for. Three templates have no model.
+    #[test]
+    fn every_boat_template_builds_its_body() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut failures = Vec::new();
+        let mut models = std::collections::BTreeSet::new();
+        for (&template, physics) in &templates.boats {
+            let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else {
+                failures.push(format!("0x{template:08X}: no model"));
+                continue;
+            };
+            models.insert(model);
+            let built = crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)).and_then(|m| m.ok_or_else(|| "no PHY2".to_string())).and_then(|m| {
+                let mut counter = 0;
+                let mut slots = None;
+                boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots).map(|(_, body)| {
+                    // Every kind a boat's body holds is one the dynamic props' interim check tests
+                    // against ([`world_moving_sides`]).
+                    let (moving, side) = (world_moving_sides(), side_of(&body));
+                    assert!(moving.iter().any(|s| (s.ty, s.info & 31) == (side.ty, side.info & 31)), "boat model 0x{model:08X}: root type {} layer {}", side.ty, side.info & 31);
+                    for c in &side.children {
+                        assert!(moving.iter().any(|s| s.children.iter().any(|k| (k.0, k.1 & 31) == (c.0, c.1 & 31))), "boat model 0x{model:08X}: child type {} layer {}", c.0, c.1 & 31);
+                    }
+                })
+            });
+            if let Err(e) = built {
+                failures.push(format!("0x{template:08X}: model 0x{model:08X}: {e}"));
+            }
+        }
+        assert_eq!((templates.boats.len(), models.len()), (110, 27), "boat templates and their models");
+        assert_eq!(
+            failures,
+            [
+                "0x8000638F: no model",
+                "0x8000837F: model 0x47C472D3: no model ASET for 0x47C472D3",
+                "0x80008FF3: no model",
+                "0x80009003: no model",
+                "0x8000A2A8: model 0x340B1CB8: the boat's model builds 3 bodies",
+                "0x8000A2AA: model 0xA35416A8: the boat's model builds 2 bodies",
+                "0x8000A2AD: model 0x80C357EC: the boat's model builds 3 bodies",
+            ]
+        );
+    }
+
+    /// The placed hi-res terrain tiles of `layers_static`.
+    fn tiles() -> Vec<mercs2_formats::placement::TerrainTile> {
+        mercs2_formats::placement::load_terrain_tiles(&crate::worldutil::schema_wire_tests::retail::retail_layers_static()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A tile's Havok model, from its terrainmesh container as the streamer's asset thread reads it.
+    fn tile_model(w: &mut crate::wad::Wad, hash: u32) -> UnitModel {
+        let c = crate::wad::extract_container_typed(w, hash, crate::worldutil::TERRAINMESH_TYPE_HASH).unwrap_or_else(|e| panic!("terrainmesh 0x{hash:08X}: {e}"));
+        UnitModel::from_container(&c).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("terrainmesh 0x{hash:08X} has no PHY2"))
+    }
+
+    /// Every boat template's body (as [`boat`] builds it before its interim check) against the world's
+    /// fixed bodies ([`interim_unsupported_boat`]): the colliders each brings (printed with the models
+    /// that bring them) and the templates refused, each with every pair the port does not collide. The
+    /// opening Speed Boat is not refused, and brings a list root on layer 0, hulls on layers 29 and 28
+    /// and its MOPP on 29 (`0x1EB93480`'s children in the capture). The small fishing boat brings a
+    /// list root and a MOPP child on layer 8 and is not refused either. The refused list is this run's
+    /// output, pinned so a change to it shows: no capture holds a boat against these bodies.
+    #[test]
+    fn the_boat_colliders_hold_the_opening_boats() {
+        use mercs2_physics::hkp::shape::{SHAPE_CONVEX_VERTICES, SHAPE_LIST, SHAPE_MOPP};
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut by: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
+        let mut refused: std::collections::BTreeMap<u32, (u32, Vec<String>)> = Default::default();
+        for (&template, physics) in &templates.boats {
+            let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else { continue };
+            let Ok(Some(m)) = crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)) else { continue };
+            let mut counter = 0;
+            let Ok((_, h)) = build_boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut None) else { continue };
+            let c = &h;
+            by.entry(("root", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(model);
+            if let RootShape::List(l) = &c.shape {
+                for k in &l.children {
+                    by.entry(("child", k.shape.shape_type(), k.collision_filter_info & 31)).or_default().insert(model);
+                }
+            }
+            let why = interim_unsupported_boat(&h);
+            if !why.is_empty() {
+                refused.insert(template, (model, why));
+            }
+        }
+        for ((what, t, l), models) in &by {
+            println!("[boat-colliders] {what} type {t} layer {l}: {} models {models:08X?}", models.len());
+        }
+        for (template, (model, why)) in &refused {
+            for r in why {
+                println!("[boat-refused] template 0x{template:08X} model 0x{model:08X}: {r}");
+            }
+        }
+        assert!(by.get(&("root", SHAPE_LIST, 0)).is_some_and(|m| m.contains(&SPEED_BOAT_MODEL)));
+        for c in [("child", SHAPE_CONVEX_VERTICES, 29), ("child", SHAPE_CONVEX_VERTICES, 28), ("child", SHAPE_MOPP, 29)] {
+            assert!(by.get(&c).is_some_and(|m| m.contains(&SPEED_BOAT_MODEL)), "{c:?}");
+        }
+        assert!(!refused.contains_key(&SPEED_BOAT_TEMPLATE));
+        for c in [("root", SHAPE_LIST, 8), ("child", SHAPE_MOPP, 8)] {
+            assert!(by.get(&c).is_some_and(|m| SMALL_FISHING_BOATS.iter().all(|(_, model)| m.contains(model))), "{c:?}");
+        }
+        assert_eq!(by.get(&("child", SHAPE_MOPP, 8)).map(|m| m.len()), Some(1), "one boat model holds a MOPP child on layer 8");
+        let pinned: Vec<(u32, u32)> = refused.iter().map(|(&t, (m, _))| (t, *m)).collect();
+        assert_eq!(pinned, REFUSED_BOATS);
+    }
+
+    /// A tile's fixed bodies as the streamer builds them: a terrain owner's at the tile's transform.
+    fn tile_bodies(model: &UnitModel, tile: &mercs2_formats::placement::TerrainTile, counter: &mut u16) -> (Vec<WorldBody>, [u16; GROUP_SLOTS]) {
+        match fixed_unit(model, TERRAIN_OWNER, entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
+            FixedUnit::Bodies { bodies, groups } => (bodies, groups),
+            FixedUnit::Interim(r) => panic!("terrainmesh 0x{:08X} is refused by the interim check: {r}", tile.terrainmesh_hash),
+        }
+    }
+
+    /// The level's water.
+    fn level_water() -> crate::water_sim::WaterWorld {
+        let mut water = crate::water_sim::WaterWorld::new();
+        water.set_watermap(crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap().load_watermap().expect("the level's watermap"));
+        water
+    }
+
+    /// The captured terrain cell is placed where the capture holds its body (−1800, 0, 2200), and it
+    /// builds as that body: one fixed body in system group 5 (a counter that held 4; the owner's
+    /// `+0x16` holds 5, 6), filter info `0x00050001`, friction 1.0, quality 1.
+    #[test]
+    fn the_captured_terrain_cell_is_built_as_the_capture_holds_it() {
+        let mut w = open_vz_wad();
+        let tile = tiles().into_iter().find(|t| t.terrainmesh_hash == CELL_MODEL).expect("the cell is placed");
+        assert_eq!(tile.pos, [-1800.0, 0.0, 2200.0]);
+        let model = tile_model(&mut w, CELL_MODEL);
+        let mut counter = 4;
+        let (bodies, g) = tile_bodies(&model, &tile, &mut counter);
+        assert_eq!((g[0], g[1], bodies.len()), (5, 6, 1));
+        let b = &bodies[0];
+        assert_eq!((b.collision_filter_info, b.quality_type, b.body.material.friction), (0x0005_0001, 1, 1.0));
+        let RootShape::List(list) = &b.shape else { panic!("the cell's root is a list") };
+        assert_eq!(list.children.iter().map(|c| c.collision_filter_info).collect::<Vec<_>>(), [0x0005_0001]);
+    }
+
+    /// The opening scene: the captured cell's fixed bodies woken into a Havok world as a terrain owner's
+    /// (its cell in the table), the boat as it is built, and the water.
+    fn scene(w: &mut crate::wad::Wad) -> (Rig, (Boat, WorldBody), crate::water_sim::WaterWorld) {
+        let tile = tiles().into_iter().find(|t| t.terrainmesh_hash == CELL_MODEL).expect("the cell is placed");
+        let model = tile_model(w, CELL_MODEL);
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        (r, speed_boat(w), level_water())
+    }
+
+    const STEP: f32 = super::rig::STEP;
+
+    /// The opening boat at its captured place on the real cell and water, left alone for ten seconds:
+    /// it floats within 0.3 m of its captured height and its listener never counts a contact point.
+    /// The floating is the springs'; the gate is that the terrain's Havok body, 60 m under it, is in its
+    /// island's narrowphase and adds nothing (the capture's manager holds no point, README §2).
+    #[test]
+    fn the_opening_boat_floats_at_its_captured_height_without_contact() {
+        let mut w = open_vz_wad();
+        let (mut r, boat, mut water) = scene(&mut w);
+        let (e, body, _) = r.boat(boat, captured_at());
+        let y0 = captured_at().0.y;
+        for n in 0..600 {
+            r.frame(&mut water);
+            let at = r.at(e);
+            assert_eq!(r.contact_points(e), 0, "step {n}");
+            assert!((at.0.y - y0).abs() < 0.3, "step {n}: at {} against the captured {y0}", at.0.y);
+        }
+        assert_eq!(r.entries(body).len(), 1, "the cell overlaps the boat's box");
+        assert_eq!(r.actor(e).drive.contacts, 0);
+    }
+
+    /// What the streamer gives the Havok world around the opening boat, from the base layer
+    /// (`layers_static`) within 300 m of it: every placed Prop entity with a model (a static owner),
+    /// every placed terrain tile (a terrain owner) and every c3 block (a static owner) whose cell centre
+    /// is that near. Each model either builds or is refused by the interim check; none is an error.
+    /// Prints the counts by reason.
+    #[test]
+    fn the_opening_area_builds_or_is_refused_by_the_interim_check() {
+        let mut w = open_vz_wad();
+        let units = opening_area_units(&mut w);
+        let mut counter = 0;
+        let mut built = 0;
+        let mut reasons: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
+        let mut instances: std::collections::BTreeMap<String, usize> = Default::default();
+        for (hash, kind, owner, m, pos, quat) in &units {
+            match fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+                FixedUnit::Bodies { .. } => built += 1,
+                FixedUnit::Interim(r) => {
+                    // The reason without its node, so models group by cause.
+                    let cause = r.split_once(": ").map_or(r.clone(), |(_, c)| c.to_string());
+                    let cause = format!("{kind}: {cause}");
+                    reasons.entry(cause.clone()).or_default().insert(*hash);
+                    *instances.entry(cause).or_default() += 1;
+                }
+            }
+        }
+        println!("[census] {} units with a PHY2 within {OPENING_RADIUS} m: {built} built", units.len());
+        for (cause, models) in &reasons {
+            println!("[census] {} instances, {} models {models:08X?}: {cause}", instances[cause], models.len());
+        }
+        assert!(built > 0, "the opening area builds some fixed bodies");
+    }
+
+    /// The radius of the opening area around the captured boat.
+    const OPENING_RADIUS: f32 = 300.0;
+
+    /// One unit of the streamed world: its model hash, kind, owner class, model, place and turn.
+    type AreaUnit = (u32, &'static str, u32, UnitModel, [f32; 3], [f32; 4]);
+
+    /// The units with a `PHY2` the streamer gives the Havok world around the opening boat, from the base
+    /// layer (`layers_static`) within [`OPENING_RADIUS`] of it.
+    fn opening_area_units(w: &mut crate::wad::Wad) -> Vec<AreaUnit> {
+        area_units(w, captured_at().0, OPENING_RADIUS)
+    }
+
+    /// [`opening_area_units`] around `start`, within `radius`.
+    fn area_units(w: &mut crate::wad::Wad, start: Vec3, radius: f32) -> Vec<AreaUnit> {
+        let path = vz_wad_path();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&path, &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut catalog = crate::worldutil::PlacedCatalog::default();
+        catalog.add_block(&crate::worldutil::schema_wire_tests::retail::retail_layers_static(), &templates).unwrap_or_else(|e| panic!("{e}"));
+        let mut units: Vec<AreaUnit> = Vec::new();
+        for o in catalog.iter() {
+            if Vec3::from(o.pos).distance(start) > radius {
+                continue;
+            }
+            if let Some(tm) = o.terrain_mesh {
+                units.push((tm, "terrain tile", TERRAIN_OWNER, tile_model(w, tm), o.pos, o.quat));
+            } else if let (Some(model), crate::spawn::Archetype::Prop, PlacedOwner::Static) = (o.model, o.archetype, placed_owner(&o.physics)) {
+                let c = crate::wad::extract_container(w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                if let Some(m) = UnitModel::from_container(&c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
+                    units.push((model, "prop", STATIC_OWNER, m, o.pos, o.quat));
+                }
+            }
+        }
+        let blocks: Vec<u16> = crate::wad::block_paths(w)
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| crate::worldutil::c3_cell_id_from_path(p).is_some_and(|id| {
+                let (x, z) = crate::worldutil::c3_cell_centre(id);
+                Vec2::new(x - start.x, z - start.z).length() < radius
+            }))
+            .map(|(i, _)| i as u16)
+            .collect();
+        for b in blocks {
+            if let Some((m, off, _, havok)) = crate::game_world::load_one_c3_cell(w, b) {
+                if let Some(h) = havok.unwrap_or_else(|e| panic!("c3 block {b}: {e}")) {
+                    units.push((m.hash, "c3 block", STATIC_OWNER, h, off, [0.0, 0.0, 0.0, 1.0]));
+                }
+            }
+        }
+        units
+    }
+
+    /// One placed dynamic prop: its entity key, model hash, model, physics rows, place and turn.
+    type AreaProp = (u32, u32, UnitModel, crate::worldutil::EntityPhysics, [f32; 3], [f32; 4]);
+
+    /// The placed entities of the base layer (`layers_static`) within `radius` of `start` whose
+    /// physics component gives them the dynamic prop's owner ([`placed_owner`]) and whose model has a
+    /// `PHY2`, in the layer's order.
+    fn area_props(w: &mut crate::wad::Wad, start: Vec3, radius: f32) -> Vec<AreaProp> {
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut catalog = crate::worldutil::PlacedCatalog::default();
+        catalog.add_block(&crate::worldutil::schema_wire_tests::retail::retail_layers_static(), &templates).unwrap_or_else(|e| panic!("{e}"));
+        let mut props = Vec::new();
+        for o in catalog.iter() {
+            if Vec3::from(o.pos).distance(start) > radius || o.terrain_mesh.is_some() {
+                continue;
+            }
+            if let (Some(model), crate::spawn::Archetype::Prop, PlacedOwner::Prop) = (o.model, o.archetype, placed_owner(&o.physics)) {
+                let c = crate::wad::extract_container(w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                if let Some(m) = UnitModel::from_container(&c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
+                    props.push((o.key, model, m, o.physics, o.pos, o.quat));
+                }
+            }
+        }
+        props
+    }
+
+    /// The placed dynamic prop `key` of the base layer, which stands at `near`.
+    fn placed_prop(w: &mut crate::wad::Wad, key: u32, near: [f32; 3]) -> AreaProp {
+        area_props(w, Vec3::from(near), 1.0).into_iter().find(|p| p.0 == key).unwrap_or_else(|| panic!("no dynamic prop 0x{key:08X} is placed at {near:?}"))
+    }
+
+    /// The dynamic prop `prop` built as the streamer builds it, with its entity at `pos`.
+    fn build_prop(prop: &AreaProp, pos: [f32; 3], counter: &mut u16) -> UnitBuild {
+        let (key, model, m, physics, _, quat) = prop;
+        match prop_unit(m, *key, physics, entity_matrix(pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
+            PropUnit::Built(b) => b,
+            PropUnit::Interim(why) => panic!("the prop 0x{key:08X} of model 0x{model:08X} is refused: {why}"),
+        }
+    }
+
+    /// A Havok world with the fixed bodies of every unit of the base layer within `radius` of `at`
+    /// that the interim check admits (units 0, 1, ..).
+    fn fixed_area(w: &mut crate::wad::Wad, at: Vec3, radius: f32, counter: &mut u16) -> Rig {
+        let mut r = Rig::default();
+        for (i, (hash, kind, owner, m, pos, quat)) in area_units(w, at, radius).iter().enumerate() {
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+                let at = (Vec3::from(*pos), Quat::from_array(*quat));
+                if *owner == TERRAIN_OWNER {
+                    r.terrain(i as u64, bodies, at);
+                } else {
+                    r.unit(i as u64, bodies, at);
+                }
+            }
+        }
+        r
+    }
+
+    /// The cached water heights of the flying-winch capture's stepped buoyancy actions against the
+    /// level's watermap (`mercs2_physics`' `gate_data/n10_buoyancy/construct_WI.txt`, whose generator is
+    /// <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/gate/buoyancy_construct.py>):
+    /// of the 38 actions whose counter has left the guid, the 20 that cache −1000.0 have their body's
+    /// centre of mass where the waterline's static height (`FUN_00481710`) finds no wet cell, and the
+    /// other 18 cache a height within the first wave record's amplitude of the static height there,
+    /// the cull's query (`FUN_004803A0`) adding that record alone. The wave phase at each refresh is not
+    /// in the capture, so this bounds the cached value; the queries' bits have their own gate in
+    /// `mercs2_water`.
+    #[test]
+    fn the_captured_actions_cached_heights_are_the_levels_water() {
+        let water = level_water();
+        let line = water.waterline();
+        let amplitude = line.waves.records[0].amplitude.abs();
+        let (mut dry, mut wet) = (0, 0);
+        for l in include_str!("../../mercs2_physics/src/hkp/gate_data/n10_buoyancy/construct_WI.txt").lines().filter(|l| !l.starts_with('#')) {
+            let w: Vec<u32> = l.split(' ').take(35).map(|x| u32::from_str_radix(x, 16).expect("a hex word")).collect();
+            let (action, guid, counter, cache) = (w[0], w[2], w[24], f32::from_bits(w[26]));
+            if counter == guid {
+                continue;
+            }
+            let still = line.static_height(f32::from_bits(w[32]), f32::from_bits(w[34]));
+            if cache == -1000.0 {
+                assert_eq!(still, None, "action 0x{action:08X} caches no water over a wet cell");
+                dry += 1;
+            } else {
+                let still = still.unwrap_or_else(|| panic!("action 0x{action:08X} caches {cache} over dry cells"));
+                assert!((cache - still).abs() <= amplitude * 1.0001, "action 0x{action:08X} caches {cache} against the still water {still} and an amplitude of {amplitude}");
+                wet += 1;
+            }
+        }
+        assert_eq!((dry, wet), (20, 18));
+    }
+
+    /// The unit key the scene tests give their prop.
+    const PROP_UNIT: u64 = 0x1_0000_0000;
+
+    /// A shipping container of the docks east of the opening (entity `0x000EB16B`, a `_PropPhysics`
+    /// entity of `layers_static`: one moving body of 20,000 kg, 3.18 m tall).
+    const CONTAINER: (u32, [f32; 3]) = (0x000E_B16B, [-1094.1132, -31.650158, 2011.5707]);
+    /// A prop of the villa north of the opening on dry ground (entity `0x000B2F66`, one moving body of
+    /// 200 kg): no wet cell of the watermap is near it.
+    const PROP_ON_DRY_LAND: (u32, [f32; 3]) = (0x000B_2F66, [-1707.3334, 30.014942, 1189.2736]);
+
+    /// The opening boat driven at a sleeping prop of the game's data ([`CONTAINER`], built by its
+    /// owner's course with its buoyancy action), stood across the hull's path on a fixed slab under
+    /// the water so shallow that under a quarter of the prop is submerged (the action then applies
+    /// nothing, `0x458C0B`). Until the boat reaches it the prop is asleep: not stepped, its action's
+    /// counter still the guid. The boat's broadphase overlap merges the two islands, which wakes the
+    /// prop; the boat pushes it; reversed away, the islands split and the prop goes back to sleep by
+    /// its own counters, its action having run every step it was awake. No retail gate: no capture
+    /// holds a boat against a prop.
+    #[test]
+    fn the_opening_boat_wakes_a_sleeping_real_prop_it_rams() {
+        use super::rig::fixed_block;
+        let mut w = open_vz_wad();
+        let (mut r, boat, mut water) = scene(&mut w);
+        let (start, turn) = captured_at();
+        let surface = water.water_surface_height(start.x, start.z).expect("water at the captured place");
+        let heading = (turn * Vec3::Z).with_y(0.0).normalize();
+        let prop = placed_prop(&mut w, CONTAINER.0, CONTAINER.1);
+        let mut counter = 300;
+        // The prop's foot and height from a build at the origin.
+        let probe = build_prop(&prop, [0.0; 3], &mut counter);
+        let moving = probe.bodies.iter().find(|b| !b.body.is_fixed()).expect("the container has a body that moves");
+        let a = moving.shape.get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0);
+        let (foot, height) = (a.min[1], a.max[1] - a.min[1]);
+        let centre = start + heading * 40.0;
+        let top = surface - 0.12 * height;
+        r.unit(2, vec![fixed_block(Vec3::new(centre.x - 40.0, top - 1.0, centre.z - 40.0), Vec3::new(centre.x + 40.0, top, centre.z + 40.0))], (Vec3::ZERO, Quat::IDENTITY));
+        let stands = Vec3::new(centre.x, top - foot + 0.02, centre.z);
+        let build = build_prop(&prop, stands.to_array(), &mut counter);
+        let at = (stands, Quat::from_array(prop.5));
+        r.game.insert_owner(&mut r.world, PROP_UNIT, build, at).unwrap_or_else(|e| panic!("{e}"));
+        let bodies = r.game.unit_bodies(PROP_UNIT).expect("the prop is in").to_vec();
+        let prop_body = *bodies.iter().find(|&&b| !r.world.entities.bodies[b].is_fixed()).expect("a body that moves");
+        let (rest, rest_turn) = r.world.motion(prop_body).transform();
+        let (e, body, _) = r.boat(boat, (start, turn));
+        r.drive(e, BoatInput { throttle: 1.0, ..BoatInput::default() });
+        let (mut merged_at, mut parted_at, mut slept_at, mut pushed, mut wettest) = (None, None, None, 0.0f32, 0.0f32);
+        let mut awake_steps = 0u32;
+        for n in 0..(120.0 / STEP) as usize {
+            // The actions of a step are those of the islands that are active once its stepBegin has
+            // moved the marked ones to the active array.
+            if r.world.entities.bodies[prop_body].in_world() {
+                let island = r.world.island(r.island_of(prop_body));
+                if island.is_active() || island.is_marked_active() {
+                    awake_steps += 1;
+                }
+            }
+            r.frame(&mut water);
+            let together = r.island_of(prop_body) == r.island_of(body);
+            let moved = (Vec3::from_slice(&r.world.motion(prop_body).translation[..3]) - rest).length();
+            let linked = r.game.buoyancy_of(prop_body).expect("the prop's body carries its buoyancy action");
+            wettest = wettest.max(linked.submerged);
+            match (merged_at, parted_at) {
+                (None, _) if together => {
+                    merged_at = Some(n);
+                    assert_eq!(moved, 0.0, "the prop has not moved before the merge");
+                    r.drive(e, BoatInput { brake: 1.0, ..BoatInput::default() });
+                }
+                (None, _) => {
+                    assert_eq!(moved, 0.0, "step {n}: a sleeping body is not stepped");
+                    assert!(!r.world.island(r.island_of(prop_body)).is_active(), "step {n}");
+                    assert_eq!(linked.action.counter, CONTAINER.0, "step {n}: the action of a sleeping island is not applied");
+                }
+                (Some(_), None) if !together => {
+                    parted_at = Some(n);
+                    r.drive(e, BoatInput::default());
+                }
+                _ => {}
+            }
+            pushed = pushed.max(moved);
+            if parted_at.is_some() && !together && !r.world.island(r.island_of(prop_body)).is_active() {
+                slept_at = Some(n);
+                break;
+            }
+        }
+        let linked = r.game.buoyancy_of(prop_body).expect("the prop's body carries its buoyancy action");
+        println!(
+            "container 0x{:08X} ({} kg, {height} m tall): merged at step {merged_at:?}, parted at {parted_at:?}, asleep at {slept_at:?}, pushed {pushed} m, at most {wettest} submerged, its action ran {} steps; the boat at {:?}",
+            CONTAINER.0,
+            r.world.motion(prop_body).mass(),
+            linked.action.counter.wrapping_sub(CONTAINER.0),
+            r.at(e).0
+        );
+        assert!(merged_at.is_some(), "the boat never reached the prop");
+        assert!(pushed > 0.05, "the prop was pushed {pushed} m");
+        assert!(slept_at.is_some(), "the prop never went back to sleep");
+        assert!(wettest < 0.25, "the prop was {wettest} submerged: the action applies forces from a quarter");
+        // The island the last step put to sleep is still in the active array before the step that
+        // finds it asleep: that step's stepBegin moves it out before the actions.
+        assert_eq!(linked.action.counter.wrapping_sub(CONTAINER.0), awake_steps - 1, "the action runs once in each step its island is active");
+        let m = r.world.motion(prop_body);
+        assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
+        let (bp, bq) = m.transform();
+        let placed = r.game.unit_transforms(&r.world);
+        let (_, p, q) = placed.iter().find(|t| t.0 == PROP_UNIT).expect("the prop's unit follows its body");
+        // The body keeps the place in its entity's frame it was built with.
+        let turn = bq * (at.1.inverse() * rest_turn).inverse();
+        let expected = (bp - turn * (at.1.inverse() * (rest - stands)), turn);
+        assert!((*p - expected.0).length() < 1e-2 && q.dot(expected.1).abs() > 1.0 - 1e-4, "the unit at {p:?} {q:?} against {expected:?}");
+        assert_eq!((r.game.buoyancy_events.splashes, r.game.buoyancy_events.sunk.len()), (0, 0));
+    }
+
+    /// OBSERVATION, with what the spec proves asserted. A prop of the game's data
+    /// ([`PROP_ON_DRY_LAND`]'s, built by its owner's course) set in the sea at the opening boat's
+    /// captured place, its foot half a metre under the still water, over the captured cell: asleep it
+    /// is not stepped; woken, its buoyancy action runs every step, writes a fraction in 0..=1 to its
+    /// link, and adds each step's dt to its timer on the steps whose fraction is a quarter or more
+    /// (`0x458C0B`, `0x458FF0`). Where it goes is printed: no capture holds a wet body to hold it to
+    /// (spec §18 item 1).
+    #[test]
+    fn a_real_prop_set_in_the_sea_is_observed() {
+        const PROP_UNDER_WATER: (u32, [f32; 3]) = PROP_ON_DRY_LAND;
+        let mut w = open_vz_wad();
+        let (mut r, _, mut water) = scene(&mut w);
+        let start = captured_at().0;
+        let mut counter = 300;
+        let prop = placed_prop(&mut w, PROP_UNDER_WATER.0, PROP_UNDER_WATER.1);
+        let probe = build_prop(&prop, [0.0; 3], &mut counter);
+        let moving = probe.bodies.iter().find(|b| !b.body.is_fixed()).expect("the prop has a body that moves");
+        let foot = moving.shape.get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0).min[1];
+        let still = water.waterline().static_height(start.x, start.z).expect("the sea at the captured place");
+        let at = Vec3::new(start.x, still - 0.5 - foot, start.z);
+        let build = build_prop(&prop, at.to_array(), &mut counter);
+        r.game.insert_owner(&mut r.world, PROP_UNIT, build, (at, Quat::from_array(prop.5))).unwrap_or_else(|e| panic!("{e}"));
+        let body = *r.game.unit_bodies(PROP_UNIT).expect("the prop is in").iter().find(|&&b| !r.world.entities.bodies[b].is_fixed()).expect("a body that moves");
+        for _ in 0..30 {
+            r.frame(&mut water);
+        }
+        let rest = r.world.motion(body).translation;
+        assert!(!r.world.island(r.island_of(body)).is_active(), "the prop is added asleep");
+        assert_eq!(r.game.buoyancy_of(body).expect("its action").action.counter, PROP_UNDER_WATER.0, "a sleeping prop's action is not applied");
+        r.world.activate(body);
+        let (mut timer, mut lowest, mut highest, mut first, mut asleep_at) = (0.0f32, f32::MAX, f32::MIN, None, None);
+        let surface = water.waterline().static_height(at.x, at.z);
+        for n in 0..(30.0 / STEP) as usize {
+            r.frame(&mut water);
+            if !r.world.island(r.island_of(body)).is_active() {
+                asleep_at = Some(n);
+                break;
+            }
+            let linked = r.game.buoyancy_of(body).expect("its action");
+            assert!((0.0..=1.0).contains(&linked.submerged), "step {n}: fraction {}", linked.submerged);
+            assert_eq!(linked.action.counter, PROP_UNDER_WATER.0 + n as u32 + 1, "step {n}: the action runs once a step");
+            // The step's dt is the world's (the difference of its two times), a few ulps off 1/60.
+            if linked.submerged >= 0.25 {
+                assert!(linked.action.timer > timer && (linked.action.timer - timer - STEP).abs() < 1e-5, "step {n}: the timer took {} s", linked.action.timer - timer);
+            } else {
+                assert_eq!(linked.action.timer, timer, "step {n}: the timer stands on a step under a quarter submerged");
+            }
+            timer = linked.action.timer;
+            first.get_or_insert(linked.submerged);
+            let y = r.world.motion(body).translation[1];
+            (lowest, highest) = (lowest.min(y), highest.max(y));
+        }
+        let linked = r.game.buoyancy_of(body).expect("its action");
+        println!(
+            "[observation] prop 0x{:08X} woken at y {} under static water {surface:?}: first fraction {first:?}, y from {lowest} to {highest}, now y {} fraction {} average {}, timer {} s, flooding {:?}, asleep at step {asleep_at:?}, splashes {}, sunk records {}",
+            PROP_UNDER_WATER.0,
+            rest[1],
+            r.world.motion(body).translation[1],
+            linked.submerged,
+            linked.action.fraction_average,
+            linked.action.timer,
+            linked.action.records.map(|x| x.flood),
+            r.game.buoyancy_events.splashes,
+            r.game.buoyancy_events.sunk.len()
+        );
+        assert!(r.game.buoyancy_events.sunk.is_empty(), "a prop never latches sunk (its owner's type is 0)");
+    }
+
+    /// A prop of the game's data at its authored place on dry ground ([`PROP_ON_DRY_LAND`]) among the
+    /// fixed bodies of its surroundings: added asleep, it is not stepped; woken, it settles on what
+    /// it stands on and goes back to sleep by its own counters within 30 s, having moved less than
+    /// half a metre, its action having run each step with a fraction of 0.0 and nothing applied. No
+    /// retail gate: no capture holds this prop.
+    #[test]
+    fn a_real_prop_on_dry_land_woken_settles_and_sleeps() {
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let at = Vec3::from(PROP_ON_DRY_LAND.1);
+        let mut counter = 0;
+        let mut r = fixed_area(&mut w, at, OPENING_RADIUS, &mut counter);
+        let prop = placed_prop(&mut w, PROP_ON_DRY_LAND.0, PROP_ON_DRY_LAND.1);
+        let build = build_prop(&prop, prop.4, &mut counter);
+        r.game.insert_owner(&mut r.world, PROP_UNIT, build, (at, Quat::from_array(prop.5))).unwrap_or_else(|e| panic!("{e}"));
+        let body = *r.game.unit_bodies(PROP_UNIT).expect("the prop is in").iter().find(|&&b| !r.world.entities.bodies[b].is_fixed()).expect("a body that moves");
+        for _ in 0..30 {
+            r.frame(&mut water);
+        }
+        let rest = Vec3::from_slice(&r.world.motion(body).translation[..3]);
+        assert!(!r.world.island(r.island_of(body)).is_active(), "the prop is added asleep");
+        assert_eq!(r.game.buoyancy_of(body).expect("its action").action.counter, PROP_ON_DRY_LAND.0);
+        r.world.activate(body);
+        let (mut asleep_at, mut steps) = (None, 0u32);
+        for n in 0..(30.0 / STEP) as usize {
+            r.frame(&mut water);
+            if !r.world.island(r.island_of(body)).is_active() {
+                asleep_at = Some(n);
+                break;
+            }
+            steps += 1;
+            assert_eq!(r.game.buoyancy_of(body).expect("its action").submerged, 0.0, "step {n}");
+        }
+        let m = r.world.motion(body);
+        let moved = Vec3::from_slice(&m.translation[..3]) - rest;
+        let linked = r.game.buoyancy_of(body).expect("its action");
+        println!("prop 0x{:08X} ({} kg) woken on dry land: asleep at step {asleep_at:?}, moved {moved:?}, its action ran {} steps, radius {}, cache {}", PROP_ON_DRY_LAND.0, m.mass(), linked.action.counter - PROP_ON_DRY_LAND.0, linked.action.radius, linked.action.cache_height);
+        assert!(asleep_at.is_some(), "the prop never slept");
+        assert!(moved.length() < 0.5, "the prop moved {moved:?}");
+        assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
+        assert_eq!(linked.action.counter - PROP_ON_DRY_LAND.0, steps);
+        assert_eq!((linked.action.timer, linked.action.fraction_average, linked.action.cache_height), (0.0, 0.0, -1000.0));
+        assert!(linked.action.radius > 0.0 && !linked.action.cache_dirty);
+        assert_eq!((r.game.buoyancy_events.splashes, r.game.buoyancy_events.sunk.len()), (0, 0));
+    }
+
+    /// Hibernating an area takes its props out and waking it brings them back: the dynamic props
+    /// within 60 m of [`PROP_ON_DRY_LAND`], put in as the streamer puts them in (one
+    /// [`HavokGame::insert_owner`] each, then the flush), each have their bodies in the world asleep
+    /// with a buoyancy action on every body; taken out (the owner's physics off), none of their
+    /// bodies, links or actions is left; put in again, they are back with later uids and actions that
+    /// start at their guids. No retail gate: no capture holds a removal.
+    #[test]
+    fn a_hibernated_areas_props_leave_the_world_and_come_back() {
+        let mut w = open_vz_wad();
+        let props: Vec<AreaProp> = area_props(&mut w, Vec3::from(PROP_ON_DRY_LAND.1), 60.0);
+        let mut r = Rig::default();
+        let mut counter = 0;
+        let mut built = Vec::new();
+        let put_in = |r: &mut Rig, counter: &mut u16| -> Vec<(u64, u32, Vec<usize>)> {
+            let mut units = Vec::new();
+            for p in &props {
+                let PropUnit::Built(b) = prop_unit(&p.2, p.0, &p.3, entity_matrix(p.4, p.5), p.2.enable_bits(&p.2.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+                r.game.insert_owner(&mut r.world, u64::from(p.0), b, (Vec3::from(p.4), Quat::from_array(p.5))).unwrap_or_else(|e| panic!("{e}"));
+                units.push((u64::from(p.0), p.0, r.game.unit_bodies(u64::from(p.0)).expect("the unit is in").to_vec()));
+            }
+            r.game.flush(&mut r.world);
+            units
+        };
+        built.extend(put_in(&mut r, &mut counter));
+        assert!(built.len() >= 3, "{} dynamic props within 60 m", built.len());
+        let bodies: usize = built.iter().map(|u| u.2.len()).sum();
+        assert_eq!(r.game.buoyancy_actions(), bodies, "one action on every link body");
+        let mut highest_uid = 0;
+        for (_, guid, handles) in &built {
+            for &b in handles {
+                assert!(r.world.entities.bodies[b].in_world(), "entity {b} of 0x{guid:08X}");
+                let island = r.world.island(r.island_of(b));
+                let wakes = r.game.links.get(b).expect("the body's link").wake_on_add;
+                assert!(r.world.entities.bodies[b].is_fixed() || (!island.is_active() && island.is_marked_active() == wakes), "entity {b} of 0x{guid:08X}: active {}, marked {}, its link wakes on add {wakes}", island.is_active(), island.is_marked_active());
+                let linked = r.game.buoyancy_of(b).expect("the body's action");
+                assert_eq!((linked.action.counter, linked.owner.guid, linked.owner.type_id), (*guid, *guid, DYNAMIC_PROP_TYPE));
+                let actions = &r.game.links.get(b).expect("the body's link").actions;
+                assert!(actions.len() == 1 && r.world.action(actions[0]).in_world(), "the link's entity-added callback added the action");
+                highest_uid = highest_uid.max(r.world.entities.bodies[b].uid);
+            }
+        }
+        for (unit, _, handles) in &built {
+            r.game.remove_unit(&mut r.world, *unit).unwrap_or_else(|e| panic!("{e}"));
+            assert!(handles.iter().all(|&b| r.world.entities.bodies.get(b).is_none() && r.game.links.get(b).is_none()));
+        }
+        assert_eq!(r.game.buoyancy_actions(), 0);
+        assert!(r.world.inactive_islands().is_empty() && r.world.active_islands().is_empty());
+        assert!(r.game.unit_transforms(&r.world).is_empty());
+        let again = put_in(&mut r, &mut counter);
+        assert_eq!(again.len(), built.len());
+        assert_eq!(r.game.buoyancy_actions(), bodies);
+        for (_, guid, handles) in &again {
+            for &b in handles {
+                assert!(r.world.entities.bodies[b].in_world() && r.world.entities.bodies[b].uid > highest_uid);
+                assert_eq!(r.game.buoyancy_of(b).expect("the body's action").action.counter, *guid);
+            }
+        }
+    }
+
+    /// A bare-hull boat (template `0x80006A1D`, model `0xECEFD1CD`: its body's root is one
+    /// `hkpConvexVerticesShape` on layer 8) set on the level's water at the opening boat's captured
+    /// place, over the captured cell, left alone for ten seconds of frames, the water clock running: it
+    /// floats (its vertical speed over the last two seconds under the fastest the surface's own waves
+    /// rise, and it within 2 m of the surface it was set on), its listener counts no
+    /// contact point, and its pair with the cell is the shape-vs-list agent #8 with the boat as A (the
+    /// boat added after the cell: (new, other)). No retail gate: no capture holds this boat.
+    #[test]
+    fn a_bare_hull_boat_floats_on_the_level_water() {
+        const TEMPLATE: u32 = 0x8000_6A1D;
+        const MODEL: u32 = 0xECEF_D1CD;
+        let mut w = open_vz_wad();
+        let (mut r, _, mut water) = scene(&mut w);
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let m = unit(&mut w, MODEL);
+        let (p, q) = captured_at();
+        let mut counter = 182;
+        let built = boat(templates.boats[&TEMPLATE], &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(built.1.shape, RootShape::Convex(_)), "a bare hull");
+        let surface = water.water_surface_height(p.x, p.z).expect("water at the captured place");
+        let (e, body, _) = r.boat(built, (Vec3::new(p.x, surface, p.z), q));
+        // The fastest the surface itself rises or falls: the sum of amplitude × phase speed over the
+        // wave records the waterline query adds (the first, then each whose amplitude is over 0.05).
+        let records = &water.waterline().waves.records;
+        let applied = 1 + records[1..].iter().take_while(|w| w.amplitude > 0.05).count();
+        let rise: f32 = records[..applied].iter().map(|w| (w.amplitude * w.omega).abs()).sum();
+        let mut fastest = 0.0f32;
+        for n in 0..600 {
+            r.frame(&mut water);
+            assert_eq!(r.contact_points(e), 0, "step {n}");
+            if n >= 480 {
+                fastest = fastest.max(r.world.motion(body).linear_velocity().y.abs());
+            }
+        }
+        let at = r.at(e);
+        println!("bare hull 0x{MODEL:08X}: at {:?}, the water at {surface}; fastest vertical speed over the last two seconds {fastest}, the surface's fastest {rise} ({applied} wave records)", at.0);
+        assert!(fastest < rise, "vertical speed {fastest} against the surface's fastest {rise}");
+        assert!((at.0.y - surface).abs() < 2.0, "at {} against the water at {surface}", at.0.y);
+        let entries = r.entries(body);
+        assert_eq!(entries.len(), 1, "the cell overlaps the boat");
+        assert_eq!(entries[0].0, body);
+        assert_eq!(r.world.entry_kind(entries[0].0, entries[0].1), (2, mercs2_physics::hkp::dispatch::AGENT_SHAPE_LIST));
+    }
+
+    /// The opening boat at full throttle from its captured place, turned and steered toward the nearest fixed body
+    /// of the opening area ([`opening_area_units`], every unit the interim check admits in the world)
+    /// that is not terrain and whose box spans the water's surface at its centre and rises 5 m over it
+    /// (a lower rock, 0xA143D0EE, the hull rides over): it reaches it and is
+    /// stopped by contact points (the target's manager holds points at some step, the boat loses most
+    /// of the speed it had, and its centre never passes the target's far face along the heading).
+    /// Prints what it hit. No retail gate: no capture holds a boat against a prop.
+    #[test]
+    fn the_opening_boat_rammed_into_the_nearest_prop_is_stopped_by_contact() {
+        use mercs2_physics::hkp::shape::motion_transform;
+        // How far the target's box rises over the water: the hull stands 2.23 m over its origin.
+        const TALLER_THAN_THE_HULL: f32 = 5.0;
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let start = captured_at().0;
+        let units = opening_area_units(&mut w);
+        let mut r = Rig::default();
+        let mut counter = 0;
+        let mut best: Option<(f32, u64, usize, u32, &str)> = None;
+        for (i, (hash, kind, owner, m, pos, quat)) in units.iter().enumerate() {
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+            if *owner != TERRAIN_OWNER {
+                for (j, b) in bodies.iter().enumerate() {
+                    let a = b.shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
+                    let c = Vec3::new((a.min[0] + a.max[0]) * 0.5, 0.0, (a.min[2] + a.max[2]) * 0.5);
+                    let Some(s) = water.water_surface_height(c.x, c.z) else { continue };
+                    let d = Vec2::new(c.x - start.x, c.z - start.z).length();
+                    if a.min[1] < s && s + TALLER_THAN_THE_HULL < a.max[1] && best.as_ref().is_none_or(|x| d < x.0) {
+                        best = Some((d, i as u64, j, *hash, kind));
+                    }
+                }
+            }
+            let at = (Vec3::from(*pos), Quat::from_array(*quat));
+            if *owner == TERRAIN_OWNER {
+                r.terrain(i as u64, bodies, at);
+            } else {
+                r.unit(i as u64, bodies, at);
+            }
+        }
+        let (distance, unit, index, hash, kind) = best.expect("a fixed body across the water near the opening boat");
+        let id = r.game.unit_bodies(unit).expect("the target's unit is in the world")[index];
+        let target = r.world.narrowphase.body(id);
+        let (target_type, target_info) = (target.shape.shape_type(), target.collision_filter_info);
+        let ta = target.shape.get_aabb(&motion_transform(r.world.motion(id)), 0.0);
+        let centre = Vec3::new((ta.min[0] + ta.max[0]) * 0.5, start.y, (ta.min[2] + ta.max[2]) * 0.5);
+        let heading = (centre - start).with_y(0.0).normalize();
+        let far = [ta.min[0], ta.max[0]].iter().flat_map(|&x| [ta.min[2], ta.max[2]].map(|z| Vec3::new(x, 0.0, z))).map(|c| (c - start.with_y(0.0)).dot(heading)).fold(f32::MIN, f32::max);
+        let children: Vec<(u8, u32)> = match &target.shape {
+            RootShape::List(l) => l.children.iter().map(|c| (c.shape.shape_type(), c.collision_filter_info)).collect(),
+            RootShape::Convex(_) => Vec::new(),
+        };
+        println!("target: {kind} 0x{hash:08X} unit {unit} body {index}, {distance} m away, root type {target_type} info 0x{target_info:08X}, children (type, info) {children:X?}, box {:?}..{:?}", ta.min, ta.max);
+        let (e, boat_body, _) = r.boat(speed_boat(&mut w), (start, Quat::from_rotation_y(heading.x.atan2(heading.z))));
+        r.drive(e, BoatInput { throttle: 1.0, ..BoatInput::default() });
+        let (mut fastest, mut touched, mut hit) = (0.0f32, 0usize, None);
+        let (mut last_speed, mut before, mut slowest_after) = (0.0f32, 0.0f32, f32::MAX);
+        let mut at = r.at(e);
+        for n in 0..(40.0 / STEP) as usize {
+            // The helm holds the bow on the target: on the level's waves a boat left alone does not
+            // keep its heading over the 180 m.
+            let (bow, to) = ((at.1 * Vec3::Z).with_y(0.0).normalize(), (centre - at.0).with_y(0.0).normalize());
+            r.drive(e, BoatInput { throttle: 1.0, turn: (4.0 * (bow.z * to.x - bow.x * to.z)).clamp(-1.0, 1.0), ..BoatInput::default() });
+            r.frame(&mut water);
+            at = r.at(e);
+            let speed = r.world.motion(boat_body).linear_velocity().length();
+            fastest = fastest.max(speed);
+            if hit.as_ref().is_some_and(|(k, _, _): &(usize, _, _)| n < k + (2.0 / STEP) as usize) {
+                slowest_after = slowest_after.min(speed);
+            }
+            let entries = r.entries(boat_body);
+            let met = entries.iter().any(|&(x, y)| x == id || y == id);
+            let entry = met.then(|| (r.world.entry_kind(boat_body, id), entries.clone()));
+            assert!((at.0 - start).with_y(0.0).dot(heading) < far, "step {n}: the boat at {:?} is past the target's far face; hit {hit:?}, at most {touched} points, the target's entry {entry:?}", at.0);
+            if met {
+                let m = r.world.entry_manager(boat_body, id);
+                let points = r.world.entities.managers[m].atom.num_contact_points() as usize;
+                if points > 0 && hit.is_none() {
+                    hit = Some((n, r.world.entry_kind(boat_body, id), entries));
+                    before = last_speed;
+                }
+                touched = touched.max(points);
+            }
+            last_speed = speed;
+        }
+        let speed = r.world.motion(boat_body).linear_velocity().length();
+        println!("hit {hit:?}: at most {touched} points; fastest {fastest} m/s, {before} m/s before the hit, at least {slowest_after} m/s in the 2 s after, last {speed} m/s, at {:?}", at.0);
+        assert!(touched > 0, "the target's manager never held a point");
+        assert!(slowest_after < 0.5 * before, "the boat kept its speed: {slowest_after} of {before} m/s");
+    }
+
+    /// The entry types the c3 cell blocks hold, sorted: animation, facefxactor, model, scrub,
+    /// terrainmesh and texture (`mercs2_formats::types`), each an asset.
+    const C3_CELL_ENTRY_TYPES: [u32; 6] = [0x1816_6555, 0x1CF6_49BB, 0x5B72_4250, 0x600B_904E, 0x7C56_9307, 0xF011_157A];
+
+    /// Every model a placement block of the archive (blocks `0..=MAX_PLACEMENT_BLOCK`: `layers_static`,
+    /// the `vz_state_*` and mission layers) places as a Prop or a terrain tile, and every c3 cell model,
+    /// decodes and either builds its fixed bodies or is refused by the interim check: none is an error
+    /// that would stop the streamer. Prints the distinct models by outcome.
+    #[test]
+    fn every_placed_model_builds_or_is_refused_by_the_interim_check() {
+        let mut w = open_vz_wad();
+        let path = vz_wad_path();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&path, &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut catalog = crate::worldutil::PlacedCatalog::default();
+        for b in 0..=crate::worldutil::MAX_PLACEMENT_BLOCK {
+            let dec = crate::wad::decompress_block_index(&mut w, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
+            catalog.add_block(&dec, &templates).unwrap_or_else(|e| panic!("block {b}: {e}"));
+        }
+        let mut models: std::collections::BTreeMap<(u32, &str), Result<Option<UnitModel>, String>> = Default::default();
+        let mut placed: std::collections::BTreeMap<(u32, &str), usize> = Default::default();
+        let mut c3_entry_types: std::collections::BTreeMap<u32, usize> = Default::default();
+        let mut c3_models: std::collections::BTreeSet<u32> = Default::default();
+        let mut components: std::collections::BTreeMap<Vec<&str>, usize> = Default::default();
+        let mut prop_entities: Vec<(u32, u32, crate::worldutil::EntityPhysics)> = Vec::new();
+        let mut out: std::collections::BTreeMap<String, (std::collections::BTreeSet<u32>, usize)> = Default::default();
+        for o in catalog.iter() {
+            if let Some(tm) = o.terrain_mesh {
+                models.entry((tm, "terrain tile")).or_insert_with(|| crate::wad::extract_container_typed(&mut w, tm, crate::worldutil::TERRAINMESH_TYPE_HASH).and_then(|c| UnitModel::from_container(&c)));
+                *placed.entry((tm, "terrain tile")).or_default() += 1;
+            } else if let (Some(model), crate::spawn::Archetype::Prop) = (o.model, o.archetype) {
+                *components.entry(o.physics.owner_classes()).or_default() += 1;
+                let kind = match placed_owner(&o.physics) {
+                    PlacedOwner::Static => "prop",
+                    PlacedOwner::Prop => "dynamic prop",
+                    PlacedOwner::Out(_) => "prop of an owner class that is not built",
+                };
+                let m = models.entry((model, kind)).or_insert_with(|| crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)));
+                *placed.entry((model, kind)).or_default() += 1;
+                if matches!(m, Ok(Some(_))) {
+                    match placed_owner(&o.physics) {
+                        PlacedOwner::Static => {}
+                        PlacedOwner::Prop => prop_entities.push((o.key, model, o.physics)),
+                        PlacedOwner::Out(reason) => {
+                            let e = out.entry(reason).or_default();
+                            e.0.insert(model);
+                            e.1 += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (classes, n) in &components {
+            println!("[census-components] {n} placed prop entities with a model carry the physics components {classes:?}");
+        }
+        for (reason, (models, n)) in &out {
+            println!("[census-out] {} models with a PHY2, {n} placed instances: {reason}", models.len());
+        }
+        // Each dynamic prop entity through its owner's build; the outcomes by cause.
+        let mut prop_outcomes: std::collections::BTreeMap<String, (std::collections::BTreeSet<u32>, usize)> = Default::default();
+        let mut prop_errors = Vec::new();
+        let mut moving_kinds: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
+        let mut cache: std::collections::HashMap<(u32, String), Result<String, String>> = Default::default();
+        for (key, model, physics) in &prop_entities {
+            let Ok(Some(u)) = &models[&(*model, "dynamic prop")] else { unreachable!("only models with a PHY2 are listed") };
+            let outcome = cache.entry((*model, format!("{physics:?}"))).or_insert_with(|| {
+                let mut counter = 0;
+                Ok(match prop_unit(u, *key, physics, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter))? {
+                    PropUnit::Built(b) => {
+                        for body in &b.bodies {
+                            moving_kinds.entry(("root", body.shape.shape_type(), body.collision_filter_info & 31)).or_default().insert(*model);
+                            if let RootShape::List(l) = &body.shape {
+                                for c in &l.children {
+                                    moving_kinds.entry(("child", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(*model);
+                                }
+                            }
+                        }
+                        let moving = b.bodies.iter().filter(|x| !x.body.is_fixed()).count();
+                        format!("built: {} with a body that moves, wake on add {}", if moving == 1 { "one" } else { "none" }, b.wake_on_add)
+                    }
+                    PropUnit::Interim(r) => r.split_once(": ").map_or(r.clone(), |(head, c)| if head.starts_with("node ") { c.to_string() } else { r.clone() }),
+                })
+            });
+            match outcome {
+                Ok(o) => {
+                    let e = prop_outcomes.entry(o.clone()).or_default();
+                    e.0.insert(*model);
+                    e.1 += 1;
+                }
+                Err(e) => prop_errors.push(format!("dynamic prop 0x{key:08X} of model 0x{model:08X}: {e}")),
+            }
+        }
+        for (o, (m, n)) in &prop_outcomes {
+            println!("[census-props] {} models, {n} placed instances: {o}", m.len());
+        }
+        assert!(prop_errors.is_empty(), "{} dynamic props stop the streamer:\n{}", prop_errors.len(), prop_errors.join("\n"));
+        // Every kind a built prop body holds is one the props' interim check tests against.
+        let moving = world_moving_sides();
+        for ((what, t, l), models) in &moving_kinds {
+            println!("[moving-kinds] {what} type {t} layer {l}: {} models", models.len());
+            let covered = match *what {
+                "root" => moving.iter().any(|s| (s.ty, s.info) == (*t, *l)),
+                _ => moving.iter().any(|s| s.children.contains(&(*t, *l))),
+            };
+            assert!(covered, "built prop bodies hold the kind {what} type {t} layer {l}, which world_moving_sides does not test");
+        }
+        assert!(prop_outcomes.iter().any(|(o, _)| o.starts_with("built: one")), "no dynamic prop of the archive is built with a body that moves");
+        let n_blocks = crate::wad::block_paths(&w).len() as u16;
+        for b in 0..n_blocks {
+            if crate::worldutil::c3_cell_id_from_path(&crate::wad::block_paths(&w)[b as usize]).is_none() {
+                continue;
+            }
+            if let Some((m, _, _, havok)) = crate::game_world::load_one_c3_cell(&mut w, b) {
+                models.entry((m.hash, "c3 block")).or_insert(havok);
+                *placed.entry((m.hash, "c3 block")).or_default() += 1;
+                // What a c3 cell's block holds besides its model, and whether a placed entity names
+                // the model: the data a physics component of the cell could come from.
+                let dec = crate::wad::decompress_block_index(&mut w, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
+                for e in mercs2_formats::ucfx::parse_block_entry_table(&dec).1 {
+                    *c3_entry_types.entry(e.type_hash).or_default() += 1;
+                }
+                c3_models.insert(m.hash);
+            }
+        }
+        for (t, n) in &c3_entry_types {
+            println!("[census-c3] {n} entries of type 0x{t:08X} in the c3 cell blocks");
+        }
+        let named: std::collections::BTreeSet<u32> = catalog.iter().filter_map(|o| o.model.filter(|m| c3_models.contains(m))).collect();
+        let naming = catalog.iter().filter(|o| o.model.is_some_and(|m| c3_models.contains(&m))).count();
+        println!("[census-c3] {} c3 cell models; {naming} placed entities name {} of them as their model", c3_models.len(), named.len());
+        // A c3 block holds assets only, so its own instance of its model has no entity and no physics
+        // component: no entry is a layer or worldentity container.
+        assert_eq!(c3_entry_types.keys().copied().collect::<Vec<_>>(), C3_CELL_ENTRY_TYPES, "a c3 cell block holds an entry type that is not listed as an asset");
+        let mut errors = Vec::new();
+        let mut outcomes: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+        let mut kinds: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
+        for ((hash, kind), m) in &models {
+            if *kind == "dynamic prop" || *kind == "prop of an owner class that is not built" {
+                if let Err(e) = m {
+                    errors.push(format!("{kind} 0x{hash:08X}: {e}"));
+                }
+                continue;
+            }
+            let owner = if *kind == "terrain tile" { TERRAIN_OWNER } else { STATIC_OWNER };
+            let outcome = match m {
+                Err(e) => {
+                    errors.push(format!("{kind} 0x{hash:08X}: {e}"));
+                    continue;
+                }
+                Ok(None) => format!("{kind}: no PHY2"),
+                Ok(Some(u)) => {
+                    let mut counter = 0;
+                    match fixed_unit(u, owner, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter)) {
+                        Err(e) => {
+                            errors.push(format!("{kind} 0x{hash:08X}: {e}"));
+                            continue;
+                        }
+                        Ok(FixedUnit::Bodies { bodies, .. }) => {
+                            for b in &bodies {
+                                kinds.entry(("root", b.shape.shape_type(), b.collision_filter_info & 31)).or_default().insert(*hash);
+                                if let RootShape::List(l) = &b.shape {
+                                    for c in &l.children {
+                                        kinds.entry(("child", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(*hash);
+                                    }
+                                }
+                            }
+                            format!("{kind}: built ({} with bodies)", if bodies.is_empty() { "none" } else { "some" })
+                        }
+                        Ok(FixedUnit::Interim(r)) => format!("{kind}: {}", r.split_once(": ").map_or(r.clone(), |(_, c)| c.to_string())),
+                    }
+                }
+            };
+            let e = outcomes.entry(outcome).or_default();
+            e.0 += 1;
+            e.1 += placed[&(*hash, *kind)];
+        }
+        for (o, (n, i)) in &outcomes {
+            println!("[census-all] {n} models, {i} placed instances: {o}");
+        }
+        assert!(errors.is_empty(), "{} models stop the streamer:\n{}", errors.len(), errors.join("\n"));
+        // Every kind a built fixed body holds is one the boats' interim check tests against.
+        let sides = world_fixed_sides();
+        let mut missing = Vec::new();
+        for ((what, t, l), models) in &kinds {
+            println!("[fixed-kinds] {what} type {t} layer {l}: {} models", models.len());
+            let covered = match *what {
+                "root" => sides.iter().any(|s| (s.ty, s.info) == (*t, *l)),
+                _ => sides.iter().any(|s| s.children.contains(&(*t, *l))),
+            };
+            if !covered {
+                missing.push(format!("{what} type {t} layer {l}"));
+            }
+        }
+        assert!(missing.is_empty(), "built fixed bodies hold kinds world_fixed_sides does not test: {missing:?}");
+    }
+
+    /// The highest point of `model`'s terrain at `tile`, 10 m or more inside the tile's edges, whose
+    /// ground is level within 18° over a disc of the boat's length (every triangle whose centroid is
+    /// within 7 m) and whose water, if any, is more than 2 m under it.
+    fn dry_flat_spot(model: &UnitModel, tile: &mercs2_formats::placement::TerrainTile, water: &crate::water_sim::WaterWorld) -> Option<Vec3> {
+        const REACH: f32 = 7.0;
+        let mopp = model.physics.shapes.iter().find_map(|s| if let BodyShape::Mopp(m) = s { Some(m) } else { None })?;
+        let at = Vec3::from(tile.pos);
+        let tris: Vec<(Vec3, f32)> = mopp
+            .mesh
+            .triangles()
+            .map(|(_, t)| {
+                let v: Vec<Vec3> = t.iter().map(|p| Vec3::from(*p) + at).collect();
+                ((v[0] + v[1] + v[2]) / 3.0, (v[1] - v[0]).cross(v[2] - v[0]).normalize_or_zero().y.abs())
+            })
+            .collect();
+        let mut best: Option<Vec3> = None;
+        for &(c, _) in &tris {
+            // The whole hull (12.4 m long) over this tile: 10 m clear of its 200 m half extent.
+            let inside = (c.x - at.x).abs() < 190.0 && (c.z - at.z).abs() < 190.0;
+            if !inside || water.water_surface_height(c.x, c.z).is_some_and(|h| h > c.y - 2.0) || best.is_some_and(|b| b.y >= c.y) {
+                continue;
+            }
+            let near: Vec<&(Vec3, f32)> = tris.iter().filter(|(d, _)| Vec2::new(d.x - c.x, d.z - c.z).length() < REACH).collect();
+            if near.len() >= 4 && near.iter().all(|(_, ny)| *ny > 0.95) {
+                best = Some(c);
+            }
+        }
+        best
+    }
+
+    /// The boat set down over dry terrain (the nearest placed terrain tile to the opening boat that has
+    /// a [`dry_flat_spot`]; the captured cell's own highest dry ground is a slope of about 55°, n.y ≈
+    /// 0.5, on which the hull would slide back into the water): it comes to rest on the terrain, held by contact points of hull child 11
+    /// only (the whole hull, layer 28; the detail hulls and the MOPP child are filtered out against
+    /// layer 1), and the actor's contact count is above zero. No retail gate: no capture holds a
+    /// beached boat.
+    #[test]
+    fn the_opening_boat_set_on_dry_terrain_rests_on_hull_11() {
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let start = captured_at().0;
+        let mut placed = tiles();
+        placed.sort_by(|a, b| Vec3::from(a.pos).distance(start).total_cmp(&Vec3::from(b.pos).distance(start)));
+        let (tile, model, spot) = placed
+            .into_iter()
+            .take(16)
+            .find_map(|t| {
+                let m = tile_model(&mut w, t.terrainmesh_hash);
+                dry_flat_spot(&m, &t, &water).map(|s| (t, m, s))
+            })
+            .expect("a dry flat spot among the 16 tiles nearest the opening boat");
+        println!("terrainmesh 0x{:08X} at {:?}: spot {spot:?}", tile.terrainmesh_hash, tile.pos);
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        let (e, body, _) = r.boat(speed_boat(&mut w), (spot + Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY));
+        for _ in 0..600 {
+            r.frame(&mut water);
+        }
+        let (at, b) = (r.at(e), r.actor(e));
+        let entries = r.entries(body);
+        assert_eq!(entries.len(), 1);
+        let (boat, fixed) = entries[0];
+        assert_eq!(boat, body);
+        let agents: Vec<(u32, u32, u8)> = r.world.child_entries(boat, fixed).into_iter().filter(|e| e.2 != 0).collect();
+        assert_eq!(agents, [(11, 0, 2)], "only hull child 11 gets a convex-vs-MOPP agent");
+        assert!(r.contact_points(e) > 0 && b.drive.contacts > 0, "{} points", r.contact_points(e));
+        let m = r.world.entry_manager(boat, fixed);
+        assert_eq!(r.world.entities.managers[m].atom.num_contact_points() as i32, r.contact_points(e));
+        let v = r.world.motion(body).linear_velocity();
+        assert!(v.length() < 0.3, "at rest: {v:?}");
+        assert!(at.0.y > spot.y && at.0.y < spot.y + 1.5, "on the terrain at {} over the triangle at {}", at.0.y, spot.y);
+    }
+
+    /// The small fishing boat (model `0x4D72B2BC`, the four templates of [`SMALL_FISHING_BOATS`]): its
+    /// body's root is a list on layer 8 of one child, a MOPP over a `WpMeshShape16` on layer 8, which
+    /// the filter admits against a terrain cell's MOPP on layer 1. Its pair with the cell is therefore
+    /// #9 with one nested #9 child (MOPP, MOPP), the tree branch of `FUN_00927710`, and
+    /// triangle-vs-triangle #10 entries under it. Built by CreatePhysics and the hull setup ([`boat`])
+    /// and set down 2 m over the dry flat spot of `the_opening_boat_set_on_dry_terrain_rests_on_hull_11`,
+    /// each template's boat steps ten seconds without a hard error and comes to rest on the terrain,
+    /// every one of its contact points a point of its mesh's triangle entries. Prints where it rests
+    /// and the entry and point counts.
+    ///
+    /// No retail gate: no capture holds this boat or any nested #9 entry
+    /// ([`bvtree_branch.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/bvtree_branch.md)
+    /// §8, §10 items 1 and 2), so the printed numbers are this port's, not the game's.
+    #[test]
+    fn the_small_fishing_boat_set_on_dry_terrain_rests_on_its_mesh() {
+        use mercs2_physics::hkp::shape::ChildShape;
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let start = captured_at().0;
+        let mut placed = tiles();
+        placed.sort_by(|a, b| Vec3::from(a.pos).distance(start).total_cmp(&Vec3::from(b.pos).distance(start)));
+        let (tile, model, spot) = placed
+            .into_iter()
+            .take(16)
+            .find_map(|t| {
+                let m = tile_model(&mut w, t.terrainmesh_hash);
+                dry_flat_spot(&m, &t, &water).map(|s| (t, m, s))
+            })
+            .expect("a dry flat spot among the 16 tiles nearest the opening boat");
+        println!("terrainmesh 0x{:08X} at {:?}: spot {spot:?}", tile.terrainmesh_hash, tile.pos);
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        for (template, hash) in SMALL_FISHING_BOATS {
+            let mut counter = 4;
+            let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+            let cell_radius: Vec<f32> = bodies.iter().map(|b| b.body.motion.object_radius).collect();
+            let mut r = Rig::default();
+            r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+            let m = unit(&mut w, hash);
+            let start = (spot + Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY);
+            let mut counter = 182;
+            let built = boat(templates.boats[&template], &m, entity_matrix(start.0.to_array(), start.1.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None).unwrap_or_else(|e| panic!("template 0x{template:08X}: {e}"));
+            let (e, body, _) = r.boat(built, start);
+            let c = r.world.narrowphase.body(body);
+            let RootShape::List(list) = &c.shape else { panic!("template 0x{template:08X}: the root is not a list") };
+            assert_eq!(c.collision_filter_info & 31, 8, "template 0x{template:08X}: the root's layer");
+            assert_eq!(list.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info & 31)).collect::<Vec<_>>(), [(SHAPE_MOPP, 8)], "template 0x{template:08X}");
+            let triangles: Vec<usize> = list.children.iter().map(|k| if let ChildShape::Mopp(mopp) = &k.shape { mopp.mesh.num_triangles() } else { 0 }).collect();
+            let boat_radius = r.world.motion(body).object_radius;
+            for n in 0..600 {
+                r.frame(&mut water);
+                let at = r.at(e);
+                assert!(at.0.y > spot.y - 1.0, "template 0x{template:08X} step {n}: at {} through the terrain at {}", at.0.y, spot.y);
+            }
+            let (at, b) = (r.at(e), r.actor(e));
+            let entries = r.entries(body);
+            assert_eq!(entries.len(), 1, "template 0x{template:08X}");
+            let (boat_body, fixed) = entries[0];
+            assert_eq!(boat_body, body);
+            assert_eq!(r.world.entry_kind(boat_body, fixed), (2, AGENT_LIST_LIST));
+            assert_eq!(r.world.child_entries(boat_body, fixed), [(0, 0, 2)], "template 0x{template:08X}: the nested list-vs-list child");
+            let nested = r.world.nested_entries(boat_body, fixed, 0, 0);
+            assert!(nested.iter().all(|e| e.2 == 4), "template 0x{template:08X}: every triangle pair is a #10 TIM entry");
+            let points: usize = nested.iter().map(|e| usize::from(e.3)).sum();
+            let v = r.world.motion(body).linear_velocity();
+            println!(
+                "template 0x{template:08X} model 0x{hash:08X}: mesh of {triangles:?} triangles, objectRadius {boat_radius} against the cell's {cell_radius:?}; rests at {:?} over the spot at {}, speed {}; {} triangle entries, {} with points, {points} points, {} on the manager",
+                at.0,
+                spot.y,
+                v.length(),
+                nested.len(),
+                nested.iter().filter(|e| e.3 > 0).count(),
+                r.contact_points(e)
+            );
+            assert!(points > 0 && b.drive.contacts > 0, "template 0x{template:08X}: {points} points");
+            assert_eq!(points as i32, r.contact_points(e), "template 0x{template:08X}: every contact point is a triangle entry's");
+            let manager = r.world.entry_manager(boat_body, fixed);
+            assert_eq!(r.world.entities.managers[manager].atom.num_contact_points() as i32, r.contact_points(e));
+            assert!(v.length() < 0.3, "template 0x{template:08X} at rest: {v:?}");
+            assert!(at.0.y > spot.y && at.0.y < spot.y + 1.5, "template 0x{template:08X}: on the terrain at {} over the triangle at {}", at.0.y, spot.y);
+        }
+    }
+
+    /// The opening boat through its owner's physics on and off ([`HavokGame::sync_boats`]): added by
+    /// the flush after the cell, it takes the next uid, its link adds its action and wakes it, and the
+    /// same step's stepBegin makes its island active; dormant, it leaves the world with its action
+    /// (`FUN_008D75D0`) and its entity stays where it was; woken again it comes back with the next
+    /// uid; and when its entity is gone its body, action and link are released. No retail gate: no
+    /// capture holds a boat leaving the world.
+    #[test]
+    fn a_dormant_boat_leaves_the_world_and_comes_back_with_the_next_uid() {
+        use mercs2_vehicle::components::Dormant;
+        let mut w = open_vz_wad();
+        let (mut r, boat, mut water) = scene(&mut w);
+        let (e, body, action) = r.boat(boat, captured_at());
+        assert_eq!(r.game.queued().last(), Some(&body));
+        r.frame(&mut water);
+        let present = |r: &Rig| (r.world.entities.bodies[body].in_world(), r.world.broadphase().contains(body), r.world.action(action).in_world(), r.game.links.get(body).is_some_and(|l| l.physics_on));
+        assert_eq!(present(&r), (true, true, true, true));
+        assert_eq!(r.world.entities.bodies[body].uid, 1, "the cell's body took uid 0");
+        assert_eq!(r.world.active_islands(), [r.island_of(body)]);
+
+        r.ecs.insert_one(e, Dormant).unwrap();
+        r.frame(&mut water);
+        assert_eq!(present(&r), (false, false, false, false));
+        assert!(r.world.active_islands().is_empty() && r.world.inactive_islands().is_empty());
+        let stood = r.at(e);
+        r.frame(&mut water);
+        assert_eq!(r.at(e), stood);
+
+        r.ecs.remove_one::<Dormant>(e).unwrap();
+        r.frame(&mut water);
+        assert_eq!(present(&r), (true, true, true, true));
+        assert_eq!(r.world.entities.bodies[body].uid, 2);
+        assert_eq!(r.world.active_islands(), [r.island_of(body)]);
+
+        r.ecs.despawn(e).unwrap();
+        r.frame(&mut water);
+        assert!(r.world.entities.bodies.get(body).is_none() && r.game.boat(e).is_none() && r.game.links.get(body).is_none());
+        assert!(r.world.active_islands().is_empty());
+    }
+
+    /// The opening boat driven at a sleeping body: a block of 500 kg stands asleep on a fixed slab
+    /// 3 m under the water, across the hull's path (on layer 13, which the filter admits against the
+    /// whole-hull child's layer 28 only, as it does the terrain's layer 1). Until the boat reaches it
+    /// the block is not stepped. The step whose broadphase update overlaps the two defers their pair
+    /// (`0x8F70C9`), and its finish merges the block's island with the boat's, which wakes the block
+    /// (`0x8F7D2F`, `0x6B1D80`); the boat then pushes it. Reversed away, the boat's entry with the
+    /// block ends, the island splits, and the block goes to sleep on the slab by its own counters
+    /// while the floating boat stays awake; the block's unit follows its body. No retail gate: no
+    /// capture holds a boat against a moving body.
+    #[test]
+    fn the_opening_boat_wakes_the_sleeping_body_it_rams() {
+        use super::rig::{block, fixed_block};
+        let mut w = open_vz_wad();
+        let (mut r, boat, mut water) = scene(&mut w);
+        let (start, turn) = captured_at();
+        let surface = water.water_surface_height(start.x, start.z).expect("water at the captured place");
+        let heading = (turn * Vec3::Z).with_y(0.0).normalize();
+        let (centre, top) = (start + heading * 25.0, surface - 3.0);
+        r.unit(2, vec![fixed_block(Vec3::new(centre.x - 40.0, top - 1.0, centre.z - 40.0), Vec3::new(centre.x + 40.0, top, centre.z + 40.0))], (Vec3::ZERO, Quat::IDENTITY));
+        let stands = Vec3::new(centre.x, top + 1.52, centre.z);
+        let mut sleeper = block(stands, Quat::IDENTITY, Vec3::new(1.0, 1.5, 1.0), 500.0, Vec3::ZERO, Vec3::ZERO);
+        sleeper.collision_filter_info = 13;
+        let filter = opening_level_filter();
+        assert!(filter.is_collision_enabled(13, 0x00B7_001C) && !filter.is_collision_enabled(13, 0x00B7_001D) && filter.is_collision_enabled(13, 0));
+        let block_body = r.unit(3, vec![sleeper], (stands, Quat::IDENTITY))[0];
+        let (e, body, _) = r.boat(boat, (start, turn));
+        r.drive(e, BoatInput { throttle: 1.0, ..BoatInput::default() });
+        let (mut merged_at, mut parted_at, mut slept_at, mut pushed) = (None, None, None, 0.0f32);
+        for n in 0..(90.0 / STEP) as usize {
+            r.frame(&mut water);
+            let together = r.island_of(block_body) == r.island_of(body);
+            let moved = (Vec3::from_slice(&r.world.motion(block_body).translation[..3]) - stands).dot(heading);
+            match (merged_at, parted_at) {
+                (None, _) if together => {
+                    merged_at = Some(n);
+                    assert!(r.world.island(r.island_of(body)).is_active());
+                    assert_eq!(moved, 0.0, "the block has not moved before the merge");
+                    r.drive(e, BoatInput { brake: 1.0, ..BoatInput::default() });
+                }
+                (None, _) => {
+                    assert_eq!(moved, 0.0, "step {n}: a sleeping body is not stepped");
+                    assert!(!r.world.island(r.island_of(block_body)).is_active(), "step {n}");
+                }
+                (Some(_), None) if !together => {
+                    parted_at = Some(n);
+                    r.drive(e, BoatInput::default());
+                }
+                _ => {}
+            }
+            pushed = pushed.max(moved);
+            if parted_at.is_some() && !together && !r.world.island(r.island_of(block_body)).is_active() {
+                slept_at = Some(n);
+                break;
+            }
+        }
+        println!("merged at step {merged_at:?}, parted at {parted_at:?}, the block asleep at {slept_at:?}, pushed {pushed} m; the boat at {:?}", r.at(e).0);
+        assert!(merged_at.is_some(), "the boat never reached the block");
+        assert!(pushed > 0.05, "the block was pushed {pushed} m");
+        assert!(slept_at.is_some(), "the block never went back to sleep");
+        let m = r.world.motion(block_body);
+        assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
+        assert!(r.world.island(r.island_of(body)).is_active(), "the floating boat vetoes its sleep");
+        let (bp, bq) = m.transform();
+        let placed = r.game.unit_transforms(&r.world);
+        assert!(matches!(placed[..], [(3, p, q)] if (p - bp).length() < 1e-3 && q.dot(bq).abs() > 1.0 - 1e-5), "{placed:?} against the block at {bp:?} {bq:?}");
+    }
+
+    /// The opening boat set down on dry terrain, the tile a terrain owner's (its ground the query through
+    /// the tile's cell, [`HavokGame::ground`]): once something
+    /// has touched its hull for a second and its water is not above its ground, its action lets it
+    /// sleep (`0x447300`), and its island goes to the inactive array with its contact points kept. A
+    /// command with a 0.0 payload leaves it asleep; one with a payload wakes it through the owner's
+    /// handler (`0x4357DA`), and the next step's stepBegin makes its island active. No retail gate:
+    /// no capture holds a beached boat.
+    #[test]
+    fn a_beached_boat_sleeps_and_a_command_wakes_it() {
+        use mercs2_vehicle::components::{VehicleClass, VehicleControls};
+        use mercs2_vehicle::{cmd, handle_command, CommandRecord};
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let start = captured_at().0;
+        let mut placed = tiles();
+        placed.sort_by(|a, b| Vec3::from(a.pos).distance(start).total_cmp(&Vec3::from(b.pos).distance(start)));
+        let (tile, model, spot) = placed
+            .into_iter()
+            .take(16)
+            .find_map(|t| {
+                let m = tile_model(&mut w, t.terrainmesh_hash);
+                dry_flat_spot(&m, &t, &water).map(|s| (t, m, s))
+            })
+            .expect("a dry flat spot among the 16 tiles nearest the opening boat");
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        let shore = |r: &mut Rig, water: &mut crate::water_sim::WaterWorld| r.frame(water);
+        let (e, body, _) = r.boat(speed_boat(&mut w), (spot + Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY));
+        let slept_at = (0..(60.0 / STEP) as usize).find(|_| {
+            shore(&mut r, &mut water);
+            !r.world.island(r.island_of(body)).is_active()
+        });
+        println!("the beached boat slept at step {slept_at:?}, {} contact points, in contact for {} s", r.contact_points(e), r.actor(e).in_contact);
+        assert!(slept_at.is_some_and(|n| n > 60), "asleep at step {slept_at:?}");
+        assert!(r.actor(e).may_sleep() && r.contact_points(e) > 0);
+        let m = r.world.motion(body);
+        assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
+        let command = |r: &mut Rig, payload: f32| {
+            let mut c = r.ecs.get::<&mut VehicleControls>(e).expect("the boat has controls");
+            assert!(handle_command(VehicleClass::Boat, &mut c, false, &CommandRecord::new(0, cmd::ACCELERATE, payload)));
+        };
+        command(&mut r, 0.0);
+        shore(&mut r, &mut water);
+        assert!(!r.world.island(r.island_of(body)).is_active(), "a 0.0 payload does not wake");
+        command(&mut r, 1.0);
+        shore(&mut r, &mut water);
+        assert!(r.world.island(r.island_of(body)).is_active(), "the handler's wake");
+    }
+
+    // ---- N11: the ground query and the shape ray cast through the port's own terrain cells ----------
+    //
+    // The tables (`gate_data/n11_raycast/`) hold numbers the exe's bytes gave on the captures' terrain
+    // cells, no geometry; the cells here are the port's, built from vz.wad by `fixed_unit` as a terrain
+    // owner's and registered in the cell table by `HavokGame::insert_terrain_unit`. Generators (notes repo):
+    // `cells_*.bin` <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n11/gate/cell_table.py>,
+    // `ground_*.bin` <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n11/gate/ground_table.py>,
+    // `shape_*.bin` <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n11/gate/shape_ray_table.py>
+    // (from the full output of `n11/gates/gate_shape_ray.py`, every row of which matched its
+    // transcription).
+
+    /// A table reader.
+    struct N11<'a>(&'a [u8]);
+
+    impl N11<'_> {
+        fn bytes(&mut self, n: usize) -> &[u8] {
+            let (a, b) = self.0.split_at(n);
+            self.0 = b;
+            a
+        }
+        fn u8(&mut self) -> u8 {
+            self.bytes(1)[0]
+        }
+        fn u16(&mut self) -> u16 {
+            u16::from_le_bytes(self.bytes(2).try_into().expect("two bytes"))
+        }
+        fn u32(&mut self) -> u32 {
+            u32::from_le_bytes(self.bytes(4).try_into().expect("four bytes"))
+        }
+        fn u64(&mut self) -> u64 {
+            u64::from_le_bytes(self.bytes(8).try_into().expect("eight bytes"))
+        }
+        fn u32s<const N: usize>(&mut self) -> [u32; N] {
+            std::array::from_fn(|_| self.u32())
+        }
+        fn header(&mut self, magic: &[u8; 4]) -> usize {
+            assert_eq!(self.bytes(4), magic);
+            assert_eq!(self.u32(), 1, "table version");
+            self.u32() as usize
+        }
+        fn names(&mut self) -> Vec<String> {
+            (0..self.u32()).map(|_| {
+                let n = self.u8() as usize;
+                String::from_utf8(self.bytes(n).to_vec()).expect("an ASCII name")
+            }).collect()
+        }
+    }
+
+    /// FNV-1a 64, the generators' hash.
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3))
+    }
+
+    fn fnv_u32s(v: &[u32]) -> u64 {
+        fnv(&v.iter().flat_map(|k| k.to_le_bytes()).collect::<Vec<u8>>())
+    }
+
+    /// The capture `20261103_new-game-first-mission-start` (NG) and `20261021_chris-jacobs-flying-winch` (WI).
+    const N11_CAPTURES: [(&str, &[u8], &[u8], &[u8]); 2] = [
+        ("NG", include_bytes!("../gate_data/n11_raycast/cells_NG.bin"), include_bytes!("../gate_data/n11_raycast/ground_NG.bin"), include_bytes!("../gate_data/n11_raycast/shape_NG.bin")),
+        ("WI", include_bytes!("../gate_data/n11_raycast/cells_WI.bin"), include_bytes!("../gate_data/n11_raycast/ground_WI.bin"), include_bytes!("../gate_data/n11_raycast/shape_WI.bin")),
+    ];
+
+    /// What a capture's cell holds (`cell_table.py`), as the words the port's cell is compared with, in
+    /// the table's order; and its slot.
+    fn captured_cells(table: &[u8]) -> Vec<(usize, Vec<(String, u64)>)> {
+        let mut r = N11(table);
+        let n = r.header(b"N11C");
+        let cells = (0..n)
+            .map(|_| {
+                let slot = r.u16() as usize;
+                let mut f: Vec<(String, u64)> = Vec::new();
+                let mut put = |name: &str, v: u64| f.push((name.to_string(), v));
+                for (k, v) in r.u32s::<3>().into_iter().enumerate() {
+                    put(&format!("translation[{k}]"), v.into());
+                }
+                for (k, v) in r.u32s::<12>().into_iter().enumerate() {
+                    put(&format!("rotation[{k}]"), v.into());
+                }
+                for (k, v) in r.u32s::<6>().into_iter().enumerate() {
+                    put(&format!("box[{k}]"), v.into());
+                }
+                let children = r.u32();
+                put("children", children.into());
+                for (k, v) in r.u32s::<8>().into_iter().enumerate() {
+                    put(&format!("enabled[{k}]"), v.into());
+                }
+                for k in 0..children {
+                    put(&format!("child {k} filter info"), r.u32().into());
+                }
+                put("code length", r.u32().into());
+                put("code FNV", r.u64());
+                for (k, v) in r.u32s::<4>().into_iter().enumerate() {
+                    put(&format!("codeInfoCopy[{k}]"), v.into());
+                }
+                for (k, v) in r.u32s::<4>().into_iter().enumerate() {
+                    put(&format!("hkpMoppCode codeInfo[{k}]"), v.into());
+                }
+                put("disableWelding", r.u8().into());
+                put("radius", r.u32().into());
+                let subparts = r.u32();
+                put("subparts", subparts.into());
+                for s in 0..subparts {
+                    for (k, v) in r.u32s::<8>().into_iter().enumerate() {
+                        put(&format!("subpart {s} frame[{k}]"), v.into());
+                    }
+                    put(&format!("subpart {s} triangles"), r.u32().into());
+                    put(&format!("subpart {s} triangles FNV"), r.u64());
+                    put(&format!("subpart {s} extremal vertices"), r.u32().into());
+                    put(&format!("subpart {s} extremal FNV"), r.u64());
+                }
+                put("pool vertices used", r.u32().into());
+                put("pool FNV", r.u64());
+                (slot, f)
+            })
+            .collect();
+        assert!(r.0.is_empty());
+        cells
+    }
+
+    /// The same words of the port's cell body `e`.
+    fn port_cell(rig: &Rig, e: usize) -> Vec<(String, u64)> {
+        use mercs2_physics::hkp::shape::ChildShape;
+        let mut f: Vec<(String, u64)> = Vec::new();
+        let mut put = |name: &str, v: u64| f.push((name.to_string(), v));
+        let m = rig.world.motion(e);
+        for k in 0..3 {
+            put(&format!("translation[{k}]"), m.translation[k].to_bits().into());
+        }
+        for (k, v) in m.rotation.iter().flatten().enumerate() {
+            put(&format!("rotation[{k}]"), v.to_bits().into());
+        }
+        let b = cell_box(&rig.world, e);
+        for (k, v) in [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]].into_iter().enumerate() {
+            put(&format!("box[{k}]"), v.to_bits().into());
+        }
+        let RootShape::List(list) = &rig.world.narrowphase.body(e).shape else { panic!("entity {e}: a terrain cell's root is a list") };
+        put("children", list.children.len() as u64);
+        for (k, v) in list.enabled_children.iter().enumerate() {
+            put(&format!("enabled[{k}]"), (*v).into());
+        }
+        for (k, c) in list.children.iter().enumerate() {
+            put(&format!("child {k} filter info"), c.collision_filter_info.into());
+        }
+        let ChildShape::Mopp(mopp) = &list.children[0].shape else { panic!("entity {e}: the cell's child 0 is a MOPP") };
+        put("code length", mopp.code.len() as u64);
+        put("code FNV", fnv(&mopp.code));
+        let info = [mopp.info.offset[0], mopp.info.offset[1], mopp.info.offset[2], mopp.info.ints_per_unit];
+        for prefix in ["codeInfoCopy", "hkpMoppCode codeInfo"] {
+            for (k, v) in info.iter().enumerate() {
+                put(&format!("{prefix}[{k}]"), v.to_bits().into());
+            }
+        }
+        let mesh = &mopp.mesh;
+        put("disableWelding", mesh.disable_welding.into());
+        put("radius", mesh.radius.to_bits().into());
+        put("subparts", mesh.subparts.len() as u64);
+        let mut top = None;
+        for (s, sp) in mesh.subparts.iter().enumerate() {
+            for (k, v) in sp.origin.iter().chain(&sp.scale).enumerate() {
+                put(&format!("subpart {s} frame[{k}]"), v.to_bits().into());
+            }
+            put(&format!("subpart {s} triangles"), sp.triangles.len() as u64);
+            let records: Vec<u8> = sp.triangles.iter().flat_map(|t| t.indices.iter().chain([&t.extrusion]).flat_map(|v| v.to_le_bytes())).collect();
+            put(&format!("subpart {s} triangles FNV"), fnv(&records));
+            put(&format!("subpart {s} extremal vertices"), sp.aabb_vertices.len() as u64);
+            put(&format!("subpart {s} extremal FNV"), fnv(&sp.aabb_vertices.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()));
+            top = sp.triangles.iter().flat_map(|t| t.indices).max().map(usize::from).max(top);
+        }
+        let used = top.map_or(0, |t| t + 1);
+        put("pool vertices used", used as u64);
+        let pool: Vec<u8> = mesh.pool.get(..used).unwrap_or_else(|| panic!("entity {e}: a pool of {} vertices under triangles that use {used}", mesh.pool.len())).iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        put("pool FNV", fnv(&pool));
+        f
+    }
+
+    /// A capture's live slots in the order its cells' owners took their system groups (the high half of
+    /// child 0's filter info, which the build's counter hands out two by two, `FUN_0041AF50`), and the
+    /// counter before the first of them.
+    fn build_order(captured: &[(usize, Vec<(String, u64)>)]) -> (Vec<usize>, u16) {
+        let group = |f: &[(String, u64)]| (f.iter().find(|(n, _)| n == "child 0 filter info").expect("a cell's list has a child").1 >> 16) as u16;
+        let mut by: Vec<(u16, usize)> = captured.iter().map(|(s, f)| (group(f), *s)).collect();
+        by.sort_unstable();
+        (by.iter().map(|&(_, s)| s).collect(), by[0].0 - 1)
+    }
+
+    /// The port's terrain of a capture: every placed hi-res tile whose position's cell is a live slot of
+    /// the capture, built in the order `slots` gives by `fixed_unit` as a terrain owner's at the tile's
+    /// transform, the system-group counter starting at `counter`, and woken as a terrain unit (unit = its
+    /// slot), so that its bodies enter the cell table. A slot no tile, or two tiles, are placed in is an
+    /// error.
+    fn capture_terrain(w: &mut crate::wad::Wad, slots: &[usize], mut counter: u16) -> Rig {
+        let cell = |v: f32| ((v * f32::from_bits(0x3B23_D70A)).floor() as i32 + 10) as usize;
+        let mut by_slot: std::collections::BTreeMap<usize, Vec<mercs2_formats::placement::TerrainTile>> = Default::default();
+        for t in tiles() {
+            let s = cell(t.pos[2]) * 20 + cell(t.pos[0]);
+            if slots.contains(&s) {
+                by_slot.entry(s).or_default().push(t);
+            }
+        }
+        let mut r = Rig::default();
+        for &s in slots {
+            let placed = by_slot.get(&s).map_or(&[][..], |v| v.as_slice());
+            let [tile] = placed else { panic!("slot {s}: {} placed hi-res tiles: {:?}", placed.len(), placed.iter().map(|t| (t.terrainmesh_hash, t.pos)).collect::<Vec<_>>()) };
+            let model = tile_model(w, tile.terrainmesh_hash);
+            let (bodies, _) = tile_bodies(&model, tile, &mut counter);
+            r.terrain(s as u64, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        }
+        r.game.flush(&mut r.world);
+        r
+    }
+
+    /// The slot each body of the port's cell table is in.
+    fn port_slots(r: &Rig) -> std::collections::BTreeMap<usize, usize> {
+        r.game.cells.entries().map(|(s, e)| (e, s)).collect()
+    }
+
+    /// The port's terrain cells are the captures' cells: for each capture, the slots the cell table holds
+    /// are the capture's, and each cell's body transform, root-shape box (against the exe's
+    /// `FUN_0041E6A0` on the capture), list (its children's filter infos, whose system groups the cells
+    /// get when they are built in the order the captured groups give, from the counter before the first),
+    /// MOPP code and codeInfo and `WpMeshShape16` (frames, triangle records, extremal lists, the pool the
+    /// triangles use) are the captured cell's, word for word.
+    #[test]
+    fn the_ports_terrain_cells_are_the_captures() {
+        let mut w = open_vz_wad();
+        let mut differ = Vec::new();
+        for (capture, cells, _, _) in N11_CAPTURES {
+            let captured = captured_cells(cells);
+            let slots: Vec<usize> = captured.iter().map(|c| c.0).collect();
+            let (order, counter) = build_order(&captured);
+            let r = capture_terrain(&mut w, &order, counter);
+            let held: Vec<usize> = r.game.cells.entries().map(|(s, _)| s).collect();
+            assert_eq!(held, slots, "{capture}: the cell table's slots");
+            for ((slot, want), (_, e)) in captured.iter().zip(r.game.cells.entries()) {
+                let got = port_cell(&r, e);
+                assert_eq!(got.iter().map(|g| &g.0).collect::<Vec<_>>(), want.iter().map(|g| &g.0).collect::<Vec<_>>(), "{capture} slot {slot}: the fields");
+                for ((name, g), (_, c)) in got.iter().zip(want) {
+                    if g != c {
+                        differ.push(format!("{capture} slot {slot}: {name} port 0x{g:X} capture 0x{c:X}"));
+                    }
+                }
+            }
+            println!("[n11-cells] {capture}: {} cells compared", captured.len());
+        }
+        assert!(differ.is_empty(), "the port's cells differ from the captures':\n{}", differ.join("\n"));
+    }
+
+    /// `FUN_004423A0` through the port's cells against the exe on each capture's cells: 3,478 (NG) and
+    /// 3,273 (WI) points (interior, cell borders and their float neighbours, dead cells a neighbour
+    /// answers, off-table and huge values, centres and |dx| = |dz| ties, steep triangles, vertices, edge
+    /// midpoints, the boats' captured places, a 50 m grid over every cell). Per point AL, h, the normal,
+    /// the cells cast at in order, the triangle calls, the opcodes (count and hash) and the keys fetched
+    /// (count and hash) equal.
+    #[test]
+    fn the_ground_query_through_the_ports_cells_equals_the_executable() {
+        let mut w = open_vz_wad();
+        for (capture, cells, ground, _) in N11_CAPTURES {
+            let (order, counter) = build_order(&captured_cells(cells));
+            let r = capture_terrain(&mut w, &order, counter);
+            let slot_of = port_slots(&r);
+            let mut t = N11(ground);
+            let n = t.header(b"N11G");
+            let cats = t.names();
+            let (mut hits, mut neighbours) = (0, 0);
+            for i in 0..n {
+                let cat = &cats[t.u8() as usize];
+                let (x, z) = (f32::from_bits(t.u32()), f32::from_bits(t.u32()));
+                let want_answer = (t.u8() != 0, t.u32(), t.u32s::<3>());
+                let want_cells: Vec<usize> = (0..t.u8()).map(|_| t.u16() as usize).collect();
+                let want_trace = (t.u32() as usize, (t.u32() as usize, t.u64()), (t.u32() as usize, t.u64()));
+                let mut trace = GroundTrace::default();
+                let g = r.game.ground_traced(&r.world, x, z, Some(&mut trace)).unwrap_or_else(|e| panic!("{capture} row {i}: {e}"));
+                let got_cells: Vec<usize> = trace.cells.iter().map(|e| slot_of[e]).collect();
+                let ray = &trace.ray;
+                let got_trace = (ray.triangles, (ray.ops.len(), fnv(&ray.ops)), (ray.keys.len(), fnv_u32s(&ray.keys)));
+                let ctx = format!("{capture} row {i} ({cat}) at ({x}, {z}), cells {want_cells:?}");
+                assert_eq!((g.al, g.h.to_bits(), g.normal.map(f32::to_bits)), want_answer, "{ctx}: AL, h, n");
+                assert_eq!(got_cells, want_cells, "{ctx}: the cells cast at");
+                assert_eq!(got_trace, want_trace, "{ctx}: triangles, opcodes, keys");
+                hits += usize::from(g.al);
+                neighbours += usize::from(g.al && got_cells.len() > 1);
+            }
+            assert!(t.0.is_empty());
+            println!("[n11-ground] {capture}: {n} points equal, {hits} hits, {neighbours} answered by a neighbour");
+        }
+    }
+
+    /// 3-D rays in shape space through the port's cells' root lists (and their MOPP children directly)
+    /// against the exe on the captures' cells: 6,440 (NG) and 5,520 (WI) rays — random, down, short,
+    /// up (back faces), horizontal, along the axes, aimed at vertices and edges, across the whole cell,
+    /// zero length, non-zero w lanes, incoming fractions equal / one ulp above / half / zero, index 2.
+    /// Per ray the answer, the triangle calls, the opcode count and the ordered keys fetched equal.
+    #[test]
+    fn the_shape_rays_through_the_ports_cells_equal_the_executable() {
+        use mercs2_physics::hkp::raycast::{CastRay, RayInput, RayOutput, RayTrace, NO_KEY};
+        use mercs2_physics::hkp::shape::ChildShape;
+        let mut w = open_vz_wad();
+        let mut ops_seen = std::collections::BTreeSet::new();
+        let mut ops_present = std::collections::BTreeSet::new();
+        for (capture, cells, _, shape) in N11_CAPTURES {
+            let (order, counter) = build_order(&captured_cells(cells));
+            let r = capture_terrain(&mut w, &order, counter);
+            let body_of: std::collections::BTreeMap<usize, usize> = r.game.cells.entries().collect();
+            for &e in body_of.values() {
+                let RootShape::List(l) = &r.world.narrowphase.body(e).shape else { panic!("a terrain cell's root is a list") };
+                let ChildShape::Mopp(m) = &l.children[0].shape else { panic!("a terrain cell's child 0 is a MOPP") };
+                ops_present.extend(code_opcodes(&m.code));
+            }
+            let mut t = N11(shape);
+            let n = t.header(b"N11R");
+            let cats = t.names();
+            for i in 0..n {
+                let cat = &cats[t.u8() as usize];
+                let (slot, kind) = (t.u16() as usize, t.u8());
+                let (from, to): ([u32; 4], [u32; 4]) = (t.u32s(), t.u32s());
+                let hf = f32::from_bits(t.u32());
+                let want = (t.u8() != 0, t.u32(), t.u32s::<4>(), t.u32s::<8>(), t.u8());
+                let (tri, ops) = (t.u32() as usize, t.u32() as usize);
+                let keys: Vec<u32> = (0..t.u32()).map(|_| t.u32()).collect();
+                let idx2 = cat == "idx2";
+                let shape_keys = if idx2 { [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888] } else { [NO_KEY, 0, 0, 0, 0, 0, 0, 0] };
+                let mut out = RayOutput { normal: [0x7FA0_0010u32, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0013].map(f32::from_bits), hit_fraction: hf, shape_keys, shape_key_index: if idx2 { 2 } else { 0 } };
+                let input = RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0 };
+                let root = &r.world.narrowphase.body(body_of[&slot]).shape;
+                let mut trace = RayTrace::default();
+                let hit = match (kind, root) {
+                    (0, _) => root.cast_ray_traced(&input, &mut out, Some(&mut trace)),
+                    (1, RootShape::List(l)) => match &l.children[0].shape {
+                        ChildShape::Mopp(m) => m.cast_ray_traced(&input, &mut out, Some(&mut trace)),
+                        ChildShape::Convex(_) => panic!("slot {slot}: child 0 is a MOPP"),
+                    },
+                    _ => panic!("slot {slot}: a terrain cell's root is a list"),
+                }
+                .unwrap_or_else(|e| panic!("{capture} row {i}: {e}"));
+                let got = (hit, out.hit_fraction.to_bits(), out.normal.map(f32::to_bits), out.shape_keys, out.shape_key_index as u8);
+                let ctx = format!("{capture} row {i} ({cat}, slot {slot})");
+                assert_eq!(got, want, "{ctx}: the answer");
+                assert_eq!(trace.keys, keys, "{ctx}: the keys fetched in order");
+                assert_eq!((trace.triangles, trace.ops.len()), (tri, ops), "{ctx}: triangle calls, opcodes");
+                ops_seen.extend(trace.ops.iter().copied());
+            }
+            assert!(t.0.is_empty());
+            println!("[n11-shape] {capture}: {n} rays equal");
+        }
+        println!("[n11-shape] opcodes dispatched: {ops_seen:02X?}");
+        assert_eq!(ops_seen, ops_present, "the rays dispatch every opcode the captured cells' codes hold");
+    }
+
+    /// Every opcode a MOPP code's tree holds: a walk of every child from pc 0 through
+    /// `mercs2_formats::mopp::instruction`.
+    fn code_opcodes(code: &[u8]) -> std::collections::BTreeSet<u8> {
+        use mercs2_formats::mopp::{instruction, Instruction};
+        let (mut ops, mut seen, mut stack) = (std::collections::BTreeSet::new(), std::collections::HashSet::new(), vec![0usize]);
+        while let Some(mut pc) = stack.pop() {
+            while seen.insert(pc) {
+                let (ins, next) = instruction(code, pc).unwrap_or_else(|e| panic!("{e}"));
+                ops.insert(code[pc]);
+                pc = match ins {
+                    Instruction::Return | Instruction::Terminal(_) => break,
+                    Instruction::Invalid(op) => panic!("opcode 0x{op:02X} at {pc}"),
+                    Instruction::Jump { target } => target,
+                    Instruction::JumpChunk { chunk } => (chunk as usize) << 9,
+                    Instruction::Split { inline, offset, .. } | Instruction::Diagonal { inline, offset, .. } | Instruction::SplitOne { inline, offset, .. } => {
+                        stack.push(offset);
+                        inline
+                    }
+                    _ => next,
+                };
+            }
+        }
+        ops
+    }
+
+    /// A terrain owner's unit removed (its destructor's clear, `0x602E00`) leaves its slot empty, so the
+    /// query there falls to a neighbour or misses; woken again, its cell answers as before. On the NG
+    /// capture's cells, at the opening boat's place (slot 305).
+    #[test]
+    fn a_removed_terrain_unit_leaves_the_cell_table() {
+        let mut w = open_vz_wad();
+        let captured = captured_cells(N11_CAPTURES[0].1);
+        let (order, counter) = build_order(&captured);
+        let mut r = capture_terrain(&mut w, &order, counter);
+        let (x, z) = (f32::from_bits(0xC4D7_DEED), f32::from_bits(0x4501_4CA7));
+        let before = r.game.ground(&r.world, x, z).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((before.al, before.h.to_bits()), (true, 0xC2C6_AB70));
+        r.game.remove_unit(&mut r.world, 305).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.cells.entries().all(|(s, _)| s != 305), "slot 305 cleared");
+        assert_eq!(r.game.cells.entries().count(), captured.len() - 1, "only its slot");
+        let mut trace = GroundTrace::default();
+        let gone = r.game.ground_traced(&r.world, x, z, Some(&mut trace)).unwrap_or_else(|e| panic!("{e}"));
+        let slot_of = port_slots(&r);
+        println!("[n11-remove] without slot 305: AL {} h {} from the cells {:?}", gone.al, gone.h, trace.cells.iter().map(|e| slot_of[e]).collect::<Vec<_>>());
+        assert!(!trace.cells.iter().any(|e| slot_of[e] == 305));
+        assert_ne!((gone.al, gone.h.to_bits()), (true, 0xC2C6_AB70));
+        let tile = tiles().into_iter().find(|t| t.terrainmesh_hash == CELL_MODEL).expect("the cell is placed");
+        let model = tile_model(&mut w, CELL_MODEL);
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        r.terrain(305, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        let again = r.game.ground(&r.world, x, z).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(again, before);
+    }
+
+    /// Every placed hi-res terrain tile of `layers_static` builds (as a terrain owner's) bodies whose
+    /// root is a list of MOPP children only, the shapes whose castRay is ported; a tile whose cell held
+    /// another child would make the ground query a hard error wherever it is cast at. Prints the census.
+    #[test]
+    fn every_placed_terrain_tiles_cell_is_a_list_of_mopps() {
+        use mercs2_physics::hkp::shape::ChildShape;
+        let mut w = open_vz_wad();
+        let mut models: HashMap<u32, UnitModel> = HashMap::new();
+        let (mut tiles_built, mut bodies_seen, mut other) = (0, 0, Vec::new());
+        for t in tiles() {
+            let m = models.entry(t.terrainmesh_hash).or_insert_with(|| tile_model(&mut w, t.terrainmesh_hash));
+            let mut counter = 4;
+            let (bodies, _) = tile_bodies(m, &t, &mut counter);
+            tiles_built += 1;
+            for b in &bodies {
+                bodies_seen += 1;
+                match &b.shape {
+                    RootShape::List(l) if l.children.iter().all(|c| matches!(c.shape, ChildShape::Mopp(_))) => {}
+                    s => other.push(format!("terrainmesh 0x{:08X} at {:?}: root type {}", t.terrainmesh_hash, t.pos, s.shape_type())),
+                }
+            }
+        }
+        println!("[n11-census] {tiles_built} placed terrain tiles ({} models), {bodies_seen} bodies", models.len());
+        assert!(other.is_empty(), "{}", other.join("\n"));
+    }
+
+    /// The opening boat's ground: the NG capture's Speed Boat actor `0x1F232400` holds `+0x15C` =
+    /// `0xC2C6AB70`; the boat's pre-step at its captured body place, with the ground query through the
+    /// port's cells, stores the same bits, and the query itself answers AL 1 with them.
+    #[test]
+    fn the_opening_boats_ground_is_the_captures() {
+        let mut w = open_vz_wad();
+        let (order, counter) = build_order(&captured_cells(N11_CAPTURES[0].1));
+        let r = capture_terrain(&mut w, &order, counter);
+        let (mut boat, body) = speed_boat(&mut w);
+        let p = body.body.motion.translation;
+        let g = r.game.ground(&r.world, p[0], p[2]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((g.al, g.h.to_bits()), (true, 0xC2C6_AB70));
+        let water = level_water();
+        let around = crate::riding::BoatAround { water: &crate::riding::Waters { water: &water }, terrain: &r.game, world: &r.world };
+        boat.pre_step(&body.body.motion, &BoatInput { throttle: 0.0, brake: 0.0, turn: 0.0, handbrake: 0.0 }, &around, STEP, true).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(boat.ground.to_bits(), 0xC2C6_AB70, "actor +0x15C");
+    }
+}
