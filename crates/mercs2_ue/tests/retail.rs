@@ -205,8 +205,8 @@ fn a_model_gives_its_tier_switch_distances() {
         let d = unsafe { ffi::m2ue_mesh_lod_switch_distance(m.0, tier) };
         println!("0x{hash:08X}: reference {} m, tier {tier} from {} m", header.lod_distance, d / space::UNITS_PER_METRE);
         let metres = d / space::UNITS_PER_METRE;
-        assert_eq!(u32::from(mercs2_engine::render_state::lod_rung(metres * 1.001, header.lod_distance, data::MAIN_VIEW_LOD_FACTOR, 0, 3)), tier);
-        assert_eq!(u32::from(mercs2_engine::render_state::lod_rung(metres * 0.999, header.lod_distance, data::MAIN_VIEW_LOD_FACTOR, 0, 3)), tier - 1);
+        assert_eq!(u32::from(mercs2_engine::render_state::rung(metres * 1.001, data::MAIN_VIEW_LOD_FACTOR, 3, 0, header.lod_distance).0 as u8), tier);
+        assert_eq!(u32::from(mercs2_engine::render_state::rung(metres * 0.999, data::MAIN_VIEW_LOD_FACTOR, 3, 0, header.lod_distance).0 as u8), tier - 1);
         assert!(d > last);
         last = d;
     }
