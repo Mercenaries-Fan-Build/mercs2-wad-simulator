@@ -88,11 +88,18 @@ pub fn vec3_transform_normal(v: [f32; 3], m: &[f32; 16]) -> [f32; 3] {
 /// ([water grid spec §5](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
 /// A w that is zero or not finite is an error: the divide has no value.
 pub fn vec3_transform_coord(v: [f32; 3], m: &[f32; 16], rcpps_one: u32) -> Result<[f32; 3], String> {
+    vec3_transform_coord_with(v, m, |w| if w == 1.0 { f32::from_bits(rcpps_one) } else { 1.0 / w })
+}
+
+/// [`vec3_transform_coord`] with the CPU's `rcpps` as a function of w: `rcpps(w)` is the estimate the
+/// instruction gives, and the Newton step follows. Used where a gate holds the estimates a capture's CPU
+/// gave for particular w.
+pub fn vec3_transform_coord_with(v: [f32; 3], m: &[f32; 16], rcpps: impl Fn(f32) -> f32) -> Result<[f32; 3], String> {
     let s = [0, 1, 2, 3].map(|i| (v[1] * m[4 + i] + v[0] * m[i]) + (v[2] * m[8 + i] + m[12 + i]));
     if s[3] == 0.0 || !s[3].is_finite() {
         return Err(format!("D3DXVec3TransformCoord (0x96BC70) with w = {} (0x{:08X}): no reciprocal", s[3], s[3].to_bits()));
     }
-    let r0 = if s[3] == 1.0 { f32::from_bits(rcpps_one) } else { 1.0 / s[3] };
+    let r0 = rcpps(s[3]);
     let inv = (r0 + r0) - (r0 * s[3]) * r0;
     Ok([inv * s[0], inv * s[1], inv * s[2]])
 }
