@@ -31,6 +31,13 @@ pub fn info_sphere(container: &[u8]) -> Result<Sphere, String> {
 /// The posed node's sphere at activation for a model without `TinyGeometryObject`, given its node
 /// enable table (`+0x2A8`, one flag per HIER node).
 pub fn posed_sphere(container: &[u8], enable: &[bool]) -> Result<Sphere, String> {
+    let (lo, hi) = posed_box(container, enable)?;
+    Ok(box_sphere(lo, hi))
+}
+
+/// The posed node's box at activation (`ro+0x94..+0xA8`, `FUN_004737F0`): the union, over every
+/// enabled HIER node, of the node's two box corners through its bone matrix, seeded with ±65536.
+pub fn posed_box(container: &[u8], enable: &[bool]) -> Result<([f32; 3], [f32; 3]), String> {
     let hier = orchestrator::parse_hier(container);
     if enable.len() != hier.len() {
         return Err(format!("{} enable flags for {} HIER nodes", enable.len(), hier.len()));
@@ -46,7 +53,7 @@ pub fn posed_sphere(container: &[u8], enable: &[bool]) -> Result<Sphere, String>
             }
         }
     }
-    Ok(box_sphere(lo, hi))
+    Ok((lo, hi))
 }
 
 /// The range and cone scales a `LightAnimation` applies once when its listener completes
