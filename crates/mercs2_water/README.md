@@ -1,7 +1,7 @@
 # mercs2_water
 
 Water for the Mercenaries 2 reimplementation: the static watermap query, the
-third-person swim-state FSM, and the buoyancy / water-drag force math, plus the `AiWaterZone` tag.
+executable's waterline query, and the third-person swim-state FSM, plus the `AiWaterZone` tag.
 
 ## What it is
 
@@ -15,13 +15,22 @@ Concretely the crate provides:
   bytes, maps world XZ → cell (nearest-cell, clamped), and answers the waterline query as a
   `WaterSample { is_water, surface_height }`. Also emits a CPU surface mesh (one flat quad per wet cell
   at that cell's height) for a translucent water pass.
+- **`Waterline` / `WaveTable` / `WaveRecord`** — the executable's waterline query (pc-v10), in the
+  listing's `f32` operation order: `FUN_00481710` (bilinear static height over the four cells around the
+  point; false when all four are dry), the 20 global wave records `FUN_00480AF0` builds with
+  `FUN_004800A0` and their amplitude sum, the 8192-entry sine table of the image (`0xCF2900`, shipped as
+  `data/sine_table_cf2900.bin`), and the two queries `FUN_004803A0` (static height and the first wave
+  record) and `FUN_00480440` with flag 1 (static height and wave records 0..k). Each returns the
+  function's byte and what `*out` holds afterwards. Flag 0 of `FUN_00480440` adds `FUN_00481CA0` and
+  panics here. `WaterWorld::waterline()` hands the query out over the loaded watermap;
+  `WaterWorld::advance_waterline_clock(dt)` is `FUN_00466B80`'s clock step (`[0x11759FC] += dt`, stored
+  as the water object's time `+0xCA0` when a watermap is loaded). The game runs it once a frame with the
+  frame's time, in the frame job `0xE4FBF71F` the master tick waits for before its physics stepper
+  (`0x4C974D`, `0x4C9847`, `0x4C988F`); the engine's `havok::frame` keeps that order.
 - **`Swimmer` / `SwimState` / `SwimConfig`** — the TPS swim FSM (`OnLand → Wading → Swimming →
   Submerged`), classified from feet-depth below the sampled surface, with a hysteresis band so a
   character bobbing at a boundary does not chatter. `update_swim_state` is the per-fixed-step ECS
   system.
-- **`Buoyancy` / `WaterDragTunables` / `submersion_fraction`** — flotation as pure force math: a
-  spring-damper up-force against the waterline, per-axis body-frame water drag scaled by submersion,
-  the out-of-water gravity factor, and the corner-sampling submersion fraction.
 - **`AiWaterZone`** — the AI water-type reflection tag (hash `0xdf6533de`, stride `0x04`), carried as a
   raw enum column.
 - **`WaterWorld`** — the world-global bundle (loaded watermap + `SwimConfig`) the sim holds; `tick()`
@@ -39,10 +48,9 @@ Provenance as the source states it:
 - `FUN_00480440` — the exe's waterline query. Its *exact* return packing (height vs boolean) is a
   SecuROM-island confirm-live item (code map §5), so the crate returns **both** facts and lets the
   caller pick.
-- [`docs/reverse_engineer/vehicle_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_code_map.md) §3/§5 — the buoyancy `hkpUnaryAction` `FUN_00458ac0`
-  (8 AABB-corner sample points, waterline query per frame, buoyant impulses every other frame, a "sunk"
-  latch) and the boat driver `FUN_00447260` which applies buoyancy + `WaterDrag{Fwd,Side,Up}`. The
-  `Buoyancy` component: hash `0xb9659f7b`, builder `FUN_006395e0`, stride `0x14` (5 floats).
+- [`havok_contact/n10/buoyancy_action_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md) — the game's buoyancy action
+  (`FUN_00458AC0`), which is `mercs2_physics::hkp::buoyancy` and asks this crate's `Waterline` its two
+  queries; the `Buoyancy` component's five floats are read by `mercs2_formats::physics_components`.
 - [`docs/reverse_engineer/ai_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/ai_code_map.md) §3/§4 — `AiWaterZone` hash `0xdf6533de`, builders
   `FUN_0065c520` / `FUN_00641560`, stride `0x04`.
 
@@ -77,30 +85,18 @@ assert_eq!(world.get::<&Swimmer>(swimmer).unwrap().state, SwimState::Submerged);
 let (positions, indices) = water.watermap.as_ref().unwrap().surface_mesh();
 ```
 
-Buoyancy and water drag are **pure math**, applied by the physics system rather than by a system here:
-
-```rust
-use mercs2_core::glam::Vec3;
-use mercs2_water::{submersion_fraction, Buoyancy, WaterDragTunables};
-
-let hull_corner_ys = [-1.0f32, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0]; // 8 AABB corners
-let submersion = submersion_fraction(&hull_corner_ys, 0.0); // 0.5
-
-let b = Buoyancy::default();
-let up = b.vertical_force(/* body_y */ -1.0, /* vel_y */ 0.0, /* surface_y */ 0.0);
-
-let t = WaterDragTunables::default(); // neutral placeholders — see gotchas
-let drag = t.water_drag(Vec3::new(1.0, 0.0, 8.0), submersion); // body frame: x=side, y=up, z=fwd
-let g = t.out_of_water_gravity_factor(/* vel_y */ -3.0);
-```
-
 ## Modules
 
 - `watermap` — the static `watr` asset: `watr` parse, grid→world mapping, the wet/height query
   (`WaterSample`), and `surface_mesh()`.
+- `waterline` — the executable's waterline query: `static_height` (`FUN_00481710`), `WaveRecord::new`
+  (`FUN_004800A0`), `WaveTable::build` (`FUN_00480AF0`), `sine` (`0xCF2900`), `Waterline::query_first`
+  (`FUN_004803A0`), `Waterline::query_full` (`FUN_00480440`, flag 1). Spec:
+  [`buoyancy_action_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md) §10.
+  Gates: `tests/waterline_n10.rs` and, with the `retail` feature, `tests/waterline_n10_retail.rs`, on the
+  tables in `gate_data/n10_water/` (the 20 wave records and the sine table as two captures hold them;
+  both queries executed from the image on 1,500 points per capture).
 - `swim` — the TPS swim-state FSM (`SwimState`, `SwimConfig`, `Swimmer`, `update_swim_state`).
-- `buoyancy` — the `Buoyancy` reflection component, the boat `WaterDragTunables`, and
-  `submersion_fraction`, as pure force math.
 - `zone` — the `AiWaterZone` reflection component (raw enum column).
 
 The crate root additionally owns `WaterWorld`, the world-global water state (watermap + swim config)
@@ -122,10 +118,6 @@ with the per-fixed-step `tick`.
 - **Swim thresholds are gameplay-derived, not exe-recovered.** `SwimConfig`'s `wade_depth` (1.0 m),
   `swim_depth` (1.7 m) and `hysteresis_m` (0.1 m) come from a ~1.8 m human, not from the code map. The
   state vocabulary and the depth-drives-state shape are faithful; the numbers are tunable config.
-- **`Buoyancy` / `WaterDragTunables` numeric defaults are neutral placeholders, not exe constants.**
-  The tuning field *names* are stripped on the PC build and extracting the authored values is the
-  vehicle-map §5 open item. The field *set* is faithful; the defaults are deliberately inert (zero
-  drag, normal gravity) so an unconfigured boat is inert rather than silently wrong.
 - **`AiWaterZoneEnum` member names are not recovered** — the code map lists the table but does not
   itemise it, so the zone value is carried raw.
 - **Deliberately out of scope here:** the water *render* pass (wake → occlusion → reflection → surface,
