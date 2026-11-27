@@ -42,6 +42,7 @@
 //! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
 //! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, and `hkpTriangleShape` `0x8ABD80` |
+//! | [`character`] | the on-foot character controller (`CharacterController`), moved from the crate root |
 //! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
 //!
 //! One step of the world is [`havok_world::HavokWorld::step`]: stepBegin with the dirty-island
@@ -58,6 +59,7 @@ mod broadphase_gate;
 pub mod buoyancy;
 #[cfg(test)]
 mod buoyancy_gate_n10;
+pub mod character;
 #[cfg(test)]
 mod bvtree_gate_n8;
 pub mod contact;
