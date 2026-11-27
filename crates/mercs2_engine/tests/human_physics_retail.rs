@@ -82,6 +82,83 @@ fn the_activation_gates_records_are_the_wads() {
     assert_eq!(slopes.into_iter().collect::<Vec<_>>(), [0x4234_0000, 0x4270_0000], "45° and 60°");
 }
 
+/// A script that spawns a vehicle and seats a rider in it within one Lua entry (`Pg.Spawn` then
+/// `Vehicle.Enter`): the vehicle has a SceneObject row but no entity when the frame loop drains the
+/// seat changes, and the rider's physics actor takes each seat from the vehicle's template. The
+/// Speed Boat's driver seat (`0x8000A01D`, `SeatParameters` 0x1021) takes the phantom out of the
+/// world; the R90's (`0x800063DC`, 0x1521) keeps it in, so moving from the one to the other turns
+/// the physics on (`0x540FC6`), and getting out of the R90 leaves it on.
+#[test]
+fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
+    use mercs2_engine::locomotion::{activate_human, Riding};
+    use mercs2_engine::physics::hkp::character::HumanPhysicsActor;
+    use mercs2_engine::script::{Guid, ScriptHost};
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets()).unwrap_or_else(|e| panic!("{e}"));
+    let (chris, _) = templates.hero_records("Chris").unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(
+        &path,
+        mercs2_core::streaming::StreamingConfig::default(),
+        templates,
+        &mercs2_engine::render::LoadProgress::new(8),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let sw = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let at = [100.0f32, 0.0, 100.0];
+    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+    sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+
+    // The rider: a human activated on foot.
+    let (mut ecs, mut game, mut havok) = (mercs2_core::World::new(), mercs2_engine::havok::HavokGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
+    let rider_key = 0x000B_0001u32;
+    let rider = ecs.spawn((mercs2_core::Transform::IDENTITY,));
+    guids.borrow_mut().bind(rider_key, rider);
+    activate_human(&mut ecs, &mut game, &mut havok, rider, rider_key, &chris, mercs2_core::glam::Vec3::from(at), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+    let phantom = ecs.get::<&HumanPhysicsActor>(rider).expect("activated").phantom();
+    sh.lua().globals().set("uRider", Guid(u64::from(rider_key))).unwrap_or_else(|e| panic!("{e}"));
+
+    let mut drain = |ecs: &mut mercs2_core::World, spawned: Option<(u32, u32)>| {
+        if let Some((vehicle, template)) = spawned {
+            let g = guids.borrow();
+            assert_eq!(g.scene(vehicle).map(|r| r.template), Some(template), "the spawn's SceneObject row");
+            assert!(g.entity_of(vehicle).is_none(), "0x{vehicle:08X} has no entity at the drain");
+        }
+        let changes = host.borrow_mut().take_seat_changes();
+        assert!(!changes.is_empty(), "the script changed a seat");
+        mercs2_engine::riding::apply_seat_changes(ecs, &guids.borrow(), sw.borrow().template_seats(), &mut game, &mut havok, &changes)
+            .unwrap_or_else(|e| panic!("{e}"));
+        havok.phantom(phantom).in_world()
+    };
+    let spawn_and_enter = |name: &str| {
+        let v: Guid = sh
+            .eval(&format!("local v = Pg.Spawn({name:?}, {}, {}, {}); assert(Vehicle.Enter(v, uRider, \"d\")); return v", at[0], at[1], at[2]))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        u32::try_from(v.raw()).unwrap_or_else(|_| panic!("{name}: no entity key"))
+    };
+    let (boat, car) = (0x8000_6A22u32, 0x8000_75F2u32);
+    {
+        let seats = sw.borrow();
+        let driver = |t: u32| mercs2_formats::seat_link::seat_of_type(&seats.template_seats()[&t], "d").map(|s| (s.template, s.flags.map(|f| f.rider_vulnerable)));
+        assert_eq!((driver(boat), driver(car)), (Some((0x8000_A01D, Some(false))), Some((0x8000_63DC, Some(true)))));
+    }
+    let b = spawn_and_enter("Speed Boat");
+    assert!(!drain(&mut ecs, Some((b, boat))), "the boat's driver seat takes the phantom out");
+    let c = spawn_and_enter("R90");
+    assert!(drain(&mut ecs, Some((c, car))), "the R90's driver seat puts it back");
+    sh.exec("assert(Vehicle.Exit(uRider))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+    assert!(drain(&mut ecs, None), "out of the R90 it stays");
+    assert!(!ecs.get::<&HumanPhysicsActor>(rider).expect("activated").seated);
+}
+
 /// A name no template carries is an error, not a default.
 #[test]
 fn an_unknown_hero_has_no_records() {
