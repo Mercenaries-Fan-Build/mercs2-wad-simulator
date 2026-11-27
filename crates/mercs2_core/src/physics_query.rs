@@ -57,7 +57,11 @@ pub struct ClosestPoint {
 /// movement. The physics system owns the implementation; sim systems take `&dyn PhysicsQuery`.
 pub trait PhysicsQuery {
     /// Cast a ray from `origin` along unit `dir` for up to `max` units. Returns the nearest hit,
-    /// or `None` if the ray reaches `max` unobstructed. (`hkpWorldRayCaster` / `CastRay`.)
+    /// or `None` if the ray reaches `max` unobstructed.
+    ///
+    /// A stand-in: its runtime implementor is a triangle soup, not the exe's world. A consumer whose exe
+    /// route is the game's world ray `0x4157C0` asks [`WorldRayQuery::cast_ray`] instead; the others
+    /// (wheels, foot IK, ragdoll ground) keep this until their own routes are ported.
     fn raycast(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<RayHit>;
 
     /// Find the closest point on world geometry within `max` units of `point`. Returns `None` if
@@ -69,4 +73,39 @@ pub trait PhysicsQuery {
     /// This is the `hkpCharacterProxy` swept-capsule move (slope/step limits + ground/air/jump
     /// state machine); the returned `Vec3` is the post-collision position for `pos`.
     fn move_character(&self, pos: Vec3, delta: Vec3, radius: f32, height: f32, step: f32) -> Vec3;
+}
+
+/// The game's world ray as its callers ask it (`0x4157C0`; the notes page
+/// [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
+/// §1 and §16.9): the segment from → to, the layer mask (a body passes when its layer is 0 or its bit is
+/// set), the owners to ignore (their guids; at most 64) and the any-hit byte (stop at the first hit the
+/// collector is handed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRay<'a> {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub layer_mask: u32,
+    pub ignore: &'a [u32],
+    pub any_hit: bool,
+}
+
+/// The game's ray record (`0x414530`, `0x2C` bytes) of a hit: the point, the normal, the fraction along the
+/// caller's own segment, the struck body's owner (its link's `+0x40`: guid, owner kind and merge flag), the
+/// surface (`+0x24`: two u16) and the raw shape keys the collector holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRayHit {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub fraction: f32,
+    pub owner_guid: u32,
+    pub owner_kind: i32,
+    pub owner_flag_15: bool,
+    pub surface: [u16; 2],
+    pub shape_keys: [u32; 8],
+}
+
+/// The game's world ray over the world the exe casts it in. An unported shape or a body without its link
+/// is an error, never a miss.
+pub trait WorldRayQuery {
+    fn cast_ray(&self, ray: &WorldRay) -> Result<Option<WorldRayHit>, String>;
 }
