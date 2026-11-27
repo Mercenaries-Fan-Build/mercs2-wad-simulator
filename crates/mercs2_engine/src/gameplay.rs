@@ -138,8 +138,9 @@ impl GameplaySystems {
     }
 
     /// Run one fixed simulation step of the fleet systems over `world`, in the recovered layer-4 order
-    /// (player roster → vehicle → weapons → destruction — `FUN_004c9740`), drain the event bus, then
-    /// advance audio. No-op over a World carrying none of the fleet components yet.
+    /// (player roster → vehicle → weapons → destruction — `FUN_004c9740`), then drain the event bus.
+    /// Audio advances after it, in [`tick_audio`](Self::tick_audio). No-op over a World carrying none of
+    /// the fleet components yet.
     ///
     /// `player` is threaded in rather than owned here because the **script host** owns the player
     /// concern — Lua is its primary driver, and this tick only reads/advances it.
@@ -187,6 +188,13 @@ impl GameplaySystems {
         // re-attached in the meantime is cancelled rather than reaped.
         mercs2_combat::inventory::drain_pending_destroy(world);
         self.bus.dispatch_all();
+    }
+
+    /// Advance the shared audio engine one fixed step: PgSound::Update (`0x004C9B78`) and
+    /// PgSoundPlayer::Update (`0x004C9C0A`) run after the weapon driver (`0x004C9A1D`) in
+    /// `FUN_004C9740`, and the sound emitters move inside the latter, so the caller moves them between
+    /// [`tick`](Self::tick) and this.
+    pub fn tick_audio(&mut self, dt: f32) {
         self.audio.borrow_mut().tick(dt);
     }
 
