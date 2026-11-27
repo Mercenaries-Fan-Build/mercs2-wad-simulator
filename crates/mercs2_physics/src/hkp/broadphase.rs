@@ -47,8 +47,62 @@ const BATCH_CLAMP: f32 = 65_532.0;
 const BATCH_BIAS: f64 = 65_536.0;
 /// The shift from the biased float's bits to the endpoint value (`shr eax, 7` at `0x935A1C`).
 const BATCH_BITS_SHIFT: u32 = 7;
+/// The constructor's bisection of `+0xDC` (`0x9348BF`..`0x9349BD`): f32 `[0xB11F50]` = 10.0 and f32
+/// `[0xBEB8F8]` = 11.0 bracket it, 0x17 steps (`mov ecx, 0x17`), f64 `[0xBEA940]` = 0.5 halves, the
+/// value 0xC splits (`cmp ax, 0xc`), and f64 `[0xBEB960]` = 11.0 is subtracted at the end.
+const BIAS_LO: f32 = 10.0;
+const BIAS_HI: f32 = 11.0;
+const BIAS_STEPS: u32 = 0x17;
+const BIAS_HALF: f64 = 0.5;
+const BIAS_SPLIT: u16 = 0xC;
+const BIAS_BASE: f64 = 11.0;
+/// f64 `[0xBEAA68]` = 2⁻²³: the ray walk's bound below which an axis of the direction is no direction
+/// (`0x933807`).
+const WALK_FLAT: f64 = 1.0 / 8_388_608.0;
+/// f32 `[0xBEAA5C]` = −2.0: the offset of an axis without direction, which puts its next crossing at
+/// fraction 2.0 (`0x933970`).
+const WALK_FLAT_OFFSET: f32 = -2.0;
+/// f32 `[0xB59528]` = 2.0: the next crossing of an axis that reached the sentinel (`0x933AE5`).
+const WALK_EXHAUSTED: f32 = 2.0;
+/// The walk's per-node byte (`0x933130`): bits 0–2 the start's inside flags per axis, bits 4–6 the
+/// ray's current ones (`0x11 << axis` toggled at the set-up, `0x10 << axis` along the ray); `0x77`
+/// inside at the start, `>= 0x70` entered, and `0x88` the sentinel's (`0x933783`).
+const WALK_INSIDE_AT_START: u8 = 0x77;
+const WALK_ENTERED: u8 = 0x70;
+const WALK_SENTINEL: u8 = 0x88;
+
+/// The constructor's `+0xDC` (`0x9348BF`..`0x9349BD`, x87): with its own temporaries offset 0
+/// (`+0x50`) and scale 1.0 (`+0x60`), 0x17 halvings of [10, 11] where mid = F((hi + lo)·0.5), the
+/// value of x = F(F(0 + F(mid + 1))·1) is ((bits(F(x' + 65536)) >> 7) | 1) with x' clamped as
+/// [`Broadphase::batch_value`] clamps, and lo = mid below 0xC, else hi = mid; then
+/// F((hi + lo)·0.5 − 11), the last midpoint unrounded (`fadd; fmulp; fsub qword`). Both captures hold
+/// the result, `0xBB800400`, at `0x1FFFFEDC`.
+pub fn ctor_ray_bias() -> f32 {
+    let (mut lo, mut hi) = (BIAS_LO, BIAS_HI);
+    for _ in 0..BIAS_STEPS {
+        let mid = st((ld(hi) + ld(lo)) * BIAS_HALF);
+        let one = st(ld(mid) + 1.0);
+        let mut x = st(ld(st(0.0 + ld(one))) * 1.0);
+        if !(x < BATCH_CLAMP) {
+            x = BATCH_CLAMP;
+        }
+        if !(0.0 < x) {
+            x = 0.0;
+        }
+        let v = ((st(ld(x) + BATCH_BIAS).to_bits() >> BATCH_BITS_SHIFT) | 1) as u16;
+        if v < BIAS_SPLIT {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    st((ld(hi) + ld(lo)) * BIAS_HALF - BIAS_BASE)
+}
 /// The sentinel node's max endpoint value on every axis (`mov word [esp+0x14], 0xfffd` at `0x934CA8`).
 const SENTINEL_MAX: u16 = 0xFFFD;
+/// The last endpoint of each of an AABB cache's arrays (`FUN_00935130`: the dword `0xFFFC`, value
+/// 0xFFFC, node 0).
+const CACHE_SENTINEL_MAX: u16 = 0xFFFC;
 /// The uint32 → u16 endpoint shift (`shr r, 0xf`, `0x9321DE`..`0x932215`).
 const UINT32_TO_16_SHIFT: u32 = 15;
 /// The packed index-overlap mask of the X pass, the single add, the batch sweep, the re-query and
@@ -191,6 +245,14 @@ pub struct FloatAabb {
     pub max: Vec4,
 }
 
+/// `hkpBroadPhaseAabbCache` as `0x9361A0` fills it (`FUN_00935130`): three arrays
+/// {ptr, size, capacity} after a 0x24-byte header, each the endpoints of the nodes the cache's box
+/// overlaps between the sentinels {0, node 0} and {0xFFFC, node 0}.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AabbCache {
+    pub axes: [Vec<Endpoint>; 3],
+}
+
 /// The pairs one broadphase operation emits, each (a, b) = (the operating object, the other), except
 /// the batch add's (the earlier X-min, the later).
 pub type Pairs<H> = Vec<(H, H)>;
@@ -209,6 +271,9 @@ pub struct Broadphase<H> {
     pub offset_low32: Vec4,
     pub offset_high32: Vec4,
     pub scale32: Vec4,
+    /// `+0xDC`: the constructor's bias of a ray's quantised start ([`ctor_ray_bias`]), which the ray
+    /// walk subtracts from it ([`Self::cast_ray`], `0x93394F`). Slot `+0x68` does not touch it.
+    pub ray_bias: f32,
     /// `+0xA0` the nodes.
     nodes: Vec<Node<H>>,
     /// `+0xAC`, `+0xB8`, `+0xC4` the X, Y and Z endpoint arrays.
@@ -227,8 +292,8 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     /// hard error (markers are not ported). It appends node 0 with minY = minZ = minX = 0 and pushes
     /// the endpoint {0, node 0} on each axis, then sets node 0's maxX, maxY, maxZ to the axes' counts
     /// (1) and pushes {0xFFFD, node 0} on each (`0x934A00`..`0x934CDD`). The constructor's own values at
-    /// `+0x40`..`+0x6C` and `+0xDC` (its loop `0x93491C`..`0x934999`) are overwritten by slot `+0x68`
-    /// at `+0x40`..`+0x6C`; `+0xDC` is read only by queries not ported here.
+    /// `+0x40`..`+0x6C` are overwritten by slot `+0x68`; the `+0xDC` its loop `0x93491C`..`0x934999`
+    /// leaves ([`ctor_ray_bias`]) is not.
     pub fn new(world_min: Vec4, world_max: Vec4, num_markers: i32, info: &Aabb32Info) -> Broadphase<H> {
         let mut m = if num_markers == 0 { 1 } else { num_markers };
         let mut shift = -1i32;
@@ -251,6 +316,7 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
             offset_low32: [0.0; 4],
             offset_high32: [0.0; 4],
             scale32: [0.0; 4],
+            ray_bias: ctor_ray_bias(),
             nodes: vec![sentinel],
             axes: [ends.clone(), ends.clone(), ends],
             ids: HashMap::new(),
@@ -266,6 +332,30 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     pub fn opening_level() -> Broadphase<H> {
         let (min, max) = (OPENING_LEVEL_WORLD_MIN_BITS.map(f32::from_bits), OPENING_LEVEL_WORLD_MAX_BITS.map(f32::from_bits));
         Broadphase::new(min, max, 0, &Aabb32Info::from_world_aabb(min, max))
+    }
+
+    /// A captured sweep's state for its gates: the 16-bit offsets (`+0x40`, `+0x50`) and scale
+    /// (`+0x60`), `+0xDC`, every node's six endpoint indices (node `n`'s handle is `n`, the sentinel's
+    /// none) and the three axes' endpoints {value, node}. The fields neither the ray walk nor the AABB
+    /// cache reads are zero.
+    #[cfg(test)]
+    pub(crate) fn from_captured(offset_low: Vec4, offset_high: Vec4, scale: Vec4, ray_bias: f32, nodes: &[[u16; 6]], axes: [Vec<Endpoint>; 3]) -> Broadphase<usize> {
+        let nodes: Vec<Node<usize>> = nodes.iter().enumerate().map(|(n, index)| Node { index: *index, handle: (n != 0).then_some(n) }).collect();
+        let ids = (1..nodes.len()).map(|n| (n, n as u16)).collect();
+        Broadphase {
+            aabb_min: [0.0; 4],
+            aabb_max: [0.0; 4],
+            offset_low,
+            offset_high,
+            scale,
+            offset_low32: [0.0; 4],
+            offset_high32: [0.0; 4],
+            scale32: [0.0; 4],
+            ray_bias,
+            nodes,
+            axes,
+            ids,
+        }
     }
 
     /// Whether `handle` has a node.
@@ -621,6 +711,190 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
             q = 0.0;
         }
         (st(ld(q) + BATCH_BIAS).to_bits() >> BATCH_BITS_SHIFT) as u16
+    }
+
+    /// Slot `+0x54` `0x933130(castInput, collectors, stride)`, the ray walk of `hkpWorldRayCaster`
+    /// (`0x6B2890`): every node a segment from `from` to each of `tos` enters, in the order the ray
+    /// reaches them, handed to `per_handle(handle, cast)` (the collector's slot `+4`, `0x6B26D0` in the
+    /// game), which returns the collector's earlyOut; the walk of a cast stops when the next crossing
+    /// lies past it. The notes repo's
+    /// [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
+    /// §5.
+    ///
+    /// - Set-up (`0x933130`..`0x933423`): the start's value per axis ([`Self::batch_value`] with
+    ///   `+0x40`, `+0x60`); the first endpoint above it per axis; a node is inside on an axis when its
+    ///   min endpoint lies before that one and its max endpoint at or after it.
+    /// - Every node inside on all three axes, in ascending node order, is handed to every cast
+    ///   (`0x93343C`..`0x933771`); each cast's earlyOut starts at 1.0 and keeps the returned value
+    ///   unless that is above it (`fcom; test ah, 0x41; jne`).
+    /// - Per cast (`0x933800`..`0x933B84`), per axis: a = F(F(to − from)·scale); b = F((off + from)·
+    ///   scale) and c = F((to + off)·scale), each unrounded before its product; when b·2⁻²³ > |a| or
+    ///   c·2⁻²³ > |a| the axis has no direction (1/a = 0, offset −2.0), else 1/a = F(1/a), the step is
+    ///   back one endpoint when a < 0 (and the start moves back one), and the offset is
+    ///   F(F(1/a)·F(b − `+0xDC`)). A crossing's fraction is F(value·(1/a) − offset).
+    /// - The axis of the least fraction is crossed next, a tie going to the higher axis; the cast ends
+    ///   when its earlyOut is below that fraction (`fcompp; test ah, 5; jnp`; unordered goes on). Each
+    ///   endpoint of equal value at the crossing toggles its node's flag; a node whose flags then show
+    ///   all three axes entered is handed over, the sentinel ends the axis (fraction 2.0).
+    /// - Between casts the ray flags are reset to the start's (`0x933B42`..`0x933B6D`).
+    ///
+    /// With `cache` ([`Self::aabb_cache`], the castInput's `+0x1C`) the walk runs on the cache's three
+    /// endpoint arrays instead of the sweep's: the same nodes, in the order the cache's sort left equal
+    /// values in, which can differ from the sweep's (gate G3 of the notes page: 12 of 400 rows on the
+    /// mid-mission capture visit the same nodes in another order).
+    ///
+    /// The exe also skips a handle whose bit 0 is set (a marker, `test byte [handle], 1`); markers
+    /// are refused at construction here ([`Self::new`]), so no node is one.
+    pub fn cast_ray(&self, from: Vec4, tos: &[Vec4], cache: Option<&AabbCache>, per_handle: &mut dyn FnMut(H, usize) -> f32) {
+        // castInput+0x1C: the cache's three axes replace the sweep's (0x933312..0x93331F).
+        let axes = cache.map_or(&self.axes, |c| &c.axes);
+        let v = [X, Y, Z].map(|a| u32::from(Self::batch_value(from[a], self.offset_low[a], self.scale[a])));
+        // The first endpoint above the start's value per axis; the walk toward it from either end
+        // of the array toggles the same nodes' flags (0x933330..0x933404).
+        let pos: [usize; 3] = [X, Y, Z].map(|a| {
+            axes[a].iter().position(|p| u32::from(p.value) > v[a]).unwrap_or_else(|| panic!("hkp3AxisSweep 0x933130: no endpoint above {} on axis {a} (the last sentinel is {})", v[a], axes[a].last().map_or(0, |p| p.value)))
+        });
+        let mut start = vec![0u8; self.nodes.len()];
+        for a in [X, Y, Z] {
+            for p in &axes[a][1..pos[a]] {
+                start[usize::from(p.node)] ^= 0x11 << a;
+            }
+        }
+        let keep = |f: f32, hf: f32| if f > hf { hf } else { f };
+        let mut hf = vec![1.0f32; tos.len()];
+        for (n, b) in start.iter().enumerate() {
+            if *b == WALK_INSIDE_AT_START {
+                let h = self.handle_of(n as u16);
+                for (i, e) in hf.iter_mut().enumerate() {
+                    *e = keep(per_handle(h, i), *e);
+                }
+            }
+        }
+        start[0] = WALK_SENTINEL;
+        let mut bits = start.clone();
+        for (i, to) in tos.iter().enumerate() {
+            let mut hf_i = hf[i];
+            let mut p = pos;
+            let mut inv = [0.0f32; 3];
+            let mut off = [0.0f32; 3];
+            let mut back = [false; 3];
+            for a in [X, Y, Z] {
+                let dir = st(ld(to[a]) - ld(from[a]));
+                let q = st(ld(dir) * ld(self.scale[a]));
+                let mag = st(ld(q).abs());
+                let b = st((ld(self.offset_low[a]) + ld(from[a])) * ld(self.scale[a]));
+                let c = st((ld(to[a]) + ld(self.offset_low[a])) * ld(self.scale[a]));
+                if ld(b) * WALK_FLAT > ld(mag) || ld(c) * WALK_FLAT > ld(mag) {
+                    inv[a] = 0.0;
+                    off[a] = WALK_FLAT_OFFSET;
+                } else {
+                    inv[a] = st(1.0 / ld(q));
+                    if ld(q) < 0.0 {
+                        back[a] = true;
+                        p[a] -= 1;
+                    }
+                    off[a] = st(ld(inv[a]) * ld(st(ld(b) - ld(self.ray_bias))));
+                }
+            }
+            let fraction = |a: usize, p: usize| st(f64::from(axes[a][p].value) * ld(inv[a]) - ld(off[a]));
+            let mut t = [X, Y, Z].map(|a| fraction(a, p[a]));
+            loop {
+                let m = if !(t[1] > t[0]) {
+                    if !(t[2] > t[1]) { Z } else { Y }
+                } else if !(t[2] > t[0]) {
+                    Z
+                } else {
+                    X
+                };
+                if hf_i < t[m] {
+                    break;
+                }
+                let flag = 0x10u8 << m;
+                loop {
+                    let ep = axes[m][p[m]];
+                    let n = usize::from(ep.node);
+                    bits[n] ^= flag;
+                    if bits[n] >= WALK_ENTERED {
+                        if n == 0 {
+                            t[m] = WALK_EXHAUSTED;
+                            break;
+                        }
+                        hf_i = keep(per_handle(self.handle_of(ep.node), i), hf_i);
+                    }
+                    p[m] = if back[m] { p[m] - 1 } else { p[m] + 1 };
+                    if axes[m][p[m]].value != ep.value {
+                        t[m] = fraction(m, p[m]);
+                        break;
+                    }
+                }
+            }
+            if i + 1 < tos.len() {
+                for b in bits.iter_mut() {
+                    *b = (*b & 0x0F) | ((*b & 0x0F) << 4);
+                }
+            }
+        }
+    }
+
+    /// Slot `+0x60` `0x9361A0(aabb, cache)` with its builder `FUN_00935130`: the cache of the nodes
+    /// whose box overlaps `aabb` (the size slot `+0x58` `0x9300A0` is (nodes − markers)·24 + 0x24 bytes,
+    /// which the vectors here replace).
+    ///
+    /// - The box's values: lo = [`Self::batch_value`](min, `+0x40`) & 0xFFFE, hi =
+    ///   [`Self::batch_value`](max, `+0x50`) | 1 (`0x93626B`..`0x9364AC`, the batch add's rule).
+    /// - X (`0x936596`..`0x9365FB`): every endpoint below lo toggles its node, then every min endpoint
+    ///   (even value) below hi does: a node is kept when its X range reaches [lo, hi).
+    /// - Y and Z (`0x9365FD`..`0x9366BB`): the first endpoint at or above lo and above hi − 1 on each
+    ///   axis (`0x92F750`, a lower bound from endpoint 1, bisecting while more than 16 remain), and a
+    ///   kept node must pass [`yz_overlap`] against {those two indices, the second less one}
+    ///   (`0x936700`..`0x9367C6`); in ascending node order (the bit words, `0x9366E0`..`0x936804`).
+    /// - `FUN_00935130`: per axis {0, node 0}, then each kept node's min and max endpoint in that order,
+    ///   the 2n quick-sorted by value (`FUN_009369E0`, [`hoare_quicksort`]), then {0xFFFC, node 0}.
+    pub fn aabb_cache(&self, min: Vec4, max: Vec4) -> AabbCache {
+        let lo = [X, Y, Z].map(|a| u32::from(Self::batch_value(min[a], self.offset_low[a], self.scale[a]) & 0xFFFE));
+        let hi = [X, Y, Z].map(|a| u32::from(Self::batch_value(max[a], self.offset_high[a], self.scale[a]) | 1));
+        let mut kept = vec![false; self.nodes.len()];
+        let ex = &self.axes[X];
+        let mut j = 1;
+        while u32::from(ex[j].value) < lo[X] {
+            kept[usize::from(ex[j].node)] ^= true;
+            j += 1;
+        }
+        while u32::from(ex[j].value) < hi[X] {
+            if ex[j].value & 1 == 0 {
+                kept[usize::from(ex[j].node)] ^= true;
+            }
+            j += 1;
+        }
+        let lower_bound = |a: usize, v: u32| -> u32 {
+            let e = &self.axes[a];
+            let first = 1 + e[1..].iter().position(|p| u32::from(p.value) >= v).unwrap_or_else(|| panic!("hkp3AxisSweep 0x92F750: no endpoint at or above {v} on axis {a}"));
+            first as u32
+        };
+        let box_min = lower_bound(Y, lo[Y]) | lower_bound(Z, lo[Z]) << 16;
+        let box_max = (lower_bound(Y, hi[Y]) - 1) | (lower_bound(Z, hi[Z]) - 1) << 16;
+        let listed: Vec<usize> = (1..self.nodes.len())
+            .filter(|&n| {
+                let node = &self.nodes[n];
+                kept[n] && (node.max_dword().wrapping_sub(box_min) | box_max.wrapping_sub(node.min_dword())) & PACKED_SIGN_BITS == 0
+            })
+            .collect();
+        let axes = [X, Y, Z].map(|a| {
+            let (fmin, fmax) = FIELDS[a];
+            let mut e = vec![Endpoint { value: 0, node: 0 }];
+            for &n in &listed {
+                let node = &self.nodes[n];
+                e.push(self.axes[a][usize::from(node.index[fmin])]);
+                e.push(self.axes[a][usize::from(node.index[fmax])]);
+            }
+            if e.len() - 1 > 1 {
+                let k = e.len() - 1;
+                hoare_quicksort(&mut e[1..], &|a: &Endpoint, b: &Endpoint| a.value < b.value, 0, k as i32 - 1);
+            }
+            e.push(Endpoint { value: CACHE_SENTINEL_MAX, node: 0 });
+            e
+        });
+        AabbCache { axes }
     }
 
     /// Slot `+0x18` `FUN_00935790(handles, aabbs, newPairs)`, the batch add (nothing when `aabbs` is
