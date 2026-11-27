@@ -295,6 +295,39 @@ fn template_seats_read_by_name() {
     assert_eq!((all.len(), seats, drivers, controls, both, unflagged), (959, 3670, 892, 1493, 874, 1));
 }
 
+/// Whether a seated human keeps its phantom (`bIsRiderVulnerable`), over every template and seat
+/// type, as the seats the type names ([`Seat::is_of_type`](mercs2_formats::seat_link::Seat::is_of_type))
+/// give it. For `d` and `c` every template's seats of the type agree on the bit, so the template
+/// and the type alone decide it. For `g` and `p` 44 and 24 templates have seats of the type that
+/// disagree, so the bit is that of the seat the pick returns
+/// ([`seat_of_type`](mercs2_formats::seat_link::seat_of_type), the first that passes).
+#[test]
+fn a_seat_types_seats_and_rider_vulnerable() {
+    use mercs2_formats::seat_link::{seat_of_type, template_seats, Seat};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_seats(&we).unwrap_or_else(|e| panic!("{e}"));
+    let bit = |s: &Seat| s.flags.expect("a seat that passes a type has flags").rider_vulnerable;
+    let mut census = BTreeMap::new();
+    for (&template, seats) in &all {
+        for kind in ["d", "g", "c", "p"] {
+            let of: Vec<&Seat> = seats.iter().filter(|s| s.is_of_type(kind)).collect();
+            let Some(first) = seat_of_type(seats, kind) else {
+                assert!(of.is_empty(), "0x{template:08X} {kind}: no pick with seats of the type");
+                continue;
+            };
+            assert_eq!(first, of[0], "0x{template:08X} {kind}: the pick is the first seat that passes");
+            // (templates naming the type, of them with several seats, with seats that disagree).
+            let row: &mut (usize, usize, usize) = census.entry(kind).or_default();
+            row.0 += 1;
+            row.1 += usize::from(of.len() > 1);
+            row.2 += usize::from(of.iter().any(|&s| bit(s) != bit(first)));
+        }
+    }
+    let census: Vec<_> = census.into_iter().collect();
+    assert_eq!(census, [("c", (57, 56, 0)), ("d", (805, 78, 0)), ("g", (385, 157, 44)), ("p", (785, 453, 24))]);
+}
+
 /// Every template's `_BoatPhysics` reads by field name: 110 templates, and the `Speed Boat`'s
 /// (`0x80006A22`) fields are the words of its `mercs2_probe we-template --class _BoatPhysics` row.
 #[test]
