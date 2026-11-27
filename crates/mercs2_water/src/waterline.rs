@@ -12,13 +12,15 @@
 //! | [`sine`] | the table of 8192 floats at `0xCF2900` |
 //! | [`Waterline::query_first`] | `FUN_004803A0`: static height and the first wave record |
 //! | [`Waterline::query_full`] | `FUN_00480440` with flag 1: static height and wave records 0..k |
+//! | [`Waterline::query_480440`] with flag 0 | `FUN_00480440` with flag 0: as flag 1, plus the ripple sum |
+//! | [`Ripples`] | the ripple list at `0xD6AF14`: [`Ripples::sum`] `FUN_00481CA0`, [`Ripples::add`] `FUN_00481B30`, [`Ripples::expire`] `FUN_00481C40`, [`Ripples::clear`] `FUN_00481BF0` |
 //!
 //! All arithmetic is scalar `f32` in the listing's operation order. The two x87 spots are evaluated in
 //! `f64` and rounded where the code stores a float: the CRT `floor` behind `FUN_00407840`, and
-//! `FUN_004800A0`'s `fsqrt` / `fmul` (`FUN_00401740`).
-//!
-//! `FUN_00480440` with flag 0 adds `FUN_00481CA0` (a sum over the list at `0xD6AF14`) to the height.
-//! That list is not held here, so flag 0 is refused: [`Waterline::query_480440`].
+//! `FUN_004800A0`'s `fsqrt` / `fmul` (`FUN_00401740`). The ripple sum's x87 steps (`fsqrt`, the speed·age
+//! product and difference) are taken in `f32`: equal to the executable at x87 precision control 24 (the
+//! render thread's FCW `0x007F`), and 1 of 844 / 2 of 257 nonzero sums differ at PC 53/64 in the captures
+//! (ripple spec [`reads2_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/reads2/reads2_spec.md) §1).
 
 use std::sync::OnceLock;
 
@@ -243,6 +245,111 @@ pub struct Waterline<'a> {
     pub waves_on: bool,
     /// The water time, `f32 [[0xD6AF80] + 0xCA0]`. Read only when [`waves_on`](Self::waves_on).
     pub time: f32,
+    /// The ripple list at `0xD6AF14`, which only the flag-0 query reads.
+    pub ripples: &'a Ripples,
+}
+
+/// One element of the ripple list (0x2C bytes, `FUN_0084AC20(0x2C, 1)`): a one-period sine ring
+/// expanding from `(x, z)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ripple {
+    /// `+0x04`, `+0x08`, `+0x0C`.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// `+0x10`: the water clock `[0x11759FC]` when it was added.
+    pub t0: f32,
+    /// `+0x14`.
+    pub amplitude: f32,
+    /// `+0x18`: metres per second the ring travels.
+    pub speed: f32,
+    /// `+0x1C`: seconds until [`Ripples::expire`] drops it.
+    pub life: f32,
+}
+
+/// `0xB9285C` and `0xBEACDC`: the ring's half-width bounds ±π (float bits `0x40490FDB`).
+const C_PI: f32 = f32::from_bits(0x4049_0FDB);
+const C_NEG_PI: f32 = f32::from_bits(0xC049_0FDB);
+/// `0xBEB4AC`: `0.8 / 255`, the layer-2 weight of a new ripple's amplitude.
+const C_LAYER2_SCALE: f32 = f32::from_bits(0x3B4D_9A67);
+/// `0xB9854C`: the amplitude's floor share.
+const C_LAYER2_BIAS: f32 = f32::from_bits(0x3E4C_CCCD);
+
+/// The intrusive list at `0xD6AF14` (also `[W+0xC90]`), in list order: [`add`](Self::add) appends at
+/// the tail, and [`sum`](Self::sum) walks from the head, so the order is the executable's summation order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ripples {
+    pub list: Vec<Ripple>,
+}
+
+impl Ripples {
+    /// `FUN_00481CA0(point in EAX, list, time)`: `Σ (1 − age/life)·amplitude·sine[trunc(d·8192/2π + 0.5) &
+    /// 0x1FFF]` over the elements with `|d| < π`, `d = √(dx² + dz²) − speed·age`, `age = time − t0`. The
+    /// index has no `−0x800` (a sine, where the wave records take a cosine), and the weight is not clamped:
+    /// an element older than its life and not yet expired adds with a negative weight.
+    pub fn sum(&self, x: f32, z: f32, time: f32) -> f32 {
+        let mut s = 0.0f32;
+        for e in &self.list {
+            let dz = e.z - z;
+            let dx = e.x - x;
+            let r2 = dz * dz + dx * dx;
+            let age = time - e.t0;
+            let d = r2.sqrt() - e.speed * age;
+            if C_PI > d && d > C_NEG_PI {
+                let w = (C_ONE - age / e.life) * e.amplitude;
+                // Divides by `[0xD69BA4]`, a `.data` 2π.
+                let index = cvttss2si((C_8192 / TWO_PI) * d + C_HALF);
+                s = w * sine(index as u32) + s;
+            }
+        }
+        s
+    }
+
+    /// `FUN_00481B30(pos in EDI, list in ESI; t0, amp_scale, speed, life)`: append a ripple at `pos` whose
+    /// amplitude is `(layer2(pos)·0.8/255 + 0.2)·amp_scale`, `layer2` the bilinear of the watermap's
+    /// Layer 2 ([`layer2_sample`]). The executable adds nothing when its watermap pointer `[0x1175A00]` is
+    /// null; with no watermap this returns `false` and adds nothing.
+    pub fn add(&mut self, map: Option<&Watermap>, pos: [f32; 3], t0: f32, amp_scale: f32, speed: f32, life: f32) -> bool {
+        let Some(map) = map else { return false };
+        let amplitude = (layer2_sample(map, pos[0], pos[2]) * C_LAYER2_SCALE + C_LAYER2_BIAS) * amp_scale;
+        self.list.push(Ripple { x: pos[0], y: pos[1], z: pos[2], t0, amplitude, speed, life });
+        true
+    }
+
+    /// `FUN_00481C40(list, time)`, each frame from `FUN_00466B80` (`0x466BE0`): drop every element with
+    /// `time − t0 ≥ life` (`comiss`: an unordered comparison keeps the element).
+    pub fn expire(&mut self, time: f32) {
+        self.list.retain(|e| !(time - e.t0 >= e.life));
+    }
+
+    /// `FUN_00481BF0`: empty the list (level teardown, `0x4BBCD6`).
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+}
+
+/// `FUN_00481880(point in EAX, map in ECX)`: the bilinear of the watermap's Layer 2 (u8, `[map+0x44]`)
+/// under `(x, z)`, with [`static_height`]'s index and fraction rules; the corner differences are taken
+/// in integers before the conversion. In `[0, 255]`.
+pub fn layer2_sample(map: &Watermap, x: f32, z: f32) -> f32 {
+    let (w, h) = grid(map);
+    let layer2 = map.layer2().unwrap_or_else(|| {
+        panic!("FUN_00481880 reads the watermap's Layer 2 ([+0x44]); this watermap was built without it")
+    });
+    let inv = C_ONE / map.cell_size();
+    let fx = (x - map.origin_x) * inv;
+    let fz = (z - map.origin_z) * inv;
+    let px = fx - floor_407840(fx);
+    let pz = fz - floor_407840(fz);
+    let i = cvttss2si(fx);
+    let j = cvttss2si(fz);
+    let clamp = |v: i32, n: i32| if v < 0 { 0 } else if v > n - 1 { n - 1 } else { v };
+    let (i0, j0, i1, j1) = (clamp(i, w), clamp(j, h), clamp(i.wrapping_add(1), w), clamp(j.wrapping_add(1), h));
+    let at = |i: i32, j: i32| i32::from(layer2[(w * j + i) as usize]);
+    let (a00, a01, a10, a11) = (at(i0, j0), at(i1, j0), at(i0, j1), at(i1, j1));
+    let top = (a01 - a00) as f32 * px + a00 as f32;
+    let bottom = (a11 - a10) as f32 * px + a10 as f32;
+    (bottom - top) * pz + top
 }
 
 impl Waterline<'_> {
@@ -280,15 +387,11 @@ impl Waterline<'_> {
         self.query_480440(p, 1)
     }
 
-    /// `FUN_00480440(point in ESI, out in EDI, flag)`. A zero flag makes the executable add
-    /// `FUN_00481CA0(point, 0xD6AF14, time)` to the height (`0x480531..0x480550`); the list at `0xD6AF14`
-    /// is not held here, so a zero flag panics.
+    /// `FUN_00480440(point in ESI, out in EDI, flag)`. A zero flag adds `FUN_00481CA0(point, 0xD6AF14,
+    /// time)` ([`Ripples::sum`]) to the wave-summed height before the final test (`0x480531..0x480550`),
+    /// under the same `[0xD6AF80] != 0` as the waves. The swimmer (`FUN_004284A0`, HumanPhysics), the
+    /// camera-under-water test (`0x467837`) and the camera's water timers (`0x714BDE`) pass 0.
     pub fn query_480440(&self, p: [f32; 3], flag: u8) -> (bool, Option<f32>) {
-        assert!(
-            flag != 0,
-            "FUN_00480440 with flag 0 adds FUN_00481CA0 (0x481CA0) over the list at 0xD6AF14, which the \
-             waterline query does not hold"
-        );
         let Some(map) = self.watermap else { return (false, None) };
         let Some(hs) = static_height(map, p[0], p[2]) else { return (false, None) };
         if p[1] > self.waves.offset + hs {
@@ -305,6 +408,9 @@ impl Waterline<'_> {
                 }
                 let wave = C_NEG_ZERO - WaveTable::term(record, p[0], p[2], self.time);
                 h -= wave;
+            }
+            if flag == 0 {
+                h = self.ripples.sum(p[0], p[2], self.time) + h;
             }
         }
         if p[1] > h {
