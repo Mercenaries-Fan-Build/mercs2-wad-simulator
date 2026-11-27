@@ -23,9 +23,24 @@ struct Fields<'a> {
     class: &'static str,
     keys: &'a [u32],
     values: Vec<(u32, FieldValue)>,
+    schema: &'a mercs2_formats::schema::ComponentSchema,
 }
 
 impl Fields<'_> {
+    /// The 32-bit word at `offset` of the record, where the exe reads the record by offset.
+    fn word_at(&self, offset: u16) -> Result<u32, String> {
+        let f = self
+            .schema
+            .fields
+            .iter()
+            .find(|f| f.byte_offset == offset && f.bit_width == 0)
+            .ok_or_else(|| format!("{}: keys {:08X?}: the schema has no field at +0x{offset:X}", self.class, self.keys))?;
+        match self.values.iter().find(|(k, _)| *k == f.name_hash).map(|(_, v)| *v) {
+            Some(FieldValue::U32(v)) => Ok(v),
+            v => Err(format!("{}: keys {:08X?}: +0x{offset:X} is {v:?}, not a 32-bit word", self.class, self.keys)),
+        }
+    }
+
     fn get(&self, name: &str) -> Result<FieldValue, String> {
         let hash = pandemic_hash_m2(name);
         self.values
@@ -88,7 +103,7 @@ fn read_class<T: Copy>(
             let Payload::Fixed(b) = &r.payload else {
                 return Err(format!("{class}: a record of keys {:08X?} is not fixed-size", r.keys));
             };
-            let f = Fields { class, keys: &r.keys, values: c.schema.read_payload(b) };
+            let f = Fields { class, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
             let v = build(&f)?;
             for &k in &r.keys {
                 if out.insert(k, v).is_some() {
@@ -166,6 +181,29 @@ pub struct WeaponBarrel {
     pub hard_point: u32,
 }
 
+/// `WeaponEffects` (container `0x017BC688`), read by offset as `FUN_00666220` reads it (`0x00666728`–
+/// `0x0066675B`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeaponEffects {
+    /// `+0x00` MuzzleFlashHardpoint.
+    pub muzzle_flash_hardpoint: u32,
+    /// `+0x04` MuzzleFlashTemplate.
+    pub muzzle_flash_template: u32,
+    /// `+0x08` ShellEjectHardpoint.
+    pub shell_eject_hardpoint: u32,
+    /// `+0x0C` the shell-eject template (field name hash `0x1EFECDEA`, not cracked).
+    pub shell_eject_template: u32,
+}
+
+/// `WeaponRecoilVehicle` (container `0x017BC6D8`, stride 8; schema writer `FUN_0065C930`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponRecoilVehicle {
+    /// `+0x00` PhysicalRecoil.
+    pub physical_recoil: f32,
+    /// `+0x04` ControllerName: a template key (`FUN_00666220` stores it at RWP+0x38).
+    pub controller_name: u32,
+}
+
 /// `Equipment` (container `0x017BCDB8`): how a human carries the item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EquipmentRecord {
@@ -229,6 +267,8 @@ pub struct WeaponTemplates {
     pub projectile_base: BTreeMap<u32, WeaponProjectileBase>,
     pub scatter: BTreeMap<u32, WeaponScatter>,
     pub barrel: BTreeMap<u32, WeaponBarrel>,
+    pub effects: BTreeMap<u32, WeaponEffects>,
+    pub recoil_vehicle: BTreeMap<u32, WeaponRecoilVehicle>,
     pub equipment: BTreeMap<u32, EquipmentRecord>,
     pub projectile_physics: BTreeMap<u32, ProjectilePhysics>,
     pub controller_velocity: BTreeMap<u32, ControllerVelocity>,
@@ -273,6 +313,17 @@ impl WeaponTemplates {
                 })
             })?,
             barrel: read_class(we, "WeaponBarrel", |f| Ok(WeaponBarrel { hard_point: f.word("HardPoint")? }))?,
+            effects: read_class(we, "WeaponEffects", |f| {
+                Ok(WeaponEffects {
+                    muzzle_flash_hardpoint: f.word_at(0x0)?,
+                    muzzle_flash_template: f.word_at(0x4)?,
+                    shell_eject_hardpoint: f.word_at(0x8)?,
+                    shell_eject_template: f.word_at(0xC)?,
+                })
+            })?,
+            recoil_vehicle: read_class(we, "WeaponRecoilVehicle", |f| {
+                Ok(WeaponRecoilVehicle { physical_recoil: f.f32("PhysicalRecoil")?, controller_name: f.word("ControllerName")? })
+            })?,
             equipment: read_class(we, "Equipment", |f| {
                 Ok(EquipmentRecord {
                     equipment_type: f.word("TYPE")?,
@@ -611,5 +662,38 @@ mod retail {
         assert_eq!((v.velocity, v.max_velocity, v.human_boost), (42.5, 300.0, 8.0));
         assert_eq!(t.damage_key[&0x8000_AF92], pandemic_hash_m2("Bullet"));
         assert_eq!(t.projectile_base.len(), 277, "template keys with a WeaponProjectileBase record");
+    }
+
+    /// `RuntimeWeaponProjectile::build` (`FUN_00666220`) on the Carbine equals the hero carbine's live
+    /// record in the new-game capture (`RuntimeWeaponProjectile` key `0x40005256` at `0x20BA0458`, read with
+    /// `mercs2_probe dump-pool`), whose `+0x4C` names its linked magazine `0x40005257`. Flag bits
+    /// `0x0800`–`0x8000` are outside what the builder writes and are not compared.
+    #[test]
+    fn the_carbine_builds_the_captured_firing_state() {
+        use crate::components::RuntimeWeaponProjectile;
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let r = RuntimeWeaponProjectile::build(&t, 0x8000_7212, 0x4000_5257).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((r.ammo_template, r.hard_point, r.magazine), (0x8000_AF92, 0xB148_6EF3, 0x4000_5257));
+        assert_eq!(
+            [r.interval.to_bits(), r.cone_player.to_bits(), r.cone_ai.to_bits(), r.scatter_cur.to_bits()],
+            [0x3DDA_A5CF, 0x3F7A_E148, 0x3F77_4B40, 0x3F80_0000]
+        );
+        assert_eq!(r.flags & 0x07FF, 0x4BF8 & 0x07FF);
+        assert_eq!(
+            [r.rounds_this_hold, r.tracer_round, r.bullets_per_shot, r.barrel_cycle, r.barrel_count, r.first_magazine],
+            [0x00, 0x01, 0x01, 0xFF, 0x00, 0x00]
+        );
+        assert_eq!([r.aim_cap_player.to_bits(), r.aim_cap_ai.to_bits()], [0, 0]);
+    }
+
+    /// The WeaponScatter records the gate tables were generated from (the `#` lines of
+    /// `g1_scatter_decay.tsv`, read from the captures) equal the shipped templates' records: the
+    /// mid-mission hero's Assault Rifle (`0x8000436F`) and the new-game Carbine (`0x80007212`).
+    #[test]
+    fn the_gated_scatter_records_are_the_templates_records() {
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let bits = |s: &WeaponScatter| [s.low_skill_scatter, s.center_bias, s.aim_mode_min, s.aim_mode_max, s.min, s.max, s.per_shot].map(f32::to_bits);
+        assert_eq!(bits(&t.scatter[&0x8000_436F]), [0x3FC0_0000, 0, 0x3FC0_0000, 0x3FC0_0000, 0x3FC0_0000, 0x4040_0000, 0x3E4C_CCCD]);
+        assert_eq!(bits(&t.scatter[&0x8000_7212]), [0x3F80_0000, 0, 0x3F80_0000, 0x3FC0_0000, 0x3F80_0000, 0x4000_0000, 0x3E4C_CCCD]);
     }
 }
