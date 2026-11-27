@@ -35,20 +35,10 @@ const DELTA_UV: [f32; 2] = [f32::from_bits(0x3C01_0204), f32::from_bits(0xBC01_0
 /// `0xBEAA2C`: −0.0, the `−0 − x` of the mirrored ray.
 const NEG_ZERO: f32 = -0.0;
 
-/// What the capture CPU's `rcpps` gave for 1.0 (grid spec §0.3, PROVEN by the exe's own corner build on
-/// five captures). Every `TransformCoord` of an affine matrix divides by exactly this.
-pub const RCPPS_ONE: u32 = 0x3F7F_F000;
-
-/// The estimate of `rcpps(w)` the port uses: [`RCPPS_ONE`] at `w = 1`, `f32(1/w)` elsewhere. The capture
-/// CPU's table was not read, so for the LOD points (w ≠ 1) this lands a few ulp from the capture's, which
-/// the grid's ill-conditioning turns into metres at the far lattice row (grid spec §5, form (b)).
-pub fn rcpps_estimate(w: f32) -> f32 {
-    if w == 1.0 {
-        f32::from_bits(RCPPS_ONE)
-    } else {
-        1.0 / w
-    }
-}
+/// The estimate of `rcpps(w)` the grid uses (see [`mercs2_core::d3dx::rcpps_estimate`]): for the LOD
+/// points (w ≠ 1) it lands a few ulp from the capture CPU's, which the grid's ill-conditioning turns into
+/// metres at the far lattice row (grid spec §5, form (b)).
+pub use mercs2_core::d3dx::rcpps_estimate;
 
 /// The view slot `S` and the view record `rec` as `FUN_00486390` reads them (grid spec §1).
 #[derive(Clone, Debug)]
