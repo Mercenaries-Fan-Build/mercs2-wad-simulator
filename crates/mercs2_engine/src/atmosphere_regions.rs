@@ -587,6 +587,18 @@ pub struct ShadowRange {
     pub lengths: [f32; 4],
 }
 
+impl ShadowRange {
+    /// The range of a view with near plane `near` under `Graphics.SetShadowBaseDistance(base)`: the
+    /// lengths `base · 3^i` (`0x859320`–`0x859377`, k = `[0xBA8990]` = 3.0; the order of the float32
+    /// products is INFERRED, exact for the integer bases the scripts set), and the end at the last split,
+    /// `near + Σ lengths`, which is what `+0x264` holds in all five captures (its writer is not read).
+    pub fn from_base(near: f32, base: f32) -> ShadowRange {
+        let lengths = [base, base * 3.0, base * 9.0, base * 27.0];
+        let end = (lengths[3] + (lengths[2] + (lengths[1] + lengths[0]))) + near;
+        ShadowRange { near, end, lengths }
+    }
+}
+
 /// `globalLightData` rows 0–10 (`FUN_00465630`, ring `0x018C1FE0 + 0x1B0·slot`): `dirLightDir`,
 /// `dirLightColor`, `rimLightColor`, `ambientCube[6]` (+X, −X, +Y, −Y, +Z, −Z), `shadowFade`,
 /// `shadowSlices`. Rows 11–26, `worldShadowProj[4]`, are the shadow view's matrices, copied straight
@@ -611,6 +623,59 @@ pub fn light_block(a: &Atmosphere, d: &Derived, s: &ShadowRange) -> [[f32; 4]; 1
     let s3 = (s.lengths[3] + sum) + s.near;
     r[10] = [s0, s1, s2, s3];
     r
+}
+
+// ---- The sky pass's dome and constants (`FUN_0047F2F0`, `FUN_0047CD40`, `FUN_0047F7C0`) ----
+
+/// The dome's grid size by `[Render] SkyDetail` 0, 1, 2 (`0xD2AE74`, indexed by `[0xDFC358]`).
+pub const SKY_DOME_SIZES: [u32; 3] = [16, 64, 128];
+
+/// `FUN_0047CD40` with `n` rows and columns: the unit sphere the sky pass draws, `(n + 1)²` vertices,
+/// row `j` at polar angle `j·π/n` (y = cos) and column `i` at azimuth `i·2π/n`, the angles accumulated in
+/// float32 and their sines and cosines read from the table at `0xCF2900`; and its triangle strip,
+/// `2n(n + 2) − 2` indices with a repeated pair between rows. The vertices' texture coordinates are not
+/// built: `PgSkyVP` reads the position alone.
+pub fn sky_dome(n: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let sine = crate::water_sim::waterline::sine;
+    let index = |k: f32, angle: f32| (k * angle + HALF) as i32;
+    let k_cos = SINE_STEPS / TWO_PI; // 8192 / [0xD69AC0]
+    let k_sin = SINE_STEPS / TWO_PI; // 8192 / [0xD69BA4]
+    let row_step = f32::from_bits(0x4049_0FDB) / n as f32; // [0xB9285C] π
+    let col_step = TWO_PI / n as f32; // [0xBEAB58] 2π
+    let mut vertices = Vec::with_capacity(((n + 1) * (n + 1)) as usize);
+    let mut polar = 0.0f32;
+    for _ in 0..=n {
+        let y = NEG_ZERO - sine(index(k_cos, polar).wrapping_sub(0x800) as u32);
+        let ring = sine(index(k_sin, polar) as u32);
+        let mut azimuth = 0.0f32;
+        for _ in 0..=n {
+            let x = NEG_ZERO - sine(index(k_cos, azimuth).wrapping_sub(0x800) as u32) * ring;
+            let z = sine(index(k_sin, azimuth) as u32) * ring;
+            vertices.push([x, y, z]);
+            azimuth += col_step;
+        }
+        polar += row_step;
+    }
+    let mut indices = Vec::with_capacity((2 * n * (n + 2) - 2) as usize);
+    for row in 0..n {
+        if row != 0 {
+            indices.push(*indices.last().expect("a row before"));
+            indices.push((n + 1) * row);
+        }
+        for col in 0..=n {
+            indices.push(row * (n + 1) + col);
+            indices.push(col + (row + 1) * (n + 1));
+        }
+    }
+    (vertices, indices)
+}
+
+/// The sky pass's `projectParams` (`0x47F852`–`0x47FB19`): the projection's `_33` and `_43`, then
+/// `0.8·far` and `1 / (0.99·far − 0.8·far)` in float32, `far` the view distance's far plane.
+pub fn sky_project_params(m33: f32, m43: f32, far: f32) -> [f32; 4] {
+    let start = far * f32::from_bits(0x3F4C_CCCD); // [0xB9852C] 0.8
+    let end = far * f32::from_bits(0x3F7D_70A4); // [0xD2D838] 0.99
+    [m33, m43, start, ONE / (end - start)]
 }
 
 #[cfg(test)]
