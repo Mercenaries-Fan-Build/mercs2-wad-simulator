@@ -13,9 +13,13 @@
 //! - [`tuning`]    — the `_CarPhysicsV2` (0x18c) / `_TankPhysics` (0x78) tuning-block → field map.
 //! - [`components`]— the vehicle ECS component set (defined in THIS crate per the carve rule).
 //! - [`command`]   — the broadcast command transport (car/tank ring `0x011C0230` cap 0x200,
-//!   boat/heli ring `0x011C2478` cap 100) + the per-class `HandleCommand` switch.
+//!   boat ring `0x011C2478` cap 100, helicopter ring `0x011BF450` cap 100) + the per-class
+//!   `HandleCommand` switch.
+//! - [`controls`]  — the per-frame input record and the vehicle mappers that turn it into command
+//!   records and look records.
 //! - [`drive`]     — the decoded per-axle-friction + torque-falloff + donut-LUT drive math.
-//! - [`camera`]    — the data-driven camera modes (`CameraCarPreset`/`Tank`/`Turret`/`Helicopter`).
+//! - [`camera`]    — the data-driven camera modes (`CameraCarPreset`/`Tank`/`Turret`/`Helicopter`) and
+//!   the car camera ([`camera::CarCamera`]).
 //! - [`hijack`]    — the `Vehicle.Hijack*` lifecycle FSM ([`HijackFsm`]) + [`TurretAim`].
 //! - [`lua_surface`]— real engine bodies for the `Vehicle`/`Camera` Lua namespaces (binding seam).
 //! - [`system`]    — the ECS drive-step system + command pump.
@@ -36,9 +40,14 @@
 //! decoded (field names / strings are stripped on PC). Those sites are marked `CONFIRM-LIVE` in-source
 //! and tracked in `DEFERRED.md`; the camera preset values are structural placeholders, not oracle values.
 
+pub mod boat;
+#[cfg(test)]
+mod boat_gate;
+pub mod boat_havok;
 pub mod camera;
 pub mod command;
 pub mod components;
+pub mod controls;
 pub mod drive;
 pub mod hijack;
 pub mod lua_surface;
@@ -50,13 +59,13 @@ pub mod tuning;
 pub use camera::{chase_pose, CameraMode, CameraPose, CameraPreset};
 pub use command::{cmd, handle_command, CommandRecord, CommandRing};
 pub use components::{
-    ChassisBody, Seat, SeatKind, Seating, Vehicle, VehicleClass, VehicleControls, VehicleRuntime,
-    VehicleTuning, Wheel, WheelSet, DEFAULT_VEHICLE_HEALTH,
+    CameraPresets, ChassisBody, Dormant, Seat, SeatKind, SeatNode, Seating, Seats, Vehicle, VehicleClass, VehicleControls,
+    VehicleRuntime, VehicleTuning, Wheel, WheelSet, DEFAULT_VEHICLE_HEALTH,
 };
 pub use drive::{CarActor, DriveSim, TankActor, VehicleActor};
 pub use hijack::{HijackFsm, HijackState, TurretAim};
 pub use lut::DonutLut;
-pub use system::{drive_step_system, pump_boat_heli_ring, pump_car_ring};
+pub use system::{boat_action_system, boat_place_system, boat_pre_step_system, boat_transform_system, boat_wake_system, drive_step_system, pump_boat_heli_ring, pump_car_ring, pump_helicopter_ring};
 pub use tuning::AxleTuning;
 
 #[cfg(test)]
@@ -232,11 +241,11 @@ mod tests {
     // ---- Deliverable 5, test 4: a HandleCommand routes a Turn command ----
     #[test]
     fn handle_command_routes_turn() {
-        // Turn id, payload 1.5 -> +0x28 = clamp(1 - 1.5) = -0.5.
+        // Turn id, payload 1.5 -> +0x28 = clamp(-0.0 - 1.5) = -1.
         let mut ctrl = VehicleControls::default();
         let rec = CommandRecord::new(0x4000, cmd::TURN, 1.5);
-        assert!(handle_command(VehicleClass::Car, &mut ctrl, &rec));
-        assert!((ctrl.turn - (-0.5)).abs() < 1e-6, "turn = {}", ctrl.turn);
+        assert!(handle_command(VehicleClass::Car, &mut ctrl, false, &rec));
+        assert!((ctrl.turn - (-1.0)).abs() < 1e-6, "turn = {}", ctrl.turn);
     }
 
     // End-to-end: enqueue on the ring, pump, and see the target vehicle's controls updated.
@@ -247,10 +256,77 @@ mod tests {
         let mut ring = CommandRing::car();
         let channel = ring.subscribe().expect("channel");
         assert!(ring.enqueue(CommandRecord::new(0x5000, cmd::TURN, 0.25)));
-        pump_car_ring(&mut world, &mut ring, channel);
+        pump_car_ring(&mut world, &mut ring, channel).unwrap();
         let turn = world.get::<&VehicleControls>(e).unwrap().turn;
-        assert!((turn - 0.75).abs() < 1e-6, "turn routed to vehicle = {turn}");
+        assert!((turn - -0.25).abs() < 1e-6, "turn routed to vehicle = {turn}");
         assert!(ring.is_empty());
+    }
+
+    /// The player's left, keyboard A with W, through the car mapper, the ring and the handler, yaws
+    /// the car toward +X: its left (the side of a seat node `hp_seat_fl`), the left of the screen
+    /// under the render's mirror. Right yaws it toward −X.
+    #[test]
+    fn stick_left_steers_the_car_left() {
+        use crate::controls::{action, map_car, InputRecord, PAD_LEN, VEHICLE_MASK};
+        let heading = |turn_key: usize| {
+            let mut world = World::new();
+            let e = spawn_test_car(&mut world, 0x5100, 0.8);
+            world.get::<&mut ChassisBody>(e).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
+            let mut keys = [false; 25];
+            keys[action::FORWARD] = true;
+            keys[turn_key] = true;
+            let rec = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, VEHICLE_MASK, 0);
+            let mut ring = CommandRing::car();
+            let channel = ring.subscribe().unwrap();
+            for r in map_car(&rec, 0x5100, 1, false).commands {
+                assert!(ring.enqueue(r));
+            }
+            pump_car_ring(&mut world, &mut ring, channel).unwrap();
+            let ground = FlatGround { y: 0.0 };
+            let lut = DonutLut::new();
+            for _ in 0..120 {
+                drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
+            }
+            let forward = world.get::<&Transform>(e).unwrap().rotation * Vec3::Z;
+            forward
+        };
+        let left = heading(action::MOVE_LEFT);
+        assert!(left.x > 0.05, "left turns toward +X: {left:?}");
+        let right = heading(action::MOVE_RIGHT);
+        assert!(right.x < -0.05, "right turns toward -X: {right:?}");
+    }
+
+    /// S held from rest brakes, the regime turns to reverse, and the same key drives the car
+    /// backward; W then brakes it, the regime turns back, and W drives it forward.
+    #[test]
+    fn the_reverse_key_brakes_then_reverses() {
+        use crate::controls::{action, map_car, InputRecord, PAD_LEN, VEHICLE_MASK};
+        let mut world = World::new();
+        let e = spawn_test_car(&mut world, 0x5200, 0.8);
+        let ground = FlatGround { y: 0.0 };
+        let lut = DonutLut::new();
+        let mut ring = CommandRing::car();
+        let channel = ring.subscribe().unwrap();
+        let mut drive = |world: &mut World, key: usize, frames: usize| {
+            for _ in 0..frames {
+                let mut keys = [false; 25];
+                keys[key] = true;
+                let rec = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, VEHICLE_MASK, 0);
+                for r in map_car(&rec, 0x5200, 1, false).commands {
+                    assert!(ring.enqueue(r));
+                }
+                pump_car_ring(world, &mut ring, channel).unwrap();
+                drive_step_system(world, &ground, &lut, 1.0 / 60.0);
+            }
+        };
+        drive(&mut world, action::BACKWARD, 120);
+        assert!(world.get::<&VehicleRuntime>(e).unwrap().reverse);
+        let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
+        assert!(v < -1.0, "S drives it backward: {v}");
+        drive(&mut world, action::FORWARD, 240);
+        assert!(!world.get::<&VehicleRuntime>(e).unwrap().reverse);
+        let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
+        assert!(v > 1.0, "W drives it forward again: {v}");
     }
 
     // The broadcast ring shows every command once to every subscriber.
@@ -294,6 +370,35 @@ mod tests {
             (yaw1 - yaw0).abs() > 0.05,
             "tank should yaw in place ({yaw0} -> {yaw1})"
         );
+    }
+
+    /// A positive-left Turn record through the car ring and the car handler (which stands in for the
+    /// tank's) yaws the tank toward +X, its left.
+    #[test]
+    fn a_left_turn_record_turns_the_tank_left() {
+        let mut world = World::new();
+        let e = lua_surface::spawn_vehicle(
+            &mut world,
+            Transform::from_translation(Vec3::new(0.0, 0.8, 0.0)),
+            Vehicle::new(VehicleClass::Tank, 0x6100),
+            ChassisBody::new(30_000.0),
+            VehicleControls::default(),
+            car_wheels(),
+            VehicleTuning::tank_default(),
+            VehicleRuntime::new(),
+            lua_surface::default_car_seating(),
+        );
+        let mut ring = CommandRing::car();
+        let channel = ring.subscribe().unwrap();
+        assert!(ring.enqueue(CommandRecord::new(0x6100, cmd::TURN, 1.0)));
+        pump_car_ring(&mut world, &mut ring, channel).unwrap();
+        let ground = FlatGround { y: 0.0 };
+        let lut = DonutLut::new();
+        for _ in 0..120 {
+            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
+        }
+        let forward = world.get::<&Transform>(e).unwrap().rotation * Vec3::Z;
+        assert!(forward.x > 0.05, "left turns toward +X: {forward:?}");
     }
 
     // Seat / enter-exit surface (the Vehicle Lua bodies).
