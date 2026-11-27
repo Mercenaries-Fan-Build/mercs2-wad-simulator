@@ -4,9 +4,9 @@
 spatial BV-tree that accelerates static-world collision ([`terrain_collision_regeneration.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/terrain_collision_regeneration.md)).
 This is the format a **native Rust MOPP compiler** must emit to regenerate collision for new geometry
 without the HCT/DCC toolchain (walled — see memory `mopp-bake-oracle-hct-recipe`). **Status:** decoder
-PROVEN; split-plane geometry PROVEN (see "Split geometry"); encoder is **spatially conservative** and
-geometry-gated (`query_aabb` no-miss on synthetic + real meshes, FindAll + leaf-box gates on 43 real
-`vz.wad` MOPPs). Upgrades the long-standing "recognised, not decoded" note in
+PROVEN; split-plane geometry PROVEN (see "Split geometry"); `query_aabb` is the pc-v10 exe's query
+transcribed (see "Query AABB (pc-v10)"); encoder is **spatially conservative** and geometry-gated
+(`query_aabb` no-miss on synthetic + real meshes, FindAll gate on 43 real `vz.wad` MOPPs). Upgrades the long-standing "recognised, not decoded" note in
 [`physics_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/physics_code_map.md) §2.
 
 ## How it was proven
@@ -21,16 +21,19 @@ the real reference MOPP with **901/901 bytes consumed, 0 errors, 76 distinct con
 ## `hkpMoppCode` struct + quantization (PROVEN)
 ```
 hkpMoppCode : hkReferencedObject { CodeInfo m_info; hkArray<hkUint8> m_data; hkInt8 m_buildType; }
-CodeInfo m_info = one hkVector4 m_offset = [offset.x, offset.y, offset.z, 1/scale]   // lane 3 = RECIPROCAL
+CodeInfo m_info = one hkVector4 m_offset = [offset.x, offset.y, offset.z, ints_per_unit]
 ```
 - **On-disk layout (PC 32-bit, PROVEN):** for the serialized `hkpMoppCode` object, `m_info` sits at
   `obj+16` (offset.xyz @ `+16/+20/+24`, lane 3 @ `+28`); the `m_data` hkArray follows at `obj+32`
   (`ptr @ +32`, `count @ +36`, `capAndFlags @ +40`); `m_buildType` at `+44`.
-- **Dequant:** `world_coord = int_coord * scale + offset`, where **`scale = 1.0 / m_info.lane3`**.
-  Measured on retail `vz.wad`, lane 3 holds `~1e6`–`2e6` (e.g. `2 280 380` for a ~30 m cell) — far too
-  large to be a world-per-unit step; its reciprocal (`~4.4e-7`) is the sane per-integer-unit scale for a
-  ~24-bit frame, and matches the VM's `realCoord = intCoord * this[0x10]` multiply (`this[0x10]` = the
-  cached `1/lane3`). *(Earlier note said lane 3 = scale directly — corrected: it is `1/scale`.)*
+- **Quantization (PROVEN, pc-v10 `FUN_00A49960` @ `0xA49986..0xA49990`):** lane 3 is integer units per
+  world unit, and the exe multiplies by it: `int = fistp(f32((world - offset) * lane3))`. Retail values
+  run `~4e4`–`2e6` (41 613.285 for a 400 m terrain cell, 2 280 380 for a ~30 m mesh); `world = int / lane3
+  + offset`. `mopp::MoppInfo::ints_per_unit` keeps the f32 bit-for-bit: a reciprocal round trip changes
+  quantized bounds.
+- **The shape's copy (PROVEN):** `hkpMoppBvTreeShape+0x20..+0x2C` (`codeInfoCopy`) is zero in every
+  retail `vz.wad` body (4,380 of 4,380) and is filled from `hkpMoppCode+0x10..+0x1C` by the finish
+  constructor `FUN_00A0CC30` (and the constructor `FUN_00A125A0`), so the query clamp frame is `m_info`.
 - Integer coords are hierarchical: `int = (operand << shift) + origin[axis]`. The formula is
   `shift = 0x10 - m_info.p3root` (VM `FUN_100a59d0` uses `0x10 - param_1[3]`; OBB `FUN_10081890` stores it
   directly in `param_1[5]`). **★ MEASURED 2026-08-16 — the ROOT shift is a FIXED `16` (`p3root = 0`).**
@@ -40,8 +43,8 @@ CodeInfo m_info = one hkVector4 m_offset = [offset.x, offset.y, offset.z, 1/scal
   is what varies: Havok bakes each mesh's `scale = ext_max / 0xFF0000` (a 24-bit frame — byte operand `0xFF`
   → int `0xFF0000`), so the far face maps to operand `0xFF` at shift 16. *(Corrects the earlier speculation
   that `p3root` varies with mesh size / that a ~30 m cell needs shift ~18 — it does not; it is 16 with a
-  finer scale.)* Each REANCHOR (`0x01–0x04`) then does `origin[k] += code[+1+k] << shift; shift -= opcode` —
-  refining a child cell BELOW the root's byte resolution. **Coordinate math is NOT needed to recover triangle
+  finer scale.)* Each REANCHOR (`0x01–0x04`) then refines a child cell BELOW the root's byte resolution;
+  the pc-v10 query VM's form of it is in "Query AABB (pc-v10)" below. **Coordinate math is NOT needed to recover triangle
   indices** (the decoder ignores it) — but it IS needed for a spatial `query_aabb`/encoder; see below.
 - ⚠ `output/_scratch/old_mopp.bin` is only the 901-byte `m_data` buffer (no struct), AND it is the **stale
   u32-scrambled** dump (predates fix `b93e00` by ~4 min). Decode it with `--unreverse` (un-reverse each
@@ -54,7 +57,7 @@ scale exponent. **Operands are big-endian.** All PROVEN from the VM switch unles
 | Opcode | Len | Action |
 |---|---|---|
 | `0x00` | 1 | **RETURN** — end this branch |
-| `0x01–0x04` | 4 | REANCHOR + rescale child frame (unary, continue): `origin[k] += code[+1+k] << shift`, then `shift -= opcode`. *PROVEN — see "Re-anchors and cuts in the retail walkers"* |
+| `0x01–0x04` | 4 | REANCHOR + rescale child frame (unary, continue): `origin[k] += code[+1+k] << shift`, then `shift -= opcode`. *PROVEN — see "Re-anchors and cuts in the retail walkers", and the pc-v10 query VM's integer form in "Query AABB (pc-v10)"* |
 | `0x05` | var | JUMP8: `pc += code[+1] + 2` |
 | `0x06` | var | JUMP16: `pc += code[+1]*256 + code[+2] + 3` |
 | `0x07` | var | JUMP24: `pc += BE16(+1)*256 + code[+3] + 4` |
@@ -62,23 +65,24 @@ scale exponent. **Operands are big-endian.** All PROVEN from the VM switch unles
 | `0x09` | 2 | key_base **+=** `code[+1]` |
 | `0x0a` | 3 | key_base **+=** `BE16(+1)` |
 | `0x0b` | 5 | key_base **=** `BE32(+1)` (absolute set) |
-| `0x0c` | 3 | Jump to chunk `BE16(+1)`, at `BE16(+1) * 512`. Only PS3 codes hold it; 4 of the PC exe's 14 walkers follow it and 10 take it for an unknown command. See "PS3 chunked code" |
-| `0x0d–0x0f` | — | INVALID |
+| `0x0c` | 3 | Jump to chunk `BE16(+1)`, at `BE16(+1) * 512`; the chunk id is kept for the terminals of that walk. Only PS3 codes hold it; 4 of the PC exe's 14 walkers follow it (the pc-v10 query VM among them, at `0xA491E8`) and 10 take it for an unknown command. See "PS3 chunked code" |
+| `0x0d` | 5 | skip 5 bytes. When `data[0]` is `0x0D` the pc-v10 query VM ORs `chunk << 8` into every key (`0xA49356`, `0xA49AA4`) |
+| `0x0e–0x0f` | — | INVALID |
 | `0x10–0x12` | 4+ | **SPLIT** axis (op−0x10). `code[+1]`=LEFT.max plane, `code[+2]`=RIGHT.min plane. LEFT child @ `pc+4`, RIGHT @ `pc+4+code[+3]`. *plane geometry PROVEN* |
-| `0x13–0x1c` | 4+ | **SPLIT** on 26-DOP diagonal planes. LEFT@+4, RIGHT@+4+code[+3]. *diagonal-plane geometry INFERRED* |
+| `0x13–0x1c` | 4+ | **SPLIT** on 26-DOP diagonal planes. LEFT@+4, RIGHT@+4+code[+3]. *plane sums PROVEN for the pc-v10 query VM (below)* |
 | `0x1d–0x1f` | — | INVALID |
 | `0x20–0x22` | 3+ | **SPLIT** (compressed 1-value) axis (op−0x20). `v=code[+1]`: LEFT.max=`(v+1)<<shift`, RIGHT.min=`v<<shift`. LEFT @ `pc+3`, RIGHT @ `pc+3+code[+2]`. *PROVEN* |
 | `0x23–0x25` | 7+ | **SPLIT** w/ 16-bit child offsets. `code[+1]`=LEFT.max, `code[+2]`=RIGHT.min. LEFT @ `pc+7+BE16(+3)`, RIGHT @ `pc+7+BE16(+5)`. *PROVEN* |
 | `0x26–0x28` | 3 | unary **CUT** axis (op−0x26): box.min[axis]=`code[+1]` plane, box.max[axis]=`code[+2]` plane; continue. **(most frequent byte)** *PROVEN* |
 | `0x29–0x2b` | 7 | unary **CUT** (BE24 absolute coords): box.min=`BE24(+1)`, box.max=`BE24(+4)`; continue. *PROVEN* |
 | `0x2c–0x2f` | — | INVALID |
-| `0x30–0x4f` | 1 | **TERMINAL**: emit key = `key_base + (op−0x30)`, RETURN |
+| `0x30–0x4f` | 1 | **TERMINAL**: emit key = `key_base + (op−0x30)` (pc-v10: OR `chunk << 8` under the `0x0D` mask; no re-indexing table), RETURN |
 | `0x50` | 2 | TERMINAL: emit `key_base + code[+1]`, RETURN |
 | `0x51` | 3 | TERMINAL: emit `key_base + BE16(+1)`, RETURN |
 | `0x52` | 4 | TERMINAL: emit `key_base + BE24(+1)`, RETURN |
 | `0x53` | 5 | TERMINAL: emit `key_base + BE32(+1)`, RETURN |
 | `0x54–0x5f` | — | INVALID |
-| `0x60–0x63` | 2 | set property[op−0x60] = `code[+1]`, continue (per-terminal metadata) |
+| `0x60–0x63` | 2 | set property[op−0x60] = `code[+1]`, continue (per-terminal metadata; no effect on the pc-v10 query's keys) |
 | `0x64–0x67` | 3 | set property = `BE16`, continue |
 | `0x68–0x6b` | 5 | set property = `BE32`, continue |
 | `0x6c–0xff` | — | INVALID |
@@ -128,10 +132,37 @@ A MOPP internal node is a **Bounding-Interval-Hierarchy (BIH) split**: two plane
 - CUT `0x26–0x28` sets the running node box **absolutely**: `box.min[axis] = code[+1]`-plane,
   `box.max[axis] = code[+2]`-plane. `0x29–0x2b` uses BE24 **absolute** ints (no `<<shift`, no origin).
 
-**Child-visit rule (the VM's pruning, reduced to an axis-aligned query AABB `[qmin,qmax]`):**
-visit the inline child iff `qmin[axis] ≤ Lmax`; visit the offset child iff `qmax[axis] ≥ Rmin`. (The OBB
-VM's slab test `FUN_10081890` collapses to exactly this for an axis-aligned query; a CUT prunes the whole
-branch when the query is disjoint from the tightened box.) Implemented as `mopp.rs::query_aabb`.
+**Child-visit rule:** the geometric reading is "visit the inline child iff the query reaches below `Lmax`,
+the offset child iff it reaches above `Rmin`". The exe does not compare world planes: it quantizes the
+query once and compares integers, which moves every boundary by up to one cell (the CUT lower bound by a
+whole cell). The exact rules are in "Query AABB (pc-v10)" below; `mopp.rs::query_aabb` implements them.
+
+## Query AABB (pc-v10) — the exe's integer machine (PROVEN)
+Spec: [`havok_contact/n1/mopp/mopp_vm.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n1/mopp/mopp_vm.md) in the notes repo (`hkpMoppBvTreeShape` vtable `0xB6C588` slot 11
+`FUN_00A12380` / slot 10 `FUN_00A12800` → `FUN_00A49960` → `FUN_00A48E10`, the `hkpMoppObbVirtualMachine`
+in AABB mode). All compares are signed 32-bit; all arithmetic wraps; `sar` counts are `& 31`.
+1. **Clamp** (`FUN_00A12380`): `ext = f32(2^24 / lane3)`; `min = max(min, offset)` and
+   `max = min(max, offset + ext)` per axis — min only from below, max only from above, no min ≤ max check.
+2. **Quantize** (`FUN_00A49960`): `qmin = fistp(f32((min − offset)·lane3)) − 1`, `qmax = fistp(..max..) + 1`
+   (round to nearest even; out of i32 range → `0x80000000`). Root state: `L = qmin >> 16`,
+   `H = (qmax >> 16) + 1`, `off = 0`, `shift = 0`, `prim = 0`, chunk mask = `data[0] == 0x0D`.
+3. **Run** (`FUN_00A48E10`, recursive; a two-child split recurses into its inline / "lo" child first, then
+   continues with the offset child; keys come out depth-first pre-order):
+
+| Op | Test |
+|---|---|
+| `0x01–0x04` (n = op) | `off = (b + off) << n; shift += n; L = (qmin >> (16−shift)) − off; H = (qmax >> (16−shift)) − off + 1` |
+| `0x10–0x12` (b1, b2, b3) | offset child iff `H > b2`; inline child iff `L < b1`; neither → return |
+| `0x13–0x1c` (b1, b2, b3) | offset iff `Hc > R`, inline iff `Lc < T`, with (Hc, Lc, R, T) = 13: `Hz+Hy, Lz+Ly, 2b2, 2b1`; 14: `Hy−Lz, Ly−Hz, 2b2−255, 2b1−255`; 15: `Hz+Hx, Lz+Lx, 2b2, 2b1`; 16: `Hx−Lz, Lx−Hz, 2b2−255, 2b1−255`; 17: `Hy+Hx, Ly+Lx, 2b2, 2b1`; 18: `Hx−Ly, Lx−Hy, 2b2−255, 2b1−255`; 19: `Hz+Hy+Hx, Lz+Ly+Lx, 3b2, 3b1`; 1A: `Hy−Lz+Hx, Ly−Hz+Lx, 3(b2−0x55), 3(b1−0x55)`; 1B: `Hz−Ly+Hx, Lz−Hy+Lx, 3(b2−0x55), 3(b1−0x55)`; 1C: `Hx−Lz−Ly, Lx−Hz−Hy, 3(b2−0xAA), 3(b1−0xAA)` |
+| `0x20–0x22` (v, off) | `H ≤ v` → inline only; else offset, and inline too iff `L ≤ v` |
+| `0x23–0x25` (b1, b2, lo, ro) | as `0x10`, children at `pc+7+lo` / `pc+7+ro` |
+| `0x26–0x28` (b1, b2) | return if `H < b1` or `L ≥ b2` — the lower plane is one cell below `b1` |
+| `0x29–0x2b` (v1, v2 BE24) | return if `qmax < v1` or `qmin > v2` (the full-resolution query ints, not the state) |
+| terminals | key = `(mask & chunk << 8) | (prim + v)`, return |
+
+The MOPP agent sorts the returned keys ascending (unsigned) before use (`FUN_008BEC50` @ `0x8C709B`,
+`0x907EF0`), so downstream only the key *set* reaches the narrowphase. The x87 precision of the quantizer
+is modelled at 53 bits (`mopp.rs::x87_round_f32`; PC ≥ 53 PROVEN, 53 rather than 64 INFERRED).
 
 **Conservative encoding (`mopp.rs::encode`).** For each split the inline child's `code[+1]` = its true
 max-on-axis rounded UP, and the offset child's `code[+2]` = its true min-on-axis rounded DOWN — so a query
@@ -224,16 +255,20 @@ no-miss queries) and by rebuilding all 400 terrain cells' colliders as one shape
   mean over-inclusion 1.0–4.1× (candidates / true overlaps).
 - FindAll equivalence: `query_aabb(all-space)` == `decode()` shape-key multiset on **43 real MOPPs** —
   proves the traversal (REANCHOR / JUMP / CUT / 26-DOP) is byte-correct on Havok's own bytecode.
-- Leaf-box reachability: on **2 703 real leaf boxes** across 43 MOPPs, a query at each fully-bounded leaf's
-  reconstructed box centre returns that leaf — proves the pruning is nesting-correct (no over-prune).
+- Exe parity: `tests/collision_cell_retail.rs` pins `query_aabb` on the captured terrain cell's MOPP to
+  the keys, in order, of the emulator of the exe's VM, over boxes covering the cut, diagonal and clamp
+  cases; the same code returns the emulator's sequence on all 3,504 boxes of the comparison set.
+- Leaf-box reachability (`query_aabb_reaches_every_leaf_box_on_real_mopps_if_present`): its leaf boxes
+  intersect only the axis planes. The exe also prunes on the diagonal splits, so a point inside such a box
+  can be outside a diagonal half-space: block 767's MOPP 7 drops key 111 for the centre of its box, in the
+  exe's emulator as in `query_aabb`.
 
 **Resolved 2026-08-16 (was "still open"):** the *absolute* `query_aabb(realMOPP) ⊇ brute-force-over-source-tris`
 cross-check that was "BLOCKED by frame alignment" is now green — the blocker was the wrong root shift, not a
 mesh-decode issue. At the MEASURED shift `16` (not the old `8`), each of retail floor `0x39AF17DC`'s 4 MOPPs
 is no-miss over its own decoded triangles (`mopp.rs::diag_retail_floor_root_shift_oracle` +
-`phy2_build.rs::spatial_mopp_no_miss_and_prunes_in_common_frame_if_present`). The 26-DOP diagonal split
-plane geometry (`0x13–0x1c`) is still INFERRED; `query_aabb` visits both children unpruned for those
-(conservative), and `encode` never emits them.
+`phy2_build.rs::spatial_mopp_no_miss_and_prunes_in_common_frame_if_present`). The diagonal splits
+(`0x13–0x1c`) prune as in "Query AABB (pc-v10)"; `encode` never emits them.
 
 ## Phase-3 encoder plan (we emit our OWN valid tree, not Havok's exact one)
 1. Build any BVH over the triangles (median/SAH, axis-aligned).
@@ -256,7 +291,6 @@ plane geometry (`0x13–0x1c`) is still INFERRED; `query_aabb` visits both child
 - Emit raw little-endian-on-disk u8 (**no u32 swap** — that scramble is what corrupted `old_mopp.bin`).
 
 ## Open (non-blocking for an MVP encoder)
-- Exact plane geometry of `0x13–0x1c` (26-DOP diagonal splits) — the MVP avoids them (axis splits only).
 - Property (`0x60–0x6b`) semantics — application-defined per-terminal metadata; irrelevant to triangle indices.
 - Whether absent key 32 is a degenerate-tri cull vs a sibling-shape key — needs the source `WpMeshShape16` tri count.
 - `m_info` scale/offset for the specific `old_mopp.bin` sample (the file is only `m_data`).
