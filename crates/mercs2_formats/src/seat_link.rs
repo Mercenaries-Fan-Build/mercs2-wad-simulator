@@ -1,0 +1,131 @@
+//! A vehicle template's seats: its `SeatLink` records, each naming a seat template, the model node
+//! the rider is attached at and the seat's name, with the seat template's `SeatParameters` flags and
+//! the control it carries. All read by field name through each class's `schm`.
+//!
+//! A seated rider's SceneObject is its vehicle's transform at the seat's node: in the capture
+//! `20261103_new-game-first-mission-start` the hero (`0x40004E98`) sits at the opening boat's
+//! (`0x000B378F`, template `Speed Boat`) origin moved by (-0.650, -0.011, -2.000) in the boat's
+//! frame with the boat's rotation, and the boat model's node `0xD6EBE292` — the `HardPoint` of the
+//! `SeatLink` whose seat is `Vehicle Seat (Cigarette) (Driver)` — is at (-0.65, 0.00, -2.00).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::hash::pandemic_hash_m2;
+use crate::schema::FieldValue;
+use crate::worldentity::{Component, Payload, WorldEntity};
+
+/// The `SeatLink` component class.
+pub const CLASS: &str = "SeatLink";
+/// The `SeatParameters` component class.
+pub const PARAMETERS_CLASS: &str = "SeatParameters";
+/// `SeatLink`'s first field, whose name is not known: the seat's template key (`0x54704554` in the
+/// class's `schm`).
+pub const SEAT_FIELD: u32 = 0x5470_4554;
+
+/// The classes whose record on a seat template makes the seat a control seat: the player's control
+/// source is a `SeatLink` key whose entity carries one, and `GetControlBindingType` (`0x005DD430`)
+/// probes these six containers with it, in this order.
+pub const CONTROLLER_CLASSES: [&str; 6] =
+    ["ControllerCar", "ControllerTank", "ControllerHelicopter", "ControllerLW", "ControllerBoat", "ControllerLadder"];
+
+/// One seat of a vehicle template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seat {
+    /// The seat's template.
+    pub template: u32,
+    /// `HardPoint`: the model node a rider is attached at.
+    pub hard_point: u32,
+    /// `NAME`.
+    pub name: u32,
+    /// The seat template's `SeatParameters` flags; `None` for a seat template without the record
+    /// (`JetTest`'s `0x80006619`, which no record names).
+    pub flags: Option<SeatFlags>,
+    /// The [`CONTROLLER_CLASSES`] record the seat template carries, if any.
+    pub controller: Option<&'static str>,
+}
+
+/// The one-bit fields of a `SeatParameters` record this crate's readers use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeatFlags {
+    /// `bIsDriverSeat`.
+    pub driver: bool,
+    /// `bIsGunnerSeat`.
+    pub gunner: bool,
+    /// `bIsCargoSeat`.
+    pub cargo: bool,
+    /// `bCanPlayerUse`.
+    pub player_usable: bool,
+}
+
+/// A fixed-size record's fields, `(field-name hash, value)` in schema order.
+fn fields(c: &Component, payload: &Payload, keys: &[u32]) -> Result<Vec<(u32, FieldValue)>, String> {
+    let Payload::Fixed(b) = payload else {
+        return Err(format!("{}: a record of keys {keys:08X?} is not fixed-size", c.class));
+    };
+    Ok(c.schema.read_payload(b))
+}
+
+fn word(class: &str, keys: &[u32], values: &[(u32, FieldValue)], field: u32, name: &str) -> Result<u32, String> {
+    match values.iter().find(|(k, _)| *k == field) {
+        Some((_, FieldValue::U32(v))) | Some((_, FieldValue::Bits(v))) => Ok(*v),
+        other => Err(format!("{class}: keys {keys:08X?}: {name} is {other:?}, not a word")),
+    }
+}
+
+/// Every seat template's `SeatParameters` flags, by template key. A key with two records is an
+/// error.
+pub fn template_seat_flags(we: &WorldEntity) -> Result<BTreeMap<u32, SeatFlags>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(PARAMETERS_CLASS) {
+        for r in &c.records {
+            let values = fields(c, &r.payload, &r.keys)?;
+            let bit = |name: &str| word(PARAMETERS_CLASS, &r.keys, &values, pandemic_hash_m2(name), name).map(|v| v != 0);
+            let flags = SeatFlags {
+                driver: bit("bIsDriverSeat")?,
+                gunner: bit("bIsGunnerSeat")?,
+                cargo: bit("bIsCargoSeat")?,
+                player_usable: bit("bCanPlayerUse")?,
+            };
+            for &k in &r.keys {
+                if out.insert(k, flags).is_some() {
+                    return Err(format!("{PARAMETERS_CLASS}: template 0x{k:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every template's seats, by template key, in record order. A seat template that carries two
+/// controller records is an error.
+pub fn template_seats(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Seat>>, String> {
+    let flags = template_seat_flags(we)?;
+    let mut controllers: BTreeMap<u32, &'static str> = BTreeMap::new();
+    for class in CONTROLLER_CLASSES {
+        let keys: BTreeSet<u32> = we.groups_of(class).flat_map(|c| c.keys()).collect();
+        for k in keys {
+            if let Some(other) = controllers.insert(k, class) {
+                return Err(format!("seat template 0x{k:08X} carries both {other} and {class}"));
+            }
+        }
+    }
+    let (hard_point, name) = (pandemic_hash_m2("HardPoint"), pandemic_hash_m2("NAME"));
+    let mut out: BTreeMap<u32, Vec<Seat>> = BTreeMap::new();
+    for c in we.groups_of(CLASS) {
+        for r in &c.records {
+            let values = fields(c, &r.payload, &r.keys)?;
+            let template = word(CLASS, &r.keys, &values, SEAT_FIELD, "the seat template")?;
+            let seat = Seat {
+                template,
+                hard_point: word(CLASS, &r.keys, &values, hard_point, "HardPoint")?,
+                name: word(CLASS, &r.keys, &values, name, "NAME")?,
+                flags: flags.get(&template).copied(),
+                controller: controllers.get(&template).copied(),
+            };
+            for &k in &r.keys {
+                out.entry(k).or_default().push(seat.clone());
+            }
+        }
+    }
+    Ok(out)
+}
