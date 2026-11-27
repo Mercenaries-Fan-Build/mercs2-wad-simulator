@@ -1,0 +1,19 @@
+# 0x725590 WpMeshShape16 container getNumChildShapes (container vtable 0xBD2404 +0x04; thiscall)
+# line format (all words 8 hex digits, u32): subpart count ([this+0x10]), each subpart's numTriangles (+0x24) | eax
+# inputs: the meshes of mesh_next_key.txt, a mesh of no subparts, and one of five
+# expected words: x86mini.py executing the objdump listing (gate_tables_n8.py), never ref_n8.py
+# generator, listings and interpreter patch: https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/havok_contact/n8/gate
+00000001 00000005 | 00000005
+00000001 00000001 | 00000001
+00000002 00000003 00000004 | 00000007
+00000003 00000002 00000000 00000003 | 00000005
+00000002 00000000 00000002 | 00000002
+00000002 00000002 00000000 | 00000002
+00000003 00000001 00000001 00000001 | 00000003
+00000004 00000003 00000000 00000000 00000002 | 00000005
+00000001 00000000 | 00000000
+00000002 00000000 00000000 | 00000000
+00000002 00012345 00000007 | 0001234c
+00000002 00000004 00002000 | 00002004
+00000000 | 00000000
+00000005 00000007 00000000 00000009 00000001 00004000 | 00004011
