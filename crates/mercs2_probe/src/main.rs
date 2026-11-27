@@ -77,6 +77,7 @@ mod layer_scaffold;
 mod lettering;
 mod lod_neuter;
 mod lua_debug_live;
+mod lua_globals;
 mod lua_vehicle_hashes;
 mod model_chains;
 mod model_names;
@@ -146,6 +147,7 @@ fn usage() -> ! {
          \x20 stockpile-restore <profile> --expect restored|dropped   (run --wad's wifpmcinterior on the save's HQ stockpile mark: BUG-015)\n\
          \x20 anim-table <name|0xH> [--handle 0xH] [--list <column>]   (an animationtable's rows verbatim)\n\
          \x20 clip-names <review.tsv>       (name AnimationLookup clips from their rows; a review file, merges nothing)\n\
+         \x20 lua-globals [--exe <unpacked exe>] <out.tsv>  (capitalised globals the level's scripts read that nothing defines)\n\
          \x20 facefx <name|0xH> | --all     (a FaceFX actor / anim set by name; --all reads every one and prints the census)\n\
          \x20 layer <name|0xH> | --all | --frames <capture> | --loaded <capture> | --near <x> <z> <radius> | --catalog <out.tsv> [--also <archives>] [--overlay <wad>]  (a placement layer's entities with their models and classes; --all prints the census; --frames tests Transforms against a capture's live positions; --loaded measures which layers a capture holds; --near lists what every layer places around a point; --catalog writes a row per layer, --overlay mounts a level such as the DLC above the base)\n\
          \x20 we-template <name|0xKEY>... | --class <Class> | --uses <0xU32>   (worldentity templates / records)\n\
@@ -172,6 +174,8 @@ fn usage() -> ! {
          \x20 dump-entity <capture> <0xKEY>                 (every live component record of one key)\n\
          \x20 dump-near <capture> <x> <y> <z> <radius>      (every SceneObject around a point)\n\
          \x20 dump-model <capture> <0xHASH>                 (a runtime model's LOD range and its render objects)\n\
+         \x20 dump-object <capture> <0xKEY> [--nodes]       (an entity's render object: world matrix, node enables, view states, materials, its packets of the last frame; --nodes adds the node matrices)\n\
+         \x20 dump-packets <capture> [0xFLAGS]              (the last frame's draw packets by phase, class, sub-key and stencil byte; with flags, each packet whose material's runtime flags have one of those bits, every packet for 0x0, with its sort word and command list)\n\
          \x20 dump-find-vec3 <capture> <x> <y> <z> [--tol T]   (three consecutive f32 within T)\n\
          \x20 dump-containers <capture-dir>                 (all 334 live component containers)\n\
          \x20 dump-pool <capture-dir> <name|0xVA> [--key 0xK] [--bytes N] [--limit N]   (one container's live records)\n\
@@ -696,6 +700,33 @@ fn main() {
         };
         if let Err(e) = dump_render::dump_entity(capture, key) {
             eprintln!("dump-entity failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "dump-object" {
+        let key = args.get(1).and_then(|k| u32::from_str_radix(k.trim_start_matches("0x"), 16).ok());
+        let (Some(capture), Some(key)) = (args.first(), key) else {
+            eprintln!("dump-object: usage: mercs2_probe dump-object <capture> <0xKEY> [--nodes]");
+            std::process::exit(2);
+        };
+        if let Err(e) = dump_render::dump_object(capture, key, args.iter().any(|a| a == "--nodes")) {
+            eprintln!("dump-object failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "dump-packets" {
+        let mask = match args.get(1) {
+            None => Ok(None),
+            Some(m) => u16::from_str_radix(m.trim_start_matches("0x"), 16).map(Some),
+        };
+        let (Some(capture), Ok(mask)) = (args.first(), mask) else {
+            eprintln!("dump-packets: usage: mercs2_probe dump-packets <capture> [0xFLAGS]");
+            std::process::exit(2);
+        };
+        if let Err(e) = dump_render::dump_packets(capture, mask) {
+            eprintln!("dump-packets failed: {e}");
             std::process::exit(1);
         }
         return;
@@ -1805,6 +1836,18 @@ fn main() {
                 None => (None, None),
             };
             run(terrain_cell::terrain_cell(&wadpath, hash, centre, point));
+        }
+        "lua-globals" => {
+            // `--exe`'s value is not the output: the output is the one argument no flag takes.
+            let exe = flag_val(&args, "--exe");
+            let mut rest = args.iter().enumerate().filter(|(i, a)| {
+                !a.starts_with("--") && !(*i > 0 && matches!(args[*i - 1].as_str(), "--wad" | "--exe"))
+            });
+            let (Some((_, out)), None) = (rest.next(), rest.next()) else {
+                eprintln!("lua-globals: usage: mercs2_probe lua-globals [--exe <unpacked exe>] <out.tsv>");
+                std::process::exit(2);
+            };
+            run(lua_globals::lua_globals(&wadpath, exe.as_deref().map(std::path::Path::new), std::path::Path::new(&out)));
         }
         "clip-names" => {
             let out = first_positional(&args).unwrap_or_else(|| {
