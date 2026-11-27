@@ -354,6 +354,21 @@ pub struct TemplateRecords {
     pub terrain: std::collections::BTreeSet<u32>,
     /// `TerrainFade`: the fade distances of a template's terrain patches.
     pub terrain_fade: std::collections::BTreeMap<u32, mercs2_formats::terrainmesh::TerrainFade>,
+    /// `SeatLink`: a vehicle template's seats, in record order.
+    pub seats: std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    /// `_BoatPhysics`: a boat template's handling record.
+    pub boats: std::collections::BTreeMap<u32, mercs2_formats::boat_physics::BoatPhysics>,
+    /// The physics components a template carries ([`EntityPhysics`]), for the templates with any.
+    pub physics: std::collections::BTreeMap<u32, EntityPhysics>,
+    /// `CameraCarPresetLink`: a vehicle template's car-camera preset per seat name, in record order.
+    pub camera_presets: std::collections::BTreeMap<u32, Vec<(u32, mercs2_formats::camera_car_preset::CameraCarPreset)>>,
+    /// `_HumanPhysics`: a character template's locomotion and capsule record.
+    pub humans: std::collections::BTreeMap<u32, mercs2_formats::human_physics::HumanPhysics>,
+    /// `ControllerPlayer`: a hero template's player-controller record.
+    pub player_controllers: std::collections::BTreeMap<u32, mercs2_formats::human_physics::ControllerPlayer>,
+    /// `AtmosphereBase`: the atmosphere settings the worldentity carries, among them the one outside
+    /// every region ([`crate::atmosphere_regions::GLOBAL_DEFAULT_KEY`]).
+    pub atmospheres: Vec<mercs2_formats::atmosphere_base::AtmosphereBase>,
 }
 
 impl TemplateRecords {
@@ -364,6 +379,29 @@ impl TemplateRecords {
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
         Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)
+    }
+
+    /// The `_HumanPhysics` and `ControllerPlayer` records of the template named `name` (case
+    /// insensitive, as the hero's template is named by the save). An error when no template has that
+    /// name, when one of its keys carries neither record, or when two of its keys disagree.
+    pub fn hero_records(&self, name: &str) -> Result<(mercs2_formats::human_physics::HumanPhysics, mercs2_formats::human_physics::ControllerPlayer), String> {
+        let keys: Vec<u32> = self.names.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(k, _)| *k).collect();
+        if keys.is_empty() {
+            return Err(format!("hero template {name:?}: no worldentity Name"));
+        }
+        let mut found = None;
+        for k in keys {
+            let human = *self.humans.get(&k).ok_or_else(|| format!("hero template {name:?} 0x{k:08X}: no _HumanPhysics record"))?;
+            let controller = *self.player_controllers.get(&k).ok_or_else(|| format!("hero template {name:?} 0x{k:08X}: no ControllerPlayer record"))?;
+            match found {
+                Some((k0, h0, c0)) if (h0, c0) != (human, controller) => {
+                    return Err(format!("hero template {name:?}: templates 0x{k0:08X} and 0x{k:08X} carry different records"));
+                }
+                _ => found = Some((k, human, controller)),
+            }
+        }
+        let (_, human, controller) = found.expect("one key at least");
+        Ok((human, controller))
     }
 
     /// An error when a key carries two `Name`, `NetCategoryInfo`, `Association` or `TerrainFade` records, a payload
@@ -421,6 +459,26 @@ impl TemplateRecords {
         }
         let mut terrain = keys_of("TerrainObject");
         terrain.extend(keys_of("LowResTerrainObject"));
+        let mut physics: BTreeMap<u32, EntityPhysics> = BTreeMap::new();
+        for (&k, cls) in &classes {
+            let owner_components = owner_component_mask(cls.iter().copied());
+            if owner_components != 0 {
+                physics.entry(k).or_default().owner_components = owner_components;
+            }
+        }
+        use mercs2_formats::physics_components as pc;
+        for (k, v) in pc::template_prop_physics(we)? {
+            physics.entry(k).or_default().prop = Some(v);
+        }
+        for (k, v) in pc::template_buoyancy(we)? {
+            physics.entry(k).or_default().buoyancy = Some(v);
+        }
+        for (k, v) in pc::template_gravity_scale(we)? {
+            physics.entry(k).or_default().gravity_scale = Some(v);
+        }
+        for (k, v) in pc::template_default_activator(we)? {
+            physics.entry(k).or_default().default_activate = Some(v);
+        }
         Ok(TemplateRecords {
             keys: classes.keys().copied().collect(),
             names,
@@ -434,8 +492,66 @@ impl TemplateRecords {
             factions,
             terrain,
             terrain_fade,
+            seats: mercs2_formats::seat_link::template_seats(we)?,
+            boats: mercs2_formats::boat_physics::template_boat_physics(we)?,
+            physics,
+            camera_presets: mercs2_formats::camera_car_preset::template_camera_car_presets(we)?,
+            humans: mercs2_formats::human_physics::template_human_physics(we)?,
+            player_controllers: mercs2_formats::human_physics::template_controller_players(we)?,
+            atmospheres: mercs2_formats::atmosphere_base::worldentity_atmosphere_bases(we)?,
         })
     }
+}
+
+/// What an entity's physics components give its owner: the rows the owner's construction looks up by
+/// the entity's guid, each the entity's own or else its template's (`Transform.Parent`), as the lookup
+/// `FUN_005857E0` falls back ([buoyancy action spec](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md)
+/// §3.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EntityPhysics {
+    /// Bit k set: the entity or its template carries a record of
+    /// `mercs2_formats::physics_components::OWNER_COMPONENTS[k]`, the component whose Activate builds
+    /// its owner (spec §3.8).
+    pub owner_components: u16,
+    /// `_PropPhysics`.
+    pub prop: Option<mercs2_formats::physics_components::PropPhysics>,
+    /// `Buoyancy`.
+    pub buoyancy: Option<mercs2_formats::physics_components::Buoyancy>,
+    /// `PhysicsPropertyGravityScaler`.
+    pub gravity_scale: Option<f32>,
+    /// `PhysicsDefaultActivator`.
+    pub default_activate: Option<u8>,
+}
+
+impl EntityPhysics {
+    /// An entity's own rows over its template's: each row the entity's when it has one, the owner
+    /// components of both.
+    pub fn over(self, template: Option<&EntityPhysics>) -> EntityPhysics {
+        let Some(t) = template else { return self };
+        EntityPhysics {
+            owner_components: self.owner_components | t.owner_components,
+            prop: self.prop.or(t.prop),
+            buoyancy: self.buoyancy.or(t.buoyancy),
+            gravity_scale: self.gravity_scale.or(t.gravity_scale),
+            default_activate: self.default_activate.or(t.default_activate),
+        }
+    }
+
+    /// The owner components the entity carries, by class name.
+    pub fn owner_classes(&self) -> Vec<&'static str> {
+        mercs2_formats::physics_components::OWNER_COMPONENTS.iter().enumerate().filter(|(k, _)| self.owner_components >> k & 1 == 1).map(|(_, c)| *c).collect()
+    }
+}
+
+/// The [`EntityPhysics::owner_components`] bits of the component classes `classes`.
+fn owner_component_mask<'a>(classes: impl Iterator<Item = &'a str>) -> u16 {
+    let mut mask = 0;
+    for c in classes {
+        if let Some(k) = mercs2_formats::physics_components::OWNER_COMPONENTS.iter().position(|x| *x == c) {
+            mask |= 1 << k;
+        }
+    }
+    mask
 }
 
 /// What makes a placed entity's render node when its activation completes — the source of the sphere
@@ -480,16 +596,15 @@ pub struct PlacedObject {
     pub model: Option<u32>,
     /// What makes its render node.
     pub node: NodeSource,
-    /// What a runtime spawn's activation builds; `None` for a placed entity.
-    pub runtime: Option<RuntimeSpawn>,
-}
-
-/// The gameplay side of a runtime spawn, from its template.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RuntimeSpawn {
+    /// The archetype its template gives it: a runtime spawn's template, a placed entity's
+    /// `Transform.Parent`.
     pub archetype: crate::spawn::Archetype,
-    /// `Association`, 0 for none.
+    /// Its template's `Association`, 0 for none.
     pub faction: u32,
+    /// A runtime spawn (`Pg.Spawn`), not an entity a layer placed.
+    pub runtime: bool,
+    /// Its physics components' rows, its own over its template's.
+    pub physics: EntityPhysics,
 }
 
 /// The one render-node source an entity has ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md) §2): its
@@ -619,8 +734,18 @@ impl PlacedCatalog {
             load_terrain_tiles(block)?.into_iter().map(|t| (t.key, t.terrainmesh_hash)).collect();
         let scrub: std::collections::HashMap<u32, u32> =
             load_scrub_placements(block)?.into_iter().map(|s| (s.key, s.scrub_hash)).collect();
+        use mercs2_formats::physics_components as pc;
+        let own_owner = mercs2_formats::placement::component_keys_of(block, &pc::OWNER_COMPONENTS)?;
+        let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
         let ents = placed_entities(block)?;
         for e in &ents {
+            let own_physics = EntityPhysics {
+                owner_components: own_owner.iter().enumerate().fold(0, |m, (k, keys)| if keys.contains(&e.key) { m | 1 << k } else { m }),
+                prop: own_prop.get(&e.key).copied(),
+                buoyancy: own_buoyancy.get(&e.key).copied(),
+                gravity_scale: own_gravity.get(&e.key).copied(),
+                default_activate: own_activator.get(&e.key).copied(),
+            };
             let own_hibernation = own_hib.get(&e.key).copied();
             // A `Model` of 0 is no model: the ModelName activation requests nothing for it (`0x669633`).
             let model = own_model.get(&e.key).or_else(|| templates.models.get(&e.parent)).copied().filter(|&m| m != 0);
@@ -645,7 +770,10 @@ impl PlacedCatalog {
                 is_static: e.is_static(),
                 model,
                 node,
-                runtime: None,
+                archetype: templates.archetypes.get(&e.parent).copied().unwrap_or(crate::spawn::Archetype::Prop),
+                faction: templates.factions.get(&e.parent).copied().unwrap_or(0),
+                runtime: false,
+                physics: own_physics.over(templates.physics.get(&e.parent)),
             });
             if replaced.is_none() {
                 self.order.push(e.key);
@@ -677,10 +805,10 @@ impl PlacedCatalog {
             is_static,
             model,
             node: node_source(key, model, templates.tiny_geometry.contains(&template), None, light, None)?,
-            runtime: Some(RuntimeSpawn {
-                archetype: templates.archetypes.get(&template).copied().unwrap_or(crate::spawn::Archetype::Prop),
-                faction: templates.factions.get(&template).copied().unwrap_or(0),
-            }),
+            archetype: templates.archetypes.get(&template).copied().unwrap_or(crate::spawn::Archetype::Prop),
+            faction: templates.factions.get(&template).copied().unwrap_or(0),
+            runtime: true,
+            physics: templates.physics.get(&template).copied().unwrap_or_default(),
         };
         if self.objects.insert(key, o).is_some() {
             return Err(format!("spawn key 0x{key:08X} is already catalogued"));
@@ -1444,15 +1572,17 @@ pub(crate) mod schema_wire_tests {
 
         /// The PMC hall at the `view_state` retail draws it with (3, read off its render object in the
         /// `23fe7f38_cracked-cruise/pmc` capture): the finer block's trim adds to the walls of the same
-        /// node, which keep their tiers. Of the 134,682 triangles at those tiers, the 1,450 inside the
-        /// trim's bounds give way to it; whether retail draws those as well is not known.
+        /// node, which keep their tiers, and every row of both blocks with a bit of 3 draws — the
+        /// clean-load capture's hall (`0x000C73AD`) emits colour packets for rows of `_P000` and `_P001`
+        /// at rungs 0 and 1 (render distance §B, the census of rungs two blocks carry). The colour
+        /// (`PRMT` list-A) triangles at those tiers, from the SEGM rows' own masks.
         #[test]
         fn the_pmc_hall_keeps_its_walls_beside_the_finer_blocks_trim() {
             let mut w = open_vz_wad();
             let m = crate::model::Model::load(&mut w, 0x39AF17DC).unwrap();
             let (_, _, draws, _) = m.flatten();
             let drawn: u32 = draws.iter().filter(|d| d.lod_mask & 3 != 0).map(|d| d.index_count / 3).sum();
-            assert_eq!(drawn, 133_232);
+            assert_eq!(drawn, 72_418);
         }
 
         /// Every retail layer block catalogues, and no entity carrying ground cover carries another
@@ -1527,6 +1657,30 @@ pub(crate) mod schema_wire_tests {
             whole_regions.add(&ls);
             assert_eq!(regions.0, whole_regions.0, "population regions");
             assert!(tiles > 0 && lights > 0 && pads > 0 && names > 0 && regions.0 > 0, "every record kind is present");
+        }
+
+        /// The opening boat (`VzaCon001_StartingBoat`, key `0x000B378F` of layer `0x43DC30EE`) is placed
+        /// as what its template `Speed Boat` is: a boat, with that template's four seats and its
+        /// `_BoatPhysics` record. `mercs2_probe layer --near -1726.968 2068.791 3` shows the placement.
+        #[test]
+        fn a_placed_entity_of_a_vehicle_template_is_a_vehicle() {
+            use crate::spawn::Archetype;
+            use crate::vehicle::VehicleClass;
+            let mut w = open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let c = layer_container(&mut w, 0x43DC_30EE).unwrap_or_else(|e| panic!("{e}")).expect("the layer is in vz.wad");
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&c, &templates).unwrap_or_else(|e| panic!("{e}"));
+            let boat = catalog.get(0x000B_378F).expect("the layer places the boat");
+            assert_eq!(boat.parent, 0x8000_6A22, "its template is Speed Boat");
+            assert_eq!(boat.archetype, Archetype::Vehicle(VehicleClass::Boat));
+            assert!(!boat.runtime);
+            assert_eq!(templates.seats[&boat.parent].len(), 4);
+            assert_eq!(templates.boats[&boat.parent].max_speed, 120.0);
+            // Every placed entity of the layer that is not of a vehicle or character template is a prop.
+            let props = catalog.iter().filter(|o| o.archetype == Archetype::Prop).count();
+            println!("layer 0x43DC30EE: {} placed, {props} props", catalog.len());
         }
 
         /// Population regions a block or container registers.
