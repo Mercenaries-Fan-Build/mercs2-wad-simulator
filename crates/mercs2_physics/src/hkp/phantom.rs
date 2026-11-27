@@ -103,6 +103,11 @@ impl CachingShapePhantom {
         self.in_world
     }
 
+    /// `+6`: the holders of the phantom.
+    pub fn references(&self) -> u16 {
+        self.references
+    }
+
     /// `+0x150`.
     pub fn collision_details(&self) -> &[CollisionDetail] {
         &self.collision_details
