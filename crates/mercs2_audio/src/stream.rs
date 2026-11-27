@@ -1,0 +1,774 @@
+//! Stream files (`.pws`): the table `Sound.OpenStreamFile` fills, the one read worker, and the
+//! streamed wave's reader.
+//!
+//! **The table** (`[0x011763F4]`, soundsys `+0x40`): six entries at `+0x100`, stride 12, `{path hash,
+//! handle, alias hash}`, and a count byte at `+0xFC`. `Sound.OpenStreamFile(path, alias)` (binding
+//! `0x5E4020` → `0x606B40` → `0x035F0000`, the SecuROM-relocated body read from the unpacked exe)
+//! hashes both strings with `Hash_String` (`0x824270`); a count of 6 or more returns −1
+//! (`cmp byte [edi+0xFC], 6` at `0x035F003E`); an entry whose path hash and alias hash both match
+//! returns its handle (`0x035F0067`..`0x035F006E`, `0x035F014D`); otherwise the first entry whose path
+//! hash is 0 takes both hashes, `FUN_00827340(path)` opens the file, and its result is the entry's
+//! handle (`0x035F010E`..`0x035F0134`); the count goes up by one. `Sound.CloseStreamFile` takes one
+//! string and clears the entry whose path hash or alias hash equals it, closes its file and counts
+//! down: read from the Xbox 360 twin (`FUN_8235D998`; the PC body `0x024EE950` is virtualized), so
+//! INFERRED for PC.
+//!
+//! **The wave's open** (`FUN_00837830` → table vtable slot 0, `0x606CB0` → `0x02D70000`) hashes the
+//! name the wavebank carries at `+0x18` and returns the handle of the first entry whose path hash or
+//! alias hash equals it; on a miss it opens the name as both path and alias (`0x0606B40`).
+//!
+//! **Opening** (`FUN_00827340`): `FUN_00827520` takes the path as given when it holds a `\`, `/` or
+//! `:`, otherwise behind the base folder `.\Data\` (the string at `0x01176358`, capture
+//! `20261103_new-game-first-mission-start.dmp`), turns `/` into `\` and drops a `\` that follows a
+//! `\` (`FUN_008274A0`); the result is a path in a 0x400-byte buffer, relative to the process's
+//! working directory, which is the game folder. A failed open stores `INVALID_HANDLE_VALUE`, calls the
+//! error hook (`[0x01176350]`, an empty function) and the worker then retries its reads forever. Here
+//! a file that does not open is an error naming the file and the alias ([`StreamError`]).
+//!
+//! **The worker** (`FUN_008271C0`): one thread, a queue of 0x38-byte request nodes inserted by
+//! priority (`+0x28`, `0x0082728A`..`0x008272F2`), serving the head first. A request reads
+//! `min(size − done, 0x100000)` bytes; a read not on a `0x800` boundary is widened to whole `0x800`
+//! sectors (`0x008270F7`..`0x00827100`, [`read_plan`]). Which priority each caller passes is not read,
+//! so [`StreamWorker`] serves requests in the order they were queued. The exe's worker runs beside the
+//! 45 ms mixer; here [`StreamWorker::run`] serves every queued request when the engine ticks, and a
+//! source that needs bytes not yet read runs the queue itself, head first, until they arrive: a mix
+//! never finds an unread block, which retail's miss path (`FUN_0083AA10`: no samples, clock advances)
+//! leaves to timing.
+//!
+//! **The wave's reads** (`FUN_0083E060`, `FUN_0083AB00`): `min(size − position, 0x10000)` bytes rounded
+//! down to whole IMA blocks, 65,520 bytes for mono (36-byte blocks) and stereo (72-byte blocks); the
+//! wave holds three requests (`+0x20/+0x24/+0x28`): in the capture the clip's head and the two chunks
+//! around the play position (clip offsets 0, 982,800 and 1,048,320: chunks 0, 15, 16). [`StreamedPcm`]
+//! keeps chunk 0, the chunk in play and the next, which is INFERRED for the chunks before the first
+//! wrap. Decoding is per block with [`mercs2_formats::ima`].
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use mercs2_formats::hash::pandemic_hash_m2;
+use mercs2_formats::ima;
+
+/// Entries of the stream file table (`0x035F0000`: the scan stops at 6).
+pub const TABLE_ENTRIES: usize = 6;
+
+/// What `Sound.GetAudioDir` returns (the string at `[0x01176018] + 0x8D` in the capture).
+pub const AUDIO_DIR: &str = ".\\Data\\Audios";
+
+/// The folder a path without a separator is placed in (`0x01176358` in the capture).
+pub const BASE_DIR: &str = ".\\Data\\";
+
+/// The sector a read not on a boundary is widened to (`0x008270F7`..`0x00827100`).
+pub const READ_SECTOR: u64 = 0x800;
+
+/// The size of a wave's read before it is rounded down to whole blocks (`0x0083E0B7`).
+pub const WAVE_READ: u64 = 0x10000;
+
+/// The bits a handle returned by `FUN_00827340` carries above its slot.
+pub const HANDLE_FLAG: u32 = 0x8000_0000;
+
+/// Why a stream file was not opened, or could not be used. Each names the path and the alias the
+/// script gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamError {
+    /// No game folder is set, so the relative path has nothing to resolve against.
+    NoGameDir { path: String, alias: String },
+    /// The path names a drive, which the engine's resolver has no folder for.
+    Drive { path: String, alias: String },
+    /// The normalised path does not fit the exe's 0x400-byte buffer.
+    TooLong { path: String, alias: String },
+    /// `CreateFileA` fails: nothing is at the path.
+    Missing { path: String, alias: String, resolved: String },
+    /// The file exists and cannot be read.
+    Io { path: String, alias: String, resolved: String, error: String },
+    /// Six entries are in use (`0x035F003E`): the exe returns −1 and opens nothing.
+    TableFull { path: String, alias: String },
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamError::NoGameDir { path, alias } => write!(
+                f,
+                "stream file \"{path}\" (alias \"{alias}\"): no game folder is set, so the path has nothing to resolve against"
+            ),
+            StreamError::Drive { path, alias } => {
+                write!(f, "stream file \"{path}\" (alias \"{alias}\"): a path on a drive is not resolved")
+            }
+            StreamError::TooLong { path, alias } => write!(
+                f,
+                "stream file \"{path}\" (alias \"{alias}\"): the path is longer than the exe's 0x400-byte buffer"
+            ),
+            StreamError::Missing { path, alias, resolved } => write!(
+                f,
+                "stream file \"{path}\" (alias \"{alias}\") does not exist: {resolved} (retail opens it with CreateFileA, stores the failed handle and its stream worker then retries the read forever)"
+            ),
+            StreamError::Io { path, alias, resolved, error } => {
+                write!(f, "stream file \"{path}\" (alias \"{alias}\") at {resolved}: {error}")
+            }
+            StreamError::TableFull { path, alias } => write!(
+                f,
+                "stream file \"{path}\" (alias \"{alias}\"): the stream file table holds {TABLE_ENTRIES} files already (retail returns -1 and opens nothing)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {}
+
+/// `FUN_00827520` and `FUN_008274A0`: the path `FUN_00827340` opens. A path with a `\`, `/` or `:` is
+/// used as it is, one without goes behind [`BASE_DIR`]; `/` becomes `\` and a `\` after a `\` is
+/// dropped.
+pub fn normalize(path: &str) -> String {
+    let separated = path.bytes().any(|b| matches!(b, b'\\' | b'/' | b':'));
+    let full = if separated { path.to_string() } else { format!("{BASE_DIR}{path}") };
+    let mut out = String::with_capacity(full.len());
+    for c in full.chars() {
+        let c = if c == '/' { '\\' } else { c };
+        if c == '\\' && out.ends_with('\\') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The longest normalised path the exe's buffer holds (`0x827520`'s loop stops at `0x400 − 2`).
+const PATH_LIMIT: usize = 0x400 - 2;
+
+/// The bytes the worker reads for a request of `len` bytes at `offset`: the start rounded down to a
+/// sector and the end rounded up to one, as `FUN_008270C0` issues it for a read not on a boundary.
+/// The capture's music wave: exact starts `0x1262DAF0`, `0x1271DA00`, `0x1272D9F0`, 65,520 bytes each,
+/// read as `0x10800` bytes from `0x1262D800`, `0x1271D800`, `0x1272D800`.
+pub fn read_plan(offset: u64, len: u64) -> (u64, u64) {
+    let start = offset / READ_SECTOR * READ_SECTOR;
+    let end = (offset + len).div_ceil(READ_SECTOR) * READ_SECTOR;
+    (start, end - start)
+}
+
+/// A file the table opened.
+#[derive(Debug)]
+pub struct StreamFile {
+    path: PathBuf,
+    file: Mutex<File>,
+}
+
+impl StreamFile {
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Up to `len` bytes from `offset`; fewer when the file ends first.
+    fn read(&self, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        let mut f = self.file.lock().expect("a stream file's lock is never held across a panic");
+        f.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0u8; len];
+        let mut got = 0;
+        while got < len {
+            let n = f.read(&mut buf[got..])?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        buf.truncate(got);
+        Ok(buf)
+    }
+}
+
+/// The bytes of one request, once the worker has read them (or what went wrong).
+type Slot = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+
+/// A queued read: `len` bytes of `file` from `offset`.
+struct Request {
+    file: Arc<StreamFile>,
+    offset: u64,
+    len: usize,
+    out: Slot,
+}
+
+/// The one read worker (`FUN_008271C0`).
+#[derive(Default)]
+pub struct StreamWorker {
+    queue: VecDeque<Request>,
+}
+
+impl std::fmt::Debug for StreamWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamWorker {{ queued: {} }}", self.queue.len())
+    }
+}
+
+impl StreamWorker {
+    fn submit(&mut self, req: Request) {
+        self.queue.push_back(req);
+    }
+
+    /// Requests waiting.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Serve the head request: read the sectors [`read_plan`] names and keep the bytes asked for.
+    /// False when nothing is queued.
+    fn serve_head(&mut self) -> bool {
+        let Some(req) = self.queue.pop_front() else { return false };
+        let (start, len) = read_plan(req.offset, req.len as u64);
+        let result = match req.file.read(start, len as usize) {
+            Err(e) => Err(format!("read of {len} bytes at {start} from {}: {e}", req.file.path.display())),
+            Ok(bytes) => {
+                let from = (req.offset - start) as usize;
+                if bytes.len() < from + req.len {
+                    Err(format!(
+                        "read of {len} bytes at {start} from {} returned {} bytes; {} are needed",
+                        req.file.path.display(),
+                        bytes.len(),
+                        from + req.len
+                    ))
+                } else {
+                    Ok(bytes[from..from + req.len].to_vec())
+                }
+            }
+        };
+        *req.out.lock().expect("a request slot's lock is never held across a panic") = Some(result);
+        true
+    }
+
+    /// Serve every queued request, head first.
+    pub fn run(&mut self) {
+        while self.serve_head() {}
+    }
+
+    /// Serve the queue, head first, until `slot` holds its result.
+    fn run_until(&mut self, slot: &Slot) {
+        while slot.lock().expect("a request slot's lock is never held across a panic").is_none() {
+            assert!(self.serve_head(), "a request the worker was never given");
+        }
+    }
+}
+
+/// One entry of the table.
+#[derive(Clone, Copy, Debug, Default)]
+struct Entry {
+    path_hash: u32,
+    handle: u32,
+    alias_hash: u32,
+}
+
+/// The stream file table (`[0x011763F4]`) with the files its handles name.
+#[derive(Debug, Default)]
+pub struct StreamTable {
+    entries: [Entry; TABLE_ENTRIES],
+    count: u8,
+    files: Vec<Option<Arc<StreamFile>>>,
+    free: Vec<u32>,
+    game_dir: Option<PathBuf>,
+    worker: Arc<Mutex<StreamWorker>>,
+}
+
+impl StreamTable {
+    /// The game folder relative paths resolve against (the process's working directory in retail).
+    pub fn set_game_dir(&mut self, dir: PathBuf) {
+        self.game_dir = Some(dir);
+    }
+
+    /// Entries in use.
+    pub fn count(&self) -> usize {
+        usize::from(self.count)
+    }
+
+    /// The shared worker, for the engine's tick.
+    pub fn worker(&self) -> &Arc<Mutex<StreamWorker>> {
+        &self.worker
+    }
+
+    /// `0x035F0000`: open `path` under `alias`, or return the handle of the entry that has both.
+    pub fn open(&mut self, path: &str, alias: &str) -> Result<u32, StreamError> {
+        let (ph, ah) = (pandemic_hash_m2(path), pandemic_hash_m2(alias));
+        if self.count >= TABLE_ENTRIES as u8 {
+            return Err(StreamError::TableFull { path: path.to_string(), alias: alias.to_string() });
+        }
+        if let Some(e) = self.entries.iter().find(|e| e.path_hash == ph && e.alias_hash == ah) {
+            return Ok(e.handle);
+        }
+        let slot = self
+            .entries
+            .iter()
+            .position(|e| e.path_hash == 0)
+            .expect("fewer than six entries are in use, so one is empty");
+        let handle = self.open_file(path, alias)?;
+        self.entries[slot] = Entry { path_hash: ph, handle, alias_hash: ah };
+        self.count += 1;
+        Ok(handle)
+    }
+
+    /// `0x02D70000`: the handle of the entry whose path hash or alias hash is `m2(name)`; a name no
+    /// entry has is opened as its own path and alias. `None` when the table is full (the exe returns
+    /// −1 and the wave is not created).
+    pub fn wave_open(&mut self, name: &str) -> Result<Option<Arc<StreamFile>>, StreamError> {
+        let h = pandemic_hash_m2(name);
+        let handle = match self.entries.iter().find(|e| e.alias_hash == h || e.path_hash == h) {
+            Some(e) => e.handle,
+            None => match self.open(name, name) {
+                Ok(handle) => handle,
+                Err(StreamError::TableFull { .. }) => return Ok(None),
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(Some(self.file(handle)))
+    }
+
+    /// `Sound.CloseStreamFile(name)`: the entry whose path or alias hash is `m2(name)` is cleared and
+    /// its file closed. False when no entry matches.
+    pub fn close(&mut self, name: &str) -> bool {
+        let h = pandemic_hash_m2(name);
+        let Some(i) = self.entries.iter().position(|e| e.path_hash == h || e.alias_hash == h) else { return false };
+        let slot = self.entries[i].handle & !HANDLE_FLAG;
+        self.files[slot as usize] = None;
+        self.free.push(slot);
+        self.entries[i] = Entry::default();
+        self.count -= 1;
+        true
+    }
+
+    /// The file a handle names.
+    pub fn file(&self, handle: u32) -> Arc<StreamFile> {
+        self.files
+            .get((handle & !HANDLE_FLAG) as usize)
+            .and_then(Clone::clone)
+            .unwrap_or_else(|| panic!("stream handle 0x{handle:08X} names no open file"))
+    }
+
+    /// `FUN_00827340`: open the file and hand out its slot as `slot | 0x80000000`.
+    fn open_file(&mut self, path: &str, alias: &str) -> Result<u32, StreamError> {
+        let normalized = normalize(path);
+        if normalized.len() > PATH_LIMIT {
+            return Err(StreamError::TooLong { path: path.to_string(), alias: alias.to_string() });
+        }
+        let Some(dir) = self.game_dir.as_deref() else {
+            return Err(StreamError::NoGameDir { path: path.to_string(), alias: alias.to_string() });
+        };
+        let resolved = resolve(dir, &normalized)
+            .map_err(|r| match r {
+                Resolve::Drive => StreamError::Drive { path: path.to_string(), alias: alias.to_string() },
+                Resolve::Missing(at) => {
+                    StreamError::Missing { path: path.to_string(), alias: alias.to_string(), resolved: at.display().to_string() }
+                }
+            })?;
+        let file = File::open(&resolved).map_err(|e| StreamError::Io {
+            path: path.to_string(),
+            alias: alias.to_string(),
+            resolved: resolved.display().to_string(),
+            error: e.to_string(),
+        })?;
+        let slot = match self.free.pop() {
+            Some(s) => s,
+            None => {
+                self.files.push(None);
+                (self.files.len() - 1) as u32
+            }
+        };
+        self.files[slot as usize] = Some(Arc::new(StreamFile { path: resolved, file: Mutex::new(file) }));
+        Ok(slot | HANDLE_FLAG)
+    }
+}
+
+enum Resolve {
+    Drive,
+    Missing(PathBuf),
+}
+
+/// Windows resolves a relative path component by component without regard to case, skipping `.` and
+/// stepping out at `..`; a leading `\` is the root of the current drive.
+fn resolve(game_dir: &Path, normalized: &str) -> Result<PathBuf, Resolve> {
+    let mut cur = if normalized.starts_with('\\') { PathBuf::from("/") } else { game_dir.to_path_buf() };
+    let floor = cur.components().count();
+    let mut parts = normalized.split('\\').filter(|c| !c.is_empty()).peekable();
+    if parts.peek().is_some_and(|c| c.as_bytes().get(1) == Some(&b':')) {
+        return Err(Resolve::Drive);
+    }
+    for part in parts {
+        match part {
+            "." => {}
+            ".." => {
+                if cur.components().count() > floor {
+                    cur.pop();
+                }
+            }
+            name => {
+                let exact = cur.join(name);
+                if exact.exists() {
+                    cur = exact;
+                    continue;
+                }
+                let found = std::fs::read_dir(&cur).ok().and_then(|d| {
+                    d.filter_map(Result::ok).map(|e| e.file_name()).find(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+                });
+                match found {
+                    Some(n) => cur.push(n),
+                    None => {
+                        cur.push(name);
+                        return Err(Resolve::Missing(cur));
+                    }
+                }
+            }
+        }
+    }
+    if cur.is_file() {
+        Ok(cur)
+    } else {
+        Err(Resolve::Missing(cur))
+    }
+}
+
+/// One read-ahead chunk of a streamed wave.
+struct Chunk {
+    slot: Slot,
+    samples: Option<Vec<i16>>,
+}
+
+/// A streamed wave's samples, read from its `.pws` in chunks and decoded block by block.
+pub struct StreamedPcm {
+    worker: Arc<Mutex<StreamWorker>>,
+    file: Arc<StreamFile>,
+    /// The clip's first byte in the file (record `+0x20`).
+    base: u64,
+    /// The clip's bytes in the file (record `+0x0C`).
+    size: u64,
+    channels: usize,
+    /// The clip's frames: its decoded PCM16 byte count (record `+0x10`) over `2 × channels`.
+    frames: u64,
+    chunks: BTreeMap<u64, Chunk>,
+    /// The chunk in play.
+    current: u64,
+}
+
+impl std::fmt::Debug for StreamedPcm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamedPcm {{ {} at {} + {}, {} frames }}", self.file.path.display(), self.base, self.size, self.frames)
+    }
+}
+
+impl StreamedPcm {
+    /// The wave of the clip at `base`..`base + size` in `file`, `length` decoded PCM16 bytes long. The
+    /// head chunk and the one after it are requested now, as the wave's creation asks for its first
+    /// data.
+    pub fn new(
+        table: &StreamTable,
+        file: Arc<StreamFile>,
+        base: u64,
+        size: u64,
+        channels: usize,
+        length: u64,
+    ) -> Result<StreamedPcm, String> {
+        let block = block_bytes(channels)?;
+        if size % block != 0 {
+            return Err(format!("{}: {size} bytes at {base} are not whole {block}-byte blocks", file.path.display()));
+        }
+        let decoded = size / block * ima::BLOCK_FRAMES as u64;
+        let frames = (length / (2 * channels as u64)).min(decoded);
+        let mut s = StreamedPcm { worker: table.worker.clone(), file, base, size, channels, frames, chunks: BTreeMap::new(), current: 0 };
+        s.request(0);
+        s.request(1);
+        Ok(s)
+    }
+
+    /// The clip's frames.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn block(&self) -> u64 {
+        block_bytes(self.channels).expect("the channel count was checked at construction")
+    }
+
+    /// Bytes in a full chunk: [`WAVE_READ`] rounded down to whole blocks (`FUN_0083AB00`).
+    fn chunk_bytes(&self) -> u64 {
+        WAVE_READ / self.block() * self.block()
+    }
+
+    fn frames_per_chunk(&self) -> u64 {
+        self.chunk_bytes() / self.block() * ima::BLOCK_FRAMES as u64
+    }
+
+    fn chunk_count(&self) -> u64 {
+        self.size.div_ceil(self.chunk_bytes())
+    }
+
+    /// The chunks held, as clip byte offsets: the head, the chunk in play, the one after.
+    pub fn held(&self) -> Vec<u64> {
+        self.chunks.keys().map(|c| c * self.chunk_bytes()).collect()
+    }
+
+    fn request(&mut self, c: u64) {
+        if c >= self.chunk_count() || self.chunks.contains_key(&c) {
+            return;
+        }
+        let offset = c * self.chunk_bytes();
+        let len = self.chunk_bytes().min(self.size - offset);
+        let slot: Slot = Arc::new(Mutex::new(None));
+        self.worker
+            .lock()
+            .expect("the worker's lock is never held across a panic")
+            .submit(Request { file: self.file.clone(), offset: self.base + offset, len: len as usize, out: slot.clone() });
+        self.chunks.insert(c, Chunk { slot, samples: None });
+    }
+
+    /// Hold chunk 0, `c` and `c + 1`, with `c` read and decoded.
+    fn load(&mut self, c: u64) {
+        self.request(c);
+        self.request(c + 1);
+        self.chunks.retain(|&k, _| k == 0 || k == c || k == c + 1);
+        let chunk = self.chunks.get_mut(&c).unwrap_or_else(|| panic!("chunk {c} is past the clip"));
+        if chunk.samples.is_some() {
+            return;
+        }
+        self.worker.lock().expect("the worker's lock is never held across a panic").run_until(&chunk.slot);
+        let bytes = chunk
+            .slot
+            .lock()
+            .expect("a request slot's lock is never held across a panic")
+            .take()
+            .expect("the worker filled the slot")
+            .unwrap_or_else(|e| panic!("stream read failed: {e}"));
+        let decoded = if self.channels == 1 { ima::decode_mono(&bytes) } else { ima::decode_stereo(&bytes) };
+        chunk.samples = Some(decoded.unwrap_or_else(|e| panic!("{}: {e}", self.file.path.display())));
+    }
+
+    /// The sample of `frame`'s `channel`; 0 past the data.
+    pub fn sample(&mut self, frame: u64, channel: usize) -> i16 {
+        let per = self.frames_per_chunk();
+        let c = frame / per;
+        if c >= self.chunk_count() {
+            return 0;
+        }
+        if c != self.current || self.chunks.get(&c).is_none_or(|k| k.samples.is_none()) {
+            self.load(c);
+            self.current = c;
+        }
+        let within = (frame % per) as usize * self.channels + channel;
+        self.chunks[&c].samples.as_ref().and_then(|s| s.get(within)).copied().unwrap_or(0)
+    }
+}
+
+/// The IMA block size of a channel count.
+fn block_bytes(channels: usize) -> Result<u64, String> {
+    match channels {
+        1 => Ok(ima::MONO_BLOCK_SIZE as u64),
+        2 => Ok(ima::STEREO_BLOCK_SIZE as u64),
+        n => Err(format!("a streamed wave has 1 or 2 channels, not {n}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch folder, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("mercs2_audio_stream_{tag}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create the scratch folder");
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn table_in(dir: &Path) -> StreamTable {
+        let mut t = StreamTable::default();
+        t.set_game_dir(dir.to_path_buf());
+        t
+    }
+
+    fn write(dir: &Path, rel: &str, bytes: &[u8]) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    /// Whole IMA blocks of pseudo-random nibbles whose header indices stay inside the step table.
+    fn blocks(channels: usize, n: usize, seed: u32) -> Vec<u8> {
+        let size = ima::MONO_BLOCK_SIZE * channels;
+        let mut x = seed;
+        let mut out: Vec<u8> = (0..n * size)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for b in out.chunks_mut(size) {
+            b[2] %= 89;
+            if channels == 2 {
+                b[6] %= 89;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_path_without_a_separator_goes_behind_the_base_folder() {
+        assert_eq!(normalize("music.pws"), ".\\Data\\music.pws");
+        assert_eq!(normalize(".\\Data\\Audios\\music.pws"), ".\\Data\\Audios\\music.pws");
+        assert_eq!(normalize("DLC/dlc01//.\\Data\\\\Audios/X.PWS"), "DLC\\dlc01\\.\\Data\\Audios\\X.PWS");
+    }
+
+    /// The capture's music wave: three reads of 65,520 bytes, each widened to `0x10800` bytes from a
+    /// sector boundary (gate G3).
+    #[test]
+    fn the_capture_reads_widen_to_sectors() {
+        let clip = 0x1262_DAF0u64;
+        assert_eq!(read_plan(clip, 65_520), (0x1262_D800, 0x10800));
+        assert_eq!(read_plan(clip + 982_800, 65_520), (0x1271_D800, 0x10800));
+        assert_eq!(read_plan(clip + 1_048_320, 65_520), (0x1272_D800, 0x10800));
+        assert_eq!(read_plan(0x800, 0x800), (0x800, 0x800));
+    }
+
+    #[test]
+    fn the_table_hits_on_both_hashes_fills_the_first_empty_entry_and_stops_at_six() {
+        let s = Scratch::new("table");
+        for i in 0..8 {
+            write(&s.0, &format!("Data/Audios/f{i}.pws"), &[i as u8]);
+        }
+        let mut t = table_in(&s.0);
+        let h0 = t.open(".\\Data\\Audios\\f0.pws", "a0").unwrap();
+        assert_eq!(h0, HANDLE_FLAG);
+        assert_eq!(t.open(".\\Data\\Audios\\f0.pws", "a0").unwrap(), h0, "both hashes match");
+        let h1 = t.open(".\\Data\\Audios\\f0.pws", "other").unwrap();
+        assert_ne!(h1, h0, "the same path under another alias is another entry");
+        assert_eq!(t.count(), 2);
+        for i in 1..5 {
+            t.open(&format!(".\\Data\\Audios\\f{i}.pws"), &format!("a{i}")).unwrap();
+        }
+        assert_eq!(t.count(), 6);
+        let full = t.open(".\\Data\\Audios\\f6.pws", "a6").unwrap_err();
+        assert!(matches!(full, StreamError::TableFull { .. }), "{full}");
+        let full_hit = t.open(".\\Data\\Audios\\f0.pws", "a0").unwrap_err();
+        assert!(matches!(full_hit, StreamError::TableFull { .. }), "the count is tested before the scan (0x035F003D)");
+    }
+
+    #[test]
+    fn closing_frees_the_entry_and_its_slot() {
+        let s = Scratch::new("close");
+        write(&s.0, "Data/Audios/a.pws", b"a");
+        write(&s.0, "Data/Audios/b.pws", b"b");
+        let mut t = table_in(&s.0);
+        let a = t.open(".\\Data\\Audios\\a.pws", "alias_a").unwrap();
+        assert!(t.close("alias_a"), "closed by alias");
+        assert!(!t.close("alias_a"));
+        assert_eq!(t.count(), 0);
+        let b = t.open(".\\Data\\Audios\\b.pws", "alias_b").unwrap();
+        assert_eq!(a, b, "the closed file's slot is the next one handed out");
+        assert!(t.close(".\\Data\\Audios\\b.pws"), "closed by path");
+    }
+
+    #[test]
+    fn a_wave_finds_its_stream_by_path_or_alias_and_opens_a_name_no_entry_has_as_its_own() {
+        let s = Scratch::new("wave");
+        write(&s.0, "Data/Audios/vo_stream.english.pws", b"vo");
+        write(&s.0, "Data/vo_other.pws", b"x");
+        let mut t = table_in(&s.0);
+        let h = t.open(".\\Data\\Audios\\vo_stream.english.pws", "vo_stream.pws").unwrap();
+        let by_alias = t.wave_open("vo_stream.pws").unwrap().unwrap();
+        assert!(Arc::ptr_eq(&by_alias, &t.file(h)));
+        let by_path = t.wave_open(".\\Data\\Audios\\vo_stream.english.pws").unwrap().unwrap();
+        assert!(Arc::ptr_eq(&by_path, &by_alias));
+        // A name with no entry is opened as path and alias: no separator, so behind `.\Data\`.
+        let own = t.wave_open("vo_other.pws").unwrap().unwrap();
+        assert_eq!(own.path().file_name().unwrap(), "vo_other.pws");
+        assert_eq!(t.count(), 2);
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error_naming_the_file_and_the_alias() {
+        let s = Scratch::new("missing");
+        let mut t = table_in(&s.0);
+        let e = t.open(".\\Data\\Audios\\vo_stream.french.pws", "vo_stream.pws").unwrap_err();
+        let text = e.to_string();
+        assert!(matches!(e, StreamError::Missing { .. }));
+        assert!(text.contains("vo_stream.french.pws") && text.contains("alias \"vo_stream.pws\""), "{text}");
+        assert_eq!(t.count(), 0, "no entry is made for a file that did not open");
+        let mut bare = StreamTable::default();
+        assert!(matches!(bare.open("x.pws", "x").unwrap_err(), StreamError::NoGameDir { .. }));
+    }
+
+    #[test]
+    fn paths_resolve_without_regard_to_case() {
+        let s = Scratch::new("case");
+        write(&s.0, "DATA/audios/Music.PWS", b"m");
+        let mut t = table_in(&s.0);
+        t.open(".\\Data\\Audios\\music.pws", "music.pws").expect("a case-insensitive match");
+    }
+
+    #[test]
+    fn the_worker_serves_the_head_first() {
+        let s = Scratch::new("order");
+        write(&s.0, "Data/f.pws", &(0..=255u8).cycle().take(10_000).collect::<Vec<_>>());
+        let mut t = table_in(&s.0);
+        let handle = t.open("f.pws", "f").unwrap();
+        let file = t.file(handle);
+        let (a, b): (Slot, Slot) = (Arc::default(), Arc::default());
+        let mut w = t.worker.lock().unwrap();
+        w.submit(Request { file: file.clone(), offset: 5000, len: 4, out: a.clone() });
+        w.submit(Request { file: file.clone(), offset: 3, len: 2, out: b.clone() });
+        assert_eq!(w.queued(), 2);
+        assert!(w.serve_head());
+        assert!(a.lock().unwrap().is_some() && b.lock().unwrap().is_none(), "the first request first");
+        w.run_until(&b);
+        assert_eq!(a.lock().unwrap().as_ref().unwrap().as_ref().unwrap(), &[136, 137, 138, 139]);
+        assert_eq!(b.lock().unwrap().as_ref().unwrap().as_ref().unwrap(), &[3, 4]);
+        assert_eq!(w.queued(), 0);
+    }
+
+    /// A streamed clip decodes to what the block decoder makes of its bytes, across chunk boundaries,
+    /// and holds the head, the chunk in play and the next.
+    #[test]
+    fn a_streamed_clip_decodes_like_its_blocks_and_holds_three_chunks() {
+        for channels in [1usize, 2] {
+            let s = Scratch::new(&format!("pcm{channels}"));
+            let blk = ima::MONO_BLOCK_SIZE * channels;
+            let per_chunk = 65_520 / blk;
+            let n = per_chunk * 17 + 5;
+            let clip = blocks(channels, n, 7 + channels as u32);
+            let lead = 0x2F0usize;
+            let mut file = vec![0xEEu8; lead];
+            file.extend_from_slice(&clip);
+            file.extend_from_slice(&[0xEE; 100]);
+            write(&s.0, "Data/Audios/c.pws", &file);
+            let mut t = table_in(&s.0);
+            let handle = t.open(".\\Data\\Audios\\c.pws", "c").unwrap();
+            let f = t.file(handle);
+            let want = if channels == 1 { ima::decode_mono(&clip) } else { ima::decode_stereo(&clip) }.unwrap();
+            let length = (want.len() * 2 - 100) as u64;
+            let mut p = StreamedPcm::new(&t, f, lead as u64, clip.len() as u64, channels, length).unwrap();
+            assert_eq!(p.frames(), length / (2 * channels as u64));
+            assert_eq!(p.held(), [0, 65_520], "the wave asks for its head and the chunk after it");
+            let per = per_chunk * ima::BLOCK_FRAMES;
+            for frame in [0usize, 1, per - 1, per, per * 3 + 17, per * 15] {
+                for c in 0..channels {
+                    assert_eq!(p.sample(frame as u64, c), want[frame * channels + c], "frame {frame} channel {c}");
+                }
+            }
+            assert_eq!(p.held(), [0, 982_800, 1_048_320], "chunks 0, 15 and 16 of the capture's wave");
+            let frame = per * 16 + 63;
+            for c in 0..channels {
+                assert_eq!(p.sample(frame as u64, c), want[frame * channels + c]);
+            }
+            let last = (n * ima::BLOCK_FRAMES - 1) as u64;
+            assert_eq!(p.sample(last, 0), want[last as usize * channels]);
+            assert_eq!(p.held(), [0, 1_113_840], "the last chunk has none after it");
+            assert_eq!(p.sample(last + 1, 0), 0, "past the data");
+            assert_eq!(p.sample(0, 0), want[0], "back at the head after a wrap");
+        }
+    }
+}
