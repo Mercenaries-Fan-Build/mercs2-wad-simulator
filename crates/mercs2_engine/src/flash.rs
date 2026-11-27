@@ -426,13 +426,14 @@ impl FlashStage {
             .collect()
     }
 
-    /// The movies on screen, each with the z its widget draws at.
+    /// The movies on screen, each with the rank its widget draws at ([`WidgetTree::draw_rank`]); a widget
+    /// that is not on the draw list is not drawn.
     pub fn draws(&mut self, tree: &WidgetTree) -> Result<Vec<(i32, FlashDraw)>, String> {
         let mut out = Vec::new();
         for (id, live) in self.movies.iter_mut() {
-            let Some(w) = tree.get(*id) else { continue };
+            let Some(rank) = tree.draw_rank(*id) else { continue };
             if tree.shown(*id) {
-                out.push((w.z, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()? }));
+                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()? }));
             }
         }
         Ok(out)
