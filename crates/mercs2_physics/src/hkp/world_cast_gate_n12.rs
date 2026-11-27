@@ -27,7 +27,8 @@
 //! two axes' next crossings; `sweep_TIE.tsv` / `walk_TIE.tsv` (`gate_tie.py`) are a synthetic sweep
 //! whose rows do, and ties sent to the lower axis instead of the higher fail them.
 
-use super::broadphase::{ctor_ray_bias, Broadphase, Endpoint};
+use super::broadphase::{ctor_ray_bias, Broadphase, BroadphaseHandle, Endpoint, Node};
+use super::phantom::CachingShapePhantom;
 use super::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
 use super::havok_world::HavokWorld;
 use super::input::{CollisionInput, QualityInputs};
@@ -44,7 +45,13 @@ fn hex(s: &str) -> u32 {
     u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("hex {s:?}: {e}"))
 }
 
+/// A captured sweep table, each node's handle its index, and the captured `+0xDC`.
 fn sweep(text: &str) -> (Broadphase<usize>, u32) {
+    sweep_with(text, |n| n)
+}
+
+/// A captured sweep table with node n's handle `handle(n)`, and the captured `+0xDC`.
+fn sweep_with<H: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug>(text: &str, handle: impl Fn(usize) -> H) -> (Broadphase<H>, u32) {
     let (mut off, mut offh, mut scale, mut dc) = ([0.0f32; 4], [0.0f32; 4], [0.0f32; 4], 0u32);
     let mut nodes: Vec<[u16; 6]> = Vec::new();
     let mut axes: [Vec<Endpoint>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -74,7 +81,16 @@ fn sweep(text: &str) -> (Broadphase<usize>, u32) {
             k => panic!("sweep table: unknown line kind {k:?}"),
         }
     }
-    (Broadphase::<usize>::from_captured(off, offh, scale, f32::from_bits(dc), &nodes, axes), dc)
+    (captured(off, offh, scale, &nodes, axes, handle), dc)
+}
+
+/// A broadphase in a captured state ([`Broadphase::from_parts`]): offsetLow `+0x40`, offsetHigh `+0x50`,
+/// scale `+0x60` (the other field rows zero: no query here reads them), the nodes' endpoint indices
+/// (node 0 the sentinel) with node n's handle `handle(n)`, and the three endpoint arrays.
+fn captured<H: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug>(off: [f32; 4], offh: [f32; 4], scale: [f32; 4], nodes: &[[u16; 6]], axes: [Vec<Endpoint>; 3], handle: impl Fn(usize) -> H) -> Broadphase<H> {
+    let w = |v: [f32; 4]| v.map(f32::to_bits);
+    let fields = [[0; 4], [0; 4], w(off), w(offh), w(scale), [0; 4], [0; 4], [0; 4]];
+    Broadphase::from_parts(fields, nodes.iter().enumerate().map(|(n, &index)| Node { index, handle: (n != 0).then(|| handle(n)) }).collect(), axes)
 }
 
 struct Row {
@@ -1034,6 +1050,82 @@ fn the_world_caster_equals_the_executable() {
     assert!(!t.negative.is_empty() && by_kind[1] > 0 && by_kind[2] > 0 && null_visits > 0 && flipped > 0 && early > 0 && cached > 0, "a row kind the gate needs is missing");
 }
 
+/// G5's rows through the world itself: a [`HavokWorld`] whose broadphase is the captured sweep, each rigid
+/// body node an entity (its G5 shape, collisionFilterInfo and transform words) and each phantom node a
+/// caching shape phantom (its captured capsule, filterInfo and transform words), so that
+/// [`HavokWorld::cast_ray`] maps every handle to the collidable the exe read. The port's world holds no
+/// NULL-shape object (the AABB phantoms and the border objects are not ported), so a NULL-shape node is
+/// given a placeholder entity here and the rows whose walk hands one over stay with G5's caster test
+/// ([`the_world_caster_equals_the_executable`], which runs every row); this test runs the others.
+#[test]
+fn the_worlds_cast_ray_equals_the_executable() {
+    let t = g5_table();
+    let mut handles = vec![BroadphaseHandle::Entity(usize::MAX)];
+    let (mut entities, mut phantoms) = (0usize, 0usize);
+    for n in &t.nodes[1..] {
+        if n.kind == 2 {
+            handles.push(BroadphaseHandle::Phantom(phantoms));
+            phantoms += 1;
+        } else {
+            handles.push(BroadphaseHandle::Entity(entities));
+            entities += 1;
+        }
+    }
+    let (bp, _) = sweep_with(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"), |n| handles[n]);
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, bp);
+    let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+    let placeholder = RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0)));
+    for (i, n) in t.nodes.iter().enumerate().skip(1) {
+        let rotation = [0, 1, 2].map(|c| [n.motion[4 * c], n.motion[4 * c + 1], n.motion[4 * c + 2], n.motion[4 * c + 3]]);
+        let translation = [n.motion[12], n.motion[13], n.motion[14], n.motion[15]];
+        match handles[i] {
+            BroadphaseHandle::Entity(e) => {
+                let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+                let shape = n.shape.map_or_else(|| placeholder.clone(), |s| t.shapes[s].clone());
+                assert_eq!(w.create_entity(body, shape, n.filter_info, 1), e, "node {i}: entity handle");
+                let m = w.motion_mut(e);
+                m.rotation = rotation;
+                m.translation = translation;
+            }
+            BroadphaseHandle::Phantom(p) => {
+                let shape = t.shapes[n.shape.expect("a phantom node's capsule")].clone();
+                let mut ph = CachingShapePhantom::new(shape, &n.motion, n.filter_info);
+                ph.motion.rotation = rotation;
+                ph.motion.translation = translation;
+                assert_eq!(w.create_phantom(ph), p, "node {i}: phantom handle");
+            }
+        }
+    }
+    let node_of: std::collections::HashMap<BroadphaseHandle, u32> = handles.iter().enumerate().skip(1).map(|(i, &h)| (h, i as u32)).collect();
+    let (mut run, mut hits, mut phantom_hits) = (0usize, 0usize, 0usize);
+    let mut bad = Vec::new();
+    for (i, row) in t.rows.iter().enumerate() {
+        if row.visits.iter().any(|&v| t.nodes[v].kind == 0) {
+            continue;
+        }
+        run += 1;
+        let mut c = ClosestRayHit::<BroadphaseHandle>::new();
+        c.early_out = f32::from_bits(row.early_out);
+        c.hit.hit_fraction = f32::from_bits(row.hit_fraction);
+        let cache = row.cache_box.map(|(lo, hi)| w.broadphase().aabb_cache(lo, hi));
+        if let Err(e) = w.cast_ray(&row.input, cache.as_ref(), &mut c) {
+            bad.push(format!("row {i}: {e}"));
+            continue;
+        }
+        let h = c.hit;
+        let got = (c.early_out.to_bits(), h.normal.map(f32::to_bits), h.hit_fraction.to_bits(), h.extra_info, h.shape_keys, h.root.map_or(0, |r| node_of[&r]));
+        hits += usize::from(h.root.is_some());
+        phantom_hits += usize::from(matches!(h.root, Some(BroadphaseHandle::Phantom(_))));
+        if got != row.want {
+            bad.push(format!("row {i} ({}): port {got:08X?}\n  exe {:08X?}", G5_CATEGORIES[usize::from(row.category)], row.want));
+        }
+    }
+    println!("[n12-world] HavokWorld::cast_ray: {run} of {} rows (the others hand a NULL-shape node over), {hits} hits ({phantom_hits} on phantoms), {} differ", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {run} rows differ from the exe:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert_eq!(run, 1729, "rows whose walk hands no NULL-shape node over");
+    assert!(phantom_hits > 0, "no row hits a phantom through the world");
+}
+
 /// `0x8D1EA0` on chains of every depth the shape tree gives and past them: the keys below the root,
 /// nearest the root first, at most seven, the terminator after them and the slots beyond untouched; a
 /// chain deeper than the function's eight stack slots is refused.
@@ -1093,7 +1185,7 @@ fn the_extents_and_the_clip_equal_the_executable() {
     let mut bad = Vec::new();
     for (i, (off, scale, min, max)) in extents.iter().enumerate() {
         // getExtents reads offsetLow and scale only: a sweep with no node but the sentinel.
-        let bp = Broadphase::<usize>::from_captured(v4(*off), [0.0; 4], v4(*scale), 0.0, &[[0; 6]], [Vec::new(), Vec::new(), Vec::new()]);
+        let bp = captured(v4(*off), [0.0; 4], v4(*scale), &[[0; 6]], [Vec::new(), Vec::new(), Vec::new()], |n| n);
         let (pmin, pmax) = bp.extents();
         if (pmin.map(f32::to_bits), pmax.map(f32::to_bits)) != (*min, *max) {
             bad.push(format!("extents row {i}: port {:08X?} {:08X?}, exe {min:08X?} {max:08X?}", pmin.map(f32::to_bits), pmax.map(f32::to_bits)));
