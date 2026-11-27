@@ -77,6 +77,102 @@ impl RuntimeWeapon {
     }
 }
 
+/// A frame as the fire path passes it (`FUN_0051A4A0` writes one, `FUN_0051E2B0` reads and writes
+/// one): `+0x00` position, `+0x0C` a counter the writers bump (`add [out+0xC], 1` at `0x0051A56A`,
+/// `add [out+0xC], 2` at `0x0051E497`), `+0x10` quaternion x, y, z, w.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponFrame {
+    pub pos: [f32; 3],
+    pub stamp: u32,
+    pub quat: [f32; 4],
+}
+
+/// `RuntimeWeaponProjectile` (container `0x017BEC58`, stride `0x6C`): the per-weapon firing state,
+/// default-built by `FUN_00519250` and filled by `FUN_00666220` from the weapon's template records.
+/// Offsets are the exe record's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimeWeaponProjectile {
+    /// `+0x10` the cached `WeaponScatter` handle (container `0x017BC7C8`), resolved to its record;
+    /// `None` where the template has none (the fire path then skips decay and bloom, `0x0051A5EC`,
+    /// `0x0051E519`, and uses CenterBias 0, `0x0051E300`).
+    pub scatter: Option<crate::stats::WeaponScatter>,
+    /// `+0x30` AmmoTemplate (WeaponProjectileBase `+0x08`): the round's template key.
+    pub ammo_template: u32,
+    /// `+0x34` the muzzle hardpoint (WeaponBarrel `HardPoint`, `0x006664A4`).
+    pub hard_point: u32,
+    /// `+0x3C` seconds between rounds ([`crate::stats::round_interval`]).
+    pub interval: f32,
+    /// `+0x40` the player's aim cone cosine (from MaxAimAngle).
+    pub cone_player: f32,
+    /// `+0x44` the AI's aim cone cosine (from MaxAimAngleAi).
+    pub cone_ai: f32,
+    /// `+0x48` the current scatter, degrees (initialised to ScatterMin).
+    pub scatter_cur: f32,
+    /// `+0x50` flags: see the `RWP_*` constants.
+    pub flags: u16,
+    /// `+0x52` rounds fired in this trigger hold.
+    pub rounds_this_hold: u8,
+    /// `+0x53` iTracerRound.
+    pub tracer_round: u8,
+    /// `+0x54` iBulletsPerShot.
+    pub bullets_per_shot: u8,
+    /// `+0x55` the barrel-cycle index (`0xFF` = no cycle).
+    pub barrel_cycle: u8,
+    /// `+0x56` the barrel-cycle's last index.
+    pub barrel_count: u8,
+    /// `+0x57` FirstMagazine.
+    pub first_magazine: u8,
+    /// `+0x58` PhysicalRecoil (non-human-held weapons).
+    pub physical_recoil: f32,
+    /// `+0x5C` MaxAimAngle in radians (the player's aim-correction cap; 0 when human-held).
+    pub aim_cap_player: f32,
+    /// `+0x60` MaxAimAngleAi in radians (the AI's aim-correction cap; 0 when human-held).
+    pub aim_cap_ai: f32,
+}
+
+impl Default for RuntimeWeaponProjectile {
+    /// `FUN_00519250`: the scatter handle unresolved, every field from `+0x30` to `+0x57` zero (the
+    /// flags word keeps only bits it does not own, here zero). `+0x58`–`+0x60` are not written by it.
+    fn default() -> Self {
+        Self {
+            scatter: None,
+            ammo_template: 0,
+            hard_point: 0,
+            interval: 0.0,
+            cone_player: 0.0,
+            cone_ai: 0.0,
+            scatter_cur: 0.0,
+            flags: 0,
+            rounds_this_hold: 0,
+            tracer_round: 0,
+            bullets_per_shot: 0,
+            barrel_cycle: 0,
+            barrel_count: 0,
+            first_magazine: 0,
+            physical_recoil: 0.0,
+            aim_cap_player: 0.0,
+            aim_cap_ai: 0.0,
+        }
+    }
+}
+
+/// `RuntimeWeaponProjectile+0x50` bit `0x01`: iMultipleMagazines.
+pub const RWP_MULTIPLE_MAGAZINES: u16 = 0x0001;
+/// `+0x50` bit `0x04`: iHideMagazineOnFire.
+pub const RWP_HIDE_MAGAZINE: u16 = 0x0004;
+/// `+0x50` bit `0x08`: the weapon is held by a human (the Equipment record exists, `0x006662F3`).
+pub const RWP_HUMAN_HELD: u16 = 0x0008;
+/// `+0x50` bit `0x10`: the weapon has its own scene object (`FUN_0051A4A0` then falls back to it).
+pub const RWP_SCENE_OBJECT: u16 = 0x0010;
+/// `+0x50` bit `0x20`: FireType is Automatic (several rounds per frame, `0x0051EA3C`).
+pub const RWP_AUTOMATIC: u16 = 0x0020;
+/// `+0x50` bit `0x40`: iRoundsPerReload is 0.
+pub const RWP_NO_ROUNDS_PER_RELOAD: u16 = 0x0040;
+/// `+0x50` bit `0x80`: FireFromReticle.
+pub const RWP_FIRE_FROM_RETICLE: u16 = 0x0080;
+/// `+0x50` bit `0x2000`: an alternating / linked weapon (RuntimeAlternatingFire, `0x0051E573`).
+pub const RWP_LINKED: u16 = 0x2000;
+
 /// The homing lock state machine (code map §4.2 — `HomingLockStart→Update→Clear`). The FSM state codes
 /// map to the exe's `local_44` lock-state selector: `Acquiring` emits `HomingLockStart` (2) on entry
 /// and `HomingLockUpdate` (3) while holding; `None` after a `HomingLockClear` (1).
