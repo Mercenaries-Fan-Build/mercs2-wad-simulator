@@ -99,6 +99,22 @@ pub fn shell_wads(vz_wad: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The WADs the engine's loading screen ([`crate::flash::LoadingScreen`]) reads beside `vz_wad`, the
+/// last mounted first: `Loading.wad`, which holds its movie and the fonts, under its optional patch.
+pub fn loading_wads(vz_wad: &str) -> Result<Vec<String>, String> {
+    let dir = std::path::Path::new(vz_wad).parent().ok_or_else(|| format!("{vz_wad} has no folder"))?;
+    let mut out = Vec::new();
+    for (name, required) in [("loading-patch.wad", false), ("Loading.wad", true)] {
+        let path = dir.join(name);
+        if path.is_file() {
+            out.push(path.to_string_lossy().into_owned());
+        } else if required {
+            return Err(format!("the loading screen needs {}", path.display()));
+        }
+    }
+    Ok(out)
+}
+
 pub struct Shell {
     /// Shared with the movies' FSCommand handlers, which run Lua from inside a movie.
     script: Rc<ScriptHost>,
