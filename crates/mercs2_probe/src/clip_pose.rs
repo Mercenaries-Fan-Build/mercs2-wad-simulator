@@ -12,7 +12,7 @@ use mercs2_formats::skeleton::{affine_inverse, mat4_mul, transform_point};
 
 pub fn clip_pose(wadpath: &str, model: u32, clip: u32, bones: &[u32], reference: u32, frames: usize) -> Result<(), String> {
     let mut w = wad::open(wadpath)?;
-    let (m, _, _) = load_model_by_hash(&mut w, model).ok_or_else(|| format!("model 0x{model:08X} does not load"))?;
+    let (m, _, _) = load_model_by_hash(&mut w, model)?;
     let rig = &m.skin.rig;
     let index = |h: u32| rig.iter().position(|b| b.name_hash == h).ok_or_else(|| format!("bone 0x{h:08X} is not in the model's HIER"));
     let r = index(reference)?;
