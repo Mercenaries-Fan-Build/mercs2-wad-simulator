@@ -20,8 +20,9 @@ use mercs2_formats::ffcs::load_ffcs_archive;
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::types::{type_id_for_type_hash, TYPE_HASH_WATERMAP};
 use mercs2_formats::ucfx::{block_chunk_spans, extract_chunk_body};
+use mercs2_water::waterline::Ripples;
 use mercs2_water::Watermap;
-use n10_water::{check_queries, query_table, sha256_hex};
+use n10_water::{check_queries, query_table, ripple_table, sha256_hex};
 
 /// The one watermap of the retail archive: the chunk of type `watermap` in a block an ASET row of that
 /// class names, parsed by `Watermap::from_watr_bytes`.
@@ -80,4 +81,27 @@ fn vz_wad_watermap_and_queries_equal_capture_wi() {
 #[test]
 fn vz_wad_watermap_and_queries_equal_capture_ng() {
     gate("query_NG.txt", "NG on vz.wad");
+}
+
+/// `FUN_00481B30` on the `vz.wad` watermap: the element the executable appended for each of 300 adds
+/// per capture (`gate_data/n10_water/ripples_<capture>.txt`), its seven fields bit for bit. Half the
+/// adds sit on shore cells whose Layer 2 is not 255, so the bilinear of Layer 2 is exercised.
+#[test]
+fn ripple_add_on_vz_wad_equals_the_executable() {
+    let map = retail_watermap();
+    for name in ["ripples_WI.txt", "ripples_MM.txt", "ripples_NG_inj40.txt"] {
+        let t = ripple_table(name);
+        assert!(t.adds.len() >= 300, "{name}: {} adds", t.adds.len());
+        let mut off_255 = 0;
+        for (n, a) in t.adds.iter().enumerate() {
+            let v: Vec<f32> = a.iter().map(|w| f32::from_bits(*w)).collect();
+            let mut list = Ripples::default();
+            assert!(list.add(Some(&map), [v[0], v[1], v[2]], v[3], v[4], v[5], v[6]));
+            let e = list.list[0];
+            let got = [e.x, e.y, e.z, e.t0, e.amplitude, e.speed, e.life].map(f32::to_bits);
+            assert_eq!(got.as_slice(), &a[7..14], "{name}: add {n} at {:?}", &v[..3]);
+            off_255 += usize::from(mercs2_water::waterline::layer2_sample(&map, v[0], v[2]) != 255.0);
+        }
+        assert!(off_255 > 50, "{name}: only {off_255} adds off Layer-2 value 255");
+    }
 }
