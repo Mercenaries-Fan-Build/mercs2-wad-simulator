@@ -35,7 +35,7 @@ pub fn record_pcm(rec: &WaveRecord, pws: Option<&Path>) -> Result<Pcm, String> {
             f.read_exact(&mut buf).map_err(|e| format!("{}: {size} B at {offset}: {e}", pws.display()))?;
             let mut pcm = if channels >= 2 { decode_ima_stereo(&buf) } else { decode_ima_mono(&buf) }
                 .map_err(|e| format!("record 0x{:08X}: {e}", rec.clip_hash))?;
-            pcm.truncate(rec.frames as usize / 2);
+            pcm.truncate(rec.length as usize / 2);
             pcm
         }
     };
@@ -46,8 +46,8 @@ pub fn record_pcm(rec: &WaveRecord, pws: Option<&Path>) -> Result<Pcm, String> {
 /// decoded PCM16 bytes ([`record_pcm`]).
 pub fn record_seconds(rec: &WaveRecord) -> f32 {
     let frames = match rec.data {
-        WaveData::Streamed { .. } => rec.frames / (2 * u32::from(rec.channels.max(1))),
-        WaveData::Embedded(_) => rec.frames,
+        WaveData::Streamed { .. } => rec.length / (2 * u32::from(rec.channels.max(1))),
+        WaveData::Embedded(_) => rec.length,
     };
     frames as f32 / rec.sample_rate.max(1) as f32
 }
