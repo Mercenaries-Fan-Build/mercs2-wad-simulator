@@ -40,38 +40,39 @@ const NORMAL_BEFORE: [u32; 4] = [0x7FA0_0010, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0
 const TRI_KEYS_BEFORE: [u32; 8] = [0x1000_0000, 0x2000_0001, 0x3000_0002, 0x4000_0003, 0x5000_0004, 0x6000_0005, 0x7000_0006, 0x8000_0007];
 const VERTEX_W: u32 = 0x7FA0_BEEF;
 
-struct Reader<'a>(&'a [u8]);
+/// A little-endian table reader, shared with the N12 gates (`world_cast_gate_n12`).
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl Reader<'_> {
-    fn bytes(&mut self, n: usize) -> &[u8] {
+    pub(super) fn bytes(&mut self, n: usize) -> &[u8] {
         let (a, b) = self.0.split_at(n);
         self.0 = b;
         a
     }
-    fn u8(&mut self) -> u8 {
+    pub(super) fn u8(&mut self) -> u8 {
         self.bytes(1)[0]
     }
-    fn u16(&mut self) -> u16 {
+    pub(super) fn u16(&mut self) -> u16 {
         u16::from_le_bytes(self.bytes(2).try_into().expect("two bytes"))
     }
-    fn u32(&mut self) -> u32 {
+    pub(super) fn u32(&mut self) -> u32 {
         u32::from_le_bytes(self.bytes(4).try_into().expect("four bytes"))
     }
     fn u64(&mut self) -> u64 {
         u64::from_le_bytes(self.bytes(8).try_into().expect("eight bytes"))
     }
-    fn f32(&mut self) -> f32 {
+    pub(super) fn f32(&mut self) -> f32 {
         f32::from_bits(self.u32())
     }
-    fn u32s<const N: usize>(&mut self) -> [u32; N] {
+    pub(super) fn u32s<const N: usize>(&mut self) -> [u32; N] {
         std::array::from_fn(|_| self.u32())
     }
-    fn name(&mut self) -> String {
+    pub(super) fn name(&mut self) -> String {
         let n = self.u8() as usize;
         String::from_utf8(self.bytes(n).to_vec()).expect("an ASCII name")
     }
     /// The magic, the version 1 and the row count.
-    fn header(&mut self, magic: &[u8; 4]) -> usize {
+    pub(super) fn header(&mut self, magic: &[u8; 4]) -> usize {
         assert_eq!(self.bytes(4), magic);
         assert_eq!(self.u32(), 1, "table version");
         self.u32() as usize
@@ -102,7 +103,7 @@ fn read_answer(r: &mut Reader) -> Answer {
 struct TriRow {
     category: String,
     vertices: [[f32; 4]; 3],
-    input: RayInput,
+    input: RayInput<'static>,
     before: RayOutput,
     want: Answer,
 }
@@ -118,8 +119,8 @@ fn tri_rows(table: &[u8]) -> Vec<TriRow> {
             let v = |k: usize| [f32::from_bits(w[3 * k]), f32::from_bits(w[3 * k + 1]), f32::from_bits(w[3 * k + 2]), f32::from_bits(VERTEX_W)];
             let p = |k: usize| [f32::from_bits(w[3 * k]), f32::from_bits(w[3 * k + 1]), f32::from_bits(w[3 * k + 2]), 0.0];
             let (hf, idx) = (r.f32(), r.u8());
-            let before = RayOutput { normal: NORMAL_BEFORE.map(f32::from_bits), hit_fraction: hf, shape_keys: TRI_KEYS_BEFORE, shape_key_index: i32::from(idx) };
-            TriRow { category, vertices: [v(0), v(1), v(2)], input: RayInput { from: p(3), to: p(4), filter_info: 0 }, before, want: read_answer(&mut r) }
+            let before = RayOutput { normal: NORMAL_BEFORE.map(f32::from_bits), hit_fraction: hf, extra_info: NO_KEY, shape_keys: TRI_KEYS_BEFORE, shape_key_index: i32::from(idx) };
+            TriRow { category, vertices: [v(0), v(1), v(2)], input: RayInput { from: p(3), to: p(4), filter_info: 0, filter: None }, before, want: read_answer(&mut r) }
         })
         .collect();
     assert!(r.0.is_empty(), "{} bytes left in the table", r.0.len());
@@ -216,7 +217,7 @@ struct MoppTable {
 struct MoppRow {
     category: String,
     program: usize,
-    input: RayInput,
+    input: RayInput<'static>,
     hit_fraction: f32,
     want: Answer,
     triangles: usize,
@@ -265,7 +266,7 @@ fn mopp_table() -> MoppTable {
             let triangles = r.u32() as usize;
             let ops = (r.u32() as usize, r.u64());
             let keys = (0..r.u32()).map(|_| r.u32()).collect();
-            MoppRow { category, program, input: RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0 }, hit_fraction, want, triangles, ops, keys }
+            MoppRow { category, program, input: RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0, filter: None }, hit_fraction, want, triangles, ops, keys }
         })
         .collect();
     assert!(r.0.is_empty(), "{} bytes left in the table", r.0.len());
