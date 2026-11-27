@@ -1125,6 +1125,9 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
             offset_low32: v(5),
             offset_high32: v(6),
             scale32: v(7),
+            // `+0xDC`: the constructor's, which the captures hold
+            // (`world_cast_gate_n12::the_constructors_ray_bias_is_the_captured_word`).
+            ray_bias: ctor_ray_bias(),
             nodes,
             axes,
             ids,
