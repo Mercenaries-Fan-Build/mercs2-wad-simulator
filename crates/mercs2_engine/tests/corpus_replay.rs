@@ -53,6 +53,9 @@ fn replay_host() -> Option<(ScriptHost, Rc<RefCell<GameScriptHost>>)> {
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     let sh = ScriptHost::new(roots).expect("lua");
     sh.register_engine(host.clone()).expect("bindings");
+    // The join's bind (`mrxplayer.lua:193`): the boot roster's player is local only once bound
+    // (`Player.GetLocalPlayer` `0x005DE0B0` → `FUN_006CD960` skips `+0x30 == -1`).
+    sh.exec("Player.BindToLocal(0, 0)", "@join").expect("the join's bind");
     // Bring-up stubs for engine surfaces these modules touch but this replay does not model. Without
     // it an unrelated missing global aborts the import cascade before the module under test loads.
     let stubs: Rc<RefCell<std::collections::BTreeSet<String>>> = Default::default();
