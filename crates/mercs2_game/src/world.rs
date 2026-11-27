@@ -183,10 +183,6 @@ struct SceneData {
     /// — the PMC hall god rays descending from the dome). Position/size/tint are data-driven from the
     /// placement + the effect's `TRFM`/`COLR` (see `mercs2_engine::game_world::glow_card_for_effect`).
     glow_cards: Vec<mercs2_engine::particles::GlowCard>,
-    /// Every model a `layers_static` spawner's list can spawn, built on the load thread with each
-    /// Character unit's idle bound (`game_world::load_population_models`). Realized in `setup` (scene +
-    /// AssetStore + runtime registration) so population-spawned units render and animate.
-    population_models: Vec<mercs2_engine::game_world::PopulationModel>,
 }
 
 /// The loader's real phases, in order — the SINGLE SOURCE OF TRUTH for the loading bar's total (no
@@ -407,23 +403,12 @@ pub(crate) fn load_world_data(
     };
     progress.step("clips");
 
-    // ---- Ambient-population units (preload) ----
-    // The units the population can spawn come from its data: each `layers_static` spawner's `UnitList`
-    // names a `PopulationList`, whose entries are unit templates. Register the spawners against the
-    // lists here (a scratch population, so a bad spawner fails the load) to learn every reachable unit,
-    // then build each unit's model once — a Character's with its own unarmed idle bound — so `setup`
-    // only uploads.
-    let population = mercs2_engine::game_world::PopulationData::load(&mut assets)?;
-    let mut scratch = mercs2_engine::population::PopulationWorld::new();
-    scratch.units = population.catalog;
-    mercs2_engine::worldutil::register_population_spawners(&ls, &mut scratch)?;
-    let units = mercs2_engine::game_world::population_units(&scratch);
-    let population = mercs2_engine::game_world::PopulationData { catalog: std::mem::take(&mut scratch.units), units: population.units };
-    let population_models = mercs2_engine::game_world::load_population_models(assets.base_mut(), &anim, &population, &units)?;
-    for pm in &population_models {
-        println!("[world] population model 0x{:08X}: {} bones, units {:08X?}", pm.model.hash, pm.model.skin.rig.len(), pm.units);
-    }
-    println!("[world] population units built: {} units over {} models", units.len(), population_models.len());
+    // ---- Ambient-population unit lists ----
+    // The population's units spawn through the spawn worker; each one's model and animgroups become
+    // resident in its activation (the ModelName / HumanAnimationSystem listeners), so nothing is
+    // preloaded here.
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
+    let population = mercs2_engine::game_world::PopulationData::load(&mut assets, &templates)?;
     progress.step("population units");
 
     // Static c3-cell preload REMOVED (K2 unification): the `StreamingWorld` executor now LOADs c3
@@ -569,11 +554,9 @@ pub(crate) fn load_world_data(
     };
     progress.step("hero spawn");
 
-    // Streaming world (K2 unification): build the template records on THIS load thread (it is
-    // `Send`). `setup` uploads its terrain and drives the executor, which loads the layers the boot
-    // scripts request (`vz_base`, the static list, the save's layers). Its four `progress.step`s are
-    // the last four `LOAD_PHASES` ("stream …") — the bar stays honest.
-    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
+    // Streaming world (K2 unification): `setup` uploads its terrain and drives the executor, which
+    // loads the layers the boot scripts request (`vz_base`, the static list, the save's layers). Its
+    // four `progress.step`s are the last four `LOAD_PHASES` ("stream …") — the bar stays honest.
     let (player_physics, player_controller) = templates.hero_records(hero_template)?;
     println!(
         "[world] hero template {hero_template:?} _HumanPhysics: walk {} jog {} run {} sprint {} m/s, crouch {} m/s, air {} m/s",
@@ -584,7 +567,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards, population_models };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { interior_spawn, streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -2307,40 +2290,6 @@ impl Mercs2Game {
             }
         }
 
-        // ---- Ambient-population units: make their models resident + animatable ----
-        // Upload each preloaded population model to the scene (GPU) + AssetStore (rig + clips), EXACTLY as
-        // the player avatar above, then register each Character unit's render/anim metadata on the
-        // runtime. A population-spawned unit carries `ModelRef{model}` (its template's `ModelName`); with
-        // the model now resident under that hash it draws, and `tick_population` gives a Character this
-        // model's rig-sized bind palette + its template's idle so `animation_system` advances + samples
-        // it. Reuses the hero's `load_model` / `ModelAnim` / `skin_palette` path — no new loader.
-        let mut npc_resident = 0usize;
-        let population_models = data.population_models.len();
-        for pm in data.population_models {
-            let mercs2_engine::game_world::PopulationModel { model: m, units } = pm;
-            let LoadedModel { hash, verts, indices, draws, textures, skin, clips, .. } = m;
-            scene.load_model(scope, hash, &verts, &indices, &draws, &textures, &skin);
-            let rig = skin.rig.clone();
-            let bind = if rig.is_empty() {
-                vec![IDENTITY]
-            } else {
-                let mp = pose::model_poses(&rig, &pose::bind_qs(&rig));
-                pose::skin_palette(&rig, &mp)
-            };
-            self.store.borrow_mut().models.insert(hash, ModelAnim {
-                rig,
-                clips: clips.into_iter().map(|c| (c.name_hash, c)).collect(),
-            });
-            // Hand the runtime each Character template's bind palette (sized to the rig) + resident idle,
-            // so `tick_population` gives each spawned actor of it a correct `SkinPalette` + clip.
-            for (template, idle) in units {
-                if let Some(idle_clip) = idle {
-                    self.runtime.register_npc_model(template, bind.clone(), idle_clip);
-                    npc_resident += 1;
-                }
-            }
-        }
-        println!("[world] preloaded {population_models} population models, {npc_resident} character units (scene+store+runtime)");
 
         self.hmap = Some(data.hmap);
         self.watermap = data.watermap;
@@ -3062,16 +3011,29 @@ impl Mercs2Game {
         self.seated_animation(ctx);
         // Population draws from the game's one random state (`DAT_00DFCBAC`); a `Health*` spawner reads
         // its owner — the object carrying the spawner, awake in the streamer — through `FUN_004E3DD0`.
+        // Each chosen unit goes through the spawn worker (`FUN_006746D0`, `0x4E42EC`), then its
+        // `OnUnitSpawned` activation (`0x4E1A79`).
         {
             let rng = self.script_host.borrow().game_rng();
             let stream = &self.stream;
-            self.runtime.tick_population(
+            let chosen = self.runtime.tick_population(
                 &mut ctx.world.borrow_mut(),
                 ctx.time.fixed_dt,
                 self.player.pos,
                 &mut || rng.borrow_mut().next_draw(),
                 &|w, owner| mercs2_engine::runtime::spawner_owner_health(w, stream.as_ref().and_then(|s| s.borrow().entity_of_key(owner))),
             );
+            if !chosen.is_empty() {
+                let sw = stream.as_ref().unwrap_or_else(|| panic!("[pop] {} units chosen and no streamer to spawn them", chosen.len()));
+                let mut sw = sw.borrow_mut();
+                for unit in chosen {
+                    let (pos, quat) = (unit.transform.translation.to_array(), unit.transform.rotation.to_array());
+                    let key = sw.spawn_unit(unit.template, pos, quat, mercs2_engine::game_world::POPULATION_SPAWN_FLAGS).unwrap_or_else(|e| panic!("[pop] {e}"));
+                    if let Some(key) = key {
+                        sw.on_unit_spawned(key).unwrap_or_else(|e| panic!("[pop] 0x{key:08X}: {e}"));
+                    }
+                }
+            }
         }
         // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
         // lowered `Health` and, on a lethal blast, flagged victims with `combat::Ragdoll` carrying their
