@@ -42,6 +42,7 @@ Each module states the oracle it was derived from; in the crate's own words:
 | `physics_query` | The engine's shared query layer: `hkpWorldRayCaster` / `CastRay`, `LthkpWorld::getClosestPoints` (`FUN_008db880`), the `hkpCharacterProxy` swept-capsule controller (`HumanPhysics::Activate` builder `FUN_004255c0`). [`docs/reverse_engineer/physics_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/physics_code_map.md) §3/§4. |
 | `object_filter` | The `ObjectFilter.*` Lua namespace; the label boolean-expression grammar is recovered verbatim from the shipped mission scripts. |
 | `render_state` | The parameter state the `Atmosphere` / `Bloom` / `Graphics` / `Fade` Lua namespaces set and the render passes read (the shipped Lua drives `Atmosphere.SetValue`/`SetColorValue`/`SetIntValue` far more than the typed setters, so the store is keyed maps). |
+| `retention` | The engine's per-1/60 s retention smoother `FUN_00714D90` (`0x714D90`–`0x714E3E`) and its per-component vector form `FUN_0070EE10` (`0x70EE10`–`0x70EF10`). |
 
 Where a detail is a design choice rather than a byte-verified fact, the source says so — see
 `event.rs` ("what is verified vs. a design choice": the on-the-wire format is unknown because the
@@ -121,6 +122,7 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
 | `object_filter` | `ObjectFilter` / `ObjectFilterRegistry` / `eval_label_expr`: the `ObjectFilter.*` label boolean-expression + include/exclude sets, minted through a handle registry. |
 | `render_state` | `RenderSettings` and its `AtmosphereState` / `BloomState` / `GraphicsState` / `FadeState` sub-states — the parameters the presentation Lua sets and the render passes read. |
 | `physics_query` | The `PhysicsQuery` trait + `RayHit` / `ClosestPoint`: the collision-query contract the sim systems compile against instead of depending on `mercs2_physics`. |
+| `retention` | `smooth` / `smooth_vec3`: the retention smoother the vehicles, the on-foot controller and the cameras ease through. |
 
 ## Notes / gotchas
 
