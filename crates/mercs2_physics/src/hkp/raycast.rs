@@ -1129,6 +1129,83 @@ pub fn world_cast_ray<'s, H: Copy + Eq + Hash + Ord + Debug>(
     failed.map_or(Ok(()), Err)
 }
 
+/// f32 `[0xB977F8]` = 1e−4: the clip's per-axis length at or below which the segment is parallel to the
+/// slab (`0x414144`).
+const CLIP_PARALLEL_EPS: f32 = f32::from_bits(0x38D1_B717);
+
+/// `0x414090` (ECX = &min, ESI = &from, cdecl `(&to, &max)`; AL): the segment from → to clipped in place
+/// to the box min..max, as the game's `0x415670` clips a world ray to the broadphase extents before the
+/// caster (the notes page's §2 and §16.7). In SSE f32 with the listing's operands; a comparison that
+/// is unordered takes the branch `comiss` gives it.
+/// - d = to − from (four lanes); entry t = 0.0, exit t = 1.0.
+/// - Per axis x, y, z: when |d_k| (x87 `fabs`, `0x401750`) is not above 1e−4 (or is NaN) the start
+///   and the end must both lie in [min_k, max_k] (`0x414232`..`0x414263`). Otherwise inv = 1/d_k and, for
+///   each slab plane p (min_k, then max_k), t = inv·(p − from_k): a t in [0, 1] is an entry when the
+///   start is outside that plane and an exit when the end is (entry = t unless entry > t, exit = t unless
+///   t > exit); a t outside [0, 1] or NaN misses when the start is outside that plane (min_k − from_k > 0,
+///   or 0 > max_k − from_k). After each axis an entry above the exit misses.
+/// - Then exit < 1 sets to = from + d·exit, and entry > 0 sets from = from + d·entry (from the original
+///   from; x, y, z as from_k + d_k·t, w as d_w·t + from_w).
+pub fn clip_segment(min: &Vec4, max: &Vec4, from: &mut Vec4, to: &mut Vec4) -> bool {
+    let d = [0, 1, 2, 3].map(|k| sse::sub(to[k], from[k]));
+    let (mut enter, mut exit) = (0.0f32, 1.0f32);
+    for k in 0..3 {
+        // 0x414134..0x414153: fld d_k; fabs; fcompi with the f32 eps; jbe = not above, or unordered.
+        if d[k].abs() > CLIP_PARALLEL_EPS {
+            let inv = sse::div(1.0, d[k]);
+            let in_range = |t: f32| !(t < 0.0 || t.is_nan()) && !(1.0 < t || t.is_nan());
+            // 0x41417A..0x4141CD: the min plane.
+            let below = sse::sub(min[k], from[k]);
+            let t1 = sse::mul(inv, below);
+            if in_range(t1) {
+                if min[k] > from[k] && !(enter > t1) {
+                    enter = t1;
+                }
+                if min[k] > to[k] && !(t1 > exit) {
+                    exit = t1;
+                }
+            } else if below > 0.0 {
+                return false;
+            }
+            // 0x4141D3..0x414228: the max plane.
+            let above = sse::sub(max[k], from[k]);
+            let t2 = sse::mul(inv, above);
+            if in_range(t2) {
+                if from[k] > max[k] && !(enter > t2) {
+                    enter = t2;
+                }
+                if to[k] > max[k] && !(t2 > exit) {
+                    exit = t2;
+                }
+            } else if 0.0 > above {
+                return false;
+            }
+        } else if min[k] > from[k] || from[k] > max[k] || min[k] > to[k] || to[k] > max[k] {
+            return false;
+        }
+        // 0x414276..0x41427F
+        if enter > exit {
+            return false;
+        }
+    }
+    let f = *from;
+    // 0x4142A4..0x414300
+    if 1.0 > exit {
+        for k in 0..3 {
+            to[k] = sse::add(f[k], sse::mul(d[k], exit));
+        }
+        to[3] = sse::add(sse::mul(d[3], exit), f[3]);
+    }
+    // 0x414305..0x414353
+    if enter > 0.0 {
+        for k in 0..3 {
+            from[k] = sse::add(f[k], sse::mul(d[k], enter));
+        }
+        from[3] = sse::add(sse::mul(d[3], enter), f[3]);
+    }
+    true
+}
+
 // ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
 //
 // The notes page's §16.4 (`havok_contact/n12_world_raycast/README.md`); gated by `world_cast_gate_n12`'s G7.
