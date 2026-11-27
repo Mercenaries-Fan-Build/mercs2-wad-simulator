@@ -1,0 +1,8 @@
+# file | function address | rows | command
+collapse_motion_state.txt | 0x8978E0 | 350 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+set_time_words.txt | 0x896A20 | 20 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+quicksort.txt | 0x92F040 | 440 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+capture_islands.txt | world +0x28 / +0x34 | 39 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+capture_masters.txt | entity +0x98 | 24 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+capture_bodies.txt | entity +0xE0 | 135 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
+capture_boats.txt | action vtable 0xBA9340 | 3 | python3 -I gate_tables_islands.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <20261103_new-game-first-mission-start.dmp> <20261021_chris-jacobs-mid-mission.dmp> <out dir>
