@@ -24,6 +24,7 @@
 //! |---|---|
 //! | [`select`] | [`ClipPicker`], [`StateKey`], [`ResolvedClip`] — the forward `(character, state) → clip` resolver. |
 //! | [`controller`] | [`HumanAnimationSet`] + [`AnimController`] components, the [`AnimAssets`]/[`SampledPose`] asset seam, and [`animation_system`]. |
+//! | [`graph`] | The node graph's core: [`graph::Blend`] tracks and fades, the [`graph::Sampler`], the [`graph::ClipEventQueue`], the playback-rate draw. |
 //! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`). |
 //! | [`ik`] | [`solve_two_bone`], [`FootPlacementIk`], [`LegChain`], [`IkResult`]. |
 //! | [`facefx`] | [`facefx::FaceRig`] — an actor's face graph and face bones, solved under an anim's curves. |
@@ -45,6 +46,7 @@
 pub mod bone_controllers;
 pub mod controller;
 pub mod facefx;
+pub mod graph;
 pub mod ik;
 pub mod pose;
 pub mod ragdoll;
