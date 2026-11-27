@@ -66,10 +66,11 @@ pub fn run(args: &[String]) {
                         Shape::Mesh(m) => {
                             let [sx, sz] = m.xz_span();
                             println!(
-                                "  WpMeshShape16: {} tris {} verts  XZ span [{sx:.1},{sz:.1}] m{}",
-                                m.indices.len(),
-                                m.vertices.len(),
-                                if m.indices.is_empty() { "  (undecoded)" } else { "" }
+                                "  WpMeshShape16: {} tris {} verts {} subparts  XZ span [{sx:.1},{sz:.1}] m{}",
+                                m.num_triangles(),
+                                m.pool.len(),
+                                m.subparts.len(),
+                                if m.is_empty() { "  (undecoded)" } else { "" }
                             );
                         }
                         Shape::Other(n) => println!("  undecoded shape: {n}"),
