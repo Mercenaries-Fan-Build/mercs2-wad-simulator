@@ -57,6 +57,10 @@ pub enum CallbackArg {
     Bool(bool),
     Text(String),
     Nil,
+    /// A fresh table with these string keys, built per invocation — the join callback's
+    /// `tCharacterConfig` `{iIndex, iUpgrade, iCostume}` (x360 `FUN_82467230`: `FUN_82277A30` makes the
+    /// table, then three `FUN_82307EF8` field sets under the strings at `0x820ED76C`/`774`/`780`).
+    Table(Vec<(String, CallbackArg)>),
 }
 
 /// One pending invocation, drained by the script layer each tick and dispatched onto the retained
