@@ -75,6 +75,7 @@ mod tests {
             waves_on: false,
             time: 0.0,
             ripples,
+            pc: crate::waterline::X87Pc::Bits53,
         }
     }
 
@@ -126,7 +127,7 @@ mod tests {
         let e = world.spawn((Swimmer::new(), Transform::from_translation(Vec3::new(0.0, -38.0, 0.0))));
         update_swim_state(&mut world, &line, &SwimConfig::default());
         let (_, h) = line.query_480440([0.0, -38.0, 0.0], 0);
-        let ring = ripples.sum(0.0, 0.0, 0.5);
+        let ring = ripples.sum(0.0, 0.0, 0.5, crate::waterline::X87Pc::Bits53);
         assert!(ring != 0.0, "the ring covers the swimmer");
         assert_eq!(world.get::<&Swimmer>(e).unwrap().depth, h.unwrap() - -38.0);
         let (_, h1) = line.query_480440([0.0, -38.0, 0.0], 1);
