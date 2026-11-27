@@ -34,7 +34,7 @@ Subsystems:
 - **Boundary** — the play-area fence; mutating it is server-authoritative.
 - **PDA + satellite** — the callback-driven modal UI.
 - **Disguise** — *two* mechanisms wearing four similar names.
-- **Locomotion** — the on-foot controller (a declared stand-in; see Notes).
+- **Locomotion** — the hero's on-foot physics actor, from the pc-v10 read (see Notes).
 
 **`Human.Inventory` is not owned here.** That question is settled:
 `inventory_equipment_code_map.md` §10 assigns it to `mercs2_combat`, because the state lives on the
@@ -58,6 +58,7 @@ owns possession and the profile, and reaches weapons through the character GUID.
 | `Net.IsClient` (boundary authority) | `DAT_00DFBD77`, named by five consecutive `Net` accessors over five consecutive bytes |
 | PDA widget-type hash | `0x005BA646 cmp dword [ecx+0x450], 0xfa62754e` = `pandemic_hash_m2("PDA")` |
 | ECS components | registrars `FUN_00640410` / `FUN_006413F0` / `FUN_00643D50` / `FUN_00643A40` |
+| On-foot physics actor (`locomotion`) | `FUN_00428C70` and its steps: gait `FUN_00427B80` / `FUN_0042BB50`, sprint gate `FUN_0042B9C0`, start ramp `FUN_00427DD0`, skid `FUN_0042B3E0`, `hkpCharacterContext::update` `0x94D420` with `calculateMovement` `0x94C890`, the ground / jumping / air states `0x94CD30` / `0x951D60` / `0x94D7E0`, air time `FUN_0042ADB0`, facing `FUN_00429F00`; the speeds from the hero template's `_HumanPhysics` record (`mercs2_formats::human_physics`); [`docs/reverse_engineer/controls/onfoot_velocity_and_camera.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/controls/onfoot_velocity_and_camera.md) |
 
 ## Usage
 
@@ -94,7 +95,8 @@ assert!(!w.profile.autosave_due());
 - **`disguise`** — `DisguiseRequest` and the two-mechanism split.
 - **`callbacks`** — `CallbackRegistry`: opaque ids the script layer keys retained Lua functions on.
 - **`components`** — the four reflection components + the six `Controller*` probe order.
-- **`locomotion`** — `PlayerController`, `LocomotionInput`.
+- **`locomotion`** — `PlayerController` (activated with the hero's `_HumanPhysics` record),
+  `LocomotionInput` (the mapper's records), `Gait`, `Stance`, `CharacterState`, `JumpCommand`.
 - **`system`** — `player_roster_system` (retail's passes A and B).
 
 ## Notes / gotchas
@@ -119,10 +121,15 @@ assert!(!w.profile.autosave_due());
    `RemoveAllBoundary` push `false` and do nothing. Single-player is *not* a client.
 8. **Container capacity/shift are runtime state.** `ControllerPlayer` registers `0x100` and the dump
    reads `0x60`. Registrar constants are initial values, never contracts — only stride is asserted.
-9. **`locomotion` is a declared stand-in.** Retail is `hkpCharacterProxy` + a 5-state
-   `hkpCharacterContext` (`physics_code_map.md`); every constant here is gameplay-derived from human
-   scale, not read from the exe. It reads the world through `mercs2_core::LocomotionQuery` so the
-   Havok-faithful version can replace it behind the same seam.
+9. **`locomotion` is the hero's physics actor update `FUN_00428C70`.** Speeds come from the hero
+   template's `_HumanPhysics` record, never constants: the gait is picked by the move's length
+   (a full move runs; the Walk key's 0.4 jogs; only a stick below the second threshold walks), the
+   velocity follows the move's direction at once and its speed through the start ramp and the ground
+   state's blend (gain 0.95, at most 200·dt a frame), the body turns by an angular velocity capped at
+   `MaxRotationSpeed`, and the sprint flag, once set, holds until the gate clears it. Support is the
+   one stand-in: `hkpCharacterProxy`'s casts are replaced by `mercs2_core::LocomotionQuery`'s ground
+   height. The swim states are not read; swimming keeps an eased stand-in speed. Which clip a gait
+   plays is not read: the walk or the run clip plays, whichever's root speed is nearer the speed.
 10. **A failed handle lookup returns nil and does not raise** (`FUN_004B2A50` is `push nil; return 1`).
     Shipped scripts rely on `if Player.X(u) then`, so erroring on a bad handle breaks working Lua.
 
