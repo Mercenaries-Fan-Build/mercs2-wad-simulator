@@ -33,7 +33,9 @@
 //! built ([`placed_owner`]). The hero, the camera, wheel rays and bullets query the engine's
 //! `StaticCollision` triangles, and cars, tanks and helicopters keep their own drive models.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::{Entity, World};
@@ -72,6 +74,11 @@ pub const GRAVITY_SCALER_ACTION: u32 = gravity_scaler::VTABLE;
 pub const DYNAMIC_PROP_TYPE: i32 = 0;
 /// The type id the terrain cell owner's vtable slot `+0xE0` answers (`0x79F0A0`: `mov eax, 0xD; ret`).
 pub const TERRAIN_TYPE: i32 = 0xD;
+/// The human physics actor's vtable (`PgPhysicsActorHuman`, `mercs2_physics::hkp::character`), the
+/// owner of every human's phantom link.
+pub const HUMAN_OWNER: u32 = 0x00BA_8D90;
+/// The type id the human actor's vtable slot `+0xE0` answers (`0x63EF20`: `mov eax, 1; ret`).
+pub const HUMAN_TYPE: i32 = 1;
 
 /// Why a [`ClassRecord`] slot of [`CLASS_RECORDS`] is unset.
 const NOT_IN_THE_CAPTURES: &str = "the captures do not establish";
@@ -999,9 +1006,35 @@ pub struct HavokGame {
     pub buoyancy_events: BuoyancyEvents,
     /// The terrain cell table `0xE793A0` (`mercs2_physics::hkp::ground`), of the terrain owners' bodies.
     pub cells: CellTable<usize>,
+    /// The system-group counter `[[0x117504C]+0x39C]`, on the Havok manager as in the exe: body
+    /// construction (the streamer's builds hold this same counter, [`Self::system_groups`]) and every
+    /// human's activation draw from it.
+    system_groups: Rc<RefCell<u16>>,
 }
 
 impl HavokGame {
+    /// The system-group counter, shared with whoever builds bodies for this world.
+    pub fn system_groups(&self) -> Rc<RefCell<u16>> {
+        self.system_groups.clone()
+    }
+
+    /// A human's phantom into the world (`FUN_00426590` and the physics-on after it): the game link
+    /// on the phantom (`0x41C530`; property `0x2001`) with the actor as its owner, `guid` its key and
+    /// kind [`HUMAN_TYPE`], its `+0x64` set; then addPhantom. The link's reference on the phantom and
+    /// the add are INFERRED from the captures and the readable twin: `0x426590` sets the link's object
+    /// through SecuROM thunks (`0x24E9E60` → `0x41CF90`, `0x24E60E0` → `0x41C5E0`), and physics-on
+    /// `0x4301A0` hands a link without a body to `0x41D5D0`, a jump into the VM; `FUN_00420C90` takes the
+    /// same branch readably, calling addPhantom `0x8D7760` for a link whose object is a phantom. Every
+    /// captured human phantom is in the world with four references (the maker's, the proxy's, the
+    /// world's, and one more) and its link's `+0x64` = 1. A phantom that has a link already is an error.
+    pub fn insert_human(&mut self, world: &mut HavokWorld, guid: u32, actor: &mercs2_physics::hkp::character::HumanPhysicsActor) -> Result<(), String> {
+        let p = actor.phantom();
+        self.links.insert_phantom(p, Link { owner: LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: true })?;
+        world.reference_phantom(p);
+        world.add_phantom(p, &mut self.links);
+        Ok(())
+    }
+
     /// The bodies waiting in the add queue, in its order.
     pub fn queued(&self) -> &[usize] {
         &self.queue
@@ -1455,6 +1488,7 @@ mod rig {
 
     /// The guid of the opening boat's entity (`[owner + 0x10]` of its boat owner in
     /// `20261103_new-game-first-mission-start`), which the rig's boats carry.
+    #[cfg(feature = "retail")]
     pub const OPENING_BOAT_GUID: u32 = 0x000B_378F;
 
     impl Rig {
@@ -1693,6 +1727,78 @@ mod tests {
         r.game.links.remove_phantom(1).unwrap_or_else(|e| panic!("{e}"));
         r.game.links.remove_phantom(2).unwrap_or_else(|e| panic!("{e}"));
         assert!(r.game.links.owner_links(0x55).is_empty());
+    }
+
+    /// The `_HumanPhysics` record of template 0x80000003 "mattias".
+    fn mattias() -> mercs2_formats::human_physics::HumanPhysics {
+        mercs2_formats::human_physics::HumanPhysics {
+            mass: 100.0,
+            proxy_capsule_radius: 0.4,
+            proxy_capsule_height: 1.8,
+            proxy_capsule_crouch_height: 1.1,
+            static_friction: 0.0,
+            dynamic_friction: 1.0,
+            character_strength: 500.0,
+            jump_height: 1.0,
+            upright_walk_speed: 1.5,
+            upright_jog_speed: 4.5,
+            upright_run_speed: 5.5,
+            upright_sprint_speed: 10.0,
+            swim_walk_speed: 1.0,
+            swim_jog_speed: 2.0,
+            swim_run_speed: 3.0,
+            swim_sprint_speed: 5.0,
+            carry_walk_speed: 1.5,
+            carry_jog_speed: 2.9,
+            crouch_walk_speed: 1.5,
+            max_air_speed: 10.0,
+            max_fall_speed: 3.0,
+            max_rotation_speed: 700.0,
+            gravity: 16.5,
+            impassable_slope_angle: 45.0,
+            fall_distance_light: 5.0,
+            fall_distance_heavy: 15.0,
+            fall_distance_death: 30.0,
+            fall_damage_light: 10.0,
+            fall_damage_heavy: 50.0,
+            stagger_cooldown: 0.0,
+            stagger_reset_seconds: 1.0,
+            jump_grace_seconds: 0.3,
+            toss_getup_seconds: 3.0,
+        }
+    }
+
+    /// A human's activation (`crate::locomotion::activate_human`): standing on a fixed block, its
+    /// phantom is in the world with the block among its cached agents, its link carries the GUID and
+    /// kind 1 with `+0x64` set (the captured hero's link), and it has the four references every captured
+    /// human phantom has; its two groups follow the ones body construction drew from the same counter.
+    /// A second activation of the entity, and an entity not in the ECS world, are errors.
+    #[test]
+    fn a_human_activates_into_the_world_with_its_link() {
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let mut r = Rig::default();
+        let floor = r.unit(5, vec![fixed_block(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 0.2, 5.0))], ORIGIN)[0];
+        r.game.flush(&mut r.world);
+        *r.game.system_groups().borrow_mut() = 0x62;
+        let e = r.ecs.spawn(());
+        crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO).unwrap_or_else(|e| panic!("{e}"));
+        let actor: HumanPhysicsActor = (*r.ecs.get::<&HumanPhysicsActor>(e).expect("the actor is the entity's")).clone();
+        let p = actor.phantom();
+        assert_eq!((actor.groups, *r.game.system_groups().borrow()), ([0x63, 0x64], 0x64));
+        assert_eq!(r.world.world_phantoms(), [p]);
+        let ph = r.world.phantom(p);
+        assert!(ph.in_world());
+        assert_eq!((ph.collision_filter_info, ph.references()), (0x0063_0015, 4));
+        assert_eq!(ph.collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [BroadphaseHandle::Entity(floor)]);
+        let link = r.game.links.get_handle(BroadphaseHandle::Phantom(p)).expect("the phantom's link");
+        assert_eq!((link.owner, link.physics_on), (LinkOwner { guid: 0x4000_5398, type_id: HUMAN_TYPE, flag_15: false }, true));
+        let twice = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO).unwrap_err();
+        assert!(twice.contains("twice"), "{twice}");
+        let gone = r.ecs.spawn(());
+        r.ecs.despawn(gone).expect("spawned");
+        let missing = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, gone, 7, &mattias(), Vec3::ZERO).unwrap_err();
+        assert!(missing.contains("not in the world"), "{missing}");
+        assert_eq!(r.world.world_phantoms(), [p], "a refused activation makes no phantom");
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
