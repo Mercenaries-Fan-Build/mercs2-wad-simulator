@@ -31,10 +31,11 @@ const TRANSLATION_WORDS: [usize; 3] = [12, 13, 14];
 /// fits. The clip decode and the compose are exact to float rounding: against the retail clip `0x757EAE95`
 /// (template `0x8000A166`, notes `props_controllers.tsv`) the rotation words fit to 6e-8 and 2.4e-7.
 const ROTATION_BOUND: f32 = 1e-6;
-/// The largest translation-word deviation of the spotlight's nodes from the capture. The swivel clip's
-/// node-3 translation (the clip holds it constant at 0.8056094) is 3.6e-4 below the capture's 0.8059684,
-/// which the clip's sample does not explain: the bound is the measured deviation, an open difference
-/// between the sampled clip and the capture.
+/// The largest translation-word deviation of the spotlight's nodes from the capture: the measured error,
+/// an OPEN finding. The swivel clip's node-3 ty is DOF 0 of the wavelet (dynamic, 11 bits, range
+/// 0..0.806003) and the decoder gives it constant at 0.8056094 (the top code minus one step, 3.9e-4); the
+/// capture has 0.8059684. The decode of dynamic translation DOFs is the suspect (the retail clip
+/// `0x757EAE95`'s x and y are constant in the decoder and differ between two captures).
 const TRANSLATION_BOUND: f32 = 4e-4;
 /// How far before its local time the capture's pose may have been sampled, seconds. The rotation words
 /// of the three captured controls fit the clip at 1.1 ms, 7.9 ms and 26.1 ms before their local times.
@@ -94,21 +95,30 @@ fn deviation(got: &[f32; 16], want: &[f32; 16], words: &[usize]) -> f32 {
     words.iter().map(|&i| (got[i] - want[i]).abs()).fold(0.0, f32::max)
 }
 
+/// `GetState` of the spotlight's door node: 0, the node is no node of the model's machine
+/// (`worldutil` retail test `no_spotlight_door_poses_a_machine_node`).
+fn spotlight_state(_node: u32) -> Result<Option<u32>, String> {
+    Ok(Some(0))
+}
+
 /// The pose of `rt` with its clip controls advanced from 0 by `t` seconds.
 fn pose_at(rt: &PropRuntime, t: f32, ma: &ModelAnim) -> Posed {
     let mut r = rt.clone();
-    r.advance(t, ma).unwrap_or_else(|e| panic!("{e}"));
+    r.advance(t, ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
     r.pose(ma).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// G4: the swivel clip `0x68C0FEB2` of the spotlight template's `"default"` `AnimationResponse`, played
 /// from local time 0 and advanced to the capture's local time `21.26727` s (`41AA235F`), poses node 3 and
-/// every node the Door does not reach (0–3, 5–10) as the capture has them.
-/// - The control's local time is the capture's, to the bit.
-/// - The capture's rotation words are the clip's at a time up to [`POSE_LAG_MAX`] before the local time
-///   (the pose is sampled before the control's time of that frame): the best of the lags in steps of
-///   0.01 ms fits within [`ROTATION_BOUND`], and holds for all four entities and every such node.
-/// - The translation words are within [`TRANSLATION_BOUND`].
+/// every node the Door does not reach (0–3, 5–10).
+/// - PROVEN: the control's local time is the capture's, to the bit.
+/// - OPEN FINDING, not a proof: the lag. The capture's rotation words equal the clip's at a time before the
+///   local time, and this test FITS that time (a free parameter, 0 to [`POSE_LAG_MAX`] in steps of
+///   0.01 ms). What the exe does: `0x67B5A0` (slot 2) steps the skeleton by dt, `0x67B5C0` (slot 5)
+///   samples at the control's local time when the pose job runs; a capture taken between the two sees the
+///   previous pose with the stepped time (INFERRED, the lag would be one dt).
+/// - OPEN FINDING, not a proof: the translation. [`TRANSLATION_BOUND`] is the measured error, not a
+///   tolerance the exe justifies.
 #[test]
 fn g4_the_swivel_clip_poses_the_spotlight_as_captured() {
     let path = vz_wad_path();
@@ -118,7 +128,7 @@ fn g4_the_swivel_clip_poses_the_spotlight_as_captured() {
     let ma = spotlight_anim(&mut w, &rt);
     let local = f32::from_bits(CAPTURED_LOCAL_TIME);
     let mut at_local = rt.clone();
-    at_local.advance(local, &ma).unwrap_or_else(|e| panic!("{e}"));
+    at_local.advance(local, &ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(at_local.clips()[0].time.to_bits(), CAPTURED_LOCAL_TIME, "local time wraps below the 33.33 s clip");
 
     let cap = captured_nodes("0x000CC784");
@@ -160,6 +170,6 @@ fn a_looping_clip_control_wraps() {
     let ma = spotlight_anim(&mut w, &rt);
     let d = ma.clips[&0x68C0_FEB2].clip.duration;
     assert!((d - 33.3333).abs() < 1e-3, "{d}");
-    rt.advance(d + 1.0, &ma).unwrap_or_else(|e| panic!("{e}"));
+    rt.advance(d + 1.0, &ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
     assert!((rt.clips()[0].time - 1.0).abs() < 1e-3, "{}", rt.clips()[0].time);
 }
