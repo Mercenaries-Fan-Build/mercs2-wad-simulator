@@ -104,6 +104,28 @@ pub const FLAG_TRUE: u32 = 0x1E52_08DD;
 pub const DRIVEN_ALT: u32 = 0x14BD_1BBD;
 /// `pandemic_hash_m2("Bare")` — the `PrimaryEquipmentClass` of an unarmed character.
 pub const EQUIPMENT_BARE: u32 = 0xD20E_C345;
+/// `pandemic_hash_m2("InVehicle")` — the Stance of a rider in a seat.
+pub const STANCE_IN_VEHICLE: u32 = 0x5E2C_D838;
+/// `pandemic_hash_m2("Idle")`.
+pub const ACTION_IDLE: u32 = 0xB4DA_003B;
+/// `pandemic_hash_m2("SteerLeft45")` — the four steering Actions of a driver (`FUN_00535590`).
+pub const ACTION_STEER_LEFT_45: u32 = 0x1B83_964E;
+/// `pandemic_hash_m2("SteerLeft90")`.
+pub const ACTION_STEER_LEFT_90: u32 = 0x4156_0D60;
+/// `pandemic_hash_m2("SteerRight45")`.
+pub const ACTION_STEER_RIGHT_45: u32 = 0x3188_4D47;
+/// `pandemic_hash_m2("SteerRight90")`.
+pub const ACTION_STEER_RIGHT_90: u32 = 0x6AC7_57B5;
+/// `pandemic_hash_m2("NONE")` — the `AnimationHandles` of a row that plays no clip of its own: the
+/// stance's locomotion controller plays (`FUN_0068A8C0`, `0x0068ACE6`).
+pub const HANDLE_NONE: u32 = 0x4FF9_F863;
+/// The `AnimationHandles` values `FUN_0068A8C0` builds a node of its own class for (`0x0068ACE6`:
+/// `FUN_007437B0`, `FUN_00741250`, `FUN_00741950` twice, `FUN_00742D10`). Every other handle but
+/// [`HANDLE_NONE`] plays one clip (`FUN_00743F20`).
+pub const COMPOSITE_HANDLES: [u32; 5] = [0x7EB2_7FFB, 0x1BEB_81AA, 0x847A_D822, 0xE22B_6FE7, 0xD6FE_195E];
+/// The clip a lookup that finds no row answers with (`FUN_00743C40`, `FUN_00743CD0`): the
+/// VehicleAnimationLookup's defaults row holds it.
+pub const PLACEHOLDER_CLIP: u32 = 0x9D88_6544;
 /// The Upright idle-cluster head Handle (retail's Upright locomotion list `0x00CFFE58`).
 #[cfg(test)]
 const PRIMARY_IDLE_HANDLE: u32 = 0x700D_4DE0;
@@ -304,6 +326,52 @@ const VEHICLE_LOOKUP_COLUMNS: [&str; 9] = [
 const VCOL_ANIMATION: usize = 6;
 const VCOL_MIN_TIME_SCALE: usize = 7;
 const VCOL_MAX_TIME_SCALE: usize = 8;
+/// How many leading columns `FUN_00743C40` scores (`push 6` to the query `FUN_0067CF20`).
+const VEHICLE_SCORED: usize = 6;
+/// How many leading columns `FUN_0068A8C0` scores in the ActionTable (`0x0068AA7D`): its key
+/// columns, `Stance` to `DamageDirection`.
+const ACTION_SCORED: usize = 8;
+
+/// How the table query gathers a table's candidate rows (`FUN_0067CBC0`). The loader `FUN_0067C780`
+/// sets the three by table name: the AnimationLookup gets [`LOOKUP_INDEXING`], two names listed at
+/// `0x00B986D0` get columns `2`, filter `1`, no wildcard (neither is read here), and every other
+/// table keeps [`TABLE_INDEXING`]. Read live for the ActionTable and the VehicleAnimationLookup:
+/// `+0x18 = 3`, `+0x54 = -1`, `+0x58 = 1`.
+#[derive(Clone, Copy, Debug)]
+struct Indexing {
+    /// Table `+0x18`: bit `c` set = column `c` has an index. A candidate's cell in every indexed
+    /// column is the key's or, with `wildcard`, the defaults row's (`0x0067CC24`–`0x0067CC5C`: one
+    /// posting list for the defaults row's cell, one for the key's, merged across the columns).
+    columns: u32,
+    /// Table `+0x58`.
+    wildcard: bool,
+    /// Table `+0x54`: a column whose cell must be the key's or the defaults row's.
+    filter: Option<usize>,
+}
+const LOOKUP_INDEXING: Indexing = Indexing { columns: 1, wildcard: false, filter: Some(LOOKUP_FILTER) };
+const TABLE_INDEXING: Indexing = Indexing { columns: 3, wildcard: true, filter: None };
+
+/// The table query (`FUN_0067CF20`): among the candidates `ix` admits, in table order, the first
+/// with the strictly highest score over the `key`'s columns — 2 per cell equal to the key's, 1 per
+/// cell equal to the defaults row's, 0 otherwise.
+fn pick<'t>(t: &'t AnimTable, key: &[u32], ix: Indexing) -> Option<&'t [u32]> {
+    let d = t.defaults();
+    let admits = |r: &[u32], c: usize| r[c] == key[c] || r[c] == d[c];
+    let mut best: Option<(&[u32], u32)> = None;
+    for r in t.data_rows() {
+        let indexed = (0..key.len().min(32))
+            .filter(|c| ix.columns >> c & 1 == 1)
+            .all(|c| r[c] == key[c] || (ix.wildcard && r[c] == d[c]));
+        if !indexed || ix.filter.is_some_and(|f| !admits(r, f)) {
+            continue;
+        }
+        let score = (0..key.len()).map(|c| if r[c] == key[c] { 2 } else if r[c] == d[c] { 1 } else { 0 }).sum();
+        if best.map_or(true, |(_, s)| score > s) {
+            best = Some((r, score));
+        }
+    }
+    best.map(|(r, _)| r)
+}
 
 /// Column indices of the ActionTable (resolved by TYPE name, not position).
 #[derive(Debug)]
@@ -402,6 +470,21 @@ impl AnimSelector {
                     action_mask: col("ActionMask")?,
                     locomotion_mask: col("LocomotionMask")?,
                 };
+                let key = [
+                    cols.stance,
+                    cols.action,
+                    cols.aim_state,
+                    cols.tandem,
+                    cols.seat,
+                    cols.target,
+                    cols.action_direction,
+                    cols.damage_direction,
+                ];
+                if key != [0, 1, 2, 3, 4, 5, 6, 7] {
+                    return Err(format!(
+                        "ActionTable: key columns at {key:?}; retail scores the first {ACTION_SCORED} by position, Stance to DamageDirection"
+                    ));
+                }
                 Some((t, cols))
             }
         };
@@ -510,24 +593,7 @@ impl AnimSelector {
         let Some((t, c)) = &self.actions else {
             return Vec::new();
         };
-        t.data_rows()
-            .filter(|r| r[c.animation_handles] == handle)
-            .map(|r| ActionRow {
-                stance: r[c.stance],
-                action: r[c.action],
-                aim_state: r[c.aim_state],
-                tandem: r[c.tandem],
-                seat: r[c.seat],
-                target: r[c.target],
-                action_direction: r[c.action_direction],
-                damage_direction: r[c.damage_direction],
-                partition_mask: r[c.partition_mask],
-                looping: r[c.looping],
-                driven: r[c.driven],
-                action_mask: r[c.action_mask],
-                locomotion_mask: r[c.locomotion_mask],
-            })
-            .collect()
+        t.data_rows().filter(|r| r[c.animation_handles] == handle).map(|r| action_row(r, c)).collect()
     }
 
     /// Retail's AnimationLookup query (`FUN_00743CD0` → `FUN_0067CF20` → `FUN_0067CBC0` /
@@ -561,23 +627,61 @@ impl AnimSelector {
                 k[c] = v;
             }
         }
-        let mut best: Option<(&[u32], u32)> = None;
-        for r in self.lookup.data_rows() {
-            if r[0] != handle || (r[LOOKUP_FILTER] != k[LOOKUP_FILTER] && r[LOOKUP_FILTER] != d[LOOKUP_FILTER]) {
-                continue;
-            }
-            let score = (0..LOOKUP_SCORED)
-                .map(|c| if r[c] == k[c] { 2 } else if r[c] == d[c] { 1 } else { 0 })
-                .sum();
-            if best.map_or(true, |(_, s)| score > s) {
-                best = Some((r, score));
-            }
-        }
-        let (r, _) = best?;
+        let r = pick(&self.lookup, &k, LOOKUP_INDEXING)?;
         if r[COL_CHARACTER] != k[COL_CHARACTER] && r[COL_CHARACTER] != d[COL_CHARACTER] {
             return None;
         }
         Some(self.lookup_row(r))
+    }
+
+    /// The ActionTable row for a character's state, as `FUN_0068A8C0` queries it each frame
+    /// (`0x0068AA7D`): the key is a copy of the defaults row with `Stance` and `Action` written and
+    /// every other set [`ActionKey`] cell; the candidates are the rows whose `Stance` and `Action`
+    /// are each the key's or the default ([`TABLE_INDEXING`]); the score runs over the eight key
+    /// columns. `None` when no ActionTable is loaded or no row is a candidate.
+    pub fn action(&self, key: &ActionKey) -> Option<ActionRow> {
+        let (t, c) = self.actions.as_ref()?;
+        let mut k = [0u32; ACTION_SCORED];
+        k.copy_from_slice(&t.defaults()[..ACTION_SCORED]);
+        k[c.stance] = key.stance;
+        k[c.action] = key.action;
+        for (col, v) in [
+            (c.aim_state, key.aim_state),
+            (c.tandem, key.tandem),
+            (c.seat, key.seat),
+            (c.target, key.target),
+            (c.action_direction, key.action_direction),
+            (c.damage_direction, key.damage_direction),
+        ] {
+            if v != 0 {
+                k[col] = v;
+            }
+        }
+        pick(t, &k, TABLE_INDEXING).map(|r| action_row(r, c))
+    }
+
+    /// The VehicleAnimationLookup row for a seated rider's `handle` (`FUN_007439C0` builds the key,
+    /// `FUN_00743C40` queries): the key is a copy of the defaults row with `Handle`, the vehicle's
+    /// `VehicleAnimationSet` class and name, and the seat's name (its `SeatLink` record's);
+    /// `MountedEquipmentClass` and `MountedEquipmentName` are never written. The candidates are the
+    /// rows whose `Handle` and `VehicleClass` are each the key's or the default
+    /// ([`TABLE_INDEXING`]); the score runs over the six key columns; the winner is rejected unless
+    /// its `VehicleClass` and its `VehicleName` are each the key's or the default
+    /// (`0x00743C78`–`0x00743CB2`).
+    ///
+    /// `None` when no VehicleAnimationLookup is attached or no row survives — retail then plays
+    /// [`PLACEHOLDER_CLIP`] with time scales `-1`.
+    pub fn vehicle_clip(&self, handle: u32, vehicle: VehicleAnimIdentity, seat_name: u32) -> Option<VehicleClip> {
+        let t = self.vehicle.as_ref()?;
+        let d = t.defaults();
+        let mut k = [0u32; VEHICLE_SCORED];
+        k.copy_from_slice(&d[..VEHICLE_SCORED]);
+        k[0] = handle;
+        k[1] = vehicle.class;
+        k[2] = vehicle.name;
+        k[3] = seat_name;
+        let r = pick(t, &k, TABLE_INDEXING)?;
+        ((1..=2).all(|c| r[c] == k[c] || r[c] == d[c])).then(|| vehicle_clip(r))
     }
 
     fn lookup_row(&self, r: &[u32]) -> LookupRow {
@@ -690,6 +794,75 @@ pub fn human_animation_sets(we: &WorldEntity) -> Result<BTreeMap<u32, AnimIdenti
     Ok(out)
 }
 
+/// What an ActionTable query is keyed on, for one character at one moment (`FUN_0068A8C0`). `0` in
+/// a field after `action` = not set: that cell keeps the defaults row's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionKey {
+    /// `HumanStateMachine +0x04`.
+    pub stance: u32,
+    /// `HumanStateMachine +0x08`.
+    pub action: u32,
+    pub aim_state: u32,
+    pub tandem: u32,
+    /// The name of the seat the character rides in: its `SeatLink` record's (`0x0068A943`).
+    pub seat: u32,
+    /// The name of what the rider's `RiderLink` record names third (`0x0068A9CD`): a seat's, or an
+    /// entrance's.
+    pub target: u32,
+    pub action_direction: u32,
+    pub damage_direction: u32,
+}
+
+/// A vehicle template's `VehicleAnimationSet` component: the `VehicleClass` and `VehicleName` the
+/// VehicleAnimationLookup is keyed on (the Speed Boat: `Boat`, `Cigarette`). `{u32 class, u32 name}`
+/// per template (container `0x017BCD68`, stride 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleAnimIdentity {
+    pub class: u32,
+    pub name: u32,
+}
+
+/// Every template's `VehicleAnimationSet`, by template key. An error when a payload is not two u32s
+/// or a key carries two different values.
+pub fn vehicle_animation_sets(we: &WorldEntity) -> Result<BTreeMap<u32, VehicleAnimIdentity>, String> {
+    let mut out: BTreeMap<u32, VehicleAnimIdentity> = BTreeMap::new();
+    for c in we.groups_of("VehicleAnimationSet") {
+        for r in &c.records {
+            let id = match &r.payload {
+                Payload::Fixed(b) if b.len() == 8 => VehicleAnimIdentity { class: r_u32(b, 0), name: r_u32(b, 4) },
+                p => return Err(format!("VehicleAnimationSet: payload {p:?} is not two u32")),
+            };
+            for &k in &r.keys {
+                if let Some(old) = out.insert(k, id) {
+                    if old != id {
+                        return Err(format!("VehicleAnimationSet: key 0x{k:08X} has {old:?} and {id:?}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn action_row(r: &[u32], c: &ActCols) -> ActionRow {
+    ActionRow {
+        stance: r[c.stance],
+        action: r[c.action],
+        aim_state: r[c.aim_state],
+        tandem: r[c.tandem],
+        seat: r[c.seat],
+        target: r[c.target],
+        action_direction: r[c.action_direction],
+        damage_direction: r[c.damage_direction],
+        handle: r[c.animation_handles],
+        partition_mask: r[c.partition_mask],
+        looping: r[c.looping],
+        driven: r[c.driven],
+        action_mask: r[c.action_mask],
+        locomotion_mask: r[c.locomotion_mask],
+    }
+}
+
 /// One ActionTable row (all values verbatim from the table; key columns use
 /// [`NONE_SENTINEL`] for "any").
 #[derive(Clone, Copy, Debug)]
@@ -702,6 +875,8 @@ pub struct ActionRow {
     pub target: u32,
     pub action_direction: u32,
     pub damage_direction: u32,
+    /// `AnimationHandles`: [`HANDLE_NONE`], one of [`COMPOSITE_HANDLES`], or the Handle of one clip.
+    pub handle: u32,
     pub partition_mask: u32,
     pub looping: u32,
     pub driven: u32,
@@ -1148,6 +1323,112 @@ mod tests {
         assert!(base().with_vehicle_lookup(&foreign).unwrap_err().contains("columns"));
     }
 
+    const AT_COLUMNS: [&str; 14] = [
+        "Stance",
+        "Action",
+        "AimState",
+        "Tandem",
+        "Seat",
+        "Target",
+        "ActionDirection",
+        "DamageDirection",
+        "AnimationHandles",
+        "PartitionMask",
+        "Looping",
+        "Driven",
+        "ActionMask",
+        "LocomotionMask",
+    ];
+
+    /// The state names are what the constants hash.
+    #[test]
+    fn state_constants_are_their_names_hashes() {
+        for (name, hash) in [
+            ("InVehicle", STANCE_IN_VEHICLE),
+            ("Idle", ACTION_IDLE),
+            ("SteerLeft45", ACTION_STEER_LEFT_45),
+            ("SteerLeft90", ACTION_STEER_LEFT_90),
+            ("SteerRight45", ACTION_STEER_RIGHT_45),
+            ("SteerRight90", ACTION_STEER_RIGHT_90),
+            ("NONE", HANDLE_NONE),
+            ("TRUE", FLAG_TRUE),
+        ] {
+            assert_eq!(pandemic_hash_m2(name), hash, "{name}");
+        }
+    }
+
+    /// The ActionTable query: candidates match `Stance` and `Action` or leave them at the default,
+    /// the seat's own row outscores the seatless one, and a set cell no row names costs nothing.
+    #[test]
+    fn the_action_query_takes_the_seats_row() {
+        const SEAT: u32 = 0xF8B8_325F;
+        const OTHER_SEAT: u32 = 0xF7BE_15DE;
+        const STEER: u32 = ACTION_STEER_LEFT_45;
+        let at_row = |stance, action, seat, handle, looping| -> [u32; 14] {
+            [stance, action, N, N, seat, N, N, N, handle, N, looping, N, N, N]
+        };
+        let rows: [[u32; 14]; 6] = [
+            [N; 14],
+            at_row(STANCE_IN_VEHICLE, N, N, 0xA0, N),                  // any action, any seat
+            at_row(STANCE_IN_VEHICLE, ACTION_IDLE, OTHER_SEAT, 0xA1, FLAG_TRUE),
+            at_row(STANCE_IN_VEHICLE, ACTION_IDLE, SEAT, 0xA2, FLAG_TRUE),
+            at_row(STANCE_IN_VEHICLE, STEER, SEAT, 0xA3, FLAG_TRUE),
+            at_row(0x12C0_7B18, ACTION_IDLE, SEAT, 0xA4, N),           // another stance
+        ];
+        let rows: Vec<&[u32]> = rows.iter().map(|r| &r[..]).collect();
+        let lk = synth_table(&LOOKUP_COLUMNS, &[&lk_row(N, N, N, N, 0)], &[1, N]);
+        let sel = AnimSelector::from_containers(&lk, Some(&synth_table(&AT_COLUMNS, &rows, &[]))).unwrap();
+        let key = |action, seat, target| ActionKey { stance: STANCE_IN_VEHICLE, action, seat, target, ..Default::default() };
+        let idle = sel.action(&key(ACTION_IDLE, SEAT, 0)).unwrap();
+        assert_eq!((idle.handle, idle.loops()), (0xA2, true));
+        // A Target no row names scores 0 on every candidate and changes nothing.
+        assert_eq!(sel.action(&key(ACTION_IDLE, SEAT, 0x004F_A930)).unwrap().handle, 0xA2);
+        assert_eq!(sel.action(&key(STEER, SEAT, 0)).unwrap().handle, 0xA3);
+        // No row for the action in this seat: the wildcard-action row (2+1+..) is the only candidate.
+        assert_eq!(sel.action(&key(ACTION_STEER_RIGHT_90, SEAT, 0)).unwrap().handle, 0xA0);
+        // A stance no row carries, even as a wildcard: no candidate.
+        assert!(sel.action(&ActionKey { stance: 0x5555_5555, action: ACTION_IDLE, ..Default::default() }).is_none());
+
+        // The key columns are scored by position.
+        let mut swapped = AT_COLUMNS;
+        swapped.swap(4, 5);
+        let err = AnimSelector::from_containers(&lk, Some(&synth_table(&swapped, &[&[N; 14]], &[]))).unwrap_err();
+        assert!(err.contains("by position"), "{err}");
+    }
+
+    /// The seated lookup: the vehicle's own row beats the class's and the shared one; a winner of
+    /// another vehicle's is rejected.
+    #[test]
+    fn the_vehicle_query_takes_the_vehicles_row() {
+        const H: u32 = 0x340F_E8DB;
+        const BOAT: u32 = 0x4584_7B03;
+        const CIGARETTE: u32 = 0x8F3C_E8CB;
+        const DINGHY: u32 = 0x6A77_E320;
+        const SEAT: u32 = 0xF8B8_325F;
+        let lk = synth_table(&LOOKUP_COLUMNS, &[&lk_row(N, N, N, N, 0)], &[1, N]);
+        let v_row = |h, class, name, clip| -> [u32; 9] { [h, class, name, N, N, N, clip, TS, TS] };
+        let rows: [[u32; 9]; 5] = [
+            [N, N, N, N, N, N, PLACEHOLDER_CLIP, TS, TS],
+            v_row(H, N, N, 0xB0),
+            v_row(H, BOAT, N, 0xB1),
+            v_row(H, BOAT, CIGARETTE, 0xB2),
+            v_row(0x1111_1111, BOAT, DINGHY, 0xB3),
+        ];
+        let rows: Vec<&[u32]> = rows.iter().map(|r| &r[..]).collect();
+        let sel = AnimSelector::from_containers(&lk, None)
+            .unwrap()
+            .with_vehicle_lookup(&synth_table(&VEHICLE_LOOKUP_COLUMNS, &rows, &[]))
+            .unwrap();
+        let clip = |h, class, name| sel.vehicle_clip(h, VehicleAnimIdentity { class, name }, SEAT).map(|c| c.clip);
+        assert_eq!(clip(H, BOAT, CIGARETTE), Some(0xB2));
+        assert_eq!(clip(H, BOAT, DINGHY), Some(0xB1), "the class's row");
+        assert_eq!(clip(H, 0x2222_2222, 0x3333_3333), Some(0xB0), "the shared row");
+        // The only candidate is the Dinghy's row: a Cigarette is refused it.
+        assert_eq!(clip(0x1111_1111, BOAT, CIGARETTE), None);
+        assert_eq!(clip(0x5555_5555, BOAT, CIGARETTE), None, "no row for the handle");
+        assert_eq!(AnimSelector::from_containers(&lk, None).unwrap().vehicle_clip(H, VehicleAnimIdentity { class: BOAT, name: CIGARETTE }, SEAT), None);
+    }
+
     /// The lookup is read by position: a table whose columns are not retail's is refused.
     #[test]
     fn foreign_lookup_columns_are_refused() {
@@ -1170,7 +1451,7 @@ mod tests {
     fn action_flags_decode_like_retail() {
         let row = |looping, driven| ActionRow {
             stance: 0, action: 0, aim_state: 0, tandem: 0, seat: 0, target: 0, action_direction: 0,
-            damage_direction: 0, partition_mask: 0, looping, driven, action_mask: 0, locomotion_mask: 0,
+            damage_direction: 0, handle: 0, partition_mask: 0, looping, driven, action_mask: 0, locomotion_mask: 0,
         };
         const FALSE: u32 = 0xCD63_8E76;
         assert!(row(FLAG_TRUE, 0).loops());
