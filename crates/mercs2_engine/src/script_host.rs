@@ -238,6 +238,8 @@ pub struct GameScriptHost {
     /// `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls not yet taken by the camera owners
     /// ([`Self::take_near_far`]).
     near_far: Vec<NearFarCall>,
+    /// `Graphics.InitTinyGeometry` calls not yet taken ([`Self::take_tiny_inits`]).
+    tiny_inits: u32,
     /// Requested game states (`Sys.RequestGameState`) awaiting the engine's state-machine service — the
     /// resident pump drains these and fires the matching `Event.GameStateChange` to advance `MrxState`.
     pending_game_states: Vec<String>,
@@ -598,6 +600,7 @@ impl GameScriptHost {
             play_state: None,
             script_cmds: Vec::new(),
             near_far: Vec::new(),
+            tiny_inits: 0,
             pending_game_states: Vec::new(),
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
@@ -955,6 +958,12 @@ impl GameScriptHost {
     /// The `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls since the last take, in order.
     pub fn take_near_far(&mut self) -> Vec<NearFarCall> {
         std::mem::take(&mut self.near_far)
+    }
+
+    /// How many times the scripts called `Graphics.InitTinyGeometry` (`0x5B0520`, `mrxtaskmission.lua:14`)
+    /// since the last take.
+    pub fn take_tiny_inits(&mut self) -> u32 {
+        std::mem::take(&mut self.tiny_inits)
     }
 
     /// The hero template the boot spawns (for the fired boot flow's `CreatePlayerCharacter`).
@@ -2041,6 +2050,7 @@ impl EngineHost for GameScriptHost {
                     self.near_far.push(call);
                 }
             }
+            "Graphics.InitTinyGeometry" => self.tiny_inits += 1,
             _ => {}
         }
         self.script_cmds.push((verb.to_string(), args));
