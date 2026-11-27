@@ -84,7 +84,7 @@ fn replay_host() -> Option<(ScriptHost, Rc<RefCell<GameScriptHost>>)> {
 #[test]
 fn mrxpmc_economy_clamps_and_lands_on_the_profile() {
     let Some((sh, host)) = replay_host() else { return };
-    sh.exec("import(\"MrxPmc\")", "@replay").expect("MrxPmc imports");
+    sh.load_module("MrxPmc").expect("MrxPmc loads");
 
     // `AddCashQty` clamps the per-delta amount to ±1e9 AND the running total to [0, 1e9] — two
     // separate clamps, and a single-clamp implementation passes only one half of this.
@@ -127,7 +127,7 @@ fn mrxpmc_economy_clamps_and_lands_on_the_profile() {
 #[test]
 fn mrxpmc_fuel_capacity_is_lua_side_until_the_save_syncs_it() {
     let Some((sh, host)) = replay_host() else { return };
-    sh.exec("import(\"MrxPmc\")", "@replay").unwrap();
+    sh.load_module("MrxPmc").unwrap();
 
     let too_small: bool = sh.eval("return MrxPmc.SetFuelCapacity(100)").unwrap();
     assert!(!too_small, "below the 300 floor is rejected, and says so");
@@ -319,8 +319,8 @@ fn every_corpus_module_imports() {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            match sh.exec(&format!("import(\"{stem}\")"), "@sweep") {
-                Ok(()) => ok += 1,
+            match sh.load_module(stem) {
+                Ok(_) => ok += 1,
                 Err(err) => {
                     let msg = err.to_string();
                     let first = msg.lines().next().unwrap_or("").to_string();
