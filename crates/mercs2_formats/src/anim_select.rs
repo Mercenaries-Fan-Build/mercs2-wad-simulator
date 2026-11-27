@@ -616,14 +616,14 @@ impl AnimSelector {
         k.copy_from_slice(&d[..LOOKUP_SCORED]);
         k[0] = handle;
         for (c, v) in [
-            (1, key.gender),
-            (2, key.character),
+            (1, Some(key.gender).filter(|v| *v != 0)),
+            (2, Some(key.character).filter(|v| *v != 0)),
             (3, key.primary_equipment_class),
             (4, key.primary_equipment_name),
             (5, key.in_use_equipment_class),
             (6, key.in_use_equipment_name),
         ] {
-            if v != 0 {
+            if let Some(v) = v {
                 k[c] = v;
             }
         }
@@ -734,17 +734,19 @@ impl AnimSelector {
 }
 
 /// What an AnimationLookup query is keyed on, for one character at one moment: its template
-/// identity ([`AnimIdentity`]) plus what it carries. `0` = not set: that cell keeps the defaults
-/// row's value, as retail's key builder leaves it (it writes `Gender`/`CharacterName` only when
-/// non-zero, and the in-use equipment only when the character holds something in use).
+/// identity ([`AnimIdentity`]) plus what it carries. The exe's key is a copy of the defaults row
+/// that the key builder overwrites cell by cell, so a cell is either unset (keeps the defaults row's
+/// value) or written, and a written value may be `0` (an `Equipment` record's zero class or name is
+/// written as it is, `0x743BAA..0x743BB9`). `gender` and `character` are written only when non-zero
+/// (`0x743C16..0x743C2C`), so `0` is their unset; the equipment cells are `None` when unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LookupKey {
     pub character: u32,
     pub gender: u32,
-    pub primary_equipment_class: u32,
-    pub primary_equipment_name: u32,
-    pub in_use_equipment_class: u32,
-    pub in_use_equipment_name: u32,
+    pub primary_equipment_class: Option<u32>,
+    pub primary_equipment_name: Option<u32>,
+    pub in_use_equipment_class: Option<u32>,
+    pub in_use_equipment_name: Option<u32>,
 }
 
 impl LookupKey {
@@ -754,10 +756,10 @@ impl LookupKey {
         LookupKey {
             character: identity.character,
             gender: identity.gender,
-            primary_equipment_class,
-            primary_equipment_name: 0,
-            in_use_equipment_class: 0,
-            in_use_equipment_name: 0,
+            primary_equipment_class: Some(primary_equipment_class),
+            primary_equipment_name: None,
+            in_use_equipment_class: None,
+            in_use_equipment_name: None,
         }
     }
 
@@ -774,41 +776,37 @@ impl LookupKey {
     ///   `Equipment` record writes its class and name to the in-use cells (`0x743BD3..0x743BFA`).
     /// - `equipment`: the `Equipment` record of an item guid (container `0x17BCDB8`).
     ///
-    /// The exe writes the record's words into the key as they are; here a zero reads as "unset", so an
-    /// `Equipment` record with a zero class or name is an error, not a different key.
+    /// The exe writes an `Equipment` record's words into the key as they are, a zero class or name
+    /// included (`mercs2_probe we-template --class Equipment`: the templates `0x80005FD0`, `0x80005FD1`,
+    /// `0x80006B5A` and `0x80009AF5` have both words zero, `0x80008679` a zero name).
     pub fn of_human(
         identity: Option<AnimIdentity>,
         held: Option<HeldItems>,
         equipment: impl Fn(u32) -> Option<EquipmentWords>,
-    ) -> Result<LookupKey, String> {
-        let words = |item: u32| -> Result<(u32, u32), String> {
-            match equipment(item) {
-                None => Ok((0, 0)),
-                Some(e) if e.class == 0 || e.name == 0 => Err(format!(
-                    "Equipment record of item 0x{item:08X} has class 0x{:08X} and name 0x{:08X}: a zero cell is a written zero in the exe's key, unset in LookupKey",
-                    e.class, e.name
-                )),
-                Some(e) => Ok((e.class, e.name)),
-            }
-        };
+    ) -> LookupKey {
         let (gender, character) = identity.map_or((0, 0), |i| (i.gender, i.character));
         let mut key = LookupKey {
             character,
             gender,
-            primary_equipment_class: EQUIPMENT_BARE,
-            primary_equipment_name: 0,
-            in_use_equipment_class: 0,
-            in_use_equipment_name: 0,
+            primary_equipment_class: Some(EQUIPMENT_BARE),
+            primary_equipment_name: None,
+            in_use_equipment_class: None,
+            in_use_equipment_name: None,
         };
         if let Some(h) = held {
             if h.primary != 0 {
-                (key.primary_equipment_class, key.primary_equipment_name) = words(h.primary)?;
+                let e = equipment(h.primary);
+                key.primary_equipment_class = e.map(|e| e.class);
+                key.primary_equipment_name = e.map(|e| e.name);
             }
             if h.in_use != 0 {
-                (key.in_use_equipment_class, key.in_use_equipment_name) = words(h.in_use)?;
+                if let Some(e) = equipment(h.in_use) {
+                    key.in_use_equipment_class = Some(e.class);
+                    key.in_use_equipment_name = Some(e.name);
+                }
             }
         }
-        Ok(key)
+        key
     }
 }
 
@@ -1246,6 +1244,24 @@ mod tests {
         assert_eq!(clip(AnimIdentity { gender: HERO, character: 0x2222_2222 }, RIFLE), None);
         // The handle selects the candidates.
         assert_eq!(sel.query(0x5555_5555, &LookupKey::new(mattias, EQUIPMENT_BARE)), None);
+    }
+
+    /// A key cell the key builder wrote as `0` (an `Equipment` record with a zero class) is a value
+    /// of its own: the candidates are the rows whose `PrimaryEquipmentClass` is `0` or the default,
+    /// not the rows of an unset cell.
+    #[test]
+    fn a_written_zero_cell_is_not_an_unset_cell() {
+        const H: u32 = 0xB99A_D3B3;
+        let pool = [1, N, 1, 0xA0, 1, 0xA1];
+        let rows: [[u32; 10]; 3] = [lk_row(N, N, N, N, 0), lk_row(H, N, N, 0, 2), lk_row(H, N, N, EQUIPMENT_BARE, 4)];
+        let rows: Vec<&[u32]> = rows.iter().map(|r| &r[..]).collect();
+        let sel = AnimSelector::from_containers(&synth_table(&LOOKUP_COLUMNS, &rows, &pool), None).unwrap();
+        let written_zero = LookupKey { primary_equipment_class: Some(0), ..LookupKey::new(AnimIdentity { gender: 0, character: 0 }, 0) };
+        assert_eq!(sel.query(H, &written_zero).map(|r| r.clips[0]), Some(0xA0));
+        let unset = LookupKey { primary_equipment_class: None, ..written_zero };
+        assert_eq!(sel.query(H, &unset), None, "no row has the default class, so an unset class has no candidate");
+        let bare = LookupKey::new(AnimIdentity { gender: 0, character: 0 }, EQUIPMENT_BARE);
+        assert_eq!(sel.query(H, &bare).map(|r| r.clips[0]), Some(0xA1));
     }
 
     #[test]
