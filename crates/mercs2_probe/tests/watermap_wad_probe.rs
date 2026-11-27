@@ -51,7 +51,7 @@ fn watermap_resolves_by_type_and_parses_aligned_from_vz_wad() {
     );
 
     let (name_hash, container) =
-        assets.extract_singleton(TYPE_HASH_WATERMAP).expect("watermap singleton in vz.wad");
+        assets.extract_singleton(TYPE_HASH_WATERMAP).unwrap_or_else(|e| panic!("{e}")).expect("watermap singleton in vz.wad");
     println!("watermap chunk 0x{name_hash:08X}, container {} B", container.len());
 
     let watr = mercs2_formats::ucfx::extract_chunk_body(&container, b"watr").expect("watr chunk");
