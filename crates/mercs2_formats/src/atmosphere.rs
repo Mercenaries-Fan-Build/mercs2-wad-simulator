@@ -26,8 +26,6 @@
 //! scattering coefficients, a Henyey–Greenstein Mie phase asymmetry `g`, and inscatter/extinction
 //! multipliers. Those drive the sky shader; the `fBloom*` set drives the HDR post chain.
 
-use std::f32::consts::PI;
-
 /// Rayleigh/Mie analytic-scattering sky parameters (`SetBeta*` / `SetHenyeyGreensteinConst` /
 /// `SetInscatteringMultiplier` / `SetExtinctionMultiplier`). Defaults = `mrxbootstrap.lua`
 /// `SetDefaultAtmosphere` (the base non-VZ "afternoon" look).
@@ -38,6 +36,9 @@ pub struct ScatterParams {
     pub henyey_greenstein: f32, // SetHenyeyGreensteinConst (Mie phase asymmetry g)  default 0.9
     pub inscattering: f32, // SetInscatteringMultiplier                          default 50.0
     pub extinction: f32, // SetExtinctionMultiplier                            default 0.8
+    /// `ScatterTurbinity` (live `L+0x124`): enters only the sun colour's aerosol term (FUN_00464D40).
+    /// Default 0, the params constructor's (`FUN_00464860`).
+    pub turbinity: f32,
 }
 
 impl Default for ScatterParams {
@@ -49,6 +50,7 @@ impl Default for ScatterParams {
             henyey_greenstein: 0.9,
             inscattering: 50.0,
             extinction: 0.8,
+            turbinity: 0.0,
         }
     }
 }
@@ -87,16 +89,30 @@ impl Default for BloomParams {
 
 /// The full atmosphere state a world assembles via `Graphics.Atmosphere.*`. One value per key in
 /// the namespace; unknown keys are ignored on parse so the model is forward-compatible.
+///
+/// It is the port's form of the live params `L = [[0xE7ADFC]+0x104]`; each field names its `L` offset
+/// where the exe's derive or constant blocks read it. The fields the `mrxbootstrap.lua` preset does not
+/// set default to the params constructor's values (`FUN_00464860`, `p = L+0x10`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Atmosphere {
     pub time: f32,         // SetTime           0..1 time of day (0.3 = afternoon default)
     pub time_speed: f32,   // SetTimeSpeed      day/night advance rate (0 = frozen)
     pub time_restore: f32, // fTimeRestore      seconds to lerp back after an FX override
+    /// `L+0x18`, degrees: the sun's azimuth. No shipped script calls `SetLightAngle`; −150 is the
+    /// constructor's (`[0xBEAD50]`), and all five retail captures hold it.
+    pub light_angle: f32,
     pub light_intensity: f32, // SetLightIntensity / fLightIntensity  (global sun/key scale)
-    pub ambient_color: [f32; 3], // SetAmbientColor / uiAmbientColor
-    pub ambient_cube: [[f32; 3]; 6], // SetAmbientCube (6 faces ×RGB) — irradiance environment
+    /// `LightMultiplier_X/Y/Z/W` (`L+0x50`): the sun colour's per-channel scale (FUN_00464D40).
+    pub light_multiplier: [f32; 4],
+    /// `L+0x70`, rgba: AmbientColor × its multiplier. The alpha lane reaches the light block.
+    pub ambient_color: [f32; 4],
+    /// `L+0x80 + 16·face`, rgba: AmbientCube0..5 × their multipliers.
+    pub ambient_cube: [[f32; 4]; 6],
     pub atmosphere_force: f32, // fAtmosphereForce  (particulate/ash density force)
     pub atmosphere_limit: f32, // fAtmosphereLimit  (max scatter distance)
+    /// `HazeLimit` (`L+0x140`) and `HazeForce` (`L+0x144`): the second height-density layer.
+    pub haze_limit: f32,
+    pub haze_force: f32,
     pub gradient0_color2: [f32; 4], // uiGradient0_Color2  (sky gradient band)
     pub gradient1_color1: [f32; 4], // uiGradient1_Color1  (sky gradient band)
     pub rim_color: [f32; 4], // uiRimColor
@@ -111,18 +127,23 @@ impl Default for Atmosphere {
             time: 0.3,
             time_speed: 0.0,
             time_restore: 1.0,
+            light_angle: -150.0,
             light_intensity: 1.0,
-            ambient_color: [0.45, 0.45, 0.45],
+            light_multiplier: [1.0; 4],
+            // Alpha lanes: the constructor's 1.0 (`L+0x7C`) and 0.5 (the cube faces).
+            ambient_color: [0.45, 0.45, 0.45, 1.0],
             ambient_cube: [
-                [0.42, 0.44, 0.49],
-                [0.40, 0.48, 0.47],
-                [0.60, 0.67, 0.68],
-                [0.31, 0.27, 0.12],
-                [0.30, 0.35, 0.40],
-                [0.45, 0.47, 0.37],
+                [0.42, 0.44, 0.49, 0.5],
+                [0.40, 0.48, 0.47, 0.5],
+                [0.60, 0.67, 0.68, 0.5],
+                [0.31, 0.27, 0.12, 0.5],
+                [0.30, 0.35, 0.40, 0.5],
+                [0.45, 0.47, 0.37, 0.5],
             ],
             atmosphere_force: 0.0,
             atmosphere_limit: 100.0,
+            haze_limit: 200.0,
+            haze_force: 2.0,
             gradient0_color2: [0.0, 0.0, 1.0, 0.0],
             gradient1_color1: [0.0, 0.0, 1.0, 0.0],
             rim_color: [0.5, 0.5, 0.5, 1.0],
@@ -159,13 +180,13 @@ impl Atmosphere {
     pub fn set_color_value(&mut self, key: &str, r: f32, g: f32, b: f32, a: f32) -> bool {
         let c = [r / 255.0, g / 255.0, b / 255.0, a / 255.0];
         match key {
-            "uiAmbientColor" => self.ambient_color = [c[0], c[1], c[2]],
-            "uiAmbientCube0" => self.ambient_cube[0] = [c[0], c[1], c[2]],
-            "uiAmbientCube1" => self.ambient_cube[1] = [c[0], c[1], c[2]],
-            "uiAmbientCube2" => self.ambient_cube[2] = [c[0], c[1], c[2]],
-            "uiAmbientCube3" => self.ambient_cube[3] = [c[0], c[1], c[2]],
-            "uiAmbientCube4" => self.ambient_cube[4] = [c[0], c[1], c[2]],
-            "uiAmbientCube5" => self.ambient_cube[5] = [c[0], c[1], c[2]],
+            "uiAmbientColor" => self.ambient_color[..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube0" => self.ambient_cube[0][..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube1" => self.ambient_cube[1][..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube2" => self.ambient_cube[2][..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube3" => self.ambient_cube[3][..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube4" => self.ambient_cube[4][..3].copy_from_slice(&c[..3]),
+            "uiAmbientCube5" => self.ambient_cube[5][..3].copy_from_slice(&c[..3]),
             "uiGradient0_Color2" => self.gradient0_color2 = c,
             "uiGradient1_Color1" => self.gradient1_color1 = c,
             "uiRimColor" => self.rim_color = c,
@@ -217,10 +238,10 @@ impl Atmosphere {
             "SetTime" => self.time = f(0),
             "SetTimeSpeed" => self.time_speed = f(0),
             "SetLightIntensity" => self.light_intensity = f(0),
-            "SetAmbientColor" if args.len() >= 3 => self.ambient_color = [f(0), f(1), f(2)],
+            "SetAmbientColor" if args.len() >= 3 => self.ambient_color[..3].copy_from_slice(&[f(0), f(1), f(2)]),
             "SetAmbientCube" if args.len() >= 18 => {
                 for face in 0..6 {
-                    self.ambient_cube[face] = [f(face * 3), f(face * 3 + 1), f(face * 3 + 2)];
+                    self.ambient_cube[face][..3].copy_from_slice(&[f(face * 3), f(face * 3 + 1), f(face * 3 + 2)]);
                 }
             }
             "SetBetaRayMultiplier" => self.scatter.beta_ray = f(0),
@@ -231,16 +252,6 @@ impl Atmosphere {
             _ => return false,
         }
         true
-    }
-
-    /// Unit direction TOWARD the sun for the current time-of-day. `time` 0..1 maps a day arc
-    /// (sunrise 0 → noon 0.5 → sunset 1); a slight +Z bias keeps the sun generally in front of the
-    /// default camera. Game space is left-handed, +Y up.
-    pub fn sun_dir(&self) -> [f32; 3] {
-        let day = self.time.clamp(0.0, 1.0) * PI; // 0..PI across the day
-        let up = day.sin().max(0.05); // elevation (never fully below horizon)
-        let horiz = day.cos(); // +X in the morning → -X in the evening
-        normalize3([horiz, up, 0.35])
     }
 
     /// Auto-exposure approximation: the game runs an adaptive-luminance loop (`PgAdaptiveLuminanceFP`)
@@ -309,11 +320,6 @@ pub fn gaussian_kernel(radius: usize, sigma: f32) -> Vec<f32> {
     k
 }
 
-fn normalize3(v: [f32; 3]) -> [f32; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
-    [v[0] / len, v[1] / len, v[2] / len]
-}
-
 /// Split a comma-separated argument list, respecting double-quoted strings, trimming whitespace.
 fn parse_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -355,7 +361,10 @@ mod tests {
         assert_eq!(a.scatter.henyey_greenstein, 0.9);
         assert_eq!(a.scatter.inscattering, 50.0);
         assert_eq!(a.scatter.extinction, 0.8);
-        assert_eq!(a.ambient_color, [0.45, 0.45, 0.45]);
+        assert_eq!(a.ambient_color, [0.45, 0.45, 0.45, 1.0]);
+        // The fields the preset leaves: FUN_00464860's values.
+        assert_eq!((a.light_angle, a.light_multiplier, a.scatter.turbinity), (-150.0, [1.0; 4], 0.0));
+        assert_eq!((a.haze_limit, a.haze_force), (200.0, 2.0));
     }
 
     #[test]
@@ -380,13 +389,14 @@ mod tests {
         let mut a = Atmosphere {
             time: 9.0,
             light_intensity: 9.0,
-            ambient_color: [9.0, 9.0, 9.0],
+            ambient_color: [9.0, 9.0, 9.0, 9.0],
             scatter: ScatterParams {
                 beta_ray: 9.0,
                 beta_mie: 9.0,
                 henyey_greenstein: 9.0,
                 inscattering: 9.0,
                 extinction: 9.0,
+                turbinity: 9.0,
             },
             ..Atmosphere::default()
         };
@@ -394,9 +404,10 @@ mod tests {
         assert_eq!(a.time, 0.3);
         assert_eq!(a.time_speed, 0.0);
         assert_eq!(a.light_intensity, 1.0);
-        assert_eq!(a.ambient_color, [0.45, 0.45, 0.45]);
-        assert_eq!(a.ambient_cube[0], [0.42, 0.44, 0.49]);
-        assert_eq!(a.ambient_cube[5], [0.45, 0.47, 0.37]);
+        // The script sets colour channels; the alpha lane keeps what it had.
+        assert_eq!(a.ambient_color, [0.45, 0.45, 0.45, 9.0]);
+        assert_eq!(a.ambient_cube[0], [0.42, 0.44, 0.49, 0.5]);
+        assert_eq!(a.ambient_cube[5], [0.45, 0.47, 0.37, 0.5]);
         assert_eq!(a.scatter.beta_ray, 0.001);
         assert_eq!(a.scatter.beta_mie, 0.01);
         assert_eq!(a.scatter.henyey_greenstein, 0.9);
@@ -453,24 +464,6 @@ mod tests {
         assert!(!a.apply_line("function OnActivate(guid)"));
         assert!(a.apply_line("  Graphics.Atmosphere.SetValue(\"fBloomAmount\", 1.25)"));
         assert_eq!(a.bloom.amount, 1.25);
-    }
-
-    #[test]
-    fn sun_dir_is_unit_and_tracks_time() {
-        let mut a = Atmosphere::default();
-        for &t in &[0.0, 0.25, 0.3, 0.5, 0.75, 1.0] {
-            a.time = t;
-            let d = a.sun_dir();
-            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            assert!((len - 1.0).abs() < 1e-4, "sun_dir not unit at t={t}");
-            assert!(d[1] > 0.0, "sun below horizon at t={t}");
-        }
-        // Noon (0.5) sun higher than mid-afternoon default (0.3).
-        a.time = 0.5;
-        let noon = a.sun_dir()[1];
-        a.time = 0.3;
-        let aft = a.sun_dir()[1];
-        assert!(noon > aft);
     }
 
     #[test]
