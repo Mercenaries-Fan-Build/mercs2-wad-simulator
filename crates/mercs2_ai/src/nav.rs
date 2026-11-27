@@ -641,8 +641,8 @@ impl Follower {
     /// cast when its timer or distance budget is spent. `max_step_override` is `DAT_0198D9D4` (0 in the exe).
     /// Returns whether the cursor was placed (PC flag [`FOLLOW_FOLLOWED`]).
     ///
-    /// On a cursor at the route's last node the exe's evaluate writes no tangent and the caller reads
-    /// uninitialised stack for `+0x300`, `+0x320` and `+0x324`; this keeps the previous `+0x300`.
+    /// On a cursor at the route's last node `FUN_0057DF70` (`0x0057DF70`) writes no tangent, so `+0x300` keeps its
+    /// previous value; `+0x320` and `+0x324` read that field's stack copy, which the exe leaves uninitialised.
     pub fn step(&mut self, route: &mut Route, body: &AgentBody, is_human: bool, dt: f32, max_step_override: f32, rng: &mut Lcg, cast: &mut dyn LookAheadCast) -> bool {
         let front = body.front();
         self.repair_timer -= dt;
