@@ -36,7 +36,7 @@
 
 use super::aabb::Aabb32;
 use super::activation::{collapse_motion_state, final_energy_test, set_time_words};
-use super::broadphase::{finish_deferred, remove_duplicates, Broadphase, FloatAabb};
+use super::broadphase::{finish_deferred, remove_duplicates, Broadphase, BroadphaseHandle, FloatAabb};
 use super::contact::ContactPoint;
 use super::entities::{Entities, OwnerCall};
 use super::entity::{stamp_world_select_flags, RigidBody};
@@ -45,6 +45,7 @@ use super::integrate::integrate_single_object;
 use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
+use super::phantom::CachingShapePhantom;
 use super::shape::{motion_transform, RootShape, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -155,6 +156,12 @@ enum Operation {
     ActivateEntity { entity: usize },
     /// 0x21: the wrapper `0x8DD720`'s.
     DeactivateEntity { entity: usize },
+    /// 0x0D: `FUN_008D7760`'s (`0x8D7781`).
+    AddPhantom { phantom: usize },
+    /// 0x0E: `FUN_008D66D0`'s (`0x8D66F1`).
+    RemovePhantom { phantom: usize },
+    /// 0x11: the AABB set `FUN_008FA060`'s (`0x8FA08A`), with its copy of the box.
+    SetPhantomAabb { phantom: usize, aabb: FloatAabb },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -186,11 +193,19 @@ pub struct HavokWorld {
     pub(crate) inactive: Vec<usize>,
     pub(crate) dirty: Vec<Option<usize>>,
     /// `+0x54`.
-    broadphase: Broadphase<usize>,
+    broadphase: Broadphase<BroadphaseHandle>,
+    /// The phantoms by handle, each with its reference count (`+4`/`+6`).
+    pub(crate) phantoms: Slab<CachingShapePhantom>,
+    /// `+0xE4` the phantoms in the world, in add order (a removal swaps the last one in).
+    world_phantoms: Vec<usize>,
     /// `+0xE0` lastEntityUid.
     last_entity_uid: u32,
     /// `+0x84` criticalOperationsLockCount.
     lock_count: i32,
+    /// `+0x88` criticalOperationsLockCountForPhantoms: 0 from the constructor, −1 around stepBegin's
+    /// action pass (`0x8F74F2` / `0x8F7503`, `world + 0xA0` set), added to `+0x84` by the phantom
+    /// operations' lock test.
+    phantom_lock_count: i32,
     /// `+0x80` pendingOperationsCount.
     pending_count: i32,
     /// `+0x7C`: the queue's operations, its deferred merges and its defer flag (`Q + 0x1C`).
@@ -221,7 +236,7 @@ impl Default for HavokWorld {
 impl HavokWorld {
     /// A world with no entity: the fixed island (`world + 0x20`, its `+0x20` 0xFFFF), no other
     /// island, an unlocked world with an empty queue.
-    pub fn new(world: World, input: CollisionInput, quality_inputs: QualityInputs, filter: GroupFilter, broadphase: Broadphase<usize>) -> HavokWorld {
+    pub fn new(world: World, input: CollisionInput, quality_inputs: QualityInputs, filter: GroupFilter, broadphase: Broadphase<BroadphaseHandle>) -> HavokWorld {
         let mut islands = Slab::default();
         let fixed_island = islands.insert(Island::new());
         HavokWorld {
@@ -234,8 +249,11 @@ impl HavokWorld {
             inactive: Vec::new(),
             dirty: Vec::new(),
             broadphase,
+            phantoms: Slab::default(),
+            world_phantoms: Vec::new(),
             last_entity_uid: UID_BEFORE_THE_FIRST_ADD,
             lock_count: 0,
+            phantom_lock_count: 0,
             pending_count: 0,
             operations: Vec::new(),
             deferred_merges: Vec::new(),
@@ -274,7 +292,7 @@ impl HavokWorld {
     }
 
     /// `+0x54`.
-    pub fn broadphase(&self) -> &Broadphase<usize> {
+    pub fn broadphase(&self) -> &Broadphase<BroadphaseHandle> {
         &self.broadphase
     }
 
@@ -373,6 +391,7 @@ impl HavokWorld {
                 }
             }
             Operation::AddAction { action } => self.actions[*action].references += 1,
+            Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } => self.phantoms[*phantom].references += 1,
             Operation::MergeIslands { a, b } => {
                 self.entities.bodies[*a].references += 1;
                 self.entities.bodies[*b].references += 1;
@@ -466,6 +485,27 @@ impl HavokWorld {
                     }
                     self.release_entity(entity);
                 }
+                // Case 0x0D (`0x8F8ECD`): only a phantom in no world.
+                Operation::AddPhantom { phantom } => {
+                    if !self.phantoms[phantom].in_world {
+                        self.add_phantom(phantom, l);
+                    }
+                    self.release_phantom(phantom);
+                }
+                // Case 0x0E (`0x8F8EEE`): only a phantom in this world.
+                Operation::RemovePhantom { phantom } => {
+                    if self.phantoms[phantom].in_world {
+                        self.remove_phantom(phantom, l);
+                    }
+                    self.release_phantom(phantom);
+                }
+                // Case 0x11 (`0x8F9029`): the AABB set again, for a phantom still in this world.
+                Operation::SetPhantomAabb { phantom, aabb } => {
+                    if self.phantoms[phantom].in_world {
+                        self.set_phantom_aabb(phantom, &aabb, l);
+                    }
+                    self.release_phantom(phantom);
+                }
             }
             if !self.operations.is_empty() {
                 self.execute(l);
@@ -530,7 +570,7 @@ impl HavokWorld {
         let motion = self.entities.bodies[e].motion.clone();
         self.narrowphase.update_aabb(e, &motion);
         let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
-        let pairs = self.broadphase.add(e, &record.unexpanded());
+        let pairs = self.broadphase.add(BroadphaseHandle::Entity(e), &record.unexpanded());
         self.add_pairs(&pairs, l);
         l.entity_added(self, e);
         self.unlock(l);
@@ -588,7 +628,7 @@ impl HavokWorld {
                 any = true;
             }
             let aabb = self.narrowphase.body(e).shape.get_aabb(&motion_transform(&self.entities.bodies[e].motion), half_tol);
-            objects.push((e, FloatAabb { min: aabb.min, max: aabb.max }));
+            objects.push((BroadphaseHandle::Entity(e), FloatAabb { min: aabb.min, max: aabb.max }));
             self.reset_bounding_volume(e);
         }
         if any {
@@ -620,22 +660,63 @@ impl HavokWorld {
 
     // ---- pairs ---------------------------------------------------------------------------------
 
+    /// A collidable's filter info (collidable `+0x1C`): an entity's, or a phantom's `+0x2C`.
+    fn filter_info(&self, h: BroadphaseHandle) -> u32 {
+        match h {
+            BroadphaseHandle::Entity(e) => self.narrowphase.body(e).collision_filter_info,
+            BroadphaseHandle::Phantom(p) => self.phantoms[p].collision_filter_info,
+        }
+    }
+
+    /// A collidable's shape type (its shape's `+0x0C`).
+    fn shape_type(&self, h: BroadphaseHandle) -> u8 {
+        match h {
+            BroadphaseHandle::Entity(e) => self.narrowphase.body(e).shape.shape_type(),
+            BroadphaseHandle::Phantom(p) => self.phantoms[p].shape.shape_type(),
+        }
+    }
+
     /// addPairs `FUN_008CD7A0` in array order: the filter's collidable test (`filter->vtbl[+4]`,
     /// `0x6AF0B0`: `FUN_006AF040` with ECX = collB's filter info and the pushed one collA's), then the
-    /// entity listener ([`Self::pair_added`]).
-    fn add_pairs(&mut self, pairs: &[(usize, usize)], l: &mut dyn EntityListener) {
+    /// dispatcher's listener `[typeA·8 + typeB]` slot `+4` (`0x8CD7DD`..`0x8CD7F6`, the types the handles'
+    /// bytes `+4`): two entities the entity listener ([`Self::pair_added`]); a pair holding a phantom the
+    /// phantom listener `0x8F6950`, which for side A and then side B, each that is a phantom, adds the
+    /// other side's collidable to that phantom (slot 7, [`CachingShapePhantom::add_overlapping_collidable`]).
+    fn add_pairs(&mut self, pairs: &[(BroadphaseHandle, BroadphaseHandle)], l: &mut dyn EntityListener) {
         for &(a, b) in pairs {
-            let (ia, ib) = (self.narrowphase.body(a).collision_filter_info, self.narrowphase.body(b).collision_filter_info);
-            if self.narrowphase.filter.is_collision_enabled(ib, ia) {
-                self.pair_added(a, b, l);
+            if !self.narrowphase.filter.is_collision_enabled(self.filter_info(b), self.filter_info(a)) {
+                continue;
+            }
+            match (a, b) {
+                (BroadphaseHandle::Entity(x), BroadphaseHandle::Entity(y)) => self.pair_added(x, y, l),
+                _ => {
+                    for (this, other) in [(a, b), (b, a)] {
+                        if let BroadphaseHandle::Phantom(p) = this {
+                            let t = self.shape_type(other);
+                            self.phantoms[p].add_overlapping_collidable(other, t);
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// removePairs `FUN_008CD810` in array order, with no filter (`0x8CD822`..`0x8CD83B`).
-    fn remove_pairs(&mut self, pairs: &[(usize, usize)], l: &mut dyn EntityListener) {
+    /// removePairs `FUN_008CD810` in array order, with no filter (`0x8CD822`..`0x8CD83B`), through the
+    /// listener's slot `+8`: two entities the entity listener ([`Self::pair_removed`]); a pair holding a
+    /// phantom `0x8F69B0`, which for side A and then side B, each that is a phantom, removes the other
+    /// side's collidable (slot 9, [`CachingShapePhantom::remove_overlapping_collidable`]).
+    fn remove_pairs(&mut self, pairs: &[(BroadphaseHandle, BroadphaseHandle)], l: &mut dyn EntityListener) {
         for &(a, b) in pairs {
-            self.pair_removed(a, b, l);
+            match (a, b) {
+                (BroadphaseHandle::Entity(x), BroadphaseHandle::Entity(y)) => self.pair_removed(x, y, l),
+                _ => {
+                    for (this, other) in [(a, b), (b, a)] {
+                        if let BroadphaseHandle::Phantom(p) = this {
+                            self.phantoms[p].remove_overlapping_collidable(other);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1265,7 +1346,7 @@ impl HavokWorld {
         if let Some(record) = &mut self.narrowphase.body_mut(e).entity_aabb {
             record.invalidate();
         }
-        let pairs = self.broadphase.remove(e);
+        let pairs = self.broadphase.remove(BroadphaseHandle::Entity(e));
         if !pairs.is_empty() {
             self.remove_pairs(&pairs, l);
         }
@@ -1312,6 +1393,127 @@ impl HavokWorld {
         }
     }
 
+    // ---- phantoms -----------------------------------------------------------------------------
+
+    /// A phantom outside the world, with the maker's reference; its handle.
+    pub fn create_phantom(&mut self, phantom: CachingShapePhantom) -> usize {
+        self.phantoms.insert(phantom)
+    }
+
+    /// The phantom of handle `p`.
+    pub fn phantom(&self, p: usize) -> &CachingShapePhantom {
+        &self.phantoms[p]
+    }
+
+    /// `+0xE4`: the phantoms in the world, in array order.
+    pub fn world_phantoms(&self) -> &[usize] {
+        &self.world_phantoms
+    }
+
+    /// removeReference (`0x8DC750`): the phantom's count drops, and at 0 it is deleted. A phantom
+    /// still in the world cannot reach 0 (the world holds a reference).
+    pub fn release_phantom(&mut self, p: usize) {
+        let ph = &mut self.phantoms[p];
+        ph.references = ph.references.checked_sub(1).unwrap_or_else(|| panic!("0x8DC750: phantom {p} released with no reference"));
+        if ph.references == 0 {
+            if ph.in_world {
+                panic!("0x8DC750: phantom {p} deleted while in the world");
+            }
+            self.phantoms.remove(p);
+        }
+    }
+
+    /// The phantom operations' lock test (`[world + 0x84] + [world + 0x88] != 0`, `0x8D7766`..`0x8D7774`,
+    /// `0x8D66D6`..`0x8D66E4`, `0x8FA079`).
+    fn phantoms_locked(&self) -> bool {
+        self.lock_count + self.phantom_lock_count != 0
+    }
+
+    /// addPhantom `FUN_008D7760(world; phantom)`. Locked, it is queued (operation 0x0D) and answers
+    /// false. Else, under the lock: the phantom's world (its collidable's motion is already its motion
+    /// state), the world's reference (`FUN_008DC740`), the push onto `+0xE4`; `FUN_006AF880`: the
+    /// phantom's calcAabb (slot 6) and the broadphase's float add (`+0x10`, [`Broadphase::add_f32`]) of
+    /// its handle, then addPairs when it reported any; the phantom-added listeners (`FUN_008EA200` of
+    /// the world, `FUN_008F9CC0` of the phantom), which are empty; the unlock.
+    pub fn add_phantom(&mut self, p: usize, l: &mut dyn EntityListener) -> bool {
+        if self.phantoms_locked() {
+            self.queue(Operation::AddPhantom { phantom: p });
+            return false;
+        }
+        if self.phantoms[p].in_world {
+            panic!("FUN_008D7760: phantom {p} is already in the world");
+        }
+        self.lock_count += 1;
+        let ph = &mut self.phantoms[p];
+        ph.in_world = true;
+        ph.references += 1;
+        self.world_phantoms.push(p);
+        let aabb = self.phantoms[p].calc_aabb(self.narrowphase.input.tolerance);
+        let pairs = self.broadphase.add_f32(BroadphaseHandle::Phantom(p), &aabb);
+        if !pairs.is_empty() {
+            self.add_pairs(&pairs, l);
+        }
+        self.unlock(l);
+        true
+    }
+
+    /// removePhantom `FUN_008D66D0(world; phantom)`. Locked, it is queued (operation 0x0E) and answers
+    /// false. Else, under the lock: the phantom-removed listeners (`FUN_008EA2B0`, `FUN_008F9C80`),
+    /// empty; `FUN_006AFC40`: the broadphase's removal (`+0x1C`) and removePairs of its pairs, which
+    /// empties the phantom's cached agents; the phantom leaves `+0xE4` by swap-with-last
+    /// (`0x8D673B`..`0x8D6768`; a phantom not found is a hard error where the exe writes index −1);
+    /// its world cleared; the world's reference dropped; the unlock.
+    pub fn remove_phantom(&mut self, p: usize, l: &mut dyn EntityListener) -> bool {
+        if self.phantoms_locked() {
+            self.queue(Operation::RemovePhantom { phantom: p });
+            return false;
+        }
+        if !self.phantoms[p].in_world {
+            panic!("FUN_008D66D0: phantom {p} is not in the world");
+        }
+        self.lock_count += 1;
+        let pairs = self.broadphase.remove(BroadphaseHandle::Phantom(p));
+        if !pairs.is_empty() {
+            self.remove_pairs(&pairs, l);
+        }
+        let i = self.world_phantoms.iter().position(|&q| q == p).unwrap_or_else(|| panic!("FUN_008D66D0 0x8D674F: phantom {p} is not in the world's phantom array; the exe writes its index -1"));
+        self.world_phantoms.swap_remove(i);
+        self.phantoms[p].in_world = false;
+        self.release_phantom(p);
+        self.unlock(l);
+        true
+    }
+
+    /// setPosition `0x8E7860(position, extraTolerance)` of phantom `p`: the translation, and in the
+    /// world the AABB set of the box it answers ([`Self::set_phantom_aabb`]).
+    pub fn set_phantom_position(&mut self, p: usize, position: Vec4, extra_tolerance: f32, l: &mut dyn EntityListener) {
+        let tol = self.narrowphase.input.tolerance;
+        if let Some(aabb) = self.phantoms[p].set_position(position, tol, extra_tolerance) {
+            self.set_phantom_aabb(p, &aabb, l);
+        }
+    }
+
+    /// The AABB set `FUN_008FA060(phantom; aabb)` (its body behind the SecuROM split at `0x8FA073` is
+    /// `0x8FA079`..`0x8FA2E1`). Locked, it is queued (operation 0x11, with a copy of the box). Else,
+    /// under the lock (and the broadphase's critical section `0x907C90` / `0x907CA0`): the broadphase's
+    /// float update of the one phantom (`+0x28`, [`Broadphase::update_f32`]); when it reports a new or a
+    /// deleted pair, removeDuplicates `FUN_008CD850`, removePairs, addPairs, and the phantom's overlap
+    /// listeners `FUN_008F9C00` (empty); the unlock.
+    pub fn set_phantom_aabb(&mut self, p: usize, aabb: &FloatAabb, l: &mut dyn EntityListener) {
+        if self.phantoms_locked() {
+            self.queue(Operation::SetPhantomAabb { phantom: p, aabb: *aabb });
+            return;
+        }
+        self.lock_count += 1;
+        let (mut new, mut del) = self.broadphase.update_f32(&[(BroadphaseHandle::Phantom(p), *aabb)]);
+        if !new.is_empty() || !del.is_empty() {
+            remove_duplicates(&mut new, &mut del);
+            self.remove_pairs(&del, l);
+            self.add_pairs(&new, l);
+        }
+        self.unlock(l);
+    }
+
     // ---- the step ------------------------------------------------------------------------------
 
     /// stepBegin `FUN_008F72C0(dt)` up to its actions: the deferral flag (simulation `+0x68`,
@@ -1351,6 +1553,9 @@ impl HavokWorld {
     /// application of an action by its handle. Then the deactivation frame flags
     /// (`0x8F753E`–`0x8F758B`) and the active array's size for the finish (simulation `+0xF4`).
     pub fn apply_actions(&mut self, step: &Step, apply: &mut dyn FnMut(&mut HavokWorld, usize, &Step)) {
+        // 0x8F74E9..0x8F7503: with processActionsInSingleThread set the phantom lock count is lowered
+        // around the pass, so a phantom operation an action makes is not queued.
+        self.phantom_lock_count -= 1;
         let mut i = 0;
         while i < self.active.len() {
             let island = self.active[i];
@@ -1362,6 +1567,7 @@ impl HavokWorld {
             }
             i += 1;
         }
+        self.phantom_lock_count += 1;
         self.world.advance_deactivation_flags();
         self.active_at_step_begin = self.active.len();
     }
@@ -1410,14 +1616,14 @@ impl HavokWorld {
             self.request_deactivation(island);
         }
         let entities = self.islands[island].entities.clone();
-        let mut objects: Vec<(usize, Aabb32)> = Vec::with_capacity(entities.len());
+        let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
         for &e in &entities {
             if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
                 let motion = self.entities.bodies[e].motion.clone();
                 self.narrowphase.update_aabb(e, &motion);
             }
             let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
-            objects.push((e, record.expanded()));
+            objects.push((BroadphaseHandle::Entity(e), record.expanded()));
         }
         let (mut new, mut del) = self.broadphase.update(&objects);
         remove_duplicates(&mut new, &mut del);
