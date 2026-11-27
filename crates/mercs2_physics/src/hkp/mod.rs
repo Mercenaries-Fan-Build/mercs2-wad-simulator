@@ -34,9 +34,10 @@
 //! | [`manifold`] | the convex-vs-triangle manifold: refresh `FUN_00916360`, add `FUN_00918580`, reduction `FUN_00917A40`, match, removes |
 //! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310` |
 //! | [`aabb`] | the post-integrate AABB update `FUN_008EF520` with the swept transforms `FUN_008CFDA0`: the entity's bounding-volume record and the child records |
-//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
+//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`, the float add `0x92FD00` and update `0x9317A0`; the typed broadphase handle; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
+//! | [`phantom`] | `hkpCachingShapePhantom` (vtable `0xB5988C`): its constructor `0x8E7D60`, calcAabb `0x8E78F0`, setPosition `0x8E7860` and the overlap add / remove / test `0x8E7BD0` / `0x8E7AA0` / `0x8E7A50` with its cached agents' agent2 types |
 //! | [`sort`] | the Hoare quicksort the exe has several times (`FUN_008F21A0`, `FUN_00928B00`, `FUN_009369E0`, `FUN_008F8360`, `FUN_0092F040`, `0x93FBF0`) |
-//! | [`dispatch`] | the collision dispatcher's discrete agent3 table (`+0xEB0`) and agent3 records, as captured |
+//! | [`dispatch`] | the collision dispatcher's discrete agent3 table (`+0xEB0`) and agent3 records, and its agent2 table (`+0x1A0`) and records (`+0x9A0`), as captured |
 //! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290` |
 //! | [`body`] | the bodies a model's `PHY2` records give: `FUN_0041B0D0` and CreatePhysics' mass step, with the shape tree, the filter infos, the cinfo `FUN_00418320` and the ctor `FUN_008D5570` |
 //! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
@@ -82,6 +83,7 @@ mod n9_islands_gate;
 pub mod narrowphase;
 #[cfg(test)]
 mod narrowphase_scenes;
+pub mod phantom;
 pub mod raycast;
 #[cfg(test)]
 mod raycast_gate_n11;
