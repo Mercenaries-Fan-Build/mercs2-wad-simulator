@@ -1,0 +1,23 @@
+# Static HeightMap (R32F) and ClipMap (A4R4G4B4), 256 x 256, as the running exe holds them (FUN_004834D0), read from the
+# memory captures NG, WI, MM, CL and MN. The five captures hold the same two images byte for byte; the rows are one set.
+# a/s/b: f32 bits of [0xD6AF10] (sum of the 20 wave amplitudes), S and B of the texel formula.
+# hm_sha256 / cm_sha256: SHA-256 of the 262144 / 131072 image bytes. hm / cm: sampled texels (column, row, bits / value).
+map a 3f4d5cf9 s 3e2de660 b c309a0c7
+hm_sha256 cd02d5df9189698d76f06979efbe8543a0ce61ed817975d982e33836a02ec35d
+cm_sha256 72bb28b13cdbe8d0f09aa42777763f709bfd3d63c3ec497979c8c6bb21bd437a
+hm 11 5 41f325e8
+cm 11 5 0fff
+hm 48 96 c1ebe3e2
+cm 48 96 0fff
+hm 85 187 c1ebe3e2
+cm 85 187 0fff
+hm 122 22 c1fee8ff
+cm 122 22 0ff0
+hm 159 113 c1fee8ff
+cm 159 113 0ff0
+hm 196 204 c1ebe3cc
+cm 196 204 0fff
+hm 233 39 c1fee8ff
+cm 233 39 0ff0
+hm 14 130 c1fee8ff
+cm 14 130 0ff0
