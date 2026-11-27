@@ -43,7 +43,7 @@
 //! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
 //! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, `hkpTriangleShape` `0x8ABD80` and the convex leaves and wrappers; castRayWithCollector (vtable `+0x10`) of the same shapes; the world caster `0x6B2890` / `0x6B26D0` with the layer-mask filter and the closest-hit collector `0x8BF450`; the game's clip `0x414090`; the followed-object cast `0x41C960` and the body box cast `0x41CCF0` |
-//! | [`character`] | the on-foot character controller (`CharacterController`), moved from the crate root |
+//! | [`character`] | the game's `hkpCharacterProxy` (`CharacterController`) and the human physics actor (`HumanPhysicsActor`, `FUN_004255C0`) |
 //! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
 //!
 //! One step of the world is [`havok_world::HavokWorld::step`]: stepBegin with the dirty-island
