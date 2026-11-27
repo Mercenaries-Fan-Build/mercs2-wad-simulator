@@ -250,7 +250,7 @@ fn main() {
             .shapes
             .iter()
             .filter_map(|sh| match sh {
-                Shape::Mesh(m) if !m.indices.is_empty() => Some(m.clone()),
+                Shape::Mesh(m) if !m.is_empty() => Some(m.clone()),
                 _ => None,
             })
             .collect();
@@ -260,10 +260,8 @@ fn main() {
         let soup: Vec<(Vec<[u32; 3]>, Vec<[f32; 3]>)> = meshes
             .iter()
             .map(|m| {
-                (
-                    m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect(),
-                    m.vertices.clone(),
-                )
+                let (verts, tris) = m.soup();
+                (tris, verts)
             })
             .collect();
         let authored = build_phy2_multi("floor", &soup).expect("build_phy2_multi");
