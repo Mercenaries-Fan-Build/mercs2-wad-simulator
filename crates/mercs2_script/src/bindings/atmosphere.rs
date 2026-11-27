@@ -11,7 +11,7 @@
 
 use mercs2_luac::rt::{Lua, Result as LuaResult};
 
-use crate::SharedHost;
+use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -62,9 +62,11 @@ pub const REQUIRED: &[Required] = &[
 ];
 
 /// Sky / atmosphere / tone / bloom-value setters — presentation only. The fixed-function renderer
-/// carries a single fixed light + fog and does not honor these runtime sky/tone tweaks, so the whole
-/// setter/enable/change surface is a faithful no-op, and the uncalled getters (region settings, color/
-/// int values) return nil.
+/// carries a single fixed light + fog and does not honor these runtime sky/tone tweaks, so the
+/// setter/change surface is a faithful no-op, and the uncalled getters (region settings, color/
+/// int values) return nil. `ChangeLineRegionSetting` and `EnableImmediatelyChangeMode` drive the
+/// host's atmosphere regions (`EngineHost::atmosphere_change_region_setting` /
+/// `atmosphere_set_immediate`).
 ///
 /// Two getters ARE read by the game and are backed with faithful neutral defaults:
 /// - `IsInterpolating` gates `bSafeToBegin = not Atmosphere.IsInterpolating()` → `false` (no transition
@@ -141,11 +143,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     aset!("SetHaze", "haze");
     aset!("SetRainSpeed", "rain_speed");
     aset!("SetRainDensity", "rain_density");
-    // SetSky takes a sky-preset NAME (e.g. "afternoon", "Maracaibo"), not a scalar — store the string.
+    // SetSky is the shared `return 0` no-op in every retail build (pc-v10-drmfree `0x006D5640`,
+    // x360-retail `0x828280B0`, PS3 `0x0051a358`): its name argument selects nothing.
+    b.stub("SetSky", lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(()))?)?;
+    // A region's named setting (x360 `0x82318988`): the region is a handle, the name is hashed.
     let h = host.clone();
-    b.real("SetSky", lua.create_function(move |_, name: String| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_sky(&name); }
-        Ok(())
+    b.real("ChangeLineRegionSetting", lua.create_function(move |_, (region, name): (Guid, String)| {
+        h.borrow_mut()
+            .atmosphere_change_region_setting(region.raw(), mercs2_formats::hash::pandemic_hash_m2(&name))
+            .map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
+    // Immediate-change mode (PC `0x005B1100`): a missing or non-boolean argument writes false.
+    let h = host.clone();
+    b.real("EnableImmediatelyChangeMode", lua.create_function(move |_, on: mercs2_luac::rt::Value| {
+        let on = matches!(on, mercs2_luac::rt::Value::Boolean(true));
+        h.borrow_mut().atmosphere_set_immediate(on).map_err(mercs2_luac::rt::Error::RuntimeError)
     })?)?;
     // typed color setters → color store
     let h = host.clone();
@@ -159,16 +171,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
 
-    // No sky transition is ever in flight — the game proceeds (`not IsInterpolating()`).
+    // Always `false`, so the game proceeds (`not IsInterpolating()`): this binding does not read the
+    // host's atmosphere-region blend, which retail's returns (manager `+0x18`).
     b.real("IsInterpolating", lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(false))?)?;
 
-    // UNBACKED residue: preset/region/interpolation engine (Change/*LineRegion*/Restore/
-    // GetCurrentSetting/EnableImmediatelyChangeMode/SetAtmosphere) + multi-face ambient cube + wind/
+    // UNBACKED residue: the rest of the preset/region/interpolation engine (Change/GetLineRegion*/
+    // Restore/GetCurrentSetting/SetAtmosphere) + multi-face ambient cube + wind/
     // particle-rate emitters — need the sky-transition + particle subsystems. Honest no-ops.
     super::record_all(&mut b, lua, host, "Atmosphere", &[
         "SetAmbientCube", "SetAtmosphere", "SetWindDirection", "SetParticlesPerSecond", "Change",
-        "ChangeLineRegionSetting", "GetLineRegionSetting", "GetLineRegion", "Restore",
-        "GetCurrentSetting", "EnableImmediatelyChangeMode",
+        "GetLineRegionSetting", "GetLineRegion", "Restore", "GetCurrentSetting",
     ])?;
 
     let installed = b.install_global(GLOBAL)?;
