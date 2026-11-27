@@ -68,7 +68,7 @@ mod tests {
         let start = Path::new(env!("CARGO_MANIFEST_DIR"));
         let wad = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
         let mut assets = mercs2_engine::asset::AssetSource::discover(&wad.to_string_lossy(), &[]).unwrap_or_else(|e| panic!("{e}"));
-        let we = assets.resolve(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).expect("worldentity");
+        let we = assets.resolve(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap_or_else(|e| panic!("{e}")).expect("worldentity");
         let lists = unit_lists(&WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"));
         let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start)
             .unwrap_or_else(|e| panic!("{e}"))
