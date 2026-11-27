@@ -295,19 +295,31 @@ pub fn pump_player_callbacks(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
         let Some((f, ctx)) = entry else { continue };
         let mut args: Vec<Value> = ctx;
         for a in fire.args {
-            args.push(match a {
-                // A handle handed BACK to a script callback must be lightuserdata too, or the
-                // callback's own `type(u) == "userdata"` gate fails on it.
-                mercs2_player::CallbackArg::Guid(g) => Guid(g).into_lua(lua)?,
-                mercs2_player::CallbackArg::Number(n) => Value::Number(n as f32),
-                mercs2_player::CallbackArg::Bool(b) => Value::Boolean(b),
-                mercs2_player::CallbackArg::Text(s) => Value::String(lua.create_string(&s)?),
-                mercs2_player::CallbackArg::Nil => Value::Nil,
-            });
+            args.push(callback_arg(lua, a)?);
         }
         f.call_attr::<()>(MultiValue::from_vec(args), "Player.Callback")?;
     }
     Ok(())
+}
+
+/// One queued callback argument as the Lua value the engine pushes for it.
+fn callback_arg(lua: &Lua, a: mercs2_player::CallbackArg) -> LuaResult<Value> {
+    Ok(match a {
+        // A handle handed BACK to a script callback must be lightuserdata too, or the
+        // callback's own `type(u) == "userdata"` gate fails on it.
+        mercs2_player::CallbackArg::Guid(g) => Guid(g).into_lua(lua)?,
+        mercs2_player::CallbackArg::Number(n) => Value::Number(n as f32),
+        mercs2_player::CallbackArg::Bool(b) => Value::Boolean(b),
+        mercs2_player::CallbackArg::Text(s) => Value::String(lua.create_string(&s)?),
+        mercs2_player::CallbackArg::Nil => Value::Nil,
+        mercs2_player::CallbackArg::Table(fields) => {
+            let t = lua.create_table()?;
+            for (k, v) in fields {
+                t.set(k, callback_arg(lua, v)?)?;
+            }
+            Value::Table(t)
+        }
+    })
 }
 
 // ===========================================================================================
