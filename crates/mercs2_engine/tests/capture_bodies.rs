@@ -204,3 +204,113 @@ fn the_clean_load_holds_the_captures_fixed_bodies() {
     assert!(missing.is_empty(), "{} capture bodies the port does not hold:\n{}", missing.len(), missing.join("\n"));
     assert_eq!(capture.values().sum::<usize>(), 12);
 }
+
+// ---- the two collision worlds of the running port, side by side ----
+//
+// The running game keeps two: the Havok world (`GameRuntime::havok`, which the streamer's `HavokOp`s fill
+// and the world ray cast `0x4157C0` walks) and the triangle soup (`GameRuntime::gameplay.physics()`, a
+// `StaticCollision` the streamer's `CollisionOp`s fill and today's `PhysicsQuery::raycast` reads). A
+// consumer moved from the soup to the world ray cast gains what only the Havok world holds and loses what
+// only the soup holds. The census below is that difference at a capture's viewer, by placed entity.
+//
+// The headless run makes no character and seats no rider: no phantom is in the Havok world, and no boat
+// (a placed boat stands dormant, its body out of the world until a rider wakes it, `HavokGame::sync_boats`).
+
+/// What one placed entity gives the two worlds.
+#[derive(Default)]
+struct Held {
+    /// The owner kind of its links and the layer (`collisionFilterInfo & 31`) of each of its bodies in
+    /// the Havok world's broadphase.
+    havok: Option<(i32, Vec<u32>)>,
+    /// The triangles of its soup unit.
+    soup: Option<usize>,
+}
+
+/// The census at capture `name`'s viewer: each placed entity's category, and the Havok bodies' layers.
+fn census(name: &str) -> (BTreeMap<&'static str, usize>, BTreeMap<u32, usize>) {
+    use mercs2_engine::game_world::CollisionOp;
+    use mercs2_engine::spawn::Archetype;
+    use mercs2_engine::physics::hkp::broadphase::BroadphaseHandle;
+    let CaptureRun { mut world, ops, .. } = run(name);
+    let audio = Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default()));
+    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())));
+    rt.apply_havok_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
+    rt.havok_game.flush(&mut rt.havok);
+    assert!(rt.havok_game.queued().is_empty(), "{name}: bodies left in the add queue after the flush");
+    world.collision_headless().unwrap_or_else(|e| panic!("{name}: {e}"));
+    let mut held: BTreeMap<u32, Held> = BTreeMap::new();
+    for op in world.take_collision_ops() {
+        match op {
+            CollisionOp::Insert(unit, tris) => {
+                let key = u32::try_from(unit).unwrap_or_else(|_| panic!("{name}: soup unit 0x{unit:X} is not an entity key"));
+                rt.gameplay.physics_mut().insert_unit(unit, &tris);
+                let h = held.entry(key).or_default();
+                assert!(h.soup.is_none(), "{name}: 0x{key:08X} inserted into the soup twice");
+                h.soup = Some(tris.len());
+            }
+            CollisionOp::Remove(unit) => panic!("{name}: the headless census removed soup unit 0x{unit:X}"),
+        }
+    }
+    let mut layers: BTreeMap<u32, usize> = BTreeMap::new();
+    for node in rt.havok.broadphase().nodes().iter().skip(1) {
+        let Some(h) = node.handle else { continue };
+        assert!(matches!(h, BroadphaseHandle::Entity(_)), "{name}: {h:?} is in the Havok world of a run without characters");
+        let link = rt.havok_game.links.get_handle(h).unwrap_or_else(|| panic!("{name}: {h:?} has no game link"));
+        let layer = rt.havok.collidable(h).filter_info & 31;
+        *layers.entry(layer).or_default() += 1;
+        let entry = held.entry(link.owner.guid).or_default().havok.get_or_insert((link.owner.type_id, Vec::new()));
+        assert_eq!(entry.0, link.owner.type_id, "{name}: 0x{:08X}'s bodies have two owner kinds", link.owner.guid);
+        entry.1.push(layer);
+    }
+    let mut categories: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (&key, h) in &held {
+        let o = world.placed(key).unwrap_or_else(|| panic!("{name}: 0x{key:08X} is held but not a placed entity"));
+        let terrain = h.havok.as_ref().is_some_and(|(kind, _)| *kind == mercs2_engine::havok::TERRAIN_TYPE);
+        let category = match (&h.havok, h.soup, o.archetype) {
+            (Some(_), None, _) if terrain => "terrain cells: Havok only (the soup's ground is the heightfield)",
+            (Some(_), Some(n), _) if !terrain && n > 0 => "Havok bodies and soup triangles",
+            (Some(_), Some(0), _) if !terrain => "Havok bodies and a soup unit without triangles",
+            (Some(_), None, _) if !terrain => "Havok bodies only (no complete authored collider for the soup)",
+            (None, Some(n), Archetype::Vehicle(_)) if n > 0 => "soup only: a dormant placed vehicle",
+            (None, Some(n), Archetype::Character) if n > 0 => "soup only: a placed character",
+            (None, Some(n), Archetype::Prop) if n > 0 => "soup only: a prop (refused by the interim check or no Havok owner)",
+            (None, Some(0), _) => "a soup unit without triangles only",
+            (havok, soup, archetype) => panic!("{name}: 0x{key:08X} ({archetype:?}) holds Havok {havok:?} and soup {soup:?}"),
+        };
+        *categories.entry(category).or_default() += 1;
+    }
+    for (c, n) in &categories {
+        println!("{name}: {n} {c}");
+    }
+    println!("{name}: Havok bodies by layer {layers:?}; interim refusals {}", world.stats().havok_interim);
+    (categories, layers)
+}
+
+/// The new game's opening area: 69 entities in both worlds, the 14 terrain owners' cells only in the
+/// Havok world, and the opening boat (dormant, no rider in a headless run) only in the soup. The Havok
+/// world's 83 bodies by layer are the capture's broadphase census (layers 0: 35, 1: 14, 3: 31, 13: 4; the
+/// notes page `n12_world_raycast/README.md` §8) less the boat owner's (vtable `0xBA9200`) one body, on
+/// layer 0 in the capture (broadphase node 86).
+#[test]
+fn the_new_game_census_of_the_havok_world_and_the_soup() {
+    let (categories, layers) = census("new_game");
+    let want: BTreeMap<&str, usize> = [
+        ("Havok bodies and soup triangles", 69),
+        ("soup only: a dormant placed vehicle", 1),
+        ("terrain cells: Havok only (the soup's ground is the heightfield)", 14),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(categories, want);
+    assert_eq!(layers, [(0, 34), (1, 14), (3, 31), (13, 4)].into_iter().collect());
+}
+
+/// The clean load at the PMC headquarters: 54 entities in both worlds and 5 terrain owners only in the
+/// Havok world; 61 Havok bodies.
+#[test]
+fn the_clean_load_census_of_the_havok_world_and_the_soup() {
+    let (categories, layers) = census("clean_load");
+    let want: BTreeMap<&str, usize> = [("Havok bodies and soup triangles", 54), ("terrain cells: Havok only (the soup's ground is the heightfield)", 5)].into_iter().collect();
+    assert_eq!(categories, want);
+    assert_eq!(layers, [(0, 1), (1, 5), (3, 31), (18, 24)].into_iter().collect());
+}
