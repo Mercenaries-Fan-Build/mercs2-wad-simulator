@@ -179,7 +179,14 @@ function (Havok's own prefix for its physics classes):
   `FUN_00934CF0`), the removal `FUN_00932D00` with the last-node move and the re-query `FUN_00930540`,
   each emitting its pairs in the exe's order; removeDuplicates `FUN_008CD850` (both branches) and the
   deferral finish's order `FUN_008F7220` / `FUN_008F8360` (`sort_deferred_pairs`, `finish_deferred`).
-  Markers are a hard error. `hkp::sort` is the one Hoare quicksort behind the exe's six.
+  The float add `0x92FD00` (`add_f32`) and the float update `0x9317A0` (`update_f32`), gated by the exe run
+  on the clean-load and mid-mission broadphases. The world's handles are `BroadphaseHandle` (entity or
+  phantom). Markers are a hard error. `hkp::sort` is the one Hoare quicksort behind the exe's six.
+* `hkp::phantom` — `hkpCachingShapePhantom` (vtable `0xB5988C`): constructor `0x8E7D60` (with the
+  matrix → quaternion `0x88D4F0` in `hkp::motion`), calcAabb, setPosition, and the overlap add / remove
+  whose cached agents are named by the dispatcher's agent2 table (`hkp::dispatch`). `HavokWorld` holds the
+  phantoms: addPhantom `0x8D7760`, removePhantom `0x8D66D0`, the AABB set `0x8FA060`, the pending
+  operations 0x0D / 0x0E / 0x11, and the typed pair dispatch of addPairs / removePairs.
 * `hkp::buoyancy` — the game's buoyancy action (vtable `0xBAA4EC`, one per link body of an owner
   whose class attaches it): the constructor `0x457740`, init `0x457800` (the box that has the body's
   inertia, cut into 8 octants; the `Buoyancy` component's five floats; the counter starting at the
