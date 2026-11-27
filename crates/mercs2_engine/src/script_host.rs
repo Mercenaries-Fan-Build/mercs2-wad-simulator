@@ -3773,7 +3773,6 @@ mod tests {
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
             let data = crate::game_world::load_streaming_world_data(
                 &path,
-                mercs2_core::streaming::StreamingConfig::default(),
                 templates,
                 &crate::render::LoadProgress::new(8),
             )
