@@ -8,11 +8,16 @@
 //! - `a1a_blend_constructed.tsv`: Blend Update `0x7386A0`, fades `0x738360` / `0x7383C0`, remove `0x7387A0`.
 //! - `a1a_blend_mid_mission.tsv`: the same functions run forward from the LooseMovementNodes blend of each
 //!   live civilian of `20261021_chris-jacobs-mid-mission.dmp`.
+//! - `a1a_blend_evaluate_constructed.tsv`: Blend Evaluate `0x736EC0` (`a1a_pose_emu.py`, x87 precision 53).
+//! - `a1a_globalsrt_constructed.tsv`: GlobalSRT Fixup Evaluate `0x744120`, the CRT sin / cos run from the
+//!   capture's MSVCR80.
+//! - `a1a_add_track_constructed.tsv`: `0x738500` and `0x7385A0`.
 
 use mercs2_anim::graph::{
-    draw_playback_rate, Blend, ClipEvent, ClipEventQueue, Sampler, SamplerClip, Track,
+    draw_playback_rate, Blend, BonePose, ClipEvent, ClipEventQueue, GlobalSrt, PoseRef, Sampler, SamplerClip, Track,
 };
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A table's rows (`#` lines and the header skipped), each by column name.
 fn table(name: &str) -> Vec<HashMap<String, String>> {
@@ -226,6 +231,253 @@ fn the_binding_rate_draws_only_for_a_positive_ordered_range() {
     assert_eq!(binding_rate(0x4004_B452, 0x28DB_44D8, 0.0, 0.5), 1.0);
     assert_eq!(binding_rate(0x4004_B452, 0x28DB_44D8, 1.2, 1.0), 1.0);
     assert_eq!(binding_rate(0x4004_B452, 0x28DB_44D8, 0.9, 1.0), draw_playback_rate(0x4004_B452, 0x28DB_44D8, 0.9, 1.0));
+}
+
+fn pose_of(vals: &HashMap<String, String>) -> BonePose {
+    let w: Vec<f32> = (0..12).map(|i| f(&vals[&format!("v{i}")])).collect();
+    BonePose { translation: [w[0], w[1], w[2], w[3]], rotation: [w[4], w[5], w[6], w[7]], scale: [w[8], w[9], w[10], w[11]] }
+}
+
+fn bits_of(b: &BonePose) -> Vec<u32> {
+    b.translation.iter().chain(&b.rotation).chain(&b.scale).map(|x| x.to_bits()).collect()
+}
+
+/// `a1a_blend_evaluate_constructed.tsv`: Blend Evaluate `0x736EC0` on constructed tracks and poses.
+#[test]
+fn the_blend_evaluate_equals_the_exe() {
+    struct Case {
+        count: usize,
+        single: u8,
+        reference: Vec<BonePose>,
+        // (weight, eased, flags, has mask)
+        tracks: Vec<(f32, f32, u8, bool)>,
+        masks: HashMap<usize, Vec<f32>>,
+        sources: HashMap<usize, Vec<BonePose>>,
+        out: Vec<BonePose>,
+        ret: String,
+    }
+    let mut cases: Vec<(String, Case)> = Vec::new();
+    for r in table("a1a_blend_evaluate_constructed.tsv") {
+        let name = r["case"].clone();
+        if cases.last().map(|c| &c.0) != Some(&name) {
+            cases.push((
+                name.clone(),
+                Case {
+                    count: 0,
+                    single: 0xFF,
+                    reference: Vec::new(),
+                    tracks: Vec::new(),
+                    masks: HashMap::new(),
+                    sources: HashMap::new(),
+                    out: Vec::new(),
+                    ret: String::new(),
+                },
+            ));
+        }
+        let c = &mut cases.last_mut().unwrap().1;
+        let track: usize = r["track"].parse().unwrap_or(usize::MAX);
+        let bone: usize = r["bone"].parse().unwrap_or(usize::MAX);
+        match r["kind"].as_str() {
+            "blend" => {
+                c.count = hex(&r["v1"]) as usize;
+                c.single = u8::from_str_radix(&r["v2"], 16).unwrap();
+            }
+            "ref" => c.reference.push(pose_of(&r)),
+            "trk" => c.tracks.push((f(&r["v0"]), f(&r["v1"]), u8::from_str_radix(&r["v2"], 16).unwrap(), hex(&r["v3"]) == 1)),
+            "msk" => {
+                let m = c.masks.entry(track).or_default();
+                assert_eq!(m.len(), bone);
+                m.push(f(&r["v0"]));
+            }
+            "src" => {
+                let s = c.sources.entry(track).or_default();
+                assert_eq!(s.len(), bone);
+                s.push(pose_of(&r));
+            }
+            "out" => c.out.push(pose_of(&r)),
+            "ret" => c.ret = r["v0"].clone(),
+            k => panic!("{name}: kind {k}"),
+        }
+    }
+    assert_eq!(cases.len(), 17);
+    let mut compared_bones = 0;
+    for (name, c) in &cases {
+        let slots: Vec<Track> = c
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, &(w, e, flags, has_mask))| Track {
+                source: Some(i as u32 + 1),
+                progress: 1.0,
+                rate: 0.0,
+                eased: e,
+                weight: w,
+                mask: if has_mask { Some(c.masks[&i].clone()) } else { None },
+                flags,
+                owner: 0,
+            })
+            .collect();
+        let single = if c.single == 0xFF { None } else { Some(c.single as usize) };
+        let blend = Blend::from_state(slots, (0..c.count).collect(), single, 0).unwrap();
+        let pools: Vec<PoseRef> = (0..c.tracks.len()).map(|i| Rc::new(c.sources[&i].clone())).collect();
+        let mut asked = Vec::new();
+        let got = blend
+            .evaluate(&c.reference, |id| {
+                asked.push(id as usize - 1);
+                Ok(pools[id as usize - 1].clone())
+            })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got.len(), c.out.len(), "{name}: bones");
+        for (j, (g, w)) in got.iter().zip(&c.out).enumerate() {
+            assert_eq!(bits_of(g), bits_of(w), "{name}: bone {j}");
+        }
+        compared_bones += got.len();
+        // The returned pointer is a source's pose (a single weighted track) or a new buffer.
+        match c.ret.as_str() {
+            "-" => assert!(pools.iter().all(|p| !Rc::ptr_eq(p, &got)), "{name}: a new pose was expected"),
+            i => assert!(Rc::ptr_eq(&pools[i.parse::<usize>().unwrap()], &got), "{name}: source {i}'s pose was expected"),
+        }
+        // A source is asked for only when its track carries weight; a weightless track's is never evaluated.
+        for &i in &asked {
+            let (w, e, _, _) = c.tracks[i];
+            assert!(w * e > mercs2_anim::graph::WEIGHT_EPSILON || single.is_some(), "{name}: weightless track {i}'s source was asked for");
+        }
+    }
+    assert_eq!(compared_bones, 99, "bones compared");
+}
+
+/// `a1a_globalsrt_constructed.tsv`: GlobalSRT Fixup Evaluate `0x744120`, the CRT sine and cosine run from MSVCR80.
+#[test]
+fn the_global_srt_equals_the_exe() {
+    let mut cases: Vec<(String, Vec<HashMap<String, String>>)> = Vec::new();
+    for r in table("a1a_globalsrt_constructed.tsv") {
+        if cases.last().map(|c| &c.0) != Some(&r["case"]) {
+            cases.push((r["case"].clone(), Vec::new()));
+        }
+        cases.last_mut().unwrap().1.push(r);
+    }
+    assert_eq!(cases.len(), 41);
+    for (name, rows) in &cases {
+        let input = &rows[0];
+        assert_eq!(input["kind"], "in");
+        let mut srt = GlobalSrt::new(input["bone"].parse().unwrap());
+        srt.yaw = f(&input["v0"]);
+        srt.lean = f(&input["v1"]);
+        srt.y_offset = f(&input["v2"]);
+        let pose: Vec<BonePose> = rows.iter().filter(|r| r["kind"] == "pose").map(pose_of).collect();
+        let after: Vec<BonePose> = rows.iter().filter(|r| r["kind"] == "after").map(pose_of).collect();
+        let saved = rows.iter().find(|r| r["kind"] == "saved").unwrap();
+        let got = srt.apply(&pose).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got.len(), after.len(), "{name}");
+        for (j, (g, w)) in got.iter().zip(&after).enumerate() {
+            assert_eq!(bits_of(g), bits_of(w), "{name}: bone {j}");
+        }
+        let want_saved: Vec<u32> = (0..7).map(|i| hex(&saved[&format!("v{i}")])).collect();
+        let got_saved: Vec<u32> = srt.saved_translation.iter().chain(&srt.saved_rotation).map(|x| x.to_bits()).collect();
+        assert_eq!(got_saved, want_saved, "{name}: saved transform");
+    }
+}
+
+/// `a1a_add_track_constructed.tsv`: `0x738500` and `0x7385A0` on constructed slot arrays.
+#[test]
+fn add_track_equals_the_exe() {
+    let rows = table("a1a_add_track_constructed.tsv");
+    assert_eq!(rows.len(), 37);
+    for (n, r) in rows.iter().enumerate() {
+        let max: usize = r["max"].parse().unwrap();
+        let slots: Vec<Track> = if max == 0 {
+            Vec::new()
+        } else {
+            r["flags_before"]
+                .split(',')
+                .map(|fl| Track { flags: u8::from_str_radix(fl, 16).unwrap(), owner: 0xAAAA, ..Track::free() })
+                .collect()
+        };
+        assert_eq!(slots.len(), max, "row {n}");
+        let mut b = Blend::from_state(slots, Vec::new(), None, 0xBEEF_0000).unwrap();
+        // `0x7385A0` is the same routine with the weight argument fixed at 1.0.
+        let weight = f(&r["weight"]);
+        if r["entry"] == "7385A0" {
+            assert_eq!(weight, 1.0, "row {n}");
+        }
+        let got = b.add_track(weight);
+        if r["slot"] == "-" {
+            assert!(got.unwrap_err().contains("full"), "row {n}: a full array has no slot");
+            continue;
+        }
+        let slot: usize = r["slot"].parse().unwrap();
+        assert_eq!(got, Ok(slot), "row {n}");
+        let t = &b.slots()[slot];
+        let want = (hex(&r["p"]), hex(&r["rate"]), hex(&r["e"]), hex(&r["w"]), u8::from_str_radix(&r["flags"], 16).unwrap(), hex(&r["owner"]));
+        assert_eq!((t.progress.to_bits(), t.rate.to_bits(), t.eased.to_bits(), t.weight.to_bits(), t.flags, t.owner), want, "row {n}");
+        assert!(t.mask.is_none() && t.source.is_none(), "row {n}: mask {:08X} source {:08X}", hex(&r["mask"]), hex(&r["source"]));
+        assert_eq!((hex(&r["mask"]), hex(&r["source"])), (0, 0), "row {n}");
+    }
+}
+
+/// `a1a_lookup_key_constructed.tsv`: the key builder `0x743B20` past its table fetch. A cell the exe
+/// leaves as the sentinel is unset (0) in `LookupKey`; a found `Equipment` record with a zero word
+/// writes a zero in the exe and is refused here.
+#[test]
+fn the_lookup_key_builder_equals_the_exe() {
+    use mercs2_formats::anim_select::{AnimIdentity, EquipmentWords, HeldItems, LookupKey, NONE_SENTINEL};
+    let rows = table("a1a_lookup_key_constructed.tsv");
+    assert_eq!(rows.len(), 103);
+    let (mut built, mut refused) = (0, 0);
+    for (n, r) in rows.iter().enumerate() {
+        let (primary, in_use) = (hex(&r["primary"]), hex(&r["in_use"]));
+        let equipment = |item: u32| -> Option<EquipmentWords> {
+            if item == primary && r["eq_p"] == "1" {
+                Some(EquipmentWords { class: hex(&r["p_class"]), name: hex(&r["p_name"]) })
+            } else if item == in_use && r["eq_u"] == "1" {
+                Some(EquipmentWords { class: hex(&r["u_class"]), name: hex(&r["u_name"]) })
+            } else {
+                None
+            }
+        };
+        let identity = (r["id"] == "1").then(|| AnimIdentity { gender: hex(&r["gender"]), character: hex(&r["character"]) });
+        let held = (r["inv"] == "1").then_some(HeldItems { primary, in_use });
+        let got = LookupKey::of_human(identity, held, equipment);
+        let zero_word = |on: &str, item: u32, c: &str, nm: &str| on == "1" && item != 0 && (hex(&r[c]) == 0 || hex(&r[nm]) == 0);
+        let inv = r["inv"] == "1";
+        if inv && (zero_word(&r["eq_p"], primary, "p_class", "p_name") || zero_word(&r["eq_u"], in_use, "u_class", "u_name")) {
+            assert!(got.is_err(), "row {n}: {r:?}");
+            refused += 1;
+            continue;
+        }
+        let key = got.unwrap_or_else(|e| panic!("row {n}: {e}"));
+        let cell = |c: &str| match hex(&r[c]) {
+            NONE_SENTINEL => 0,
+            v => v,
+        };
+        let want = [cell("k1"), cell("k2"), cell("k3"), cell("k4"), cell("k5"), cell("k6")];
+        let have = [
+            key.gender,
+            key.character,
+            key.primary_equipment_class,
+            key.primary_equipment_name,
+            key.in_use_equipment_class,
+            key.in_use_equipment_name,
+        ];
+        assert_eq!(have, want, "row {n}: {r:?}");
+        assert_eq!(hex(&r["k0"]), NONE_SENTINEL, "row {n}: the Handle cell is never written");
+        built += 1;
+    }
+    assert_eq!((built, refused), (100, 3));
+}
+
+#[test]
+fn a_blend_with_an_additive_weighted_track_is_refused() {
+    let t = |flags: u8, eased: f32| Track { source: Some(1), progress: 1.0, rate: 0.0, eased, weight: 1.0, mask: None, flags, owner: 0 };
+    let one = Rc::new(vec![BonePose::ZERO; 1]);
+    for mode in [1u8, 2] {
+        let b = Blend::from_state(vec![t(0x28, 1.0), t(0x28 | mode, 1.0)], vec![0, 1], None, 0).unwrap();
+        let err = b.evaluate(&[BonePose::ZERO], |_| Ok(one.clone())).unwrap_err();
+        assert!(err.contains("additive mode"), "{err}");
+    }
+    // Without weight the track is skipped by both passes.
+    let b = Blend::from_state(vec![t(0x28, 1.0), t(0x29, 0.0)], vec![0, 1], None, 0).unwrap();
+    assert!(b.evaluate(&[BonePose::ZERO], |_| Ok(one.clone())).is_ok());
 }
 
 #[test]
