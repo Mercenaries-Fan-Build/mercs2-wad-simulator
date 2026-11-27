@@ -844,6 +844,10 @@ pub trait EngineHost {
     fn sound_lib_version(&self) -> i64 {
         12
     }
+    /// `Sound.LockListenerPosition(lock)` — hold the audio listener where it is.
+    fn sound_lock_listener(&mut self, lock: bool) {
+        let _ = lock;
+    }
     /// `Sound.LockActionLevelMusic(lock)` — lock/unlock the action-level dynamic music.
     fn sound_lock_action_level_music(&mut self, lock: bool) {
         let _ = lock;
