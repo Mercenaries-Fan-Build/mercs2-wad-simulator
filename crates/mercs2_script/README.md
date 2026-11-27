@@ -24,12 +24,19 @@ A library crate with three parts:
   game's WADs (stored INFO and DEPS) or from `.lua` files under the configured roots (by **lowercased
   file stem**; DEPS derived from the compiled chunk). `ScriptHost::load_module` is the tools' way to
   have one module and its DEPS run.
+* **References.** Given the archive block of every script (`ScriptHost::set_script_blocks`), the
+  loader parses a block's scripts together: each DEPS entry holds one reference of the script it
+  names. `dynamic_import` adds one (the importer's edge, from the env's `[1]`), the engine's requests
+  one (`ScriptHost::add_script_ref`), and `dynamic_remove` releases one. At no reference left the
+  module's `Deinit` runs and it returns to state 3 (a later reference queues it again and only its
+  `Init` runs); when no script of its block holds a reference, the block's scripts are destroyed (env
+  out of `_MODULES`, DEPS children released) and a later load runs the body in a fresh env.
 * **The binding surface.** 39 engine namespaces — one `src/bindings/<ns>.rs` per `luaL_Reg` table —
   covering **1094 required cfuncs**. Each file declares `NAMESPACE`, `GLOBAL`, `TABLE_VA`, the full
   `REQUIRED` cfunc list (with per-name corpus call counts), and an `install()` that wires this build's
   bodies. `install_all` returns per-namespace `NsCoverage`, from which `coverage_json` writes the
   machine-readable `binding_coverage.json`. Current baseline (asserted by the `coverage_report` test):
-  **1094 required / 1063 real / 31 stub / 0 missing**, i.e. 31 "stubs remaining".
+  **1094 required / 1064 real / 30 stub / 0 missing**, i.e. 30 "stubs remaining".
 * **The engine's own Lua.** Each row of retail's namespace registry can carry a Lua chunk the engine
   runs after registering the row's table; `BOOTSTRAP_GLUE` (`src/lib.rs`) holds them as the image
   does. They define the names the shipped scripts use bare: `StringToGuid`, `GetGuidByName`, the
