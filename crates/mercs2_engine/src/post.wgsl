@@ -3,16 +3,12 @@
 // and `PgAdaptiveLuminanceFP`; `PgBloomCombinerFP` folds the four pyramid levels. The blur and combiner
 // programs read and write the 16-bit-unorm targets through the encode / decode pair of their listings
 // (`mercs2_probe shaderforge disasm shader3.bin 18|19|334|348|335|5|17`).
-// All fragment programs share ONE uniform layout (PostU) + ONE four-texture group; where a pass needs
+// All fragment programs share ONE uniform layout (PostU) + ONE five-texture group; where a pass needs
 // fewer textures the caller binds the same view to the spare slots.
 
 struct PostU {
     c0: vec4<f32>,       // pixel-shader constant c0 of the pass (texSize, blurScale, adaptiveParams)
-    c1: vec4<f32>,       // c1 of the pass (minmaxAdaptiveParams)
-    amount: f32,         // fBloomAmount
-    _p0: f32,
-    _p1: f32,
-    _p2: f32,
+    c1: vec4<f32>,       // c1 of the pass (minmaxAdaptiveParams, filterParams)
 };
 @group(0) @binding(0) var<uniform> u: PostU;
 
@@ -20,7 +16,8 @@ struct PostU {
 @group(1) @binding(1) var tex_b: texture_2d<f32>; // s1
 @group(1) @binding(2) var tex_c: texture_2d<f32>; // s2
 @group(1) @binding(3) var tex_d: texture_2d<f32>; // s3
-@group(1) @binding(4) var samp: sampler;
+@group(1) @binding(4) var tex_e: texture_2d<f32>; // s4
+@group(1) @binding(5) var samp: sampler;
 
 struct VSOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -146,11 +143,45 @@ fn fs_adaptive(in: VSOut) -> @location(0) vec4<f32> {
     return vec4<f32>(r);
 }
 
-// The decoded combiner output (tex_b) mixed over the scene (tex_a) by BloomAmount, as `PgToneMappingFP`'s
-// bloom mix does (`lrp c0.x, bloom * c14.y (1.2), scene`), clamped to the display range.
+// PgToneMappingFP_3l (record 383 of shader3Low.bin, the listing in order). s0 = scene (tex_a),
+// s1 = AdaptiveLuminance, the previous frame's adaptive result (tex_b), s2 = `global_noise` (tex_c),
+// s3 = the monochrome lookup (tex_d), s4 = the combiner output (tex_e). c0 = imageParams
+// (BloomAmount, BloomTargetLuminance, 0.5 + brightness, -), c1 = filterParams (contrast limit,
+// contrast multiplier, grain scale, -). The grain's texcoord2 is the quad's texcoord.
 @fragment
-fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
-    let hdr = textureSampleLevel(tex_a, samp, in.uv, 0.0).rgb;
-    let bloom = pyr_decode(textureSampleLevel(tex_b, samp, in.uv, 0.0).rgb) * 1.2;
-    return vec4<f32>(clamp(mix(hdr, bloom, u.amount), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+fn fs_tonemap(in: VSOut) -> @location(0) vec4<f32> {
+    // The blur map decode of the listing, all four lanes.
+    let enc = textureSampleLevel(tex_e, samp, in.uv, 0.0);
+    let hi = pow(min(max(enc - vec4<f32>(0.375), vec4<f32>(0.0)), vec4<f32>(0.625)) * 255.0, vec4<f32>(1.85));
+    let blur = min(max(enc, vec4<f32>(0.0)), vec4<f32>(0.375)) * 2.6666667 + hi;
+    let scene = textureSampleLevel(tex_a, samp, in.uv, 0.0).rgb;
+    let alpha = blur.w * u.c0.y;
+    let col = u.c0.x * (blur.rgb * 1.2 - scene) + scene;
+    // RGB -> XYZ -> xyY, the luminance curve on Y, back to XYZ -> RGB.
+    let yy = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let xx = dot(col, vec3<f32>(0.4124, 0.3576, 0.1805));
+    let zz = dot(col, vec3<f32>(0.0193, 0.1192, 0.9505));
+    let rs = 1.0 / (zz + (yy + xx));
+    let cz = 1.0 - xx * rs - yy * rs;
+    let cx = xx * rs;
+    let cy = yy * rs;
+    let inv_cy = 1.0 / cy;
+    let lum = textureSampleLevel(tex_b, samp, vec2<f32>(0.5), 0.0).x;
+    let inv_l = 1.0 / (lum + 0.001);
+    let y_scaled = yy * u.c0.y * inv_l * 0.8;
+    let a = alpha * inv_l;
+    let curve = 1.0 / (min(min(a, pow(a, 0.7)), 10.0) + 0.7);
+    let y_new = y_scaled * curve * u.c0.z;
+    let x_new = inv_cy * (cx * y_new);
+    let z_new = cz * (inv_cy * y_new);
+    let xyz = vec3<f32>(x_new, y_new, z_new);
+    let rgb = vec3<f32>(dot(xyz, vec3<f32>(3.2406, -1.5372, -0.4986)), dot(xyz, vec3<f32>(-0.9689, 1.8758, 0.0722)), dot(xyz, vec3<f32>(0.0557, -0.204, 1.057)));
+    // Contrast about c1.x with gain c1.y, then the grain, then the monochrome blend.
+    let graded = clamp(u.c1.y * (rgb - vec3<f32>(u.c1.x)) + vec3<f32>(u.c1.x), vec3<f32>(0.0), vec3<f32>(1.0));
+    let g = textureSampleLevel(tex_c, samp, in.uv, 0.0);
+    let grained = clamp(g.w * g.rgb * u.c1.z + graded, vec3<f32>(0.0), vec3<f32>(1.0));
+    let luma = dot(grained, vec3<f32>(0.299, 0.587, 0.114));
+    let m = textureSampleLevel(tex_d, samp, vec2<f32>(luma, 0.0), 0.0);
+    let out_rgb = m.w * (m.rgb - grained) + grained;
+    return vec4<f32>(out_rgb, dot(out_rgb, vec3<f32>(0.299, 0.587, 0.114)));
 }
