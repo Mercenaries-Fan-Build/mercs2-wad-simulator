@@ -25,9 +25,11 @@
 //! state lives on the [`Swimmer`] component. A floating rigid body's buoyancy is the game's buoyancy
 //! action (`mercs2_physics::hkp::buoyancy`), which asks [`Waterline`]'s two queries.
 //!
-//! **Render seam.** [`Watermap::surface_mesh`] is the CPU side of that seam: one flat quad per wet
-//! cell at its Layer-0 height, in world space. `mercs2_engine`'s water render node consumes it and
-//! draws the translucent surface; no GPU or `wgpu` dependency exists here.
+//! **Render seam.** [`grid::build_grid`] is the CPU side of that seam: the projected grid's
+//! `SubDivParams` and `WakeWorldUV` (`FUN_00486390`), with [`Watermap::static_maps`] (the HeightMap and
+//! ClipMap), [`Watermap::height_scaling_params`] and [`WaveTable::vs_block`] (the vertex shaders'
+//! constants). `mercs2_engine`'s water render node consumes them; no GPU or `wgpu` dependency exists
+//! here.
 //!
 //! **Deliberately NOT built (data / render-time / confirm-live per the code map):**
 //! - The **water render pass** (wake→occlusion→reflection→surface, the ping-pong `pHeightS`/`pNormalS`/
