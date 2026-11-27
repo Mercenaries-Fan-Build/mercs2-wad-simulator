@@ -701,7 +701,7 @@ pub fn wave_record(what: &str, clip_hash: u32, pcm: &Pcm16) -> Result<WaveRecord
         channels: pcm.channels,
         format: BYTES_PER_SAMPLE_PCM16,
         sample_rate: pcm.sample_rate,
-        frames,
+        length: frames,
         data: WaveData::Embedded(pcm.samples.iter().flat_map(|s| s.to_le_bytes()).collect()),
     })
 }
