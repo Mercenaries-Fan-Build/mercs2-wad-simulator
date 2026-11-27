@@ -426,6 +426,58 @@ mod tests {
         );
     }
 
+    /// Requests are answered from the host's archives: a soundbank request brings its sounddb, a
+    /// wavebank request its wavebank; a request no archive answers stays loading; an unload takes the
+    /// bank's cues out of the catalog.
+    #[test]
+    fn bank_requests_are_served_from_the_hosts_archives() {
+        use crate::banks::BankKind;
+        use crate::encode::{encode_bank, CueSpec, Pcm16, UI_PDA_OPEN_CUE, UI_PDA_OPEN_GROUP};
+        use mercs2_formats::hash::pandemic_hash_m2 as m2;
+        use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
+
+        let spec = BankSpec {
+            name: "mod_served".to_string(),
+            hash: m2("mod_served"),
+            cues: vec![CueSpec {
+                name: "mod_served_tone".to_string(),
+                guid: m2("mod_served_tone"),
+                category: "ui".to_string(),
+                sound_id: m2("mod_served_tone"),
+                clip_hash: m2("mod_served_tone"),
+                pcm: Pcm16 { channels: 1, sample_rate: 22050, samples: (0..4000).map(|i| if i % 40 < 20 { 6000 } else { -6000 }).collect() },
+                group: UI_PDA_OPEN_GROUP,
+                cue: UI_PDA_OPEN_CUE,
+            }],
+        };
+        let enc = encode_bank(&spec).expect("encodes");
+        let fetch = |ty: u32, name: &str| -> Result<Option<Vec<u8>>, String> {
+            Ok(match (ty, name) {
+                (TYPE_HASH_SOUNDBANK, "mod_served") => Some(enc.soundbank.clone()),
+                (sounddb::ASSET_TYPE_SOUNDDB, "mod_served") => Some(enc.sounddb.clone()),
+                (TYPE_HASH_WAVEBANK, "mod_served") => Some(enc.wavebank.clone()),
+                _ => None,
+            })
+        };
+        let mut eng = AudioEngine::default();
+        assert!(eng.load_bank_with_callback("mod_served", BankKind::Sound, 1));
+        assert!(eng.load_bank_with_callback("mod_served", BankKind::Wave, 2));
+        assert!(eng.load_bank_with_callback("mod_absent", BankKind::Sound, 3));
+        eng.serve_bank_requests(fetch).unwrap();
+        assert_eq!(eng.banks.drain_callbacks(), vec![1, 2]);
+        assert_eq!(eng.banks.pending(), vec![("mod_absent".to_string(), BankKind::Sound)]);
+        let h = eng.cue_sound_by_name("mod_served_tone", None).expect("served cue starts");
+        for _ in 0..8 {
+            eng.tick(0.02);
+        }
+        assert!(mixer::rms_i16(&eng.render(2048)) > 0.0);
+        eng.stop_sound(h);
+        assert!(eng.unload_bank("mod_served", Some(4)));
+        eng.serve_bank_requests(fetch).unwrap();
+        assert_eq!(eng.banks.drain_callbacks(), vec![4]);
+        assert!(eng.sounddb.find_cue_by_name("mod_served_tone").is_none(), "its cues left the catalog");
+    }
+
     #[test]
     fn scaffold_links() {
         let _ = mercs2_core::Time::new(60.0);
