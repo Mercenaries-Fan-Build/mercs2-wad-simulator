@@ -85,6 +85,10 @@ pub struct LoadPass {
 /// with the world's passes `gamebootstrap` then `vz`, [`load_passes`] gives the order the 84 scripts
 /// of retail's DEPS cycle ran their bodies in, exactly, and with a `load:` library's pass the order
 /// its cycle ran in.
+/// State F (`+0x44 & 0xF == 0xF`): a handler failed, or a DEPS child did. Terminal; the walk unlinks
+/// it.
+pub const FAILED: u8 = 0xF;
+
 #[derive(Debug, Default)]
 pub struct ScriptQueue {
     inner: RefCell<QueueState>,
@@ -163,6 +167,9 @@ impl ScriptQueue {
         if self.state(r) == 5 {
             return Ok(true);
         }
+        if self.state(r) == FAILED {
+            return Ok(false);
+        }
         {
             let mut q = self.inner.borrow_mut();
             if top {
@@ -177,19 +184,29 @@ impl ScriptQueue {
         let mut target = 5;
         for c in deps(r) {
             self.step(c, false, deps, run)?;
+            if self.state(c) == FAILED {
+                // A child at F sends its parent to F (`0x59CD70`'s child loop).
+                self.set_state(r, FAILED);
+                return Ok(false);
+            }
             target = target.min(self.state(c));
         }
         while self.state(r) <= target {
             let s = self.state(r) + 1;
             self.set_state(r, s);
-            match s {
-                2 => run(Stage::Env, r)?,
-                3 => run(Stage::Body, r)?,
-                _ => {
-                    run(Stage::Init, r)?;
-                    self.set_state(r, 5);
-                    return Ok(true);
-                }
+            let stage = match s {
+                2 => Stage::Env,
+                3 => Stage::Body,
+                _ => Stage::Init,
+            };
+            // A handler that fails sends the script to F (`0x59CE78`).
+            if let Err(e) = run(stage, r) {
+                self.set_state(r, FAILED);
+                return Err(e);
+            }
+            if stage == Stage::Init {
+                self.set_state(r, 5);
+                return Ok(true);
             }
             if s == target {
                 return Ok(false);
@@ -205,7 +222,7 @@ impl ScriptQueue {
         while i > 0 {
             i -= 1;
             let r = self.inner.borrow().list[i];
-            if self.step(r, true, deps, run)? {
+            if self.step(r, true, deps, run)? || self.state(r) == FAILED {
                 self.inner.borrow_mut().list.remove(i);
             }
         }
