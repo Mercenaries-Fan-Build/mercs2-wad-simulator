@@ -89,6 +89,30 @@ impl Listener {
         }
     }
 
+    /// `FUN_00606560`: listener slot `i` from a listener record `{position, quaternion}`. The quaternion
+    /// goes through `D3DXQuaternionNormalize` and `D3DXMatrixRotationQuaternion` (`0x00606611`,
+    /// `0x0060661C`); row 3 is the position. The velocity is `(position − slot 0's stored position) ×
+    /// (1 / dt)` in single precision (`0x006065B8`..`0x00606602`; slot 0 for every slot), and zero when
+    /// `dt` is 0.0 (`ucomiss` with `[0xB9B690]`, the zero vector `0x011766F0`). SetListener
+    /// (`FUN_00836230`) then stores both and marks the slot active.
+    pub fn from_record(position: Vec3, rotation: [f32; 4], slot0_position: Vec3, dt: f32) -> Listener {
+        let m = mercs2_core::d3dx::matrix_rotation_quaternion(mercs2_core::d3dx::quaternion_normalize(rotation));
+        let velocity = if dt == 0.0 {
+            Vec3::ZERO
+        } else {
+            let r = 1.0 / dt;
+            Vec3::new((position.x - slot0_position.x) * r, (position.y - slot0_position.y) * r, (position.z - slot0_position.z) * r)
+        };
+        Listener {
+            active: true,
+            position,
+            side: Vec3::from_array(m[0]),
+            up: Vec3::from_array(m[1]),
+            forward: Vec3::from_array(m[2]),
+            velocity,
+        }
+    }
+
     /// `D3DXVec3TransformNormal(v, matrix)` as `d3dx9_36.dll`'s SSE2 path computes it (the path its
     /// CPU dispatch `0x00579941` installs when the processor reports SSE2 and not 3DNow!; entry
     /// `0x0074F5FE`): per component `(y × row1 + x × row0) + z × row2`, single precision.
@@ -333,5 +357,44 @@ mod tests {
         let p = Vec3::new(13.0, 6.0, -8.0);
         let want = (((-4.0f32 - -8.0) * (-4.0 - -8.0) + (2.0f32 - 6.0) * (2.0 - 6.0)) + (10.0f32 - 13.0) * (10.0 - 13.0)).sqrt();
         assert_eq!(listener_distance(p, &l), want);
+    }
+
+    /// Gate G7, from the new-game capture (`20261103_new-game-first-mission-start.dmp`): the camera owner
+    /// slot's world matrix (`0x014A3EF0`, rows 0–2 and the translation at `0x014A3F20`) through
+    /// `FUN_008231D0`, `D3DXQuaternionNormalize` and `D3DXMatrixRotationQuaternion` gives listener slot 0
+    /// (`0x019C6190`) bit for bit — the rows, the `−7.45e-9` in row 0 included, and the position.
+    #[test]
+    fn the_captures_listener_is_its_camera_owners_matrix_round_trip() {
+        let owner: [u32; 16] = [
+            0x3F46_E034, 0x0000_0000, 0xBF21_3263, 0,
+            0x3E1F_85DF, 0x3F78_0AA5, 0x3E44_CF86, 0,
+            0x3F1C_2F83, 0xBE7D_5776, 0x3F40_B178, 0,
+            0xC4D8_F651, 0xC1F8_C5E4, 0x4500_A05D, 0x3F80_0000,
+        ];
+        let listener: [[u32; 3]; 4] = [
+            [0x3F46_E035, 0xB200_0000, 0xBF21_3263],
+            [0x3E1F_85DE, 0x3F78_0AA5, 0x3E44_CF85],
+            [0x3F1C_2F83, 0xBE7D_5775, 0x3F40_B178],
+            [0xC4D8_F651, 0xC1F8_C5E4, 0x4500_A05D],
+        ];
+        let m = owner.map(f32::from_bits);
+        let q = mercs2_core::d3dx::matrix_to_quaternion(&m);
+        let position = Vec3::new(m[12], m[13], m[14]);
+        let l = Listener::from_record(position, q, Vec3::ZERO, f32::from_bits(0x3C88_164F));
+        let got = [l.side, l.up, l.forward, l.position].map(|v| v.to_array().map(f32::to_bits));
+        assert_eq!(got, listener);
+        assert!(l.active);
+    }
+
+    /// The velocity is the difference to slot 0's stored position times `1 / dt`, and zero for a zero
+    /// `dt` (`0x00606594`..`0x00606602`).
+    #[test]
+    fn the_listener_velocity_is_a_finite_difference_and_zero_at_zero_dt() {
+        let (p, old) = (Vec3::new(3.0, -1.0, 7.5), Vec3::new(2.0, 1.0, 7.0));
+        let dt = 0.016_61f32;
+        let r = 1.0 / dt;
+        let l = Listener::from_record(p, [0.0, 0.0, 0.0, 1.0], old, dt);
+        assert_eq!(l.velocity.to_array().map(f32::to_bits), [(1.0f32 * r).to_bits(), (-2.0f32 * r).to_bits(), (0.5f32 * r).to_bits()]);
+        assert_eq!(Listener::from_record(p, [0.0, 0.0, 0.0, 1.0], old, 0.0).velocity, Vec3::ZERO);
     }
 }
