@@ -314,6 +314,61 @@ impl HumanState {
     }
 }
 
+/// A human's `RTHuman` record (container `0x017BF9C8`, 0x48 bytes): the per-human runtime block the
+/// HumanAnimationSystem listener's complete creates (`FUN_00667CB0`, built on the stack at
+/// `0x667F4C..0x6680A4`, added at `0x6680AC`) for the hero and every NPC alike. Fields keep their
+/// record offsets; only the creation values are read (`npc_actors/activation.md` §4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RtHuman {
+    /// `+0x00`: the facing the stance-locomotion node reads (`0x739630` takes its x and z).
+    pub facing: Vec3,
+    /// `+0x0C`: a second facing, equal to `+0x00` at creation.
+    pub facing_0c: Vec3,
+    /// `+0x18..+0x38`: nine words, zero at creation (`+0x1C` is the aim angle the fire tick clamps).
+    pub words_18: [f32; 9],
+    /// `+0x3C`: flag word; at creation only bit 7, the carried bit.
+    pub flags_3c: u16,
+    /// `+0x3E`: flag word; the creator clears bits 0–1 only (`and word [esp+0x7E], 0xFFFC` at
+    /// `0x667F51`), bits 2–15 are the stack slot's earlier contents (no write in `0x667CB0..0x667F51`).
+    pub flags_3e: u16,
+    /// `+0x40`, `+0x44`: zero at creation.
+    pub words_40: [u32; 2],
+}
+
+/// The bits 2–15 of [`RtHuman::flags_3e`] every live record holds: `0x00EC` in all 46 RTHuman records
+/// of the mid-mission capture (hero, placed and population humans alike), which is what a creation
+/// that leaves them as the stack held them produced there.
+pub const RT_HUMAN_FLAGS_3E_LIVE: u16 = 0x00EC;
+
+impl RtHuman {
+    /// The record `FUN_00667CB0` creates for a human whose transform rotation is `rotation` (`None`
+    /// when `0x665AF0` finds no transform) and whose Carryable lookup (`0x17BE758`,
+    /// `0x667D83..0x667DA7`: a record whose word 0 is 0) says it is `carried`.
+    ///
+    /// Facing `(s(xz + yw), s(yz − xw), s(z² + w²) − 1)` with `s = 2 / |q|²` (`[0xB92874]` = 2.0,
+    /// `[0xB9B664]` = 1.0; `0x667FAC..0x668043`) — the rotated +Z axis, computed as the exe computes
+    /// it for a quaternion of any length; `(0, 0, 1)` without a transform (`0x668049..0x668057`).
+    pub fn at_creation(rotation: Option<Quat>, carried: bool) -> RtHuman {
+        let facing = match rotation {
+            Some(q) => {
+                let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+                let s = 2.0 / (x * x + y * y + z * z + w * w);
+                let (ws, zs) = (w * s, z * s);
+                Vec3::new(y * ws + x * zs, y * zs - x * ws, w * ws + z * zs - 1.0)
+            }
+            None => Vec3::new(0.0, 0.0, 1.0),
+        };
+        RtHuman {
+            facing,
+            facing_0c: facing,
+            words_18: [0.0; 9],
+            flags_3c: (carried as u16) << 7,
+            flags_3e: RT_HUMAN_FLAGS_3E_LIVE & 0xFFFC,
+            words_40: [0; 2],
+        }
+    }
+}
+
 /// The number of player slots the retail engine supports. **Not a tunable** — the cap is a compile-time
 /// constant in **three** independent places (`FUN_006CDAF0` rejects `index > 1`; `FUN_006CDAC0` loops
 /// `i < 2`; `FUN_006CD960` rejects local slots `>= 2`), and `Player.GetMaximumPlayers` merely *reports*
@@ -356,6 +411,24 @@ impl PlayerControlled {
 mod tests {
     use super::*;
     use crate::World;
+
+    /// `FUN_00667CB0`'s RTHuman: the facing is the transform's rotated +Z (a yaw of θ faces
+    /// `(sin θ, 0, cos θ)`), `(0, 0, 1)` without a transform; the carried bit is `+0x3C` bit 7; the
+    /// rest is zero but `+0x3E`'s bits 2–15.
+    #[test]
+    fn rt_human_at_creation() {
+        let yaw = 0.7f32;
+        let r = RtHuman::at_creation(Some(Quat::from_rotation_y(yaw)), false);
+        assert!((r.facing - Vec3::new(yaw.sin(), 0.0, yaw.cos())).length() < 1e-6, "{:?}", r.facing);
+        assert_eq!(r.facing_0c, r.facing);
+        assert_eq!((r.flags_3c, r.flags_3e, r.words_18, r.words_40), (0, 0x00EC, [0.0; 9], [0, 0]));
+        // A quaternion of length 2 gives the unit quaternion's facing (`s = 2 / |q|²`).
+        let q = Quat::from_rotation_y(yaw);
+        let long = Quat::from_xyzw(q.x * 2.0, q.y * 2.0, q.z * 2.0, q.w * 2.0);
+        assert!((RtHuman::at_creation(Some(long), false).facing - r.facing).length() < 1e-6);
+        let none = RtHuman::at_creation(None, true);
+        assert_eq!((none.facing, none.flags_3c), (Vec3::Z, 0x80));
+    }
 
     /// A fresh human is upright-unset, armed and unlocked — and `can_fire` composes the three
     /// independent gates rather than reading any single flag.
