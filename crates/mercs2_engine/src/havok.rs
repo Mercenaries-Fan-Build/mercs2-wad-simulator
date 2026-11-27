@@ -1307,7 +1307,7 @@ mod rig {
         let v: Vec<Vec3> = (0..8).map(|i| Vec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z })).collect();
         let block = |k: usize| [0, 1, 2].map(|c| [0, 1, 2, 3].map(|l| v[4 * k + l][c]));
         let (he, c) = ((b - a) * 0.5, (a + b) * 0.5);
-        RootShape::Convex(Convex::Vertices(ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8 }))
+        RootShape::Convex(Convex::Vertices(ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8, plane_equations: Vec::new() }))
     }
 
     const MATERIAL: Material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
@@ -3367,8 +3367,8 @@ mod retail {
                 let keys: Vec<u32> = (0..t.u32()).map(|_| t.u32()).collect();
                 let idx2 = cat == "idx2";
                 let shape_keys = if idx2 { [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888] } else { [NO_KEY, 0, 0, 0, 0, 0, 0, 0] };
-                let mut out = RayOutput { normal: [0x7FA0_0010u32, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0013].map(f32::from_bits), hit_fraction: hf, shape_keys, shape_key_index: if idx2 { 2 } else { 0 } };
-                let input = RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0 };
+                let mut out = RayOutput { normal: [0x7FA0_0010u32, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0013].map(f32::from_bits), hit_fraction: hf, extra_info: NO_KEY, shape_keys, shape_key_index: if idx2 { 2 } else { 0 } };
+                let input = RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0, filter: None };
                 let root = &r.world.narrowphase.body(body_of[&slot]).shape;
                 let mut trace = RayTrace::default();
                 let hit = match (kind, root) {
