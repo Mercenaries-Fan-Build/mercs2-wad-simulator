@@ -840,8 +840,18 @@ impl GameScriptHost {
         self.audio.clone()
     }
 
+    /// The game folder the stream files `Sound.OpenStreamFile` names are relative to: the exe's working
+    /// directory.
+    pub fn set_game_dir(&mut self, dir: std::path::PathBuf) {
+        self.audio.borrow_mut().set_game_dir(dir);
+    }
+
     /// Read the sound banks Lua asked for from `assets` from now on.
     pub fn attach_sound_assets(&mut self, assets: Rc<RefCell<crate::asset::AssetSource>>) {
+        let base = assets.borrow().base_path().to_string();
+        let dir = crate::paths::game_dir_from(&base)
+            .unwrap_or_else(|| panic!("the level archive {base} is in no game folder, so stream files have nothing to resolve against"));
+        self.set_game_dir(dir);
         self.sound_assets = Some(assets);
     }
 
@@ -1286,6 +1296,19 @@ impl EngineHost for GameScriptHost {
     }
     fn sound_lock_listener(&mut self, lock: bool) {
         self.audio.borrow_mut().lock_listener_position(lock);
+    }
+    fn sound_audio_dir(&self) -> String {
+        self.audio.borrow().get_audio_dir().to_string()
+    }
+    fn sound_open_stream_file(&mut self, path: &str, alias: &str) {
+        // A file that does not open stops the game with its name and alias; retail stores the failed
+        // handle and its stream worker retries the read without end.
+        if let Err(e) = self.audio.borrow_mut().open_stream_file(path, alias) {
+            panic!("Sound.OpenStreamFile: {e}");
+        }
+    }
+    fn sound_close_stream_file(&mut self, name: &str) {
+        self.audio.borrow_mut().close_stream_file(name);
     }
     fn sound_set_master_volume(&mut self, vol: f32) {
         self.audio.borrow_mut().set_master_volume(vol, 0.0);
@@ -3772,6 +3795,7 @@ mod tests {
         /// carries.
         fn retail_world(host: &Rc<RefCell<GameScriptHost>>) -> (Stream, Vec<u32>) {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            host.borrow_mut().set_game_dir(crate::paths::game_dir_from(&path).expect("vz.wad is in a game folder"));
             let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
             let data = crate::game_world::load_streaming_world_data(
