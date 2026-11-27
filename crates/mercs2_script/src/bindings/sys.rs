@@ -293,7 +293,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetAssetRequestMax", lua.create_function(move |_, n: i64| { h.borrow_mut().sys_set_asset_request_max(n); Ok(()) })?)?;
     let h = host.clone();
-    b.real("StartSingleplayer", lua.create_function(move |_, _: MultiValue| { h.borrow_mut().sys_start_singleplayer(); Ok(()) })?)?;
+    // `FUN_005E4C50`: arguments 1 and 2 must each be a string or a number (`FUN_0059FA40`); otherwise it
+    // returns nil and starts nothing. The level and master script it starts are the ones
+    // `SetLevelName` / `SetMasterScriptName` stored (`FUN_006B3560(&DAT_01175AB8, &DAT_01175B78, 2, 1)`).
+    b.real("StartSingleplayer", lua.create_function(move |_, args: MultiValue| {
+        let args: Vec<Value> = args.into_iter().collect();
+        let is_name = |i: usize| matches!(args.get(i), Some(Value::String(_) | Value::Number(_)));
+        if !is_name(0) || !is_name(1) {
+            return Ok(Value::Nil);
+        }
+        h.borrow_mut().sys_start_singleplayer();
+        Ok(Value::Boolean(true))
+    })?)?;
 
     // `Sys.RequiredAsset(sName, sType, iPriority, b)`. A `"layer"` is a layer load request: this is
     // how the level's `<LevelName>_base` layer goes live at level start (`levelbootstrap.lua:14`). It
