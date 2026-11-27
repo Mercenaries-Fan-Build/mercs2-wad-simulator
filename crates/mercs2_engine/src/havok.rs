@@ -41,7 +41,8 @@ use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_rotation_quaternion, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
     ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM,
 };
-use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyOwner, BuoyancyWater, SplashRecord, SunkRecord, WorldTarget};
+use mercs2_physics::hkp::broadphase::BroadphaseHandle;
+use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyWater, LinkOwner, SplashRecord, SunkRecord, WorldTarget};
 use mercs2_physics::hkp::gravity_scaler::{self, GravityScalerAction};
 use mercs2_physics::hkp::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
 use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
@@ -69,6 +70,8 @@ pub const GRAVITY_SCALER_ACTION: u32 = gravity_scaler::VTABLE;
 /// The type id the dynamic prop owner's vtable slot `+0xE0` answers (`0x6D5640`: `xor eax, eax; ret` in
 /// the flying-winch capture; the unpacked image holds SecuROM stub bytes there).
 pub const DYNAMIC_PROP_TYPE: i32 = 0;
+/// The type id the terrain cell owner's vtable slot `+0xE0` answers (`0x79F0A0`: `mov eax, 0xD; ret`).
+pub const TERRAIN_TYPE: i32 = 0xD;
 
 /// Why a [`ClassRecord`] slot of [`CLASS_RECORDS`] is unset.
 const NOT_IN_THE_CAPTURES: &str = "the captures do not establish";
@@ -91,6 +94,9 @@ pub struct ClassRecord {
     /// ([`BUOYANCY_ACTION`]: `0x43112A` calls its constructor), which it adds to the world when the
     /// body is in it (`0x431188`).
     pub attaches_buoyancy: bool,
+    /// What the owner vtable's slot `+0xE0` answers, read from the image (`mov eax, imm32; ret`, or
+    /// the shared `0x6D5640` that returns 0): the owner's type id, which the link's readers compare.
+    pub kind: i32,
 }
 
 /// The owner classes' layer records and qualities. They are **reconstructed from the two captures**
@@ -103,15 +109,29 @@ pub struct ClassRecord {
 ///
 /// The dynamic prop's row is not from the captures: its build slot `0x43CCD0` is read
 /// ([`prop_record`]), and the row here is the first of its two layer records.
+///
+/// The kinds are the slot `+0xE0` functions of the image: boat `0x68EAE0` (10), static `0x424260` (6),
+/// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
+/// rope/hook `0x722A30` (9); every captured owner of these classes answers the same (the owner census of
+/// the five captures).
 pub const CLASS_RECORDS: [ClassRecord; 7] = [
-    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: [Some(29), None, Some(8), None, Some(28), None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: false },
-    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: [Some(4), Some(7), Some(3), None, Some(2), Some(5), Some(19), None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false },
-    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: PROP_RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true },
-    ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true },
-    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true },
-    ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false },
-    ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false },
+    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: [Some(29), None, Some(8), None, Some(28), None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: false, kind: 10 },
+    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: [Some(4), Some(7), Some(3), None, Some(2), Some(5), Some(19), None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: 6 },
+    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: PROP_RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE },
+    ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 2 },
+    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4 },
+    ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE },
+    ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9 },
 ];
+
+/// The owner record of the placed entity `guid` whose owner class is `owner_vtable`: its guid, its
+/// class's kind ([`ClassRecord::kind`]) and `u8 [owner + 0x15]`, the merge byte CreatePhysics reads
+/// ([`build_args`]' `owner_merges`), 0 as the port builds every owner. The captures hold owners with
+/// it set (two static owners in mid-mission, five dynamic props in flying-winch); its writer is not
+/// read. A class the table does not cover is an error naming it.
+pub fn link_owner(guid: u32, owner_vtable: u32) -> Result<LinkOwner, String> {
+    Ok(LinkOwner { guid, type_id: class_record(owner_vtable)?.kind, flag_15: false })
+}
 
 /// Why a slot of a [`PROP_LAYER_RECORDS`] record is unset.
 const PROP_RECORD_MINUS_ONE: &str = "FUN_00417A10 sets to -1 (what construction does with a layer of -1 is not read)";
@@ -319,8 +339,8 @@ pub struct UnitBuild {
     /// Each body's gravity scaler, in the bodies' order: `None` for an entity without a
     /// `PhysicsPropertyGravityScaler` row and for a body the attach loop skips.
     pub gravity: Vec<Option<GravityScalerAction>>,
-    /// The owner as the actions read it through their bodies' links.
-    pub owner: BuoyancyOwner,
+    /// The owner its bodies' links point at.
+    pub owner: LinkOwner,
     /// The links' `+0x5A`.
     pub wake_on_add: bool,
 }
@@ -406,7 +426,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         })
         .collect();
     let gravity = bodies.iter().map(|b| physics.gravity_scale.filter(|_| gravity_scaler::attaches_to(b.body.motion.motion_type)).map(GravityScalerAction::new)).collect();
-    let owner = BuoyancyOwner { guid, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
+    let owner = link_owner(guid, DYNAMIC_PROP_OWNER)?;
     Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
 }
 
@@ -771,10 +791,14 @@ pub const SINGLE_ADD_LIMIT: usize = 6;
 /// callback wakes its body (`0x41C200`, `0x41C23A`).
 const WAKE_ON_ADD_SPEED_SQUARED: f32 = 0.1;
 
-/// The game's link on one body (0x68 bytes, constructor `0x41C530`), as far as the world's
-/// listeners and the owner's physics on and off read it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The game's link on one body or phantom (0x68 bytes, constructor `0x41C530`; the object's property
+/// `0x2001`, `FUN_00407BC0`), as far as the world's listeners, the owner's physics on and off and the
+/// link's readers read it. Its `+0x34` is the body or phantom it is on: the handle it is stored under.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
+    /// `+0x40`: the owner. Every link the game makes for a body or a phantom has one (the owner census
+    /// of the five captures: each linked object's `+0x40` is an owner object).
+    pub owner: LinkOwner,
     /// The list at `+0x08`: the actions on the body, which the entity-added callback adds to the
     /// world in the list's order.
     pub actions: Vec<usize>,
@@ -808,9 +832,13 @@ pub struct Link {
 ///   lists. No wake.
 ///
 /// The two lists and `link + 0x58` have no reader among the functions read; they are not kept.
+///
+/// A phantom's link (the human's, made in the actor's virtual `FUN_00426590`) is the same class with
+/// its `+0x34` the phantom; phantoms have no entity listener, so only its owner is read.
 #[derive(Default)]
 pub struct Links {
     by_body: HashMap<usize, Link>,
+    by_phantom: HashMap<usize, Link>,
     /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`).
     may_sleep: HashMap<usize, bool>,
 }
@@ -819,6 +847,31 @@ impl Links {
     /// The link on `body`.
     pub fn get(&self, body: usize) -> Option<&Link> {
         self.by_body.get(&body)
+    }
+
+    /// The link on the object of broadphase handle `handle`: a body's through the bodies, a phantom's
+    /// through the phantoms. `None` for an object without one (the exe's world holds phantoms without
+    /// a `0x2001` property; the game's ray collector `0x412D70` rejects a hit on one).
+    pub fn get_handle(&self, handle: BroadphaseHandle) -> Option<&Link> {
+        match handle {
+            BroadphaseHandle::Entity(e) => self.by_body.get(&e),
+            BroadphaseHandle::Phantom(p) => self.by_phantom.get(&p),
+        }
+    }
+
+    /// Put `link` on the phantom `phantom` (`FUN_00426590`: property `0x2001` of the phantom). A
+    /// phantom that already has one is an error.
+    pub fn insert_phantom(&mut self, phantom: usize, link: Link) -> Result<(), String> {
+        if self.by_phantom.contains_key(&phantom) {
+            return Err(format!("phantom {phantom} is given a second game link"));
+        }
+        self.by_phantom.insert(phantom, link);
+        Ok(())
+    }
+
+    /// Take the link off the phantom `phantom`; a phantom without one is an error.
+    pub fn remove_phantom(&mut self, phantom: usize) -> Result<Link, String> {
+        self.by_phantom.remove(&phantom).ok_or_else(|| format!("phantom {phantom} has no game link to take off"))
     }
 
     /// The link on `body`, which every body the game adds carries.
@@ -866,13 +919,11 @@ struct Unit {
     terrain: bool,
 }
 
-/// One buoyancy action of the world: the action, its body, and what the action reads and writes
-/// through its body's link.
+/// One buoyancy action of the world: the action, its body, and what the action writes through its
+/// body's link (it reads the link's owner, [`Link::owner`]).
 pub struct LinkedBuoyancy {
     pub action: BuoyancyAction,
     pub body: usize,
-    /// `link + 0x40`: the owner.
-    pub owner: BuoyancyOwner,
     /// `f32 [link + 0x50]`: the body's submerged fraction, which the action writes every step.
     pub submerged: f32,
 }
@@ -923,22 +974,23 @@ impl HavokGame {
         self.boats.get(&e).copied()
     }
 
-    /// A woken unit's bodies become entities of `world`, each with its link, and the owner's physics
-    /// goes on ([`Self::physics_on`] in the bodies' order). `at` is the unit's entity's translation
-    /// and rotation, which the bodies were built at. A unit's link carries no action and `+0x5A` = 0
-    /// (0 on every prop body of the two captures; its writer `0x4318AF` sets it on a component test
-    /// that is not read). A unit that is in the world already is an error, and so is one with several
-    /// bodies that are not fixed: which of them places the unit's entity is not read.
-    pub fn insert_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
-        for e in self.create_unit(world, unit, bodies, at)? {
+    /// A woken unit's bodies become entities of `world`, each with its link to `owner`, and the
+    /// owner's physics goes on ([`Self::physics_on`] in the bodies' order). `at` is the unit's
+    /// entity's translation and rotation, which the bodies were built at. A unit's link carries no
+    /// action and `+0x5A` = 0 (0 on every prop body of the two captures; its writer `0x4318AF` sets it
+    /// on a component test that is not read). A unit that is in the world already is an error, and so
+    /// is one with several bodies that are not fixed: which of them places the unit's entity is not
+    /// read.
+    pub fn insert_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
+        for e in self.create_unit(world, unit, owner, bodies, at)? {
             self.physics_on(world, e);
         }
         Ok(())
     }
 
     /// [`Self::insert_unit`] before the owner's physics goes on: the unit's bodies as entities of
-    /// `world`, each with its link; their handles.
-    fn create_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<Vec<usize>, String> {
+    /// `world`, each with its link to `owner`; their handles.
+    fn create_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<Vec<usize>, String> {
         if self.units.contains_key(&unit) {
             return Err(format!("unit 0x{unit:X} is put in the Havok world twice"));
         }
@@ -956,7 +1008,7 @@ impl HavokGame {
                 let inverse = at.1.inverse();
                 follows = Some((e, inverse * (p - at.0), inverse * q));
             }
-            self.links.by_body.insert(e, Link::default());
+            self.links.by_body.insert(e, Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false });
             handles.push(e);
         }
         self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false });
@@ -968,12 +1020,15 @@ impl HavokGame {
     /// each link's body in the cell table by its root shape's box (`0x441FEE`..`0x44201F` →
     /// `FUN_00442030`, [`CellTable::store`]), in the bodies' order. A body that moves is refused (the
     /// port's check, not the exe's: `0x441EB0` places each cell once, by its box at that time, and every
-    /// captured cell is a fixed body).
-    pub fn insert_terrain_unit(&mut self, world: &mut HavokWorld, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
+    /// captured cell is a fixed body). An owner of another kind than the terrain's is an error.
+    pub fn insert_terrain_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
+        if owner.type_id != TERRAIN_TYPE {
+            return Err(format!("terrain unit 0x{unit:X}: its owner 0x{:08X} is of kind {}, not the terrain owner's {TERRAIN_TYPE}", owner.guid, owner.type_id));
+        }
         if let Some(b) = bodies.iter().position(|b| !b.body.is_fixed()) {
             return Err(format!("terrain unit 0x{unit:X}: body {b} is not fixed; a terrain owner's cells are fixed bodies"));
         }
-        self.insert_unit(world, unit, bodies, at)?;
+        self.insert_unit(world, unit, owner, bodies, at)?;
         let u = self.units.get_mut(&unit).expect("insert_unit put the unit in");
         u.terrain = true;
         for &e in &u.bodies {
@@ -1001,19 +1056,19 @@ impl HavokGame {
         ground_query(&self.cells, &cell, x, z, trace)
     }
 
-    /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course), each
-    /// with its buoyancy action on its link (`0x431080`: the action's node goes on the link's list
-    /// `+0x08`; the link's entity-added callback adds the action when the body enters the world) and
-    /// the build's `+0x5A`.
+    /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course, with
+    /// the build's owner), each with its buoyancy action on its link (`0x431080`: the action's node
+    /// goes on the link's list `+0x08`; the link's entity-added callback adds the action when the body
+    /// enters the world) and the build's `+0x5A`.
     pub fn insert_owner(&mut self, world: &mut HavokWorld, unit: u64, build: UnitBuild, at: (Vec3, Quat)) -> Result<(), String> {
         let UnitBuild { bodies, buoyancy, gravity, owner, wake_on_add, groups: _ } = build;
         if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() {
             return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions and {} gravity scaler slots", bodies.len(), buoyancy.len(), gravity.len()));
         }
-        let handles = self.create_unit(world, unit, bodies, at)?;
+        let handles = self.create_unit(world, unit, owner, bodies, at)?;
         for ((&body, action), scaler) in handles.iter().zip(buoyancy).zip(gravity) {
             let handle = world.create_action(vec![body]);
-            self.buoyancy.insert(handle, LinkedBuoyancy { action, body, owner, submerged: 0.0 });
+            self.buoyancy.insert(handle, LinkedBuoyancy { action, body, submerged: 0.0 });
             let link = self.links.by_body.get_mut(&body).expect("create_unit gave the body its link");
             link.actions.push(handle);
             link.wake_on_add = wake_on_add;
@@ -1132,16 +1187,20 @@ impl HavokGame {
     /// The boats of `ecs` against the world: a boat built since the last call (its entity carries
     /// its [`Boat`] and the [`WorldBody`] CreatePhysics built) becomes an entity of `world` with its
     /// action ([`BoatHavok::new`], which the entity then carries) and its link, whose `+0x5A` is the
-    /// boats' ([`LINK_WAKES_ON_ADD`]); a boat that is not
+    /// boats' ([`LINK_WAKES_ON_ADD`]) and whose owner is the boat owner (vtable [`BOAT_OWNER`]) of the
+    /// entity's guid, its [`Vehicle`](mercs2_vehicle::components::Vehicle) handle (a built boat without
+    /// one is an error naming the entity); a boat that is not
     /// [`Dormant`](mercs2_vehicle::components::Dormant) has its physics on, a dormant one off; a
     /// boat whose entity is gone, or no longer carries its [`BoatHavok`], has its physics off and its
     /// body, action and link released. In the order of the bodies' handles.
-    pub fn sync_boats(&mut self, ecs: &mut World, world: &mut HavokWorld) {
-        let built: Vec<Entity> = ecs.query::<(Entity, &Boat, &WorldBody)>().iter().map(|(e, _, _)| e).collect();
-        for e in built {
+    pub fn sync_boats(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
+        let built: Vec<(Entity, Option<u32>)> = ecs.query::<(Entity, &Boat, &WorldBody, Option<&mercs2_vehicle::components::Vehicle>)>().iter().map(|(e, _, _, v)| (e, v.map(|v| v.handle))).collect();
+        for (e, guid) in built {
+            let guid = guid.ok_or_else(|| format!("boat entity {e:?} carries no Vehicle: its owner's guid (owner + 0x10) is not known"))?;
+            let owner = link_owner(guid, BOAT_OWNER)?;
             let body = ecs.remove_one::<WorldBody>(e).expect("the query found the entity's body");
             let havok = BoatHavok::new(world, body);
-            self.links.by_body.insert(havok.body, Link { actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
+            self.links.by_body.insert(havok.body, Link { owner, actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
             self.boats.insert(e, (havok.body, havok.action));
             ecs.insert_one(e, havok).expect("the query found the entity");
         }
@@ -1161,6 +1220,7 @@ impl HavokGame {
                 }
             }
         }
+        Ok(())
     }
 
     /// Where each unit with a body that is not fixed and is in the world stands: the unit, and the
@@ -1210,7 +1270,7 @@ fn cell_box(world: &HavokWorld, e: usize) -> Aabb {
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
-    game.sync_boats(ecs, world);
+    game.sync_boats(ecs, world)?;
     mercs2_vehicle::boat_wake_system(ecs, world);
     mercs2_vehicle::boat_place_system(ecs, world);
     game.flush(world);
@@ -1223,6 +1283,9 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     // The buoyancy action's and the gravity scaler's slot `+0x20` is `0x772570` (`mov al, 1; ret`):
     // the body may sleep.
     links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).map(|&a| (a, true)));
+    // The owner each buoyancy action reads through its body's link (the step's listener holds the
+    // links; no link changes owner inside the step).
+    let owners: HashMap<usize, LinkOwner> = buoyancy.values().map(|b| (b.body, links.of(b.body, "stepped with a buoyancy action").owner)).collect();
     let mut failed: Option<String> = None;
     world.step(dt, links, &mut |w, action, step| {
         if let Some((scaler, body)) = gravity.get(&action) {
@@ -1230,7 +1293,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
             return;
         }
         if let Some(b) = buoyancy.get_mut(&action) {
-            let link = BuoyancyLink { owner: Some(b.owner) };
+            let link = BuoyancyLink { owner: Some(owners[&b.body]) };
             match b.action.apply(&mut WorldTarget { world: w, body: b.body }, Some(&link), around, &step.info) {
                 Ok(effects) => {
                     if let Some(f) = effects.fraction {
@@ -1340,11 +1403,22 @@ mod rig {
         pub ecs: World,
     }
 
+    /// The owner record the rig gives unit `unit`: the owner class `owner_vtable`'s, with the unit as
+    /// its entity's guid.
+    pub fn rig_owner(unit: u64, owner_vtable: u32) -> LinkOwner {
+        let guid = u32::try_from(unit).unwrap_or_else(|_| panic!("rig unit 0x{unit:X} is no 32-bit entity guid"));
+        link_owner(guid, owner_vtable).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The guid of the opening boat's entity (`[owner + 0x10]` of its boat owner in
+    /// `20261103_new-game-first-mission-start`), which the rig's boats carry.
+    pub const OPENING_BOAT_GUID: u32 = 0x000B_378F;
+
     impl Rig {
-        /// Unit `unit` of `bodies`, its entity at `at`, woken as the streamer wakes it; its bodies'
-        /// handles.
+        /// Unit `unit` of `bodies`, its entity at `at`, woken as the streamer wakes it under a static
+        /// owner ([`rig_owner`]); its bodies' handles.
         pub fn unit(&mut self, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Vec<usize> {
-            self.game.insert_unit(&mut self.world, unit, bodies, at).unwrap_or_else(|e| panic!("{e}"));
+            self.game.insert_unit(&mut self.world, unit, rig_owner(unit, STATIC_OWNER), bodies, at).unwrap_or_else(|e| panic!("{e}"));
             self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
         }
 
@@ -1352,7 +1426,7 @@ mod rig {
         /// enter the cell table.
         #[cfg(feature = "retail")]
         pub fn terrain(&mut self, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Vec<usize> {
-            self.game.insert_terrain_unit(&mut self.world, unit, bodies, at).unwrap_or_else(|e| panic!("{e}"));
+            self.game.insert_terrain_unit(&mut self.world, unit, rig_owner(unit, TERRAIN_OWNER), bodies, at).unwrap_or_else(|e| panic!("{e}"));
             self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
         }
 
@@ -1381,13 +1455,14 @@ mod rig {
             self.frame_on(water, |water| crate::riding::Waters { water });
         }
 
-        /// A boat entity at `at` with idle controls, as the streamer spawns it, and its body and
-        /// action in the world.
+        /// A boat entity at `at` with idle controls and the opening boat's guid
+        /// ([`OPENING_BOAT_GUID`]), as the streamer spawns it, and its body and action in the world.
         pub fn boat(&mut self, boat: (Boat, WorldBody), at: (Vec3, Quat)) -> (Entity, usize, usize) {
             let mut t = mercs2_core::Transform::from_translation(at.0);
             t.rotation = at.1;
-            let e = self.ecs.spawn((t, mercs2_vehicle::components::VehicleControls::default(), boat.0, boat.1));
-            self.game.sync_boats(&mut self.ecs, &mut self.world);
+            let vehicle = mercs2_vehicle::components::Vehicle::new(mercs2_vehicle::components::VehicleClass::Boat, OPENING_BOAT_GUID);
+            let e = self.ecs.spawn((t, vehicle, mercs2_vehicle::components::VehicleControls::default(), boat.0, boat.1));
+            self.game.sync_boats(&mut self.ecs, &mut self.world).unwrap_or_else(|e| panic!("{e}"));
             let (body, action) = self.game.boat(e).expect("the boat was registered");
             (e, body, action)
         }
@@ -1423,7 +1498,7 @@ mod rig {
 
 #[cfg(test)]
 mod tests {
-    use super::rig::{block, fixed_block, Rig};
+    use super::rig::{block, fixed_block, rig_owner, Rig};
     use super::*;
     use mercs2_physics::hkp::body::matrix_to_quaternion;
 
@@ -1523,7 +1598,34 @@ mod tests {
         assert!(!r.world.broadphase().contains(bh) && r.world.entities.bodies.get(b).is_none());
         assert_eq!(r.world.inactive_islands(), [r.island_of(c)]);
         assert!(r.game.remove_unit(&mut r.world, 2).unwrap_err().contains("0x2"));
-        assert!(r.game.insert_unit(&mut r.world, 3, vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN).unwrap_err().contains("twice"));
+        assert!(r.game.insert_unit(&mut r.world, 3, rig_owner(3, STATIC_OWNER), vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN).unwrap_err().contains("twice"));
+    }
+
+    /// Every link carries its owner record: the guid it was made for and its class's kind (static 6,
+    /// terrain 0xD, the owner census of the five captures); `get_handle` reads a body's link through
+    /// its entity handle and a phantom's through its phantom handle, and an object without one has
+    /// none. A terrain unit under an owner of another kind is refused.
+    #[test]
+    fn every_link_carries_its_owner_and_both_handle_types_resolve() {
+        let mut r = Rig::default();
+        let s = r.unit(0x0012_FBCF, vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN)[0];
+        r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![fixed_block(Vec3::new(10.0, -1.0, 10.0), Vec3::new(20.0, 0.0, 20.0))], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        let t = r.game.unit_bodies(0x0007_46D6).expect("the unit was inserted")[0];
+        let owner = |h| r.game.links.get_handle(h).map(|l| l.owner);
+        assert_eq!(owner(BroadphaseHandle::Entity(s)), Some(LinkOwner { guid: 0x0012_FBCF, type_id: 6, flag_15: false }));
+        assert_eq!(owner(BroadphaseHandle::Entity(t)), Some(LinkOwner { guid: 0x0007_46D6, type_id: TERRAIN_TYPE, flag_15: false }));
+        assert_eq!(owner(BroadphaseHandle::Entity(t + 1)), None);
+        assert_eq!(owner(BroadphaseHandle::Phantom(s)), None, "a phantom handle never reads a body's link");
+        // The clean-load hero's phantom link: its owner is the human actor (vtable 0xBA8D90, kind 1),
+        // key the character GUID.
+        let hero = Link { owner: LinkOwner { guid: 0x4000_5398, type_id: 1, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: false };
+        r.game.links.insert_phantom(0, hero.clone()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.get_handle(BroadphaseHandle::Phantom(0)), Some(&hero));
+        assert!(r.game.links.insert_phantom(0, hero.clone()).unwrap_err().contains("second game link"));
+        assert_eq!(r.game.links.remove_phantom(0), Ok(hero));
+        assert!(r.game.links.remove_phantom(0).is_err() && r.game.links.get_handle(BroadphaseHandle::Phantom(0)).is_none());
+        let refused = r.game.insert_terrain_unit(&mut r.world, 9, rig_owner(9, STATIC_OWNER), vec![fixed_block(Vec3::ZERO, Vec3::ONE)], ORIGIN).unwrap_err();
+        assert!(refused.contains("kind 6"), "{refused}");
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
@@ -1604,7 +1706,7 @@ mod tests {
         let body = cube(Vec3::new(5.0, 50.0, 0.0), falling);
         let mut action = BuoyancyAction::new();
         action.init(7, Some(&body.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
-        let owner = BuoyancyOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
+        let owner = LinkOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
         let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], owner, wake_on_add: false };
         r.game.insert_owner(&mut r.world, 2, build, ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         let scaled = r.game.unit_bodies(2).expect("the unit is in")[0];
@@ -1650,7 +1752,7 @@ mod tests {
         assert!(close((p + q * offset, q * turn), (bp, bq)), "the body {bp:?} {bq:?} against the entity {p:?} {q:?}");
         assert!(p.y < entity.0.y - 1.0 && p.x > entity.0.x + 0.3, "the entity fell and drifted with its body: {p:?}");
         let two = vec![cube(Vec3::ZERO, Vec3::ZERO), cube(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO)];
-        assert!(r.game.insert_unit(&mut r.world, 9, two, ORIGIN).unwrap_err().contains("2 bodies that are not fixed"));
+        assert!(r.game.insert_unit(&mut r.world, 9, rig_owner(9, STATIC_OWNER), two, ORIGIN).unwrap_err().contains("2 bodies that are not fixed"));
     }
 
     /// An entity matrix turns a body the way the entity's quaternion turns its model: the cinfo's
@@ -1944,6 +2046,90 @@ mod retail {
         }
         assert_eq!(r.entries(body).len(), 1, "the cell overlaps the boat's box");
         assert_eq!(r.actor(e).drive.contacts, 0);
+    }
+
+    /// Every body's link owner of two captures (the owner census,
+    /// [`character_proxy/gates/owner_census.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/character_proxy/gates/owner_census.py):
+    /// `[link + 0x40]`'s `+0x10`, its vtable slot `+0xE0`
+    /// constant and `u8 [owner + 0x15]`), one row per distinct owner: `20261103_new-game-first-mission-start`.
+    const NG_BODY_OWNERS: [(u32, i32, bool); 84] = [
+        (0x0007_46D6, 13, false), (0x0007_46C2, 13, false), (0x0007_46D7, 13, false), (0x0007_46D8, 13, false), (0x0007_46D9, 13, false), (0x0007_46B0, 13, false),
+        (0x0007_46AF, 13, false), (0x0007_46AE, 13, false), (0x0007_46C3, 13, false), (0x0007_46C4, 13, false), (0x0007_46C5, 13, false), (0x0007_46EB, 13, false),
+        (0x0007_46EA, 13, false), (0x0007_46EC, 13, false), (0x0013_DB76, 6, false), (0x0012_FBCF, 6, false), (0x0012_DE76, 6, false), (0x0012_F9B8, 6, false),
+        (0x0012_BBC9, 6, false), (0x0012_BBC5, 6, false), (0x0012_BBC1, 6, false), (0x0012_FC14, 6, false), (0x0012_BBBA, 6, false), (0x0012_FBC7, 6, false),
+        (0x0012_BBBF, 6, false), (0x0012_BBBE, 6, false), (0x0012_BBBD, 6, false), (0x0012_FBC5, 6, false), (0x0012_BBBC, 6, false), (0x0012_BBBB, 6, false),
+        (0x0012_F9B4, 6, false), (0x0012_F9B7, 6, false), (0x0012_BBC3, 6, false), (0x0012_FBC9, 6, false), (0x0012_BBC7, 6, false), (0x0012_F9DA, 6, false),
+        (0x0012_F9D8, 6, false), (0x0012_FAD2, 6, false), (0x0012_FBCB, 6, false), (0x0012_BBC0, 6, false), (0x0012_BBC2, 6, false), (0x0012_BBC4, 6, false),
+        (0x0012_BBC6, 6, false), (0x0012_BBC8, 6, false), (0x0012_F9B5, 6, false), (0x0012_F9B6, 6, false), (0x0012_FAE6, 6, false), (0x0012_FBD0, 6, false),
+        (0x0012_FBD1, 6, false), (0x0012_FC1A, 6, false), (0x0012_FC1C, 6, false), (0x0012_F9BA, 6, false), (0x0012_FC15, 6, false), (0x0012_FAE5, 6, false),
+        (0x0012_FAE2, 6, false), (0x0012_FAE3, 6, false), (0x0012_F9B9, 6, false), (0x0012_F9CE, 6, false), (0x0012_F9CF, 6, false), (0x0012_F9D0, 6, false),
+        (0x0012_F9D7, 6, false), (0x0012_FAD5, 6, false), (0x0012_FAD7, 6, false), (0x0012_FAE0, 6, false), (0x0012_FAE1, 6, false), (0x0013_C66D, 6, false),
+        (0x0013_C676, 6, false), (0x0013_C677, 6, false), (0x0012_F9CD, 6, false), (0x0012_F9AB, 6, false), (0x0013_C67C, 6, false), (0x0012_FAD8, 6, false),
+        (0x0012_FAD9, 6, false), (0x0012_FADF, 6, false), (0x0012_FAE7, 6, false), (0x0012_FAF0, 6, false), (0x0012_FC12, 6, false), (0x0012_FC13, 6, false),
+        (0x0012_FC16, 6, false), (0x000B_378F, 10, false), (0x000C_C787, 0, false), (0x000C_C786, 0, false), (0x000C_C785, 0, false), (0x000C_C784, 0, false),
+    ];
+
+    /// [`NG_BODY_OWNERS`] of `20261021_clean-load-chris-jacobs-7-percent` (its one phantom, the hero's, is
+    /// not a body).
+    const CL_BODY_OWNERS: [(u32, i32, bool); 34] = [
+        (0x000C_73AD, 6, false), (0x0003_FCF9, 13, false), (0x0003_FCFA, 13, false), (0x000C_73DA, 0, false), (0x0003_FCE6, 13, false), (0x0003_FCE5, 13, false),
+        (0x0003_FCE4, 13, false), (0x000C_7435, 6, false), (0x000C_73DB, 0, false), (0x000C_7438, 0, false), (0x000C_7439, 0, false), (0x0012_B307, 0, false),
+        (0x0012_B308, 0, false), (0x000C_73E4, 0, false), (0x000C_73DF, 0, false), (0x000C_C77F, 0, false), (0x000C_73DE, 0, false), (0x0009_F31B, 0, false),
+        (0x000C_743C, 0, false), (0x000B_593A, 6, false), (0x000B_5939, 6, false), (0x000C_73EF, 6, false), (0x000C_73E5, 0, false), (0x000C_73DC, 0, false),
+        (0x000C_7436, 0, false), (0x000C_743D, 0, false), (0x000C_73D9, 0, false), (0x000C_73DD, 0, false), (0x0012_B309, 0, false), (0x000C_7437, 0, false),
+        (0x000C_7446, 0, false), (0x000C_7445, 0, false), (0x0012_B306, 0, false), (0x000C_7442, 0, false),
+    ];
+
+    /// The owner record the streamer gives the links of the placed entity `o`, by the owner class its
+    /// physics is built under: a terrain tile's terrain owner, a boat's boat owner, a prop's static or
+    /// dynamic prop owner ([`placed_owner`]); another entity builds no body.
+    fn streamed_owner(o: &crate::worldutil::PlacedObject) -> Result<LinkOwner, String> {
+        let vtable = match (o.terrain_mesh, o.archetype) {
+            (Some(_), _) => TERRAIN_OWNER,
+            (None, crate::spawn::Archetype::Vehicle(crate::vehicle::VehicleClass::Boat)) => BOAT_OWNER,
+            (None, crate::spawn::Archetype::Prop) => match placed_owner(&o.physics) {
+                PlacedOwner::Static => STATIC_OWNER,
+                PlacedOwner::Prop => DYNAMIC_PROP_OWNER,
+                PlacedOwner::Out(why) => return Err(format!("entity 0x{:08X} builds no body: {why}", o.key)),
+            },
+            (None, other) => return Err(format!("entity 0x{:08X} is a {other:?}, whose owner the streamer does not build", o.key)),
+        };
+        link_owner(o.key, vtable)
+    }
+
+    /// Every body's owner in the new-game and clean-load captures is an entity the port catalogues
+    /// from the base layer (`layers_static`) and the other layers that capture's owners' entities are
+    /// placed in (each owner's key has one placement record in `vz.wad`: `0x43DC30EE`, block `vz_state_vzacon001`, in the new-game capture; `0xE1E7A07A`,
+    /// block `vz_state_pmcinterior`, and `0x69FE9DFD`, block `vz_state_pmcinterior_mecabsent` (the
+    /// static owner 0x000C73EF), in the clean-load one): its guid is the placement's entity key, and
+    /// the owner the streamer would give its links has the captured kind and `+0x15`. An owner the
+    /// port does not catalogue is an error naming it.
+    #[test]
+    fn the_captured_body_owners_are_the_streamed_entities_owners() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let mut failures = Vec::new();
+        let captures: [(&str, &[u32], &[(u32, i32, bool)]); 2] = [
+            ("20261103_new-game-first-mission-start", &[0x43DC_30EE], &NG_BODY_OWNERS),
+            ("20261021_clean-load-chris-jacobs-7-percent", &[0xE1E7_A07A, 0x69FE_9DFD], &CL_BODY_OWNERS),
+        ];
+        for (capture, layers, rows) in captures {
+            let mut catalog = crate::worldutil::PlacedCatalog::default();
+            catalog.add_block(&crate::worldutil::schema_wire_tests::retail::retail_layers_static(), &templates).unwrap_or_else(|e| panic!("{e}"));
+            for &layer in layers {
+                let held = crate::worldutil::layer_container(&mut w, layer).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("vz.wad carries no layer 0x{layer:08X}"));
+                catalog.add_block(&held, &templates).unwrap_or_else(|e| panic!("layer 0x{layer:08X}: {e}"));
+            }
+            for &(guid, kind, flag_15) in rows {
+                let want = LinkOwner { guid, type_id: kind, flag_15 };
+                match catalog.get(guid).ok_or_else(|| "no catalogued entity has the key".to_string()).and_then(streamed_owner) {
+                    Ok(got) if got == want => {}
+                    Ok(got) => failures.push(format!("{capture}: owner 0x{guid:08X}: the port's {got:?}, the capture's {want:?}")),
+                    Err(e) => failures.push(format!("{capture}: owner 0x{guid:08X}: {e}")),
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} of {} owners differ:\n{}", failures.len(), NG_BODY_OWNERS.len() + CL_BODY_OWNERS.len(), failures.join("\n"));
     }
 
     /// What the streamer gives the Havok world around the opening boat, from the base layer
@@ -2379,7 +2565,8 @@ mod retail {
                 let wakes = r.game.links.get(b).expect("the body's link").wake_on_add;
                 assert!(r.world.entities.bodies[b].is_fixed() || (!island.is_active() && island.is_marked_active() == wakes), "entity {b} of 0x{guid:08X}: active {}, marked {}, its link wakes on add {wakes}", island.is_active(), island.is_marked_active());
                 let linked = r.game.buoyancy_of(b).expect("the body's action");
-                assert_eq!((linked.action.counter, linked.owner.guid, linked.owner.type_id), (*guid, *guid, DYNAMIC_PROP_TYPE));
+                let owner = r.game.links.get(b).expect("the body's link").owner;
+                assert_eq!((linked.action.counter, owner.guid, owner.type_id, owner.flag_15), (*guid, *guid, DYNAMIC_PROP_TYPE, false));
                 let actions = &r.game.links.get(b).expect("the body's link").actions;
                 assert!(actions.len() == 1 && r.world.action(actions[0]).in_world(), "the link's entity-added callback added the action");
                 highest_uid = highest_uid.max(r.world.entities.bodies[b].uid);
@@ -2902,6 +3089,8 @@ mod retail {
         let (mut r, boat, mut water) = scene(&mut w);
         let (e, body, action) = r.boat(boat, captured_at());
         assert_eq!(r.game.queued().last(), Some(&body));
+        // The boat owner of the capture: kind 10, key the boat entity's guid.
+        assert_eq!(r.game.links.get(body).map(|l| l.owner), Some(LinkOwner { guid: super::rig::OPENING_BOAT_GUID, type_id: 10, flag_15: false }));
         r.frame(&mut water);
         let present = |r: &Rig| (r.world.entities.bodies[body].in_world(), r.world.broadphase().contains(mercs2_physics::hkp::broadphase::BroadphaseHandle::Entity(body)), r.world.action(action).in_world(), r.game.links.get(body).is_some_and(|l| l.physics_on));
         assert_eq!(present(&r), (true, true, true, true));
