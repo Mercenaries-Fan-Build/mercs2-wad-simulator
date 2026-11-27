@@ -65,25 +65,22 @@ pub fn matrix_to_quaternion(m: &[f32; 16]) -> [f32; 4] {
     q
 }
 
-/// What `rcpps` gives for 1.0 in [`vec3_transform_coord`], as bits: exactly 1.0. The instruction is
-/// an approximation whose value the CPU defines, and which body of the import runs is the D3DX build's
-/// choice for the CPU, so the executable's result depends on both
-/// ([spec §13](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md));
-/// `0x3F7F_F000` is the other value the gate tables cover.
-pub const RCPPS_ONE: u32 = 0x3F80_0000;
+/// `rcpps(1.0)` of the CPU that ran the captures, as bits (`0x3F7FF000`). The instruction's table is
+/// CPU-defined and every caller of `D3DXVec3TransformCoord` (import `0x96BC70`: the buoyancy action
+/// `0x4597AC`, the grid builder `0x486511`, the frustum code `0x8573D2`) follows it with the same Newton
+/// step, so the executable's result depends on the CPU. Measured by the water grid and frustum gates on
+/// five captures
+/// ([water grid spec §0](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md));
+/// the physics gates pass with this value and with `0x3F80_0000` (buoyancy action spec §13). The user's
+/// decision on which `rcpps` the port models is open.
+pub const RCPPS_ONE_CAPTURE_CPU: u32 = 0x3F7F_F000;
 
-/// What the capture CPU's `rcpps` gave for 1.0, as bits (`0x3F7FF000`): the value that reproduces the
-/// exe's own frustum-corner build on five captures
-/// ([water grid spec §0](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
-/// It differs from [`RCPPS_ONE`], the value of the physics gates' captures.
-pub const RCPPS_ONE_WATER_CAPTURES: u32 = 0x3F7F_F000;
-
-/// The reciprocal estimate for the water and frustum code: [`RCPPS_ONE_WATER_CAPTURES`] at `w = 1`,
-/// `f32(1/w)` elsewhere (the capture CPU's table was not read; a few ulp from it, which the water grid's
-/// ill-conditioning turns into metres at the far row: grid spec §5, form (b)).
+/// The reciprocal estimate for every `D3DXVec3TransformCoord` user: [`RCPPS_ONE_CAPTURE_CPU`] at
+/// `w = 1`, `f32(1/w)` elsewhere (the capture CPU's table was not read; a few ulp from it, which the
+/// water grid's ill-conditioning turns into metres at the far row: grid spec §5, form (b)).
 pub fn rcpps_estimate(w: f32) -> f32 {
     if w == 1.0 {
-        f32::from_bits(RCPPS_ONE_WATER_CAPTURES)
+        f32::from_bits(RCPPS_ONE_CAPTURE_CPU)
     } else {
         1.0 / w
     }
@@ -99,8 +96,8 @@ pub fn vec3_transform_normal(v: [f32; 3], m: &[f32; 16]) -> [f32; 3] {
 /// `D3DXVec3TransformCoord(out, v, m)` (import `0x96BC70`, the SSE body the flying-winch capture's module
 /// runs at `0x6CC9D34A`): s = (v.y·m[1] + v.x·m[0]) + (v.z·m[2] + m[3]) per lane; r0 = rcpps(s);
 /// inv = (r0 + r0) − (r0·s)·r0; out = inv.w·s, the x, y and z lanes stored. `rcpps_one` is the value
-/// `rcpps` gives for 1.0 ([`RCPPS_ONE`]). For any other w the CPU's estimate is not modelled: r0 is
-/// `f32(1/w)` (equal to [`RCPPS_ONE`] at w = 1 on a CPU whose estimate is exact there), then the same
+/// `rcpps` gives for 1.0 ([`RCPPS_ONE_CAPTURE_CPU`] for the port's own callers; a gate passes the value of
+/// its table). For any other w the CPU's estimate is not modelled: r0 is `f32(1/w)`, then the same
 /// Newton step, a departure of a few ulp from the capture CPU, whose table was not read
 /// ([water grid spec §5](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
 /// A w that is zero or not finite is an error: the divide has no value.
@@ -276,7 +273,7 @@ mod tests {
         let mut m = IDENTITY;
         m[15] = 2.0;
         // r0 = 0.5, inv = (0.5 + 0.5) - (0.5·2)·0.5 = 0.5.
-        assert_eq!(vec3_transform_coord([2.0, 4.0, 6.0], &m, RCPPS_ONE).unwrap(), [1.0, 2.0, 3.0]);
+        assert_eq!(vec3_transform_coord([2.0, 4.0, 6.0], &m, RCPPS_ONE_CAPTURE_CPU).unwrap(), [1.0, 2.0, 3.0]);
         // w = 1 takes the CPU's value for 1.0: rcpps 0x3F7FF000 gives inv 0x3F7FFFFF.
         let inv = f32::from_bits(0x3F7F_FFFF);
         assert_eq!(vec3_transform_coord([1.0, 1.0, 1.0], &IDENTITY, 0x3F7F_F000).unwrap(), [inv; 3]);
@@ -286,9 +283,9 @@ mod tests {
     fn transform_coord_refuses_a_w_with_no_reciprocal() {
         let mut m = IDENTITY;
         m[15] = 0.0;
-        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE).is_err());
+        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE_CAPTURE_CPU).is_err());
         m[15] = f32::NAN;
-        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE).is_err());
+        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE_CAPTURE_CPU).is_err());
     }
 
     #[test]
