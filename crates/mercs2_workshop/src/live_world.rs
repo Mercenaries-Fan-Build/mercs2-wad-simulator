@@ -228,6 +228,8 @@ impl Mirror {
                 }
             }
         }
+        // The live view steps no boats: the Havok bodies the executor logs have no world to go to.
+        stream.take_havok_ops();
     }
 
     /// The edges of the collision around `at`, at most `max`: the overlay draws these.
