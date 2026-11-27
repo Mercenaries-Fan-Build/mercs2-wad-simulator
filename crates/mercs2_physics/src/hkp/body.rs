@@ -84,12 +84,6 @@ const PENETRATION_SCALE: f64 = 0.2;
 const PENETRATION_DEPTH: u32 = 0x3DCC_CCCD;
 /// `double [0xBEA940]` = 0.5 (`0x8D4DAE`, `0x8C87B8`).
 const HALF: f64 = 0.5;
-/// `f32 [0xBBB99C]` = 0.5 and `[0xBEAA2C]` = −0.0, `[0xDFDCA4]` = −0.5: `FUN_008231D0`'s constants.
-const QUAT_HALF: f32 = 0.5;
-const QUAT_NEG_ZERO: u32 = 0x8000_0000;
-const QUAT_NEG_HALF: f64 = -0.5;
-/// `i32 [0xCF28F4]` = {1, 2, 0}: `FUN_008231D0`'s next axis.
-const QUAT_NEXT: [usize; 3] = [1, 2, 0];
 use super::shape::{LIST_AABB_START_MAX, LIST_AABB_START_MIN};
 /// The layer `FUN_0041ACD0` gives a child whose node is disabled (`0x41ADD5`, `0x41AE5C`).
 pub const DISABLED_LAYER: u32 = 24;
@@ -226,42 +220,9 @@ pub fn node_world_matrix(nodes: &[Node], node: Option<usize>) -> Matrix {
     w
 }
 
-/// `FUN_008231D0` (ESI = matrix, argument = out): the quaternion of a matrix's rotation, SSE with the square
-/// root of `0x401740` (x87 `fsqrt`).
-///
-/// With trace t = (m00 + m11) + m22 above 0 (`comiss`, so not for NaN): s = sqrt(t + 1), w = f32(s·0.5),
-/// k = 0.5 / f32(s), x = −0 − (m21 − m12)·k, y = −0 − (m02 − m20)·k, z = −0 − (m10 − m01)·k.
-/// Otherwise i is the largest diagonal (1 when m11 > m00, then 2 when m22 > m_ii), j, k the next two (the
-/// table `0xCF28F4`): s = sqrt(((m_ii + 1) − m_jj) − m_kk), q_i = f32(s·−0.5), r = 0.5 / f32(s),
-/// w = (m_kj − m_jk)·r, q_j = −0 − (m_ji + m_ij)·r, q_k = −0 − (m_ki + m_ik)·r.
-pub fn matrix_to_quaternion(m: &Matrix) -> [f32; 4] {
-    let at = |r: usize, c: usize| m[4 * r + c];
-    let neg_zero = f32::from_bits(QUAT_NEG_ZERO);
-    let t = (at(0, 0) + at(1, 1)) + at(2, 2);
-    let mut q = [0.0f32; 4];
-    if t > 0.0 {
-        let s = ld(t + ONE).sqrt();
-        q[3] = st(s * ld(QUAT_HALF));
-        let k = QUAT_HALF / st(s);
-        q[0] = neg_zero - (at(2, 1) - at(1, 2)) * k;
-        q[1] = neg_zero - (at(0, 2) - at(2, 0)) * k;
-        q[2] = neg_zero - (at(1, 0) - at(0, 1)) * k;
-        return q;
-    }
-    let mut i = if at(1, 1) > at(0, 0) { 1 } else { 0 };
-    if at(2, 2) > at(i, i) {
-        i = 2;
-    }
-    let j = QUAT_NEXT[i];
-    let k = QUAT_NEXT[j];
-    let s = ld(((at(i, i) + ONE) - at(j, j)) - at(k, k)).sqrt();
-    q[i] = st(s * QUAT_NEG_HALF);
-    let r = QUAT_HALF / st(s);
-    q[3] = (at(k, j) - at(j, k)) * r;
-    q[j] = neg_zero - (at(j, i) + at(i, j)) * r;
-    q[k] = neg_zero - (at(k, i) + at(i, k)) * r;
-    q
-}
+/// `FUN_008231D0`: the quaternion of a matrix's rotation, in [`mercs2_core::d3dx`] with the routines
+/// it shares with the hibernation grid and the audio listener.
+pub use mercs2_core::d3dx::matrix_to_quaternion;
 
 /// `FUN_00407730` (EAX = matrix, EDI = out): the `hkTransform` of a matrix: the rotation of its quaternion
 /// (`FUN_008231D0`, then `0x88D070`), the translation its row 3 with w = 0.
