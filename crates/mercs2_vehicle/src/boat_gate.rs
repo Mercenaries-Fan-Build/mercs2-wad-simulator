@@ -419,8 +419,7 @@ fn covered(c: &Coverage, also: &[(u32, u8)]) {
     assert_eq!((c.seen, c.seen as usize), (114, c.both_ways as usize + expected.len()));
 }
 
-/// The boat's whole step against the exe's bytes with `rcpps(1.0)` exactly 1.0, the value the port
-/// runs with: 1,500 steps on the Speed Boat of the new-game capture, each step's six hashes equal,
+/// The boat's whole step against the exe's bytes with `rcpps(1.0)` exactly 1.0 (the table's value): 1,500 steps on the Speed Boat of the new-game capture, each step's six hashes equal,
 /// and 103 of the 114 conditional jumps the exe executes in the boat's functions taken both ways
 /// ([`ONE_WAY`] lists the rest). The schedule rewrites the inputs, every state, the listener, the
 /// pose and velocities each step, a third of the steps with tuning away from the record's, and a few
@@ -428,17 +427,17 @@ fn covered(c: &Coverage, also: &[(u32, u8)]) {
 /// step.
 #[test]
 fn the_boat_step_equals_the_executable_stage_by_stage() {
-    assert_eq!(mercs2_physics::hkp::body::RCPPS_ONE, 0x3F80_0000);
     let (compared, coverage) = replay(NG_SEED7, 0x3F80_0000).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(compared, 1500);
     covered(&coverage, &[]);
 }
 
-/// The same with `rcpps(1.0)` = `0x3F7FF000`, the other value the D3DX import's reciprocal step may
-/// see: 500 steps of another seed on each of the two boats of the flying-winch capture.
+/// The same with `rcpps(1.0)` = [`mercs2_physics::hkp::body::RCPPS_ONE_CAPTURE_CPU`], the value the port
+/// runs with: 500 steps of another seed on each of the two boats of the flying-winch capture.
 #[test]
-fn the_boat_step_equals_the_executable_under_the_other_reciprocal() {
-    let (compared, coverage) = replay(WI_SEED21, 0x3F7F_F000).unwrap_or_else(|e| panic!("{e}"));
+fn the_boat_step_equals_the_executable_under_the_capture_cpu_reciprocal() {
+    assert_eq!(mercs2_physics::hkp::body::RCPPS_ONE_CAPTURE_CPU, 0x3F7F_F000);
+    let (compared, coverage) = replay(WI_SEED21, mercs2_physics::hkp::body::RCPPS_ONE_CAPTURE_CPU).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(compared, 1000);
     covered(&coverage, &ONE_WAY_WI_ONLY);
 }
