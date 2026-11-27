@@ -8,6 +8,7 @@
 //! A route node here carries the fields the builders set: position, clearance and key. The game's node
 //! is 0x58 bytes (README §9.3); its follower fields belong to the follower.
 
+use mercs2_core::broadcast::{BroadcastQueue, Posted};
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 
@@ -793,6 +794,120 @@ impl Follower {
         self.ignore = if vehicle == 0 { entity } else { vehicle };
         self.base = if vehicle == 0 { BASE_ON_FOOT } else { (body.box_max.z - body.box_min.z) * BASE_ON_FOOT };
         self.tension = if vehicle == 0 { TENSION_ON_FOOT } else { TENSION_VEHICLE };
+    }
+}
+
+/// One record of the entity command queue (`FUN_004BDEE0`, 0x18 bytes: `{entity, kind, x, y, z, extra}`).
+/// The AI posts kind [`COMMAND_MOVE`] and [`COMMAND_LOOK`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityCommand {
+    /// `+0x00`: the entity handle (`agent + 0x27C`).
+    pub entity: u32,
+    /// `+0x04`
+    pub kind: u32,
+    /// `+0x08..+0x14`
+    pub vector: Vec3,
+    /// `+0x14`: 0 in every record the steer posts.
+    pub extra: u32,
+}
+
+/// The entity command queue as the exe has it: 1024 records of 0x18 bytes, one byte of consumer mask.
+pub type EntityCommandQueue = BroadcastQueue<EntityCommand, u8>;
+
+/// The steer's move command: the horizontal velocity request, `kind = 1`.
+pub const COMMAND_MOVE: u32 = 1;
+/// The steer's look command: the direction to face, `kind = 2`.
+pub const COMMAND_LOOK: u32 = 2;
+/// `FUN_0056A110`: the movement lock is `agent+0x7BC >= 0` (`DAT_00B9B690` = 0.0) and `<= 1e-4` (`DAT_00B977F8`).
+pub const STEER_LOCK_CEIL: f32 = 1e-4;
+/// Near the target the speed is scaled by `1 − 0.1 / (dist + 0.1)` (`DAT_00B92B58`) inside this distance
+/// (`DAT_00D2D840` = 0.6).
+pub const STEER_SLOWDOWN_DIST: f32 = 0.6;
+pub const STEER_SLOWDOWN_EPS: f32 = 0.1;
+/// A speed above 1e-4 and under [`STEER_SLOWDOWN_EPS`] is raised to it (`FUN_0056A110` `0x0056A201..0x0056A20F`).
+pub const STEER_MIN_SPEED: f32 = 0.1;
+/// The divisor's bias (`DAT_00B97EEC` = 0.01).
+pub const STEER_DIST_BIAS: f32 = 0.01;
+/// `agent + 0x14` under this mask equal to [`STEER_EVENT_MODE`] makes the steer post an event (`FUN_0056A8F0`).
+pub const STEER_EVENT_MASK: u32 = 0x1E_0000;
+pub const STEER_EVENT_MODE: u32 = 0x2_0000;
+
+/// What the steer reads of its agent.
+#[derive(Clone, Copy, Debug)]
+pub struct SteerAgent {
+    /// `+0x27C`
+    pub entity: u32,
+    /// `+0x280` / `+0x288`: the XZ position.
+    pub pos: Vec3,
+    /// `+0x370`: the destination.
+    pub destination: Vec3,
+    /// `+0x7BC`: the movement-lock timer.
+    pub lock_timer: f32,
+    /// `+0x7C4`: bit 1 lifts the lock.
+    pub lock_flags: u8,
+    /// `+0x14`
+    pub mode: u32,
+}
+
+/// The arguments of `FUN_0056A110`: the speed, whether to post the look command, whether to slow near the
+/// target (the action bodies pass `byte[agent+0x18] >> 5 & 1`), and the vector added to the aim.
+#[derive(Clone, Copy, Debug)]
+pub struct SteerRequest {
+    pub speed: f32,
+    pub look: bool,
+    pub near_slowdown: bool,
+    pub p4: Vec3,
+}
+
+/// The obstacle-avoidance stage the steer runs its move vector through (`FUN_0055D860`, agent `+0x918`). It
+/// returns the vector unchanged when its `+0x44` bit 2 is clear.
+pub trait Avoidance {
+    fn apply(&mut self, move_vector: &mut Vec3) -> Result<(), String>;
+}
+
+/// What a steer call posted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steered {
+    /// The return value: false when the movement lock held and a zero move was posted.
+    pub moved: bool,
+    pub move_post: Posted,
+    pub look_post: Option<Posted>,
+}
+
+impl Follower {
+    /// `FUN_0056A110` (PC native; `steer_spec.md`): the AI's per-frame move input. Aims at the look-ahead target
+    /// (`+0x2DC`) when the follower has a cursor (`+0x360` bit 2), else at the destination, adds `p4`, scales to
+    /// `speed` (slowed near the target when `near_slowdown`), runs the vector through `avoidance` and posts it to
+    /// the entity command queue as [`COMMAND_MOVE`]; with `look` it also posts [`COMMAND_LOOK`] with the unscaled
+    /// direction. A held movement lock posts a zero move instead. The event post of `FUN_0056A8F0` (agent mode
+    /// [`STEER_EVENT_MODE`]) is not read: that mode is an error.
+    pub fn steer(&self, agent: &SteerAgent, request: &SteerRequest, avoidance: &mut dyn Avoidance, queue: &mut EntityCommandQueue) -> Result<Steered, String> {
+        let SteerRequest { speed, look, near_slowdown, p4 } = *request;
+        let post = |queue: &mut EntityCommandQueue, kind: u32, vector: Vec3| queue.post(EntityCommand { entity: agent.entity, kind, vector, extra: 0 });
+        if agent.lock_timer >= 0.0 && agent.lock_flags & 2 == 0 && STEER_LOCK_CEIL >= agent.lock_timer {
+            let move_post = post(queue, COMMAND_MOVE, Vec3::ZERO);
+            return Ok(Steered { moved: false, move_post, look_post: None });
+        }
+        let target = if self.flags & FOLLOW_FOLLOWED != 0 { self.target } else { agent.destination };
+        let dx = p4.x + (target.x - agent.pos.x);
+        let dz = p4.z + (target.z - agent.pos.z);
+        let dist = ((dz * dz + dx * dx) as f64).sqrt() as f32;
+        let mut s = speed;
+        if near_slowdown && STEER_SLOWDOWN_DIST > dist {
+            s = (1.0 - STEER_SLOWDOWN_EPS / (dist + STEER_SLOWDOWN_EPS)) * speed;
+        }
+        if s > 1e-4 && STEER_SLOWDOWN_EPS > s {
+            s = STEER_MIN_SPEED;
+        }
+        let scale = s / (dist + STEER_DIST_BIAS);
+        if agent.mode & STEER_EVENT_MASK == STEER_EVENT_MODE {
+            return Err(format!("steer: agent mode {:#x} posts the event of FUN_0056A8F0, whose body is not read", agent.mode));
+        }
+        let mut mv = Vec3::new(dx * scale, scale * 0.0, dz * scale);
+        avoidance.apply(&mut mv)?;
+        let move_post = post(queue, COMMAND_MOVE, mv);
+        let look_post = look.then(|| post(queue, COMMAND_LOOK, Vec3::new(dx, 0.0, dz)));
+        Ok(Steered { moved: true, move_post, look_post })
     }
 }
 
