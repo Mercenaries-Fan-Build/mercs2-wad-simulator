@@ -381,15 +381,32 @@ fn havok_locals(
     track_to_hier: &[Option<usize>],
     num_transform_tracks: usize,
 ) -> Vec<QsTransform> {
-    let mut local = bind_qs(rig);
+    layered_locals(rig, &[clip_layer(rig.len(), sample, track_to_hier, num_transform_tracks)])
+}
+
+/// The priority of the animation controller's pose (`0x67B5C0`, vtable `0xBCD358` slot 7): the clip
+/// layer of [`clip_layer`].
+pub const CLIP_PRIORITY: u32 = 8;
+
+/// The bones one controller's pose writes (`FUN_00695D10` calls each controller's slot 5 in priority
+/// order): its priority (vtable slot 7) and the full local `hkQsTransform` of each bone it writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseLayer {
+    pub priority: u32,
+    pub locals: Vec<(usize, QsTransform)>,
+}
+
+/// The pose of a clip sample as a layer ([`CLIP_PRIORITY`]): each bone a transform track maps to
+/// takes the sampled `hkQsTransform` (the sample carries the real bone offsets in T; only the
+/// quaternion is renormalised after interpolation). `bones` is the rig's bone count.
+pub fn clip_layer(bones: usize, sample: &[QsTransform], track_to_hier: &[Option<usize>], num_transform_tracks: usize) -> PoseLayer {
+    let mut locals = Vec::new();
     for (track, bone) in track_to_hier.iter().enumerate() {
         if track >= num_transform_tracks {
             break;
         }
         if let (Some(&b), Some(qs)) = (bone.as_ref(), sample.get(track)) {
-            if b < local.len() {
-                // Full sampled hkQsTransform overwrites the bind pose (the sample carries the real
-                // bone offsets in T; only the quaternion needs renormalizing after interpolation).
+            if b < bones {
                 let mut q = *qs;
                 let qn = (q.rotation.iter().map(|c| c * c).sum::<f32>()).sqrt();
                 if qn > 1e-6 {
@@ -397,11 +414,48 @@ fn havok_locals(
                         *c /= qn;
                     }
                 }
-                local[b] = q;
+                locals.push((b, q));
             }
         }
     }
+    PoseLayer { priority: CLIP_PRIORITY, locals }
+}
+
+/// `FUN_00695D10`: the local array starts at the skeleton's reference pose (the rig's bind locals),
+/// then each layer writes its bones, in ascending priority (equal priorities in the order given). A
+/// bone two layers write holds the higher priority's local: a clip (priority 8) over a door (1).
+/// A bone index outside the rig is a caller error and panics.
+pub fn layered_locals(rig: &[BoneRig], layers: &[PoseLayer]) -> Vec<QsTransform> {
+    let mut local = bind_qs(rig);
+    let mut order: Vec<&PoseLayer> = layers.iter().collect();
+    order.sort_by_key(|l| l.priority);
+    for layer in order {
+        for &(b, qs) in &layer.locals {
+            local[b] = qs;
+        }
+    }
     local
+}
+
+/// One pose: the skinning palette and the model-space node matrices of the same `model_poses` result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Posed {
+    /// `Skin[b] = InvBind[b] · model[b]`: the entity's `SkinPalette`.
+    pub palette: Vec<[[f32; 4]; 4]>,
+    /// `model[b]` as a matrix: the entity's `NodeMatrices`.
+    pub nodes: Vec<[[f32; 4]; 4]>,
+}
+
+/// Model space from a local array: the palette and the node matrices of one `model_poses` result.
+pub fn compose(rig: &[BoneRig], local: &[QsTransform]) -> Posed {
+    let model = model_poses(rig, local);
+    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
+}
+
+/// The pose of an entity whose controllers wrote `layers`: reference, layers in priority order, model
+/// space. Root translation is not touched (the exe does not strip it).
+pub fn pose_layers(rig: &[BoneRig], layers: &[PoseLayer]) -> Posed {
+    compose(rig, &layered_locals(rig, layers))
 }
 
 /// Compose a Havok `QsTransform` (translation, quat xyzw, scale) into a row-major, row-vector
@@ -528,6 +582,42 @@ fn rot_x(a: f32) -> [[f32; 4]; 4] {
         [0.0, -s, c, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ]
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    fn ident() -> [[f32; 4]; 4] {
+        [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [0., 0., 0., 1.]]
+    }
+
+    fn bone(parent: i32) -> BoneRig {
+        BoneRig { parent, name_hash: 0, world_bind: ident(), inv_bind: ident(), local_bind: ident() }
+    }
+
+    fn at(x: f32, y: f32, z: f32) -> QsTransform {
+        QsTransform { translation: [x, y, z], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0, 1.0, 1.0] }
+    }
+
+    /// Bone 1 is written by a priority-1 controller (a door) and by the priority-8 clip: the clip
+    /// wins, whatever order the layers are given in. Bone 2 only the controller writes: it keeps
+    /// it. Bone 0 stays at the reference. The node matrices are the model-space result the palette
+    /// is built from.
+    #[test]
+    fn the_clip_wins_a_bone_a_controller_also_writes() {
+        let rig = vec![bone(-1), bone(0), bone(0)];
+        let door = PoseLayer { priority: 1, locals: vec![(1, at(5.0, 0.0, 0.0)), (2, at(0.0, 7.0, 0.0))] };
+        let clip = clip_layer(rig.len(), &[at(1.0, 0.0, 0.0)], &[Some(1)], 1);
+        assert_eq!(clip.priority, CLIP_PRIORITY);
+        for layers in [[door.clone(), clip.clone()], [clip, door]] {
+            let p = pose_layers(&rig, &layers);
+            assert_eq!(p.nodes[0], ident());
+            assert_eq!(p.nodes[1][3], [1.0, 0.0, 0.0, 1.0], "the clip's local");
+            assert_eq!(p.nodes[2][3], [0.0, 7.0, 0.0, 1.0], "the controller's local");
+            assert_eq!(p.palette, p.nodes, "identity inverse bind");
+        }
+    }
 }
 
 #[cfg(test)]
