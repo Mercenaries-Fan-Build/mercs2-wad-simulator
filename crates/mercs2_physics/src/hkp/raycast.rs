@@ -24,6 +24,12 @@
 //! (`0x8C8A50`..`0x8C8AB6`) and by the VM's terminal (`0xA4AADE`..`0xA4AAF6`). `hkpSphereShape`'s castRay
 //! is an error naming its function: no collidable of either capture holds a sphere.
 //!
+//! castRayWithCollector (vtable `+0x10`, [`CastRayWithCollector`]), the world ray cast's per-body entry,
+//! is here as well: each leaf through `0x8A8FB0` into a fresh output handed to the collector's addRayHit
+//! with its cdBody ([`CdBody`], [`RayHitCollector`]), the translate `0x8CB770`, the transform `0x8CC850`,
+//! the game list `0x8CC2B0` (every child, no isChildEnabled) and the MOPP `0xA12740` with the collector
+//! VM `0xA4AE10` and the terminal's collector branch `0xA4AB48`.
+//!
 //! The ray VM's first instructions (`0xA49B1C`) ask the Havok keycode check `FUN_00A3EA60(4)` once,
 //! caching its answer in the byte `0xE78B7D`, and return without a hit when it answers 0. The port
 //! treats the check as passed (the user's decision; the byte holds 1 in both captures,
@@ -31,7 +37,7 @@
 
 use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE};
 use super::narrowphase::GroupFilter;
-use super::shape::{rotate, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4};
+use super::shape::{rotate, set_mul, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
 use mercs2_formats::mopp::{instruction, Instruction};
@@ -742,6 +748,167 @@ pub fn triangle_cast_ray(v: &[Vec4; 3], input: &RayInput, out: &mut RayOutput, t
     Ok(true)
 }
 
+// ---- castRayWithCollector (vtable +0x10, thiscall (input, cdBody, collector), ret 0xC) ----
+//
+// The world ray cast's per-body cast (`0x6B26D0`) hands each body's root shape the body's collidable as
+// the root cdBody and the cast's collector; each shape passes every hit to the collector instead of
+// keeping one in a shared output (the notes page's §5.6 and §16.5; gated by `world_cast_gate_n12`'s G4b).
+
+/// `hkpCdBody` as the ray path passes it down: `+0x04` the shape key, `+0x08` the motion (an
+/// hkTransform) and `+0x0C` the parent (none for the root collidable). `+0x00`, the shape, is the one
+/// being cast, so it is not held here.
+#[derive(Clone, Copy, Debug)]
+pub struct CdBody<'a> {
+    pub key: u32,
+    pub motion: Transform,
+    pub parent: Option<&'a CdBody<'a>>,
+}
+
+/// `hkpRayHitCollector`: `+0x04` earlyOutHitFraction, read before each leaf and by the ray VM after
+/// each terminal; vtable slot 0 `addRayHit(cdBody, output)` (`ret 8`).
+pub trait RayHitCollector {
+    fn early_out(&self) -> f32;
+    fn add_ray_hit(&mut self, body: &CdBody, out: &RayOutput) -> Result<(), String>;
+}
+
+/// castRayWithCollector of a shape whose cdBody is `body`. `trace` records what [`RayTrace`] holds.
+pub trait CastRayWithCollector {
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String>;
+}
+
+/// `0x8A8FB0`, the castRayWithCollector of every convex leaf and of the triangle: a fresh output
+/// (hitFraction the collector's earlyOut, extraInfo and shapeKeys[0] `0xFFFFFFFF`, index 0), the
+/// shape's castRay `+0x20` (`cast`), and on a hit the normal turned by the cdBody's motion T,
+/// x = (T8·z + (x·T0 + T4·y)), y = ((T1·x + y·T5) + T9·z), z = (z·T10 + (x·T2 + T6·y)), each in
+/// x87 with one rounding and in the listing's operand order, w +0, then `addRayHit(cdBody, output)`.
+fn convex_collect(cast: impl FnOnce(&mut RayOutput) -> Result<bool, String>, body: &CdBody, collector: &mut dyn RayHitCollector) -> Result<(), String> {
+    let mut out = RayOutput { hit_fraction: collector.early_out(), ..RayOutput::new() };
+    if !cast(&mut out)? {
+        return Ok(());
+    }
+    let t = body.motion.map(ld);
+    let (x, y, z) = (ld(out.normal[0]), ld(out.normal[1]), ld(out.normal[2]));
+    out.normal = [
+        st(fadd(fmul(t[8], z), fadd(fmul(x, t[0]), fmul(t[4], y)))),
+        st(fadd(fadd(fmul(t[1], x), fmul(y, t[5])), fmul(t[9], z))),
+        st(fadd(fmul(z, t[10]), fadd(fmul(x, t[2]), fmul(t[6], y)))),
+        0.0,
+    ];
+    collector.add_ray_hit(body, &out)
+}
+
+impl CastRayWithCollector for RootShape {
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+        match self {
+            RootShape::List(l) => l.cast_ray_with_collector(input, body, collector, trace),
+            RootShape::Convex(c) => c.cast_ray_with_collector(input, body, collector, trace),
+        }
+    }
+}
+
+impl CastRayWithCollector for ChildShape {
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+        match self {
+            ChildShape::Mopp(m) => m.cast_ray_with_collector(input, body, collector, trace),
+            ChildShape::Convex(c) => c.cast_ray_with_collector(input, body, collector, trace),
+        }
+    }
+}
+
+impl CastRayWithCollector for Convex {
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+        match self {
+            Convex::Vertices(h) => convex_collect(|out| hull_cast_ray(h, input, out, trace), body, collector),
+            Convex::Box(b) => convex_collect(|out| box_cast_ray(b, input, out, trace), body, collector),
+            Convex::Capsule(c) => convex_collect(|out| capsule_cast_ray(c, input, out, trace), body, collector),
+            Convex::Translate(t) => translate_collect(t, input, body, collector, trace),
+            Convex::Transform(t) => transform_collect(t, input, body, collector, trace),
+            // Not ported: no collidable of either capture holds a sphere (README §5.6).
+            Convex::Sphere(_) => Err("hkpSphereShape castRayWithCollector (vtable 0x00B56F9C slot +0x10) is not ported".into()),
+        }
+    }
+}
+
+impl CastRayWithCollector for TriangleShape {
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+        convex_collect(|out| triangle_cast_ray(&self.vertices, input, out, trace), body, collector)
+    }
+}
+
+/// `hkpConvexTranslateShape` castRayWithCollector `0x8CB770`: the input copied with from and to moved
+/// by −t on four lanes (F(p − t)), and the child's castRayWithCollector with the cdBody {child, key 0,
+/// the parent's motion, the parent}.
+fn translate_collect(s: &ConvexTranslateShape, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+    let tr = s.translation;
+    let moved = RayInput { from: [0, 1, 2, 3].map(|k| st(fsub(ld(input.from[k]), ld(tr[k])))), to: [0, 1, 2, 3].map(|k| st(fsub(ld(input.to[k]), ld(tr[k])))), ..*input };
+    let child = CdBody { key: 0, motion: body.motion, parent: Some(body) };
+    s.child.cast_ray_with_collector(&moved, &child, collector, trace)
+}
+
+/// `hkpConvexTransformShape` castRayWithCollector `0x8CC850`: the input copied with from and to taken
+/// into the child's frame by Lᵀ(p − L.t) as `0x8CC670` does, each operation in this listing's order
+/// (which differs between from and to: d = F(from − t), e = F(to − t)):
+/// from' = (L2·d.z + (L0·d.x + L1·d.y), (L5·d.y + L4·d.x) + L6·d.z, (d.x·L8 + d.y·L9) + d.z·L10, +0),
+/// to' = (L2·e.z + (L0·e.x + L1·e.y), (L4·e.x + L5·e.y) + L6·e.z, e.z·L10 + (e.y·L9 + e.x·L8), +0);
+/// the child's motion is the parent's times L (`0x893280`, [`set_mul`]), and the child's
+/// castRayWithCollector runs with the cdBody {child, key 0, that motion, the parent}.
+fn transform_collect(s: &ConvexTransformShape, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: Option<&mut RayTrace>) -> Result<(), String> {
+    let m = s.transform.map(ld);
+    let d = [0, 1, 2].map(|k| ld(st(fsub(ld(input.from[k]), m[12 + k]))));
+    let e = [0, 1, 2].map(|k| ld(st(fsub(ld(input.to[k]), m[12 + k]))));
+    let from = [
+        st(fadd(fmul(m[2], d[2]), fadd(fmul(m[0], d[0]), fmul(m[1], d[1])))),
+        st(fadd(fadd(fmul(m[5], d[1]), fmul(m[4], d[0])), fmul(m[6], d[2]))),
+        st(fadd(fadd(fmul(d[0], m[8]), fmul(d[1], m[9])), fmul(d[2], m[10]))),
+        0.0,
+    ];
+    let to = [
+        st(fadd(fmul(m[2], e[2]), fadd(fmul(m[0], e[0]), fmul(m[1], e[1])))),
+        st(fadd(fadd(fmul(m[4], e[0]), fmul(m[5], e[1])), fmul(m[6], e[2]))),
+        st(fadd(fmul(e[2], m[10]), fadd(fmul(e[1], m[9]), fmul(e[0], m[8])))),
+        0.0,
+    ];
+    let local = RayInput { from, to, ..*input };
+    let child = CdBody { key: 0, motion: set_mul(&body.motion, &s.transform), parent: Some(body) };
+    s.child.cast_ray_with_collector(&local, &child, collector, trace)
+}
+
+impl CastRayWithCollector for ListShape {
+    /// `0x8CC2B0` (the collection base, the game list's slot): every key from the container's
+    /// getFirstKey (slot 2, `0x6D5640`: 0) through getNextKey (slot 3, `0x417600`: key + 1 below the
+    /// count, else −1), with no isChildEnabled, unlike castRay `0x8C89B0`; when the input has a
+    /// collection filter it is asked first (`0x8CC370`..`0x8CC389`, the child's collisionFilterInfo),
+    /// then the child's castRayWithCollector with the cdBody {child, key, the parent's motion, the
+    /// parent}.
+    ///
+    /// An empty list is an error: getFirstKey answers 0 whatever the count, so the exe would cast a
+    /// child the list does not have.
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, mut trace: Option<&mut RayTrace>) -> Result<(), String> {
+        if self.children.is_empty() {
+            return Err("the game list's castRayWithCollector 0x8CC2B0 on a list with no children: its getFirstKey 0x6D5640 answers key 0 whatever the count".into());
+        }
+        for (i, child) in self.children.iter().enumerate() {
+            if let Some(filter) = input.filter {
+                if !filter.is_child_enabled(input, child.collision_filter_info) {
+                    continue;
+                }
+            }
+            let b = CdBody { key: i as u32, motion: body.motion, parent: Some(body) };
+            child.shape.cast_ray_with_collector(input, &b, collector, trace.as_deref_mut())?;
+        }
+        Ok(())
+    }
+}
+
+impl CastRayWithCollector for MoppBvTreeShape {
+    /// `0xA12740`: the mesh's cdBody {the mesh (`+0x34`), key 0, the parent's motion, the parent}, then
+    /// the collector VM `0xA4AE10` over the code with the mesh's container ([`RayVm::collect`]).
+    fn cast_ray_with_collector(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, mut trace: Option<&mut RayTrace>) -> Result<(), String> {
+        let mesh = CdBody { key: 0, motion: body.motion, parent: Some(body) };
+        RayVm::collect(self, input, &mesh, collector, &mut trace)
+    }
+}
+
 // ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
 //
 // The notes page's §16.4 (`havok_contact/n12_world_raycast/README.md`); gated by `world_cast_gate_n12`'s G7.
@@ -894,6 +1061,14 @@ struct RayVm<'a> {
     mask: u32,
 }
 
+/// Where a terminal's triangle goes: the castRay's shared output (`0xA4AC90`, VM `+0x58` the output) or
+/// the castRayWithCollector's collector (`0xA4AE10`, VM `+0x58` NULL, `+0x5C` the collector, `+0x60` the
+/// mesh's cdBody).
+enum Sink<'s, 'b> {
+    Output(&'s mut RayOutput),
+    Collector { mesh: &'s CdBody<'b>, collector: &'s mut dyn RayHitCollector },
+}
+
 /// One invocation's frame (0x20 bytes): `+0x00` offset, `+0x14` scale, `+0x18` primitive offset. Its
 /// `+0x10` shift and `+0x1C` property are written and never read by a ray.
 #[derive(Clone, Copy)]
@@ -904,25 +1079,40 @@ struct Frame {
 }
 
 impl<'a> RayVm<'a> {
-    /// `0xA4AC90`: the VM's hitFraction 1.0 (`0xA4ACA1`, not the output's), 1/w (`fld1; fdivrp`), the
-    /// root frame (offset 0, scale F(w·2⁻¹⁶)), the chunk mask (`data[0] == 0x0D`), and the root segment
-    /// r[k] = F(F(from[k] − info[k])·scale), r[4+k] the same of `to`, unclamped; then `0xA49B10`.
+    /// `0xA4AC90`: the VM's hitFraction 1.0 (`0xA4ACA1`, not the output's), then [`Self::start`] and
+    /// `0xA49B10` with the output.
     fn cast(shape: &'a MoppBvTreeShape, input: &'a RayInput<'a>, out: &mut RayOutput, trace: &mut Option<&mut RayTrace>) -> Result<bool, String> {
+        let (mut vm, q, seg) = Self::start(shape, input, 1.0, "castRay 0xA12640")?;
+        vm.run(&mut Sink::Output(out), trace, q, 0, seg, 0)?;
+        Ok(vm.hit)
+    }
+
+    /// `0xA4AE10`: the VM's hitFraction the collector's earlyOut (`[collector+4]`, `0xA4AE34`), then
+    /// [`Self::start`] and `0xA49B10` with no output (`+0x58` = 0), the collector and `mesh`, the mesh's
+    /// cdBody.
+    fn collect(shape: &'a MoppBvTreeShape, input: &'a RayInput<'a>, mesh: &CdBody, collector: &mut dyn RayHitCollector, trace: &mut Option<&mut RayTrace>) -> Result<(), String> {
+        let (mut vm, q, seg) = Self::start(shape, input, collector.early_out(), "castRayWithCollector 0xA12740")?;
+        vm.run(&mut Sink::Collector { mesh, collector }, trace, q, 0, seg, 0)
+    }
+
+    /// The set-up both entries share (`0xA4AC90`, `0xA4AE10`): 1/w (`fld1; fdivrp`), the root frame
+    /// (offset 0, scale F(w·2⁻¹⁶), f64 `[0xB5A728]`), the chunk mask (`data[0] == 0x0D`), and the root
+    /// segment r[k] = F(F(from[k] − info[k])·scale), r[4+k] the same of `to`, unclamped.
+    fn start(shape: &'a MoppBvTreeShape, input: &'a RayInput<'a>, hf: f32, entry: &str) -> Result<(RayVm<'a>, Frame, [f32; 8]), String> {
         let info = [shape.info.offset[0], shape.info.offset[1], shape.info.offset[2], shape.info.ints_per_unit];
         let mask = match shape.code.first() {
             Some(0x0D) => u32::MAX,
             Some(_) => 0,
-            None => return Err("hkpMoppBvTreeShape castRay 0xA12640 on an empty hkpMoppCode".into()),
+            None => return Err(format!("hkpMoppBvTreeShape {entry} on an empty hkpMoppCode")),
         };
-        let mut vm = RayVm { info, code: &shape.code, mesh: &shape.mesh, input, inv_w: st(fdiv(1.0, ld(info[3]))), hf: 1.0, hit: false, mask };
+        let vm = RayVm { info, code: &shape.code, mesh: &shape.mesh, input, inv_w: st(fdiv(1.0, ld(info[3]))), hf, hit: false, mask };
         let scale = st(fmul(ld(info[3]), ROOT_SCALE));
         let mut seg = [0.0f32; 8];
         for k in 0..4 {
             seg[k] = st(fmul(ld(st(fsub(ld(input.from[k]), ld(info[k])))), ld(scale)));
             seg[4 + k] = st(fmul(ld(st(fsub(ld(input.to[k]), ld(info[k])))), ld(scale)));
         }
-        vm.run(out, trace, Frame { off: [0.0; 4], scale, prim: 0 }, 0, seg, 0)?;
-        Ok(vm.hit)
+        Ok((vm, Frame { off: [0.0; 4], scale, prim: 0 }, seg))
     }
 
     /// `0xA4A0DD` / `0xA4A326`: the segment's end pulled back to the VM's hitFraction, from the
@@ -940,7 +1130,7 @@ impl<'a> RayVm<'a> {
     /// One invocation of `0xA49B10(frame, pc, segment, chunk)` (spec §2.3): runs until a RETURN, a
     /// terminal or a test that leaves nothing; a child visited first is a recursion, the other the
     /// continuation of this invocation.
-    fn run(&mut self, out: &mut RayOutput, trace: &mut Option<&mut RayTrace>, mut q: Frame, mut pc: usize, mut seg: [f32; 8], mut chunk: u32) -> Result<(), String> {
+    fn run(&mut self, sink: &mut Sink, trace: &mut Option<&mut RayTrace>, mut q: Frame, mut pc: usize, mut seg: [f32; 8], mut chunk: u32) -> Result<(), String> {
         loop {
             let (ins, next) = instruction(self.code, pc)?;
             if let Some(t) = trace.as_deref_mut() {
@@ -1046,7 +1236,7 @@ impl<'a> RayVm<'a> {
                     continue;
                 }
                 // 0xA4AAAD..0xA4AB97: the terminal's key, its triangle cast with the original input
-                // and the shared output.
+                // and the shared output, or handed to the collector.
                 Instruction::Terminal(v) => {
                     let key = (self.mask & (chunk << 8)) | q.prim.wrapping_add(v);
                     if let Some(t) = trace.as_deref_mut() {
@@ -1061,13 +1251,25 @@ impl<'a> RayVm<'a> {
                             return Ok(());
                         }
                     }
-                    out.shape_key_index += 1;
-                    let r = triangle_cast_ray(&triangle.vertices, self.input, out, trace.as_deref_mut())?;
-                    out.shape_key_index -= 1;
-                    if r {
-                        self.hit = true;
-                        self.hf = out.hit_fraction;
-                        *out.key_at_index("the ray VM 0xA49B10")? = key;
+                    match sink {
+                        Sink::Output(out) => {
+                            out.shape_key_index += 1;
+                            let r = triangle_cast_ray(&triangle.vertices, self.input, out, trace.as_deref_mut())?;
+                            out.shape_key_index -= 1;
+                            if r {
+                                self.hit = true;
+                                self.hf = out.hit_fraction;
+                                *out.key_at_index("the ray VM 0xA49B10")? = key;
+                            }
+                        }
+                        // 0xA4AB48..0xA4AB86: the triangle's castRayWithCollector (0x8A8FB0) with the
+                        // cdBody {triangle, key, the mesh's motion, the mesh's cdBody}; the VM's
+                        // hitFraction then becomes the collector's earlyOut, hit or not.
+                        Sink::Collector { mesh, collector } => {
+                            let body = CdBody { key, motion: mesh.motion, parent: Some(mesh) };
+                            triangle.cast_ray_with_collector(self.input, &body, &mut **collector, trace.as_deref_mut())?;
+                            self.hf = collector.early_out();
+                        }
                     }
                     return Ok(());
                 }
@@ -1099,7 +1301,7 @@ impl<'a> RayVm<'a> {
                         l[4 + k] = st(fadd(fmul(ld(t), ld(seg[4 + k])), fmul(ld(u), ld(seg[k]))));
                     }
                 }
-                self.run(out, trace, q, lo_pc, l, chunk)?;
+                self.run(sink, trace, q, lo_pc, l, chunk)?;
                 if fmul(ld(dt2), ld(df2)) < ZERO_BEA968 {
                     let t = fraction(df2, dt2);
                     let u = st(fsub(1.0, ld(t)));
@@ -1125,7 +1327,7 @@ impl<'a> RayVm<'a> {
                         l[4 + k] = st(fadd(fmul(ld(t), ld(seg[4 + k])), fmul(ld(u), ld(seg[k]))));
                     }
                 }
-                self.run(out, trace, q, hi_pc, l, chunk)?;
+                self.run(sink, trace, q, hi_pc, l, chunk)?;
                 if fmul(ld(dt1), ld(df1)) < ZERO_BEA968 {
                     let t = fraction(df1, dt1);
                     let u = st(fsub(1.0, ld(t)));
