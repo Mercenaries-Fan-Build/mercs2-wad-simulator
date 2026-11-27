@@ -1862,6 +1862,8 @@ pub struct StreamingWorld {
     tiny_pending: Vec<(u32, Vec<u32>)>,
     tiny_seen: std::collections::HashMap<u32, u8>,
     tiny_init: bool,
+    /// Each model's state machine, read with [`Self::model_states`] (what `GetState` answers a door).
+    model_machines: std::collections::HashMap<u32, Option<mercs2_formats::orchestrator::StateMachine>>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -1973,6 +1975,7 @@ impl StreamingWorld {
             tiny_pending: Vec::new(),
             tiny_seen: std::collections::HashMap::new(),
             tiny_init: false,
+            model_machines: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -2128,8 +2131,10 @@ impl StreamingWorld {
         if !self.model_states.contains_key(&model) {
             let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             let hier = mercs2_formats::orchestrator::parse_hier(&container);
-            let state = activation_render_state(mercs2_formats::orchestrator::parse_state_machine(&container).as_ref(), &hier).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+            let machine = mercs2_formats::orchestrator::parse_state_machine(&container);
+            let state = activation_render_state(machine.as_ref(), &hier).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             self.model_states.insert(model, state);
+            self.model_machines.insert(model, machine);
         }
         if let Some(state) = self.model_states[&model].clone() {
             scene.set_entity_render_state(self.scope, e, state);
@@ -2804,6 +2809,7 @@ impl StreamingWorld {
                     if !self.model_states.contains_key(&m.hash) {
                         let state = activation_render_state(m.machine.as_ref(), &m.hier).map_err(|e| format!("model 0x{:08X}: {e}", m.hash))?;
                         self.model_states.insert(m.hash, state);
+                        self.model_machines.insert(m.hash, m.machine.clone());
                     }
                     self.node_spheres.remember(node, sphere);
                     // Every model registers its rig; the clips an entity plays are loaded for it when the
@@ -3136,9 +3142,17 @@ impl StreamingWorld {
     /// ([`Self::stand_in_character_anim`]) advances it and poses it in place.
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
-        for (rt, palette, nodes, mref) in world.query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef)>().iter() {
+        for (rt, palette, nodes, mref, destructible) in
+            world.query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>)>().iter()
+        {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's model is not in the animation store", mref.model))?;
-            rt.advance(sim_dt, ma)?;
+            let machine = self.model_machines.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's state machine was not read", mref.model))?;
+            // The entity's `RuntimeModelState` stands where activation left it until a damage message
+            // reaches it ([`mercs2_anim::bone_controllers::door_model_state`]).
+            let moved = destructible.is_some_and(|d| !d.delivered.is_empty());
+            let entity = rt.controllers().entity();
+            let template = mercs2_formats::orchestrator::TemplateStates::new();
+            rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
             let posed = rt.pose(ma)?;
             palette.mats = posed.palette;
             nodes.mats = posed.nodes;
