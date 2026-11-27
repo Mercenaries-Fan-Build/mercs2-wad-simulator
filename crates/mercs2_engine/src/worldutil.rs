@@ -1535,6 +1535,7 @@ pub const PMC_INTERIOR_ENTITIES: &[(u32, &str)] = &[
 
 #[cfg(test)]
 pub(crate) mod schema_wire_tests {
+    #[cfg(feature = "retail")]
     use super::*;
 
     /// The game-gated tests: built by the `retail` feature, they read the retail `vz.wad` named by the
