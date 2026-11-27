@@ -19,7 +19,7 @@
 
 mod n10_water;
 
-use mercs2_water::waterline::{sine, Ripple, Ripples, SINE_TABLE_LEN, WAVE_RECORDS};
+use mercs2_water::waterline::{sine, Ripple, Ripples, X87Pc, SINE_TABLE_LEN, WAVE_RECORDS};
 use mercs2_water::{WaterWorld, WaveRecord, WaveTable, Waterline, Watermap};
 use n10_water::{check_queries, dec, hex, query_table, ripple_table, rows, sha256_hex, QueryTable};
 
@@ -114,7 +114,7 @@ fn no_water_object_and_no_watermap() {
     let map = listed_cells(&t);
     let waves = WaveTable::build();
     let ripples = Ripples::default();
-    let mut line = Waterline { watermap: Some(&map), waves: &waves, waves_on: false, time: f32::from_bits(t.time), ripples: &ripples };
+    let mut line = Waterline { watermap: Some(&map), waves: &waves, waves_on: false, time: f32::from_bits(t.time), ripples: &ripples, pc: X87Pc::Bits24 };
     let mut compared = 0;
     for pt in t.points.iter().filter(|pt| pt.full.0) {
         let p = pt.p.map(f32::from_bits);
@@ -138,17 +138,37 @@ fn no_water_object_and_no_watermap() {
 /// kept elements and their order.
 #[test]
 fn ripple_sum_and_expire_equal_the_executable() {
-    for name in ["ripples_WI.txt", "ripples_MM.txt", "ripples_NG_inj40.txt"] {
+    // The `_pc53` tables are the same lists executed at x87 precision control 53 (the main thread's FCW
+    // 0x027F); the others at 24 (the Direct3D thread's 0x007F).
+    let tables = [
+        ("ripples_WI.txt", X87Pc::Bits24),
+        ("ripples_MM.txt", X87Pc::Bits24),
+        ("ripples_NG_inj40.txt", X87Pc::Bits24),
+        ("ripples_WI_pc53.txt", X87Pc::Bits53),
+        ("ripples_MM_pc53.txt", X87Pc::Bits53),
+    ];
+    for (name, pc) in tables {
         let t = ripple_table(name);
         assert!(!t.list.list.is_empty(), "{name}: an empty list gates nothing");
         let time = f32::from_bits(t.time);
         let mut nonzero = 0;
+        let mut other_precision_differs = 0;
         for (n, [x, z, want]) in t.sums.iter().enumerate() {
-            let got = t.list.sum(f32::from_bits(*x), f32::from_bits(*z), time).to_bits();
+            let other = if pc == X87Pc::Bits24 { X87Pc::Bits53 } else { X87Pc::Bits24 };
+            other_precision_differs += usize::from(t.list.sum(f32::from_bits(*x), f32::from_bits(*z), time, other).to_bits() != *want);
+            let got = t.list.sum(f32::from_bits(*x), f32::from_bits(*z), time, pc).to_bits();
             assert_eq!(got, *want, "{name}: sum {n} at ({}, {}): got {got:08x}, the executable {want:08x}", f32::from_bits(*x), f32::from_bits(*z));
             nonzero += usize::from(want & 0x7FFF_FFFF != 0);
         }
         assert!(t.sums.len() >= 1500 && nonzero > 100, "{name}: {} sums, {nonzero} nonzero", t.sums.len());
+        // The precision is visible in the tables of the two captures that have it: the wrong one fails rows
+        // (WI 1 of 844 nonzero sums, MM 2 of 257), where the injected NG list has none.
+        let expected_differing = match name {
+            "ripples_WI.txt" | "ripples_WI_pc53.txt" => 1,
+            "ripples_MM.txt" | "ripples_MM_pc53.txt" => 2,
+            _ => 0,
+        };
+        assert_eq!(other_precision_differs, expected_differing, "{name}: rows the other precision gets wrong");
         for (tt, kept) in &t.expires {
             let mut list = t.list.clone();
             list.expire(f32::from_bits(*tt));
@@ -169,7 +189,7 @@ fn flag_zero_adds_the_ripple_sum() {
     let waves = WaveTable::build();
     let empty = Ripples::default();
     let time = f32::from_bits(r.time);
-    let with = Waterline { watermap: Some(&map), waves: &waves, waves_on: true, time, ripples: &r.list };
+    let with = Waterline { watermap: Some(&map), waves: &waves, waves_on: true, time, ripples: &r.list, pc: X87Pc::Bits24 };
     let without = Waterline { ripples: &empty, ..with };
     let mut differs = 0;
     for pt in &q.points {
@@ -178,7 +198,7 @@ fn flag_zero_adds_the_ripple_sum() {
         let deep = [p[0], hs - 10.0, p[2]];
         let (_, h1) = without.query_480440(deep, 1);
         let (ok0, h0) = with.query_480440(deep, 0);
-        let want = r.list.sum(p[0], p[2], time) + h1.expect("a wet point under the surface");
+        let want = r.list.sum(p[0], p[2], time, X87Pc::Bits24) + h1.expect("a wet point under the surface");
         assert_eq!((ok0, h0.map(f32::to_bits)), (true, Some(want.to_bits())), "flag 0 at {p:?}");
         differs += usize::from(h0 != h1);
     }
