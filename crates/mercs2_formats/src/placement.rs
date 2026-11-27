@@ -963,6 +963,28 @@ fn parse_light_records(data: &[u8], off: usize, size: usize) -> Vec<(u32, LightO
 /// `[u32 key][payload]` at the class's `schm` stride; `PointLocation`, the one class here with a string
 /// in its records, `[u32 key][32 bytes][cstring]`). A chunk that does not divide into records is an
 /// error.
+/// The entity keys of every record of each class of `classes` in a decompressed placement block, by the
+/// class's index in `classes`, in one walk of the block. A class without a `schm`, or whose data is not
+/// whole records, is an error.
+pub fn component_keys_of(block: &[u8], classes: &[&str]) -> Result<Vec<std::collections::HashSet<u32>>, String> {
+    let ucfx_positions = find_all(block, b"UCFX");
+    let mut out = vec![std::collections::HashSet::new(); classes.len()];
+    for (si, &ucfx_pos) in ucfx_positions.iter().enumerate() {
+        let block_end = ucfx_positions.get(si + 1).copied().unwrap_or(block.len());
+        for c in walk_sub_block_comps_full(block, ucfx_pos, block_end) {
+            let Some(k) = c.info_name.as_deref().and_then(|n| classes.iter().position(|&x| x == n)) else { continue };
+            let class = classes[k];
+            let Some((off, size)) = c.data else { continue };
+            let stride = 4 + c.payload_stride.ok_or_else(|| format!("sub-block {si}: {class} has no schm"))? as usize;
+            if size % stride != 0 || off + size > block.len() {
+                return Err(format!("sub-block {si}: {class} data of {size} bytes is not whole {stride}-byte records"));
+            }
+            out[k].extend((0..size / stride).map(|i| read_u32_le(block, off + i * stride)));
+        }
+    }
+    Ok(out)
+}
+
 pub fn component_keys(block: &[u8], class: &str) -> Result<std::collections::HashSet<u32>, String> {
     let ucfx_positions = find_all(block, b"UCFX");
     let mut out = std::collections::HashSet::new();
