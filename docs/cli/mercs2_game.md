@@ -14,6 +14,7 @@ ignored (or, if it does not start with `--`, treated as a positional profile pat
 ```
 mercs2_game                                  # retail flow: main menu -> save browser -> world
 mercs2_game <SAVE.profile>                   # boot that save directly, no menu
+mercs2_game --new-game                       # a New Game directly, no menu
 mercs2_game --plan [SAVE.profile]            # print boot-state banner, do not render
 mercs2_game --stream [SAVE.profile]          # alternate free-fly streaming world
 mercs2_game --interior-orbit                 # menu/world boot + debug orbit camera
@@ -30,9 +31,9 @@ Every mode needs `vz.wad`. The install resolves from `--game-dir`, then `MERCS2_
 ## Options
 
 `mercs2_game` takes at most one positional argument and a handful of `--` flags. No flag takes an
-`=value` form; value-carrying flags read the **next** argument. No flag is repeatable in any
-meaningful way (each is tested with `args.iter().any(...)` or `.position(...)`, so a second
-occurrence is ignored). None is strictly required — with no arguments the tool opens the retail
+`=value` form; value-carrying flags read the **next** argument. No flag but `--world-shot` is
+repeatable in any meaningful way (each is tested with `args.iter().any(...)` or `.position(...)`, so
+a second occurrence is ignored). None is strictly required — with no arguments the tool opens the retail
 shell menu.
 
 ### Positional
@@ -55,11 +56,28 @@ Both take the **next** argument as their value; a next argument that starts with
 | Flag | Value | Default | What it does |
 | --- | --- | --- | --- |
 | *(none)* | — | — | **Retail flow.** Scans `SaveGames\*.profile` (header-only) and opens the main menu (`menu::Menu`); the player picks Continue / New Game / Load Game / Quit and the chosen save drives the world boot in-loop. New Game uses Mattias in the default skin. Only reached when there is no explicit profile, no `--plan`, and no `--stream`. |
+| `--new-game` | — | off | Boot a **New Game** without the front end: Mattias in the default skin, no save handed to the scripts, so the master script takes its new-game branch (the opening contract). Taken before the shell-menu check. With an explicit profile, `--plan` or `--stream` the run ends with exit 2. `--interior-orbit` is read. |
 | `--plan` | — | off | Resolve the profile (explicit or newest), parse it to header + `SaveState`, print the boot-state banner (profile name, active contract, playtime/cash/fuel, flow chain, active missions, `vz_state` overlay layers, and the resume-branch spawn marker `Pmc_Entry1`), then **return without rendering**. No window opens. |
 | `--stream` | — | off | Boot the alternate **free-fly streaming world** (`mercs2_engine::game_world::run_game_world`) at the PMC-interior spawn with the save's overlay layers, populating the PMC interior via `populate_pmc_interior`. Suppresses the shell menu. |
 | `--interior-orbit` | — | off | Adds the engine's **debug orbit camera** to the interior. Read only in the shell-menu boot and the default full-world boot; **ignored under `--stream`** (that branch never consults it). |
 | `--interior` | — | off | **Skips the streaming world** (base streaming terrain, overlay-layer lights and the streamer) during the world boot (checked in `world.rs`, not `main.rs`). The interior room sits above the SE terrain peak and the exterior would occlude it, so the boot stays fully static. Active in the default full-world boot and the shell-menu boot. |
 | `--markers` | — | off | Spawns the placement-marker **debug glyphs** for the loaded block (checked in `world.rs`). Only has an effect when the boot has placement data (`data.placements`); otherwise silently does nothing. |
+| `--world-shot` | `<seconds> <out.png>` or `play+<seconds> <out.png>` | none | A diagnostic, and the one flag that may be given more than once: write the frame presented `<seconds>` after the asset load finished (the scripts' boot, a movie they play and play itself all count), or `<seconds>` after play began for `play+<seconds>`, to `<out.png>`, everything on screen included. Read in `world.rs`; the run goes on after the last shot. A value of another form stops the game. |
+
+| `--offscreen` | — | off | A diagnostic for looking at frames without a visible window. The boot and every frame run as in the windowed game (the same update, passes and shaders), drawn into an offscreen target of `Mercs2.ini`'s `[Render] ScrW`×`ScrH` (1024×768 when absent). The window is never shown, the cursor is never grabbed, on macOS the app takes no Dock icon and no focus, and the audio mixer runs with no output device. Each play frame waits for the GPU; every 60 play frames an `[offscreen]` line prints the mean and worst frame work time and the colour pass's draws and triangles a frame. Needs `--new-game` or a `.profile` (exit 2 otherwise) and at least one `--world-shot`; the run exits after writing the last one. |
+| `--offscreen-view` | `<eye x,y,z> <target x,y,z>` | none | With `--offscreen`: every play frame is seen from `eye` looking at `target` (game coordinates); near, far and the field of view stay what the game's camera gives. |
+
+Example: `mercs2_game --new-game --offscreen --world-shot play+10 chase.png` writes the New Game start ten seconds into play and exits.
+
+### The load
+
+The loading screen is the game's own (`loadingscreen_standalone` from `Loading.wad`, as the engine
+shows it for the `loading` state). It stays up from the asset load through the scripts' boot, which
+runs a slice a frame on the wall's clock, and fades out over the first of play once the scripts have
+dismissed it (`Gui.OnGlobalExit` in `MrxState._GlobalExit`). A movie the scripts play meanwhile (a New Game's opening cinematic,
+`data/Movies/01_AOA_*.bik`) takes the screen while it plays; holding Jump or Select-Up skips it, except
+on a first run (`[Render] FirstRun` of `Mercs2.ini`), as in the front end. A boot that has nothing left
+to do for 30 s without the scripts dismissing the loading screen stops the game with a message.
 
 ### Environment variables
 
@@ -96,6 +114,9 @@ strictly first-match-wins and several flags shadow each other:
    - `explicit` = the first non-`--` argument that is not a root flag's value = the positional
      profile path (or none);
    - `--stream` presence.
+
+   `--new-game` is handled here, before the shell-menu check: it boots a New Game directly, and
+   refuses an explicit profile, `--plan` and `--stream` (exit 2).
 
 3. **Shell-menu boot is taken only when all three are false**: no explicit profile **and** no
    `--plan` **and** no `--stream`. In other words, *any* of an explicit profile path, `--plan`, or
