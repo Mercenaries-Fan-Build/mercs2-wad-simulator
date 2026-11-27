@@ -15,7 +15,7 @@ pub fn load(wadpath: &str) -> Result<WorldEntity, String> {
     let mut wads = vec![wad::open(wadpath).map_err(|e| format!("cannot open {wadpath}: {e}"))?];
     let mut registry = AssetRegistry::default();
     let (_, we_ref) =
-        registry.resolve_singleton(&mut wads, WORLDENTITY_TYPE_HASH).ok_or("no worldentity chunk in the wad")?;
+        registry.resolve_singleton(&mut wads, WORLDENTITY_TYPE_HASH)?.ok_or("no worldentity chunk in the wad")?;
     let bytes = registry.slice(we_ref).ok_or("worldentity block evicted before read")?;
     WorldEntity::parse(bytes).map_err(|e| format!("worldentity: {e}"))
 }
