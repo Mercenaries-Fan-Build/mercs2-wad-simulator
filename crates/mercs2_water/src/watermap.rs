@@ -103,8 +103,10 @@ pub enum WatermapError {
     TooShortForHeader,
     /// A grid dimension was zero / absurd.
     BadDimensions,
-    /// Buffer shorter than header + Layer 0 (f32 heights) + Layer 1 (u8 mask).
+    /// Buffer shorter than header + Layer 0 (f32 heights) + Layers 1–3 (u8) + the coarse u16 grid.
     TooShortForLayers,
+    /// A format version below [`WATR_VERSION`]: the loader's old path, which no shipped chunk takes.
+    OldVersion(u32),
 }
 
 /// A loaded static watermap: the Layer-0 height field + Layer-1 wet mask over a regular XZ grid, plus
@@ -130,7 +132,41 @@ pub struct Watermap {
     heights: Vec<f32>,
     /// Layer 1 — wet mask per cell, row-major (`0` dry, `255` wet).
     wet: Vec<u8>,
+    /// The rest of a `watr` chunk: present when the map was read from one ([`from_watr_bytes`]), absent
+    /// for a map built in code ([`from_parts`], [`uniform`]); every reader of it refuses such a map.
+    ///
+    /// [`from_watr_bytes`]: Watermap::from_watr_bytes
+    /// [`from_parts`]: Watermap::from_parts
+    /// [`uniform`]: Watermap::uniform
+    tail: Option<WatrTail>,
 }
+
+/// The `watr` fields past Layer 1 (`FUN_004811C0`'s stores; wad repo `docs/watermap_format.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatrTail {
+    /// Header `+16` (object `+0x58`): the lowest height.
+    pub lowest: f32,
+    /// Header `+20` (object `+0x5C`): the highest height.
+    pub highest: f32,
+    /// Layer 2 (object `+0x44`), row-major u8.
+    pub layer2: Vec<u8>,
+    /// Layer 3 (object `+0x48`), row-major u8.
+    pub layer3: Vec<u8>,
+    /// Header `+24` (object `+0x2C`): the coarse cell size, metres.
+    pub coarse_cell: f32,
+    /// Header `+28`, `+32` (object `+0x20`, `+0x24`): the coarse grid's width and height.
+    pub coarse_width: usize,
+    pub coarse_height: usize,
+    /// Header `+36`, `+40` (object `+0x50`, `+0x54`): a coarse height is `value · scale + bias` metres.
+    pub coarse_bias: f32,
+    pub coarse_scale: f32,
+    /// The coarse heights (object `+0x4C`), row-major u16.
+    pub coarse: Vec<u16>,
+}
+
+/// The `watr` format version `FUN_004811C0` reads with the full header; below it the loader derives the
+/// coarse grid (format doc), which no shipped chunk needs.
+pub const WATR_VERSION: u32 = 5;
 
 impl Watermap {
     /// Build from decoded layers. `heights` and `wet` are row-major `width*height`. `origin_*` are the
@@ -147,7 +183,7 @@ impl Watermap {
     ) -> Self {
         assert_eq!(heights.len(), width * height, "height layer size mismatch");
         assert_eq!(wet.len(), width * height, "wet-mask layer size mismatch");
-        Watermap { width, height, cell_size, origin_x, origin_z, heights, wet }
+        Watermap { width, height, cell_size, origin_x, origin_z, heights, wet, tail: None }
     }
 
     /// The centred origin coordinate for a grid dimension `dim` at `cell_size` — `-(dim-1)/2 * cell`
@@ -156,33 +192,61 @@ impl Watermap {
         -((dim as f32 - 1.0) * 0.5) * cell_size
     }
 
-    /// Parse a raw `watr` chunk (the payload *after* the 4-byte tag). Reads the 44-byte header +
-    /// Layer 0 (f32 heights) + Layer 1 (u8 wet mask); Layers 2–4 are left unread (hypothesis-only —
-    /// see the module docs). Uses the centred-origin hypothesis.
+    /// Parse a raw `watr` chunk (the payload *after* the 4-byte tag): the 44-byte header, Layer 0 (f32
+    /// heights), Layers 1–3 (u8) and the coarse u16 grid, in `FUN_004811C0`'s order. Uses the
+    /// centred-origin hypothesis.
     pub fn from_watr_bytes(buf: &[u8]) -> Result<Self, WatermapError> {
         if buf.len() < HEADER_LEN {
             return Err(WatermapError::TooShortForHeader);
         }
         let rd_u32 = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
         let rd_f32 = |o: usize| f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
-        // +0 layer_count (ignored — logical layer count, not a raster count), +4 w, +8 h, +12 cell.
+        // +0 format version, +4 w, +8 h, +12 cell.
+        let version = rd_u32(0);
+        if version < WATR_VERSION {
+            return Err(WatermapError::OldVersion(version));
+        }
         let width = rd_u32(4) as usize;
         let height = rd_u32(8) as usize;
         let cell_size = rd_f32(12);
-        if width == 0 || height == 0 || width > 1 << 16 || height > 1 << 16 {
+        let (coarse_width, coarse_height) = (rd_u32(28) as usize, rd_u32(32) as usize);
+        if width == 0 || height == 0 || width > 1 << 16 || height > 1 << 16 || coarse_width > 1 << 16 || coarse_height > 1 << 16 {
             return Err(WatermapError::BadDimensions);
         }
         let n = width * height;
         let l0 = HEADER_LEN;
         let l1 = l0 + n * 4;
-        if buf.len() < l1 + n {
+        let (l2, l3, l4) = (l1 + n, l1 + 2 * n, l1 + 3 * n);
+        if buf.len() < l4 + coarse_width * coarse_height * 2 {
             return Err(WatermapError::TooShortForLayers);
         }
         let heights: Vec<f32> = (0..n).map(|i| rd_f32(l0 + i * 4)).collect();
-        let wet: Vec<u8> = buf[l1..l1 + n].to_vec();
+        let wet: Vec<u8> = buf[l1..l2].to_vec();
+        let tail = WatrTail {
+            lowest: rd_f32(16),
+            highest: rd_f32(20),
+            layer2: buf[l2..l3].to_vec(),
+            layer3: buf[l3..l4].to_vec(),
+            coarse_cell: rd_f32(24),
+            coarse_width,
+            coarse_height,
+            coarse_bias: rd_f32(36),
+            coarse_scale: rd_f32(40),
+            coarse: (0..coarse_width * coarse_height).map(|i| u16::from_le_bytes([buf[l4 + 2 * i], buf[l4 + 2 * i + 1]])).collect(),
+        };
         let origin_x = Self::centred_origin(width, cell_size);
         let origin_z = Self::centred_origin(height, cell_size);
-        Ok(Watermap { width, height, cell_size, origin_x, origin_z, heights, wet })
+        Ok(Watermap { width, height, cell_size, origin_x, origin_z, heights, wet, tail: Some(tail) })
+    }
+
+    /// The `watr` fields past Layer 1; `None` for a map built in code.
+    pub fn tail(&self) -> Option<&WatrTail> {
+        self.tail.as_ref()
+    }
+
+    /// Layer 2 (object `+0x44`); `None` for a map built in code.
+    pub fn layer2(&self) -> Option<&[u8]> {
+        self.tail.as_ref().map(|t| t.layer2.as_slice())
     }
 
     /// A uniform test/stand-in map: every cell at `surface_height`, wet or dry, centred. Not a
@@ -198,6 +262,7 @@ impl Watermap {
             origin_z: origin,
             heights: vec![surface_height; n],
             wet: vec![if wet { WET } else { DRY }; n],
+            tail: None,
         }
     }
 
@@ -418,6 +483,30 @@ mod tests {
         buf
     }
 
+    /// Layers 2 and 3 (every byte 2 and 3) and the coarse grid ((w/2+1)·(h/2+1) u16 of 7) that follow
+    /// Layer 1 in a `watr` chunk, sized as `watr_header` declares them.
+    fn watr_tail(buf: &mut Vec<u8>, w: usize, h: usize) {
+        buf.extend(std::iter::repeat_n(2u8, w * h));
+        buf.extend(std::iter::repeat_n(3u8, w * h));
+        for _ in 0..(w / 2 + 1) * (h / 2 + 1) {
+            buf.extend_from_slice(&7u16.to_le_bytes());
+        }
+    }
+
+    /// A chunk cut short anywhere in Layers 2–3 or the coarse grid is refused, and a format version below
+    /// 5 (the loader's old path) is refused.
+    #[test]
+    fn parse_rejects_a_short_tail_and_an_old_version() {
+        let (w, h) = (3usize, 3usize);
+        let mut buf = watr_header(w, h, 32.0);
+        buf.extend(std::iter::repeat_n(0u8, w * h * 4 + w * h));
+        watr_tail(&mut buf, w, h);
+        assert!(Watermap::from_watr_bytes(&buf).is_ok());
+        assert_eq!(Watermap::from_watr_bytes(&buf[..buf.len() - 1]), Err(WatermapError::TooShortForLayers));
+        buf[0..4].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(Watermap::from_watr_bytes(&buf), Err(WatermapError::OldVersion(4)));
+    }
+
     /// A round-trip through the `watr` byte parser recovers dimensions, height and mask, and centres
     /// the grid on the origin (index 128 → world 0).
     #[test]
@@ -433,8 +522,13 @@ mod tests {
         }
         // Layer 1: centre cell wet.
         buf.extend_from_slice(&[DRY, DRY, DRY, DRY, WET, DRY, DRY, DRY, DRY]);
+        watr_tail(&mut buf, w, h);
 
         let wm = Watermap::from_watr_bytes(&buf).expect("parse");
+        let tail = wm.tail().expect("a watr chunk carries its tail");
+        assert_eq!((tail.lowest, tail.highest), (HEIGHT_MIN_M, 325.256073));
+        assert_eq!((tail.layer2[4], tail.layer3[4]), (2, 3));
+        assert_eq!((tail.coarse_width, tail.coarse_height, tail.coarse[0]), (2, 2, 7));
         assert_eq!((wm.width(), wm.height()), (3, 3));
         assert_eq!(wm.cell_size(), 32.0);
         // Centred: index 1 (middle of 3) → world 0.
@@ -480,6 +574,7 @@ mod tests {
             buf.extend_from_slice(&hgt.to_le_bytes());
         }
         buf.extend_from_slice(&mask);
+        watr_tail(&mut buf, w, h);
 
         let wm = Watermap::from_watr_bytes(&buf).expect("parse");
         for i in 0..w * h {
