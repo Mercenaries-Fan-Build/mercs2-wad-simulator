@@ -69,6 +69,10 @@ pub struct BloomParams {
     pub contrast_limit: f32,      // fBloomContastLimit        (sic)
     pub adaptive_luminance_scale: f32, // fBloomAdaptiveLuminanceScale
     pub adaptive_luminance_percent: f32, // fBloomAdaptiveLuminancePercent
+    pub adaptive_luminance_min: f32,     // BloomAdaptiveLuminanceMin          (P+0x18)
+    pub adaptive_luminance_max: f32,     // BloomAdaptiveLuminanceMax          (P+0x1C)
+    pub min_key_scale: f32,              // BloomAdaptiveLuminanceMinKeyScale  (P+0x20)
+    pub max_key_scale: f32,              // BloomAdaptiveLuminanceMaxKeyScale  (P+0x24)
 }
 
 impl Default for BloomParams {
@@ -83,6 +87,10 @@ impl Default for BloomParams {
             contrast_limit: 0.5,
             adaptive_luminance_scale: 15.0,
             adaptive_luminance_percent: 0.49,
+            adaptive_luminance_min: 0.01,
+            adaptive_luminance_max: 0.8,
+            min_key_scale: 2.5,
+            max_key_scale: 0.45,
         }
     }
 }
@@ -252,14 +260,6 @@ impl Atmosphere {
             _ => return false,
         }
         true
-    }
-
-    /// Auto-exposure approximation: the game runs an adaptive-luminance loop (`PgAdaptiveLuminanceFP`)
-    /// converging scene luminance toward `fBloomTargetLuminance`. We approximate the steady state with
-    /// a single exposure that scales by the key-light intensity and the target-luminance ratio.
-    pub fn exposure(&self) -> f32 {
-        // Higher target luminance → brighter image; more key light → already bright, so less exposure.
-        (self.bloom.target_luminance / self.light_intensity.max(0.05)).clamp(0.15, 8.0)
     }
 }
 
