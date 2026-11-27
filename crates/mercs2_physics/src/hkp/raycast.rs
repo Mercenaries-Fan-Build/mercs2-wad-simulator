@@ -15,18 +15,23 @@
 //! `0xFFFFFFFF` there. Every container passes one output to all of its children, so the output's
 //! hitFraction is the closest hit so far and the triangle accepts only a hit strictly closer than it.
 //!
-//! No rayShapeCollectionFilter is ported: [`RayInput`] has none, which is the case the ground query
-//! `0x442100` builds (`+0x24` = NULL); the list's and the VM's filter calls (`0x8C8A50`..`0x8C8AB6`,
-//! `0xA4AADE`..`0xA4AAF6`) and the collector route (`0xA12740`, vtable `+0x10`) are not ported. The
-//! castRay of every other shape type is an error naming its function ([`CastRay`] for [`Convex`]).
+//! The convex leaves the world ray cast and the followed-object cast `0x41C960` reach are here too:
+//! `hkpConvexVerticesShape` `0x8BB7F0`, `hkpBoxShape` `0x8A8740`, `hkpCapsuleShape` `0x8A9FE0` (with
+//! `0x8A9BC0`, `0x8A9920` and `0x8A9370`), and the wrappers `hkpConvexTranslateShape` `0x8CBC60` and
+//! `hkpConvexTransformShape` `0x8CC670`; their transcriptions are in the notes page
+//! [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
+//! §16. The input's rayShapeCollectionFilter (`+0x24`, [`ShapeRayFilter`]) is asked by the list
+//! (`0x8C8A50`..`0x8C8AB6`) and by the VM's terminal (`0xA4AADE`..`0xA4AAF6`). `hkpSphereShape`'s castRay
+//! is an error naming its function: no collidable of either capture holds a sphere.
 //!
 //! The ray VM's first instructions (`0xA49B1C`) ask the Havok keycode check `FUN_00A3EA60(4)` once,
 //! caching its answer in the byte `0xE78B7D`, and return without a hit when it answers 0. The port
 //! treats the check as passed (the user's decision; the byte holds 1 in both captures,
 //! `20261103_new-game-first-mission-start` and `20261021_chris-jacobs-flying-winch`).
 
-use super::shape::{ChildShape, Convex, ListShape, MoppBvTreeShape, RootShape, TriangleShape, Vec4};
-use super::x87::{fadd, fdiv, fmul, fsub, ld, st};
+use super::narrowphase::GroupFilter;
+use super::shape::{rotate, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, TriangleShape, Vec4};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
 use mercs2_formats::mopp::{instruction, Instruction};
 
@@ -46,35 +51,82 @@ const ONE_BEA990: f64 = 1.0;
 const ZERO_BEA968: f64 = 0.0;
 /// The number of shapeKeys of an output (`+0x20`..`+0x3F`).
 const KEY_SLOTS: usize = 8;
+/// f32 `[0xB12A50]` = −1.0: the hull castRay's first entry fraction (`0x8BB82D`) and the capsule's
+/// fraction of a ray parallel to its axis (`0x8AA2CB`).
+const MINUS_ONE_B12A50: f32 = -1.0;
+/// f32 `[0xB56EB0]` = +1.0 and `[0xB56EC8]` = −1.0: the box castRay's face signs of its two passes
+/// (`0x8A89CD`, `0x8A8AA3`).
+const BOX_PASS_SIGNS: [f32; 2] = [1.0, -1.0];
+/// f32 `[0xBEAAC0]` = 2⁻²³: the capsule's axis length² at or below which its axis has no direction
+/// (`0x8AA176`).
+const CAPSULE_AXIS_EPS: f32 = f32::from_bits(0x3400_0000);
+/// f64 `[0xB57010]` = 2⁻²⁰: the capsule's line-line parallel test (`0x8A9A14`).
+const LINE_PARALLEL_EPS: f64 = f64::from_bits(0x3EB0_0000_0000_0000);
+/// f64 `[0xBEABF0]` = 100.0: the sphere cast's test for a start far from the sphere (`0x8A940C`).
+const SPHERE_FAR: f64 = f64::from_bits(0x4059_0000_0000_0000);
+/// The extraInfo the capsule castRay writes: its cylinder (`0x8AA4AC`) and its caps A and B (`0x8AA6C6`).
+const CAPSULE_EXTRA_CYLINDER: u32 = 2;
 
-/// `hkpShapeRayCastInput` (0x30 bytes): `+0x00` from, `+0x10` to, `+0x20` filterInfo; `+0x24`, the
-/// rayShapeCollectionFilter, is NULL (the module docs). The w lanes are carried and interpolated by
-/// the VM and decide nothing.
+/// A collection's rayShapeCollectionFilter (`hkpShapeRayCastInput+0x24`), asked through its slot 0
+/// `(hkBool*, input, shape, container, key)` for each child before the child is cast at. Both slots the
+/// game installs read only the child's collisionFilterInfo (its container's getCollisionFilterInfo of
+/// the key) and the input's filterInfo.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RayInput {
+pub enum ShapeRayFilter<'a> {
+    /// The world ray cast's child filter (`0x6B2890` installs `filter+0x10`, vtable `0xBD2278`, slot 0
+    /// `0x724E80`): a child passes when its layer (`info & 31`) is 0 or its bit is set in the input's
+    /// filterInfo, a layer mask.
+    LayerMask,
+    /// The world's group filter at `+0x10` (slot 0 `0x6AF200` → `FUN_006AF040(child info, input
+    /// filterInfo)`), which the followed-object cast `0x41C960` installs.
+    Group(&'a GroupFilter),
+}
+
+impl ShapeRayFilter<'_> {
+    /// Slot 0 for a child whose collisionFilterInfo is `child_info`.
+    pub fn is_child_enabled(&self, input: &RayInput, child_info: u32) -> bool {
+        match self {
+            // 0x724E90..0x724EA5
+            ShapeRayFilter::LayerMask => {
+                let layer = child_info & 31;
+                layer == 0 || input.filter_info & (1 << layer) != 0
+            }
+            // 0x6AF207..0x6AF225
+            ShapeRayFilter::Group(g) => g.is_collision_enabled(child_info, input.filter_info),
+        }
+    }
+}
+
+/// `hkpShapeRayCastInput` (0x30 bytes): `+0x00` from, `+0x10` to, `+0x20` filterInfo, `+0x24` the
+/// rayShapeCollectionFilter (`None` = NULL, as the ground query `0x442100` builds it). The w lanes are
+/// carried and interpolated by the VM and the wrappers and decide nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayInput<'a> {
     pub from: Vec4,
     pub to: Vec4,
     pub filter_info: u32,
+    pub filter: Option<ShapeRayFilter<'a>>,
 }
 
-/// `hkpShapeRayCastOutput`: `+0x00` normal, `+0x10` hitFraction, `+0x20` shapeKeys, `+0x40`
-/// shapeKeyIndex. `+0x14` extraInfo is written by no function of this path.
+/// `hkpShapeRayCastOutput`: `+0x00` normal, `+0x10` hitFraction, `+0x14` extraInfo (written by the
+/// capsule castRay alone on this path), `+0x20` shapeKeys, `+0x40` shapeKeyIndex.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayOutput {
     pub normal: Vec4,
     pub hit_fraction: f32,
+    pub extra_info: u32,
     pub shape_keys: [u32; KEY_SLOTS],
     pub shape_key_index: i32,
 }
 
 impl RayOutput {
     /// The output `0x442100` builds (`0x4421D8`..`0x4421F4`): hitFraction f32 `[0xB9B664]` = 1.0,
-    /// shapeKeys[0] = `0xFFFFFFFF`, shapeKeyIndex 0. The exe leaves the normal and shapeKeys[1..8]
-    /// uninitialised; here they are 0, which a hit overwrites and a miss leaves unread.
+    /// extraInfo `0xFFFFFFFF`, shapeKeys[0] = `0xFFFFFFFF`, shapeKeyIndex 0. The exe leaves the normal and
+    /// shapeKeys[1..8] uninitialised; here they are 0, which a hit overwrites and a miss leaves unread.
     pub fn new() -> RayOutput {
         let mut shape_keys = [0; KEY_SLOTS];
         shape_keys[0] = NO_KEY;
-        RayOutput { normal: [0.0; 4], hit_fraction: 1.0, shape_keys, shape_key_index: 0 }
+        RayOutput { normal: [0.0; 4], hit_fraction: 1.0, extra_info: NO_KEY, shape_keys, shape_key_index: 0 }
     }
 
     /// The key slot at the index, which the exe addresses unchecked (`[out + 4·idx + 0x20]`).
@@ -91,12 +143,14 @@ impl Default for RayOutput {
 }
 
 /// What a cast did on its way, in order: the opcode of each VM dispatch (`0xA49B5B`), the key of each
-/// getChildShape call (`0xA4AAD3`), and the number of triangle castRay calls (`0x8ABD80`).
+/// getChildShape call (`0xA4AAD3`), the number of triangle castRay calls (`0x8ABD80`), and the number of
+/// convex leaf castRay calls (hull `0x8BB7F0`, box `0x8A8740`, capsule `0x8A9FE0`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RayTrace {
     pub ops: Vec<u8>,
     pub keys: Vec<u32>,
     pub triangles: usize,
+    pub convex: usize,
 }
 
 /// castRay (vtable `+0x20`, thiscall `(hkBool*, input, output)`, `ret 0xC`): whether the ray hit,
@@ -129,30 +183,446 @@ impl CastRay for ChildShape {
 }
 
 impl CastRay for Convex {
-    /// Not ported: an error naming the shape's castRay (vtable `+0x20`, spec §2.7).
-    fn cast_ray_traced(&self, _: &RayInput, _: &mut RayOutput, _: Option<&mut RayTrace>) -> Result<bool, String> {
-        let (vtable, function) = match self {
-            Convex::Vertices(_) => (0x00B5_78FC, 0x008B_B7F0),
-            Convex::Box(_) => (0x00B5_6F44, 0x008A_8740),
-            Convex::Sphere(_) => (0x00B5_6F9C, 0x008A_92E0),
-            Convex::Capsule(_) => (0x00B5_701C, 0x008A_9FE0),
-            Convex::Translate(_) => (0x00B5_84B4, 0x008C_BC60),
-            Convex::Transform(_) => (0x00B5_8594, 0x008C_C670),
-        };
-        Err(format!("{} castRay (vtable 0x{vtable:08X} slot +0x20 = 0x{function:08X}) is not ported", self.class_name()))
+    fn cast_ray_traced(&self, input: &RayInput, output: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+        match self {
+            Convex::Vertices(h) => hull_cast_ray(h, input, output, trace),
+            Convex::Box(b) => box_cast_ray(b, input, output, trace),
+            Convex::Capsule(c) => capsule_cast_ray(c, input, output, trace),
+            Convex::Translate(t) => translate_cast_ray(t, input, output, trace),
+            Convex::Transform(t) => transform_cast_ray(t, input, output, trace),
+            // Not ported: no collidable of either capture holds a sphere (README §5.6).
+            Convex::Sphere(_) => Err("hkpSphereShape castRay (vtable 0x00B56F9C slot +0x20 = 0x008A92E0) is not ported".into()),
+        }
     }
+}
+
+/// `hkpConvexVerticesShape` castRay `0x8BB7F0`: the segment clipped against the planes from the last to
+/// the first, tEnter from −1.0 and tExit from the output's hitFraction. Per plane P: dF =
+/// F(((P.y·f.y + f.x·P.x) + f.z·P.z) + P.w), dT = F(((t.x·P.x + P.y·t.y) + t.z·P.z) + P.w), and
+/// s = F(dF / (dF − dT)) with the difference unrounded. dF below 0 or unordered: when dT is too the
+/// plane is skipped, else tExit = s unless s > tExit. dF at or above 0: when dT is too the ray misses,
+/// else tEnter = s and P is the hit plane unless s < tEnter or s is unordered. After each plane that set
+/// a fraction the ray misses when tExit < tEnter. It hits when tEnter ≥ 0 or unordered, with the hit
+/// plane's four words as the normal and tEnter as the fraction: a hit at the output's own fraction is
+/// taken (non-strict, unlike the triangle's). The convex radius is not added.
+///
+/// A hull with no planes is a hard error here: the exe answers a miss for it (`js` at `0x8BB859`), and
+/// every hull the game builds comes from a packfile with its planes.
+fn hull_cast_ray(h: &ConvexVerticesShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    if let Some(t) = trace {
+        t.convex += 1;
+    }
+    if h.plane_equations.is_empty() {
+        return Err("hkpConvexVerticesShape castRay 0x8BB7F0 on a hull with no plane equations: the exe answers a miss for it (js at 0x8BB859), and no hull the game builds from data has none".into());
+    }
+    let (f, t) = (input.from, input.to);
+    let l = |x: f32| ld(x);
+    let mut t_enter = MINUS_ONE_B12A50;
+    let mut t_exit = out.hit_fraction;
+    let mut plane = [0.0f32; 4];
+    for p in h.plane_equations.iter().rev() {
+        // 0x8BB872..0x8BB8A5
+        let df = st(fadd(fadd(fadd(fmul(l(p[1]), l(f[1])), fmul(l(f[0]), l(p[0]))), fmul(l(f[2]), l(p[2]))), l(p[3])));
+        let dt = st(fadd(fadd(fadd(fmul(l(t[0]), l(p[0])), fmul(l(p[1]), l(t[1]))), fmul(l(t[2]), l(p[2]))), l(p[3])));
+        let s = || st(fdiv(l(df), fsub(l(df), l(dt))));
+        // `fcom` against 0; `test ah, 1`: below or unordered.
+        let below = |x: f32| x < 0.0 || x.is_nan();
+        if below(df) {
+            if below(dt) {
+                continue; // 0x8BB90A
+            }
+            // 0x8BB90C..0x8BB91F: `test ah, 0x41; je` keeps tExit only when s > tExit.
+            let s = s();
+            if !(s > t_exit) {
+                t_exit = s;
+            }
+        } else {
+            if !below(dt) {
+                return Ok(false); // 0x8BB8C1
+            }
+            // 0x8BB8C7..0x8BB8DA: `test ah, 1; jne` keeps tEnter when s < tEnter or unordered.
+            let s = s();
+            if !(s < t_enter || s.is_nan()) {
+                t_enter = s;
+                plane = *p;
+            }
+        }
+        // 0x8BB92F: `fcom; test ah, 5; jp` goes on unless tExit < tEnter.
+        if t_exit < t_enter {
+            return Ok(false);
+        }
+    }
+    // 0x8BB97A: `test ah, 5; jp` hits when tEnter ≥ 0 or unordered.
+    if t_enter < 0.0 {
+        return Ok(false);
+    }
+    out.normal = plane;
+    out.hit_fraction = t_enter;
+    *out.key_at_index("the hull castRay 0x8BB7F0")? = NO_KEY;
+    Ok(true)
+}
+
+/// `hkpBoxShape` castRay `0x8A8740`, a slab test of the box grown by its convex radius: H = F(r + he)
+/// on four lanes. Outcodes of the start and the end (bits 8, 4, 2 for x, y, z; the w lane's bit is
+/// masked off, `and eax, 0xE`): hi when the coordinate is at or above H, lo when at or below −H, each
+/// false for an unordered coordinate. The ray misses when the start and the end share a hi or a lo
+/// bit, or when the start is inside (no bit). Then two passes, the hi faces with sign +1 (`[0xB56EB0]`)
+/// and the lo faces with sign −1 (`[0xB56EC8]`), each over the axes z, y, x whose bit the start or the
+/// end has: dF = F(f·s + (−H)), dT = F(t·s + (−H)), q = F(dF / (dF − dT)) with the difference
+/// unrounded. A face the start is beyond is an entry: tEnter = q (from +0.0) and the normal (0,0,0,0)
+/// with s on the axis, unless q < tEnter or unordered; else an exit: tExit = q (from the output's
+/// hitFraction) unless q > tExit. After each face the ray misses when tExit < tEnter. A hit writes the
+/// normal (the four words of H when no entry set it), tEnter as the fraction, and the leaf key.
+fn box_cast_ray(b: &BoxShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    if let Some(t) = trace {
+        t.convex += 1;
+    }
+    let l = |x: f32| ld(x);
+    // 0x8A877D..0x8A87A9
+    let h = [0, 1, 2, 3].map(|k| st(fadd(l(b.radius), l(b.half_extents[k]))));
+    let neg = h.map(|x| -x);
+    let (f, t) = (input.from, input.to);
+    let code = |p: &Vec4, hi: bool| -> u32 {
+        [(0usize, 8u32), (1, 4), (2, 2)].iter().fold(0, |c, &(k, bit)| if (hi && p[k] >= h[k]) || (!hi && p[k] <= neg[k]) { c | bit } else { c })
+    };
+    // 0x8A87DD..0x8A8982
+    let (from_hi, from_lo, to_hi, to_lo) = (code(&f, true), code(&f, false), code(&t, true), code(&t, false));
+    // 0x8A8985..0x8A899F
+    if from_hi & to_hi != 0 || from_lo & to_lo != 0 || from_hi | from_lo == 0 {
+        return Ok(false);
+    }
+    let mut t_enter = 0.0f32;
+    let mut t_exit = out.hit_fraction;
+    let mut normal = h;
+    for (pass, (start, mask)) in [(from_hi, from_hi | to_hi), (from_lo, from_lo | to_lo)].into_iter().enumerate() {
+        let s = BOX_PASS_SIGNS[pass];
+        // 0x8A89F3..0x8A8A93: axes z, y, x.
+        for (k, bit) in [(2usize, 2u32), (1, 4), (0, 8)] {
+            if mask & bit == 0 {
+                continue;
+            }
+            let df = st(fadd(fmul(l(f[k]), l(s)), l(neg[k])));
+            let dt = st(fadd(fmul(l(t[k]), l(s)), l(neg[k])));
+            let q = st(fdiv(l(df), fsub(l(df), l(dt))));
+            if start & bit != 0 {
+                // 0x8A8A42: `test ah, 1; jne` keeps tEnter when q < tEnter or unordered.
+                if !(q < t_enter || q.is_nan()) {
+                    t_enter = q;
+                    normal = [0.0; 4];
+                    normal[k] = s;
+                }
+            } else if !(q > t_exit) {
+                // 0x8A8B26: `test ah, 0x41; je` keeps tExit only when q > tExit.
+                t_exit = q;
+            }
+            // 0x8A8A7B: `test ah, 5; jnp` misses when tExit < tEnter.
+            if t_exit < t_enter {
+                return Ok(false);
+            }
+        }
+    }
+    out.normal = normal;
+    out.hit_fraction = t_enter;
+    *out.key_at_index("the box castRay 0x8A8740")? = NO_KEY;
+    Ok(true)
+}
+
+/// ((x·x + y·y) + z·z) of three lanes, unrounded: the sums of squares of the capsule's functions.
+fn len2(v: &[f32]) -> f64 {
+    fadd(fadd(fmul(ld(v[0]), ld(v[0])), fmul(ld(v[1]), ld(v[1]))), fmul(ld(v[2]), ld(v[2])))
+}
+
+/// `0x8A9BC0(p, A, B, out)`: the point of the segment AB closest to p. w = F(A − p), v = F(B − A) (four
+/// lanes), L = F(|v|²), m = −F((v.x·w.x + v.y·w.y) + v.z·w.z): A when m ≤ 0, B when L ≤ m (each
+/// comparison going on to the next when unordered), else A + s·v with s = F(m / L), each lane
+/// F(v·s + A), four lanes.
+fn segment_closest_point(p: &Vec4, a: &Vec4, b: &Vec4) -> Vec4 {
+    let l = |x: f32| ld(x);
+    let w = [0, 1, 2].map(|k| st(fsub(l(a[k]), l(p[k]))));
+    let v = [0, 1, 2, 3].map(|k| st(fsub(l(b[k]), l(a[k]))));
+    let len = st(len2(&v));
+    let m = -st(fadd(fadd(fmul(l(v[0]), l(w[0])), fmul(l(v[1]), l(w[1]))), fmul(l(v[2]), l(w[2]))));
+    // 0x8A9C6E: `test ah, 0x41; jp` goes on when m > 0 or unordered.
+    if m <= 0.0 {
+        return *a;
+    }
+    // 0x8A9CA0: when L > m or unordered.
+    if len <= m {
+        return *b;
+    }
+    let s = st(fdiv(l(m), l(len)));
+    [0, 1, 2, 3].map(|k| st(fadd(fmul(l(v[k]), l(s)), l(a[k]))))
+}
+
+/// `0x8A9920(input, &d, A, &e, ...)`: the closest approach of the ray's line f + t·d and the axis
+/// line A + s·e, as the capsule castRay reads it: the squared distance between the two closest points
+/// and the ray's parameter t (`[ebp+0x18]`, `[ebp+0x1C]`). The lines are parallel when
+/// F((de² + |F(ee·dd)|)·2⁻²⁰) ≥ |F(ee·dd − de²)| or unordered (de² and the sum unrounded), and t is
+/// then +0; else t = F((F(w·d)·ee − ew·de) / den) with w = F(A − f).
+fn line_closest_approach(f: &Vec4, d: &Vec4, a: &Vec4, e: &Vec4) -> (f32, f32) {
+    let l = |x: f32| ld(x);
+    let w = [0, 1, 2].map(|k| st(fsub(l(a[k]), l(f[k]))));
+    // 0x8A9954..0x8A9968, 0x8A996C..0x8A9990
+    let de = st(fadd(fadd(fmul(l(e[0]), l(d[0])), fmul(l(d[1]), l(e[1]))), fmul(l(d[2]), l(e[2]))));
+    let ew = st(fadd(fadd(fmul(l(e[0]), l(w[0])), fmul(l(w[1]), l(e[1]))), fmul(l(e[2]), l(w[2]))));
+    let dd = st(len2(d));
+    let ee = st(len2(e));
+    // 0x8A99CC..0x8A9A26
+    let eedd = fmul(l(ee), l(dd));
+    let de2 = fmul(l(de), l(de));
+    let den = st(fsub(eedd, de2));
+    let threshold = st(fmul(fadd(de2, ld(st(eedd)).abs()), LINE_PARALLEL_EPS));
+    let tr = if threshold < den.abs() {
+        // 0x8A9A34..0x8A9A5C
+        let dw = st(fadd(fadd(fmul(l(w[0]), l(d[0])), fmul(l(w[1]), l(d[1]))), fmul(l(w[2]), l(d[2]))));
+        st(fdiv(fsub(fmul(l(dw), l(ee)), fmul(l(ew), l(de))), l(den)))
+    } else {
+        0.0
+    };
+    // 0x8A9A6C..0x8A9BB9: the axis parameter, the two points, their squared distance.
+    let sa = st(fdiv(fsub(fmul(l(de), l(tr)), l(ew)), l(ee)));
+    let r = [st(fadd(fmul(l(tr), l(d[0])), l(f[0]))), st(fadd(fmul(l(tr), l(d[1])), l(f[1]))), st(fadd(fmul(l(d[2]), l(tr)), l(f[2])))];
+    let q = [st(fadd(fmul(l(e[0]), l(sa)), l(a[0]))), st(fadd(fmul(l(sa), l(e[1])), l(a[1]))), st(fadd(fmul(l(e[2]), l(sa)), l(a[2])))];
+    let diff = [0, 1, 2].map(|k| st(fsub(l(r[k]), l(q[k]))));
+    (st(len2(&diff)), tr)
+}
+
+/// `0x8A9370(hkBool*, r, input, output)`: the ray against the sphere of radius r at the origin. With
+/// d = F(t − f) and b = F((f.x·d.x + d.y·f.y) + f.z·d.z), a ray moving away (b ≥ 0) misses. a = F(|d|²).
+/// When b² > F(a·r²·100) (a start far away for its length) the ray misses if a < r², and the quadratic
+/// is solved from the closest point P = F(f·u + t·t0), t0 = F(−b / a), with c = +0 and an offset −b;
+/// else from P = f with c = b and offset +0. D = F(c² − a·F(|P|² − r²)) must be above 0; h =
+/// F(F(F(−c) − F(√D)) + offset) must lie in [0, hf·a) (hf·a rounded); the fraction is F(h / a) and the
+/// normal the hit point F(t·τ + f·(1 − τ)) on four lanes times F(1 / r).
+fn sphere_cast_ray(r: f32, input: &RayInput, out: &mut RayOutput) -> Result<bool, String> {
+    let l = |x: f32| ld(x);
+    let (f, t) = (input.from, input.to);
+    let r2 = st(fmul(l(r), l(r)));
+    let d = [0, 1, 2].map(|k| st(fsub(l(t[k]), l(f[k]))));
+    let b = st(fadd(fadd(fmul(l(f[0]), l(d[0])), fmul(l(d[1]), l(f[1]))), fmul(l(f[2]), l(d[2]))));
+    // 0x8A93D5: `test ah, 1; je` misses unless b < 0 or unordered.
+    if !(b < 0.0 || b.is_nan()) {
+        return Ok(false);
+    }
+    let a = st(len2(&d));
+    let far = st(fmul(fmul(l(a), l(r2)), SPHERE_FAR));
+    // 0x8A9420: `test ah, 5; jp` takes the start itself unless far < b² (b² unrounded).
+    let (p, c, offset) = if l(far) < fmul(l(b), l(b)) {
+        // 0x8A9425: `test ah, 5; jnp` misses when a < r².
+        if a < r2 {
+            return Ok(false);
+        }
+        let nb = -b;
+        let t0 = st(fdiv(l(nb), l(a)));
+        let u = st(fsub(1.0, l(t0)));
+        let p = [st(fadd(fmul(l(f[0]), l(u)), fmul(l(t[0]), l(t0)))), st(fadd(fmul(l(t[1]), l(t0)), fmul(l(u), l(f[1])))), st(fadd(fmul(l(u), l(f[2])), fmul(l(t0), l(t[2]))))];
+        (p, 0.0f32, nb)
+    } else {
+        ([f[0], f[1], f[2]], b, 0.0f32)
+    };
+    // 0x8A94B1..0x8A94F1
+    let e = st(fsub(l(st(len2(&p))), l(r2)));
+    let disc = st(fsub(fmul(l(c), l(c)), fmul(l(a), l(e))));
+    // 0x8A94FD: `test ah, 0x41; jnp` misses when D < 0 or D == 0.
+    if disc <= 0.0 {
+        return Ok(false);
+    }
+    let root = st(fsqrt(disc));
+    let h = st(fadd(l(st(fsub(l(-c), l(root)))), l(offset)));
+    // 0x8A954F: `test ah, 0x41; jnp` misses unless F(hf·a) > h or unordered; 0x8A955E misses when 0 > h.
+    let ha = st(fmul(l(out.hit_fraction), l(a)));
+    if ha < h || ha == h || 0.0 > h {
+        return Ok(false);
+    }
+    let tau = st(fdiv(l(h), l(a)));
+    out.hit_fraction = tau;
+    let u = st(fsub(1.0, l(tau)));
+    // Each x87 operation's destination first (an unordered result is the destination's NaN when both
+    // operands are NaN): lane 0 adds t·τ into f·u (`faddp st(1)` at 0x8A9593), lanes 1–3 f·u into t·τ.
+    let n = [
+        st(fadd(fmul(l(f[0]), l(u)), fmul(l(t[0]), l(tau)))),
+        st(fadd(fmul(l(t[1]), l(tau)), fmul(l(u), l(f[1])))),
+        st(fadd(fmul(l(t[2]), l(tau)), fmul(l(f[2]), l(u)))),
+        st(fadd(fmul(l(tau), l(t[3])), fmul(l(u), l(f[3])))),
+    ];
+    // 0x8A95C7..0x8A95EF: lanes 0 and 1 the normal's word times F(1 / r), lanes 2 and 3 F(1 / r) times
+    // the word.
+    let inv = st(fdiv(1.0, l(r)));
+    out.normal = [st(fmul(l(n[0]), l(inv))), st(fmul(l(n[1]), l(inv))), st(fmul(l(inv), l(n[2]))), st(fmul(l(inv), l(n[3])))];
+    *out.key_at_index("the sphere cast 0x8A9370")? = NO_KEY;
+    Ok(true)
+}
+
+/// `hkpCapsuleShape` castRay `0x8A9FE0` (spec §16): a start within the radius of the segment AB
+/// (`0x8A9BC0`) misses; so does a ray whose line passes farther than the radius from the axis line
+/// (`0x8A9920`). The axis direction n = e·F(1/F(√|e|²)) with e = F(B − A) (zero when |e|² ≤ 2⁻²³) and
+/// length F(√|e|²); the ray direction q = d − (n·d)n with d = F(t − f). The cylinder's entry fraction
+/// tc = F(t_line − F(√F((r² − d²)/|q|²))) (−1.0 when |q|² = 0) must be below the output's
+/// hitFraction. Its hit point h = F(t·tc + f·(1 − tc)) on four lanes, projected on the axis from A
+/// (proj = F(F(h·n) − F(A·n))), takes the cylinder when tc ≥ 0 and 0 < proj < length: the normal is
+/// h − the axis point at F(proj / length), normalised on four lanes, extraInfo 2. Otherwise the cap at
+/// A (proj ≤ 0) or B (else), a sphere cast of the ray moved by that end point, extraInfo 0 or 1; with
+/// tc < 0 that needs the start within the radius of the axis point of the start's projection.
+fn capsule_cast_ray(c: &CapsuleShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    if let Some(t) = trace {
+        t.convex += 1;
+    }
+    let l = |x: f32| ld(x);
+    let (a, b, r) = (c.vertex_a, c.vertex_b, c.radius);
+    let (f, t) = (input.from, input.to);
+    // 0x8AA024..0x8AA0A3
+    let near = segment_closest_point(&f, &a, &b);
+    let w = [0, 1, 2].map(|k| st(fsub(l(f[k]), l(near[k]))));
+    if st(fmul(l(r), l(r))) > st(len2(&w)) {
+        return Ok(false);
+    }
+    // 0x8AA0A9..0x8AA150
+    let d = [0, 1, 2, 3].map(|k| st(fsub(l(t[k]), l(f[k]))));
+    let e = [0, 1, 2, 3].map(|k| st(fsub(l(b[k]), l(a[k]))));
+    let (line_d2, t_line) = line_closest_approach(&f, &d, &a, &e);
+    // `test ah, 5; jnp` misses when r² < the line distance².
+    if st(fmul(l(r), l(r))) < line_d2 {
+        return Ok(false);
+    }
+    // 0x8AA156..0x8AA1E4: the axis direction and length.
+    let le2 = st(len2(&e));
+    let (n, length) = if le2 > CAPSULE_AXIS_EPS {
+        let length = st(fsqrt(le2));
+        let inv = st(fdiv(1.0, l(length)));
+        ([st(fmul(l(inv), l(e[0]))), st(fmul(l(e[1]), l(inv))), st(fmul(l(inv), l(e[2])))], length)
+    } else {
+        ([0.0f32; 3], 0.0f32)
+    };
+    // 0x8AA1E8..0x8AA27F: the ray direction across the axis.
+    let pd = st(fadd(fadd(fmul(l(n[0]), l(d[0])), fmul(l(n[1]), l(d[1]))), fmul(l(n[2]), l(d[2]))));
+    let npd = -pd;
+    let q = [st(fadd(fmul(l(n[0]), l(npd)), l(d[0]))), st(fadd(fmul(l(n[1]), l(npd)), l(d[1]))), st(fadd(fmul(l(npd), l(n[2])), l(d[2])))];
+    let lq = st(len2(&q));
+    // 0x8AA27C: `fucom; test ah, 0x44; jnp` takes −1.0 when |q|² == 0.
+    let tc = if lq == 0.0 {
+        MINUS_ONE_B12A50
+    } else {
+        let half = st(fsqrt(st(fdiv(fsub(fmul(l(r), l(r)), l(line_d2)), l(lq)))));
+        st(fsub(l(t_line), l(half)))
+    };
+    // 0x8AA2E3: `test ah, 0x41; jnp` misses unless hitFraction > tc or unordered.
+    if out.hit_fraction < tc || out.hit_fraction == tc {
+        return Ok(false);
+    }
+    // 0x8AA2F0..0x8AA379
+    let pa = st(fadd(fadd(fmul(l(a[1]), l(n[1])), fmul(l(a[0]), l(n[0]))), fmul(l(a[2]), l(n[2]))));
+    let utc = st(fsub(1.0, l(tc)));
+    let h = [
+        st(fadd(fmul(l(t[0]), l(tc)), fmul(l(f[0]), l(utc)))),
+        st(fadd(fmul(l(t[1]), l(tc)), fmul(l(f[1]), l(utc)))),
+        st(fadd(fmul(l(t[2]), l(tc)), fmul(l(f[2]), l(utc)))),
+        st(fadd(fmul(l(t[3]), l(tc)), fmul(l(utc), l(f[3])))),
+    ];
+    let ph = st(fadd(fadd(fmul(l(h[1]), l(n[1])), fmul(l(h[0]), l(n[0]))), fmul(l(h[2]), l(n[2]))));
+    let proj = st(fsub(l(ph), l(pa)));
+    // 0x8AA37D..0x8AA3A6: the cylinder when tc ≥ 0, proj > 0 and proj < length (each ordered).
+    if tc >= 0.0 && proj > 0.0 && proj < length {
+        let s = st(fdiv(l(proj), l(length)));
+        let us = st(fsub(1.0, l(s)));
+        let axis = [
+            st(fadd(fmul(l(a[0]), l(us)), fmul(l(b[0]), l(s)))),
+            st(fadd(fmul(l(a[1]), l(us)), fmul(l(b[1]), l(s)))),
+            st(fadd(fmul(l(a[2]), l(us)), fmul(l(b[2]), l(s)))),
+            st(fadd(fmul(l(us), l(a[3])), fmul(l(s), l(b[3])))),
+        ];
+        let m = [0, 1, 2, 3].map(|k| st(fsub(l(h[k]), l(axis[k]))));
+        let m2 = st(len2(&m));
+        // 0x8AA46A: `fucom; test ah, 0x44; jnp` takes 0 for |m|² == 0, else 1/F(√|m|²).
+        let inv = if m2 == 0.0 { 0.0 } else { st(fdiv(1.0, l(st(fsqrt(m2))))) };
+        // 0x8AA4A3..0x8AA4CE: lanes 0 and 3 multiply into the inverse, lanes 1 and 2 the inverse into
+        // the word (the destination's NaN first when both are NaN).
+        out.normal = [st(fmul(l(inv), l(m[0]))), st(fmul(l(m[1]), l(inv))), st(fmul(l(m[2]), l(inv))), st(fmul(l(inv), l(m[3])))];
+        out.extra_info = CAPSULE_EXTRA_CYLINDER;
+        out.hit_fraction = tc;
+        *out.key_at_index("the capsule castRay 0x8A9FE0")? = NO_KEY;
+        return Ok(true);
+    }
+    // 0x8AA53F..0x8AA5D7: the axis point of the start's projection.
+    let pf = st(fadd(fadd(fmul(l(n[0]), l(f[0])), fmul(l(n[1]), l(f[1]))), fmul(l(n[2]), l(f[2]))));
+    let s0 = st(fdiv(l(st(fsub(l(pf), l(pa)))), l(length)));
+    let u0 = st(fsub(1.0, l(s0)));
+    let c0 = [st(fadd(fmul(l(s0), l(b[0])), fmul(l(u0), l(a[0])))), st(fadd(fmul(l(a[1]), l(u0)), fmul(l(b[1]), l(s0)))), st(fadd(fmul(l(u0), l(a[2])), fmul(l(s0), l(b[2]))))];
+    let v0 = [0, 1, 2].map(|k| st(fsub(l(f[k]), l(c0[k]))));
+    // 0x8AA5DB: with tc < 0 the start must lie within the radius of that point (`test ah, 5; jnp`).
+    if tc < 0.0 && st(fmul(l(r), l(r))) < st(len2(&v0)) {
+        return Ok(false);
+    }
+    // 0x8AA62A..0x8AA643: cap A when proj ≤ 0, else B (unordered too).
+    let (cap, end) = if proj < 0.0 || proj == 0.0 { (0u32, a) } else { (1u32, b) };
+    let moved = RayInput {
+        from: [0, 1, 2, 3].map(|k| st(fsub(l(f[k]), l(end[k])))),
+        to: [0, 1, 2, 3].map(|k| st(fsub(l(t[k]), l(end[k])))),
+        filter_info: 0,
+        filter: None,
+    };
+    if !sphere_cast_ray(r, &moved, out)? {
+        return Ok(false);
+    }
+    out.extra_info = cap;
+    Ok(true)
+}
+
+/// `hkpConvexTranslateShape` castRay `0x8CBC60`: the input copied with from and to moved by −t on four
+/// lanes (F(p − t)), ++idx, the child's castRay, --idx, and key 0 at the index on a hit.
+fn translate_cast_ray(s: &ConvexTranslateShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    let tr = s.translation;
+    let moved = RayInput { from: [0, 1, 2, 3].map(|k| st(fsub(ld(input.from[k]), ld(tr[k])))), to: [0, 1, 2, 3].map(|k| st(fsub(ld(input.to[k]), ld(tr[k])))), ..*input };
+    out.shape_key_index += 1;
+    let hit = s.child.cast_ray_traced(&moved, out, trace)?;
+    out.shape_key_index -= 1;
+    if hit {
+        *out.key_at_index("the convex translate castRay 0x8CBC60")? = 0;
+    }
+    Ok(hit)
+}
+
+/// `hkpConvexTransformShape` castRay `0x8CC670`: the input copied with from and to taken into the
+/// child's frame, p' = Lᵀ(p − L.t): d = F(p − t) (three lanes), p' = (F((L0·d.x + L1·d.y) + L2·d.z),
+/// F((L4·d.x + L5·d.y) + L6·d.z), F((L8·d.x + L9·d.y) + L10·d.z), +0); ++idx, the child's castRay,
+/// --idx; on a hit the normal is turned back by L (`0x88EB30`, [`rotate`], w +0) and key 0 written at
+/// the index.
+fn transform_cast_ray(s: &ConvexTransformShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    let m = &s.transform;
+    let l = |x: f32| ld(x);
+    let into = |p: &Vec4| -> Vec4 {
+        let d = [0, 1, 2].map(|k| st(fsub(l(p[k]), l(m[12 + k]))));
+        let row = |c: usize| st(fadd(fadd(fmul(l(m[c]), l(d[0])), fmul(l(m[c + 1]), l(d[1]))), fmul(l(m[c + 2]), l(d[2]))));
+        [row(0), row(4), row(8), 0.0]
+    };
+    let local = RayInput { from: into(&input.from), to: into(&input.to), ..*input };
+    out.shape_key_index += 1;
+    let hit = s.child.cast_ray_traced(&local, out, trace)?;
+    out.shape_key_index -= 1;
+    if hit {
+        let n = rotate(m, &[out.normal[0], out.normal[1], out.normal[2]]);
+        out.normal = [n[0], n[1], n[2], 0.0];
+        *out.key_at_index("the convex transform castRay 0x8CC670")? = 0;
+    }
+    Ok(hit)
 }
 
 impl CastRay for ListShape {
     /// `0x8C89B0`: ++idx; for each child i in order whose container isChildEnabled (`0x417620`,
-    /// [`ListShape::is_child_enabled`]) answers yes, the child's castRay with the same input and output,
-    /// a hit making i the best; --idx; a best of not −1 is written at the index.
+    /// [`ListShape::is_child_enabled`]) answers yes and, when the input has a collection filter, whose
+    /// filter answers yes for its collisionFilterInfo (`0x8C8A50`..`0x8C8A88`, the container's
+    /// getCollisionFilterInfo `0x8C8840`), the child's castRay with the same input and output, a hit
+    /// making i the best; --idx; a best of not −1 is written at the index.
     fn cast_ray_traced(&self, input: &RayInput, output: &mut RayOutput, mut trace: Option<&mut RayTrace>) -> Result<bool, String> {
         output.shape_key_index += 1;
         let mut best: i32 = -1;
         for (i, child) in self.children.iter().enumerate() {
             if !self.is_child_enabled(i as u32) {
                 continue;
+            }
+            if let Some(filter) = input.filter {
+                if !filter.is_child_enabled(input, child.collision_filter_info) {
+                    continue;
+                }
             }
             if child.shape.cast_ray_traced(input, output, trace.as_deref_mut())? {
                 best = i as i32;
@@ -293,7 +763,7 @@ struct RayVm<'a> {
     info: [f32; 4],
     code: &'a [u8],
     mesh: &'a MeshShape,
-    input: &'a RayInput,
+    input: &'a RayInput<'a>,
     inv_w: f32,
     hf: f32,
     hit: bool,
@@ -313,7 +783,7 @@ impl<'a> RayVm<'a> {
     /// `0xA4AC90`: the VM's hitFraction 1.0 (`0xA4ACA1`, not the output's), 1/w (`fld1; fdivrp`), the
     /// root frame (offset 0, scale F(w·2⁻¹⁶)), the chunk mask (`data[0] == 0x0D`), and the root segment
     /// r[k] = F(F(from[k] − info[k])·scale), r[4+k] the same of `to`, unclamped; then `0xA49B10`.
-    fn cast(shape: &'a MoppBvTreeShape, input: &'a RayInput, out: &mut RayOutput, trace: &mut Option<&mut RayTrace>) -> Result<bool, String> {
+    fn cast(shape: &'a MoppBvTreeShape, input: &'a RayInput<'a>, out: &mut RayOutput, trace: &mut Option<&mut RayTrace>) -> Result<bool, String> {
         let info = [shape.info.offset[0], shape.info.offset[1], shape.info.offset[2], shape.info.ints_per_unit];
         let mask = match shape.code.first() {
             Some(0x0D) => u32::MAX,
@@ -459,6 +929,14 @@ impl<'a> RayVm<'a> {
                         t.keys.push(key);
                     }
                     let triangle = TriangleShape::try_of_key(self.mesh, key)?;
+                    // 0xA4AAD5..0xA4AAF6: the input's collection filter asked for the triangle with
+                    // the collisionFilterInfo of WpMeshShape16's container (`0x811D30`: `xor eax,
+                    // eax; ret 4`, 0 for every key); a refusal ends the invocation.
+                    if let Some(filter) = self.input.filter {
+                        if !filter.is_child_enabled(self.input, 0) {
+                            return Ok(());
+                        }
+                    }
                     out.shape_key_index += 1;
                     let r = triangle_cast_ray(&triangle.vertices, self.input, out, trace.as_deref_mut())?;
                     out.shape_key_index -= 1;
