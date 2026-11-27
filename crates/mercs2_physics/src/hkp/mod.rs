@@ -1,0 +1,114 @@
+//! Havok 5.5's rigid-body path as the pc-v10 executable runs it, ported function by function.
+//!
+//! The prefix is Havok's own for its physics classes. Every function here names the executable
+//! function it is (pc-v10 VAs, the unpacked exe `mercs2_unpacked.exe` sha256 `8c179a99…bc7ba`), and
+//! every constant the address it is read from. The sources are the notes repo's
+//! [`docs/reverse_engineer/havok_contact/step_and_integrate.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/step_and_integrate.md)
+//! with its line-level write-ups `s2/fork_8ec5b0.md` (the integrator) and `s2/fork_motion.md` (the
+//! motion's virtuals), and
+//! [`docs/reverse_engineer/havok_contact/contact_solve.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/contact_solve.md)
+//! (the contact manager, the Jacobians, the solver and the export), each function read again in the
+//! asm at the addresses its doc names.
+//!
+//! | module | is |
+//! |---|---|
+//! | [`x87`] | the precision rule: x87 code at 53-bit precision, rounded to `f32` only where the exe stores a float; the x87 NaN rule |
+//! | [`sse`] | scalar SSE arithmetic with the x86 NaN rule |
+//! | [`ufloat8`] | the `hkUFloat8` table at `0xB13380` and its encoder `FUN_0043D080` |
+//! | [`motion`] | the `hkpMotion` / `hkMotionState` fields of every motion type, the virtuals of `hkpBoxMotion` (vtable `0xB5921C`) and `hkpSphereMotion` (vtable `0xB58A4C`) dispatched on the type byte, the point velocity `FUN_00412710`, and the fixed motion `FUN_008EF470` |
+//! | [`world`] | the world's step arithmetic: `stepBegin` `FUN_008F72C0`'s times, solver fields and deactivation flags, the world-time reset `FUN_008FA4A0`, the finish's time advance, and the solver info with its setter `FUN_008D5F80` |
+//! | [`havok_world`] | `hkpWorld`: the entities and islands with the active, inactive and dirty arrays, the broadphase, the world lock and its pending operations (`0x8F8530`, `FUN_008F8AF0`), the single and batch add, `FUN_008EB300`, the island merge `0x6B1260`, activation and deactivation, actions, the removal, and the step over every active island with its finish `FUN_008F7B60` |
+//! | [`island`] | `hkpSimulationIsland` and its solve, the single-CPU solver `FUN_008FD040`; the agent-track merge `FUN_00909B50` |
+//! | [`split`] | the island split `0x6B0310` with its connectivity pass `0x8EB9A0` |
+//! | [`activation`] | the sleep's final energy test `FUN_008EBD70` and motion-state collapse `FUN_008978E0`, the time words `FUN_00896A20` |
+//! | [`entities`] | the world's rigid bodies and contact managers by handle, and the manager's addContactPoint, removeContactPoint and processContact |
+//! | [`slab`] | the store of the world's objects by handle |
+//! | [`entity`] | the rigid body's material, uid, process delay, contact listeners, island and constraint lists, setDeactivator `0x8D52D0` and the select-flag stamp `FUN_006AF2D0` |
+//! | [`contact`] | `hkpSimpleConstraintContactMgr` and its contact atom: points, properties, ids, persistence |
+//! | [`solver`] | the query input `FUN_008F4590`, the accumulators, the deferred new-point pass `FUN_008DCF30`, the Jacobian builder `FUN_00A209B0`, the solver `FUN_00A2F840`, the export `FUN_00A3CE20` |
+//! | [`integrate`] | the single-object integrator `FUN_008EC5B0`, the accumulator build `FUN_008EDCF0` and the solver-path integrator `FUN_008EE2D0` |
+//! | [`shape`] | the list, `hkpConvexVerticesShape`, box, sphere, capsule, convex translate and convex transform, MOPP bv-tree, `WpMeshShape16` and `hkpTriangleShape` with their supports, conversions and getAabb, and the transforms |
+//! | [`input`] | the collision input, the collision-quality table and quality info, the process output and the contact manager calls |
+//! | [`gsk`] | the GSK closest point `FUN_00913970` / `FUN_00912130` with its classifiers, penetration entry and cache write-back |
+//! | [`epa`] | the penetration-depth subtree `FUN_00941E10` |
+//! | [`manifold`] | the convex-vs-triangle manifold: refresh `FUN_00916360`, add `FUN_00918580`, reduction `FUN_00917A40`, match, removes |
+//! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310` |
+//! | [`aabb`] | the post-integrate AABB update `FUN_008EF520` with the swept transforms `FUN_008CFDA0`: the entity's bounding-volume record and the child records |
+//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
+//! | [`sort`] | the Hoare quicksort the exe has several times (`FUN_008F21A0`, `FUN_00928B00`, `FUN_009369E0`, `FUN_008F8360`, `FUN_0092F040`, `0x93FBF0`) |
+//! | [`dispatch`] | the collision dispatcher's discrete agent3 table (`+0xEB0`) and agent3 records, as captured |
+//! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290` |
+//! | [`body`] | the bodies a model's `PHY2` records give: `FUN_0041B0D0` and CreatePhysics' mass step, with the shape tree, the filter infos, the cinfo `FUN_00418320` and the ctor `FUN_008D5570` |
+//! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
+//! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
+//! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, and `hkpTriangleShape` `0x8ABD80` |
+//! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
+//!
+//! One step of the world is [`havok_world::HavokWorld::step`]: stepBegin with the dirty-island
+//! cleanup and the actions, each active island's integrate job (the single-object integrator when
+//! the island holds no constraint, the solver path when it does), each island's broadphase and
+//! narrowphase jobs, the finish. Contacts the collide of one step leaves are solved in the next.
+
+pub mod aabb;
+pub mod activation;
+pub mod body;
+pub mod broadphase;
+#[cfg(test)]
+mod broadphase_gate;
+pub mod buoyancy;
+#[cfg(test)]
+mod buoyancy_gate_n10;
+#[cfg(test)]
+mod bvtree_gate_n8;
+pub mod contact;
+pub mod convex_agent;
+pub mod dispatch;
+pub mod entities;
+pub mod entity;
+pub mod epa;
+pub mod gravity_scaler;
+pub mod ground;
+pub mod gsk;
+pub mod havok_world;
+pub mod input;
+pub mod integrate;
+pub mod island;
+pub mod manifold;
+pub mod motion;
+#[cfg(test)]
+mod n9_islands_gate;
+pub mod narrowphase;
+#[cfg(test)]
+mod narrowphase_scenes;
+pub mod raycast;
+#[cfg(test)]
+mod raycast_gate_n11;
+pub mod shape;
+#[cfg(test)]
+mod shape_gate;
+#[cfg(test)]
+mod shape_gate_n5;
+pub mod slab;
+pub mod solver;
+#[cfg(test)]
+mod sphere_gate_n9;
+pub mod sort;
+pub mod split;
+pub mod sse;
+pub mod ufloat8;
+#[cfg(test)]
+mod winch_narrowphase_gate;
+pub mod world;
+#[cfg(test)]
+mod world_scenes;
+pub mod x87;
+
+pub use contact::{ContactAtom, ContactManager, ContactPoint, ContactPointProperties, ProcessEntry};
+pub use entity::{ContactListener, ContactPointCounter, Deactivator, Material, RigidBody};
+pub use integrate::{build_accumulator, integrate_from_solver, integrate_single_object};
+pub use entities::Entities;
+pub use havok_world::{Action, EntityListener, HavokWorld, NoListener, TaskHeader, ACTIVATE, DO_NOT_ACTIVATE};
+pub use island::{Island, StepOutcome};
+pub use motion::{Motion, MOTION_BOX_INERTIA, MOTION_FIXED, MOTION_SPHERE_INERTIA};
+pub use solver::{Accumulator, QueryIn, SchemaRecord};
+pub use world::{DeactivationClass, SolverInfo, Step, StepInfo, World};
