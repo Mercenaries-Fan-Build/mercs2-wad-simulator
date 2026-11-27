@@ -56,6 +56,7 @@ pub mod guidmap;
 pub use guidmap::{GuidMap, LayerOp, LayerRecord, SceneRow, RUNTIME_KEY_BASE};
 
 pub mod activation;
+pub mod d3dx;
 pub mod hibernation;
 pub mod streaming;
 
