@@ -38,42 +38,17 @@ pub struct GameRuntime {
     pub havok_game: crate::havok::HavokGame,
     /// The population mechanism (PgSysPopulation spawners + density + death). Ticked via
     /// [`tick_population`](Self::tick_population) (it needs the camera anchor for the death gate), which
-    /// realizes each unit its spawners choose by the unit template's archetype. The one instance the
+    /// hands back the units its spawners chose for the spawn worker. The one instance the
     /// `Ai.TweakAttachedSpawners*` Lua also drives: shared with the script host
     /// ([`crate::script_host::GameScriptHost::population_world`]).
     pub population: Rc<RefCell<crate::population::PopulationWorld>>,
-    /// Monotonic runtime GUID source for population-spawned actors (distinct high space so they don't
-    /// collide with script-spawned handles).
-    next_pop_handle: u32,
-    /// Cumulative count of ambient-population actors realized this session — reported on change so a
-    /// boot log shows whether the population pipeline is actually producing bodies (not just ticking).
+    /// Cumulative count of ambient-population units chosen this session — reported on change so a
+    /// boot log shows whether the population pipeline is actually producing units (not just ticking).
     pop_spawned_total: u32,
     /// Combat impacts this step, stashed after their decals are spawned so the render layer can emit a
     /// matching particle burst (muzzle/impact/explosion FX live on the `Scene`, outside this bundle).
     /// Drained by [`take_render_impacts`](Self::take_render_impacts).
     render_impacts: Vec<crate::combat::Impact>,
-    /// Boot-registered render/anim metadata for the population's Character unit templates, keyed by
-    /// template key (see [`register_npc_model`](Self::register_npc_model)). Populated once the game has
-    /// made each unit's model resident (mesh in the scene, rig+clips in the AssetStore);
-    /// [`tick_population`](Self::tick_population) uses it to give a freshly spawned Character a
-    /// rig-sized bind-pose `SkinPalette` (so skinning is right on the first frame, before
-    /// `animation_system` runs) and a starting idle clip on its `AnimController` (so the data-driven
-    /// `animation_system` advances + samples it). Empty until the preload registers.
-    npc_models: std::collections::HashMap<u32, NpcModelInfo>,
-    /// Every population unit template (archetype, model, faction), by template key — set with the unit
-    /// catalog by [`set_population_data`](Self::set_population_data).
-    unit_templates: std::collections::HashMap<u32, crate::game_world::UnitTemplate>,
-}
-
-/// Boot-registered render/anim metadata for one preloaded population NPC template (see
-/// [`GameRuntime::register_npc_model`]).
-pub struct NpcModelInfo {
-    /// Bind-pose skinning palette, sized to the template model's bone count. Attached to a spawned
-    /// actor so it renders in bind pose immediately (and stays posed if its idle never resolved).
-    pub bind_palette: Vec<[[f32; 4]; 4]>,
-    /// The template's resident idle clip name-hash (present in the AssetStore under the template's
-    /// model).
-    pub idle_clip: u32,
 }
 
 /// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
@@ -124,40 +99,16 @@ impl GameRuntime {
             havok: mercs2_physics::hkp::HavokWorld::default(),
             havok_game: crate::havok::HavokGame::default(),
             population,
-            next_pop_handle: 0x2000_0000,
             pop_spawned_total: 0,
             render_impacts: Vec::new(),
-            npc_models: std::collections::HashMap::new(),
-            unit_templates: std::collections::HashMap::new(),
         }
     }
 
-    /// Hand the population its unit lists and unit templates ([`crate::game_world::PopulationData`]).
-    /// Call before [`load_population_spawners`](Self::load_population_spawners): spawners are checked
-    /// against the lists when they register.
+    /// Hand the population its unit lists ([`crate::game_world::PopulationData`]). Call before
+    /// [`load_population_spawners`](Self::load_population_spawners): spawners are checked against the
+    /// lists when they register.
     pub fn set_population_data(&mut self, data: crate::game_world::PopulationData) {
         self.population.borrow_mut().units = data.catalog;
-        self.unit_templates = data.units;
-    }
-
-    /// The population unit template `template`, if it is one.
-    pub fn unit_template(&self, template: u32) -> Option<crate::game_world::UnitTemplate> {
-        self.unit_templates.get(&template).copied()
-    }
-
-    /// Register a preloaded population character template's render/anim metadata — called once per
-    /// template at boot, after the game has uploaded its model to the scene + its rig/clips to the
-    /// AssetStore. `bind_palette` is the model's bind-pose skinning palette (sized to its bones);
-    /// `idle_clip` is a resident idle clip name-hash. [`tick_population`](Self::tick_population) then
-    /// hands each spawned Character of this template a correctly-sized `SkinPalette` + a starting idle
-    /// so it renders + animates through the shared `animation_system`.
-    pub fn register_npc_model(&mut self, template_hash: u32, bind_palette: Vec<[[f32; 4]; 4]>, idle_clip: u32) {
-        self.npc_models.insert(template_hash, NpcModelInfo { bind_palette, idle_clip });
-    }
-
-    /// How many NPC templates have been registered as resident (for a boot-log confirmation).
-    pub fn npc_model_count(&self) -> usize {
-        self.npc_models.len()
     }
 
     /// Hand the fleet physics its static collision world (the streamed structural geometry). See
@@ -239,13 +190,15 @@ impl GameRuntime {
         crate::worldutil::register_population_spawners(block, &mut self.population.borrow_mut())
     }
 
-    /// Advance the population system one fixed step and realize its output. `focus` is the camera/player
-    /// anchor the death-distance gate measures against; `next` is the game's random draw
-    /// (`Lcg::next_draw` of the shared game random state); `owner_health(world, owner)` is a spawner
-    /// owner's health fraction for the `Health*` unit rules. Each chosen unit is realized by its template's
-    /// archetype — a Character (perception, faction from the template's `Association`, health,
-    /// animation), a drivable Vehicle, or a Prop — with `ModelRef` = the template's `ModelName`; retired
-    /// entities are despawned. Idle until spawners are registered.
+    /// Advance the population system one fixed step and hand back the units its spawners chose. `focus`
+    /// is the camera/player anchor the death-distance gate measures against; `next` is the game's random
+    /// draw (`Lcg::next_draw` of the shared game random state); `owner_health(world, owner)` is a
+    /// spawner owner's health fraction for the `Health*` unit rules. The population builds no entity:
+    /// the caller passes each unit to the spawn worker the exe calls directly (`FUN_006746D0` at
+    /// `0x4E42EC`, [`crate::game_world::StreamingWorld::spawn_unit`] with
+    /// [`crate::game_world::POPULATION_SPAWN_FLAGS`]), then its `OnUnitSpawned` activation
+    /// ([`crate::game_world::StreamingWorld::on_unit_spawned`]). Retired entities are despawned. Idle
+    /// until spawners are registered.
     pub fn tick_population(
         &mut self,
         world: &mut World,
@@ -253,8 +206,7 @@ impl GameRuntime {
         focus: Vec3,
         next: &mut dyn FnMut() -> u32,
         owner_health: &dyn Fn(&World, u32) -> f32,
-    ) {
-        use crate::spawn::Archetype;
+    ) -> Vec<crate::population::UnitSpawn> {
         let mut time = mercs2_core::Time::new(60.0);
         time.dt = dt;
         let (requests, retired) = {
@@ -262,62 +214,31 @@ impl GameRuntime {
             population.tick(world, &time, &[focus], next, owner_health);
             (population.take_requests(), population.take_retired())
         };
-        let mut spawned_this_tick = 0u32;
-        let (mut pmin, mut pmax) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for req in requests {
-            let handle = self.next_pop_handle;
-            self.next_pop_handle = self.next_pop_handle.wrapping_add(1);
-            spawned_this_tick += 1;
-            let tp = req.transform.translation.to_array();
-            for c in 0..3 {
-                pmin[c] = pmin[c].min(tp[c]);
-                pmax[c] = pmax[c].max(tp[c]);
-            }
-            let unit = self
-                .unit_templates
-                .get(&req.template)
-                .unwrap_or_else(|| panic!("population unit 0x{:08X}: the catalog names only loaded templates", req.template));
-            let e = match unit.archetype {
-                Archetype::Character => {
-                    let e = crate::spawn::spawn_character(world, req.template, unit.model, req.transform);
-                    crate::spawn::set_faction(world, e, unit.faction);
-                    e
-                }
-                Archetype::Vehicle(class) => {
-                    let e = crate::spawn::spawn_default_vehicle(world, class, handle, req.transform);
-                    let _ = world.insert_one(e, mercs2_core::ModelRef { model: unit.model });
-                    e
-                }
-                Archetype::Prop => world.spawn((req.transform, mercs2_core::ModelRef { model: unit.model })),
-            };
-            // Render + animate. A preloaded character template carries a rig-sized bind-pose
-            // `SkinPalette` (correct skinning on the very first frame, before `animation_system` runs)
-            // and a starting idle clip on its `AnimController` (so the data-driven `animation_system`,
-            // `picker: None`, advances + samples the resident clip).
-            if let Some(info) = self.npc_models.get(&req.template) {
-                let _ = world.insert_one(e, mercs2_core::SkinPalette { mats: info.bind_palette.clone() });
-                if let Ok(mut ctrl) = world.get::<&mut crate::anim::AnimController>(e) {
-                    *ctrl = crate::anim::AnimController::playing(info.idle_clip);
-                }
-            }
-        }
         for e in retired {
             let _ = world.despawn(e);
         }
-        if spawned_this_tick > 0 {
-            self.pop_spawned_total += spawned_this_tick;
+        if !requests.is_empty() {
+            let (mut pmin, mut pmax) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for req in &requests {
+                let tp = req.transform.translation.to_array();
+                for c in 0..3 {
+                    pmin[c] = pmin[c].min(tp[c]);
+                    pmax[c] = pmax[c].max(tp[c]);
+                }
+            }
+            self.pop_spawned_total += requests.len() as u32;
             println!(
-                "[pop] realized {spawned_this_tick} ambient at X[{:.0},{:.0}] Y[{:.0},{:.0}] Z[{:.0},{:.0}] (session total {}); focus=({:.0},{:.0},{:.0})",
-                pmin[0], pmax[0], pmin[1], pmax[1], pmin[2], pmax[2], self.pop_spawned_total, focus.x, focus.y, focus.z
+                "[pop] chose {} ambient at X[{:.0},{:.0}] Y[{:.0},{:.0}] Z[{:.0},{:.0}] (session total {}); focus=({:.0},{:.0},{:.0})",
+                requests.len(), pmin[0], pmax[0], pmin[1], pmax[1], pmin[2], pmax[2], self.pop_spawned_total, focus.x, focus.y, focus.z
             );
         }
+        requests
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vehicle::components::{Vehicle, VehicleClass};
     use mercs2_core::Transform;
 
     /// `FUN_004E3DD0`'s whole-object owner health: `cur / max` clamped; 0 for no owner, no `Health`, or
@@ -408,19 +329,14 @@ mod tests {
         assert_eq!(rt.decal.pool.live_count(), 1, "a fresh decal survives a short tick");
     }
 
-    /// "Guerilla Starter 01" (`0x8000818F`, model `gr_hum_starter_1`, faction "Guerilla"), a car and the
-    /// list (`Simple`) the test spawners draw from.
+    /// "Guerilla Starter 01" (`0x8000818F`), a car and the list (`Simple`) the test spawners draw from.
     const PERSON: u32 = 0x8000_818F;
-    const PERSON_MODEL: u32 = 0xEEAA_BF91;
-    const GUERILLA: u32 = 0x8000_2CF1;
     const CAR: u32 = 0x8000_4F44;
-    const CAR_MODEL: u32 = 0x1111_2222;
     const LIST: u32 = 0x8000_0100;
 
-    /// A runtime whose population draws from one list of `entries`, PERSON and CAR as its templates.
+    /// A runtime whose population draws from one list of `entries`, CAR its one vehicle unit.
     fn population_runtime(entries: &[(u32, i32)]) -> GameRuntime {
-        use crate::game_world::{PopulationData, UnitTemplate};
-        use crate::spawn::Archetype;
+        use crate::game_world::PopulationData;
         use mercs2_formats::unit_list::UnitListEntry;
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
         let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
@@ -431,10 +347,6 @@ mod tests {
                 std::collections::BTreeSet::from([CAR]),
             )
             .unwrap(),
-            units: std::collections::HashMap::from([
-                (PERSON, UnitTemplate { archetype: Archetype::Character, model: PERSON_MODEL, faction: GUERILLA }),
-                (CAR, UnitTemplate { archetype: Archetype::Vehicle(VehicleClass::Car), model: CAR_MODEL, faction: 0 }),
-            ]),
         });
         rt
     }
@@ -453,101 +365,23 @@ mod tests {
         }
     }
 
-    fn tick(rt: &mut GameRuntime, world: &mut World) {
-        rt.tick_population(world, 1.0, Vec3::ZERO, &mut || 0, &|_, _| 1.0); // dt 1.0 crosses the interval
+    fn tick(rt: &mut GameRuntime, world: &mut World) -> Vec<crate::population::UnitSpawn> {
+        rt.tick_population(world, 1.0, Vec3::ZERO, &mut || 0, &|_, _| 1.0) // dt 1.0 crosses the interval
     }
 
-    /// A registered population spawner fires through `tick_population`, its list chooses the unit, and
-    /// the unit's template is realized into a full **Character**: model from its `ModelName`, faction
-    /// from its `Association`.
+    /// A registered population spawner fires through `tick_population` and its list chooses the unit;
+    /// the population hands the unit back at the spawner's transform and builds no entity — the spawn
+    /// worker `FUN_006746D0` does (`0x4E42EC`).
     #[test]
-    fn tick_population_realizes_a_character_with_anim_and_perception() {
-        use crate::ai::{AiFaction, Perception, PerceptionRecord};
-        use crate::anim::{AnimController, HumanAnimationSet};
-        use mercs2_core::{Health, Human, ModelRef};
-
-        let mut rt = population_runtime(&[(PERSON, 1)]);
-        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(10.0, 0.0, 0.0))).unwrap();
-        let mut world = World::new();
-        tick(&mut rt, &mut world);
-
-        // Exactly one Character-bundle actor was realized (a person, not a prop).
-        let mut people = world.query::<(Entity, &Human, &Transform, &Perception, &PerceptionRecord, &Health, &HumanAnimationSet, &AnimController, &AiFaction)>();
-        let realized: Vec<_> = people.iter().collect();
-        assert_eq!(realized.len(), 1, "a fired population spawner must realize ONE full Character");
-        let (e, _hum, t, _perc, _rec, health, anim, _ctrl, faction) = realized[0];
-        assert_eq!(t.translation, Vec3::new(10.0, 0.0, 0.0), "placed at the spawner's anchor");
-        assert_eq!(health.max, 100.0, "killable (combat bundle)");
-        assert_eq!(anim.character, PERSON, "the animation set is keyed to the unit template");
-        assert_eq!(faction.0, GUERILLA, "AiFaction = the template's Association");
-        drop(people);
-        assert_eq!(world.get::<&ModelRef>(e).unwrap().model, PERSON_MODEL, "ModelRef = the template's ModelName");
-    }
-
-    /// A vehicle unit realizes a drivable Vehicle of its physics class, with its model.
-    #[test]
-    fn tick_population_realizes_a_vehicle_unit() {
-        use mercs2_core::ModelRef;
-        let mut rt = population_runtime(&[(CAR, 1)]);
-        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(3.0, 0.0, 0.0))).unwrap();
-        let mut world = World::new();
-        tick(&mut rt, &mut world);
-        let mut q = world.query::<(&Vehicle, &ModelRef)>();
-        let hits: Vec<_> = q.iter().map(|(v, m)| (v.class, m.model)).collect();
-        assert_eq!(hits, vec![(VehicleClass::Car, CAR_MODEL)]);
-    }
-
-    /// A population spawn of a PRELOADED template is made drawable + animatable: the actor carries a
-    /// `ModelRef` naming its (resident) template model, a `SkinPalette` sized to the registered rig, and
-    /// an `AnimController` started on the registered resident idle clip — so `animation_system` advances
-    /// + samples it. This is the render/anim seam this workstream closed (population Characters render).
-    #[test]
-    fn preloaded_population_template_spawns_drawable_and_animating() {
-        use crate::anim::AnimController;
-        use mercs2_core::{ModelRef, SkinPalette};
-
-        let mut rt = population_runtime(&[(PERSON, 1)]);
-        // Preload metadata for the template: a 3-bone bind palette + idle.
-        const IDENT: [[f32; 4]; 4] =
-            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
-        let idle = 0x1234_5678;
-        rt.register_npc_model(PERSON, vec![IDENT; 3], idle);
-        assert_eq!(rt.npc_model_count(), 1);
-        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(5.0, 0.0, 0.0))).unwrap();
-
-        let mut world = World::new();
-        tick(&mut rt, &mut world);
-
-        let mut q = world.query::<(&ModelRef, &SkinPalette, &AnimController)>();
-        let hits: Vec<_> = q.iter().collect();
-        assert_eq!(hits.len(), 1, "one spawned Character with the render+anim attach");
-        let (mref, pal, ctrl) = hits[0];
-        assert_eq!(mref.model, PERSON_MODEL, "ModelRef names the resident template model");
-        assert_eq!(pal.mats.len(), 3, "SkinPalette sized to the template's bone count");
-        assert_eq!(ctrl.clip, idle, "AnimController started on the resident idle clip");
-        assert!(ctrl.playing, "the controller is playing so animation_system advances it");
-    }
-
-    /// A population spawn of a template with NO preload metadata still gets its `ModelRef` (from
-    /// `spawn_character`) but no `SkinPalette` — invisible until its model becomes resident, never a
-    /// fabricated pose.
-    #[test]
-    fn unpreloaded_population_template_has_modelref_but_no_palette() {
-        use mercs2_core::{ModelRef, SkinPalette};
-
-        let mut rt = population_runtime(&[(PERSON, 1)]); // no register_npc_model
-        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(1.0, 0.0, 0.0))).unwrap();
-        let mut world = World::new();
-        tick(&mut rt, &mut world);
-
-        let mut q = world.query::<(Entity, &ModelRef)>();
-        let hits: Vec<_> = q.iter().collect();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].1.model, PERSON_MODEL, "the Character still references its template model");
-        assert!(
-            world.get::<&SkinPalette>(hits[0].0).is_err(),
-            "no palette without preload metadata → not drawn until resident"
-        );
+    fn tick_population_hands_back_the_chosen_unit_and_builds_nothing() {
+        for unit in [PERSON, CAR] {
+            let mut rt = population_runtime(&[(unit, 1)]);
+            rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(10.0, 0.0, 0.0))).unwrap();
+            let mut world = World::new();
+            let chosen = tick(&mut rt, &mut world);
+            assert_eq!(chosen.iter().map(|s| (s.template, s.transform.translation)).collect::<Vec<_>>(), vec![(unit, Vec3::new(10.0, 0.0, 0.0))]);
+            assert_eq!(world.len(), 0, "the population builds no entity");
+        }
     }
 
 }
