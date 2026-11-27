@@ -162,6 +162,10 @@ pub struct GameScriptHost {
     markers: crate::widgets::MarkerSet,
     /// Global render/post-FX parameter state the `Atmosphere`/`Bloom`/`Graphics`/`Fade` Lua drives.
     render: mercs2_core::RenderSettings,
+    /// The atmosphere regions `Graphics.Atmosphere.ChangeLineRegionSetting` /
+    /// `EnableImmediatelyChangeMode` drive. **Shared** with the frame loop, which loads their data,
+    /// ticks them at the hero and draws their look ([`atmosphere_regions`](Self::atmosphere_regions)).
+    atmosphere: Rc<RefCell<crate::atmosphere_regions::AtmosphereRegions>>,
     /// Cinematic camera controller state the `CameraFx.*` Lua drives.
     camera_fx: CameraFxState,
     /// Per-weapon ammo state (`Weapon.*`).
@@ -207,8 +211,16 @@ pub struct GameScriptHost {
     sound_cmds: Vec<(String, Vec<String>)>,
     /// Replicated mission-event log (`Net.SendEvent_*` etc.) the runtime realizes locally in SP.
     net_events: Vec<(String, Vec<String>)>,
+    /// The engine's loading screen ([`Self::loading_screen`]).
+    loading_screen: Option<bool>,
+    /// The current game state in play, as the scripts spelled it, with the ticks and the seconds it
+    /// has been current ([`service_play_states`]).
+    play_state: Option<(String, u32, f32)>,
     /// Generic engine-command log (Hud/Object/Camera/Lti/Sys/Gui action verbs) the runtime consumes.
     script_cmds: Vec<(String, Vec<String>)>,
+    /// `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls not yet taken by the camera owners
+    /// ([`Self::take_near_far`]).
+    near_far: Vec<NearFarCall>,
     /// Requested game states (`Sys.RequestGameState`) awaiting the engine's state-machine service — the
     /// resident pump drains these and fires the matching `Event.GameStateChange` to advance `MrxState`.
     pending_game_states: Vec<String>,
@@ -277,6 +289,53 @@ pub enum NetMode {
     Lobby,
     Client,
     Server,
+}
+
+/// The camera owners `[0x11761B0] + 0x20 + i·0x620` a script viewport names (`SetNearFar` rejects 5
+/// and more, `0x5B06A0`).
+pub const CAMERA_OWNERS: usize = 5;
+
+/// What a near/far call asks of camera owner `viewport`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NearFar {
+    /// `SetNearFar(vp, near, far [, t])`.
+    Set { near: f32, far: f32 },
+    /// `RestoreNearFar(vp [, t])`.
+    Restore,
+}
+
+/// One `Graphics.Camera.SetNearFar` / `RestoreNearFar` call: the owner, what it asks, and the blend
+/// time `t` (0 when omitted, `0x5B06A9`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearFarCall {
+    pub viewport: usize,
+    pub what: NearFar,
+    pub seconds: f32,
+}
+
+impl NearFarCall {
+    /// The call from its recorded arguments: the viewport read as an integer (`0x59F820`), the planes
+    /// and the time as floats (`0x59F780`). A negative viewport reads as a large unsigned one, which
+    /// the binding rejects.
+    fn parse(verb: &str, args: &[String]) -> Result<NearFarCall, String> {
+        let num = |i: usize| -> Result<f32, String> {
+            let s = args.get(i).ok_or_else(|| format!("argument {} is missing", i + 1))?;
+            s.parse::<f32>().map_err(|e| format!("argument {} {s:?}: {e}", i + 1))
+        };
+        let vp = num(0)?;
+        let viewport = if vp < 0.0 { usize::MAX } else { vp as usize };
+        let (what, t_at) = match verb {
+            "Graphics.Camera.SetNearFar" => (NearFar::Set { near: num(1)?, far: num(2)? }, 3),
+            _ => (NearFar::Restore, 1),
+        };
+        // Omitted, or nil (recorded as an empty argument), the time reads 0.
+        let seconds = match args.get(t_at) {
+            None => 0.0,
+            Some(s) if s.is_empty() => 0.0,
+            Some(_) => num(t_at)?,
+        };
+        Ok(NearFarCall { viewport, what, seconds })
+    }
 }
 
 /// Network session state the `Net.*` surface drives.
@@ -417,6 +476,20 @@ fn hero_identity_label(hero: &str) -> Option<&'static str> {
     }
 }
 
+/// The heading of a rotation in degrees, as `0x823BC0` reads it from a quaternion `(x, y, z, w)`:
+/// `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` with `n` the squared length, 0 when both terms are 0.
+fn yaw_degrees(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    let s = 2.0 / (x * x + y * y + z * z + w * w);
+    let (zs, ws) = (z * s, w * s);
+    let side = x * zs + y * ws;
+    let ahead = z * zs + w * ws - 1.0;
+    if side == 0.0 && ahead == 0.0 {
+        return 0.0;
+    }
+    f64::from(side).atan2(f64::from(ahead)) as f32 * 57.295_78
+}
+
 impl GameScriptHost {
     pub fn new(level: impl Into<String>) -> Self {
         // The local player object and the hero it possesses at construction take the first two
@@ -466,6 +539,7 @@ impl GameScriptHost {
             display_effects: Vec::new(),
             markers: crate::widgets::MarkerSet::new(),
             render: mercs2_core::RenderSettings::new(),
+            atmosphere: Rc::new(RefCell::new(crate::atmosphere_regions::AtmosphereRegions::empty())),
             camera_fx: CameraFxState::default(),
             weapons: HashMap::new(),
             burning: std::collections::HashSet::new(),
@@ -488,7 +562,10 @@ impl GameScriptHost {
             world_layers_loaded: false,
             sound_cmds: Vec::new(),
             net_events: Vec::new(),
+            loading_screen: None,
+            play_state: None,
             script_cmds: Vec::new(),
+            near_far: Vec::new(),
             pending_game_states: Vec::new(),
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
@@ -535,6 +612,12 @@ impl GameScriptHost {
     /// The world's entity-key registry, for the streaming executor and the frame loop to share.
     pub fn guids(&self) -> Rc<RefCell<GuidMap>> {
         self.guids.clone()
+    }
+
+    /// The atmosphere regions the scripts drive, for the frame loop to load, tick and draw. Empty
+    /// (showing the global default) until their data is loaded into them.
+    pub fn atmosphere_regions(&self) -> Rc<RefCell<crate::atmosphere_regions::AtmosphereRegions>> {
+        self.atmosphere.clone()
     }
 
     /// The runtime key of the hero character: possessed by the local player from construction (so
@@ -677,6 +760,14 @@ impl GameScriptHost {
         v
     }
 
+    /// Every seated character, as `(rider, vehicle, seat type)` in rider order: what
+    /// [`crate::riding::seat_riders`] places each step.
+    pub fn seated(&self) -> Vec<(u64, u64, String)> {
+        let mut v: Vec<(u64, u64, String)> = self.seats.iter().map(|(rider, (vehicle, seat))| (*rider, *vehicle, seat.clone())).collect();
+        v.sort_unstable();
+        v
+    }
+
     /// The `(stance, action)` a `Human.SetState`/`DoAction` last drove onto `guid`, if any — the loop's
     /// humanoid animation system reads this to pick the clip (record-then-realize, like spawns).
     #[allow(dead_code)] // consumed by the loop's humanoid-anim realize step (wired next), like `audio()`.
@@ -756,7 +847,7 @@ impl GameScriptHost {
 
     /// The character the local player controls: the construction-time hero until
     /// `CreatePlayerCharacter` attaches the player to the spawned one.
-    fn local_character(&self) -> Option<u64> {
+    pub fn local_character(&self) -> Option<u64> {
         self.player.roster.local().map(|p| p.character).filter(|&c| c != 0)
     }
 
@@ -774,6 +865,20 @@ impl GameScriptHost {
     /// `RemovePlayerJoinedCallback` cleared it since).
     pub fn player_joined_callback_bound(&self) -> bool {
         self.player.callbacks.bound_to(mercs2_player::callbacks::CallbackSlot::PlayerJoined(0)).is_some()
+    }
+
+    /// The engine's loading screen: `Some(true)` from the scripts' request for the `loading` game
+    /// state (its enter shows the screen, `0x004B97E0` → `0x0060AFA0`; `levelbootstrap.lua:16`) until
+    /// their `Gui.OnGlobalExit` (`0x005B4C20`: the screen fades out and closes; `mrxstate.lua:121`),
+    /// `Some(false)` after it, `None` before either. `Net.SetLoadingScreen` is not it: without a
+    /// network session that call does nothing (`0x005CB450`).
+    pub fn loading_screen(&self) -> Option<bool> {
+        self.loading_screen
+    }
+
+    /// The `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls since the last take, in order.
+    pub fn take_near_far(&mut self) -> Vec<NearFarCall> {
+        std::mem::take(&mut self.near_far)
     }
 
     /// The hero template the boot spawns (for the fired boot flow's `CreatePlayerCharacter`).
@@ -1032,6 +1137,23 @@ impl EngineHost for GameScriptHost {
         let q = mercs2_core::glam::Quat::from_rotation_y(yaw.to_radians()).to_array();
         self.set_transform(guid, |_, r| *r = q);
     }
+    /// `Object.GetYaw` (`0x5CC4E0`): the heading of the object's rotation in degrees (`× [0xBEAB1C]` =
+    /// 180/π), by `0x823BC0`: `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` over the quaternion `(x, y, z, w)`
+    /// with `n` its squared length, the direction its +Z points in the ground plane. A live entity
+    /// answers from its `Transform`, an unrealized one from its SceneObject row.
+    fn object_get_yaw(&mut self, guid: u64) -> f32 {
+        let quat = match self.transform_of(guid) {
+            Some(t) => t.rotation.to_array(),
+            None => {
+                let row = u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene(key).map(|r| r.quat));
+                match row {
+                    Some(q) => q,
+                    None => return 0.0,
+                }
+            }
+        };
+        yaw_degrees(quat)
+    }
     fn teleport_hero(&mut self, pos: [f32; 3]) {
         let hero = self.local_character().expect("teleport_hero: no local player controls a character");
         self.set_transform(hero, |p, _| *p = pos);
@@ -1192,7 +1314,20 @@ impl EngineHost for GameScriptHost {
     fn sys_request_game_state(&mut self, state: &str) {
         // Queue the requested state; the resident pump services it (fires Event.GameStateChange) so the
         // MrxState world-load chain advances (Loading → WaitForGame → GlobalEnter → … → GlobalExit).
+        // The name is hashed without case (`0x005E4AF0`); `loading`'s enter shows the loading screen.
+        if state.eq_ignore_ascii_case("loading") {
+            self.loading_screen = Some(true);
+        }
         self.pending_game_states.push(state.to_string());
+    }
+    /// `Sys.IsLoadingOrStreaming` (`0x005E4D40`): whether the current game state is `loading` or
+    /// `waitforstreaming`, by name alone. The current state is kept in play
+    /// ([`service_play_states`]); during the boot, whose states complete as they are asked for, there
+    /// is none.
+    fn sys_is_loading_or_streaming(&self) -> bool {
+        self.play_state
+            .as_ref()
+            .is_some_and(|(state, _, _)| state.eq_ignore_ascii_case("loading") || state.eq_ignore_ascii_case("waitforstreaming"))
     }
     fn sys_set_time_scale(&mut self, scale: f32) {
         self.settings.time_scale = scale.max(0.0);
@@ -1806,6 +1941,19 @@ impl EngineHost for GameScriptHost {
         // `verb` is already namespaced ("Ns.Verb"); split for a clean log line.
         let (ns, v) = verb.split_once('.').unwrap_or(("Script", verb));
         log_binding(ns, v, &args);
+        if verb == "Gui.OnGlobalExit" {
+            self.loading_screen = Some(false);
+        }
+        match verb {
+            "Graphics.Camera.SetNearFar" | "Graphics.Camera.RestoreNearFar" => {
+                let call = NearFarCall::parse(verb, &args).unwrap_or_else(|e| panic!("[camera] {verb}({}): {e}", args.join(", ")));
+                // `0x5B06A0`/`0x5B06F0` reject a viewport of 5 or more and change nothing.
+                if call.viewport < CAMERA_OWNERS {
+                    self.near_far.push(call);
+                }
+            }
+            _ => {}
+        }
         self.script_cmds.push((verb.to_string(), args));
     }
     fn options_item_changed(&mut self, item: &str) -> Result<(), String> {
@@ -1820,6 +1968,19 @@ impl EngineHost for GameScriptHost {
         self.apply_options(reply);
         Ok(())
     }
+    /// A guid that names no record of that name (0 included: no record has key 0) stores nothing, as
+    /// in retail ([`crate::atmosphere_regions::SettingChange::NoRecord`]); the line says so.
+    fn atmosphere_change_region_setting(&mut self, region: u64, setting: u32) -> Result<(), String> {
+        let key = u32::try_from(region).map_err(|_| format!("ChangeLineRegionSetting: guid 0x{region:X} is not an entity key"))?;
+        let outcome = self.atmosphere.borrow_mut().change_region_setting(key, setting);
+        println!("[atmo] ChangeLineRegionSetting(0x{key:08X}, 0x{setting:08X}): {outcome:?}");
+        Ok(())
+    }
+    fn atmosphere_set_immediate(&mut self, on: bool) -> Result<(), String> {
+        self.atmosphere.borrow_mut().set_immediate(on);
+        println!("[atmo] EnableImmediatelyChangeMode({on})");
+        Ok(())
+    }
 }
 
 /// Build a **loop-resident** `ScriptHost` bound to `host` — the persistent mission-Lua VM the game loop
@@ -1831,7 +1992,6 @@ impl EngineHost for GameScriptHost {
 /// Keystone K1 (`engine_support_inventory.md` §6.1): the host is the socket the spawn path + the Lua
 /// event/timer system + audible `Sound.*` cues plug into.
 pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptHost> {
-    use std::collections::BTreeSet;
     let roots = mercs2_script::corpus::roots();
     let sh = if roots.is_empty() { ScriptHost::bare() } else { ScriptHost::new(roots) };
     let sh = match sh {
@@ -1841,6 +2001,29 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
             return None;
         }
     };
+    bind_resident(sh, host)
+}
+
+/// The level's script host over the game's own scripts: every `import` takes the module's LuaQ chunk
+/// from `assets`, the level's mounted WAD stack, where the highest-ranked archive holding a script
+/// wins. So the Lua a patch archive ships (`vz-patch.wad`) is the Lua that runs, as in retail, and the
+/// level's master script is the script named after the level.
+///
+/// A global nothing defines reads nil here, as in retail: this host has no auto-stub layer. A script
+/// that indexes or calls an engine name this build lacks raises, and a script error stops the game
+/// ([`lua_fatal`]).
+pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset::AssetSource) -> Result<ScriptHost, String> {
+    let assets = RefCell::new(assets);
+    let sh = ScriptHost::with_module_source(move |name| assets.borrow_mut().script_bytecode(name)).map_err(|e| format!("level script host: {e}"))?;
+    let cov = sh.register_engine_reported(host).map_err(|e| format!("level script host: engine bindings: {e}"))?;
+    let total: usize = cov.iter().map(|c| c.required.len()).sum();
+    println!("[bind] engine binding surface installed: {total} cfuncs across {} namespaces", cov.len());
+    Ok(sh)
+}
+
+/// Install the engine bindings and the auto-stub tracer on a resident host.
+fn bind_resident(sh: ScriptHost, host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptHost> {
+    use std::collections::BTreeSet;
     match sh.register_engine_reported(host) {
         Ok(cov) => {
             let ns = cov.len();
@@ -1862,9 +2045,10 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
     Some(sh)
 }
 
-/// The `vz` master script — the level's boot entry. Its obfuscated retail name; `import`ing it runs
-/// `Init()`, which is the real boot (see [`run_boot_flow`]).
-const VZ_MASTER_SCRIPT: &str = "xQ!L";
+/// The file the vendored corpus holds retail's `vz` master script in: the decompile named it by its
+/// content. A host over the corpus ([`resident_script_host`]) boots this module; a host over the WADs
+/// ([`level_script_host`]) boots the script named after the level.
+pub const CORPUS_VZ_MASTER_SCRIPT: &str = "xQ!L";
 
 /// Publish the host's [`BootSaveState`] as the Lua global `__boot_save_state`: the table its payload
 /// loads to, which is what retail's `Pg.LoadGame` hands `xQ!L.LoadSingleton(tSaveData)`. Returns
@@ -1919,9 +2103,154 @@ fn install_boot_save_state(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
 /// idle while the world is unsettled: retail's world-ready check (`0x4BA2A7`) waits for an empty
 /// activation queue.
 ///
+/// `master` is the module the level's master script loads as: the level's own name on a host over the
+/// WADs, [`CORPUS_VZ_MASTER_SCRIPT`] on a host over the corpus. Importing it runs its `Init()`, which
+/// is the real boot.
+///
 /// A script error anywhere in this flow is FATAL — see [`lua_fatal`].
-pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, service: &mut dyn FnMut() -> bool) {
+pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str, service: &mut dyn FnMut() -> bool) {
+    let mut flow = BootFlow::start(sh, host, character, master);
+    for _ in 0..BootFlow::MAX_ROUNDS {
+        if flow.round(sh, host, BootFlow::ROUND_DT, service) {
+            break;
+        }
+    }
+    flow.finish();
+}
+
+/// The boot flow one servicing round at a time ([`run_boot_flow`] is the whole of it in one call), for
+/// a caller that draws frames between rounds.
+pub struct BootFlow {
+    character: String,
+    joined: bool,
+    idle_rounds: u32,
+}
+
+impl BootFlow {
+    /// The rounds [`run_boot_flow`] gives a boot before it stops servicing one that never goes idle.
+    pub const MAX_ROUNDS: usize = 1200;
+    /// The script time [`run_boot_flow`] advances a round, seconds.
+    pub const ROUND_DT: f32 = 0.1;
+    /// The rounds in a row with nothing to do after which the boot has settled.
+    const IDLE_ROUNDS: u32 = 20;
+
+    /// Run the scripts' boot entry (see [`run_boot_flow`]); the rounds then carry it to its end.
+    pub fn start(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str) -> BootFlow {
+        start_boot_flow(sh, host, master);
+        BootFlow { character: character.to_string(), joined: false, idle_rounds: 0 }
+    }
+
+    /// One round: `service` the world, pump the scripts by `dt` seconds, join the player once its
+    /// callback is bound, and service the requested game states. True once the boot has gone idle:
+    /// [`Self::IDLE_ROUNDS`] rounds in a row with no state request, no script output and a settled
+    /// world. A timer still to fire is not seen, so idle means settled only to a caller whose rounds
+    /// advance the scripts far enough to pass every timer ([`run_boot_flow`]'s do).
+    pub fn round(&mut self, sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32, service: &mut dyn FnMut() -> bool) -> bool {
+        let before = host.borrow().lua_log_lines;
+        let world_settled = service();
+        pump_resident(sh, host, dt);
+        if !self.joined && host.borrow().player_joined_callback_bound() {
+            player_joined(sh, &self.character);
+            self.joined = true;
+        }
+        let serviced = service_game_states(sh, host);
+        // Progress = a state was serviced OR the Lua produced new output (a timer/callback fired).
+        let progressed = serviced || host.borrow().lua_log_lines != before || !world_settled;
+        if progressed {
+            self.idle_rounds = 0;
+        } else {
+            self.idle_rounds += 1;
+        }
+        // Truly settled: no state requests, no timers, no callbacks, no pending activation.
+        self.idle_rounds >= Self::IDLE_ROUNDS
+    }
+
+    /// Whether the player has joined (`CreatePlayerCharacter` ran).
+    pub fn joined(&self) -> bool {
+        self.joined
+    }
+
+    /// The end of the rounds: a boot that never joined the player is fatal.
+    pub fn finish(self) {
+        if !self.joined {
+            lua_fatal(format_args!(
+                "the boot settled without registering the player-joined callback — `_AttemptGameplaySetup(\"static\")` \
+                 (xQ!L.lua:719-720) never ran, so the static layers never all completed"
+            ));
+        }
+        println!("[world] ===== boot flow settled =====");
+    }
+}
+
+/// Fire the `Event.GameStateChange` events for each `Sys.RequestGameState` the scripts made since the
+/// last call: each requested state completes at once, enter then exit. True when there was one.
+///
+/// Firing the "exit" phase runs the state's ReadyToExit callbacks — for WaitForStreaming that is
+/// `_SecondaryStreamComplete → _StartPlayerVisibleGameplay → WifMissionFlow.Refresh(Exit,
+/// WAITFORGAME)`, the chain that reaches GlobalExit. An error is fatal ([`lua_fatal`]).
+pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) -> bool {
+    let states = host.borrow_mut().take_pending_game_states();
+    let serviced = !states.is_empty();
+    for st in states {
+        // `{e:?}` deliberately, not `{e}`: a runtime error's Display carries the Lua traceback,
+        // but a binding ARGUMENT-conversion failure (`Error::BadArgument`) prints only its cause
+        // — "bad argument #1: error converting Lua nil to f64" with no hint which binding, which
+        // is unactionable. The Debug form keeps the wrapper, naming the function.
+        if let Err(e) = sh.fire_state_change(&st, "enter") {
+            lua_fatal(format_args!("GameStateChange({st}, enter): {e:?}"));
+        }
+        if let Err(e) = sh.fire_state_change(&st, "exit") {
+            lua_fatal(format_args!("GameStateChange({st}, exit): {e:?}"));
+        }
+    }
+    serviced
+}
+
+/// The engine's game-state machine in play, one tick of it (the pump `0x004C09C0`): each state the
+/// scripts asked for since the last tick becomes the current one, the one before it broadcasting its
+/// `exit` and the new one its `enter`; then the current state updates. `waitforstreaming`'s update
+/// (`0x004BA200`) asks for `ingame` once it has been current for more than 20 ticks with the world
+/// settled around the player (`world_settled`, [`crate::game_world::StreamingWorld::settled`]), or for
+/// more than 120 s whatever the world does; so the `exit` a teleport's scripts wait on comes when
+/// what they moved the player into has streamed in. The other states' updates ask for nothing here
+/// (`loading`'s own move to `waitforplayer` is not played: no script asks for `loading` in play).
+///
+/// Before the first request there is no current state, and nothing exits.
+pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, world_settled: bool, dt: f32) {
+    /// `0x004BA270`: more frames than this in the state before the streaming test counts.
+    const WAIT_FRAMES: u32 = 20;
+    /// `[0x00D28B90]`: the state gives up waiting after this long.
+    const WAIT_SECONDS: f32 = 120.0;
+    let fire = |state: &str, phase: &str| {
+        if let Err(e) = sh.fire_state_change(state, phase) {
+            lua_fatal(format_args!("GameStateChange({state}, {phase}): {e:?}"));
+        }
+    };
+    let states = host.borrow_mut().take_pending_game_states();
+    for st in states {
+        let before = host.borrow_mut().play_state.replace((st.clone(), 0, 0.0));
+        if let Some((old, _, _)) = before {
+            fire(&old, "exit");
+        }
+        fire(&st, "enter");
+    }
+    let mut h = host.borrow_mut();
+    let done = match h.play_state.as_mut() {
+        Some((state, frames, seconds)) if state.eq_ignore_ascii_case("waitforstreaming") => {
+            *frames += 1;
+            *seconds += dt;
+            (*frames > WAIT_FRAMES && world_settled) || *seconds > WAIT_SECONDS
+        }
+        _ => false,
+    };
+    if done {
+        h.pending_game_states.push("ingame".to_string());
+    }
+}
+
+fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: &str) {
     println!("[world] ===== vanilla boot Lua flow: MrxBootstrap.Start() =====");
+    let level = host.borrow().get_level_name();
     // Publish the save (or nothing) for the `Pg.LoadGame` seam below to hand to `LoadSingleton`.
     let resuming = install_boot_save_state(sh, host).unwrap_or_else(|e| lua_fatal(format_args!("the save's payload: {e:?}")));
     println!(
@@ -1945,7 +2274,7 @@ pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, charac
          import(\"MrxPlayer\")\n\
          import(\"MrxGui\")\n\
          import(\"LevelBootstrap\")\n\
-         LevelBootstrap.LoadLevel(\"vz\", \"vz\")\n\
+         LevelBootstrap.LoadLevel(\"{level}\", \"{level}\")\n\
          -- Shell-bootstrap fade setup (MrxGuiShellBootstrap.LoadMovieLayouts -> _InitFadeFlash) that we\n\
          -- skip by not running the shell: create the fade-flash widget the GlobalEnter fade uses.\n\
          local fe, fi = pcall(MrxGui._InitFadeFlash)\n\
@@ -1975,64 +2304,11 @@ pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, charac
          -- GUI-load-complete gate (the shell's GUI-file loads finish).\n\
          local ge, ie = pcall(MrxBootstrap._GuiLoaded)\n\
          if not ge then Debug.Printf(\"_GuiLoaded aborted: \" .. tostring(ie)) end\n",
-        master = VZ_MASTER_SCRIPT,
     );
     match sh.exec(&src, "@boot_flow") {
         Ok(()) => println!("[world] ===== boot flow started; servicing layers + state machine ====="),
         Err(e) => lua_fatal(format_args!("boot flow (first divergence): {e}")),
     }
-
-    // Service the world load: perform the layer requests the scripts made (`service`), pump the Lua
-    // timer/event system, and fire the `Event.GameStateChange` events for each
-    // `Sys.RequestGameState` the chain requests (we have no real streaming/tether wait, so each
-    // requested state completes immediately — enter then exit). This advances MrxState: Loading →
-    // WaitForGame → GlobalEnter → WaitForStreaming → … → GlobalExit. The player joins once the
-    // joined callback is registered — see [`player_joined`].
-    let mut joined = false;
-    let mut idle_rounds = 0;
-    for _ in 0..1200 {
-        let before = host.borrow().lua_log_lines;
-        let world_settled = service();
-        pump_resident(sh, host, 0.1);
-        if !joined && host.borrow().player_joined_callback_bound() {
-            player_joined(sh, character);
-            joined = true;
-        }
-        let states = host.borrow_mut().take_pending_game_states();
-        let serviced = !states.is_empty();
-        for st in states {
-            // Firing the "exit" phase runs the state's ReadyToExit callbacks — for WaitForStreaming that
-            // is `_SecondaryStreamComplete → _StartPlayerVisibleGameplay → WifMissionFlow.Refresh(Exit,
-            // WAITFORGAME)`, the chain that reaches GlobalExit. Surface any error (don't swallow it).
-            // `{e:?}` deliberately, not `{e}`: a runtime error's Display carries the Lua traceback,
-            // but a binding ARGUMENT-conversion failure (`Error::BadArgument`) prints only its cause
-            // — "bad argument #1: error converting Lua nil to f64" with no hint which binding, which
-            // is unactionable. The Debug form keeps the wrapper, naming the function.
-            if let Err(e) = sh.fire_state_change(&st, "enter") {
-                lua_fatal(format_args!("GameStateChange({st}, enter): {e:?}"));
-            }
-            if let Err(e) = sh.fire_state_change(&st, "exit") {
-                lua_fatal(format_args!("GameStateChange({st}, exit): {e:?}"));
-            }
-        }
-        // Progress = a state was serviced OR the Lua produced new output (a timer/callback fired).
-        let progressed = serviced || host.borrow().lua_log_lines != before || !world_settled;
-        if progressed {
-            idle_rounds = 0;
-        } else {
-            idle_rounds += 1;
-            if idle_rounds >= 20 {
-                break; // truly settled: no state requests, no timers, no callbacks, no pending activation
-            }
-        }
-    }
-    if !joined {
-        lua_fatal(format_args!(
-            "the boot settled without registering the player-joined callback — `_AttemptGameplaySetup(\"static\")` \
-             (xQ!L.lua:719-720) never ran, so the static layers never all completed"
-        ));
-    }
-    println!("[world] ===== boot flow settled =====");
 }
 
 /// The engine's player-joined signal for the local player.
@@ -2897,8 +3173,9 @@ mod tests {
         sh.exec(r#"ObjectState.StopEmitter(__guid(0x10), "smoke")"#, "@os").unwrap();
         assert!(!host.borrow().object_emitter_active(0x10, "smoke"));
 
-        // Face: bound set + current expression.
-        sh.exec(r#"Face.BindFaceAnimSet(__guid(0x20), "mattias_faces"); Face.PlayFacialExpression(__guid(0x20), "angry")"#, "@fa").unwrap();
+        // Face: bound set + current expression, under the namespace's name, `Animation`, with the
+        // five arguments `mrxactionhijack` passes an expression.
+        sh.exec(r#"Animation.BindFaceAnimSet(__guid(0x20), "mattias_faces"); Animation.PlayFacialExpression(__guid(0x20), "angry", 1, 0.5, true)"#, "@fa").unwrap();
         assert_eq!(host.borrow().face_current(0x20), "angry");
 
         // Report lifecycle finalizes the faction mood report (no infractions → 0).
@@ -2976,7 +3253,7 @@ mod tests {
         );
         // Must not raise, and must not touch the primary.
         sh.exec(
-            "Player.SetAimMode(Player.GetSecondaryPlayer(), true) \
+            "Player.SetAimMode(Player.GetSecondaryPlayer(), false) \
              Player.SetHealthClamp(Player.GetSecondaryPlayer(), true)",
             "@pl",
         )
@@ -2984,7 +3261,8 @@ mod tests {
 
         let h = host.borrow();
         let p = h.player().roster.local().unwrap();
-        assert_eq!(p.aim_mode, 0, "the absent player's write must not land on the primary");
+        // The primary keeps the constructor's aim mode (1, `0x006A01C3`).
+        assert_eq!(p.aim_mode, 1, "the absent player's write must not land on the primary");
         assert!(!p.health_clamp);
     }
 
@@ -3065,6 +3343,75 @@ mod tests {
 
         // The per-frame pump runs the Lua event/timer system without error.
         pump_resident(&sh, &host, 1.0 / 60.0);
+    }
+
+    /// In play the state the scripts ask for becomes current, the one before it exiting; a current
+    /// `WaitForStreaming` moves on to `ingame` once it is more than 20 ticks old with the world
+    /// settled, and handlers hear a state whatever case they or the request spelled it in.
+    #[test]
+    fn play_states_change_as_asked_and_a_streaming_wait_ends_when_the_world_settles() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec(
+            r#"seen = {}
+               for _, t in ipairs({{"cinematic", "Enter"}, {"Cinematic", "exit"}, {"WaitForStreaming", "enter"},
+                                   {"waitforstreaming", "Exit"}, {"ingame", "enter"}}) do
+                 Event.CreatePersistent(Event.GameStateChange, t, function() table.insert(seen, t[1] .. ":" .. t[2]) end)
+               end
+               Sys.RequestGameState("cinematic")
+               Sys.RequestGameState("WaitForStreaming")"#,
+            "@t",
+        )
+        .unwrap();
+        let seen = || sh.eval::<String>(r#"return table.concat(seen, " ")"#).unwrap();
+        let dt = 1.0 / 60.0;
+        service_play_states(&sh, &host, true, dt);
+        let entered = "cinematic:Enter Cinematic:exit WaitForStreaming:enter";
+        assert_eq!(seen(), entered, "nothing exits before the first state; the second request exits the first");
+        // Settled from the start: the wait still holds for its first 20 ticks.
+        for _ in 0..19 {
+            service_play_states(&sh, &host, true, dt);
+        }
+        assert_eq!(seen(), entered);
+        // Unsettled past them: it holds.
+        for _ in 0..30 {
+            service_play_states(&sh, &host, false, dt);
+        }
+        assert_eq!(seen(), entered);
+        assert!(sh.eval::<bool>("return Sys.IsLoadingOrStreaming()").unwrap(), "the wait is the current state");
+        // Settled: it asks for `ingame`, which the next tick enters.
+        service_play_states(&sh, &host, true, dt);
+        service_play_states(&sh, &host, true, dt);
+        assert!(!sh.eval::<bool>("return Sys.IsLoadingOrStreaming()").unwrap(), "`ingame` is neither");
+        assert_eq!(seen(), format!("{entered} waitforstreaming:Exit ingame:enter"));
+
+        // A wait the world never settles for gives up after 120 s.
+        sh.exec(r#"seen = {} Sys.RequestGameState("waitforstreaming")"#, "@t").unwrap();
+        for _ in 0..119 {
+            service_play_states(&sh, &host, false, 1.0);
+        }
+        assert_eq!(seen(), "WaitForStreaming:enter");
+        for _ in 0..3 {
+            service_play_states(&sh, &host, false, 1.0);
+        }
+        assert_eq!(seen(), "WaitForStreaming:enter waitforstreaming:Exit ingame:enter");
+    }
+
+    /// The engine's loading screen is the `loading` state's, up from the scripts' request for it
+    /// until their `Gui.OnGlobalExit`; `Net.SetLoadingScreen` does not move it.
+    #[test]
+    fn the_loading_screen_is_the_loading_states_until_the_global_exit() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        assert_eq!(host.borrow().loading_screen(), None);
+        sh.exec(r#"Net.SetLoadingScreen(true)"#, "@t").unwrap();
+        assert_eq!(host.borrow().loading_screen(), None);
+        sh.exec(r#"Sys.RequestGameState("Loading")"#, "@t").unwrap();
+        assert_eq!(host.borrow().loading_screen(), Some(true));
+        sh.exec(r#"Net.SetLoadingScreen(false)"#, "@t").unwrap();
+        assert_eq!(host.borrow().loading_screen(), Some(true));
+        sh.exec("Gui.OnGlobalExit()", "@t").unwrap();
+        assert_eq!(host.borrow().loading_screen(), Some(false));
     }
 
     /// The base-game hero teleport is `Object.SetPosition(Player.GetLocalCharacter(), x, y, z)`
@@ -3150,6 +3497,29 @@ mod tests {
         assert_eq!(host.borrow_mut().guid_by_name("Test_Marker"), guid);
         host.borrow_mut().object_set_position(guid, [1.0, 2.0, 3.0]);
         assert_eq!(host.borrow_mut().object_get_position(guid), [1.0, 2.0, 3.0]);
+    }
+
+    /// `Object.GetYaw` answers the heading `Object.SetYaw` set, in degrees, and follows the live
+    /// entity when something else turns it.
+    #[test]
+    fn object_get_yaw_reads_the_live_rotation() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let (guid, e) = place_named(&host, &world, 0x000C_0003, "test_heading", [0.0, 0.0, 0.0]);
+        assert_eq!(host.borrow_mut().object_get_yaw(guid), 0.0);
+        for degrees in [30.0f32, 90.0, 135.0, -60.0, -170.0] {
+            host.borrow_mut().object_set_yaw(guid, degrees);
+            let got = host.borrow_mut().object_get_yaw(guid);
+            assert!((got - degrees).abs() < 1e-3, "set {degrees}, got {got}");
+        }
+        // A rotation written to the entity itself, with pitch in it: the heading is where +Z points.
+        let turned = mercs2_core::glam::Quat::from_rotation_y(0.5) * mercs2_core::glam::Quat::from_rotation_x(0.3);
+        world.borrow().get::<&mut Transform>(e).unwrap().rotation = turned;
+        let ahead = turned * mercs2_core::glam::Vec3::Z;
+        let want = ahead.x.atan2(ahead.z).to_degrees();
+        let got = host.borrow_mut().object_get_yaw(guid);
+        assert!((got - want).abs() < 1e-3, "want {want}, got {got}");
     }
 
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
@@ -3258,7 +3628,12 @@ mod tests {
         /// Run the boot flow against `sw`: the scripts' layer requests are performed between pumps, and
         /// once the hero exists the world steps (headless) around it, so its surroundings activate.
         fn boot(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, character: &str) {
-            run_boot_flow(sh, host, character, &mut || {
+            boot_as(sh, host, sw, character, CORPUS_VZ_MASTER_SCRIPT)
+        }
+
+        /// [`boot`], with the module the master script loads as.
+        fn boot_as(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, character: &str, master: &str) {
+            run_boot_flow(sh, host, character, master, &mut || {
                 let viewer = host.borrow().hero_position();
                 let mut sw = sw.borrow_mut();
                 match viewer {
@@ -3462,6 +3837,68 @@ mod tests {
             // A completed load must still have run the game's Lua deep — `complete` alone could in
             // principle be reached by a state machine that skipped the content.
             assert!(lines > 3_000, "a real load runs the game's Lua deep; got {lines} `[lua]` lines");
+        }
+
+        /// The models awake around the new-game start (the boot flow above, then
+        /// [`crate::game_world::StreamingWorld::wanted_models`]), loaded as the asset thread loads them
+        /// (`load_model_by_hash`): every draw whose pixel shader samples a slot-1 texture its material
+        /// names has that texture loaded. Prints the textures the scene uploads for them
+        /// (`Scene::load_model` uploads each model's own) and the bytes `render::make_bc_view` writes,
+        /// with slot 1 and with only the diffuse and normal maps the loaders read before.
+        #[test]
+        fn the_new_game_starts_models_load_their_slot_1_textures() {
+            use std::collections::{BTreeMap, BTreeSet};
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let sh = resident_script_host(host.clone()).expect("the resident script host starts over the vendored Lua corpus");
+            host.borrow_mut().set_boot_context("chris");
+            boot(&sh, &host, &sw, "chris");
+            assert!(host.borrow().world_load_complete, "the new-game boot did not complete");
+            let hero = host.borrow().hero_position().expect("the boot spawned the hero");
+            let models = sw.borrow().wanted_models();
+            assert!(models.len() > 20, "{} models awake around the start", models.len());
+
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let samplers = crate::render::pixel_samplers(std::path::Path::new(&path)).unwrap_or_else(|e| panic!("{e}"));
+            let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let bytes = |td: &mercs2_formats::texture::TextureData| crate::render::bc_upload(td).map_or(0, |u| u.bytes());
+            let (mut before, mut after, mut before_bytes, mut after_bytes, mut unuploadable) = (0usize, 0usize, 0usize, 0usize, 0usize);
+            let (mut distinct_before, mut distinct_after) = (BTreeSet::new(), BTreeSet::new());
+            let mut roles: BTreeMap<String, usize> = BTreeMap::new();
+            let mut with_slot1 = Vec::new();
+            for &hash in &models {
+                let (m, _, _) = crate::game_world::load_model_by_hash(&mut w, hash).unwrap_or_else(|| panic!("model 0x{hash:08X} does not load"));
+                let old: BTreeSet<u32> = m.draws.iter().flat_map(|d| [d.diffuse, d.normal]).flatten().collect();
+                assert!(old.iter().all(|h| m.textures.contains_key(h)), "model 0x{hash:08X}: a diffuse or normal map is missing");
+                before += old.len();
+                before_bytes += old.iter().map(|h| bytes(&m.textures[h])).sum::<usize>();
+                after += m.textures.len();
+                after_bytes += m.textures.values().map(bytes).sum::<usize>();
+                unuploadable += m.textures.values().filter(|td| crate::render::bc_upload(td).is_none()).count();
+                distinct_before.extend(old);
+                distinct_after.extend(m.textures.keys().copied());
+                let mut model_slot1 = false;
+                for d in &m.draws {
+                    let s = crate::render::material_slots(d, &samplers).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}"));
+                    if let Some(h) = s.slot1 {
+                        assert!(m.textures.contains_key(&h), "model 0x{hash:08X}: slot-1 texture 0x{h:08X} is not loaded");
+                        *roles.entry(format!("{:?}", s.slot1_role)).or_default() += 1;
+                        model_slot1 = true;
+                    }
+                }
+                if model_slot1 {
+                    with_slot1.push(hash);
+                }
+            }
+            println!(
+                "[slot1] hero at {hero:?}: {} models ({with_slot1:08X?} with a slot-1 draw); textures uploaded {before} -> {after} \
+                 ({} -> {} distinct), bytes {before_bytes} -> {after_bytes}, {unuploadable} not uploadable; slot-1 draws by role {roles:?}",
+                models.len(),
+                distinct_before.len(),
+                distinct_after.len(),
+            );
+            assert!(after > before, "no model gained a texture");
+            assert!(roles.get("Specular").copied().unwrap_or(0) > 0, "{roles:?}");
         }
 
         /// A REAL retail save, parsed: the vendored chris 0%-completion (pre-PMC-takeover) profile.
@@ -3886,6 +4323,29 @@ mod tests {
         /// character then settles 0.057 m higher onto the interior floor.
         #[test]
         fn the_boot_ends_where_retail_put_the_hero() {
+            let failures = boot_ends(&|host| {
+                (resident_script_host(host).expect("the resident script host starts"), CORPUS_VZ_MASTER_SCRIPT.to_string())
+            });
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// The same three starts on the scripts `vz.wad` ships, each module's LuaQ chunk read out of
+        /// the archive ([`level_script_host`]) and the master script loaded under the level's name, end
+        /// in the same places. The archive is mounted alone, so no patch beside it changes what runs.
+        #[test]
+        fn the_shipped_scripts_boot_to_where_retail_put_the_hero() {
+            let failures = boot_ends(&|host| {
+                let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+                let assets = crate::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+                let level = host.borrow().get_level_name();
+                (level_script_host(host, assets).unwrap_or_else(|e| panic!("{e}")), level)
+            });
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// Boot each start of [`the_boot_ends_where_retail_put_the_hero`] on the script host and master
+        /// module `scripts` gives, and report the starts that end somewhere else.
+        fn boot_ends(scripts: &dyn Fn(Rc<RefCell<GameScriptHost>>) -> (ScriptHost, String)) -> Vec<String> {
             const PMC_INTERIOR: [f32; 3] = [3794.0427, 450.8080, -3911.0322];
             const OPENING_BOAT: [f32; 3] = [-1726.968, -36.360, 2068.791];
             let mut failures = Vec::new();
@@ -3901,9 +4361,9 @@ mod tests {
                 host.borrow_mut().attach_world(world);
                 let (sw, _) = retail_world(&host);
                 host.borrow_mut().set_boot_save_state(save);
-                let sh = resident_script_host(host.clone()).expect("the resident script host starts");
+                let (sh, master) = scripts(host.clone());
                 host.borrow_mut().set_boot_context(hero);
-                boot(&sh, &host, &sw, hero);
+                boot_as(&sh, &host, &sw, hero, &master);
                 let boot = host.borrow().hero_position();
                 let seat = host.borrow().hero_seat().map(|(vehicle, seat)| (vehicle, seat.to_string()));
                 println!("[hero] {start}: boot {boot:?} seat {seat:?}, retail {retail:?}");
@@ -3912,7 +4372,7 @@ mod tests {
                     failures.push(format!("{start}: the boot places the hero at {boot:?}, retail at {retail:?}"));
                 }
             }
-            assert!(failures.is_empty(), "{failures:#?}");
+            failures
         }
     }
 }
