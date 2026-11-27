@@ -916,24 +916,11 @@ pub fn block_layers(block: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// The world-streaming decision manager (geometry blocks and the population region cache). Placed
-/// entities arrive by layer loads (`StreamingWorld`), not here.
-pub fn build_streaming_catalog(
-    _idx: &mercs2_formats::world_index::WorldIndex,
-    cfg: mercs2_core::streaming::StreamingConfig,
-) -> mercs2_core::streaming::StreamingManager {
-    // No geometry block is registered: retail requests a block per asset rung (`FUN_00875760`) and
-    // installs its entries as named resources (`FUN_00875D80`); a c3 block's models are drawn and
-    // collided as the models of the placed entities that name them, buildings included
-    // (`_BuildingPhysics` entities).
-    mercs2_core::streaming::StreamingManager::new(cfg)
-}
-
 // ===========================================================================================
 //  `schm` schema → world-loader wiring + region cache activation.
 //
 //  The bespoke `placement::*` loaders remain the correctness ORACLE for the props/terrain/regions
-//  the executor instantiates (they still drive `build_streaming_catalog` unchanged). This section
+//  the executor instantiates. This section
 //  adds the schema-DRIVEN path ALONGSIDE them: it walks each streamed block's `COMP` groups through
 //  `mercs2_formats::schema` (`parse_comp_groups` → `ComponentSchema` → `deserialize_records`), builds
 //  the kernel `ComponentRegistry` (`register_with_fields`), and reads typed field values by
@@ -943,7 +930,7 @@ pub fn build_streaming_catalog(
 
 /// Population-region cache radii (streaming tunables, native game metres) — the proximity band at
 /// which a `PopulationDensity` region caches its ambient-population lump IN / OUT around its authored
-/// anchor. These are TUNABLES (like `StreamingConfig::tier_stream_out`), not on-disk geometry: the
+/// anchor. These are TUNABLES, not on-disk geometry: the
 /// placed region COMP authors only the anchor position (its `Transform`), never an extent. CONFIRM-
 /// LIVE: the engine's actual cache radius comes from the runtime region rect built in
 /// `FUN_004d60e0`/`PgSysPopulation::Update` (+0x10..+0x1c), read live; these normalized defaults give
@@ -1797,7 +1784,7 @@ pub(crate) mod schema_wire_tests {
 
         impl StreamingManagerCounter {
             fn add(&mut self, block: &[u8]) {
-                let mut m = mercs2_core::streaming::StreamingManager::new(mercs2_core::streaming::StreamingConfig::default());
+                let mut m = mercs2_core::streaming::StreamingManager::new();
                 self.0 += register_population_regions(block, &mut m);
             }
         }
@@ -2041,9 +2028,7 @@ pub(crate) mod schema_wire_tests {
             assert!(reg.get_by_name("PopulationDensity").is_some(), "PopulationDensity not registered");
 
             // Seam B — region cache populated from PopulationDensity anchors, and actually driven.
-            let mut mgr = mercs2_core::streaming::StreamingManager::new(
-                mercs2_core::streaming::StreamingConfig::default(),
-            );
+            let mut mgr = mercs2_core::streaming::StreamingManager::new();
             let n_regions = register_population_regions(&ls, &mut mgr);
             println!("[schema-test] region cache: {n_regions} PopulationDensity anchors registered");
             assert!(n_regions >= 1, "expected ≥1 population region registered");
