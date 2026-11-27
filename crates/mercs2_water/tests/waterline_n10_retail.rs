@@ -139,6 +139,18 @@ fn static_maps_on_vz_wad_equal_the_captured_textures() {
     assert!(rows.hm.len() >= 8 && rows.cm.len() >= 8);
 }
 
+/// `Watermap::height_scaling_params` on the `vz.wad` watermap with the wave table's amplitude sum equals the
+/// HeightScalingParams (c58) of the new-game capture's packet 1331, bit for bit.
+#[test]
+fn height_scaling_params_on_vz_wad_equal_packet_1331() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/frame/ng_rows.tsv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let line = text.lines().find(|l| l.starts_with("hsp\t")).expect("row hsp");
+    let want: Vec<u32> = line.split('\t').nth(1).expect("words").split(' ').map(|w| u32::from_str_radix(w, 16).expect("hex")).collect();
+    let got = retail_watermap().height_scaling_params(mercs2_water::WaveTable::shared().offset).expect("a map read from a watr chunk");
+    assert_eq!(got.map(f32::to_bits).as_slice(), want.as_slice(), "c58: got {got:?}");
+}
+
 /// `FUN_00481B30` on the `vz.wad` watermap: the element the executable appended for each of 300 adds
 /// per capture (`gate_data/n10_water/ripples_<capture>.txt`), its seven fields bit for bit. Half the
 /// adds sit on shore cells whose Layer 2 is not 255, so the bilinear of Layer 2 is exercised.
