@@ -11,15 +11,17 @@
 //! - [`watermap`] — the static watermap ([`Watermap`], type `0x4D7D30C4`): a height field + wet mask
 //!   over a 257×257 / 32 m grid, with the world XZ → wet/height query (`FUN_00480440`'s engine-owned
 //!   job, code map §4/§5).
+//! - [`waterline`] — the executable's waterline query ([`Waterline`]): `FUN_00481710`'s bilinear static
+//!   height, the 20 global wave records `FUN_00480AF0` builds, the sine table `0xCF2900`, and the two
+//!   queries `FUN_004803A0` and `FUN_00480440` (flag 1), in the listing's `f32` operation order.
 //! - [`swim`] — the TPS character swim-state FSM ([`SwimState`] / [`Swimmer`]), depth-driven off the
 //!   watermap query. Thresholds are gameplay-derived (the map does not pin them) — see [`swim`].
-//! - [`buoyancy`] — the flotation physics: the [`Buoyancy`] component (`0xb9659f7b`) + the boat
-//!   [`WaterDragTunables`] (`WaterDrag*` etc.), as pure force math over a body vs the water surface.
 //! - [`zone`] — the [`AiWaterZone`] reflection component (`0xdf6533de`), the AI water-type tag.
 //!
 //! At the root, [`WaterWorld`] bundles what is world-global (the loaded [`Watermap`] + the
 //! [`SwimConfig`]) and drives the per-fixed-step swim update over the ECS `World`; per-entity water
-//! state lives on the [`Swimmer`] / [`Buoyancy`] components.
+//! state lives on the [`Swimmer`] component. A floating rigid body's buoyancy is the game's buoyancy
+//! action (`mercs2_physics::hkp::buoyancy`), which asks [`Waterline`]'s two queries.
 //!
 //! **Render seam.** [`Watermap::surface_mesh`] is the CPU side of that seam: one flat quad per wet
 //! cell at its Layer-0 height, in world space. `mercs2_engine`'s water render node consumes it and
@@ -35,25 +37,21 @@
 //!   §5 confirm-live; we expose both facts ([`watermap::WaterSample`]) and let the caller pick.
 //! - **`AiWaterZoneEnum` member names** — the table exists but is not itemised (ai_code_map §4); the
 //!   zone value is carried raw.
-//! - **Authored `WaterDrag*` / `Buoyancy` numeric defaults** — stripped on PC / extraction is the
-//!   vehicle-map §5 open item; the field *set* is faithful, the numbers are documented placeholders.
 //! - Motion-blur — the code map notes it is **ABSENT on PC**; nothing here fabricates it.
 
-pub mod buoyancy;
 pub mod swim;
+pub mod waterline;
 pub mod watermap;
 pub mod wave;
 pub mod zone;
 
-pub use buoyancy::{
-    submersion_fraction, Buoyancy, WaterDragTunables, BUOYANCY_HASH, BUOYANCY_STRIDE,
-};
 pub use swim::{update_swim_state, Swimmer};
 /// The swim FSM re-exported from its home in `mercs2_core::swim`. It moved there so `mercs2_player`'s
 /// on-foot controller can share the classification without a leaf→leaf edge; this re-export keeps
 /// `mercs2_water::{SwimState, SwimConfig}` working for existing consumers.
 pub use mercs2_core::{SwimConfig, SwimState};
 pub use wave::{WaveComponent, WaveModel};
+pub use waterline::{WaveRecord, WaveTable, Waterline};
 pub use watermap::{
     Watermap, WaterSample, WatermapError, CELL_SIZE_M, GRID_DIM, HEIGHT_MIN_M, OPEN_WATER_SURFACE_M,
     WATERMAP_HASH,
@@ -82,6 +80,12 @@ pub struct WaterWorld {
     /// Accumulated water time (s) driving the wave phase. Advanced by [`tick`](Self::tick); read by
     /// the render via [`time`](Self::time) so both sample the same field.
     time: f32,
+    /// The executable's water clock `[0x11759FC]`: zero at start, and `FUN_00466B80(.., dt)` adds its
+    /// `dt` to it (`0x466BBA`). Advanced by [`advance_waterline_clock`](Self::advance_waterline_clock).
+    waterline_clock: f32,
+    /// The water object's time `[[0xD6AF80] + 0xCA0]`, which the waterline queries read: the clock as
+    /// `FUN_004861F0` last stored it.
+    waterline_time: f32,
 }
 
 impl WaterWorld {
@@ -98,6 +102,29 @@ impl WaterWorld {
     /// drawn wave matches the one [`sample`](Self::sample) reports.
     pub fn time(&self) -> f32 {
         self.time
+    }
+
+    /// `FUN_00466B80`'s clock step (`0x466BAA..0x466BD1`): `[0x11759FC] += dt` as a float add, and with
+    /// the water object and the watermap both present the sum is stored as the water object's time
+    /// (`FUN_004861F0`, `+0xCA0`). The caller supplies `dt` and the place in the frame: in the
+    /// executable it is the float the frame job `0xE4FBF71F` (`FUN_0046A2F0`) receives.
+    pub fn advance_waterline_clock(&mut self, dt: f32) {
+        self.waterline_clock += dt;
+        if self.watermap.is_some() {
+            self.waterline_time = self.waterline_clock;
+        }
+    }
+
+    /// The executable's waterline query (`FUN_004803A0`, `FUN_00480440`) over the loaded watermap, the
+    /// global wave records and the water object's time. The water object exists whenever a watermap is
+    /// loaded (the watermap's loader calls `FUN_00480290` at `0x48151D`), so the wave terms are on.
+    pub fn waterline(&self) -> Waterline<'_> {
+        Waterline {
+            watermap: self.watermap.as_ref(),
+            waves: WaveTable::shared(),
+            waves_on: true,
+            time: self.waterline_time,
+        }
     }
 
     /// The full water query at a world XZ — `None` until a watermap is loaded, else the wet/height
@@ -126,9 +153,7 @@ impl WaterWorld {
 
     /// Per-fixed-step water update: advance the wave phase by `dt`, then advance every [`Swimmer`]'s
     /// FSM against the **wave-displaced** surface. No-op (beyond the clock) until a watermap is loaded.
-    /// Returns the number of swimmers updated. Buoyancy/drag are applied by the physics system using
-    /// [`Buoyancy`]/[`WaterDragTunables`] against [`sample`](Self::sample); they are pure math, not a
-    /// per-frame system here.
+    /// Returns the number of swimmers updated.
     pub fn tick(&mut self, world: &mut World, dt: f32) -> usize {
         self.time += dt;
         match &self.watermap {
