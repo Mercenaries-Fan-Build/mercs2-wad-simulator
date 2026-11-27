@@ -35,6 +35,64 @@ fn vs_shadow(
     @location(5) joints: vec4<u32>,   // BLENDINDICES
     @location(6) weights: vec4<f32>,  // BLENDWEIGHT
 ) -> @builtin(position) vec4<f32> {
+    return shadow_vertex(pos, joints, weights, 1.0);
+}
+
+// A TINY stand-in's slot states (shader.wgsl's `TinySlots`, the same buffer).
+struct TinySlots {
+    regs: array<vec4<f32>, 64>,
+};
+@group(2) @binding(1) var<uniform> tiny_slots: TinySlots;
+
+// shader.wgsl's `tiny_trunc` / `tiny_value` / `tiny_keep`: `PgMeshTinyShadowVP` and its `_Ruin`
+// (shader3.bin records 388/390) read the slot exactly as the colour VPs do and scale the world vector
+// by the same keep.
+fn tiny_trunc(x: f32) -> f32 {
+    let fr = x - floor(x);
+    let fl = x - fr;
+    return select(0.0, 1.0, x < -x) * select(0.0, 1.0, -fr < fr) + fl;
+}
+
+fn tiny_keep(w: f32, shown: f32) -> f32 {
+    let i = tiny_trunc(0.25 * w);
+    let sign = select(-4.0, 4.0, 4.0 * w >= -4.0 * w);
+    let q = (1.0 / sign) * w;
+    let c = tiny_trunc(sign * (q - floor(q)));
+    let r = tiny_slots.regs[u32(round(i))];
+    var value = r.x;
+    if (c != 0.0) {
+        let inner = abs(c - 2.0) * (r.w - r.z) + r.z;
+        value = abs(c - 1.0) * (inner - r.y) + r.y;
+    }
+    let v = value - shown;
+    return select(0.0, 1.0, -abs(v) >= abs(v));
+}
+
+// `PgMeshTinyShadowVP`: the intact sub-object casts the slots in state 1.
+@vertex
+fn vs_shadow_tiny(
+    @location(0) pos: vec3<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(11) slot: f32,
+) -> @builtin(position) vec4<f32> {
+    return shadow_vertex(pos, joints, weights, tiny_keep(slot, 1.0));
+}
+
+// `PgMeshTinyShadowVP_Ruin`: the ruin sub-object casts the slots in state 3.
+@vertex
+fn vs_shadow_tiny_ruin(
+    @location(0) pos: vec3<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(11) slot: f32,
+) -> @builtin(position) vec4<f32> {
+    return shadow_vertex(pos, joints, weights, tiny_keep(slot, 3.0));
+}
+
+// A shadow-pass vertex: skinned in model space, its homogeneous world position scaled by `keep` (1 for
+// every model; a TINY stand-in's 0 or 1).
+fn shadow_vertex(pos: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, keep: f32) -> vec4<f32> {
     // Linear blend skinning in model space — VERBATIM from vs_main (position only; the shadow map
     // needs no normals/tangents/uv).
     var wsum = weights.x + weights.y + weights.z + weights.w;
@@ -49,6 +107,6 @@ fn vs_shadow(
         skinned += w * (m * vec4<f32>(pos, 1.0));
     }
     // model -> WORLD (fit is folded into cam.model upstream), then WORLD -> light clip space.
-    let world = cam.model * vec4<f32>(skinned.xyz, 1.0);
+    let world = cam.model * (keep * vec4<f32>(skinned.xyz, 1.0));
     return light.mat * world;
 }
