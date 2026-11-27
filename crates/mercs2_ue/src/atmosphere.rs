@@ -360,7 +360,8 @@ mod tests {
             "ScatterBetaRayMultiplier", "ScatterBetaMieMultiplier", "AtmosphereForce", "HazeForce", "BloomAmount",
             "BloomMultiplier", "BloomThreshold", "BloomBlurRadius", "BloomTargetLuminance", "BloomContastMultiplier",
             "BloomContastLimit", "BloomAdaptiveLuminanceScale", "BloomAdaptiveLuminancePercent", "WindDirection_X",
-            "WindDirection_Y", "WindForce",
+            "WindDirection_Y", "WindForce", "BloomAdaptiveLuminanceMin", "BloomAdaptiveLuminanceMax",
+            "BloomAdaptiveLuminanceMinKeyScale", "BloomAdaptiveLuminanceMaxKeyScale",
         ];
         for (name, v) in set {
             fields.push((data::hash(name), FieldValue::F32(v)));
