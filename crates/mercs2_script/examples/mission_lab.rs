@@ -175,6 +175,12 @@ fn main() {
         println!("\n\x1b[31mLUA ERROR bringing the task up:\x1b[0m {e}\n");
         std::process::exit(1);
     }
+    // `dynamic_import` only queues the module; the next script update runs it and calls
+    // `_ModuleLoaded` (`0x005A1FA0`), as the engine's script update does.
+    if let Err(e) = sh.drain_dynamic_imports() {
+        println!("\n\x1b[31mLUA ERROR loading the task's module:\x1b[0m {e}\n");
+        std::process::exit(1);
+    }
 
     // Did the task actually reach the Active state? It only does so if MrxTask.Activated(self) ran —
     // i.e. if the lesson's Activated() called its parent. This is the single most common way a
