@@ -263,6 +263,150 @@ impl Widget {
     }
 }
 
+/// What the rescale core `0x00627DA0` reads, in the exe's encodings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RescaleInputs {
+    /// The viewport's size `[vp+0x28]`, `[vp+0x2C]` converted to f32 (`cvtsi2ss`, `0x00627DE5`), with
+    /// `vp = [0x00DFC2F8] + widget+0x1C · 0xE80`. `None` when the widget's viewport index `+0x1C` is
+    /// negative.
+    pub viewport: Option<[f32; 2]>,
+    /// `[[0x00DFC2F8]+0x2BD0]`.
+    pub aspect: f32,
+    /// The authored rect `+0x30..+0x3C`, `[x0, y0, x1, y1]`.
+    pub rect: [f32; 4],
+    /// `+0x68`: 0 anchored, 2 letterbox, 3 the `'p'` mode; any other value takes the whole viewport.
+    pub mode: u32,
+    /// `+0x6C`: 0 left, 1 right, 2 centre; any other value keeps the authored x.
+    pub h_anchor: u32,
+    /// `+0x70`: 3 top, 4 bottom, 2 centre; any other value keeps the authored y.
+    pub v_anchor: u32,
+    /// `+0x60`.
+    pub resolution_correction: bool,
+    /// The parent's rects through its vtable `+0x1C` (`+0x30`) and `+0x20` (`+0x40`), when the widget's
+    /// `+0x61` is set and it has a parent `+0xEC` (`0x00627DE1`, `0x00627E14`); otherwise `None`.
+    pub parent_frames: Option<([f32; 4], [f32; 4])>,
+}
+
+/// `[0x00BEA95C]`, the vertical unit's scale (1/480 as an f32).
+const K480: f32 = f32::from_bits(0x3B08_8889);
+/// `[0x00BEAC58]` / `[0x00BEAAC8]`: the 640×480 design frame.
+const DESIGN_W: f32 = 640.0;
+const DESIGN_H: f32 = 480.0;
+/// `[0x00BEAE54]`: the letterbox content height over width.
+const LETTERBOX: f32 = 0.5625;
+
+/// The rescale core `0x00627DA0` (`Widget::CorrectForResolution`, base vtable `+0x70`): the screen rect
+/// the widget stores through its vtable `+0x24` into `+0x40..+0x4C`. Every f32 operation is the exe's,
+/// in its order (`0x00627DA0..0x00628209`), so the result is bit-exact on finite values (G2a,
+/// [`GATES.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hud_pda/GATES.md)).
+pub fn rescale(i: &RescaleInputs) -> [f32; 4] {
+    let Some([w, h]) = i.viewport else {
+        // `0x00627DB3`: a negative viewport index stores (0, 0, 100, 100) (`[0x00B92870]` = 100.0).
+        return [0.0, 0.0, 100.0, 100.0];
+    };
+    let aspect = i.aspect;
+    let (a, b) = i.parent_frames.unwrap_or(([0.0, 0.0, DESIGN_W, DESIGN_H], [0.0, 0.0, w, h]));
+    // `0x00627F03..0x00627F19`.
+    let sx = (b[2] - b[0]) / (a[2] - a[0]);
+    let sy = (b[3] - b[1]) / (a[3] - a[1]);
+    let [x0, y0, x1, y1] = i.rect;
+    match i.mode {
+        0 => {}
+        2 => {
+            // `0x00627FE2`.
+            let t = 1.0 / aspect * w * LETTERBOX * 0.5;
+            let mid = h * 0.5;
+            return [0.0, mid - t, w, t + mid];
+        }
+        3 => {
+            // `0x00627F73`: each edge clamped outward to the viewport; an unordered compare keeps the
+            // computed value (`jbe` / `ja` on `comiss`).
+            let half_w = w * 0.5;
+            let half_span = aspect * w * 0.5;
+            let mut left = half_w - half_span;
+            if left > 0.0 {
+                left = 0.0;
+            }
+            let half_h = h * 0.5;
+            let mut top = half_h - half_h;
+            if top > 0.0 {
+                top = 0.0;
+            }
+            let span = half_span + half_w;
+            let right = if w > span { w } else { span };
+            let height = half_h + half_h;
+            let bottom = if h > height { h } else { height };
+            return [left, top, right, bottom];
+        }
+        _ => return [0.0, 0.0, w, h],
+    }
+    // Mode 0, the anchor path `0x0062801D`.
+    let unit = h * K480;
+    let width = (x1 - x0) * aspect * unit;
+    let height = (y1 - y0) * unit;
+    let c = i.resolution_correction;
+    let (out_x0, out_x1) = match i.h_anchor {
+        0 => {
+            let l = if c { (x0 - a[0]) * sx + b[0] } else { x0 };
+            (l, width + l)
+        }
+        1 => {
+            let r = if c { w - (((DESIGN_W - x1) - (DESIGN_W - a[2])) * sx + (w - b[2])) } else { x1 };
+            (r - width, r)
+        }
+        2 => {
+            let mut m = (x1 + x0) * 0.5;
+            if c {
+                m = (m - (a[2] + a[0]) * 0.5) * sx + (b[2] + b[0]) * 0.5;
+            }
+            let half = width * 0.5;
+            (m - half, half + m)
+        }
+        _ => (x0, x1),
+    };
+    let (out_y0, out_y1) = match i.v_anchor {
+        2 => {
+            let mut m = (y1 + y0) * 0.5;
+            if c {
+                m = (m - (a[1] + a[3]) * 0.5) * sy + (b[1] + b[3]) * 0.5;
+            }
+            let half = height * 0.5;
+            (m - half, half + m)
+        }
+        3 => {
+            let t = if c { (y0 - a[1]) * sy + b[1] } else { y0 };
+            (t, height + t)
+        }
+        4 => {
+            let bot = if c { h - (((DESIGN_H - y1) - (DESIGN_H - a[3])) * sy + (h - b[3])) } else { y1 };
+            (bot - height, bot)
+        }
+        _ => (y0, y1),
+    };
+    [out_x0, out_y0, out_x1, out_y1]
+}
+
+/// A widget's [`Fullscreen`] and anchors in the exe's encodings (`+0x68`, `+0x6C`, `+0x70`).
+fn retail_modes(w: &Widget) -> (u32, u32, u32) {
+    let mode = match w.fullscreen {
+        Fullscreen::Off => 0,
+        Fullscreen::On => 1,
+        Fullscreen::Letterbox => 2,
+        Fullscreen::PanAndScan => 3,
+    };
+    let h = match w.anchoring[0] {
+        -1 => 0,
+        1 => 1,
+        _ => 2,
+    };
+    let v = match w.anchoring[1] {
+        -1 => 3,
+        1 => 4,
+        _ => 2,
+    };
+    (mode, h, v)
+}
+
 /// The HUD widget registry — the retained-mode scene graph the `Hud.*` surface drives and the renderer
 /// walks. Handles are stable, non-zero, unique.
 #[derive(Default)]
@@ -368,58 +512,21 @@ impl WidgetTree {
     /// in its parent's rect; one without, in the 640×480 virtual screen mapped onto the whole screen.
     pub fn corrected_rect(&self, handle: u64, screen: [f32; 2], aspect: f32) -> Option<[f32; 4]> {
         let w = self.widgets.get(&handle)?;
-        let [width, height] = screen;
-        let (frame_a, frame_b) = match w.parent.and_then(|p| Some((self.widgets.get(&p)?.location, self.corrected_rect(p, screen, aspect)?))) {
-            Some(parent) => parent,
-            None => ([0.0, 0.0, 640.0, 480.0], [0.0, 0.0, width, height]),
+        let parent_frames = match w.parent {
+            Some(p) => Some((self.widgets.get(&p)?.location, self.corrected_rect(p, screen, aspect)?)),
+            None => None,
         };
-        let sx = (frame_b[2] - frame_b[0]) / (frame_a[2] - frame_a[0]);
-        let sy = (frame_b[3] - frame_b[1]) / (frame_a[3] - frame_a[1]);
-        let u = height / 480.0;
-        let rect = match w.fullscreen {
-            Fullscreen::On => [0.0, 0.0, width, height],
-            Fullscreen::Letterbox => {
-                let half = 0.5 * 0.5625 * width / aspect;
-                [0.0, height / 2.0 - half, width, height / 2.0 + half]
-            }
-            Fullscreen::PanAndScan => [(width / 2.0 * (1.0 - aspect)).min(0.0), 0.0, (width / 2.0 * (1.0 + aspect)).max(width), height],
-            Fullscreen::Off => {
-                let l = w.location;
-                let c = w.use_resolution_correction;
-                let wp = (l[2] - l[0]) * aspect * u;
-                let hp = (l[3] - l[1]) * u;
-                let (x1, x2) = match w.anchoring[0] {
-                    -1 => {
-                        let x1 = if c { (l[0] - frame_a[0]) * sx + frame_b[0] } else { l[0] };
-                        (x1, x1 + wp)
-                    }
-                    1 => {
-                        let x2 = if c { frame_b[2] - (frame_a[2] - l[2]) * sx } else { l[2] };
-                        (x2 - wp, x2)
-                    }
-                    _ => {
-                        let cx = if c { ((l[0] + l[2]) / 2.0 - (frame_a[0] + frame_a[2]) / 2.0) * sx + (frame_b[0] + frame_b[2]) / 2.0 } else { (l[0] + l[2]) / 2.0 };
-                        (cx - wp / 2.0, cx + wp / 2.0)
-                    }
-                };
-                let (y1, y2) = match w.anchoring[1] {
-                    -1 => {
-                        let y1 = if c { (l[1] - frame_a[1]) * sy + frame_b[1] } else { l[1] };
-                        (y1, y1 + hp)
-                    }
-                    1 => {
-                        let y2 = if c { frame_b[3] - (frame_a[3] - l[3]) * sy } else { l[3] };
-                        (y2 - hp, y2)
-                    }
-                    _ => {
-                        let cy = if c { ((l[1] + l[3]) / 2.0 - (frame_a[1] + frame_a[3]) / 2.0) * sy + (frame_b[1] + frame_b[3]) / 2.0 } else { (l[1] + l[3]) / 2.0 };
-                        (cy - hp / 2.0, cy + hp / 2.0)
-                    }
-                };
-                [x1, y1, x2, y2]
-            }
-        };
-        Some(rect)
+        let (mode, h_anchor, v_anchor) = retail_modes(w);
+        Some(rescale(&RescaleInputs {
+            viewport: Some(screen),
+            aspect,
+            rect: w.location,
+            mode,
+            h_anchor,
+            v_anchor,
+            resolution_correction: w.use_resolution_correction,
+            parent_frames,
+        }))
     }
 
     /// `_GuiInternal.SetWidgetVisible` (`0x005B5850` → the widget's `+0x54`, `0x00627700`): the flag is
