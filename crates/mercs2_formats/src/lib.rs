@@ -196,6 +196,7 @@ pub mod save;
 pub mod save_lua;
 pub mod save_write;
 pub mod schema;
+pub mod script_loader;
 pub mod script_meta;
 pub mod scripts_block;
 pub mod scrub;
