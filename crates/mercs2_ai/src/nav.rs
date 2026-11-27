@@ -9,6 +9,7 @@
 //! is 0x58 bytes (README §9.3); its follower fields belong to the follower.
 
 use mercs2_core::glam::Vec3;
+use mercs2_core::random::Lcg;
 
 /// A point closer than this (squared) to the route's last node is not appended (`FUN_0057C850`,
 /// `DAT_00B9B688` = 0.3).
@@ -26,19 +27,54 @@ pub fn clearance(box_min_x: f32, box_max_x: f32) -> f32 {
     (box_max_x - box_min_x) * CLEARANCE_SCALE + CLEARANCE_BIAS
 }
 
-/// One route node (the builder-set fields of the game's 0x58-byte node: `+0x08` position, `+0x20`
-/// clearance, `+0x38` key).
+/// Dirty bits of a node (`+0x2C`): bits 0..2 ask for the tangent (`FUN_0057E340`), bit 3 for the arc
+/// length (`FUN_0057E5B0`). An append sets 1 on the new node when it has a predecessor and 4 on both.
+pub const DIRTY_TANGENT: u32 = 0x7;
+pub const DIRTY_ARC: u32 = 0x8;
+/// `|in + out|²` at or below this marks a cusp (`FUN_0057E340`, `DAT_00B9854C` = 0.2).
+pub const CUSP_SUM_SQ: f32 = 0.2;
+/// The arc length is the sum of this many chords minus one along the node's curve (`FUN_0057E5B0` passes 8
+/// samples to the integrator at `0x00463890`).
+pub const ARC_SAMPLES: u32 = 8;
+
+/// One route node, the fields of the game's 0x58-byte node the route code reads and writes (README §9.3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RouteNode {
+    /// `+0x00` / `+0x04`: indices into the route's node pool.
+    pub next: Option<usize>,
+    pub prev: Option<usize>,
+    /// `+0x08`
     pub pos: Vec3,
+    /// `+0x14`: the unit tangent.
+    pub tangent: Vec3,
+    /// `+0x20`
     pub clearance: f32,
+    /// `+0x24`: the straight distance to the next node.
+    pub chord: f32,
+    /// `+0x28`: the arc length to the next node.
+    pub arc: f32,
+    /// `+0x2C`: [`DIRTY_TANGENT`] / [`DIRTY_ARC`].
+    pub dirty: u32,
+    /// `+0x34`: the A* cost.
+    pub g: f32,
+    /// `+0x38`
     pub key: u32,
+    /// `+0x44`
+    pub cusp: bool,
 }
 
-/// An agent's route, first node first (the game's route record `{first, last}` at agent `+0x2C4`).
+impl RouteNode {
+    fn at(pos: Vec3, clearance: f32, key: u32) -> Self {
+        RouteNode { next: None, prev: None, pos, tangent: Vec3::ZERO, clearance, chord: 0.0, arc: 0.0, dirty: 0, g: 0.0, key, cusp: false }
+    }
+}
+
+/// An agent's route: a node pool and the route record `{first, last}` at agent `+0x2C4`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Route {
-    nodes: Vec<RouteNode>,
+    pool: Vec<RouteNode>,
+    first: Option<usize>,
+    last: Option<usize>,
 }
 
 impl Route {
@@ -46,21 +82,717 @@ impl Route {
         Route::default()
     }
 
-    pub fn nodes(&self) -> &[RouteNode] {
-        &self.nodes
+    /// A route over given nodes (a capture's), with its first and last.
+    pub fn from_pool(pool: Vec<RouteNode>, first: Option<usize>, last: Option<usize>) -> Self {
+        Route { pool, first, last }
+    }
+
+    pub fn first(&self) -> Option<usize> {
+        self.first
+    }
+
+    pub fn last(&self) -> Option<usize> {
+        self.last
+    }
+
+    pub fn node(&self, i: usize) -> &RouteNode {
+        &self.pool[i]
+    }
+
+    pub fn node_mut(&mut self, i: usize) -> &mut RouteNode {
+        &mut self.pool[i]
+    }
+
+    /// The nodes from first to last.
+    pub fn nodes(&self) -> Vec<&RouteNode> {
+        let mut out = Vec::new();
+        let mut n = self.first;
+        while let Some(i) = n {
+            out.push(&self.pool[i]);
+            n = self.pool[i].next;
+        }
+        out
     }
 
     /// Append a node at `pos` unless it lies closer than [`MIN_NODE_SPACING_SQ`] to the last node
     /// (`FUN_0057C850`). Returns whether it was appended.
     pub fn append(&mut self, pos: Vec3, clearance: f32, key: u32) -> bool {
-        if let Some(last) = self.nodes.last() {
-            let d = pos - last.pos;
-            if d.x * d.x + d.z * d.z + d.y * d.y < MIN_NODE_SPACING_SQ {
+        if let Some(l) = self.last {
+            let last = self.pool[l].pos;
+            let (dx, dz, dy) = (pos.x - last.x, pos.z - last.z, pos.y - last.y);
+            if dx * dx + dz * dz + dy * dy < MIN_NODE_SPACING_SQ {
                 return false;
             }
         }
-        self.nodes.push(RouteNode { pos, clearance, key });
+        let i = self.pool.len();
+        let mut node = RouteNode::at(pos, clearance, key);
+        node.prev = self.last;
+        if self.last.is_some() {
+            node.dirty |= 1;
+        }
+        node.dirty |= 4;
+        self.pool.push(node);
+        match self.last {
+            Some(l) => {
+                self.pool[l].dirty |= 4;
+                self.pool[l].next = Some(i);
+            }
+            None => self.first = Some(i),
+        }
+        self.last = Some(i);
         true
+    }
+
+    /// Bring node `i`'s tangent and arc length up to date (the `+0x2C` test every reader makes before it
+    /// uses a node: `FUN_0057E340` on the node and its next, then `FUN_0057E5B0`).
+    pub fn refresh(&mut self, i: usize) {
+        if self.pool[i].dirty != 0 && self.tangent(i) {
+            if let Some(n) = self.pool[i].next {
+                self.tangent(n);
+            }
+            self.arc(i);
+        }
+    }
+
+    /// `FUN_0057E340`: recompute the tangent (and the chord) when a tangent bit is set; returns whether any
+    /// dirty bit is left.
+    pub fn tangent(&mut self, i: usize) -> bool {
+        let RouteNode { next, prev, pos, dirty, .. } = self.pool[i];
+        if dirty & DIRTY_TANGENT != 0 {
+            self.pool[i].cusp = false;
+            let t = match next {
+                None => {
+                    self.pool[i].chord = 0.0;
+                    self.pool[i].arc = 0.0;
+                    match prev {
+                        None => Vec3::new(1.0, 0.0, 0.0),
+                        Some(p) => normalize(pos - self.pool[p].pos),
+                    }
+                }
+                Some(n) => {
+                    let np = self.pool[n].pos;
+                    if dirty & 6 != 0 {
+                        let d = np - pos;
+                        self.pool[i].chord = x87_sqrt(d.z * d.z + d.y * d.y + d.x * d.x);
+                        self.pool[i].dirty |= DIRTY_ARC;
+                    }
+                    let out = normalize(np - pos);
+                    match prev {
+                        None => out,
+                        Some(p) => {
+                            let inc = normalize(pos - self.pool[p].pos);
+                            let s = Vec3::new(inc.x + out.x, inc.y + out.y, inc.z + out.z);
+                            let s2 = s.z * s.z + s.y * s.y + s.x * s.x;
+                            if s2 <= CUSP_SUM_SQ {
+                                self.pool[i].cusp = true;
+                                out
+                            } else {
+                                let k = (1.0 / (s2 as f64).sqrt()) as f32;
+                                Vec3::new(s.x * k, s.y * k, s.z * k)
+                            }
+                        }
+                    }
+                }
+            };
+            self.pool[i].tangent = t;
+            self.pool[i].dirty &= !DIRTY_TANGENT;
+        }
+        self.pool[i].dirty != 0
+    }
+
+    /// The tangent a curve arriving at node `i` ends on: the incoming direction at a cusp, else the node's
+    /// tangent (x360 `FUN_822E61A0`; the `+0x44` test in `FUN_0057DF70` / `FUN_0057E5B0`).
+    pub fn incoming_tangent(&self, i: usize) -> Vec3 {
+        let n = &self.pool[i];
+        match (n.cusp, n.prev) {
+            (true, Some(p)) => normalize(n.pos - self.pool[p].pos),
+            _ => n.tangent,
+        }
+    }
+
+    /// `FUN_0057E5B0`: the arc length to the next node, the sum of the [`ARC_SAMPLES`] − 1 chords along the
+    /// Hermite curve with the unit tangents (node tangent, next's incoming tangent); 0 for the last node.
+    pub fn arc(&mut self, i: usize) {
+        let arc = match self.pool[i].next {
+            None => 0.0,
+            Some(n) => {
+                let (p0, p1) = (self.pool[i].pos, self.pool[n].pos);
+                let (m0, m1) = (self.pool[i].tangent, self.incoming_tangent(n));
+                let inv = 1.0 / (ARC_SAMPLES - 1) as f32;
+                // The integrator (`0x00463896..0x00463C11`): each chord's squared length summed z, y, x in f32,
+                // its x87 square root added to the f32 total in extended precision, the sum stored as f32.
+                let mut prev = hermite(0.0, p0, p1, m0, m1);
+                let mut total = 0.0f32;
+                for s in 1..ARC_SAMPLES {
+                    let p = hermite(s as f32 * inv, p0, p1, m0, m1);
+                    let (dx, dy, dz) = (prev.x - p.x, prev.y - p.y, prev.z - p.z);
+                    let d2 = dz * dz + dy * dy + dx * dx;
+                    total = ((d2 as f64).sqrt() + total as f64) as f32;
+                    prev = p;
+                }
+                total
+            }
+        };
+        self.pool[i].arc = arc;
+        self.pool[i].dirty &= !DIRTY_ARC;
+    }
+
+    /// `FUN_0057DF70`: the point at `t` on node `i`'s curve with `tension`, and its unit tangent. The
+    /// tangents are scaled by the node's arc length and by `(1 − tension) × 2`. The last node is its own
+    /// point and has no tangent.
+    pub fn evaluate(&self, i: usize, t: f32, tension: f32) -> (Vec3, Option<Vec3>) {
+        let node = &self.pool[i];
+        let Some(n) = node.next else { return (node.pos, None) };
+        let s = (1.0 - tension) * 2.0;
+        let scale = |v: Vec3| Vec3::new(v.x * node.arc * s, v.y * node.arc * s, v.z * node.arc * s);
+        let (m0, m1) = (scale(node.tangent), scale(self.incoming_tangent(n)));
+        let p1 = self.pool[n].pos;
+        (hermite(t, node.pos, p1, m0, m1), Some(normalize(hermite_tangent(t, node.pos, p1, m0, m1))))
+    }
+}
+
+/// The cubic Hermite point, every operation in f32 in the exe's order (`FUN_0057DF70`):
+/// `((p0·h00 + m0·h10) + p1·h01) + m1·h11`.
+fn hermite(t: f32, p0: Vec3, p1: Vec3, m0: Vec3, m1: Vec3) -> Vec3 {
+    let t2 = t * t;
+    let h11 = t2 * t - t2;
+    let h01 = (t2 - h11) - h11;
+    let h10 = (h11 + t) - t2;
+    let h00 = 1.0 - h01;
+    let c = |a: f32, b: f32, x: f32, y: f32| ((a * h00 + b * h10) + x * h01) + y * h11;
+    Vec3::new(c(p0.x, m0.x, p1.x, m1.x), c(p0.y, m0.y, p1.y, m1.y), c(p0.z, m0.z, p1.z, m1.z))
+}
+
+/// The Hermite derivative in the same order (`FUN_0057DF70`'s tangent branch).
+fn hermite_tangent(t: f32, p0: Vec3, p1: Vec3, m0: Vec3, m1: Vec3) -> Vec3 {
+    let t2 = t * t;
+    let h11 = (t2 * 3.0 - t) - t;
+    let h01 = (t - t2) * 6.0;
+    let h00 = -0.0 - h01;
+    let h10 = ((h11 + 1.0) - t) - t;
+    let c = |a: f32, b: f32, x: f32, y: f32| ((a * h00 + b * h10) + x * h01) + y * h11;
+    Vec3::new(c(p0.x, m0.x, p1.x, m1.x), c(p0.y, m0.y, p1.y, m1.y), c(p0.z, m0.z, p1.z, m1.z))
+}
+
+/// `FUN_00401740`: the x87 square root of a float, rounded back to f32 by the caller's store.
+fn x87_sqrt(x: f32) -> f32 {
+    (x as f64).sqrt() as f32
+}
+
+/// `FUN_00401630`: `v / |v|` with `|v|` stored as f32 first and `1/|v|` in f32; the zero vector stays zero.
+fn normalize(v: Vec3) -> Vec3 {
+    let l = x87_sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if l == 0.0 {
+        return Vec3::ZERO;
+    }
+    let k = 1.0 / l;
+    Vec3::new(v.x * k, k * v.y, k * v.z)
+}
+
+/// `FUN_0057D770` tolerance numerator (`DAT_00B98748` = 0.05) and the factor of the finer one
+/// (`DAT_00BBB9D0` = 0.02).
+pub const CLOSEST_TOLERANCE: f32 = 0.05;
+pub const CLOSEST_TOLERANCE_FINE: f32 = 0.02;
+/// `FUN_0057D770`'s parabola steps and the out-of-range steps it allows before it clamps.
+pub const CLOSEST_STEPS: u32 = 20;
+pub const CLOSEST_RESTARTS: u32 = 3;
+/// `FUN_0057DAA0`: the next node wins when its squared distance is below this × the cursor's
+/// (`DAT_00DFDDBC` = 1.1).
+pub const PROJECTION_PREFER_NEXT: f32 = 1.1;
+
+/// `FUN_00822DA0`: the vertex `t` of the parabola through `(t[i], d[i])`, or the secant root when the three
+/// points bend the other way, every operation in f32 in the exe's order.
+fn parabola_vertex(t: [f32; 3], d: [f32; 3]) -> f32 {
+    let [t0, t1, t2] = t;
+    let [d0, d1, d2] = d;
+    if (t2 - t0) * (d1 - d0) > (t1 - t0) * (d2 - d0) {
+        let dd = d2 - d0;
+        if dd == 0.0 {
+            return t0 - ((t1 - t0) * d0) / (d1 - d0);
+        }
+        return t0 - ((t2 - t0) / dd) * d0;
+    }
+    let denom = (d1 * (t2 - t0) + d2 * (t0 - t1)) + d0 * (t1 - t2);
+    if denom == 0.0 {
+        return 0.0;
+    }
+    let num = (d1 * (t2 * t2 - t0 * t0) + d2 * (t0 * t0 - t1 * t1)) + d0 * (t1 * t1 - t2 * t2);
+    num / (denom * 2.0)
+}
+
+/// A place on a route: a node and the `t` on its curve (the follower's `+0x2CC/+0x2D0` cursor and
+/// `+0x2D4/+0x2D8` look-ahead).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cursor {
+    pub node: Option<usize>,
+    pub t: f32,
+}
+
+impl Route {
+    /// `FUN_0057D770` (body from x360 `FUN_822E5878`, constants from PC): the `t` on node `i`'s curve closest to
+    /// `front` in XZ. It brackets `t = 0, 0.5, 1` and steps the parabola vertex (`FUN_00822DA0`) through them,
+    /// replacing the bracket point last found farthest; a vertex outside `[0, 1]` restarts at a random point
+    /// near the end it left by (the game's shared random state), three times at most. The last node has no
+    /// curve: 0.
+    pub fn closest(&mut self, i: usize, front: Vec3, tension: f32, rng: &mut Lcg) -> f32 {
+        if self.pool[i].next.is_none() {
+            return 0.0;
+        }
+        self.refresh(i);
+        let dist = |r: &Route, t: f32| {
+            let (p, _) = r.evaluate(i, t, tension);
+            let (dz, dx) = (p.z - front.z, p.x - front.x);
+            dz * dz + dx * dx
+        };
+        let mut t = [0.0f32, 0.5, 1.0];
+        let mut d = [dist(self, t[0]), dist(self, t[1]), dist(self, t[2])];
+        let tol = CLOSEST_TOLERANCE / self.pool[i].arc;
+        let tol2 = tol * CLOSEST_TOLERANCE_FINE;
+        let mut farthest = 0.0f32;
+        let mut idx = 0usize;
+        let mut restarts = 0;
+        let mut tn = 0.0f32;
+        for _ in 0..CLOSEST_STEPS {
+            tn = parabola_vertex(t, d);
+            if tn < 0.0 || 1.0 < tn {
+                restarts += 1;
+                if restarts > CLOSEST_RESTARTS {
+                    let c = if tn - 1.0 < 0.0 { tn } else { 1.0 };
+                    return if c < 0.0 { 0.0 } else { c };
+                }
+                let r = rng.next_unit() * 0.5;
+                let r = r * r;
+                tn = if 0.0 <= tn { 1.0 - r } else { r };
+            }
+            for k in 0..3 {
+                if farthest < d[k] {
+                    idx = k;
+                    farthest = d[k];
+                }
+            }
+            farthest = dist(self, tn);
+            t[idx] = tn;
+            d[idx] = farthest;
+            if t[1] < t[0] {
+                t.swap(0, 1);
+                d.swap(0, 1);
+            }
+            if t[2] < t[1] {
+                t.swap(1, 2);
+                d.swap(1, 2);
+                if t[1] < t[0] {
+                    t.swap(0, 1);
+                    d.swap(0, 1);
+                }
+            }
+            if t[1] - t[0] < tol2 {
+                return (t[0] + t[1]) * 0.5;
+            }
+            if t[2] - t[1] < tol2 {
+                return (t[2] + t[1]) * 0.5;
+            }
+            if t[2] - t[0] <= tol {
+                return tn;
+            }
+        }
+        tn
+    }
+
+    /// `FUN_0057DAA0`: move `cursor` to the point of the route nearest `front`. From the cursor node (the route's
+    /// first when there is none) it walks back while the closest `t` is at or before 0, then from the cursor's
+    /// original next forward while the closest `t` is at or past 1; it takes that forward point when the route
+    /// between the two is shorter than `radius` and the forward point is nearer, by [`PROJECTION_PREFER_NEXT`],
+    /// in XZ. Returns false only for an empty route.
+    pub fn project(&mut self, cursor: &mut Cursor, front: Vec3, tension: f32, radius: f32, rng: &mut Lcg) -> bool {
+        if cursor.node.is_none() {
+            cursor.node = self.first;
+        }
+        let Some(start) = cursor.node else { return false };
+        let orig_next = self.pool[start].next;
+        let mut n0 = start;
+        let mut t0 = self.closest(n0, front, tension, rng);
+        while t0 <= 0.0 {
+            match self.pool[n0].prev {
+                None => {
+                    t0 = 0.0;
+                    break;
+                }
+                Some(p) => {
+                    t0 = self.closest(p, front, tension, rng);
+                    n0 = p;
+                }
+            }
+        }
+        if let Some(next) = orig_next {
+            let mut n1 = next;
+            let mut t1 = self.closest(n1, front, tension, rng);
+            let mut reached_end = false;
+            while 1.0 <= t1 {
+                match self.pool[n1].next {
+                    None => {
+                        t1 = 1.0;
+                        reached_end = true;
+                        break;
+                    }
+                    Some(nx) => {
+                        t1 = self.closest(nx, front, tension, rng);
+                        n1 = nx;
+                    }
+                }
+            }
+            if reached_end || 0.0 <= t1 {
+                let span = (1.0 - t0) * self.pool[start].arc + self.pool[next].arc * t1;
+                if span < radius {
+                    let (p0, _) = self.evaluate(n0, t0, tension);
+                    let (p1, _) = self.evaluate(n1, t1, tension);
+                    let d0 = (p0.x - front.x) * (p0.x - front.x) + (p0.z - front.z) * (p0.z - front.z);
+                    let d1 = (p1.z - front.z) * (p1.z - front.z) + (p1.x - front.x) * (p1.x - front.x);
+                    if d1 < d0 * PROJECTION_PREFER_NEXT {
+                        cursor.node = Some(n1);
+                        cursor.t = t1;
+                        return true;
+                    }
+                }
+            }
+        }
+        cursor.node = Some(n0);
+        cursor.t = t0;
+        true
+    }
+}
+
+/// `+0x360` bits (PC order; x360 bit b = PC bit 7 − b).
+pub const FOLLOW_GUARD: u8 = 0x01;
+pub const FOLLOW_FOLLOWED: u8 = 0x02;
+pub const FOLLOW_END: u8 = 0x04;
+pub const FOLLOW_UNGUARDED: u8 = 0x08;
+/// `FUN_005799C0` evaluates its cusp probe point at this tension (`DAT_00BBB99C` = 0.5).
+pub const PROBE_TENSION: f32 = 0.5;
+/// `FUN_00579D40`: the projection radius is at least this (`DAT_00BA8990` = 3.0) and half the body's largest
+/// extent (`DAT_00BBB99C`).
+pub const MIN_RADIUS: f32 = 3.0;
+/// Look-ahead: reach = length × this (`DAT_00DFDDD8` = 0.7); default max step = radius × [`MAX_STEP_SCALE`]
+/// (`DAT_00BA8724` = 0.4); the march's least step = base × [`MARCH_MIN_STEP`] (`DAT_00B92B58` = 0.1); it stops
+/// at base × [`MARCH_MAX`] (`DAT_00B92874` = 2.0).
+pub const REACH_SCALE: f32 = 0.7;
+pub const MAX_STEP_SCALE: f32 = 0.4;
+pub const MARCH_MIN_STEP: f32 = 0.1;
+pub const MARCH_MAX: f32 = 2.0;
+/// `+0x328` decays at this × dt on an accepted look-ahead (`DAT_00B9B700` = 5.0).
+pub const REJECT_DECAY: f32 = 5.0;
+/// `+0x324`'s denominator epsilon (`DAT_00B977F8` = 1e-4).
+pub const TARGET_DOT_EPSILON: f32 = 1e-4;
+
+impl Route {
+    /// `FUN_005799C0`: move `at` along the route by `dist` and return the point there (offset sideways by
+    /// `offset`) with its tangent and whether the route's end was reached. Starting from `old` (the
+    /// follower's last target and look-ahead tangent) when `dist` takes it nowhere. At a cusp node farther than
+    /// `max_step` from the probe point it stops on that node, unoffset.
+    pub fn advance(&mut self, at: &mut Cursor, dist: f32, max_step: f32, tension: f32, offset: f32, old: (Vec3, Vec3)) -> (Vec3, Vec3, bool) {
+        let (mut p, mut tan) = old;
+        let mut end = false;
+        let node = at.node.expect("advance from a node");
+        self.refresh(node);
+        let (probe, _) = self.evaluate(node, at.t, PROBE_TENSION);
+        let mut rem = self.pool[node].arc * at.t + dist;
+        loop {
+            if rem <= 0.0 {
+                break;
+            }
+            let n = at.node.expect("on a node");
+            self.refresh(n);
+            rem -= self.pool[n].arc;
+            if 0.0 < rem {
+                let Some(nx) = self.pool[n].next else {
+                    p = self.pool[n].pos;
+                    tan = self.pool[n].tangent;
+                    at.t = 0.0;
+                    end = true;
+                    break;
+                };
+                let ms2 = max_step * max_step;
+                if 0.0 < ms2 && self.pool[nx].cusp {
+                    let q = self.pool[nx].pos;
+                    let (dz, dy, dx) = (probe.z - q.z, probe.y - q.y, probe.x - q.x);
+                    if ms2 < dz * dz + dy * dy + dx * dx {
+                        at.node = Some(nx);
+                        self.refresh(nx);
+                        at.t = 0.0;
+                        return (q, self.pool[nx].tangent, end);
+                    }
+                }
+                at.node = Some(nx);
+            } else {
+                let t = rem / self.pool[n].arc + 1.0;
+                at.t = t;
+                let (q, qt) = self.evaluate(n, t, tension);
+                p = q;
+                tan = qt.expect("a node with a positive arc length has a next");
+            }
+        }
+        let out = Vec3::new((-0.0 - tan.z) * offset + p.x, offset * 0.0 + p.y, offset * tan.x + p.z);
+        (out, tan, end)
+    }
+
+    /// The trim (`FUN_0057DD30` → moved code `0x02910000`; body from x360 `FUN_822E5D28`): the nodes before the
+    /// cursor leave the route, the cursor node becomes its first and loses its prev. Nothing is re-dirtied.
+    pub fn trim_to(&mut self, i: usize) {
+        self.first = Some(i);
+        self.pool[i].prev = None;
+    }
+}
+
+/// The follower block, agent `+0x2C4..+0x363` (README §9.2; `follower_spec.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Follower {
+    /// `+0x2CC/+0x2D0`
+    pub cursor: Cursor,
+    /// `+0x2D4/+0x2D8`
+    pub ahead: Cursor,
+    /// `+0x2DC`: the steering target.
+    pub target: Vec3,
+    /// `+0x2E8`
+    pub ahead_tangent: Vec3,
+    /// `+0x2F4`: the cursor's next node's position (its own when last).
+    pub next_pos: Vec3,
+    /// `+0x300`
+    pub cursor_tangent: Vec3,
+    /// `+0x30C`
+    pub cursor_point: Vec3,
+    /// `+0x318`: the cursor point's XZ distance from the front point less the node's clearance.
+    pub lateral: f32,
+    /// `+0x31C`
+    pub distance: f32,
+    /// `+0x320`
+    pub tangent_dot: f32,
+    /// `+0x324`
+    pub target_dot: f32,
+    /// `+0x328`
+    pub reject_time: f32,
+    /// `+0x32C`: route length left before the next look-ahead cast.
+    pub cast_distance: f32,
+    /// `+0x330`
+    pub cast_timer: f32,
+    /// `+0x334`: the repair retry timer.
+    pub repair_timer: f32,
+    /// `+0x338`: the entity the last look-ahead cast hit, 0 for none.
+    pub blocked: u32,
+    /// `+0x33C`
+    pub ignore: u32,
+    /// `+0x340`
+    pub goal_entity: u32,
+    /// `+0x344`: the look-ahead base length.
+    pub base: f32,
+    /// `+0x354`: the sideways offset of the target.
+    pub offset: f32,
+    /// `+0x358`
+    pub tension: f32,
+    /// `+0x35C`
+    pub width: f32,
+    /// `+0x360`, PC bit order: [`FOLLOW_GUARD`], [`FOLLOW_FOLLOWED`], [`FOLLOW_END`], [`FOLLOW_UNGUARDED`].
+    pub flags: u8,
+}
+
+/// What the follower knows of its agent (agent `+0x280..+0x2B7`, `+0x37C`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgentBody {
+    pub pos: Vec3,
+    /// `(x, y, z, w)`
+    pub quat: [f32; 4],
+    pub box_min: Vec3,
+    pub box_max: Vec3,
+    pub velocity: Vec3,
+}
+
+impl AgentBody {
+    /// `FUN_00559870` (body from x360 `FUN_822C02A0`): the point the body's box front is at, position + the
+    /// quaternion's forward × `box_max.z`, with `2 / |q|²` (`DAT_00B92874`).
+    pub fn front(&self) -> Vec3 {
+        let [qx, qy, qz, qw] = self.quat;
+        let s = 2.0 / (qx * qx + qy * qy + qz * qz + qw * qw);
+        let (ws, zs) = (qw * s, qz * s);
+        let fz = (qz * zs + qw * ws) - 1.0;
+        let l = self.box_max.z;
+        Vec3::new(self.pos.x + (qx * zs + qy * ws) * l, self.pos.y + (qy * zs - qx * ws) * l, self.pos.z + fz * l)
+    }
+}
+
+/// The follower's look-ahead cast (`FUN_0057B580`, the world shape cast `FUN_00414DE0`, owned by
+/// ws-worldcast; spec `follower_spec.md` step 9): from `from` to `to` with the box `box_size`, filter
+/// `0x6008651E`, ignoring `ignore`; the hit entity or 0.
+pub trait LookAheadCast {
+    fn cast(&mut self, from: Vec3, to: Vec3, box_size: Vec3, ignore: u32) -> u32;
+}
+
+/// The look-ahead cast's box height (`DAT_00BEAB38` = 1.4) and the target lift (`DAT_00DFDDBC` = 1.1);
+/// the cast starts 1.0 above the front point (`DAT_00B9B664`).
+pub const CAST_HEIGHT: f32 = 1.4;
+pub const CAST_TARGET_LIFT: f32 = 1.1;
+/// The look-ahead cast's period after a hit (`DAT_00BBB99C` = 0.5); a miss adds a draw in `[0, 1)`.
+pub const CAST_PERIOD: f32 = 0.5;
+pub const BASE_ON_FOOT: f32 = 1.5;
+pub const TENSION_ON_FOOT: f32 = 0.8;
+pub const TENSION_VEHICLE: f32 = 0.5;
+
+impl Follower {
+    /// `FUN_00579D40` (native on PC; `follower_spec.md`): one follower step from the body's front point
+    /// ([`AgentBody::front`]). Projects the cursor onto the route, trims the passed nodes, evaluates the
+    /// cursor, marches the look-ahead out to the target the steer aims at, and for a human runs the look-ahead
+    /// cast when its timer or distance budget is spent. `max_step_override` is `DAT_0198D9D4` (0 in the exe).
+    /// Returns whether the cursor was placed (PC flag [`FOLLOW_FOLLOWED`]).
+    ///
+    /// On a cursor at the route's last node the exe's evaluate writes no tangent and the caller reads
+    /// uninitialised stack for `+0x300`, `+0x320` and `+0x324`; this keeps the previous `+0x300`.
+    pub fn step(&mut self, route: &mut Route, body: &AgentBody, is_human: bool, dt: f32, max_step_override: f32, rng: &mut Lcg, cast: &mut dyn LookAheadCast) -> bool {
+        let front = body.front();
+        self.repair_timer -= dt;
+        let old_t = self.cursor.t;
+        let mut dt_route = self.cursor.t;
+        let mut followed = false;
+        if route.first().is_some() {
+            let ext = body.box_max - body.box_min;
+            let mut half = ext.x;
+            if half < ext.y {
+                half = ext.y;
+            }
+            if half < ext.z {
+                half = ext.z;
+            }
+            let mut half = half * 0.5;
+            if half < MIN_RADIUS {
+                half = MIN_RADIUS;
+            }
+            let v = body.velocity;
+            let speed = ((v.x * v.x + v.y * v.y + v.z * v.z) as f64).sqrt();
+            let travel = speed * dt as f64;
+            let radius = if travel < half as f64 { half } else { travel as f32 };
+            let mut cursor = self.cursor;
+            if route.project(&mut cursor, front, self.tension, radius, rng) {
+                self.cursor = cursor;
+                dt_route = self.cursor.t - old_t;
+                if dt_route < 0.0 {
+                    dt_route += 1.0;
+                }
+                let c = self.cursor.node.expect("a placed cursor");
+                route.trim_to(c);
+                route.refresh(c);
+                let (p, t) = route.evaluate(c, self.cursor.t, self.tension);
+                if let Some(t) = t {
+                    self.cursor_tangent = t;
+                }
+                self.cursor_point = p;
+                let (dx, dz) = (p.x - front.x, p.z - front.z);
+                let dist = ((dx * dx + dz * dz) as f64).sqrt() as f32;
+                self.distance = dist;
+                let lateral = dist - route.node(c).clearance;
+                self.lateral = lateral;
+                let mut len = self.base;
+                if 0.0 < lateral {
+                    let k = len * 0.5 * len * 0.5;
+                    len = (k / (lateral * lateral + k)) * len;
+                }
+                let reach = len * REACH_SCALE;
+                let default_step = radius * MAX_STEP_SCALE;
+                let (mut accept, mut probe, mut ahead_p, mut ahead_t, mut end);
+                loop {
+                    probe = self.cursor;
+                    let ms = if max_step_override <= 0.0 { default_step } else { max_step_override };
+                    let r = route.advance(&mut probe, len, ms, self.tension, self.offset, (self.target, self.ahead_tangent));
+                    ahead_p = r.0;
+                    ahead_t = r.1;
+                    end = r.2;
+                    accept = true;
+                    let f = self.flags;
+                    if f & FOLLOW_GUARD != 0 && f & FOLLOW_FOLLOWED != 0 && f & FOLLOW_UNGUARDED == 0 {
+                        if let Some(old) = self.ahead.node {
+                            if probe.node == Some(old) {
+                                accept = !(probe.t <= self.ahead.t);
+                            } else if probe.node == route.node(old).prev {
+                                accept = false;
+                            }
+                        }
+                    }
+                    let (ex, ez) = (front.x - ahead_p.x, front.z - ahead_p.z);
+                    let d = ((ex * ex + ez * ez) as f64).sqrt() as f32;
+                    let floor = self.base * MARCH_MIN_STEP;
+                    let mut stepd = reach - d;
+                    if stepd <= floor {
+                        stepd = floor;
+                    }
+                    len = stepd + len;
+                    if !(d < reach && len < self.base * MARCH_MAX && !end) {
+                        break;
+                    }
+                }
+                if accept {
+                    self.ahead = probe;
+                    self.target = ahead_p;
+                    self.ahead_tangent = ahead_t;
+                    self.flags = (self.flags & !FOLLOW_END) | if end { FOLLOW_END } else { 0 };
+                    if 0.0 < self.reject_time {
+                        self.reject_time -= dt * REJECT_DECAY;
+                        if self.reject_time < 0.0 {
+                            self.reject_time = 0.0;
+                        }
+                    }
+                } else {
+                    self.reject_time += dt;
+                }
+                let n = route.node(c).next.unwrap_or(c);
+                self.next_pos = route.node(n).pos;
+                let (dx, dy, dz) = (self.target.x - front.x, self.target.y - front.y, self.target.z - front.z);
+                let ct = self.cursor_tangent;
+                let at = self.ahead_tangent;
+                self.tangent_dot = at.z * ct.z + at.y * ct.y + at.x * ct.x;
+                // `0x0057A256..0x0057A2CD`: the dot product runs on the x87 stack (products and sums at
+                // extended precision, y then x then z), is stored as f32, and is divided by `|d| + 1e-4` at
+                // extended precision.
+                let num = (((dy as f64 * ct.y as f64) + (dx as f64 * ct.x as f64)) + dz as f64 * ct.z as f64) as f32;
+                let len3 = ((dx * dx + dz * dz + dy * dy) as f64).sqrt();
+                self.target_dot = (num as f64 / (len3 + TARGET_DOT_EPSILON as f64)) as f32;
+                followed = true;
+            }
+        }
+        if let Some(c) = self.cursor.node {
+            let timer = self.cast_timer;
+            self.cast_timer = timer - dt;
+            let budget = self.cast_distance - route.node(c).chord * dt_route;
+            self.cast_distance = budget;
+            if is_human && (timer - dt < 0.0 || budget < 0.0) {
+                self.look_ahead_cast(front, rng, cast);
+            }
+        }
+        self.flags = (self.flags & 0xF5) | if followed { FOLLOW_FOLLOWED } else { 0 };
+        followed
+    }
+
+    /// `FUN_00579D40`'s cast branch (`0x0057A13F..`; the cast is `FUN_0057B580`): from the front point lifted
+    /// 1.0 to the target lifted [`CAST_TARGET_LIFT`], shortened to `base × 1.4` when longer than `base`, with the
+    /// box `(width, 1.4, width)`; the hit entity goes to `+0x338`, the timer restarts at [`CAST_PERIOD`] (plus a
+    /// draw on a miss) and the distance budget at `base`.
+    fn look_ahead_cast(&mut self, front: Vec3, rng: &mut Lcg, cast: &mut dyn LookAheadCast) {
+        let from = Vec3::new(front.x, front.y + 1.0, front.z);
+        let mut to = Vec3::new(self.target.x, self.target.y + CAST_TARGET_LIFT, self.target.z);
+        let (dx, dy, dz) = (to.x - from.x, to.y - from.y, to.z - from.z);
+        let d2 = dx * dx + dz * dz + dy * dy;
+        if self.base * self.base < d2 {
+            let k = (self.base / ((d2 as f64).sqrt() as f32)) * CAST_HEIGHT;
+            to = Vec3::new(dx * k + from.x, dy * k + from.y, dz * k + from.z);
+        }
+        let hit = cast.cast(from, to, Vec3::new(self.width, CAST_HEIGHT, self.width), self.ignore);
+        self.blocked = hit;
+        self.cast_timer = if hit == 0 { rng.next_unit() + CAST_PERIOD } else { CAST_PERIOD };
+        self.cast_distance = self.base;
+    }
+
+    /// `FUN_0055AC80` (body from x360 `FUN_822C1520`): the follower's per-route setup. Width from the box,
+    /// the cast ignores the vehicle (else the agent), look-ahead base 1.5 on foot (`DAT_00B9C650`) or 1.5 × the
+    /// vehicle box depth, tension 0.8 on foot (`DAT_00B9852C`) or 0.5 in a vehicle (`DAT_00BBB99C`).
+    pub fn setup(&mut self, body: &AgentBody, entity: u32, vehicle: u32) {
+        self.width = body.box_max.x - body.box_min.x;
+        self.ignore = if vehicle == 0 { entity } else { vehicle };
+        self.base = if vehicle == 0 { BASE_ON_FOOT } else { (body.box_max.z - body.box_min.z) * BASE_ON_FOOT };
+        self.tension = if vehicle == 0 { TENSION_ON_FOOT } else { TENSION_VEHICLE };
     }
 }
 
