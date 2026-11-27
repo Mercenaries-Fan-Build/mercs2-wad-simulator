@@ -76,6 +76,11 @@ fn every_retail_tiny_container_round_trips_and_follows_the_conventions() {
         if m.slots.windows(2).any(|w| w[0] >= w[1]) {
             bad("slot list not strictly ascending");
         }
+        // The registry record keeps N as a u8 (`+8`, written at `0x50F2B8`), and the stand-in's
+        // `ObjectIDScaleArray` is `c0..c199`: a list longer than 255 slots would not fit either.
+        if m.slots.is_empty() || m.slots.len() > 255 {
+            bad("slot count is not 1..=255");
+        }
         let n = m.sub_objects.len();
         if m.nodes.len() != n {
             bad("node count differs from the sub-object count");
@@ -177,4 +182,6 @@ fn every_retail_tiny_container_round_trips_and_follows_the_conventions() {
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
     assert_eq!(all.len(), 1208);
+    let longest = all.iter().map(|(_, _, c)| TinyModel::decode(c).expect("decoded above").slots.len()).max();
+    println!("tiny census: {} containers, longest slot list {longest:?}", all.len());
 }
