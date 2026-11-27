@@ -40,7 +40,8 @@
 //! treats the check as passed (the user's decision; the byte holds 1 in both captures,
 //! `20261103_new-game-first-mission-start` and `20261021_chris-jacobs-flying-winch`).
 
-use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE};
+use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM};
+use mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU;
 use super::broadphase::{AabbCache, Broadphase};
 use super::narrowphase::GroupFilter;
 use super::sse;
@@ -1545,8 +1546,8 @@ pub struct ObjectRayHit {
 pub fn object_cast(shape: &RootShape, t: &Transform, filter: &GroupFilter, from: [f32; 3], to: [f32; 3]) -> Result<Option<ObjectRayHit>, String> {
     let m = transform_matrix(t);
     let inv = matrix_rigid_inverse(&m);
-    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE)?;
-    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE)?;
+    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE_CAPTURE_CPU)?;
+    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE_CAPTURE_CPU)?;
     let input = RayInput { from: [f[0], f[1], f[2], 0.0], to: [e[0], e[1], e[2], 0.0], filter_info: OBJECT_CAST_FILTER_INFO, filter: Some(ShapeRayFilter::Group(filter)) };
     let mut out = RayOutput::new();
     if !shape.cast_ray_traced(&input, &mut out, None)? {
@@ -1596,8 +1597,8 @@ pub fn body_box_cast(shape: &RootShape, t: &Transform, from: [f32; 3], to: [f32;
         m[12 + k] += rc[k];
     }
     let inv = matrix_rigid_inverse(&m);
-    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE)?;
-    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE)?;
+    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE_CAPTURE_CPU)?;
+    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE_CAPTURE_CPU)?;
     let he = [0, 1, 2].map(|k| (aabb.max[k] - aabb.min[k]) * 0.5);
     let b = BoxShape::new([he[0], he[1], he[2], 0.0], BODY_BOX_RADIUS);
     let input = RayInput { from: [f[0], f[1], f[2], 0.0], to: [e[0], e[1], e[2], 0.0], filter_info: 0, filter: None };
