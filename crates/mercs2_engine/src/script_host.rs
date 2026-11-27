@@ -657,6 +657,11 @@ impl GameScriptHost {
         self.stream = Some(stream);
     }
 
+    /// The streaming executor [`attach_stream`](Self::attach_stream) attached, if any.
+    pub fn stream(&self) -> Option<Rc<RefCell<crate::game_world::StreamingWorld>>> {
+        self.stream.clone()
+    }
+
     /// The world's entity-key registry, for the streaming executor and the frame loop to share.
     pub fn guids(&self) -> Rc<RefCell<GuidMap>> {
         self.guids.clone()
