@@ -17,7 +17,7 @@ Two disconnected world-boot paths exist:
 
 The player runs the path **without streaming** → walk/drive past the 400 m bubble and the world is empty.
 The streaming decision core + executor already exist and are tested — but in the *other* crate, private,
-and welded to `run_game_world`'s local closure state (`prop_ents`/`block_ents`/`model_refs`/`wake_failed`/
+and welded to `run_game_world`'s local closure state (`prop_ents`/`model_refs`/`wake_failed`/
 `anim_store`/`terrain_tiles`/`scene`/`wad`).
 
 ## Target architecture
@@ -27,7 +27,7 @@ that owns the manager + all executor bookkeeping and exposes a single per-frame 
 
 ```rust
 // mercs2_engine::streaming_world  (new)
-pub struct StreamingWorld { /* wad, manager, props, terrain_tiles, prop_ents, block_ents,
+pub struct StreamingWorld { /* wad, manager, props, terrain_tiles, prop_ents,
                                model_refs, wake_failed, anim_store, lowres_draw_by_cell, ... */ }
 impl StreamingWorld {
     pub fn from_loaded(data: StreamingWorldData, scene: &mut Scene) -> Self; // base terrain/lights upload
