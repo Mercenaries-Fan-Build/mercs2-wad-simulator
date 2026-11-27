@@ -322,7 +322,6 @@ impl Shell {
         self.script.drain_dynamic_imports().map_err(|e| format!("dynamic_import drain: {e:?}"))?;
         self.script.pump_events(dt).map_err(|e| format!("event pump: {e:?}"))?;
         self.script.pump_callbacks(&shared, dt).map_err(|e| format!("callback pump: {e:?}"))?;
-        self.script.pump_widget_updates(&shared, dt).map_err(|e| format!("widget update: {e:?}"))?;
         self.script.exec("MrxGuiBase.Run()", "@shell_run").map_err(|e| format!("MrxGuiBase.Run: {e:?}"))?;
         self.flash.advance(&self.host, &self.script, dt, pointer)?;
         // `FUN_004C9740`, every frame: button 1, 20 or 6 held skips the movies (`FUN_00709740`).
