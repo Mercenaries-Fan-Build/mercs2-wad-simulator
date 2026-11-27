@@ -9,7 +9,8 @@ struct Camera {
     cam_pos: vec4<f32>,          // xyz = camera world position (for specular view vector)
     fog_color_density: vec4<f32>, // rgb = fog color, w = density
     fog_misc: vec4<f32>,          // x = fog enable 0/1, y = fog start distance, w = sun intensity
-    overlay: vec4<f32>,           // x = model alpha (1 = opaque), yzw reserved
+    overlay: vec4<f32>,           // x = model alpha (1 = opaque); yzw = the alphas of the object's
+                                  // three instance-alpha records (shared, finer rung, coarser rung)
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 
@@ -129,10 +130,12 @@ struct VSOut {
     @location(4) view_depth: f32,    // clip.w = view-space depth (LH perspective proj)
     @location(5) color: vec4<f32>,   // vertex color (albedo modulation; markers category-tint), alpha
     @location(6) wpos: vec3<f32>,    // WORLD-space fragment position (point-light attenuation)
+    @location(7) @interpolate(flat) record: u32, // which of overlay.yzw scales the output alpha
 };
 
 @vertex
 fn vs_main(
+    @builtin(instance_index) record: u32, // a model draw names its row's record by its instance
     @location(0) pos: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) uv: vec2<f32>,
@@ -165,6 +168,7 @@ fn vs_main(
 
     out.clip_pos = cam.mvp * vec4<f32>(skinned.xyz, 1.0);
     out.view_depth = out.clip_pos.w;
+    out.record = record;
     out.color = color;
     out.uv = uv;
     // World-space TBN: rotate the model-space skinned basis by the model->world upper 3x3 so the
@@ -202,6 +206,7 @@ fn vs_scrub(
 
     out.clip_pos = cam.mvp * vec4<f32>(local, 1.0);
     out.view_depth = out.clip_pos.w;
+    out.record = 0u; // ground cover's instances are tufts; it has no records
     out.color = vec4<f32>(1.0);
     out.uv = uv;
     let mw = mat3x3<f32>(cam.model[0].xyz, cam.model[1].xyz, cam.model[2].xyz);
@@ -219,6 +224,7 @@ struct BillboardOut {
     @location(2) tile_b: vec3<f32>,   // the second tile's facing
     @location(3) view_depth: f32,
     @location(4) wpos: vec3<f32>,
+    @location(5) @interpolate(flat) fade: f32, // the tree's far fade, one value per tree
 };
 
 // Which way a tile of a billboard atlas faces, for a tile `at` of the way round the tree.
@@ -256,6 +262,9 @@ fn vs_billboard(
     out.wpos = tree.xyz + across * pos.x + vec3<f32>(0.0, pos.y, 0.0);
     out.clip_pos = cam.mvp * vec4<f32>(out.wpos, 1.0);
     out.view_depth = out.clip_pos.w;
+    // `PgBillboardTreeVP_3`: o4.w = saturate((dot(c1, v0) + c1.w) · 0.004) on the tree's base point,
+    // c1 the live far plane (the billboard camera's `overlay`, `projection::billboard_far_plane`).
+    out.fade = saturate((dot(cam.overlay.xyz, tree.xyz) + cam.overlay.w) * 0.004);
     return out;
 }
 
@@ -266,14 +275,13 @@ fn tile_normal(texel: vec3<f32>, facing: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(n.x * facing.z + n.z * facing.x, n.y, n.z * facing.z - n.x * facing.x);
 }
 
-// `PgBillboardTreeFP`: the two tiles blended, lit like every other draw, gone by the far plane. The
-// retail far plane is 2,400 m (the captures' projection), and `gBillboardData.vFarPlane` · position ×
-// 0.004 starts the fade 250 m before it.
+// `PgBillboardTreeFP`: the two tiles blended, lit like every other draw, gone by the far plane: the
+// alpha is tex.a × the vertex stage's far fade (`oC0.w = tex.a × v3.w`).
 @fragment
 fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     let blend = in.tile_a.w;
     let tex = mix(textureSample(t_diffuse, s_linear, in.uvs.xy), textureSample(t_diffuse, s_linear, in.uvs.zw), blend);
-    let fade = saturate((2400.0 - in.view_depth) * 0.004);
+    let fade = in.fade;
     if (material.alpha.x >= 0.0 && !(tex.a * fade > material.alpha.x)) { discard; }
     let N = normalize(mix(
         tile_normal(textureSample(t_normal, s_linear, in.uvs.xy).rgb, in.tile_a.xyz),
@@ -310,6 +318,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // the test and the blend read.
     var fade = 1.0;
     let scrub = material.alpha.w > 1.5;
+    // The row's instance-alpha record scales materialData row 5's w (`c98.w`, `0x855BD0`–`0x855F45`),
+    // which the alpha test and the output alpha read.
+    var records = array<f32, 3>(cam.overlay.y, cam.overlay.z, cam.overlay.w);
+    let record_alpha = records[in.record];
+    let c98w = material.data[5].w * record_alpha;
     if (scrub) { fade = saturate((material.ground[0].x - in.view_depth) * material.ground[0].y); }
 
     // Terrain ground, `PgTerrainMeshVP*D` + `PgTerrainMeshFP*D`. The vertex COLOR is the layers' weights,
@@ -345,7 +358,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         // Alpha-tested cutout, only for a material whose flags carry the alpha-test bit (foliage,
         // railings, fences, window/arch openings): a pixel survives when diffuse.a × c98.w exceeds the
         // reference. Every other material ignores its diffuse alpha here.
-        if (material.alpha.x >= 0.0 && !(tex.a * material.data[5].w * fade > material.alpha.x)) { discard; }
+        if (material.alpha.x >= 0.0 && !(tex.a * c98w * fade > material.alpha.x)) { discard; }
         diffuse_a = tex.a;
         albedo = tex.rgb * in.color.rgb;
 
@@ -499,10 +512,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         rgb = mix(rgb, cam.fog_color_density.rgb, f);
     }
     // A blended material's output alpha, as its retail pixel shader writes oC0.w (`OutputAlpha`).
-    var alpha = 1.0;
+    // An opaque material's pixel shader output alpha is not modelled: 1, scaled by the record.
+    var alpha = record_alpha;
     if (material.alpha.y >= 0.0) {
         let code = u32(material.alpha.y + 0.5);
-        alpha = material.data[5].w;
+        alpha = c98w;
         if (code >= 1u) { alpha = alpha * diffuse_a; }
         if (code == 2u || code == 4u) { alpha = alpha * in.color.a * fade; }
         if (code >= 3u) {
