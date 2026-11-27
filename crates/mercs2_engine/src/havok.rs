@@ -1517,9 +1517,10 @@ mod tests {
         assert!(r.world.entities.bodies.get(a).is_none() && r.game.links.get(a).is_none());
         r.game.flush(&mut r.world);
         assert_eq!((r.world.entities.bodies[c].uid, r.world.entities.bodies[b].uid), (0, 1));
-        assert!(r.world.broadphase().contains(b) && r.game.links.get(b).is_some_and(|l| l.physics_on));
+        let bh = mercs2_physics::hkp::broadphase::BroadphaseHandle::Entity(b);
+        assert!(r.world.broadphase().contains(bh) && r.game.links.get(b).is_some_and(|l| l.physics_on));
         r.game.remove_unit(&mut r.world, 2).unwrap();
-        assert!(!r.world.broadphase().contains(b) && r.world.entities.bodies.get(b).is_none());
+        assert!(!r.world.broadphase().contains(bh) && r.world.entities.bodies.get(b).is_none());
         assert_eq!(r.world.inactive_islands(), [r.island_of(c)]);
         assert!(r.game.remove_unit(&mut r.world, 2).unwrap_err().contains("0x2"));
         assert!(r.game.insert_unit(&mut r.world, 3, vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN).unwrap_err().contains("twice"));
@@ -2902,7 +2903,7 @@ mod retail {
         let (e, body, action) = r.boat(boat, captured_at());
         assert_eq!(r.game.queued().last(), Some(&body));
         r.frame(&mut water);
-        let present = |r: &Rig| (r.world.entities.bodies[body].in_world(), r.world.broadphase().contains(body), r.world.action(action).in_world(), r.game.links.get(body).is_some_and(|l| l.physics_on));
+        let present = |r: &Rig| (r.world.entities.bodies[body].in_world(), r.world.broadphase().contains(mercs2_physics::hkp::broadphase::BroadphaseHandle::Entity(body)), r.world.action(action).in_world(), r.game.links.get(body).is_some_and(|l| l.physics_on));
         assert_eq!(present(&r), (true, true, true, true));
         assert_eq!(r.world.entities.bodies[body].uid, 1, "the cell's body took uid 0");
         assert_eq!(r.world.active_islands(), [r.island_of(body)]);
