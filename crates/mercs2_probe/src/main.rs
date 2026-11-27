@@ -148,6 +148,7 @@ fn usage() -> ! {
          \x20 stockpile-restore <profile> --expect restored|dropped   (run --wad's wifpmcinterior on the save's HQ stockpile mark: BUG-015)\n\
          \x20 anim-table <name|0xH> [--handle 0xH] [--list <column>]   (an animationtable's rows verbatim)\n\
          \x20 audio-census <boot-trace.ndjson> <out.tsv> [--bank <name>:<soundbank|wavebank>]... [--at x,y,z] [--listener x,y,z]   (start every cue of the banks a boot asked for, render to memory, tally what is heard)\n\
+         \x20 audio-census --wavebanks <wad>... [--audios-dir <dir>] [--language <name>] [--audio-manifest <json>]   (every wavebank table of each WAD through the simulator's wavebank consumer; exits 1 on a refused table or a stream finding)\n\
          \x20 clip-names <review.tsv>       (name AnimationLookup clips from their rows; a review file, merges nothing)\n\
          \x20 lua-globals [--exe <unpacked exe>] <out.tsv>  (capitalised globals the level's scripts read that nothing defines)\n\
          \x20 facefx <name|0xH> | --all     (a FaceFX actor / anim set by name; --all reads every one and prints the census)\n\
