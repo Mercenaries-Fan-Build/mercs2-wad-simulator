@@ -9,10 +9,11 @@
 //!   `Sound.LoadBankWithCallback`/`UnloadBankWithCallback` — both to `FUN_006026c0`, and the Lua
 //!   loader (`MrxSoundBanks`) throttles to **64 in-flight** requests.
 //!
-//! Bank *file* I/O goes through the WAD streaming manager on PC (`FUN_00872f80` etc.), which this
-//! crate does not own; here the state machine is faithful (request → loading → loaded/unloaded, with
-//! a completion callback) and [`BankManager::complete_load`]/[`complete_unload`] stand in for the
-//! async completion the streaming system will drive.
+//! Bank *file* I/O goes through the WAD streaming manager on PC (`FUN_00872f80` etc.); the host reads
+//! the requested tables from its mounted WAD stack ([`crate::AudioEngine::serve_bank_requests`]) and
+//! completes them with [`BankManager::complete_load`]/[`complete_unload`]. A request no archive answers
+//! stays loading until [`LOAD_TIMEOUT`] seconds pass, then is released with its callback
+//! (`FUN_00601FB0` → `FUN_00602430`).
 
 use std::collections::HashMap;
 
@@ -21,6 +22,10 @@ pub const BANK_SLOTS: usize = 0x41; // 65
 
 /// Max in-flight bank requests (`MrxSoundBanks.MAX_SUBMITTED`, luacd §2).
 pub const MAX_SUBMITTED: usize = 64;
+
+/// Seconds a slot may stay loading (`f32 [0xB9B980]` = 20.0): `FUN_00601FB0` adds the update's `dt` to
+/// every loading slot's timer (`+0x1C`) and, once 20.0 ≤ it, `FUN_00602430` releases the slot.
+pub const LOAD_TIMEOUT: f32 = 20.0;
 
 /// Bank kind — distinct m2 asset types (audio_code_map.md §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -31,18 +36,20 @@ pub enum BankKind {
     Wave,
     /// A temp bank (`Sound.LoadTempBank`).
     Temp,
-    /// An ambience bank (`Sound.RequestAmbienceBank`, lib ≥ 12).
+    /// An ambience bank (`Sound.RequestAmbienceBank`, `FUN_005E2FB0`): a wavebank, requested into the
+    /// bank manager's ambience slot (X360 `0x82342D88`).
     Ambience,
 }
 
 impl BankKind {
-    /// The m2 asset-type hash for this kind.
+    /// The m2 asset-type hash of the table this kind's request is answered with (the soundbank's
+    /// sounddb of the same name comes with it, §11.2).
     pub fn type_hash(&self) -> u32 {
         match self {
             BankKind::Sound => 0x9F8B_CA10,
             BankKind::Wave => 0xF753_F6D0,
             BankKind::Temp => 0x9F8B_CA10,
-            BankKind::Ambience => 0x9F8B_CA10,
+            BankKind::Ambience => 0xF753_F6D0,
         }
     }
 }
@@ -70,6 +77,8 @@ pub struct BankSlot {
     pub kind: BankKind,
     pub state: LoadState,
     pub callback: Option<CallbackId>,
+    /// Seconds loading (`+0x1C`, [`LOAD_TIMEOUT`]).
+    pub timer: f32,
 }
 
 /// The bank manager: the 65-slot load state machine + an outstanding-request counter. A slot is a
@@ -99,12 +108,17 @@ impl BankManager {
         if self.submitted >= MAX_SUBMITTED {
             return false; // throttled — the Lua loader will retry next frame
         }
-        // Re-loading an already-resident bank is a no-op success.
-        if matches!(
-            self.slots.get(&key).map(|s| s.state),
-            Some(LoadState::Loaded) | Some(LoadState::Loading)
-        ) {
-            return true;
+        // Loading a bank that is loaded only registers the callback, which fires on the next update
+        // with no second request (code map §11.2, emulating `0x006026C0`).
+        match self.slots.get(&key).map(|s| s.state) {
+            Some(LoadState::Loaded) => {
+                if let Some(cb) = callback {
+                    self.fired.push(cb);
+                }
+                return true;
+            }
+            Some(LoadState::Loading) => return true,
+            _ => {}
         }
         self.submitted += 1;
         self.slots.insert(
@@ -114,18 +128,48 @@ impl BankManager {
                 kind,
                 state: LoadState::Requested,
                 callback,
+                timer: 0.0,
             },
         );
         true
     }
 
-    /// Advance `Requested` → `Loading` for submitted banks (`UpdateLoads` submit pass).
-    pub fn tick(&mut self) {
-        for s in self.slots.values_mut() {
-            if s.state == LoadState::Requested {
-                s.state = LoadState::Loading;
+    /// The `UpdateLoads` pass (`FUN_00601DD0`) over `dt` seconds: submitted requests start loading,
+    /// and every loading slot's timer runs (`FUN_00601FB0`); a slot whose timer reaches
+    /// [`LOAD_TIMEOUT`] is released and its callback fires with no failure flag (`FUN_00602430`).
+    /// Returns the released requests, for the host to report.
+    pub fn tick(&mut self, dt: f32) -> Vec<(String, BankKind)> {
+        let mut released = Vec::new();
+        for (key, s) in self.slots.iter_mut() {
+            match s.state {
+                LoadState::Requested => s.state = LoadState::Loading,
+                LoadState::Loading => {
+                    s.timer += dt;
+                    if LOAD_TIMEOUT <= s.timer {
+                        released.push(key.clone());
+                    }
+                }
+                LoadState::Loaded | LoadState::Unloading => {}
             }
         }
+        released.sort();
+        for key in &released {
+            if let Some(s) = self.slots.remove(key) {
+                self.submitted = self.submitted.saturating_sub(1);
+                if let Some(cb) = s.callback {
+                    self.fired.push(cb);
+                }
+            }
+        }
+        released
+    }
+
+    /// The banks whose unload was asked for, by name and kind, in name order.
+    pub fn unloading(&self) -> Vec<(String, BankKind)> {
+        let mut out: Vec<(String, BankKind)> =
+            self.slots.iter().filter(|(_, s)| s.state == LoadState::Unloading).map(|(key, _)| key.clone()).collect();
+        out.sort();
+        out
     }
 
     /// The banks asked for whose data has not come in, by name and kind, in name order.
@@ -198,5 +242,40 @@ impl BankManager {
     /// Drain the callbacks that fired since the last drain (the VM invokes their Lua closures).
     pub fn drain_callbacks(&mut self) -> Vec<CallbackId> {
         std::mem::take(&mut self.fired)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request nothing answers stays loading until its timer reaches 20.0 s, then the slot is
+    /// released and the callback fires (`FUN_00601FB0`, `FUN_00602430`).
+    #[test]
+    fn an_unanswered_request_is_released_after_twenty_seconds() {
+        let mut m = BankManager::new();
+        assert!(m.load("no_such_bank", BankKind::Sound, Some(7)));
+        assert!(m.tick(0.0).is_empty(), "submitted: now loading");
+        for _ in 0..159 {
+            assert!(m.tick(0.125).is_empty());
+        }
+        assert!(m.drain_callbacks().is_empty());
+        let released = m.tick(0.125);
+        assert_eq!(released, vec![("no_such_bank".to_string(), BankKind::Sound)]);
+        assert_eq!(m.drain_callbacks(), vec![7]);
+        assert_eq!(m.slot_count(), 0);
+        assert_eq!(m.outstanding(), 0);
+    }
+
+    /// Loading a bank that is loaded asks for nothing and fires the new callback on the next drain.
+    #[test]
+    fn loading_a_loaded_bank_fires_its_callback_without_a_request() {
+        let mut m = BankManager::new();
+        m.load("ui_hud", BankKind::Wave, Some(1));
+        m.complete_load("ui_hud", BankKind::Wave);
+        assert_eq!(m.drain_callbacks(), vec![1]);
+        assert!(m.load("ui_hud", BankKind::Wave, Some(2)));
+        assert!(m.pending().is_empty());
+        assert_eq!(m.drain_callbacks(), vec![2]);
     }
 }
