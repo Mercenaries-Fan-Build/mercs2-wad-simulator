@@ -30,13 +30,102 @@ pub enum WidgetKind {
 }
 
 /// `Image` widget data.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ImageData {
     pub texture: String,
+    /// `+0x150`, in radians (`SetImageRotation` `0x005B7210` multiplies degrees by `[0x00BEAB18]`).
     pub rotation: f32,
-    /// `(u0, v0, u1, v1)` texture coordinates.
+    /// `+0x140..+0x14C`, `(u0, v0, u1, v1)`; (0, 0, 1, 1) from the ctor.
     pub tex_coords: [f32; 4],
     pub tiling: bool,
+    /// `+0x180..+0x18C`: the texture-coordinate delta an interpolation still has to apply.
+    pub uv_left: [f32; 4],
+    /// `+0x160..+0x16C`: the texture coordinates' velocity per second.
+    pub uv_velocity: [f32; 4],
+    /// `+0x190`: the rotation an interpolation still has to apply, in radians.
+    pub rotation_left: f32,
+    /// `+0x170`: the rotation's velocity per second.
+    pub rotation_velocity: f32,
+}
+
+impl Default for ImageData {
+    fn default() -> Self {
+        ImageData {
+            texture: String::new(),
+            rotation: 0.0,
+            tex_coords: [0.0, 0.0, 1.0, 1.0],
+            tiling: false,
+            uv_left: [0.0; 4],
+            uv_velocity: [0.0; 4],
+            rotation_left: 0.0,
+            rotation_velocity: 0.0,
+        }
+    }
+}
+
+/// `[0x00DF6A8C]`: a full turn in radians.
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// `[0x00B98748]`: a rotation direction this small or smaller means no rotation interpolation.
+const DIRECTION_EPS: f32 = f32::from_bits(0x3D4C_CCCD);
+
+impl ImageData {
+    /// The Image class's part of `InterpolateWidget` (`0x0061D440`): the texture coordinates move to `uv`
+    /// and the rotation to `rotation` (radians) the way `direction` says (positive: increasing angle,
+    /// negative: decreasing; magnitude at most [`DIRECTION_EPS`]: not at all), over `duration`.
+    pub fn interpolate(&mut self, duration: f32, uv: [f32; 4], rotation: f32, direction: f32) {
+        self.uv_left = std::array::from_fn(|i| uv[i] - self.tex_coords[i]);
+        let inv = 1.0 / duration;
+        self.uv_velocity = self.uv_left.map(|d| d * inv);
+        if direction.abs() <= DIRECTION_EPS {
+            self.rotation_left = 0.0;
+            self.rotation_velocity = 0.0;
+            return;
+        }
+        while self.rotation <= 0.0 {
+            self.rotation += TWO_PI;
+        }
+        let mut target = rotation;
+        while target <= 0.0 {
+            target += TWO_PI;
+        }
+        let direction = if direction >= 0.0 { 1.0 } else { -1.0 };
+        let mut delta = target - self.rotation;
+        if direction >= 0.0 || delta <= 0.0 {
+            if !(direction <= 0.0 || 0.0 <= delta) {
+                delta += TWO_PI;
+            }
+        } else {
+            delta -= TWO_PI;
+        }
+        self.rotation_left = delta;
+        self.rotation_velocity = delta * inv;
+    }
+
+    /// The Image class's step (`0x0061D850`, after the base step): while running the coordinates and
+    /// rotation move by velocity × `dt`; on the last step the remaining delta lands, each coordinate is
+    /// clamped to 0..1, and the deltas and velocities are cleared.
+    fn step(&mut self, dt: f32, ended: bool) {
+        if ended {
+            for i in 0..4 {
+                let v = self.tex_coords[i] + self.uv_left[i];
+                self.tex_coords[i] = if v >= 0.0 { if 1.0 < v { 1.0 } else { v } } else { 0.0 };
+            }
+            self.rotation += self.rotation_left;
+            self.uv_left = [0.0; 4];
+            self.uv_velocity = [0.0; 4];
+            self.rotation_velocity = 0.0;
+            self.rotation_left = 0.0;
+            return;
+        }
+        for i in 0..4 {
+            self.tex_coords[i] += self.uv_velocity[i] * dt;
+        }
+        self.rotation += self.rotation_velocity * dt;
+        for i in 0..4 {
+            self.uv_left[i] -= self.uv_velocity[i] * dt;
+        }
+        self.rotation_left -= self.rotation_velocity * dt;
+    }
 }
 
 /// `Text` widget data.
@@ -64,6 +153,8 @@ pub struct SpriteData {
     pub frame_size: [f32; 2],
     pub frame: u32,
     pub animating: bool,
+    /// `+0x150`, in radians: `SetImageRotation` takes a sprite too (`0x005B7210`).
+    pub rotation: f32,
 }
 
 /// `Movie` widget data.
@@ -121,7 +212,7 @@ pub enum Fullscreen {
 }
 
 /// The widget a request names to mean the shell's movie, for an engine call that addresses it by role.
-pub const SHELL_MOVIE: u64 = 0;
+pub const SHELL_MOVIE: u64 = u64::MAX;
 
 /// What a script asked of a movie. Queued in call order; the player that serves them lives in the
 /// engine, so this crate stays free of it.
@@ -169,27 +260,50 @@ pub struct MinimapData {
 /// {self}, …)` and **continuing the chain from the completion callback**. If the callback never fires,
 /// the queue stalls at its first entry and everything downstream of it — the cinematic fade-in that
 /// starts the intro movie, and so the release of `STATE_WAITFORGAME` — never happens.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WidgetAnim {
-    /// Total duration in seconds, as the script requested it.
-    pub duration: f32,
-    /// Seconds still to run. Reaching `<= 0` snaps to the target and queues the callback.
+    /// `+0x84`: seconds still to run.
     pub remaining: f32,
-    /// Rect at the moment the animation was issued.
-    pub from_location: [f32; 4],
-    /// Rect to reach.
-    pub to_location: [f32; 4],
-    /// Colour at issue time, and the target.
-    pub from_color: [f32; 4],
-    pub to_color: [f32; 4],
-    /// Completion callback, as an **opaque id** — retail stores a Lua ref, and so do we, which keeps
-    /// this crate free of a Lua dependency. See [`WidgetTree::take_anim_completions`].
-    pub on_complete: Option<u32>,
+    /// `+0x90..+0x9C`: the rect's velocity per second (`delta · (1 / duration)`, `0x006277B0`).
+    pub rect_velocity: [f32; 4],
+    /// `+0xA0..+0xAC`: the colour's velocity per second.
+    pub color_velocity: [f32; 4],
+    /// `+0xB0..+0xBC`: the rect delta still to apply.
+    pub rect_left: [f32; 4],
+    /// `+0xC0..+0xCC`: the colour delta still to apply.
+    pub color_left: [f32; 4],
+    /// `+0xD0`: the two-point form: only the top-left corner's delta is applied, the far corner moves with
+    /// it, so the size is kept.
+    pub keep_size: bool,
 }
 
-/// The sentinel the game passes for "leave this channel alone" in `InterpolateWidget`'s colour
-/// arguments (`mrxguibase.lua:715` defaults each of R/G/B/Translucency to `-4096`).
-pub const COLOR_UNCHANGED: f32 = -4096.0;
+/// What one widget tick asks the script layer to run, in the exe's order (`0x00627170`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WidgetCall {
+    /// The interpolation finished this tick: call its completion callback (the retained id).
+    Complete(u32),
+    /// The widget's update callback, with the clock `dt` the tick ran on.
+    Update(u32, f32),
+}
+
+/// A running update pass over the manager's update list (`0x006190B0`, the first loop).
+struct UpdatePass {
+    /// Index of the next list entry.
+    next: usize,
+    /// The caller's frame `dt` and the simulation `dt` `[0x01175A90]`.
+    frame_dt: f32,
+    sim_dt: f32,
+    paused: bool,
+}
+
+/// Which widgets a `WidgetTree::update_pass_next` call visits and with what clock (`0x006190B0`): paused,
+/// only widgets that ignore pause tick, on the frame `dt`; otherwise those widgets tick on the frame `dt`
+/// and the rest on the simulation `dt`.
+pub struct Clock {
+    pub frame_dt: f32,
+    pub sim_dt: f32,
+    pub paused: bool,
+}
 
 /// A single widget node.
 #[derive(Clone, Debug)]
@@ -204,15 +318,18 @@ pub struct Widget {
     /// core `0x00627DA0` when a trigger runs (see [`WidgetTree::set_rect`]) or by
     /// `SetWidgetCorrectedLocation` (`0x005B53C0` → vtable `+0x24`). Nothing recomputes it on read.
     pub corrected_location: [f32; 4],
-    /// RGBA in the caller's domain (the game passes D3DCOLOR-style `0..255`); default white/opaque.
+    /// RGBA `+0x50..+0x5C` as floats `0..1` (the binders scale by 1/255 on the way in and 255 on the way
+    /// out, `0x005B5560`); white/opaque from the ctor (`0x00626ED0`).
     pub color: [f32; 4],
     pub visible: bool,
     pub sleep: bool,
     pub ignores_pause: bool,
     pub highlightable: bool,
-    /// `SetWidgetAnchoring(uId, h, v)`: each −1 left/top, 0 centre, 1 right/bottom
-    /// (`Widget:SetAnchoring`, `mrxguibase.lua:792`); a new widget is left/top (ctor `0x00626DA0`).
-    pub anchoring: [i32; 2],
+    /// `+0x6C`, the horizontal anchor: 0 left, 1 right, 2 centre (`SetWidgetAnchoring` `0x005B5E70`
+    /// buckets its number: below −0.5 → 0, above 0.5 → 1, otherwise 2); 0 from the ctor (`0x00626DA0`).
+    pub h_anchor: u32,
+    /// `+0x70`, the vertical anchor: 3 top, 4 bottom, 2 centre; 3 from the ctor.
+    pub v_anchor: u32,
     pub viewport: i32,
     pub fullscreen: Fullscreen,
     /// `SetWidgetUseResolutionCorrection` (`+0x60`), on for a new widget: an anchored edge sits where
@@ -225,40 +342,69 @@ pub struct Widget {
     pub relative_to_parent: bool,
     /// Children in the order they were added (the parent's `+0xF0` list appends).
     pub children: Vec<u64>,
-    /// Draw order (higher = front); `PushWidgetToFront/Back` restamp it.
-    pub z: i32,
+    /// `+0x14`: the cursor hover test's result (`0x006270A0`).
+    pub hovered: bool,
+    /// `+0x63`: on the manager's draw list (vtable `+0x60` writes it, `+0x64` reads it).
+    pub active: bool,
+    /// `+0x64`: deactivation queued, taken at the next manager tick.
+    pub deactivating: bool,
+    /// `+0x65`: activation queued on the manager's pending list, taken at the next manager tick.
+    pub activating: bool,
+    /// `+0xD1`: `SetWidgetUseNewRescale`.
+    pub use_new_rescale: bool,
+    /// `+0xE0`: the widget is skipped by the update, draw and hover passes.
+    pub no_update: bool,
+    /// `+0xE4`: update references (an interpolation, an update callback, an animation); the widget is on
+    /// the update list while it is non-zero, active, awake and not skipped (`0x00627BB0`, `0x00627CD0`).
+    pub update_refs: i32,
+    /// `+0xE8`: the widget is linked on the manager's update list.
+    pub on_update_list: bool,
     pub image: Option<ImageData>,
     pub text: Option<TextData>,
     pub sprite: Option<SpriteData>,
     pub movie: Option<MovieData>,
     pub flash: Option<FlashData>,
     pub minimap: Option<MinimapData>,
-    /// The in-flight `InterpolateWidget` animation, if any. See [`WidgetAnim`].
+    /// The in-flight `InterpolateWidget` animation (`+0x80` set), if any. See [`WidgetAnim`].
     pub anim: Option<WidgetAnim>,
+    /// `+0xD8/+0xDC`: the completion callback of the last `InterpolateWidget`, as an opaque id; it is
+    /// called in the tick in which the animation ends and cleared before the call.
+    pub complete_callback: Option<u32>,
     /// `SetWidgetUpdateCallback`'s retained callback, as an opaque id; `nil` clears it (`0x005B6460`).
     pub update_callback: Option<u32>,
 }
 
 impl Widget {
-    fn new(kind: WidgetKind, z: i32) -> Self {
+    fn new(kind: WidgetKind) -> Self {
         Widget {
             kind,
             // The Flash ctor (`0x0061B0A0`) places itself at (0, 0, 100, 100); every other kind at 0.
             location: if matches!(kind, WidgetKind::Flash) { [0.0, 0.0, 100.0, 100.0] } else { [0.0; 4] },
             corrected_location: [0.0; 4],
-            color: [255.0, 255.0, 255.0, 255.0],
+            color: [1.0; 4],
             visible: true,
             sleep: false,
-            ignores_pause: false,
+            // The Flash ctor sets `+0x62` (`0x0061B26B`).
+            ignores_pause: matches!(kind, WidgetKind::Flash),
             highlightable: false,
-            anchoring: [-1, -1],
+            h_anchor: 0,
+            v_anchor: 3,
             viewport: 0,
             fullscreen: Fullscreen::Off,
             use_resolution_correction: true,
             parent: None,
             relative_to_parent: false,
             children: Vec::new(),
-            z,
+            hovered: false,
+            active: false,
+            deactivating: false,
+            activating: false,
+            use_new_rescale: false,
+            no_update: false,
+            // Every Flash widget and the minimap in the new-game capture holds one update reference
+            // (G1: 6 of 6 and 1 of 1); the ctors' increments are INFERRED from that.
+            update_refs: i32::from(matches!(kind, WidgetKind::Flash | WidgetKind::Minimap)),
+            on_update_list: false,
             image: matches!(kind, WidgetKind::Image).then(ImageData::default),
             text: matches!(kind, WidgetKind::Text).then(TextData::default),
             sprite: matches!(kind, WidgetKind::Sprite).then(SpriteData::default),
@@ -266,6 +412,7 @@ impl Widget {
             flash: matches!(kind, WidgetKind::Flash).then(FlashData::default),
             minimap: matches!(kind, WidgetKind::Minimap).then(MinimapData::default),
             anim: None,
+            complete_callback: None,
             update_callback: None,
         }
     }
@@ -402,17 +549,7 @@ fn retail_modes(w: &Widget) -> (u32, u32, u32) {
         Fullscreen::Letterbox => 2,
         Fullscreen::PanAndScan => 3,
     };
-    let h = match w.anchoring[0] {
-        -1 => 0,
-        1 => 1,
-        _ => 2,
-    };
-    let v = match w.anchoring[1] {
-        -1 => 3,
-        1 => 4,
-        _ => 2,
-    };
-    (mode, h, v)
+    (mode, w.h_anchor, w.v_anchor)
 }
 
 /// One viewport slot of the render-view object `[0x00DFC2F8]` (`view + i·0xE80`): the rect
@@ -491,22 +628,99 @@ impl std::fmt::Display for WidgetError {
 
 impl std::error::Error for WidgetError {}
 
+/// The manager's slot array (`[mgr+0x44]`, capacity `[mgr+0x4C]`, append index `[mgr+0x48]`): a widget id
+/// is the index of its slot. A new widget takes the first free slot (`0x005B4E80`); when none is free the
+/// array grows by `0x80` slots and the new widget takes the first of them (the x360 twin of the grow
+/// path, `FUN_82381488`: capacity `+= 0x80`, append index = the old capacity). Slots are reused.
+struct Slots {
+    cells: Vec<Option<Widget>>,
+    append: usize,
+}
+
+/// The ctor's capacity (`0x00618C63`).
+const INITIAL_SLOTS: usize = 0x80;
+
+impl Default for Slots {
+    fn default() -> Self {
+        Slots { cells: (0..INITIAL_SLOTS).map(|_| None).collect(), append: 0 }
+    }
+}
+
+impl Slots {
+    fn alloc(&mut self, widget: Widget) -> u64 {
+        let id = match self.cells.iter().position(Option::is_none) {
+            Some(i) => i,
+            None => {
+                let old = self.cells.len();
+                self.cells.extend((0..INITIAL_SLOTS).map(|_| None));
+                self.append = old;
+                self.append
+            }
+        };
+        self.cells[id] = Some(widget);
+        id as u64
+    }
+
+    fn get(&self, id: &u64) -> Option<&Widget> {
+        self.cells.get(usize::try_from(*id).ok()?)?.as_ref()
+    }
+
+    fn get_mut(&mut self, id: &u64) -> Option<&mut Widget> {
+        self.cells.get_mut(usize::try_from(*id).ok()?)?.as_mut()
+    }
+
+    fn remove(&mut self, id: &u64) -> Option<Widget> {
+        self.cells.get_mut(usize::try_from(*id).ok()?)?.take()
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Widget> {
+        self.cells.iter_mut().flatten()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, &Widget)> {
+        self.cells.iter().enumerate().filter_map(|(i, w)| Some((i as u64, w.as_ref()?)))
+    }
+
+    fn len(&self) -> usize {
+        self.cells.iter().flatten().count()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn contains_key(&self, id: &u64) -> bool {
+        self.get(id).is_some()
+    }
+}
+
 /// The HUD widget registry — the retained-mode scene graph the `Hud.*` surface drives and the renderer
-/// walks. Handles are stable, non-zero, unique.
+/// walks. A handle is the widget's slot index in the manager's array, as in the exe: slots are reused, so
+/// the handle of a deleted widget can name a later one.
 #[derive(Default)]
 pub struct WidgetTree {
-    /// Ordered by handle, i.e. creation order. The movie and animation ticks walk this map to queue
-    /// completion callbacks, so a hash map here dispatched them in a different order every run.
-    widgets: BTreeMap<u64, Widget>,
-    next: u64,
-    z_top: i32,
+    /// The manager's slot array; walked in slot order.
+    widgets: Slots,
+    /// The manager's draw list `[mgr+0x00]`, in activation order (`0x006190B0` appends at the tail,
+    /// `PushWidgetToFront/Back` relink).
+    active: Vec<u64>,
+    /// The pending-activation queue `[mgr+0x10]`.
+    pending: Vec<u64>,
+    /// The update list `[mgr+0x20]`, in the order widgets joined it.
+    update_list: Vec<u64>,
+    /// The staging list `[mgr+0x30]` that takes joiners while an update pass runs (`[mgr+0x40]`).
+    update_staging: Vec<u64>,
+    /// `[mgr+0x40]`: an update pass is running.
+    in_update_pass: bool,
+    /// `[mgr+0x41]`: a deactivation was requested; the next tick scans the draw list for it.
+    deactivation_requested: bool,
+    /// The running update pass, if any.
+    pass: Option<UpdatePass>,
     /// Monotonic id source for retained callbacks. Never reused, so a stale id from a deleted widget
     /// can never be mistaken for a live registration.
     next_callback: u32,
     /// Movie end-callback ids whose movie has finished, awaiting dispatch by the script layer.
     pending_movie_ends: Vec<u32>,
-    /// Animation completion ids awaiting dispatch by the script layer.
-    pending_anim_completions: Vec<u32>,
     /// What scripts asked of Flash widgets, in call order, for the engine's player.
     flash_requests: Vec<(u64, FlashRequest)>,
     /// Flash callbacks to run, with the FSCommand's argument when there is one.
@@ -525,7 +739,7 @@ pub struct WidgetTree {
 
 impl WidgetTree {
     pub fn new() -> Self {
-        WidgetTree { widgets: BTreeMap::new(), next: 1, z_top: 0, ..Default::default() }
+        WidgetTree::default()
     }
 
     /// Queue a script's request of a Flash widget for the engine's player.
@@ -573,7 +787,7 @@ impl WidgetTree {
 
     /// The movie widgets, by handle.
     pub fn movies(&self) -> impl Iterator<Item = (u64, &MovieData)> {
-        self.widgets.iter().filter_map(|(id, w)| Some((*id, w.movie.as_ref()?)))
+        self.widgets.iter().filter_map(|(id, w)| Some((id, w.movie.as_ref()?)))
     }
 
     /// `Gui.DoSigninCheck`: the player pressed start.
@@ -740,19 +954,19 @@ impl WidgetTree {
         Ok(())
     }
 
-    /// `SetWidgetAnchoring` (`0x005B5E70`) after it has bucketed its numbers: an axis that was given is
-    /// stored and, when either was, both are stored and the rescale core runs (`0x005B5FBE`). Values as
-    /// [`Widget::anchoring`] holds them (−1 left/top, 0 centre, 1 right/bottom).
-    pub fn set_anchoring(&mut self, handle: u64, h: Option<i32>, v: Option<i32>) -> Result<(), WidgetError> {
+    /// `SetWidgetAnchoring` (`0x005B5E70`) after it has bucketed its numbers: when either axis was given,
+    /// both are stored (an absent axis keeps its value) and the rescale core runs (`0x005B5FBE`). Values
+    /// in the exe's encodings, [`Widget::h_anchor`] and [`Widget::v_anchor`].
+    pub fn set_anchoring(&mut self, handle: u64, h: Option<u32>, v: Option<u32>) -> Result<(), WidgetError> {
         let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
         if h.is_none() && v.is_none() {
             return Ok(());
         }
         if let Some(h) = h {
-            w.anchoring[0] = h;
+            w.h_anchor = h;
         }
         if let Some(v) = v {
-            w.anchoring[1] = v;
+            w.v_anchor = v;
         }
         self.rescale_widget(handle)
     }
@@ -782,11 +996,6 @@ impl WidgetTree {
     /// walks the manager's flat list and tests each widget's own flag (`0x0061982A`).
     pub fn shown(&self, handle: u64) -> bool {
         self.widgets.get(&handle).is_some_and(|w| w.visible)
-    }
-
-    /// The update callbacks of every widget that is awake, in creation order.
-    pub fn update_callbacks(&self) -> Vec<u32> {
-        self.widgets.values().filter(|w| !w.sleep).filter_map(|w| w.update_callback).collect()
     }
 
     /// Mint an opaque callback id for the script layer to associate with a retained Lua function.
@@ -846,89 +1055,280 @@ impl WidgetTree {
         std::mem::take(&mut self.pending_movie_ends)
     }
 
-    /// `Hud.InterpolateWidget(uId, nTime, x1, y1, x2, y2, r, g, b, a, fComplete, tData, …)` — start an
-    /// animation toward a rect and/or colour, with `on_complete` fired when it finishes.
-    ///
-    /// A colour channel of [`COLOR_UNCHANGED`] (`-4096`) holds its current value, which is the default
-    /// `MrxGuiBase` passes for every channel it does not mean to touch. A `None` rect coordinate
-    /// likewise holds — `_HandleAnimationComplete` passes `nil` for `x2`/`y2` when the animation point
-    /// maintains the widget's dimensions.
-    ///
-    /// A zero (or negative) duration completes on the **next tick** rather than instantly: completing
-    /// inside the setter would re-enter Lua from a binding, and the animation queue in `mrxguibase.lua`
-    /// is explicitly written against a deferred completion.
+    /// `Hud.InterpolateWidget` setup, `0x006277B0` (the binder `0x005B60F0` reads the arguments):
+    /// `target` is the rect to reach (`x2`/`y2` zero in the two-point form, where `keep_size` is set and
+    /// only the top-left delta is applied), `color` the colour to reach in `0..1` (a negative channel is
+    /// left alone: zero velocity and zero delta). The velocities are `delta · (1 / duration)`; a
+    /// duration of zero gives an infinite velocity and the whole delta lands on the first step. A first
+    /// interpolation takes an update reference (`+0xE4`, the exe's `0x024B8610`: INFERRED to be the
+    /// counterpart of the decrement `0x00627CD0` when it ends). A callback still waiting from an earlier
+    /// call is replaced without being called.
     ///
     /// Returns `false` if the handle is unknown.
-    #[allow(clippy::too_many_arguments)]
-    pub fn interpolate(
-        &mut self,
-        handle: u64,
-        duration: f32,
-        to_location: [Option<f32>; 4],
-        to_color: [f32; 4],
-        on_complete: Option<u32>,
-    ) -> bool {
+    pub fn interpolate(&mut self, handle: u64, duration: f32, target: [f32; 4], color: [f32; 4], keep_size: bool, on_complete: Option<u32>) -> bool {
         let Some(w) = self.widgets.get_mut(&handle) else { return false };
-        let from_location = w.location;
-        let from_color = w.color;
-        let mut target_loc = from_location;
-        for (i, v) in to_location.iter().enumerate() {
-            if let Some(v) = v {
-                target_loc[i] = *v;
-            }
-        }
-        let mut target_col = from_color;
-        for (i, v) in to_color.iter().enumerate() {
-            if *v != COLOR_UNCHANGED {
-                target_col[i] = *v;
+        let first = w.anim.is_none();
+        let inv = 1.0 / duration;
+        let rect_left: [f32; 4] = std::array::from_fn(|i| target[i] - w.location[i]);
+        let mut color_left: [f32; 4] = std::array::from_fn(|i| color[i] - w.color[i]);
+        let mut color_velocity: [f32; 4] = std::array::from_fn(|i| (color[i] - w.color[i]) * inv);
+        for i in 0..4 {
+            if color[i] < 0.0 {
+                color_velocity[i] = 0.0;
+                color_left[i] = 0.0;
             }
         }
         w.anim = Some(WidgetAnim {
-            duration: duration.max(0.0),
-            remaining: duration.max(0.0),
-            from_location,
-            to_location: target_loc,
-            from_color,
-            to_color: target_col,
-            on_complete,
+            remaining: duration,
+            rect_velocity: std::array::from_fn(|i| rect_left[i] * inv),
+            color_velocity,
+            rect_left,
+            color_left,
+            keep_size,
         });
+        w.complete_callback = on_complete;
+        if first {
+            self.add_update_ref(handle, 1);
+        }
         true
     }
 
-    /// Advance every in-flight animation by `dt`, applying the interpolated values, and queue the
-    /// completion callback of each animation that finished.
-    ///
-    /// Completions are **queued, not invoked** — the script layer drains them via
-    /// [`take_anim_completions`](Self::take_anim_completions), so a callback that starts the next
-    /// animation in the queue does so on the following tick rather than recursing inside this loop.
-    pub fn tick_animations(&mut self, dt: f32) {
-        for w in self.widgets.values_mut() {
-            let Some(a) = w.anim.as_mut() else { continue };
-            a.remaining -= dt;
-            if a.remaining > 0.0 && a.duration > 0.0 {
-                // Linear blend. Retail's easing curve is not recovered; linear is the honest stand-in
-                // and the endpoints — which is all the script observes via GetLocation — are exact.
-                let t = 1.0 - (a.remaining / a.duration).clamp(0.0, 1.0);
-                for i in 0..4 {
-                    w.location[i] = a.from_location[i] + (a.to_location[i] - a.from_location[i]) * t;
-                    w.color[i] = a.from_color[i] + (a.to_color[i] - a.from_color[i]) * t;
-                }
-                continue;
-            }
-            // Finished: snap to the target exactly, then release the callback.
-            w.location = a.to_location;
-            w.color = a.to_color;
-            let done = a.on_complete;
-            w.anim = None;
-            if let Some(id) = done {
-                self.pending_anim_completions.push(id);
+    /// `SetWidgetUpdateCallback` (`0x005B6460`; the x360 twin `0x8231DDA0` shows the reference counting): a
+    /// first callback takes an update reference, clearing the last one releases it, replacing keeps it.
+    /// Returns `false` for an unknown handle.
+    pub fn set_update_callback(&mut self, handle: u64, callback: Option<u32>) -> bool {
+        let Some(w) = self.widgets.get_mut(&handle) else { return false };
+        let by = match (w.update_callback.is_some(), callback.is_some()) {
+            (false, true) => 1,
+            (true, false) => -1,
+            _ => 0,
+        };
+        w.update_callback = callback;
+        self.add_update_ref(handle, by);
+        true
+    }
+
+    /// An update reference taken or released (`+0xE4`, `0x00627730`/`0x00627CD0`): the widget joins the
+    /// update list when it has one and is active, awake and not skipped (`0x0060A1A0`).
+    fn add_update_ref(&mut self, handle: u64, by: i32) {
+        let Some(w) = self.widgets.get_mut(&handle) else { return };
+        w.update_refs += by;
+        self.link_for_update(handle);
+    }
+
+    /// `0x0060A1A0` behind its tests (`0x00627BB0`): link the widget on the update list (the staging list
+    /// during a pass) when it qualifies and is not on it.
+    fn link_for_update(&mut self, handle: u64) {
+        let Some(w) = self.widgets.get_mut(&handle) else { return };
+        if w.update_refs != 0 && w.active && !w.no_update && !w.sleep && !w.deactivating && !w.on_update_list {
+            w.on_update_list = true;
+            if self.in_update_pass {
+                self.update_staging.push(handle);
+            } else {
+                self.update_list.push(handle);
             }
         }
     }
 
-    /// Drain the animation completions awaiting dispatch.
-    pub fn take_anim_completions(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.pending_anim_completions)
+    /// The widget's own update, `0x00627170`: an interpolation steps (`0x00628210`); when it ends this tick
+    /// its update reference is dropped and its completion callback is the first call; then the update
+    /// callback.
+    fn tick_widget(&mut self, handle: u64, dt: f32) -> Result<Vec<WidgetCall>, WidgetError> {
+        let mut calls = Vec::new();
+        let Some(w) = self.widgets.get(&handle) else { return Ok(calls) };
+        if w.no_update {
+            return Ok(calls);
+        }
+        if let Some(mut a) = w.anim.clone() {
+            let before = a.remaining;
+            a.remaining = before - dt;
+            let f = !a.keep_size;
+            if before - dt <= 0.0 {
+                a.remaining = 0.0;
+                let (rect, color) = (a.rect_left, a.color_left);
+                self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.anim = None;
+                self.shift_rect(handle, rect, f)?;
+                self.add_color(handle, color);
+                if let Some(image) = self.widgets.get_mut(&handle).and_then(|w| w.image.as_mut()) {
+                    image.step(dt, true);
+                }
+                self.add_update_ref(handle, -1);
+                if let Some(id) = self.widgets.get_mut(&handle).and_then(|w| w.complete_callback.take()) {
+                    calls.push(WidgetCall::Complete(id));
+                }
+            } else {
+                let rect: [f32; 4] = std::array::from_fn(|i| a.rect_velocity[i] * dt);
+                let color: [f32; 4] = std::array::from_fn(|i| a.color_velocity[i] * dt);
+                self.shift_rect(handle, rect, f)?;
+                self.add_color(handle, color);
+                for i in 0..4 {
+                    a.rect_left[i] -= a.rect_velocity[i] * dt;
+                    a.color_left[i] -= a.color_velocity[i] * dt;
+                }
+                if let Some(w) = self.widgets.get_mut(&handle) {
+                    w.anim = Some(a);
+                    if let Some(image) = w.image.as_mut() {
+                        image.step(dt, false);
+                    }
+                }
+            }
+        }
+        if let Some(id) = self.widgets.get(&handle).and_then(|w| w.update_callback) {
+            calls.push(WidgetCall::Update(id, dt));
+        }
+        Ok(calls)
+    }
+
+    /// Vtable `+0x18`, `0x00627430`, with the arguments the interpolation step passes (`1, 1, f, f`, `f` =
+    /// the two-point form is not in force): the rect moves by `delta` (with `f` clear only the top-left
+    /// delta, taken by both corners), through SetRect without recursion, then every child that has `+0x60`
+    /// set is moved by the same delta.
+    fn shift_rect(&mut self, handle: u64, delta: [f32; 4], full: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let d = if full { delta } else { [delta[0], delta[1], delta[0], delta[1]] };
+        let rect: [f32; 4] = std::array::from_fn(|i| w.location[i] + d[i]);
+        self.set_rect(handle, rect, false)?;
+        for c in self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.children.clone() {
+            let child = self.widgets.get(&c).ok_or(WidgetError::NoSuchWidget(c))?;
+            if child.use_resolution_correction {
+                if child.use_new_rescale {
+                    return Err(WidgetError::Unported { widget: c, kind: child.kind, what: "a parent's interpolation moves a child with +0xD1 set through its vtable +0x78 (0x00627430)" });
+                }
+                self.shift_rect(c, delta, full)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Vtable `+0x50`, `0x00627690`: add `delta` to the widget's colour and to every descendant's, with
+    /// no clamp.
+    fn add_color(&mut self, handle: u64, delta: [f32; 4]) {
+        let Some(w) = self.widgets.get_mut(&handle) else { return };
+        for i in 0..4 {
+            w.color[i] += delta[i];
+        }
+        for c in w.children.clone() {
+            self.add_color(c, delta);
+        }
+    }
+
+    /// Vtable `+0x48`, `0x00627620` (`SetWidgetColor` `0x005B5560`): each channel is stored when it is
+    /// not negative (a negative channel leaves the old value); with `propagate` the same array goes to
+    /// every child, recursively.
+    pub fn set_color(&mut self, handle: u64, rgba: [f32; 4], propagate: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        for i in 0..4 {
+            if rgba[i] >= 0.0 {
+                w.color[i] = rgba[i];
+            }
+        }
+        if propagate {
+            for c in w.children.clone() {
+                self.set_color(c, rgba, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Start of the manager's update pass (`0x006190B0`, the loop over the update list): the widgets are
+    /// then visited one at a time with [`Self::update_pass_next`], so a callback the script layer runs
+    /// between two of them sees the first one's effects.
+    pub fn update_pass_begin(&mut self, clock: Clock) {
+        self.in_update_pass = true;
+        self.pass = Some(UpdatePass { next: 0, frame_dt: clock.frame_dt, sim_dt: clock.sim_dt, paused: clock.paused });
+    }
+
+    /// The next widget of the pass that ticks, with the calls its tick makes in order; `None` when the
+    /// list is exhausted. The clock follows `0x006190CC..0x00619151`.
+    pub fn update_pass_next(&mut self) -> Result<Option<Vec<WidgetCall>>, WidgetError> {
+        loop {
+            let Some(pass) = self.pass.as_mut() else { return Ok(None) };
+            let Some(&handle) = self.update_list.get(pass.next) else { return Ok(None) };
+            pass.next += 1;
+            let (frame_dt, sim_dt, paused) = (pass.frame_dt, pass.sim_dt, pass.paused);
+            let Some(w) = self.widgets.get(&handle) else { continue };
+            if w.no_update || w.deactivating {
+                continue;
+            }
+            let dt = if paused {
+                if !w.ignores_pause || w.sleep {
+                    continue;
+                }
+                frame_dt
+            } else {
+                if w.sleep {
+                    continue;
+                }
+                if w.ignores_pause { frame_dt } else { sim_dt }
+            };
+            return self.tick_widget(handle, dt).map(Some);
+        }
+    }
+
+    /// The rest of the manager's tick after the update pass (`0x006190B0`): joiners staged during the pass
+    /// merge into the update list; widgets that no longer qualify leave it; a requested deactivation takes
+    /// the draw list's deactivating widgets off it; the pending activations are appended to the draw list in
+    /// queue order and become active.
+    pub fn update_pass_end(&mut self) {
+        self.pass = None;
+        self.in_update_pass = false;
+        let staged = std::mem::take(&mut self.update_staging);
+        self.update_list.extend(staged);
+        // Widgets that no longer qualify leave the update list (`+0xE8` cleared).
+        let mut keep = Vec::with_capacity(self.update_list.len());
+        for h in std::mem::take(&mut self.update_list) {
+            match self.widgets.get_mut(&h) {
+                Some(w) if w.update_refs != 0 && w.active && !w.no_update && !w.sleep && !w.deactivating => keep.push(h),
+                Some(w) => w.on_update_list = false,
+                None => {}
+            }
+        }
+        self.update_list = keep;
+        if self.deactivation_requested {
+            let doomed: Vec<u64> = self.active.iter().copied().filter(|h| self.widgets.get(h).is_some_and(|w| w.deactivating)).collect();
+            for h in doomed {
+                self.active.retain(|a| *a != h);
+                if let Some(w) = self.widgets.get_mut(&h) {
+                    w.active = false;
+                    w.deactivating = false;
+                }
+            }
+            self.deactivation_requested = false;
+        }
+        for h in std::mem::take(&mut self.pending) {
+            let Some(w) = self.widgets.get_mut(&h) else { continue };
+            if w.deactivating {
+                w.active = false;
+                w.deactivating = false;
+                w.activating = false;
+                continue;
+            }
+            w.activating = false;
+            w.active = true;
+            self.active.push(h);
+            self.link_for_update(h);
+        }
+    }
+
+    /// `ActivateWidget(id, on)`, `0x005B5B50` → `0x00618DD0`. Activating a widget that is neither active
+    /// nor pending runs the rescale core on it (vtable `+0x5C`), clears a pending deactivation and queues
+    /// it for the next tick (`+0x65`); deactivating one that is active or pending marks it for removal at
+    /// the next tick (`+0x64`).
+    pub fn activate(&mut self, handle: u64, on: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        if on {
+            if !w.active && !w.activating {
+                self.rescale_widget(handle)?;
+                let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+                w.deactivating = false;
+                w.activating = true;
+                self.pending.push(handle);
+            }
+        } else if w.active || w.activating {
+            self.deactivation_requested = true;
+            self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.deactivating = true;
+        }
+        Ok(())
     }
 
     /// Number of live widgets.
@@ -940,17 +1340,57 @@ impl WidgetTree {
         self.widgets.is_empty()
     }
 
-    /// `Hud.Create*Widget` — mint a widget of `kind`, returning its handle (top of the draw order).
+    /// `Hud.Create*Widget` (`0x005B4E80` and its six siblings): the widget takes the first free slot and
+    /// its slot index is the id. It is on no list, so nothing draws or ticks it until it is activated.
     pub fn create(&mut self, kind: WidgetKind) -> u64 {
-        let handle = self.next;
-        self.next += 1;
-        self.z_top += 1;
-        self.widgets.insert(handle, Widget::new(kind, self.z_top));
-        handle
+        self.widgets.alloc(Widget::new(kind))
     }
 
-    /// `Hud.DeleteWidget` — remove a widget and detach it from its parent + orphan its children.
+    /// The slot array's capacity `[mgr+0x4C]` and append index `[mgr+0x48]`.
+    pub fn slot_capacity(&self) -> (usize, usize) {
+        (self.widgets.cells.len(), self.widgets.append)
+    }
+
+    /// Every live widget in slot order, with its slot index.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &Widget)> {
+        self.widgets.iter()
+    }
+
+    /// The manager's draw list `[mgr+0x00]`: slot ids in list order, the order the widget pass walks
+    /// (`0x00619760`).
+    pub fn active_list(&self) -> &[u64] {
+        &self.active
+    }
+
+    /// The pending-activation queue `[mgr+0x10]`, in order.
+    pub fn pending_list(&self) -> &[u64] {
+        &self.pending
+    }
+
+    /// The update list `[mgr+0x20]`, in the order its widgets joined it.
+    pub fn update_list(&self) -> &[u64] {
+        &self.update_list
+    }
+
+    /// `Hud.DeleteWidget` (`FUN_00618D50`): the widget leaves every list and its slot is cleared, so its id
+    /// can name a later widget. The exe keeps the object on the lists with `+0xE0` set until the next tick
+    /// frees it; the passes skip such a widget, so taking it off at once is the same to every reader.
+    /// Its parent forgets it and its children are orphaned.
     pub fn delete(&mut self, handle: u64) {
+        if self.widgets.get(&handle).is_some() {
+            self.deactivation_requested = true;
+        }
+        self.active.retain(|h| *h != handle);
+        self.pending.retain(|h| *h != handle);
+        if let Some(i) = self.update_list.iter().position(|h| *h == handle) {
+            self.update_list.remove(i);
+            if let Some(p) = self.pass.as_mut() {
+                if i < p.next {
+                    p.next -= 1;
+                }
+            }
+        }
+        self.update_staging.retain(|h| *h != handle);
         if let Some(w) = self.widgets.remove(&handle) {
             if let Some(p) = w.parent {
                 if let Some(parent) = self.widgets.get_mut(&p) {
@@ -1026,28 +1466,56 @@ impl WidgetTree {
         self.widgets.get(&parent).map(|p| p.children.clone()).unwrap_or_default()
     }
 
-    /// `PushWidgetToFront` — restamp to the top of the draw order.
+    /// `PushWidgetToFront` (`0x005B5D90` → `0x00618E90`): a widget that is not deactivating moves to the
+    /// tail of the draw list when it is active, or to the tail of the pending queue when it is pending;
+    /// then each child is pushed the same way, in child order.
     pub fn push_to_front(&mut self, handle: u64) {
-        self.z_top += 1;
-        let z = self.z_top;
-        if let Some(w) = self.widgets.get_mut(&handle) {
-            w.z = z;
-        }
+        self.relink(handle, true);
     }
 
-    /// `PushWidgetToBack` — restamp below everything.
+    /// `PushWidgetToBack` (`0x005B5E00` → `0x00618FB0`): as [`Self::push_to_front`] but to the head of the
+    /// list; each child then goes to the head in turn, so the children are drawn before their parent.
     pub fn push_to_back(&mut self, handle: u64) {
-        let min = self.widgets.values().map(|w| w.z).min().unwrap_or(0);
-        if let Some(w) = self.widgets.get_mut(&handle) {
-            w.z = min - 1;
+        self.relink(handle, false);
+    }
+
+    fn relink(&mut self, handle: u64, front: bool) {
+        let Some(w) = self.widgets.get(&handle) else { return };
+        let (active, pending, deactivating, children) = (w.active, w.activating, w.deactivating, w.children.clone());
+        if !deactivating {
+            let list = if active {
+                Some(&mut self.active)
+            } else if pending {
+                Some(&mut self.pending)
+            } else {
+                None
+            };
+            if let Some(list) = list {
+                list.retain(|h| *h != handle);
+                if front {
+                    list.push(handle);
+                } else {
+                    list.insert(0, handle);
+                }
+            }
+        }
+        for c in children {
+            self.relink(c, front);
         }
     }
 
-    /// Live widget handles ordered back-to-front (draw order) — the renderer's walk order.
+    /// The widgets in draw order, back to front: the manager's draw list.
     pub fn draw_order(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.widgets.keys().copied().collect();
-        ids.sort_by_key(|id| self.widgets[id].z);
-        ids
+        self.active.clone()
+    }
+
+    /// Where the widget pass draws a widget, as a sort key: its place in the draw list, with every Flash
+    /// widget after every other one (the pass draws the Flash widgets it deferred once the list is done,
+    /// `0x00619ACB`). `None` for a widget that is not on the draw list: nothing draws it.
+    pub fn draw_rank(&self, handle: u64) -> Option<i32> {
+        let place = self.active.iter().position(|h| *h == handle)?;
+        let flash = self.widgets.get(&handle)?.kind == WidgetKind::Flash;
+        Some((place + if flash { self.active.len() } else { 0 }) as i32)
     }
 }
 
@@ -1059,7 +1527,7 @@ mod tests {
     fn create_set_get_roundtrip() {
         let mut t = WidgetTree::new();
         let w = t.create(WidgetKind::Text);
-        assert_ne!(w, 0);
+        assert_eq!(w, 0, "the first widget takes slot 0 (0x005B4E80)");
         // Text data present + settable.
         let td = t.get_mut(w).unwrap().text.as_mut().unwrap();
         td.text = "OBJECTIVE".into();
@@ -1114,69 +1582,163 @@ mod tests {
         assert!(t.children(root2).is_empty());
     }
 
+    /// A new widget is on no list; activation queues it, and the next tick appends it to the draw list.
+    /// `PushWidgetToFront/Back` relink the list, and each child follows its parent (`0x00618E90`,
+    /// `0x00618FB0`), so a back push leaves the children ahead of their parent in the list.
     #[test]
-    fn z_order_front_back() {
-        let mut t = WidgetTree::new();
-        let a = t.create(WidgetKind::Image);
-        let b = t.create(WidgetKind::Image);
-        // b created after a ⇒ b in front.
-        assert_eq!(t.draw_order(), vec![a, b]);
-        t.push_to_front(a);
-        assert_eq!(t.draw_order(), vec![b, a]);
-        t.push_to_back(a);
-        assert_eq!(*t.draw_order().first().unwrap(), a);
+    fn the_draw_list_is_the_activation_order_and_the_pushes_relink_it() {
+        let mut t = placed();
+        let ws: Vec<u64> = (0..4).map(|_| t.create(WidgetKind::Image)).collect();
+        assert_eq!(ws, vec![0, 1, 2, 3], "ids are slot indices");
+        assert!(t.draw_order().is_empty(), "creation does not activate");
+        for w in [ws[2], ws[0], ws[3]] {
+            t.activate(w, true).unwrap();
+        }
+        assert!(t.draw_order().is_empty(), "activation is taken at the next tick");
+        assert_eq!(t.pending_list(), [ws[2], ws[0], ws[3]]);
+        t.update_pass_begin(clock());
+        assert_eq!(t.update_pass_next().unwrap(), None);
+        t.update_pass_end();
+        assert_eq!(t.draw_order(), vec![ws[2], ws[0], ws[3]]);
+        assert!(t.get(ws[2]).unwrap().active && !t.get(ws[1]).unwrap().active);
+        t.push_to_front(ws[2]);
+        assert_eq!(t.draw_order(), vec![ws[0], ws[3], ws[2]]);
+        t.push_to_back(ws[3]);
+        assert_eq!(t.draw_order(), vec![ws[3], ws[0], ws[2]]);
+        // A child follows its parent on a back push, each to the head in turn.
+        t.add_child(ws[2], ws[0]);
+        t.add_child(ws[2], ws[3]);
+        t.push_to_back(ws[2]);
+        assert_eq!(t.draw_order(), vec![ws[3], ws[0], ws[2]]);
+        // Deactivation is taken at the tick too; a deleted widget's slot is reused.
+        t.activate(ws[0], false).unwrap();
+        assert_eq!(t.draw_order().len(), 3);
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        assert_eq!(t.draw_order(), vec![ws[3], ws[2]]);
+        t.delete(ws[1]);
+        assert_eq!(t.create(WidgetKind::Text), ws[1], "the first free slot");
     }
 
-    /// An animation interpolates toward its target and **fires its completion exactly once**, at the
-    /// end. This is the property `MrxGuiBase`'s animation queue is built on: it chains the next
-    /// animation from the completion callback, so a completion that never arrives stalls the whole GUI,
-    /// and one that arrives twice double-advances the queue.
-    #[test]
-    fn an_animation_interpolates_then_completes_once() {
-        let mut t = WidgetTree::new();
-        let w = t.create(WidgetKind::Container);
-        let cb = t.mint_callback();
-        assert!(t.interpolate(w, 1.0, [Some(100.0), Some(0.0), None, None], [COLOR_UNCHANGED; 4], Some(cb)));
+    fn clock() -> Clock {
+        Clock { frame_dt: 0.1, sim_dt: 0.1, paused: false }
+    }
 
-        t.tick_animations(0.5);
+    /// The slot array starts at `0x80` slots; a widget past them grows it by `0x80` and the append
+    /// index becomes the old capacity (`FUN_82381488`, the x360 twin of the grow thunk
+    /// `0x00619C00`; captures: capacity 384 with append index 256, and 512).
+    #[test]
+    fn the_slot_array_grows_by_0x80() {
+        let mut t = WidgetTree::new();
+        assert_eq!(t.slot_capacity(), (0x80, 0));
+        for i in 0..0x80 {
+            assert_eq!(t.create(WidgetKind::Container), i);
+        }
+        assert_eq!(t.create(WidgetKind::Container), 0x80);
+        assert_eq!(t.slot_capacity(), (0x100, 0x80));
+        for _ in 0x81..0x101 {
+            t.create(WidgetKind::Container);
+        }
+        assert_eq!(t.slot_capacity(), (0x180, 0x100));
+    }
+
+    /// An interpolation moves the rect and colour by velocity × dt each tick, additively, and its completion
+    /// callback is the first call of the tick in which it ends, once (`0x00628210`, `0x00627170`). This is
+    /// the property `MrxGuiBase`'s animation queue is built on: it chains the next animation from the
+    /// completion callback.
+    #[test]
+    fn an_animation_steps_by_velocity_then_completes_once() {
+        let mut t = placed();
+        let w = t.create(WidgetKind::Container);
+        t.activate(w, true).unwrap();
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        let cb = t.mint_callback();
+        assert!(t.interpolate(w, 1.0, [100.0, 0.0, 0.0, 0.0], [-16.0; 4], true, Some(cb)));
+        assert_eq!(t.update_list(), [w], "the interpolation takes an update reference");
+
+        let run = |t: &mut WidgetTree, dt: f32| {
+            t.update_pass_begin(Clock { frame_dt: dt, sim_dt: dt, paused: false });
+            let mut calls = Vec::new();
+            while let Some(c) = t.update_pass_next().unwrap() {
+                calls.extend(c);
+            }
+            t.update_pass_end();
+            calls
+        };
+        assert!(run(&mut t, 0.5).is_empty());
         let mid = t.get(w).unwrap().location[0];
         assert!((mid - 50.0).abs() < 1e-3, "halfway through, halfway there; got {mid}");
-        assert!(t.take_anim_completions().is_empty(), "not finished yet");
-
-        t.tick_animations(0.5);
-        assert_eq!(t.get(w).unwrap().location[0], 100.0, "snaps exactly to the target");
-        assert_eq!(t.take_anim_completions(), vec![cb], "fires on completion");
-
-        t.tick_animations(1.0);
-        assert!(t.take_anim_completions().is_empty(), "and never again");
+        assert_eq!(run(&mut t, 0.5), vec![WidgetCall::Complete(cb)], "the end step lands the rest and fires");
+        assert_eq!(t.get(w).unwrap().location[0], 100.0, "the remaining delta lands exactly");
+        assert!(t.update_list().is_empty(), "the reference is dropped");
+        assert!(run(&mut t, 1.0).is_empty(), "and never again");
     }
 
-    /// A colour channel of [`COLOR_UNCHANGED`] holds — that sentinel is what `MrxGuiBase` passes for
-    /// every channel an animation point does not mean to touch, so treating it as a target would fade
-    /// every widget to −4096.
+    /// A negative colour target leaves its channel alone, and colour reaches the children by addition: a
+    /// child that started elsewhere keeps its offset (`0x00627690`).
     #[test]
-    fn the_color_sentinel_holds_a_channel() {
-        let mut t = WidgetTree::new();
+    fn a_negative_color_target_holds_a_channel_and_color_adds_down_the_tree() {
+        let mut t = placed();
         let w = t.create(WidgetKind::Container);
-        t.get_mut(w).unwrap().color = [10.0, 20.0, 30.0, 40.0];
-        // Animate only alpha to 0; RGB must survive.
-        t.interpolate(w, 0.0, [None; 4], [COLOR_UNCHANGED, COLOR_UNCHANGED, COLOR_UNCHANGED, 0.0], None);
-        t.tick_animations(0.1);
-        assert_eq!(t.get(w).unwrap().color, [10.0, 20.0, 30.0, 0.0]);
+        let child = t.create(WidgetKind::Container);
+        t.add_child(w, child);
+        t.get_mut(w).unwrap().color = [0.1, 0.2, 0.3, 0.4];
+        t.get_mut(child).unwrap().color = [0.5, 0.5, 0.5, 0.5];
+        t.activate(w, true).unwrap();
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        t.interpolate(w, 0.0, [0.0; 4], [-16.0, -16.0, -16.0, 0.0], true, None);
+        t.update_pass_begin(clock());
+        while t.update_pass_next().unwrap().is_some() {}
+        t.update_pass_end();
+        assert_eq!(t.get(w).unwrap().color, [0.1, 0.2, 0.3, 0.0]);
+        let a = t.get(child).unwrap().color[3];
+        assert!((a - 0.1).abs() < 1e-6, "the child's alpha fell by the parent's delta, not to its target; got {a}");
     }
 
-    /// A zero-duration animation completes on the **next tick**, not inside the setter — completing
-    /// synchronously would re-enter Lua from inside a binding.
+    /// `SetWidgetColor`: a negative channel is left, a given one is stored, and the array goes down the
+    /// subtree when asked (`0x00627620`).
     #[test]
-    fn a_zero_duration_animation_completes_on_the_next_tick() {
-        let mut t = WidgetTree::new();
+    fn set_color_skips_negative_channels_and_propagates() {
+        let mut t = placed();
         let w = t.create(WidgetKind::Container);
-        let cb = t.mint_callback();
-        t.interpolate(w, 0.0, [Some(5.0), None, None, None], [COLOR_UNCHANGED; 4], Some(cb));
-        assert!(t.take_anim_completions().is_empty(), "nothing fires during the call itself");
-        t.tick_animations(1.0 / 60.0);
-        assert_eq!(t.take_anim_completions(), vec![cb]);
-        assert_eq!(t.get(w).unwrap().location[0], 5.0);
+        let child = t.create(WidgetKind::Container);
+        t.add_child(w, child);
+        t.set_color(w, [-1.0, -1.0, -1.0, 0.25], true).unwrap();
+        assert_eq!(t.get(w).unwrap().color, [1.0, 1.0, 1.0, 0.25]);
+        assert_eq!(t.get(child).unwrap().color, [1.0, 1.0, 1.0, 0.25]);
+        t.set_color(w, [0.0, 0.5, -1.0, -1.0], false).unwrap();
+        assert_eq!(t.get(w).unwrap().color, [0.0, 0.5, 1.0, 0.25]);
+        assert_eq!(t.get(child).unwrap().color, [1.0, 1.0, 1.0, 0.25]);
+    }
+
+    /// A widget on the update list ticks on the simulation clock unless it ignores pause, which ticks on the
+    /// frame clock; paused, only the ignoring ones tick (`0x006190CC..0x00619151`).
+    #[test]
+    fn the_update_clock_follows_pause() {
+        let mut t = placed();
+        let (a, b) = (t.create(WidgetKind::Container), t.create(WidgetKind::Container));
+        t.get_mut(b).unwrap().ignores_pause = true;
+        for w in [a, b] {
+            t.activate(w, true).unwrap();
+        }
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        for w in [a, b] {
+            assert!(t.set_update_callback(w, Some(7)));
+        }
+        let calls = |t: &mut WidgetTree, paused: bool| {
+            t.update_pass_begin(Clock { frame_dt: 0.5, sim_dt: 0.25, paused });
+            let mut out = Vec::new();
+            while let Some(c) = t.update_pass_next().unwrap() {
+                out.extend(c);
+            }
+            t.update_pass_end();
+            out
+        };
+        assert_eq!(calls(&mut t, false), vec![WidgetCall::Update(7, 0.25), WidgetCall::Update(7, 0.5)]);
+        assert_eq!(calls(&mut t, true), vec![WidgetCall::Update(7, 0.5)]);
     }
 
     /// A playing movie completes and fires its end callback once; `StopMovie` is an explicit cancel and
@@ -1225,7 +1787,7 @@ mod tests {
         t.set_rect(shell, [0.0, 0.0, 640.0, 480.0], true).unwrap();
         t.set_fullscreen(shell, Fullscreen::PanAndScan).unwrap();
         t.set_rect(movie, [640.0 - 396.6667, 0.0, 640.0, 480.0], true).unwrap();
-        t.set_anchoring(movie, Some(1), Some(0)).unwrap();
+        t.set_anchoring(movie, Some(1), Some(2)).unwrap();
         let rect = t.get(movie).unwrap().corrected_location;
         for (got, want) in rect.iter().zip([856.25, 0.0, 1600.0, 900.0]) {
             assert!((got - want).abs() < 0.01, "{rect:?}");
@@ -1320,7 +1882,7 @@ mod tests {
         t.set_anchoring(w, None, None).unwrap();
         assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
         t.set_anchoring(w, Some(1), None).unwrap();
-        assert_eq!(t.get(w).unwrap().anchoring, [1, -1]);
+        assert_eq!((t.get(w).unwrap().h_anchor, t.get(w).unwrap().v_anchor), (1, 3));
         near(t.get(w).unwrap().corrected_location, [200.0, 0.0, 800.0, 450.0]);
     }
 
