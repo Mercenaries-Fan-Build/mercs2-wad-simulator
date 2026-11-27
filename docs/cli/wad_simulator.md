@@ -31,7 +31,8 @@ default. Value types are as clap parses them.
 |------|-------|---------|--------------|
 | `--wad <WAD>` | path | `output/data/vz-patch.wad` | The primary WAD: the patch in overlay mode, or the sole WAD in single-WAD analysis. Its ASET is validated by the hash-ownership pass, and in overlay its entries override the base (patch-wins). This is the file whose entries carry `AsetSource::Patch`. |
 | `--base-wad <BASE_WAD>` | path | none (single-WAD mode) | Base game WAD (`vz.wad`) to overlay `--wad` on top of. Presence flips the run into overlay mode: base ASET is loaded first, patch entries override by hash. **Setting this also makes unresolved cross-references FATAL** (see below). |
-| `--audios-dir <AUDIOS_DIR>` | path | none | External PC streaming-audio directory (`Data/Audios`). When set, its `.pws` files are audited (found/validated counts) and the directory is passed to the wavebank consumer so streaming clips can be matched to their `.pws` payloads. |
+| `--audios-dir <AUDIOS_DIR>` | path | none | External PC streaming-audio directory (`Data/Audios`). When set, its `.pws` files are audited (found/validated counts) and each streamed wavebank's stream file is resolved the way the engine opens it and checked against what the bank's records address (see "Streamed banks" below). |
+| `--language <LANGUAGE>` | name | none | The game language simulated (`Gui.GetLanguageName()`, e.g. `english`). With `--audios-dir`, only that language's localized streams (`vo_*`) are resolved; with none given they are reported as not checked, never accepted. |
 | `--oob-only` | flag | off | **NO-OP, retained for compatibility.** It drove the old ASET out-of-bounds validator, which was removed (it read the packed-ref low-16 as an entry-table index and false-flagged ~10,788 of 10,798 valid retail rows). The value is parsed but never read. |
 | `--limit <LIMIT>` | integer | `0` (all) | Max ASET rows to check in the **hash-ownership pass only**. `0` = all rows. Does not affect asset consumption. |
 | `--skip-aset` | flag | off | Skip the ASET Hash Ownership Validation stage entirely. |
@@ -42,7 +43,7 @@ default. Value types are as clap parses them.
 | `--jobs <JOBS>` | integer | `0` (auto) | Parallel worker threads (rayon) for block prefetch and parse. `0` = rayon default (auto). Performance only — does not change results. |
 | `--skip-assets` | flag | off | Skip the entire Engine Asset Consumption stage (all passes, prefetch, texture sweep, xref). Leaves only the ASET hash pass — "ASET-only mode". |
 | `--json-output <JSON_OUTPUT>` | path | none | Write the full `SimulateReport` as pretty JSON to this path. Only produced when the asset-consumption stage runs (i.e. not with `--skip-assets`). |
-| `--audio-manifest <AUDIO_MANIFEST>` | path | `output/analysis/dlc_audio_manifest.json` (implicit) | `dlc_audio_manifest.json` mapping streaming clip hashes to `.pws` filenames. If omitted, the tool still tries the default path; if that file is absent the map is simply empty (no error). |
+| `--audio-manifest <AUDIO_MANIFEST>` | path | `output/analysis/dlc_audio_manifest.json` (implicit) | `dlc_audio_manifest.json` (the DLC port's record of the `.pws` file each DLC clip lives in: `clips[].clip_hash`, `clips[].pws_candidates[0]`). With `--audios-dir`, the clips of a stream the boot script does not open are checked in the files it names (see "Streamed banks"). If omitted, the tool still tries the default path; if that file is absent the map is empty (no error) and those streams are reported as not checked. |
 | `--rainbow-table <RAINBOW_TABLE>` | path | none | `rainbow_table.json` (hash → name). When loaded, unresolved hashes, texture-buffer findings, and DLC texture-provenance lines are annotated with human-readable asset names. A load failure is fatal: the run stops before any pass with `rainbow table <path>: <error>` on stderr and `VERDICT: FAILED — rainbow table <path>: <error>` on stdout (exit 1). |
 | `--base-wad-dir <BASE_WAD_DIR>` | path | none | The install `data/` dir. Every `*.wad` in it — except the patch (`--wad`), the primary base (`--base-wad`), and any filename containing "patch" — has its ASET hash set loaded (auxiliary WADs) so cross-references into sibling WADs (English/shell/Loading/vz) don't false-report as unresolved. Aux assets are **not** consumed, only their hash sets loaded. |
 | `-h`, `--help` | flag | — | Print help and exit. |
@@ -106,15 +107,29 @@ buffer-too-small textures that a full run would catch.
 code; it only substitutes names into printed/JSON strings for unresolved hashes, buffer-too-small
 lines, and provenance lines. A failed load is fatal (see Failure modes).
 
-**Audio manifest / audios-dir interplay.** `--audio-manifest` supplies the clip→`.pws` map used
-by the wavebank consumer; `--audios-dir` supplies the actual `.pws` files and triggers the PWS
-audit. They are most meaningful together (manifest names the clips, dir provides the payloads),
-but each works independently: with `--skip-audio` or `--audio-only`+`--skip-audio` neither affects
-output because Pass 2 doesn't run.
+**Streamed banks (`--audios-dir`, `--language`).** Every wavebank table is read through
+`mercs2_audio::wave::WavebankFile`: a body outside its layout is a decode error (fatal), and every
+record is read (embedded blobs are PCM16, not IMA). A streamed bank's `+0x18` name is an alias the
+boot script opens as `<Audios>\<stem>.pws`, with `.<language>` after the stem when it starts with
+`vo_` (`mrxsoundbanks.lua:80-107`; the aliases are `vo_stream.pws`, `music.pws`, `ambience.pws`).
+The engine opens the file at first use (`0x02D70000` → `0x035F0000` → `FUN_00827340`): a missing
+file leaves an invalid handle, the wave is still created and its reads fail, and the bank loads.
+For each such bank the simulator looks the file up (name compared ignoring case) and reads every
+record's byte range from it, decoding it through the exe's IMA block decoders: a missing file, a
+range past the file's end, a block that does not decode, or fewer decoded PCM16 bytes than the
+record's `+0x10` is a fatal `AUDIO STREAMS` finding. Not findings, listed under
+`AUDIO STREAMS NOT CHECKED`: a localized bank when no `--language` is given; a localized bank of
+another language than `--language` (not looked for); the clips of a stream the boot script does not
+open that `--audio-manifest` does not name (the engine opens such a name as a file path, which is not
+resolved under `--audios-dir`). The clips the manifest does name are checked in their manifest file like a
+boot alias's (range, decode, PCM16 byte count); a manifest file that is not in `--audios-dir` is a
+finding. Without
+`--audios-dir` no stream is looked for. With `--skip-audio` Pass 2 does not run and none of this
+applies.
 
 **Exit code.** `0` unless a fatal finding exists. Fatal = any access violation, decode error,
 `texture_buffer_too_small > 0`, position/vertex/bounds/structural violation, a fatal UCFX codec
-issue (codec 0x01/0x05, XMA, streaming clip), OR (with `--base-wad`) any unresolved hash. If the
+issue (codec 0x01/0x05, XMA), any `AUDIO STREAMS` finding, OR (with `--base-wad`) any unresolved hash. If the
 ASET pass reports misrouted or true-ghost hashes, exit is also 1. Advisory findings (ECS-float,
 heuristic vertex/bounds/structural advisory, needs-investigation tags, DLC provenance) are
 reported but excluded from the verdict.
@@ -151,12 +166,13 @@ wad_simulator --wad dlc_mattias.wad --base-wad vz.wad \
 wad_simulator --wad my_patch.wad --skip-assets
 # → only the hash-ownership pass runs (verified / misrouted / true-ghost counts).
 
-# 4. Audio-only pass with the external streaming dir and manifest.
+# 4. Audio-only pass with the external streaming dir and the simulated language.
 wad_simulator --wad vz.wad --audio-only \
               --audios-dir "C:/Mercs2/Data/Audios" \
+              --language english \
               --audio-manifest output/analysis/dlc_audio_manifest.json
 # → skips all mesh/texture work; loads wavebanks+soundbanks, audits .pws files,
-#   reports streaming-clip resolution.
+#   resolves each streamed bank's file as the engine opens it.
 
 # 5. Fast smoke test on a big WAD: cap non-audio consumption and skip audio.
 wad_simulator --wad vz.wad --skip-audio --asset-limit 500 --progress-interval 50 --jobs 8
@@ -177,8 +193,9 @@ wad_simulator --wad vz.wad --skip-audio --asset-limit 500 --progress-interval 50
 - **`--rainbow-table` load failure.** The run stops after the banner and before any pass runs:
   stderr shows `rainbow table <path>: <error>`, stdout ends with
   `VERDICT: FAILED — rainbow table <path>: <error>`, and the exit code is 1.
-- **`--audio-manifest` missing / unparseable.** No error — the clip→pws map is silently empty
-  (`load_clip_pws_map` returns `None`), so streaming clips just won't be matched to `.pws` names.
+- **`--audio-manifest` missing / unparseable.** No error — the clip→pws map is empty
+  (`load_clip_pws_map` returns `None`), so the clips of streams the boot script does not open are
+  listed under `AUDIO STREAMS NOT CHECKED`.
 - **A block fails to decompress.** Recorded per-block as an access violation
   (`block <n> decompress: <error>`), which is fatal (exit 1). In the ASET pass a block that won't
   decompress is counted as a `decompression_failure` instead.
