@@ -130,3 +130,7 @@ required-features = ["retail"]
 [[test]]
 name = "n12_distance_retail"
 required-features = ["retail"]
+
+[[test]]
+name = "npc_actors_retail"
+required-features = ["retail"]
