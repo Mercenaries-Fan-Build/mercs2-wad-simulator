@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 /// The stages `load_streaming_world_data` reports.
-const LOAD_STAGES: u32 = 6;
+const LOAD_STAGES: u32 = 4;
 /// How many actor models may load in one frame: a load is a synchronous archive read.
 const MODELS_PER_FRAME: usize = 1;
 /// How far an actor moves toward its newest sample each frame, for a 2 Hz feed.
@@ -107,11 +107,9 @@ fn placed_key(guid: &str) -> Option<u32> {
 }
 
 fn load(wad: String, progress: Arc<LoadProgress>) -> Result<Box<Loaded>, String> {
-    use mercs2_core::streaming::StreamingConfig;
-    let cfg = StreamingConfig { block_unload_margin: 200.0, block_budget: 2, ..StreamingConfig::default() };
     let mut assets = mercs2_engine::asset::AssetSource::discover(&wad, &[])?;
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
-    let data = load_streaming_world_data(&wad, cfg, templates, &progress)?;
+    let data = load_streaming_world_data(&wad, templates, &progress)?;
     let map = data.terrain_texture().map(crate::texpng::decode_bc);
     Ok(Box::new(Loaded { data, map }))
 }
