@@ -4151,7 +4151,7 @@ mod tests {
             let mut roles: BTreeMap<String, usize> = BTreeMap::new();
             let mut with_slot1 = Vec::new();
             for &hash in &models {
-                let (m, _, _) = crate::game_world::load_model_by_hash(&mut w, hash).unwrap_or_else(|| panic!("model 0x{hash:08X} does not load"));
+                let (m, _, _) = crate::game_world::load_model_by_hash(&mut w, hash).unwrap_or_else(|e| panic!("model 0x{hash:08X} does not load: {e}"));
                 let old: BTreeSet<u32> = m.draws.iter().flat_map(|d| [d.diffuse, d.normal]).flatten().collect();
                 assert!(old.iter().all(|h| m.textures.contains_key(h)), "model 0x{hash:08X}: a diffuse or normal map is missing");
                 before += old.len();
