@@ -24,7 +24,7 @@
 //! Markers (`+0xD0`/`+0xD8`, handle bit 0) are not ported: a constructor that would make one is a hard
 //! error, so no marker branch is reachable.
 
-use super::aabb::Aabb32;
+use super::aabb::{quantize, Aabb32};
 use super::shape::Vec4;
 use super::sort::hoare_quicksort;
 use super::x87::{ld, st};
@@ -253,6 +253,29 @@ pub struct AabbCache {
     pub axes: [Vec<Endpoint>; 3],
 }
 
+/// The world's broadphase handle (`hkpBroadPhaseHandle`, collidable `+0x14`): its type byte `+4` names
+/// the owner kind the typed pair dispatch `FUN_008CD7A0` / `FUN_008CD810` routes by (1 an entity, 2 a
+/// phantom; the sweep's border objects, type 3, are not ported) and the owner is reached through it
+/// (collidable = handle + int8 `[handle + 5]`, owner = collidable + int8 `[collidable + 0x10]`); here the
+/// owner's index in its store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BroadphaseHandle {
+    /// Type 1: a rigid body, by its entity handle.
+    Entity(usize),
+    /// Type 2: a phantom, by its phantom handle.
+    Phantom(usize),
+}
+
+impl BroadphaseHandle {
+    /// The type byte `+4`.
+    pub fn type_byte(self) -> u8 {
+        match self {
+            BroadphaseHandle::Entity(_) => 1,
+            BroadphaseHandle::Phantom(_) => 2,
+        }
+    }
+}
+
 /// The pairs one broadphase operation emits, each (a, b) = (the operating object, the other), except
 /// the batch add's (the earlier X-min, the later).
 pub type Pairs<H> = Vec<(H, H)>;
@@ -422,10 +445,35 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     /// objects one at a time in array order, each with its uint32 box ([`Quantized::of`]), X then Y then
     /// Z, each axis by [`Self::update_axis`]. New and deleted pairs are (the object, the other).
     pub fn update(&mut self, objects: &[(H, Aabb32)]) -> (Pairs<H>, Pairs<H>) {
+        let values: Vec<(H, Quantized)> = objects.iter().map(|(h, aabb)| (*h, Quantized::of(aabb))).collect();
+        self.update_values(&values)
+    }
+
+    /// Slot `+0x28` `FUN_009317A0(handles, hkAabb*, n, newPairs, delPairs)`, the float update the phantoms'
+    /// AABB set takes (`FUN_008FA060`, `n = 1`; the character pass's batch `FUN_004247C0`): the objects one at
+    /// a time in array order (handles `+4`, boxes `+0x20`, `0x93217E`), each object's six endpoint values
+    /// computed in its head `0x9317D4`..`0x931A0F` as the batch add computes them ([`Self::batch_value`] with
+    /// offsets `+0x40` / `+0x50` and scale `+0x60`; min & 0xFFFE, max | 1, no "+1 unless 0xFFFF"), then the
+    /// same per-axis loops as [`Self::update`] (`0x931A13`..`0x932176`, their compares on the 16-bit values
+    /// widened to 32 bits).
+    pub fn update_f32(&mut self, objects: &[(H, FloatAabb)]) -> (Pairs<H>, Pairs<H>) {
+        let values: Vec<(H, Quantized)> = objects
+            .iter()
+            .map(|(h, aabb)| {
+                let lo = [X, Y, Z].map(|a| u32::from(Self::batch_value(aabb.min[a], self.offset_low[a], self.scale[a]) & 0xFFFE));
+                let hi = [X, Y, Z].map(|a| u32::from(Self::batch_value(aabb.max[a], self.offset_high[a], self.scale[a]) | 1));
+                (*h, Quantized { lo, hi })
+            })
+            .collect();
+        self.update_values(&values)
+    }
+
+    /// The per-axis loops of both updates over each object's endpoint values in array order: X then Y then Z,
+    /// each axis by [`Self::update_axis`]. New and deleted pairs are (the object, the other).
+    fn update_values(&mut self, objects: &[(H, Quantized)]) -> (Pairs<H>, Pairs<H>) {
         let (mut new, mut del) = (Vec::new(), Vec::new());
-        for (h, aabb) in objects {
+        for (h, q) in objects {
             let n = self.id(*h);
-            let q = Quantized::of(aabb);
             for axis in [X, Y, Z] {
                 self.update_axis(n, axis, q.lo[axis], q.hi[axis], &mut new, &mut del);
             }
@@ -646,6 +694,19 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         self.ids.insert(handle, n16);
         let bits = self.x_overlap_bits(n16);
         self.pairs_from_bits(handle, n16, &bits)
+    }
+
+    /// Slot `+0x10` `FUN_0092FD00(handle, hkAabb*, newPairs)`, the float add the world's phantom add takes
+    /// (`FUN_006AF880`): each bound's uint32 word by the AABB update's quantisation ([`quantize`]: offsets
+    /// `+0x70` min / `+0x80` max, scale `+0x90`, clamps `[0xCDF690]` and `[0xB132F0]`, fistp to nearest even),
+    /// then the single add `+0x14` ([`Self::add`]) with that box. The code converts the w lanes too; the single
+    /// add reads only words 0..2 and 4..6 (`0x9329ED`..`0x932A34`).
+    pub fn add_f32(&mut self, handle: H, aabb: &FloatAabb) -> Pairs<H> {
+        let a32 = Aabb32 {
+            min: [X, Y, Z].map(|a| quantize(aabb.min[a], self.offset_low32[a], self.scale32[a])),
+            max: [X, Y, Z].map(|a| quantize(aabb.max[a], self.offset_high32[a], self.scale32[a])),
+        };
+        self.add(handle, &a32)
     }
 
     /// Slot `+0x44` `FUN_00930540(handle, pairs)`, the re-query: the pairs (handle, other) of
@@ -1038,6 +1099,36 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
+    /// A broadphase in a captured state, for the gates: the fields `+0x20`..`+0x9C` as eight four-lane words
+    /// rows (`+0x20` world min, `+0x30` world max, `+0x40`, `+0x50`, `+0x60`, `+0x70`, `+0x80`, `+0x90`), the
+    /// nodes (node 0 the sentinel, without a handle) and the three endpoint arrays; each handle's id is its
+    /// node's index.
+    pub(crate) fn from_parts(fields: [[u32; 4]; 8], nodes: Vec<Node<H>>, axes: [Vec<Endpoint>; 3]) -> Broadphase<H> {
+        let v = |k: usize| fields[k].map(f32::from_bits);
+        let mut ids = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if let Some(h) = n.handle {
+                ids.insert(h, Self::index16(i, "node"));
+            }
+        }
+        Broadphase {
+            aabb_min: v(0),
+            aabb_max: v(1),
+            offset_low: v(2),
+            offset_high: v(3),
+            scale: v(4),
+            offset_low32: v(5),
+            offset_high32: v(6),
+            scale32: v(7),
+            nodes,
+            axes,
+            ids,
+        }
     }
 }
 
