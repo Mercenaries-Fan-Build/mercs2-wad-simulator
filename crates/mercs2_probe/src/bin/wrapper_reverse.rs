@@ -64,7 +64,7 @@ fn main() {
         let Some((s, sz)) = phy2_span(c) else { continue };
         let body = &c[s..s + sz];
         let Ok(pf) = parse_phy2_body(body) else { continue };
-        let n_mesh = pf.shapes.iter().filter(|s| matches!(s, Shape::Mesh(m) if !m.indices.is_empty())).count();
+        let n_mesh = pf.shapes.iter().filter(|s| matches!(s, Shape::Mesh(m) if !m.is_empty())).count();
         if n_mesh == 0 {
             continue;
         }
@@ -77,11 +77,11 @@ fn main() {
         println!("  wrapper: {} B", wrapper.len());
         for (mi, sh) in pf.shapes.iter().enumerate() {
             if let Shape::Mesh(m) = sh {
-                if m.indices.is_empty() {
+                if m.is_empty() {
                     continue;
                 }
                 println!("  mesh(shape[{mi}]): {} tris {} verts  pool_bytes={}",
-                    m.indices.len(), m.vertices.len(), m.vertices.len() * 6);
+                    m.num_triangles(), m.pool.len(), m.pool.len() * 6);
             }
         }
 
