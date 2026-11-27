@@ -144,7 +144,7 @@ fn main() {
 
     // Importing MrxTask boots the resident framework for real (sound banks, shop, GUI). Muted.
     host.borrow_mut().quiet = true;
-    if let Err(e) = sh.exec("import(\"MrxTask\")", "@mission_lab_import") {
+    if let Err(e) = sh.load_module("MrxTask") {
         println!("\n\x1b[31mLUA ERROR importing the task framework:\x1b[0m {e}\n");
         std::process::exit(1);
     }
@@ -175,11 +175,13 @@ fn main() {
         println!("\n\x1b[31mLUA ERROR bringing the task up:\x1b[0m {e}\n");
         std::process::exit(1);
     }
-    // `dynamic_import` only queues the module; the next script update runs it and calls
-    // `_ModuleLoaded` (`0x005A1FA0`), as the engine's script update does.
-    if let Err(e) = sh.drain_dynamic_imports() {
-        println!("\n\x1b[31mLUA ERROR loading the task's module:\x1b[0m {e}\n");
-        std::process::exit(1);
+    // `dynamic_import` only takes a slot; the first script update's dispatcher queues the module, the
+    // second's walk runs it and its dispatcher calls `_ModuleLoaded` (`0x8230A838`).
+    for _ in 0..2 {
+        if let Err(e) = sh.pump_scripts() {
+            println!("\n\x1b[31mLUA ERROR loading the task's module:\x1b[0m {e}\n");
+            std::process::exit(1);
+        }
     }
 
     // Did the task actually reach the Active state? It only does so if MrxTask.Activated(self) ran —
