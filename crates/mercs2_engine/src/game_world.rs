@@ -1075,7 +1075,7 @@ pub fn load_clips_for_model(w: &mut wad::Wad, rig: &[mesh::BoneRig]) -> Vec<Clip
 
 /// Everything the streaming runtime needs, produced on the background loader thread (all `Send`):
 /// the WAD handle (moved to the render thread for on-demand activation extraction), the base terrain,
-/// the block/region decision manager, and the worldentity template records placed entities fall back
+/// the population region manager, and the worldentity template records placed entities fall back
 /// to. Placed entities themselves arrive by layer loads ([`StreamingWorld`]).
 ///
 /// **Opaque cross-crate handle** (K2 unification, `docs/modernization/k2_streaming_unification_plan.md`):
@@ -1368,14 +1368,13 @@ fn colr_peak(colr: &mercs2_formats::fxdict::Colr) -> ([f32; 3], f32) {
     ([c[0], c[1], c[2]], c[3])
 }
 
-/// Load the streaming world (the base terrain, the block/region `StreamingManager`, the template
+/// Load the streaming world (the base terrain, the population region `StreamingManager`, the template
 /// records, the WAD handle) on the background thread. Placed entities are not loaded here: they arrive
 /// by layer loads ([`StreamingWorld`]). `pub` for the K2 unification: `mercs2_game`'s playable boot
 /// calls this to get the same streaming runtime the free-fly path uses (see
 /// `k2_streaming_unification_plan.md`).
 pub fn load_streaming_world_data(
     wadpath: &str,
-    cfg: mercs2_core::streaming::StreamingConfig,
     templates: TemplateRecords,
     progress: &LoadProgress,
 ) -> Result<StreamingWorldData, String> {
@@ -1417,14 +1416,10 @@ pub fn load_streaming_world_data(
     println!("[stream] terrain: {} verts / {} tris / {} tiles", terrain.verts.len(), terrain.indices.len() / 3, tm.tiles_placed);
     progress.step("terrain");
 
-    // World block index (c3-cell extents) + the block/region manager.
-    let idx = {
-        let (archive, file) = wad::archive_and_file(&mut w);
-        mercs2_formats::world_index::WorldIndex::build(archive, file)
-    };
-    progress.step("world index");
-    let manager = build_streaming_catalog(&idx, cfg);
-    println!("[stream] manager: {} c3-cell blocks", manager.block_count());
+    // The population region manager: no geometry block is registered. Retail requests a block per
+    // asset rung (`FUN_00875760`) and installs its entries as named resources (`FUN_00875D80`); a c3
+    // block's models are drawn and collided as the models of the placed entities that name them.
+    let manager = mercs2_core::streaming::StreamingManager::new();
 
     // Seam A — E1 schema-driven component pass (ADDITIVE, alongside the oracle-driven catalog above):
     // build the kernel ComponentRegistry from the block's `schm` field schemas and deserialize its
@@ -1516,7 +1511,6 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
 
 /// A per-frame stats snapshot for the streaming console/HUD line.
 pub struct StreamStats {
-    pub resident: usize,
     pub awake: usize,
     pub cached_regions: usize,
     pub regions: usize,
@@ -1766,7 +1760,7 @@ impl TerrainHeightField {
 }
 
 /// The reusable streaming-runtime **executor** (K2 unification,
-/// `docs/modernization/k2_streaming_unification_plan.md`). Owns the block/region [`StreamingManager`],
+/// `docs/modernization/k2_streaming_unification_plan.md`). Owns the population region [`StreamingManager`],
 /// the hibernation grid every placed entity is registered in, the WAD handle (for on-demand
 /// activation extraction) and all live-executor bookkeeping, and performs the per-frame GPU/ECS work in
 /// [`step`](Self::step). Both the free-fly boot and the playable TPS boot drive this one path. The
@@ -2122,7 +2116,6 @@ impl StreamingWorld {
     /// Live executor counts for the periodic stat line.
     pub fn stats(&self) -> StreamStats {
         StreamStats {
-            resident: self.manager.resident_count(),
             awake: self.catalog.iter().filter(|o| self.state(o.key) == 2).count(),
             cached_regions: self.manager.cached_region_count(),
             regions: self.manager.region_count(),
@@ -3159,8 +3152,8 @@ impl StreamingWorld {
 
 /// The control-driven streaming world with a free-fly camera (the no-arg default boot; also
 /// `--stream`). Mirrors the original engine's ONE streaming system (spec §10): a background loader
-/// builds the block index + Layer-2 decision catalog, then each frame the pure `StreamingManager`
-/// turns the camera position into a load/unload/wake/hibernate diff, and this executor performs the
+/// builds the Layer-2 decision catalog, then each frame the hibernation grid turns the camera
+/// position into wake/hibernate events, and this executor performs the
 /// GPU work — WAKE `ModelName` props (via the proven recipes), and the
 /// net-new UNLOAD path (despawn + free GPU). Free-fly camera reuses the Shadow-PC dual-source mouse
 /// input (CursorMoved+recentre fallback, never DeviceEvent on absolute-coordinate streams).
@@ -3259,21 +3252,13 @@ where
         &self,
         progress: std::sync::Arc<crate::render::LoadProgress>,
     ) -> std::sync::mpsc::Receiver<Result<StreamingWorldData, String>> {
-        use mercs2_core::streaming::StreamingConfig;
-        // Tighter per-frame budgets than the probe so wake/load disk I/O doesn't stall a frame; radii
-        // generous for an aerial cam.
-        let cfg = StreamingConfig {
-            block_unload_margin: 200.0,
-            block_budget: 2,
-            ..StreamingConfig::default()
-        };
         let (tx, rx) = std::sync::mpsc::channel();
         let wadpath = self.wadpath.clone();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let r = crate::asset::AssetSource::discover(&wadpath, &[])
                 .and_then(|mut assets| TemplateRecords::load(&mut assets))
-                .and_then(|templates| load_streaming_world_data(&wadpath, cfg, templates, &progress));
+                .and_then(|templates| load_streaming_world_data(&wadpath, templates, &progress));
             if r.is_ok() {
                 println!("[stream] loaded in {:.1}s", t0.elapsed().as_secs_f64());
             }
@@ -3401,9 +3386,9 @@ where
                 self.stat_last = std::time::Instant::now();
                 let s = sw.stats();
                 println!(
-                    "[stream] cam({:.0},{:.0},{:.0}) resident={} awake={} regions={}/{} | props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
+                    "[stream] cam({:.0},{:.0},{:.0}) awake={} regions={}/{} | props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
                     self.free_pos.x, self.free_pos.y, self.free_pos.z,
-                    s.resident, s.awake, s.cached_regions, s.regions, s.props, s.models,
+                    s.awake, s.cached_regions, s.regions, s.props, s.models,
                     s.coll_authored, s.coll_no_authored, s.havok_units, s.havok_interim, s.havok_interim_models
                 );
             }
