@@ -342,6 +342,8 @@ pub struct TemplateRecords {
     pub models: std::collections::BTreeMap<u32, u32>,
     /// Templates with a `TinyGeometryObject` record.
     pub tiny_geometry: std::collections::BTreeSet<u32>,
+    /// `Health` `+0` (`TestFloat`).
+    pub health: std::collections::BTreeMap<u32, f32>,
     pub lights: std::collections::BTreeMap<u32, mercs2_formats::placement::LightObject>,
     pub light_scales: std::collections::BTreeMap<u32, mercs2_formats::render_node::LightScales>,
     /// `NetCategoryInfo` (the packed u16): `Pg.Spawn` reads its low nibble and bit 9.
@@ -494,6 +496,7 @@ impl TemplateRecords {
             hibernation: mercs2_formats::hibernation_control::template_hibernation(we)?,
             models: mercs2_formats::model_name::template_model_names(we)?,
             tiny_geometry: keys_of("TinyGeometryObject"),
+            health: mercs2_formats::health::template_health(we)?,
             lights: mercs2_formats::render_node::template_lights(we)?,
             light_scales: mercs2_formats::render_node::template_light_scales(we)?,
             net_category,
@@ -624,6 +627,8 @@ pub struct PlacedObject {
     pub runtime: bool,
     /// Its physics components' rows, its own over its template's.
     pub physics: EntityPhysics,
+    /// Its own `Health` `+0`, else its template's ([`mercs2_formats::health`]).
+    pub health: Option<f32>,
 }
 
 /// The one render-node source an entity has ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md) §2): its
@@ -759,6 +764,7 @@ impl PlacedCatalog {
         let own_owner = mercs2_formats::placement::component_keys_of(block, &pc::OWNER_COMPONENTS)?;
         let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
+        let own_health = mercs2_formats::health::placed_health(block)?;
         let ents = placed_entities(block)?;
         for e in &ents {
             match own_records.remove(&e.key) {
@@ -800,6 +806,7 @@ impl PlacedCatalog {
                 faction: templates.factions.get(&e.parent).copied().unwrap_or(0),
                 runtime: false,
                 physics: own_physics.over(templates.physics.get(&e.parent)),
+                health: own_health.get(&e.key).or_else(|| templates.health.get(&e.parent)).copied(),
             });
             if replaced.is_none() {
                 self.order.push(e.key);
@@ -835,6 +842,7 @@ impl PlacedCatalog {
             faction: templates.factions.get(&template).copied().unwrap_or(0),
             runtime: true,
             physics: templates.physics.get(&template).copied().unwrap_or_default(),
+            health: templates.health.get(&template).copied(),
         };
         if self.objects.insert(key, o).is_some() {
             return Err(format!("spawn key 0x{key:08X} is already catalogued"));
@@ -1621,6 +1629,62 @@ pub(crate) mod schema_wire_tests {
                 scrubs += keys.iter().filter(|k| catalog.get(**k).is_some_and(|o| o.scrub.is_some())).count();
             }
             assert_eq!(scrubs, 1043, "{} layer blocks", blocks.len());
+        }
+
+        /// The `Health` `+0` the TINY slot rule reads (`0x50FC64`–`0x50FC85`), as the catalog resolves it
+        /// (own record, else the template's), equals the captures' on every slot of `C_slot.tsv`
+        /// ([render distance §C](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance/distance_spec.md))
+        /// whose object has a SceneObject and is placed by a layer block of `vz.wad`: present or absent
+        /// alike, and the value bit for bit. A key two blocks place with different health is an error.
+        #[test]
+        fn the_catalogued_health_equals_the_tiny_slots_of_the_captures() {
+            let mut w = open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let (archive, _) = crate::wad::archive_and_file(&mut w);
+            let blocks: Vec<(u16, String)> = archive
+                .paths
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let p = p.to_lowercase();
+                    p.contains("layers_static") || p.contains("vz_state")
+                })
+                .map(|(i, p)| (i as u16, p.clone()))
+                .collect();
+            let mut health: std::collections::HashMap<u32, Option<f32>> = Default::default();
+            for (block, path) in &blocks {
+                let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
+                let mut catalog = PlacedCatalog::default();
+                for k in catalog.add_block(&data, &templates).unwrap_or_else(|e| panic!("{path}: {e}")) {
+                    let h = catalog.get(k).expect("catalogued").health;
+                    if let Some(old) = health.insert(k, h) {
+                        assert_eq!(old.map(f32::to_bits), h.map(f32::to_bits), "{path}: entity 0x{k:08X} placed twice with different health");
+                    }
+                }
+            }
+            let table = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/n12_distance/C_slot.tsv")).expect("C_slot.tsv");
+            let mut lines = table.lines().filter(|l| !l.starts_with('#'));
+            let cols: Vec<&str> = lines.next().expect("header").split('\t').collect();
+            let at = |name: &str| cols.iter().position(|c| *c == name).unwrap_or_else(|| panic!("no column {name}"));
+            let (so, guid, h, h0) = (at("so"), at("guid_hex"), at("h"), at("h0"));
+            let (mut resolved, mut unplaced) = (0usize, 0usize);
+            for l in lines {
+                let v: Vec<&str> = l.split('\t').collect();
+                if v[so] != "1" {
+                    continue;
+                }
+                let key = u32::from_str_radix(v[guid], 16).expect("guid");
+                let Some(&have) = health.get(&key) else {
+                    unplaced += 1;
+                    continue;
+                };
+                let want = (v[h] == "1").then(|| u32::from_str_radix(v[h0], 16).expect("h0"));
+                assert_eq!(have.map(f32::to_bits), want, "slot object 0x{key:08X}: {l}");
+                resolved += 1;
+            }
+            println!("C_slot health: {resolved} slots resolved by the layer blocks, {unplaced} objects no layer block places");
+            assert!(resolved > 0, "no captured slot object is placed by a layer block");
         }
 
         /// Loading the `layers_static` block's 173 layers one container at a time places exactly what
