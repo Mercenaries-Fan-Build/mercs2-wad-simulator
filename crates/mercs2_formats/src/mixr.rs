@@ -122,6 +122,20 @@ impl Mixr {
     /// class of its own after a pick that leaves it available — so outfits differ in how many
     /// picks they make and at which position a slot comes.
     pub fn outfit_picks(&self, profile: usize) -> Vec<Vec<Pick>> {
+        self.enumerate_profile(profile, None)
+    }
+
+    /// The run table the builder's top-level `FUN_00460710` call fills (mixer `+0x30[slot]`): for each
+    /// member of the top-level exclusion class, in order, the index in [`Self::outfits`] at which that
+    /// member's outfits start (`0x46086F`: the slot's list length before the member's recursion).
+    /// Empty when the top-level call finds no class (`0x4607D8` skips the table).
+    pub fn outfit_runs(&self, profile: usize) -> Vec<usize> {
+        let mut runs = Vec::new();
+        self.enumerate_profile(profile, Some(&mut runs));
+        runs
+    }
+
+    fn enumerate_profile(&self, profile: usize, runs: Option<&mut Vec<usize>>) -> Vec<Vec<Pick>> {
         let n = self.parts.len();
         // Outer loop (0x006A1C03): start from every bit set, clear the parts the profile disallows,
         // pivot on the lowest allowed part.
@@ -133,15 +147,15 @@ impl Mixr {
         }
         let mut out = Vec::new();
         if let Some(pivot) = (0..n).find(|&c| avail & (1 << c) != 0) {
-            self.enumerate(avail, &mut Vec::new(), pivot, &mut out);
+            self.enumerate(avail, &mut Vec::new(), pivot, &mut out, runs);
         }
         out
     }
 
     /// `FUN_00460710(avail, chosen, pivot, profile, top)`: collect the pivot's exclusion class from
     /// the available parts, then branch on each member. `chosen` is the exe's part mask kept as the
-    /// picks in the order they were made.
-    fn enumerate(&self, avail: u32, chosen: &mut Vec<Pick>, pivot: usize, out: &mut Vec<Vec<Pick>>) {
+    /// picks in the order they were made. `runs` is the top-level call's run table (`None` below it).
+    fn enumerate(&self, avail: u32, chosen: &mut Vec<Pick>, pivot: usize, out: &mut Vec<Vec<Pick>>, mut runs: Option<&mut Vec<usize>>) {
         let n = self.parts.len();
         if pivot >= n {
             return;
@@ -173,6 +187,9 @@ impl Mixr {
             return;
         }
         for &c in &class {
+            if let Some(runs) = runs.as_deref_mut() {
+                runs.push(out.len());
+            }
             chosen.push(Pick { slot: pivot, part: c });
             let mut rest = avail;
             for k in 0..n {
@@ -181,7 +198,7 @@ impl Mixr {
                 }
             }
             match next {
-                Some(p) => self.enumerate(rest, chosen, p, out),
+                Some(p) => self.enumerate(rest, chosen, p, out, None),
                 None => out.push(chosen.clone()),
             }
             chosen.pop();
@@ -295,6 +312,84 @@ impl OutfitSelector {
         let mask = self.lists[slot][self.cursors[slot]];
         self.cursors[slot] = (self.cursors[slot] + 1) % self.lists[slot].len();
         mask
+    }
+}
+
+/// `FUN_004603A0(eax = run table, src, dst, total)`: the outfit list of one profile in the order the
+/// builder stores it. `runs` is [`Mixr::outfit_runs`] (each run's first index in `list`, the list being
+/// [`Mixr::outfits`]); `draw` is the game LCG's integer draw (`Lcg::next_draw`, two steps of
+/// `DAT_00DFCBAC`, `0x460510..0x46052D`).
+///
+/// Each run's indices are shuffled in run order — per element `k`, `j = draw() % len` and indices `k`
+/// and `j` swap (`0x460510..0x46054F`; a run of one still draws once) — so the call makes
+/// `2 * list.len()` LCG steps. The list is then interleaved: rounds over the runs in order take
+/// each run's next index (`0x460572`); after the last run, while the runs' remaining counts differ
+/// from run 0's, one more index is taken from the LAST run whose remaining count exceeds run 0's, or
+/// from run 0 when none does (`0x4605AE..0x46061E`: `cmovg` against the fixed run-0 count). Once the
+/// remaining counts all equal run 0's the extra step stops for the rest of the call.
+///
+/// Errors where the exe's result is undefined: no runs (the top-level class was empty), runs that do
+/// not ascend to at most `list.len()`.
+pub fn shuffle_outfit_list(draw: &mut dyn FnMut() -> u32, runs: &[usize], list: &[u32]) -> Result<Vec<u32>, String> {
+    let total = list.len();
+    let n = runs.len();
+    if n == 0 || total == 0 {
+        return Err(format!("outfit shuffle over {n} runs and {total} outfits; the exe's table is empty"));
+    }
+    let mut lens = Vec::with_capacity(n);
+    for i in 0..n {
+        let end = if i + 1 < n { runs[i + 1] } else { total };
+        if runs[i] > end || end > total {
+            return Err(format!("outfit run {i} starts at {} and ends at {end} of {total} outfits", runs[i]));
+        }
+        lens.push(end - runs[i]);
+    }
+    let mut perm: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let len = lens[i];
+        let mut p: Vec<usize> = (runs[i]..runs[i] + len).collect();
+        for k in 0..len {
+            let j = (draw() as usize) % len;
+            p.swap(k, j);
+        }
+        perm.push(p);
+    }
+    let mut cursor = vec![0usize; n];
+    let mut out = Vec::with_capacity(total);
+    let (mut run, mut scan) = (0usize, true);
+    let take = |r: usize, cursor: &mut [usize], out: &mut Vec<u32>| -> Result<(), String> {
+        let at = *perm[r].get(cursor[r]).ok_or_else(|| format!("outfit run {r} has no index left at {}", cursor[r]))?;
+        out.push(list[at]);
+        cursor[r] += 1;
+        Ok(())
+    };
+    loop {
+        if cursor[run] < lens[run] {
+            take(run, &mut cursor, &mut out)?;
+        }
+        if run + 1 < n {
+            run += 1;
+        } else {
+            if scan {
+                let rem0 = lens[0] - cursor[0];
+                let (mut pick, mut unequal) = (0, false);
+                for r in 1..n {
+                    let rem = lens[r] - cursor[r];
+                    unequal |= rem != rem0;
+                    if rem > rem0 {
+                        pick = r;
+                    }
+                }
+                scan = unequal;
+                if unequal {
+                    take(pick, &mut cursor, &mut out)?;
+                }
+            }
+            run = 0;
+        }
+        if out.len() >= total {
+            return Ok(out);
+        }
     }
 }
 
@@ -697,6 +792,59 @@ mod tests {
         let hier = hier_of(&NAME[..13]);
         let err = m.outfit_node_states(&sm, &hier, 1 << 0).unwrap_err();
         assert!(err.contains("no switch node"), "{err}");
+    }
+
+    /// The run table starts one run at each head of the top-level class: the outfit at a run's start
+    /// picks that head first, the one before it the previous head.
+    #[test]
+    fn outfit_runs_start_at_each_top_level_member() {
+        let m = elite();
+        for profile in 0..2 {
+            let picks = m.outfit_picks(profile);
+            let runs = m.outfit_runs(profile);
+            assert_eq!(runs[0], 0);
+            assert!(!runs.is_empty() && runs.windows(2).all(|w| w[0] < w[1]), "{runs:?}");
+            // Jungle allows one head (3), night vision all five.
+            assert_eq!(runs.len(), if profile == 0 { 1 } else { 5 }, "profile {profile}: {runs:?}");
+            for (i, &r) in runs.iter().enumerate() {
+                assert_eq!(picks[r][0].slot, picks[0][0].slot);
+                if i > 0 {
+                    assert_ne!(picks[r][0].part, picks[r - 1][0].part, "run {i} starts where the top-level member changes");
+                }
+            }
+            assert_eq!(picks.len(), m.outfits(profile).len());
+        }
+    }
+
+    /// Hand-worked: runs of 2 and 1 outfits, draws 1, 1 (run 0: index swaps 0<->1, then 1<->1) and 0
+    /// (run 1). Round 1 takes run 0's first index (1) and run 1's (2); run 0 has 1 left against its
+    /// own 1, run 1 has 0, so the extra step takes run 0's second index (0).
+    #[test]
+    fn shuffle_outfit_list_interleaves_and_takes_the_extra_from_run_zero() {
+        let mut draws = [1u32, 1, 0].into_iter();
+        let mut draw = || draws.next().expect("one draw per outfit");
+        let out = shuffle_outfit_list(&mut draw, &[0, 2], &[10, 20, 30]).unwrap();
+        assert_eq!(out, vec![20, 30, 10]);
+        assert!(draws.next().is_none(), "3 outfits, 3 draws");
+    }
+
+    /// The extra index comes from the last run holding more than run 0.
+    #[test]
+    fn shuffle_outfit_list_extra_comes_from_the_last_longer_run() {
+        let mut draw = || 0u32;
+        // Runs of 1, 3, 2 outfits; draw 0 swaps each index with the run's first, leaving the runs
+        // [0], [3, 1, 2], [5, 4]. Round 1 takes 0, 3, 5; run 0 is empty and runs 1 and 2 hold 2 and 1,
+        // so the extra comes from run 2 (the last above run 0's count), 4. Round 2 takes 1; then
+        // only run 1 is above run 0's count: 2.
+        let out = shuffle_outfit_list(&mut draw, &[0, 1, 4], &[0, 1, 2, 3, 4, 5]).unwrap();
+        assert_eq!(out, vec![0, 3, 5, 4, 1, 2]);
+    }
+
+    #[test]
+    fn shuffle_outfit_list_refuses_an_empty_table() {
+        let mut draw = || 0u32;
+        assert!(shuffle_outfit_list(&mut draw, &[], &[1]).is_err());
+        assert!(shuffle_outfit_list(&mut draw, &[0, 2], &[1]).unwrap_err().contains("run 0"));
     }
 
     #[test]
