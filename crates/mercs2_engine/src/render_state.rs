@@ -270,6 +270,243 @@ pub fn realisation_radius(wake: f32, placed: bool, nearest_viewer: f32) -> f32 {
     }
 }
 
+// ── TINY stand-ins (render distance §C) ─────────────────────────────────────────────────────────
+
+/// `[0xBEAA74]` 0.9999: the steady fade-range writer's threshold and the TINY slot rule's.
+pub const FADE_FULL: f32 = f32::from_bits(0x3F7F_F972);
+
+/// A TINY slot's states (`[0xB9B664]`, `[0xB92874]`, `[0xBA8990]`, `[0xB97744]`): intact shown,
+/// intact hidden, ruin shown, ruin hidden. Registration starts every slot at intact hidden.
+pub const TINY_INTACT_SHOWN: f32 = 1.0;
+pub const TINY_INTACT_HIDDEN: f32 = 2.0;
+pub const TINY_RUIN_SHOWN: f32 = 3.0;
+pub const TINY_RUIN_HIDDEN: f32 = 4.0;
+
+/// What the slot rule `FUN_0050FBA0` reads of a slot's world object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TinySlotObject {
+    /// The SceneObject's `+0x18` flags word and `+0x1A` byte; `None` without a SceneObject.
+    pub scene_object: Option<(u16, u8)>,
+    /// The fade copy `+0x28` of its RuntimeSceneObject's render object; `None` without one.
+    pub fade_copy: Option<f32>,
+    /// RuntimeHealth `+4`; `None` without a RuntimeHealth.
+    pub runtime_health: Option<f32>,
+    /// Health `+0`; `None` without a Health.
+    pub health: Option<f32>,
+}
+
+/// `0x50FBB8`–`0x50FC39`: the slot is shown when its object is asleep (SceneObject `+0x18` bits
+/// 12–13 clear) or its render object's fade copy is at most 0.9999 (`comiss; jb`: a NaN is not).
+pub fn tiny_slot_shown(o: &TinySlotObject) -> bool {
+    let asleep = matches!(o.scene_object, Some((flags, _)) if flags & 0x3000 == 0);
+    asleep | o.fade_copy.is_some_and(|f| FADE_FULL >= f)
+}
+
+/// `0x50FC3D`–`0x50FC85`: ruined when RuntimeHealth `+4 ≤ 0`; without a RuntimeHealth, when the
+/// SceneObject's `+0x1A` bit 0 is set; failing that, when Health `+0` is 0.0 (`ucomiss; jp`).
+pub fn tiny_slot_ruined(o: &TinySlotObject) -> bool {
+    match o.runtime_health {
+        Some(h) => h <= 0.0,
+        None => matches!(o.scene_object, Some((_, b)) if b & 1 != 0) || o.health.is_some_and(|h| h == 0.0),
+    }
+}
+
+/// A TINY slot-state record of the registry `0x01535A68` (`+8` N, `+9` the drawn count, `+0x10` the
+/// floats): the state of each slot of its container's list, and how many are shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TinyRecord {
+    /// `(N + 3) & !3` floats; the first N are the slots' states. The rest are the allocation's
+    /// padding, which no vertex of a retail container names (`tiny_model_retail.rs`); they hold 0.0
+    /// (retail leaves them as the heap had them).
+    pub floats: Vec<f32>,
+    /// `+9`: the slots in state 1 or 3, a u8.
+    pub drawn: u8,
+    n: usize,
+}
+
+impl TinyRecord {
+    /// Registration (`0x50F260`): N slots at intact hidden, none drawn. Panics past N = 255 (`+8` is a
+    /// u8).
+    pub fn new(n: usize) -> TinyRecord {
+        assert!(n <= 255, "a TINY record keeps N as a u8; {n} slots");
+        let mut floats = vec![0.0; (n + 3) & !3];
+        floats[..n].fill(TINY_INTACT_HIDDEN);
+        TinyRecord { floats, drawn: 0, n }
+    }
+
+    /// N.
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// `0x50F5E0`: show or hide slot `s`, keeping whether it is ruined. A slot already shown or
+    /// hidden as asked is left alone. Returns the stand-in's visibility change (`0x50F9E0(key, on)`)
+    /// when the drawn count rises to 1 (`Some(true)`) or falls to 0 (`Some(false)`).
+    pub fn set_drawn(&mut self, s: usize, drawn: bool) -> Option<bool> {
+        let f = self.floats[s];
+        let shown = f == TINY_INTACT_SHOWN || f == TINY_RUIN_SHOWN;
+        if shown == drawn {
+            return None;
+        }
+        let ruined = !(f == TINY_INTACT_SHOWN || f == TINY_INTACT_HIDDEN);
+        self.floats[s] = match (drawn, ruined) {
+            (true, false) => TINY_INTACT_SHOWN,
+            (true, true) => TINY_RUIN_SHOWN,
+            (false, false) => TINY_INTACT_HIDDEN,
+            (false, true) => TINY_RUIN_HIDDEN,
+        };
+        if drawn {
+            self.drawn = self.drawn.wrapping_add(1);
+            (self.drawn == 1).then_some(true)
+        } else {
+            self.drawn = self.drawn.wrapping_sub(1);
+            (self.drawn == 0).then_some(false)
+        }
+    }
+
+    /// `0x50F6B0`: mark slot `s` ruined or intact, keeping whether it is shown (1 or 3 stays shown).
+    pub fn set_ruined(&mut self, s: usize, ruined: bool) {
+        let f = self.floats[s];
+        if !(f == TINY_INTACT_SHOWN || f == TINY_INTACT_HIDDEN) == ruined {
+            return;
+        }
+        let shown = f == TINY_INTACT_SHOWN || f == TINY_RUIN_SHOWN;
+        self.floats[s] = match (shown, ruined) {
+            (true, false) => TINY_INTACT_SHOWN,
+            (true, true) => TINY_RUIN_SHOWN,
+            (false, false) => TINY_INTACT_HIDDEN,
+            (false, true) => TINY_RUIN_HIDDEN,
+        };
+    }
+
+    /// `FUN_0050FBA0`: slot `s` from its object, [`Self::set_drawn`] then [`Self::set_ruined`].
+    pub fn eval(&mut self, s: usize, o: &TinySlotObject) -> Option<bool> {
+        let notify = self.set_drawn(s, tiny_slot_shown(o));
+        self.set_ruined(s, tiny_slot_ruined(o));
+        notify
+    }
+}
+
+/// The TINY registry `0x01535A68`: one [`TinyRecord`] per resident TINY container, keyed by the
+/// container's name hash, with its slot list; and which (record, slot) each world object fills. The
+/// registry has no per-record removal (only the whole-registry clear `0x50F880`), so a record outlives
+/// its renderable.
+#[derive(Default)]
+pub struct TinyRegistry {
+    records: std::collections::HashMap<u32, (Vec<u32>, TinyRecord)>,
+    slots_of: std::collections::HashMap<u32, Vec<(u32, usize)>>,
+    changed: std::collections::BTreeSet<u32>,
+}
+
+impl TinyRegistry {
+    /// Whether container `key` has a record.
+    pub fn contains(&self, key: u32) -> bool {
+        self.records.contains_key(&key)
+    }
+
+    /// Register container `key` with its slot list (`0x50F260`): every slot at intact hidden, then
+    /// [`TinyRecord::eval`] over slots `0..N` with what `object` says of each slot's GUID. An error for
+    /// a key already registered or a list longer than 255.
+    pub fn register(&mut self, key: u32, guids: Vec<u32>, object: impl Fn(u32) -> TinySlotObject) -> Result<(), String> {
+        if self.records.contains_key(&key) {
+            return Err(format!("TINY container 0x{key:08X} is already registered"));
+        }
+        if guids.len() > 255 {
+            return Err(format!("TINY container 0x{key:08X}: {} slots; a record keeps N as a u8", guids.len()));
+        }
+        let mut record = TinyRecord::new(guids.len());
+        for (s, &g) in guids.iter().enumerate() {
+            record.eval(s, &object(g));
+            self.slots_of.entry(g).or_default().push((key, s));
+        }
+        self.records.insert(key, (guids, record));
+        self.changed.insert(key);
+        Ok(())
+    }
+
+    /// `0x50F730(guid, drawn)`: [`TinyRecord::set_drawn`] on every slot `guid` fills.
+    pub fn set_drawn(&mut self, guid: u32, drawn: bool) {
+        for &(key, s) in self.slots_of.get(&guid).into_iter().flatten() {
+            let (_, record) = self.records.get_mut(&key).expect("a slot names a registered record");
+            let before = record.floats[s];
+            record.set_drawn(s, drawn);
+            if record.floats[s].to_bits() != before.to_bits() {
+                self.changed.insert(key);
+            }
+        }
+    }
+
+    /// Every GUID a registered record has a slot for.
+    pub fn guids(&self) -> Vec<u32> {
+        self.slots_of.keys().copied().collect()
+    }
+
+    /// The record of container `key`.
+    pub fn record(&self, key: u32) -> Option<&TinyRecord> {
+        self.records.get(&key).map(|(_, r)| r)
+    }
+
+    /// `Graphics.InitTinyGeometry` (`0x5B0520` → `0x50FA50` → `0x649F60`): [`TinyRecord::eval`] over
+    /// every slot of every record, from the states they hold (no reset to intact hidden).
+    pub fn eval_all(&mut self, object: impl Fn(u32) -> TinySlotObject) {
+        for (&key, (guids, record)) in &mut self.records {
+            let before = record.floats.clone();
+            for (s, &g) in guids.iter().enumerate() {
+                record.eval(s, &object(g));
+            }
+            if record.floats.iter().map(|f| f.to_bits()).ne(before.iter().map(|f| f.to_bits())) {
+                self.changed.insert(key);
+            }
+        }
+    }
+
+    /// The containers whose records changed since the last call.
+    pub fn take_changed(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.changed).into_iter().collect()
+    }
+}
+
+/// The value `PgMeshTinyVP` / `PgMeshTinyVP_Ruin` (shader3.bin records 391/392) read for a vertex
+/// whose `POSITION.w` is `w`, from `ObjectIDScaleArray` `regs` (four floats per register): register
+/// `trunc(w/4)`, component `trunc(frac(w/4)·4)`; component 0 reads `.x`, the others
+/// `lrp(|c−1|, lrp(|c−2|, .w, .z), .y)`, so component 3 reads `2·.w − .y`, not `.w`. D3D9 `lrp` is
+/// `t·(a − b) + b`.
+pub fn tiny_vertex_value(regs: &[f32], w: f32) -> f32 {
+    let trunc = |x: f32| {
+        let fr = x - x.floor();
+        let fl = x - fr;
+        let neg = if x < -x { 1.0 } else { 0.0 };
+        let pos = if -fr < fr { 1.0 } else { 0.0 };
+        neg * pos + fl
+    };
+    let i = trunc(0.25 * w);
+    let sign = if 4.0 * w >= -4.0 * w { 4.0 } else { -4.0 };
+    let q = (1.0 / sign) * w;
+    let c = trunc(sign * (q - q.floor()));
+    // `mova` rounds to the nearest integer.
+    let base = 4 * (i.round() as i64) as usize;
+    let r = &regs[base..base + 4];
+    if c != 0.0 {
+        let (y, z) = (c - 1.0, c - 2.0);
+        let inner = z.abs() * (r[3] - r[2]) + r[2];
+        y.abs() * (inner - r[1]) + r[1]
+    } else {
+        r[0]
+    }
+}
+
+/// Whether a vertex survives the TINY vertex shader: its value less the shader's constant (1 for
+/// `PgMeshTinyVP`, 3 for `PgMeshTinyVP_Ruin`, `def c228`) is 0 (`sge -|v|, |v|`); otherwise its
+/// world position is multiplied by 0.
+pub fn tiny_vertex_kept(value: f32, ruin: bool) -> bool {
+    let v = value - if ruin { TINY_RUIN_SHOWN } else { TINY_INTACT_SHOWN };
+    -v.abs() >= v.abs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +544,29 @@ mod tests {
         rs.view_state = select(250.0, 0.672015, 7, 0, 60.0, false).view_state as u8;
         assert_eq!(rs.view_state, 0x08);
         assert!(!rs.segment_visible(0x08, 1), "still hidden three rungs out");
+    }
+
+    /// The registry's events reach every slot of a GUID and report the records they change; a GUID in
+    /// two lists changes both. Re-running the rule (`InitTinyGeometry`) starts from the held states.
+    #[test]
+    fn the_tiny_registry_routes_events_by_guid() {
+        let asleep = TinySlotObject { scene_object: Some((0, 0)), fade_copy: None, runtime_health: None, health: Some(100.0) };
+        let awake_faded_in = TinySlotObject { scene_object: Some((0x2000, 0)), fade_copy: Some(1.0), runtime_health: None, health: Some(100.0) };
+        let mut reg = TinyRegistry::default();
+        reg.register(0xA, vec![1, 2], |_| asleep).unwrap();
+        reg.register(0xB, vec![2, 3], |_| asleep).unwrap();
+        assert!(reg.register(0xA, vec![], |_| asleep).is_err(), "a container registers once");
+        assert_eq!(reg.take_changed(), vec![0xA, 0xB]);
+        assert_eq!(reg.record(0xA).unwrap().floats[..2], [TINY_INTACT_SHOWN; 2]);
+        reg.set_drawn(2, false);
+        assert_eq!(reg.take_changed(), vec![0xA, 0xB]);
+        assert_eq!((reg.record(0xA).unwrap().floats[1], reg.record(0xB).unwrap().floats[0]), (TINY_INTACT_HIDDEN, TINY_INTACT_HIDDEN));
+        assert_eq!((reg.record(0xA).unwrap().drawn, reg.record(0xB).unwrap().drawn), (1, 1));
+        reg.set_drawn(2, false);
+        assert!(reg.take_changed().is_empty(), "an unchanged slot changes no record");
+        reg.eval_all(|g| if g == 3 { awake_faded_in } else { asleep });
+        assert_eq!(reg.record(0xB).unwrap().floats[..2], [TINY_INTACT_SHOWN, TINY_INTACT_HIDDEN]);
+        assert_eq!(reg.record(0xB).unwrap().drawn, 1);
     }
 
     /// The spec's example (§B.3): unit 60, k 0.672015 — rung 3 from 161.3 m, the NG rocks at 246.67 m
