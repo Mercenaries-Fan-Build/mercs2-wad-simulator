@@ -40,19 +40,8 @@ const C_BEAEE4: f32 = f32::from_bits(0x4112_E148);
 /// `0xB98748`: `FUN_00480440` goes on to the next record while that record's amplitude is above this.
 const WAVE_MIN_AMPLITUDE: f32 = f32::from_bits(0x3D4C_CCCD);
 
-/// Entries of the sine table.
-pub const SINE_TABLE_LEN: usize = 8192;
-
-/// The table at `0xCF2900`: initialised data of the image (`.data`, file offset `0x8F2900`), 8192
-/// little-endian floats, entry `i` near `sin(2π·i / 8192)`. No code of the image writes it.
-static SINE_TABLE: &[u8; SINE_TABLE_LEN * 4] = include_bytes!("../data/sine_table_cf2900.bin");
-
-/// `[0xCF2900 + 4·(index & 0x1FFF)]`.
-#[inline]
-pub fn sine(index: u32) -> f32 {
-    let o = (index & 0x1FFF) as usize * 4;
-    f32::from_le_bytes([SINE_TABLE[o], SINE_TABLE[o + 1], SINE_TABLE[o + 2], SINE_TABLE[o + 3]])
-}
+/// The table at `0xCF2900` and its lookup live in `mercs2_core::sine`.
+pub use mercs2_core::sine::{sine, SINE_TABLE_LEN};
 
 /// `cvttss2si r32, xmm`: truncation toward zero; a NaN or a value outside `i32` gives `0x80000000`.
 #[inline]
