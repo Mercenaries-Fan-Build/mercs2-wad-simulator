@@ -517,6 +517,36 @@ mod tests {
         }
     }
 
+    extern "C" {
+        /// `src/object_layout.c`.
+        fn mercs2luac_object_layout(out: *mut usize, n: usize) -> usize;
+    }
+
+    /// Patch 04's creation id costs no memory: in Table, CClosure, LClosure, Udata and lua_State it
+    /// sits in the padding between the leading byte fields and the next pointer, so that pointer —
+    /// and with it every later field and the struct's size — is where it is without the id. On a
+    /// target where that hole is not there (a 32-bit build), this fails rather than letting every
+    /// object grow unnoticed. LP64 numbers, measured: sizes 64/56/48/40/184 bytes, id at 12, next
+    /// field at 16, in that struct order — identical to the layout before the patch.
+    #[test]
+    fn creation_ids_sit_in_padding() {
+        let mut v = [0usize; 32];
+        let n = unsafe { mercs2luac_object_layout(v.as_mut_ptr(), v.len()) };
+        assert_eq!(n, 21, "five rows of four, then the pointer alignment");
+        let ptr_align = v[20];
+        let names = ["Table", "CClosure", "LClosure", "Udata", "lua_State"];
+        for (row, name) in v[..20].chunks(4).zip(names) {
+            let [size, lead_end, id, next] = [row[0], row[1], row[2], row[3]];
+            let next_without_id = lead_end.div_ceil(ptr_align) * ptr_align;
+            assert!(id >= lead_end && id + 4 <= next, "{name}: id at {id} is not between {lead_end} and {next}");
+            assert_eq!(
+                next, next_without_id,
+                "{name}: the id moved the field after it from {next_without_id} to {next} — the object grew"
+            );
+            assert!(size >= next, "{name}: size {size}");
+        }
+    }
+
     /// The implicit vararg `arg` table (`LUA_COMPAT_VARARG`). Two corpus files depend on it —
     /// `resident/mrxtaskjobdestroyset.lua` and `mrxtaskjobverifyset.lua` — and it is a *hidden
     /// local* created by the VM, so no Lua-level prelude can substitute for it. This executes the
