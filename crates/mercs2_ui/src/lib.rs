@@ -32,7 +32,7 @@ pub use marker::{Marker, MarkerKind, MarkerSet};
 pub use widget::{
     rescale, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MovieData, RescaleInputs,
     SpriteData, TextData, Widget, WidgetAnim, WidgetKind, SHELL_MOVIE,
-    WidgetTree, COLOR_UNCHANGED,
+    ScreenEvent, ViewportSlot, ViewportTable, WidgetError, WidgetTree, COLOR_UNCHANGED,
 };
 
 #[cfg(test)]
