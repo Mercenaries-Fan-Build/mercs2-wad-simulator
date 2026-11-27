@@ -28,6 +28,22 @@
 //! Lua. Two builds of Lua in one binary export the same unprefixed `lua_*` symbols and put one
 //! implementation's `lua_State` through the other's functions — a SIGSEGV, not a link error. So the
 //! engine's script host and this compiler share one library rather than each vendoring their own.
+//!
+//! # `pairs` order: a stated departure from retail
+//!
+//! Lua leaves the traversal order of `next`/`pairs` unspecified. In stock 5.1 a table, function,
+//! full userdata or thread key is placed by `mainposition` (`vendor/ltable.c`) at `hashpointer` of
+//! its address, so the order over such keys follows where the allocator put each object and differs
+//! between two runs of the same script. Retail ran Lua 5.1.2 (the exe carries
+//! `$Lua: Lua 5.1.2 Copyright (C) 1994-2007` and `Lua-5.1.2\src\ltable.c` assert paths) and hashed
+//! those keys by its own allocator's 32-bit addresses; that order is not reproducible.
+//!
+//! This VM (patch 04, see `build.rs`) gives each such object a creation id from a per-state counter
+//! and `mainposition` hashes the id, so the order depends only on the order objects were created:
+//! the same script visits the keys in the same order in every run, process and machine. Strings,
+//! numbers and booleans hash by value as before; light userdata still hashes its pointer value,
+//! which for the engine's handles is the handle itself. `lua_topointer`, `tostring` and the
+//! bytecode this crate emits are unchanged.
 
 pub mod rt;
 pub mod splice;
