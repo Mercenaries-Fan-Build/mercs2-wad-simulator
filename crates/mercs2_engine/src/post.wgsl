@@ -147,7 +147,9 @@ fn fs_adaptive(in: VSOut) -> @location(0) vec4<f32> {
 // s1 = AdaptiveLuminance, the previous frame's adaptive result (tex_b), s2 = `global_noise` (tex_c),
 // s3 = the monochrome lookup (tex_d), s4 = the combiner output (tex_e). c0 = imageParams
 // (BloomAmount, BloomTargetLuminance, 0.5 + brightness, -), c1 = filterParams (contrast limit,
-// contrast multiplier, grain scale, -). The grain's texcoord2 is the quad's texcoord.
+// contrast multiplier, grain scale, -). The listing samples the grain at texcoord2, which the fullscreen
+// vertex program (record 7) derives from `UVMatrix`; that matrix's source is unread, and this program
+// samples the quad's texcoord. Every grain term is multiplied by c1.z.
 @fragment
 fn fs_tonemap(in: VSOut) -> @location(0) vec4<f32> {
     // The blur map decode of the listing, all four lanes.
