@@ -43,11 +43,30 @@ pub struct GameplaySystems {
     /// This step's destruction side effects (debris / fire), drained by
     /// [`take_destruction_intents`](GameplaySystems::take_destruction_intents).
     destruction_intents: Vec<mercs2_destruction::DestructionIntent>,
+    /// The vehicle control rings — car/tank `0x011C0230`, boat `0x011C2478`, helicopter `0x011BF450` —
+    /// each with the drive model's subscriber channel. The control mappers post to them; the pump
+    /// applies them before the drive step.
+    rings: [(crate::vehicle::CommandRing, u8); 3],
+}
+
+/// Which of [`GameplaySystems`]' control rings a vehicle class's records travel on.
+fn ring_of(class: crate::vehicle::VehicleClass) -> Option<usize> {
+    use crate::vehicle::VehicleClass;
+    match class {
+        VehicleClass::Car | VehicleClass::Bike | VehicleClass::Tank => Some(0),
+        VehicleClass::Boat => Some(1),
+        VehicleClass::Helicopter => Some(2),
+        VehicleClass::Jet => None,
+    }
 }
 
 impl GameplaySystems {
     /// Build the bundle sharing `audio` with the script host (so cues + mixing hit one engine).
     pub fn new(audio: Rc<RefCell<AudioEngine>>) -> Self {
+        let subscribed = |mut ring: crate::vehicle::CommandRing| {
+            let channel = ring.subscribe().expect("a fresh ring has a free channel");
+            (ring, channel)
+        };
         GameplaySystems {
             physics: StaticCollision::new(Vec::new()),
             bus: EventBus::new(),
@@ -56,7 +75,24 @@ impl GameplaySystems {
             audio,
             destruction: crate::destruction::DestructionStore::new(),
             destruction_intents: Vec::new(),
+            rings: [
+                subscribed(crate::vehicle::CommandRing::car()),
+                subscribed(crate::vehicle::CommandRing::boat_heli()),
+                subscribed(crate::vehicle::CommandRing::helicopter()),
+            ],
         }
+    }
+
+    /// Post `records` for a vehicle of `class` to its control ring (`FUN_00538C90` / `FUN_00538D20` /
+    /// `0x00538C00`). A class without a ring, or a record the full ring refuses, is an error.
+    pub fn post_controls(&mut self, class: crate::vehicle::VehicleClass, records: &[crate::vehicle::CommandRecord]) -> Result<(), String> {
+        let ring = ring_of(class).ok_or_else(|| format!("a {class:?} has no control ring"))?;
+        for rec in records {
+            if !self.rings[ring].0.enqueue(*rec) {
+                return Err(format!("the {class:?} control ring refused {rec:?} ({} records queued)", self.rings[ring].0.len()));
+            }
+        }
+        Ok(())
     }
 
     /// The per-model destruction store, for a loader to populate as models come in
@@ -122,6 +158,11 @@ impl GameplaySystems {
         // given a resolver that finds nothing here; the boundary-death condition it reports is consumed
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
+        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers.
+        let [car, boat, heli] = &mut self.rings;
+        crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining.
         self.weapons.tick(world, dt, &mut self.bus, Some(phys));
