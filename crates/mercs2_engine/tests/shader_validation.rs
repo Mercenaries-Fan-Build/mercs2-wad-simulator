@@ -52,13 +52,17 @@ fn blob_shader_valid() {
     validate("blob.wgsl", include_str!("../src/blob.wgsl"));
 }
 
-/// The post shader declares three fragment entry points sharing one uniform + one 2-texture group.
-/// Assert all four (vs + 3 fs) entry points are present so the pipelines can be built.
+/// The post shader declares the fragment programs of `FUN_0074F8D0`'s chain (downsample, blur H/V,
+/// combiner, log luminance, exp-avg, adaptive, composite) sharing one uniform + one 4-texture group.
+/// Assert every entry point is present so the pipelines can be built.
 #[test]
 fn post_shader_has_expected_entry_points() {
     let module = naga::front::wgsl::parse_str(include_str!("../src/post.wgsl")).expect("parse post.wgsl");
     let names: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
-    for want in ["vs_main", "fs_bright", "fs_blur", "fs_composite"] {
+    for want in [
+        "vs_main", "fs_down", "fs_down_enc", "fs_blur_h", "fs_blur_v", "fs_combine", "fs_log_lum", "fs_exp_avg",
+        "fs_adaptive", "fs_composite",
+    ] {
         assert!(names.contains(&want), "post.wgsl missing entry point {want}; has {names:?}");
     }
 }
