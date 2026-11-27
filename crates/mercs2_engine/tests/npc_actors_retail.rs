@@ -293,7 +293,7 @@ fn g5_every_upright_slot_resolves_to_the_captured_clip() {
                 None
             }
         };
-        let key = LookupKey::of_human(Some(identity), held, equipment).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let key = LookupKey::of_human(Some(identity), held, equipment);
         let (handle, clip) = (r.hex("handle"), r.hex("clip"));
         let row = match anim.row(handle, &key) {
             Ok(row) => row,
