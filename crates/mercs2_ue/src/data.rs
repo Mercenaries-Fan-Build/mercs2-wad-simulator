@@ -790,11 +790,13 @@ mod tests {
         assert_eq!(v[0].position[0], 100.0);
     }
 
-    /// A switch distance is where the engine's port of the selector (`render_state::lod_rung`) steps
-    /// to that tier, given the main view's factor.
+    /// A switch distance is where the engine's port of the selector's rung function
+    /// (`render_state::rung`, `0x470740`) steps to that tier, given the main view's factor.
     #[test]
     fn a_switch_distance_is_where_the_selector_steps_to_the_tier() {
-        use mercs2_engine::render_state::lod_rung;
+        let lod_rung = |metric: f32, unit: f32, k: f32, min_lod: i32, rung_count: i32| {
+            mercs2_engine::render_state::rung(metric, k, rung_count, min_lod, unit).0 as u8
+        };
         let reference = 30.0f32;
         let mut mesh = finish(Vec::new(), &[], Vec::new(), 4).unwrap();
         mesh.lod_distance = space::length(reference);
