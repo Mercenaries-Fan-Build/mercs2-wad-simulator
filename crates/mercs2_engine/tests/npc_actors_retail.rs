@@ -109,7 +109,7 @@ fn the_population_spawn_flags_give_the_fade_in() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-    let (_, mut sw) = data.into_streaming_world(guids, mercs2_engine::scene::WorldScope::new());
+    let (_, mut sw) = data.into_streaming_world(guids, std::rc::Rc::new(std::cell::RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     let pos = [2305.8, -33.7, 1516.1];
     let pop = sw.spawn_unit(OC_SOLDIER, pos, [0.0, 0.0, 0.0, 1.0], POPULATION_SPAWN_FLAGS).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let o = sw.placed(pop).expect("catalogued");
