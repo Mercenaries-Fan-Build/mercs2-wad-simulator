@@ -398,6 +398,8 @@ enum GeomKind {
     Scrub,
     /// `vs_billboard` and `fs_billboard`, with a [`mesh::TreeInstance`] stream beside it.
     Billboard,
+    /// `vs_tiny` (`ruin` false) or `vs_tiny_ruin`, with the slot stream beside the model layout.
+    Tiny { ruin: bool },
 }
 
 /// One tree species' billboards.
@@ -437,7 +439,10 @@ fn geom_pipeline(
             attributes: &wgpu::vertex_attr_array![7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4],
         },
     };
-    let buffers = [Some(vbuf_layout), Some(instance_layout)];
+    let buffers = match kind {
+        GeomKind::Tiny { .. } => [Some(vbuf_layout), Some(TINY_SLOT_LAYOUT)],
+        _ => [Some(vbuf_layout), Some(instance_layout)],
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("scene geometry pipeline"),
         layout: Some(layout),
@@ -447,6 +452,8 @@ fn geom_pipeline(
                 GeomKind::Model => "vs_main",
                 GeomKind::Scrub => "vs_scrub",
                 GeomKind::Billboard => "vs_billboard",
+                GeomKind::Tiny { ruin: false } => "vs_tiny",
+                GeomKind::Tiny { ruin: true } => "vs_tiny_ruin",
             }),
             buffers: if kind == GeomKind::Model { &buffers[..1] } else { &buffers },
             compilation_options: Default::default(),
@@ -511,6 +518,120 @@ struct EntityGpu {
     /// change them is skipped, and each costs a staging allocation.
     written_model: Option<glam::Mat4>,
     written_palette: Vec<[[f32; 4]; 4]>,
+}
+
+/// A TINY stand-in model's GPU side ([`Scene::set_tiny_model`]): its vertices' slots (`POSITION.w`, a
+/// second vertex stream), which sub-object each draw call is, and its group 2: the rest palette (every
+/// TINY `HIER` node is an identity, `mercs2_formats::tiny_model::hier_node`) beside its registry
+/// record's slot states, the `ObjectIDScaleArray` the stand-in uploads.
+struct TinyModelGpu {
+    slots: wgpu::Buffer,
+    states: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    /// Per draw call: the ruin sub-object (`PgMeshTinyVP_Ruin`), else the intact one.
+    ruin: Vec<bool>,
+    /// Per draw call, per slot: its triangles.
+    triangles: Vec<Vec<u32>>,
+    /// The record's floats and drawn count, as last uploaded.
+    floats: Vec<f32>,
+    drawn: u8,
+}
+
+/// `ObjectIDScaleArray`'s registers in the TINY shaders: a record holds at most 255 slots (its N is a
+/// u8), four to a register.
+const TINY_REGISTERS: usize = 64;
+
+/// The TINY stand-ins' pipelines: group 2 is [`TinyModelGpu::bind`], and a second vertex stream carries
+/// each vertex's slot. One colour pipeline per target format and sub-object, one shadow pipeline per
+/// sub-object.
+struct TinyPipelines {
+    bgl: wgpu::BindGroupLayout,
+    colour: HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    shadow: [wgpu::RenderPipeline; 2],
+}
+
+/// The second vertex stream of a TINY draw: one f32 slot per vertex at location 11.
+const TINY_SLOT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 4,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 0, shader_location: 11 }],
+};
+
+impl TinyPipelines {
+    /// `layouts` = the camera, material, light and shadow view-projection groups; a colour pipeline
+    /// per sub-object for each of `formats`. The colour pipelines draw as the opaque model pipeline
+    /// (`REPLACE`, Z write, no cull); the shadow ones as `shadow_pipeline`.
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        shadow_shader: &wgpu::ShaderModule,
+        layouts: [&wgpu::BindGroupLayout; 4],
+        formats: &[Option<wgpu::TextureFormat>],
+    ) -> TinyPipelines {
+        let [camera_bgl, tex_bgl, lights_bgl, shadow_vp_bgl] = layouts;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX, ty, count: None };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tiny stand-in bgl"),
+            entries: &[
+                entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
+                entry(1, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tiny stand-in pipeline layout"),
+            bind_group_layouts: &[Some(camera_bgl), Some(tex_bgl), Some(&bgl), Some(lights_bgl)],
+            immediate_size: 0,
+        });
+        let mut colour = HashMap::new();
+        for &format in formats.iter().flatten() {
+            for ruin in [false, true] {
+                let target = GeomTarget { format, blend: wgpu::BlendState::REPLACE, depth_write: true, cull: None, pass: GeomPass::Normal };
+                colour.insert((format, ruin), geom_pipeline(device, &layout, shader, GeomKind::Tiny { ruin }, target));
+            }
+        }
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tiny stand-in shadow layout"),
+            bind_group_layouts: &[Some(camera_bgl), Some(shadow_vp_bgl), Some(&bgl)],
+            immediate_size: 0,
+        });
+        let shadow = [false, true].map(|ruin| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("tiny stand-in shadow pipeline"),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: shadow_shader,
+                    entry_point: Some(if ruin { "vs_shadow_tiny_ruin" } else { "vs_shadow_tiny" }),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3, 4 => Float32x4, 5 => Uint8x4, 6 => Unorm8x4],
+                        }),
+                        Some(TINY_SLOT_LAYOUT),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        TinyPipelines { bgl, colour, shadow }
+    }
 }
 
 /// How far a rigged model's sphere is grown past its rest pose, for the reach of a clip or a destruction
@@ -668,6 +789,12 @@ pub struct Scene {
     entity_fade: HashMap<(WorldScope, Entity), FadeState>,
     /// This frame's selection of each LOD-selected entity in the gameplay view.
     entity_lod: HashMap<(WorldScope, Entity), EntityLod>,
+    /// The entities whose view-1 fade copy the colour driver changed last frame (`ro+0x16` bit 1),
+    /// with the copy, until [`Scene::take_fade_changes`].
+    fade_changes: Vec<(WorldScope, Entity, f32)>,
+    /// The TINY stand-in models ([`Scene::set_tiny_model`]) and their pipelines.
+    tiny_models: HashMap<(WorldScope, u32), TinyModelGpu>,
+    tiny_pipelines: TinyPipelines,
     /// The two packets of a fading row, into the surface format and into the HDR target.
     fade_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
     world_fade_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
@@ -799,16 +926,20 @@ struct EntityLod {
 /// `[0xB977F8]` 1e−4: the colour and shadow drivers' fade floor.
 const FADE_FLOOR: f32 = f32::from_bits(0x38D1_B717);
 /// `[0xBEAA74]` 0.9999: the steady-state writer's and the TINY slot rule's fade threshold.
-const FADE_FULL: f32 = f32::from_bits(0x3F7F_F972);
+const FADE_FULL: f32 = crate::render_state::FADE_FULL;
 /// `[0xB97EEC]` 0.01: a record alpha below this draws nothing (`0x472C9C`).
 const RECORD_ALPHA_FLOOR: f32 = f32::from_bits(0x3C23_D70A);
 
 /// What a world frame's colour pass submitted: its draw calls (models, ground cover and billboards)
-/// and their triangles, instances counted.
+/// and their triangles, instances counted; the shadow pass's submitted triangles over its cascades; and
+/// the TINY stand-in triangles that cast nothing there (dropped by their vertex shaders, or not
+/// submitted while the stand-in's drawn count is 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
     pub draws: u32,
     pub triangles: u64,
+    pub shadow_triangles: u64,
+    pub shadow_tiny_dropped: u64,
 }
 
 /// What a frame draws into.
@@ -1482,6 +1613,13 @@ impl Scene {
         } else {
             (None, None, None, None)
         };
+        let tiny_pipelines = TinyPipelines::new(
+            &device,
+            &shader,
+            &shadow_shader,
+            [&camera_bgl, &tex_bgl, &lights_bgl, &shadow_vp_bgl],
+            &[Some(config.format), post.as_ref().map(|_| crate::post::HDR_FORMAT)],
+        );
 
         // Loading-screen pass: the same fullscreen-triangle trick as the sky, drawn alone (no
         // world) while the background loader runs; the uniform carries (time, aspect) for the
@@ -1618,6 +1756,9 @@ impl Scene {
             model_lods: HashMap::new(),
             entity_fade: HashMap::new(),
             entity_lod: HashMap::new(),
+            fade_changes: Vec::new(),
+            tiny_models: HashMap::new(),
+            tiny_pipelines,
             fade_pipelines,
             world_fade_pipelines,
             entities: HashMap::new(),
@@ -2231,6 +2372,8 @@ impl Scene {
         self.model_lods.retain(|(s, _), _| *s != scope);
         self.entity_fade.retain(|(s, _), _| *s != scope);
         self.entity_lod.retain(|(s, _), _| *s != scope);
+        self.fade_changes.retain(|(s, _, _)| *s != scope);
+        self.tiny_models.retain(|(s, _), _| *s != scope);
         self.hidden_draws.retain(|(s, _), _| *s != scope);
         self.terrain_views.retain(|(s, _), _| *s != scope);
         self.scrub_packs.retain(|(s, _), _| *s != scope);
@@ -2694,6 +2837,11 @@ impl Scene {
             if f.changed && f.copy > FADE_FULL {
                 (f.start, f.range) = rs::fade_range(f.wake, lod.radius);
             }
+            // The same walk passes a changed copy to the TINY slot of the object (`0x466ABE`), kept
+            // while a stand-in exists to take it ([`Self::take_fade_changes`]).
+            if f.changed && !self.tiny_models.is_empty() {
+                self.fade_changes.push((scope, *e, f.copy));
+            }
             f.changed = false;
             let fade = rs::fade(metric, f.start, f.range, true);
             // 0x472A93–0x472AB9: the colour driver copies the fade of an object it reached.
@@ -2713,7 +2861,14 @@ impl Scene {
     /// Add one draw call of `triangles` triangles × `instances` to this frame's [`FrameStats`].
     fn count_draw(&self, triangles: u32, instances: u32) {
         let s = self.stats.get();
-        self.stats.set(FrameStats { draws: s.draws + 1, triangles: s.triangles + u64::from(triangles) * u64::from(instances) });
+        self.stats.set(FrameStats { draws: s.draws + 1, triangles: s.triangles + u64::from(triangles) * u64::from(instances), ..s });
+    }
+
+    /// Add one shadow-pass draw of `triangles` triangles, `dropped` of them TINY triangles its vertex
+    /// shader drops, to this frame's [`FrameStats`].
+    fn count_shadow(&self, triangles: u32, dropped: u64) {
+        let s = self.stats.get();
+        self.stats.set(FrameStats { shadow_triangles: s.shadow_triangles + u64::from(triangles), shadow_tiny_dropped: s.shadow_tiny_dropped + dropped, ..s });
     }
 
     /// A drawn thing's camera uniform ([`CAMERA_UNIFORM_BYTES`], the shader's `Camera`): mvp(16) +
@@ -2779,6 +2934,87 @@ impl Scene {
         self.model_lods.insert((scope, hash), lod);
     }
 
+    /// Make world `scope`'s loaded model `hash` a TINY stand-in (render class `0xBAB160`): `slots` is
+    /// each vertex's `POSITION.w`, in the uploaded vertex order, and `indices` the uploaded indices;
+    /// `ruin` says, per draw call, whether it is the ruin sub-object. Its slot states start at the empty
+    /// record until [`Self::set_tiny_slots`]. An error when the model is not loaded, when the counts
+    /// disagree, or when a draw call blends (no TINY material does).
+    pub fn set_tiny_model(&mut self, scope: WorldScope, hash: u32, indices: &[u32], slots: &[f32], ruin: Vec<bool>) -> Result<(), String> {
+        let mg = self.models.get(&(scope, hash)).ok_or_else(|| format!("TINY model 0x{hash:08X} is not loaded"))?;
+        if slots.len() != mg.nverts as usize {
+            return Err(format!("TINY model 0x{hash:08X}: {} slots for {} vertices", slots.len(), mg.nverts));
+        }
+        if ruin.len() != mg.draw_calls.len() {
+            return Err(format!("TINY model 0x{hash:08X}: {} roles for {} draw calls", ruin.len(), mg.draw_calls.len()));
+        }
+        if mg.draw_calls.iter().any(|dc| dc.blend.is_some()) {
+            return Err(format!("TINY model 0x{hash:08X}: a blended draw call"));
+        }
+        if mg.rest.iter().any(|m| *m != glam::Mat4::IDENTITY.to_cols_array_2d()) {
+            return Err(format!("TINY model 0x{hash:08X}: a node that is not an identity"));
+        }
+        if indices.len() != mg.nindices as usize {
+            return Err(format!("TINY model 0x{hash:08X}: {} indices for {} uploaded", indices.len(), mg.nindices));
+        }
+        let n = slots.iter().map(|&w| w as usize + 1).max().unwrap_or(0);
+        let triangles = mg
+            .draw_calls
+            .iter()
+            .map(|dc| {
+                let mut per = vec![0u32; n];
+                for t in indices[dc.index_start as usize..(dc.index_start + dc.index_count) as usize].chunks_exact(3) {
+                    per[slots[t[0] as usize] as usize] += 1;
+                }
+                per
+            })
+            .collect();
+        let filled = |label, bytes: &[u8], usage| {
+            let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len() as wgpu::BufferAddress, usage, mapped_at_creation: true });
+            b.slice(..).get_mapped_range_mut().expect("the buffer is mapped at creation").copy_from_slice(bytes);
+            b.unmap();
+            b
+        };
+        let slot_buf = filled("tiny slots", bytemuck::cast_slice(slots), wgpu::BufferUsages::VERTEX);
+        let palette = filled("tiny palette", bytemuck::cast_slice(&pose::flatten(&mg.rest)), wgpu::BufferUsages::STORAGE);
+        let states = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiny slot states"),
+            size: (TINY_REGISTERS * 16) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tiny stand-in bind"),
+            layout: &self.tiny_pipelines.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: palette.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: states.as_entire_binding() },
+            ],
+        });
+        self.tiny_models.insert((scope, hash), TinyModelGpu { slots: slot_buf, states, bind, ruin, triangles, floats: Vec::new(), drawn: 0 });
+        Ok(())
+    }
+
+    /// Upload a TINY stand-in's registry record (`0x477EAC`–`0x477EC1`: the record's floats to `c0` as
+    /// they are) and keep its drawn count, which skips the whole stand-in at 0 (`+0x10` bit 0, set by
+    /// `0x004E8E20`; every vertex would be dropped then anyway). An error for a model
+    /// [`Self::set_tiny_model`] did not make a stand-in, or more floats than the registers hold.
+    pub fn set_tiny_slots(&mut self, scope: WorldScope, hash: u32, floats: &[f32], drawn: u8) -> Result<(), String> {
+        let t = self.tiny_models.get_mut(&(scope, hash)).ok_or_else(|| format!("model 0x{hash:08X} is not a TINY stand-in"))?;
+        if floats.len() > TINY_REGISTERS * 4 {
+            return Err(format!("TINY model 0x{hash:08X}: {} floats for {TINY_REGISTERS} registers", floats.len()));
+        }
+        self.queue.write_buffer(&t.states, 0, bytemuck::cast_slice(floats));
+        t.floats = floats.to_vec();
+        t.drawn = drawn;
+        Ok(())
+    }
+
+    /// The entities whose view-1 fade copy changed (`ro+0x16` bit 1) since the last call, each with its
+    /// copy: what `FUN_00466A00` walks.
+    pub fn take_fade_changes(&mut self) -> Vec<(WorldScope, Entity, f32)> {
+        std::mem::take(&mut self.fade_changes)
+    }
+
     /// Whether world `scope`'s model `hash` has distance-LOD fields.
     pub fn has_model_lod(&self, scope: WorldScope, hash: u32) -> bool {
         self.model_lods.contains_key(&(scope, hash))
@@ -2819,6 +3055,7 @@ impl Scene {
     pub fn unload_model(&mut self, scope: WorldScope, hash: u32) {
         self.models.remove(&(scope, hash));
         self.model_lods.remove(&(scope, hash));
+        self.tiny_models.remove(&(scope, hash));
     }
 
     /// Drop a despawned entity's per-entity GPU resources (its MVP uniform + bone palette buffer).
@@ -3053,6 +3290,13 @@ impl Scene {
             for (e, _m, model_hash, _p) in items {
                 let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
                 let Some(eg) = self.entities.get(&(scope, *e)) else { continue };
+                if let Some(t) = self.tiny_models.get(&(scope, *model_hash)) {
+                    if !blended {
+                        self.draw_tiny(pass, mg, eg, t, format, *model_hash);
+                        pass.set_pipeline(pipeline);
+                    }
+                    continue;
+                }
                 if blended && !mg.draw_calls.iter().any(|dc| dc.blend.is_some()) {
                     continue;
                 }
@@ -3156,6 +3400,43 @@ impl Scene {
         }
     }
 
+    /// A TINY stand-in's colour pass (vtable `0xBAB160` `+0x14`, `0x477E20` → `0x47A6C0`): nothing
+    /// while its record's drawn count is 0; otherwise every draw call of both sub-objects, its slot
+    /// states bound, `PgMeshTinyVP` or `_Ruin` by sub-object. There is no SEGM or LOD selection.
+    fn draw_tiny<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, mg: &'a ModelGpu, eg: &'a EntityGpu, t: &'a TinyModelGpu, format: wgpu::TextureFormat, hash: u32) {
+        if t.drawn == 0 {
+            return;
+        }
+        let ib = mg.ibuf.as_ref().unwrap_or_else(|| panic!("TINY model 0x{hash:08X} has no indices"));
+        pass.set_bind_group(0, &eg.mvp_bind, &[]);
+        pass.set_bind_group(2, &t.bind, &[]);
+        pass.set_vertex_buffer(0, mg.vbuf.slice(..));
+        pass.set_vertex_buffer(1, t.slots.slice(..));
+        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        for (dc, &ruin) in mg.draw_calls.iter().zip(&t.ruin) {
+            let p = self.tiny_pipelines.colour.get(&(format, ruin)).unwrap_or_else(|| panic!("no TINY pipeline into {format:?}"));
+            pass.set_pipeline(p);
+            pass.set_bind_group(1, &mg.tex_binds[dc.bind], &[]);
+            pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, 0..1);
+            self.count_draw(dc.index_count / 3, 1);
+        }
+    }
+
+    /// The triangles of a TINY stand-in's draw calls whose slots its vertex shaders drop (the slot's
+    /// state is not the one the sub-object keeps), by `crate::render_state::tiny_vertex_value`.
+    fn tiny_dropped_triangles(t: &TinyModelGpu) -> u64 {
+        use crate::render_state as rs;
+        let mut n = 0u64;
+        for (per, &ruin) in t.triangles.iter().zip(&t.ruin) {
+            for (slot, &count) in per.iter().enumerate() {
+                if count != 0 && !rs::tiny_vertex_kept(rs::tiny_vertex_value(&t.floats, slot as f32), ruin) {
+                    n += u64::from(count);
+                }
+            }
+        }
+        n
+    }
+
     // --- Render-graph nodes (see `render_graph::SCENE_ORDER`) --------------------------------------
     // Each canonical/engine pass carved out of the old monolithic `render` into its own recorder so
     // the frame walks `render_graph::SCENE_ORDER` in the recovered `FUN_00466d40` sequence. These are
@@ -3218,14 +3499,38 @@ impl Scene {
                     }
                 }
                 let Some(eg) = self.entities.get(&(scope, *e)) else { continue };
+                // A TINY stand-in casts through its own vertex shaders (pass B, `0x477FC0` →
+                // `0x47A860`: `PgMeshTinyShadowVP` / `_Ruin`), which drop the vertices of slots
+                // its sub-object does not show; nothing while its drawn count is 0.
+                if let Some(t) = self.tiny_models.get(&(scope, *model_hash)) {
+                    if t.drawn == 0 {
+                        self.count_shadow(0, u64::from(mg.nindices / 3));
+                        continue;
+                    }
+                    let ib = mg.ibuf.as_ref().unwrap_or_else(|| panic!("TINY model 0x{model_hash:08X} has no indices"));
+                    spass.set_bind_group(0, &eg.mvp_bind, &[]);
+                    spass.set_bind_group(2, &t.bind, &[]);
+                    spass.set_vertex_buffer(0, mg.vbuf.slice(..));
+                    spass.set_vertex_buffer(1, t.slots.slice(..));
+                    spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    for (dc, &ruin) in mg.draw_calls.iter().zip(&t.ruin) {
+                        spass.set_pipeline(&self.tiny_pipelines.shadow[usize::from(ruin)]);
+                        spass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, 0..1);
+                    }
+                    self.count_shadow(mg.nindices / 3, Self::tiny_dropped_triangles(t));
+                    spass.set_pipeline(&self.shadow_pipeline);
+                    continue;
+                }
                 spass.set_bind_group(0, &eg.mvp_bind, &[]);
                 spass.set_bind_group(2, &eg.bone_bind, &[]);
                 spass.set_vertex_buffer(0, mg.vbuf.slice(..));
                 if let Some(ib) = &mg.ibuf {
                     spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     spass.draw_indexed(0..mg.nindices, 0, 0..1);
+                    self.count_shadow(mg.nindices / 3, 0);
                 } else {
                     spass.draw(0..mg.nverts, 0..1);
+                    self.count_shadow(mg.nverts / 3, 0);
                 }
             }
         }
