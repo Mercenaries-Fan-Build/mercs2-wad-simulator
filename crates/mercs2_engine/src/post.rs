@@ -46,8 +46,12 @@ struct Binds {
 }
 
 struct Targets {
-    _hdr_tex: wgpu::Texture,
+    hdr_tex: wgpu::Texture,
     hdr_view: wgpu::TextureView,
+    /// The scene as the opaque draws left it, which the sky pass cross-fades (`FUN_0047F7C0`'s `C()`,
+    /// the StretchRect copy of the target).
+    scene_copy: wgpu::Texture,
+    scene_copy_view: wgpu::TextureView,
     _bloom_a: wgpu::Texture,
     bloom_a_view: wgpu::TextureView,
     _bloom_b: wgpu::Texture,
@@ -80,7 +84,11 @@ fn make_target(device: &wgpu::Device, w: u32, h: u32, label: &str) -> (wgpu::Tex
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        // COPY_SRC / COPY_DST: the HDR target is copied into `scene_copy` for the sky pass.
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -91,11 +99,14 @@ fn make_targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {
     let bw = (w / 4).max(1);
     let bh = (h / 4).max(1);
     let (hdr, hdr_view) = make_target(device, w, h, "hdr color");
+    let (scene_copy, scene_copy_view) = make_target(device, w, h, "hdr scene copy");
     let (ba, ba_view) = make_target(device, bw, bh, "bloom a");
     let (bb, bb_view) = make_target(device, bw, bh, "bloom b");
     Targets {
-        _hdr_tex: hdr,
+        hdr_tex: hdr,
         hdr_view,
+        scene_copy,
+        scene_copy_view,
         _bloom_a: ba,
         bloom_a_view: ba_view,
         _bloom_b: bb,
@@ -271,9 +282,23 @@ impl Post {
         })
     }
 
-    /// The HDR view the caller renders the scene (sky + geometry) into.
+    /// The HDR view the caller renders the scene (geometry, then the sky pass) into.
     pub fn hdr_view(&self) -> &wgpu::TextureView {
         &self.targets.hdr_view
+    }
+
+    /// Copy the HDR target as it stands into the scene copy the sky pass reads.
+    pub fn copy_scene(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.copy_texture_to_texture(
+            self.targets.hdr_tex.as_image_copy(),
+            self.targets.scene_copy.as_image_copy(),
+            self.targets.hdr_tex.size(),
+        );
+    }
+
+    /// The scene copy ([`Self::copy_scene`]).
+    pub fn scene_copy_view(&self) -> &wgpu::TextureView {
+        &self.targets.scene_copy_view
     }
 
     /// Recreate the HDR + bloom targets for a new surface size.
