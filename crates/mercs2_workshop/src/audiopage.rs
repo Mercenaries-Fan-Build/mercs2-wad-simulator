@@ -1047,7 +1047,7 @@ mod tests {
                     channels: 1,
                     format: 4,
                     sample_rate: 22050,
-                    frames: 0,
+                    length: 0,
                     data: WaveData::Streamed { offset: 0, size: 0, word_1c: 0 },
                 })
                 .collect(),
