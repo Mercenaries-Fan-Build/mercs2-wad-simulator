@@ -1,0 +1,23 @@
+# Capitalised globals the level's shipped scripts read that no script and no engine binding defines,
+# written by `mercs2_probe lua-globals` (crates/mercs2_probe/src/lua_globals.rs).
+# 354 scripts of banks resident + vz; 88 engine globals
+name	reads	dereferenced	scripts	in_exe	first_reads
+ActivateDelay	1	0	1	no	mrxrocketartillery:117
+Activated	1	0	1	no	moonpatrol:195
+ClosePauseScreen	1	1	1	no	mrxguiltiprecache:151
+ConfirmationFlyby	1	0	1	no	vzacon001:868
+CourtyardPanic	1	0	1	no	pmccon001:1342
+ExitMultiplayer	1	0	1	no	mrxguibootstrap:30
+GuiSetDialogBoxMode	1	0	1	yes	mrxguibase:4279
+GuiSetSupportMenuMode	1	0	1	yes	mrxguibase:4293
+MergeIndexedTables	1	1	1	no	mrxutil_shell:26
+OpenPrecacheScreen	1	0	1	no	mrxguiltiprecache:206
+PauseTimer	2	1	1	no	pmccon034:363
+PointDist	5	0	1	no	pmccon032:197
+RenderEvent	1	0	1	no	mrxguibase:316
+SetMarker	1	0	1	no	mrxguipda:2267
+SetMissionSticky	1	0	1	no	mrxguipda:2264
+UpdateStatisticEntry	1	0	1	no	mrxguipda:2313
+Use_Melee	1	0	1	no	mrxactionhijack:1101
+Use_Reload	1	0	1	no	mrxactionhijack:1118
+VZBlock	1	0	1	no	pircon004:294
