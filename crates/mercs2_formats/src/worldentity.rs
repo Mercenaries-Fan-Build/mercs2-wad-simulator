@@ -983,6 +983,20 @@ impl WorldEntity {
         Ok(write_ucfx_tree(&roots))
     }
 
+    /// Every record of the container by the template keys that hold it: `(component, record)` indices
+    /// in container order.
+    pub fn records_by_key(&self) -> std::collections::HashMap<u32, Vec<(usize, usize)>> {
+        let mut index: std::collections::HashMap<u32, Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for (ci, c) in self.components.iter().enumerate() {
+            for (ri, r) in c.records.iter().enumerate() {
+                for &k in &r.keys {
+                    index.entry(k).or_default().push((ci, ri));
+                }
+            }
+        }
+        index
+    }
+
     /// The component groups of a class (retail `LightObject` has two).
     pub fn groups_of<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a Component> + 'a {
         self.components.iter().filter(move |c| c.class == class)
