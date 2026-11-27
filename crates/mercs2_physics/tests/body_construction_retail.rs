@@ -163,6 +163,39 @@ fn the_first_mission_speed_boat_is_built_as_the_capture_holds_it() {
     assert_eq!(b.body.motion.object_radius.to_bits(), BOAT_OBJECT_RADIUS, "objectRadius after the hull setup");
 }
 
+/// The capture's hull children 0–11 of the boat's list `0x1EB93480` (shape `+0x50` planeEquations,
+/// `+0x54` count; member 4 of the reflection table `0xB6C690`): per child the plane count and the FNV-1a
+/// 64 of its plane words in order, read from `20261103_new-game-first-mission-start` by the notes repo's
+/// `havok_contact/n12_world_raycast/gates/boat_planes.py` (the counts are README §1.3's).
+const BOAT_PLANES: [(usize, u64); 12] = [
+    (11, 0x1472_213C_3845_9A60),
+    (13, 0x2D0F_2991_3BB6_0E60),
+    (5, 0x879E_B9B0_166D_DC28),
+    (12, 0xC18C_DBA1_F2A6_8FF4),
+    (13, 0x50AB_8BAE_8189_0473),
+    (15, 0xC3EB_33F1_E2D9_811C),
+    (15, 0x6C23_333C_B280_555B),
+    (34, 0xBA6F_80E8_9DE9_E07A),
+    (37, 0x160F_5910_4986_C652),
+    (11, 0x9364_FBCA_A59F_A786),
+    (72, 0x426E_8463_FEB3_1EE1),
+    (90, 0xDA8B_F479_F22B_DDCD),
+];
+
+/// The Speed Boat's hulls carry the plane equations the capture holds, word for word: the packfile's
+/// planeEquations (`+80` local fixup, count `+84`), which the hull castRay `0x8BB7F0` reads.
+#[test]
+fn the_first_mission_speed_boat_hulls_carry_the_captured_planes() {
+    let (mut f, arch) = open_wad();
+    let (_, bodies, _, _) = first_mission_boat(&mut f, &arch);
+    let l = the_list(&bodies[0]);
+    let fnv = |words: &[[f32; 4]]| words.iter().flat_map(|p| p.iter().flat_map(|w| w.to_bits().to_le_bytes())).fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
+    for (k, &(count, hash)) in BOAT_PLANES.iter().enumerate() {
+        let BodyShape::Convex(Convex::Vertices(h)) = &l.children[k].shape else { panic!("child {k} is not a hull") };
+        assert_eq!((h.plane_equations.len(), fnv(&h.plane_equations)), (count, hash), "child {k}: plane count and words");
+    }
+}
+
 /// The terrain cell body `0x1EC16A00` (`construction::first_mission_terrain`).
 #[test]
 fn the_first_mission_terrain_cell_is_built_as_the_capture_holds_it() {
