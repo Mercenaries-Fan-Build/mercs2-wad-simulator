@@ -130,3 +130,41 @@ fn the_port_returns_the_exe_rescale_bits_on_every_captured_widget() {
         assert_eq!(stale, t.stale, "{}: the rows whose captured rect is not the core's result on the captured inputs", t.name);
     }
 }
+
+/// The core's branches no capture row reaches (`g2/synthetic.tsv`, the generator's `--synthetic` form):
+/// a negative viewport index, modes 1/2/3 and an out-of-range one, every anchor pair including
+/// out-of-range values, `+0x60` off and on, the design frame and a parent's, two aspects. Every
+/// synthetic widget has a parent; `relparent` decides whether the core uses it.
+#[test]
+fn the_port_returns_the_exe_rescale_bits_on_every_synthetic_branch() {
+    let text = include_str!("g2/synthetic.tsv");
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let header: Vec<&str> = lines.next().expect("column header").split('\t').collect();
+    let col = |name: &str| header.iter().position(|h| *h == name).unwrap_or_else(|| panic!("column {name}"));
+    let mut rows = 0;
+    for line in lines {
+        let f: Vec<&str> = line.split('\t').collect();
+        let num = |name: &str| -> i64 { f[col(name)].parse().unwrap_or_else(|_| panic!("number in {name}: {line}")) };
+        let inputs = RescaleInputs {
+            viewport: (num("viewport") >= 0).then(|| [num("vp_w") as i32 as f32, num("vp_h") as i32 as f32]),
+            aspect: f32::from_bits(u32::from_str_radix(f[col("aspect")], 16).expect("aspect bits")),
+            rect: f4(f[col("rect")]),
+            mode: num("mode") as u32,
+            h_anchor: num("hanchor") as u32,
+            v_anchor: num("vanchor") as u32,
+            resolution_correction: num("rescorr") != 0,
+            parent_frames: (num("relparent") != 0).then(|| (f4(f[col("parent_rect")]), f4(f[col("parent_corrected")]))),
+        };
+        let got = rescale(&inputs);
+        let want = bits4(f[col("emulated")]);
+        assert!(
+            got.iter().zip(want).all(|(g, w)| same(*g, w)),
+            "synthetic case {}: port {:08X?} vs the exe's core {:08X?}; inputs {inputs:?}",
+            f[col("case")],
+            got.map(f32::to_bits),
+            want
+        );
+        rows += 1;
+    }
+    assert_eq!(rows, 137, "every synthetic case");
+}
