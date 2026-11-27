@@ -305,8 +305,10 @@ pub fn publish_conformant(
     // group_index -> SEGM index, for promotion.
     let seg_of_group: std::collections::HashMap<usize, usize> =
         mercs2_formats::model_cubeize::read_model_meshes_segm(ucfx, None)
-            .map(|ms| ms.iter().map(|m| (m.group_index, m.seg_id)).collect())
-            .unwrap_or_default();
+            .map_err(|e| format!("donor 0x{donor_hash:08X}: the model reader rejects it: {e}"))?
+            .iter()
+            .map(|m| (m.group_index, m.seg_id))
+            .collect();
     // candidate host groups: drawing groups whose donor material is textured, ordered biggest-cap first
     let mut cand: Vec<(usize, usize, u32)> = Vec::new(); // (group, donor_mat_idx, diffuse_hash)
     let mut caps_sorted: Vec<(usize, u32, u32)> = caps.clone();
@@ -364,9 +366,10 @@ pub fn publish_conformant(
             continue;
         };
         // promote this host group to the default view-state so it draws + reads
-        if let Some(&si) = seg_of_group.get(&host) {
-            promote_segm.push(si);
-        }
+        let &si = seg_of_group.get(&host).ok_or_else(|| {
+            format!("donor 0x{donor_hash:08X}: host group {host} has no mesh in the model reader's output")
+        })?;
+        promote_segm.push(si);
         let mut rp: Vec<MtrlRepoint> = Vec::new();
         let slots: [(usize, &str, &Vec<Option<(u32, u32, Vec<u8>)>>, bool); 3] = [
             (0, "dm", &mat_images, false),
