@@ -113,8 +113,9 @@ pub struct GameScriptHost {
     /// The AI mechanism the game's `Ai.*` Lua drives: the recovered 1024-slot action ring + the
     /// `[-100,100]` relation matrix (`crate::ai::AiWorld`, AI code map §8). `Ai.Goal` posts to the ring;
     /// `Ai.SetRelation`/`GetRelation` read/write the matrix. Per-entity perception records are ticked
-    /// over the ECS world by the runtime, not here.
-    ai: crate::ai::AiWorld,
+    /// over the ECS world by the runtime, not here. One instance: the runtime ticks this same
+    /// `AiWorld` ([`ai_world`](Self::ai_world)).
+    ai: Rc<RefCell<crate::ai::AiWorld>>,
     /// Per-actor `AiBehavior` restriction flags set by `Ai.SetState` (keyed by actor GUID).
     ai_states: std::collections::HashMap<u64, crate::ai::AiBehavior>,
     /// The faction/reputation manager the game's `Ai.AddInfraction`/`SetInfractionMultiplier`/attitude
@@ -508,7 +509,7 @@ impl GameScriptHost {
             hero,
             audio: Rc::new(RefCell::new(AudioEngine::default())),
             game_rng: Rc::new(RefCell::new(Lcg::game())),
-            ai: crate::ai::AiWorld::new(),
+            ai: Rc::new(RefCell::new(crate::ai::AiWorld::new())),
             ai_states: std::collections::HashMap::new(),
             faction: crate::faction::FactionWorld::with_default_relations(),
             population: crate::population::PopulationWorld::new(),
@@ -791,6 +792,12 @@ impl GameScriptHost {
     #[allow(dead_code)]
     pub fn audio(&self) -> Rc<RefCell<AudioEngine>> {
         self.audio.clone()
+    }
+
+    /// A shared handle to the AI state the `Ai.*` Lua drives, for the runtime to tick (one `AiWorld`
+    /// for both).
+    pub fn ai_world(&self) -> Rc<RefCell<crate::ai::AiWorld>> {
+        self.ai.clone()
     }
 
     /// A shared handle to the game's global random state (`DAT_00DFCBAC`, `mercs2_core::random`) —
@@ -1232,22 +1239,22 @@ impl EngineHost for GameScriptHost {
 
     // ===== AI order surface → the recovered mechanism (`crate::ai::AiWorld`). =====
     fn ai_goal(&mut self, guid: u64, goal: &str) -> bool {
-        self.ai.goal(guid as u32, goal)
+        self.ai.borrow_mut().goal(guid as u32, goal)
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
-        self.ai.direct_action(guid as u32, action_hash)
+        self.ai.borrow_mut().direct_action(guid as u32, action_hash)
     }
     fn ai_set_relation(&mut self, from: u64, to: u64, value: i64) {
-        self.ai.set_relation(from as u32, to as u32, value as i32);
+        self.ai.borrow_mut().set_relation(from as u32, to as u32, value as i32);
     }
     fn ai_get_relation(&self, from: u64, to: u64) -> i64 {
-        self.ai.get_relation(from as u32, to as u32) as i64
+        self.ai.borrow().get_relation(from as u32, to as u32) as i64
     }
     fn ai_set_state(&mut self, guid: u64, state: &str, on: bool) -> bool {
         self.ai_states.entry(guid).or_default().set_state(state, on)
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
-        self.ai.order(guid as u32, verb)
+        self.ai.borrow_mut().order(guid as u32, verb)
     }
     fn ai_add_infraction(&mut self, _offender: u64, faction: u64, amount: i64) {
         self.faction.add_scripted_infraction(faction as u32, amount as i32);
@@ -1275,7 +1282,7 @@ impl EngineHost for GameScriptHost {
         // `Ai.SetAttitude`/`ChangeRelation` write the faction manager's directed relation (which emits
         // the attitude event + drives price/pursuit), mirrored into the AI matrix the perception tick reads.
         self.faction.set_relation(faction as u32, toward as u32, relation as i32);
-        self.ai.set_relation(faction as u32, toward as u32, relation as i32);
+        self.ai.borrow_mut().set_relation(faction as u32, toward as u32, relation as i32);
     }
 
     // ===== Vehicle hijack FSM + turret aim → `mercs2_vehicle` (held per-vehicle on the host). =====
@@ -2661,7 +2668,7 @@ mod tests {
         // Order verb (table form) posts to the recovered 1024-slot action ring.
         sh.exec(r#"Ai.Anchor({AIGuid = __guid(0x1000), AnchorRadius = 0})"#, "@ai").unwrap();
         sh.exec(r#"Ai.Goal(__guid(0x1000), "Attack")"#, "@ai").unwrap();
-        assert_eq!(host.borrow().ai.bus.len(), 2, "Ai order + goal both post to the ring");
+        assert_eq!(host.borrow().ai.borrow().bus.len(), 2, "Ai order + goal both post to the ring");
 
         // Faction: a scripted infraction accrues into the mood accumulator...
         let faction: i64 = 777;
@@ -2677,7 +2684,22 @@ mod tests {
         // SetAttitude writes the directed relation the faction manager (and AI matrix) hold.
         sh.exec("Ai.SetAttitude(__guid(777), __guid(42), -100)", "@ai").unwrap();
         assert_eq!(host.borrow().faction.get_relation(777, 42), -100);
-        assert_eq!(host.borrow().ai.get_relation(777, 42), -100);
+        assert_eq!(host.borrow().ai.borrow().get_relation(777, 42), -100);
+    }
+
+    /// One `AiWorld` for the Lua surface and the per-frame tick: a relation the game's `Ai.*` Lua sets
+    /// through the host is the relation the runtime built from [`GameScriptHost::ai_world`] reads.
+    #[test]
+    fn runtime_ticks_the_ai_state_lua_drives() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world());
+
+        sh.exec("Ai.SetAttitude(__guid(777), __guid(42), -100)", "@ai").unwrap();
+        assert_eq!(rt.ai.borrow().get_relation(777, 42), -100, "the runtime reads the relation Lua set");
+        assert!(Rc::ptr_eq(&rt.ai, &host.borrow().ai_world()), "one AiWorld, shared");
     }
 
     /// The `Vehicle.Hijack*`/`SetTurret*` surface is WIRED to the real `mercs2_vehicle` hijack FSM +
