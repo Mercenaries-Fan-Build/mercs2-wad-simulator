@@ -44,7 +44,7 @@ fn resolving_a_model_makes_its_block_resident_and_registers_block_mates() {
     let mut wads = open_base();
     let mut r = AssetRegistry::default();
 
-    let c = r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).expect("md500 model resolves");
+    let c = r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).unwrap_or_else(|e| panic!("{e}")).expect("md500 model resolves");
     assert_eq!(c.block, MD500_BLOCK, "md500's model chunk lives in block 3350");
     assert!(r.slice(c).is_some_and(|b| b.starts_with(b"UCFX")), "resolved bytes are a UCFX container");
 
@@ -67,14 +67,14 @@ fn textures_resolve_from_other_blocks_than_the_model() {
     let mut wads = open_base();
     let mut r = AssetRegistry::default();
 
-    r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).expect("model");
+    r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).unwrap_or_else(|e| panic!("{e}")).expect("model");
     assert_eq!(r.stats().resident_blocks, 1);
     // Not registered by the model's block: these textures live elsewhere in the archive.
     assert!(r.lookup(TYPE_HASH_TEXTURE, TEX_A).is_none());
 
-    let a = r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_A).expect("texture A streams in");
+    let a = r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_A).unwrap_or_else(|e| panic!("{e}")).expect("texture A streams in");
     assert_ne!(a.block, MD500_BLOCK, "texture A is NOT in the model's block");
-    let b = r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_B).expect("texture B streams in");
+    let b = r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_B).unwrap_or_else(|e| panic!("{e}")).expect("texture B streams in");
     assert_ne!(b.block, MD500_BLOCK);
     assert_ne!(a.block, b.block, "and the two textures are in different blocks from each other");
 
@@ -90,7 +90,7 @@ fn a_resolved_chunk_equals_what_the_old_per_hash_extractor_returned() {
 
     for hash in [MD500, 0xA3C1_FABC /* mattias_v3 */, 0xE540_47D5 /* boat_destroyer */] {
         let legacy = wad::extract_container(&mut wads[0], hash).expect("legacy extract");
-        let c = r.resolve(&mut wads, TYPE_HASH_MODEL, hash).expect("registry resolve");
+        let c = r.resolve(&mut wads, TYPE_HASH_MODEL, hash).unwrap_or_else(|e| panic!("{e}")).expect("registry resolve");
         assert_eq!(r.slice(c).unwrap(), &legacy[..], "0x{hash:08X} differs from the legacy path");
     }
 }
@@ -100,13 +100,13 @@ fn eviction_drops_chunks_and_a_later_resolve_streams_them_back() {
     let mut wads = open_base();
     let mut r = AssetRegistry::with_capacity(1); // force eviction on the second block
 
-    r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).expect("model");
-    r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_A).expect("texture");
+    r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).unwrap_or_else(|e| panic!("{e}")).expect("model");
+    r.resolve(&mut wads, TYPE_HASH_TEXTURE, TEX_A).unwrap_or_else(|e| panic!("{e}")).expect("texture");
     assert_eq!(r.stats().resident_blocks, 1, "cap of 1 holds");
     assert!(r.stats().evicted_total >= 1);
     assert!(r.lookup(TYPE_HASH_MODEL, MD500).is_none(), "evicted block's chunks unregister");
 
     // Retail would fault on the stale handle here (AV 0x47AA5C). We stream it back in.
-    let again = r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).expect("re-streams on demand");
+    let again = r.resolve(&mut wads, TYPE_HASH_MODEL, MD500).unwrap_or_else(|e| panic!("{e}")).expect("re-streams on demand");
     assert_eq!(again.block, MD500_BLOCK);
 }
