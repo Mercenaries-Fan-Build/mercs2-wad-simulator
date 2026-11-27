@@ -140,6 +140,106 @@ mod ui_state;
 
 use mercs2_engine::{mesh, wad};
 
+/// A model's vertices for the shot renderer, with its own BLENDINDICES/BLENDWEIGHT; `joint_base` is
+/// where the model's bones start in the palette the frame draws with.
+fn shot_verts(md: &app::ModelData, joint_base: u32) -> Vec<shot::SV> {
+    md.verts
+        .iter()
+        .map(|v| shot::SV {
+            pos: v.pos,
+            _p0: 0.0,
+            normal: v.normal,
+            _p1: 0.0,
+            uv: v.uv,
+            _p2: [0.0, 0.0],
+            tangent: v.tangent,
+            joints: [0, 1, 2, 3].map(|k| v.joints[k] as u32 + joint_base),
+            weights: [0, 1, 2, 3].map(|k| v.weights[k] as f32 / 255.0),
+            color: v.color,
+        })
+        .collect()
+}
+
+/// The (rung, group) pairs of model `hash` whose PRMT records draw. Keyed by rung because every LOD
+/// block numbers its groups from 0.
+fn shot_gate(w: &mut app::WadStack, hash: u32, md: &app::ModelData) -> std::collections::HashSet<(u8, usize)> {
+    match w.model_lods(hash) {
+        Ok(lods) => {
+            let mut g = std::collections::HashSet::new();
+            for l in &lods {
+                match mercs2_formats::model_inject::group_draw_report(&l.container) {
+                    Ok(rep) => g.extend(rep.iter().filter(|r| r.1 > 0 && r.2 > 0).map(|r| (l.level, r.0))),
+                    Err(e) => {
+                        eprintln!("--render: draw report failed for rung {} ({e}); rendering its every group", l.level);
+                        g.extend(md.draws.iter().filter(|d| d.rung == l.level).map(|d| (d.rung, d.group_index)));
+                    }
+                }
+            }
+            g
+        }
+        Err(e) => {
+            eprintln!("--render: container unavailable ({e}); rendering every group");
+            md.draws.iter().map(|d| (d.rung, d.group_index)).collect()
+        }
+    }
+}
+
+/// How `--render` draws materials: what each slot binds (the retail pixel shaders' samplers),
+/// `--render-flat` (no textures) and `--render-flip-green` (the normal maps' green inverted).
+struct ShotLook<'a> {
+    samplers: &'a mercs2_formats::shader_registrations::PixelSamplers,
+    flat: bool,
+    flip_green: bool,
+}
+
+/// The draws of a model the engine's gate lets through, each with its textures decoded: `gate`
+/// ([`shot_gate`]) and `rs.segment_visible`, clauses (2) and (3) of `FUN_004722a0` — an ANY-bit
+/// overlap of the segment's LOD mask with the object's view state, and the node-enable table.
+/// `index_base` is where the model's indices start in the frame's index buffer.
+fn shot_draws(
+    md: &app::ModelData,
+    hash: u32,
+    rs: &mercs2_engine::render_state::RenderState,
+    gate: &std::collections::HashSet<(u8, usize)>,
+    look: &ShotLook,
+    index_base: u32,
+) -> Vec<shot::DrawTex> {
+    let flat = look.flat;
+    md.draws
+        .iter()
+        .filter(|d| gate.contains(&(d.rung, d.group_index)) && rs.segment_visible(d.lod_mask, d.node))
+        .map(|d| {
+            let s = mercs2_engine::render::material_slots(d, look.samplers).unwrap_or_else(|e| {
+                eprintln!("--render 0x{hash:08X}: {e}");
+                std::process::exit(1)
+            });
+            shot::DrawTex {
+                index_start: d.index_start + index_base,
+                index_count: d.index_count,
+                diffuse: if flat { None } else { s.diffuse.and_then(|h| md.textures.get(&h)).map(texpng::decode_bc) },
+                slot1: if flat { None } else { s.slot1.and_then(|h| md.textures.get(&h)).map(texpng::decode_bc) },
+                slot1_role: if flat { mercs2_engine::render::Slot1Role::None } else { s.slot1_role },
+                normal: if flat {
+                    None
+                } else {
+                    s.normal.and_then(|h| md.textures.get(&h)).map(|td| {
+                        let (w, h, mut rgba) = texpng::decode_bc(td);
+                        if look.flip_green {
+                            for px in rgba.chunks_exact_mut(4) {
+                                px[1] = 255 - px[1];
+                            }
+                        }
+                        (w, h, rgba)
+                    })
+                },
+                material_flags: d.material_flags,
+                material_data: d.material_data,
+                output_alpha: s.output_alpha,
+            }
+        })
+        .collect()
+}
+
 /// The full name map for a headless mode ([`index::load_all_names`]), or exit 1 printing why the
 /// reference bundle could not be found, downloaded or read.
 fn names_or_exit() -> std::collections::HashMap<u32, String> {
@@ -308,7 +408,7 @@ fn main() {
             let mut tex: Vec<u32> = md
                 .draws
                 .iter()
-                .flat_map(|d| [d.diffuse, d.normal, d.specular])
+                .flat_map(mercs2_engine::render::material_textures)
                 .flatten()
                 .collect();
             tex.sort_unstable();
@@ -1162,7 +1262,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
                 );
             }
         }
-        shot::render(&sv, &im.indices, &palette, (lo, hi), &out, &draws);
+        shot::render(&sv, &im.indices, &palette, (lo, hi), &out, &draws, &[]);
         return;
     }
 
@@ -1258,7 +1358,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
             material_data: mercs2_engine::mesh::NO_MATERIAL_DATA,
             output_alpha: None,
         }];
-        shot::render(&sv, &im.indices, &palette, (lo, hi), &out, &draws);
+        shot::render(&sv, &im.indices, &palette, (lo, hi), &out, &draws, &[]);
         return;
     }
 
@@ -1310,27 +1410,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
 
         // Real skinning: the model's own BLENDINDICES/BLENDWEIGHT, not a single identity bone.
         // Without this the render cannot show a skinning defect at all, which is the whole point.
-        let sv: Vec<shot::SV> = md
-            .verts
-            .iter()
-            .map(|v| shot::SV {
-                pos: v.pos,
-                _p0: 0.0,
-                normal: v.normal,
-                _p1: 0.0,
-                uv: v.uv,
-                _p2: [0.0, 0.0],
-                tangent: v.tangent,
-                joints: [v.joints[0] as u32, v.joints[1] as u32, v.joints[2] as u32, v.joints[3] as u32],
-                weights: [
-                    v.weights[0] as f32 / 255.0,
-                    v.weights[1] as f32 / 255.0,
-                    v.weights[2] as f32 / 255.0,
-                    v.weights[3] as f32 / 255.0,
-                ],
-                color: v.color,
-            })
-            .collect();
+        let mut sv = shot_verts(&md, 0);
 
         // IN-PLACE posing, the same call app.rs uses for a WAD model. Correct here because this
         // geometry already lives in its own rig's bind space -- unlike --shot, which previews a
@@ -1343,7 +1423,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
         let t_frac: f32 = get("--render-t").and_then(|s| s.parse().ok()).unwrap_or(0.35);
         let flip_green = args.iter().any(|a| a == "--render-flip-green");
         let flat = args.iter().any(|a| a == "--render-flat");
-        let palette: Vec<[[f32; 4]; 4]> = match get("--render-clip")
+        let mut palette: Vec<[[f32; 4]; 4]> = match get("--render-clip")
             .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok())
         {
             Some(ch) => match w.clip_for_rig(&hier, ch) {
@@ -1454,71 +1534,12 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
         // model's close-up geometry lives in a finer block (the allied elite kit's rung-0 bodies are
         // in its `_P001` block). A gate read from the resident container alone dropped those groups
         // and checked overlapping indices against the wrong block's draw counts.
-        let gate: std::collections::HashSet<(u8, usize)> = match w.model_lods(hash) {
-            Ok(lods) => {
-                let mut g = std::collections::HashSet::new();
-                for l in &lods {
-                    match mercs2_formats::model_inject::group_draw_report(&l.container) {
-                        Ok(rep) => g.extend(rep.iter().filter(|r| r.1 > 0 && r.2 > 0).map(|r| (l.level, r.0))),
-                        Err(e) => {
-                            eprintln!("--render: draw report failed for rung {} ({e}); rendering its every group", l.level);
-                            g.extend(md.draws.iter().filter(|d| d.rung == l.level).map(|d| (d.rung, d.group_index)));
-                        }
-                    }
-                }
-                g
-            }
-            Err(e) => {
-                eprintln!("--render: container unavailable ({e}); rendering every group");
-                md.draws.iter().map(|d| (d.rung, d.group_index)).collect()
-            }
-        };
+        let gate = shot_gate(&mut w, hash, &md);
 
         // One range per draw group, each binding its own diffuse. Decoding here (not in `shot`)
         // reuses texpng::decode_bc, which already resolves a streamed texture's resident mip tail.
-        let draws: Vec<shot::DrawTex> = md
-            .draws
-            .iter()
-            // The ENGINE'S OWN GATE, not a hand-rolled approximation of it.
-            //
-            // `segment_visible` is clauses (2) and (3) of `FUN_004722a0`: an ANY-bit overlap of
-            // lod_mask with the object's view_state, and the destruction machine's node-enable
-            // table. The GUI has always used it; this path checked `lod_mask & 0x01` by hand and
-            // therefore modelled clause (2) only for rung 0 and clause (3) not at all. That shipped
-            // a build whose torso and arms were invisible in game while rendering perfectly here -
-            // the host group sat in the 0x02 tier and nothing looked.
-            .filter(|d| gate.contains(&(d.rung, d.group_index)) && rs.segment_visible(d.lod_mask, d.node))
-            .map(|d| {
-                let s = mercs2_engine::render::material_slots(d, &samplers).unwrap_or_else(|e| {
-                    eprintln!("--render 0x{hash:08X}: {e}");
-                    std::process::exit(1)
-                });
-                shot::DrawTex {
-                index_start: d.index_start,
-                index_count: d.index_count,
-                // --render-flat: pure geometry (no diffuse/normal/specular), matching the workshop
-                // white-mesh view, so a deformation defect cannot hide behind texture or relief.
-                diffuse: if flat { None } else { s.diffuse.and_then(|h| md.textures.get(&h)).map(texpng::decode_bc) },
-                slot1: if flat { None } else { s.slot1.and_then(|h| md.textures.get(&h)).map(texpng::decode_bc) },
-                slot1_role: if flat { mercs2_engine::render::Slot1Role::None } else { s.slot1_role },
-                normal: if flat { None } else { s.normal.and_then(|h| md.textures.get(&h)).map(|td| {
-                    let (w, h, mut rgba) = texpng::decode_bc(td);
-                    // --render-flip-green tests the OpenGL(+Y up)/DirectX(+Y down) convention gap:
-                    // glTF authors normal maps +Y up, a DX-era engine samples +Y down, and the
-                    // mismatch inverts bump-as-dent along a limb, which reads as a broken bone.
-                    if flip_green {
-                        for px in rgba.chunks_exact_mut(4) {
-                            px[1] = 255 - px[1];
-                        }
-                    }
-                    (w, h, rgba)
-                }) },
-                material_flags: d.material_flags,
-                material_data: d.material_data,
-                output_alpha: s.output_alpha,
-                }
-            })
-            .collect();
+        let look = ShotLook { samplers: &samplers, flat, flip_green };
+        let mut draws = shot_draws(&md, hash, &rs, &gate, &look, 0);
         let untextured = draws.iter().filter(|d| d.diffuse.is_none()).count();
         println!(
             "--render 0x{hash:08X}: {} verts / {} tris / {} draws ({untextured} untextured), {} bones, bbox {:?}..{:?}",
@@ -1567,7 +1588,72 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
                 }
             );
         }
-        shot::render(&sv, &md.indices, &palette, (md.stats.bbox_min, md.stats.bbox_max), &out, &draws);
+        // `--render-rider "<vehicle template name|0xKEY>,<seat type>,<rider name|0xHASH>"` seats a rider
+        // in the rendered vehicle the way the game does: the template's `SeatLink` seat of that type
+        // (`Seats::of_type`), at the model node its `HardPoint` names (`riding::seat_riders`), in the
+        // clip the seat's `InVehicle` `Idle` resolves to (`riding::SeatedClips`), sampled at
+        // `--render-t`.
+        let mut indices = md.indices.clone();
+        if let Some(spec) = get("--render-rider") {
+            use glam::Mat4;
+            let die = |m: String| -> ! {
+                eprintln!("--render-rider: {m}");
+                std::process::exit(1)
+            };
+            let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+            let &[template, kind, rider] = parts.as_slice() else {
+                die(format!("{spec:?}: expected <vehicle template name|0xKEY>,<seat type>,<rider name|0xHASH>"))
+            };
+            let hex = |s: &str| s.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok());
+            let mut assets = mercs2_engine::asset::AssetSource::discover(&wadpath, &[]).unwrap_or_else(|e| die(e));
+            let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| die(e));
+            let anim = mercs2_engine::game_world::HumanAnimData::load(&mut assets).unwrap_or_else(|e| die(e));
+            let key = hex(template)
+                .or_else(|| templates.names.iter().find(|(_, n)| n == template).map(|(k, _)| *k))
+                .unwrap_or_else(|| die(format!("no worldentity template is named {template:?}")));
+            if templates.models.get(&key) != Some(&hash) {
+                die(format!("template 0x{key:08X}'s ModelName is {:08X?}; the rendered model is 0x{hash:08X}", templates.models.get(&key)));
+            }
+            let links = templates.seats.get(&key).unwrap_or_else(|| die(format!("template 0x{key:08X} has no SeatLink")));
+            let nodes = mercs2_engine::game_world::node_places(&md.skin.rig);
+            let seats = mercs2_engine::vehicle::Seats(mercs2_engine::game_world::seat_nodes(links, Some(&nodes)));
+            let node = seats.of_type(kind).unwrap_or_else(|| die(format!("template 0x{key:08X} has no seat of type {kind:?}")));
+            let (at, turn) = node.local.unwrap_or_else(|| die(format!("the model has no node 0x{:08X}", node.seat.hard_point)));
+            let clip = mercs2_engine::riding::SeatedClips::of_seat(&anim, key, node.seat.name)
+                .unwrap_or_else(|e| die(e))
+                .clip(mercs2_engine::riding::Steer::Zero)
+                .unwrap_or_else(|| die(format!("seat 0x{:08X} of template 0x{key:08X} loops no Idle clip", node.seat.name)));
+            let rider_hash = hex(rider).unwrap_or_else(|| mercs2_formats::hash::pandemic_hash_m2(rider));
+            let rmd = app::load_model_data(&mut w, rider_hash).unwrap_or_else(|e| die(format!("{rider:?} (0x{rider_hash:08X}): {e}")));
+            let rider_hier: Vec<u32> = rmd.skin.rig.iter().map(|b| b.name_hash).collect();
+            let ca = mercs2_engine::game_world::load_named_clips(assets.base_mut(), &rider_hier, &[clip]).unwrap_or_else(|e| die(e)).remove(0);
+            let sample = ca.clip.sample_local(ca.clip.duration * t_frac);
+            let pose = mercs2_engine::pose::havok_palette_in_place(&rmd.skin.rig, &sample, &ca.track_to_hier, ca.num_transform_tracks);
+            // Row-major skin matrices are column-vector matrices read by columns: the seat goes on the left.
+            let seat = Mat4::from_rotation_translation(turn, at);
+            println!(
+                "rider 0x{rider_hash:08X} in seat 0x{:08X} (node 0x{:08X} at {at:?}) of template 0x{key:08X}: clip 0x{clip:08X} at {:.3} s",
+                node.seat.name,
+                node.seat.hard_point,
+                ca.clip.duration * t_frac
+            );
+            let (joint_base, vertex_base, index_base) = (palette.len() as u32, sv.len() as u32, indices.len() as u32);
+            palette.extend(pose.iter().map(|m| (seat * Mat4::from_cols_array_2d(m)).to_cols_array_2d()));
+            sv.extend(shot_verts(&rmd, joint_base));
+            indices.extend(rmd.indices.iter().map(|i| i + vertex_base));
+            let rider_state = app::default_render_state(&mut w, rider_hash);
+            let rider_gate = shot_gate(&mut w, rider_hash, &rmd);
+            draws.extend(shot_draws(&rmd, rider_hash, &rider_state, &rider_gate, &look, index_base));
+        }
+        // `--render-views "name:yaw,pitch,distance@x,y,z;…"`: a frame per entry beside the canned three.
+        let views: Vec<shot::View> = match get("--render-views") {
+            Some(list) => list.split(';').map(shot::View::parse).collect::<Result<_, _>>().unwrap_or_else(|e| {
+                eprintln!("--render-views: {e}");
+                std::process::exit(2)
+            }),
+            None => Vec::new(),
+        };
+        shot::render(&sv, &indices, &palette, (md.stats.bbox_min, md.stats.bbox_max), &out, &draws, &views);
         return;
     }
 
@@ -1993,9 +2079,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
                 let (verts, indices, draws, stats) = (&md.verts, &md.indices, &md.draws, &md.stats);
                 let mut tex_all = std::collections::HashSet::new();
                 for d in draws {
-                    for h in [d.diffuse, d.normal, d.specular].into_iter().flatten() {
-                        tex_all.insert(h);
-                    }
+                    tex_all.extend(mercs2_engine::render::material_textures(d).into_iter().flatten());
                 }
                 // `load_model_data` already resolved every slot at full resolution.
                 let tex_ok = md.textures.len();
