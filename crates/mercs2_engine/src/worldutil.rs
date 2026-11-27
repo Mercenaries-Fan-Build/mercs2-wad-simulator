@@ -369,6 +369,15 @@ pub struct TemplateRecords {
     /// `AtmosphereBase`: the atmosphere settings the worldentity carries, among them the one outside
     /// every region ([`crate::atmosphere_regions::GLOBAL_DEFAULT_KEY`]).
     pub atmospheres: Vec<mercs2_formats::atmosphere_base::AtmosphereBase>,
+    /// `Door`: a template's door bone controllers, in record order.
+    pub doors: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::DoorRecord>>,
+    /// `DoorCoupling`: a template's coupled doors, in record order.
+    pub door_couplings: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::DoorCouplingRecord>>,
+    /// `AnimationResponse`: the clips a template's messages start, in record order.
+    pub animation_responses: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::AnimationResponseRecord>>,
+    /// The [`mercs2_formats::bone_controllers::BUILDER_CLASSES`] a template carries a record of
+    /// ([`mercs2_formats::bone_controllers::class_mask`]); templates with none are absent.
+    pub controller_classes: std::collections::BTreeMap<u32, u32>,
 }
 
 impl TemplateRecords {
@@ -499,6 +508,16 @@ impl TemplateRecords {
             humans: mercs2_formats::human_physics::template_human_physics(we)?,
             player_controllers: mercs2_formats::human_physics::template_controller_players(we)?,
             atmospheres: mercs2_formats::atmosphere_base::worldentity_atmosphere_bases(we)?,
+            doors: mercs2_formats::bone_controllers::template_doors(we)?,
+            door_couplings: mercs2_formats::bone_controllers::template_door_couplings(we)?,
+            animation_responses: mercs2_formats::bone_controllers::template_animation_responses(we)?,
+            controller_classes: classes
+                .iter()
+                .filter_map(|(&k, cls)| match mercs2_formats::bone_controllers::class_mask(cls.iter().copied()) {
+                    0 => None,
+                    m => Some((k, m)),
+                })
+                .collect(),
         })
     }
 }
@@ -713,6 +732,8 @@ impl NodeSpheres {
 pub struct PlacedCatalog {
     objects: std::collections::HashMap<u32, PlacedObject>,
     order: Vec<u32>,
+    /// The bone-controller and AnimationResponse records a placed entity carries itself.
+    own_records: std::collections::HashMap<u32, mercs2_formats::bone_controllers::OwnRecords>,
 }
 
 impl PlacedCatalog {
@@ -737,8 +758,13 @@ impl PlacedCatalog {
         use mercs2_formats::physics_components as pc;
         let own_owner = mercs2_formats::placement::component_keys_of(block, &pc::OWNER_COMPONENTS)?;
         let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
+        let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let ents = placed_entities(block)?;
         for e in &ents {
+            match own_records.remove(&e.key) {
+                Some(r) => self.own_records.insert(e.key, r),
+                None => self.own_records.remove(&e.key),
+            };
             let own_physics = EntityPhysics {
                 owner_components: own_owner.iter().enumerate().fold(0, |m, (k, keys)| if keys.contains(&e.key) { m | 1 << k } else { m }),
                 prop: own_prop.get(&e.key).copied(),
@@ -829,6 +855,16 @@ impl PlacedCatalog {
     pub fn remove(&mut self, keys: &[u32]) {
         let gone: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| self.objects.remove(k).is_some()).collect();
         self.order.retain(|k| !gone.contains(k));
+        self.own_records.retain(|k, _| !gone.contains(k));
+    }
+
+    /// The records `key`'s bone controllers and clip responses are built from
+    /// ([`mercs2_formats::bone_controllers::EntityRecords`]): its own, class by class, else its
+    /// template's (`Transform.Parent`; a runtime spawn's template).
+    pub fn entity_records(&self, key: u32, templates: &TemplateRecords) -> Option<mercs2_formats::bone_controllers::EntityRecords> {
+        let o = self.objects.get(&key)?;
+        let own = self.own_records.get(&key).cloned().unwrap_or_default();
+        Some(own.over(templates.controller_classes.get(&o.parent).copied().unwrap_or(0), templates.doors.get(&o.parent), templates.door_couplings.get(&o.parent), templates.animation_responses.get(&o.parent)))
     }
 
     pub fn get(&self, key: u32) -> Option<&PlacedObject> {
@@ -1655,6 +1691,40 @@ pub(crate) mod schema_wire_tests {
             // Every placed entity of the layer that is not of a vehicle or character template is a prop.
             let props = catalog.iter().filter(|o| o.archetype == Archetype::Prop).count();
             println!("layer 0x43DC30EE: {} placed, {props} props", catalog.len());
+        }
+
+        /// The spotlights of the new-game layer `0x43DC30EE` are built from these records
+        /// (`_global_spotlight`, template `0x8000AAB7`):
+        /// - Their template carries one `Door` on node 4 (`0x5E99F424`): 60 degrees about +X,
+        ///   1.5 s each way, opened when built. It also carries one "default" AnimationResponse,
+        ///   the looping swivel clip `0x68C0FEB2` (`mercs2_probe we-template 0x8000AAB7`).
+        /// - `0x000CC784` and `0x000CC785` carry their own 45-degree Door, which replaces the
+        ///   template's. The NG capture's runtime of 784 holds exactly one Door at 0.7853982 rad
+        ///   (notes `prop_behaviours/gates/spotlights_NG.tsv`).
+        /// - `0x000CC786` and `0x000CC787` use the template's.
+        #[test]
+        fn the_spotlights_door_and_animation_response_records() {
+            use mercs2_formats::bone_controllers::{AnimationResponseRecord, DoorRecord, MESSAGE_DEFAULT};
+            let mut w = open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let c = layer_container(&mut w, 0x43DC_30EE).unwrap_or_else(|e| panic!("{e}")).expect("the layer is in vz.wad");
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&c, &templates).unwrap_or_else(|e| panic!("{e}"));
+            let door = |angle: f32| DoorRecord { kind: 0, name: 0x1BC8_ADC4, node: 0x5E99_F424, axis: [1.0, 0.0, 0.0], open_angle: angle, time_to_open: 1.5, time_to_close: 1.5, start_open: 1 };
+            let swivel = AnimationResponseRecord { name: 0xF762_18DD, message_type: 0, message: MESSAGE_DEFAULT, animation: 0x68C0_FEB2, looped: 1 };
+            assert_eq!(templates.doors[&0x8000_AAB7], vec![door(60.0)]);
+            assert_eq!(templates.animation_responses[&0x8000_AAB7], vec![swivel]);
+            for (key, angle) in [(0x000C_C784u32, 45.0f32), (0x000C_C785, 45.0), (0x000C_C786, 60.0), (0x000C_C787, 60.0)] {
+                let o = catalog.get(key).unwrap_or_else(|| panic!("the layer places 0x{key:08X}"));
+                assert_eq!(o.parent, 0x8000_AAB7, "0x{key:08X} is a _global_spotlight");
+                let r = catalog.entity_records(key, &templates).expect("catalogued");
+                assert_eq!(r.doors, vec![door(angle)], "0x{key:08X}");
+                assert_eq!(r.animation_responses, vec![swivel], "0x{key:08X}");
+                assert!(r.door_couplings.is_empty(), "0x{key:08X}");
+                assert!(r.carries(mercs2_formats::bone_controllers::DOOR) && r.carries(mercs2_formats::bone_controllers::ANIMATION_RESPONSE), "0x{key:08X}");
+                assert_eq!(r.classes, templates.controller_classes[&0x8000_AAB7] | catalog.own_records.get(&key).map_or(0, |o| o.classes), "0x{key:08X}");
+            }
         }
 
         /// Population regions a block or container registers.
