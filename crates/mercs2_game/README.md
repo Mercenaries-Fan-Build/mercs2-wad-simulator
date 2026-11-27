@@ -53,6 +53,51 @@ through `mercs2_engine::…`, which owns and re-exports them.
   (`ui_hud`, `ui_shell`, `wpn_shared`, `veh_shared`, `veh_support`, `ambience`, `amb_birds`,
   `amb_shared`, `collision_shared`, `destruction_shared`, `fol_shared`, `music`), loaded as a
   `wavebank` (PCM) + a `sounddb` (cue→wave routing) under the same asset name.
+* **Scripts** (`world.rs`) — the level's Lua is the bytecode its WAD stack ships
+  (`mercs2_engine::script_host::level_script_host`): `Loading.wad`, `vz.wad`, `vz-patch.wad`, the
+  language WADs, the last mounted first, so a script a patch archive carries is the one that runs. The
+  master script is the script named after the level (`vz`).
+* **Standing the world up** (`world.rs`) — `setup` realizes what needs no script and starts the
+  scripts' boot (`script_host::BootFlow`); `settle` then runs it a 12 ms slice a frame behind the
+  loading screen, on the wall's clock, until the scripts dismiss the loading screen
+  (`Gui.OnGlobalExit`, `MrxState._GlobalExit`); `realize` places the hero's scene where
+  the boot left the hero, the streamer settles around it, and `begin_play` hands over. A movie the
+  scripts play during the load (the opening cinematic) is the frame while it plays
+  (`mercs2_engine::movie::MovieStage`, `movie_frame`); in play it draws over the world.
+* **Game states in play** — each fixed step runs the engine's state machine
+  (`script_host::service_play_states`): the state the scripts ask for becomes current, the one before
+  it exiting, and a current `WaitForStreaming` moves on to `ingame` once the streamer has settled
+  around the player. The engine's loading screen belongs to the `loading` state
+  (`GameScriptHost::loading_screen`): while it is up the engine draws it in place of the world.
+  `Player.SetInputEnabled(player, false)` takes the hero's and the ridden vehicle's controls away
+  and the stick's and keys' look with them (the input record's mask is 0); the mouse's look stays.
+* **On foot** (`world.rs`) — the hero's template's `_HumanPhysics` and `ControllerPlayer` records
+  (`TemplateRecords::hero_records`) activate its physics actor; a hero template without them stops
+  the load. Each frame the input record, under the on-foot mask, goes through the on-foot mapper
+  (`mercs2_engine::onfoot`) to the actor (`mercs2_engine::player`) and to the human camera
+  (`mercs2_engine::human_camera`), whose view and horizontal FOV are the frame's; the stand-in fire
+  aims along the camera's look. The mapper and the camera are built anew each time the hero goes on
+  foot, the camera's yaw and pitch starting from the last view's.
+* **Riding** (`world.rs`) — who sits in what is the script host's seat map: the scripts'
+  `Vehicle.Enter` and the `Use` key both write it. Each fixed step a seated vehicle is woken
+  (`StreamingWorld::wake_vehicle`), the streamer's Havok deltas reach the runtime's Havok world
+  (`take_havok_ops` → `GameRuntime::apply_havok_ops`, beside its `CollisionOp`s, and once more when
+  the pre-warmed world begins play), the vehicles step (a boat as its own Havok island against those
+  fixed bodies and the dynamic props'), each unit a body moved takes its entity's `Transform`, its
+  SceneObject row and the `StaticCollision` copy of its triangles to where the body is, and every
+  rider is put at its seat's node
+  (`mercs2_engine::riding`). Each frame the hero's input record (`Input::record`) goes through the
+  mapper of the vehicle it drives (`mercs2_vehicle::controls`: car, boat, helicopter; a tank posts its
+  stick's throttle, reverse and turn) and its records go to the vehicle's control ring at the next
+  fixed step, which the pump applies through the vehicle's handler before the drive step. Leaving
+  the seat posts ClearControls. The mapper is the seat's controller's (`ControllerCar`,
+  `ControllerBoat`, `ControllerHelicopter`, `ControllerTank`). A car's or a boat's driver rides the
+  car camera (`mercs2_vehicle::camera::CarCamera`) of the seat's `CameraCarPreset`, fed the look
+  records; its FOV is horizontal. A tank, a helicopter and the other seats keep the stand-in orbit.
+  In a seat the hero loops the clip its seat's name and its vehicle's `VehicleAnimationSet` pick
+  (`riding::SeatedClips`: the ActionTable row, then the VehicleAnimationLookup), and a driver's
+  Turn value switches it among the idle and the four steering clips (`riding::Steer`). A state the
+  lookup has no clip for, a composite idle and the `SteerSweep` vehicles leave the clip as it is.
 * **Engine/game split** — `docs/modernization/pangea_engine_alignment.md`.
 
 Assets come from the installed retail `vz.wad`, resolved from `--game-dir` (alias `--wad`), else
@@ -78,6 +123,8 @@ Other boot modes:
 
 | flag | effect |
 | --- | --- |
+| `--new-game` | a New Game without the front end: Mattias, default skin, the opening contract |
+| `--world-shot <seconds> <out.png>` | a diagnostic, repeatable: write the frame presented that long after the asset load, or after play began for `play+<seconds>` |
 | `--stream` | alternate free-fly streaming world (`mercs2_engine::game_world::run_game_world`) at the PMC spawn, with the save's overlays |
 | `--interior-orbit` | adds the debug orbit camera to the interior |
 | `--game-dir <path>` (alias `--wad`) | the install root, its `data` folder, or `vz.wad` itself |
