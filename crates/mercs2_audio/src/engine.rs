@@ -42,6 +42,7 @@ use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
 use crate::soundbank::{CueBody, GroupForm, Soundbank, SoundbankError};
 use crate::spatial::{ListenerSet, Listener};
+use crate::stream::{StreamError, StreamTable, StreamedPcm, AUDIO_DIR};
 use crate::vo::{VoManager, VoPriority};
 use crate::voice::{VoiceId, VoicePool, VoiceRequest};
 use crate::wave::{DecodedClip, WaveError, Wavebank};
@@ -66,8 +67,6 @@ pub enum ResolveError {
     WavebankNotResident(u32),
     /// A group wave's index is past the wavebank's record table.
     WaveIndexOutOfRange { wavebank: u32, index: u32, waves: usize },
-    /// The wave lives in a `.pws` stream; it has no resident samples.
-    Streamed { clip_hash: u32 },
 }
 
 impl std::fmt::Display for ResolveError {
@@ -94,9 +93,6 @@ impl std::fmt::Display for ResolveError {
             ResolveError::WavebankNotResident(h) => write!(f, "wavebank 0x{h:08X} is not resident"),
             ResolveError::WaveIndexOutOfRange { wavebank, index, waves } => {
                 write!(f, "wave index {index} is past wavebank 0x{wavebank:08X}'s {waves} waves")
-            }
-            ResolveError::Streamed { clip_hash } => {
-                write!(f, "clip 0x{clip_hash:08X} streams from a .pws; no resident samples")
             }
         }
     }
@@ -362,8 +358,8 @@ pub struct AudioEngine {
     paused: bool,
     /// Survival-mode flag (`Sound.SetSurvivalMode`).
     survival: bool,
-    /// Audio content directory (`Sound.GetAudioDir`).
-    audio_dir: String,
+    /// The stream file table `Sound.OpenStreamFile` fills ([`crate::stream`]).
+    streams: StreamTable,
 }
 
 impl Default for AudioEngine {
@@ -405,7 +401,7 @@ impl AudioEngine {
             pump_accum: 0.0,
             paused: false,
             survival: false,
-            audio_dir: "audio/".to_string(),
+            streams: StreamTable::default(),
         }
     }
 
@@ -612,9 +608,6 @@ impl AudioEngine {
             .iter()
             .map(|w| {
                 let clip = self.clip(w.wavebank, w.index)?;
-                if clip.streaming {
-                    return Err(ResolveError::Streamed { clip_hash: clip.clip_hash });
-                }
                 Ok(ResolvedWave { wavebank: w.wavebank, index: w.index, weight: w.weight, clip_hash: clip.clip_hash })
             })
             .collect::<Result<_, _>>()?;
@@ -1416,19 +1409,66 @@ impl AudioEngine {
 
     // ---- Sound.* : stream files & misc -----------------------------------------------------------
 
-    /// `Sound.GetAudioDir` (`FUN_005e...`) — the audio content directory.
-    pub fn get_audio_dir(&self) -> &str {
-        &self.audio_dir
+    /// `Sound.GetAudioDir` (`FUN_005E4140`): the string the exe keeps at `[0x01176018] + 0x8D`.
+    pub fn get_audio_dir(&self) -> &'static str {
+        AUDIO_DIR
     }
-    /// `Sound.OpenStreamFile(name)` (`FUN_005e4020` → `thunk_FUN_035f0000`, plaintext relocated into
-    /// `.securom`, its blocks joined by `push <ret>; push <target>; ret`).
-    /// // CONFIRM-LIVE: here it records intent (the WAD-streaming system binds the actual `.pws`
-    /// stream). Returns a stream handle id.
-    pub fn open_stream_file(&mut self, _name: &str) -> u32 {
-        0 // CONFIRM-LIVE: real handle comes from the stream I/O mgr (DAT_011763f4)
+
+    /// The game folder the relative paths of `Sound.OpenStreamFile` resolve against: the process's
+    /// working directory in retail.
+    pub fn set_game_dir(&mut self, dir: std::path::PathBuf) {
+        self.streams.set_game_dir(dir);
     }
-    /// `Sound.CloseStreamFile(handle)` (`FUN_005e40d0` → `FUN_00606c00`).
-    pub fn close_stream_file(&mut self, _handle: u32) {}
+
+    /// `Sound.OpenStreamFile(path, alias)` (`FUN_005E4020` → `0x606B40` → `0x035F0000`): the handle of
+    /// the file in the stream table ([`StreamTable::open`]). A file that does not open is an error
+    /// naming it and its alias.
+    pub fn open_stream_file(&mut self, path: &str, alias: &str) -> Result<u32, StreamError> {
+        self.streams.open(path, alias)
+    }
+
+    /// `Sound.CloseStreamFile(name)` (`FUN_005E40D0` → `0x606C00` → `0x024EE950`): the entry whose path
+    /// or alias is `name` is cleared and its file closed ([`StreamTable::close`]). False when no entry
+    /// matches.
+    pub fn close_stream_file(&mut self, name: &str) -> bool {
+        self.streams.close(name)
+    }
+
+    /// Entries in use in the stream file table (at most [`crate::stream::TABLE_ENTRIES`]).
+    pub fn open_stream_count(&self) -> usize {
+        self.streams.count()
+    }
+
+    /// The source for the wave at `(wavebank, index)`: its resident samples, or its stream. A streamed
+    /// wave opens the bank's `.pws` name in the stream table as `FUN_00837830` does (`0x00837AAF`); a
+    /// full table leaves the wave uncreated (`None`, `0x00837AB5` → `0x00837B36`). A `.pws` that cannot
+    /// be opened is an error naming it.
+    fn wave_source(&mut self, wavebank: u32, index: u32, loops: u8) -> Option<PcmSource> {
+        let clip = self.clip(wavebank, index).expect("resolved when the cue started");
+        let (channels, rate) = (clip.channels as usize, clip.sample_rate);
+        let dst_rate = self.mixer.config().sample_rate;
+        let src = match clip.stream {
+            None => PcmSource::with_rate(clip.samples.clone(), channels, rate, dst_rate),
+            Some(range) => {
+                let name = self.wavebanks[&wavebank]
+                    .stream_name
+                    .clone()
+                    .unwrap_or_else(|| panic!("wavebank 0x{wavebank:08X} has a streamed clip and no .pws name"));
+                let file = self.streams.wave_open(&name).unwrap_or_else(|e| panic!("{e}"))?;
+                let stream = StreamedPcm::new(
+                    &self.streams,
+                    file,
+                    u64::from(range.offset),
+                    u64::from(range.size),
+                    channels,
+                    u64::from(range.length),
+                )
+                .unwrap_or_else(|e| panic!("wavebank 0x{wavebank:08X} clip {index}: {e}"));
+                PcmSource::streamed(stream, channels, rate, dst_rate)
+            }
+        };
+        Some(src.with_loops(u32::from(loops)))
+    }
 
     /// `Sound.SetSurvivalMode(enable)`.
     pub fn set_survival_mode(&mut self, enable: bool) {
@@ -1531,6 +1571,7 @@ impl AudioEngine {
     /// its own cadence via [`render_tick`](Self::render_tick).
     pub fn tick(&mut self, dt: f32) {
         self.categories.tick(dt);
+        self.streams.worker().lock().expect("the worker's lock is never held across a panic").run();
         self.music.tick(dt);
         for (name, kind) in self.banks.tick(dt) {
             println!(
@@ -1905,8 +1946,7 @@ impl AudioEngine {
         };
         let Some(wave) = wave.and_then(|i| choice.waves.get(i)).copied() else { return inst };
         let start = choice.instance.start(&mut self.rng);
-        let clip = self.clip(wave.wavebank, wave.index).expect("resolved when the cue started");
-        let (samples, channels, clip_rate) = (clip.samples.clone(), clip.channels as usize, clip.sample_rate);
+        let clip_rate = self.clip(wave.wavebank, wave.index).expect("resolved when the cue started").sample_rate;
         let delay_s = pb.req.start_delay + start.delay_s;
         inst.positional = choice.positional && pb.req.positional;
         if inst.positional {
@@ -1928,10 +1968,16 @@ impl AudioEngine {
         let req = VoiceRequest { start_delay: delay_s, positional: inst.positional, ..pb.req.clone() };
         inst.voice = self.pool.acquire(&req);
         if let Some(id) = inst.voice {
-            let src = PcmSource::with_rate(samples, channels, clip_rate, self.mixer.config().sample_rate)
-                .with_loops(u32::from(inst.loop_count));
-            self.mixer.attach_pcm(id, src);
-            self.wire_voice(id, &inst);
+            match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
+                Some(src) => {
+                    self.mixer.attach_pcm(id, src);
+                    self.wire_voice(id, &inst);
+                }
+                None => {
+                    self.pool.mark_finished(id);
+                    inst.voice = None;
+                }
+            }
         }
         inst.wave = Some(InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate });
         inst.volume = start.volume;
@@ -2001,10 +2047,10 @@ impl AudioEngine {
         let Some(wave) = inst.wave else { return };
         let req = VoiceRequest { start_delay: 0.0, positional: inst.positional, ..req.clone() };
         let Some(id) = self.pool.acquire(&req) else { return };
-        let clip = self.clip(wave.wavebank, wave.index).expect("resolved when the cue started");
-        let (samples, channels) = (clip.samples.clone(), clip.channels as usize);
-        let src = PcmSource::with_rate(samples, channels, wave.clip_rate, self.mixer.config().sample_rate)
-            .with_loops(u32::from(inst.loop_count));
+        let Some(src) = self.wave_source(wave.wavebank, wave.index, inst.loop_count) else {
+            self.pool.mark_finished(id);
+            return;
+        };
         self.mixer.attach_pcm(id, src);
         self.wire_voice(id, inst);
         inst.voice = Some(id);
