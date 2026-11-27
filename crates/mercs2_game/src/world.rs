@@ -926,8 +926,8 @@ const GAME_ANIM_BLEND_SEC: f32 = 0.25;
 const DRIVER_SEAT: &str = "d";
 
 /// The persistent-broadphase unit key for the STATIC collision baseline (interior shells + furniture),
-/// inserted once in `setup`. Kept clear of the streamed block/prop keys (`block_key` ≈ `2^32+`, `prop_key`
-/// < `2^32`) so it never aliases a streamed unit's insert/remove.
+/// inserted once in `setup`. Kept clear of the streamed prop keys (`prop_key` < `2^32`) so it never
+/// aliases a streamed unit's insert/remove.
 const STATIC_COLLISION_KEY: u64 = 1u64 << 60;
 
 /// A live death ragdoll: the recovered multi-body `mercs2_physics` sim plus the per-entity data its
