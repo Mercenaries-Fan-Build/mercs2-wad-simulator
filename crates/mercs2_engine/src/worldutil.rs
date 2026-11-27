@@ -380,6 +380,8 @@ pub struct TemplateRecords {
     /// The [`mercs2_formats::bone_controllers::BUILDER_CLASSES`] a template carries a record of
     /// ([`mercs2_formats::bone_controllers::class_mask`]); templates with none are absent.
     pub controller_classes: std::collections::BTreeMap<u32, u32>,
+    /// `HumanAnimationSet`: a human template's animation identity, `{Gender, CharacterName}`.
+    pub animation_sets: std::collections::BTreeMap<u32, mercs2_formats::anim_select::AnimIdentity>,
 }
 
 impl TemplateRecords {
@@ -521,6 +523,7 @@ impl TemplateRecords {
                     m => Some((k, m)),
                 })
                 .collect(),
+            animation_sets: mercs2_formats::anim_select::human_animation_sets(we)?,
         })
     }
 }
@@ -625,6 +628,11 @@ pub struct PlacedObject {
     pub faction: u32,
     /// A runtime spawn (`Pg.Spawn`), not an entity a layer placed.
     pub runtime: bool,
+    /// `SceneObject+0x1B` bit 7, which the spawn worker sets from its `flags` bit 2
+    /// (`0x67482D..0x67484C`; the population's spawns): the ModelName listener's complete appends
+    /// the entity to the 0.75 s activation fade-in (`FUN_00500730` at `0x6698AD`). False for a placed
+    /// entity.
+    pub fade_in: bool,
     /// Its physics components' rows, its own over its template's.
     pub physics: EntityPhysics,
     /// Its own `Health` `+0`, else its template's ([`mercs2_formats::health`]).
@@ -805,6 +813,7 @@ impl PlacedCatalog {
                 archetype: templates.archetypes.get(&e.parent).copied().unwrap_or(crate::spawn::Archetype::Prop),
                 faction: templates.factions.get(&e.parent).copied().unwrap_or(0),
                 runtime: false,
+                fade_in: false,
                 physics: own_physics.over(templates.physics.get(&e.parent)),
                 health: own_health.get(&e.key).or_else(|| templates.health.get(&e.parent)).copied(),
             });
@@ -816,9 +825,10 @@ impl PlacedCatalog {
     }
 
     /// Add a runtime spawn of `template` as key `key` (the spawn worker `FUN_00673070`): its template's
-    /// model, light, `HibernationControl`, archetype and faction. An error for a terrain template, whose
-    /// spawn is not modelled.
-    pub fn add_spawn(&mut self, key: u32, template: u32, pos: [f32; 3], quat: [f32; 4], is_static: bool, templates: &TemplateRecords) -> Result<PlacedObject, String> {
+    /// model, light, `HibernationControl`, archetype and faction, and the fade-in bit the spawn's
+    /// flags set ([`PlacedObject::fade_in`]). An error for a terrain template, whose spawn is not
+    /// modelled.
+    pub fn add_spawn(&mut self, key: u32, template: u32, pos: [f32; 3], quat: [f32; 4], is_static: bool, fade_in: bool, templates: &TemplateRecords) -> Result<PlacedObject, String> {
         if templates.terrain.contains(&template) {
             return Err(format!("spawn of template 0x{template:08X}: it carries a TerrainObject or LowResTerrainObject, whose spawn is not modelled"));
         }
@@ -841,6 +851,7 @@ impl PlacedCatalog {
             archetype: templates.archetypes.get(&template).copied().unwrap_or(crate::spawn::Archetype::Prop),
             faction: templates.factions.get(&template).copied().unwrap_or(0),
             runtime: true,
+            fade_in,
             physics: templates.physics.get(&template).copied().unwrap_or_default(),
             health: templates.health.get(&template).copied(),
         };
@@ -1815,7 +1826,8 @@ pub(crate) mod schema_wire_tests {
             // The loader feeds real spawners into a fresh (empty) population, checked against the shipped
             // unit lists.
             let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).expect("asset source");
-            let data = crate::game_world::PopulationData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let templates = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = crate::game_world::PopulationData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
             let mut pop = crate::population::PopulationWorld::new();
             pop.units = data.catalog;
             assert_eq!(pop.spawners.spawners().len(), 0, "starts empty (the bug this fixes)");
@@ -1831,7 +1843,7 @@ pub(crate) mod schema_wire_tests {
                     "spawner anchored at its joined Transform, not the identity Position blob"
                 );
                 for u in pop.units.units_of(sp.choice.unit_list).filter(|&u| u != 0) {
-                    assert!(data.units.contains_key(&u), "unit 0x{u:08X} of list 0x{:08X} has a template", sp.choice.unit_list);
+                    assert!(templates.keys.contains(&u), "unit 0x{u:08X} of list 0x{:08X} has a template", sp.choice.unit_list);
                 }
             }
             eprintln!("[task-b] registered {n} PopulationSimpleSpawner instances from layers_static");
