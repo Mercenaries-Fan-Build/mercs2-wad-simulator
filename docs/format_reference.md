@@ -369,6 +369,39 @@ INDX + HIER are found in multi-part assets: vehicles, characters, buildings with
 
 ---
 
+### 4.2a PRMG drawing groups: the two `PRMT` lists
+
+A `PRMG` group's `PRMT` leaf is two lists of 16-byte draw records, list A then list B; the group's
+`INFO +0x00` counts list A and `INFO +0x04` list B, and the leaf is exactly `16 × (A + B)` bytes.
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x00` | u32 | material index (`MTRL` record) |
+| `+0x04` | u32 | first index of the record's strip in the group's `IBUF` |
+| `+0x08` | u16 | triangles: the strip is `IBUF[+4 .. +4 + n + 2]` |
+| `+0x0A` | u16 | lowest index of the strip (`MinIndex`) |
+| `+0x0C` | u16 | highest index of the strip |
+| `+0x0E` | u16 | distinct indices of the strip |
+
+Each record is one indexed triangle-strip draw. The loader `FUN_00478270` keeps the lists apart in the
+sub-renderable (list A at `+0x1B8`, count `+0x1B4`; list B at `+0x1C0`, count `+0x1BC`):
+
+- the colour submitter `0x478710` and the z submitter `0x478EF0` (vtable `0xBAB258` slots `+0x8`,
+  `+0x10`) walk list A; the colour submitter skips a record whose material's runtime flags have `0x400`
+  (on-disk `0x200`; `0x4789FF`) and hands the record's u16 `+8` to the packet as its primitive count
+  (`0x478A42`);
+- the shadow submitters `0x478BB0` (slot `+0xC`) and `0x47A860` walk list B, and draw a record only
+  when its material's runtime flags have `0x100` (on-disk `0x080`; `0x478E4F`, `0x47A97F`).
+
+Retail census (`mercs2_formats` test `model_cubeize_retail`, all 4,407 model containers): every one of
+the 57,083 groups has a list B; in every group with a list A, each list-B triangle is one of its list-A
+triangles (list B re-strips the same surfaces for the shadow pass); 15 groups have an empty list A and
+one list-B record whose material has on-disk flags `0x0800` and no `0x080`, so no pass draws it. They are in the models `0x044EDB9C`, `0x0C95FF35`, `0x299E2340`,
+`0x36B43DD1`, `0x4D72B2BC`, `0x4FC2D374`, `0x60E7FFEB`, `0x74EB59B1`, `0x79905D82`, `0x96195816`,
+`0xA176803B`, `0xB1EB099F`, `0xD4E88AFD`, `0xEC6C211D` and `0xFB89A3B1`.
+
+---
+
 ### 4.3 UCFX texture INFO and rungs
 
 **Tools:** `mercs2_formats::be_to_le::texture`, `mercs2_probe tex-rungs`, `mercs2_probe tex-compare`.
@@ -813,7 +846,7 @@ Extraction: [`tools/extract_single_block.py --path "blocks\\VZ\\resident_P000_Q3
 ### 14.1 `lineregion` `data`
 
 A region polygon, read by slot 4 of the lineregion vtable `0x00BAA8B0`, `0x0045E8A0` (pc-v11), into an
-object whose count is at `+0x1C` and points at `+0x20`:
+object whose count is at `+0x1C` and points at `+0x20` (Rust reader: `mercs2_formats::lineregion`):
 
 | Offset | Type | Field |
 |---|---|---|
@@ -913,7 +946,8 @@ is `_convert_phy2_body` (Python) / `convert_phy2_be_to_le` (Rust):
    between the platforms.
 
 PS3's `layoutRules` are `4, 0, 1, 1` where Xbox's are `4, 0, 0, 1`, and its
-`hkpMoppCode` is chunked with an opcode ten of PC's 14 walkers do not have, so a PS3 packfile takes PC's
+`hkpMoppCode` is chunked (512-byte chunks joined by opcode `0x0C`, a form no PC body
+holds, and one ten of PC's 14 walkers do not have), so a PS3 packfile takes PC's
 rules and its MOPP is recomputed ([`mopp_bytecode_format.md`](reverse_engineer/mopp_bytecode_format.md)).
 
 **Two crashes this fixed** (both inside the exe's VM-based protection layer, so
@@ -939,3 +973,69 @@ were scrambled in the build before the fix.
 > objects are mis-swapped. Animation is now class-aware in both converters;
 > adding HK550 physics layouts to `hk_class_layouts.py` is the next step if a
 > collision-mesh crash recurs.
+
+### 15.3 The `PHY2` records past the packfile (what body construction reads)
+
+The trailing part of a PC `PHY2` body opens with three record arrays, back to back, their counts in the
+48-byte header; the rest of it (the trailer) holds the arrays some shape records point at, among them the
+`WpMeshShape16` vertex pools. Reader: `mercs2_formats::phy2_wrapper`; the bodies built from it:
+`mercs2_physics::hkp::body`. Every one of the 1,964 `PHY2` chunks of the retail `vz.wad` decodes
+(`crates/mercs2_formats/tests/phy2_wrapper_retail.rs`, counts pinned).
+
+| Header | Field |
+|---|---|
+| `+0x00` | 0x39 in the file |
+| `+0x04` | the model's name hash |
+| `+0x08` | node count N |
+| `+0x0C` | mass-record count M |
+| `+0x10` | shape-record count S |
+| `+0x14`..`+0x1C` | not read by body construction |
+| `+0x20` | packfile size P; the records start at 48 + P |
+
+Pointer words are body-absolute byte offsets, `0xFFFFFFFF` = null; the loader relocates them in place
+(base + offset), and replaces a shape record's `+0x64` (a `WpArray` index in the file) with the shape's
+address.
+
+**Node** (68 B, `0xAAAAAAAA` … `0xBBBBBBBB` at `+0x40`, N of them first):
+
+| Offset | Field |
+|---|---|
+| `+0x04` | local translation (3 floats) |
+| `+0x10` | local rotation quaternion (x, y, z, w) |
+| `+0x20` | node name hash |
+| `+0x24` | HIER node index: the bit of the owner's node-enable bitset that gates the node |
+| `+0x28` | → mass record, or null |
+| `+0x2C` | → shape record, or null (never both on one node) |
+| `+0x30` | null, or a pointer into the trailer (455 nodes); not read by body construction |
+| `+0x34` | → parent (null on 400 nodes that are on a child chain) |
+| `+0x38` | → first child |
+| `+0x3C` | → next sibling |
+
+Node 0 starts the top sibling chain; every node is reached from it. The nodes with a mass record are the
+model's roots, in node order: one body each.
+
+**Mass record** (108 B, `0xCCCCCCCC` … `0xDDDDDDDD` at `+0x68`, M of them next):
+
+| Offset | Field |
+|---|---|
+| `+0x04`..`+0x24` | inertia tensor, 9 floats row by row; `+0x04` = `FLT_MAX` asks for the shape's (3,770 records, all massless) |
+| `+0x28` | centre of mass |
+| `+0x34` | mass (≤ 0: a fixed body) |
+| `+0x38`, `+0x40` | 0.3; not read by body construction |
+| `+0x3C` | friction |
+| `+0x44` | angular damping (the body takes max(it, 0.8)) |
+| `+0x48`, `+0x54` | initial linear and angular velocity (nonzero on 314 records) |
+| `+0x60` | flags; bits 5–8 the system-group slot (0 on every record) |
+| `+0x64` | not read by body construction |
+
+**Shape record** (108 B, `0xEEEEEEEE` … `0xFFFFFFFF` at `+0x68`, S of them last):
+
+| Offset | Field |
+|---|---|
+| `+0x10` | bit 0: the build pass the shape belongs to |
+| `+0x14` | layer-selector flags |
+| `+0x30` | kind = the shape's class: 0 `hkpBoxShape`, 1 `hkpSphereShape`, 2 `hkpCapsuleShape`, 3 `hkpConvexVerticesShape`, 4 `hkpMoppBvTreeShape` |
+| `+0x64` | index into the packfile's `WpArray` (each element named by one record at most) |
+
+The other shape-record words, among them the `+0x04` / `+0x0C` / `+0x4C` pointers into the trailer, are kept as
+read.
