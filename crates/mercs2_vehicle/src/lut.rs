@@ -3,9 +3,8 @@
 //! The car drive model (`vehicle_code_map.md` §4 step 4, `FUN_0044a970`) samples a precomputed
 //! sine table `DAT_00cf2900[(t·f)&0x1fff]` for the donut lateral-wobble term and, in the same math,
 //! as the sine/cosine source for the steered lateral direction. `0x1fff` = 8191, so the table is a
-//! **8192-entry sine wave over one full turn** (`2π`). We reconstruct it here — the *values* are a
-//! plain sine (a table any build regenerates deterministically), only the size/index-mask is
-//! load-bearing and read from the exe.
+//! **8192-entry sine wave over one full turn** (`2π`). Its entries are the executable's own, read
+//! through `mercs2_core::sine`.
 
 use std::f32::consts::TAU;
 
@@ -17,9 +16,7 @@ pub const DONUT_LUT_MASK: u32 = 0x1fff;
 /// An 8192-entry sine table indexed by a phase counter masked with `0x1fff`, exactly as
 /// `DAT_00cf2900` is consumed in the drive math.
 #[derive(Clone)]
-pub struct DonutLut {
-    table: Vec<f32>,
-}
+pub struct DonutLut;
 
 impl Default for DonutLut {
     fn default() -> Self {
@@ -28,18 +25,15 @@ impl Default for DonutLut {
 }
 
 impl DonutLut {
-    /// Build the table: `table[i] = sin(2π · i / 8192)`.
+    /// The table `0xCF2900` (`mercs2_core::sine`).
     pub fn new() -> Self {
-        let table = (0..DONUT_LUT_LEN)
-            .map(|i| (TAU * i as f32 / DONUT_LUT_LEN as f32).sin())
-            .collect();
-        Self { table }
+        Self
     }
 
     /// Raw fetch the engine performs: `DAT_00cf2900[phase & 0x1fff]`.
     #[inline]
     pub fn sample(&self, phase: u32) -> f32 {
-        self.table[(phase & DONUT_LUT_MASK) as usize]
+        mercs2_core::sine::sine(phase & DONUT_LUT_MASK)
     }
 
     /// `sin(radians)` sourced from the table — the engine's sine source for the steered lateral
