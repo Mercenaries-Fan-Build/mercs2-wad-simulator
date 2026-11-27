@@ -420,6 +420,16 @@ pub struct BoxShape {
 }
 
 impl BoxShape {
+    /// The ctor `0x8A86C0(halfExtents, radius)`: the radius, the four words of `half_extents`, then
+    /// halfExtents.w := y unless y > x (`fcompp; test ah, 0x41; jne`, so equal and unordered take y),
+    /// else x; then z when z < that (`test ah, 5; jp`).
+    pub fn new(half_extents: Vec4, radius: f32) -> BoxShape {
+        let [x, y, z, _] = half_extents;
+        let w = if !(y > x) { y } else { x };
+        let w = if z < w { z } else { w };
+        BoxShape { radius, half_extents: [x, y, z, w] }
+    }
+
     /// The object at packfile offset `src` (PHY2's Havok 5.5 layout, the runtime layout above): radius
     /// `+16`, halfExtents `+32`.
     pub fn from_packfile(pk: &[u8], raw: &RawPackfile, src: usize) -> Result<BoxShape, String> {
