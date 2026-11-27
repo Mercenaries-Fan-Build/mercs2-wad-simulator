@@ -1,21 +1,26 @@
-// HDR post chain. The bloom pyramid is `PgDownSampleFP` (16 taps) + `PgBlurHFP` / `PgBlurVFP` (9 taps)
-// of `FUN_0074F8D0`; both blur programs read and write the 16-bit-unorm pyramid targets through the
-// encode / decode pair of their listings (`mercs2_probe shaderforge disasm shader3.bin 18|19|334`).
-// All fragment programs share ONE uniform layout (PostU) + ONE two-texture group; where a pass needs
-// only one texture the caller binds the same view to both slots.
+// HDR post chain of `FUN_0074F8D0`. The bloom pyramid is `PgDownSampleFP` (16 taps) + `PgBlurHFP` /
+// `PgBlurVFP` (9 taps); the luminance chain is `PgLogLuminanceFP`, `PgDownSampleFP`, `PgExpAvgLuminanceFP`
+// and `PgAdaptiveLuminanceFP`; `PgBloomCombinerFP` folds the four pyramid levels. The blur and combiner
+// programs read and write the 16-bit-unorm targets through the encode / decode pair of their listings
+// (`mercs2_probe shaderforge disasm shader3.bin 18|19|334|348|335|5|17`).
+// All fragment programs share ONE uniform layout (PostU) + ONE four-texture group; where a pass needs
+// fewer textures the caller binds the same view to the spare slots.
 
 struct PostU {
-    c0: vec4<f32>,       // pixel-shader constant c0 of the pass (texSize or blurScale)
+    c0: vec4<f32>,       // pixel-shader constant c0 of the pass (texSize, blurScale, adaptiveParams)
+    c1: vec4<f32>,       // c1 of the pass (minmaxAdaptiveParams)
     amount: f32,         // fBloomAmount
-    multiplier: f32,     // fBloomMultiplier
-    exposure: f32,       // adaptive-luminance-derived exposure
-    tonemap_mode: f32,   // 0 = ACES, 1 = Reinhard
+    _p0: f32,
+    _p1: f32,
+    _p2: f32,
 };
 @group(0) @binding(0) var<uniform> u: PostU;
 
-@group(1) @binding(0) var tex_a: texture_2d<f32>; // primary source
-@group(1) @binding(1) var tex_b: texture_2d<f32>; // secondary (composite only)
-@group(1) @binding(2) var samp: sampler;
+@group(1) @binding(0) var tex_a: texture_2d<f32>; // s0
+@group(1) @binding(1) var tex_b: texture_2d<f32>; // s1
+@group(1) @binding(2) var tex_c: texture_2d<f32>; // s2
+@group(1) @binding(3) var tex_d: texture_2d<f32>; // s3
+@group(1) @binding(4) var samp: sampler;
 
 struct VSOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -33,25 +38,29 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VSOut {
     return out;
 }
 
-// Pyramid storage code of the blur listings: decode of one tap (c1.w, c2.x..w, c1.z) ...
+// Pyramid storage code of the blur and combiner listings: decode of one texel (c1.w, c2.x..w, c1.z) ...
 fn pyr_decode(v: vec3<f32>) -> vec3<f32> {
     let lo = min(max(v, vec3<f32>(0.0)), vec3<f32>(0.375)) * 2.6666667;
     let hi = pow(min(max(v - vec3<f32>(0.375), vec3<f32>(0.0)), vec3<f32>(0.625)) * 255.0, vec3<f32>(1.85));
     return lo + hi;
 }
 
-// ... and encode of the weighted sum (c3.z, c3.w, c4.x, c1.z).
+// ... and encode of a value (c3.z, c3.w, c4.x, c1.z).
+fn pyr_encode4(s: vec4<f32>) -> vec4<f32> {
+    let hi = pow(min(max(s - vec4<f32>(1.0), vec4<f32>(0.0)), vec4<f32>(11957.0)), vec4<f32>(0.5405405)) * 0.003921569;
+    return clamp(s, vec4<f32>(0.0), vec4<f32>(1.0)) * 0.375 + hi;
+}
+
 fn pyr_encode(s: vec3<f32>) -> vec3<f32> {
-    let hi = pow(min(max(s - vec3<f32>(1.0), vec3<f32>(0.0)), vec3<f32>(11957.0)), vec3<f32>(0.5405405)) * 0.003921569;
-    return clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)) * 0.375 + hi;
+    return pyr_encode4(vec4<f32>(s, 0.0)).rgb;
 }
 
 fn tap(offset: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     return pyr_decode(textureSampleLevel(tex_a, samp, uv + offset, 0.0).rgb);
 }
 
-// PgDownSampleFP: 16 taps at c0.xy * {-1.5, -0.5, 0.5, 1.5}^2, mean (c1.x = 0.0625). c0 = 1/size of the source.
-fn down_mean(uv: vec2<f32>) -> vec4<f32> {
+// PgDownSampleFP / PgExpAvgLuminanceFP tap sum: 16 taps at c0.xy * {-1.5, -0.5, 0.5, 1.5}^2.
+fn tap_sum16(uv: vec2<f32>) -> vec4<f32> {
     var acc = vec4<f32>(0.0);
     for (var j = 0; j < 4; j++) {
         for (var i = 0; i < 4; i++) {
@@ -59,20 +68,20 @@ fn down_mean(uv: vec2<f32>) -> vec4<f32> {
             acc += textureSampleLevel(tex_a, samp, uv + o, 0.0);
         }
     }
-    return acc * 0.0625;
+    return acc;
 }
 
-// Level 0 reads the float scene and stores it in the pyramid code.
-@fragment
-fn fs_down_enc(in: VSOut) -> @location(0) vec4<f32> {
-    let m = down_mean(in.uv);
-    return vec4<f32>(pyr_encode(m.rgb), m.a);
-}
-
-// Levels 1..3 read the previous level's already-encoded texels.
+// PgDownSampleFP: mean of the 16 taps (c1.x = 0.0625). c0 = 1/size of the source.
 @fragment
 fn fs_down(in: VSOut) -> @location(0) vec4<f32> {
-    return down_mean(in.uv);
+    return tap_sum16(in.uv) * 0.0625;
+}
+
+// Level 0 of the bloom pyramid reads the float scene and stores it in the pyramid code.
+@fragment
+fn fs_down_enc(in: VSOut) -> @location(0) vec4<f32> {
+    let m = tap_sum16(in.uv) * 0.0625;
+    return vec4<f32>(pyr_encode(m.rgb), m.a);
 }
 
 // PgBlurHFP / PgBlurVFP: weights 0.24 | 0.15 | 0.10 | 0.08 | 0.05 for |k| = 0..4, step k * c0.x (H) / k * c0.y (V).
@@ -96,23 +105,52 @@ fn fs_blur_v(in: VSOut) -> @location(0) vec4<f32> {
     return blur9(in.uv, vec2<f32>(0.0, 1.0));
 }
 
-fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+// PgBloomCombinerFP: 0.6 * s0 + 0.3 * s1 + 0.08 * s2 + 0.02 * s3 of the decoded pyramid levels 0..3,
+// power 0.4, re-encoded; alpha = the encoded luminance.
+@fragment
+fn fs_combine(in: VSOut) -> @location(0) vec4<f32> {
+    var s = pyr_decode(textureSampleLevel(tex_b, samp, in.uv, 0.0).rgb) * 0.3;
+    s += pyr_decode(textureSampleLevel(tex_a, samp, in.uv, 0.0).rgb) * 0.6;
+    s += pyr_decode(textureSampleLevel(tex_c, samp, in.uv, 0.0).rgb) * 0.08;
+    s += pyr_decode(textureSampleLevel(tex_d, samp, in.uv, 0.0).rgb) * 0.02;
+    let p = exp2(log2(s) * 0.4);
+    let lum = dot(p, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return pyr_encode4(vec4<f32>(max(p, vec3<f32>(0.001)), lum));
 }
 
-// Composite: scene HDR (tex_a) + pyramid level 1 (tex_b), exposure, tone-map -> LDR.
+// PgLogLuminanceFP: x = ln(lum + 0.001), y = lum^2.5, lum = dot(rgb, (0.299, 0.587, 0.114)).
+@fragment
+fn fs_log_lum(in: VSOut) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(tex_a, samp, in.uv, 0.0).rgb;
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    return vec4<f32>(log2(l + 0.001) * 0.6931472, exp2(log2(l) * 2.5), 0.0, 0.0);
+}
+
+// PgExpAvgLuminanceFP: x = exp(mean of x), y = mean(y)^0.4 over the 4x4 block.
+@fragment
+fn fs_exp_avg(in: VSOut) -> @location(0) vec4<f32> {
+    let s = tap_sum16(in.uv);
+    return vec4<f32>(exp2(s.x * 0.09016844), exp2(log2(s.y * 0.0625) * 0.4), 0.0, 0.0);
+}
+
+// PgAdaptiveLuminanceFP: tex_a = current 1x1, tex_b = previous 1x1; c0 = adaptiveParams, c1 = minmaxAdaptiveParams.
+@fragment
+fn fs_adaptive(in: VSOut) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(tex_a, samp, vec2<f32>(0.5), 0.0);
+    let lum = min(u.c1.y, max(c.x + 0.1 * (c.y - c.x), u.c1.x));
+    let t = (log2(lum) * 0.6931472 - log2(u.c1.x) * 0.6931472) / (log2(u.c1.y) * 0.6931472 - log2(u.c1.x) * 0.6931472);
+    let key = t * (u.c1.w - u.c1.z) + u.c1.z;
+    let p = textureSampleLevel(tex_b, samp, vec2<f32>(0.5), 0.0);
+    let prev = p.x + 0.1 * (p.y - p.x);
+    let r = clamp((lum * key - prev) * (1.0 - u.c0.w) + prev, 0.0, 1.0);
+    return vec4<f32>(r);
+}
+
+// The decoded combiner output (tex_b) mixed over the scene (tex_a) by BloomAmount, as `PgToneMappingFP`'s
+// bloom mix does (`lrp c0.x, bloom * c14.y (1.2), scene`), clamped to the display range.
 @fragment
 fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
-    let hdr = textureSample(tex_a, samp, in.uv).rgb;
-    let bloom = pyr_decode(textureSample(tex_b, samp, in.uv).rgb);
-    var color = hdr + bloom * (u.amount * u.multiplier);
-    color *= u.exposure;
-    var mapped: vec3<f32>;
-    if (u.tonemap_mode < 0.5) {
-        mapped = tonemap_aces(color);
-    } else {
-        mapped = color / (vec3<f32>(1.0) + color); // Reinhard
-    }
-    return vec4<f32>(mapped, 1.0);
+    let hdr = textureSampleLevel(tex_a, samp, in.uv, 0.0).rgb;
+    let bloom = pyr_decode(textureSampleLevel(tex_b, samp, in.uv, 0.0).rgb) * 1.2;
+    return vec4<f32>(clamp(mix(hdr, bloom, u.amount), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
