@@ -130,7 +130,7 @@ engine owns the window, loop and render; you supply the config, the loader, and 
 | `spawn` | `SpawnResolver` — spawn template → ECS archetype (plain prop vs. full fleet entity). |
 | `ui` | 2D overlay pass: screen-space quads + monospace text (`ui.wgsl`). |
 | `wad` | FFCS/`vz.wad` access: open, block decompress, ASET/container extraction, textures. |
-| `water` | `WaterNode` — the translucent water-surface `RenderNode`. |
+| `water` | `WaterNode` — the water-surface `RenderNode`: the projected grid, the sim maps and the vertex stage of the exe; the fragment stage is a stand-in. |
 | `worldutil` | Render-agnostic world/asset helpers: `HeightMap`, the streaming decision catalog, reverse-hash utils. |
 
 ## Notes / gotchas
