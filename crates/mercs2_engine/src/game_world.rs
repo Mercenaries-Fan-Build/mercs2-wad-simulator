@@ -311,9 +311,6 @@ fn assemble_loaded(w: &mut wad::Wad, hash: u32, m: &crate::model::Model, keep: O
     let mut skin = stats.skin_data();
     skin.center = [0.0, 0.0, 0.0];
     skin.scale = 1.0; // native metres; world placement is the authored Transform, no offset
-    // Data-driven: give a rigged model its own clips (empty for a static prop / no-match — see
-    // `load_clips_for_model`). This is what lets an interior prop / door / NPC animate.
-    let clips = load_clips_for_model(w, &skin.rig);
     if std::env::var("MERCS2_TEXDBG").is_ok() {
         let n_diff = draws.iter().filter(|d| d.diffuse.is_some()).count();
         let want: std::collections::HashSet<u32> =
@@ -325,7 +322,7 @@ fn assemble_loaded(w: &mut wad::Wad, hash: u32, m: &crate::model::Model, keep: O
         );
     }
     Some((
-        LoadedModel { hash, verts, indices, draws, textures, skin, clips, machine: m.machine.clone(), hier: m.hier.clone() },
+        LoadedModel { hash, verts, indices, draws, textures, skin, clips: Vec::new(), machine: m.machine.clone(), hier: m.hier.clone() },
         stats.bbox_min,
         stats.bbox_max,
     ))
@@ -407,14 +404,12 @@ pub fn load_model_props(
         let mut skin = stats.skin_data();
         skin.center = [0.0, 0.0, 0.0];
         skin.scale = 1.0; // native metres; world placement comes from each instance Transform
-        // Rigged prop → its own clips (empty for the static furniture that dominates this path).
-        let clips = load_clips_for_model(w, &skin.rig);
         placed_meshes += 1;
         placed_instances += instances.len();
         out.push((
             hash,
             LoadedModel {
-                hash, verts, indices, draws, textures, skin, clips,
+                hash, verts, indices, draws, textures, skin, clips: Vec::new(),
                 // Props are where destruction actually lives (buildings, fences, barrels). This
                 // loader reads the container directly rather than via `Model`, so parse the two
                 // destruction pieces off the same resident block.
@@ -955,10 +950,11 @@ const MIN_ANIM_RIG_BONES: usize = 2;
 /// matches thousands of body clips; a working set proves/drives playback without loading them all.
 const MAX_AUTO_CLIPS: usize = 6;
 
-/// Populate a model's own animation clips by matching its rig against the cached WAD clip index.
-/// Returns EMPTY for a static (`rig < 2`) model or one with no matching clip (every retail prop — see
-/// the RE note above). This is the data-driven generalisation of the hard-coded player idle/walk/run
-/// load; decode reuses the existing Havok path.
+/// The clips whose tracks bind a model's rig by name-hash overlap, from the cached WAD clip index.
+/// Returns EMPTY for a static (`rig < 2`) model or one with no matching clip. The executable has no
+/// such pick: a placed entity plays the clip its `AnimationResponse` record names
+/// ([`load_named_clips`]). The layer-placed Character arm of `StreamingWorld::spawn_visual` is the
+/// game's only caller; the probe and the workshop list the matches for inspection.
 pub fn load_clips_for_model(w: &mut wad::Wad, rig: &[mesh::BoneRig]) -> Vec<ClipAnim> {
     if rig.len() < MIN_ANIM_RIG_BONES {
         return Vec::new();
@@ -1736,6 +1732,9 @@ impl AssetThread {
                         return;
                     }
                 };
+                // The index of every animgroup clip, which the main thread looks an entity's
+                // `AnimationResponse` clips up in when it spawns the entity: built here, once, off it.
+                clip_index(&mut w);
                 let mut spheres = NodeSpheres::default();
                 let mut uploaded = std::collections::HashSet::new();
                 for job in inbox {
@@ -2807,14 +2806,9 @@ impl StreamingWorld {
                         self.model_states.insert(m.hash, state);
                     }
                     self.node_spheres.remember(node, sphere);
-                    // A rigged model that ships clips registers its rig + clips so the per-frame animation
-                    // pass can pose it (no-op for clip-less props).
-                    if !m.clips.is_empty() {
-                        self.anim_store.entry(m.hash).or_insert_with(|| crate::scene::ModelAnim {
-                            rig: m.skin.rig.clone(),
-                            clips: m.clips.into_iter().map(|c| (c.name_hash, c)).collect(),
-                        });
-                    }
+                    // Every model registers its rig; the clips an entity plays are loaded for it when the
+                    // entity is spawned.
+                    self.anim_store.entry(m.hash).or_insert_with(|| crate::scene::ModelAnim { rig: m.skin.rig.clone(), clips: Default::default() });
                 }
             }
             if start.elapsed() >= ASSET_UPLOAD_BUDGET {
@@ -2933,16 +2927,80 @@ impl StreamingWorld {
             (crate::spawn::Archetype::Prop, _) => self.physics_on(key)?,
         }
         self.insert_collision(key, model, p, q);
-        // Play the first discovered clip if this model has any; else stay static.
-        let anim = match self.anim_store.get(&model).and_then(|ma| ma.clips.keys().next()) {
-            Some(&clip) => AnimState::playing(clip),
-            None => AnimState::default(),
+        self.ensure_model_anim(model)?;
+        // A placed entity of a character template: the rig-match stand-in below. Every other entity
+        // plays what its own records name ([`PropRuntime`]), or nothing.
+        let (anim, runtime) = if o.archetype == crate::spawn::Archetype::Character {
+            (self.stand_in_character_anim(model), None)
+        } else {
+            (AnimState::default(), self.prop_runtime(key, model)?)
         };
-        let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: rest }));
+        let mut palette = rest;
+        let mut posed = None;
+        if let Some((rt, p)) = runtime {
+            palette = p.palette;
+            posed = Some((rt, mercs2_core::NodeMatrices { mats: p.nodes }));
+        }
+        let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: palette }));
+        if let Some(components) = posed {
+            let _ = world.insert(e, components);
+        }
         self.attach_seats(world, e, o.parent, model);
         self.gate_visual(scene, key, e, model)?;
         self.bind_visual(key, model, e);
         Ok(())
+    }
+
+    /// `model`'s rig in the animation store, read from the archive for a model the scene holds that
+    /// the asset thread did not bring (a model another loader made resident).
+    fn ensure_model_anim(&mut self, model: u32) -> Result<(), String> {
+        if self.anim_store.contains_key(&model) {
+            return Ok(());
+        }
+        let m = crate::model::Model::load(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        let (_, _, _, stats) = m.flatten();
+        self.anim_store.insert(model, crate::scene::ModelAnim { rig: stats.skin_data().rig, clips: Default::default() });
+        Ok(())
+    }
+
+    /// The clip the layer-placed Character arm of [`Self::spawn_visual`] plays: the first of the
+    /// rig-match picker's clips ([`load_clips_for_model`], in the map's order). The executable has no
+    /// such pick; a placed human plays what its human listener starts. This arm is the game's one
+    /// remaining caller of the picker, a stand-in the NPC stream's human-animation port replaces.
+    fn stand_in_character_anim(&mut self, model: u32) -> mercs2_core::AnimState {
+        let ma = self.anim_store.get_mut(&model).expect("ensure_model_anim ran");
+        if ma.clips.is_empty() {
+            let found = load_clips_for_model(&mut self.wad, &ma.rig);
+            ma.clips.extend(found.into_iter().map(|c| (c.name_hash, c)));
+        }
+        match ma.clips.keys().next() {
+            Some(&clip) => mercs2_core::AnimState::playing(clip),
+            None => mercs2_core::AnimState::default(),
+        }
+    }
+
+    /// The controllers and clips `key`'s records give it as its activation completes
+    /// (`FUN_006682F0`, `0x668F60`), with their pose at local time 0: the clips of its `"default"`
+    /// `AnimationResponse` records are loaded onto `model`'s rig ([`load_named_clips`]). `None` for an
+    /// entity with nothing to build.
+    fn prop_runtime(&mut self, key: u32, model: u32) -> Result<Option<(crate::prop_runtime::PropRuntime, crate::pose::Posed)>, String> {
+        let records = self.catalog.entity_records(key, &self.templates).ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        if records.classes == 0 && records.animation_responses.is_empty() {
+            return Ok(None);
+        }
+        let rt = crate::prop_runtime::PropRuntime::build(key, &records)?;
+        if rt.is_empty() {
+            return Ok(None);
+        }
+        let ma = self.anim_store.get_mut(&model).expect("ensure_model_anim ran");
+        let missing: Vec<u32> = rt.clip_hashes().into_iter().filter(|h| !ma.clips.contains_key(h)).collect();
+        if !missing.is_empty() {
+            let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+            let loaded = load_named_clips(&mut self.wad, &hier, &missing).map_err(|e| format!("entity 0x{key:08X}, model 0x{model:08X}: {e}"))?;
+            ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c)));
+        }
+        let posed = rt.pose(ma).map_err(|e| format!("entity 0x{key:08X}: {e}"))?;
+        Ok(Some((rt, posed)))
     }
 
     /// `key`'s static collision: `model`'s AUTHORED PHY2 only, placed at `p` and `q`, computed once
@@ -3071,14 +3129,19 @@ impl StreamingWorld {
         }
     }
 
-    /// The fixed-timestep animation pass for woken rigged props: advance each playing clip by `sim_dt`
-    /// and pose it into the entity `SkinPalette` (same `havok_palette_in_place` math as the player
-    /// system). Scoped to models that registered clips, so clip-less static content is untouched — a
-    /// no-op when nothing woke with clips.
-    pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) {
-        use mercs2_core::{AnimState, ModelRef, SkinPalette};
-        if self.anim_store.is_empty() {
-            return;
+    /// The fixed-timestep animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
+    /// advances its clip controls by `sim_dt` and is posed (`FUN_00695D10`: reference pose, the
+    /// controllers' layers in priority order, model space) into its `SkinPalette` and `NodeMatrices`.
+    /// Then each layer-placed Character entity that plays a stand-in clip
+    /// ([`Self::stand_in_character_anim`]) advances it and poses it in place.
+    pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
+        use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
+        for (rt, palette, nodes, mref) in world.query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef)>().iter() {
+            let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's model is not in the animation store", mref.model))?;
+            rt.advance(sim_dt, ma)?;
+            let posed = rt.pose(ma)?;
+            palette.mats = posed.palette;
+            nodes.mats = posed.nodes;
         }
         for (state, palette, mref) in world
             .query::<(&mut AnimState, &mut SkinPalette, &ModelRef)>()
@@ -3101,6 +3164,7 @@ impl StreamingWorld {
                 ca.num_transform_tracks,
             );
         }
+        Ok(())
     }
 }
 
@@ -3361,7 +3425,7 @@ where
         // Animation pass (fixed-timestep): woken rigged props, via StreamingWorld::animate.
         if let Some(sw) = self.stream.as_ref() {
             let mut w = ctx.world.borrow_mut();
-            sw.animate(&mut w, ctx.time.fixed_dt);
+            sw.animate(&mut w, ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
         }
     }
 }
@@ -3538,8 +3602,9 @@ mod prop_anim_tests {
             assert!(turn.angle_between(mercs2_core::glam::Quat::IDENTITY) < 1e-3, "the node is not turned: {turn:?}");
         }
 
-        /// Live: a KNOWN animated model (the Mattias avatar `0xA3C1FABC`) must auto-populate >0 clips
-        /// through the generalised load path — the core deliverable.
+        /// Live: a KNOWN animated model (the Mattias avatar `0xA3C1FABC`) gets >0 clips from the
+        /// rig-match picker ([`load_clips_for_model`]), and the model load itself brings none: the
+        /// executable has no such pick, so a loaded model carries no clips of its own.
         #[test]
         fn live_known_animated_model_yields_clips() {
             let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
@@ -3550,13 +3615,15 @@ mod prop_anim_tests {
                 "avatar must be rigged, got {} bones",
                 m.skin.rig.len()
             );
+            assert!(m.clips.is_empty(), "a loaded model carries no rig-match clips");
+            let clips = load_clips_for_model(&mut w, &m.skin.rig);
             assert!(
-                !m.clips.is_empty(),
+                !clips.is_empty(),
                 "known animated model 0xA3C1FABC must auto-populate clips, got {}",
-                m.clips.len()
+                clips.len()
             );
             // Every populated clip actually decoded to sampleable frames.
-            for c in &m.clips {
+            for c in &clips {
                 assert!(c.clip.num_tracks > 0, "clip 0x{:08X} decoded 0 tracks", c.name_hash);
             }
         }
