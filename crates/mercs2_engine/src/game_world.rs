@@ -188,9 +188,9 @@ fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Option<Vec<[mercs2_co
 /// Extract one model container by hash and build its renderable `LoadedModel` (verts/tris + draws +
 /// textures + skin), with `skin.center=0 / scale=1` so world placement comes purely from the entity
 /// Transform. The textures are every one its draws bind ([`crate::render::draw_textures`]), slot 1
-/// included. Returns the model + its local bbox. `None` if the hash has no primary ASET / fails, or a
-/// texture its draws bind does not extract.
-pub fn load_model_by_hash(w: &mut wad::Wad, hash: u32) -> Option<(LoadedModel, [f32; 3], [f32; 3])> {
+/// included. Returns the model + its local bbox. An error names the hash and why: no model ASET, a
+/// container the model loader rejects, or a texture its draws bind that does not extract.
+pub fn load_model_by_hash(w: &mut wad::Wad, hash: u32) -> Result<(LoadedModel, [f32; 3], [f32; 3]), String> {
     load_model_by_hash_state(w, hash, LOADED_VIEW_STATE)
 }
 
@@ -225,14 +225,14 @@ pub fn load_model_by_hash_state(
     w: &mut wad::Wad,
     hash: u32,
     active_bit: u8,
-) -> Option<(LoadedModel, [f32; 3], [f32; 3])> {
+) -> Result<(LoadedModel, [f32; 3], [f32; 3]), String> {
     // Assemble the model across its LOD-block chain (see `crate::model::Model`) — the primary ASET
     // block alone is a vehicle's far-LOD proxy, so a world loaded from it renders 371-triangle tanks.
     // `active_bit` keeps the legacy build-time tier filter: a segment survives if it has no mask or
     // shares a bit with the requested tier (`mesh::build_indexed_state`'s rule, applied to the
     // assembled draws instead of one container's).
-    let m = crate::model::Model::load(w, hash).ok()?;
-    assemble_loaded(w, hash, &m, Some(active_bit))
+    let m = crate::model::Model::load(w, hash).map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
+    assemble_loaded(w, hash, &m, Some(active_bit)).ok_or_else(|| format!("model 0x{hash:08X}: a texture its draws bind did not load"))
 }
 
 /// What a TINY container (render class `0xBAB160`) adds to its loaded model: its slot list (the
@@ -474,13 +474,13 @@ impl HumanAnimData {
         };
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
         let lookup = assets
-            .resolve(TYPE_ANIMTABLE, ANIMLOOKUP)
+            .resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?
             .ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
         let actions = assets
-            .resolve(TYPE_ANIMTABLE, ACTIONTABLE)
+            .resolve(TYPE_ANIMTABLE, ACTIONTABLE)?
             .ok_or("ActionTable 0x6802C321: in no open wad")?;
         let vehicle_lookup = assets
-            .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)
+            .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)?
             .ok_or("VehicleAnimationLookup 0x182624E1: in no open wad")?;
         let selector = AnimSelector::from_containers(&lookup, Some(&actions))?.with_vehicle_lookup(&vehicle_lookup)?;
         let we = assets
@@ -727,7 +727,7 @@ pub fn load_population_models(
     let mut out = Vec::new();
     for (model, templates) in by_model {
         let (mut m, _, _) = load_model_by_hash(w, model)
-            .ok_or_else(|| format!("units {templates:08X?}: model 0x{model:08X} does not build"))?;
+            .map_err(|e| format!("units {templates:08X?}: {e}"))?;
         m.skin.center = [0.0, 0.0, 0.0];
         m.skin.scale = 1.0;
         m.hier = Vec::new();
@@ -3735,7 +3735,7 @@ mod prop_anim_tests {
                 (0x39F4_7E08, "pmc_hum_chris", [0x835D_A06A, 0x3EFF_5F5B], 3.0),
                 (0x15D8_9832, "pmc_hum_jen", [0x24F8_C8E6, 0xEB36_DB0F], 10.0),
             ] {
-                let (m, _, _) = load_model_by_hash(&mut w, model).unwrap_or_else(|| panic!("{name} loads"));
+                let (m, _, _) = load_model_by_hash(&mut w, model).unwrap_or_else(|e| panic!("{name} loads: {e}"));
                 let rig = &m.skin.rig;
                 let mut weighted = vec![false; rig.len()];
                 for v in &m.verts {
@@ -3910,7 +3910,7 @@ mod stream_collision_tests {
                         if example.is_none() {
                             let rt = load_model_by_hash(&mut w, h)
                                 .map(|(m, _, _)| m.indices.len() / 3)
-                                .unwrap_or_else(|| panic!("render model 0x{h:08X} does not load"));
+                                .unwrap_or_else(|e| panic!("render model 0x{h:08X} does not load: {e}"));
                             example = Some((h, tris.len(), rt));
                         }
                     }
