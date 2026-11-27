@@ -305,7 +305,7 @@ fn ui_pda_open_group_and_cue_values_match_the_presets() {
     assert_eq!(cue.length_s.to_bits(), (wave_length_s(rec).unwrap() as f32).to_bits());
     println!(
         "ui_PDA_Open_01_st: cue 57 -> group 70 -> ui_hud wave {} ({} frames @ {} Hz, {:.4} s)",
-        wave.index, rec.frames, rec.sample_rate, cue.length_s
+        wave.index, rec.length, rec.sample_rate, cue.length_s
     );
 }
 
@@ -758,8 +758,8 @@ fn every_streamed_record_decodes_through_the_exes_block_decoders() {
             let decoded_bytes = 2 * pcm.len();
             let n = size as usize / block;
             assert_eq!(pcm.len(), n * BLOCK_FRAMES * usize::from(r.channels));
-            assert!(r.frames as usize <= decoded_bytes, "{name} record {i}: +0x10 {} against {decoded_bytes} decoded bytes", r.frames);
-            let short = decoded_bytes - r.frames as usize;
+            assert!(r.length as usize <= decoded_bytes, "{name} record {i}: +0x10 {} against {decoded_bytes} decoded bytes", r.length);
+            let short = decoded_bytes - r.length as usize;
             *most_short.entry(r.channels).or_default() = short.max(most_short.get(&r.channels).copied().unwrap_or(0));
             *records += 1;
             *blocks += n;
