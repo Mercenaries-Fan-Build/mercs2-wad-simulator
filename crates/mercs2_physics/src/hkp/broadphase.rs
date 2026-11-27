@@ -1,0 +1,863 @@
+//! The world's broadphase as the pc-v10 executable runs it: Havok's 16-bit three-axis sweep and
+//! prune (`hkp3AxisSweep`, vtable `0xB5A964`, world `+0x54`), the pair bookkeeping after it
+//! (removeDuplicates `FUN_008CD850`) and the deferred-pair order of the simulation's finish
+//! (`FUN_008F7220`).
+//!
+//! Sources: the notes repo's [`docs/reverse_engineer/havok_contact/pair_order_and_broadphase.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/pair_order_and_broadphase.md)
+//! §1–§3 with its listings and decomp extracts (`n6/d_*.s`, `n6/fns/`), and each function read again
+//! at the addresses given: the factory `0x935630` → constructor `0x9347E0`, the world constructor's
+//! 32-bit quantisation info `0x8D964E`..`0x8D9754` and slot `+0x68` `0x92F1E0`, the update
+//! `FUN_009321A0` (slot `+0x2C`), the single add `FUN_009329E0` (slot `+0x14`) with `FUN_009304A0`,
+//! `FUN_0092F360` and `FUN_0092FB40`, the batch add `FUN_00935790` (slot `+0x18`) with `FUN_009369E0`,
+//! `FUN_0092F950` and `FUN_00934CF0`, the removal `FUN_00932D00` (slot `+0x1C`) with `FUN_0092FAE0` and
+//! `FUN_0092F510`, the re-query `FUN_00930540` (slot `+0x44`), the pair writers `0x9302E0`, `0x930240`
+//! (SecuROM split `0x930249` → `0x40A1F6`, the same code as `0x930290` after the rejoin), `0x930290`,
+//! `0x930370`.
+//!
+//! A node (16 bytes) holds six u16 endpoint indices in the order `+0 minY, +2 minZ, +4 maxY, +6 maxZ,
+//! +8 minX, +0xA maxX` and at `+0xC` the `hkpBroadPhaseHandle*`, whose id (`*handle`) is the node's
+//! index. An endpoint (4 bytes) is `u16 value, u16 node`; min values are even and max values odd.
+//! Node 0 is the constructor's sentinel, whose endpoints (0 and 0xFFFD) bracket every axis. The
+//! handle is the caller's: `H` here, an opaque key the broadphase writes into pairs, with its id kept
+//! by the broadphase.
+//!
+//! Markers (`+0xD0`/`+0xD8`, handle bit 0) are not ported: a constructor that would make one is a hard
+//! error, so no marker branch is reachable.
+
+use super::aabb::Aabb32;
+use super::shape::Vec4;
+use super::sort::hoare_quicksort;
+use super::x87::{ld, st};
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// `f64 [0xB58FC0]` = 2147352576.0: the world constructor's 32-bit scale numerator (`0x8D96AC`).
+const AABB32_SCALE_NUMERATOR: f64 = 2_147_352_576.0;
+/// `f64 [0xB58FB8]` = `0x3E00000040000000`: the world constructor's rounding term per unit of span
+/// for the 32-bit high offset (`0x8D96F0`).
+const AABB32_ROUNDING_BITS: u64 = 0x3E00_0000_4000_0000;
+/// `f64 [0xB5A928]` = `0x3EF0004000000000` (1/65532): `0x92F1E0`'s rounding term per unit of span for
+/// the 16-bit high offset (`0x92F292`).
+const AABB16_ROUNDING_BITS: u64 = 0x3EF0_0040_0000_0000;
+/// `f64 [0xB5A920]` = 65532.0: `0x92F1E0`'s 16-bit scale numerator (`0x92F308`).
+const AABB16_SCALE_NUMERATOR: f64 = 65_532.0;
+/// `f32 [0xCDCE80]` = 65532.0 (four lanes): the batch add's upper clamp (`0x935994`).
+const BATCH_CLAMP: f32 = 65_532.0;
+/// `f64 [0xB5A938]` = 65536.0: the batch add's bias, whose float bits >> 7 are the value (`0x935902`).
+const BATCH_BIAS: f64 = 65_536.0;
+/// The shift from the biased float's bits to the endpoint value (`shr eax, 7` at `0x935A1C`).
+const BATCH_BITS_SHIFT: u32 = 7;
+/// The sentinel node's max endpoint value on every axis (`mov word [esp+0x14], 0xfffd` at `0x934CA8`).
+const SENTINEL_MAX: u16 = 0xFFFD;
+/// The uint32 → u16 endpoint shift (`shr r, 0xf`, `0x9321DE`..`0x932215`).
+const UINT32_TO_16_SHIFT: u32 = 15;
+/// The packed index-overlap mask of the X pass, the single add, the batch sweep, the re-query and
+/// the removal (`test ecx, 0x80008000`, `0x9322A8`).
+const PACKED_SIGN_BITS: u32 = 0x8000_8000;
+/// The 16-bit index-overlap mask of the Y and Z passes (`test eax, 0x8000`, `0x93251E`).
+const SIGN_BIT_16: u16 = 0x8000;
+/// removeDuplicates' branch bound: the linear form below this many pairs in the smaller list (`cmp
+/// edx, 0x20; jge` at `0x8CD86D`).
+const REMOVE_DUPLICATES_LINEAR_LIMIT: usize = 0x20;
+/// The count byte of a removeDuplicates map value (`and ebp, 0xff` at `0x8CDA6A`) and the index shift
+/// (`shl eax, 8` at `0x8CD9F8`, `shr esi, 8` at `0x8CDA9A`).
+const COUNT_MASK: u64 = 0xFF;
+const INDEX_SHIFT: u32 = 8;
+
+/// Node field indices, in the node's layout order.
+const MIN_Y: usize = 0;
+const MIN_Z: usize = 1;
+const MAX_Y: usize = 2;
+const MAX_Z: usize = 3;
+const MIN_X: usize = 4;
+const MAX_X: usize = 5;
+/// The node field of axis a's min and max endpoint (the table at `0xCDCE94`: byte offsets 8, 0xA, 0,
+/// 4, 2, 6 for X min, X max, Y min, Y max, Z min, Z max).
+const FIELDS: [(usize, usize); 3] = [(MIN_X, MAX_X), (MIN_Y, MAX_Y), (MIN_Z, MAX_Z)];
+const X: usize = 0;
+const Y: usize = 1;
+const Z: usize = 2;
+
+/// The world AABB of the broadphase `0x1FFFFE00` (world `0x20007800` `+0x54`) at `+0x20` and `+0x30` in
+/// both captures (`20261103_new-game-first-mission-start`, `20261021_chris-jacobs-flying-winch`;
+/// `pair_order_and_broadphase.md` §1): (−4096, −1000, −4096) and (4096, 1000, 4096), w 0. The world
+/// constructor copies them from its cinfo (`+0x30`, `+0x40`), which the game's setup `FUN_00413310`
+/// fills; that write is not read, so they are the captured words.
+pub const OPENING_LEVEL_WORLD_MIN_BITS: [u32; 4] = [0xC580_0000, 0xC47A_0000, 0xC580_0000, 0];
+pub const OPENING_LEVEL_WORLD_MAX_BITS: [u32; 4] = [0x4580_0000, 0x447A_0000, 0x4580_0000, 0];
+
+/// The 32-bit quantisation info the world constructor derives from its cinfo's broadphase AABB
+/// (`0x8D964E`..`0x8D973B`, cinfo `+0x30` min, `+0x40` max), stored in the collision input
+/// (`+0x20` offsetLow, `+0x30` offsetHigh, `+0x40` scale) and handed to the broadphase's slot `+0x68`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb32Info {
+    pub offset_low: Vec4,
+    pub offset_high: Vec4,
+    pub scale: Vec4,
+}
+
+impl Aabb32Info {
+    /// span = f32(max − min) on four lanes; scale_k = f32(f32(1/span_k)·2147352576) (x, y, z);
+    /// offsetLow = −min (`fchs`); offsetHigh_k = f32(f32(span_k·r) + offsetLow_k) with r = f64
+    /// `[0xB58FB8]`; the w lanes the code computes (scale.w = f32(2147352576·0) at `0x8D96CE`, −min.w,
+    /// the rounded sum) are then all 0 (`fldz; fst` at `0x8D973E`..`0x8D9746`).
+    pub fn from_world_aabb(min: Vec4, max: Vec4) -> Aabb32Info {
+        let span = [0, 1, 2, 3].map(|k| st(ld(max[k]) - ld(min[k])));
+        let inv = [0, 1, 2].map(|k| st(1.0 / ld(span[k])));
+        let mut scale = [0.0f32; 4];
+        for k in 0..3 {
+            scale[k] = st(ld(inv[k]) * AABB32_SCALE_NUMERATOR);
+        }
+        let mut offset_low = min.map(|v| -v);
+        let r = f64::from_bits(AABB32_ROUNDING_BITS);
+        let rounding = span.map(|s| st(ld(s) * r));
+        let mut offset_high = [0, 1, 2, 3].map(|k| st(ld(rounding[k]) + ld(offset_low[k])));
+        offset_low[3] = 0.0;
+        offset_high[3] = 0.0;
+        Aabb32Info { offset_low, offset_high, scale }
+    }
+}
+
+/// One endpoint: its value and its node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub value: u16,
+    pub node: u16,
+}
+
+/// One node: the six endpoint indices (`+0 minY, +2 minZ, +4 maxY, +6 maxZ, +8 minX, +0xA maxX`) and
+/// the caller's handle (`+0xC`; `None` on the sentinel node 0, whose `+0xC` the constructor does not
+/// write).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node<H> {
+    pub index: [u16; 6],
+    pub handle: Option<H>,
+}
+
+impl<H> Node<H> {
+    /// The dword at `+0`: minY | minZ << 16.
+    fn min_dword(&self) -> u32 {
+        u32::from(self.index[MIN_Y]) | u32::from(self.index[MIN_Z]) << 16
+    }
+
+    /// The dword at `+4`: maxY | maxZ << 16.
+    fn max_dword(&self) -> u32 {
+        u32::from(self.index[MAX_Y]) | u32::from(self.index[MAX_Z]) << 16
+    }
+}
+
+/// The packed Y/Z index test (`0x932298`..`0x9322AE`; `FUN_009329E0`, `FUN_00930540`, `FUN_00932D00`,
+/// `FUN_00934CF0` the same): ((b.max − a.min) | (a.max − b.min)) on the dwords at `+4` and `+0`, 32-bit
+/// subtractions whose low half borrows into the high half, & 0x80008000 = 0.
+fn yz_overlap<H>(a: &Node<H>, b: &Node<H>) -> bool {
+    (b.max_dword().wrapping_sub(a.min_dword()) | a.max_dword().wrapping_sub(b.min_dword())) & PACKED_SIGN_BITS == 0
+}
+
+/// The 16-bit index test of the Y pass (on Z and X, `0x9324EE`..`0x93251E`) and of the Z pass (on X
+/// and Y, `0x932770`..`0x93279A`): the four u16 differences (b.max − a.min, a.max − b.min per axis),
+/// ORed, & 0x8000 = 0.
+fn index_overlap_16<H>(a: &Node<H>, b: &Node<H>, axes: [usize; 2]) -> bool {
+    let mut d = 0u16;
+    for axis in axes {
+        let (lo, hi) = FIELDS[axis];
+        d |= b.index[hi].wrapping_sub(a.index[lo]) | a.index[hi].wrapping_sub(b.index[lo]);
+    }
+    d & SIGN_BIT_16 == 0
+}
+
+/// The endpoint values an uint32 box gives (the update `0x9321D0`..`0x93223B`, the single add
+/// `FUN_009329E0` decomp lines 34–52): lo = (min >> 15) & 0xFFFE; hi = max >> 15, + 1 unless it is
+/// 0xFFFF, | 1. The values stay 32-bit in the update's compares; an endpoint keeps their low 16 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quantized {
+    pub lo: [u32; 3],
+    pub hi: [u32; 3],
+}
+
+impl Quantized {
+    pub fn of(a: &Aabb32) -> Quantized {
+        let hi = a.max.map(|m| {
+            let v = m >> UINT32_TO_16_SHIFT;
+            (if v != 0xFFFF { v + 1 } else { v }) | 1
+        });
+        Quantized { lo: a.min.map(|m| (m >> UINT32_TO_16_SHIFT) & 0xFFFE), hi }
+    }
+}
+
+/// A float AABB as the batch add takes it (`hkAabb`: min, max).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatAabb {
+    pub min: Vec4,
+    pub max: Vec4,
+}
+
+/// The pairs one broadphase operation emits, each (a, b) = (the operating object, the other), except
+/// the batch add's (the earlier X-min, the later).
+pub type Pairs<H> = Vec<(H, H)>;
+
+/// `hkp3AxisSweep` with 16-bit endpoints.
+#[derive(Clone, Debug)]
+pub struct Broadphase<H> {
+    /// `+0x20` / `+0x30` the world AABB.
+    pub aabb_min: Vec4,
+    pub aabb_max: Vec4,
+    /// `+0x40` / `+0x50` the 16-bit offsets for min and max, `+0x60` the 16-bit scale.
+    pub offset_low: Vec4,
+    pub offset_high: Vec4,
+    pub scale: Vec4,
+    /// `+0x70` / `+0x80` / `+0x90` the 32-bit offsets and scale.
+    pub offset_low32: Vec4,
+    pub offset_high32: Vec4,
+    pub scale32: Vec4,
+    /// `+0xA0` the nodes.
+    nodes: Vec<Node<H>>,
+    /// `+0xAC`, `+0xB8`, `+0xC4` the X, Y and Z endpoint arrays.
+    axes: [Vec<Endpoint>; 3],
+    /// Each handle's id (`*handle`), its node index.
+    ids: HashMap<H, u16>,
+}
+
+impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
+    /// The world constructor's broadphase (`0x8D8E97`): the factory `0x935630` (0xE0 bytes) with the
+    /// constructor `0x9347E0(min, max, numMarkers)`, then slot `+0x68` with the 32-bit info
+    /// (`0x8D9749`..`0x8D9754`, [`Self::set_32bit_offset_and_scale`]).
+    ///
+    /// The constructor copies min and max to `+0x20`/`+0x30`; its marker count is 2^⌊log2 m⌋ − 1 with
+    /// m = numMarkers, 1 when numMarkers is 0 (`0x934855`..`0x934889`; `+0xD0`); a nonzero count is a
+    /// hard error (markers are not ported). It appends node 0 with minY = minZ = minX = 0 and pushes
+    /// the endpoint {0, node 0} on each axis, then sets node 0's maxX, maxY, maxZ to the axes' counts
+    /// (1) and pushes {0xFFFD, node 0} on each (`0x934A00`..`0x934CDD`). The constructor's own values at
+    /// `+0x40`..`+0x6C` and `+0xDC` (its loop `0x93491C`..`0x934999`) are overwritten by slot `+0x68`
+    /// at `+0x40`..`+0x6C`; `+0xDC` is read only by queries not ported here.
+    pub fn new(world_min: Vec4, world_max: Vec4, num_markers: i32, info: &Aabb32Info) -> Broadphase<H> {
+        let mut m = if num_markers == 0 { 1 } else { num_markers };
+        let mut shift = -1i32;
+        while m > 0 {
+            m >>= 1;
+            shift += 1;
+        }
+        let markers = if shift < 0 { -1 } else { (1i32 << shift) - 1 };
+        if markers != 0 {
+            panic!("hkp3AxisSweep 0x9347E0: numMarkers {num_markers} makes {markers} markers (+0xD0); the marker nodes (0x934B35..0x934C6F) and every marker branch are not ported");
+        }
+        let sentinel = Node { index: [0, 0, 1, 1, 0, 1], handle: None };
+        let ends = vec![Endpoint { value: 0, node: 0 }, Endpoint { value: SENTINEL_MAX, node: 0 }];
+        let mut bp = Broadphase {
+            aabb_min: world_min,
+            aabb_max: world_max,
+            offset_low: [0.0; 4],
+            offset_high: [0.0; 4],
+            scale: [0.0; 4],
+            offset_low32: [0.0; 4],
+            offset_high32: [0.0; 4],
+            scale32: [0.0; 4],
+            nodes: vec![sentinel],
+            axes: [ends.clone(), ends.clone(), ends],
+            ids: HashMap::new(),
+        };
+        bp.set_32bit_offset_and_scale(info);
+        bp
+    }
+
+    /// The opening level's world broadphase: [`Self::new`] over the captured world AABB
+    /// ([`OPENING_LEVEL_WORLD_MIN_BITS`], [`OPENING_LEVEL_WORLD_MAX_BITS`]) with its 32-bit info
+    /// ([`Aabb32Info::from_world_aabb`]) and numMarkers 0. The cinfo's numMarkers is not read; the
+    /// captured broadphase has no marker (`+0xD0` = 0), which 0 and 1 give.
+    pub fn opening_level() -> Broadphase<H> {
+        let (min, max) = (OPENING_LEVEL_WORLD_MIN_BITS.map(f32::from_bits), OPENING_LEVEL_WORLD_MAX_BITS.map(f32::from_bits));
+        Broadphase::new(min, max, 0, &Aabb32Info::from_world_aabb(min, max))
+    }
+
+    /// Whether `handle` has a node.
+    pub fn contains(&self, handle: H) -> bool {
+        self.ids.contains_key(&handle)
+    }
+
+    /// Slot `+0x68` `0x92F1E0(offsetLow, offsetHigh, scale)`: `+0x70`, `+0x80`, `+0x90` = the three
+    /// (four lanes); `+0x40` = offsetLow; span = f32(`+0x30` − `+0x20`) on four lanes; `+0x50` =
+    /// f32(`+0x40` + f32(span·(1/65532))) (f64 `[0xB5A928]`) on four lanes; `+0x60` = f32(f32(1/span)·
+    /// 65532) (x, y, z); the w lanes (`+0x6C` = f32(65532·0) at `0x92F32B`, the copies) are then 0
+    /// (`+0x6C`, `+0x4C`, `+0x5C` at `0x92F330`..`0x92F336`).
+    pub fn set_32bit_offset_and_scale(&mut self, info: &Aabb32Info) {
+        self.offset_low32 = info.offset_low;
+        self.offset_high32 = info.offset_high;
+        self.scale32 = info.scale;
+        self.offset_low = info.offset_low;
+        let span = [0, 1, 2, 3].map(|k| st(ld(self.aabb_max[k]) - ld(self.aabb_min[k])));
+        let r = f64::from_bits(AABB16_ROUNDING_BITS);
+        let rounding = span.map(|s| st(ld(s) * r));
+        self.offset_high = [0, 1, 2, 3].map(|k| st(ld(self.offset_low[k]) + ld(rounding[k])));
+        for k in 0..3 {
+            self.scale[k] = st(ld(st(1.0 / ld(span[k]))) * AABB16_SCALE_NUMERATOR);
+        }
+        self.scale[3] = 0.0;
+        self.offset_low[3] = 0.0;
+        self.offset_high[3] = 0.0;
+    }
+
+    /// The nodes (`+0xA0`), node 0 the sentinel.
+    pub fn nodes(&self) -> &[Node<H>] {
+        &self.nodes
+    }
+
+    /// Axis a's endpoints (0 = X `+0xAC`, 1 = Y `+0xB8`, 2 = Z `+0xC4`).
+    pub fn axis(&self, a: usize) -> &[Endpoint] {
+        &self.axes[a]
+    }
+
+    /// A handle's id (`*handle`): its node's index.
+    pub fn id(&self, handle: H) -> u16 {
+        *self.ids.get(&handle).unwrap_or_else(|| panic!("broadphase handle {handle:?} has no node"))
+    }
+
+    /// The six endpoint values of a handle's node: X, Y, Z min and max.
+    pub fn values(&self, handle: H) -> ([u16; 3], [u16; 3]) {
+        let n = &self.nodes[usize::from(self.id(handle))];
+        let lo = [0, 1, 2].map(|a| self.axes[a][usize::from(n.index[FIELDS[a].0])].value);
+        let hi = [0, 1, 2].map(|a| self.axes[a][usize::from(n.index[FIELDS[a].1])].value);
+        (lo, hi)
+    }
+
+    fn handle_of(&self, node: u16) -> H {
+        self.nodes[usize::from(node)].handle.unwrap_or_else(|| panic!("broadphase node {node} (the sentinel) reached a pair"))
+    }
+
+    /// The u16 a new node or endpoint index needs; past it the exe's u16 fields wrap, which is not
+    /// modelled.
+    fn index16(n: usize, what: &str) -> u16 {
+        u16::try_from(n).unwrap_or_else(|_| panic!("hkp3AxisSweep: {what} index {n} does not fit the u16 node fields"))
+    }
+
+    /// Slot `+0x2C` `FUN_009321A0(handles, aabbs, n, newPairs, delPairs)`, the step's update: the
+    /// objects one at a time in array order, each with its uint32 box ([`Quantized::of`]), X then Y then
+    /// Z, each axis by [`Self::update_axis`]. New and deleted pairs are (the object, the other).
+    pub fn update(&mut self, objects: &[(H, Aabb32)]) -> (Pairs<H>, Pairs<H>) {
+        let (mut new, mut del) = (Vec::new(), Vec::new());
+        for (h, aabb) in objects {
+            let n = self.id(*h);
+            let q = Quantized::of(aabb);
+            for axis in [X, Y, Z] {
+                self.update_axis(n, axis, q.lo[axis], q.hi[axis], &mut new, &mut del);
+            }
+        }
+        (new, del)
+    }
+
+    /// Whether node n and node o overlap on the axes other than `axis`, by the test that axis's pass
+    /// uses: X the packed Y/Z test (`0x932298`), Y the 16-bit test on Z and X (`0x9324EE`), Z on X and
+    /// Y (`0x932770`).
+    fn pass_overlap(&self, axis: usize, n: u16, o: u16) -> bool {
+        let (a, b) = (&self.nodes[usize::from(n)], &self.nodes[usize::from(o)]);
+        match axis {
+            X => yz_overlap(a, b),
+            Y => index_overlap_16(a, b, [Z, X]),
+            _ => index_overlap_16(a, b, [X, Y]),
+        }
+    }
+
+    /// One axis of [`Self::update`] for node n (`0x93225D`..`0x93241C` for X; Y from `0x9324BC`, Z
+    /// from `0x932740`, the same loops), with strict compares (an equal value never moves an endpoint):
+    /// 1. min down: while lo < value[p − 1], the endpoint below moves up one (`arr[p] = arr[p−1]`); an
+    ///    even one is node O's min (O.min = p), an odd one its max (O.max = p) and, when n and O
+    ///    overlap on the other axes, a new pair (n, O) (`0x9302E0` for X, `0x930240` for Y and Z);
+    ///    the vacated slot takes n's node index; then n.min = p and the endpoint's value = lo.
+    /// 2. max up: while value[q + 1] < hi, the endpoint above moves down one; even: O.min −= 1 and on
+    ///    overlap a new pair; odd: O.max −= 1; n.max += the count.
+    /// 3. max down: while hi < value[q − 1], the endpoint below moves up; even: O.min += 1 and on
+    ///    overlap a deleted pair (n, O) (`0x930370` for X, `0x930290` for Y and Z); odd: O.max += 1;
+    ///    n.max −= the count; the endpoint's value = hi.
+    /// 4. min up: while value[p + 1] < lo, the endpoint above moves down; even: O.min −= 1; odd:
+    ///    O.max −= 1 and on overlap a deleted pair; n.min += the count; the endpoint's value = lo.
+    fn update_axis(&mut self, n: u16, axis: usize, lo: u32, hi: u32, new: &mut Pairs<H>, del: &mut Pairs<H>) {
+        let (fmin, fmax) = FIELDS[axis];
+        let ni = usize::from(n);
+        // 1. min down.
+        let mut p = usize::from(self.nodes[ni].index[fmin]);
+        while lo < u32::from(self.axes[axis][p - 1].value) {
+            let e = self.axes[axis][p - 1];
+            self.axes[axis][p] = e;
+            let p16 = p as u16;
+            if e.value & 1 == 0 {
+                self.nodes[usize::from(e.node)].index[fmin] = p16;
+            } else {
+                self.nodes[usize::from(e.node)].index[fmax] = p16;
+                if self.pass_overlap(axis, n, e.node) {
+                    new.push((self.handle_of(n), self.handle_of(e.node)));
+                }
+            }
+            self.axes[axis][p - 1].node = n;
+            p -= 1;
+        }
+        self.nodes[ni].index[fmin] = p as u16;
+        self.axes[axis][p].value = lo as u16;
+        // 2. max up.
+        let mut q = usize::from(self.nodes[ni].index[fmax]);
+        let mut count = 0u16;
+        while u32::from(self.axes[axis][q + 1].value) < hi {
+            if q + 2 == self.axes[axis].len() {
+                panic!("FUN_009321A0: max {hi:#x} on axis {axis} passes the sentinel max {SENTINEL_MAX:#x}; the exe reads past the endpoint array");
+            }
+            let e = self.axes[axis][q + 1];
+            self.axes[axis][q] = e;
+            count = count.wrapping_add(1);
+            self.axes[axis][q + 1].node = n;
+            let o = usize::from(e.node);
+            if e.value & 1 == 0 {
+                self.nodes[o].index[fmin] = self.nodes[o].index[fmin].wrapping_sub(1);
+                if self.pass_overlap(axis, n, e.node) {
+                    new.push((self.handle_of(n), self.handle_of(e.node)));
+                }
+            } else {
+                self.nodes[o].index[fmax] = self.nodes[o].index[fmax].wrapping_sub(1);
+            }
+            q += 1;
+        }
+        self.nodes[ni].index[fmax] = self.nodes[ni].index[fmax].wrapping_add(count);
+        // 3. max down.
+        let mut q = usize::from(self.nodes[ni].index[fmax]);
+        let mut count = 0u16;
+        while hi < u32::from(self.axes[axis][q - 1].value) {
+            count = count.wrapping_sub(1);
+            let e = self.axes[axis][q - 1];
+            self.axes[axis][q] = e;
+            self.axes[axis][q - 1].node = n;
+            let o = usize::from(e.node);
+            if e.value & 1 == 0 {
+                self.nodes[o].index[fmin] = self.nodes[o].index[fmin].wrapping_add(1);
+                if self.pass_overlap(axis, n, e.node) {
+                    del.push((self.handle_of(n), self.handle_of(e.node)));
+                }
+            } else {
+                self.nodes[o].index[fmax] = self.nodes[o].index[fmax].wrapping_add(1);
+            }
+            q -= 1;
+        }
+        self.nodes[ni].index[fmax] = self.nodes[ni].index[fmax].wrapping_add(count);
+        self.axes[axis][q].value = hi as u16;
+        // 4. min up.
+        let mut p = usize::from(self.nodes[ni].index[fmin]);
+        let mut count = 0u16;
+        while u32::from(self.axes[axis][p + 1].value) < lo {
+            count = count.wrapping_add(1);
+            let e = self.axes[axis][p + 1];
+            self.axes[axis][p] = e;
+            self.axes[axis][p + 1].node = n;
+            let o = usize::from(e.node);
+            if e.value & 1 == 0 {
+                self.nodes[o].index[fmin] = self.nodes[o].index[fmin].wrapping_sub(1);
+            } else {
+                self.nodes[o].index[fmax] = self.nodes[o].index[fmax].wrapping_sub(1);
+                if self.pass_overlap(axis, n, e.node) {
+                    del.push((self.handle_of(n), self.handle_of(e.node)));
+                }
+            }
+            p += 1;
+        }
+        self.nodes[ni].index[fmin] = self.nodes[ni].index[fmin].wrapping_add(count);
+        self.axes[axis][p].value = lo as u16;
+    }
+
+    /// `FUN_009304A0(axis, node, lo, hi, &minIndex, &maxIndex)`: two slots appended; from the last old
+    /// endpoint down, every endpoint with value ≥ hi moves up two (`while hi <= v`), so the max lands
+    /// before equal values; then every endpoint with value > lo moves up one, so the min lands after
+    /// equal values. The endpoints' nodes' indices are not touched here ([`Self::renumber_after_insert`]).
+    fn insert_endpoints(&mut self, axis: usize, node: u16, lo: u16, hi: u16) -> (u16, u16) {
+        let arr = &mut self.axes[axis];
+        let old = arr.len();
+        arr.push(Endpoint { value: 0, node: 0 });
+        arr.push(Endpoint { value: 0, node: 0 });
+        let mut j = old - 1;
+        while hi <= arr[j].value {
+            arr[j + 2] = arr[j];
+            j -= 1;
+        }
+        arr[j + 2] = Endpoint { value: hi, node };
+        let max_index = Self::index16(j + 2, "endpoint");
+        while lo < arr[j].value {
+            arr[j + 1] = arr[j];
+            j -= 1;
+        }
+        arr[j + 1] = Endpoint { value: lo, node };
+        (Self::index16(j + 1, "endpoint"), max_index)
+    }
+
+    /// `FUN_0092F360(nodes, n, new)`: every node below n has each index k of axis a increased by 1 when
+    /// k ≥ the new min index and by 1 more when k ≥ the new max index − 1 (`(u16(newMin − 1) − k) >> 31`
+    /// and `(u16(newMax − 2) − k) >> 31`, 32-bit).
+    fn renumber_after_insert(&mut self, n: usize) {
+        let new = self.nodes[n].index;
+        for node in &mut self.nodes[..n] {
+            for (fmin, fmax) in FIELDS {
+                for f in [fmin, fmax] {
+                    let k = u32::from(node.index[f]);
+                    let a = (u32::from(new[fmin].wrapping_sub(1)).wrapping_sub(k) >> 31) as u16;
+                    let b = (u32::from(new[fmax].wrapping_sub(2)).wrapping_sub(k) >> 31) as u16;
+                    node.index[f] = node.index[f].wrapping_add(a).wrapping_add(b);
+                }
+            }
+        }
+    }
+
+    /// `FUN_0092FB40(count, minXValue, node, index, bits)` without markers: the bit of every node whose
+    /// X interval overlaps node n's by index. The X endpoints from index 1 below n's min toggle their
+    /// node's bit (a node with both endpoints there toggles twice); then every min endpoint strictly
+    /// between n's min and max toggles its node's bit. Node 0's endpoints and n's own are not visited.
+    fn x_overlap_bits(&self, n: u16) -> Vec<bool> {
+        let node = &self.nodes[usize::from(n)];
+        let (min_x, max_x) = (usize::from(node.index[MIN_X]), usize::from(node.index[MAX_X]));
+        let mut bits = vec![false; self.nodes.len()];
+        let arr = &self.axes[X];
+        for e in &arr[1..min_x] {
+            bits[usize::from(e.node)] ^= true;
+        }
+        for e in &arr[min_x + 1..max_x] {
+            if e.value & 1 == 0 {
+                bits[usize::from(e.node)] ^= true;
+            }
+        }
+        bits
+    }
+
+    /// The pairs (h, other) of every set bit in ascending node index whose node overlaps n in Y/Z
+    /// ([`yz_overlap`]) (`FUN_009329E0` decomp lines 191–222, `FUN_00930540` lines 45–56,
+    /// `FUN_00932D00` lines 60–108; the bitfield walked dword by dword, a zero low byte skipping 8).
+    fn pairs_from_bits(&self, h: H, n: u16, bits: &[bool]) -> Pairs<H> {
+        let node = &self.nodes[usize::from(n)];
+        let mut out = Vec::new();
+        for (i, &set) in bits.iter().enumerate() {
+            if set && yz_overlap(&self.nodes[i], node) {
+                out.push((h, self.handle_of(i as u16)));
+            }
+        }
+        out
+    }
+
+    /// Slot `+0x14` `FUN_009329E0(handle, hkAabbUint32*, newPairs)`, the single add: the node appended
+    /// at n = the old count; its endpoints inserted on X, Y and Z by [`Self::insert_endpoints`] with the
+    /// unexpanded box's values ([`Quantized::of`], truncated to u16 as the call's `ushort` arguments);
+    /// the older nodes renumbered ([`Self::renumber_after_insert`]); the handle stored at `+0xC` and its
+    /// id = n; then the pairs (new, other) of [`Self::x_overlap_bits`] in ascending node index.
+    pub fn add(&mut self, handle: H, aabb: &Aabb32) -> Pairs<H> {
+        if self.ids.contains_key(&handle) {
+            panic!("broadphase handle {handle:?} is already in the broadphase");
+        }
+        let q = Quantized::of(aabb);
+        let n = self.nodes.len();
+        let n16 = Self::index16(n, "node");
+        self.nodes.push(Node { index: [0; 6], handle: None });
+        for axis in [X, Y, Z] {
+            let (lo, hi) = self.insert_endpoints(axis, n16, q.lo[axis] as u16, q.hi[axis] as u16);
+            let (fmin, fmax) = FIELDS[axis];
+            self.nodes[n].index[fmin] = lo;
+            self.nodes[n].index[fmax] = hi;
+        }
+        self.renumber_after_insert(n);
+        self.nodes[n].handle = Some(handle);
+        self.ids.insert(handle, n16);
+        let bits = self.x_overlap_bits(n16);
+        self.pairs_from_bits(handle, n16, &bits)
+    }
+
+    /// Slot `+0x44` `FUN_00930540(handle, pairs)`, the re-query: the pairs (handle, other) of
+    /// [`Self::x_overlap_bits`] in ascending node index; nothing moves.
+    pub fn requery(&self, handle: H) -> Pairs<H> {
+        let n = self.id(handle);
+        let bits = self.x_overlap_bits(n);
+        self.pairs_from_bits(handle, n, &bits)
+    }
+
+    /// Slot `+0x1C` `FUN_00932D00(handle, delPairs)`, the removal: the pairs (removed, other) of
+    /// [`Self::x_overlap_bits`] in ascending node index; the node's two endpoints removed from each
+    /// axis (`FUN_0092FAE0`: the endpoints between them move down one, those above the max down two);
+    /// every node's indices renumbered (`FUN_0092F510`: k −= (k > min) + (k > max) per axis, the removed
+    /// node's indices read first); then, when the node is not the last, the last node moves into its
+    /// slot, its six endpoints take the slot's index as their node and its handle's id becomes the slot
+    /// (decomp lines 102–117); the count drops by one.
+    pub fn remove(&mut self, handle: H) -> Pairs<H> {
+        let n = self.id(handle);
+        let ni = usize::from(n);
+        let bits = self.x_overlap_bits(n);
+        let del = self.pairs_from_bits(handle, n, &bits);
+        let removed = self.nodes[ni].index;
+        for (axis, (fmin, fmax)) in FIELDS.iter().enumerate() {
+            let arr = &mut self.axes[axis];
+            arr.remove(usize::from(removed[*fmax]));
+            arr.remove(usize::from(removed[*fmin]));
+        }
+        for node in &mut self.nodes {
+            for (fmin, fmax) in FIELDS {
+                for f in [fmin, fmax] {
+                    let k = node.index[f];
+                    node.index[f] = k - u16::from(k > removed[fmin]) - u16::from(k > removed[fmax]);
+                }
+            }
+        }
+        self.ids.remove(&handle);
+        let last = self.nodes.len() - 1;
+        if ni < last {
+            self.nodes.swap_remove(ni);
+            let moved = self.nodes[ni].clone();
+            for (axis, (fmin, fmax)) in FIELDS.iter().enumerate() {
+                self.axes[axis][usize::from(moved.index[*fmin])].node = n;
+                self.axes[axis][usize::from(moved.index[*fmax])].node = n;
+            }
+            let h = moved.handle.unwrap_or_else(|| panic!("broadphase: the sentinel node moved"));
+            self.ids.insert(h, n);
+        } else {
+            self.nodes.pop();
+        }
+        del
+    }
+
+    /// The batch add's value of one float bound (`0x935952`..`0x935B4F`): q = f32(f32(x + offset)·
+    /// scale); q = 65532 unless q < 65532 (`fcom; test ah, 0x41`, NaN takes 65532); q = 0 unless 0 < q
+    /// (`test ah, 5; jnp`); the value is the low 16 bits of bits(f32(q + 65536.0)) >> 7.
+    fn batch_value(x: f32, offset: f32, scale: f32) -> u16 {
+        let mut q = st(ld(st(ld(x) + ld(offset))) * ld(scale));
+        if !(q < BATCH_CLAMP) {
+            q = BATCH_CLAMP;
+        }
+        if !(0.0 < q) {
+            q = 0.0;
+        }
+        (st(ld(q) + BATCH_BIAS).to_bits() >> BATCH_BITS_SHIFT) as u16
+    }
+
+    /// Slot `+0x18` `FUN_00935790(handles, aabbs, newPairs)`, the batch add (nothing when `aabbs` is
+    /// empty, decomp line 76): each object's values min = value(min, `+0x40`) & 0xFFFE and max =
+    /// value(max, `+0x50`) | 1 with scale `+0x60` ([`Self::batch_value`], X, Y, Z), then
+    /// [`Self::insert_batch`].
+    pub fn add_batch(&mut self, objects: &[(H, FloatAabb)]) -> Pairs<H> {
+        let values: Vec<(H, [u16; 3], [u16; 3])> = objects
+            .iter()
+            .map(|(h, aabb)| {
+                let lo = [X, Y, Z].map(|a| Self::batch_value(aabb.min[a], self.offset_low[a], self.scale[a]) & 0xFFFE);
+                let hi = [X, Y, Z].map(|a| Self::batch_value(aabb.max[a], self.offset_high[a], self.scale[a]) | 1);
+                (*h, lo, hi)
+            })
+            .collect();
+        self.insert_batch(&values)
+    }
+
+    /// The rest of `FUN_00935790` from the objects' endpoint values: the nodes appended in array order
+    /// with ids n0, n0 + 1, …; each object's two endpoints written at the end of each axis; each axis's
+    /// new endpoints quick-sorted by value when there are more than one (`FUN_009369E0`,
+    /// [`hoare_quicksort`]) and merged into the axis ([`Self::merge`]); then the X sweep
+    /// ([`Self::sweep_new`]) over the bits of the new nodes.
+    pub(crate) fn insert_batch(&mut self, objects: &[(H, [u16; 3], [u16; 3])]) -> Pairs<H> {
+        if objects.is_empty() {
+            return Vec::new();
+        }
+        let n0 = self.nodes.len();
+        let old_counts = [0, 1, 2].map(|a| self.axes[a].len());
+        for (i, (h, lo, hi)) in objects.iter().enumerate() {
+            if self.ids.contains_key(h) {
+                panic!("broadphase handle {h:?} is already in the broadphase");
+            }
+            let id = Self::index16(n0 + i, "node");
+            self.nodes.push(Node { index: [0; 6], handle: Some(*h) });
+            self.ids.insert(*h, id);
+            for axis in [X, Y, Z] {
+                self.axes[axis].push(Endpoint { value: lo[axis], node: id });
+                self.axes[axis].push(Endpoint { value: hi[axis], node: id });
+            }
+        }
+        let k = 2 * objects.len();
+        for axis in [X, Y, Z] {
+            if k > 1 {
+                let c = old_counts[axis];
+                hoare_quicksort(&mut self.axes[axis][c..], &|a: &Endpoint, b: &Endpoint| a.value < b.value, 0, k as i32 - 1);
+            }
+            self.merge(axis, old_counts[axis]);
+        }
+        let mut bits = vec![false; self.nodes.len()];
+        for b in &mut bits[n0..] {
+            *b = true;
+        }
+        self.sweep_new(&bits)
+    }
+
+    /// `FUN_0092F950(nodes, oldCount, newCount, axis, temp)`: the old endpoints copied aside; from index
+    /// 1, the old endpoints below the first new one (strictly) stay where they are; then each new
+    /// endpoint in order is preceded by every remaining old one whose value is strictly below it, so a
+    /// new endpoint lands before equal old ones; when the old run reaches its last endpoint (the
+    /// sentinel max) the remaining new ones follow, then the rest of the old ones. Every endpoint
+    /// written sets its node's index for that axis and min/max by its value's parity.
+    fn merge(&mut self, axis: usize, old_count: usize) {
+        let old: Vec<Endpoint> = self.axes[axis][..old_count].to_vec();
+        let new: Vec<Endpoint> = self.axes[axis][old_count..].to_vec();
+        let last_old = old_count - 1;
+        let mut k = 1;
+        while old[k].value < new[0].value {
+            k += 1;
+        }
+        let mut w = k;
+        let mut ni = 0;
+        let put = |bp: &mut Broadphase<H>, w: usize, e: Endpoint| {
+            bp.axes[axis][w] = e;
+            let f = if e.value & 1 == 0 { FIELDS[axis].0 } else { FIELDS[axis].1 };
+            bp.nodes[usize::from(e.node)].index[f] = Self::index16(w, "endpoint");
+        };
+        if k < last_old {
+            'outer: while ni < new.len() {
+                while old[k].value < new[ni].value {
+                    put(self, w, old[k]);
+                    k += 1;
+                    w += 1;
+                    if last_old <= k {
+                        break 'outer;
+                    }
+                }
+                put(self, w, new[ni]);
+                w += 1;
+                ni += 1;
+            }
+        }
+        while ni < new.len() {
+            put(self, w, new[ni]);
+            w += 1;
+            ni += 1;
+        }
+        while k <= last_old {
+            put(self, w, old[k]);
+            k += 1;
+            w += 1;
+        }
+    }
+
+    /// `FUN_00934CF0(newBits, newPairs, 1)`: one ascending pass over the X endpoints from index 1 to
+    /// the one before the last, with the lists activeNew and activeOld. At a min endpoint of node n:
+    /// a pair (m, n) for every m of activeNew in list order that overlaps n in Y/Z; then an old n joins
+    /// activeOld, a new n first pairs (m, n) with every overlapping m of activeOld in list order and
+    /// joins activeNew. At a max endpoint n leaves its list: its first occurrence takes the list's last
+    /// entry (decomp lines 497–515). Old–old pairs are not emitted.
+    fn sweep_new(&self, bits: &[bool]) -> Pairs<H> {
+        let arr = &self.axes[X];
+        let (mut active_new, mut active_old): (Vec<u16>, Vec<u16>) = (Vec::new(), Vec::new());
+        let mut out = Vec::new();
+        for e in &arr[1..arr.len() - 1] {
+            let n = e.node;
+            let is_new = bits[usize::from(n)];
+            if e.value & 1 == 0 {
+                let node = &self.nodes[usize::from(n)];
+                for &m in &active_new {
+                    if yz_overlap(&self.nodes[usize::from(m)], node) {
+                        out.push((self.handle_of(m), self.handle_of(n)));
+                    }
+                }
+                if !is_new {
+                    active_old.push(n);
+                } else {
+                    for &m in &active_old {
+                        if yz_overlap(&self.nodes[usize::from(m)], node) {
+                            out.push((self.handle_of(m), self.handle_of(n)));
+                        }
+                    }
+                    active_new.push(n);
+                }
+            } else {
+                let list = if is_new { &mut active_new } else { &mut active_old };
+                let i = list.iter().position(|&m| m == n).unwrap_or_else(|| panic!("FUN_00934CF0: node {n}'s max endpoint without its min in the active list (the exe writes index -1)"));
+                list.swap_remove(i);
+            }
+        }
+        out
+    }
+}
+
+/// removeDuplicates `FUN_008CD850(newPairs, delPairs)` (`n6/d_8cd850.s`; the body behind the SecuROM
+/// split at `0x8CD88A` is `0x8CD890`..`0x8CD95B`, whose stolen instruction is `xor ecx, ecx` and which
+/// resumes at `0x8CD892`). Equal pairs are equal as (a, b) or as (b, a). No path reorders a pair or
+/// swaps a and b.
+///
+/// When the shorter list holds fewer than 32 pairs (`0x8CD86D`): each del pair in order cancels the
+/// first equal new pair, which is removed with the rest shifted down, and is dropped; an unmatched del
+/// pair is kept, the kept ones compacted in order. Duplicate new pairs survive.
+///
+/// Otherwise (`0x8CD95C`..`0x8CDB45`) a map keyed by (min(a, b), max(a, b)): each new pair i in order,
+/// when its key is in the map, adds 1 to the 64-bit value (`add; adc`) and is zeroed; else it inserts
+/// (i << 8) | 1. Each del pair in order, when its key is in the map: a count byte above 1 is
+/// decremented (64-bit); else the key is removed and new pair (value_lo >> 8) zeroed; the del pair is
+/// dropped; an unmatched one is kept. Then the new pairs not zeroed are compacted in order.
+pub fn remove_duplicates<H: Copy + Eq + Hash + Ord>(new: &mut Vec<(H, H)>, del: &mut Vec<(H, H)>) {
+    let equal = |p: &(H, H), q: &(H, H)| (p.0 == q.0 && p.1 == q.1) || (p.1 == q.0 && p.0 == q.1);
+    if new.len().min(del.len()) < REMOVE_DUPLICATES_LINEAR_LIMIT {
+        let mut kept = Vec::new();
+        for d in del.iter() {
+            match new.iter().position(|p| equal(p, d)) {
+                Some(k) => {
+                    new.remove(k);
+                }
+                None => kept.push(*d),
+            }
+        }
+        *del = kept;
+        return;
+    }
+    let key = |p: &(H, H)| if p.0 <= p.1 { (p.0, p.1) } else { (p.1, p.0) };
+    let mut map: HashMap<(H, H), u64> = HashMap::new();
+    let mut zeroed = vec![false; new.len()];
+    for (i, p) in new.iter().enumerate() {
+        match map.get_mut(&key(p)) {
+            Some(v) => {
+                *v = v.wrapping_add(1);
+                zeroed[i] = true;
+            }
+            None => {
+                let value = i64::from(((i as i32) << INDEX_SHIFT) | 1) as u64;
+                map.insert(key(p), value);
+            }
+        }
+    }
+    let mut kept = Vec::new();
+    for d in del.iter() {
+        let k = key(d);
+        match map.get(&k).copied() {
+            None => kept.push(*d),
+            Some(v) if v & COUNT_MASK > 1 => {
+                map.insert(k, v.wrapping_sub(1));
+            }
+            Some(v) => {
+                map.remove(&k);
+                let index = ((v as u32) >> INDEX_SHIFT) as usize;
+                *zeroed.get_mut(index).unwrap_or_else(|| panic!("FUN_008CD850: map value {v:#x} names new pair {index} past the {} new pairs", new.len())) = true;
+            }
+        }
+    }
+    *del = kept;
+    let mut i = 0;
+    new.retain(|_| {
+        let keep = !zeroed[i];
+        i += 1;
+        keep
+    });
+}
+
+/// `FUN_008F7220(pairs)`, the deferral finish's order of one list: each pair swapped to (lower uid,
+/// higher uid) when uid(a) > uid(b) (signed, entity `+0xC0`; `0x8F7275`..`0x8F7282`), then, with more
+/// than one pair, `FUN_008F8360(pairs, 0, n − 1, 0x8F6AF0)` ([`hoare_quicksort`]) with the comparator
+/// `0x8F6AF0`: p < q when uid(p.a) < uid(q.a), or the uids of a are equal and uid(p.b) < uid(q.b).
+pub fn sort_deferred_pairs<H: Copy>(pairs: &mut [(H, H)], uid: impl Fn(H) -> i32) {
+    for p in pairs.iter_mut() {
+        if uid(p.1) < uid(p.0) {
+            *p = (p.1, p.0);
+        }
+    }
+    if pairs.len() > 1 {
+        let less = |p: &(H, H), q: &(H, H)| {
+            let (pa, qa) = (uid(p.0), uid(q.0));
+            pa < qa || (pa == qa && uid(p.1) < uid(q.1))
+        };
+        let hi = pairs.len() as i32 - 1;
+        hoare_quicksort(pairs, &less, 0, hi);
+    }
+}
+
+/// The simulation finish's treatment of the deferred lists (`FUN_008F7B60` `0x8F7C43`..`0x8F7C8B`):
+/// removeDuplicates(adds `sim + 0x6C`, removes `sim + 0xA8`), then [`sort_deferred_pairs`] on the adds
+/// and on the removes. The finish then creates the adds' agents in order and applies the removes.
+pub fn finish_deferred<H: Copy + Eq + Hash + Ord>(adds: &mut Vec<(H, H)>, removes: &mut Vec<(H, H)>, uid: impl Fn(H) -> i32) {
+    remove_duplicates(adds, removes);
+    sort_deferred_pairs(adds, &uid);
+    sort_deferred_pairs(removes, &uid);
+}
