@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use mercs2_engine::script::mercs2_luac::rt::{Function, Table, Value, Variadic};
 use mercs2_engine::script::ScriptHost;
+use mercs2_formats::hash::pandemic_hash_m2;
 
 use crate::app::WadStack;
 
@@ -300,9 +301,13 @@ setmetatable(_G, {__index = function(_, k)
   end
 end})
 
-local real_import = import
 import = function(sName)
-  if __REAL[string.lower(sName)] then return real_import(sName) end
+  if __REAL[string.lower(sName)] then
+    local m = _MODULES[string.lower(sName)]
+    if m == nil then error("save editor: " .. sName .. " is imported before the loader built its env") end
+    rawset(_G, sName, m)
+    return m
+  end
   local m = rawget(_G, sName)
   if m == nil then
     m = new_proxy(sName)
@@ -331,13 +336,17 @@ impl GameRules {
         for name in REAL_MODULES {
             chunks.insert(name.to_ascii_lowercase(), w.script_bytecode(&name.to_ascii_lowercase())?);
         }
-        let host = ScriptHost::with_module_source(move |name| {
-            chunks
-                .get(&name.to_ascii_lowercase())
-                .cloned()
-                .ok_or_else(|| format!("`{name}` is not one of the modules the save editor runs"))
-        })
-        .map_err(|e| format!("script host: {e}"))?;
+        // Only the real modules run: each resource lists as DEPS only its imports of the others; every
+        // other module is a stand-in the glue's `import` hands out.
+        let real = |h: u32| REAL_MODULES.iter().any(|m| pandemic_hash_m2(m) == h);
+        let mut resources = HashMap::new();
+        for (name, chunk) in chunks {
+            let deps = mercs2_formats::script_meta::deps_of(&chunk).map_err(|e| format!("{name}: {e}"))?;
+            let inherits = u8::try_from(deps.iter().filter(|d| d.inherit).count()).map_err(|_| format!("{name}: more than 255 inherit calls"))?;
+            let deps = deps.iter().map(|d| d.hash).filter(|&h| real(h)).collect();
+            resources.insert(pandemic_hash_m2(&name), mercs2_engine::script::ScriptResource { name, deps, inherits, chunk });
+        }
+        let host = ScriptHost::with_module_source(move |hash| Ok(resources.get(&hash).cloned())).map_err(|e| format!("script host: {e}"))?;
         let lua = host.lua().clone();
         let calls: Rc<RefCell<Vec<Call>>> = Rc::default();
         let log = calls.clone();
@@ -371,12 +380,12 @@ impl GameRules {
         lua.load(GLUE).set_name("@save_editor_glue").exec().map_err(|e| format!("glue: {e}"))?;
         *mt_slot.borrow_mut() = Some(g.get::<Table>("__PROXY_MT").map_err(|e| e.to_string())?);
 
-        let flow = host.import_module("WifMissionFlow").map_err(|e| format!("WifMissionFlow: {e}"))?;
-        let mission_data = host.import_module("WifMissionData").map_err(|e| format!("WifMissionData: {e}"))?;
-        let reward_data = host.import_module("MrxRewardData").map_err(|e| format!("MrxRewardData: {e}"))?;
-        let util = host.import_module("MrxUtil").map_err(|e| format!("MrxUtil: {e}"))?;
-        let hints_mod = host.import_module("WifHints").map_err(|e| format!("WifHints: {e}"))?;
-        let mmf = host.import_module("MrxMissionFlow").map_err(|e| format!("MrxMissionFlow: {e}"))?;
+        let flow = host.load_module("WifMissionFlow").map_err(|e| format!("WifMissionFlow: {e}"))?;
+        let mission_data = host.load_module("WifMissionData").map_err(|e| format!("WifMissionData: {e}"))?;
+        let reward_data = host.load_module("MrxRewardData").map_err(|e| format!("MrxRewardData: {e}"))?;
+        let util = host.load_module("MrxUtil").map_err(|e| format!("MrxUtil: {e}"))?;
+        let hints_mod = host.load_module("WifHints").map_err(|e| format!("WifHints: {e}"))?;
+        let mmf = host.load_module("MrxMissionFlow").map_err(|e| format!("MrxMissionFlow: {e}"))?;
 
         let record_module: Function = g.get("__record_module").map_err(|e| e.to_string())?;
         let keep = lua.create_table().map_err(|e| e.to_string())?;
@@ -385,7 +394,7 @@ impl GameRules {
         }
         record_module.call::<()>(("MrxMissionFlow", mmf.clone(), keep)).map_err(|e| e.to_string())?;
         record_module.call::<()>(("WifHints", hints_mod.clone(), Value::Nil)).map_err(|e| e.to_string())?;
-        let factions = host.import_module("MrxFactionManager").map_err(|e| format!("MrxFactionManager: {e}"))?;
+        let factions = host.load_module("MrxFactionManager").map_err(|e| format!("MrxFactionManager: {e}"))?;
         let keep = lua.create_table().map_err(|e| e.to_string())?;
         keep.set("GetAttitudeMedianValue", true).map_err(|e| e.to_string())?;
         record_module.call::<()>(("MrxFactionManager", factions.clone(), keep)).map_err(|e| e.to_string())?;
@@ -397,7 +406,7 @@ impl GameRules {
             util.set(k, f).map_err(|e| e.to_string())?;
         }
 
-        let starter_data = host.import_module("WifStarterData").map_err(|e| format!("WifStarterData: {e}"))?;
+        let starter_data = host.load_module("WifStarterData").map_err(|e| format!("WifStarterData: {e}"))?;
         let missions = read_missions(&mission_data, &starter_data)?;
         let rewards = read_rewards(&reward_data)?;
         let hints = read_hints(&hints_mod)?;
