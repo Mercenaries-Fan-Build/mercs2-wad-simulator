@@ -839,6 +839,15 @@ pub trait EngineHost {
     fn sound_audio_dir(&self) -> String {
         String::new()
     }
+    /// `Sound.OpenStreamFile(path, alias)` (`FUN_005E4020`): register the stream file under its alias.
+    fn sound_open_stream_file(&mut self, path: &str, alias: &str) {
+        let _ = (path, alias);
+    }
+    /// `Sound.CloseStreamFile(name)` (`FUN_005E40D0`): close the stream file whose path or alias is
+    /// `name`.
+    fn sound_close_stream_file(&mut self, name: &str) {
+        let _ = name;
+    }
     /// `Sound._GetLibVersion` — the audio library version NUMBER (the game gates features on
     /// `>= 10/11/12`, so this must be numeric). The final PC build reports the newest tier.
     fn sound_lib_version(&self) -> i64 {
