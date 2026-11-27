@@ -1128,6 +1128,23 @@ fn build_node(build: &Build, n: usize, matrix: &Matrix, extra: Option<BodyShape>
     Ok(Some(b))
 }
 
+/// The root hashes `0x41A6F3`–`0x41A70D` and `0x41AAD8`–`0x41AAEE` test: the merged build's choice, and the
+/// bodies whose link `0x41A890` puts at the front of the owner's links.
+const FRONT_ROOT_HASHES: [u32; 3] = [0x255E_AB53, 0x75F1_F74D, 0x765C_D254];
+
+/// The owner's link list (`owner + 0x4C`, count `+0x50`, capacity `+0x54`) taking the link of one more
+/// body: `0x433B10` → the owner's slot `+0xA8` `0x430C90(link, front)` → `0x41EF40` (moved body
+/// `0x5A34C0`). A first build's list has no room at any add (it grows to count + 1, and holds one link
+/// inline at capacity 0), so `front` puts the link at index 0 with the others after it in their order
+/// (the copy offset `[0x245FEB0]` = 1 in the captures), and otherwise at the end.
+fn add_link<T>(links: &mut Vec<T>, link: T, front: bool) {
+    if front {
+        links.insert(0, link);
+    } else {
+        links.push(link);
+    }
+}
+
 /// `FUN_0041B0D0`: the bodies of one owner's first build, in the order the owner's links take them, and
 /// the instance's system-group slots.
 ///
@@ -1135,7 +1152,8 @@ fn build_node(build: &Build, n: usize, matrix: &Matrix, extra: Option<BodyShape>
 /// merge test (`FUN_0041B040`). Merged: one body for the last-found root, scanning from the end, whose hash
 /// is `0x255EAB53`, `0x75F1F74D` or `0x765CD254`, else the first enabled root (`0x41A6AA`–`0x41A71F`), with
 /// the matrix as given. Otherwise one body per enabled root in order (`0x41A749`–`0x41A7C2`), each with
-/// W(root's parent)·matrix, the extra shape only on the first.
+/// W(root's parent)·matrix, the extra shape only on the first; a body whose root's hash is one of those
+/// three goes to the front of the links, the others to the end ([`add_link`]; `0x41AAD8`–`0x41AB08`).
 pub fn build_bodies(model: &ModelPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<(Vec<BuiltBody>, [u16; GROUP_SLOTS]), String> {
     let quality = if args.quality_promotion && (3..=4).contains(&args.quality) { 4 } else { args.quality };
     let slots = system_groups(model, groups);
@@ -1148,7 +1166,7 @@ pub fn build_bodies(model: &ModelPhysics, args: &BuildArgs, groups: SystemGroups
         for r in model.records.roots().into_iter().rev() {
             if args.enable.test(nodes, r)? {
                 chosen = Some(r);
-                if matches!(nodes[r].hash, 0x255E_AB53 | 0x75F1_F74D | 0x765C_D254) {
+                if FRONT_ROOT_HASHES.contains(&nodes[r].hash) {
                     break;
                 }
             }
@@ -1164,7 +1182,9 @@ pub fn build_bodies(model: &ModelPhysics, args: &BuildArgs, groups: SystemGroups
             continue;
         }
         let m = d3dx_matrix_multiply(&node_world_matrix(nodes, nodes[r].parent), &args.matrix);
-        out.extend(build_node(&build, r, &m, extra.take())?);
+        if let Some(b) = build_node(&build, r, &m, extra.take())? {
+            add_link(&mut out, b, FRONT_ROOT_HASHES.contains(&nodes[r].hash));
+        }
     }
     Ok((out, slots))
 }
@@ -1276,6 +1296,17 @@ mod tests {
             let e = motion_factory(&cinfo_of(cinfo_type, round), 2).expect_err("a motion type whose vtable is not ported");
             assert!(e.starts_with(&format!("FUN_008D4E90: cinfo motion type {cinfo_type} builds ")) && e.contains(entry), "{e}");
         }
+    }
+
+    /// A first build's links: a front link goes before every link so far, the others after them; the
+    /// front ones end in the reverse of their build order, ahead of the rest in theirs.
+    #[test]
+    fn front_links_go_before_the_links_built_so_far() {
+        let mut links = Vec::new();
+        for (i, front) in [false, true, false, true, false].into_iter().enumerate() {
+            add_link(&mut links, i, front);
+        }
+        assert_eq!(links, [3, 1, 0, 2, 4]);
     }
 
     /// The penetration depth is 0.2 of the smallest extent under 0.5, else 0.1.
