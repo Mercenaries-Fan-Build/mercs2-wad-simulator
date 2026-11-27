@@ -35,7 +35,7 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, clip_segment, object_cast_filter, object_ray, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{body_box_cast, clip_segment, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -693,7 +693,9 @@ fn the_collector_vm_prunes_as_the_executable() {
 struct G7 {
     table: GroupFilter,
     roots: Vec<RootShape>,
-    bodies: Vec<([f32; 16], usize)>,
+    /// Each link's object: the transform it holds (a body's `+0xE0`, a phantom's `+0xA0`), its shape, and
+    /// whether it is a caching shape phantom (its link has no body).
+    bodies: Vec<([f32; 16], usize, bool)>,
     objects: Vec<Vec<usize>>,
     rows: Vec<G7Row>,
 }
@@ -710,12 +712,27 @@ struct G7Row {
     layers: Option<([u32; 32], [u32; 32])>,
 }
 
+impl G7 {
+    /// The hkTransform `0x41DC50` takes for link object `b`: a body's as it is, a phantom's through
+    /// [`phantom_link_transform`].
+    fn link_matrix(&self, b: usize) -> [f32; 16] {
+        let (m, _, phantom) = &self.bodies[b];
+        if *phantom {
+            phantom_link_transform(m)
+        } else {
+            *m
+        }
+    }
+}
+
 fn g7_table() -> G7 {
     let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/object_cast.bin"));
-    let n = r.header(b"N12O");
+    assert_eq!(r.bytes(4), b"N12O");
+    assert_eq!(r.u32(), 2, "table version");
+    let n = r.u32() as usize;
     let table = GroupFilter { layer_table: r.u32s() };
     let roots = n12o_shapes(&mut r);
-    let bodies = (0..r.u32()).map(|_| (r.u32s::<16>().map(f32::from_bits), r.u32() as usize)).collect();
+    let bodies = (0..r.u32()).map(|_| (r.u32s::<16>().map(f32::from_bits), r.u32() as usize, r.u8() != 0)).collect();
     let objects = (0..r.u32())
         .map(|_| {
             let _array_form = r.u8();
@@ -806,7 +823,7 @@ impl Shape7 {
 fn the_object_and_body_casts_equal_the_executable() {
     let t = g7_table();
     let mut bad = Vec::new();
-    let (mut object_hits, mut body_hits, mut first_not_closest, mut layer_rows) = (0, 0, 0, 0);
+    let (mut object_hits, mut body_hits, mut first_not_closest, mut layer_rows, mut phantom_hits, mut phantom_body_hits) = (0, 0, 0, 0, 0, 0);
     for (i, row) in t.rows.iter().enumerate() {
         let filter = object_cast_filter(&row.layers.map_or_else(|| t.table.clone(), |(before, _)| GroupFilter { layer_table: before }));
         if let Some((before, after)) = row.layers {
@@ -817,16 +834,17 @@ fn the_object_and_body_casts_equal_the_executable() {
             }
         }
         let got = if row.object_ray {
-            let bodies = t.objects[row.index].iter().map(|&b| (&t.roots[t.bodies[b].1], t.bodies[b].0));
+            let bodies = t.objects[row.index].iter().map(|&b| (&t.roots[t.bodies[b].1], t.link_matrix(b)));
             let answer = match object_ray(bodies, &filter, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}")) {
                 Some((k, h)) => (true, k as u32, h.normal.map(f32::to_bits), h.point.map(f32::to_bits), h.fraction.to_bits()),
                 None => (false, u32::MAX, [0; 3], [0; 3], 0),
             };
             object_hits += usize::from(answer.0);
+            phantom_hits += usize::from(answer.0 && t.bodies[t.objects[row.index][answer.1 as usize]].2);
             if answer.0 {
                 // Each body cast alone: a later body in the list that hits nearer than the answer.
                 let closer = t.objects[row.index].iter().skip(answer.1 as usize + 1).any(|&b| {
-                    let one = std::iter::once((&t.roots[t.bodies[b].1], t.bodies[b].0));
+                    let one = std::iter::once((&t.roots[t.bodies[b].1], t.link_matrix(b)));
                     let alone = object_ray(one, &filter, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}"));
                     matches!(alone, Some((_, h)) if h.fraction < f32::from_bits(answer.4))
                 });
@@ -834,18 +852,20 @@ fn the_object_and_body_casts_equal_the_executable() {
             }
             answer
         } else {
-            let (m, s) = &t.bodies[t.objects[row.index][0]];
-            let f = body_box_cast(&t.roots[*s], m, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}"));
+            let b = t.objects[row.index][0];
+            let f = body_box_cast(&t.roots[t.bodies[b].1], &t.link_matrix(b), row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}"));
             body_hits += usize::from(f < 1.0);
+            phantom_body_hits += usize::from(f < 1.0 && t.bodies[b].2);
             (false, 0, [0; 3], [0; 3], f.to_bits())
         };
         if got != row.want {
             bad.push(format!("row {i} ({}): port {got:08X?} exe {:08X?}", if row.object_ray { "object" } else { "body" }, row.want));
         }
     }
-    println!("[n12-object] {} rows ({layer_rows} on synthetic layer tables), {object_hits} object hits ({first_not_closest} where a later body hits nearer), {body_hits} body hits, {} differ", t.rows.len(), bad.len());
+    println!("[n12-object] {} rows ({layer_rows} on synthetic layer tables), {object_hits} object hits ({phantom_hits} on a phantom's link, {first_not_closest} where a later body hits nearer), {body_hits} body hits ({phantom_body_hits} on a phantom's link), {} differ", t.rows.len(), bad.len());
     assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
     assert!(object_hits > 100 && body_hits > 50, "{object_hits} object hits, {body_hits} body hits");
+    assert!(phantom_hits > 50 && phantom_body_hits > 20, "{phantom_hits} object hits and {phantom_body_hits} body hits on a phantom's link");
     assert!(first_not_closest > 0, "no object row tells the first body in list order from the closest");
     assert!(layer_rows > 0, "no row casts on a layer table that the rewrite changes");
 }
@@ -876,11 +896,36 @@ fn the_worlds_object_ray_leaves_the_rewritten_filter() {
     let (from, to) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
     assert_eq!(w.object_ray(&[], from, to), Ok(None));
     assert_eq!(w.narrowphase.filter.layer_table, before);
-    let hit = w.object_ray(&[b], from, to).expect("the cast").expect("a hit on the box");
+    let hit = w.object_ray(&[BroadphaseHandle::Entity(b)], from, to).expect("the cast").expect("a hit on the box");
     assert_eq!(hit.0, 0);
     assert_eq!(w.narrowphase.filter.layer_table, after);
-    w.object_ray(&[b], from, to).expect("the second cast");
+    w.object_ray(&[BroadphaseHandle::Entity(b)], from, to).expect("the second cast");
     assert_eq!(w.narrowphase.filter.layer_table, after);
+}
+
+/// The world's followed-object cast over an object whose links are a phantom and a body: each link is
+/// cast with its own object's shape and matrix (a phantom's motion state through
+/// [`phantom_link_transform`]), in the order of the links given, so the first link that hits answers even
+/// when a later one is nearer.
+#[test]
+fn the_worlds_object_ray_casts_a_phantoms_link() {
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, Broadphase::opening_level());
+    let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+    let body = RigidBody::new(Motion::new_fixed([3.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+    let b = BroadphaseHandle::Entity(w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0, 1));
+    let capsule = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.5, vertex_a: [0.0, -1.0, 0.0, 0.0], vertex_b: [0.0, 1.0, 0.0, 0.0] }));
+    let at = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -3.0, 0.0, 0.0, 0.0];
+    let p = BroadphaseHandle::Phantom(w.create_phantom(CachingShapePhantom::new(capsule, &at, 0)));
+    let (from, to) = ([-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let ph = w.phantom(match p {
+        BroadphaseHandle::Phantom(i) => i,
+        BroadphaseHandle::Entity(_) => unreachable!(),
+    });
+    let alone = object_ray(std::iter::once((&ph.shape, phantom_link_transform(&ph.motion.transform()))), &w.narrowphase.filter, from, to).expect("the phantom alone").expect("a hit on the capsule");
+    let (k, hit) = w.object_ray(&[p, b], from, to).expect("the cast").expect("a hit");
+    assert_eq!((k, hit.fraction.to_bits(), hit.point.map(f32::to_bits), hit.normal.map(f32::to_bits)), (0, alone.1.fraction.to_bits(), alone.1.point.map(f32::to_bits), alone.1.normal.map(f32::to_bits)));
+    let (k, later) = w.object_ray(&[b, p], from, to).expect("the cast").expect("a hit");
+    assert!(k == 0 && later.fraction > hit.fraction, "the body first in the list answers, farther than the phantom: link {k}, {} against {}", later.fraction, hit.fraction);
 }
 
 /// A ray at a hull without plane equations is an error naming the function (main's rule), not a miss.
