@@ -1,7 +1,8 @@
 //! The ECS entity shapes a template becomes: a plain rendered **prop**, a drivable **vehicle** or an
 //! AI **character**. A template's [`Archetype`] is the physics component it carries
-//! (`game_world::unit_archetype`); the population spawners and the streaming executor's runtime-spawn
-//! activation build the entity with [`spawn_default_vehicle`] / [`spawn_character`].
+//! (`game_world::unit_archetype`); the streaming executor's runtime-spawn activation (every
+//! population and `Pg.Spawn` unit) builds the entity with [`spawn_default_vehicle`] /
+//! [`spawn_character`].
 
 use mercs2_core::glam::Vec3;
 use mercs2_core::{Entity, Transform, World};
@@ -18,10 +19,8 @@ pub enum Archetype {
     Prop,
     /// A drivable vehicle of the given class — a full fleet bundle the drive system moves.
     Vehicle(VehicleClass),
-    /// A living AI actor (person) — a full cross-system bundle: AI perception/behavior + faction +
-    /// health + animation, so the actor is visible to the AI, killable by combat, and animated. This
-    /// closes keystone K3 (`engine_support_inventory.md` §6.1): before it, every spawned NPC was an
-    /// inert factionless prop, gating AI/faction/combat-death/animation for all population actors.
+    /// A human: a template carrying `_HumanPhysics` (listener idx16). Its activation builds what the
+    /// human listeners build ([`spawn_character`]).
     Character,
 }
 
@@ -48,66 +47,79 @@ pub fn spawn_default_vehicle(
     )
 }
 
-/// Spawn a living AI actor — the full cross-system component bundle a person needs so it participates
-/// in every actor subsystem at once (keystone K3):
-/// - **humanoid** (`mercs2_core`): the `Human` marker + a default `HumanState` — this is what makes the
-///   entity a *person* to every system that acts on people (combat's blood-vs-spark impact pick, the
-///   animation selection key, the AI's people goals). Deliberately **not** `PlayerControlled`: retail
-///   possession is applied on *attach* (`FUN_006A4060` writes the character GUID to the possession
-///   field `player+0x20` at `0x006A422E`), never at spawn — `mercs2_player` owns that pairing;
-/// - **AI** (`mercs2_ai`): `Perception`/`Stimulus`/`Target`/`PerceptionRecord` (seen by + sees others),
-///   `AiBehavior` (unrestricted), `AiSkill`, `Squad`, and a **neutral `AiFaction(0)`** the caller
-///   overrides with the real faction (`set_faction`);
-/// - **combat** (`mercs2_combat`): `Health` (100) so damage/death applies;
-/// - **animation** (`mercs2_anim`): `HumanAnimationSet` (keyed by the template hash as the character id)
-///   + `AnimController`, so the data-driven clip picker can drive it.
+/// What a human template gives the human its activation builds, read once from the template catalog
+/// ([`crate::worldutil::TemplateRecords`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanTemplate {
+    pub template: u32,
+    /// `Health` word 0: RuntimeHealth's max (and cur) at the ModelName listener's complete.
+    pub health: f32,
+    /// `HumanAnimationSet` `{Gender, CharacterName}`; `{0, 0}` without a record — the AnimationLookup
+    /// key builder skips the record when absent, as it skips zero fields (`0x743C06..0x743C2C`).
+    pub identity: mercs2_formats::anim_select::AnimIdentity,
+    /// `Association`, the faction template key, raw (its id space is `ws-ai`'s relation part's); `None`
+    /// without a record.
+    pub association: Option<u32>,
+}
+
+impl HumanTemplate {
+    /// The records of `template`. An error for a template without a `Health` record.
+    pub fn of(templates: &crate::worldutil::TemplateRecords, template: u32) -> Result<HumanTemplate, String> {
+        let health = *templates
+            .health
+            .get(&template)
+            .ok_or_else(|| format!("human template 0x{template:08X}: no Health record"))?;
+        Ok(HumanTemplate {
+            template,
+            health,
+            identity: templates
+                .animation_sets
+                .get(&template)
+                .copied()
+                .unwrap_or(mercs2_formats::anim_select::AnimIdentity { gender: 0, character: 0 }),
+            association: templates.factions.get(&template).copied(),
+        })
+    }
+}
+
+/// The `(Stance, Action)` a human's HumanStateMachine is created in when no record exists
+/// (`FUN_00667CB0`): `Upright` (`mov [esp+0x14], 0x12C07B18` at `0x667E26`) and `Idle`
+/// (`mov edi, 0xB4DA003B` at `0x667E18`).
+pub const DEFAULT_STANCE: u32 = 0x12C0_7B18;
+/// See [`DEFAULT_STANCE`].
+pub const DEFAULT_ACTION: u32 = 0xB4DA_003B;
+
+/// Build the human an activation completes, the human listeners' completes in listener-index order
+/// ([`docs/reverse_engineer/npc_actors/activation.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/activation.md) §1.4):
+/// - idx4 ModelName `0x6696A0`: the model (`ModelRef`), and RuntimeHealth with max = cur = the
+///   template's `Health` word 0;
+/// - idx42 HumanAnimationSystem `0x6686C0` → `FUN_00667CB0`: the HumanStateMachine in
+///   `(Upright, Idle)` ([`DEFAULT_STANCE`], [`DEFAULT_ACTION`]) and the animation controller
+///   (`HumanAnimationSet` with the template's `{Gender, CharacterName}`, `AnimController`).
 ///
-/// The character's `ModelRef { model }` IS attached here — the render loop draws it the moment that
-/// model is resident (a population unit's `model` is its template's `ModelName`; a script spawn by
-/// model name passes the same hash as `template_hash`). The `SkinPalette` is attached where the
-/// resident bone count is known (the population preload path in
-/// [`crate::runtime::GameRuntime::tick_population`], which sizes it to the model's rig);
-/// `animation_system` then rewrites it each tick from the sampled pose. `template_hash` doubles as the
-/// animation character id until a template→character map lands.
-pub fn spawn_character(world: &mut World, template_hash: u32, model: u32, transform: Transform) -> Entity {
-    use crate::ai::{AiBehavior, AiFaction, AiSkill, Perception, PerceptionRecord, Squad, Stimulus, Target};
+/// Not built here: idx16 `_HumanPhysics` (the body, `ws-ground`'s actor), idx21 Ai / idx29 Stimulus
+/// (the template's AI records, `ws-ai`'s decode), idx81 EquipmentLink / idx85 SoundEffect / idx89
+/// ObjectScript; the HumanStateMachine's RiderLink / Carryable / dead-latch overrides (`0x667E03..`)
+/// need the link children the spawn worker makes, which no spawn makes yet. The `Association` goes on
+/// raw as `AiFaction`. Deliberately **not** `PlayerControlled`: retail possession is applied on
+/// *attach* (`FUN_006A4060` writes the character GUID to `player+0x20` at `0x006A422E`), never here.
+pub fn spawn_character(world: &mut World, human: &HumanTemplate, model: u32, transform: Transform) -> Entity {
     use crate::anim::{AnimController, HumanAnimationSet};
     use mercs2_core::{Health, Human, HumanState};
 
     let e = world.spawn((
         transform,
-        // humanoid identity (see the doc comment: possession is added on attach, not here)
+        mercs2_core::ModelRef { model },
+        Health::new(human.health),
         Human,
-        HumanState::default(),
-        // AI
-        Perception::default(),
-        Stimulus::default(),
-        Target::default(),
-        PerceptionRecord::default(),
-        AiBehavior::default(),
-        AiSkill::default(),
-        Squad::default(),
-        AiFaction(0), // neutral until the caller maps the spawn's faction (see set_faction)
-        // combat
-        Health::new(100.0),
-        // A human body: on a lethal blast it launches a death ragdoll (WILDSTAR stand-in) rather than
-        // freezing mid-animation. Props/vehicles omit this (they use the destruction FSM).
-        crate::combat::Ragdollable,
-        // animation
-        HumanAnimationSet::new(template_hash),
+        HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..HumanState::default() },
+        HumanAnimationSet::new(human.identity.gender, human.identity.character),
         AnimController::default(),
     ));
-    // Attached separately — the bundle above is already at hecs's max tuple arity. The render loop draws
-    // it once the model is resident; the population preload path attaches the rig-sized `SkinPalette`.
-    let _ = world.insert_one(e, mercs2_core::ModelRef { model });
+    if let Some(a) = human.association {
+        let _ = world.insert_one(e, crate::ai::AiFaction(a));
+    }
     e
-}
-
-/// Set (override) a spawned actor's AI faction — the caller maps the population/script spawn's faction
-/// channel to a faction id after [`spawn`](SpawnResolver::spawn). No-op if the entity has no
-/// `AiFaction` (e.g. it resolved to a prop/vehicle).
-pub fn set_faction(world: &mut World, entity: Entity, faction_id: u32) {
-    let _ = world.insert_one(entity, crate::ai::AiFaction(faction_id));
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -125,51 +137,60 @@ fn car_wheels() -> WheelSet {
 mod tests {
     use super::*;
 
-    /// A `Character` template resolves to a full AI actor carrying every cross-system component (K3):
-    /// AI perception/behavior, faction, health, animation — so it is seen by AI, killable, and animated.
-    /// `set_faction` then overrides the neutral default with the real faction.
-    #[test]
-    fn character_template_spawns_the_full_actor_bundle() {
-        use crate::ai::{AiBehavior, AiFaction, Perception, PerceptionRecord, Stimulus, Target};
-        use crate::anim::{AnimController, HumanAnimationSet};
-        use mercs2_core::Health;
-
-        let npc_tpl = mercs2_formats::hash::pandemic_hash_m2("vz_soldier");
-        let mut world = World::new();
-        let npc = spawn_character(&mut world, npc_tpl, npc_tpl, Transform::from_translation(Vec3::new(3.0, 0.0, 4.0)));
-
-        // AI: sees + is seen.
-        assert!(world.get::<&Perception>(npc).is_ok(), "actor must perceive");
-        assert!(world.get::<&Stimulus>(npc).is_ok() && world.get::<&Target>(npc).is_ok(), "actor is a target");
-        assert!(world.get::<&PerceptionRecord>(npc).is_ok() && world.get::<&AiBehavior>(npc).is_ok());
-        // combat: killable.
-        assert_eq!(world.get::<&Health>(npc).unwrap().max, 100.0);
-        // animation: drivable by the picker.
-        assert_eq!(world.get::<&HumanAnimationSet>(npc).unwrap().character, npc_tpl);
-        assert!(world.get::<&AnimController>(npc).is_ok());
-        // faction: neutral by default, then overridden.
-        assert_eq!(world.get::<&AiFaction>(npc).unwrap().0, 0);
-        set_faction(&mut world, npc, 7);
-        assert_eq!(world.get::<&AiFaction>(npc).unwrap().0, 7, "caller maps the spawn faction");
+    /// "OC Soldier" `0x800056E4`'s records as the template catalog reads them (`we-template`): Health
+    /// 125, `HumanAnimationSet {0, 0}`, Association "OC" `0x800056C5`.
+    fn oc_soldier() -> HumanTemplate {
+        HumanTemplate {
+            template: 0x8000_56E4,
+            health: 125.0,
+            identity: mercs2_formats::anim_select::AnimIdentity { gender: 0, character: 0 },
+            association: Some(0x8000_56C5),
+        }
     }
 
-    /// A spawned character is a **person**: it carries the `Human` marker + a default `HumanState`, the
-    /// vocabulary every people-acting system queries. It is deliberately NOT `PlayerControlled` — retail
-    /// possession is applied on attach (`FUN_006A4060` writes the character GUID to `player+0x20`),
-    /// never at spawn.
+    /// A human template becomes what its activation's listeners build from its records: RuntimeHealth
+    /// at the template's Health, the HumanStateMachine in `(Upright, Idle)`, the animation identity
+    /// `{Gender, CharacterName}`, the model, and the raw `Association` as its faction — and nothing the
+    /// records do not give (no AI component without its decode, no ragdoll at spawn).
+    #[test]
+    fn a_human_template_spawns_its_records() {
+        use crate::ai::{AiFaction, Perception};
+        use crate::anim::{AnimController, HumanAnimationSet};
+        use mercs2_core::{Health, HumanState, ModelRef};
+
+        let mut world = World::new();
+        let npc = spawn_character(&mut world, &oc_soldier(), 0x0D0B_8CF5, Transform::from_translation(Vec3::new(3.0, 0.0, 4.0)));
+        assert_eq!(*world.get::<&Health>(npc).unwrap(), Health { cur: 125.0, max: 125.0 });
+        let st = *world.get::<&HumanState>(npc).unwrap();
+        assert_eq!((st.stance, st.action), (DEFAULT_STANCE, DEFAULT_ACTION));
+        let set = *world.get::<&HumanAnimationSet>(npc).unwrap();
+        assert_eq!((set.gender, set.character), (0, 0));
+        assert!(world.get::<&AnimController>(npc).is_ok());
+        assert_eq!(world.get::<&ModelRef>(npc).unwrap().model, 0x0D0B_8CF5);
+        assert_eq!(world.get::<&AiFaction>(npc).unwrap().0, 0x8000_56C5, "the template's Association, raw");
+        assert!(world.get::<&Perception>(npc).is_err(), "no AI component without the template's decoded records");
+        assert!(world.get::<&crate::combat::Ragdollable>(npc).is_err(), "no ragdoll at spawn");
+    }
+
+    /// The default state's two hashes are the names the exe's constants carry.
+    #[test]
+    fn the_default_state_is_upright_idle() {
+        use mercs2_formats::hash::pandemic_hash_m2;
+        assert_eq!(DEFAULT_STANCE, pandemic_hash_m2("Upright"));
+        assert_eq!(DEFAULT_ACTION, pandemic_hash_m2("Idle"));
+    }
+
+    /// A spawned character is a **person** but not possessed: retail possession is applied on attach
+    /// (`FUN_006A4060` writes the character GUID to `player+0x20`), never at spawn.
     #[test]
     fn character_spawns_as_a_human_but_unpossessed() {
-        use mercs2_core::{HumanState, PlayerControlled, ANY_STATE};
+        use mercs2_core::{HumanState, PlayerControlled};
 
-        let tpl = mercs2_formats::hash::pandemic_hash_m2("vz_civilian");
         let mut world = World::new();
-        let npc = spawn_character(&mut world, tpl, tpl, Transform::IDENTITY);
+        let npc = spawn_character(&mut world, &oc_soldier(), 1, Transform::IDENTITY);
 
         assert!(world.get::<&mercs2_core::Human>(npc).is_ok(), "a spawned character is a person");
-        let st = *world.get::<&HumanState>(npc).unwrap();
-        assert_eq!(st, HumanState::default());
-        assert_eq!(st.stance, ANY_STATE, "no stance until a Human.SetState call");
-        assert!(st.can_fire(), "spawns armed and unlocked");
+        assert!(world.get::<&HumanState>(npc).unwrap().can_fire(), "spawns armed and unlocked");
         assert!(
             world.get::<&PlayerControlled>(npc).is_err(),
             "possession is applied on attach, not at spawn"
@@ -252,8 +273,7 @@ mod tests {
         assert_eq!(shoot_at(&mut world, car), ImpactKind::Bullet, "a vehicle does not bleed");
 
         let mut world = World::new();
-        let tpl = mercs2_formats::hash::pandemic_hash_m2("vz_soldier");
-        let npc = spawn_character(&mut world, tpl, tpl, Transform::IDENTITY);
+        let npc = spawn_character(&mut world, &oc_soldier(), 1, Transform::IDENTITY);
         assert_eq!(shoot_at(&mut world, npc), ImpactKind::Blood, "a person bleeds");
     }
 
