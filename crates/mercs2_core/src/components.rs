@@ -151,6 +151,21 @@ pub struct SkinPalette {
     pub mats: Vec<[[f32; 4]; 4]>,
 }
 
+/// The posed node matrices of an entity's model: the exe's per-object array at `obj+0x2B8` (stride
+/// 0x40), one matrix per HIER node, in model space. Row-major, row-vector convention (`p' = p · M`,
+/// translation in row 3), the layout of the hierarchy's local matrices.
+///
+/// `mats[i]` is the model-space matrix of HIER node `i` after the controllers and the clip have
+/// posed the local array: `model[i]` of `model_poses`, before the inverse bind that makes the
+/// [`SkinPalette`] entry of the same bone. It is the only store of posed node matrices: whatever
+/// attaches to a node (a weapon in a hand, a light on a spotlight arm, a seat) reads it, and the
+/// pose pass that fills the [`SkinPalette`] fills it from the same result. An entity without the
+/// component has not been posed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeMatrices {
+    pub mats: Vec<[[f32; 4]; 4]>,
+}
+
 /// Per-entity destruction state — the runtime half of the model's `SWIT` state machine.
 ///
 /// Retail drives destruction as **health → damage *messages* → a per-node state machine →
