@@ -29,8 +29,9 @@
 //! treats the check as passed (the user's decision; the byte holds 1 in both captures,
 //! `20261103_new-game-first-mission-start` and `20261021_chris-jacobs-flying-winch`).
 
+use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE};
 use super::narrowphase::GroupFilter;
-use super::shape::{rotate, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, TriangleShape, Vec4};
+use super::shape::{rotate, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
 use mercs2_formats::mopp::{instruction, Instruction};
@@ -739,6 +740,129 @@ pub fn triangle_cast_ray(v: &[Vec4; 3], input: &RayInput, out: &mut RayOutput, t
     out.normal = n.map(|x| st(fmul(l(inv), l(x))));
     *out.key_at_index("the triangle castRay 0x8ABD80")? = NO_KEY;
     Ok(true)
+}
+
+// ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
+//
+// The notes page's §16.4 (`havok_contact/n12_world_raycast/README.md`); gated by `world_cast_gate_n12`'s G7.
+
+/// The filterInfo the followed-object cast puts on its input (`0x41CA74`): layer 23.
+pub const OBJECT_CAST_FILTER_INFO: u32 = 0x17;
+/// f32 `[0xCDB0FC]` = 0.05: the convex radius of the body box cast's box (`0x41CE11`).
+const BODY_BOX_RADIUS: f32 = f32::from_bits(0x3D4C_CCCD);
+
+/// `0x6AF250` with ESI = −1 (`0x41CA01`) on the world's group filter, then the clears at
+/// `0x41CA52`/`0x41CA5C`: bit 23 ORed into every layer word, word 23 all ones, then word 23's bit 24 and
+/// word 24's bit 23 cleared. The followed-object cast does this to the world's filter before each cast.
+pub fn object_cast_filter(filter: &GroupFilter) -> GroupFilter {
+    const LAYER_23: u32 = 1 << 23;
+    let mut t = filter.layer_table;
+    for (c, word) in t.iter_mut().enumerate() {
+        if (1u32 << c) & LAYER_23 != 0 {
+            *word |= u32::MAX;
+        }
+        *word |= LAYER_23;
+    }
+    t[23] &= 0xFEFF_FFFF;
+    t[24] &= 0xFF7F_FFFF;
+    GroupFilter { layer_table: t }
+}
+
+/// `0x892FA0`: an hkTransform as the D3DX matrix the game casts with: rows c0, c1, c2 with w +0, and the
+/// translation with w 1.0 (every word copied by `fld`/`fstp`).
+pub fn transform_matrix(t: &Transform) -> Matrix {
+    let mut m = *t;
+    m[3] = 0.0;
+    m[7] = 0.0;
+    m[11] = 0.0;
+    m[15] = 1.0;
+    m
+}
+
+/// `0x4017A0`: the rigid inverse of a D3DX matrix: the 3×3 transposed (the swaps 1↔4, 2↔8, 6↔9), the
+/// translation t' = −0.0 − D3DXVec3TransformNormal(t, the transposed matrix) per lane (SSE), and
+/// `[15]` = 1.0.
+pub fn matrix_rigid_inverse(m: &Matrix) -> Matrix {
+    let mut r = *m;
+    for (a, b) in [(1, 4), (2, 8), (6, 9)] {
+        r.swap(a, b);
+    }
+    let t = d3dx_vec3_transform_normal([m[12], m[13], m[14]], &r);
+    for k in 0..3 {
+        r[12 + k] = -0.0 - t[k];
+    }
+    r[15] = 1.0;
+    r
+}
+
+/// What the followed-object cast writes for a hit (`buf`): the fraction along from → to (`+0x1C`), the
+/// point (`+0x0C`) and the normal in the world (`+0x00`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectRayHit {
+    pub fraction: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// `0x41C960` with flag 1 (the camera's) on one body: `shape` is the collidable's root shape and `t` its
+/// motion state's transform. The segment goes into the body's frame through D3DXVec3TransformCoord of the
+/// rigid inverse of the body's matrix; the root shape's castRay runs with filterInfo 0x17 and the group
+/// filter `filter` as the collection filter (the world's after [`object_cast_filter`]), from a fresh
+/// output (hitFraction 1.0). A hit's normal is turned back by D3DXVec3TransformNormal of the body's
+/// matrix, and the point is from·(1 − hf) + to·hf in f32.
+pub fn object_cast(shape: &RootShape, t: &Transform, filter: &GroupFilter, from: [f32; 3], to: [f32; 3]) -> Result<Option<ObjectRayHit>, String> {
+    let m = transform_matrix(t);
+    let inv = matrix_rigid_inverse(&m);
+    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE)?;
+    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE)?;
+    let input = RayInput { from: [f[0], f[1], f[2], 0.0], to: [e[0], e[1], e[2], 0.0], filter_info: OBJECT_CAST_FILTER_INFO, filter: Some(ShapeRayFilter::Group(filter)) };
+    let mut out = RayOutput::new();
+    if !shape.cast_ray_traced(&input, &mut out, None)? {
+        return Ok(None);
+    }
+    let hf = out.hit_fraction;
+    let normal = d3dx_vec3_transform_normal([out.normal[0], out.normal[1], out.normal[2]], &m);
+    // 0x41CC8C..0x41CCD3: xmm6 = 1.0 − hf; from·xmm6 + to·hf.
+    let u = 1.0f32 - hf;
+    let point = [0, 1, 2].map(|k| from[k] * u + to[k] * hf);
+    Ok(Some(ObjectRayHit { fraction: hf, point, normal }))
+}
+
+/// `0x4B9ED0` with flag 1 (the camera's `0x432C70`): [`object_cast`] on each body in the object's list
+/// order (`+0x4C`; each its root shape and transform), the first that hits answering (`0x4B9F23`:
+/// `test al, al; jne`), not the closest. The body's index in the list and the hit; none for an empty
+/// list (`0x4B9EE2`).
+pub fn object_ray<'a>(bodies: impl IntoIterator<Item = (&'a RootShape, Transform)>, filter: &GroupFilter, from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
+    for (i, (shape, t)) in bodies.into_iter().enumerate() {
+        if let Some(hit) = object_cast(shape, &t, filter, from, to)? {
+            return Ok(Some((i, hit)));
+        }
+    }
+    Ok(None)
+}
+
+/// `0x41CCF0` on one body: the root shape's AABB in the body's frame (`0x41E6A0` with key `0xEEEEFFFF`
+/// and flag 0: getAabb under the identity `[0xBF65A0]`, tolerance 0) becomes an `hkpBoxShape` of half
+/// extents F(F(max − min)·0.5) (w 0) and radius 0.05 (`0x8A86C0`), centred by moving the body matrix's
+/// translation by D3DXVec3TransformNormal(F(F(max + min)·0.5)); the segment goes into its frame through
+/// the rigid inverse, and the box's castRay (filterInfo 0, no filter, hitFraction 1.0) answers the
+/// fraction, 1.0 on a miss.
+pub fn body_box_cast(shape: &RootShape, t: &Transform, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
+    let aabb = shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+    let mut m = transform_matrix(t);
+    let c = [0, 1, 2].map(|k| (aabb.max[k] + aabb.min[k]) * 0.5);
+    let rc = d3dx_vec3_transform_normal(c, &m);
+    for k in 0..3 {
+        m[12 + k] += rc[k];
+    }
+    let inv = matrix_rigid_inverse(&m);
+    let f = d3dx_vec3_transform_coord(from, &inv, RCPPS_ONE)?;
+    let e = d3dx_vec3_transform_coord(to, &inv, RCPPS_ONE)?;
+    let he = [0, 1, 2].map(|k| (aabb.max[k] - aabb.min[k]) * 0.5);
+    let b = BoxShape::new([he[0], he[1], he[2], 0.0], BODY_BOX_RADIUS);
+    let input = RayInput { from: [f[0], f[1], f[2], 0.0], to: [e[0], e[1], e[2], 0.0], filter_info: 0, filter: None };
+    let mut out = RayOutput::new();
+    Ok(if box_cast_ray(&b, &input, &mut out, None)? { out.hit_fraction } else { 1.0 })
 }
 
 impl CastRay for MoppBvTreeShape {
