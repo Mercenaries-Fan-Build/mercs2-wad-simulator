@@ -138,6 +138,45 @@ fn authored_collision_from_container(container: &[u8]) -> Option<Vec<[mercs2_cor
     ac.is_complete().then_some(ac.tris)
 }
 
+/// A template's `SeatLink` seats, each at the node of the model its `HardPoint` names (`nodes`:
+/// [`node_places`] of the model; `None` for a model whose nodes are not read).
+pub fn seat_nodes(seats: &[mercs2_formats::seat_link::Seat], nodes: Option<&[(u32, [[f32; 4]; 4])]>) -> Vec<crate::vehicle::components::SeatNode> {
+    use mercs2_core::glam::{Mat4, Quat, Vec3};
+    seats
+        .iter()
+        .map(|seat| {
+            let local = nodes.and_then(|n| n.iter().find(|(hash, _)| *hash == seat.hard_point)).map(|(_, bind)| {
+                // Row-vector rows are the column-vector matrix's columns.
+                let (_, rotation, translation): (Vec3, Quat, Vec3) = Mat4::from_cols_array_2d(bind).to_scale_rotation_translation();
+                (translation, rotation)
+            });
+            crate::vehicle::components::SeatNode { seat: seat.clone(), local }
+        })
+        .collect()
+}
+
+/// Each node of a rig with its place in model space at rest: its local transform through its
+/// parents' (row-vector, `world = local × world[parent]`). A hardpoint's place is here and not in
+/// its bind transform, which is the identity for a node no vertex is skinned to.
+pub fn node_places(rig: &[mesh::BoneRig]) -> Vec<(u32, [[f32; 4]; 4])> {
+    use mercs2_core::glam::Mat4;
+    let mut places: Vec<Option<Mat4>> = vec![None; rig.len()];
+    fn place(i: usize, rig: &[mesh::BoneRig], places: &mut Vec<Option<Mat4>>) -> Mat4 {
+        if let Some(m) = places[i] {
+            return m;
+        }
+        // Row-vector rows are the column-vector matrix's columns, so the product turns round.
+        let local = Mat4::from_cols_array_2d(&rig[i].local_bind);
+        let m = match usize::try_from(rig[i].parent) {
+            Ok(parent) if parent < rig.len() && parent != i => place(parent, rig, places) * local,
+            _ => local,
+        };
+        places[i] = Some(m);
+        m
+    }
+    (0..rig.len()).map(|i| (rig[i].name_hash, place(i, rig, &mut places).to_cols_array_2d())).collect()
+}
+
 /// Authored PHY2 collision for a streamed PROP model, by hash: extract its resident UCFX container (the
 /// primary/sub model ASET block) and triangulate its `PHY2` convex/box shapes (see
 /// [`authored_collision_from_container`]). `None` = no complete authored collider → NO collision.
@@ -150,8 +189,10 @@ fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Option<Vec<[mercs2_co
 /// Slices the `model` chunk out of the block, builds it, resolves its textures, and returns the
 /// placed `LoadedModel`, the cell-origin offset (zero when the verts prove already world-space), and the
 /// authored PHY2 collision tris (`Some` iff the model container carries a complete authored collider;
-/// `None` → NO collision — see [`authored_collision_from_container`]).
-pub fn load_one_c3_cell(w: &mut wad::Wad, block: u16) -> Option<(LoadedModel, [f32; 3], Option<Vec<[mercs2_core::glam::Vec3; 3]>>)> {
+/// `None` → NO collision — see [`authored_collision_from_container`]), and the container's Havok model
+/// ([`crate::havok::UnitModel::from_container`]: `None` without a `PHY2`, an error for one that does
+/// not decode).
+pub fn load_one_c3_cell(w: &mut wad::Wad, block: u16) -> Option<C3Cell> {
     use mercs2_formats::ucfx::parse_block_entry_table;
     let path = wad::block_paths(w).get(block as usize)?.clone();
     let cell_id = c3_cell_id_from_path(&path)?;
@@ -173,6 +214,7 @@ pub fn load_one_c3_cell(w: &mut wad::Wad, block: u16) -> Option<(LoadedModel, [f
     // Authored PHY2 collision from the SAME sliced container (no second decompress): Some iff it is a
     // complete authored collider (the c3 model→PHY2 linkage, verified against vz.wad).
     let phy2 = authored_collision_from_container(&dec[s0..s1]);
+    let havok = crate::havok::UnitModel::from_container(&dec[s0..s1]);
     // World-space check (identical to load_c3_cells): bbox centre already inside this cell's bounds
     // => verts are world-space (identity); else cell-local (offset to the cell centre).
     let bcx = (stats.bbox_min[0] + stats.bbox_max[0]) * 0.5;
@@ -180,27 +222,48 @@ pub fn load_one_c3_cell(w: &mut wad::Wad, block: u16) -> Option<(LoadedModel, [f
     let half = C3_CELL_SIZE * 0.5;
     let world_space = (bcx - cx).abs() <= half && (bcz - cz).abs() <= half;
     let offset = if world_space { [0.0, 0.0, 0.0] } else { [cx, 0.0, cz] };
-    let mut textures: TexMap = std::collections::HashMap::new();
-    for d in &draws {
-        for h in [d.diffuse, d.normal].into_iter().flatten() {
-            if !textures.contains_key(&h) {
-                if let Ok(t) = wad::extract_texture(w, h) {
-                    textures.insert(h, t);
-                }
-            }
-        }
-    }
+    let textures = crate::render::draw_textures(&draws, |h| wad::extract_texture(w, h)).ok()?;
     let mut skin = stats.skin_data();
     skin.center = [0.0, 0.0, 0.0];
     skin.scale = 1.0;
-    Some((LoadedModel { hash, verts, indices, draws, textures, skin, clips: Vec::new(), machine: None, hier: Vec::new() }, offset, phy2))
+    Some((LoadedModel { hash, verts, indices, draws, textures, skin, clips: Vec::new(), machine: None, hier: Vec::new() }, offset, phy2, havok))
 }
+
+/// What [`load_one_c3_cell`] answers: the cell's model, its origin offset, its authored collision
+/// triangles and its Havok model.
+pub type C3Cell = (LoadedModel, [f32; 3], Option<Vec<[mercs2_core::glam::Vec3; 3]>>, Result<Option<crate::havok::UnitModel>, String>);
 
 /// Extract one model container by hash and build its renderable `LoadedModel` (verts/tris + draws +
 /// textures + skin), with `skin.center=0 / scale=1` so world placement comes purely from the entity
-/// Transform. Returns the model + its local bbox. `None` if the hash has no primary ASET / fails.
+/// Transform. The textures are every one its draws bind ([`crate::render::draw_textures`]), slot 1
+/// included. Returns the model + its local bbox. `None` if the hash has no primary ASET / fails, or a
+/// texture its draws bind does not extract.
 pub fn load_model_by_hash(w: &mut wad::Wad, hash: u32) -> Option<(LoadedModel, [f32; 3], [f32; 3])> {
-    load_model_by_hash_state(w, hash, 0x01)
+    load_model_by_hash_state(w, hash, LOADED_VIEW_STATE)
+}
+
+/// The `view_state` [`load_model_by_hash`] keeps the segments of: rung 0. The opening boat's render
+/// object reads `0x0001` for the view that draws it (`+0x352 + 0x24·view`, view 1, in
+/// `20261103_new-game-first-mission-start`).
+pub const LOADED_VIEW_STATE: u8 = 0x01;
+
+/// The render state a streamed instance of a model with a state machine draws with until its machine
+/// moves on: the rung the loaders keep ([`LOADED_VIEW_STATE`]) and the node-enable table at
+/// activation, one flag per `HIER` node (the render object's `+0x2A0`, which SEGM records index by
+/// their signed `node`: clause 3 of the draw gate, [`crate::render_state`]).
+///
+/// The table is the model container's own state machine (`SWIT` + `NODE`/`STAT`/`CHDR`/`CEXE`, read
+/// by `FUN_004CF340`; [`mercs2_formats::orchestrator::parse_state_machine`]) run as activation runs
+/// it: `FUN_004CFED0` / `FUN_004D3E10` mark the `SWIT` participants controlled and not shown and
+/// enter each switch node's `InitState`, whose `Show`/`Hide` scripts set what is shown, and
+/// `FUN_00476BB0` / `FUN_004727B0` build `+0x2A0` from the resulting visibility
+/// ([`mercs2_formats::orchestrator::activation_node_enable`]). `None` for a model without a state
+/// machine, whose every node draws.
+pub fn activation_render_state(machine: Option<&mercs2_formats::orchestrator::StateMachine>, hier: &[mercs2_formats::orchestrator::HierNode]) -> Result<Option<crate::render_state::RenderState>, String> {
+    machine
+        .map(|sm| mercs2_formats::orchestrator::activation_node_enable(sm, hier))
+        .transpose()
+        .map(|t| t.map(|node_enable| crate::render_state::RenderState { lod: 0, view_state: LOADED_VIEW_STATE, node_enable }))
 }
 
 /// Like [`load_model_by_hash`] but selects the SEGM `state_mask` tier `active_bit` (see
@@ -217,21 +280,35 @@ pub fn load_model_by_hash_state(
     // shares a bit with the requested tier (`mesh::build_indexed_state`'s rule, applied to the
     // assembled draws instead of one container's).
     let m = crate::model::Model::load(w, hash).ok()?;
+    assemble_loaded(w, hash, &m, Some(active_bit))
+}
+
+/// A model as the streamer loads it, every block of its chain with every draw, and its distance-LOD
+/// fields ([`crate::model::Model::lod`]): the scene picks the rung each frame. A TINY container is
+/// its own render class (`0xBAB160`) with no LOD fields: it loads as [`load_model_by_hash`] loads it.
+pub fn load_model_with_lod(w: &mut wad::Wad, hash: u32) -> Result<(LoadedModel, Option<crate::model::LodModel>), String> {
+    let container = wad::extract_container(w, hash).map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
+    let m = crate::model::Model::load(w, hash).map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
+    let (keep, lod) = if mercs2_formats::tiny_model::is_tiny_container(&container) {
+        (Some(LOADED_VIEW_STATE), None)
+    } else {
+        (None, Some(m.lod().map_err(|e| format!("model 0x{hash:08X}: {e}"))?))
+    };
+    let (loaded, _, _) = assemble_loaded(w, hash, &m, keep).ok_or_else(|| format!("model 0x{hash:08X}: a texture its draws bind did not load"))?;
+    Ok((loaded, lod))
+}
+
+/// [`LoadedModel`] of an assembled model, its draws kept to those sharing a bit with `keep` (and the
+/// mask-0 ones) when given, else all.
+fn assemble_loaded(w: &mut wad::Wad, hash: u32, m: &crate::model::Model, keep: Option<u8>) -> Option<(LoadedModel, [f32; 3], [f32; 3])> {
     let (verts, indices, mut draws, stats) = m.flatten();
-    draws.retain(|d| d.lod_mask == 0 || d.lod_mask & active_bit != 0);
-    let mut textures: TexMap = std::collections::HashMap::new();
-    for d in &draws {
-        for h in [d.diffuse, d.normal].into_iter().flatten() {
-            if !textures.contains_key(&h) {
-                // Hi-res: this loader backs the always-visible PMC interior shells (the hall walls,
-                // floor, columns, pictures), so assemble the full streamed mip chain, not the coarse
-                // resident tail. Falls back to the resident tail for non-streaming (global) textures.
-                if let Ok(t) = wad::extract_texture_hires(w, h) {
-                    textures.insert(h, t);
-                }
-            }
-        }
+    if let Some(active_bit) = keep {
+        draws.retain(|d| d.lod_mask == 0 || d.lod_mask & active_bit != 0);
     }
+    // Hi-res: this loader backs the always-visible PMC interior shells (the hall walls, floor,
+    // columns, pictures), so assemble the full streamed mip chain, not the coarse resident tail.
+    // Falls back to the resident tail for non-streaming (global) textures.
+    let textures = crate::render::draw_textures(&draws, |h| wad::extract_texture_hires(w, h)).ok()?;
     let mut skin = stats.skin_data();
     skin.center = [0.0, 0.0, 0.0];
     skin.scale = 1.0; // native metres; world placement is the authored Transform, no offset
@@ -324,16 +401,10 @@ pub fn load_model_props(
             Ok(v) => v,
             Err(e) => { eprintln!("[props] model 0x{hash:08X}: container parse FAILED: {e}"); failed += 1; continue; }
         };
-        let mut textures: TexMap = std::collections::HashMap::new();
-        for d in &draws {
-            for h in [d.diffuse, d.normal].into_iter().flatten() {
-                if !textures.contains_key(&h) {
-                    if let Ok(t) = wad::extract_texture(w, h) {
-                        textures.insert(h, t);
-                    }
-                }
-            }
-        }
+        let textures = match crate::render::draw_textures(&draws, |h| wad::extract_texture(w, h)) {
+            Ok(t) => t,
+            Err(e) => { eprintln!("[props] model 0x{hash:08X}: {e}"); failed += 1; continue; }
+        };
         let mut skin = stats.skin_data();
         skin.center = [0.0, 0.0, 0.0];
         skin.scale = 1.0; // native metres; world placement comes from each instance Transform
@@ -378,13 +449,30 @@ pub fn load_model_props(
 pub struct HumanAnimData {
     pub selector: mercs2_formats::anim_select::AnimSelector,
     identities: std::collections::BTreeMap<u32, mercs2_formats::anim_select::AnimIdentity>,
+    /// `VehicleAnimationSet`: what a seated rider's clips are keyed on, by vehicle template.
+    vehicles: std::collections::BTreeMap<u32, mercs2_formats::anim_select::VehicleAnimIdentity>,
     /// Lower-cased template `Name` → its keys.
     names: std::collections::HashMap<String, Vec<u32>>,
 }
 
+/// What a rider in a seat plays for one state (`FUN_0068A8C0`, `0x0068ACE6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatedNode {
+    /// One clip, looping when the row's `Looping` is `TRUE`.
+    Clip { clip: u32, looping: bool },
+    /// The row's handle is `NONE`: the stance's locomotion controller plays.
+    Locomotion,
+    /// The row's handle is one of the
+    /// [`COMPOSITE_HANDLES`](mercs2_formats::anim_select::COMPOSITE_HANDLES): a node of its own
+    /// class.
+    Composite(u32),
+}
+
 impl HumanAnimData {
     pub fn load(assets: &mut crate::asset::AssetSource) -> Result<HumanAnimData, String> {
-        use mercs2_formats::anim_select::{human_animation_sets, AnimSelector, ACTIONTABLE, ANIMLOOKUP, TYPE_ANIMTABLE};
+        use mercs2_formats::anim_select::{
+            human_animation_sets, vehicle_animation_sets, AnimSelector, ACTIONTABLE, ANIMLOOKUP, TYPE_ANIMTABLE, VEHICLE_LOOKUP,
+        };
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
         let lookup = assets
             .resolve(TYPE_ANIMTABLE, ANIMLOOKUP)
@@ -392,17 +480,50 @@ impl HumanAnimData {
         let actions = assets
             .resolve(TYPE_ANIMTABLE, ACTIONTABLE)
             .ok_or("ActionTable 0x6802C321: in no open wad")?;
-        let selector = AnimSelector::from_containers(&lookup, Some(&actions))?;
+        let vehicle_lookup = assets
+            .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)
+            .ok_or("VehicleAnimationLookup 0x182624E1: in no open wad")?;
+        let selector = AnimSelector::from_containers(&lookup, Some(&actions))?.with_vehicle_lookup(&vehicle_lookup)?;
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
         let we = WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?;
         let identities = human_animation_sets(&we)?;
+        let vehicles = vehicle_animation_sets(&we)?;
         let mut names: std::collections::HashMap<String, Vec<u32>> = Default::default();
         for (n, keys) in we.names().map_err(|e| format!("worldentity: {e}"))? {
             names.entry(n.to_ascii_lowercase()).or_default().extend_from_slice(keys);
         }
-        Ok(HumanAnimData { selector, identities, names })
+        Ok(HumanAnimData { selector, identities, vehicles, names })
+    }
+
+    /// The `VehicleAnimationSet` of the vehicle template with key `key`.
+    pub fn vehicle_identity(&self, key: u32) -> Result<mercs2_formats::anim_select::VehicleAnimIdentity, String> {
+        self.vehicles.get(&key).copied().ok_or_else(|| format!("template 0x{key:08X}: no VehicleAnimationSet"))
+    }
+
+    /// What a rider plays in the seat named `seat_name` of a vehicle of template `vehicle`, in the
+    /// `InVehicle` stance's `action`: the ActionTable row for the seat gives the handle
+    /// ([`AnimSelector::action`](mercs2_formats::anim_select::AnimSelector::action)), and a
+    /// one-clip handle goes through the VehicleAnimationLookup with the vehicle's
+    /// `VehicleAnimationSet` ([`AnimSelector::vehicle_clip`](mercs2_formats::anim_select::AnimSelector::vehicle_clip)),
+    /// whose miss is the placeholder clip. An error when the vehicle has no `VehicleAnimationSet` or
+    /// the ActionTable has no candidate row for the state.
+    pub fn seated(&self, vehicle: u32, seat_name: u32, action: u32) -> Result<SeatedNode, String> {
+        use mercs2_formats::anim_select::{ActionKey, COMPOSITE_HANDLES, HANDLE_NONE, PLACEHOLDER_CLIP, STANCE_IN_VEHICLE};
+        let identity = self.vehicle_identity(vehicle)?;
+        let row = self
+            .selector
+            .action(&ActionKey { stance: STANCE_IN_VEHICLE, action, seat: seat_name, ..Default::default() })
+            .ok_or_else(|| format!("seat 0x{seat_name:08X} of 0x{vehicle:08X}: no ActionTable row for InVehicle action 0x{action:08X}"))?;
+        Ok(if row.handle == HANDLE_NONE {
+            SeatedNode::Locomotion
+        } else if COMPOSITE_HANDLES.contains(&row.handle) {
+            SeatedNode::Composite(row.handle)
+        } else {
+            let clip = self.selector.vehicle_clip(row.handle, identity, seat_name).map_or(PLACEHOLDER_CLIP, |c| c.clip);
+            SeatedNode::Clip { clip, looping: row.loops() }
+        })
     }
 
     /// The animation identity of the template `name` (e.g. the hero templates `mattias`/`chris`/`jen`).
@@ -876,6 +997,23 @@ impl AnimClipIndex {
             clip,
         })
     }
+}
+
+/// Decode the clips `wants` names from the archive's animgroups ([`clip_index`]) and bind their
+/// tracks to `hier`. An error naming the first clip that is in no animgroup, does not decode, or
+/// binds no track to the rig.
+pub fn load_named_clips(w: &mut wad::Wad, hier: &[u32], wants: &[u32]) -> Result<Vec<ClipAnim>, String> {
+    let ix = clip_index(w);
+    wants
+        .iter()
+        .map(|&h| {
+            let ca = ix.decode(w, hier, h).ok_or_else(|| format!("clip 0x{h:08X}: in no animgroup of {}, or it does not decode", wad::wad_path(w)))?;
+            if ca.track_to_hier.iter().all(|t| t.is_none()) {
+                return Err(format!("clip 0x{h:08X}: none of its {} tracks is a bone of the rig", ca.track_to_hier.len()));
+            }
+            Ok(ca)
+        })
+        .collect()
 }
 
 type ClipIndexCache = std::sync::Mutex<std::collections::HashMap<String, &'static AnimClipIndex>>;
@@ -1392,6 +1530,14 @@ pub struct StreamStats {
     /// collider — faithful for the many props retail authored non-colliding, and a logged decode
     /// gap for the handful of undecoded static meshes. NEVER a render-mesh substitute.
     pub coll_no_authored: usize,
+    /// Cumulative streamed units whose fixed bodies entered the Havok world (wake events).
+    pub havok_units: usize,
+    /// Cumulative streamed units the interim check ([`crate::havok::interim_unsupported`]) kept out of
+    /// the Havok world (wake events), and the distinct models among them.
+    pub havok_interim: usize,
+    pub havok_interim_models: usize,
+    /// Cumulative streamed entities whose dynamic prop owner entered the Havok world (wake events).
+    pub havok_props: usize,
 }
 
 /// Map a world XZ to the 20×20 low-res terrain grid cell (`row*20+col`); tiles are 400 m from -3800.
@@ -1423,6 +1569,20 @@ pub enum CollisionOp {
     /// A unit woke/loaded — insert its world-space triangles under `key` (`hkpWorld::addEntity`).
     Insert(u64, Vec<[mercs2_core::glam::Vec3; 3]>),
     /// A unit hibernated/unloaded — remove `key`'s triangles (`hkpWorld::removeEntity`).
+    Remove(u64),
+}
+
+/// One change to the Havok world's fixed bodies, emitted by [`StreamingWorld::step`] at the same wake,
+/// load, hibernate and unload events as the [`CollisionOp`]s and drained with
+/// [`StreamingWorld::take_havok_ops`]: a unit's bodies in, with its owner class's vtable and the
+/// translation and rotation of the unit's entity they were built at (the owner's "physics on",
+/// `crate::havok::HavokGame::insert_unit`; a terrain owner's bodies also enter the cell table,
+/// `crate::havok::HavokGame::insert_terrain_unit`), or out on hibernate or unload (its "physics off").
+pub enum HavokOp {
+    Insert(u64, u32, Vec<mercs2_physics::hkp::body::WorldBody>, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
+    /// A dynamic prop's owner in: its bodies with their buoyancy actions
+    /// (`crate::havok::HavokGame::insert_owner`).
+    InsertOwner(u64, crate::havok::UnitBuild, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
     Remove(u64),
 }
 
@@ -1631,16 +1791,22 @@ enum AssetJob {
 enum AssetReady {
     Model {
         model: Box<LoadedModel>,
+        /// Its distance-LOD fields, `None` for a TINY container ([`load_model_with_lod`]).
+        lod: Option<crate::model::LodModel>,
         /// Its authored collision ([`load_authored_collision`]) and its render-node sphere: both read
         /// the block the model is in.
         collision: Option<Vec<[mercs2_core::glam::Vec3; 3]>>,
         node: NodeSource,
         sphere: Option<mercs2_formats::render_node::Sphere>,
+        /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]).
+        havok: Result<Option<crate::havok::UnitModel>, String>,
     },
     Terrain {
         model: Box<LoadedModel>,
         /// Its world-space triangles, for its heightfield.
         tris: Vec<[mercs2_core::glam::Vec3; 3]>,
+        /// Its container's Havok model (the terrain cell's `PHY2`).
+        havok: Result<Option<crate::havok::UnitModel>, String>,
     },
     Scrub { hash: u32, geometry: mesh::ScrubGeometry, textures: TexMap },
 }
@@ -1701,17 +1867,19 @@ fn read_asset(
 ) -> Result<AssetReady, String> {
     match job {
         AssetJob::Terrain { hash, pos, fade } => {
-            let model = load_terrainmesh_tile(w, hash, pos, fade, &|h| uploaded.contains(&h))?;
+            let container = wad::extract_container_typed(w, hash, TERRAINMESH_TYPE_HASH).map_err(|e| format!("terrainmesh 0x{hash:08X}: {e}"))?;
+            let model = terrainmesh_from_container(w, hash, &container, pos, fade, &|h| uploaded.contains(&h))?;
             let own: std::collections::HashSet<u32> = model.draws.iter().filter_map(|d| Some(d.ground.as_ref()?.global)).collect();
             uploaded.extend(model.textures.keys().copied().filter(|h| !own.contains(h)));
             let tris = extract_local_tris(&model);
-            Ok(AssetReady::Terrain { model: Box::new(model), tris })
+            let havok = crate::havok::UnitModel::from_container(&container);
+            Ok(AssetReady::Terrain { model: Box::new(model), tris, havok })
         }
         AssetJob::Model { hash, node } => {
-            let (model, _, _) =
-                load_model_by_hash(w, hash).ok_or_else(|| format!("model 0x{hash:08X} is in the archive but did not load"))?;
+            let (model, lod) = load_model_with_lod(w, hash)?;
             let sphere = spheres.sphere(w, node)?;
-            Ok(AssetReady::Model { model: Box::new(model), collision: load_authored_collision(w, hash), node, sphere })
+            let havok = wad::extract_container(w, hash).and_then(|c| crate::havok::UnitModel::from_container(&c));
+            Ok(AssetReady::Model { model: Box::new(model), lod, collision: load_authored_collision(w, hash), node, sphere, havok })
         }
         AssetJob::Scrub { hash } => {
             let (geometry, textures) = load_scrub(w, hash, &|h| uploaded.contains(&h))?;
@@ -1783,6 +1951,13 @@ pub struct StreamingWorld {
     block_ents: std::collections::HashMap<u16, mercs2_core::Entity>,
     model_refs: std::collections::HashMap<u32, u32>,
     anim_store: std::collections::HashMap<u32, crate::scene::ModelAnim>,
+    /// Each loaded model's nodes: name hash and place in model space at rest ([`node_places`];
+    /// row-vector, the translation in row 3). A seat is placed at the node its `SeatLink` names.
+    model_nodes: std::collections::HashMap<u32, Vec<(u32, [[f32; 4]; 4])>>,
+    /// Each model's render state at activation ([`activation_render_state`]), read once per model
+    /// hash (with the model on the asset thread, or on first use); `None` for a model without a
+    /// state machine.
+    model_states: std::collections::HashMap<u32, Option<crate::render_state::RenderState>>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -1812,6 +1987,29 @@ pub struct StreamingWorld {
     /// a unit re-woken after hibernate counts again.)
     coll_authored: usize,
     coll_no_authored: usize,
+    // --- the Havok world's side (`crate::havok`) ---
+    /// Per-model Havok physics, read once per model hash (on the asset thread with the model, or on
+    /// first use); `None` for a model without a `PHY2`, an error for one that does not read, raised when
+    /// a unit of the model needs its bodies.
+    havok_models: std::collections::HashMap<u32, Result<Option<std::rc::Rc<crate::havok::UnitModel>>, String>>,
+    /// The Havok deltas of this step, drained by [`take_havok_ops`](Self::take_havok_ops).
+    havok_ops: Vec<HavokOp>,
+    /// The units whose fixed bodies are in the Havok world.
+    havok_held: std::collections::HashSet<u64>,
+    /// The world's system-group counter (`[[0x117504C]+0x39C]`, `FUN_0041AF50`). Its value at world
+    /// creation is not read; it starts at 0, so the first group is 1.
+    group_counter: u16,
+    /// Each unit's 17 system-group slots once taken: a unit that wakes again copies them, as an owner
+    /// that holds slots does (`owner+0x16`, `FUN_0041AF50`). That a hibernated owner keeps them is
+    /// INFERRED.
+    unit_groups: std::collections::HashMap<u64, [u16; mercs2_physics::hkp::body::GROUP_SLOTS]>,
+    /// The models the interim check refused, each reported once on stderr.
+    havok_interim_models: std::collections::HashSet<u32>,
+    havok_units: usize,
+    havok_interim: usize,
+    havok_props: usize,
+    /// Boats placed whose body could not be built, with the reason: boarding one is refused.
+    unbuilt_boats: std::collections::HashMap<u32, String>,
 }
 
 impl StreamingWorld {
@@ -1864,12 +2062,24 @@ impl StreamingWorld {
             block_ents: std::collections::HashMap::new(),
             model_refs: std::collections::HashMap::new(),
             anim_store: std::collections::HashMap::new(),
+            model_nodes: std::collections::HashMap::new(),
+            model_states: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
             terrain_field: TerrainHeightField::default(),
             coll_authored: 0,
             coll_no_authored: 0,
+            havok_models: std::collections::HashMap::new(),
+            havok_ops: Vec::new(),
+            havok_held: std::collections::HashSet::new(),
+            group_counter: 0,
+            unit_groups: std::collections::HashMap::new(),
+            havok_interim_models: std::collections::HashSet::new(),
+            havok_units: 0,
+            havok_interim: 0,
+            havok_props: 0,
+            unbuilt_boats: std::collections::HashMap::new(),
         }
     }
 
@@ -1915,6 +2125,138 @@ impl StreamingWorld {
             models: self.model_refs.len(),
             coll_authored: self.coll_authored,
             coll_no_authored: self.coll_no_authored,
+            havok_units: self.havok_units,
+            havok_interim: self.havok_interim,
+            havok_interim_models: self.havok_interim_models.len(),
+            havok_props: self.havok_props,
+        }
+    }
+
+    /// Drain this step's Havok deltas ([`HavokOp`]), in order: the consumer applies them to the Havok
+    /// world (`crate::runtime::GameRuntime::apply_havok_ops`).
+    pub fn take_havok_ops(&mut self) -> Vec<HavokOp> {
+        std::mem::take(&mut self.havok_ops)
+    }
+
+    /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
+    /// is built: what a unit's moving body places (`crate::havok::HavokGame::unit_transforms`).
+    pub fn entity_of_unit(&self, unit: u64) -> Option<mercs2_core::Entity> {
+        u32::try_from(unit).ok().and_then(|key| self.entity_of_key(key))
+    }
+
+    /// `model`'s Havok physics, read once per model hash from its container.
+    fn havok_model(&mut self, model: u32) -> Result<Option<std::rc::Rc<crate::havok::UnitModel>>, String> {
+        if !self.havok_models.contains_key(&model) {
+            let m = wad::extract_container(&mut self.wad, model).and_then(|c| crate::havok::UnitModel::from_container(&c));
+            self.havok_models.insert(model, m.map(|h| h.map(std::rc::Rc::new)));
+        }
+        self.havok_models[&model].clone().map_err(|e| format!("model 0x{model:08X}: {e}"))
+    }
+
+    /// Give `e`, an instance of `model`, the render state its render object is created with
+    /// ([`activation_render_state`]). The opening boat's render object (`0x1EBACB00` in
+    /// `20261103_new-game-first-mission-start`) holds its table at `+0x2A0`: its break pieces' nodes
+    /// 5–9 and 35–38 off, the other 30 on. A model without a state machine gets no state, and its
+    /// every node draws.
+    ///
+    /// An instance of a model loaded with its whole LOD chain also gets its fade range at realisation
+    /// (`0x669854`–`0x66989A`): the wake radius is its grid row's r14 times the grid scale, and what
+    /// `FUN_00665DC0` gives from it — for a placed entity, whose SceneObject `+0x1B` bit 6 the
+    /// Transform reader sets, the nearest viewer's distance clamped to `[0.5·R, R]`; for a runtime
+    /// spawn, R.
+    fn gate_visual(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
+        if scene.has_model_lod(self.scope, model) {
+            let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: drawn, but not catalogued"))?;
+            let row = self.grid.entry(key).ok_or_else(|| format!("0x{key:08X}: drawn, but not in the hibernation grid"))?;
+            let wake = crate::render_state::wake_radius(row.r14, self.grid.scale().k);
+            let first = crate::render_state::realisation_radius(wake, !o.runtime, self.grid.nearest_viewer(o.pos));
+            scene.set_entity_fade(self.scope, e, model, wake, first)?;
+        }
+        if !self.model_states.contains_key(&model) {
+            let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+            let hier = mercs2_formats::orchestrator::parse_hier(&container);
+            let state = activation_render_state(mercs2_formats::orchestrator::parse_state_machine(&container).as_ref(), &hier).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+            self.model_states.insert(model, state);
+        }
+        if let Some(state) = self.model_states[&model].clone() {
+            scene.set_entity_render_state(self.scope, e, state);
+        }
+        Ok(())
+    }
+
+    /// Put the fixed bodies of unit `unit`, an instance of model `hash` (`model`, `None` without a
+    /// `PHY2`: no bodies) whose owner class is `owner` at `pos`, `quat`, into the Havok world: an
+    /// [`HavokOp::Insert`], or nothing when the interim check refuses the model (reported once).
+    fn havok_insert(&mut self, unit: u64, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, owner: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let Some(model) = model else { return Ok(()) };
+        let enable = model.enable_bits(&model.intact);
+        let held = self.unit_groups.get(&unit).copied();
+        let matrix = crate::havok::entity_matrix(pos, quat);
+        match crate::havok::fixed_unit(&model, owner, matrix, enable, crate::havok::groups(held, &mut self.group_counter)).map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
+            crate::havok::FixedUnit::Bodies { bodies, groups } => {
+                self.unit_groups.insert(unit, groups);
+                self.havok_units += 1;
+                if self.havok_held.insert(unit) {
+                    let at = (mercs2_core::glam::Vec3::from(pos), mercs2_core::glam::Quat::from_array(quat));
+                    self.havok_ops.push(HavokOp::Insert(unit, owner, bodies, at));
+                } else {
+                    return Err(format!("unit 0x{unit:X} woke with its Havok bodies still in the world"));
+                }
+            }
+            crate::havok::FixedUnit::Interim(reason) => self.havok_refused(hash, &reason),
+        }
+        Ok(())
+    }
+
+    /// Count a unit of model `hash` the Havok world does not get, and report the model's reason once.
+    fn havok_refused(&mut self, hash: u32, reason: &str) {
+        self.havok_interim += 1;
+        if self.havok_interim_models.insert(hash) {
+            eprintln!("[havok] model 0x{hash:08X} is not in the Havok world: {reason}");
+        }
+    }
+
+    /// Put the bodies of the placed prop entity `key`, an instance of model `hash`, into the Havok
+    /// world under the owner its physics components give it ([`crate::havok::placed_owner`]): the
+    /// static owner's fixed bodies ([`Self::havok_insert`]), the dynamic prop's bodies with their
+    /// buoyancy actions (an [`HavokOp::InsertOwner`]), or nothing with the reason reported once.
+    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let model = self.havok_model(hash)?;
+        let unit = prop_key(key);
+        match crate::havok::placed_owner(physics) {
+            crate::havok::PlacedOwner::Static => self.havok_insert(unit, hash, model, crate::havok::STATIC_OWNER, pos, quat),
+            crate::havok::PlacedOwner::Out(reason) => {
+                if model.is_some() {
+                    self.havok_refused(hash, &reason);
+                }
+                Ok(())
+            }
+            crate::havok::PlacedOwner::Prop => {
+                let Some(model) = model else { return Ok(()) };
+                let enable = model.enable_bits(&model.intact);
+                let held = self.unit_groups.get(&unit).copied();
+                let matrix = crate::havok::entity_matrix(pos, quat);
+                match crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter)).map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
+                    crate::havok::PropUnit::Built(build) => {
+                        self.unit_groups.insert(unit, build.groups);
+                        self.havok_props += 1;
+                        if !self.havok_held.insert(unit) {
+                            return Err(format!("unit 0x{unit:X} woke with its Havok bodies still in the world"));
+                        }
+                        let at = (mercs2_core::glam::Vec3::from(pos), mercs2_core::glam::Quat::from_array(quat));
+                        self.havok_ops.push(HavokOp::InsertOwner(unit, build, at));
+                    }
+                    crate::havok::PropUnit::Interim(reason) => self.havok_refused(hash, &reason),
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Take unit `unit`'s fixed bodies out of the Havok world, when they are in it.
+    fn havok_remove(&mut self, unit: u64) {
+        if self.havok_held.remove(&unit) {
+            self.havok_ops.push(HavokOp::Remove(unit));
         }
     }
 
@@ -1926,6 +2268,29 @@ impl StreamingWorld {
     /// `key`'s activation state: 0 asleep, 1 waking, 2 awake.
     fn state(&self, key: u32) -> u8 {
         self.guids.borrow().state(key).unwrap_or(0)
+    }
+
+    /// Whether a catalogued entity's visual should be in the scene ([`Self::sync_visual`]): it has a
+    /// model, terrainmesh or scrub, is awake with a non-zero ring tier (or is a runtime spawn), and is
+    /// neither adopted nor hidden.
+    fn wants_visual(&self, key: u32) -> bool {
+        let Some(o) = self.catalog.get(key) else { return false };
+        let has_visual = o.terrain_mesh.is_some() || o.model.is_some() || o.scrub.is_some();
+        let ringed = self.grid.entry(key).is_some_and(|e| e.state & 0xF0 != 0);
+        let present = o.runtime || ringed;
+        has_visual && present && self.state(key) == 2 && !self.external.contains(&key) && !self.hidden.contains(&key)
+    }
+
+    /// The models a presented step makes resident now: the archive-carried model of every entity whose
+    /// visual is wanted ([`Self::wants_visual`]). A headless step tracks the same wake state without
+    /// loading, so this reads what a presented run would load at the same viewer.
+    pub fn wanted_models(&self) -> std::collections::BTreeSet<u32> {
+        self.catalog
+            .iter()
+            .filter(|o| o.terrain_mesh.is_none() && o.scrub.is_none() && self.wants_visual(o.key))
+            .filter_map(|o| o.model)
+            .filter(|&m| wad::has_model(&self.wad, m))
+            .collect()
     }
 
     /// Perform the layer requests queued on the registry since the last call
@@ -2074,7 +2439,7 @@ impl StreamingWorld {
         for k in std::mem::take(&mut self.pending_visuals) {
             self.sync_visual(k, scene, world)?;
         }
-        self.step_blocks(scene, world, viewer);
+        self.step_blocks(scene, world, viewer)?;
         self.step_grid(Some((scene, world)), viewer)?;
         self.step_trees(scene, viewer)
     }
@@ -2262,15 +2627,21 @@ impl StreamingWorld {
     }
 
     /// The block/region decision and its GPU/ECS work: UNLOAD blocks that left the working radius,
-    /// LOAD c3-cell geometry.
-    fn step_blocks(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3]) {
+    /// LOAD c3-cell geometry. A cell model's fixed bodies enter and leave the Havok world with it at the
+    /// cell's offset, as a static owner's (`crate::havok::STATIC_OWNER`): which owner class holds a c3
+    /// cell model's bodies is not determined (no capture names one; the captured terrain cell is a
+    /// terrainmesh tile, [`Self::spawn_visual`]), INFERRED from their being placed fixed structure.
+    fn step_blocks(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3]) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
-        let Self { scope, wad, manager, block_ents, model_refs, phy2_local, collision_ops, coll_authored, coll_no_authored, .. } = self;
-
-        let diff = manager.update(viewer);
+        let diff = self.manager.update(viewer);
         // Seam B — drive the RegionCache decision layer each tick (PgSysPopulation CacheIn/CacheOut).
-        let _region_diff = manager.update_regions(viewer);
+        let _region_diff = self.manager.update_regions(viewer);
+        for b in &diff.unload_blocks {
+            self.havok_remove(block_key(*b));
+        }
+        let mut cells = Vec::new();
+        let Self { scope, wad, block_ents, model_refs, phy2_local, collision_ops, coll_authored, coll_no_authored, .. } = self;
 
         // UNLOAD first (free GPU): blocks that left the working radius.
         for b in &diff.unload_blocks {
@@ -2288,7 +2659,8 @@ impl StreamingWorld {
             if block_ents.contains_key(b) {
                 continue;
             }
-            if let Some((m, off, phy2)) = load_one_c3_cell(wad, *b) {
+            if let Some((m, off, phy2, havok)) = load_one_c3_cell(wad, *b) {
+                cells.push((*b, m.hash, off, havok.map_err(|e| format!("c3 block {b} model 0x{:08X}: {e}", m.hash))?));
                 if !scene.has_model(*scope, m.hash) {
                     scene.load_model(*scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
                 }
@@ -2317,6 +2689,10 @@ impl StreamingWorld {
                 block_ents.insert(*b, e);
             }
         }
+        for (b, hash, off, model) in cells {
+            self.havok_insert(block_key(b), hash, model.map(std::rc::Rc::new), crate::havok::STATIC_OWNER, off, [0.0, 0.0, 0.0, 1.0])?;
+        }
+        Ok(())
     }
 
     /// The grid re-cell an activation's SetTransform causes (`0x518140` → `FUN_00515F60` →
@@ -2395,20 +2771,30 @@ impl StreamingWorld {
                 Err(TryRecvError::Disconnected) => return Err("the asset thread stopped".to_string()),
             };
             match ready {
-                AssetReady::Terrain { model: m, tris } => {
+                AssetReady::Terrain { model: m, tris, havok } => {
                     thread.pending.remove(&m.hash);
                     scene.load_terrain_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
                     self.local_tris.entry(m.hash).or_insert(tris);
+                    self.havok_models.entry(m.hash).or_insert(havok.map(|h| h.map(std::rc::Rc::new)));
                 }
                 AssetReady::Scrub { hash, geometry, textures } => {
                     thread.pending.remove(&hash);
                     scene.load_scrub(self.scope, hash, geometry, &textures);
                 }
-                AssetReady::Model { model: m, collision, node, sphere } => {
+                AssetReady::Model { model: m, lod, collision, node, sphere, havok } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
                     scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
+                    if let Some(lod) = lod {
+                        scene.set_model_lod(self.scope, m.hash, lod);
+                    }
                     self.phy2_local.entry(m.hash).or_insert(collision);
+                    self.havok_models.entry(m.hash).or_insert(havok.map(|h| h.map(std::rc::Rc::new)));
+                    self.model_nodes.entry(m.hash).or_insert_with(|| node_places(&m.skin.rig));
+                    if !self.model_states.contains_key(&m.hash) {
+                        let state = activation_render_state(m.machine.as_ref(), &m.hier).map_err(|e| format!("model 0x{:08X}: {e}", m.hash))?;
+                        self.model_states.insert(m.hash, state);
+                    }
                     self.node_spheres.remember(node, sphere);
                     // A rigged model that ships clips registers its rig + clips so the per-frame animation
                     // pass can pose it (no-op for clip-less props).
@@ -2432,15 +2818,14 @@ impl StreamingWorld {
     /// gameplay entity, which retail's component listeners keep from activation complete to deactivate,
     /// so it exists while it is awake. An adopted key gets none. Spawn or despawn to match.
     fn sync_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
-        let Some(o) = self.catalog.get(key) else { return Ok(()) };
-        let has_visual = o.terrain_mesh.is_some() || o.model.is_some() || o.scrub.is_some();
-        let ringed = self.grid.entry(key).is_some_and(|e| e.state & 0xF0 != 0);
-        let present = o.runtime.is_some() || ringed;
-        let want = has_visual && present && self.state(key) == 2 && !self.external.contains(&key) && !self.hidden.contains(&key);
+        if self.catalog.get(key).is_none() {
+            return Ok(());
+        }
+        let want = self.wants_visual(key);
         match (want, self.prop_ents.contains_key(&key) || self.scrub_placed.contains(&key)) {
             (true, false) => {
                 if self.load_assets(key, scene)? {
-                    self.spawn_visual(key, scene, world);
+                    self.spawn_visual(key, scene, world)?;
                 } else if self.asset_pending(key) {
                     self.pending_visuals.push(key);
                 }
@@ -2451,8 +2836,14 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// Spawn a placed entity's resident model at its authored transform.
-    fn spawn_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) {
+    /// Spawn a placed entity's resident model at its authored transform. A prop's bodies enter the
+    /// Havok world under the owner its physics components give it ([`Self::havok_insert_prop`]): a
+    /// static owner's fixed bodies, or a dynamic prop's with their buoyancy actions. A placed entity
+    /// of a character template draws as a prop and is no
+    /// Havok owner: the construction path of characters is not determined (`body_construction.md` §5b).
+    /// A placed vehicle stands dormant with static collision; a boat's body is the Havok world's once
+    /// it is woken, and a car, a tank and a helicopter keep their own drive models.
+    fn spawn_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
         let o = self.catalog.get(key).copied().expect("a catalogued key");
@@ -2460,7 +2851,7 @@ impl StreamingWorld {
         if let Some(hash) = o.scrub {
             scene.place_scrub(self.scope, key, hash, o.pos);
             self.scrub_placed.insert(key);
-            return;
+            return Ok(());
         }
         if let Some(tm) = o.terrain_mesh {
             // Terrain is a baked HEIGHTFIELD, not collision triangles (retail `hkpHeightFieldShape`):
@@ -2478,7 +2869,16 @@ impl StreamingWorld {
             if let Some(di) = pos_to_cell(o.pos).and_then(|c| self.lowres_draw_by_cell.get(&c)) {
                 scene.set_draw_hidden(self.scope, self.terrain_hash, *di, true);
             }
-            return;
+            // The tile's `PHY2` is the terrain cell's Havok body (the captured cell `0x1EC16A00` is
+            // terrainmesh `0x80EA11C2` at its tile's position), a terrain owner's.
+            let m = self
+                .havok_models
+                .get(&tm)
+                .cloned()
+                .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
+                .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
+            self.havok_insert(prop_key(key), tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat)?;
+            return Ok(());
         }
         let model = o.model.expect("sync_visual spawns only an entity with a model");
         let q = Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]);
@@ -2486,45 +2886,147 @@ impl StreamingWorld {
         let rest = scene.model_rest_palette(self.scope, model);
         let mut t = Transform::from_translation(p);
         t.rotation = q;
-        // A runtime spawn of a vehicle or character template is its gameplay entity, which moves: no
-        // static collision.
-        match o.runtime.map(|r| (r.archetype, r.faction)) {
-            Some((crate::spawn::Archetype::Character, faction)) => {
+        // An entity of a vehicle template, placed or spawned, and a runtime spawn of a character
+        // template are gameplay entities. A placed entity of a character template draws as a prop.
+        match (o.archetype, o.runtime) {
+            (crate::spawn::Archetype::Character, true) => {
                 let e = crate::spawn::spawn_character(world, o.parent, model, t);
-                crate::spawn::set_faction(world, e, faction);
+                crate::spawn::set_faction(world, e, o.faction);
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
+                self.attach_seats(world, e, o.parent, model);
+                self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
-                return;
+                return Ok(());
             }
-            Some((crate::spawn::Archetype::Vehicle(class), _)) => {
+            (crate::spawn::Archetype::Vehicle(class), runtime) => {
                 let e = crate::spawn::spawn_default_vehicle(world, class, key, t);
                 let _ = world.insert_one(e, ModelRef { model });
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
+                // A boat's body is built by CreatePhysics from its model and its template's record. A
+                // placed one whose body cannot be built stands until it is woken, which is then refused.
+                if class == crate::vehicle::VehicleClass::Boat {
+                    let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+                    match self.boat(key, o.parent, model, o.pos, o.quat, destructible) {
+                        Ok((boat, body)) => {
+                            let _ = world.insert(e, (boat, body));
+                        }
+                        Err(e) if runtime => return Err(format!("spawned boat 0x{key:08X}: {e}")),
+                        Err(e) => {
+                            self.unbuilt_boats.insert(key, e);
+                        }
+                    }
+                }
+                // A placed vehicle stands where it was placed, solid, until a rider is seated in it
+                // ([`wake_vehicle`](Self::wake_vehicle)). A spawned one moves from its spawn.
+                if !runtime {
+                    let _ = world.insert_one(e, crate::vehicle::components::Dormant);
+                    self.insert_collision(key, model, p, q);
+                }
+                self.attach_seats(world, e, o.parent, model);
+                self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
-                return;
+                return Ok(());
             }
-            Some((crate::spawn::Archetype::Prop, _)) | None => {}
+            (crate::spawn::Archetype::Character, false) => {}
+            (crate::spawn::Archetype::Prop, _) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat)?,
         }
-        // Collision: AUTHORED PHY2 only, placed at the authored pos+quat, computed once per model hash.
-        // `None` = no complete authored collider → no collision, as retail authored it. Never a
-        // render-mesh substitute.
-        if !self.phy2_local.contains_key(&model) {
-            let a = load_authored_collision(&mut self.wad, model);
-            self.phy2_local.insert(model, a);
-        }
-        if let Some(a) = self.phy2_local.get(&model).and_then(|o| o.as_ref()) {
-            self.coll_authored += 1;
-            self.collision_ops.push(CollisionOp::Insert(prop_key(key), placed_tris(a, p, q)));
-        } else {
-            self.coll_no_authored += 1;
-        }
+        self.insert_collision(key, model, p, q);
         // Play the first discovered clip if this model has any; else stay static.
         let anim = match self.anim_store.get(&model).and_then(|ma| ma.clips.keys().next()) {
             Some(&clip) => AnimState::playing(clip),
             None => AnimState::default(),
         };
         let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: rest }));
+        self.attach_seats(world, e, o.parent, model);
+        self.gate_visual(scene, key, e, model)?;
         self.bind_visual(key, model, e);
+        Ok(())
+    }
+
+    /// `key`'s static collision: `model`'s AUTHORED PHY2 only, placed at `p` and `q`, computed once
+    /// per model hash. `None` = no complete authored collider → no collision, as retail authored it.
+    /// Never a render-mesh substitute.
+    fn insert_collision(&mut self, key: u32, model: u32, p: mercs2_core::glam::Vec3, q: mercs2_core::glam::Quat) {
+        if let Some(a) = self.authored_collision(model) {
+            let tris = placed_tris(a, p, q);
+            self.coll_authored += 1;
+            self.collision_ops.push(CollisionOp::Insert(prop_key(key), tris));
+        } else {
+            self.coll_no_authored += 1;
+        }
+    }
+
+    /// The static collision of the awake placed entity `key`, placed again at `p` and `q`: what the
+    /// consumer puts in place of the triangles it holds under the entity's unit key when the entity's
+    /// body moved it. `None` for an entity whose model has no complete authored collider.
+    ///
+    /// This is the port's bookkeeping, not a rule of the executable: the hero, the camera, the wheel
+    /// rays and the bullets collide with a triangle copy of each unit, kept beside the Havok world,
+    /// and the copy follows the unit so that they meet a moved prop where its body is.
+    pub fn moved_collision(&mut self, key: u32, p: mercs2_core::glam::Vec3, q: mercs2_core::glam::Quat) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+        let model = self.catalog.get(key).and_then(|o| o.model).ok_or_else(|| format!("0x{key:08X}: moved by its body, but not a catalogued entity with a model"))?;
+        Ok(self.authored_collision(model).map(|a| placed_tris(a, p, q)))
+    }
+
+    /// `model`'s authored collision in model space, read once per model hash; `None` for a model
+    /// without a complete one.
+    fn authored_collision(&mut self, model: u32) -> Option<&Vec<[mercs2_core::glam::Vec3; 3]>> {
+        if !self.phy2_local.contains_key(&model) {
+            let a = load_authored_collision(&mut self.wad, model);
+            self.phy2_local.insert(model, a);
+        }
+        self.phy2_local.get(&model).and_then(|o| o.as_ref())
+    }
+
+    /// The boat entity `key` of `template` on `model` at `pos`, `quat`: its body by CreatePhysics with the
+    /// template's `_BoatPhysics` record ([`crate::havok::boat`]), the node-enable bitset of `table` (the
+    /// entity's `Destructible::node_enable`, `None` for the model's intact table), and the entity's
+    /// system groups from the world's counter.
+    fn boat(&mut self, key: u32, template: u32, model: u32, pos: [f32; 3], quat: [f32; 4], table: Option<Vec<bool>>) -> Result<(crate::vehicle::boat::Boat, mercs2_physics::hkp::body::WorldBody), String> {
+        let physics = *self.templates.boats.get(&template).ok_or_else(|| format!("template 0x{template:08X} has no _BoatPhysics record"))?;
+        let m = self.havok_model(model)?.ok_or_else(|| format!("model 0x{model:08X} has no PHY2 to build a body from"))?;
+        let enable = m.enable_bits(table.as_deref().unwrap_or(&m.intact));
+        let unit = prop_key(key);
+        let held = self.unit_groups.get(&unit).copied();
+        let mut slots = None;
+        let built = {
+            let groups = crate::havok::groups(held, &mut self.group_counter);
+            crate::havok::boat(physics, &m, crate::havok::entity_matrix(pos, quat), enable, groups, &mut slots)
+        };
+        if let Some(s) = slots {
+            self.unit_groups.insert(unit, s);
+        }
+        built.map_err(|e| format!("model 0x{model:08X}: {e}"))
+    }
+
+    /// Give `e` the seats `template`'s `SeatLink` records name, each at its node of `model`, and the
+    /// car-camera presets its `CameraCarPresetLink` records name by seat. Nothing for a template
+    /// without seats.
+    fn attach_seats(&self, world: &mut mercs2_core::World, e: mercs2_core::Entity, template: u32, model: u32) {
+        let Some(seats) = self.templates.seats.get(&template) else { return };
+        let seats = seat_nodes(seats, self.model_nodes.get(&model).map(Vec::as_slice));
+        let _ = world.insert_one(e, crate::vehicle::components::Seats(seats));
+        if let Some(presets) = self.templates.camera_presets.get(&template) {
+            let _ = world.insert_one(e, crate::vehicle::components::CameraPresets(presets.clone()));
+        }
+    }
+
+    /// A rider is seated in `key`: a vehicle that stood dormant starts to move, and gives up the
+    /// static collision it stood with. Nothing for an entity that is not built or not dormant. An
+    /// error for a boat that has nothing to float on.
+    pub fn wake_vehicle(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
+        use crate::vehicle::{boat::Boat, Dormant, Vehicle, VehicleClass};
+        let Some(&e) = self.prop_ents.get(&key) else { return Ok(()) };
+        if world.get::<&Dormant>(e).is_err() {
+            return Ok(());
+        }
+        if world.get::<&Vehicle>(e).is_ok_and(|v| v.class == VehicleClass::Boat) && world.get::<&Boat>(e).is_err() {
+            let why = self.unbuilt_boats.get(&key).ok_or_else(|| format!("boat 0x{key:08X} has no body and no reason recorded"))?;
+            return Err(format!("boat 0x{key:08X} cannot be boarded: {why}"));
+        }
+        let _ = world.remove_one::<Dormant>(e);
+        self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
+        Ok(())
     }
 
     /// Record `key`'s entity `e` drawing `model`.
@@ -2556,8 +3058,12 @@ impl StreamingWorld {
                     scene.set_draw_hidden(self.scope, self.terrain_hash, *di, false);
                 }
                 self.terrain_field.remove(key);
+                self.havok_remove(prop_key(key));
             }
-            _ => self.collision_ops.push(CollisionOp::Remove(prop_key(key))),
+            _ => {
+                self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
+                self.havok_remove(prop_key(key));
+            }
         }
     }
 
@@ -2689,6 +3195,7 @@ where
             vz_wad: self.wadpath.clone(),
             load_stages: 4,
             bindings: crate::input::Bindings::default(),
+            offscreen: false,
         }
     }
 
@@ -2832,19 +3339,25 @@ where
             let mut w = ctx.world.borrow_mut();
             sw.step(&mut *ctx.scene, &mut w, pos, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
             drop(w);
+            // The free-fly world steps no boats: its Havok deltas have no world to go to.
+            sw.take_havok_ops();
             if self.stat_last.elapsed().as_secs_f32() >= 1.0 {
                 self.stat_last = std::time::Instant::now();
                 let s = sw.stats();
                 println!(
-                    "[stream] cam({:.0},{:.0},{:.0}) resident={} awake={} regions={}/{} | live_blk_ents={} props={} models={} | collision: authored_phy2={} no_authored={}",
+                    "[stream] cam({:.0},{:.0},{:.0}) resident={} awake={} regions={}/{} | live_blk_ents={} props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
                     self.free_pos.x, self.free_pos.y, self.free_pos.z,
                     s.resident, s.awake, s.cached_regions, s.regions, s.block_ents, s.props, s.models,
-                    s.coll_authored, s.coll_no_authored
+                    s.coll_authored, s.coll_no_authored, s.havok_units, s.havok_interim, s.havok_interim_models
                 );
             }
         }
 
-        crate::app::Camera { view, pos: self.free_pos, near: 0.5, far: 30000.0 }
+        crate::app::Camera {
+            view,
+            pos: self.free_pos,
+            projection: crate::app::CameraProjection::Perspective { near: 0.5, far: 30000.0, horizontal_fov: None },
+        }
     }
 
     fn fixed_update(&mut self, ctx: &mut crate::app::Ctx) {
@@ -3012,6 +3525,21 @@ mod prop_anim_tests {
     #[cfg(feature = "retail")]
     mod retail {
         use super::*;
+
+        /// The Speed Boat's driver seat node (`0xD6EBE292`, its driver `SeatLink`'s `HardPoint`) is
+        /// 0.65 to the left of the model's origin and 2 behind it: where the capture
+        /// `20261103_new-game-first-mission-start` has the seated hero against the boat.
+        #[test]
+        fn the_speed_boats_driver_seat_node() {
+            let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let (m, _, _) = load_model_by_hash(&mut w, 0xB1EB_099F).expect("the Speed Boat model");
+            let nodes = node_places(&m.skin.rig);
+            let (_, place) = nodes.iter().find(|(hash, _)| *hash == 0xD6EB_E292).expect("the model has the node");
+            let at = mercs2_core::glam::Vec3::new(place[3][0], place[3][1], place[3][2]);
+            assert!((at - mercs2_core::glam::Vec3::new(-0.65, 0.0, -2.0)).length() < 1e-3, "{at:?}");
+            let turn = mercs2_core::glam::Mat4::from_cols_array_2d(place).to_scale_rotation_translation().1;
+            assert!(turn.angle_between(mercs2_core::glam::Quat::IDENTITY) < 1e-3, "the node is not turned: {turn:?}");
+        }
 
         /// Live: a KNOWN animated model (the Mattias avatar `0xA3C1FABC`) must auto-populate >0 clips
         /// through the generalised load path — the core deliverable.
@@ -3375,7 +3903,7 @@ mod terrain_texture_tests {
             }
             assert_eq!(thread.pending.len(), 2, "a repeated request is one job");
             let cell = |r: AssetReady| match r {
-                AssetReady::Terrain { model, tris } => (model, tris),
+                AssetReady::Terrain { model, tris, .. } => (model, tris),
                 _ => panic!("a terrain job left something else"),
             };
             let (first, tris) = cell(thread.ready.recv().unwrap().unwrap());
