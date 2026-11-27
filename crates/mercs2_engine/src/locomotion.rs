@@ -34,10 +34,6 @@ pub struct SceneLocomotion<'a> {
     pub terrain: Option<&'a crate::game_world::TerrainHeightField>,
     /// The loaded watermap. `None` when the level has no water data.
     pub water: Option<&'a mercs2_water::Watermap>,
-    /// Interiors have no terrain heightfield, so ground comes from a downward capsule probe against
-    /// [`tris`](Self::tris) instead. This flag is *engine data* — which is exactly why it lives on the
-    /// adapter and not as a parameter the controller has to thread through.
-    pub interior: bool,
 }
 
 impl PhysicsQuery for SceneLocomotion<'_> {
@@ -68,10 +64,16 @@ impl PhysicsQuery for SceneLocomotion<'_> {
 
 impl LocomotionQuery for SceneLocomotion<'_> {
     fn ground_height(&self, feet: Vec3, radius: f32, probe: f32) -> Option<f32> {
-        if self.interior {
+        // The terrain is ground only where the probe reaches it. Where it lies further below the feet
+        // than `probe` (a room built above the terrain, a roof, a bridge deck), the only ground in reach
+        // is the collision world's, probed from the feet.
+        let hi = self.terrain.and_then(|t| t.height_at(feet.x, feet.z));
+        let lo = self.hmap.map(|h| h.height_at_near(feet.x, feet.z, feet.y));
+        let terrain_ground = hi.or(lo).filter(|g| *g >= feet.y - probe);
+        if terrain_ground.is_none() {
             mercs2_physics::broadphase::ground_below(self.tris, feet, radius, probe)
         } else {
-            // Exterior ground has THREE sources that must agree with what's drawn:
+            // Ground with the terrain in reach has THREE sources that must agree with what's drawn:
             //  * the BAKED HI-RES terrain heightfield — the resident `terrainmesh` tiles' actual near
             //    surface (retail `hkpHeightFieldShape`), sampled O(1). This is the surface the hero
             //    stands on wherever a hi-res tile is resident (it sits ≈1 m above the low-res);
@@ -89,9 +91,6 @@ impl LocomotionQuery for SceneLocomotion<'_> {
             // triangles into the collider made the streamer rebuild a ~273k-tri broadphase FROM SCRATCH on
             // every terrain wake/hibernate (constant while moving). The baked heightfield reproduces the
             // exact same "stand on the hi-res surface" behaviour for free.
-            let hi = self.terrain.and_then(|t| t.height_at(feet.x, feet.z));
-            let lo = self.hmap.map(|h| h.height_at_near(feet.x, feet.z, feet.y));
-            let terrain_ground = hi.or(lo);
             let probe_origin = mercs2_core::glam::Vec3::new(feet.x, feet.y + 2.0, feet.z);
             let prop = mercs2_physics::broadphase::ground_below(self.tris, probe_origin, radius, probe + 2.0);
             match (terrain_ground, prop) {
@@ -130,13 +129,30 @@ mod tests {
     #[test]
     fn interior_ground_comes_from_the_collision_world() {
         let tris = floor(0.0);
-        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: None, interior: true };
+        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: None };
         let g = q.ground_height(Vec3::new(0.0, 1.0, 0.0), 0.35, 4.0);
         assert_eq!(g, Some(0.0), "stands on the floor");
 
         let empty: Vec<[Vec3; 3]> = Vec::new();
-        let q = SceneLocomotion { tris: &empty, hmap: None, terrain: None, water: None, interior: true };
+        let q = SceneLocomotion { tris: &empty, hmap: None, terrain: None, water: None };
         assert_eq!(q.ground_height(Vec3::new(0.0, 1.0, 0.0), 0.35, 4.0), None, "a gap -> falls");
+    }
+
+    /// A room built above the terrain (the PMC HQ interior stands some 57 m over the terrain beneath
+    /// it): the terrain is out of the probe's reach, so the ground is the room's own floor, probed from
+    /// the feet. A ledge inside the room that the feet are below is not ground, and off the floor's edge
+    /// there is nothing in reach. The same world, the hero put down on the terrain: the terrain is ground
+    /// again, with nothing said to the adapter in between.
+    #[test]
+    fn a_room_above_the_terrain_grounds_on_its_own_floor() {
+        let mut tris = floor(450.0);
+        tris.extend(floor(451.5));
+        let field = terrain_field(393.0);
+        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: Some(&field), water: None };
+        assert_eq!(q.ground_height(Vec3::new(0.0, 450.0, 0.0), 0.35, 4.0), Some(450.0), "the room's floor, not the ledge 1.5 m overhead");
+        assert_eq!(q.ground_height(Vec3::new(6.0, 450.0, 0.0), 0.35, 4.0), None, "past the floor's edge: the terrain is 57 m down");
+        assert_eq!(q.ground_height(Vec3::new(6.0, 393.0, 0.0), 0.35, 4.0), Some(393.0), "down on the terrain, the terrain");
+        assert_eq!(q.ground_height(Vec3::new(6.0, 396.0, 0.0), 0.35, 4.0), Some(393.0), "and within the probe above it");
     }
 
     /// A baked hi-res terrain heightfield holding one flat tile at the given height, covering the origin.
@@ -171,7 +187,6 @@ mod tests {
             hmap: None,
             terrain: Some(&field),
             water: None,
-            interior: false,
         };
         assert_eq!(
             q.ground_height(Vec3::new(0.0, 1.5, 0.0), 0.35, 4.0),
@@ -186,7 +201,6 @@ mod tests {
             hmap: None,
             terrain: Some(&empty_field),
             water: None,
-            interior: false,
         };
         assert_eq!(
             q.ground_height(Vec3::new(0.0, 1.0, 0.0), 0.35, 4.0),
@@ -200,7 +214,7 @@ mod tests {
     #[test]
     fn exterior_with_no_ground_source_falls() {
         let empty: Vec<[Vec3; 3]> = Vec::new();
-        let q = SceneLocomotion { tris: &empty, hmap: None, terrain: None, water: None, interior: false };
+        let q = SceneLocomotion { tris: &empty, hmap: None, terrain: None, water: None };
         assert_eq!(
             q.ground_height(Vec3::new(0.0, 1.0, 0.0), 0.35, 4.0),
             None,
@@ -212,15 +226,15 @@ mod tests {
     #[test]
     fn water_column_is_none_when_dry_or_absent() {
         let tris = floor(0.0);
-        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: None, interior: false };
+        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: None };
         assert!(q.water_column(0.0, 0.0).is_none(), "no watermap loaded");
 
         let dry = mercs2_water::Watermap::uniform(5, 32.0, 100.0, false);
-        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: Some(&dry), interior: false };
+        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: Some(&dry) };
         assert!(q.water_column(0.0, 0.0).is_none(), "loaded but dry");
 
         let wet = mercs2_water::Watermap::uniform(5, 32.0, 3.5, true);
-        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: Some(&wet), interior: false };
+        let q = SceneLocomotion { tris: &tris, hmap: None, terrain: None, water: Some(&wet) };
         assert_eq!(q.water_column(0.0, 0.0).map(|c| c.surface_height), Some(3.5));
     }
 }
