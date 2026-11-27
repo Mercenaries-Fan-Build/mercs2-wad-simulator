@@ -202,6 +202,57 @@ fn g3_every_live_oc_soldier_shows_one_outfit_of_its_profile() {
     }
 }
 
+/// Gate G3b, the outfit-list shuffle `FUN_004603A0`: `g3_shuffle_emulated_constructed.tsv` holds the
+/// exe's own bytes run in the notes emulator
+/// ([`g3_shuffle_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/g3_shuffle_emu.py))
+/// on run tables of several shapes (the OC Soldier kit's profiles among them) from several LCG states:
+/// the order the call stores the list in and `DAT_00DFCBAC` after it. [`shuffle_outfit_list`] over
+/// `mercs2_core::random::Lcg` gives the same order and the same state — two steps per outfit.
+#[test]
+fn g3b_the_outfit_shuffle_equals_the_exe() {
+    use mercs2_core::random::Lcg;
+    use mercs2_formats::mixr::shuffle_outfit_list;
+    let mut shapes: Vec<Vec<usize>> = Vec::new();
+    for r in rows("g3_shuffle_emulated_constructed.tsv") {
+        let lens: Vec<usize> = r.s("runs").split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect();
+        let order: Vec<usize> = r.s("order").split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect();
+        let total: usize = lens.iter().sum();
+        assert_eq!(order.len(), total, "line {}: one order entry per outfit", r.line);
+        let mut starts = Vec::new();
+        let mut at = 0;
+        for &n in &lens {
+            starts.push(at);
+            at += n;
+        }
+        let list: Vec<u32> = (0..total as u32).map(|i| 0x100 + i).collect();
+        let mut lcg = Lcg::new(r.hex("lcg_before"));
+        let got = shuffle_outfit_list(&mut || lcg.next_draw(), &starts, &list).unwrap_or_else(|e| panic!("line {}: {e}", r.line));
+        let want: Vec<u32> = order.iter().map(|&i| 0x100 + i as u32).collect();
+        assert_eq!(got, want, "line {}: order", r.line);
+        assert_eq!(lcg.state, r.hex("lcg_after"), "line {}: LCG after {total} outfits", r.line);
+        if !shapes.contains(&lens) {
+            shapes.push(lens);
+        }
+    }
+
+    // The OC Soldier kit's profiles: each one's run table is a shape the table covers.
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut base = AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let c = base.extract_container(0x0D0B_8CF5).unwrap_or_else(|e| panic!("{e}"));
+    let mixr = mercs2_formats::mixr::Mixr::find(&c).unwrap_or_else(|e| panic!("{e}")).expect("the OC Soldier kit has a MIXR");
+    let mut missing = Vec::new();
+    for (i, p) in mixr.profiles.iter().enumerate() {
+        let (runs, total) = (mixr.outfit_runs(i), mixr.outfits(i).len());
+        let lens: Vec<usize> = runs.iter().enumerate().map(|(k, &s)| runs.get(k + 1).copied().unwrap_or(total) - s).collect();
+        if !shapes.contains(&lens) {
+            missing.push(format!("profile {i} (0x{:08X}): {lens:?}", p.hash));
+        }
+    }
+    assert!(missing.is_empty(), "run lengths the table does not hold: {missing:?}");
+}
+
 /// Gate G5, the AnimationLookup query: for every clip node of every live Upright human, the row the
 /// port's query ([`HumanAnimData::row`]) picks for the node's Handle and the human's key holds the
 /// clip the capture's node holds.
