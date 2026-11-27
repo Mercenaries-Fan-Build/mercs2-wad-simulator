@@ -3624,6 +3624,12 @@ mod stream_collision_tests {
     use super::*;
     use mercs2_core::glam::{Quat, Vec3};
 
+    /// A placed entity's unit key is its entity key, widened.
+    #[test]
+    fn prop_key_is_the_entity_key() {
+        assert_eq!(prop_key(0xDEAD_BEEF), 0xDEAD_BEEF_u64);
+    }
+
     /// `placed_tris` applies an instance's rotation + translation so the collision matches what's drawn.
     #[test]
     fn placed_tris_translates_and_rotates() {
