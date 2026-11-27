@@ -45,7 +45,7 @@ pub struct WadImages {
     wads: Vec<crate::wad::Wad>,
     index: HashMap<u32, (usize, u16)>,
     movies: HashMap<u32, (usize, u16)>,
-    scripts: HashMap<u32, Vec<u8>>,
+    scripts: HashMap<u32, mercs2_script::ScriptResource>,
     /// Sound banks and their cue tables, by `(type, name)`.
     sound: HashMap<(u32, u32), (usize, u16)>,
     /// String tables, by name (`pandemic_hash_m2` of the language): the WAD mounted last holds it.
@@ -83,7 +83,10 @@ impl WadImages {
                     } else if e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT && !scripts.contains_key(&e.name_hash) {
                         let container = bytes.get(at..end).ok_or_else(|| format!("a script overruns block {block} of {path}"))?;
                         let lay = mercs2_formats::scripts_block::parse_container(container).map_err(|e| format!("a script in {path}: {e}"))?;
-                        scripts.insert(e.name_hash, container[lay.luaq_off..lay.csum_off].to_vec());
+                        let info = mercs2_formats::scripts_block::container_info(container).map_err(|e| format!("a script in {path}: INFO: {e}"))?;
+                        let deps = mercs2_formats::scripts_block::container_deps(container).map_err(|e| format!("script {} in {path}: DEPS: {e}", info.name))?;
+                        let chunk = container[lay.luaq_off..lay.csum_off].to_vec();
+                        scripts.insert(e.name_hash, mercs2_script::ScriptResource { name: info.name, deps, inherits: info.tail_u8, chunk });
                     }
                     at = end;
                 }
@@ -112,8 +115,8 @@ impl WadImages {
         Err(format!("block {block} lost {name}"))
     }
 
-    /// Hand over the scripts these WADs hold: each module's LuaQ chunk, by its name hash.
-    pub fn take_scripts(&mut self) -> HashMap<u32, Vec<u8>> {
+    /// Hand over the scripts these WADs hold: each script resource, by its name hash.
+    pub fn take_scripts(&mut self) -> HashMap<u32, mercs2_script::ScriptResource> {
         std::mem::take(&mut self.scripts)
     }
 
