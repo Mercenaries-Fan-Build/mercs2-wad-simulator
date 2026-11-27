@@ -81,6 +81,35 @@ Columns, read by **position**:
 6. **Clip.** `list[draw % count]`, `draw = (x & 0xFFFF0000) | (u >> 16)` from two steps of the game's
    global random state `DAT_00DFCBAC` (`mercs2_core::random::Lcg`).
 
+### 3a. Candidates per table, and the two other queries
+
+`FUN_0067CBC0` gathers the candidates from three table fields the loader `FUN_0067C780` sets by table
+name: `+0x18`, a bit mask of indexed columns (a candidate's cell in each is the key's, or the defaults
+row's when the byte at `+0x58` is set); and `+0x54`, a column whose cell must be the key's or the
+default (negative = none).
+
+| Table | `+0x18` | `+0x58` | `+0x54` |
+|---|---|---|---|
+| AnimationLookup `0xE00B080C` | 1 (`Handle`) | 0 | 3 (`PrimaryEquipmentClass`) |
+| the two names at `0x00B986D0` | 2 | 0 | 1 |
+| every other, read live for the ActionTable and the VehicleAnimationLookup | 3 | 1 | none |
+
+- **ActionTable** (`FUN_0068A8C0`, each frame, `AnimSelector::action`): the key is the defaults row with
+  `Stance` and `Action` from the character's state machine, `Seat` the name of the seat it rides in (its
+  `SeatLink` record's) and `Target` the name of what its `RiderLink` names third; the score runs over the
+  eight key columns. The row's `AnimationHandles` is `NONE` `0x4FF9F863` (the stance's locomotion
+  plays), one of five composite handles, or the Handle of one clip.
+- **VehicleAnimationLookup** `0x182624E1` (`FUN_007439C0` → `FUN_00743C40`, `AnimSelector::vehicle_clip`),
+  for a rider's one-clip Handle: the key is the defaults row with the Handle, the vehicle's
+  `VehicleAnimationSet` `{VehicleClass, VehicleName}` and the seat's name; the score runs over the six
+  key columns; the winner is rejected unless its class and its name are each the key's or the default.
+  Its `Animation` cell is the clip hash (no `ASTO`); a miss plays the defaults row's `0x9D886544`, a
+  clip no animgroup holds. The clip is in the vehicle's animgroup (the Speed Boat's:
+  `vehiclenameanimgroup_cigarette`).
+- A driver's state follows its vehicle's Turn command (`FUN_00535590`): under −0.8 `SteerRight90`, under
+  −0.1 `SteerRight45`, up to 0.1 `Idle`, up to 0.8 `SteerLeft45`, over it `SteerLeft90`; each state loops
+  its own clip (`mercs2_engine::riding::{Steer, SeatedClips}`).
+
 ### 4. Upright locomotion handles
 
 The Upright stance hands its locomotion controller a static handle list compiled into the exe
