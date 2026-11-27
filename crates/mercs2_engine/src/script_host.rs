@@ -2962,6 +2962,37 @@ mod tests {
         assert_eq!(host.borrow().settings.viewports, 2);
     }
 
+    /// `Sys.StartSingleplayer` (`FUN_005E4C50`) starts only with a string or number in each of its first
+    /// two arguments, and starts the level `Sys.SetLevelName` / `Sys.SetMasterScriptName` stored.
+    #[test]
+    fn start_singleplayer_needs_two_names_and_starts_the_stored_level() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+
+        for call in ["Sys.StartSingleplayer()", r#"Sys.StartSingleplayer("dlc01")"#, r#"Sys.StartSingleplayer("dlc01", nil)"#, r#"Sys.StartSingleplayer({}, "dlc01")"#, r#"Sys.StartSingleplayer("dlc01", true)"#] {
+            let r: Option<bool> = sh.eval(&format!("return {call}")).unwrap();
+            assert_eq!(r, None, "{call} returns nil");
+            assert!(!host.borrow().singleplayer_started(), "{call} starts nothing");
+        }
+
+        let r: Option<bool> = sh
+            .eval(r#"Sys.SetLevelName("dlc01"); Sys.SetMasterScriptName("dlc01"); return Sys.StartSingleplayer("dlc01", "dlc01")"#)
+            .unwrap();
+        assert_eq!(r, Some(true));
+        let h = host.borrow();
+        assert!(h.singleplayer_started());
+        assert_eq!(mercs2_script::EngineHost::get_level_name(&*h), "dlc01");
+        assert_eq!(mercs2_script::EngineHost::sys_master_script_name(&*h), "dlc01");
+        drop(h);
+
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        let r: Option<bool> = sh.eval("return Sys.StartSingleplayer(1, 2)").unwrap();
+        assert_eq!(r, Some(true), "numbers are names too");
+    }
+
     /// `ObjectFilter.*` is WIRED to the real `mercs2_core` filter registry + object label store: the
     /// label boolean-expression predicate evaluates against real labels, and the include/exclude sets
     /// work — all driven through Lua.
