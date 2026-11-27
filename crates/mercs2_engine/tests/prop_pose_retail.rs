@@ -31,15 +31,30 @@ const TRANSLATION_WORDS: [usize; 3] = [12, 13, 14];
 /// fits. The clip decode and the compose are exact to float rounding: against the retail clip `0x757EAE95`
 /// (template `0x8000A166`, notes `props_controllers.tsv`) the rotation words fit to 6e-8 and 2.4e-7.
 const ROTATION_BOUND: f32 = 1e-6;
-/// The largest translation-word deviation of the spotlight's nodes from the capture: the measured error,
-/// an OPEN finding. The swivel clip's node-3 ty is DOF 0 of the wavelet (dynamic, 11 bits, range
-/// 0..0.806003) and the decoder gives it constant at 0.8056094 (the top code minus one step, 3.9e-4); the
-/// capture has 0.8059684. The decode of dynamic translation DOFs is the suspect (the retail clip
-/// `0x757EAE95`'s x and y are constant in the decoder and differ between two captures).
-const TRANSLATION_BOUND: f32 = 4e-4;
-/// How far before its local time the capture's pose may have been sampled, seconds. The rotation words
-/// of the three captured controls fit the clip at 1.1 ms, 7.9 ms and 26.1 ms before their local times.
-const POSE_LAG_MAX: f32 = 0.05;
+/// The largest translation-word deviation from the capture: a few ulp of the larger coordinates (the
+/// retail clip `0x757EAE95` puts node 3 at 37, 3 and -70 metres, an ulp of 7.6e-6).
+const TRANSLATION_BOUND: f32 = 1e-5;
+/// One 60 Hz tick, seconds. The captured matrices are the clip's at the control's local time minus the dt
+/// of the frame that last stepped it, which the captures do not hold: the test fits it within
+/// [`LAG_WINDOW`] of one tick, in steps of 1 microsecond. The fits are 0.016615 s (the NG spotlights) and
+/// 0.01667 s (`0x757EAE95` in the clean-load and Mattias-jacket captures, whose slower rotation fixes it
+/// to 0.01 ms only).
+const TICK: f32 = 1.0 / 60.0;
+/// How far from one tick the fitted lag may lie, seconds.
+const LAG_WINDOW: f32 = 1e-4;
+
+/// The lag within [`LAG_WINDOW`] of a tick at which node 3's rotation words are closest to `want`.
+fn fit_lag(rt: &PropRuntime, ma: &ModelAnim, local: f32, want: &[f32; 16]) -> (f32, f32) {
+    let mut best = (0.0f32, f32::MAX);
+    for k in -(LAG_WINDOW * 1e6) as i32..=(LAG_WINDOW * 1e6) as i32 {
+        let lag = TICK + k as f32 * 1e-6;
+        let dev = deviation(&flat(&pose_at(rt, local - lag, ma).nodes[3]), want, &ROTATION_WORDS);
+        if dev < best.1 {
+            best = (lag, dev);
+        }
+    }
+    best
+}
 
 fn vz_wad_path() -> String {
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -112,13 +127,13 @@ fn pose_at(rt: &PropRuntime, t: f32, ma: &ModelAnim) -> Posed {
 /// from local time 0 and advanced to the capture's local time `21.26727` s (`41AA235F`), poses node 3 and
 /// every node the Door does not reach (0–3, 5–10).
 /// - PROVEN: the control's local time is the capture's, to the bit.
-/// - OPEN FINDING, not a proof: the lag. The capture's rotation words equal the clip's at a time before the
-///   local time, and this test FITS that time (a free parameter, 0 to [`POSE_LAG_MAX`] in steps of
-///   0.01 ms). What the exe does: `0x67B5A0` (slot 2) steps the skeleton by dt, `0x67B5C0` (slot 5)
-///   samples at the control's local time when the pose job runs; a capture taken between the two sees the
-///   previous pose with the stepped time (INFERRED, the lag would be one dt).
-/// - OPEN FINDING, not a proof: the translation. [`TRANSLATION_BOUND`] is the measured error, not a
-///   tolerance the exe justifies.
+/// - PROVEN on three captured controls: the captured matrices are the clip's at the local time minus a lag
+///   within [`LAG_WINDOW`] of one tick ([`fit_lag`]; the fit of the NG spotlights is 0.016615 s). The
+///   mechanism is INFERRED: `0x67B5A0` (slot 2) steps the skeleton by dt and `0x67B5C0` (slot 5) samples at
+///   the control's local time when the pose job runs, so a pose sampled before this frame's step is one dt
+///   behind, and dt is the frame's own.
+/// - PROVEN: the translation words equal the capture's to float rounding, which they did not until the
+///   wavelet dequantiser took the exe's `+ 0.5` on each code (`FUN_009fdd50`).
 #[test]
 fn g4_the_swivel_clip_poses_the_spotlight_as_captured() {
     let path = vz_wad_path();
@@ -131,20 +146,9 @@ fn g4_the_swivel_clip_poses_the_spotlight_as_captured() {
     at_local.advance(local, &ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(at_local.clips()[0].time.to_bits(), CAPTURED_LOCAL_TIME, "local time wraps below the 33.33 s clip");
 
-    let cap = captured_nodes("0x000CC784");
-    let mut best = (f32::MAX, 0.0f32);
-    for k in 0..=(POSE_LAG_MAX * 1e5) as u32 {
-        let lag = k as f32 * 1e-5;
-        let posed = pose_at(&rt, local - lag, &ma);
-        let dev = deviation(&flat(&posed.nodes[3]), &cap[&3], &ROTATION_WORDS);
-        if dev < best.0 {
-            best = (dev, lag);
-        }
-    }
-    println!("G4: node 3 rotation fits at {:.4} s before the local time, deviation {:e}", best.1, best.0);
-    assert!(best.0 <= ROTATION_BOUND, "node 3 rotation deviates by {:e} at its best lag {}", best.0, best.1);
-
-    let posed = pose_at(&rt, local - best.1, &ma);
+    let (lag, rot) = fit_lag(&rt, &ma, local, &captured_nodes("0x000CC784")[&3]);
+    println!("G4: lag {lag:.6} s, node 3 rotation deviation {rot:e}");
+    let posed = pose_at(&rt, local - lag, &ma);
     assert_eq!(posed.nodes.len(), 14);
     let (mut worst_rot, mut worst_tr) = (0.0f32, 0.0f32);
     for entity in ["0x000CC784", "0x000CC785", "0x000CC786", "0x000CC787"] {
@@ -172,4 +176,88 @@ fn a_looping_clip_control_wraps() {
     assert!((d - 33.3333).abs() < 1e-3, "{d}");
     rt.advance(d + 1.0, &ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
     assert!((rt.clips()[0].time - 1.0).abs() < 1e-3, "{}", rt.clips()[0].time);
+}
+
+/// G4b: the same for the retail clip of template `0x8000A166` (model `0x757EAE95`, one wavelet track on
+/// node 3), against the clean-load and Mattias-jacket captures of entity `0x000C7435` (notes
+/// `props_controllers.tsv`, copied to `gate_data/prop_behaviours/clip757_CL_MN.tsv`). Node 3's rotation
+/// and translation (the clip animates all three of x, y and z) equal the capture's at the fitted lag
+/// ([`fit_lag`]) before the control's local time.
+#[test]
+fn g4b_the_clip_of_template_a166_poses_node_3_as_captured() {
+    const TEMPLATE: u32 = 0x8000_A166;
+    const MODEL: u32 = 0x757E_AE95;
+    let path = vz_wad_path();
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let mut assets = mercs2_engine::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let t = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let records = OwnRecords::default().over(
+        t.controller_classes.get(&TEMPLATE).copied().unwrap_or(0),
+        t.doors.get(&TEMPLATE),
+        t.door_couplings.get(&TEMPLATE),
+        t.animation_responses.get(&TEMPLATE),
+    );
+    let rt = PropRuntime::build(0x000C_7435, &records).unwrap_or_else(|e| panic!("{e}"));
+    let m = Model::load(&mut w, MODEL).unwrap_or_else(|e| panic!("{e}"));
+    let (_, _, _, stats) = m.flatten();
+    let rig = stats.skin_data().rig;
+    let hier: Vec<u32> = rig.iter().map(|b| b.name_hash).collect();
+    let clips = load_named_clips(&mut w, &hier, &rt.clip_hashes()).unwrap_or_else(|e| panic!("{e}"));
+    let ma = ModelAnim { rig, clips: clips.into_iter().map(|c| (c.name_hash, c)).collect() };
+
+    let table = include_str!("../gate_data/prop_behaviours/clip757_CL_MN.tsv");
+    let mut sections: Vec<(String, [f32; 16], f32)> = Vec::new();
+    let mut capture = String::new();
+    let mut node3 = None;
+    for line in table.lines() {
+        let c: Vec<&str> = line.split('\t').collect();
+        if c[0] == "# capture" {
+            capture = c[1].to_string();
+        } else if c.len() >= 6 && c[0] == "captured" && c[1] == "0x000C7435" && c[2] == "3" {
+            let words: Vec<f32> = c[5].split(' ').map(|w| f32::from_bits(u32::from_str_radix(w, 16).unwrap())).collect();
+            node3 = Some(<[f32; 16]>::try_from(words).unwrap());
+        } else if c.len() >= 8 && c[0] == "anim" && c[1] == "0x000C7435" {
+            let at = c.iter().position(|x| *x == "local_time_bits").unwrap();
+            let local = f32::from_bits(u32::from_str_radix(c[at + 1], 16).unwrap());
+            sections.push((capture.clone(), node3.take().expect("node 3 row precedes the anim row"), local));
+        }
+    }
+    assert_eq!(sections.len(), 2, "the clean-load and Mattias-jacket captures");
+    for (capture, want, local) in sections {
+        let (lag, _) = fit_lag(&rt, &ma, local, &want);
+        let posed = pose_at(&rt, local - lag, &ma);
+        let got = flat(&posed.nodes[3]);
+        let (r, tr) = (deviation(&got, &want, &ROTATION_WORDS), deviation(&got, &want, &TRANSLATION_WORDS));
+        println!("G4b {capture}: lag {lag:.6} s, rotation deviation {r:e}, translation deviation {tr:e}");
+        assert!(r <= ROTATION_BOUND, "{capture}: rotation deviates by {r:e}");
+        assert!(tr <= TRANSLATION_BOUND, "{capture}: translation deviates by {tr:e}");
+    }
+}
+
+/// Every wavelet clip of `vz.wad`'s animgroups (4103 of the 4261 entries; census
+/// `anim_codec_census`) decodes. 307 of them hold dynamic DOFs of 16 bits, which the decoder took as
+/// constants before the entropy unpacker was gated for that width.
+#[test]
+fn every_shipped_wavelet_clip_decodes() {
+    use mercs2_formats::anim::AnimType;
+    use mercs2_formats::animgroup::parse_animgroup;
+    let path = vz_wad_path();
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let (mut wavelet, mut undecoded) = (0, Vec::new());
+    for blk in wad::animgroup_blocks(&w) {
+        let data = wad::decompress_block_index(&mut w, blk).unwrap_or_else(|e| panic!("block {blk}: {e}"));
+        let ag = parse_animgroup(&data).unwrap_or_else(|e| panic!("block {blk}: {e}"));
+        for c in &ag.clips {
+            let Ok(pk) = c.packfile(&data) else { continue };
+            let Ok(a) = mercs2_formats::anim::parse_anim(pk) else { continue };
+            if a.anim_type == AnimType::Wavelet {
+                wavelet += 1;
+                if !a.decoded {
+                    undecoded.push(c.name_hash);
+                }
+            }
+        }
+    }
+    assert_eq!(wavelet, 4103);
+    assert!(undecoded.is_empty(), "wavelet clips that do not decode: {undecoded:08X?}");
 }
