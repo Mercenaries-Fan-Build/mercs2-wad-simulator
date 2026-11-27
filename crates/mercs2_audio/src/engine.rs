@@ -316,6 +316,8 @@ pub struct AudioEngine {
     pub categories: Categories,
     /// Sound/wave bank load state machine.
     pub banks: BankManager,
+    /// The tables each served request made resident, `(type hash, table bank hash)`, for its unload.
+    bank_tables: HashMap<(String, BankKind), Vec<(u32, u32)>>,
     /// Dual-deck dynamic-music machine (single region; see `DEFERRED.md` for multi-region).
     pub music: MusicStateMachine,
     /// VO arbitration.
@@ -379,6 +381,7 @@ impl AudioEngine {
             mixer: Mixer::new(cfg),
             categories: Categories::default(),
             banks: BankManager::new(),
+            bank_tables: HashMap::new(),
             music: MusicStateMachine::new(),
             vo: VoManager::new(),
             listeners: ListenerSet::default(),
@@ -489,11 +492,15 @@ impl AudioEngine {
     pub fn load_soundbank(&mut self, body: &[u8]) -> Result<usize, SoundbankError> {
         let bank = Soundbank::parse(body)?;
         let cues = bank.cues.len();
+        self.insert_soundbank(bank);
+        Ok(cues)
+    }
+
+    fn insert_soundbank(&mut self, bank: Soundbank) {
         // A (re)loaded bank starts with fresh selection state, as the engine allocates it per load.
         self.group_state.retain(|(b, _), _| *b != bank.bank_hash);
         self.slot_state.retain(|(b, _, _), _| *b != bank.bank_hash);
         self.soundbanks.insert(bank.bank_hash, bank);
-        Ok(cues)
     }
 
     /// Number of resident wave clips across every resident wavebank.
@@ -1324,6 +1331,89 @@ impl AudioEngine {
         self.banks.is_loaded(name)
     }
 
+    /// Answer the bank requests from the host's mounted archives: `fetch(type hash, name)` returns the
+    /// `data` body of that table, `None` when no archive holds it. A wavebank or ambience request reads
+    /// the wavebank; a soundbank or temp request the soundbank and the sounddb of the same name, as
+    /// `LoadSoundBank` asks for both (`0x00602768`–`0x006027A1`). A request whose tables are all held
+    /// becomes resident and completes (`FUN_00603110`); one with a table no archive holds stays loading
+    /// for [`BankManager::tick`]'s timeout. Unload requests drop the bank's tables — its sounddb's cues
+    /// leave the catalog (`FUN_00835DA0` unlinks the table) — and complete. A table outside the
+    /// measured layout is an error naming it.
+    pub fn serve_bank_requests(
+        &mut self,
+        mut fetch: impl FnMut(u32, &str) -> Result<Option<Vec<u8>>, String>,
+    ) -> Result<(), String> {
+        use crate::sounddb::ASSET_TYPE_SOUNDDB;
+        use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
+        for (name, kind) in self.banks.pending() {
+            let wanted: &[u32] = match kind {
+                BankKind::Wave | BankKind::Ambience => &[TYPE_HASH_WAVEBANK],
+                BankKind::Sound | BankKind::Temp => &[TYPE_HASH_SOUNDBANK, ASSET_TYPE_SOUNDDB],
+            };
+            let mut bodies = Vec::new();
+            for &ty in wanted {
+                match fetch(ty, &name)? {
+                    Some(b) => bodies.push((ty, b)),
+                    None => break,
+                }
+            }
+            if bodies.len() != wanted.len() {
+                continue;
+            }
+            let mut tables = Vec::new();
+            for (ty, body) in bodies {
+                let hash = match ty {
+                    TYPE_HASH_WAVEBANK => {
+                        let bank = Wavebank::parse(&body).map_err(|e| format!("wavebank {name}: {e}"))?;
+                        let h = bank.self_hash;
+                        self.wavebanks.insert(h, bank);
+                        h
+                    }
+                    TYPE_HASH_SOUNDBANK => {
+                        let bank = Soundbank::parse(&body).map_err(|e| format!("soundbank {name}: {e}"))?;
+                        let h = bank.bank_hash;
+                        self.insert_soundbank(bank);
+                        h
+                    }
+                    _ => {
+                        let db = SoundDb::parse(&body).map_err(|e| format!("sounddb {name}: {e}"))?;
+                        let h = db.self_hash;
+                        self.add_sounddb(&db);
+                        h
+                    }
+                };
+                tables.push((ty, hash));
+            }
+            self.bank_tables.insert((name.clone(), kind), tables);
+            self.banks.complete_load(&name, kind);
+        }
+        for (name, kind) in self.banks.unloading() {
+            for (ty, hash) in self.bank_tables.remove(&(name.clone(), kind)).unwrap_or_default() {
+                match ty {
+                    TYPE_HASH_WAVEBANK => {
+                        self.wavebanks.remove(&hash);
+                    }
+                    TYPE_HASH_SOUNDBANK => {
+                        self.soundbanks.remove(&hash);
+                    }
+                    _ => self.sounddb.cues.retain(|c| c.bank_hash != hash),
+                }
+            }
+            self.banks.complete_unload(&name);
+        }
+        Ok(())
+    }
+
+    /// Append a sounddb's routing to the catalog, after every table loaded before it (the parser links
+    /// the new table at the tail, so for a guid two tables route the first loaded answers, §11.2); the
+    /// parameters it declares read 0.0 until set (`FUN_00835B80`, entry constructor `0x008335A0`).
+    pub fn add_sounddb(&mut self, db: &SoundDb) {
+        for p in &db.params {
+            self.global_params.entry(*p).or_insert(0.0);
+        }
+        self.sounddb.merge(db);
+    }
+
     // ---- Sound.* : stream files & misc -----------------------------------------------------------
 
     /// `Sound.GetAudioDir` (`FUN_005e...`) — the audio content directory.
@@ -1442,7 +1532,12 @@ impl AudioEngine {
     pub fn tick(&mut self, dt: f32) {
         self.categories.tick(dt);
         self.music.tick(dt);
-        self.banks.tick();
+        for (name, kind) in self.banks.tick(dt) {
+            println!(
+                "[audio] bank {name} ({kind:?}): no mounted WAD holds it; released after {} s with its callback, as FUN_00601FB0 does",
+                crate::banks::LOAD_TIMEOUT
+            );
+        }
         if !self.paused {
             self.advance_playbacks(dt);
             self.pool.tick(dt);
