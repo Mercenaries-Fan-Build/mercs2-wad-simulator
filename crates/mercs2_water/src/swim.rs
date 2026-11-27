@@ -34,29 +34,21 @@ impl Swimmer {
     }
 }
 
-/// Per-fixed-step swim update: for every entity carrying a [`Swimmer`] + `Transform`, query the
-/// watermap under its XZ, compute feet-depth, and advance its FSM. Idle when no watermap is loaded or
-/// no swimmers exist (the same data-driven idling the AI/vehicle systems use). Returns the number of
-/// swimmers updated.
-pub fn update_swim_state(
-    world: &mut World,
-    watermap: &crate::watermap::Watermap,
-    cfg: &SwimConfig,
-    wave: &crate::wave::WaveModel,
-    time: f32,
-) -> usize {
+/// Per-fixed-step swim update: for every entity carrying a [`Swimmer`] + `Transform`, the swimmer's
+/// waterline as HumanPhysics `FUN_004284A0` reads it — `FUN_00480440` with **flag 0** at its position
+/// (static height, the wave records, the ripples) — then feet-depth against it, and its FSM. Where the
+/// query writes no height (the four watermap cells around the point dry; the executable stores
+/// −FLT_MAX at `hp+0x238`) the depth is −1 (on land). Returns the number of swimmers updated.
+pub fn update_swim_state(world: &mut World, line: &crate::waterline::Waterline<'_>, cfg: &SwimConfig) -> usize {
     use mercs2_core::Transform;
     let mut n = 0;
     for (sw, tf) in world.query::<(&mut Swimmer, &Transform)>().iter() {
         let p = tf.translation;
-        let sample = watermap.sample(p.x, p.z);
         let feet_y = p.y + sw.feet_offset;
-        // Only water columns contribute depth; over land (or outside the grid) depth is negative.
-        // Depth is measured against the WAVE-DISPLACED surface, so a swimmer bobs with the swell.
-        sw.depth = if sample.is_water {
-            sample.surface_height + wave.height_offset(p.x, p.z, time) - feet_y
-        } else {
-            -1.0
+        let (_, surface) = line.query_480440([p.x, p.y, p.z], 0);
+        sw.depth = match surface {
+            Some(h) => h - feet_y,
+            None => -1.0,
         };
         sw.state = cfg.advance(sw.state, sw.depth);
         n += 1;
@@ -75,6 +67,17 @@ mod tests {
     // copies cannot drift. What follows tests only what this module still owns: driving `Swimmer`
     // from the watermap.
 
+    /// A waterline over `wm` with no water object (no wave term, no ripples): the static height alone.
+    fn still<'a>(wm: &'a crate::watermap::Watermap, ripples: &'a crate::waterline::Ripples) -> crate::waterline::Waterline<'a> {
+        crate::waterline::Waterline {
+            watermap: Some(wm),
+            waves: crate::waterline::WaveTable::shared(),
+            waves_on: false,
+            time: 0.0,
+            ripples,
+        }
+    }
+
     #[test]
     fn system_drives_swimmer_from_watermap() {
         let mut world = World::new();
@@ -90,8 +93,8 @@ mod tests {
             Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)),
         ));
         let cfg = SwimConfig::default();
-        // Flat wave field: these exercise the depth FSM in isolation, not the swell.
-        let updated = update_swim_state(&mut world, &wm, &cfg, &crate::wave::WaveModel::flat(), 0.0);
+        let ripples = crate::waterline::Ripples::default();
+        let updated = update_swim_state(&mut world, &still(&wm, &ripples), &cfg);
         assert_eq!(updated, 2);
         assert_eq!(world.get::<&Swimmer>(deep).unwrap().state, SwimState::Submerged);
         assert_eq!(world.get::<&Swimmer>(dry).unwrap().state, SwimState::OnLand);
@@ -106,7 +109,27 @@ mod tests {
             Swimmer::new(),
             Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
         ));
-        update_swim_state(&mut world, &wm, &SwimConfig::default(), &crate::wave::WaveModel::flat(), 0.0);
+        let ripples = crate::waterline::Ripples::default();
+        update_swim_state(&mut world, &still(&wm, &ripples), &SwimConfig::default());
         assert_eq!(world.get::<&Swimmer>(e).unwrap().state, SwimState::OnLand);
+    }
+
+    /// The swimmer's depth is measured against `FUN_00480440` with flag 0 at its own position: a ripple
+    /// under the swimmer changes the depth by exactly the ripple sum.
+    #[test]
+    fn depth_is_against_the_flag_zero_waterline() {
+        let wm = crate::watermap::Watermap::uniform(5, 32.0, -36.0, true);
+        let mut ripples = crate::waterline::Ripples::default();
+        ripples.list.push(crate::waterline::Ripple { x: 1.0, y: -36.0, z: 0.0, t0: 0.0, amplitude: 0.3, speed: 4.0, life: 4.0 });
+        let line = crate::waterline::Waterline { waves_on: true, time: 0.5, ..still(&wm, &ripples) };
+        let mut world = World::new();
+        let e = world.spawn((Swimmer::new(), Transform::from_translation(Vec3::new(0.0, -38.0, 0.0))));
+        update_swim_state(&mut world, &line, &SwimConfig::default());
+        let (_, h) = line.query_480440([0.0, -38.0, 0.0], 0);
+        let ring = ripples.sum(0.0, 0.0, 0.5);
+        assert!(ring != 0.0, "the ring covers the swimmer");
+        assert_eq!(world.get::<&Swimmer>(e).unwrap().depth, h.unwrap() - -38.0);
+        let (_, h1) = line.query_480440([0.0, -38.0, 0.0], 1);
+        assert_eq!(h.unwrap(), ring + h1.unwrap());
     }
 }
