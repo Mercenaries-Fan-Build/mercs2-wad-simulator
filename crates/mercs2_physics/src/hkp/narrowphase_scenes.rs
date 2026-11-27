@@ -49,7 +49,7 @@ pub(super) fn material() -> Material {
 pub(super) fn box_hull(centre: [f32; 3], he: [f32; 3]) -> ConvexVerticesShape {
     let v: Vec<[f32; 3]> = (0..8).map(|i: usize| [0, 1, 2].map(|c| centre[c] + if i >> c & 1 == 0 { RADIUS - he[c] } else { he[c] - RADIUS })).collect();
     let block = |k: usize| [0, 1, 2].map(|c| [0, 1, 2, 3].map(|l| v[4 * k + l][c]));
-    ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he[0] - RADIUS, he[1] - RADIUS, he[2] - RADIUS, 0.0], aabb_center: [centre[0], centre[1], centre[2], 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8 }
+    ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he[0] - RADIUS, he[1] - RADIUS, he[2] - RADIUS, 0.0], aabb_center: [centre[0], centre[1], centre[2], 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8, plane_equations: Vec::new() }
 }
 
 /// A list of one child.
