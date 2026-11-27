@@ -19,7 +19,7 @@ Concretely the crate provides:
   listing's `f32` operation order: `FUN_00481710` (bilinear static height over the four cells around the
   point; false when all four are dry), the 20 global wave records `FUN_00480AF0` builds with
   `FUN_004800A0` and their amplitude sum, the 8192-entry sine table of the image (`0xCF2900`, shipped as
-  `data/sine_table_cf2900.bin`), and the two queries `FUN_004803A0` (static height and the first wave
+  `mercs2_core`'s `data/sine_table_cf2900.bin`, re-exported here), and the two queries `FUN_004803A0` (static height and the first wave
   record) and `FUN_00480440` with flag 1 (static height and wave records 0..k). Each returns the
   function's byte and what `*out` holds afterwards. Flag 0 of `FUN_00480440` adds `FUN_00481CA0` and
   panics here. `WaterWorld::waterline()` hands the query out over the loaded watermap;
