@@ -1,0 +1,19 @@
+# file | function address | rows | command
+box_convert.txt | 0x8A8300 | 396 | python3 -I gate_tables.py
+box_getaabb.txt | 0x8A81D0 | 608 | python3 -I gate_tables.py
+box_support.txt | 0x8A8200 | 5808 | python3 -I gate_tables.py
+capsule_convert.txt | 0x8A9740 | 99 | python3 -I gate_tables.py
+capsule_getaabb.txt | 0x8A9D70 | 152 | python3 -I gate_tables.py
+capsule_support.txt | 0x8A9680 | 1452 | python3 -I gate_tables.py
+ctransform_convert.txt | 0x8CCB50 | 198 | python3 -I gate_tables.py
+ctransform_getaabb.txt | 0x8CC4E0 | 304 | python3 -I gate_tables.py
+ctransform_support.txt | 0x8CCA20 | 2904 | python3 -I gate_tables.py
+nsupport.txt | +0x24 slots | 100 | python3 -I gate_tables.py
+setmul.txt | 0x893280 | 333 | python3 -I gate_tables.py
+sphere_convert.txt | 0x8A91B0 | 90 | python3 -I gate_tables.py
+sphere_getaabb.txt | 0x8A9220 | 120 | python3 -I gate_tables.py
+sphere_support.txt | 0x8A9190 | 1320 | python3 -I gate_tables.py
+transform_getaabb.txt | 0x8CD0D0 | 120 | python3 -I gate_tables.py
+translate_convert.txt | 0x8CB860 | 117 | python3 -I gate_tables.py
+translate_getaabb.txt | 0x8CBB60 | 216 | python3 -I gate_tables.py
+translate_support.txt | 0x8CB820 | 1716 | python3 -I gate_tables.py
