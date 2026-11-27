@@ -968,10 +968,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(guid_opt(on_player(&h, player, 0, |p| p.reticle.target)))
     })?)?;
     let h = host.clone();
-    // The viewport id every HUD widget is stamped with (`mrxguibase.lua:126,876`). `-1` = not joined,
-    // and the shipped code treats that as a real value, so it is not mapped to nil.
-    b.real("GetViewportId", lua.create_function(move |_, player: Guid| {
-        Ok(on_player(&h, player, 0i64, |p| i64::from(p.viewport)))
+    // The viewport id every HUD widget is stamped with (`mrxguibase.lua:126,876`), `0x005DAF10`: it does
+    // not return the `+0x30` field. No player record answers 0 (an absent argument looks up guid 0); a
+    // remote record (`+0x58 != 0`) answers -1; a local one answers 1 when `+0x30 >= 0` and -1 when not.
+    // The shipped code uses -1 as a real value, so it is not mapped to nil.
+    b.real("GetViewportId", lua.create_function(move |_, player: Option<Guid>| {
+        let player = player.unwrap_or(Guid::NONE);
+        Ok(on_player(&h, player, 0i64, |p| if !p.remote && p.is_joined() { 1 } else { -1 }))
     })?)?;
     let h = host.clone();
     b.real("GetViewport", lua.create_function(move |_, player: Guid| {
