@@ -1599,6 +1599,62 @@ impl ScriptResource {
     }
 }
 
+/// An archive block a script resource's chunk lives in: `(archive index in the mounted stack, block
+/// index)`.
+pub type ScriptBlock = (usize, u16);
+
+/// The DEPS of every script of one block, by name hash, as its container stores them.
+pub type BlockDeps = Box<dyn Fn(ScriptBlock) -> Result<HashMap<u32, Vec<u32>>, String>>;
+
+/// Which block each script resource lives in, the scripts of each block and their DEPS: the engine
+/// parses every script of a block it makes resident (`0x59CF90`), so each DEPS entry of each of them
+/// holds a reference, and a script released to no reference is destroyed or kept by its block.
+#[derive(Default)]
+pub struct ScriptBlocks {
+    of: HashMap<u32, ScriptBlock>,
+    members: HashMap<ScriptBlock, Vec<u32>>,
+    deps: Option<BlockDeps>,
+}
+
+impl ScriptBlocks {
+    /// The blocks of `rows`, `(script name hash, its block)`, a hash listed twice keeping its first
+    /// block; `deps` reads a block's DEPS.
+    pub fn new(rows: impl IntoIterator<Item = (u32, ScriptBlock)>, deps: BlockDeps) -> Self {
+        let mut b = ScriptBlocks { deps: Some(deps), ..ScriptBlocks::default() };
+        for (hash, block) in rows {
+            if let std::collections::hash_map::Entry::Vacant(v) = b.of.entry(hash) {
+                v.insert(block);
+                b.members.entry(block).or_default().push(hash);
+            }
+        }
+        b
+    }
+
+    /// The DEPS of every script of `block` (its members), in member order.
+    fn block_deps(&self, block: ScriptBlock) -> Result<Vec<(u32, Vec<u32>)>, String> {
+        let read = self.deps.as_ref().ok_or("the script blocks have no DEPS reader")?;
+        let mut all = read(block)?;
+        self.members(block)
+            .iter()
+            .map(|m| all.remove(m).map(|d| (*m, d)).ok_or_else(|| format!("block {block:?} holds no DEPS for its script 0x{m:08X}")))
+            .collect()
+    }
+
+    /// The block the script `hash` lives in.
+    pub fn block_of(&self, hash: u32) -> Option<ScriptBlock> {
+        self.of.get(&hash).copied()
+    }
+
+    /// Every script of `block`, in the order the rows listed them.
+    pub fn members(&self, block: ScriptBlock) -> &[u32] {
+        self.members.get(&block).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.of.is_empty()
+    }
+}
+
 /// Where the loader finds a script resource, by name hash.
 enum ModuleSource {
     /// name hash of the lowercased file stem → (that stem, the source path).
@@ -1630,6 +1686,18 @@ struct Loader {
     /// `dynamic_import`'s request table: 128 slots, the first free one taken (`FUN_005A1ED0`, table at
     /// `obj+0x28`, stride `0x18`). See [`DynamicImport`].
     dynamic: RefCell<Vec<Option<DynamicImport>>>,
+    /// The block of every script, from the mounted archives; empty for a source that has none.
+    blocks: RefCell<ScriptBlocks>,
+    /// Each resource's class-3 reference count (`+0x12`), by name hash — a DEPS entry no archive
+    /// holds included (`0x59CF90` creates it). See [`Loader::release`].
+    refs: RefCell<HashMap<u32, u32>>,
+    /// The resources released to no reference whose `Deinit` ran (flag `0x40`).
+    released: RefCell<std::collections::HashSet<u32>>,
+    /// Each importer's `dynamic_import` children (`+0x20`, count `+0x29`; `0x59C820`): `(target,
+    /// count)`, a slot emptied when its count drops to 0, the array growing two slots at a time.
+    edges: RefCell<HashMap<u32, Vec<Option<(u32, u8)>>>>,
+    /// The blocks parsed, with each script's DEPS ([`Loader::parse_block`]).
+    parsed: RefCell<HashMap<ScriptBlock, Vec<(u32, Vec<u32>)>>>,
 }
 
 /// The slots of `dynamic_import`'s request table: `FUN_005A1ED0` scans `i < 0x80`.
@@ -1668,14 +1736,50 @@ impl Loader {
             resources: RefCell::new(HashMap::new()),
             queue: mercs2_formats::script_loader::ScriptQueue::default(),
             dynamic: RefCell::new((0..DYNAMIC_IMPORT_SLOTS).map(|_| None).collect()),
+            blocks: RefCell::new(ScriptBlocks::default()),
+            refs: RefCell::new(HashMap::new()),
+            released: RefCell::new(std::collections::HashSet::new()),
+            edges: RefCell::new(HashMap::new()),
+            parsed: RefCell::new(HashMap::new()),
         }
     }
 
     /// Whether a script resource named by `hash` exists, reading it from the source the first time.
+    ///
+    /// The first script of a block read parses the block ([`Self::parse_block`]); a script with no
+    /// block counts its own DEPS references when read.
     fn exists(&self, hash: u32) -> LuaResult<bool> {
         if self.resources.borrow().contains_key(&hash) {
             return Ok(true);
         }
+        let block = self.blocks.borrow().block_of(hash);
+        if let Some(block) = block {
+            self.parse_block(block)?;
+        }
+        self.read_one(hash, block.is_none())
+    }
+
+    /// `0x59CF90` over every script of a block made resident: each DEPS entry of each of them,
+    /// duplicates included, adds one class-3 reference to the script it names. Once per block until
+    /// the block is destroyed.
+    fn parse_block(&self, block: ScriptBlock) -> LuaResult<()> {
+        if self.parsed.borrow().contains_key(&block) {
+            return Ok(());
+        }
+        let deps = self.blocks.borrow().block_deps(block).map_err(rt_err)?;
+        {
+            let mut refs = self.refs.borrow_mut();
+            for d in deps.iter().flat_map(|(_, d)| d) {
+                *refs.entry(*d).or_insert(0) += 1;
+            }
+        }
+        self.parsed.borrow_mut().insert(block, deps);
+        Ok(())
+    }
+
+    /// Read the one resource `hash`, counting its DEPS references when `count_deps`; false when the
+    /// source holds none.
+    fn read_one(&self, hash: u32, count_deps: bool) -> LuaResult<bool> {
         let found = match &self.source {
             ModuleSource::Files(index) => match index.get(&hash) {
                 Some((stem, path)) => {
@@ -1687,10 +1791,117 @@ impl Loader {
             ModuleSource::Fetch(fetch) => fetch(hash).map_err(rt_err)?,
         };
         let Some(r) = found else { return Ok(false) };
+        if count_deps {
+            let mut refs = self.refs.borrow_mut();
+            for &d in &r.deps {
+                *refs.entry(d).or_insert(0) += 1;
+            }
+        }
         self.resources
             .borrow_mut()
             .insert(hash, Resource { name: r.name, deps: r.deps, inherits: r.inherits, chunk: Some(r.chunk), env: None });
         Ok(true)
+    }
+
+    /// The class-3 reference count of `hash`.
+    fn refs(&self, hash: u32) -> u32 {
+        self.refs.borrow().get(&hash).copied().unwrap_or(0)
+    }
+
+    /// One class-3 reference more (`0x59C4E0` with `+1`, or the AddRef `0x59C650` when `requeue`):
+    /// the AddRef also clears a released script's flag `0x40` and queues it again, so its `Init` runs
+    /// once more (its env and globals survived the `Deinit`; its body does not run again).
+    fn add_ref(&self, hash: u32, requeue: bool) -> LuaResult<()> {
+        *self.refs.borrow_mut().entry(hash).or_insert(0) += 1;
+        if requeue && self.released.borrow_mut().remove(&hash) {
+            self.queue(hash)?;
+        }
+        Ok(())
+    }
+
+    /// One class-3 reference less (`0x59C4E0` with `-1`). At none left, the stream manager's release
+    /// (`0x873F80` → `0x59C6B0` → `0x59C730`) runs the module's `Deinit` and sets it back to state 3
+    /// ([`Self::deinit`]); then, with all its counts at 0, it is destroyed when its block's `_P000`
+    /// chunk is not loaded (x360 `0x82846098`: `FUN_828479f0(res) == 0` and the archive's status nibble
+    /// of that block, `FUN_828483d8`, is not 3). The loader takes a block as loaded while any of its
+    /// scripts holds a reference (INFERRED: the new-game capture holds none of the four HUD layouts of
+    /// `guilayouts_P000_Q3`, which `MrxGuiManager._SetupMasterLayouts` releases, and holds
+    /// `wiftutorialboat` of `scripts_vz_P000_Q3` at state 3); then every script of the block is
+    /// destroyed ([`Self::destroy_block`]). Only class-3 references are counted: no script takes another
+    /// class.
+    fn release(&self, lua: &Lua, hash: u32) -> LuaResult<()> {
+        let left = {
+            let mut refs = self.refs.borrow_mut();
+            let n = refs.get_mut(&hash).filter(|n| **n > 0).ok_or_else(|| {
+                rt_err(format!("release of the script 0x{hash:08X}, which holds no reference"))
+            })?;
+            *n -= 1;
+            *n
+        };
+        if left > 0 {
+            return Ok(());
+        }
+        let block = self.blocks.borrow().block_of(hash).ok_or_else(|| {
+            rt_err(format!(
+                "the script 0x{hash:08X} was released to no reference, and the module source names no block \
+                 for it: whether it is destroyed cannot be decided"
+            ))
+        })?;
+        self.deinit(hash)?;
+        let members = self.blocks.borrow().members(block).to_vec();
+        if members.iter().all(|&m| self.refs(m) == 0) {
+            self.destroy_block(lua, block)?;
+        }
+        Ok(())
+    }
+
+    /// `0x649CC0`: `Deinit(env)` through `0x5A0DB0` (read through the env's `__index`, called when a
+    /// function), then flag `0x40` and state 5 → 3 (`0x649D20`), off the queue. Only a ready module is
+    /// handled: a release to no reference of one still loading is an error naming it (that path is
+    /// not read).
+    fn deinit(&self, hash: u32) -> LuaResult<()> {
+        let state = self.queue.state(hash);
+        if state != 5 {
+            let name = self.resources.borrow().get(&hash).map_or_else(|| format!("0x{hash:08X}"), |r| r.name.clone());
+            return Err(rt_err(format!("{name} was released to no reference at state {state}; only a ready module's release is read")));
+        }
+        let env = self.env(hash).expect("a ready script has its env");
+        if let Ok(deinit) = env.get::<mercs2_luac::rt::Function>("Deinit") {
+            crate::attribution::call_attributed::<()>(&deinit, env.clone(), "Module.Deinit")?;
+        }
+        self.queue.release(hash);
+        self.released.borrow_mut().insert(hash);
+        Ok(())
+    }
+
+    /// Destroy every script of a block whose scripts hold no reference (`+0x2C(3)`, x360
+    /// `0x82846098`): its env leaves `_MODULES` (`0x5A35F0`), the loader forgets it, and each DEPS entry
+    /// releases one reference of the script it names (INFERRED: the one the parse added). A later read
+    /// parses it anew; its next load builds a fresh env and runs its body again.
+    fn destroy_block(&self, lua: &Lua, block: ScriptBlock) -> LuaResult<()> {
+        let parsed = self.parsed.borrow_mut().remove(&block).expect("a released script's block was parsed");
+        let members: Vec<u32> = parsed.iter().map(|(m, _)| *m).collect();
+        let mut children = Vec::new();
+        for (m, deps) in parsed {
+            if self.edges.borrow().get(&m).is_some_and(|e| e.iter().any(Option::is_some)) {
+                return Err(rt_err(format!("the script 0x{m:08X} is destroyed with dynamic_import children: their release is not read")));
+            }
+            self.edges.borrow_mut().remove(&m);
+            if let Some(r) = self.resources.borrow_mut().remove(&m) {
+                if r.env.is_some() {
+                    let modules: Table = lua.globals().get("_MODULES")?;
+                    modules.raw_set(r.name.as_str(), mercs2_luac::rt::Value::Nil)?;
+                }
+            }
+            self.queue.forget(m);
+            self.refs.borrow_mut().remove(&m);
+            self.released.borrow_mut().remove(&m);
+            children.extend(deps.into_iter().filter(|d| !members.contains(d)));
+        }
+        for c in children {
+            self.release(lua, c)?;
+        }
+        Ok(())
     }
 
     /// Read `hash` and every resource its DEPS reach. A DEPS entry no source holds is an error: retail
@@ -1795,6 +2006,62 @@ impl Loader {
     fn pump(&self, lua: &Lua) -> LuaResult<()> {
         self.queue.walk(&|h| self.deps(h), &mut |stage, h| self.run_stage(lua, stage, h))?;
         self.dispatch_dynamic(lua)
+    }
+
+    /// The resource named by an importer env's `[1]` (`rawgeti(env, 1)`), `None` when `env` is no
+    /// table or has no `[1]`.
+    fn importer_of(env: &Value) -> LuaResult<Option<u32>> {
+        let Value::Table(t) = env else { return Ok(None) };
+        Ok(match t.raw_get::<Value>(1)? {
+            Value::String(s) => Some(pandemic_hash_m2(&s.to_string_lossy())),
+            Value::Nil => None,
+            other => return Err(rt_err(format!("an importer env whose [1] is {other:?}, not a module name"))),
+        })
+    }
+
+    /// `0x59C820`: the importer's edge to `target`. An edge it has counts up and adds a reference
+    /// (`0x59C4E0`, `+1`); a new one takes the first empty slot (the array grows by two when none is
+    /// empty) at count 1, and adds a reference — through the AddRef when the target is released, which
+    /// queues it again.
+    fn add_edge(&self, importer: u32, target: u32) -> LuaResult<()> {
+        let existing = {
+            let mut edges = self.edges.borrow_mut();
+            let slots = edges.entry(importer).or_default();
+            if let Some((_, n)) = slots.iter_mut().flatten().find(|(t, _)| *t == target) {
+                *n = n.checked_add(1).ok_or_else(|| rt_err(format!("dynamic_import edge 0x{importer:08X} → 0x{target:08X} past 255")))?;
+                true
+            } else {
+                let at = match slots.iter().position(Option::is_none) {
+                    Some(i) => i,
+                    None => {
+                        slots.extend([None, None]);
+                        slots.len() - 2
+                    }
+                };
+                slots[at] = Some((target, 1));
+                false
+            }
+        };
+        self.add_ref(target, !existing)
+    }
+
+    /// `_SYS._DYNAMIC_REMOVE`'s release (x360 `0x82306198`): the importer's edge to `target` counts
+    /// down, its slot emptied at 0 (where retail also clears every key of the importer env that names
+    /// the target, `0x8230BBF8`; this host binds modules as globals, so nothing is cleared), then one
+    /// reference of the target is released ([`Self::release`]). No edge: nothing.
+    fn remove_edge(&self, lua: &Lua, importer: u32, target: u32) -> LuaResult<()> {
+        {
+            let mut edges = self.edges.borrow_mut();
+            let Some(slot) = edges.get_mut(&importer).and_then(|s| s.iter_mut().find(|e| e.is_some_and(|(t, _)| t == target))) else {
+                return Ok(());
+            };
+            let (_, n) = slot.as_mut().expect("found above");
+            *n -= 1;
+            if *n == 0 {
+                *slot = None;
+            }
+        }
+        self.release(lua, target)
     }
 
     /// `_SYS._DYNAMIC_IMPORT`: queue `name` in the first free slot; false when all 128 are taken.
@@ -1945,29 +2212,50 @@ impl ScriptHost {
         // the script update's dispatcher ([`ScriptHost::pump_scripts`]). `MrxTask.Activate` drives the
         // whole task-instantiation chain through it (`dynamic_import(tConfig.sModuleName,
         // self._ModuleLoaded, {self})` → `_ModuleLoaded(self, mModule)`), so the arg-then-module order is
-        // load-bearing. The importer env is not used: the dispatcher binds into the globals.
+        // load-bearing. The importer is the resource the env's `[1]` names (`0x5AE580` → `0x59C820`,
+        // which keeps its edge to the module and adds the module's reference); an env without one is
+        // an error (retail dereferences NULL, v1.1 AV `0x59C81A`). The dispatcher binds into the
+        // globals.
         let dimp = loader.clone();
         sys.set(
             "_DYNAMIC_IMPORT",
-            lua.create_function(move |_, (_env, name, cb, args): (Value, String, Option<mercs2_luac::rt::Function>, Option<Table>)| {
+            lua.create_function(move |_, (env, name, cb, args): (Value, String, Option<mercs2_luac::rt::Function>, Option<Table>)| {
+                let importer = Loader::importer_of(&env)?
+                    .ok_or_else(|| rt_err(format!("dynamic_import(\"{name}\") from an env that names no module ([1] is nil)")))?;
+                if !dimp.exists(importer)? {
+                    return Err(rt_err(format!("dynamic_import(\"{name}\") from the module 0x{importer:08X}, which no archive holds")));
+                }
+                let target = pandemic_hash_m2(&name);
+                dimp.exists(target)?;
+                dimp.add_edge(importer, target)?;
                 Ok(dimp.request_dynamic(name, cb, args))
             })?,
         )?;
 
-        // `_SYS._DYNAMIC_REMOVE(env, nameOrModule)` (`0x5AEA50`): a name string or number, or a module
-        // table (its `[1]`). `MrxTask.Cleanup` passes the name *string*,
-        // `MrxGuiCinematic.SubtitleImportCallback` (resident/mrxguicinematic.lua:153) the module *table*.
-        // The release it makes (the importer's edge, then Deinit at a count of 0) is not modelled: the
-        // module stays loaded and bound.
+        // `_SYS._DYNAMIC_REMOVE(env, nameOrModule)` (`0x5AEA50`, read in the x360 twin `0x82316830`):
+        // a name string or number, or a module table (its `[1]`). `MrxTask.Cleanup` passes the name
+        // *string*, `MrxGuiCinematic.SubtitleImportCallback` (resident/mrxguicinematic.lua:153) the
+        // module *table*. The importer is the resource the env's `[1]` names; an env that names none,
+        // or a name no resource has, removes nothing ([`Loader::remove_edge`]).
+        let drem = loader.clone();
         sys.set(
             "_DYNAMIC_REMOVE",
-            lua.create_function(move |_, (_env, target): (Value, Value)| match target {
-                Value::String(_) | Value::Number(_) => Ok(()),
-                Value::Table(t) => match t.raw_get::<Value>(1)? {
-                    Value::String(_) => Ok(()),
-                    other => Err(rt_err(format!("dynamic_remove of a table whose [1] is {other:?}, not a module name"))),
-                },
-                other => Err(rt_err(format!("dynamic_remove of {other:?}: neither a module name nor a module"))),
+            lua.create_function(move |lua, (env, target): (Value, Value)| {
+                let name = match target {
+                    Value::String(s) => s.to_string_lossy(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Table(t) => match t.raw_get::<Value>(1)? {
+                        Value::String(s) => s.to_string_lossy(),
+                        other => return Err(rt_err(format!("dynamic_remove of a table whose [1] is {other:?}, not a module name"))),
+                    },
+                    other => return Err(rt_err(format!("dynamic_remove of {other:?}: neither a module name nor a module"))),
+                };
+                let Some(importer) = Loader::importer_of(&env)? else { return Ok(()) };
+                let target = pandemic_hash_m2(&name);
+                if !drem.resources.borrow().contains_key(&importer) || !drem.refs.borrow().contains_key(&target) {
+                    return Ok(());
+                }
+                drem.remove_edge(lua, importer, target)
             })?,
         )?;
         lua.globals().set("_SYS", sys)?;
@@ -2035,6 +2323,40 @@ impl ScriptHost {
     /// script or a requested one: the next [`Self::pump_scripts`] runs them.
     pub fn queue_script(&self, name: &str) -> LuaResult<()> {
         self.loader.queue(pandemic_hash_m2(name))
+    }
+
+    /// Give the loader the block of every script ([`ScriptBlocks`]), before it reads any.
+    pub fn set_script_blocks(&self, blocks: ScriptBlocks) -> LuaResult<()> {
+        if !self.loader.resources.borrow().is_empty() {
+            return Err(rt_err("the script blocks are set before the loader reads a script"));
+        }
+        *self.loader.blocks.borrow_mut() = blocks;
+        Ok(())
+    }
+
+    /// The engine's request for the script `name` (`0x873F20(key, 3)`: find or create, AddRef): one
+    /// reference more, queuing it again when it was released. A name no source holds is an error.
+    pub fn add_script_ref(&self, name: &str) -> LuaResult<()> {
+        let hash = pandemic_hash_m2(name);
+        if !self.loader.exists(hash)? {
+            return Err(rt_err(format!("{name}: no script resource in any mounted archive")));
+        }
+        self.loader.add_ref(hash, true)
+    }
+
+    /// The class-3 reference count of the script `name` (`+0x12`).
+    pub fn script_refs(&self, name: &str) -> u32 {
+        self.loader.refs(pandemic_hash_m2(name))
+    }
+
+    /// Whether the loader holds the script `name`: read and not destroyed.
+    pub fn script_held(&self, name: &str) -> bool {
+        self.loader.resources.borrow().contains_key(&pandemic_hash_m2(name))
+    }
+
+    /// Whether the script `name` was released to no reference and its `Deinit` ran (flag `0x40`).
+    pub fn script_released(&self, name: &str) -> bool {
+        self.loader.released.borrow().contains(&pandemic_hash_m2(name))
     }
 
     /// The loader state of the script `name`: 1 parsed (or never read), 2 env built, 3 body ran,
@@ -2516,8 +2838,9 @@ mod tests {
         // `STATE_WAITFORGAME`. Real/stub totals were never the signal here; whether a callback can fire
         // is. ~205 verbs still route to `script_cmds` with no drain — that remains open.
         // 1060 → 1059: `Atmosphere.SetSky` is a stub, the shared `return 0` no-op in every retail build.
-        // 1059 → 1063: `_SYS._IMPORT`, `_INHERIT`, `_DYNAMIC_IMPORT` and `_MODULEINDEX` are the loader's.
-        const EXPECTED_REAL: usize = 1063;
+        // 1059 → 1064: `_SYS._IMPORT`, `_INHERIT`, `_DYNAMIC_IMPORT`, `_DYNAMIC_REMOVE` and
+        // `_MODULEINDEX` are the loader's.
+        const EXPECTED_REAL: usize = 1064;
         // 28 → 32 on 2026-07-26 with the `Movie` namespace. Note these four are the one place in this
         // crate where `stub` does NOT mean "retail also does nothing": `Movie.{Start,Stop,Pause,Resume}`
         // have real retail bodies (`0x005C6510`/`0x005C6480`/`0x005C64B0`/`0x005C64E0`, none of them the
@@ -2526,8 +2849,8 @@ mod tests {
         // 32 → 34 with `Disguise.Init` and `FactionZone.Init`: retail bodies (`0x005E0B50`,
         // `0x005E0C80`) that take a callback no system here calls yet. Debt, as the `Movie` four are.
         // 34 → 35 with `Atmosphere.SetSky`, which retail also does nothing for.
-        // 35 → 31: four `_SYS` hooks are real; `_DYNAMIC_REMOVE` stays debt (no release modelled).
-        const EXPECTED_STUB: usize = 31;
+        // 35 → 30: five `_SYS` hooks are real.
+        const EXPECTED_STUB: usize = 30;
 
         let host = Rc::new(RefCell::new(RecordingHost::default()));
         let h = ScriptHost::bare().unwrap();
@@ -2732,9 +3055,92 @@ mod tests {
         assert!(e.contains("is in no mounted archive"), "{e}");
     }
 
-    /// A host whose source holds `Late` (a module that sets `nLoaded`) and nothing else.
+    /// The module a test's `dynamic_import`s come from: `_SYS._DYNAMIC_IMPORT` takes its importer
+    /// from the calling function's env (`[1]`), so a request is made from a module function, as the
+    /// shipped scripts make it (not a tail call: `_SYS._GETFENV(2)` raises for one).
+    const ASKER: (&str, &str) = ("Asker", "function Ask(s, f, t) local b = dynamic_import(s, f, t) return b end");
+
+    /// A host whose source holds `Late` (a module that sets `nLoaded`) and [`ASKER`], loaded.
     fn late_host() -> ScriptHost {
-        ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1")])).unwrap()
+        let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ASKER])).unwrap();
+        h.load_module("Asker").unwrap();
+        h
+    }
+
+    /// `dynamic_remove` releases the reference its `dynamic_import` added (x360 `0x82306198`). At no
+    /// reference left the module's `Deinit` runs and it sits at state 3 (`0x649CC0`); a later
+    /// `dynamic_import` queues it again and only its `Init` runs, in the env that kept its globals.
+    /// When no script of its block holds a reference, the block's scripts are destroyed: the env leaves
+    /// `_MODULES`, each DEPS child is released, and the next load runs the body in a fresh env.
+    #[test]
+    fn dynamic_remove_deinits_at_no_reference_and_destroys_an_unheld_block() {
+        let scripts = [
+            ("Asker", "function Ask(s, f) local b = dynamic_import(s, f) return b end\nfunction Remove(s) dynamic_remove(s) end"),
+            ("Holder", ""),
+            ("Solo", "_G.nSoloBodies = (_G.nSoloBodies or 0) + 1\nfunction Init() nInit = (nInit or 0) + 1 end\nfunction Deinit() nDeinit = (nDeinit or 0) + 1 end"),
+            ("Child", "function Init() nInit = (nInit or 0) + 1 end\nfunction Deinit() nDeinit = (nDeinit or 0) + 1 end"),
+            ("Layout", "import('Child')\n_G.nLayoutBodies = (_G.nLayoutBodies or 0) + 1\nfunction Deinit() _G.nLayoutDeinits = (_G.nLayoutDeinits or 0) + 1 end"),
+        ];
+        let h = ScriptHost::with_module_source(bytecode_source(&scripts)).unwrap();
+        let held = (0, 1);
+        let demand = (0, 2);
+        let block_of = |n: &str| if n == "Layout" { demand } else { held };
+        let rows: Vec<(u32, ScriptBlock, Vec<u32>)> =
+            scripts.iter().map(|(n, src)| (pandemic_hash_m2(n), block_of(n), ScriptResource::from_source(n, src).unwrap().deps)).collect();
+        let deps = rows.clone();
+        h.set_script_blocks(ScriptBlocks::new(
+            rows.iter().map(|(h, b, _)| (*h, *b)),
+            Box::new(move |block| Ok(deps.iter().filter(|(_, b, _)| *b == block).map(|(h, _, d)| (*h, d.clone())).collect())),
+        ))
+        .unwrap();
+        h.add_script_ref("Holder").unwrap();
+        h.load_module("Asker").unwrap();
+        let pump = || {
+            h.pump_scripts().unwrap();
+            h.pump_scripts().unwrap();
+        };
+
+        h.exec("Asker.Ask('Solo')", "@t").unwrap();
+        pump();
+        let solo = h.eval::<Table>("return _MODULES.solo").unwrap();
+        assert_eq!((h.script_state("Solo"), h.script_refs("Solo")), (5, 1));
+        h.exec("Asker.Remove('Nowhere') Asker.Remove('Holder')", "@t").unwrap();
+        assert_eq!(h.script_refs("Holder"), 1, "a remove with no edge releases nothing");
+        h.exec("Asker.Remove('Solo')", "@t").unwrap();
+        assert_eq!((h.script_state("Solo"), h.script_refs("Solo"), h.script_released("Solo")), (3, 0, true));
+        assert_eq!(solo.get::<i64>("nDeinit").unwrap(), 1);
+        assert!(h.script_held("Solo"), "its block is held: not destroyed");
+        h.exec("Asker.Ask('Solo')", "@t").unwrap();
+        pump();
+        assert_eq!(h.script_state("Solo"), 5);
+        let again = h.eval::<Table>("return _MODULES.solo").unwrap();
+        assert_eq!(again, solo, "the env survived the Deinit");
+        assert_eq!((solo.get::<i64>("nInit").unwrap(), h.eval::<i64>("return nSoloBodies").unwrap()), (2, 1), "Init again, the body once");
+
+        h.exec("Asker.Ask('Layout')", "@t").unwrap();
+        pump();
+        let layout = h.eval::<Table>("return _MODULES.layout").unwrap();
+        assert_eq!((h.script_state("Layout"), h.script_state("Child"), h.script_refs("Child")), (5, 5, 1));
+        h.exec("Asker.Remove('Layout')", "@t").unwrap();
+        assert_eq!(h.eval::<i64>("return nLayoutDeinits").unwrap(), 1);
+        assert!(!h.script_held("Layout") && h.eval::<bool>("return _MODULES.layout == nil").unwrap(), "the layout's block holds no reference: destroyed");
+        assert_eq!((h.script_state("Child"), h.script_refs("Child"), h.script_released("Child")), (3, 0, true), "its DEPS child released");
+        h.exec("Asker.Ask('Layout')", "@t").unwrap();
+        pump();
+        let fresh = h.eval::<Table>("return _MODULES.layout").unwrap();
+        assert!(fresh != layout, "a fresh env");
+        assert_eq!(h.eval::<i64>("return nLayoutBodies").unwrap(), 2, "the body ran again");
+        let child = h.eval::<Table>("return _MODULES.child").unwrap();
+        assert_eq!((h.script_state("Child"), child.get::<i64>("nInit").unwrap()), (5, 2), "the child's Init ran again under its parent's step");
+    }
+
+    /// A `dynamic_import` from an env that names no module is an error (retail dereferences the
+    /// NULL importer, v1.1 AV `0x59C81A`).
+    #[test]
+    fn a_dynamic_import_from_no_module_is_an_error() {
+        let h = late_host();
+        let e = h.exec("dynamic_import('Late')", "@t").unwrap_err().to_string();
+        assert!(e.contains("names no module"), "{e}");
     }
 
     /// `_SYS._DYNAMIC_IMPORT` (`0x005AE580`) only takes a slot: it answers `true` and runs neither the
@@ -2745,7 +3151,7 @@ mod tests {
     fn dynamic_import_answers_once_a_walk_has_run_the_module() {
         let h = late_host();
         h.exec(
-            "tGot = nil\nbQueued = dynamic_import('Late', function(a, b, m) tGot = {a, b, m.nLoaded} end, {'x', 'y'})",
+            "tGot = nil\nbQueued = Asker.Ask('Late', function(a, b, m) tGot = {a, b, m.nLoaded} end, {'x', 'y'})",
             "@t",
         )
         .unwrap();
@@ -2764,7 +3170,7 @@ mod tests {
     #[test]
     fn the_129th_pending_dynamic_import_is_refused() {
         let h = late_host();
-        h.exec("tAnswers = {}\nfor i = 1, 129 do tAnswers[i] = dynamic_import('Late') end", "@t").unwrap();
+        h.exec("tAnswers = {}\nfor i = 1, 129 do tAnswers[i] = Asker.Ask('Late') end", "@t").unwrap();
         assert!(h.eval::<bool>("return tAnswers[128]").unwrap());
         assert!(!h.eval::<bool>("return tAnswers[129]").unwrap(), "no slot left");
         assert_eq!(h.dynamic_imports_pending(), DYNAMIC_IMPORT_SLOTS);
@@ -2778,7 +3184,7 @@ mod tests {
     #[test]
     fn a_dynamic_import_that_cannot_load_calls_back_with_nil() {
         let h = late_host();
-        h.exec("bCalled = false\ndynamic_import('Nowhere', function(m) bCalled = true; mGot = m end)", "@t").unwrap();
+        h.exec("bCalled = false\nAsker.Ask('Nowhere', function(m) bCalled = true; mGot = m end)", "@t").unwrap();
         h.pump_scripts().unwrap();
         assert!(h.eval::<bool>("return bCalled and mGot == nil").unwrap());
     }
@@ -2788,9 +3194,10 @@ mod tests {
     /// `Other`, resident and not ready, is queued by it, run by the next walk and answered then.
     #[test]
     fn a_request_made_by_a_callback_is_seen_by_the_same_loop_in_a_later_slot() {
-        let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ("Other", "nOther = 2")])).unwrap();
+        let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ("Other", "nOther = 2"), ASKER])).unwrap();
+        h.load_module("Asker").unwrap();
         h.exec(
-            "nSeen = 0\ndynamic_import('Late', function() dynamic_import('Other', function() nSeen = nSeen + 1 end); dynamic_import('Late', function() nSeen = nSeen + 10 end) end)",
+            "nSeen = 0\nAsker.Ask('Late', function() Asker.Ask('Other', function() nSeen = nSeen + 1 end); Asker.Ask('Late', function() nSeen = nSeen + 10 end) end)",
             "@t",
         )
         .unwrap();
