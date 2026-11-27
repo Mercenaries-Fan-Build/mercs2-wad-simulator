@@ -28,10 +28,10 @@
 //! whose rows do, and ties sent to the lower axis instead of the higher fail them.
 
 use super::broadphase::{ctor_ray_bias, Broadphase, Endpoint};
-use super::narrowphase::GroupFilter;
-use super::raycast::{CastRay, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
+use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, CastRay, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
 use super::raycast_gate_n11::Reader;
-use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape};
+use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
 use mercs2_formats::mopp::MoppInfo;
 
@@ -433,6 +433,164 @@ fn the_shape_cast_rays_fail_each_negative_control() {
         assert!(r.0.is_empty());
         println!("[n12-shape] negative {name}: {n} rows");
     }
+}
+
+// ---- G7: the followed-object cast 0x4B9ED0 → 0x41C960 (flag 1) and the body box cast 0x41CCF0 ----
+//
+// `object_cast.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_object_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_object_cast.py)
+// (seed 1401 on `20261021_chris-jacobs-mid-mission`): synthetic objects of one to three bodies, each body a
+// random rigid transform and a list or convex shape, written into the emulator's memory and cast at by the
+// exe's bytes, the capture's group filter and its SecuROM slots included. Each object of two or more bodies
+// also gets segments through two of its bodies in both directions, so that the first body in list order is
+// the farther one along the segment on some rows (a walk from the last body, or the closest hit, fails
+// them). The two D3DX imports are the
+// transcription `hkp::body` holds (their DLL is outside the image) and the hit's surface lookup `0x40E240`
+// is recorded only (the camera reads neither surface word).
+
+struct G7 {
+    table: GroupFilter,
+    roots: Vec<RootShape>,
+    bodies: Vec<([f32; 16], usize)>,
+    objects: Vec<Vec<usize>>,
+    rows: Vec<G7Row>,
+}
+
+struct G7Row {
+    object_ray: bool,
+    index: usize,
+    from: [f32; 3],
+    to: [f32; 3],
+    /// An object row: AL, the hit link's index, normal, point and fraction bits. A body row: xmm0.
+    want: (bool, u32, [u32; 3], [u32; 3], u32),
+}
+
+fn g7_table() -> G7 {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/object_cast.bin"));
+    let n = r.header(b"N12O");
+    let table = GroupFilter { layer_table: r.u32s() };
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let mut shapes: Vec<Shape7> = Vec::new();
+    for _ in 0..r.u32() {
+        let s = match r.u8() {
+            1 => {
+                let (radius, he, c) = (r.f32(), v4(r.u32s()), v4(r.u32s()));
+                let plane_equations = (0..r.u32()).map(|_| v4(r.u32s())).collect();
+                Shape7::Convex(Convex::Vertices(ConvexVerticesShape { radius, aabb_half_extents: he, aabb_center: c, rotated_vertices: Vec::new(), num_vertices: 0, plane_equations }))
+            }
+            2 => Shape7::Convex(Convex::Box(BoxShape { radius: r.f32(), half_extents: v4(r.u32s()) })),
+            3 => Shape7::Convex(Convex::Capsule(CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) })),
+            4 => {
+                let child = shapes[r.u32() as usize].convex();
+                Shape7::Convex(Convex::Translate(Box::new(ConvexTranslateShape::new(child, v4(r.u32s())))))
+            }
+            5 => {
+                let child = shapes[r.u32() as usize].convex();
+                let m: [u32; 16] = r.u32s();
+                Shape7::Convex(Convex::Transform(Box::new(ConvexTransformShape::new(child, m.map(f32::from_bits)))))
+            }
+            6 => {
+                let children = (0..r.u32())
+                    .map(|_| {
+                        let (i, info) = (r.u32() as usize, r.u32());
+                        ListChild { shape: ChildShape::Convex(shapes[i].convex()), collision_filter_info: info }
+                    })
+                    .collect();
+                Shape7::List(ListShape { children, enabled_children: r.u32s() })
+            }
+            k => panic!("shape kind {k}"),
+        };
+        shapes.push(s);
+    }
+    let roots = shapes.into_iter().map(|s| match s {
+        Shape7::Convex(c) => RootShape::Convex(c),
+        Shape7::List(l) => RootShape::List(l),
+    });
+    let roots: Vec<RootShape> = roots.collect();
+    let bodies = (0..r.u32()).map(|_| (r.u32s::<16>().map(f32::from_bits), r.u32() as usize)).collect();
+    let objects = (0..r.u32())
+        .map(|_| {
+            let _array_form = r.u8();
+            (0..r.u32()).map(|_| r.u32() as usize).collect()
+        })
+        .collect();
+    let rows = (0..n)
+        .map(|_| {
+            let (kind, index) = (r.u8(), r.u32() as usize);
+            let (from, to) = (r.u32s::<3>().map(f32::from_bits), r.u32s::<3>().map(f32::from_bits));
+            let want = if kind == 0 { (r.u8() != 0, r.u32(), r.u32s(), r.u32s(), r.u32()) } else { (false, 0, [0; 3], [0; 3], r.u32()) };
+            G7Row { object_ray: kind == 0, index, from, to, want }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in object_cast.bin", r.0.len());
+    G7 { table, roots, bodies, objects, rows }
+}
+
+enum Shape7 {
+    Convex(Convex),
+    List(ListShape),
+}
+
+impl Shape7 {
+    fn convex(&self) -> Convex {
+        match self {
+            Shape7::Convex(c) => c.clone(),
+            Shape7::List(_) => panic!("a list where a convex shape is required"),
+        }
+    }
+}
+
+/// G7: the followed-object cast's answer (AL, which body, normal, point, fraction) and the body box cast's
+/// fraction equal the exe's on every row.
+#[test]
+fn the_object_and_body_casts_equal_the_executable() {
+    let t = g7_table();
+    let filter = object_cast_filter(&t.table);
+    let mut bad = Vec::new();
+    let (mut object_hits, mut body_hits, mut first_not_closest) = (0, 0, 0);
+    for (i, row) in t.rows.iter().enumerate() {
+        let got = if row.object_ray {
+            let bodies = t.objects[row.index].iter().map(|&b| (&t.roots[t.bodies[b].1], t.bodies[b].0));
+            let answer = match object_ray(bodies, &filter, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}")) {
+                Some((k, h)) => (true, k as u32, h.normal.map(f32::to_bits), h.point.map(f32::to_bits), h.fraction.to_bits()),
+                None => (false, u32::MAX, [0; 3], [0; 3], 0),
+            };
+            object_hits += usize::from(answer.0);
+            if answer.0 {
+                // Each body cast alone: a later body in the list that hits nearer than the answer.
+                let closer = t.objects[row.index].iter().skip(answer.1 as usize + 1).any(|&b| {
+                    let one = std::iter::once((&t.roots[t.bodies[b].1], t.bodies[b].0));
+                    let alone = object_ray(one, &filter, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}"));
+                    matches!(alone, Some((_, h)) if h.fraction < f32::from_bits(answer.4))
+                });
+                first_not_closest += usize::from(closer);
+            }
+            answer
+        } else {
+            let (m, s) = &t.bodies[t.objects[row.index][0]];
+            let f = body_box_cast(&t.roots[*s], m, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}"));
+            body_hits += usize::from(f < 1.0);
+            (false, 0, [0; 3], [0; 3], f.to_bits())
+        };
+        if got != row.want {
+            bad.push(format!("row {i} ({}): port {got:08X?} exe {:08X?}", if row.object_ray { "object" } else { "body" }, row.want));
+        }
+    }
+    println!("[n12-object] {} rows, {object_hits} object hits ({first_not_closest} where a later body hits nearer), {body_hits} body hits, {} differ", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(object_hits > 100 && body_hits > 50, "{object_hits} object hits, {body_hits} body hits");
+    assert!(first_not_closest > 0, "no object row tells the first body in list order from the closest");
+}
+
+/// The followed-object cast's rewrite of the world's group filter leaves the opening level's captured
+/// table, and the mid-mission capture's, as they are, so a world built on either filters as the exe's
+/// does after any number of casts.
+#[test]
+fn the_captured_layer_tables_are_the_object_casts_fixed_point() {
+    let opening = GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE };
+    assert_eq!(object_cast_filter(&opening), opening);
+    let mm = g7_table().table;
+    assert_eq!(object_cast_filter(&mm), mm);
 }
 
 /// A ray at a hull without plane equations is an error naming the function (main's rule), not a miss.
