@@ -18,7 +18,9 @@ use mercs2_formats::anim::QsTransform;
 /// animgroup differ, exactly as the retail engine does it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HumanAnimationSet {
-    /// `pandemic_hash_m2(merc)` — the AnimationLookup `CharacterName` key.
+    /// The template's `HumanAnimationSet` `Gender` — the AnimationLookup `Gender` key; 0 = unset.
+    pub gender: u32,
+    /// `pandemic_hash_m2(merc)` — the AnimationLookup `CharacterName` key; 0 = unset.
     pub character: u32,
     /// Current gameplay state (Stance/Action/AimState/ActionDirection/…) driving selection.
     pub state: StateKey,
@@ -34,6 +36,7 @@ pub struct HumanAnimationSet {
 impl Default for HumanAnimationSet {
     fn default() -> Self {
         HumanAnimationSet {
+            gender: 0,
             character: 0,
             state: StateKey::idle(),
             crossfade: ANIM_BLEND_SEC,
@@ -44,8 +47,8 @@ impl Default for HumanAnimationSet {
 }
 
 impl HumanAnimationSet {
-    pub fn new(character: u32) -> Self {
-        HumanAnimationSet { character, ..Self::default() }
+    pub fn new(gender: u32, character: u32) -> Self {
+        HumanAnimationSet { gender, character, ..Self::default() }
     }
 }
 
@@ -350,7 +353,7 @@ mod tests {
         let mut world = World::new();
         let e = world.spawn((
             ModelRef { model: 0x1234 },
-            HumanAnimationSet::new(0xD64B_B122),
+            HumanAnimationSet::new(0, 0xD64B_B122),
             AnimController::playing(0xAAAA),
         ));
         let assets = MockAssets::one_bone();
