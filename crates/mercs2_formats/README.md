@@ -124,17 +124,21 @@ cargo run -p mercs2_probe -- shaderforge store-id PgSkyFP --low    # 0xa759fdb9,
 | `hash` | Pandemic FNV-1a hashing: `pandemic_hash` (Mercs 1) and `pandemic_hash_m2` (Mercs 2). |
 | `crc32` | Mercs 2 `CSUM`: CRC-32, init 0, no final XOR. |
 | `schema` | ECS `COMP` reflection: `schm` field-type codes, component schemas, `parse_comp_groups`. |
+| `physics_components` | The physics components a streamed entity's owner is built from, read by field name from the worldentity templates and from the placed entities of a block: `_PropPhysics` (`Mass`, `HasRealPhysics`, the two fake-mass ratios), `Buoyancy` (`Buoyancy`, `Drag`, `LeakBeginTime`, `LeakRate`, `TitanicEffect`), `PhysicsPropertyGravityScaler` (`Scale`), `PhysicsDefaultActivator` (`DefaultActivate`), and `OWNER_COMPONENTS`, the component classes whose presence gives an entity its owner class. `placement::component_keys_of` finds several classes' keys in one walk of a block. Retail use in `mercs2_engine`'s `havok` census. |
+| `human_physics` | A character template's `_HumanPhysics` record (33 fields by schema name: capsule, gait speeds, jump, gravity, `MaxRotationSpeed`, `JumpGraceSeconds`, …), which `HumanPhysics::Activate` (`FUN_004255C0`) builds the physics actor from, and the hero's `ControllerPlayer` record (`TimeForAimState`). Retail gate in `mercs2_engine`'s `tests/human_physics_retail.rs`. |
 | `safe_slice` | Bounds-checked byte buffer that models engine pointer dereferences. |
 | `texture` | `MTRL` material parse, per-group/per-`PRMT` material binding, texture container → raw DXT/BC (incl. hi-res mip assembly). |
 | `texsize` | DXT mip-chain surface sizing — the single source of truth shared by converter and validator. |
 | `skeleton` | `HIER` bone hierarchy → per-bone world rest transforms. |
-| `havok` | Little-endian Havok 5.5 packfile reader (the `PHY2` collision path). |
+| `havok` | Little-endian Havok 5.5 packfile reader (the `PHY2` collision path). `WpMeshShape16` decodes per subpart (own frame, triangle extrusion length) over one quantized pool, with the exe's shape-key ↔ triangle mapping and `getChildShape` triangle. Retail gate in `tests/collision_cell_retail.rs`. |
+| `mopp` | `hkpMoppCode` bytecode: FindAll decoder, encoder, and `query_aabb`, the pc-v10 exe's AABB query (same keys, same order); `instruction`, the operand decoder that query VM and the ray VM (`mercs2_physics::hkp::raycast`) both read the code through. Retail gate in `tests/collision_cell_retail.rs`. |
+| `phy2_wrapper` | The `PHY2` records past the packfile that pc-v10's body construction reads: the 48-byte header, the node tree (HIER index, local transform, parent/child/sibling), the mass records (inertia, centre of mass, mass, friction, damping, initial velocities, flags), the shape records (pass and layer flags, kind, `WpArray` index); the packfile's `WpArray` and one `hkpMoppBvTreeShape` with its code and mesh. Layout in `docs/format_reference.md` §15.3; census of every `PHY2` in `vz.wad` in `tests/phy2_wrapper_retail.rs`. |
 | `anim` | Havok `hkaAnimation` clip decoder → sampleable per-bone local pose. |
 | `animgroup` | The `animation` WAD block (`0x18166555`): clips + track→bone mapping for GPU skinning. |
 | `anim_select` | The engine's data-driven clip picker (`animationtable` assets, `0x207359C7`). |
 | `retarget` | Foreign-rig retarget driver (uses the source glb's own `JOINTS_0`/`WEIGHTS_0`). |
 | `model_build` | Author a static UCFX model container from scratch (no donor). |
-| `model_cubeize` | Rewrite a real model container's geometry to a cube, in place. |
+| `model_cubeize` | Rewrite a real model container's geometry to a cube, in place; read a model's `PRMG` groups as indexed meshes (`read_model_meshes_segm`): the colour triangles are the group's `PRMT` list-A records, the shadow triangles its list-B records. |
 | `model_inject` | Inject external mesh geometry into a real model donor container. |
 | `orchestrator` | Destruction: the per-model state machine (`SWIT`/`NODE`/`STAT`/`CHDR`/`CEXE`). |
 | `placement` | `layers_static` world-placement loader (WAD block 29). |
