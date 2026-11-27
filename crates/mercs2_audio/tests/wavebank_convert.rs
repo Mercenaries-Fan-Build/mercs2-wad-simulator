@@ -63,7 +63,7 @@ fn a_dlc_streamed_bank_converts_with_its_long_name() {
     assert_eq!(file.bank_hash, 0xF53C_3969);
     let [record] = file.records.as_slice() else { panic!("one record") };
     assert_eq!(record.data, WaveData::Streamed { offset: 16, size: 36, word_1c: 0 });
-    assert_eq!(record.frames, 128);
+    assert_eq!(record.length, 128);
     assert_eq!(file.to_bytes().expect("re-encodes"), pc);
 }
 
@@ -132,7 +132,7 @@ fn retail_ps3_wavebank_block_4243_roundtrips_through_pc_parser() {
         assert_eq!(rec.channels, 1);
         assert_eq!(rec.format, mercs2_audio::wave::BYTES_PER_SAMPLE_PCM16);
         assert_eq!(rec.sample_rate, 44100);
-        assert_eq!(rec.frames, *xframes);
+        assert_eq!(rec.length, *xframes);
         let bytes = match &rec.data {
             mercs2_audio::wave::WaveData::Embedded(b) => b,
             mercs2_audio::wave::WaveData::Streamed { .. } => {
