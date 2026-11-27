@@ -264,15 +264,23 @@ impl AssetSource {
         self.schemas.as_ref().expect("set above").inflate(&c).map(Some)
     }
 
-    /// A script module's LuaQ chunk, by the module's name in any case: the script the highest-ranked
-    /// mounted archive holds under that name, so a patch archive's copy is the one that runs.
-    pub fn script_bytecode(&mut self, name: &str) -> Result<Vec<u8>, String> {
-        let hash = mercs2_formats::hash::pandemic_hash_m2(&name.to_ascii_lowercase());
-        let container = self
-            .resolve(mercs2_formats::types::TYPE_HASH_SCRIPT, hash)?
-            .ok_or_else(|| format!("no script {name} (0x{hash:08X}) in the mounted WADs"))?;
-        let layout = mercs2_formats::scripts_block::parse_container(&container).map_err(|e| format!("script {name}: {e}"))?;
-        Ok(container[layout.luaq_off..layout.csum_off].to_vec())
+    /// The script resource named by `hash` (`{hash, 0x42498680}`) as the loader reads it
+    /// (`0x59CF90`): its INFO name and inherit count, its DEPS and its LuaQ chunk, from the script the
+    /// highest-ranked mounted archive holds, so a patch archive's copy is the one that runs. `None`
+    /// when no mounted archive holds one.
+    pub fn script(&mut self, hash: u32) -> Result<Option<mercs2_script::ScriptResource>, String> {
+        let Some(container) = self.resolve(mercs2_formats::types::TYPE_HASH_SCRIPT, hash)? else {
+            return Ok(None);
+        };
+        let info = mercs2_formats::scripts_block::container_info(&container).map_err(|e| format!("script 0x{hash:08X}: INFO: {e}"))?;
+        let deps = mercs2_formats::scripts_block::container_deps(&container).map_err(|e| format!("script {}: DEPS: {e}", info.name))?;
+        let layout = mercs2_formats::scripts_block::parse_container(&container).map_err(|e| format!("script {}: {e}", info.name))?;
+        Ok(Some(mercs2_script::ScriptResource {
+            name: info.name,
+            deps,
+            inherits: info.tail_u8,
+            chunk: container[layout.luaq_off..layout.csum_off].to_vec(),
+        }))
     }
 
     /// Residency + registry counters (resident blocks, registered chunks, first-wins shadowed, evicted).
@@ -659,8 +667,8 @@ mod tests {
             let host = std::rc::Rc::new(std::cell::RefCell::new(GameScriptHost::new("vz")));
             let sh = level_script_host(host.clone(), AssetSource::discover(&path, &[]).expect("mount the stack"))
                 .unwrap_or_else(|e| panic!("{e}"));
-            sh.exec("import(\"MrxSoundBanks\")\nimport(\"MrxSoundBootstrap\")", "@sound_bootstrap")
-                .unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
+            sh.load_module("MrxSoundBootstrap").unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
+            sh.exec("import(\"MrxSoundBanks\")", "@sound_bootstrap").unwrap_or_else(|e| panic!("bind MrxSoundBanks: {e:?}"));
             let audio = host.borrow().audio();
             assert_eq!(audio.borrow().banks.pending().len(), 51, "LoadBanks submits 51 requests");
             pump_resident(&sh, &host, crate::script_host::BootFlow::ROUND_DT);
