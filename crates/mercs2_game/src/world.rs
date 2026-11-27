@@ -30,7 +30,7 @@ use crate::pmc::load_pmc_interior;
 //
 //   W7 relocation: the engine mechanism this file used to hand-roll now lives in its owning crate —
 //   `build_placement_markers` / `mesh_collision_tris` / `HeightMap::to_physics_heightmap` in
-//   `worldutil`, `load_watermap` / `load_resident_audio` in `asset`, the clip resolvers in
+//   `worldutil`, `load_watermap` in `asset`, the clip resolvers in
 //   `game_world`, `animate_assetstore` in `scene`, and `attach_to_bone` in `pose`. This file keeps
 //   Mercs2 boot policy + orchestration.
 // ---------------------------------------------------------------------------
@@ -183,11 +183,6 @@ struct SceneData {
     /// — the PMC hall god rays descending from the dome). Position/size/tint are data-driven from the
     /// placement + the effect's `TRFM`/`COLR` (see `mercs2_engine::game_world::glow_card_for_effect`).
     glow_cards: Vec<mercs2_engine::particles::GlowCard>,
-    /// Resident audio, read off the load thread: the always-resident banks' (`MrxSoundBootstrap.LoadBanks`)
-    /// `wavebank`, `soundbank` and `sounddb` bodies. Installed into the shared `AudioEngine` when the load
-    /// completes so scripted `Sound.*` cues resolve (sounddb → soundbank cue → group → wave) and play
-    /// real decoded waves. Empty for interior-only.
-    resident_audio: mercs2_engine::asset::ResidentAudio,
     /// Every model a `layers_static` spawner's list can spawn, built on the load thread with each
     /// Character unit's idle bound (`game_world::load_population_models`). Realized in `setup` (scene +
     /// AssetStore + runtime registration) so population-spawned units render and animate.
@@ -197,10 +192,10 @@ struct SceneData {
 /// The loader's real phases, in order — the SINGLE SOURCE OF TRUTH for the loading bar's total (no
 /// hand-synced magic number). `load_world_data` steps once per entry, so adding/removing a phase here
 /// (and its matching `progress.step`) keeps the bar honest automatically. These cover the WHOLE load,
-/// including the tail (watermap / resident audio / hero spawn) that used to run AFTER the bar hit 100%.
+/// including the tail (watermap / hero spawn) that used to run AFTER the bar hit 100%.
 const LOAD_PHASES: &[&str] = &[
     "terrain", "heightmap", "vertices", "player", "clips", "population units", "cells", "placements", "interior", "props",
-    "interior props", "lights + fx", "watermap", "resident audio", "hero spawn",
+    "interior props", "lights + fx", "watermap", "hero spawn",
     // The streaming-world build (`load_streaming_world_data`) steps these five itself — the K2
     // executor's block index + Layer-2 catalog, and the trees, produced on this same load thread.
     "stream blocks", "stream terrain", "stream index", "stream catalog", "stream foliage",
@@ -569,18 +564,6 @@ pub(crate) fn load_world_data(
     }
     progress.step("watermap");
 
-    // Resident audio: the always-loaded gameplay/UI/ambience banks' wavebanks, soundbanks and
-    // sounddbs. (Reads + decompresses 12 wavebanks + 11 soundbanks + 11 sounddbs — real, slow load
-    // work, now counted.)
-    let resident_audio = mercs2_engine::asset::load_resident_audio(assets.base_mut());
-    println!(
-        "[world] resident audio: {} wavebanks + {} soundbanks + {} sounddbs read from WAD",
-        resident_audio.wavebanks.len(),
-        resident_audio.soundbanks.len(),
-        resident_audio.sounddbs.len()
-    );
-    progress.step("resident audio");
-
     // HQ-interior hero spawn, derived the base-game way (actor position + hp_playerA_enter hardpoint) so
     // the hero lands ON the interior floor (where the collision is), not at an exterior marker.
     let interior_spawn = if spawn_interior {
@@ -613,7 +596,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, stream_cfg, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards, resident_audio, population_models };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards, population_models };
     Ok(WorldData { interior_spawn, streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -2070,7 +2053,7 @@ impl Mercs2Game {
     }
 
     /// Realize the scene data around where the scripts' boot left the hero: the static geometry, the
-    /// hero and its weapon, the population's models, the water and the resident audio. Answers the
+    /// hero and its weapon, the population's models and the water. Answers the
     /// effects, which start when play begins ([`Self::begin_play`]).
     fn realize(&mut self, ctx: &mut mercs2_engine::app::Ctx, mut data: SceneData, stream: Rc<RefCell<StreamingWorld>>, interior_only: bool) -> SceneFx {
         const IDENTITY: [[f32; 4]; 4] = GAME_IDENTITY;
@@ -2337,22 +2320,6 @@ impl Mercs2Game {
             self.runtime.water.set_watermap(wm.clone());
         }
 
-        // Resident audio: hold the banks resident and install the merged cue catalog.
-        if !data.resident_audio.is_empty() {
-            let mut a = self.audio.borrow_mut();
-            let stats = data
-                .resident_audio
-                .install(&mut a)
-                .unwrap_or_else(|e| panic!("[audio] {e}"));
-            let resolvable = a.sounddb.cues.iter().filter(|c| a.resolve_cue(c).is_ok()).count();
-            println!(
-                "[audio] resident: {} clips ({} audible), {} soundbank cues, {} cues in catalog ({resolvable} resolve to a wave)",
-                a.resident_wave_count(),
-                stats.audible_clips,
-                stats.soundbank_cues,
-                stats.catalog_cues
-            );
-        }
 
         // Translucent water surface (render-graph node).
         if let Some(wm) = &self.watermap {
