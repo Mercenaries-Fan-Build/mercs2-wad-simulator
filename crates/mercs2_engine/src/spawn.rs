@@ -94,7 +94,8 @@ pub const DEFAULT_ACTION: u32 = 0xB4DA_003B;
 /// - idx4 ModelName `0x6696A0`: the model (`ModelRef`), and RuntimeHealth with max = cur = the
 ///   template's `Health` word 0;
 /// - idx42 HumanAnimationSystem `0x6686C0` → `FUN_00667CB0`: the HumanStateMachine in
-///   `(Upright, Idle)` ([`DEFAULT_STANCE`], [`DEFAULT_ACTION`]) and the animation controller
+///   `(Upright, Idle)` ([`DEFAULT_STANCE`], [`DEFAULT_ACTION`]), the RTHuman record
+///   ([`mercs2_core::RtHuman::at_creation`] from the spawn rotation) and the animation controller
 ///   (`HumanAnimationSet` with the template's `{Gender, CharacterName}`, `AnimController`).
 ///
 /// Not built here: idx16 `_HumanPhysics` (the body, `ws-ground`'s actor), idx21 Ai / idx29 Stimulus
@@ -105,14 +106,20 @@ pub const DEFAULT_ACTION: u32 = 0xB4DA_003B;
 /// *attach* (`FUN_006A4060` writes the character GUID to `player+0x20` at `0x006A422E`), never here.
 pub fn spawn_character(world: &mut World, human: &HumanTemplate, model: u32, transform: Transform) -> Entity {
     use crate::anim::{AnimController, HumanAnimationSet};
-    use mercs2_core::{Health, Human, HumanState};
+    use mercs2_core::{Health, Human, HumanState, RtHuman};
 
+    // The Carryable lookup `FUN_00667CB0` makes (`0x667D83`, own-else-template) finds nothing for a
+    // human built here: no worldentity template carries the class (`mercs2_probe we-template --class
+    // Carryable`: "no component class"), and its one creator is the HumanAnimationSystem deactivate
+    // saving a carried object (`0x668206`), which runs on a human that already existed.
+    let carried = false;
     let e = world.spawn((
         transform,
         mercs2_core::ModelRef { model },
         Health::new(human.health),
         Human,
         HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..HumanState::default() },
+        RtHuman::at_creation(Some(transform.rotation), carried),
         HumanAnimationSet::new(human.identity.gender, human.identity.character),
         AnimController::default(),
     ));
@@ -166,6 +173,9 @@ mod tests {
         let set = *world.get::<&HumanAnimationSet>(npc).unwrap();
         assert_eq!((set.gender, set.character), (0, 0));
         assert!(world.get::<&AnimController>(npc).is_ok());
+        let rt = *world.get::<&mercs2_core::RtHuman>(npc).unwrap();
+        assert_eq!(rt, mercs2_core::RtHuman::at_creation(Some(mercs2_core::glam::Quat::IDENTITY), false));
+        assert_eq!(rt.facing, Vec3::Z, "an unrotated spawn faces +Z");
         assert_eq!(world.get::<&ModelRef>(npc).unwrap().model, 0x0D0B_8CF5);
         assert_eq!(world.get::<&AiFaction>(npc).unwrap().0, 0x8000_56C5, "the template's Association, raw");
         assert!(world.get::<&Perception>(npc).is_err(), "no AI component without the template's decoded records");
