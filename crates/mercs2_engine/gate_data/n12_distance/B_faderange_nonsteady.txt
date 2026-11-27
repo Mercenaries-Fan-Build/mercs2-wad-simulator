@@ -1,0 +1,137 @@
+# rows with ro+0x28 > 0.9999 whose fade range is not the steady formula on current inputs; full = the whole 0x466A00 precondition (ro+0x16 bit 1, ro+0x12 bit 13 clear, ro+0x28 > 0.9999) also holds
+NG	000cc784	full=0	writer=unclassified	radius at write [138.610107421875] grid base 138	p28=3f800000	wake=960	R=960	radius=141.551	b1b0=698.181	b1b4=106.781	SO+0x1B=40	f16=0000	f10=0294
+NG	000cc785	full=0	writer=unclassified	radius at write [138.2275390625] grid base 138	p28=3f800000	wake=960	R=960	radius=141.551	b1b0=698.507	b1b4=106.83	SO+0x1B=40	f16=0000	f10=0294
+NG	000cc786	full=0	writer=unclassified	radius at write [138.2275390625] grid base 138	p28=3f800000	wake=960	R=960	radius=141.019	b1b0=698.507	b1b4=106.83	SO+0x1B=40	f16=0000	f10=0294
+NG	000cc787	full=0	writer=unclassified	radius at write [139.459716796875] grid base 138	p28=3f800000	wake=960	R=960	radius=141.019	b1b0=697.459	b1b4=106.67	SO+0x1B=40	f16=0000	f10=0294
+NG	40004e98	full=0	writer=unclassified	radius at write [157.11074829101562] grid base -	p28=3f800000	wake=300	R=300	radius=1.25423	b1b0=121.456	b1b4=18.5756	SO+0x1B=39	f16=0000	f10=0894
+NG	40005256	full=0	writer=unclassified	older wake [144]	p28=3f800000	wake=300	R=300	radius=0.442225	b1b0=122.024	b1b4=18.6625	SO+0x1B=00	f16=0000	f10=0295
+WI	000b3882	full=0	writer=unclassified	radius at write [7.45947265625] grid base 9	p28=3f800000	wake=324	R=324	radius=9.77548	b1b0=269.059	b1b4=41.1503	SO+0x1B=67	f16=0000	f10=0294
+WI	000f9a2a	full=0	writer=realisation		p28=3f800000	wake=480	R=480	radius=11.8186	b1b0=397.532	b1b4=60.799	SO+0x1B=63	f16=0000	f10=1094
+WI	40005398	full=0	writer=unclassified	radius at write [337.0837707519531] grid base -	p28=3f800000	wake=480	R=480	radius=1.17373	b1b0=121.479	b1b4=18.5791	SO+0x1B=39	f16=0000	f10=0894
+WI	40049730	full=0	writer=unclassified	older wake [144]	p28=3f800000	wake=480	R=480	radius=0.471163	b1b0=122	b1b4=18.6587	SO+0x1B=00	f16=0000	f10=0295
+WI	40049732	full=0	writer=unclassified	older wake [144]	p28=3f800000	wake=480	R=480	radius=0.66549	b1b0=121.834	b1b4=18.6335	SO+0x1B=00	f16=0000	f10=0295
+WI	4004a41e	full=0	writer=unclassified	radius at write [-119.09327697753906] grid base 0	p28=3f800000	wake=120	R=120	radius=0.819825	b1b0=203.229	b1b4=31.0821	SO+0x1B=00	f16=0000	f10=0294
+WI	4004dcad	full=0	writer=unclassified	radius at write [-179.13003540039062] grid base 0	p28=3f800000	wake=120	R=120	radius=0.835206	b1b0=254.261	b1b4=38.8869	SO+0x1B=00	f16=0000	f10=0294
+WI	400512f7	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=11.4122	b1b0=135	b1b4=45	SO+0x1B=00	f16=0000	f10=2a94
+WI	400512f8	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	400512fc	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	400512fd	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	400512ff	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051300	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051301	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051302	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051303	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051305	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051307	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051308	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005130c	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005130d	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005130e	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051310	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051311	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051312	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6978	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051313	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005131c	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005131d	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005131e	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005131f	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051321	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051322	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051323	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051324	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051325	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051326	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051327	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051328	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=22.5615	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051329	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=22.5615	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005132a	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=31.9257	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005132c	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=7.64288	b1b0=127.5	b1b4=42.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	4005132d	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=7.64288	b1b0=127.5	b1b4=42.5	SO+0x1B=00	f16=0000	f10=2a94
+WI	40051339	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.6894	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+WI	40052948	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	000d4ece	full=0	writer=unclassified	radius at write [3.611480712890625] grid base 3	p28=3f800000	wake=510	R=510	radius=3.61736	b1b0=430.43	b1b4=65.8305	SO+0x1B=63	f16=0000	f10=0094
+MM	000d4ecf	full=0	writer=realisation		p28=3f800000	wake=510	R=510	radius=3.60311	b1b0=430.424	b1b4=65.8295	SO+0x1B=63	f16=0000	f10=0094
+MM	000da1f7	full=0	writer=unclassified	radius at write [1.114501953125] grid base 1	p28=3f800000	wake=144	R=144	radius=1.11546	b1b0=121.453	b1b4=18.5751	SO+0x1B=79	f16=0000	f10=0894
+MM	000ff696	full=0	writer=unclassified	radius at write [1.075836181640625] grid base 1	p28=3f800000	wake=144	R=144	radius=1.1178	b1b0=121.486	b1b4=18.5801	SO+0x1B=79	f16=0000	f10=0894
+MM	40005398	full=0	writer=unclassified	radius at write [157.08377075195312] grid base -	p28=3f800000	wake=300	R=300	radius=1.23434	b1b0=121.479	b1b4=18.5791	SO+0x1B=39	f16=0000	f10=0894
+MM	400408aa	full=0	writer=unclassified	radius at write [1.1094818115234375] grid base 1	p28=3f800000	wake=144	R=144	radius=1.11154	b1b0=121.457	b1b4=18.5758	SO+0x1B=39	f16=0000	f10=0894
+MM	400408b0	full=0	writer=unclassified	radius at write [1.095184326171875] grid base 1	p28=3f800000	wake=144	R=144	radius=1.08538	b1b0=121.469	b1b4=18.5776	SO+0x1B=39	f16=0000	f10=0894
+MM	40049388	full=0	writer=unclassified	radius at write [1.0713653564453125] grid base -	p28=3f800000	wake=144	R=144	radius=1.11704	b1b0=121.489	b1b4=18.5807	SO+0x1B=39	f16=0000	f10=0894
+MM	400493d6	full=0	writer=unclassified	radius at write [1.0718536376953125] grid base -	p28=3f800000	wake=144	R=144	radius=1.11253	b1b0=121.489	b1b4=18.5807	SO+0x1B=39	f16=0000	f10=0894
+MM	40049730	full=0	writer=unclassified	older wake [144]	p28=3f800000	wake=300	R=300	radius=0.471163	b1b0=122	b1b4=18.6587	SO+0x1B=00	f16=0000	f10=0295
+MM	40049732	full=0	writer=unclassified	older wake [144]	p28=3f800000	wake=300	R=300	radius=0.66549	b1b0=121.834	b1b4=18.6335	SO+0x1B=00	f16=0000	f10=0295
+MM	4004973d	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004973e	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	40049caa	full=0	writer=unclassified	radius at write [4.65899658203125] grid base 4	p28=3f800000	wake=300	R=300	radius=4.65881	b1b0=251.04	b1b4=38.3943	SO+0x1B=a3	f16=0000	f10=0094
+MM	40049cb6	full=0	writer=unclassified	radius at write [8.07513427734375] grid base 7	p28=3f800000	wake=480	R=480	radius=7.94448	b1b0=401.136	b1b4=61.3503	SO+0x1B=a3	f16=0000	f10=0094
+MM	40049d76	full=0	writer=unclassified	radius at write [1.1061248779296875] grid base 1	p28=3f800000	wake=144	R=144	radius=1.09886	b1b0=121.46	b1b4=18.5762	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049d7a	full=0	writer=unclassified	radius at write [1.108123779296875] grid base 1	p28=3f800000	wake=144	R=144	radius=1.10393	b1b0=121.458	b1b4=18.5759	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049d7e	full=0	writer=unclassified	radius at write [1.114776611328125] grid base -	p28=3f800000	wake=300	R=300	radius=1.1151	b1b0=254.052	b1b4=38.8551	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049dc0	full=0	writer=unclassified	radius at write [26.5892333984375] grid base 26	p28=3f800000	wake=420	R=420	radius=26.664	b1b0=334.399	b1b4=51.1434	SO+0x1B=a3	f16=0000	f10=00b4
+MM	40049dd6	full=0	writer=unclassified	radius at write [1.075897216796875] grid base -	p28=3f800000	wake=420	R=420	radius=1.13269	b1b0=356.086	b1b4=54.4601	SO+0x1B=39	f16=0000	f10=0894
+MM	40049e7c	full=0	writer=unclassified	radius at write [4.450225830078125] grid base 4	p28=3f800000	wake=300	R=300	radius=4.45008	b1b0=251.217	b1b4=38.4215	SO+0x1B=a3	f16=0000	f10=0094
+MM	40049e89	full=0	writer=unclassified	radius at write [1.878936767578125] grid base -	p28=3f800000	wake=300	R=300	radius=1.32885	b1b0=253.403	b1b4=38.7558	SO+0x1B=39	f16=0000	f10=0894
+MM	40049e8f	full=0	writer=unclassified	radius at write [1.10479736328125] grid base -	p28=3f800000	wake=300	R=300	radius=1.28807	b1b0=254.061	b1b4=38.8564	SO+0x1B=39	f16=0000	f10=0894
+MM	40049f13	full=0	writer=unclassified	radius at write [4.6627197265625] grid base 4	p28=3f800000	wake=300	R=300	radius=4.65899	b1b0=251.037	b1b4=38.3938	SO+0x1B=a3	f16=0000	f10=0094
+MM	40049f46	full=0	writer=unclassified	radius at write [4.4598388671875] grid base 4	p28=3f800000	wake=300	R=300	radius=4.45919	b1b0=251.209	b1b4=38.4202	SO+0x1B=a3	f16=0000	f10=0094
+MM	40049f53	full=0	writer=unclassified	radius at write [1.877471923828125] grid base -	p28=3f800000	wake=300	R=300	radius=1.30952	b1b0=253.404	b1b4=38.7559	SO+0x1B=39	f16=0000	f10=0894
+MM	40049f59	full=0	writer=unclassified	radius at write [1.105926513671875] grid base -	p28=3f800000	wake=300	R=300	radius=1.289	b1b0=254.06	b1b4=38.8562	SO+0x1B=39	f16=0000	f10=0894
+MM	40049f5d	full=0	writer=unclassified	radius at write [1.0709381103515625] grid base 1	p28=3f800000	wake=144	R=144	radius=1.1216	b1b0=121.49	b1b4=18.5808	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049f60	full=0	writer=unclassified	radius at write [1.108673095703125] grid base 1	p28=3f800000	wake=144	R=144	radius=1.14524	b1b0=121.458	b1b4=18.5759	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049fb3	full=0	writer=unclassified	radius at write [1.238433837890625] grid base 1	p28=3f800000	wake=144	R=144	radius=1.06951	b1b0=121.347	b1b4=18.559	SO+0x1B=b9	f16=0000	f10=0894
+MM	40049fdd	full=0	writer=unclassified	radius at write [1.11846923828125] grid base 1	p28=3f800000	wake=144	R=144	radius=1.08636	b1b0=121.449	b1b4=18.5746	SO+0x1B=b9	f16=0000	f10=0894
+MM	4004a4aa	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a4cf	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a4e2	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a5a2	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a5ae	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a6dd	full=0	writer=unclassified	radius at write [1.0722808837890625] grid base -	p28=3f800000	wake=144	R=144	radius=1.23848	b1b0=121.489	b1b4=18.5806	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a6e1	full=0	writer=unclassified	radius at write [1.0713653564453125] grid base -	p28=3f800000	wake=144	R=144	radius=1.11486	b1b0=121.489	b1b4=18.5807	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a6f1	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=5.52036	b1b0=127.5	b1b4=42.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a8a2	full=0	writer=unclassified	radius at write [1.0802001953125] grid base -	p28=3f800000	wake=510	R=510	radius=1.20563	b1b0=432.582	b1b4=66.1596	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a8ae	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a8b0	full=0	writer=unclassified	radius at write [4.65899658203125] grid base 4	p28=3f800000	wake=300	R=300	radius=4.66764	b1b0=251.04	b1b4=38.3943	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004a8bb	full=0	writer=unclassified	radius at write [1.0722808837890625] grid base -	p28=3f800000	wake=144	R=144	radius=1.23964	b1b0=121.489	b1b4=18.5806	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a8bf	full=0	writer=unclassified	radius at write [1.0709381103515625] grid base -	p28=3f800000	wake=144	R=144	radius=1.12529	b1b0=121.49	b1b4=18.5808	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a921	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a940	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=5.52036	b1b0=127.5	b1b4=42.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004a97d	full=0	writer=unclassified	radius at write [3.428558349609375] grid base 3	p28=3f800000	wake=240	R=240	radius=3.44339	b1b0=201.086	b1b4=30.7543	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004a982	full=0	writer=unclassified	radius at write [1.061676025390625] grid base -	p28=3f800000	wake=144	R=144	radius=1.18883	b1b0=121.498	b1b4=18.582	SO+0x1B=39	f16=0000	f10=0894
+MM	4004a9f6	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004aa0b	full=0	writer=unclassified	radius at write [2.9579010009765625] grid base 2	p28=3f800000	wake=240	R=240	radius=2.98391	b1b0=201.486	b1b4=30.8155	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004aa12	full=0	writer=unclassified	radius at write [1.06903076171875] grid base -	p28=3f800000	wake=144	R=144	radius=1.1909	b1b0=121.491	b1b4=18.581	SO+0x1B=39	f16=0000	f10=0894
+MM	4004aa15	full=0	writer=unclassified	radius at write [1.36846923828125] grid base 1	p28=3f800000	wake=240	R=240	radius=1.45732	b1b0=202.837	b1b4=31.0221	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004aa1c	full=0	writer=unclassified	radius at write [1.0793304443359375] grid base -	p28=3f800000	wake=144	R=144	radius=1.14953	b1b0=121.483	b1b4=18.5797	SO+0x1B=39	f16=0000	f10=0894
+MM	4004aa66	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004ae66	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b00b	full=0	writer=unclassified	radius at write [3.428558349609375] grid base 3	p28=3f800000	wake=240	R=240	radius=3.44424	b1b0=201.086	b1b4=30.7543	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004b010	full=0	writer=unclassified	radius at write [1.202911376953125] grid base -	p28=3f800000	wake=144	R=144	radius=1.203	b1b0=121.378	b1b4=18.5636	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b097	full=0	writer=unclassified	radius at write [1.06903076171875] grid base 1	p28=3f800000	wake=144	R=144	radius=1.12332	b1b0=121.491	b1b4=18.581	SO+0x1B=b9	f16=0000	f10=0894
+MM	4004b098	full=0	writer=unclassified	radius at write [1.0742950439453125] grid base 1	p28=3f800000	wake=144	R=144	radius=1.1221	b1b0=121.487	b1b4=18.5803	SO+0x1B=b9	f16=0000	f10=0894
+MM	4004b0d0	full=0	writer=unclassified	radius at write [2.9579010009765625] grid base 2	p28=3f800000	wake=240	R=240	radius=2.97901	b1b0=201.486	b1b4=30.8155	SO+0x1B=a3	f16=0000	f10=1094
+MM	4004b0d7	full=0	writer=unclassified	radius at write [1.206329345703125] grid base -	p28=3f800000	wake=144	R=144	radius=1.20618	b1b0=121.375	b1b4=18.5632	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b2b4	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b304	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b365	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b36a	full=0	writer=unclassified	radius at write [3.428558349609375] grid base 3	p28=3f800000	wake=240	R=240	radius=3.44408	b1b0=201.086	b1b4=30.7543	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004b36f	full=0	writer=unclassified	radius at write [1.07000732421875] grid base -	p28=3f800000	wake=144	R=144	radius=1.19587	b1b0=121.49	b1b4=18.5809	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b377	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b399	full=0	writer=unclassified	radius at write [2.9579010009765625] grid base 2	p28=3f800000	wake=240	R=240	radius=2.97481	b1b0=201.486	b1b4=30.8155	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004b3a0	full=0	writer=unclassified	radius at write [1.06903076171875] grid base -	p28=3f800000	wake=144	R=144	radius=1.20185	b1b0=121.491	b1b4=18.581	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b3aa	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b3af	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=8.97259	b1b0=112.5	b1b4=37.5	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b3bc	full=0	writer=unclassified	radius at write [1.0713653564453125] grid base -	p28=3f800000	wake=144	R=144	radius=1.23846	b1b0=121.489	b1b4=18.5807	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b3c0	full=0	writer=unclassified	radius at write [1.0713653564453125] grid base -	p28=3f800000	wake=144	R=144	radius=1.11526	b1b0=121.489	b1b4=18.5807	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b3c3	full=0	writer=unclassified	radius at write [3.428558349609375] grid base 3	p28=3f800000	wake=240	R=240	radius=3.4419	b1b0=201.086	b1b4=30.7543	SO+0x1B=a3	f16=0000	f10=0094
+MM	4004b3c8	full=0	writer=unclassified	radius at write [1.069183349609375] grid base -	p28=3f800000	wake=144	R=144	radius=1.19533	b1b0=121.491	b1b4=18.581	SO+0x1B=39	f16=0000	f10=0894
+MM	4004b3d2	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b3d3	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=11.4122	b1b0=135	b1b4=45	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b451	full=0	writer=unclassified	radius at write [1.07000732421875] grid base 1	p28=3f800000	wake=144	R=144	radius=1.07246	b1b0=121.49	b1b4=18.5809	SO+0x1B=b9	f16=0000	f10=0894
+MM	4004b452	full=0	writer=unclassified	radius at write [1.0746917724609375] grid base 1	p28=3f800000	wake=144	R=144	radius=1.07465	b1b0=121.487	b1b4=18.5803	SO+0x1B=b9	f16=0000	f10=0894
+MM	4004b453	full=0	writer=tree		p28=3f800000	wake=2400	R=2400	radius=14.43	b1b0=150	b1b4=50	SO+0x1B=00	f16=0000	f10=2a94
+MM	4004b459	full=0	writer=unclassified	radius at write [1.0722808837890625] grid base 1	p28=3f800000	wake=144	R=144	radius=1.12982	b1b0=121.489	b1b4=18.5806	SO+0x1B=b9	f16=0000	f10=0894
+CL	40003dd4	full=0	writer=unclassified	radius at write [1.154022216796875] grid base -	p28=3f800000	wake=144	R=144	radius=1.15292	b1b0=121.419	b1b4=18.57	SO+0x1B=39	f16=0000	f10=0894
+CL	40005398	full=0	writer=unclassified	radius at write [1.083770751953125] grid base 1	p28=3f800000	wake=144	R=144	radius=1.10575	b1b0=121.479	b1b4=18.5791	SO+0x1B=39	f16=0000	f10=0894
+MN	4005f65f	full=0	writer=unclassified	radius at write [1.110748291015625] grid base 1	p28=3f800000	wake=144	R=144	radius=1.10993	b1b0=121.456	b1b4=18.5756	SO+0x1B=39	f16=0000	f10=0894
+MN	4005f812	full=0	writer=unclassified	radius at write [1.152923583984375] grid base -	p28=3f800000	wake=144	R=144	radius=1.15832	b1b0=121.42	b1b4=18.5701	SO+0x1B=39	f16=0000	f10=0894
+MN	4005f824	full=0	writer=unclassified	radius at write [1.136627197265625] grid base -	p28=3f800000	wake=144	R=144	radius=1.13433	b1b0=121.434	b1b4=18.5722	SO+0x1B=39	f16=0000	f10=0894
