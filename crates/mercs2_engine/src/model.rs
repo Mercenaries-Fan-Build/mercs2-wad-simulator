@@ -16,16 +16,17 @@
 //! rung against its own (missing) SEGM is what made every vehicle render as a low-poly proxy: the
 //! tank's resident block holds 4,435 triangles, its `_P002_Q1` block holds 28,620.
 //!
-//! The LOD masks partition cleanly once joined — resident owns rungs 4-6, `P001` owns 2-3, `P002`
-//! owns 0-1 — so the three-clause draw gate needs no special case: `view_state` picks the rung,
-//! `node_enable` does destruction. Characters ship a single block and no chain.
+//! Every group keeps its resident SEGM row's LOD mask (byte 3) as the file has it, and the draw gate
+//! tests it against the object's `view_state` as retail does; which rungs the selector may pick is
+//! the model's minLOD from the finest block loaded ([`LodModel`]). Characters ship a single block and
+//! no chain.
 
 use crate::mesh::{self, DrawGroup, Vertex};
-use std::collections::HashMap;
 use crate::render_state::RenderState;
 use crate::wad::{self, Wad};
 use mercs2_formats::model_cubeize::{ModelHeader, SegRec};
 use mercs2_formats::orchestrator::{HierNode, StateMachine};
+use mercs2_formats::render_node;
 
 /// One rung of the chain: the geometry from a single block, already bound to the resident skeleton.
 pub struct Rung {
@@ -86,7 +87,6 @@ impl Model {
             }
             rungs.push(Rung { level: l.level, block: l.block, vertices, indices, draws, stats });
         }
-        apply_supersede(&mut rungs);
 
         Ok(Model {
             name_hash,
@@ -104,21 +104,8 @@ impl Model {
         self.header.as_ref().map(|h| h.lod_count).unwrap_or(1)
     }
 
-    /// Every draw group in the object that survives the render gate, as `(rung, group)`.
-    ///
-    /// The rungs REFINE each other, they do not sum. The resident block is a complete, self-contained
-    /// low-detail model covering every tier — the fallback for an object whose finer blocks haven't
-    /// streamed — and each finer block SUPERSEDES it for the nodes it re-authors. The car van's body
-    /// (node 3) exists as 736 triangles in the resident block and 9,360 in `P001`; drawing both puts
-    /// two detail levels of the same panel in the same space.
-    ///
-    /// So selection is **per node, per tier: the finest loaded rung that covers it wins**, and only
-    /// then do the gate's clauses apply. This mirrors the texture chain exactly — a finer mip block
-    /// replaces the top of the resident chain rather than adding to it (see
-    /// [`crate::wad::extract_texture_hires`]).
-    ///
-    /// A rung whose block hasn't streamed simply isn't in `rungs`, and the coarser version takes over
-    /// on its own — which is what the game shows you as an object recedes.
+    /// Every draw group in the object that survives the render gate, as `(rung, group)`: clause 2 on
+    /// the group's SEGM row's LOD mask and clause 3 on its node, over every loaded block.
     pub fn visible_draws<'a>(&'a self, state: &RenderState) -> Vec<(&'a Rung, &'a DrawGroup)> {
         let mut out = Vec::new();
         for r in &self.rungs {
@@ -135,8 +122,8 @@ impl Model {
     }
 
     /// Flatten every rung into ONE vertex/index buffer with rebased draw groups — the shape both the
-    /// renderer and the workshop want to upload. Masks already carry the supersede resolution, so a
-    /// consumer just runs the normal draw gate and gets the right tier's geometry.
+    /// renderer and the workshop want to upload. Each group keeps its SEGM row's LOD mask, so a
+    /// consumer runs the normal draw gate against the object's `view_state`.
     pub fn flatten(&self) -> (Vec<Vertex>, Vec<u32>, Vec<DrawGroup>, mesh::ModelStats) {
         let (mut verts, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
         let mut stats: Option<mesh::ModelStats> = None;
@@ -159,136 +146,77 @@ impl Model {
     }
 }
 
-/// Resolve the overlap between LOD rungs, by clearing tier bits a finer block has taken over.
-///
-/// The rungs REFINE each other, they do not sum. The resident block is a complete, self-contained
-/// low-detail model spanning every tier — the fallback for an object whose finer blocks haven't
-/// streamed in — and each finer block RE-AUTHORS some of those nodes at the near tiers. The car
-/// van's body sits on node 3 as **736 triangles in the resident block and 9,360 in `P001`**, both
-/// masked for tier 0. Draw both and you get two detail levels of the same panel fighting for the
-/// same pixels; on that car it was 11,604 of 19,107 triangles drawn twice.
-///
-/// So a coarser draw loses a tier when a finer rung's draws on its node, at that tier, cover what it
-/// draws. Covering matters: a finer block can also ADD to a node. `pmcoutpost_interior_hq` carries its
-/// walls and floor on node 6 as 75,686 triangles at every tier, and its `P001` puts 2,848 triangles of
-/// trim on the same node at tiers 0 and 1. Retail draws both: its render object reads `view_state` 3 in
-/// the `23fe7f38_cracked-cruise/pmc` capture, with the walls on screen. No `SEGM` row spans two blocks,
-/// and the triangle ratio across the 914 overlapping (node, tier) pairs in retail is a continuum, so
-/// the measure is the draws' bounds (INFERRED; retail's own rule for the van is not decoded).
-///
-/// Baking it into `lod_mask` means every downstream consumer (the draw gate, the workshop, the scene)
-/// gets the right answer without knowing rungs exist.
-///
-/// Geometry bound to no node (`node < 0`) is never superseded — nothing re-authors it.
-fn apply_supersede(rungs: &mut [Rung]) {
-    let bounds_of = |r: &Rung, d: &DrawGroup| {
-        let range = d.index_start as usize..(d.index_start + d.index_count) as usize;
-        let mut b = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
-        for &i in &r.indices[range] {
-            let p = glam::Vec3::from(r.vertices[i as usize].pos);
-            b = (b.0.min(p), b.1.max(p));
-        }
-        b
-    };
-    // (node, tier) -> each rung's bounds of what it draws there.
-    let mut covered: HashMap<(i16, u8), HashMap<u8, Bounds>> = HashMap::new();
-    for r in rungs.iter() {
-        for d in r.draws.iter().filter(|d| d.node >= 0) {
-            let b = bounds_of(r, d);
-            for tier in (0..8u8).filter(|t| d.lod_mask & (1 << t) != 0) {
-                let e = covered.entry((d.node, tier)).or_default().entry(r.level).or_insert(b);
-                *e = (e.0.min(b.0), e.1.max(b.1));
-            }
-        }
+/// What the LOD selector reads of a model (`M`): the header fields `FUN_00470D60` copies at load,
+/// minLOD, the per-rung SEGM row lists `M+0x94`, and the box and radius its render object gets at
+/// activation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LodModel {
+    /// `M+0x7C` (header `+0x34`): the rung count; the top rung is one less.
+    pub rung_count: i32,
+    /// `M+0x80`: the lowest set bit of the slot mask of the finest block loaded.
+    pub min_lod: i32,
+    /// `M+0x84` (header `+0x38`): the LOD unit distance.
+    pub unit: f32,
+    /// `M+0x88` (header `+0x3C`): the crossfade sharpness.
+    pub sharpness: f32,
+    /// `M+0x18` (header `+0x1C`) bit 9: the object's view state spreads over three rungs.
+    pub spread: bool,
+    /// `M+0x8C..+0x93` (header `+0x40..+0x47`): one u16 rung mask per streaming slot; slot `s` is the
+    /// block `_P00N` with `N = 3 − s`.
+    pub slot_masks: [u16; 4],
+    /// `M+0x94`: for each rung L, the SEGM rows whose LOD mask has bit L, ascending (the load
+    /// finaliser `0x46FEA5`–`0x470004`).
+    pub rung_rows: Vec<Vec<u32>>,
+    /// The render object's box `ro+0x94..+0xA8` at activation ([`render_node::posed_box`]) and the
+    /// radius `ro+0x90` derived from it.
+    pub posed_box: ([f32; 3], [f32; 3]),
+    pub radius: f32,
+}
+
+impl LodModel {
+    /// The per-rung row lists from SEGM byte 3 (`M+0x50` rows, `M+0x4C` count).
+    pub fn rung_rows(segm: &[SegRec], rung_count: i32) -> Vec<Vec<u32>> {
+        (0..rung_count.max(0) as u32)
+            .map(|l| (0..segm.len() as u32).filter(|&i| l < 8 && segm[i as usize].state_mask >> l & 1 == 1).collect())
+            .collect()
     }
-    let mut cleared: Vec<(usize, usize, u8)> = Vec::new();
-    for (ri, r) in rungs.iter().enumerate() {
-        for (di, d) in r.draws.iter().enumerate().filter(|(_, d)| d.node >= 0) {
-            let b = bounds_of(r, d);
-            for tier in (0..8u8).filter(|t| d.lod_mask & (1 << t) != 0) {
-                let finer = covered[&(d.node, tier)].iter().filter(|(level, _)| **level > r.level);
-                if finer.into_iter().any(|(_, f)| covers(*f, b)) {
-                    cleared.push((ri, di, tier));
-                }
-            }
+
+    /// minLOD for the finest loaded block `level` (`_P00N`): `ctz(M+0x8C[3 − N])` as the writers
+    /// `0x46FE79`, `0x47048A` and `0x4704E7` store it. A slot whose mask is 0 has no rung to give: an
+    /// error.
+    pub fn min_lod_for(slot_masks: &[u16; 4], level: u8) -> Result<i32, String> {
+        let slot = 3usize.checked_sub(level as usize).ok_or_else(|| format!("block _P{level:03} has no streaming slot"))?;
+        match slot_masks[slot] {
+            0 => Err(format!("streaming slot {slot} (block _P{level:03}) has an empty rung mask")),
+            m => Ok(m.trailing_zeros() as i32),
         }
-    }
-    for (ri, di, tier) in cleared {
-        rungs[ri].draws[di].lod_mask &= !(1 << tier);
     }
 }
 
-/// An axis-aligned box: min, max.
-type Bounds = (glam::Vec3, glam::Vec3);
-
-/// How much of a coarse draw's extent, per axis, a finer rung must span to stand in for it.
-const COVERED_EXTENT: f32 = 0.9;
-
-/// Whether `fine` spans at least [`COVERED_EXTENT`] of `coarse` on every axis.
-fn covers(fine: Bounds, coarse: Bounds) -> bool {
-    (0..3).all(|k| {
-        let extent = coarse.1[k] - coarse.0[k];
-        fine.1[k].min(coarse.1[k]) - fine.0[k].max(coarse.0[k]) >= COVERED_EXTENT * extent
-    })
-}
-
-#[cfg(test)]
-mod supersede_tests {
-    use super::*;
-
-    fn rung(level: u8, tris: &[(i16, u8, [f32; 3], [f32; 3])]) -> Rung {
-        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        for &(node, lod_mask, lo, hi) in tris {
-            let base = vertices.len() as u32;
-            let index_start = indices.len() as u32;
-            for pos in [lo, hi, [lo[0], hi[1], lo[2]]] {
-                vertices.push(Vertex { pos, color: [1.0; 4], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], joints: [0; 4], weights: [255, 0, 0, 0] });
-            }
-            indices.extend([base, base + 1, base + 2]);
-            draws.push(DrawGroup { index_start, index_count: 3, lod_mask, node, ..Default::default() });
+impl Model {
+    /// The model's [`LodModel`], with every block of its chain loaded: minLOD from the finest one.
+    pub fn lod(&self) -> Result<LodModel, String> {
+        let h = mercs2_formats::model_cubeize::model_header_bytes(&self.resident).ok_or("no INFO header")?;
+        if h.len() < 0x48 {
+            return Err(format!("the INFO header is {} bytes; the LOD fields end at 0x48", h.len()));
         }
-        let stats = mesh::ModelStats {
-            meshes: 0,
-            vertices: 0,
-            skipped: 0,
-            bbox_min: [0.0; 3],
-            bbox_max: [0.0; 3],
-            fit_center: [0.0; 3],
-            fit_scale: 1.0,
-            bones: Vec::new(),
-            rig: Vec::new(),
-        };
-        Rung { level, block: 0, vertices, indices, draws, stats }
-    }
-
-    /// The van: the finer block re-authors the same panel, so the coarse one gives up that tier.
-    #[test]
-    fn a_finer_rung_over_the_same_surface_takes_the_tier() {
-        let mut r = [
-            rung(0, &[(3, 0x03, [0.0; 3], [2.0, 1.0, 4.0])]),
-            rung(1, &[(3, 0x01, [-0.01, 0.0, 0.0], [2.0, 1.01, 3.95])]),
-        ];
-        apply_supersede(&mut r);
-        assert_eq!(r[0].draws[0].lod_mask, 0x02);
-        assert_eq!(r[1].draws[0].lod_mask, 0x01);
-    }
-
-    /// The PMC hall: a little trim on a node takes nothing from the walls it sits on.
-    #[test]
-    fn a_finer_rung_adding_to_a_node_takes_nothing() {
-        let mut r = [
-            rung(0, &[(6, 0x07, [-85.0, 0.0, -88.0], [99.0, 35.0, 41.0])]),
-            rung(1, &[(6, 0x03, [10.0, 2.0, 10.0], [14.0, 4.0, 12.0])]),
-        ];
-        apply_supersede(&mut r);
-        assert_eq!(r[0].draws[0].lod_mask, 0x07);
-        assert_eq!(r[1].draws[0].lod_mask, 0x03);
-    }
-
-    #[test]
-    fn a_draw_on_no_node_is_never_superseded() {
-        let mut r = [rung(0, &[(-1, 0x01, [0.0; 3], [1.0; 3])]), rung(1, &[(-1, 0x01, [0.0; 3], [1.0; 3])])];
-        apply_supersede(&mut r);
-        assert_eq!(r[0].draws[0].lod_mask, 0x01);
+        let u32_at = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
+        let u16_at = |o: usize| u16::from_le_bytes([h[o], h[o + 1]]);
+        let rung_count = u32_at(0x34) as i32;
+        let slot_masks = [u16_at(0x40), u16_at(0x42), u16_at(0x44), u16_at(0x46)];
+        let finest = self.rungs.iter().map(|r| r.level).max().ok_or("a model with no block")?;
+        let enable = render_node::activation_enable(&self.resident)?;
+        let posed_box = render_node::posed_box(&self.resident, &enable)?;
+        Ok(LodModel {
+            rung_count,
+            min_lod: LodModel::min_lod_for(&slot_masks, finest)?,
+            unit: f32::from_bits(u32_at(0x38)),
+            sharpness: f32::from_bits(u32_at(0x3C)),
+            spread: u32_at(0x1C) >> 9 & 1 == 1,
+            slot_masks,
+            rung_rows: LodModel::rung_rows(&self.segm, rung_count),
+            radius: render_node::box_sphere(posed_box.0, posed_box.1).1,
+            posed_box,
+        })
     }
 }
