@@ -1206,6 +1206,274 @@ pub fn clip_segment(min: &Vec4, max: &Vec4, from: &mut Vec4, to: &mut Vec4) -> b
     true
 }
 
+// ---- the game's world ray: 0x4157C0 with 0x415670, its collector 0x412D70 and its record 0x414530 ----
+//
+// The notes page's §1, §2, §5.7, §5.8 and §16.9 (`havok_contact/n12_world_raycast/README.md`); gated by
+// `world_cast_gate_n12`'s G6.
+
+/// f32 `[0xB9B664]` = 1.0: how far `0x415670` draws the broadphase's extents in on each side before it
+/// clips the ray to them.
+const EXTENTS_INSET: f32 = 1.0;
+/// f32 `[0xB929D8]` = 0.001: the per-lane distance within which `0x417030` calls two points the same
+/// (`0x41436D`, `0x414406`).
+const SAME_POINT_EPS: f32 = f32::from_bits(0x3A83_126F);
+/// The most ignore keys the game collector holds (`+0x70`, u32 × 64; `0x416C90` copies at most this many).
+pub const GAME_RAY_IGNORE_KEYS: usize = 64;
+/// `hkpCollisionDispatcher::m_hasAlternateType` of the world's dispatcher (`[[[0x117504C] + 0x23C] + 0x74]
+/// + 0x110`, one word per shape type, bit t set for each type t the shape also is): the words of the
+/// captures `20261103_new-game-first-mission-start`, `20261021_chris-jacobs-mid-mission` and
+/// `20261021_clean-load-chris-jacobs-7-percent`, equal in all three.
+const ALTERNATE_TYPES: [u32; 32] = [
+    0x0000_0001, 0x0200_0002, 0x0200_0006, 0x0200_000A, 0x0200_0012, 0x0200_0022, 0x0200_0042, 0x0200_0082,
+    0x0000_0100, 0x0000_0200, 0x0000_0500, 0x0000_0A00, 0x0200_1002, 0x0200_2002, 0x0100_4000, 0x0000_8100,
+    0x0001_0000, 0x0002_0000, 0x0004_0000, 0x0208_0000, 0x0010_0000, 0x0020_0000, 0x0040_0100, 0x0080_0000,
+    0x0100_0000, 0x0200_0000, 0x0400_0000, 0x0900_0000, 0x1000_0000, 0x2000_0000, 0x4000_0000, 0x8000_0000,
+];
+/// The alternate type the surface's root test asks (`0x536C9E`): a shape collection (type 8).
+const SHAPE_COLLECTION: u8 = 8;
+/// `[0x245FDB0]`, a SecuROM data word the surface subtracts the leaf level's key width from
+/// (`0x536C77`): 0x20 in the captures `20261103_new-game-first-mission-start` and
+/// `20261021_chris-jacobs-mid-mission` (0 in the unpacked file, before SecuROM fills it).
+const SURFACE_KEY_BITS: u32 = 0x20;
+/// The width `0x40E0B0` answers for every shape but a single-child bv tree over a triangle collection
+/// (`0x40E0DD`, `mov ebx, 8`).
+const SURFACE_LEAF_WIDTH: u32 = 8;
+
+/// Whether shape type `t` also is type `alt` in the world's dispatcher ([`ALTERNATE_TYPES`]).
+fn has_alternate_type(t: u8, alt: u8) -> bool {
+    ALTERNATE_TYPES[usize::from(t & 31)] >> alt & 1 != 0
+}
+
+/// The game's world ray, as a caller of `0x4157C0` gives it: from and to (`*ECX`, `*EAX`), the layer
+/// mask (the third argument's u32), the game collector's ignore keys (`0x416C90`'s keys; owner guids,
+/// `[link + 0x40] + 0x10`), its any-hit byte (`+0x174`) and the broadphase's AABB cache (the fourth
+/// argument).
+#[derive(Clone, Copy, Debug)]
+pub struct GameRay<'a> {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub layer_mask: u32,
+    pub ignore: &'a [u32],
+    pub any_hit: bool,
+    pub cache: Option<&'a AabbCache>,
+}
+
+/// The game's ray result record (`0x2C` bytes, `0x414530`) as far as it is the cast's: the hit normal
+/// (`+0x00`), point (`+0x0C`), the fraction along the caller's own segment (`+0x1C`), the root collidable
+/// (whose owner is `+0x20` and whose `0x2001` link is `+0x18`), and the surface (`+0x24`: two u16). The
+/// record's `+0x28` u16 is the surface's byte 4 (`0x536C05`: 0) and an unwritten byte of `0x414530`'s
+/// stack; it is not kept. Also the hit's raw shape keys and its fraction on the clipped segment, which
+/// the game collector holds (`+0x30`, `+0x20`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameRayHit<H> {
+    pub normal: [f32; 3],
+    pub point: [f32; 3],
+    pub fraction: f32,
+    pub root: H,
+    pub surface: [u16; 2],
+    pub shape_keys: [u32; KEY_SLOTS],
+    pub hit_fraction: f32,
+}
+
+/// The game's ray collector (vtable `0xBA8B34`) as `0x4157C0`'s callers build it, `addRayHit`
+/// `0x412D70`: Havok's closest hit ([`ClosestRayHit`], `0x8BF450`) behind the game's tests.
+/// `owner_of` answers the guid of the owner (`[link + 0x40] + 0x10`) of a root collidable's `0x2001` link,
+/// `None` for a collidable without one.
+///
+/// The collector's `+0x190` bits 0 and 1 (the `0x2003` test `0x412DE1` and the type and mass test
+/// `0x412E18`) are clear on every call of `0x4157C0`: its constructors clear them and no caller sets them
+/// (the notes page's §16.9), so they are not here.
+pub struct GameRayCollector<'a, H> {
+    pub closest: ClosestRayHit<H>,
+    ignore: &'a [u32],
+    any_hit: bool,
+    owner_of: &'a dyn Fn(H) -> Option<u32>,
+}
+
+impl<'a, H> GameRayCollector<'a, H> {
+    /// The collector `0x416F10` / `0x416C90` construct, with `ignore` (at most
+    /// [`GAME_RAY_IGNORE_KEYS`]) and the any-hit byte its caller stores.
+    pub fn new(ignore: &'a [u32], any_hit: bool, owner_of: &'a dyn Fn(H) -> Option<u32>) -> Result<GameRayCollector<'a, H>, String> {
+        if ignore.len() > GAME_RAY_IGNORE_KEYS {
+            return Err(format!("the game ray collector holds at most {GAME_RAY_IGNORE_KEYS} ignore keys (0x416C90), not {}", ignore.len()));
+        }
+        Ok(GameRayCollector { closest: ClosestRayHit::new(), ignore, any_hit, owner_of })
+    }
+}
+
+impl<H: Copy> WorldRayHitCollector<H> for GameRayCollector<'_, H> {
+    fn early_out(&self) -> f32 {
+        self.closest.early_out
+    }
+
+    /// `0x412D70(cdBody, output)`, `ret 8`: a root collidable without a `0x2001` link is refused
+    /// (`0x412DB0`), so is one whose link's owner is an ignore key (`0x412DD0`..`0x412DDF`); otherwise
+    /// `0x8BF450` decides. With the any-hit byte set, earlyOut is then +0.0 (`0x412E9B`..`0x412EA7`),
+    /// whether `0x8BF450` took the hit or not.
+    fn add_ray_hit(&mut self, root: H, body: &CdBody, out: &RayOutput) -> Result<(), String> {
+        let Some(owner) = (self.owner_of)(root) else { return Ok(()) };
+        if self.ignore.contains(&owner) {
+            return Ok(());
+        }
+        self.closest.add_ray_hit(root, body, out)?;
+        if self.any_hit {
+            self.closest.early_out = 0.0;
+        }
+        Ok(())
+    }
+}
+
+/// `0x417030(a = ECX, b, eps)`: whether `a` and `b` are within `eps` of each other on x, y and z, each
+/// lane's difference rounded to f32 (`fsub`, `fstp dword`), its x87 `fabs` (`0x401750`) not above `eps`
+/// (`jb` refuses a larger or unordered one); the w lane is computed and masked off (`and eax, 0xE`).
+fn same_point(a: &Vec4, b: &Vec4, eps: f32) -> bool {
+    (0..3).all(|k| {
+        let d = st(fsub(ld(a[k]), ld(b[k]))).abs();
+        eps >= d
+    })
+}
+
+/// `0x414360(hf, from_user, to_user)` with ECX = the clipped from, EDI = the clipped to and ESI = the
+/// point buffer: the point P = from + (to − from)·hf on four lanes (SSE), and the fraction on the
+/// caller's own segment:
+/// - hf when both ends are the caller's ([`same_point`] with [`SAME_POINT_EPS`]: the clip moved neither);
+/// - else 0.0 when the caller's segment is not longer than 1e−4 (`0x41449D`, x87 `fsqrt` `0x401740` of
+///   the SSE sum (dz² + dy²) + dx², unordered included; `0x414521` returns the zero stored at `0x4143F7`);
+/// - else r = |P − from_user| / f32(|to_user − from_user|) (x87), +0.0 when r is below 0, 1.0 when its
+///   f32 is above 1.0, else its f32.
+fn record_point_fraction(from: &Vec4, to: &Vec4, hf: f32, from_user: &Vec4, to_user: &Vec4) -> (Vec4, f32) {
+    let d = [0, 1, 2, 3].map(|k| sse::mul(sse::sub(to[k], from[k]), hf));
+    let p = [sse::add(from[0], d[0]), sse::add(from[1], d[1]), sse::add(d[2], from[2]), sse::add(d[3], from[3])];
+    if same_point(from, from_user, SAME_POINT_EPS) && same_point(to, to_user, SAME_POINT_EPS) {
+        return (p, hf);
+    }
+    let length_sq = |a: &Vec4, b: &Vec4| {
+        let e = [0, 1, 2].map(|k| sse::sub(a[k], b[k]));
+        sse::add(sse::add(sse::mul(e[2], e[2]), sse::mul(e[1], e[1])), sse::mul(e[0], e[0]))
+    };
+    let length = fsqrt(length_sq(to_user, from_user));
+    if !(length > ld(CLIP_PARALLEL_EPS)) {
+        return (p, 0.0);
+    }
+    let r = fdiv(fsqrt(length_sq(&p, from_user)), ld(st(length)));
+    if 0.0 > r {
+        return (p, 0.0);
+    }
+    let rf = st(r);
+    (p, if rf > 1.0 { 1.0 } else { rf })
+}
+
+/// One level of the shape chain the surface walks: the root shape or a list's child.
+#[derive(Clone, Copy)]
+enum SurfaceLevel<'a> {
+    Root(&'a RootShape),
+    Child(&'a ChildShape),
+}
+
+impl SurfaceLevel<'_> {
+    fn shape_type(&self) -> u8 {
+        match self {
+            SurfaceLevel::Root(s) => s.shape_type(),
+            SurfaceLevel::Child(s) => s.shape_type(),
+        }
+    }
+}
+
+/// `0x40E0B0` (ECX = a shape): the key width of the leaf level under it, 8 for every shape the port holds.
+/// Only a bv tree (type 11 alternate, `0x40E0D6`) whose container (`0xA0CC90` → the mesh's `0x8CBDC0`,
+/// mesh `+0x10`) holds exactly one child (`0x725590`: the subparts' triangle counts summed) asks that
+/// child, and answers its `+0x30` when it is a triangle collection (type 22 alternate, `0x40E12A`). The
+/// mesh's child is the triangle `getChildShape` `0x725600` builds (vtable `0xB57B34`, type 4: G6b), which
+/// is not, so a MOPP over a one-triangle mesh answers 8 as well.
+fn surface_leaf_width() -> u32 {
+    SURFACE_LEAF_WIDTH
+}
+
+/// The surface `0x40E240` (moved body `0x536BE0`; EDI = the hit's shape keys, ECX = the root collidable's
+/// shape, DL = 0) of a hit on `root` with the collector's `keys`, its two u16:
+/// - no key (`keys[0]` = `0xFFFFFFFF`): `0xFFFF`, `0xFFFF` (`0x536CC7`);
+/// - else, with n the keys after the first before the terminator, the chain walked n levels down from
+///   the root, a list (type 10 alternate, `0x536C3A`) going to its child `keys[i]` (`[+0x18] + 16·key`)
+///   and any other level staying; then u16 1 = `keys[n] >> (0x20 − width)` ([`SURFACE_KEY_BITS`],
+///   [`surface_leaf_width`]; `shr` by cl, so the count is taken mod 32); u16 0 = `keys[0]`'s low half when
+///   the root is a shape collection (type 8 alternate, `0x536CA1`), else 0.
+pub fn ray_surface(root: &RootShape, keys: &[u32; KEY_SLOTS]) -> Result<[u16; 2], String> {
+    if keys[0] == NO_KEY {
+        return Ok([0xFFFF, 0xFFFF]);
+    }
+    let n = keys[1..].iter().position(|&k| k == NO_KEY).ok_or("0x536C10: the shape keys hold no terminator")?;
+    let mut level = SurfaceLevel::Root(root);
+    for &key in &keys[..n] {
+        if has_alternate_type(level.shape_type(), super::shape::SHAPE_LIST) {
+            let SurfaceLevel::Root(RootShape::List(l)) = level else {
+                return Err(format!("0x536C42: shape type {} is a list the port does not hold", level.shape_type()));
+            };
+            let child = usize::try_from(key).ok().and_then(|i| l.children.get(i)).ok_or_else(|| format!("0x536C4B: key {key} is past the list's {} children", l.children.len()))?;
+            level = SurfaceLevel::Child(&child.shape);
+        }
+    }
+    let shift = SURFACE_KEY_BITS.wrapping_sub(surface_leaf_width()) & 31;
+    let leaf = (keys[n] >> shift) as u16;
+    let first = if has_alternate_type(root.shape_type(), SHAPE_COLLECTION) { keys[0] as u16 } else { 0 };
+    Ok([first, leaf])
+}
+
+/// The game's world ray `0x4157C0` over the broadphase `bp`, with each handle's collidable as
+/// `collidable` gives it and each link's owner as `owner_of` does ([`GameRayCollector`]):
+/// - the input {from, w +0; to, w +0; enable = mask ≠ 0; filterInfo = mask} (`0x415855`..`0x41587F`);
+/// - `0x415670`: the broadphase's extents ([`Broadphase::extents`], `0x92F690`) drawn in by 1.0 on x, y
+///   and z (SSE), the segment clipped to them ([`clip_segment`]); a segment outside them is not cast;
+/// - the world ray cast ([`world_cast_ray`]) with the game collector and `ray.cache`;
+/// - `0x414530`: no root collidable in the collector is no hit (`0x414547`; the exe resets the record
+///   with `0x416FB0` and answers 0); else the record's normal, point and fraction
+///   ([`record_point_fraction`] on the clipped input) and surface ([`ray_surface`] on the root's shape).
+pub fn game_ray<'s, H: Copy + Eq + Hash + Ord + Debug>(
+    bp: &Broadphase<H>,
+    ray: &GameRay,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+    owner_of: &dyn Fn(H) -> Option<u32>,
+) -> Result<Option<GameRayHit<H>>, String> {
+    let mut collector = GameRayCollector::new(ray.ignore, ray.any_hit, owner_of)?;
+    game_ray_with(bp, ray.from, ray.to, ray.layer_mask, ray.cache, &mut collector, collidable)
+}
+
+/// [`game_ray`] with the caller's own collector (`0x4157C0` with EDI ≠ 0), which is left as the cast
+/// left it: from, to, the layer mask and the AABB cache as [`GameRay`] holds them.
+pub fn game_ray_with<'s, H: Copy + Eq + Hash + Ord + Debug>(
+    bp: &Broadphase<H>,
+    from: [f32; 3],
+    to: [f32; 3],
+    layer_mask: u32,
+    cache: Option<&AabbCache>,
+    collector: &mut GameRayCollector<'_, H>,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+) -> Result<Option<GameRayHit<H>>, String> {
+    let from_user = [from[0], from[1], from[2], 0.0];
+    let to_user = [to[0], to[1], to[2], 0.0];
+    let mut input = WorldRayCastInput { from: from_user, to: to_user, enable_shape_collection_filter: layer_mask != 0, filter_info: layer_mask };
+    let (mut min, mut max) = bp.extents();
+    for k in 0..3 {
+        min[k] = sse::add(min[k], EXTENTS_INSET);
+        max[k] = sse::sub(max[k], EXTENTS_INSET);
+    }
+    if clip_segment(&min, &max, &mut input.from, &mut input.to) {
+        world_cast_ray(bp, &input, cache, collector, collidable)?;
+    }
+    let hit = collector.closest.hit;
+    let Some(root) = hit.root else { return Ok(None) };
+    let (point, fraction) = record_point_fraction(&input.from, &input.to, hit.hit_fraction, &from_user, &to_user);
+    let shape = collidable(root)?.shape.ok_or_else(|| format!("0x4145D7: the hit's root collidable {root:?} has no shape"))?;
+    Ok(Some(GameRayHit {
+        normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
+        point: [point[0], point[1], point[2]],
+        fraction,
+        root,
+        surface: ray_surface(shape, &hit.shape_keys)?,
+        shape_keys: hit.shape_keys,
+        hit_fraction: hit.hit_fraction,
+    }))
+}
+
 // ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
 //
 // The notes page's §16.4 (`havok_contact/n12_world_raycast/README.md`); gated by `world_cast_gate_n12`'s G7.
