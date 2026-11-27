@@ -795,6 +795,32 @@ pub const SINGLE_ADD_LIMIT: usize = 6;
 /// callback wakes its body (`0x41C200`, `0x41C23A`).
 const WAKE_ON_ADD_SPEED_SQUARED: f32 = 0.1;
 
+/// `f32 [0xB97EEC]` = 0.01: the tolerance of the link's setTransform test (`0x41DE6E`).
+const LINK_SET_TRANSFORM_EPSILON: u32 = 0x3C23_D70A;
+
+/// A human actor's `+0xF0` matrix, D3D row-major: the identity's rotation with the translation
+/// (−0, −0, −0) on all 46 humans of the mid-mission capture. The base constructor `0x42F030` writes
+/// the identity with +0 (`0x42F18C`..`0x42F20C`); the later writer of the −0 is not read.
+const HUMAN_ACTOR_OFFSET: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.0, -0.0, -0.0, 1.0];
+
+/// D3DXMatrixMultiply(a, b) (`d3dx9_36.dll`, thunk `0x96BC94`) for an `a` whose 3×3 is the identity
+/// and whose translation is zero, as the rigid inverse of [`HUMAN_ACTOR_OFFSET`] is: each element of
+/// the product is one exact product and products of zeros, so the order of the dll's sums cannot
+/// change it (the sum of signed zeros is −0 only when every one is −0, in any order).
+fn identity_offset_product(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            let mut s = a[4 * r] * b[c];
+            for k in 1..4 {
+                s += a[4 * r + k] * b[4 * k + c];
+            }
+            out[4 * r + c] = s;
+        }
+    }
+    out
+}
+
 /// The game's link on one body or phantom (0x68 bytes, constructor `0x41C530`; the object's property
 /// `0x2001`, `FUN_00407BC0`), as far as the world's listeners, the owner's physics on and off and the
 /// link's readers read it. Its `+0x34` is the body or phantom it is on: the handle it is stored under.
@@ -1109,6 +1135,55 @@ impl HavokGame {
     /// in the world the phantom's new box and its pair changes.
     pub fn move_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, position: Vec3) {
         actor.set_position(world, position, &mut self.links);
+    }
+
+    /// Whether the owner's physics is on for the link on phantom `p` ([`Self::phantom_physics_on`]):
+    /// for a human, its actor's `+0x130`, which `0x4301A0` sets (`0x4301B8`) and `0x430280` clears
+    /// (`0x430295`), with its one link's `+0x64`. A phantom without a link is an error.
+    pub fn phantom_physics_is_on(&self, p: usize) -> Result<bool, String> {
+        self.links.by_phantom.get(&p).map(|l| l.physics_on).ok_or_else(|| format!("phantom {p} has no game link"))
+    }
+
+    /// A human actor's SetTransform, its slot `+0x84` `0x430540(transform, −1)`, of the transform
+    /// with position `pos` and quaternion `quat` (the transform record's `+0x10`).
+    ///
+    /// - `0x430540`, bone −1: the actor's root link (slot `+0xF4` `0x42C040`: `+0x4C` itself while
+    ///   `+0x54` is 0); the matrix M of D3DXQuaternionNormalize (`0x43059E`) and
+    ///   D3DXMatrixRotationQuaternion (`0x4305A9`) with the position as its row 3 and 1.0 at `[15]`;
+    ///   D3DXMatrixMultiply(rigid inverse (`0x4017A0`) of the actor's `+0xF0`, M) (`0x4305FC`), for the
+    ///   root link (`0x43060B`). The other links get their own matrices (`0x430643`..`0x4306A3`); a
+    ///   human has one (`+0x50` = 1 on the 46 humans of the mid-mission capture). The actor's `+0xE4`
+    ///   byte (0 on the captured heroes) calls `0x42FBD0` first, not read.
+    /// - The link's setTransform `0x41DE30`: nothing while the link's `+0x5C` is above 0 (0 on the
+    ///   captured hero's link `0x1ECCC520`; the port's link has no such count and its writer is not
+    ///   read); the matrix as an hkTransform (`0x893010`: the words copied, the w lanes of the columns
+    ///   0, the translation's 1.0); when the phantom's motion state is within 0.01 of it
+    ///   ([`transform_approximately_equal`](mercs2_physics::hkp::motion::transform_approximately_equal),
+    ///   `0x41DE82`) the link's body is left (a human's link
+    ///   `+0x38` has none), else the phantom's setTransform `0x8E7800`
+    ///   ([`HavokWorld::set_phantom_transform`]), whose pair changes reach the links.
+    ///
+    /// The link solve (`0x4FC470`, body `0x4FC47C`..`0x4FCC8F`) calls it for each link child whose
+    /// actor's physics is on ([`crate::locomotion::seated_humans_follow_rows`]).
+    pub fn transform_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, pos: [f32; 3], quat: [f32; 4]) {
+        use mercs2_core::d3dx;
+        let r = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(quat));
+        let mut m = [0.0f32; 16];
+        for (i, row) in r.iter().enumerate() {
+            m[4 * i..4 * i + 3].copy_from_slice(row);
+        }
+        m[12..15].copy_from_slice(&pos);
+        m[15] = 1.0;
+        let mut t = identity_offset_product(&mercs2_physics::hkp::raycast::matrix_rigid_inverse(&HUMAN_ACTOR_OFFSET), &m);
+        t[3] = 0.0;
+        t[7] = 0.0;
+        t[11] = 0.0;
+        t[15] = 1.0;
+        let p = actor.phantom();
+        if mercs2_physics::hkp::motion::transform_approximately_equal(&world.phantom(p).motion.transform(), &t, f32::from_bits(LINK_SET_TRANSFORM_EPSILON)) {
+            return;
+        }
+        world.set_phantom_transform(p, &t, &mut self.links);
     }
 
     /// The bodies waiting in the add queue, in its order.
@@ -1969,6 +2044,70 @@ mod tests {
         activate_human(&mut r.ecs, &mut r.game, &mut r.world, other, 7, &mattias(), Vec3::ZERO, Riding::Seated(None)).unwrap_or_else(|e| panic!("{e}"));
         let q = r.ecs.get::<&HumanPhysicsActor>(other).expect("activated").phantom();
         assert!(r.world.phantom(q).in_world() && r.ecs.get::<&HumanPhysicsActor>(other).expect("activated").seated);
+    }
+
+    /// The link solve's push (`0x4FCBBA` → `0x430540` → `0x41DE30` → `0x8E7800`) on the mid-mission
+    /// capture's seated hero (the 4-seat car's driver seat, rider vulnerable, so its physics is on:
+    /// actor `0x1F2B0800` `+0x130` = 1): its RuntimeSceneObject record `0x21176788` (position words
+    /// `0x4512D6A7`, `0xC207B3F6`, `0x44BA9E42`; quaternion words `0xBC6A802B`, `0xBECE25EB`,
+    /// `0x3D27F079`, `0x3F6A1194`) gives the motion state of its phantom `0x1EB5A400`
+    /// (`+0xA0`..`+0xDC`) bit for bit. Its SceneObject row `0x20D8BB54` holds the i16s of that
+    /// quaternion, read back 2 ulps off in x, from which word 9 comes out `0xBBE03DFC`: the phantom
+    /// takes the solve's float transform, not the row. Through the rows of a GuidMap: a row 0.005 m on
+    /// (within 0.01) moves nothing, one 0.02 m on moves it; a human on foot, or seated with its
+    /// physics off (a boat driver, rider not vulnerable), is not pushed.
+    #[test]
+    fn a_seated_heros_phantom_takes_the_link_solves_transform() {
+        use crate::locomotion::{activate_human, seated_humans_follow_rows, Riding};
+        use mercs2_formats::seat_link::SeatFlags;
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let car = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: true };
+        let mut r = Rig::default();
+        let e = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, Riding::Seated(Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        let p = r.ecs.get::<&HumanPhysicsActor>(e).expect("activated").phantom();
+        assert!(r.world.phantom(p).in_world() && r.game.phantom_physics_is_on(p).unwrap_or_else(|e| panic!("{e}")));
+        let pos = [0x4512_D6A7u32, 0xC207_B3F6, 0x44BA_9E42].map(f32::from_bits);
+        let quat = [0xBC6A_802Bu32, 0xBECE_25EB, 0x3D27_F079, 0x3F6A_1194].map(f32::from_bits);
+        let want: [u32; 16] = [
+            0x3F2C_2323, 0x3DB1_2813, 0x3F3C_2FE6, 0, 0xBD81_F29B, 0x3F7F_08CF, 0xBD72_7102, 0, 0xBF3C_C9BC, 0xBBE0_3E04, 0x3F2C_E4A0, 0, 0x4512_D6A7, 0xC207_B3F6,
+            0x44BA_9E42, 0x3F80_0000,
+        ];
+        let mut guids = mercs2_core::GuidMap::new();
+        guids.bind(0x4000_5398, e);
+        let row = |pos: [f32; 3]| mercs2_core::SceneRow { pos, quat, template: 0, state: 2 };
+        guids.set_scene(0x4000_5398, row(pos));
+        seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), want);
+        // The row's i16s read back (0x434F80) are 2 ulps off in x: word 9 would differ.
+        assert_eq!(mercs2_core::hibernation::scene_object_quat(quat), [-458, -12884, 1312, 29258]);
+        guids.set_scene(0x4000_5398, row([pos[0] + 0.005, pos[1], pos[2]]));
+        seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), want, "within 0.01 the phantom stays");
+        guids.set_scene(0x4000_5398, row([pos[0] + 0.02, pos[1], pos[2]]));
+        seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.world.phantom(p).motion.translation, [pos[0] + 0.02, pos[1], pos[2], 1.0]);
+        // On foot the row is not pushed; a seated human without a row is an error.
+        r.ecs.get::<&mut HumanPhysicsActor>(e).expect("activated").seated = false;
+        guids.set_scene(0x4000_5398, row([0.0; 3]));
+        seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.world.phantom(p).motion.translation, [pos[0] + 0.02, pos[1], pos[2], 1.0]);
+        r.ecs.get::<&mut HumanPhysicsActor>(e).expect("activated").seated = true;
+        let err = seated_humans_follow_rows(&r.ecs, &mercs2_core::GuidMap::new(), &mut r.game, &mut r.world).unwrap_err();
+        assert!(err.contains("no entity key"), "{err}");
+        // A seated human whose physics is off keeps its phantom where it was.
+        let boat = SeatFlags { rider_vulnerable: false, ..car };
+        let b = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, b, 0x4000_4E98, &mattias(), Vec3::ZERO, Riding::Seated(Some(boat))).unwrap_or_else(|e| panic!("{e}"));
+        let q = r.ecs.get::<&HumanPhysicsActor>(b).expect("activated").phantom();
+        assert!(!r.game.phantom_physics_is_on(q).unwrap_or_else(|e| panic!("{e}")));
+        let before = r.world.phantom(q).motion.transform().map(f32::to_bits);
+        guids.bind(0x4000_4E98, b);
+        guids.set_scene(0x4000_4E98, row(pos));
+        guids.set_scene(0x4000_5398, row(pos));
+        seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.world.phantom(q).motion.transform().map(f32::to_bits), before);
+        assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), want);
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
