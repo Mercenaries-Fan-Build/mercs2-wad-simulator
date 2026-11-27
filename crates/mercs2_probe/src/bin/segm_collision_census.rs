@@ -248,10 +248,10 @@ fn main() {
             let mut mesh_decoded = 0usize;
             for m in &meshes_raw {
                 let mut bb = Aabb::new();
-                for v in &m.vertices {
+                for v in &m.soup().0 {
                     bb.add(*v);
                 }
-                let decoded = !m.indices.is_empty() && bb.valid();
+                let decoded = !m.is_empty() && bb.valid();
                 if decoded {
                     mesh_decoded += 1;
                 }
@@ -270,8 +270,8 @@ fn main() {
                     }
                 }
                 mesh_recs.push(MeshRec {
-                    verts: m.vertices.len(),
-                    tris: m.indices.len(),
+                    verts: m.pool.len(),
+                    tris: m.num_triangles(),
                     decoded,
                     aabb_lo: if bb.valid() { bb.lo } else { [0.0; 3] },
                     aabb_hi: if bb.valid() { bb.hi } else { [0.0; 3] },
