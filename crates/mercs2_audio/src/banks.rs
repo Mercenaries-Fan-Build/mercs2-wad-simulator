@@ -184,6 +184,14 @@ impl BankManager {
         out
     }
 
+    /// The banks resident, by name and kind, in name order.
+    pub fn loaded(&self) -> Vec<(String, BankKind)> {
+        let mut out: Vec<(String, BankKind)> =
+            self.slots.iter().filter(|(_, s)| s.state == LoadState::Loaded).map(|(key, _)| key.clone()).collect();
+        out.sort();
+        out
+    }
+
     /// Async completion (`FUN_00603110`): a `Loading` bank becomes `Loaded`; fires its callback.
     pub fn complete_load(&mut self, name: &str, kind: BankKind) {
         if let Some(s) = self.slots.get_mut(&(name.to_string(), kind)) {
