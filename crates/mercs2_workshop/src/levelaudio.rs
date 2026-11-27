@@ -152,7 +152,7 @@ mod tests {
     fn audio(dir: &Path, stream: Vec<u8>) -> LevelAudio {
         let pws = dir.join("vo_x.english.pws");
         std::fs::write(&pws, stream).unwrap();
-        let rec = |hash, frames, data| WaveRecord { clip_hash: hash, channels: 1, format: 4, sample_rate: 44100, frames, data };
+        let rec = |hash, frames, data| WaveRecord { clip_hash: hash, channels: 1, format: 4, sample_rate: 44100, length: frames, data };
         let banks = vec![
             LevelBank {
                 entry: 7,
