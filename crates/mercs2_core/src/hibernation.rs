@@ -457,20 +457,7 @@ pub fn node_input(pos: [f32; 3], q: [i16; 4], centre: [f32; 3]) -> [f32; 3] {
         let inv = 1.0f64 / f64::from(s).sqrt();
         q0.map(|v| (f64::from(v) * inv) as f32)
     };
-    let s2 = (q1[0] * q1[0] + q1[1] * q1[1]) + (q1[2] * q1[2] + q1[3] * q1[3]);
-    let r = (1.0f64 / f64::from(s2).sqrt()) as f32;
-    let kk = ((3.0f32 - s2 * (r * r)) * 0.5) * r;
-    let (x, y, z, w) = (q1[0] * kk, q1[1] * kk, q1[2] * kk, q1[3] * kk);
-    let (x2, y2, z2) = (x + x, y + y, z + z);
-    let (wx, wy, wz) = (w * x2, w * y2, w * z2);
-    let (xx, xy, xz) = (x * x2, x * y2, x * z2);
-    let (yy, yz, zz) = (y * y2, y * z2, z * z2);
-    let d = f64::from;
-    let m = [
-        [(1.0 - d(yy) - d(zz)) as f32, (d(xy) + d(wz)) as f32, (d(xz) - d(wy)) as f32],
-        [(d(xy) - d(wz)) as f32, (1.0 - d(xx) - d(zz)) as f32, (d(yz) + d(wx)) as f32],
-        [(d(xz) + d(wy)) as f32, (d(yz) - d(wx)) as f32, (1.0 - d(xx) - d(yy)) as f32],
-    ];
+    let m = crate::d3dx::matrix_rotation_quaternion(crate::d3dx::quaternion_normalize(q1));
     let t = |j: usize| (centre[1] * m[1][j] + centre[0] * m[0][j]) + centre[2] * m[2][j];
     [pos[0] + t(0), pos[1] + t(1), pos[2] + t(2)]
 }
