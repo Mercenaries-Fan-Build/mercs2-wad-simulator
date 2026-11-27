@@ -86,7 +86,7 @@ fn build_shape(defs: &HashMap<&str, Vec<&str>>, r: &str) -> Shape {
             let nb: usize = t[12].parse().unwrap();
             assert_eq!(t.len(), 13 + 12 * nb, "{r}: block words");
             let blocks = (0..nb).map(|b| [0, 1, 2].map(|row| [0, 1, 2, 3].map(|k| f(t[13 + 12 * b + 4 * row + k])))).collect();
-            Shape::Convex(Convex::Vertices(ConvexVerticesShape { radius: f(t[2]), aabb_half_extents: v4(&t[4..8]), aabb_center: v4(&t[8..12]), rotated_vertices: blocks, num_vertices: t[3].parse().unwrap() }))
+            Shape::Convex(Convex::Vertices(ConvexVerticesShape { radius: f(t[2]), aabb_half_extents: v4(&t[4..8]), aabb_center: v4(&t[8..12]), rotated_vertices: blocks, num_vertices: t[3].parse().unwrap(), plane_equations: Vec::new() }))
         }
         "BOX" => Shape::Convex(Convex::Box(BoxShape { radius: f(t[2]), half_extents: v4(&t[3..7]) })),
         "XLATE" => {
