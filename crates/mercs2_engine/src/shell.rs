@@ -339,6 +339,8 @@ impl Shell {
             self.change(&state, "Enter")?;
         }
         self.serve_banks()?;
+        // `FUN_005A1890`: the queued `dynamic_import`s are answered before the event pump.
+        self.script.drain_dynamic_imports().map_err(|e| format!("dynamic_import drain: {e:?}"))?;
         self.script.pump_events(dt).map_err(|e| format!("event pump: {e:?}"))?;
         self.script.pump_callbacks(&shared, dt).map_err(|e| format!("callback pump: {e:?}"))?;
         self.script.pump_widget_updates(&shared, dt).map_err(|e| format!("widget update: {e:?}"))?;
