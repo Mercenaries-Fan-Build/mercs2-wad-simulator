@@ -7,13 +7,14 @@
 
 use std::collections::HashMap;
 
+use mercs2_anim::bone_controllers::{door_state, BoneController};
 use mercs2_engine::game_world::load_named_clips;
 use mercs2_engine::model::Model;
 use mercs2_engine::pose::Posed;
 use mercs2_engine::prop_runtime::PropRuntime;
 use mercs2_engine::scene::ModelAnim;
 use mercs2_engine::wad;
-use mercs2_engine::worldutil::TemplateRecords;
+use mercs2_engine::worldutil::{layer_container, PlacedCatalog, TemplateRecords};
 use mercs2_formats::bone_controllers::{EntityRecords, OwnRecords};
 
 const SPOTLIGHT_MODEL: u32 = 0xF747_670D;
@@ -163,6 +164,63 @@ fn g4_the_swivel_clip_poses_the_spotlight_as_captured() {
         }
     }
     println!("G4: worst rotation deviation {worst_rot:e}, worst translation deviation {worst_tr:e}");
+}
+
+/// The four spotlights of the new-game layer `0x43DC30EE`, each with the records its placement gives it
+/// (the 45 degree Door of `0x000CC784` and `0x000CC785`, the template's 60 degrees on the other two).
+fn layer_spotlight_runtimes(path: &str) -> Vec<(&'static str, PropRuntime)> {
+    let mut assets = mercs2_engine::asset::AssetSource::discover(path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let mut w = wad::open(path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let block = layer_container(&mut w, 0x43DC_30EE).unwrap_or_else(|e| panic!("{e}")).expect("the layer is in vz.wad");
+    let mut catalog = PlacedCatalog::default();
+    catalog.add_block(&block, &templates).unwrap_or_else(|e| panic!("{e}"));
+    [("0x000CC784", 0x000C_C784u32), ("0x000CC785", 0x000C_C785), ("0x000CC786", 0x000C_C786), ("0x000CC787", 0x000C_C787)]
+        .into_iter()
+        .map(|(name, key)| {
+            let records = catalog.entity_records(key, &templates).unwrap_or_else(|| panic!("{name} is not placed"));
+            (name, PropRuntime::build(key, &records).unwrap_or_else(|e| panic!("{e}")))
+        })
+        .collect()
+}
+
+/// G1: the four spotlights of the capture, each posed at the capture's controller state (the Door open,
+/// state 1 with t = 1.5; the swivel control at local time `41AA235F` less the fitted lag), have every one of
+/// their 14 nodes at the captured model-space matrix. Node 4 is the door node (45 or 60 degrees about +X
+/// from the reference), nodes 11 to 13 hang under it, nodes 5 to 10 are disabled break pieces at their HIER
+/// local.
+#[test]
+fn g1_the_four_spotlights_pose_every_node_as_captured() {
+    let path = vz_wad_path();
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let runtimes = layer_spotlight_runtimes(&path);
+    let ma = spotlight_anim(&mut w, &runtimes[0].1);
+    let local = f32::from_bits(CAPTURED_LOCAL_TIME);
+    let (lag, rot) = fit_lag(&runtimes[0].1, &ma, local, &captured_nodes("0x000CC784")[&3]);
+    println!("G1: lag {lag:.6} s, node 3 rotation deviation {rot:e}");
+    let (mut worst_rot, mut worst_tr) = (0.0f32, 0.0f32);
+    let mut compared = 0;
+    for (entity, rt) in &runtimes {
+        let mut r = rt.clone();
+        r.advance(local - lag, &ma, &spotlight_state).unwrap_or_else(|e| panic!("{e}"));
+        let posed = r.pose(&ma).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(posed.nodes.len(), 14);
+        let BoneController::Door(d) = &r.controllers().controllers()[0] else { panic!("{entity}: the Door is first") };
+        assert_eq!((d.state(), d.t.to_bits()), (door_state::OPEN, 1.5f32.to_bits()), "{entity}: the Door holds open at t = 1.5");
+        let cap = captured_nodes(entity);
+        for node in 0..14 {
+            let got = flat(&posed.nodes[node]);
+            let (r, t) = (deviation(&got, &cap[&node], &ROTATION_WORDS), deviation(&got, &cap[&node], &TRANSLATION_WORDS));
+            assert!(r <= ROTATION_BOUND, "{entity} node {node}: rotation deviates by {r:e}");
+            assert!(t <= TRANSLATION_BOUND, "{entity} node {node}: translation deviates by {t:e}");
+            worst_rot = worst_rot.max(r);
+            worst_tr = worst_tr.max(t);
+            compared += 1;
+        }
+        println!("G1 {entity}: node 4 {:?}", flat(&posed.nodes[4]));
+    }
+    assert_eq!(compared, 56);
+    println!("G1: worst rotation deviation {worst_rot:e}, worst translation deviation {worst_tr:e}");
 }
 
 /// A looping control wraps at its clip's duration (33.3333 s): one second past the end is one second in.
