@@ -28,7 +28,12 @@
 //! whose rows do, and ties sent to the lower axis instead of the higher fail them.
 
 use super::broadphase::{ctor_ray_bias, Broadphase, Endpoint};
+use super::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+use super::havok_world::HavokWorld;
+use super::input::{CollisionInput, QualityInputs};
+use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+use super::world::World;
 use super::raycast::{body_box_cast, object_cast_filter, object_ray, CastRay, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
@@ -463,6 +468,9 @@ struct G7Row {
     to: [f32; 3],
     /// An object row: AL, the hit link's index, normal, point and fraction bits. A body row: xmm0.
     want: (bool, u32, [u32; 3], [u32; 3], u32),
+    /// An object row cast on a synthetic layer table instead of the capture's: the table written into the
+    /// world's group filter before the cast, and the table the exe left there after it.
+    layers: Option<([u32; 32], [u32; 32])>,
 }
 
 fn g7_table() -> G7 {
@@ -518,8 +526,14 @@ fn g7_table() -> G7 {
         .map(|_| {
             let (kind, index) = (r.u8(), r.u32() as usize);
             let (from, to) = (r.u32s::<3>().map(f32::from_bits), r.u32s::<3>().map(f32::from_bits));
-            let want = if kind == 0 { (r.u8() != 0, r.u32(), r.u32s(), r.u32s(), r.u32()) } else { (false, 0, [0; 3], [0; 3], r.u32()) };
-            G7Row { object_ray: kind == 0, index, from, to, want }
+            let before: Option<[u32; 32]> = match kind {
+                0 | 1 => None,
+                2 => Some(r.u32s()),
+                k => panic!("row kind {k}"),
+            };
+            let want = if kind == 1 { (false, 0, [0; 3], [0; 3], r.u32()) } else { (r.u8() != 0, r.u32(), r.u32s(), r.u32s(), r.u32()) };
+            let layers = before.map(|b| (b, r.u32s()));
+            G7Row { object_ray: kind != 1, index, from, to, want, layers }
         })
         .collect();
     assert!(r.0.is_empty(), "{} bytes left in object_cast.bin", r.0.len());
@@ -541,14 +555,22 @@ impl Shape7 {
 }
 
 /// G7: the followed-object cast's answer (AL, which body, normal, point, fraction) and the body box cast's
-/// fraction equal the exe's on every row.
+/// fraction equal the exe's on every row; on the rows cast on a synthetic layer table, the table the
+/// cast's rewrite leaves equals the one the exe left in the world's filter.
 #[test]
 fn the_object_and_body_casts_equal_the_executable() {
     let t = g7_table();
-    let filter = object_cast_filter(&t.table);
     let mut bad = Vec::new();
-    let (mut object_hits, mut body_hits, mut first_not_closest) = (0, 0, 0);
+    let (mut object_hits, mut body_hits, mut first_not_closest, mut layer_rows) = (0, 0, 0, 0);
     for (i, row) in t.rows.iter().enumerate() {
+        let filter = object_cast_filter(&row.layers.map_or_else(|| t.table.clone(), |(before, _)| GroupFilter { layer_table: before }));
+        if let Some((before, after)) = row.layers {
+            layer_rows += 1;
+            assert_ne!(before, after, "row {i}: the synthetic table is a fixed point of the rewrite");
+            if filter.layer_table != after {
+                bad.push(format!("row {i} (layers): port {:08X?} exe {after:08X?}", filter.layer_table));
+            }
+        }
         let got = if row.object_ray {
             let bodies = t.objects[row.index].iter().map(|&b| (&t.roots[t.bodies[b].1], t.bodies[b].0));
             let answer = match object_ray(bodies, &filter, row.from, row.to).unwrap_or_else(|e| panic!("row {i}: {e}")) {
@@ -576,10 +598,11 @@ fn the_object_and_body_casts_equal_the_executable() {
             bad.push(format!("row {i} ({}): port {got:08X?} exe {:08X?}", if row.object_ray { "object" } else { "body" }, row.want));
         }
     }
-    println!("[n12-object] {} rows, {object_hits} object hits ({first_not_closest} where a later body hits nearer), {body_hits} body hits, {} differ", t.rows.len(), bad.len());
+    println!("[n12-object] {} rows ({layer_rows} on synthetic layer tables), {object_hits} object hits ({first_not_closest} where a later body hits nearer), {body_hits} body hits, {} differ", t.rows.len(), bad.len());
     assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
     assert!(object_hits > 100 && body_hits > 50, "{object_hits} object hits, {body_hits} body hits");
     assert!(first_not_closest > 0, "no object row tells the first body in list order from the closest");
+    assert!(layer_rows > 0, "no row casts on a layer table that the rewrite changes");
 }
 
 /// The followed-object cast's rewrite of the world's group filter leaves the opening level's captured
@@ -591,6 +614,28 @@ fn the_captured_layer_tables_are_the_object_casts_fixed_point() {
     assert_eq!(object_cast_filter(&opening), opening);
     let mm = g7_table().table;
     assert_eq!(object_cast_filter(&mm), mm);
+}
+
+/// The world's followed-object cast leaves its rewrite in the world's group filter, as `0x41C960` does
+/// to the filter the narrowphase reads: on a world built with a G7 row's synthetic layer table, an empty
+/// list (no `0x41C960` call) leaves the table as it was, and a list of one body leaves the table the
+/// exe left after that row's cast, which a second cast does not change.
+#[test]
+fn the_worlds_object_ray_leaves_the_rewritten_filter() {
+    let t = g7_table();
+    let (before, after) = t.rows.iter().find_map(|r| r.layers).expect("a G7 row on a synthetic layer table");
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: before }, Broadphase::opening_level());
+    let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+    let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+    let b = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0, 1);
+    let (from, to) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    assert_eq!(w.object_ray(&[], from, to), Ok(None));
+    assert_eq!(w.narrowphase.filter.layer_table, before);
+    let hit = w.object_ray(&[b], from, to).expect("the cast").expect("a hit on the box");
+    assert_eq!(hit.0, 0);
+    assert_eq!(w.narrowphase.filter.layer_table, after);
+    w.object_ray(&[b], from, to).expect("the second cast");
+    assert_eq!(w.narrowphase.filter.layer_table, after);
 }
 
 /// A ray at a hull without plane equations is an error naming the function (main's rule), not a miss.
