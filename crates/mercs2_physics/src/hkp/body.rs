@@ -419,8 +419,19 @@ pub enum SystemGroups<'a> {
     /// The owner already holds its 17 slots (`owner+0x16` nonzero): they are copied.
     Owner([u16; GROUP_SLOTS]),
     /// The owner holds none: each slot in use takes the next value of the counter at
-    /// `[[0x117504C]+0x39C]`, which the caller owns.
+    /// `[[0x117504C]+0x39C]` ([`next_system_group`]), which the caller owns.
     Allocate { counter: &'a mut u16 },
+}
+
+/// The next value of the system-group counter `[[0x117504C]+0x39C]`: one more, and 1 when that is
+/// 0xFFFF. Body construction draws it so (`0x41AFF5`), and so does `HumanPhysics::Activate`, twice per
+/// actor (`0x425C82`..`0x425CC5`: `add word [eax+0x39C], 1`; `cmp cx, 0xFFFF; jb`; `mov word [eax+0x39C], 1`).
+pub fn next_system_group(counter: &mut u16) -> u16 {
+    *counter = counter.wrapping_add(1);
+    if *counter == GROUP_COUNTER_WRAP {
+        *counter = 1;
+    }
+    *counter
 }
 
 /// CreatePhysics' and the owner's inputs to `FUN_0041B0D0`.
@@ -1054,11 +1065,7 @@ fn system_groups(model: &ModelPhysics, groups: SystemGroups) -> [u16; GROUP_SLOT
             let mut slots = [0u16; GROUP_SLOTS];
             for (s, u) in slots.iter_mut().zip(used) {
                 if u {
-                    *counter = counter.wrapping_add(1);
-                    if *counter == GROUP_COUNTER_WRAP {
-                        *counter = 1;
-                    }
-                    *s = *counter;
+                    *s = next_system_group(counter);
                 }
             }
             slots
