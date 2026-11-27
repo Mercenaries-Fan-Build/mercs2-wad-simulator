@@ -705,5 +705,31 @@ mod tests {
             });
             assert!(lang > level, "English.wad must outrank the level WAD (§B.3)");
         }
+
+        /// A patch archive that is present but does not open stops the mount, naming its path, in both
+        /// `discover` (the sibling `<level>-patch.wad`) and `open` (a named overlay). The level is a
+        /// copy of the install's `Loading.wad` in a scratch folder; the patch beside it is not an FFCS
+        /// archive.
+        #[test]
+        fn a_present_unreadable_patch_fails_the_mount_with_its_path() {
+            let vz = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let loading = sibling_ci(&vz, "Loading.wad").unwrap_or_else(|| panic!("no Loading.wad beside {vz}"));
+            let dir = std::env::temp_dir().join(format!("mercs2_asset_unreadable_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let level = dir.join("lvl.wad");
+            std::fs::copy(&loading, &level).unwrap();
+            let level = level.to_string_lossy().into_owned();
+            AssetSource::discover(&level, &[]).unwrap_or_else(|e| panic!("the level alone mounts: {e}"));
+
+            let patch = dir.join("lvl-patch.wad");
+            std::fs::write(&patch, b"not an FFCS archive").unwrap();
+            let patch = patch.to_string_lossy().into_owned();
+            let e = AssetSource::discover(&level, &[]).err().expect("an unreadable patch must fail discover");
+            assert!(e.contains(&patch), "the error names the patch: {e}");
+            let e = AssetSource::open(&level, &[patch.clone()]).err().expect("an unreadable overlay must fail open");
+            assert!(e.contains(&patch), "the error names the overlay: {e}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
