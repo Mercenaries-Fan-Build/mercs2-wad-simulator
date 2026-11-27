@@ -21,7 +21,7 @@ An Unreal plugin links `libmercs2_ue.a` (`mercs2_ue.lib` on Windows) and include
 | `m2ue_position` | a point from the game's scripts, converted | `space::position` |
 | `m2ue_layers` | every layer: its name hash, whether a `layers_static` or a `vz_state_*` block ships it, and that block's name | the archives' `ASET` rows of type 9, `mercs2_formats::world_index::WorldIndex` |
 | `m2ue_stand_in_load` | a far-distance stand-in (`TinyGeometryObject`): one section per world object, state and material | `mercs2_formats::tiny_model::TinyModel` |
-| `m2ue_mesh_lod_switch_distance` | the distance from the main camera at which a model's tier takes over from the one before it | the model header's reference distance through `mercs2_engine::render_state::lod_rung`'s rule |
+| `m2ue_mesh_lod_switch_distance` | the distance from the main camera at which a model's tier takes over from the one before it | the model header's reference distance through `mercs2_engine::render_state::rung`'s rule |
 | `m2ue_layer_load` | a layer's placed entities: model, terrain cell, tile, ground cover, light, far-distance stand-in; each with its wake radius and whether it is a prop, a vehicle or a character | `mercs2_engine::worldutil::PlacedCatalog`, `mercs2_core::hibernation::HibernationScale` |
 | `m2ue_save_layers` | the names of the layers a save file has loaded (its `tLayerData`) | `mercs2_formats::save` |
 | `m2ue_atmosphere_at` | the light of the atmosphere setting that applies at a place: sun direction, light colour, rim colour, six ambient faces, Mie phase constant | the `AtmosphereBase` records and `LineRegion` polygons of the static world's layers, and the `worldentity`'s (`mercs2_formats::schema`, `mercs2_formats::worldentity`) |
