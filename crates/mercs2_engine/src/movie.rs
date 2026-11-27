@@ -154,9 +154,9 @@ impl MovieStage {
         self.refusal_logged = false;
     }
 
-    /// Start what the scripts started, drop what they stopped, and decode what came due. `screen` is
-    /// the surface in pixels, for the rect a movie is placed at when it starts.
-    pub fn advance(&mut self, tree: &mut WidgetTree, dt: f32, screen: [f32; 2]) -> Result<(), String> {
+    /// Start what the scripts started, drop what they stopped, and decode what came due. A movie that
+    /// starts is placed at its widget's corrected rect.
+    pub fn advance(&mut self, tree: &mut WidgetTree, dt: f32) -> Result<(), String> {
         // Per widget: its file, whether it plays, and whether it was stopped (`StopMovie` sets the end
         // latch; `PauseMovie` only clears `playing`).
         let wanted: Vec<(u64, String, bool, bool, bool)> =
@@ -165,9 +165,8 @@ impl MovieStage {
         self.playing.retain(|id, p| wanted.iter().any(|(w, file, playing, stopped, _)| w == id && *file == p.file && (*playing || !*stopped)));
         for (id, file, playing, _, looping) in &wanted {
             if *playing && !file.is_empty() && !self.playing.contains_key(id) {
-                // Aspect 1.0: retail's `[[0xDFC2F8]+0x2BD0]` until a script sets a screen ratio, and no
-                // binding here sets one.
-                let rect = tree.corrected_rect(*id, screen, 1.0).ok_or("a movie widget vanished")?;
+                // The widget's corrected rect `+0x40`, as the scripts' placement calls left it.
+                let rect = tree.get(*id).ok_or("a movie widget vanished")?.corrected_location;
                 self.playing.insert(*id, Playing::open(&self.dir, file, rect, *looping)?);
                 self.started();
             }
