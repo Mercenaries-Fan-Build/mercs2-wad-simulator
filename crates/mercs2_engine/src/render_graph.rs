@@ -250,6 +250,10 @@ pub struct PassCtx<'a> {
     /// Frame time in seconds since scene start — for animated passes (water ripple, UV scroll). Consumed
     /// by the water-surface pass.
     pub time: f32,
+    /// The projection `FUN_00858F30` builds for the game camera's view this frame
+    /// ([`crate::scene::Scene::view_projection`]); `None` for a view set without a camera record. Consumed by
+    /// the water pass (the projected grid).
+    pub projection: Option<crate::projection::Projection>,
 }
 
 /// A pluggable scene pass. **Seam:** the reflection / water / decal / sky / particle passes
