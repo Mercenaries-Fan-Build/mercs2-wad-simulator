@@ -1795,6 +1795,8 @@ fn main() {
                 run(layer::layer_all(&wadpath));
             } else if let Some(capture) = flag_val(&args, "--loaded") {
                 run(layer::layer_loaded(&wadpath, std::path::Path::new(&capture)));
+            } else if let Some(capture) = flag_val(&args, "--clips") {
+                run(layer::layer_clips(&wadpath, std::path::Path::new(&capture)));
             } else if let Some(at) = args.iter().position(|a| a == "--near") {
                 let point: Vec<f32> = args[at + 1..].iter().take(3).filter_map(|a| a.parse().ok()).collect();
                 let [x, z, radius] = point[..] else {
@@ -1804,7 +1806,7 @@ fn main() {
                 run(layer::layer_near(&wadpath, x, z, radius));
             } else {
                 let name = first_positional(&args).unwrap_or_else(|| {
-                    eprintln!("layer: usage: mercs2_probe layer <name|0xH> [--overlay <wad>] | --all | --frames | --near <x> <z> <radius>");
+                    eprintln!("layer: usage: mercs2_probe layer <name|0xH> [--overlay <wad>] | --all | --frames | --loaded <capture> | --clips <capture> | --near <x> <z> <radius>");
                     std::process::exit(2);
                 });
                 let hash = parse_hash(&name).unwrap_or_else(|| mercs2_formats::hash::pandemic_hash_m2(&name));
