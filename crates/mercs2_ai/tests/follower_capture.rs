@@ -201,60 +201,159 @@ fn the_follower_reproduces_every_routed_agent() {
         let b = &a.block;
         let node = |va: u32| if va == 0 { None } else { Some(*index.get(&va).unwrap_or_else(|| panic!("agent {:08x}: node {va:08x} is not in the table", a.va))) };
         let base = VEHICLE_BASE.iter().find(|v| v.0 == a.va).map_or(b[32], |v| v.1);
-        let mut fl = Follower {
-            cursor: Cursor { node: node(b[2]), t: f(b[3]) },
-            ahead: Cursor { node: node(b[4]), t: f(b[5]) },
-            target: v3(&b[6..9]),
-            ahead_tangent: v3(&b[9..12]),
-            next_pos: v3(&b[12..15]),
-            cursor_tangent: v3(&b[15..18]),
-            cursor_point: v3(&b[18..21]),
-            lateral: f(b[21]),
-            distance: f(b[22]),
-            tangent_dot: f(b[23]),
-            target_dot: f(b[24]),
-            reject_time: f(b[25]),
-            cast_distance: f(b[26]),
-            cast_timer: f(b[27]),
-            repair_timer: f(b[28]),
-            blocked: b[29],
-            ignore: b[30],
-            goal_entity: b[31],
-            base: f(base),
-            offset: f(b[36]),
-            tension: f(b[37]),
-            width: f(b[38]),
-            flags: (b[39] & 0xff) as u8,
-        };
+        let mut fl = follower_from(b, base, &node);
         let back = RNG_BACK.iter().find(|v| v.0 == a.va).map_or(0, |v| v.1);
         let mut rng = Lcg::new(step_back(seed, back));
         fl.step(&mut r, &a.body, a.kind == 0, a.dt, max_step, &mut rng, &mut NoCast);
-        let one = ONE_NODE.contains(&a.va);
-        let at = |what: &str| format!("agent {:08x}: {what}", a.va);
         let va_of = |n: Option<usize>| n.map_or(0, |i| a.nodes[i].1);
-        assert_eq!(va_of(fl.cursor.node), b[2], "{}", at("+0x2CC"));
-        assert_eq!(fl.cursor.t.to_bits(), b[3], "{}", at("+0x2D0"));
-        assert_eq!(va_of(fl.ahead.node), b[4], "{}", at("+0x2D4"));
-        assert_eq!(fl.ahead.t.to_bits(), b[5], "{}", at("+0x2D8"));
-        assert_eq!(bits(fl.target), [b[6], b[7], b[8]], "{}", at("+0x2DC"));
-        assert_eq!(bits(fl.ahead_tangent), [b[9], b[10], b[11]], "{}", at("+0x2E8"));
-        assert_eq!(bits(fl.next_pos), [b[12], b[13], b[14]], "{}", at("+0x2F4"));
-        if !one {
-            assert_eq!(bits(fl.cursor_tangent), [b[15], b[16], b[17]], "{}", at("+0x300"));
-            assert_eq!(fl.tangent_dot.to_bits(), b[23], "{}", at("+0x320"));
-            assert_eq!(fl.target_dot.to_bits(), b[24], "{}", at("+0x324"));
-        }
-        assert_eq!(bits(fl.cursor_point), [b[18], b[19], b[20]], "{}", at("+0x30C"));
-        assert_eq!(fl.lateral.to_bits(), b[21], "{}", at("+0x318"));
-        assert_eq!(fl.distance.to_bits(), b[22], "{}", at("+0x31C"));
-        assert_eq!(fl.reject_time.to_bits(), b[25], "{}", at("+0x328"));
-        assert_eq!(fl.cast_distance.to_bits(), b[26], "{}", at("+0x32C"));
-        assert_eq!(fl.cast_timer.to_bits(), b[27], "{}", at("+0x330"));
-        assert_eq!(fl.repair_timer.to_bits(), b[28], "{}", at("+0x334"));
-        assert_eq!(fl.flags as u32, b[39] & 0xff, "{}", at("+0x360"));
+        assert_block(&fl, b, &va_of, ONE_NODE.contains(&a.va), &format!("agent {:08x}", a.va));
         ran += 1;
     }
     assert_eq!(ran, 24, "routed agents whose follower runs");
+}
+
+fn follower_from(b: &[u32], base: u32, node: &dyn Fn(u32) -> Option<usize>) -> Follower {
+    Follower {
+        cursor: Cursor { node: node(b[2]), t: f(b[3]) },
+        ahead: Cursor { node: node(b[4]), t: f(b[5]) },
+        target: v3(&b[6..9]),
+        ahead_tangent: v3(&b[9..12]),
+        next_pos: v3(&b[12..15]),
+        cursor_tangent: v3(&b[15..18]),
+        cursor_point: v3(&b[18..21]),
+        lateral: f(b[21]),
+        distance: f(b[22]),
+        tangent_dot: f(b[23]),
+        target_dot: f(b[24]),
+        reject_time: f(b[25]),
+        cast_distance: f(b[26]),
+        cast_timer: f(b[27]),
+        repair_timer: f(b[28]),
+        blocked: b[29],
+        ignore: b[30],
+        goal_entity: b[31],
+        base: f(base),
+        offset: f(b[36]),
+        tension: f(b[37]),
+        width: f(b[38]),
+        flags: (b[39] & 0xff) as u8,
+    }
+}
+
+/// Every follower field the step writes against the block the exe left; `one_node` masks `+0x300`, `+0x320` and
+/// `+0x324`, which hold uninitialised stack on a one-node route.
+fn assert_block(fl: &Follower, b: &[u32], va_of: &dyn Fn(Option<usize>) -> u32, one_node: bool, who: &str) {
+    let at = |what: &str| format!("{who}: {what}");
+    assert_eq!(va_of(fl.cursor.node), b[2], "{}", at("+0x2CC"));
+    assert_eq!(fl.cursor.t.to_bits(), b[3], "{}", at("+0x2D0"));
+    assert_eq!(va_of(fl.ahead.node), b[4], "{}", at("+0x2D4"));
+    assert_eq!(fl.ahead.t.to_bits(), b[5], "{}", at("+0x2D8"));
+    assert_eq!(bits(fl.target), [b[6], b[7], b[8]], "{}", at("+0x2DC"));
+    assert_eq!(bits(fl.ahead_tangent), [b[9], b[10], b[11]], "{}", at("+0x2E8"));
+    assert_eq!(bits(fl.next_pos), [b[12], b[13], b[14]], "{}", at("+0x2F4"));
+    if !one_node {
+        assert_eq!(bits(fl.cursor_tangent), [b[15], b[16], b[17]], "{}", at("+0x300"));
+        assert_eq!(fl.tangent_dot.to_bits(), b[23], "{}", at("+0x320"));
+        assert_eq!(fl.target_dot.to_bits(), b[24], "{}", at("+0x324"));
+    }
+    assert_eq!(bits(fl.cursor_point), [b[18], b[19], b[20]], "{}", at("+0x30C"));
+    assert_eq!(fl.lateral.to_bits(), b[21], "{}", at("+0x318"));
+    assert_eq!(fl.distance.to_bits(), b[22], "{}", at("+0x31C"));
+    assert_eq!(fl.reject_time.to_bits(), b[25], "{}", at("+0x328"));
+    assert_eq!(fl.cast_distance.to_bits(), b[26], "{}", at("+0x32C"));
+    assert_eq!(fl.cast_timer.to_bits(), b[27], "{}", at("+0x330"));
+    assert_eq!(fl.repair_timer.to_bits(), b[28], "{}", at("+0x334"));
+    assert_eq!(fl.blocked, b[29], "{}", at("+0x338"));
+    assert_eq!(fl.flags as u32, b[39] & 0xff, "{}", at("+0x360"));
+}
+
+/// Records every look-ahead cast and answers with the hit the table supplied.
+struct RecordCast {
+    hit: u32,
+    calls: Vec<[u32; 10]>,
+}
+impl LookAheadCast for RecordCast {
+    fn cast(&mut self, from: Vec3, to: Vec3, box_size: Vec3, ignore: u32) -> u32 {
+        let [a, b, c] = bits(from);
+        let [d, e, g] = bits(to);
+        let [h, i, j] = bits(box_size);
+        self.calls.push([a, b, c, d, e, g, h, i, j, ignore]);
+        self.hit
+    }
+}
+
+/// `follower/dt_cases.tsv`: the PC bytes of `FUN_00579D40` run in the emulator on the capture with dt > 0, forced
+/// cast timers, a moved body and the guard flags (generator `gen/follower_dt_table.py`); the cast `FUN_0057B580`
+/// is a recorder that returns the row's hit. Block, route nodes, the casts made and the random state after must
+/// match the port bit for bit.
+#[test]
+fn timed_steps_match_the_exe_bytes() {
+    let by_va: HashMap<u32, Agent> = agents().into_iter().map(|a| (a.va, a)).collect();
+    let mut cases = 0;
+    let mut casts = 0;
+    for l in include_str!("follower/dt_cases.tsv").lines() {
+        if l.starts_with('#') {
+            continue;
+        }
+        let c: Vec<&str> = l.split('\t').collect();
+        assert_eq!(c[0], "case");
+        let a = &by_va[&u32::from_str_radix(c[2], 16).unwrap()];
+        let who = format!("{} agent {:08x}", c[1], a.va);
+        let hit = u32::from_str_radix(c[4], 16).unwrap();
+        let seed = u32::from_str_radix(c[5], 16).unwrap();
+        let dt = f(u32::from_str_radix(c[6], 16).unwrap());
+        let body = hexes(c[7]);
+        let before = hexes(c[8]);
+        let after = hexes(c[9]);
+        let body = AgentBody {
+            pos: v3(&body[0..3]),
+            quat: [f(body[4]), f(body[5]), f(body[6]), f(body[7])],
+            box_min: v3(&body[8..11]),
+            box_max: v3(&body[11..14]),
+            velocity: v3(&body[14..17]),
+        };
+        let (mut r, index) = route(a);
+        let node = |va: u32| if va == 0 { None } else { Some(index[&va]) };
+        let mut fl = follower_from(&before, before[32], &node);
+        let mut rng = Lcg::new(seed);
+        let mut rec = RecordCast { hit, calls: Vec::new() };
+        assert_eq!(a.kind, 0, "{who}: the cases are human agents");
+        // `DAT_0198D9D4` is 0 in the capture the emulator ran on.
+        fl.step(&mut r, &body, true, dt, 0.0, &mut rng, &mut rec);
+        let va_of = |n: Option<usize>| n.map_or(0, |i| a.nodes[i].1);
+        // A cursor on the route's last node leaves `+0x300`, `+0x320`, `+0x324` to uninitialised stack.
+        let at_last = fl.cursor.node.is_some_and(|n| r.node(n).next.is_none());
+        assert_block(&fl, &after, &va_of, ONE_NODE.contains(&a.va) || at_last, &who);
+        assert_eq!(rng.state, u32::from_str_radix(c[12], 16).unwrap(), "{who}: random state");
+        let expected: Vec<[u32; 10]> = c[11].split(';').filter(|s| !s.is_empty()).map(|s| hexes(s).try_into().unwrap()).collect();
+        assert_eq!(rec.calls, expected, "{who}: casts");
+        casts += rec.calls.len();
+        // The route's nodes: links, tangent, chord, arc, dirty bits and cusp flag. A node the trim released
+        // goes back to the exe's pool and its fields are the pool's; the port drops it.
+        let mut on_route = Vec::new();
+        let mut walk = r.first();
+        while let Some(i) = walk {
+            on_route.push(i);
+            walk = r.node(i).next;
+        }
+        for (i, (_, va, _)) in a.nodes.iter().enumerate() {
+            if !on_route.contains(&i) {
+                continue;
+            }
+            let w = hexes(c[10].split(';').nth(i).unwrap_or_else(|| panic!("{who}: node row {i}")));
+            let n = r.node(i);
+            assert_eq!(va_of(n.next), w[0], "{who}: node {va:08x} +0x00");
+            assert_eq!(va_of(n.prev), w[1], "{who}: node {va:08x} +0x04");
+            assert_eq!(bits(n.tangent), [w[5], w[6], w[7]], "{who}: node {va:08x} +0x14");
+            assert_eq!(n.chord.to_bits(), w[9], "{who}: node {va:08x} +0x24");
+            assert_eq!(n.arc.to_bits(), w[10], "{who}: node {va:08x} +0x28");
+            assert_eq!(n.dirty, w[11], "{who}: node {va:08x} +0x2C");
+            assert_eq!(n.cusp, w[17] & 0xff != 0, "{who}: node {va:08x} +0x44");
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 36, "cases");
+    assert_eq!(casts, 18, "look-ahead casts the exe made");
 }
 
 #[test]
