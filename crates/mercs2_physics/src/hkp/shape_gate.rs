@@ -56,7 +56,7 @@ fn block(w: &[u32; 12]) -> [[f32; 4]; 3] {
 /// A hull of `blocks`; the support and the conversion read only `+0x40`/`+0x44` (and the convert
 /// nothing else), so radius and box are zero.
 fn hull_of(blocks: Vec<[[f32; 4]; 3]>, num_vertices: i32) -> ConvexVerticesShape {
-    ConvexVerticesShape { radius: 0.0, aabb_half_extents: [0.0; 4], aabb_center: [0.0; 4], rotated_vertices: blocks, num_vertices }
+    ConvexVerticesShape { radius: 0.0, aabb_half_extents: [0.0; 4], aabb_center: [0.0; 4], rotated_vertices: blocks, num_vertices, plane_equations: Vec::new() }
 }
 
 /// Child 11 of the boat's list as the capture holds it (`0x296676E0`: radius `+0x10`, aabbHalfExtents
@@ -68,6 +68,7 @@ fn hull_11() -> ConvexVerticesShape {
         aabb_center: v4(HULL_11_CENTER),
         rotated_vertices: HULL_11_BLOCKS.iter().map(block).collect(),
         num_vertices: HULL_11_NUM_VERTICES,
+        plane_equations: Vec::new(),
     }
 }
 
@@ -218,7 +219,7 @@ fn hull_get_aabb_captured_child_11() {
 fn hull_get_aabb_synthetic() {
     let mut g = Gate::new("AABB_SYNTHETIC");
     for (i, (radius, he, ctr, t, tol, min, max)) in AABB_SYNTHETIC.iter().enumerate() {
-        let h = ConvexVerticesShape { radius: f32::from_bits(*radius), aabb_half_extents: v4(*he), aabb_center: v4(*ctr), rotated_vertices: Vec::new(), num_vertices: 0 };
+        let h = ConvexVerticesShape { radius: f32::from_bits(*radius), aabb_half_extents: v4(*he), aabb_center: v4(*ctr), rotated_vertices: Vec::new(), num_vertices: 0, plane_equations: Vec::new() };
         let tf: Transform = t.map(f32::from_bits);
         let want = [min[0], min[1], min[2], min[3], max[0], max[1], max[2], max[3]];
         g.row(i, (radius, he, ctr, t, tol), &aabb_bits(h.get_aabb(&tf, f32::from_bits(*tol))), &want);
