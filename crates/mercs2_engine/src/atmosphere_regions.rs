@@ -420,6 +420,10 @@ pub fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
             contrast_limit: l(p.contrast_limit, q.contrast_limit),
             adaptive_luminance_scale: l(p.adaptive_luminance_scale, q.adaptive_luminance_scale),
             adaptive_luminance_percent: l(p.adaptive_luminance_percent, q.adaptive_luminance_percent),
+            adaptive_luminance_min: l(p.adaptive_luminance_min, q.adaptive_luminance_min),
+            adaptive_luminance_max: l(p.adaptive_luminance_max, q.adaptive_luminance_max),
+            min_key_scale: l(p.min_key_scale, q.min_key_scale),
+            max_key_scale: l(p.max_key_scale, q.max_key_scale),
         },
     }
 }
@@ -700,7 +704,8 @@ mod tests {
             "AtmosphereForce", "HazeLimit", "HazeForce", "BloomAmount", "BloomMultiplier", "BloomThreshold",
             "BloomBlurRadius", "BloomTargetLuminance", "BloomContastMultiplier", "BloomContastLimit",
             "BloomAdaptiveLuminanceScale", "BloomAdaptiveLuminancePercent", "WindDirection_X", "WindDirection_Y",
-            "WindForce",
+            "WindForce", "BloomAdaptiveLuminanceMin", "BloomAdaptiveLuminanceMax", "BloomAdaptiveLuminanceMinKeyScale",
+            "BloomAdaptiveLuminanceMaxKeyScale",
         ];
         let words = ["AmbientColor", "AmbientCube0", "AmbientCube1", "AmbientCube2", "AmbientCube3", "AmbientCube4", "AmbientCube5", "RimColor", "Gradient0_Color2", "Gradient1_Color1"];
         let mut out: Vec<(u32, FieldValue)> = floats.iter().map(|n| (pandemic_hash_m2(n), FieldValue::F32(v))).collect();
