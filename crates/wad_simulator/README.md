@@ -22,7 +22,7 @@ Two passes run by default:
 The report separates **fatal** findings from **advisory** ones. Only fatal findings set the exit
 code to 1: access violations, decode errors, `texture_buffer_too_small`, position/vertex/bounds
 /structural violations, unresolved cross-references (only when a `--base-wad` was supplied), and
-UCFX issues naming codec `0x05`, codec `0x01`, XMA or a streaming clip. Heuristic checks
+UCFX issues naming codec `0x05`, codec `0x01` or XMA, and streamed-bank `.pws` findings (with `--audios-dir`). Heuristic checks
 (`*_advisory`, `needs_investigation`, `dlc_texture_provenance`) are reported but excluded from the
 verdict.
 
@@ -103,7 +103,8 @@ The last stdout line states the same result: `VERDICT: PASS — no fatal finding
 | `--base-wad` | Base game WAD (`vz.wad`) for overlay simulation |
 | `--base-wad-dir` | Game `data/` dir; every non-patch WAD there has its ASET loaded for cross-ref resolution |
 | `--audios-dir` | External streaming audio dir (PC `Data/Audios`) |
-| `--audio-manifest` | `dlc_audio_manifest.json` for streaming-clip → `.pws` mapping. Defaults to `output/analysis/dlc_audio_manifest.json` |
+| `--audio-manifest` | `dlc_audio_manifest.json`: the `.pws` file of each DLC clip, for streams the boot script does not open. Defaults to `output/analysis/dlc_audio_manifest.json` |
+| `--language` | Simulated game language (e.g. `english`); with `--audios-dir`, only that language's localized streams are resolved |
 | `--rainbow-table` | `rainbow_table.json`, to annotate unresolved hashes with asset names |
 | `--json-output` | Write the `SimulateReport` as JSON |
 | `--skip-aset` | Skip the ASET hash-ownership pass |
