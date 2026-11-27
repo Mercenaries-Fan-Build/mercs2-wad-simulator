@@ -34,7 +34,7 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, CastRay, CastRayWithCollector, CdBody, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -698,6 +698,35 @@ fn g7_table() -> G7 {
     let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/object_cast.bin"));
     let n = r.header(b"N12O");
     let table = GroupFilter { layer_table: r.u32s() };
+    let roots = n12o_shapes(&mut r);
+    let bodies = (0..r.u32()).map(|_| (r.u32s::<16>().map(f32::from_bits), r.u32() as usize)).collect();
+    let objects = (0..r.u32())
+        .map(|_| {
+            let _array_form = r.u8();
+            (0..r.u32()).map(|_| r.u32() as usize).collect()
+        })
+        .collect();
+    let rows = (0..n)
+        .map(|_| {
+            let (kind, index) = (r.u8(), r.u32() as usize);
+            let (from, to) = (r.u32s::<3>().map(f32::from_bits), r.u32s::<3>().map(f32::from_bits));
+            let before: Option<[u32; 32]> = match kind {
+                0 | 1 => None,
+                2 => Some(r.u32s()),
+                k => panic!("row kind {k}"),
+            };
+            let want = if kind == 1 { (false, 0, [0; 3], [0; 3], r.u32()) } else { (r.u8() != 0, r.u32(), r.u32s(), r.u32s(), r.u32()) };
+            let layers = before.map(|b| (b, r.u32s()));
+            G7Row { object_ray: kind != 1, index, from, to, want, layers }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in object_cast.bin", r.0.len());
+    G7 { table, roots, bodies, objects, rows }
+}
+
+/// The shape section of the `N12O` and `N12W` tables (`gate_object_cast.py`, `gate_world_cast.py`): a
+/// count, then per shape its kind and words; a wrapper or a list names earlier shapes by index.
+fn n12o_shapes(r: &mut Reader) -> Vec<RootShape> {
     let v4 = |w: [u32; 4]| w.map(f32::from_bits);
     let mut shapes: Vec<Shape7> = Vec::new();
     for _ in 0..r.u32() {
@@ -731,34 +760,13 @@ fn g7_table() -> G7 {
         };
         shapes.push(s);
     }
-    let roots = shapes.into_iter().map(|s| match s {
-        Shape7::Convex(c) => RootShape::Convex(c),
-        Shape7::List(l) => RootShape::List(l),
-    });
-    let roots: Vec<RootShape> = roots.collect();
-    let bodies = (0..r.u32()).map(|_| (r.u32s::<16>().map(f32::from_bits), r.u32() as usize)).collect();
-    let objects = (0..r.u32())
-        .map(|_| {
-            let _array_form = r.u8();
-            (0..r.u32()).map(|_| r.u32() as usize).collect()
+    shapes
+        .into_iter()
+        .map(|s| match s {
+            Shape7::Convex(c) => RootShape::Convex(c),
+            Shape7::List(l) => RootShape::List(l),
         })
-        .collect();
-    let rows = (0..n)
-        .map(|_| {
-            let (kind, index) = (r.u8(), r.u32() as usize);
-            let (from, to) = (r.u32s::<3>().map(f32::from_bits), r.u32s::<3>().map(f32::from_bits));
-            let before: Option<[u32; 32]> = match kind {
-                0 | 1 => None,
-                2 => Some(r.u32s()),
-                k => panic!("row kind {k}"),
-            };
-            let want = if kind == 1 { (false, 0, [0; 3], [0; 3], r.u32()) } else { (r.u8() != 0, r.u32(), r.u32s(), r.u32s(), r.u32()) };
-            let layers = before.map(|b| (b, r.u32s()));
-            G7Row { object_ray: kind != 1, index, from, to, want, layers }
-        })
-        .collect();
-    assert!(r.0.is_empty(), "{} bytes left in object_cast.bin", r.0.len());
-    G7 { table, roots, bodies, objects, rows }
+        .collect()
 }
 
 enum Shape7 {
@@ -866,4 +874,196 @@ fn a_hull_without_planes_is_refused() {
     let input = RayInput { from: [0.0, 0.0, 5.0, 0.0], to: [0.0, 0.0, -5.0, 0.0], filter_info: 0, filter: None };
     let e = hull.cast_ray_traced(&input, &mut RayOutput::new(), None).expect_err("a hull without planes");
     assert!(e.contains("0x8BB7F0") && e.contains("no plane equations"), "{e}");
+}
+
+// ---- G5: the world caster 0x6B2890 → 0x933130 → 0x6B26D0 → castRayWithCollector → 0x8BF450 ----
+//
+// `world_cast.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_world_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_world_cast.py)
+// (seed 1501 on `20261021_chris-jacobs-mid-mission`), which executes the world caster from the exe's bytes
+// on the capture's own broadphase (`sweep_MM.tsv`): every collidable keeps its captured transform,
+// collisionFilterInfo and key; a rigid body's shape is replaced by a synthetic one sized to its node's box
+// (the capture's terrain meshes and building hulls are game geometry), a caching shape phantom keeps its
+// captured capsule, and an AABB phantom or border object its NULL shape. The filter is the frame `0x415670`
+// builds, the collector Havok's closest-hit `0x8BF450` with its key copy `0x8D1EA0`. Per row: the handles
+// `0x6B26D0` was called for, in order, and the collector's earlyOut, normal, hitFraction, extraInfo, keys
+// and root after the cast.
+
+/// A node of G5's world: the collidable `0x6B26D0` reads for its handle.
+struct G5Node {
+    /// 0 a NULL shape, 1 a rigid body, 2 a caching shape phantom.
+    kind: u8,
+    key: u32,
+    filter_info: u32,
+    motion: [f32; 16],
+    shape: Option<usize>,
+}
+
+/// The collector after a cast: earlyOut, normal, hitFraction, extraInfo, shapeKeys, the root's node (0 =
+/// none).
+type G5Answer = (u32, [u32; 4], u32, u32, [u32; 8], u32);
+
+struct G5Row {
+    category: u8,
+    input: WorldRayCastInput,
+    early_out: u32,
+    hit_fraction: u32,
+    cache_box: Option<([f32; 4], [f32; 4])>,
+    visits: Vec<usize>,
+    want: G5Answer,
+}
+
+struct G5 {
+    shapes: Vec<RootShape>,
+    nodes: Vec<G5Node>,
+    rows: Vec<G5Row>,
+    /// The `closer` rows on which the exe with an equal fraction accepted (`0x8BF462`'s `test ah, 0x41`
+    /// made `test ah, 0x01`) answers otherwise, with that exe's answer.
+    negative: Vec<(usize, G5Answer)>,
+}
+
+/// The table's category names, in its order (the generator's `sorted(set(CATS))`).
+const G5_CATEGORIES: [&str; 9] = ["cached", "closer", "human", "long", "null", "through", "two", "vertical", "zero"];
+
+fn g5_answer(r: &mut Reader) -> G5Answer {
+    (r.u32(), r.u32s(), r.u32(), r.u32(), r.u32s(), r.u32())
+}
+
+fn g5_table() -> G5 {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/world_cast.bin"));
+    let n = r.header(b"N12W");
+    let shapes = n12o_shapes(&mut r);
+    let count = r.u32() as usize;
+    let mut nodes = vec![G5Node { kind: 0, key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None }];
+    for _ in 1..count {
+        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
+        let motion = r.u32s::<16>().map(f32::from_bits);
+        let shape = (kind != 0).then(|| r.u32() as usize);
+        nodes.push(G5Node { kind, key, filter_info, motion, shape });
+    }
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let rows = (0..n)
+        .map(|_| {
+            let category = r.u8();
+            let (from, to) = (v4(r.u32s()), v4(r.u32s()));
+            let (enable, filter_info) = (r.u8() != 0, r.u32());
+            let (early_out, hit_fraction) = (r.u32(), r.u32());
+            let cache_box = (r.u8() != 0).then(|| (v4(r.u32s()), v4(r.u32s())));
+            let visits = (0..r.u32()).map(|_| usize::from(r.u16())).collect();
+            let want = g5_answer(&mut r);
+            G5Row { category, input: WorldRayCastInput { from, to, enable_shape_collection_filter: enable, filter_info }, early_out, hit_fraction, cache_box, visits, want }
+        })
+        .collect();
+    let negative = (0..r.u32()).map(|_| (r.u32() as usize, g5_answer(&mut r))).collect();
+    assert!(r.0.is_empty(), "{} bytes left in world_cast.bin", r.0.len());
+    G5 { shapes, nodes, rows, negative }
+}
+
+/// The port's world caster on one G5 row over the captured sweep `bp` (handle = node): the handles it cast
+/// at, in order, and the collector after the cast.
+fn g5_cast(t: &G5, bp: &Broadphase<usize>, row: &G5Row) -> Result<(Vec<usize>, G5Answer), String> {
+    let mut collector = ClosestRayHit::<usize>::new();
+    collector.early_out = f32::from_bits(row.early_out);
+    collector.hit.hit_fraction = f32::from_bits(row.hit_fraction);
+    let cache = row.cache_box.map(|(lo, hi)| bp.aabb_cache(lo, hi));
+    let mut visits = Vec::new();
+    world_cast_ray(bp, &row.input, cache.as_ref(), &mut collector, &mut |h| {
+        visits.push(h);
+        let n = &t.nodes[h];
+        Ok(Collidable { shape: n.shape.map(|s| &t.shapes[s]), key: n.key, motion: n.motion, filter_info: n.filter_info })
+    })?;
+    let h = collector.hit;
+    Ok((visits, (collector.early_out.to_bits(), h.normal.map(f32::to_bits), h.hit_fraction.to_bits(), h.extra_info, h.shape_keys, h.root.map_or(0, |n| n as u32))))
+}
+
+/// G5: on every row the port's world caster calls the per-handle cast for the exe's handles in the exe's
+/// order and leaves the collector as the exe's `0x8BF450` left it; on every `closer` row the negative
+/// control changes, the port answers as the unmutated exe.
+#[test]
+fn the_world_caster_equals_the_executable() {
+    let t = g5_table();
+    let (bp, _) = sweep(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"));
+    assert_eq!(t.nodes.len(), bp.nodes().len(), "world_cast.bin nodes against sweep_MM.tsv");
+    let mut bad = Vec::new();
+    let mut by_kind = [0usize; 3];
+    let (mut hits, mut visits, mut null_visits, mut flipped, mut early, mut cached) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut answers = Vec::with_capacity(t.rows.len());
+    for (i, row) in t.rows.iter().enumerate() {
+        let cat = G5_CATEGORIES[usize::from(row.category)];
+        visits += row.visits.len();
+        null_visits += row.visits.iter().filter(|&&n| t.nodes[n].kind == 0).count();
+        flipped += usize::from(row.input.enable_shape_collection_filter != (row.input.filter_info != 0));
+        early += usize::from(row.early_out != 0x3F80_0000 || row.hit_fraction != 0x3F80_0000);
+        cached += usize::from(row.cache_box.is_some());
+        if row.want.5 != 0 {
+            hits += 1;
+            by_kind[usize::from(t.nodes[row.want.5 as usize].kind)] += 1;
+        }
+        match g5_cast(&t, &bp, row) {
+            Ok((v, a)) => {
+                if v != row.visits {
+                    bad.push(format!("row {i} ({cat}): port visits {v:?}\n  exe {:?}", row.visits));
+                } else if a != row.want {
+                    bad.push(format!("row {i} ({cat}): port {a:08X?}\n  exe {:08X?}", row.want));
+                }
+                answers.push(a);
+            }
+            Err(e) => {
+                bad.push(format!("row {i} ({cat}): {e}"));
+                answers.push(row.want);
+            }
+        }
+    }
+    let mut negative_rejected = 0usize;
+    for (i, mutated) in &t.negative {
+        assert_eq!(G5_CATEGORIES[usize::from(t.rows[*i].category)], "closer", "negative row {i}");
+        assert_ne!(mutated, &t.rows[*i].want, "negative row {i} equals the exe");
+        negative_rejected += usize::from(&answers[*i] != mutated);
+    }
+    println!(
+        "[n12-world] {} rows, {visits} handle casts ({null_visits} at a NULL shape), {hits} hits (bodies {}, phantoms {}), {flipped} rows with the enable byte against the mask, {early} with a lowered collector, {cached} cached; {} of {} negative rows rejected; {} differ",
+        t.rows.len(),
+        by_kind[1],
+        by_kind[2],
+        negative_rejected,
+        t.negative.len(),
+        bad.len()
+    );
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert_eq!(negative_rejected, t.negative.len(), "negative rows the port answers as the mutated exe");
+    assert!(!t.negative.is_empty() && by_kind[1] > 0 && by_kind[2] > 0 && null_visits > 0 && flipped > 0 && early > 0 && cached > 0, "a row kind the gate needs is missing");
+}
+
+/// `0x8D1EA0` on chains of every depth the shape tree gives and past them: the keys below the root,
+/// nearest the root first, at most seven, the terminator after them and the slots beyond untouched; a
+/// chain deeper than the function's eight stack slots is refused.
+#[test]
+fn the_closest_hit_copies_the_keys_below_the_root() {
+    /// addRayHit with the cdBody chain `keys` (the root's key first, the leaf's last) and root handle 7.
+    fn add(c: &mut ClosestRayHit<usize>, keys: &[u32], parent: Option<&CdBody>, out: &RayOutput) -> Result<(), String> {
+        let b = CdBody { key: keys[0], motion: [0.0; 16], parent };
+        if keys.len() == 1 {
+            c.add_ray_hit(7, &b, out)
+        } else {
+            add(c, &keys[1..], Some(&b), out)
+        }
+    }
+    let out = RayOutput { hit_fraction: 0.5, ..RayOutput::new() };
+    for depth in 0..=9usize {
+        let keys: Vec<u32> = (0..=depth as u32).map(|k| 0x100 + k).collect();
+        let mut c = ClosestRayHit::<usize>::new();
+        c.hit.shape_keys = [0xAAAA_AAAA; 8];
+        let r = add(&mut c, &keys, None, &out);
+        if depth > 8 {
+            assert!(r.expect_err("a chain deeper than eight").contains("0x8D1EA0"));
+            continue;
+        }
+        r.expect("the hit");
+        let n = depth.min(7);
+        let mut want = [0xAAAA_AAAA; 8];
+        want[..n].copy_from_slice(&keys[1..=n]);
+        want[n] = NO_KEY;
+        assert_eq!(c.hit.shape_keys, want, "depth {depth}");
+        assert_eq!((c.hit.root, c.early_out, c.hit.hit_fraction), (Some(7), 0.5, 0.5), "depth {depth}");
+    }
 }
