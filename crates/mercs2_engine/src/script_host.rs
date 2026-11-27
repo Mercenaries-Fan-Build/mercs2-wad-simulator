@@ -3860,6 +3860,7 @@ mod tests {
         #[test]
         fn mrxtransit_resets_and_saves_against_real_landing_zones() {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            host.borrow_mut().set_display([1600, 900]).unwrap();
             let (sw, statics) = retail_world(&host);
             load_static_layers(&host, &sw, &statics);
             assert!(!host.borrow().landing_zones(1).is_empty(), "the static layers must carry landing pads");
@@ -3914,6 +3915,7 @@ mod tests {
         #[test]
         fn bunker_buster_create_keeps_the_inherited_delivery_vehicle() {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            host.borrow_mut().set_display([1600, 900]).unwrap();
             let (_sw, _) = retail_world(&host);
             let sh = resident_script_host(host.clone())
                 .expect("the resident script host starts over the vendored Lua corpus");
@@ -4026,6 +4028,8 @@ mod tests {
         #[test]
         fn boot_joins_through_on_player_joined_and_builds_the_gui() {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            // The capture's display (`[0x00DFC328]`, 1600×900).
+            host.borrow_mut().set_display([1600, 900]).unwrap();
             let (sw, _) = retail_world(&host);
             let sh = resident_script_host(host.clone())
                 .expect("the resident script host starts over the vendored Lua corpus");
@@ -4102,8 +4106,7 @@ mod tests {
             {
                 let mut h = host.borrow_mut();
                 let tree = h.widgets();
-                let live = tree.len();
-                for w in (1..).filter_map(|handle| tree.get(handle)).take(live) {
+                for (_, w) in tree.iter() {
                     use crate::widgets::WidgetKind as K;
                     let kind = match w.kind {
                         K::Container => "base",
@@ -4120,6 +4123,87 @@ mod tests {
             let retail: HashMap<&str, usize> =
                 [("base", 87), ("image", 228), ("text", 41), ("sprite", 7), ("movie", 2), ("flash", 6), ("minimap", 1)].into();
             assert_eq!(kinds, retail, "the boot's widgets by type, against the new-game first-mission-start capture");
+
+            // G1 against the same capture's manager (`g1_manager.py`): the slot array's capacity and
+            // append index, the length of the draw list, and the rows (type, viewport, mode, anchors,
+            // flags, colour bits, parent or not, on the draw list or not) as a multiset. A widget's
+            // slot and place in the list depend on the order the scripts create and activate things in,
+            // which follows the order modules initialise in; the rows do not. The update list is not
+            // compared: 12 text widgets, 14 image widgets, 6 base widgets and the movies hold update
+            // references the text layout, the image transience and the movie playback take, which the
+            // port does not model yet.
+            let table = include_str!("../../mercs2_ui/tests/g1/new_game.tsv");
+            let mut lines = table.lines();
+            let header = lines.next().expect("the table has a header comment");
+            assert!(header.contains("capacity 384 append 256 draw_list 284 update_list 14"), "{header}");
+            let mut h = host.borrow_mut();
+            let tree = h.widgets();
+            // Left out, each with its reason (the rows that differ are in the stream's report): the
+            // viewport (the capture's HUD widgets are on viewport 1 and the port's player stamps
+            // viewport 0, `mercs2_player` `object.rs:331`), and the visible flag and alpha (ten rows
+            // are hidden in the capture because its mission has begun; the boot stops before), and the
+            // colour of text widgets (two rows carry colours gameplay scripts set after the boot).
+            let without_visible = |f: &str| format!("{}{}", &f[..2], &f[3..]);
+            let rgb = |c: &str, tag: &str| if tag == "2" { String::new() } else { c.split(',').take(3).collect::<Vec<_>>().join(",") };
+            let mut want: Vec<String> = lines
+                .filter(|l| !l.starts_with('#') && !l.starts_with("slot\t"))
+                .map(|l| {
+                    let r: Vec<&str> = l.split('\t').collect();
+                    let flag = |i: &str| if i == "-1" { "-" } else { "+" };
+                    format!("tag {} mode {} h {} v {} flags {} parent {} draw {} colour {}", r[1], r[6], r[7], r[8], without_visible(r[9]), flag(r[4]), flag(r[2]), rgb(r[12], r[1]))
+                })
+                .collect();
+            let mut got: Vec<String> = tree
+                .iter()
+                .map(|(slot, w)| {
+                    use crate::widgets::WidgetKind as K;
+                    let tag = match w.kind {
+                        K::Container => 0,
+                        K::Image => 1,
+                        K::Text => 2,
+                        K::Minimap => 3,
+                        K::Movie => 4,
+                        K::Flash => 6,
+                        K::Sprite => 7,
+                    };
+                    let mode = match w.fullscreen {
+                        crate::widgets::Fullscreen::Off => 0,
+                        crate::widgets::Fullscreen::On => 1,
+                        crate::widgets::Fullscreen::Letterbox => 2,
+                        crate::widgets::Fullscreen::PanAndScan => 3,
+                    };
+                    let flags: String = [w.hovered, w.highlightable, w.visible, w.sleep, w.use_resolution_correction, w.relative_to_parent, w.ignores_pause, w.active, w.deactivating, w.activating]
+                        .iter()
+                        .map(|b| if *b { '1' } else { '0' })
+                        .collect();
+                    let on = |b: bool| if b { "+" } else { "-" };
+                    let colour = w.color.map(|c| format!("{:08X}", c.to_bits())).join(",");
+                    format!(
+                        "tag {tag} mode {mode} h {} v {} flags {} parent {} draw {} colour {}",
+                        w.h_anchor,
+                        w.v_anchor,
+                        without_visible(&flags),
+                        on(w.parent.is_some()),
+                        on(tree.active_list().contains(&slot)),
+                        rgb(&colour, &tag.to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(tree.slot_capacity(), (384, 256), "the slot array after 372 widgets");
+            assert_eq!(tree.active_list().len(), 284, "the draw list");
+            want.sort();
+            got.sort();
+            let only_port: Vec<&String> = got.iter().filter(|r| !want.contains(r)).collect();
+            let only_capture: Vec<&String> = want.iter().filter(|r| !got.contains(r)).collect();
+            assert!(
+                only_port.is_empty() && only_capture.is_empty(),
+                "the boot's widget rows against the capture's: {} only in the port, {} only in the capture\nport:\n{}\ncapture:\n{}",
+                only_port.len(),
+                only_capture.len(),
+                only_port.iter().take(40).map(|s| s.as_str()).collect::<Vec<_>>().join("\n"),
+                only_capture.iter().take(40).map(|s| s.as_str()).collect::<Vec<_>>().join("\n"),
+            );
+            assert_eq!(got, want, "the same rows, the same number of times");
         }
 
         /// The models awake around the new-game start (the boot flow above, then
