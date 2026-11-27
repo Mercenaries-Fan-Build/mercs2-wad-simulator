@@ -11129,21 +11129,14 @@ fn load_model_data_tier(w: &mut WadStack, hash: u32, want_bit: u8) -> Result<Mod
     // heuristic stood in for it. With the chain assembled, tier 0 is real geometry and needs no
     // guess.
     let tier = if want_bit != 0x01 && tiers.contains(&want_bit) { want_bit } else { 0x01 };
-    // FULL mip chain, all three slots. The resident block ships only a coarse mip tail (a 1024²
-    // normal map arrives as 1,360 B = 32×32), so loading the resident texture here was serving the
-    // preview a blurred model and writing near-empty PNGs on export. `texture_best` assembles the
-    // higher mips from the finer LOD blocks of the texture's own cell subtree and memoizes, so the
-    // subtree walk that made this "too slow" is now paid once per texture per session.
-    let mut textures: TexMap = HashMap::new();
-    for d in &draws {
-        for h in [d.diffuse, d.normal, d.specular].into_iter().flatten() {
-            if !textures.contains_key(&h) {
-                if let Ok(t) = w.texture_best(h) {
-                    textures.insert(h, t);
-                }
-            }
-        }
-    }
+    // FULL mip chain, every slot the draws bind (`render::draw_textures`, as the game loads them). The
+    // resident block ships only a coarse mip tail (a 1024² normal map arrives as 1,360 B = 32×32), so
+    // loading the resident texture here was serving the preview a blurred model and writing near-empty
+    // PNGs on export. `texture_best` assembles the higher mips from the finer LOD blocks of the
+    // texture's own cell subtree and memoizes, so the subtree walk that made this "too slow" is now
+    // paid once per texture per session.
+    let textures = mercs2_engine::render::draw_textures(&draws, |h| w.texture_best(h))
+        .map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
     let mut skin = stats.skin_data();
     // Native metres, entity Transform places it — same convention as the streaming world path.
     skin.center = [0.0, 0.0, 0.0];
