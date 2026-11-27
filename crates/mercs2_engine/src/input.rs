@@ -107,6 +107,11 @@ pub struct Bindings {
     pub invert_y: bool,
     /// Radians of look per pixel of mouse motion (from `[Mouse] Sensitivity`, 1–20).
     pub mouse_rad_per_px: f32,
+    /// `[Mouse] Sensitivity` (1–20) × 0.02: the mouse device's `+0x14`, the input record's `pad+0x54`
+    /// (`FUN_004FD740`).
+    pub mouse_scale: f32,
+    /// `[Joystick] Invert`: the look ring's drain negates the stick's pitch record (`0x70F3EE`).
+    pub joy_invert: bool,
 }
 
 impl Default for Bindings {
@@ -136,7 +141,14 @@ impl Default for Bindings {
         k(Action::LookDown, "K");
         k(Action::LookLeft, "J");
         k(Action::LookRight, "L");
-        Bindings { keys, pads: default_pad_map(), invert_y: false, mouse_rad_per_px: sensitivity_to_rad(9.0) }
+        Bindings {
+            keys,
+            pads: default_pad_map(),
+            invert_y: false,
+            mouse_rad_per_px: sensitivity_to_rad(9.0),
+            mouse_scale: sensitivity_to_scale(9.0),
+            joy_invert: false,
+        }
     }
 }
 
@@ -183,15 +195,23 @@ impl Bindings {
         let mouse = sections.get("Mouse");
         let invert_y = mouse.and_then(|m| m.get("InvertY")).map(|v| v.trim() != "0").unwrap_or(false);
         let sens = mouse.and_then(|m| m.get("Sensitivity")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(9.0);
+        let joy_invert = sections.get("Joystick").and_then(|m| m.get("Invert")).is_some_and(|v| v.trim() != "0");
         if keys.is_empty() {
             eprintln!("[input] Mercs2.ini had no [Actions*] binds — using retail defaults");
             return Bindings::default();
         }
         println!(
-            "[input] Mercs2.ini loaded: {} kb/mouse actions, {} gamepad actions, sensitivity {sens}, invertY {invert_y}",
+            "[input] Mercs2.ini loaded: {} kb/mouse actions, {} gamepad actions, sensitivity {sens}, invertY {invert_y}, joystick invert {joy_invert}",
             keys.len(), pads.len()
         );
-        Bindings { keys, pads, invert_y, mouse_rad_per_px: sensitivity_to_rad(sens) }
+        Bindings {
+            keys,
+            pads,
+            invert_y,
+            mouse_rad_per_px: sensitivity_to_rad(sens),
+            mouse_scale: sensitivity_to_scale(sens),
+            joy_invert,
+        }
     }
 }
 
@@ -295,25 +315,10 @@ impl Gamepad {
     /// A stick counts past its dead zone (40 of 255, `+0x344`); a trigger above 16.
     pub fn retail_inputs(&self) -> Vec<u8> {
         use gilrs::{Axis, Button};
-        const DEAD_ZONE: u8 = 0x28;
         const MOST: usize = 6;
         let Some((_, pad)) = self.gilrs.as_ref().and_then(|g| g.gamepads().next()) else { return Vec::new() };
         // The XInput thumb value, its magnitude's high byte, through the dead zone's rescale.
-        let past = |value: f32, negative: bool| -> bool {
-            let raw = (value * 32767.0).round().clamp(-32768.0, 32767.0) as i32;
-            let m = if negative {
-                if raw >= 0 {
-                    return false;
-                }
-                ((-1 - raw) >> 7) as u8
-            } else {
-                if raw <= 0 {
-                    return false;
-                }
-                (raw >> 7) as u8
-            };
-            m >= DEAD_ZONE && ((m - DEAD_ZONE) as f32 / (255 - DEAD_ZONE) as f32 * 255.0) as i32 as u8 != 0
-        };
+        let past = |value: f32, negative: bool| -> bool { crate::vehicle::controls::stick_byte(thumb_byte(value, negative)) != 0 };
         let trigger = |b: Button| pad.button_data(b).is_some_and(|d| (d.value() * 255.0) as u8 > 0x10);
         let mut out = Vec::new();
         for (axis, low, high) in [(Axis::LeftStickX, 0, 1), (Axis::LeftStickY, 2, 3), (Axis::RightStickX, 4, 5), (Axis::RightStickY, 6, 7)] {
@@ -354,6 +359,32 @@ impl Gamepad {
         }
         out.truncate(MOST);
         out
+    }
+
+    /// The active pad's input bound by `bind` as a pad byte, as `FUN_00829130` writes it: a stick
+    /// direction's magnitude through the rescaled dead zone, a button 0 or 255, a trigger its value
+    /// above `0x10`.
+    fn pad_byte(&self, bind: &GpBind) -> u8 {
+        let Some(pad) = self.gilrs.as_ref().zip(self.active).map(|(g, id)| g.gamepad(id)) else { return 0 };
+        match bind {
+            GpBind::AxisPos(a) => crate::vehicle::controls::stick_byte(thumb_byte(pad.value(*a), false)),
+            GpBind::AxisNeg(a) => crate::vehicle::controls::stick_byte(thumb_byte(pad.value(*a), true)),
+            GpBind::Button(b @ (gilrs::Button::LeftTrigger2 | gilrs::Button::RightTrigger2)) => {
+                let v = pad.button_data(*b).map_or(0, |d| (d.value() * 255.0) as u8);
+                if v > 0x10 {
+                    v
+                } else {
+                    0
+                }
+            }
+            GpBind::Button(b) => {
+                if pad.is_pressed(*b) {
+                    0xFF
+                } else {
+                    0
+                }
+            }
+        }
     }
 
     fn pressed(&self, b: gilrs::Button) -> bool {
@@ -428,6 +459,26 @@ impl Input<'_> {
         }
     }
 
+    /// This frame's input record (`FUN_004FB270`): each action's pad byte from the gamepad inputs its
+    /// binds name, the keyboard's held actions ORed in at 255, the mouse's `motion` in pixels (x right,
+    /// y down as the window reports it; the record's y is negated unless `[Mouse] InvertY`) with its
+    /// sensitivity, and the held / pressed / released bits against `previous_held`. `mask` is the
+    /// state's (`0` while `Player.SetInputEnabled(false)`); `keys_on` false clears the keyboard's flags
+    /// with it.
+    pub fn record(&self, mask: u64, keys_on: bool, motion: (f32, f32), previous_held: u32) -> crate::vehicle::controls::InputRecord {
+        use crate::vehicle::controls::{InputRecord, ACTION_PAD, PAD_LEN};
+        let mut device = [0u8; PAD_LEN];
+        let mut keys = [false; 25];
+        for (k, a) in Action::ALL.into_iter().enumerate() {
+            let byte = self.bindings.pads.get(&a).map_or(0, |bs| bs.iter().map(|b| self.gamepad.pad_byte(b)).max().unwrap_or(0));
+            let slot = &mut device[ACTION_PAD[k] as usize];
+            *slot = (*slot).max(byte);
+            keys[k] = keys_on && self.kb_held(a);
+        }
+        let y = if self.bindings.invert_y { motion.1 } else { -motion.1 };
+        InputRecord::new(device, keys, [motion.0, y], self.bindings.mouse_scale, mask, previous_held)
+    }
+
     /// Right-stick look delta this frame: `(yaw+, pitch+)` in radians (already dt-scaled). Keyboard look
     /// keys and the mouse are handled by the caller separately.
     pub fn look_delta(&self, dt: f32) -> (f32, f32) {
@@ -461,6 +512,28 @@ fn parse_ini(text: &str) -> HashMap<String, HashMap<String, String>> {
 /// hardcoded 0.0008 rad/px so default feel is unchanged.
 fn sensitivity_to_rad(s: f32) -> f32 {
     0.0008 * (s.clamp(1.0, 20.0) / 9.0)
+}
+
+/// `[Mouse] Sensitivity`, clamped to 1–20, × 0.02 (`FUN_004FD740`).
+fn sensitivity_to_scale(s: f32) -> f32 {
+    s.clamp(1.0, 20.0).trunc() * 0.02
+}
+
+/// An XInput thumb `value` (−1 … 1) as the gamepad writer reads one direction of it: the magnitude's
+/// high byte on that side, 0 on the other.
+fn thumb_byte(value: f32, negative: bool) -> u8 {
+    let raw = (value * 32767.0).round().clamp(-32768.0, 32767.0) as i32;
+    if negative {
+        if raw >= 0 {
+            return 0;
+        }
+        ((-1 - raw) >> 7) as u8
+    } else {
+        if raw <= 0 {
+            return 0;
+        }
+        (raw >> 7) as u8
+    }
 }
 
 /// Parse a keyboard/mouse ini token (`W`, `SPACE`, `LSHIFT`, `MOUSE1`) by retail's key table;
