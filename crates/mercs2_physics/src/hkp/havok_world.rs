@@ -1411,6 +1411,12 @@ impl HavokWorld {
         &self.world_phantoms
     }
 
+    /// addReference (`0x8DC740`): one more holder of the phantom (its `+6`).
+    pub fn reference_phantom(&mut self, p: usize) {
+        let ph = &mut self.phantoms[p];
+        ph.references = ph.references.checked_add(1).unwrap_or_else(|| panic!("0x8DC740: phantom {p} has 0xFFFF references"));
+    }
+
     /// removeReference (`0x8DC750`): the phantom's count drops, and at 0 it is deleted. A phantom
     /// still in the world cannot reach 0 (the world holds a reference).
     pub fn release_phantom(&mut self, p: usize) {
