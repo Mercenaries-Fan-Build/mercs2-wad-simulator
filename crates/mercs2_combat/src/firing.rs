@@ -14,7 +14,9 @@ use hecs::{Entity, World};
 use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::PhysicsQuery;
 
-use crate::components::{HomingState, RuntimeProjectile, RuntimeWeapon};
+use mercs2_core::random::Lcg;
+
+use crate::components::{HomingState, RuntimeProjectile, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame};
 use mercs2_core::Human;
 use crate::events::WEAPON_EVENT;
 use crate::impact::Impact;
@@ -27,6 +29,166 @@ pub const HITSCAN_MAX_RANGE: f32 = 500.0;
 /// Reload duration (s). `// CONFIRM-LIVE:` the exe's reload time is animation/`wpn_*`-driven; a fixed
 /// stand-in until pinned. Not a fidelity blocker (`DEFERRED.md`).
 pub const RELOAD_TIME: f32 = 2.0;
+
+/// `0x00B977F8`: the interval below which the scatter does not decay.
+const C_1E4: f32 = f32::from_bits(0x38D1_B717);
+/// `0x00BBB99C`.
+const C_HALF: f32 = 0.5;
+/// `0x00B92874`.
+const C_TWO: f32 = 2.0;
+/// `0x00B9B664`.
+const C_ONE: f32 = 1.0;
+/// `0x00BEAA2C`: the listings negate with `-0.0 - x`.
+const C_NEG_ZERO: f32 = -0.0;
+/// `0x00DFDCA4`.
+const C_NEG_HALF: f32 = -0.5;
+/// `0x00BEAB18`: the degrees-to-radians factor of the cone (`0x3C8EF34D`, not the exact `π/180`).
+const C_CONE_DEG: f32 = f32::from_bits(0x3C8E_F34D);
+/// `0x00DF5790`: 2π.
+const C_TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// `0x00CF28F4`: the next axis of `FUN_008231D0`'s largest-diagonal branch.
+const QUAT_NEXT: [usize; 3] = [1, 2, 0];
+
+/// `FUN_0051A5C0` (`edi` = the RuntimeWeaponProjectile), every fire tick: the scatter decays by
+/// `(ScatterPerShot / interval) · (held ? 0.5 : 2.0) · dt` when the interval is above `1e-4`, then is
+/// clamped to `[ScatterMin, ScatterMax]`, or to the aim-mode bounds when the weapon is a player's and
+/// `aim_mode` (the owner's RTHuman record `+0x3E` bit 0, looked up at `0x0051A6BA`) is set. No
+/// WeaponScatter record: nothing changes (`0x0051A5EC`).
+pub fn scatter_decay(rwp: &mut RuntimeWeaponProjectile, dt: f32, trigger_held: bool, is_player: bool, aim_mode: bool) {
+    let Some(s) = rwp.scatter else { return };
+    if rwp.interval > C_1E4 {
+        let rate = if trigger_held { C_HALF } else { C_TWO };
+        let x = s.per_shot / rwp.interval;
+        let x = x * rate;
+        let x = x * dt;
+        rwp.scatter_cur = rwp.scatter_cur - x;
+    }
+    let (lo, hi) = if is_player && aim_mode { (s.aim_mode_min, s.aim_mode_max) } else { (s.min, s.max) };
+    let cur = rwp.scatter_cur;
+    // `comiss lo, cur; ja` then `comiss cur, hi; jbe` (`0x0051A6F0`–`0x0051A6FE`).
+    rwp.scatter_cur = if lo > cur {
+        lo
+    } else if cur > hi {
+        hi
+    } else {
+        cur
+    };
+}
+
+/// `FUN_00423E60`: `fld dword; fsin` — the x87 sine of a float, stored by the caller as a float.
+fn sin_x87(x: f32) -> f32 {
+    (x as f64).sin() as f32
+}
+
+/// The CRT double cosine `0x00A74BB2` of a float (`cvtps2pd`, then `cvtsd2ss`).
+fn cos_crt(x: f32) -> f32 {
+    (x as f64).cos() as f32
+}
+
+/// A row-major 4×4 matrix as D3DX lays it out.
+type Mat = [f32; 16];
+
+/// `FUN_00822240`: rotation about X, rows (1,0,0,0) (0,c,s,0) (0,−s,c,0) (0,0,0,1).
+fn rot_x(a: f32) -> Mat {
+    let (s, c) = (sin_x87(a), cos_crt(a));
+    [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `FUN_00822170`: the rotation about Y built from a literal 0.0 (`fldz`), rows (c,0,−0−s,0) (0,1,0,0)
+/// (s,0,c,0) (0,0,0,1).
+fn rot_y_zero() -> Mat {
+    let (s, c) = (sin_x87(0.0), cos_crt(0.0));
+    [c, 0.0, C_NEG_ZERO - s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `FUN_008220A0`: rotation about Z, rows (c,s,0,0) (−s,c,0,0) (0,0,1,0) (0,0,0,1).
+fn rot_z(a: f32) -> Mat {
+    let (s, c) = (sin_x87(a), cos_crt(a));
+    [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `D3DXMatrixMultiply` (`0x0096BC94`, d3dx9): `a · b`. Every element the cone builds has at most one
+/// non-zero product, so the sum's order cannot change a result.
+fn mat_mul(a: &Mat, b: &Mat) -> Mat {
+    let mut r = [0.0f32; 16];
+    for i in 0..4 {
+        for j in 0..4 {
+            r[i * 4 + j] = ((a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j]) + a[i * 4 + 2] * b[8 + j]) + a[i * 4 + 3] * b[12 + j];
+        }
+    }
+    r
+}
+
+/// `FUN_00822310(tilt, theta)`: `(RotX(tilt) · RotY(0)) · RotZ(theta)`, then row 3 from `0x01176700`
+/// (four zeros in the image).
+fn cone_matrix(tilt: f32, theta: f32) -> Mat {
+    let mut m = mat_mul(&mat_mul(&rot_x(tilt), &rot_y_zero()), &rot_z(theta));
+    m[12..16].copy_from_slice(&[0.0; 4]);
+    m
+}
+
+/// `FUN_008231D0`: the quaternion (x, y, z, w) of a rotation matrix, in the listing's operation order.
+fn mat_to_quat(m: &Mat) -> [f32; 4] {
+    let mut q = [0.0f32; 4];
+    let t = m[0] + m[5];
+    let t = t + m[10];
+    if t > 0.0 {
+        let s = (t + C_ONE).sqrt();
+        q[3] = s * C_HALF;
+        let f = C_HALF / s;
+        q[0] = C_NEG_ZERO - (m[9] - m[6]) * f;
+        q[1] = C_NEG_ZERO - (m[2] - m[8]) * f;
+        q[2] = C_NEG_ZERO - (m[4] - m[1]) * f;
+    } else {
+        let mut i = 0;
+        if m[5] > m[0] {
+            i = 1;
+        }
+        if m[10] > m[5 * i] {
+            i = 2;
+        }
+        let j = QUAT_NEXT[i];
+        let k = QUAT_NEXT[j];
+        let x = m[5 * i] + C_ONE;
+        let x = x - m[5 * j];
+        let x = x - m[5 * k];
+        let s = x.sqrt();
+        q[i] = s * C_NEG_HALF;
+        let f = C_HALF / s;
+        q[3] = (m[j + 4 * k] - m[k + 4 * j]) * f;
+        q[j] = C_NEG_ZERO - (m[i + 4 * j] + m[j + 4 * i]) * f;
+        q[k] = C_NEG_ZERO - (m[i + 4 * k] + m[k + 4 * i]) * f;
+    }
+    q
+}
+
+/// `FUN_0051E2B0(muzzle, out)` (`edi` = the RuntimeWeaponProjectile), once per round: two draws of the
+/// game's random state `DAT_00DFCBAC` (four steps), `tilt = powf(u_a, CenterBias + 1) · (scatter ·
+/// 0x3C8EF34D)`, `theta = u_b · 2π`, the cone's quaternion from [`cone_matrix`], then `out = {muzzle
+/// position, out.stamp + 2, muzzle.quat ⊗ cone}` (the product written out at `0x0051E3F0`–`0x0051E4E0`)
+/// and the bloom `scatter += ScatterPerShot`. `powf` is `FUN_00466010`: the CRT double `pow` of the two
+/// floats, rounded to a float.
+pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &WeaponFrame, out: &mut WeaponFrame) {
+    let center_bias = rwp.scatter.map_or(0.0, |s| s.center_bias);
+    let u_a = rng.next_unit();
+    let u_b = rng.next_unit();
+    let k = rwp.scatter_cur * C_CONE_DEG;
+    let theta = u_b * C_TWO_PI;
+    let p = ((u_a as f64).powf((center_bias + C_ONE) as f64)) as f32;
+    let tilt = p * k;
+    let [cx, cy, cz, cw] = mat_to_quat(&cone_matrix(tilt, theta));
+    let [mx, my, mz, mw] = muzzle.quat;
+    out.pos = muzzle.pos;
+    out.stamp = out.stamp.wrapping_add(2);
+    let ow = ((cw * mw - cx * mx) - cy * my) - cz * mz;
+    let ox = ((cx * mw + cw * mx) - cy * mz) + cz * my;
+    let oy = ((cy * mw + cx * mz) + cw * my) - cz * mx;
+    let oz = ((cw * mz - cx * my) + cz * mw) + cy * mx;
+    out.quat = [ox, oy, oz, ow];
+    if let Some(s) = rwp.scatter {
+        rwp.scatter_cur = s.per_shot + rwp.scatter_cur;
+    }
+}
 
 /// A deferred projectile spawn produced by the firing pass (applied after the weapon query is dropped).
 struct SpawnProjectile(RuntimeProjectile);
@@ -238,6 +400,100 @@ mod tests {
     use mercs2_core::{Health, Human};
     use crate::stats::WeaponStats;
     use mercs2_core::physics_query::RayHit;
+
+    fn hex(s: &str, line: &str) -> u32 {
+        u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{line}: {s}: {e}"))
+    }
+
+    fn hexf(s: &str, line: &str) -> f32 {
+        f32::from_bits(hex(s, line))
+    }
+
+    /// The weapons the gate tables were generated from: the `#` lines of `g1_scatter_decay.tsv` (name,
+    /// interval, the WeaponScatter record in field order), read from the capture's
+    /// RuntimeWeaponProjectile and its WeaponScatter record.
+    fn gate_weapons() -> Vec<(String, RuntimeWeaponProjectile)> {
+        let table = include_str!("../gate_data/weapons/g1_scatter_decay.tsv");
+        let mut out = Vec::new();
+        for line in table.lines().filter(|l| l.starts_with('#')) {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let field = |key: &str| {
+                w.iter().find_map(|t| t.strip_prefix(key)).unwrap_or_else(|| panic!("{line}: no {key}"))
+            };
+            let s: Vec<f32> = field("scatter=").split(',').map(|v| hexf(v, line)).collect();
+            assert_eq!(s.len(), 7, "{line}: WeaponScatter has 7 fields");
+            let scatter = crate::stats::WeaponScatter {
+                low_skill_scatter: s[0],
+                center_bias: s[1],
+                aim_mode_min: s[2],
+                aim_mode_max: s[3],
+                min: s[4],
+                max: s[5],
+                per_shot: s[6],
+            };
+            let rwp = RuntimeWeaponProjectile { scatter: Some(scatter), interval: hexf(field("interval="), line), ..Default::default() };
+            out.push((w[1].to_string(), rwp));
+        }
+        assert_eq!(out.len(), 2, "two weapons (MM Assault Rifle, NG Carbine)");
+        out
+    }
+
+    fn gate_weapon(weapons: &[(String, RuntimeWeaponProjectile)], name: &str, line: &str) -> RuntimeWeaponProjectile {
+        weapons.iter().find(|(n, _)| n == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("{line}: unknown weapon {name}"))
+    }
+
+    /// Gate G1: [`scatter_decay`] against `FUN_0051A5C0` executed from the exe's bytes on the two
+    /// captures' RuntimeWeaponProjectile records (generator `weapons_damage/gates/gen_g1_scatter_decay.py`
+    /// in the notes repo), over dt × trigger × aim mode × player × start scatter, bit for bit.
+    #[test]
+    fn scatter_decay_matches_fun_0051a5c0() {
+        let weapons = gate_weapons();
+        let table = include_str!("../gate_data/weapons/g1_scatter_decay.tsv");
+        let mut rows = 0;
+        for line in table.lines().skip(1).filter(|l| !l.starts_with('#')) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 7, "{line}");
+            let mut rwp = gate_weapon(&weapons, c[0], line);
+            rwp.scatter_cur = hexf(c[5], line);
+            scatter_decay(&mut rwp, hexf(c[1], line), c[2] == "1", c[4] == "1", c[3] == "1");
+            assert_eq!(rwp.scatter_cur.to_bits(), hex(c[6], line), "{line}");
+            rows += 1;
+        }
+        assert_eq!(rows, 520, "G1 rows");
+    }
+
+    /// Gate G2: [`shot_cone`] against `FUN_0051E2B0` executed from the exe's bytes (generator
+    /// `weapons_damage/gates/gen_g2_shot_cone.py`): 256 random states × 3 scatters × 3 muzzle quaternions
+    /// per weapon; the out frame, the random state after and the scatter after, bit for bit. The muzzle
+    /// position is the generator's `(12.5, -3.25, 2048)` and its counter 0; out starts zeroed. Both
+    /// weapons author CenterBias 0, so the table covers `powf(u, 1)` only.
+    #[test]
+    fn shot_cone_matches_fun_0051e2b0() {
+        let weapons = gate_weapons();
+        let table = include_str!("../gate_data/weapons/g2_shot_cone.tsv");
+        let mut rows = 0;
+        for line in table.lines().skip(1) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 17, "{line}");
+            let mut rwp = gate_weapon(&weapons, c[0], line);
+            rwp.scatter_cur = hexf(c[2], line);
+            let mut rng = Lcg::new(hex(c[1], line));
+            let muzzle = WeaponFrame {
+                pos: [12.5, -3.25, 2048.0],
+                stamp: 0,
+                quat: [hexf(c[3], line), hexf(c[4], line), hexf(c[5], line), hexf(c[6], line)],
+            };
+            let mut out = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+            shot_cone(&mut rwp, &mut rng, &muzzle, &mut out);
+            let got: Vec<u32> = out.pos.iter().map(|v| v.to_bits()).chain([out.stamp]).chain(out.quat.iter().map(|v| v.to_bits())).collect();
+            let want: Vec<u32> = (7..15).map(|i| if i == 10 { c[i].parse().unwrap_or_else(|e| panic!("{line}: {e}")) } else { hex(c[i], line) }).collect();
+            assert_eq!(got, want, "{line}");
+            assert_eq!(rng.state, hex(c[15], line), "{line}: the random state after");
+            assert_eq!(rwp.scatter_cur.to_bits(), hex(c[16], line), "{line}: the scatter after");
+            rows += 1;
+        }
+        assert_eq!(rows, 4608, "G2 rows");
+    }
 
     /// A physics stub that reports a single entity straight ahead at a fixed distance.
     struct HitStub {
