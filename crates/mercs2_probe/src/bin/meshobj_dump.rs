@@ -26,9 +26,9 @@ fn main() {
         let mut soups: Vec<(Vec<[u32; 3]>, Vec<[f32; 3]>)> = Vec::new();
         for sh in &pf.shapes {
             if let Shape::Mesh(m) = sh {
-                if m.indices.is_empty() { continue; }
-                let tris: Vec<[u32; 3]> = m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
-                soups.push((tris, m.vertices.clone()));
+                if m.is_empty() { continue; }
+                let (verts, tris) = m.soup();
+                soups.push((tris, verts));
             }
         }
         println!("[reauthor] decoded {} mesh soup(s) from input", soups.len());
