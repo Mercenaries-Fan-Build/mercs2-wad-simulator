@@ -46,6 +46,8 @@ pub struct WadImages {
     index: HashMap<u32, (usize, u16)>,
     movies: HashMap<u32, (usize, u16)>,
     scripts: HashMap<u32, mercs2_script::ScriptResource>,
+    /// The block each of `scripts` was read from, with its DEPS.
+    script_blocks: Vec<(u32, mercs2_script::ScriptBlock, Vec<u32>)>,
     /// Sound banks and their cue tables, by `(type, name)`.
     sound: HashMap<(u32, u32), (usize, u16)>,
     /// String tables, by name (`pandemic_hash_m2` of the language): the WAD mounted last holds it.
@@ -62,6 +64,7 @@ impl WadImages {
         let mut index = HashMap::new();
         let mut movies = HashMap::new();
         let mut scripts = HashMap::new();
+        let mut script_blocks = Vec::new();
         let mut sound = HashMap::new();
         let mut tables = HashMap::new();
         for (w, path) in paths.iter().enumerate() {
@@ -86,6 +89,7 @@ impl WadImages {
                         let info = mercs2_formats::scripts_block::container_info(container).map_err(|e| format!("a script in {path}: INFO: {e}"))?;
                         let deps = mercs2_formats::scripts_block::container_deps(container).map_err(|e| format!("script {} in {path}: DEPS: {e}", info.name))?;
                         let chunk = container[lay.luaq_off..lay.csum_off].to_vec();
+                        script_blocks.push((e.name_hash, (w, block), deps.clone()));
                         scripts.insert(e.name_hash, mercs2_script::ScriptResource { name: info.name, deps, inherits: info.tail_u8, chunk });
                     }
                     at = end;
@@ -93,7 +97,7 @@ impl WadImages {
             }
             wads.push(wad);
         }
-        Ok(WadImages { wads, index, movies, scripts, sound, tables })
+        Ok(WadImages { wads, index, movies, scripts, script_blocks, sound, tables })
     }
 
     /// The `data` body of a sound bank or cue table, by type and name; `None` when no WAD has it.
@@ -118,6 +122,16 @@ impl WadImages {
     /// Hand over the scripts these WADs hold: each script resource, by its name hash.
     pub fn take_scripts(&mut self) -> HashMap<u32, mercs2_script::ScriptResource> {
         std::mem::take(&mut self.scripts)
+    }
+
+    /// The block each script of [`Self::take_scripts`] was read from, `(WAD index, block)`, with the
+    /// DEPS of each block's scripts.
+    pub fn script_blocks(&self) -> mercs2_script::ScriptBlocks {
+        let rows = self.script_blocks.clone();
+        mercs2_script::ScriptBlocks::new(
+            self.script_blocks.iter().map(|(h, b, _)| (*h, *b)),
+            Box::new(move |block| Ok(rows.iter().filter(|(_, b, _)| *b == block).map(|(h, _, d)| (*h, d.clone())).collect())),
+        )
     }
 
     /// A movie's file bytes, by its name without the extension.
