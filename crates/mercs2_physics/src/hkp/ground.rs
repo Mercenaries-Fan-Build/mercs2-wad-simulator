@@ -140,7 +140,7 @@ pub struct GroundTrace<C> {
 /// F(fraction·2000)) + 1000) (SSE) and the hit's normal lanes 0..2.
 pub fn cell_cast(root: &RootShape, origin: [f32; 3], x: f32, z: f32, trace: Option<&mut RayTrace>) -> Result<Option<(f32, [f32; 3])>, String> {
     let (lx, lz) = (sub(x, origin[0]), sub(z, origin[2]));
-    let input = RayInput { from: [lx, RAY_TOP, lz, 0.0], to: [lx, RAY_BOTTOM, lz, 0.0], filter_info: 0 };
+    let input = RayInput { from: [lx, RAY_TOP, lz, 0.0], to: [lx, RAY_BOTTOM, lz, 0.0], filter_info: 0, filter: None };
     let mut out = RayOutput::new();
     if !root.cast_ray_traced(&input, &mut out, trace)? {
         return Ok(None);
