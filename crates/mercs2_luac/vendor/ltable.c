@@ -107,8 +107,16 @@ static Node *mainposition (const Table *t, const TValue *key) {
       return hashboolean(t, bvalue(key));
     case LUA_TLIGHTUSERDATA:
       return hashpointer(t, pvalue(key));
-    default:
-      return hashpointer(t, gcvalue(key));
+    /* collectable keys hash by creation id, not address: the order of
+       `next' must not depend on where the allocator put the object */
+    case LUA_TTABLE:
+      return hashmod(t, hvalue(key)->id);
+    case LUA_TFUNCTION:
+      return hashmod(t, clvalue(key)->c.id);
+    case LUA_TUSERDATA:
+      return hashmod(t, rawuvalue(key)->uv.id);
+    default:  /* LUA_TTHREAD, the one type a key can still have */
+      return hashmod(t, thvalue(key)->id);
   }
 }
 
@@ -358,6 +366,7 @@ static void rehash (lua_State *L, Table *t, const TValue *ek) {
 Table *luaH_new (lua_State *L, int narray, int nhash) {
   Table *t = luaM_new(L, Table);
   luaC_link(L, obj2gco(t), LUA_TTABLE);
+  t->id = G(L)->nextid++;
   t->metatable = NULL;
   t->flags = cast_byte(~0);
   /* temporary values (kept only if some malloc fails) */
