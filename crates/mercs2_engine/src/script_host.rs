@@ -2162,7 +2162,9 @@ impl BootFlow {
         }
         let serviced = service_game_states(sh, host);
         // Progress = a state was serviced OR the Lua produced new output (a timer/callback fired).
-        let progressed = serviced || host.borrow().lua_log_lines != before || !world_settled;
+        // A queued `dynamic_import` is work still to do: retail's load waits for the table to empty
+        // (`FUN_005A1D90`).
+        let progressed = serviced || host.borrow().lua_log_lines != before || !world_settled || sh.dynamic_imports_pending() > 0;
         if progressed {
             self.idle_rounds = 0;
         } else {
@@ -2400,6 +2402,11 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // polled conditions (`Event.ObjectHibernation` among them), so the MrxLayerManager fulfilment, the
     // gameplay-setup signal it triggers and the awake-gates it arms advance each tick. Both are called
     // from here, with no Lua frame above them, as retail's script update calls them.
+    // The script update answers the queued `dynamic_import`s before the layer poll and the event pump
+    // (`FUN_005A2BC0`: `0x005A1FA0`, then `0x005A28F0`; `FUN_005A1890` pumps events after it).
+    if let Err(e) = sh.drain_dynamic_imports() {
+        lua_fatal(format_args!("dynamic_import drain: {e:?}"));
+    }
     if let Err(e) = sh.poll_layer_requests() {
         lua_fatal(format_args!("layer request poll: {e:?}"));
     }
