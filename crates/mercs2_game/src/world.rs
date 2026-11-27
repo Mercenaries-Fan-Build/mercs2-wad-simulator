@@ -1840,7 +1840,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                             (true, None) => idle_since = Some(now),
                             (true, Some(t)) if now - t > BOOT_STALL => panic!(
                                 "the boot has had nothing to do for {} s and the scripts have not dismissed the loading \
-                                 screen (`Gui.OnGlobalExit`, mrxstate.lua:121): `MrxState` never reached its global exit",
+                                 screen (`Gui.OnGlobalExit`, mrxstate.lua:121): `MrxState` never reached its global exit. \
+                                 The world is settled (no activation queued, no asset-thread job outstanding, no state \
+                                 request, no script output): the scripts wait on an event that no longer comes",
                                 BOOT_STALL.as_secs()
                             ),
                             (true, Some(_)) => {}
