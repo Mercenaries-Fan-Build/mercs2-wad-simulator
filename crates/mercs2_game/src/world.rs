@@ -2262,11 +2262,18 @@ impl Mercs2Game {
                     .expect("the local player possesses a character after the boot");
                 host.bind_entity(character, pe);
                 drop(host);
-                // `HumanPhysics::Activate`: the hero's physics actor and its phantom in the Havok world.
+                // `HumanPhysics::Activate`: the hero's physics actor, its phantom in the Havok world
+                // unless the seat the boot put it in keeps it out. The seat changes made before are
+                // the seat map the activation reads.
+                self.apply_seat_changes(ctx.world);
                 let rt = &mut self.runtime;
                 let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
-                mercs2_engine::locomotion::activate_human(&mut ctx.world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, pe, guid, &data.player_physics, self.player.pos)
+                let riding = mercs2_engine::riding::riding_of(&ctx.world.borrow(), &self.guids.borrow(), self.script_host.borrow().hero_seat())
+                    .unwrap_or_else(|e| panic!("[havok] the hero's seat: {e}"));
+                mercs2_engine::locomotion::activate_human(&mut ctx.world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, pe, guid, &data.player_physics, self.player.pos, riding)
                     .unwrap_or_else(|e| panic!("[havok] {e}"));
+                let phantom = ctx.world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(pe).expect("activated above").phantom();
+                println!("[havok] hero 0x{guid:08X} activated {riding:?}: phantom in the world {}", rt.havok.phantom(phantom).in_world());
             }
             // TEST WORLD: a visible NPC (same merc model) facing the hero — an actor to build onto.
             if self.test_world {
@@ -2436,6 +2443,7 @@ impl Mercs2Game {
             };
             req.respond(out);
         }
+        self.apply_seat_changes(ctx.world);
         // Tab toggles the free / third-person camera (rising edge).
         if ctx.pressed.contains(&KeyCode::Tab) {
             self.mode = if self.mode == CamMode::Free { CamMode::ThirdPerson } else { CamMode::Free };
@@ -2759,6 +2767,8 @@ impl Mercs2Game {
         }
 
         let pos = if self.mode == CamMode::Free { self.free_cam.pos } else { self.player.pos };
+        // Every human on foot has its proxy and phantom where its entity moved to.
+        mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         // The camera owners (`FUN_0070AE10`), every frame: the scripts' near/far calls, then the
         // gameplay owner's tick on its camera's record. The camera's near is what `0x713A40` writes
         // with nothing between the camera and what it follows (v = 0, d ≥ √2): the camera collision
@@ -3137,6 +3147,17 @@ impl Mercs2Game {
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
         mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        self.apply_seat_changes(ctx.world);
+    }
+
+    /// The seat changes the scripts made since the last call, applied to the riders' physics actors
+    /// (`mercs2_engine::riding::apply_seat_changes`). Called after every Lua entry of the loop (the
+    /// mission pump and the game states above, the live bridge in `frame_update`) and before the
+    /// hero's activation reads the seat map.
+    fn apply_seat_changes(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let changes = self.script_host.borrow_mut().take_seat_changes();
+        mercs2_engine::riding::apply_seat_changes(&mut world.borrow_mut(), &self.guids.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok, &changes)
+            .unwrap_or_else(|e| panic!("[riding] {e}"));
     }
 
     /// [`mercs2_engine::app::Game::render_prep`].
