@@ -25,6 +25,7 @@
 //! | [`select`] | [`ClipPicker`], [`StateKey`], [`ResolvedClip`] — the forward `(character, state) → clip` resolver. |
 //! | [`controller`] | [`HumanAnimationSet`] + [`AnimController`] components, the [`AnimAssets`]/[`SampledPose`] asset seam, and [`animation_system`]. |
 //! | [`graph`] | The node graph's core: [`graph::Blend`] tracks, fades and evaluation ([`graph::BonePose`] / [`graph::PoseRef`] are the poses it passes), the [`graph::GlobalSrt`] root fixup, the [`graph::Sampler`], the [`graph::ClipEventQueue`], the playback-rate draw. |
+//! | [`foot_select`] | Which `BoneControllerRuntime` records get the foot-placement bit each frame: [`foot_select::RecordFacts::outcome`] (`FUN_006945C0`'s candidate decision) and [`foot_select::select`] (`FUN_00694320`'s list and top-N). |
 //! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`). |
 //! | [`ik`] | [`solve_two_bone`], [`FootPlacementIk`], [`LegChain`], [`IkResult`]. |
 //! | [`facefx`] | [`facefx::FaceRig`] — an actor's face graph and face bones, solved under an anim's curves. |
@@ -46,6 +47,7 @@
 pub mod bone_controllers;
 pub mod controller;
 pub mod facefx;
+pub mod foot_select;
 pub mod graph;
 pub mod ik;
 pub mod pose;
