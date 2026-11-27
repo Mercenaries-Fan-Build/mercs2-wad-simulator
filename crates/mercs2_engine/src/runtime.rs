@@ -206,8 +206,8 @@ impl GameRuntime {
     pub fn apply_havok_ops(&mut self, ops: Vec<crate::game_world::HavokOp>) -> Result<(), String> {
         for op in ops {
             match op {
-                crate::game_world::HavokOp::Insert(unit, owner, bodies, at) if owner == crate::havok::TERRAIN_OWNER => self.havok_game.insert_terrain_unit(&mut self.havok, unit, bodies, at)?,
-                crate::game_world::HavokOp::Insert(unit, _, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, bodies, at)?,
+                crate::game_world::HavokOp::Insert(unit, owner, bodies, at) if owner.type_id == crate::havok::TERRAIN_TYPE => self.havok_game.insert_terrain_unit(&mut self.havok, unit, owner, bodies, at)?,
+                crate::game_world::HavokOp::Insert(unit, owner, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, owner, bodies, at)?,
                 crate::game_world::HavokOp::InsertOwner(unit, build, at) => self.havok_game.insert_owner(&mut self.havok, unit, build, at)?,
                 crate::game_world::HavokOp::Remove(unit) => self.havok_game.remove_unit(&mut self.havok, unit)?,
             }
