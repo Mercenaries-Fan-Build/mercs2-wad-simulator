@@ -1,0 +1,272 @@
+//! The simulation-island split `0x6B0310(island, world, newIslands, oldEntities)` (3493 bytes) with
+//! its connectivity pass `0x8EB9A0` and union-find (`0x896590`, `0x8965D0`, `0x8966C0`, `0x896740`),
+//! as its two callers reach it: `FUN_008FE740` from the integrate job (`0x900431`–`0x90043D`), which
+//! hands it the task header's list, and `0x6B10C0`, which hands it the world array the island is in.
+//! Source: the notes repo's
+//! [`n7/split/island_split.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n7/split/island_split.md)
+//! S1–S4.
+//!
+//! The regrouping of step 4 depends on `world + 0xA4` (minDesiredIslandSize), 1 in both captures: in
+//! Case B2 (`0x6B061A`–`0x6B090E`) the inner loop then breaks at once (`s + 10 >= 1`, `0x6B0859`), so
+//! no group is renamed and no island comes out sparse; `FUN_008DD660` forces the value to 0 around
+//! its split, Case B1 (`0x6B0910`), with the same result. So the groups are the connected sets. Case
+//! A (`0x6B041D`: the island's sparse bits `+0x25 & 0x0C` set) has no reachable setter under that
+//! value and is a hard error.
+
+use super::havok_world::HavokWorld;
+use super::island::{Island, NO_INDEX};
+
+/// The disjoint sets of `0x896590`: `parent[i]` is a node's parent, or for a root minus its set's
+/// size.
+struct UnionFind {
+    parent: Vec<i32>,
+}
+
+impl UnionFind {
+    /// `0x896590`: every node its own root (−1).
+    fn new(n: usize) -> UnionFind {
+        UnionFind { parent: vec![-1; n] }
+    }
+
+    /// The root of `i`, every node on the way pointed straight at it (the full path compression of
+    /// `0x8965D0`).
+    fn root(&mut self, i: usize) -> usize {
+        let mut r = i;
+        while self.parent[r] >= 0 {
+            r = self.parent[r] as usize;
+        }
+        let mut k = i;
+        while self.parent[k] >= 0 {
+            let next = self.parent[k] as usize;
+            self.parent[k] = r as i32;
+            k = next;
+        }
+        r
+    }
+
+    /// addEdge `0x8965D0(i, j)`: when the roots differ the lower-numbered root takes the other set
+    /// (`parent[lo] += parent[hi]; parent[hi] = lo`, `0x896651` / `0x896663`).
+    fn add_edge(&mut self, i: usize, j: usize) {
+        let (a, b) = (self.root(i.min(j)), self.root(i.max(j)));
+        if a != b {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.parent[lo] += self.parent[hi];
+            self.parent[hi] = lo as i32;
+        }
+    }
+
+    /// `0x8966C0`: group ids in the order of each group's first member, and each group's size; then
+    /// `parent[i]` is node i's group.
+    fn groups(&mut self) -> Vec<i32> {
+        for i in 0..self.parent.len() {
+            if self.parent[i] >= 0 {
+                self.parent[i] = self.root(i) as i32;
+            }
+        }
+        let mut sizes = Vec::new();
+        for i in 0..self.parent.len() {
+            if self.parent[i] < 0 {
+                sizes.push(-self.parent[i]);
+                self.parent[i] = sizes.len() as i32 - 1;
+            } else {
+                self.parent[i] = self.parent[self.parent[i] as usize];
+            }
+        }
+        sizes
+    }
+}
+
+impl HavokWorld {
+    /// The connectivity pass `0x8EB9A0` over `island`'s entities (node id = place in the entity
+    /// array): an edge for every collision entry whose partner's motion type is not 7 (contact points
+    /// are not looked at), for every master constraint record between two bodies of motion type other
+    /// than 7, and from each action's first body of motion type other than 7 to each of its later
+    /// ones. A partner's `+0x94` is taken as a node of this island; a partner in another island (the
+    /// merge its pair asked for is still queued) is a hard error, where the exe indexes its scratch
+    /// array with that island's index.
+    fn connectivity(&self, island: usize) -> UnionFind {
+        let isl = &self.islands[island];
+        let mut uf = UnionFind::new(isl.entities.len());
+        let node = |e: usize, what: &str| -> usize {
+            let body = &self.entities.bodies[e];
+            if body.island != Some(island) {
+                panic!("0x8EB9A0: {what} of island {island} reaches entity {e} of island {:?}; its +0x94 is a node of that island", body.island);
+            }
+            usize::from(body.storage_index)
+        };
+        for (i, &e) in isl.entities.iter().enumerate() {
+            for &(_, partner) in &self.narrowphase.body(e).collision_entries {
+                if !self.entities.bodies[partner].is_fixed() {
+                    uf.add_edge(i, node(partner, "a collision entry"));
+                }
+            }
+        }
+        for &e in &isl.entities {
+            for &m in &self.entities.bodies[e].constraints_master {
+                let (a, b) = (self.entities.managers[m].body_a, self.entities.managers[m].body_b);
+                if !self.entities.bodies[a].is_fixed() && !self.entities.bodies[b].is_fixed() {
+                    uf.add_edge(node(a, "a master constraint"), node(b, "a master constraint"));
+                }
+            }
+        }
+        for &a in isl.actions.iter().flatten() {
+            let ents = &self.actions[a].entities;
+            let Some(first) = ents.iter().position(|&e| !self.entities.bodies[e].is_fixed()) else { continue };
+            for &e in &ents[first + 1..] {
+                if !self.entities.bodies[e].is_fixed() {
+                    uf.add_edge(node(ents[first], "an action"), node(e, "an action"));
+                }
+            }
+        }
+        uf
+    }
+
+    /// `0x6B0310(island, world, newIslands, _)`: the island's connected groups become islands. The
+    /// group with the most entities keeps the island object (on a tie the one whose first member is
+    /// earliest, `0x896740`); the others get new islands in the order of their first members, each
+    /// pushed on `new_islands` with its `+0x20` the index it gets there (`0x6B0A47`). Every island's
+    /// entities keep their relative order (step 7), constraints follow their master, each action goes
+    /// to the island of its first entity outside the fixed island (step 8), and each agent entry to
+    /// the island of its collA, or of its collB when collA's is the fixed island (step 9: in place
+    /// when 8·(moved entities) < all, `0x6B0D47`, else by rebuilding every track in order). New
+    /// island g's `+0x24` is the kept island's + g (step 10). A connected island only has its sparse
+    /// bits cleared (`0x6B0380`).
+    pub(crate) fn split_into(&mut self, island: usize, new_islands: &mut Vec<usize>) {
+        if self.islands[island].flags25 & 0x0C != 0 {
+            panic!("0x6B0310 0x6B041D: island {island} has its sparse bits set (+0x25 = 0x{:02X}); Case A of the split's regrouping is not ported (no setter of those bits is reachable with world+0xA4 = 1)", self.islands[island].flags25);
+        }
+        let mut uf = self.connectivity(island);
+        let old_n = self.islands[island].entities.len();
+        if old_n == 0 {
+            panic!("0x6B0310: island {island} holds no entity");
+        }
+        if uf.parent[0] == -(old_n as i32) {
+            self.islands[island].flags25 &= 0xF3;
+            return;
+        }
+        let mut sizes = uf.groups();
+        // 0x896740: the biggest group, the first of equals, exchanges ids with group 0.
+        let mut b = 0;
+        for i in 1..sizes.len() {
+            if sizes[i] > sizes[b] {
+                b = i;
+            }
+        }
+        if b != 0 {
+            sizes.swap(0, b);
+            for p in &mut uf.parent {
+                *p = if *p == 0 { b as i32 } else if *p == b as i32 { 0 } else { *p };
+            }
+        }
+        let (biggest, groups) = (sizes[0] as usize, sizes.len());
+        self.islands[island].flags25 &= 0xF3;
+        let mut of_group = vec![island];
+        for _ in 1..groups {
+            let mut isl = Island::new();
+            isl.flags26 = (isl.flags26 & 0xF5) | 0x05;
+            isl.storage_index = u16::try_from(new_islands.len()).unwrap_or_else(|_| panic!("0x6B0A47: {} new islands do not fit the u16 island +0x20", new_islands.len()));
+            let h = self.islands.insert(isl);
+            new_islands.push(h);
+            of_group.push(h);
+        }
+        // Step 7: the entities, in their old order.
+        let old = std::mem::take(&mut self.islands[island].entities);
+        for (i, &e) in old.iter().enumerate() {
+            let dst = of_group[uf.parent[i] as usize];
+            let n = self.islands[dst].entities.len();
+            self.entities.bodies[e].island = Some(dst);
+            self.entities.bodies[e].storage_index = n as u16;
+            self.islands[dst].entities.push(e);
+            if dst != island {
+                for k in 0..self.entities.bodies[e].constraints_master.len() {
+                    let m = self.entities.bodies[e].constraints_master[k];
+                    self.islands[island].num_constraints -= 1;
+                    self.islands[dst].num_constraints += 1;
+                    self.entities.managers[m].island = Some(dst);
+                }
+            }
+        }
+        // Step 8: the actions, nulls dropped.
+        let actions = std::mem::take(&mut self.islands[island].actions);
+        for a in actions.into_iter().flatten() {
+            let mut dst = None;
+            for &e in &self.actions[a].entities {
+                dst = self.entities.bodies[e].island;
+                if dst != Some(self.fixed_island) {
+                    break;
+                }
+            }
+            let dst = dst.unwrap_or_else(|| panic!("0x6B0C20: action {a} of island {island} has no entity (the exe writes the action into a null island)"));
+            self.actions[a].island = Some(dst);
+            self.islands[dst].actions.push(Some(a));
+        }
+        // Step 9: the agent entries.
+        let owner = |w: &HavokWorld, a: usize, b: usize| -> usize {
+            let ia = w.entities.bodies[a].island.unwrap_or_else(|| panic!("0x6B0D35: entity {a} of an agent entry is in no island"));
+            if w.islands[ia].storage_index == NO_INDEX {
+                w.entities.bodies[b].island.unwrap_or_else(|| panic!("0x6B0D35: entity {b} of an agent entry is in no island"))
+            } else {
+                ia
+            }
+        };
+        if 8 * (old_n - biggest) < old_n {
+            let mut p = 0;
+            while p < self.islands[island].track.len() {
+                let (a, bb) = self.islands[island].track[p].bodies();
+                let o = owner(self, a, bb);
+                if o == island {
+                    p += 1;
+                    continue;
+                }
+                let e = self.islands[island].track.swap_remove(p);
+                self.islands[o].track.push(e);
+            }
+        } else {
+            for e in std::mem::take(&mut self.islands[island].track) {
+                let (a, bb) = e.bodies();
+                let o = owner(self, a, bb);
+                self.islands[o].track.push(e);
+            }
+        }
+        // Step 10.
+        let counter = self.islands[island].split_counter;
+        for (g, &h) in of_group.iter().enumerate().skip(1) {
+            self.islands[h].split_counter = counter.wrapping_add(g as u8);
+        }
+    }
+
+    /// `FUN_008FE740(island, newIslands)`: the split request bits cleared (`0x8FE748`), then the
+    /// split into the integrate job's header list.
+    pub(crate) fn split_in_job(&mut self, island: usize, new_islands: &mut Vec<usize>) {
+        self.islands[island].flags25 &= 0xFC;
+        self.split_into(island, new_islands);
+    }
+
+    /// `0x6B10C0(world, island)`: the split with the new islands appended to the world array the
+    /// island is in (`+0x20` their index there, in group order); each new island takes the parent's
+    /// place bits and, in the active array under a parent that is not marked active, mark 0 and a
+    /// place on the dirty list (`0x6B113A`–`0x6B1158`); its `+0x24` is the parent's plus its distance
+    /// from the old end of the array (`0x6B119E`).
+    pub(crate) fn split_in_world(&mut self, island: usize) {
+        let in_active = self.islands[island].flags26 & 3;
+        self.islands[island].flags25 &= 0xFC;
+        let mut arr = std::mem::take(if in_active != 0 { &mut self.active } else { &mut self.inactive });
+        let old_size = arr.len();
+        self.split_into(island, &mut arr);
+        let marked = (self.islands[island].flags26 >> 2) & 3;
+        let counter = self.islands[island].split_counter;
+        for (i, &n) in arr.iter().enumerate().skip(old_size) {
+            let isl = &mut self.islands[n];
+            isl.flags26 = (isl.flags26 & 0xF0) | (in_active << 2) | in_active;
+            if in_active != 0 && marked == 0 {
+                isl.flags26 &= 0xF3;
+                if isl.dirty_index == NO_INDEX {
+                    isl.dirty_index = self.dirty.len() as u16;
+                    self.dirty.push(Some(n));
+                }
+            }
+            isl.split_counter = counter.wrapping_sub(old_size as u8).wrapping_add(i as u8);
+        }
+        *(if in_active != 0 { &mut self.active } else { &mut self.inactive }) = arr;
+    }
+}
