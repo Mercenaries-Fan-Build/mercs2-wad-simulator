@@ -18,21 +18,27 @@ pub type TexMap = std::collections::HashMap<u32, mercs2_formats::texture::Textur
 /// Re-export so render/game-world call sites can name `DrawGroup` alongside the other render types.
 pub use crate::mesh::DrawGroup;
 
-/// Upload a decoded DXT/BC texture (mip 0) and return its view. Returns None if the resident
-/// data is too short (partial/streamed texture) so the caller can fall back.
-pub fn make_bc_view(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    td: &mercs2_formats::texture::TextureData,
-    srgb: bool,
-) -> Option<wgpu::TextureView> {
-    use mercs2_formats::texture::TexFormat;
-    // Diffuse is sRGB (gamma); normal/spec maps are linear data.
-    let (format, block_bytes) = match (td.format, srgb) {
-        (TexFormat::Bc1, true) => (wgpu::TextureFormat::Bc1RgbaUnormSrgb, 8u32),
-        (TexFormat::Bc1, false) => (wgpu::TextureFormat::Bc1RgbaUnorm, 8u32),
-        (TexFormat::Bc3, true) => (wgpu::TextureFormat::Bc3RgbaUnormSrgb, 16u32),
-        (TexFormat::Bc3, false) => (wgpu::TextureFormat::Bc3RgbaUnorm, 16u32),
+/// What [`make_bc_view`] uploads of a texture: the size of its top level and the byte range of each
+/// level it writes, top first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BcUpload {
+    pub width: u32,
+    pub height: u32,
+    pub levels: Vec<std::ops::Range<usize>>,
+}
+
+impl BcUpload {
+    /// The bytes written to the GPU.
+    pub fn bytes(&self) -> usize {
+        self.levels.iter().map(|r| r.len()).sum()
+    }
+}
+
+/// The levels [`make_bc_view`] uploads of `td`; `None` when it uploads none (see there).
+pub fn bc_upload(td: &mercs2_formats::texture::TextureData) -> Option<BcUpload> {
+    let block_bytes = match td.format {
+        mercs2_formats::texture::TexFormat::Bc1 => 8u32,
+        mercs2_formats::texture::TexFormat::Bc3 => 16u32,
     };
     if td.width == 0 || td.height == 0 {
         return None;
@@ -77,42 +83,15 @@ pub fn make_bc_view(
                 break;
             }
         }
-        let levels = levels.max(1);
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("diffuse"),
-            size: wgpu::Extent3d { width: td.width, height: td.height, depth_or_array_layers: 1 },
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
         let mut off = 0usize;
-        for l in 0..levels {
-            let w = (td.width >> l).max(1);
-            let h = (td.height >> l).max(1);
-            let bw = (w + 3) / 4;
-            let bh = (h + 3) / 4;
-            let sz = (bw * block_bytes * bh) as usize;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: l,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &td.all_mips[off..off + sz],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bw * block_bytes),
-                    rows_per_image: Some(bh),
-                },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            off += sz;
-        }
-        return Some(tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        let levels = (0..levels.max(1))
+            .map(|l| {
+                let r = off..off + mip_bytes(l);
+                off = r.end;
+                r
+            })
+            .collect();
+        return Some(BcUpload { width: td.width, height: td.height, levels });
     }
 
     // Resident-tail-only fallback: build from the largest resident mip level (low-res, single level).
@@ -131,33 +110,57 @@ pub fn make_bc_view(
         Some((w, h, sz)) if avail >= sz && w % 4 == 0 && h % 4 == 0 => (w, h, sz),
         _ => return None,
     };
-    let blocks_wide = (base_w + 3) / 4;
-    let blocks_high = (base_h + 3) / 4;
+    Some(BcUpload { width: base_w, height: base_h, levels: vec![0..base_bytes] })
+}
+
+/// Upload a decoded DXT/BC texture ([`bc_upload`]'s levels) and return its view. Returns None if the
+/// resident data is too short (partial/streamed texture) so the caller can fall back.
+pub fn make_bc_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    td: &mercs2_formats::texture::TextureData,
+    srgb: bool,
+) -> Option<wgpu::TextureView> {
+    use mercs2_formats::texture::TexFormat;
+    // Diffuse is sRGB (gamma); normal/spec maps are linear data.
+    let (format, block_bytes) = match (td.format, srgb) {
+        (TexFormat::Bc1, true) => (wgpu::TextureFormat::Bc1RgbaUnormSrgb, 8u32),
+        (TexFormat::Bc1, false) => (wgpu::TextureFormat::Bc1RgbaUnorm, 8u32),
+        (TexFormat::Bc3, true) => (wgpu::TextureFormat::Bc3RgbaUnormSrgb, 16u32),
+        (TexFormat::Bc3, false) => (wgpu::TextureFormat::Bc3RgbaUnorm, 16u32),
+    };
+    let up = bc_upload(td)?;
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("diffuse"),
-        size: wgpu::Extent3d { width: base_w, height: base_h, depth_or_array_layers: 1 },
-        mip_level_count: 1,
+        size: wgpu::Extent3d { width: up.width, height: up.height, depth_or_array_layers: 1 },
+        mip_level_count: up.levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &td.all_mips[..base_bytes],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(blocks_wide * block_bytes),
-            rows_per_image: Some(blocks_high),
-        },
-        wgpu::Extent3d { width: base_w, height: base_h, depth_or_array_layers: 1 },
-    );
+    for (l, range) in up.levels.iter().enumerate() {
+        let w = (up.width >> l).max(1);
+        let h = (up.height >> l).max(1);
+        let bw = w.div_ceil(4);
+        let bh = h.div_ceil(4);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: l as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &td.all_mips[range.clone()],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bw * block_bytes),
+                rows_per_image: Some(bh),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
     Some(tex.create_view(&wgpu::TextureViewDescriptor::default()))
 }
 
@@ -196,6 +199,35 @@ pub struct MaterialSlots {
     pub output_alpha: Option<mercs2_formats::shader_registrations::OutputAlpha>,
 }
 
+/// The textures a draw's material can bind at stages 0, 1 and 2 (diffuse, slot 1, normal), before its
+/// pixel shader decides which of them it samples ([`material_slots`]): the material's own slots 0..2,
+/// or for a draw with no material (`shader_key` 0) its `diffuse`/`specular`/`normal`. A hash-0 slot
+/// holds no texture (`Mtrl_Parse` `FUN_00858790` zero-fills the slots past its count, and
+/// `FUN_00858320` binds a NULL texture for a slot without one). Every loader reads exactly these, so
+/// what a draw binds is resident.
+pub fn material_textures(d: &mesh::DrawGroup) -> [Option<u32>; 3] {
+    if d.shader_key == 0 {
+        return [d.diffuse, d.specular, d.normal];
+    }
+    [0, 1, 2].map(|i| d.textures.get(i).copied().filter(|&h| h != 0))
+}
+
+/// Every texture `draws` bind ([`material_textures`]), each read once with `read`. An error names the
+/// first texture `read` could not produce; every texture a retail model material binds extracts
+/// (`tests/material_shaders.rs`).
+pub fn draw_textures(
+    draws: &[mesh::DrawGroup],
+    mut read: impl FnMut(u32) -> Result<mercs2_formats::texture::TextureData, String>,
+) -> Result<TexMap, String> {
+    let mut textures = TexMap::new();
+    for h in draws.iter().flat_map(material_textures).flatten() {
+        if let std::collections::hash_map::Entry::Vacant(slot) = textures.entry(h) {
+            slot.insert(read(h).map_err(|e| format!("texture 0x{h:08X}: {e}"))?);
+        }
+    }
+    Ok(textures)
+}
+
 /// The textures a draw binds, by what its pixel shader samples. `FUN_00858320` binds material slot
 /// `i` to texture stage `i` (`FUN_00484280(i, …)`, `0x858390`), so a slot's meaning is the sampler the
 /// shader declares at that stage: `diffuseMap` at 0, `specularMap` or `emissiveMap` at 1, `normalMap`
@@ -208,19 +240,20 @@ pub fn material_slots(
     d: &mesh::DrawGroup,
     samplers: &mercs2_formats::shader_registrations::PixelSamplers,
 ) -> Result<MaterialSlots, String> {
+    let [t0, t1, t2] = material_textures(d);
     if d.shader_key == 0 {
         if mercs2_formats::texture::material_blended(d.material_flags) {
             return Err(format!("a draw with no pixel shader has blended flags 0x{:04X}", d.material_flags));
         }
         return Ok(MaterialSlots {
-            diffuse: d.diffuse,
-            normal: d.normal,
-            slot1: d.specular,
-            slot1_role: if d.specular.is_some() { Slot1Role::Specular } else { Slot1Role::None },
+            diffuse: t0,
+            normal: t2,
+            slot1: t1,
+            slot1_role: if t1.is_some() { Slot1Role::Specular } else { Slot1Role::None },
             output_alpha: None,
         });
     }
-    let slot = |i: usize| d.textures.get(i).copied().filter(|&h| h != 0);
+    let slot = |i: usize| [t0, t1, t2][i];
     let role = |i: u8| samplers.sampler_at(d.shader_key, i);
     let key = d.shader_key;
     let diffuse = match role(0)? {
