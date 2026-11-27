@@ -374,19 +374,20 @@ pub struct ModelMesh {
     /// COLOR per vertex (decl usage 10, UBYTE4/D3DCOLOR). On the terrainmesh these are the terrain
     /// SPLAT WEIGHTS. Empty if absent. Byte order is as stored (D3DCOLOR = B,G,R,A).
     pub colors: Vec<[u8; 4]>,
-    /// Triangle-list indices into `positions` (the IBUF triangle strip, de-stripped).
+    /// Triangle-list indices into `positions`: the strips of the group's list-A `PRMT` records, the
+    /// colour pass's draws, de-stripped. Empty for a group whose list A is empty.
     pub tris: Vec<[u32; 3]>,
-    /// Largest PRMT draw count (`+8`) across this group's records — clause (1) of the engine's draw
-    /// gate. **Zero means the engine does not draw this group at all**, no matter what the index
-    /// buffer still holds.
-    ///
-    /// It has to be surfaced separately because everything else here is derived from PRMT index
-    /// SPANS (`+4`), which neutralisation leaves untouched: injection zeroes only `+8`. A consumer
-    /// reading spans alone therefore sees a neutralised group as full geometry and renders the
-    /// donor's leftover head and gear inside an import. Measured across 600 retail models / 4,871
-    /// groups, NO retail group has a zero draw count, so treating zero as "not drawn" cannot cost
-    /// retail geometry.
+    /// Largest triangle count (u16 `+8`) across this group's list-A `PRMT` records — clause (1) of
+    /// the engine's draw gate. **Zero means the colour pass does not draw this group at all**, no
+    /// matter what the index buffer still holds: its list A is empty (15 retail groups, whose one
+    /// record is in list B, the shadow pass's), or injection zeroed its records to neutralise it.
     pub prmt_draw: u32,
+    /// The strips of the group's list-B `PRMT` records, the shadow pass's draws (`0x478BB0`, which
+    /// draws a record when its material's runtime flags have `0x100`, on-disk `0x080`), de-stripped:
+    /// indices into `positions`.
+    pub shadow_tris: Vec<[u32; 3]>,
+    /// One run of `shadow_tris` per list-B record that drew any triangle.
+    pub shadow_submeshes: Vec<SubMesh>,
     /// `range_count` as this group's `INFO(56)` bone-palette table declares it — the run count the
     /// engine reads at `+20`, gated to `1..=8` by the field's own width. Zero means the group ships
     /// no believable palette table (a rigid `MESH` INFO(60) holds different data there).
@@ -401,8 +402,9 @@ pub struct ModelMesh {
     /// Per-PRMT sub-strip material ranges into `tris`. A single PRMG group frequently carries
     /// SEVERAL PRMT records, each an independent sub-strip with its OWN material (e.g. the PMC hall:
     /// group 1 = 23 materials, its floor/walls/trim all in one group). Binding only the first material
-    /// to the whole group textured the floor with a neighbour's map. Empty when the group is a single
-    /// clean strip (no PRMT split) — callers then fall back to the group's first material.
+    /// to the whole group textured the floor with a neighbour's map. One run per list-A record that
+    /// drew any triangle; empty for a group without a `PRMT` (its whole strip is `tris`) and for a
+    /// group whose list A draws nothing.
     pub submeshes: Vec<SubMesh>,
 }
 
@@ -832,9 +834,22 @@ pub fn read_model_meshes_segm(
         // PRMT primitive record (16 bytes: index_start@4, index_count@8). De-stripping the whole
         // IBUF as one continuous strip would join the end of one sub-strip to the start of the
         // next, spanning a stray triangle across the mesh (the hand->back sliver). So de-strip each
-        // PRMT range separately — with a sanity gate; if the ranges don't cover the strip cleanly
-        // (e.g. PRMT layout differs), fall back to whole-strip de-stripping.
-        let (tris, submeshes, prmt_draw) = destrip_by_prmt(container, &strip, prmt, vmax);
+        // PRMT record's own strip.
+        let ((tris, submeshes, prmt_draw), (shadow_tris, shadow_submeshes, _)) = match (prmt, grp_info) {
+            // No retail group lacks a `PRMT` (`tests/model_cubeize_retail.rs`); what the loader does
+            // without one is not read. Such a group draws its whole strip and has no shadow list.
+            (None, _) => {
+                let mut whole = Vec::new();
+                strip_range_to_tris(&strip, 0, strip.len(), vmax, &mut whole);
+                ((whole, Vec::new(), 0), (Vec::new(), Vec::new(), 0))
+            }
+            (Some(p), Some((info, _))) => {
+                let (a, b) = (read_u32_le(container, info) as usize, read_u32_le(container, info + 4) as usize);
+                let list = |first, count| destrip_records(container, &strip, p, first, count, vmax).map_err(|e| format!("PRMG group {gi}: {e}"));
+                (list(0, a)?, list(a, b)?)
+            }
+            (Some(_), None) => return Err(format!("PRMG group {gi} has a PRMT and no INFO to count its records")),
+        };
 
         out.push(ModelMesh {
             group_index: gi,
@@ -852,6 +867,8 @@ pub fn read_model_meshes_segm(
             colors,
             tris,
             submeshes,
+            shadow_tris,
+            shadow_submeshes,
             prmt_draw,
             range_count,
             palette_slots,
@@ -861,73 +878,52 @@ pub fn read_model_meshes_segm(
     Ok(out)
 }
 
-/// De-strip a group's IBUF into triangles. A group's IBUF holds several sub-strips concatenated,
-/// one per `PRMT` primitive record (16 bytes; `index_start` @4). Verified on real models: those
-/// starts are monotonic strip boundaries (each primitive's count derives from the next start). We
-/// split the strip at those boundaries and de-strip each range independently, so no triangle spans
-/// across separate sub-strips (the hand→back sliver). Falls back to the whole strip if no PRMT.
-fn destrip_by_prmt(
+/// De-strip the triangles one of a group's two `PRMT` lists draws: the `count` records from record
+/// `first` of the chunk at `(ps, pe)`.
+///
+/// `PRMT` holds two lists of 16-byte records, list A then list B, counted by the group's `INFO +0x00`
+/// and `+0x04`. The loader `FUN_00478270` reads them into the group's `+0x1B8` and `+0x1C0` arrays
+/// (counts `+0x1B4`, `+0x1BC`); the colour submitter `0x478710` and the z submitter `0x478EF0` walk
+/// list A, the shadow submitter `0x478BB0` list B. Each record is one indexed triangle-strip draw:
+/// material `+0`, first strip index `+4`, triangle count u16 `+8` (the primitive count `0x478A42`
+/// hands the packet). A group whose list A is empty draws nothing in the colour pass.
+///
+/// Answers the triangles, one [`SubMesh`] per record that drew any, and the largest triangle count
+/// of a record of the list.
+fn destrip_records(
     container: &[u8],
     strip: &[u32],
-    prmt: Option<(usize, usize)>,
+    (ps, pe): (usize, usize),
+    first: usize,
+    count: usize,
     vmax: u32,
-) -> (Vec<[u32; 3]>, Vec<SubMesh>, u32) {
+) -> Result<(Vec<[u32; 3]>, Vec<SubMesh>, u32), String> {
     let mut out = Vec::new();
     let mut subs = Vec::new();
+    if first + count > (pe - ps) / 16 {
+        return Err(format!("INFO counts records {first}..{} and the PRMT holds {}", first + count, (pe - ps) / 16));
+    }
     let mut prmt_draw = 0u32;
-    if let Some((ps, pe)) = prmt {
-        let nrec = (pe - ps) / 16;
-        if nrec >= 1 {
-            // Each PRMT record = (index_start @4, material_index @0). Sort by start (monotonic on real
-            // models), dedup coincident starts (same-texture instances), and ensure the first range
-            // begins at 0 so no strip triangles are dropped. Each [start_i, start_{i+1}) is an
-            // independent sub-strip carrying material_i.
-            prmt_draw = (0..nrec)
-                .map(|r| read_u32_le(container, ps + r * 16 + 8))
-                .max()
-                .unwrap_or(0);
-            let mut recs: Vec<(usize, usize)> = (0..nrec)
-                .map(|r| {
-                    (
-                        read_u32_le(container, ps + r * 16 + 4) as usize, // index_start
-                        read_u32_le(container, ps + r * 16) as usize,     // material index
-                    )
-                })
-                .filter(|&(s, _)| s <= strip.len())
-                .collect();
-            if !recs.is_empty() {
-                recs.sort_by_key(|&(s, _)| s);
-                recs.dedup_by_key(|&mut (s, _)| s);
-                if recs[0].0 != 0 {
-                    recs.insert(0, (0, recs[0].1));
-                }
-                for i in 0..recs.len() {
-                    let (start, mat) = recs[i];
-                    let end = recs.get(i + 1).map(|r| r.0).unwrap_or(strip.len());
-                    if end <= start {
-                        continue;
-                    }
-                    let tri_start = out.len();
-                    strip_range_to_tris(strip, start, end, vmax, &mut out);
-                    let tri_count = out.len() - tri_start;
-                    if tri_count > 0 {
-                        subs.push(SubMesh {
-                            material_index: mat,
-                            tri_start,
-                            tri_count,
-                        });
-                    }
-                }
-                if !out.is_empty() {
-                    return (out, subs, prmt_draw);
-                }
-                out.clear();
-                subs.clear();
-            }
+    for r in first..first + count {
+        let rec = ps + r * 16;
+        let material_index = read_u32_le(container, rec) as usize;
+        let start = read_u32_le(container, rec + 4) as usize;
+        let prims = u16::from_le_bytes([container[rec + 8], container[rec + 9]]) as usize;
+        prmt_draw = prmt_draw.max(prims as u32);
+        if prims == 0 {
+            continue;
+        }
+        if start + prims + 2 > strip.len() {
+            return Err(format!("PRMT record {r} draws strip indices {start}..{} and the IBUF holds {}", start + prims + 2, strip.len()));
+        }
+        let tri_start = out.len();
+        strip_range_to_tris(strip, start, start + prims + 2, vmax, &mut out);
+        let tri_count = out.len() - tri_start;
+        if tri_count > 0 {
+            subs.push(SubMesh { material_index, tri_start, tri_count });
         }
     }
-    strip_range_to_tris(strip, 0, strip.len(), vmax, &mut out);
-    (out, subs, prmt_draw)
+    Ok((out, subs, prmt_draw))
 }
 
 /// De-strip `strip[start..end]` into `out`. Winding parity uses the ABSOLUTE strip index (so a
