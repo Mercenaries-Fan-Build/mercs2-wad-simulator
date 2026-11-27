@@ -884,8 +884,9 @@ enum CamMode {
     ThirdPerson,
 }
 
-/// The level this game boots: its WAD's name, and the name its master script ships under.
-const LEVEL: &str = "vz";
+/// The level the config names by default (`LevelName vz`, `FUN_004C2C20`): its WAD's name, and the name
+/// its master script ships under. `Sys.SetLevelName` replaces it for the session ([`Mercs2Game::pick_level`]).
+const DEFAULT_LEVEL: &str = "vz";
 
 /// Row-major identity matrix for static-entity skin palettes.
 const GAME_IDENTITY: [[f32; 4]; 4] =
@@ -987,6 +988,8 @@ pub struct Mercs2Game {
     death_ragdolls: HashMap<Entity, ActiveRagdoll>,
     // Boot config (all `true` for the retail boot; `--interior-orbit` sets `interior_orbit`).
     wadpath: String,
+    /// The level the session plays: `wadpath` is its WAD (`pick_level`).
+    level: String,
     start_tps: bool,
     load_cells: bool,
     load_placements: bool,
@@ -1165,7 +1168,7 @@ impl Mercs2Game {
         // Persistent mission-Lua host. The live World is attached in `setup` (it's owned by the engine
         // loop, not available at construction) so `Object.*` resolve real entities; the host's entity-key
         // registry is shared with the streaming world. Seed the economy from the save now.
-        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(LEVEL)));
+        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(DEFAULT_LEVEL)));
         let guids = script_host.borrow().guids();
         script_host.borrow_mut().set_cash(stockpile.cash);
         // The level's scripts are the ones its WAD stack ships, a patch archive's copy first.
@@ -1199,6 +1202,7 @@ impl Mercs2Game {
             debris_unresident: 0,
             death_ragdolls: HashMap::new(),
             wadpath,
+            level: DEFAULT_LEVEL.to_string(),
             start_tps,
             load_cells,
             load_placements,
@@ -1296,6 +1300,25 @@ impl Mercs2Game {
     pub(crate) fn set_shell(&mut self, shell: mercs2_engine::shell::Shell, shot: Option<(f32, std::path::PathBuf)>) {
         self.shell = Some(shell);
         self.shell_shot = shot;
+    }
+
+    /// Make `level` the session's level, as `Sys.SetLevelName(level)` / `Sys.SetMasterScriptName(master)`
+    /// then `Sys.StartSingleplayer` do: the level slot opens `<level>.wad` (and its `-patch`), the
+    /// level's scripts are the ones that stack ships, and the host answers `GetLevelName` /
+    /// `GetMasterScriptName` with the picked names.
+    pub(crate) fn pick_level(&mut self, level: &str, master: &str) -> Result<(), String> {
+        let wad = mercs2_engine::asset::level_wad(&self.wadpath, level)?;
+        let assets = mercs2_engine::asset::AssetSource::discover(&wad, &[])?;
+        let script = mercs2_engine::script_host::level_script_host(self.script_host.clone(), assets)?;
+        {
+            let mut host = self.script_host.borrow_mut();
+            mercs2_engine::script::EngineHost::sys_set_level_name(&mut *host, level);
+            mercs2_engine::script::EngineHost::sys_set_master_script_name(&mut *host, master);
+        }
+        self.wadpath = wad;
+        self.script = script;
+        self.level = level.to_string();
+        Ok(())
     }
 
     /// Resolve a picked save into the boot configuration and store it for `spawn_loader`.
@@ -1483,8 +1506,9 @@ impl Mercs2Game {
                 self.apply_boot(Some(path));
                 MenuOutcome::StartLoad
             }
-            Some(ShellExit::NewGame { character }) => {
+            Some(ShellExit::NewGame { character, level, master }) => {
                 self.shell = None;
+                self.pick_level(&level, &master).unwrap_or_else(|e| panic!("[shell] the picked level {level:?} cannot start: {e}"));
                 self.apply_boot(None);
                 let hero = hero_index(character.as_deref());
                 self.player_models = crate::hero::player_model_candidates(hero, 0);
@@ -1779,7 +1803,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // The display the widgets are placed on is the configured one, from before any widget script.
         let display = mercs2_engine::ini::back_buffer(&self.wadpath).unwrap_or_else(|e| panic!("[display] {e}"));
         self.script_host.borrow_mut().set_display(display).unwrap_or_else(|e| panic!("[display] {e}"));
-        let flow =mercs2_engine::script_host::BootFlow::start(&self.script, &self.script_host, &self.hero_character, LEVEL);
+        let flow = mercs2_engine::script_host::BootFlow::start(&self.script, &self.script_host, &self.hero_character, &self.level);
         self.settling = Some(Settling::Boot {
             flow,
             scene: scene_data,
