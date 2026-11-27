@@ -574,6 +574,28 @@ mod tests {
         m
     }
 
+    /// `0x8930B0`'s lanes: a difference of exactly epsilon is equal and one ulp more is not, in every
+    /// column and the translation; the w lanes do not count; a NaN difference is not equal.
+    #[test]
+    fn approximately_equal_transforms_compare_x_y_z_within_epsilon() {
+        let eps = f32::from_bits(0x3C23_D70A);
+        let above = f32::from_bits(eps.to_bits() + 1);
+        let a: crate::hkp::shape::Transform = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        assert!(transform_approximately_equal(&a, &a, eps));
+        for k in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14] {
+            let mut b = a;
+            for (v, equal) in [(eps, true), (-eps, true), (above, false), (-above, false), (f32::NAN, false)] {
+                b[k] = v;
+                assert_eq!(transform_approximately_equal(&a, &b, eps), equal, "lane {k} at {v}");
+            }
+        }
+        let mut b = a;
+        for k in [3, 7, 11, 15] {
+            b[k] = 50.0;
+        }
+        assert!(transform_approximately_equal(&a, &b, eps), "the w lanes do not count");
+    }
+
     /// `0x88D4F0` executed from the exe's bytes (the notes repo's `character_proxy/gates/gate_matrix_to_quat.py`
     /// on the clean-load capture's `_CIsqrt` import): 4817 rotations (random, near 180° about each axis,
     /// yaws, the identity, chosen diagonals, non-orthonormal matrices, NaN and ±inf entries) give the
@@ -723,4 +745,13 @@ pub(crate) fn quat_to_matrix(q: [f32; 4]) -> [[f32; 4]; 3] {
         [xy - wz, one_minus(zz, xx), wx + yz, 0.0],
         [xz + wy, yz - wx, one_minus(xx, yy), 0.0],
     ]
+}
+
+/// hkTransform::isApproximatelyEqual `0x8930B0(this = a; other = b, epsilon)`: the rotation's
+/// `0x893C20` over the three columns, then the translation, each a lane mask of
+/// F(|F(a − b)|) ≤ epsilon (x87 compares: a NaN difference fails), of which only x, y and z count
+/// (`and eax, 0xE; cmp al, 0xE` at `0x893D0B`, `0x893DEF`, `0x893EC8` and `0x8931AE`).
+pub fn transform_approximately_equal(a: &super::shape::Transform, b: &super::shape::Transform, epsilon: f32) -> bool {
+    let near = |k: usize| st(fsub(ld(a[k]), ld(b[k]))).abs() <= epsilon;
+    [0, 4, 8, 12].iter().all(|&c| (c..c + 3).all(near))
 }
