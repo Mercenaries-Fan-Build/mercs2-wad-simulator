@@ -149,8 +149,10 @@ impl Shell {
         let mut flash = FlashStage::open(wads, "english")?;
         let options = crate::options::Options::load(data_file, flash.strings())?;
         let scripts = flash.images().take_scripts();
+        let blocks = flash.images().script_blocks();
         let script = ScriptHost::with_module_source(move |hash| Ok(scripts.get(&hash).cloned()))
             .map_err(|e| format!("shell script host: {e}"))?;
+        script.set_script_blocks(blocks).map_err(|e| format!("shell script blocks: {e:?}"))?;
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
