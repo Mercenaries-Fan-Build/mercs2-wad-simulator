@@ -234,6 +234,7 @@ pub mod ucfx;
 mod ucfx_codec;
 pub mod spawner_record;
 pub mod boat_physics;
+pub mod bone_controllers;
 pub mod camera_car_preset;
 pub mod hibernation_control;
 pub mod human_physics;
