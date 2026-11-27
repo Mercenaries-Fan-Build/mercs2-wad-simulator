@@ -92,24 +92,40 @@ pub fn seat_riders(world: &mut World, guids: &mut GuidMap, seated: &[(u64, u64, 
 }
 
 /// Where a rider is, as its physics actor needs it ([`crate::locomotion::Riding`]): on foot for
-/// `None`, else the `SeatParameters` flags of the seat of type `kind` of `vehicle`. A vehicle without
-/// an entity, without a SeatLink or without a seat of the type is an error.
-pub fn riding_of(world: &World, guids: &GuidMap, seat: Option<(u64, &str)>) -> Result<crate::locomotion::Riding, String> {
+/// `None`, else the `SeatParameters` flags of the seat of type `kind` of `vehicle`, read from the
+/// vehicle's template, so a vehicle with no entity yet (a `Pg.Spawn` of this pump, a placed one
+/// asleep) answers as a built one. The exe reads the seat object's own `SeatParameters` through
+/// its SceneObject `+0x14` template (`0x53A55C`–`0x53A592`: `0x648D80` on `0xDF8458`, then
+/// `0x5857E0` on `0x17BD808`); here the seat's template is its vehicle template's `SeatLink`
+/// record's, the records [`Seats`] are built from for the template the vehicle's SceneObject row
+/// names (`game_world.rs` `attach_seats` with the row's `o.parent`, the `Pg.Spawn` row's template).
+/// `templates` is [`StreamingWorld::template_seats`](crate::game_world::StreamingWorld::template_seats).
+/// A vehicle without a SceneObject row, whose template has no `SeatLink` or no seat of the type,
+/// is an error.
+pub fn riding_of(
+    guids: &GuidMap,
+    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    seat: Option<(u64, &str)>,
+) -> Result<crate::locomotion::Riding, String> {
     let Some((vehicle, kind)) = seat else { return Ok(crate::locomotion::Riding::OnFoot) };
     let key = u32::try_from(vehicle).map_err(|_| format!("seat in 0x{vehicle:X}: not an entity key"))?;
-    let e = guids.entity_of(key).ok_or_else(|| format!("a rider's seat is in 0x{key:08X}, which has no entity"))?;
-    let seats = world.get::<&Seats>(e).map_err(|_| format!("a rider is seated in 0x{key:08X}, whose template has no SeatLink"))?;
-    let node = seats.of_type(kind).ok_or_else(|| format!("a rider is seated in 0x{key:08X}, which has no seat of type {kind:?}"))?;
-    Ok(crate::locomotion::Riding::Seated(node.seat.flags))
+    let template = guids.scene(key).ok_or_else(|| format!("a rider's seat is in 0x{key:08X}, which has no SceneObject row"))?.template;
+    let seats = templates
+        .get(&template)
+        .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no SeatLink"))?;
+    let seat = mercs2_formats::seat_link::seat_of_type(seats, kind)
+        .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no seat of type {kind:?}"))?;
+    Ok(crate::locomotion::Riding::Seated(seat.flags))
 }
 
 /// The seat changes the script host's bindings made (`GameScriptHost::take_seat_changes`), applied
-/// in their order to the riders' physics actors ([`crate::locomotion::change_seat`]). A rider
-/// without a physics actor is left as the exe leaves it (each seat path finds no PhysicsActor of
-/// kind 1).
+/// in their order to the riders' physics actors ([`crate::locomotion::change_seat`]), each side's
+/// seat read by [`riding_of`] from `templates`. A rider without a physics actor is left as the exe
+/// leaves it (each seat path finds no PhysicsActor of kind 1).
 pub fn apply_seat_changes(
     world: &mut World,
     guids: &GuidMap,
+    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
     game: &mut crate::havok::HavokGame,
     havok: &mut mercs2_physics::hkp::HavokWorld,
     changes: &[crate::script_host::SeatChange],
@@ -120,7 +136,7 @@ pub fn apply_seat_changes(
         if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_err() {
             continue;
         }
-        let side = |s: &Option<(u64, String)>| riding_of(world, guids, s.as_ref().map(|(v, k)| (*v, k.as_str())));
+        let side = |s: &Option<(u64, String)>| riding_of(guids, templates, s.as_ref().map(|(v, k)| (*v, k.as_str())));
         let (from, to) = (side(&c.from)?, side(&c.to)?);
         crate::locomotion::change_seat(world, game, havok, e, from, to)?;
     }
@@ -357,6 +373,25 @@ mod tests {
         assert!(no_node.contains("no node 0xD6EBE292"), "{no_node}");
         // A vehicle that is not built is not an error: the rider is seated when it is.
         seat_riders(&mut world, &mut guids, &[(2, 99, "d".to_string())]).unwrap();
+    }
+
+    /// A rider's seat is read from its vehicle's template through the vehicle's SceneObject row, with
+    /// or without an entity; a vehicle with no row, a template with no seats and a seat type the
+    /// template lacks are errors.
+    #[test]
+    fn a_riders_seat_is_its_vehicle_templates() {
+        use crate::locomotion::Riding;
+        let mut guids = GuidMap::new();
+        let driver = seat(true, None).seat;
+        let templates = std::collections::BTreeMap::from([(0x8000_6A22, vec![driver.clone()])]);
+        guids.set_scene(0x4000_0002, SceneRow { template: 0x8000_6A22, ..row([0.0; 3]) });
+        guids.set_scene(0x4000_0003, SceneRow { template: 0x8000_0009, ..row([0.0; 3]) });
+        assert_eq!(riding_of(&guids, &templates, None).unwrap(), Riding::OnFoot);
+        assert_eq!(riding_of(&guids, &templates, Some((0x4000_0002, "D"))).unwrap(), Riding::Seated(driver.flags));
+        let err = |v: u64, kind: &str| riding_of(&guids, &templates, Some((v, kind))).unwrap_err();
+        assert!(err(0x4000_0002, "g").contains("no seat of type \"g\""));
+        assert!(err(0x4000_0003, "d").contains("0x80000009 has no SeatLink"));
+        assert!(err(0x4000_0004, "d").contains("no SceneObject row"));
     }
 
     #[test]
