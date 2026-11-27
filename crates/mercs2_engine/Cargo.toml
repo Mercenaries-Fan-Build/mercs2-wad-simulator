@@ -142,3 +142,7 @@ required-features = ["retail"]
 [[test]]
 name = "capture_bodies"
 required-features = ["retail"]
+
+[[test]]
+name = "prop_pose_retail"
+required-features = ["retail"]
