@@ -11,6 +11,5 @@ repository.workspace = true
 mercs2_core = { workspace = true }
 mercs2_formats = { workspace = true }
 mercs2_physics = { workspace = true }   # the boat's rigid body is the ported hkpBoxMotion (mercs2_physics::hkp)
-mercs2_water = { workspace = true }   # the executable's sine table 0xCF2900, which the boat's hull setup reads
 glam = "0.27"   # same version as mercs2_core so Transform's Vec3/Quat types unify
 hecs = "0.11"   # ECS substrate, matches mercs2_core
