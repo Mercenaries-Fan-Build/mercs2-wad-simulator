@@ -108,43 +108,240 @@ impl Capsule {
 
 /// A `WpMeshShape16` — Pandemic's 16-bit-indexed static collision mesh (buildings, terrain cells).
 ///
-/// Layout **cracked empirically** (40/40 real vz.wad instances decode with score ≥ 0.9). Within the
-/// packfile `pk` (`obj` = `data_pk + mesh_src`):
+/// The object as the pc-v10 exe reads it (shape vtable `0xBD23E0`, container vtable `0xBD2404`; spec:
+/// [`havok_contact/n1/wpmesh/wpmesh16.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n1/wpmesh/wpmesh16.md) in the notes repo). Within the packfile `pk` (`obj` =
+/// `data_pk + mesh_src`):
 /// ```text
-///  obj+32   u32        nsub                 subpart count (sane 1..=256)
-///  obj+48   sp0        first subpart; quantization block:
-///    sp0+0  3×f32      min[3]               dequant offset
-///    sp0+16 3×f32      scale[3]             dequant scale
-///  per subpart s (sp = sp0 + s*48):
-///    sp+36  u32        acnt                 triangle count
-///    lf[sp_src+32]                          → 16-bit INDEX array base (data-relative)
-///      each tri = u16 a,b,c at ap+t*8 (+0,+2,+4); the +6 tail is material/pad
+///  obj+0x14  u8         disableWelding       container slot 7 `0x41BC30`: welding enabled iff 0
+///  obj+0x18  f32        radius               copied into every child triangle (`0x725A98`)
+///  obj+0x1C  ptr        subpart array        stride 0x30; on disk the inline array at obj+0x30
+///  obj+0x20  i32        subpart count
+///  obj+0x28  ptr        shared u16×3 vertex pool (set at load; on disk the pool is found by scan)
+///  subpart s (sp = obj+0x30 + s*0x30):
+///    sp+0x00 f32×4      origin               this subpart's own dequantization frame
+///    sp+0x10 f32×4      scale
+///    sp+0x20 ptr        triangles            {u16 i0, i1, i2, extrusionLen} per triangle
+///    sp+0x24 i32        triangle count
+///    sp+0x28 ptr/+0x2C  getAabb's extremal-vertex list (not read by getChildShape)
 /// ```
-/// **Vertices** are quantized `u16×3` (6 bytes each): `vert[k] = min[k] + u16 * scale[k]`. The vertex
-/// pool lives in the PHY2 engine WRAPPER *beyond* the Havok packfile — it is NOT reachable via any
-/// local/virtual fixup and NOT at a fixed offset from the packfile end (verified: its offset-from-end
-/// ranges 0..494256 across instances), so its base is recovered by a bounded scan of the trailing region
-/// (`// CONFIRM-LIVE: pool base found by scan`).
+/// Shape key = `subpart << 24 | triangle` ([`Self::shape_key`], [`Self::locate`]). The pool is shared by
+/// every subpart and indexed by global vertex index, but each subpart dequantizes with its own frame:
+/// one vertex index can be two different points in two subparts. The pool lives in the PHY2 engine
+/// WRAPPER *beyond* the Havok packfile — no packfile fixup reaches it and its offset from the packfile
+/// end varies (0..494256 across instances), so its base is recovered by a bounded scan of the trailing
+/// region (see [`decode_mesh_shape16`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshShape {
-    /// Dequantized model-local vertices (`min + u16*scale`), indexed by the triangle triples.
-    pub vertices: Vec<[f32; 3]>,
-    /// Triangle index triples into `vertices`.
-    pub indices: Vec<[u16; 3]>,
+    /// `obj+0x14`, `disableWelding`: the exe's `isWeldingEnabled` (`0x41BC30`) is `byte == 0`.
+    pub disable_welding: u8,
+    /// `obj+0x18`, the radius every child triangle carries.
+    pub radius: f32,
+    /// The subparts, in key order. Empty for a mesh whose decode did not resolve.
+    pub subparts: Vec<MeshSubpart>,
+    /// The shared quantized vertex pool, `max index + 1` entries.
+    pub pool: Vec<[u16; 3]>,
 }
 
+/// One `WpMeshShape16` subpart (`0x30` bytes): its own frame and its triangle records.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshSubpart {
+    /// `+0x00`, the frame origin (the w lane is added to `scale.w` into each vertex's w).
+    pub origin: [f32; 4],
+    /// `+0x10`, the per-axis step of a quantized coordinate.
+    pub scale: [f32; 4],
+    /// `+0x20`/`+0x24`, the triangle records.
+    pub triangles: Vec<MeshTriangle>,
+    /// `+0x28`/`+0x2C`, the pool indices of the vertices getAabb (`0x725BA0`) bounds the subpart by.
+    pub aabb_vertices: Vec<u16>,
+}
+
+/// One 8-byte triangle record of a subpart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshTriangle {
+    /// Global pool indices of A, B, C (`+0`, `+2`, `+4`); the exe takes them in this order, no flip.
+    pub indices: [u16; 3],
+    /// `+6`: the extrusion length along local −Y in local units (`0x725B47`); 0 means not extruded.
+    pub extrusion: u16,
+}
+
+/// The `hkpTriangleShape` the exe's `getChildShape` (`0x725600`) builds for one shape key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChildTriangle {
+    /// A, B, C: `xyz = f32(origin + f32(scale * q))`, `w = origin.w + scale.w` (`0x725938..0x725A8E`).
+    pub vertices: [[f32; 4]; 3],
+    /// `+0x10`: the mesh's radius.
+    pub radius: f32,
+    /// `+0x14`: always 0.
+    pub welding_info: u16,
+    /// `+0x16`: always 6.
+    pub welding_type: u8,
+    /// `+0x50`: `(0, e, 0, 0)` with `e = -extrusionLen`, or `+0.0` for a length of 0 (`0x725B47..0x725B8E`).
+    pub extrusion: [f32; 4],
+    /// `+0x17`: `e * e > 0` (`comiss`, strict).
+    pub is_extruded: bool,
+}
+
+/// `getChildShape` stores 0 into the triangle's `weldingInfo` (`+0x14`) after the buffer check at
+/// `0x725A7D`.
+pub const CHILD_WELDING_INFO: u16 = 0;
+/// `getChildShape` stores 6 into the triangle's `weldingType` (`+0x16`) after the buffer check at
+/// `0x725A7D`. Which Havok welding type 6 names is not read here.
+pub const CHILD_WELDING_TYPE: u8 = 6;
+/// The subpart index sits in the top byte of a shape key (`shr 24` @ `0x72560E`), the triangle index in
+/// the low 24 bits (`and 0xFFFFFF` @ `0x725617`).
+pub const SHAPE_KEY_SUBPART_SHIFT: u32 = 24;
+
 impl MeshShape {
-    /// The world-space (model-local) XZ span of the mesh AABB — the terrain-vs-building discriminator the
+    /// A mesh whose decode did not resolve: no subparts, no pool.
+    pub fn undecoded() -> Self {
+        MeshShape { disable_welding: 0, radius: 0.0, subparts: Vec::new(), pool: Vec::new() }
+    }
+
+    /// No triangles (an undecoded mesh, or one with only empty subparts).
+    pub fn is_empty(&self) -> bool {
+        self.num_triangles() == 0
+    }
+
+    /// `getNumChildShapes` (`0x725590`): the sum of every subpart's triangle count.
+    pub fn num_triangles(&self) -> usize {
+        self.subparts.iter().map(|s| s.triangles.len()).sum()
+    }
+
+    /// The shape key of triangle `triangle` of subpart `subpart`.
+    pub fn shape_key(&self, subpart: usize, triangle: usize) -> Result<u32, String> {
+        let sp = self
+            .subparts
+            .get(subpart)
+            .ok_or_else(|| format!("subpart {subpart} out of range ({} subparts)", self.subparts.len()))?;
+        if triangle >= sp.triangles.len() {
+            return Err(format!("triangle {triangle} out of range (subpart {subpart} has {})", sp.triangles.len()));
+        }
+        Ok(((subpart as u32) << SHAPE_KEY_SUBPART_SHIFT) | triangle as u32)
+    }
+
+    /// The `(subpart, triangle)` a shape key names. A key past either count is an error: the exe does not
+    /// check the subpart index, and for a triangle index past the count its getChildShape substitutes
+    /// triangle 0 of the first non-empty subpart (`0x72563C..0x72590F`), which
+    /// [`Self::child_triangle`] mirrors and this lookup does not.
+    pub fn locate(&self, key: u32) -> Result<(usize, usize), String> {
+        let subpart = (key >> SHAPE_KEY_SUBPART_SHIFT) as usize;
+        let triangle = (key & ((1 << SHAPE_KEY_SUBPART_SHIFT) - 1)) as usize;
+        self.shape_key(subpart, triangle).map_err(|e| format!("shape key 0x{key:08x}: {e}"))?;
+        Ok((subpart, triangle))
+    }
+
+    /// Vertex `index` of the pool in `subpart`'s frame, xyz and w, with the exe's rounding: one f32
+    /// multiply then one f32 add per lane (SSE `mulss`/`addss`, the u16 converted exactly).
+    fn dequantize(sp: &MeshSubpart, q: [u16; 3]) -> [f32; 4] {
+        [
+            sp.origin[0] + sp.scale[0] * q[0] as f32,
+            sp.origin[1] + sp.scale[1] * q[1] as f32,
+            sp.origin[2] + sp.scale[2] * q[2] as f32,
+            sp.origin[3] + sp.scale[3],
+        ]
+    }
+
+    /// The triangle `getChildShape` (`0x725600`) builds for `key`. Its triangle index is compared with
+    /// the key's subpart's count (`cmp esi, [subpart+0x24]; jl` at `0x725626`, signed); one past it
+    /// takes triangle 0 of the first subpart whose count is above 0 (`0x72563C..0x72590B`: a 4-way
+    /// unrolled scan from subpart 0 while 4 or more are left, then one at a time, each `jg` on the
+    /// count). Errors: a subpart index past the count (the exe reads the record unchecked), and a
+    /// fallback that finds no subpart with triangles (the exe reads triangle 0 of the last subpart's
+    /// empty array).
+    pub fn child_triangle(&self, key: u32) -> Result<ChildTriangle, String> {
+        let subpart = (key >> SHAPE_KEY_SUBPART_SHIFT) as usize;
+        let triangle = (key & ((1 << SHAPE_KEY_SUBPART_SHIFT) - 1)) as usize;
+        let sp = self.subparts.get(subpart).ok_or_else(|| format!("shape key 0x{key:08x}: subpart {subpart} out of range ({} subparts)", self.subparts.len()))?;
+        let (s, t) = if triangle < sp.triangles.len() {
+            (subpart, triangle)
+        } else {
+            let first = self.subparts.iter().position(|p| !p.triangles.is_empty()).ok_or_else(|| {
+                format!("shape key 0x{key:08x}: triangle {triangle} is past subpart {subpart}'s {} and no subpart has a triangle for 0x725600's fallback", sp.triangles.len())
+            })?;
+            (first, 0)
+        };
+        let sp = &self.subparts[s];
+        let tri = sp.triangles[t];
+        let mut vertices = [[0.0f32; 4]; 3];
+        for (v, &i) in vertices.iter_mut().zip(&tri.indices) {
+            let q = self.pool.get(i as usize).ok_or_else(|| {
+                format!("shape key 0x{key:08x}: vertex {i} past the {}-entry pool", self.pool.len())
+            })?;
+            *v = Self::dequantize(sp, *q);
+        }
+        // `[0xBEAA2C]` is -0.0f; `-0.0 - (float)w` = -w; a length of 0 takes the +0.0 branch.
+        let e = if tri.extrusion == 0 { 0.0 } else { -0.0 - tri.extrusion as f32 };
+        Ok(ChildTriangle {
+            vertices,
+            radius: self.radius,
+            welding_info: CHILD_WELDING_INFO,
+            welding_type: CHILD_WELDING_TYPE,
+            extrusion: [0.0, e, 0.0, 0.0],
+            is_extruded: e * e > 0.0,
+        })
+    }
+
+    /// Every triangle's shape key and dequantized A, B, C, in key order (`getNextKey` `0x7255B0`: the
+    /// triangles of subpart 0, then subpart 1, …).
+    pub fn triangles(&self) -> impl Iterator<Item = (u32, [[f32; 3]; 3])> + '_ {
+        self.subparts.iter().enumerate().flat_map(move |(s, sp)| {
+            sp.triangles.iter().enumerate().map(move |(t, tri)| {
+                let v = tri.indices.map(|i| {
+                    let d = Self::dequantize(sp, self.pool[i as usize]);
+                    [d[0], d[1], d[2]]
+                });
+                (((s as u32) << SHAPE_KEY_SUBPART_SHIFT) | t as u32, v)
+            })
+        })
+    }
+
+    /// The mesh as an indexed triangle soup, triangles in key order. The vertex list holds the whole pool
+    /// dequantized once per distinct subpart frame (bitwise origin + scale), in first-use order, and each
+    /// triangle indexes the block of its own subpart's frame — so a mesh whose subparts share one frame
+    /// (every multi-subpart mesh in retail `vz.wad`) yields the pool dequantized exactly once.
+    pub fn soup(&self) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let frame_bits = |sp: &MeshSubpart| -> [u32; 8] {
+            let mut b = [0u32; 8];
+            for k in 0..4 {
+                b[k] = sp.origin[k].to_bits();
+                b[4 + k] = sp.scale[k].to_bits();
+            }
+            b
+        };
+        let mut frames: Vec<[u32; 8]> = Vec::new();
+        let mut vertices = Vec::new();
+        let mut indices = Vec::with_capacity(self.num_triangles());
+        for sp in &self.subparts {
+            let fb = frame_bits(sp);
+            let block = match frames.iter().position(|f| *f == fb) {
+                Some(b) => b,
+                None => {
+                    frames.push(fb);
+                    vertices.extend(self.pool.iter().map(|q| {
+                        let d = Self::dequantize(sp, *q);
+                        [d[0], d[1], d[2]]
+                    }));
+                    frames.len() - 1
+                }
+            };
+            let base = (block * self.pool.len()) as u32;
+            indices.extend(sp.triangles.iter().map(|t| t.indices.map(|i| base + i as u32)));
+        }
+        (vertices, indices)
+    }
+
+    /// The model-local XZ span of the [`Self::soup`] vertices — the terrain-vs-building discriminator the
     /// collision router uses (a full terrain cell spans ≈400 m in both X and Z; a building ≤ ~40 m).
     pub fn xz_span(&self) -> [f32; 2] {
+        let (vertices, _) = self.soup();
         let (mut mnx, mut mnz, mut mxx, mut mxz) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for v in &self.vertices {
+        for v in &vertices {
             mnx = mnx.min(v[0]);
             mxx = mxx.max(v[0]);
             mnz = mnz.min(v[2]);
             mxz = mxz.max(v[2]);
         }
-        if self.vertices.is_empty() {
+        if vertices.is_empty() {
             [0.0, 0.0]
         } else {
             [mxx - mnx, mxz - mnz]
@@ -166,9 +363,9 @@ pub enum Shape {
     Sphere { radius: f32 },
     /// `hkpMoppBvTreeShape` / `hkpMoppCode` — static non-convex mesh BV-tree.
     Mopp,
-    /// `WpMeshShape16` — Pandemic 16-bit-indexed static collision mesh (dequantized verts + index
-    /// triples). Empty `indices` means the decode did not resolve (treat as an undecoded static mesh).
-    /// See [`MeshShape`].
+    /// `WpMeshShape16` — Pandemic 16-bit-indexed static collision mesh (subparts over one quantized
+    /// pool). An empty mesh ([`MeshShape::is_empty`]) means the decode did not resolve (treat as an
+    /// undecoded static mesh). See [`MeshShape`].
     Mesh(MeshShape),
     /// Another `*Shape*` class we recognise by name but don't yet decode.
     Other(String),
@@ -384,7 +581,8 @@ pub fn parse_packfile_raw(pk: &[u8]) -> Result<RawPackfile, String> {
     })
 }
 
-/// Decode ONE `WpMeshShape16` into dequantized model-local vertices + index triples.
+/// Decode ONE `WpMeshShape16`: its radius and welding byte, every subpart with its own frame and its
+/// triangle records, and the shared quantized vertex pool.
 ///
 /// `pk` is the parsed packfile slice — but it MUST extend past the packfile into the PHY2 engine
 /// wrapper, because the quantized vertex pool lives THERE (beyond `raw.size`). [`parse_phy2_body`] and
@@ -404,52 +602,80 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
         return None;
     }
     let sp0 = obj + 48;
-    let min = [f32_le(pk, sp0), f32_le(pk, sp0 + 4), f32_le(pk, sp0 + 8)];
-    let scale = [f32_le(pk, sp0 + 16), f32_le(pk, sp0 + 20), f32_le(pk, sp0 + 24)];
-    if !min.iter().chain(&scale).all(|v| v.is_finite()) {
-        return None;
-    }
-    // 16-bit index triples, gathered across every subpart via each subpart's local-fixup index pointer.
-    // `idx_ranges` records each subpart's index-array byte span so the fallback pool scan can REJECT any
-    // candidate base that overlaps the index arrays (the classic false positive: index values are small
-    // 0..N, so dequantising the index bytes as vertices clusters every vertex near `min` → all triangles
+    // Each subpart's frame and triangle records, read via its local-fixup triangle pointer. `idx_ranges`
+    // records each subpart's triangle-array byte span so the fallback pool scan can REJECT any candidate
+    // base that overlaps the index arrays (the classic false positive: index values are small 0..N, so
+    // dequantising the index bytes as vertices clusters every vertex near the origin → all triangles
     // collapse to ~0 size → a spurious perfect edge-score. A real vertex pool never overlaps the indices).
-    let mut indices: Vec<[u16; 3]> = Vec::new();
+    let mut subparts: Vec<MeshSubpart> = Vec::with_capacity(nsub);
     let mut idx_ranges: Vec<(usize, usize)> = Vec::new();
     for s in 0..nsub {
         let sp = sp0 + s * 48;
         let sp_src = sp.checked_sub(raw.data_pk)?;
+        let origin = [f32_le(pk, sp), f32_le(pk, sp + 4), f32_le(pk, sp + 8), f32_le(pk, sp + 12)];
+        let scale = [f32_le(pk, sp + 16), f32_le(pk, sp + 20), f32_le(pk, sp + 24), f32_le(pk, sp + 28)];
+        if !origin.iter().chain(&scale).all(|v| v.is_finite()) {
+            return None;
+        }
         let acnt = u32_le(pk, sp + 36) as usize;
         if acnt > 4_000_000 {
             return None; // defensive: real subparts are ≤ ~18k tris
         }
         let ap = raw.data_pk + *raw.lf.get(&(sp_src + 32))?;
         idx_ranges.push((ap, ap + acnt * 8));
+        let mut triangles = Vec::with_capacity(acnt);
         for t in 0..acnt {
-            if ap + t * 8 + 6 > pk.len() {
+            if ap + t * 8 + 8 > pk.len() {
                 return None;
             }
-            indices.push([
-                u16_le(pk, ap + t * 8),
-                u16_le(pk, ap + t * 8 + 2),
-                u16_le(pk, ap + t * 8 + 4),
-            ]);
+            triangles.push(MeshTriangle {
+                indices: [u16_le(pk, ap + t * 8), u16_le(pk, ap + t * 8 + 2), u16_le(pk, ap + t * 8 + 4)],
+                extrusion: u16_le(pk, ap + t * 8 + 6),
+            });
         }
+        // `+0x28` (local fixup) / `+0x2C`: getAabb's u16 vertex list.
+        let ecnt = u32_le(pk, sp + 44) as usize;
+        let mut aabb_vertices = Vec::with_capacity(ecnt);
+        if ecnt > 0 {
+            let ep = raw.data_pk + *raw.lf.get(&(sp_src + 40))?;
+            if ep + ecnt * 2 > pk.len() {
+                return None;
+            }
+            aabb_vertices.extend((0..ecnt).map(|j| u16_le(pk, ep + 2 * j)));
+        }
+        subparts.push(MeshSubpart { origin, scale, triangles, aabb_vertices });
     }
+    // Every triangle with its subpart, in key order — what the pool scan scores a candidate base against.
+    let indices: Vec<(usize, [u16; 3])> = subparts
+        .iter()
+        .enumerate()
+        .flat_map(|(s, sp)| sp.triangles.iter().map(move |t| (s, t.indices)))
+        .collect();
     if indices.is_empty() {
         return None;
     }
-    let maxidx = indices.iter().map(|t| t[0].max(t[1]).max(t[2])).max().unwrap() as usize;
+    let maxidx = indices.iter().map(|(_, t)| t[0].max(t[1]).max(t[2])).max().unwrap() as usize;
     let nverts = maxidx + 1;
 
-    // Dequantize a vertex from a candidate pool base (pool holds u16×3, 6 bytes/vertex).
-    let getb = |pool: usize, v: usize| -> [f32; 3] {
+    // Dequantize vertex `v` of a candidate pool base (u16×3, 6 bytes/vertex) in subpart `s`'s frame.
+    let getb = |pool: usize, s: usize, v: usize| -> [f32; 3] {
         let o = pool + v * 6;
+        let f = &subparts[s];
         [
-            min[0] + u16_le(pk, o) as f32 * scale[0],
-            min[1] + u16_le(pk, o + 2) as f32 * scale[1],
-            min[2] + u16_le(pk, o + 4) as f32 * scale[2],
+            f.origin[0] + u16_le(pk, o) as f32 * f.scale[0],
+            f.origin[1] + u16_le(pk, o + 2) as f32 * f.scale[1],
+            f.origin[2] + u16_le(pk, o + 4) as f32 * f.scale[2],
         ]
+    };
+    let finish = |pool: usize| -> MeshShape {
+        MeshShape {
+            disable_welding: pk[obj + 20],
+            radius: f32_le(pk, obj + 24),
+            subparts: subparts.clone(),
+            pool: (0..nverts)
+                .map(|v| [u16_le(pk, pool + v * 6), u16_le(pk, pool + v * 6 + 2), u16_le(pk, pool + v * 6 + 4)])
+                .collect(),
+        }
     };
     let edge = |p: [f32; 3], q: [f32; 3]| {
         ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
@@ -457,8 +683,8 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
     // Fraction of triangles whose three edges are all < 40 m — a well-placed pool yields sane tris.
     let score = |pool: usize| -> f64 {
         let mut ok = 0usize;
-        for t in &indices {
-            let (va, vb, vc) = (getb(pool, t[0] as usize), getb(pool, t[1] as usize), getb(pool, t[2] as usize));
+        for &(s, t) in &indices {
+            let (va, vb, vc) = (getb(pool, s, t[0] as usize), getb(pool, s, t[1] as usize), getb(pool, s, t[2] as usize));
             if edge(va, vb) < 40.0 && edge(vb, vc) < 40.0 && edge(va, vc) < 40.0 {
                 ok += 1;
             }
@@ -509,8 +735,7 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
         pools.dedup();
         if let [(body_off, count)] = pools[..] {
             if let Some(pool) = body_off.checked_sub(PHY2_PREFIX).filter(|p| count >= nverts && p + nverts * 6 <= pk.len()) {
-                let vertices: Vec<[f32; 3]> = (0..nverts).map(|v| getb(pool, v)).collect();
-                return Some(MeshShape { vertices, indices });
+                return Some(finish(pool));
             }
         }
         let mut o = trail;
@@ -518,8 +743,7 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
             if mk(o) == 0xEEEE_EEEE {
                 if let Some(pool) = (mk(o + 76) as usize).checked_sub(PHY2_PREFIX) {
                     if pool + nverts * 6 <= pk.len() && score(pool) > 0.9 {
-                        let vertices: Vec<[f32; 3]> = (0..nverts).map(|v| getb(pool, v)).collect();
-                        return Some(MeshShape { vertices, indices });
+                        return Some(finish(pool));
                     }
                 }
                 break; // all EEs share the pool in the multi form; the first is authoritative
@@ -533,20 +757,19 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
     {
         let cand = trail + 352;
         if score(cand) > 0.9 {
-            let vertices: Vec<[f32; 3]> = (0..nverts).map(|v| getb(cand, v)).collect();
-            return Some(MeshShape { vertices, indices });
+            return Some(finish(cand));
         }
     }
-    let t0 = indices[0];
-    let probe: Vec<[u16; 3]> = indices.iter().take(6).copied().collect();
+    let (s0, t0) = indices[0];
+    let probe: Vec<(usize, [u16; 3])> = indices.iter().take(6).copied().collect();
     let (mut best_score, mut best_base) = (0.0f64, None::<usize>);
     let mut base = trail;
     while base <= end {
-        let (va, vb, vc) = (getb(base, t0[0] as usize), getb(base, t0[1] as usize), getb(base, t0[2] as usize));
+        let (va, vb, vc) = (getb(base, s0, t0[0] as usize), getb(base, s0, t0[1] as usize), getb(base, s0, t0[2] as usize));
         if edge(va, vb) > 0.0 && edge(va, vb) < 40.0 && edge(vb, vc) < 40.0 && edge(va, vc) < 40.0 {
             let mut good = true;
-            for t in &probe {
-                let (x, y, z) = (getb(base, t[0] as usize), getb(base, t[1] as usize), getb(base, t[2] as usize));
+            for &(s, t) in &probe {
+                let (x, y, z) = (getb(base, s, t[0] as usize), getb(base, s, t[1] as usize), getb(base, s, t[2] as usize));
                 if !(edge(x, y) < 40.0 && edge(y, z) < 40.0 && edge(x, z) < 40.0) {
                     good = false;
                     break;
@@ -584,9 +807,9 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
         // Used-vertex bbox diagonal at a candidate base.
         let spread = |base: usize| -> f32 {
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for t in &indices {
+            for &(s, t) in &indices {
                 for &i in t.iter() {
-                    let v = getb(base, i as usize);
+                    let v = getb(base, s, i as usize);
                     for k in 0..3 {
                         lo[k] = lo[k].min(v[k]);
                         hi[k] = hi[k].max(v[k]);
@@ -601,11 +824,11 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
         };
         // Sampled cheap pre-gate (≤12 triangles): ≥50% sane edges and not an all-coincident cluster.
         let step_s = (indices.len() / 12).max(1);
-        let sample: Vec<[u16; 3]> = indices.iter().step_by(step_s).take(12).copied().collect();
+        let sample: Vec<(usize, [u16; 3])> = indices.iter().step_by(step_s).take(12).copied().collect();
         let cheap = |base: usize| -> bool {
             let (mut ok, mut any_extent) = (0usize, false);
-            for t in &sample {
-                let (a, b, c) = (getb(base, t[0] as usize), getb(base, t[1] as usize), getb(base, t[2] as usize));
+            for &(s, t) in &sample {
+                let (a, b, c) = (getb(base, s, t[0] as usize), getb(base, s, t[1] as usize), getb(base, s, t[2] as usize));
                 let (e0, e1, e2) = (edge(a, b), edge(b, c), edge(a, c));
                 if e0 < 40.0 && e1 < 40.0 && e2 < 40.0 {
                     ok += 1;
@@ -645,8 +868,7 @@ pub(crate) fn decode_mesh_shape16(pk: &[u8], raw: &RawPackfile, obj_src: usize) 
         }
         None
     })?;
-    let vertices: Vec<[f32; 3]> = (0..nverts).map(|v| getb(pool, v)).collect();
-    Some(MeshShape { vertices, indices })
+    Some(finish(pool))
 }
 
 /// Parse a Havok packfile that begins at `pk[0]` (i.e. `pk` starts at, or before,
@@ -711,7 +933,7 @@ pub fn parse_packfile(pk: &[u8]) -> Result<Packfile, String> {
                 // quantized vertex pool lives. A failed decode yields an EMPTY mesh so the caller still
                 // treats it as an undecoded static mesh (keeps the render fallback) rather than silently
                 // dropping the collider.
-                decode_mesh_shape16(pk, &raw, src).unwrap_or(MeshShape { vertices: Vec::new(), indices: Vec::new() }),
+                decode_mesh_shape16(pk, &raw, src).unwrap_or_else(MeshShape::undecoded),
             )),
             other if other.contains("Shape") => shapes.push(Shape::Other(other.to_string())),
             _ => {} // non-shape class (WpArray, hkRootLevelContainer, …) — counted only
@@ -916,6 +1138,125 @@ mod tests {
         assert!((head.radius - 0.1700).abs() < 5e-4, "head radius {}", head.radius);
     }
 
+    /// A packfile holding one hand-built `WpMeshShape16` with two subparts of DIFFERENT frames whose
+    /// triangles share pool vertices, then an `0xEEEEEEEE` wrapper record pointing at its 4-vertex pool.
+    /// Subpart 0: origin (−10, 1, −10, 0), scale (0.5, 0.25, 0.5, 1), triangles (0,1,2 | ext 10) and
+    /// (1,3,2 | ext 0). Subpart 1: origin (20, −4, 30, 0), scale (0.125, 2, 0.125, 1), triangle (2,3,1 |
+    /// ext 7). Pool: (0,0,0), (100,0,0), (0,0,100), (100,3,100). Radius 0.01, welding enabled.
+    fn two_subpart_mesh_packfile() -> Vec<u8> {
+        use crate::havok_write::{write_classnames, write_packfile, DataSection};
+        let (f, u, h) = (
+            |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes()),
+            |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes()),
+            |b: &mut Vec<u8>, v: u16| b.extend_from_slice(&v.to_le_bytes()),
+        );
+        let mut b = vec![0u8; 24]; // +0x14 disableWelding = 0
+        f(&mut b, 0.01); // +0x18 radius
+        for v in [0, 2, 0xC000_0002, 0, 0] {
+            u(&mut b, v); // +0x1C array ptr (fixup), +0x20 count, +0x24 capacity, +0x28 pool, +0x2C
+        }
+        let subparts = [
+            ([-10.0f32, 1.0, -10.0, 0.0], [0.5f32, 0.25, 0.5, 1.0], 2u32, 4u32),
+            ([20.0, -4.0, 30.0, 0.0], [0.125, 2.0, 0.125, 1.0], 1, 3),
+        ];
+        for (origin, scale, ntri, nlist) in subparts {
+            origin.iter().chain(&scale).for_each(|&v| f(&mut b, v));
+            for v in [0, ntri, 0, nlist] {
+                u(&mut b, v);
+            }
+        }
+        assert_eq!(b.len(), 144);
+        for t in [[0u16, 1, 2, 10], [1, 3, 2, 0], [2, 3, 1, 7]] {
+            t.iter().for_each(|&v| h(&mut b, v));
+        }
+        while b.len() % 16 != 0 {
+            b.push(0);
+        }
+        let list0 = b.len() as u32;
+        [0u16, 1, 2, 3].iter().for_each(|&v| h(&mut b, v));
+        let list1 = b.len() as u32;
+        [1u16, 2, 3].iter().for_each(|&v| h(&mut b, v));
+        while b.len() % 16 != 0 {
+            b.push(0);
+        }
+        let classes = [(0xb1a3_9537u32, "WpMeshShape16")];
+        let (_, names) = write_classnames(&classes);
+        let data = DataSection {
+            body: b,
+            local: vec![(28, 48), (48 + 32, 144), (48 + 40, list0), (96 + 32, 160), (96 + 40, list1)],
+            global: vec![],
+            virt: vec![(0, 0, names[0])],
+        };
+        let mut pk = write_packfile(&classes, names[0], &data);
+        // The wrapper record: pool pointer body-absolute (PHY2 prefix 48) at +76, vertex count at +68.
+        let pool_at = pk.len() + 112;
+        let mut ee = vec![0u8; 112];
+        ee[0..4].copy_from_slice(&0xEEEE_EEEEu32.to_le_bytes());
+        ee[68..72].copy_from_slice(&4u32.to_le_bytes());
+        ee[76..80].copy_from_slice(&((pool_at + 48) as u32).to_le_bytes());
+        pk.extend_from_slice(&ee);
+        for q in [[0u16, 0, 0], [100, 0, 0], [0, 0, 100], [100, 3, 100]] {
+            q.iter().for_each(|&v| h(&mut pk, v));
+        }
+        pk
+    }
+
+    /// Every subpart dequantizes with its own frame: the same pool vertex is a different point in each
+    /// subpart. Keys map to (subpart, triangle) and back; `child_triangle` carries the radius, the
+    /// constant welding fields and the extrusion `(0, -len, 0, 0)` the exe's `getChildShape` builds.
+    #[test]
+    fn two_subpart_mesh_decodes_each_subpart_in_its_own_frame() {
+        let pk = two_subpart_mesh_packfile();
+        let pf = parse_packfile(&pk).expect("parse the hand-built packfile");
+        let mesh = match &pf.shapes[..] {
+            [Shape::Mesh(m)] => m,
+            other => panic!("expected one WpMeshShape16, got {other:?}"),
+        };
+        assert_eq!((mesh.subparts.len(), mesh.num_triangles(), mesh.pool.len()), (2, 3, 4));
+        assert_eq!((mesh.radius, mesh.disable_welding), (0.01, 0));
+        assert_eq!(mesh.subparts[1].origin, [20.0, -4.0, 30.0, 0.0]);
+        assert_eq!(mesh.subparts[1].scale, [0.125, 2.0, 0.125, 1.0]);
+        assert_eq!(mesh.subparts[0].triangles[0], MeshTriangle { indices: [0, 1, 2], extrusion: 10 });
+
+        // Keys and their (subpart, triangle).
+        assert_eq!(mesh.shape_key(1, 0), Ok(0x0100_0000));
+        assert_eq!(mesh.locate(0x0000_0001), Ok((0, 1)));
+        assert_eq!(mesh.locate(0x0100_0000), Ok((1, 0)));
+        assert!(mesh.locate(0x0000_0002).is_err(), "triangle past subpart 0's count");
+        assert!(mesh.locate(0x0100_0001).is_err(), "triangle past subpart 1's count");
+        assert!(mesh.locate(0x0200_0000).is_err(), "subpart past the count");
+        assert!(mesh.shape_key(2, 0).is_err());
+
+        // Subpart 1 triangle (2, 3, 1) in ITS frame; under subpart 0's frame these would be
+        // (−10, 1, 40), (40, 1.75, 40), (40, 1, −10).
+        let t = mesh.child_triangle(0x0100_0000).expect("key 0x01000000");
+        assert_eq!(t.vertices, [[20.0, -4.0, 42.5, 1.0], [32.5, 2.0, 42.5, 1.0], [32.5, -4.0, 30.0, 1.0]]);
+        assert_eq!((t.radius, t.welding_info, t.welding_type), (0.01, 0, 6));
+        assert_eq!((t.extrusion, t.is_extruded), ([0.0, -7.0, 0.0, 0.0], true));
+        // The same pool vertex 2 in subpart 0's frame.
+        let t0 = mesh.child_triangle(0).expect("key 0");
+        assert_eq!(t0.vertices[2], [-10.0, 1.0, 40.0, 1.0]);
+        assert_eq!((t0.extrusion, t0.is_extruded), ([0.0, -10.0, 0.0, 0.0], true));
+        let t1 = mesh.child_triangle(1).expect("key 1");
+        assert_eq!((t1.extrusion[1].to_bits(), t1.is_extruded), (0.0f32.to_bits(), false), "+0.0, not extruded");
+        // 0x725600's fallback: a triangle past its subpart's count is triangle 0 of the first subpart
+        // that has one; a subpart past the count is an error.
+        assert_eq!(mesh.child_triangle(0x0000_0002), mesh.child_triangle(0));
+        assert_eq!(mesh.child_triangle(0x0100_0001), mesh.child_triangle(0));
+        assert!(mesh.child_triangle(0x0200_0000).is_err());
+
+        // The triangle iterator and the soup agree with child_triangle, in key order.
+        let tris: Vec<(u32, [[f32; 3]; 3])> = mesh.triangles().collect();
+        assert_eq!(tris.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [0, 1, 0x0100_0000]);
+        assert_eq!(tris[2].1, [[20.0, -4.0, 42.5], [32.5, 2.0, 42.5], [32.5, -4.0, 30.0]]);
+        let (vertices, indices) = mesh.soup();
+        assert_eq!(vertices.len(), 8, "the pool once per distinct frame");
+        assert_eq!(indices, [[0, 1, 2], [1, 3, 2], [6, 7, 5]]);
+        for ((_, want), got) in tris.iter().zip(&indices) {
+            assert_eq!(got.map(|i| vertices[i as usize]), *want);
+        }
+    }
+
     /// Game-gated live decodes: built by the `retail` feature, reads the `vz.wad` named by the
     /// repo-root `.mercs2-local.toml`, and fails if it is absent.
     #[cfg(feature = "retail")]
@@ -957,37 +1298,37 @@ mod tests {
             // A BUILDING-scale mesh: non-empty, small XZ span, well-formed triangles.
             let bldg = meshes
                 .iter()
-                .find(|m| !m.indices.is_empty() && m.xz_span().iter().all(|&s| s < 300.0))
+                .find(|m| !m.is_empty() && m.xz_span().iter().all(|&s| s < 300.0))
                 .expect("a decoded building-scale mesh in block 767");
-            assert!(bldg.indices.len() > 0, "building mesh has triangles: {}", bldg.indices.len());
-            assert!(!bldg.vertices.is_empty(), "building mesh has vertices");
+            let (vertices, indices) = bldg.soup();
+            assert!(indices.len() > 0, "building mesh has triangles: {}", indices.len());
+            assert!(!vertices.is_empty(), "building mesh has vertices");
 
             // Verts finite and within a plausible model/world bbox; indices in range.
-            let nv = bldg.vertices.len();
-            for v in &bldg.vertices {
+            let nv = vertices.len();
+            for v in &vertices {
                 assert!(v.iter().all(|c| c.is_finite()), "non-finite vertex {v:?}");
                 assert!(v.iter().all(|c| c.abs() < 100_000.0), "implausibly far vertex {v:?}");
             }
-            for t in &bldg.indices {
+            for t in &indices {
                 assert!(t.iter().all(|&i| (i as usize) < nv), "index out of range {t:?} (nv={nv})");
             }
             // The dequantization is correct when nearly every triangle has sane (<40 m) edges.
             let edge = |p: [f32; 3], q: [f32; 3]| {
                 ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
             };
-            let sane = bldg
-                .indices
+            let sane = indices
                 .iter()
                 .filter(|t| {
-                    let (a, b, c) = (bldg.vertices[t[0] as usize], bldg.vertices[t[1] as usize], bldg.vertices[t[2] as usize]);
+                    let (a, b, c) = (vertices[t[0] as usize], vertices[t[1] as usize], vertices[t[2] as usize]);
                     edge(a, b) < 40.0 && edge(b, c) < 40.0 && edge(a, c) < 40.0
                 })
                 .count();
-            let frac = sane as f64 / bldg.indices.len() as f64;
+            let frac = sane as f64 / indices.len() as f64;
             assert!(frac > 0.9, "only {frac:.3} of building-mesh tris well-formed (pool base mis-scanned?)");
             eprintln!(
                 "block 767 building WpMeshShape16: {} tris {} verts, XZ span {:?}, {:.1}% sane-edge tris",
-                bldg.indices.len(), nv, bldg.xz_span(), frac * 100.0
+                indices.len(), nv, bldg.xz_span(), frac * 100.0
             );
         }
 
@@ -1042,13 +1383,14 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if m.vertices.len() > 3000 => Some(m),
+                    Shape::Mesh(m) if m.pool.len() > 3000 => Some(m),
                     _ => None,
                 })
-                .max_by_key(|m| m.vertices.len())
+                .max_by_key(|m| m.pool.len())
                 .expect("block 826 must now decode its terrain-scale WpMeshShape16 (was empty → collision lost)");
-            assert!(!mesh.indices.is_empty(), "recovered mesh has triangles");
-            assert!(!mesh.vertices.is_empty(), "recovered mesh has vertices");
+            let (vertices, indices) = mesh.soup();
+            assert!(!indices.is_empty(), "recovered mesh has triangles");
+            assert!(!vertices.is_empty(), "recovered mesh has vertices");
 
             // Every vertex lies within the quantization range [min, min + scale*65535], per-axis.
             let hi = [
@@ -1056,7 +1398,7 @@ mod tests {
                 min[1] + scale[1] * 65535.0,
                 min[2] + scale[2] * 65535.0,
             ];
-            for v in &mesh.vertices {
+            for v in &vertices {
                 for k in 0..3 {
                     assert!(v[k].is_finite(), "non-finite vertex {v:?}");
                     assert!(
@@ -1069,26 +1411,25 @@ mod tests {
                 }
             }
             // Dequantization correct → nearly every triangle well-formed (< 40 m edges).
-            let nv = mesh.vertices.len();
-            for t in &mesh.indices {
+            let nv = vertices.len();
+            for t in &indices {
                 assert!(t.iter().all(|&i| (i as usize) < nv), "index out of range {t:?}");
             }
             let edge = |p: [f32; 3], q: [f32; 3]| {
                 ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
             };
-            let sane = mesh
-                .indices
+            let sane = indices
                 .iter()
                 .filter(|t| {
-                    let (a, b, c) = (mesh.vertices[t[0] as usize], mesh.vertices[t[1] as usize], mesh.vertices[t[2] as usize]);
+                    let (a, b, c) = (vertices[t[0] as usize], vertices[t[1] as usize], vertices[t[2] as usize]);
                     edge(a, b) < 40.0 && edge(b, c) < 40.0 && edge(a, c) < 40.0
                 })
                 .count();
-            let frac = sane as f64 / mesh.indices.len() as f64;
+            let frac = sane as f64 / indices.len() as f64;
             assert!(frac > 0.9, "only {frac:.3} of recovered terrain-mesh tris well-formed");
             eprintln!(
                 "block 826 recovered WpMeshShape16: {} tris {} verts, XZ span {:?}, {:.1}% sane-edge",
-                mesh.indices.len(), nv, mesh.xz_span(), frac * 100.0
+                indices.len(), nv, mesh.xz_span(), frac * 100.0
             );
         }
 
