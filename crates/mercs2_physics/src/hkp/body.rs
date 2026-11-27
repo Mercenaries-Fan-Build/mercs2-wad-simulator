@@ -21,8 +21,8 @@
 //! - The node matrices go through `d3dx9_36.dll`'s `D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion`
 //!   and `D3DXMatrixMultiply` (import thunks `0x96BC7C`, `0x96BC82`, `0x96BC94`). Their code is outside the
 //!   image: [`d3dx_quaternion_normalize`] and [`d3dx_matrix_rotation_quaternion`] are the DLL paths of
-//!   [`mercs2_core::d3dx`]; [`d3dx_matrix_multiply`] is the reference formula in `f32`, exact for identity
-//!   rotations and pure translations, the rounding the DLL gives a general rotation not read.
+//!   [`mercs2_core::d3dx`]; [`d3dx_matrix_multiply`] is the SSE body the captures run
+//!   (`mercs2_core::d3dx`).
 //! - A mass record's initial velocity is turned by `D3DXVec3TransformNormal` (`0x96BC76`, `0x41AB93`): a
 //!   nonzero one is a hard error.
 //! - Which layer record and quality each owner class passes, the node-enable bitset, the owner's merge
@@ -49,7 +49,7 @@ use super::x87::{ld, st};
 pub type Matrix = [f32; 16];
 
 /// The identity matrix (the `I4` `FUN_0041A890` builds at `0x41A89C`–`0x41A926`).
-pub const IDENTITY_MATRIX: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+pub use mercs2_core::d3dx::IDENTITY as IDENTITY_MATRIX;
 
 /// The cinfo's motion type (`+0xB0`) of a body that moves, 1 (`lea eax, [4*eax + 1]` with the stabilized
 /// flag clear, `0x418573`): `FUN_008D4E90` turns it into a sphere or a box motion.
@@ -119,19 +119,8 @@ pub fn has_alternate_type(t: u8, bit: u32) -> bool {
 
 // ───────────────────────────── matrices ─────────────────────────────
 
-/// `D3DXMatrixMultiply(out, a, b)` (import `0x96BC94`): out = a·b, row i column j = a_i0·b_0j + a_i1·b_1j +
-/// a_i2·b_2j + a_i3·b_3j in `f32` left to right. The DLL's code is outside the image; this is the reference
-/// formula, exact whenever every product and sum is (identity rotations, translations).
-pub fn d3dx_matrix_multiply(a: &Matrix, b: &Matrix) -> Matrix {
-    let mut out = [0.0f32; 16];
-    for i in 0..4 {
-        for j in 0..4 {
-            out[4 * i + j] = a[4 * i] * b[j] + a[4 * i + 1] * b[4 + j] + a[4 * i + 2] * b[8 + j] + a[4 * i + 3] * b[12 + j];
-        }
-    }
-    out
-}
-
+/// `D3DXMatrixMultiply(out, a, b)` (import `0x96BC94`).
+pub use mercs2_core::d3dx::matrix_multiply as d3dx_matrix_multiply;
 pub use mercs2_core::d3dx::vec3_transform_coord as d3dx_vec3_transform_coord;
 pub use mercs2_core::d3dx::vec3_transform_normal as d3dx_vec3_transform_normal;
 pub use mercs2_core::d3dx::RCPPS_ONE;
