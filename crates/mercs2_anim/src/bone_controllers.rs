@@ -18,6 +18,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use mercs2_core::{d3dx, sine};
 use mercs2_formats::bone_controllers::{
     mask_classes, AnimationResponseRecord, DoorCouplingRecord, DoorRecord, EntityRecords, ANIMATION_RESPONSE, BUILDER_CLASSES, DOOR, MESSAGE_DEFAULT,
 };
@@ -224,6 +225,54 @@ impl DoorController {
         } else {
             self.flags = (self.flags & !0x1A) | 4;
         }
+    }
+
+    /// The pose (slot 5, `0x683670`; G2): the 12 words `{t[4], q[4], s[4]}` the function leaves at the
+    /// door bone's local, from the skeleton's reference local `reference` of that bone
+    /// (`skeleton + 0x14 + 0x30·bone`, in the same layout).
+    /// - M = `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(q))` with row 3 = (t, 1);
+    ///   S = `D3DXMatrixScaling(s)`; R = `D3DXMatrixMultiply(S, M)` (`0x68E3D0`); qR = `FUN_008231D0(R)`.
+    /// - Closed (state 3): translation R row 3, rotation qR.
+    /// - Hinged (bit 0 clear): frac = t / (close time in states 1 and 2, else open time); axis
+    ///   a = `D3DXVec3TransformNormal(axis, R)`, qA = `FUN_0040B470(a, angle·frac)`; the rotation is
+    ///   the product of qA and qR in the operation order of `0x683670`; translation R row 3.
+    /// - Sliding (bit 0 set): rotation qR, translation R row 3 + axis · (angle·frac).
+    /// - Scale (1, 1, 1) (`[0xB9B664]`) and the fourth words 0 in every state.
+    ///
+    /// The exe's `D3DXQuaternionNormalize` runs `RSQRTSS`, which the CPU defines; the correctly rounded
+    /// reciprocal square root of `mercs2_core::d3dx` stands in for it.
+    pub fn pose(&self, reference: &[f32; 12]) -> [f32; 12] {
+        let rot = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize([reference[4], reference[5], reference[6], reference[7]]));
+        let mut m = [0.0f32; 16];
+        for (r, row) in rot.iter().enumerate() {
+            m[4 * r..4 * r + 3].copy_from_slice(row);
+        }
+        m[12..16].copy_from_slice(&[reference[0], reference[1], reference[2], 1.0]);
+        let r = d3dx::matrix_multiply(&d3dx::matrix_scaling(reference[8], reference[9], reference[10]), &m);
+        let qr = d3dx::matrix_to_quaternion(&r);
+        let (t, q) = if self.state() == door_state::CLOSED {
+            ([r[12], r[13], r[14]], qr)
+        } else {
+            let span = if matches!(self.state(), door_state::OPEN | door_state::CLOSING) { self.close_time } else { self.open_time };
+            let frac = self.t / span;
+            if self.sliding() {
+                let a = self.angle * frac;
+                ([r[12] + self.axis[0] * a, r[13] + self.axis[1] * a, (self.axis[2] * a) + r[14]], qr)
+            } else {
+                let [rx, ry, rz, rw] = qr;
+                let [ax, ay, az, aw] = sine::axis_angle(d3dx::vec3_transform_normal(self.axis, &r), self.angle * frac);
+                (
+                    [r[12], r[13], r[14]],
+                    [
+                        ((rw * ax + aw * rx) - az * ry) + ay * rz,
+                        ((aw * ry + rw * ay) + az * rx) - rz * ax,
+                        ((az * rw - ay * rx) + aw * rz) + ry * ax,
+                        ((rw * aw - ax * rx) - ry * ay) - az * rz,
+                    ],
+                )
+            }
+        };
+        [t[0], t[1], t[2], 0.0, q[0], q[1], q[2], q[3], 1.0, 1.0, 1.0, 0.0]
     }
 }
 
@@ -540,6 +589,71 @@ mod tests {
         }
         assert_eq!(Some(rows), declared, "every row of the table was checked");
         assert!(rows > 1000, "{rows} rows");
+    }
+
+    /// G2: `0x683670` executed byte for byte (the generator runs the exe's bytes and the capture's
+    /// `d3dx9_36` module, hooking no import) on the new-game capture (the NG spotlights) and the
+    /// flying-winch capture (the WI sliding and hinged doors), with the door's state, clock, axis and
+    /// angle as recorded or replaced by the synthetic rows. Each row's 12 output words match bit for bit.
+    ///
+    /// `RSQRTSS` inside `D3DXQuaternionNormalize` is CPU-defined and in neither image: the generator
+    /// returns the correctly rounded reciprocal square root, as `mercs2_core::d3dx` does. The `refrot_*`
+    /// rows (`rsqrt_sensitive` = 1: the reference rotation is a synthetic (1, 2, 3, 4)/√30, so the
+    /// normalisation's last ulp reaches the output) hold only under that stand-in; they are not facts
+    /// about the exe, and are counted apart.
+    #[test]
+    fn g2_pose_matches_the_exe_row_for_row() {
+        let words = |s: &str| -> Vec<u32> { s.split(' ').map(hex).collect() };
+        let f = |w: &[u32]| -> Vec<f32> { w.iter().map(|b| f32::from_bits(*b)).collect() };
+        let mut rows = 0;
+        let mut stand_in_rows = 0;
+        for (table, want_rows) in [
+            (include_str!("../gate_data/prop_behaviours/door_pose_G2_NG.tsv"), 17),
+            (include_str!("../gate_data/prop_behaviours/door_pose_G2_WI.tsv"), 56),
+        ] {
+            let mut declared = None;
+            let mut n = 0;
+            for line in table.lines() {
+                if let Some(c) = line.strip_prefix("#rows\t") {
+                    declared = Some(c.parse::<usize>().unwrap());
+                    continue;
+                }
+                if line.starts_with('#') {
+                    continue;
+                }
+                let c: Vec<&str> = line.split('\t').collect();
+                assert_eq!(c.len(), 18, "{line}");
+                let (state, sliding) = (c[6].parse::<u32>().unwrap(), c[8].parse::<u32>().unwrap());
+                let axis = f(&words(c[9]));
+                let door = DoorController {
+                    name: hex(&c[2][2..]),
+                    node: hex(&c[3][2..]),
+                    axis: [axis[0], axis[1], axis[2]],
+                    angle: f32::from_bits(hex(c[10])),
+                    open_time: f32::from_bits(hex(c[11])),
+                    close_time: f32::from_bits(hex(c[12])),
+                    t: f32::from_bits(hex(c[7])),
+                    couple_close: 0,
+                    couple_open: 0,
+                    couple_open_at: 0.0,
+                    couple_close_at: 0.0,
+                    flags: (state << 1) | sliding,
+                };
+                let reference: [f32; 12] = f(&words(c[13])).try_into().unwrap();
+                let got: Vec<u32> = door.pose(&reference).iter().map(|x| x.to_bits()).collect();
+                assert_eq!(got, words(c[14]), "{}: {line}", c[5]);
+                if c[16] == "1" {
+                    assert!(c[5].starts_with("refrot_"), "{}", c[5]);
+                    stand_in_rows += 1;
+                }
+                n += 1;
+            }
+            assert_eq!(Some(n), declared);
+            assert_eq!(n, want_rows);
+            rows += n;
+        }
+        assert_eq!(rows, 73);
+        assert_eq!(stand_in_rows, 15, "the rows that hold only under the correctly rounded RSQRTSS stand-in");
     }
 
     /// The ctor `FUN_00683390` on the spotlight's own Door: closed, bits 4 and 5 set, 45 degrees
