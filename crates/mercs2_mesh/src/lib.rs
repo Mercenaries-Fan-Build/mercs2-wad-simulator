@@ -789,15 +789,12 @@ fn build_indexed_source(
     let mut skipped = 0usize;
     let mut kept: Vec<Placed> = Vec::new();
     for m in &meshes {
-        // Clause (1) of the engine's draw gate: a group whose PRMT draw count is zero is not drawn,
-        // whatever its index buffer still contains. This is the field injection zeroes to neutralise
-        // the host groups it did not fill, and everything else here derives from PRMT index SPANS,
-        // which neutralisation leaves intact -- so without this test an injected character renders
-        // the DONOR's leftover head, hair and gear inside the import.
-        //
-        // Safe by measurement, not by assumption: across 600 retail models / 4,871 groups
-        // (`drawgate_scan`), not one group has a zero draw count, so this can only ever drop
-        // geometry the engine was already refusing to draw.
+        // Clause (1) of the engine's draw gate: a group whose list-A PRMT records draw no triangle is
+        // not drawn by the colour pass, whatever its index buffer still contains
+        // (`ModelMesh::prmt_draw`). Its list A is empty (the retail groups whose one record is in
+        // list B, the shadow pass's), or injection zeroed its records to neutralise a host group it
+        // did not fill -- without this test an injected character renders the DONOR's leftover head,
+        // hair and gear inside the import.
         if m.prmt_draw == 0 {
             skipped += 1;
             continue;
