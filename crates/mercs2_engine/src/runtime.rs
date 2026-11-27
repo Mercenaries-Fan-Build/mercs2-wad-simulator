@@ -19,9 +19,9 @@ pub struct GameRuntime {
     pub gameplay: GameplaySystems,
     /// The AI mechanism (recovered action ring + relation matrix). Its per-entity perception update
     /// runs each fixed step over the world (idle until AI entities carry perception components, the
-    /// same data-driven way the vehicle/combat systems idle). The `Ai.*` Lua surface drives the same
-    /// relation matrix once the persistent mission-Lua host shares this in.
-    pub ai: crate::ai::AiWorld,
+    /// same data-driven way the vehicle/combat systems idle). The one instance the `Ai.*` Lua surface
+    /// also drives: shared with the script host ([`crate::script_host::GameScriptHost::ai_world`]).
+    pub ai: Rc<RefCell<crate::ai::AiWorld>>,
     /// The water mechanism (static watermap + swim FSM). `tick` advances every `Swimmer` against the
     /// watermap; idle until a watermap is loaded. Buoyancy is applied by the physics side.
     pub water: crate::water_sim::WaterWorld,
@@ -106,11 +106,12 @@ fn perp(n: Vec3) -> Vec3 {
 
 impl GameRuntime {
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
-    /// and ticked).
-    pub fn new(audio: Rc<RefCell<AudioEngine>>) -> Self {
+    /// and ticked) and `ai` (shared with the Lua `Ai.*` forwarding so one AI state is both ordered and
+    /// ticked).
+    pub fn new(audio: Rc<RefCell<AudioEngine>>, ai: Rc<RefCell<crate::ai::AiWorld>>) -> Self {
         GameRuntime {
             gameplay: GameplaySystems::new(audio),
-            ai: crate::ai::AiWorld::new(),
+            ai,
             water: crate::water_sim::WaterWorld::new(),
             decal: crate::decal::DecalWorld::new(),
             havok: mercs2_physics::hkp::HavokWorld::default(),
@@ -186,7 +187,7 @@ impl GameRuntime {
             self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal));
         }
         self.render_impacts.extend(impacts);
-        self.ai.tick(world);
+        self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
     }
@@ -343,7 +344,7 @@ mod tests {
     #[test]
     fn player_shot_pushes_a_render_impact() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio);
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
         let hit = Vec3::new(2.0, 1.0, 5.0);
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
         let drained = rt.take_render_impacts();
@@ -362,8 +363,8 @@ mod tests {
         use crate::ai::{AiFaction, Perception, PerceptionRecord, Stimulus, Target};
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio);
-        rt.ai.set_relation(1, 2, -100); // faction 1 hostile to 2
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
+        rt.ai.borrow_mut().set_relation(1, 2, -100); // faction 1 hostile to 2
 
         let mut world = World::new();
         world.spawn((Perception::default(), Transform::from_translation(Vec3::ZERO), AiFaction(1)));
@@ -387,7 +388,7 @@ mod tests {
     #[test]
     fn tick_ages_the_decal_pool() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio);
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
         rt.decal.spawn(crate::decal::DecalType::BulletHole, Vec3::new(1.0, 0.0, 0.0), Vec3::Y, Vec3::X);
         assert_eq!(rt.decal.pool.live_count(), 1);
 
@@ -411,7 +412,7 @@ mod tests {
         use crate::spawn::Archetype;
         use mercs2_formats::unit_list::UnitListEntry;
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio);
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
         let list = entries.iter().map(|&(unit, weight)| UnitListEntry { unit, weight }).collect();
         rt.set_population_data(PopulationData {
             catalog: crate::population::UnitCatalog::new(
