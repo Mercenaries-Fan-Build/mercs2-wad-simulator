@@ -740,8 +740,10 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     ///
     /// With `cache` ([`Self::aabb_cache`], the castInput's `+0x1C`) the walk runs on the cache's three
     /// endpoint arrays instead of the sweep's: the same nodes, in the order the cache's sort left equal
-    /// values in, which can differ from the sweep's (gate G3 of the notes page: 12 of 400 rows on the
-    /// mid-mission capture visit the same nodes in another order).
+    /// values in, which can differ from the sweep's. Gate G3 of the notes page ran the exe's walk with
+    /// and without the cache: on 12 of its 400 mid-mission rows the two visit the same nodes in another
+    /// order. Gate G2 (`world_cast_gate_n12`) replays the exe's cached walks: on 14 of its 400
+    /// mid-mission cached rows the cache's order differs from the sweep's, and the port follows it.
     ///
     /// The exe also skips a handle whose bit 0 is set (a marker, `test byte [handle], 1`); markers
     /// are refused at construction here ([`Self::new`]), so no node is one.
