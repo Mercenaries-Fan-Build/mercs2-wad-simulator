@@ -53,6 +53,7 @@ use mercs2_core::glam::Vec3;
 
 use crate::filter::Biquad;
 use crate::spatial::{self, Listener, ListenerSet};
+use crate::stream::StreamedPcm;
 use crate::voice::{VoiceId, VoicePool};
 
 /// Mixer thread cadence in milliseconds (`Sleep(0x2d)` = 45, audio_code_map.md §2).
@@ -83,10 +84,35 @@ fn trunc_i32(v: f32) -> i32 {
     }
 }
 
-/// A resident PCM16 wave, 1 or 2 channels, played as the engine's wave object plays it.
-#[derive(Clone, Debug)]
+/// A wave's samples: all in memory, or read from a `.pws` as the wave plays.
+#[derive(Debug)]
+enum PcmData {
+    Resident(Vec<i16>),
+    Streamed(StreamedPcm),
+}
+
+impl PcmData {
+    /// Frames of `channels` samples.
+    fn frames(&self, channels: usize) -> i64 {
+        match self {
+            PcmData::Resident(d) => (d.len() / channels) as i64,
+            PcmData::Streamed(s) => s.frames() as i64,
+        }
+    }
+
+    /// The sample of `frame`'s `channel`; 0 past the data.
+    fn sample(&mut self, frame: usize, channel: usize, channels: usize) -> i16 {
+        match self {
+            PcmData::Resident(d) => d.get(frame * channels + channel).copied().unwrap_or(0),
+            PcmData::Streamed(s) => s.sample(frame as u64, channel),
+        }
+    }
+}
+
+/// A PCM16 wave, 1 or 2 channels, resident or streamed, played as the engine's wave object plays it.
+#[derive(Debug)]
 pub struct PcmSource {
-    data: Vec<i16>,
+    data: PcmData,
     channels: usize,
     /// 32.32 fixed-point read position (`+0x120` fraction, `+0x124` integer frame).
     pos: i64,
@@ -106,7 +132,7 @@ impl PcmSource {
     /// Samples **already at the mixer rate**.
     pub fn new(data: Vec<i16>, channels: usize) -> PcmSource {
         PcmSource {
-            data,
+            data: PcmData::Resident(data),
             channels: channels.max(1),
             pos: 0,
             freq: None,
@@ -120,7 +146,7 @@ impl PcmSource {
     /// A clip that plays at `src_rate` Hz into a `dst_rate` mixer.
     pub fn with_rate(data: Vec<i16>, channels: usize, src_rate: u32, dst_rate: u32) -> PcmSource {
         PcmSource {
-            data,
+            data: PcmData::Resident(data),
             channels: channels.max(1),
             pos: 0,
             freq: Some(src_rate),
@@ -129,6 +155,11 @@ impl PcmSource {
             doppler: 1.0,
             finished: false,
         }
+    }
+
+    /// A streamed clip that plays at `src_rate` Hz into a `dst_rate` mixer.
+    pub fn streamed(stream: StreamedPcm, channels: usize, src_rate: u32, dst_rate: u32) -> PcmSource {
+        PcmSource { data: PcmData::Streamed(stream), ..PcmSource::with_rate(Vec::new(), channels, src_rate, dst_rate) }
     }
 
     /// Play the wave `1 + loops` times back to back, as the engine plays a wave whose loop count is
@@ -177,7 +208,7 @@ impl PcmSource {
     }
 
     fn frames(&self) -> i64 {
-        (self.data.len() / self.channels) as i64
+        self.data.frames(self.channels)
     }
 
     fn pos_int(&self) -> i64 {
@@ -238,13 +269,13 @@ impl PcmSource {
                 let i = self.pos_int() as usize;
                 let o = &mut scratch[(off + f) * 6..(off + f) * 6 + 6];
                 if self.channels == 1 {
-                    let s = i32::from(self.data.get(i).copied().unwrap_or(0));
+                    let s = i32::from(self.data.sample(i, 0, 1));
                     for c in 0..6 {
                         o[c] = o[c].wrapping_add(s.wrapping_mul(g[c]) >> 15);
                     }
                 } else {
-                    let l = i32::from(self.data.get(i * 2).copied().unwrap_or(0));
-                    let r = i32::from(self.data.get(i * 2 + 1).copied().unwrap_or(0));
+                    let l = i32::from(self.data.sample(i, 0, 2));
+                    let r = i32::from(self.data.sample(i, 1, 2));
                     stereo_frame(o, l, r, g);
                 }
                 self.pos = self.pos.wrapping_add(step);
@@ -299,7 +330,7 @@ impl SampleSource for PcmSource {
             let i = self.pos_int() as usize;
             for ch in 0..channels {
                 let c = ch.min(self.channels - 1);
-                out[written * channels + ch] = self.data[i * self.channels + c];
+                out[written * channels + ch] = self.data.sample(i, c, self.channels);
             }
             self.pos = self.pos.wrapping_add(step);
             written += 1;
