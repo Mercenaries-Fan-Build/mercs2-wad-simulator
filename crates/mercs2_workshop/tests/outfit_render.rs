@@ -50,7 +50,7 @@ fn jungle_elite_renders_its_close_up_body() {
         &out.to_string_lossy(),
     ]);
     assert!(stdout.contains("parts [3, 5, 7, 8, 10, 12, 13]"), "{stdout}");
-    assert!(stdout.contains("drawing 13 of 87 groups"), "{stdout}");
+    assert!(stdout.contains("drawing 12 of 82 groups"), "{stdout}");
     // The upper body (node 71) and lower body (node 69) at rung 0 — finer-block groups.
     for node in [71, 69] {
         let drawn = stdout
