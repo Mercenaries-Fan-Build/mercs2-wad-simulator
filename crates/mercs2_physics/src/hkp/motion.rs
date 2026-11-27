@@ -17,7 +17,7 @@
 //! §A.3, §A.4), the constructors and the two placing virtuals are read from their disassembly at the
 //! addresses given.
 
-use super::x87::{ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_core::glam::{Quat, Vec3};
 
 /// `hkpMotion::MotionType` 2, `MOTION_SPHERE_INERTIA`: the byte the sphere constructor `0x8D5DF0` writes at
@@ -574,6 +574,26 @@ mod tests {
         m
     }
 
+    /// `0x88D4F0` executed from the exe's bytes (the notes repo's `character_proxy/gates/gate_matrix_to_quat.py`
+    /// on the clean-load capture's `_CIsqrt` import): 4817 rotations (random, near 180° about each axis,
+    /// yaws, the identity, chosen diagonals, non-orthonormal matrices, NaN and ±inf entries) give the
+    /// exe's quaternion bit for bit.
+    #[test]
+    fn matrix_to_quat_equals_the_exes_on_4817_rotations() {
+        let table = include_str!("gate_data/character_proxy/matrix_to_quat.tsv");
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let mut n = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+            let t: Vec<&str> = line.split('\t').collect();
+            let w: Vec<f32> = t[1].split(',').map(|s| f32::from_bits(hex(s))).collect();
+            let want: Vec<u32> = t[2].split(',').map(hex).collect();
+            let r = [[w[0], w[1], w[2], w[3]], [w[4], w[5], w[6], w[7]], [w[8], w[9], w[10], w[11]]];
+            assert_eq!(matrix_to_quat(&r).map(f32::to_bits).to_vec(), want, "{line}");
+            n += 1;
+        }
+        assert_eq!(n, 4817);
+    }
+
     /// Placed, the centre of mass is the origin plus the turned comLocal, com1's w is 0, and the
     /// rotation's columns are the turned axes.
     #[test]
@@ -646,6 +666,47 @@ mod tests {
     fn a_box_motions_world_inverse_inertia_is_refused() {
         body().get_inertia_inv_world();
     }
+}
+
+/// `f64 [0xBEA990]` = 1.0 and `f64 [0xBEA940]` = 0.5, the constants of [`matrix_to_quat`].
+const M2Q_ONE: f64 = 1.0;
+const M2Q_HALF: f64 = 0.5;
+
+/// `hkQuaternion::set(const hkRotation&)` `0x88D4F0` (x87; ESI = the rotation's three columns), which
+/// the shape phantom's constructor reaches through `0x88D690`. m(r, c) is column c's lane r.
+/// - trace = F((m00 + m11) + m22). When trace > 0 (`fcom; test ah, 0x41; jne`, so 0 and NaN take the
+///   other path): s = F(√F(trace + 1)); f = F(0.5 / s); x = F(f·(m21 − m12)), y = F((m02 − m20)·f),
+///   z = F(f·(m10 − m01)), w = F(0.5·s), each difference unrounded.
+/// - Else i = 1 when m00 < m11, then i = 2 when m_ii < m22 (ordered compares; NaN keeps i); j, k the
+///   next two of (1, 2, 0) after i; s = F(√F((m_ii − (m_kk + m_jj)) + 1)); f = F(0.5 / s);
+///   q_i = F(0.5·s), w = F(f·(m_kj − m_jk)), q_j = F((m_ij + m_ji)·f), q_k = F(f·(m_ik + m_ki)).
+/// The square root is `_CIsqrt` (thunk `0x9EE730`) at the x87 precision; every operation keeps the x87
+/// NaN rule ([`fadd`] and its kin, the operands in the listing's order).
+pub(crate) fn matrix_to_quat(r: &[[f32; 4]; 3]) -> [f32; 4] {
+    let m = |row: usize, col: usize| ld(r[col][row]);
+    let trace = st(fadd(fadd(m(0, 0), m(1, 1)), m(2, 2)));
+    if ld(trace) > 0.0 {
+        let s = ld(st(fsqrt(st(fadd(ld(trace), M2Q_ONE)))));
+        let f = ld(st(fdiv(M2Q_HALF, s)));
+        return [st(fmul(fsub(m(2, 1), m(1, 2)), f)), st(fmul(fsub(m(0, 2), m(2, 0)), f)), st(fmul(f, fsub(m(1, 0), m(0, 1)))), st(fmul(s, M2Q_HALF))];
+    }
+    const NEXT: [usize; 3] = [1, 2, 0];
+    let mut i = 0;
+    if m(0, 0) < m(1, 1) {
+        i = 1;
+    }
+    if m(i, i) < m(2, 2) {
+        i = 2;
+    }
+    let (j, k) = (NEXT[i], NEXT[NEXT[i]]);
+    let s = ld(st(fsqrt(st(fadd(fsub(m(i, i), fadd(m(k, k), m(j, j))), M2Q_ONE)))));
+    let f = ld(st(fdiv(M2Q_HALF, s)));
+    let mut q = [0.0f32; 4];
+    q[i] = st(fmul(s, M2Q_HALF));
+    q[3] = st(fmul(fsub(m(k, j), m(j, k)), f));
+    q[j] = st(fmul(fadd(m(i, j), m(j, i)), f));
+    q[k] = st(fmul(f, fadd(m(i, k), m(k, i))));
+    q
 }
 
 /// The rotation matrix of a quaternion (`0x88D070`, x87): three columns with w lanes 0. Each product
