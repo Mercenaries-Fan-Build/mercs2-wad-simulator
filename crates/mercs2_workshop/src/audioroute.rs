@@ -135,7 +135,7 @@ impl Routes {
         banks.sort_by_key(|b| (b.name.starts_with("0x"), b.name.to_lowercase()));
         let unplayed = (0..wavebank.records.len() as u32).filter(|i| !plays.contains_key(i)).collect();
         let clip_hashes = wavebank.records.iter().map(|r| r.clip_hash).collect();
-        let lengths_s = wavebank.records.iter().map(|r| r.frames as f32 / (r.sample_rate.max(1) * 2 * u32::from(r.channels.max(1))) as f32).collect();
+        let lengths_s = wavebank.records.iter().map(|r| r.length as f32 / (r.sample_rate.max(1) * 2 * u32::from(r.channels.max(1))) as f32).collect();
         Routes { clip_hashes, lengths_s, soundbanks: soundbanks.into_iter().collect(), plays, banks, unplayed }
     }
 
@@ -272,7 +272,7 @@ mod tests {
                     channels: 1,
                     format: 4,
                     sample_rate: 22050,
-                    frames: 44100,
+                    length: 44100,
                     data: WaveData::Streamed { offset: 0, size: 0, word_1c: 0 },
                 })
                 .collect(),
