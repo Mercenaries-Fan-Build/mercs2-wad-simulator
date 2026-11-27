@@ -123,8 +123,9 @@ pub struct GameScriptHost {
     /// (`crate::faction::FactionWorld`, faction code map). Seeded with the recovered initial relations.
     faction: crate::faction::FactionWorld,
     /// The living-world population/spawner manager the game's `Ai.TweakAttachedSpawners*`/spawn-list Lua
-    /// drives (`crate::population::PopulationWorld`, world-streaming/AI code maps §7).
-    population: crate::population::PopulationWorld,
+    /// drives (`crate::population::PopulationWorld`, world-streaming/AI code maps §7). One instance:
+    /// the runtime ticks this same `PopulationWorld` ([`population_world`](Self::population_world)).
+    population: Rc<RefCell<crate::population::PopulationWorld>>,
     /// The hero template name the boot spawns (`chris`/`mattias`/`jen`), for the fired boot flow.
     hero_character: String,
     /// The player concern (`crates/mercs2_player`): the ≤2-slot roster, the one profile/economy
@@ -512,7 +513,7 @@ impl GameScriptHost {
             ai: Rc::new(RefCell::new(crate::ai::AiWorld::new())),
             ai_states: std::collections::HashMap::new(),
             faction: crate::faction::FactionWorld::with_default_relations(),
-            population: crate::population::PopulationWorld::new(),
+            population: Rc::new(RefCell::new(crate::population::PopulationWorld::new())),
             hero_character: String::new(),
             // The single-player boot roster: one joined local player in slot 0, already possessing the
             // hero. Possession at construction (rather than waiting for an `AttachToCharacter`) is what
@@ -798,6 +799,12 @@ impl GameScriptHost {
     /// for both).
     pub fn ai_world(&self) -> Rc<RefCell<crate::ai::AiWorld>> {
         self.ai.clone()
+    }
+
+    /// A shared handle to the population the `Ai.TweakAttachedSpawners*` Lua drives, for the runtime to
+    /// tick (one `PopulationWorld` for both).
+    pub fn population_world(&self) -> Rc<RefCell<crate::population::PopulationWorld>> {
+        self.population.clone()
     }
 
     /// A shared handle to the game's global random state (`DAT_00DFCBAC`, `mercs2_core::random`) —
@@ -1279,7 +1286,7 @@ impl EngineHost for GameScriptHost {
             spawn_list: None,
             force_respawn,
         };
-        self.population.tweak_attached_spawners(&adjust)
+        self.population.borrow_mut().tweak_attached_spawners(&adjust)
     }
     fn ai_set_attitude(&mut self, faction: u64, toward: u64, relation: i64) {
         // `Ai.SetAttitude`/`ChangeRelation` write the faction manager's directed relation (which emits
@@ -2705,11 +2712,33 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
-        let rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world());
+        let rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world());
 
         sh.exec("Ai.SetAttitude(__guid(777), __guid(42), -100)", "@ai").unwrap();
         assert_eq!(rt.ai.borrow().get_relation(777, 42), -100, "the runtime reads the relation Lua set");
         assert!(Rc::ptr_eq(&rt.ai, &host.borrow().ai_world()), "one AiWorld, shared");
+    }
+
+    /// One `PopulationWorld` for the Lua surface and the per-frame tick: a spawner state the game's
+    /// `Ai.TweakAttachedSpawners` Lua writes through the host is the state of the spawner the runtime
+    /// built from [`GameScriptHost::population_world`] ticks.
+    #[test]
+    fn runtime_ticks_the_population_lua_tweaks() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (audio, ai, population) = (host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world());
+        let rt = crate::runtime::GameRuntime::new(audio, ai, population);
+        let choice = crate::population::UnitChoice { owner: 0x8000_0F00, unit_list: 0x8000_0100, weighting: 1 };
+        let lists = std::collections::BTreeMap::from([(choice.unit_list, vec![mercs2_formats::unit_list::UnitListEntry { unit: 0x8000_0001, weight: 1 }])]);
+        rt.population.borrow_mut().units = crate::population::UnitCatalog::new(lists, Default::default()).unwrap();
+        rt.population.borrow_mut().spawners.register(crate::population::SimpleSpawner { choice, ..Default::default() }).unwrap();
+
+        let touched: u32 = sh.eval(r#"return Ai.TweakAttachedSpawners(__guid(0x8000), {SpawnerState = "off"})"#).unwrap();
+        assert_eq!(touched, 1, "the Lua call reaches the runtime's spawner");
+        assert_eq!(rt.population.borrow().spawners.spawners()[0].state, 5, "the ticked spawner carries the state Lua set");
+        assert!(Rc::ptr_eq(&rt.population, &host.borrow().population_world()), "one PopulationWorld, shared");
     }
 
     /// The `Vehicle.Hijack*`/`SetTurret*` surface is WIRED to the real `mercs2_vehicle` hijack FSM +
