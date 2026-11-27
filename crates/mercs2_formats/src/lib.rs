@@ -172,6 +172,7 @@ pub mod model_inject;
 pub mod mopp;
 pub mod orchestrator;
 pub mod patch_wad;
+pub mod path;
 pub mod phy2_build;
 pub mod phy2_container;
 pub mod phy2_moppswap;
