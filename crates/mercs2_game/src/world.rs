@@ -1122,6 +1122,9 @@ pub struct Mercs2Game {
     world_shot_pending: Option<std::path::PathBuf>,
     /// Whether `setup` has read the `--world-shot` flags.
     world_shots_armed: bool,
+    /// The last frame's view matrix, near, and the camera record's fov (`None` for a tool camera with
+    /// no record), printed with each `--world-shot` beside the water heights under the eye.
+    shot_view: Option<(Mat4, f32, Option<f32>)>,
     /// The five camera owners (`[0x11761B0] + 0x20 + i·0x620`); owner 0's record is the gameplay
     /// view's.
     camera_owners: [mercs2_engine::projection::CameraOwner; mercs2_engine::script_host::CAMERA_OWNERS],
@@ -1282,6 +1285,7 @@ impl Mercs2Game {
             world_shots: Vec::new(),
             world_shot_pending: None,
             world_shots_armed: false,
+            shot_view: None,
             camera_owners: Default::default(),
             view_distance,
             offscreen,
@@ -1964,6 +1968,36 @@ impl mercs2_engine::app::Game for Mercs2Game {
 }
 
 impl Mercs2Game {
+    /// The `[world] shot view` line of a `--world-shot`: the eye and view direction of the frame, its
+    /// near and fov, the chase camera's pitch, and under the eye the waterline (`FUN_00480440` flag 1
+    /// at y = −1000, the surface height with the wave records) and the watermap cell the water mesh
+    /// draws there (its Layer-0 height and wet byte).
+    fn print_shot_view(&self) {
+        let Some((view, near, fov)) = self.shot_view else {
+            println!("[world] shot view: no camera built yet");
+            return;
+        };
+        let inv = view.inverse();
+        let eye = inv.w_axis.truncate();
+        let fwd = inv.z_axis.truncate();
+        let fov = fov.map_or("none (tool camera)".to_string(), |f| format!("{f:.6}"));
+        let (hit, surface) = self.runtime.water.waterline().query_full([eye.x, -1000.0, eye.z]);
+        let cell = self.watermap.as_ref().map(|wm| {
+            let (ix, iz) = wm.cell_at(eye.x, eye.z);
+            let i = iz * wm.width() + ix;
+            (ix, iz, wm.heights()[i], wm.wet()[i])
+        });
+        println!(
+            "[world] shot view: eye ({:.3}, {:.3}, {:.3}) forward ({:.4}, {:.4}, {:.4}) near {near:.4} fov {fov} chase pitch {:.4}; \
+             waterline under eye: {} {:?}; eye − waterline {}; watermap cell under eye {:?}",
+            eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, self.tp_pitch,
+            if hit { "water" } else { "no water" },
+            surface,
+            surface.map_or("—".to_string(), |h| format!("{:.3} m", eye.y - h)),
+            cell,
+        );
+    }
+
     /// `--world-shot`: write the frame asked for last time, once it has been presented, and ask the
     /// scene for the next one that is due. Called at the top of every frame from `setup` on.
     fn world_shot(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
@@ -1979,6 +2013,7 @@ impl Mercs2Game {
                 .and_then(|mut w| w.write_image_data(&frame.rgba))
                 .unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
             println!("[world] --world-shot: wrote {}", path.display());
+            self.print_shot_view();
         }
         let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.play_clock.map(|t| t.elapsed().as_secs_f32()));
         let due = self.world_shots.iter().position(|(from_play, at, _)| match from_play {
@@ -2796,6 +2831,10 @@ impl Mercs2Game {
         // The audio listener is the rendered camera's world matrix (`FUN_00608AA0` reads the camera
         // owner's): the inverse of the view, D3D row-major.
         self.audio.borrow_mut().update_listener(Some(&view.inverse().to_cols_array()), dt);
+        self.shot_view = Some(match &projection {
+            mercs2_engine::app::CameraProjection::Record(r) => (view, r.near, Some(r.fov)),
+            mercs2_engine::app::CameraProjection::Perspective { near, .. } => (view, *near, None),
+        });
         mercs2_engine::app::Camera { view, pos, projection }
     }
 
