@@ -1789,6 +1789,56 @@ pub(crate) mod schema_wire_tests {
             }
         }
 
+        /// The spotlight template `_global_spotlight`.
+        const SPOTLIGHT_TEMPLATE: u32 = 0x8000_AAB7;
+
+        /// What `GetState` answers each Door of the new-game layer `0x43DC30EE` at activation (the
+        /// layer and the model containers are read from `vz.wad`, the base archive; the template
+        /// records through the mounted stack). The four spotlights' door node is no node of their
+        /// model's machine (`0xF747670D`: 6 nodes, none is node 4): the answer is 0. Any other Door
+        /// of the layer (the Huey's, whose door nodes are machine nodes) stands in a state that does
+        /// not block the handler's post.
+        #[test]
+        fn no_spotlight_door_poses_a_machine_node() {
+            let mut w = open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let c = layer_container(&mut w, 0x43DC_30EE).unwrap_or_else(|e| panic!("{e}")).expect("the layer is in vz.wad");
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&c, &templates).unwrap_or_else(|e| panic!("{e}"));
+            let mut checked = 0;
+            let mut spotlights = 0;
+            let mut with_machine = 0;
+            for o in catalog.iter() {
+                let key = o.key;
+                let r = catalog.entity_records(key, &templates).expect("catalogued");
+                if r.doors.is_empty() {
+                    continue;
+                }
+                let model = o.model.unwrap_or_else(|| panic!("0x{key:08X} carries a Door and has no model"));
+                let container = crate::wad::extract_container(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                let machine = mercs2_formats::orchestrator::parse_state_machine(&container);
+                with_machine += usize::from(machine.is_some());
+                for d in &r.doors {
+                    let state = mercs2_anim::bone_controllers::door_model_state(key, machine.as_ref(), &Default::default(), d.node, false).unwrap_or_else(|e| panic!("{e}"));
+                    println!("0x{key:08X} template 0x{:08X} model 0x{model:08X} door node 0x{:08X}: model state {state:?}", o.parent, d.node);
+                    if o.parent == SPOTLIGHT_TEMPLATE {
+                        assert!(matches!(state, None | Some(0)), "0x{key:08X}: the spotlight's door node 0x{:08X} is a node of the machine of model 0x{model:08X} (state {state:?})", d.node);
+                        spotlights += 1;
+                    } else {
+                        assert!(
+                            !matches!(state, Some(s) if s == mercs2_anim::bone_controllers::DANGLING_STATE || s == mercs2_anim::bone_controllers::GONE_STATE),
+                            "0x{key:08X}: door node 0x{:08X} stands in a state that blocks the message handler's post at activation",
+                            d.node
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+            println!("layer 0x43DC30EE: {checked} doors checked, {with_machine} entities with a machine");
+            assert_eq!(spotlights, 4, "the four spotlights carry a Door each");
+        }
+
         /// Population regions a block or container registers.
         #[derive(Default)]
         struct StreamingManagerCounter(usize);
