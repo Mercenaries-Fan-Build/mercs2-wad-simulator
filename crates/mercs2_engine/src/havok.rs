@@ -2713,14 +2713,42 @@ mod retail {
         assert!(slowest_after < 0.5 * before, "the boat kept its speed: {slowest_after} of {before} m/s");
     }
 
-    /// The entry types the c3 blocks hold, sorted: animation, facefxactor, model, scrub, terrainmesh,
-    /// sequencetable, texture and scaleformgfx (`mercs2_formats::types`), each an asset.
-    const C3_CELL_ENTRY_TYPES: [u32; 8] = [0x1816_6555, 0x1CF6_49BB, 0x5B72_4250, 0x600B_904E, 0x7C56_9307, 0xACCE_47F2, 0xF011_157A, 0xFE0E_8320];
+    /// The entry types the c3 blocks of the retail `vz.wad` hold, sorted, with their entry counts:
+    /// animation, facefxactor, model, scrub, terrainmesh, sequencetable, texture and scaleformgfx
+    /// (`mercs2_formats::types`), each an asset.
+    const C3_CELL_ENTRY_TYPES: [(u32, usize); 8] = [
+        (0x1816_6555, 13),
+        (0x1CF6_49BB, 3),
+        (0x5B72_4250, 3877),
+        (0x600B_904E, 1026),
+        (0x7C56_9307, 400),
+        (0xACCE_47F2, 1),
+        (0xF011_157A, 31126),
+        (0xFE0E_8320, 4),
+    ];
+
+    /// The c3 models of the retail `vz.wad` that no placed entity and no worldentity template names
+    /// as its model, sorted. Outside the c3 blocks only the resident block (3185) and `pmc_interior`
+    /// (3490, a FaceFX actor of the same name) hold any of their hashes, and only `0xC16D6907`
+    /// (`mercs2_probe find-ref`). Names from `docs/data/aset_export.csv`, each equal to its hash
+    /// under `pandemic_hash_m2`: `0x0B76A8FC` oc_veh_helicopter_wz10, `0x0D4FA498`
+    /// global_weapon_c4water, `0x186EE929` global_weapon_qbzlmg, `0x374AA73F` global_weapon_anm14,
+    /// `0x42740E1B` global_veh_winch_magnet, `0x4985FF3E` al_hum_pilot, `0x540D1A15`
+    /// global_default_soundsphere, `0x62661F6C` global_weapon_emplaced_tow, `0x6599888D`
+    /// oc_hum_mercenary_a, `0x7655C427` global_weapon_xm84, `0x945C0657` global_cable_telephonecable01,
+    /// `0xBDA63F13` oc_hum_executive, `0xC16D6907` pmc_hum_eva, `0xE9887E92` oc_hum_mercenaryheavy_a,
+    /// `0xF5CEDCD6` oc_hum_mercenaryelite_a, `0xF668FF7A` al_hum_officer_a; the other six have no
+    /// name in the export.
+    const C3_UNNAMED_MODELS: [u32; 22] = [
+        0x07B9_82D6, 0x0B76_A8FC, 0x0D4F_A498, 0x181A_318F, 0x186E_E929, 0x2664_B8A5, 0x374A_A73F, 0x4274_0E1B, 0x4985_FF3E, 0x540D_1A15, 0x54BC_61A2,
+        0x6266_1F6C, 0x6599_888D, 0x7655_C427, 0x8F6B_0AFC, 0x945C_0657, 0xBDA6_3F13, 0xC16D_6907, 0xE988_7E92, 0xF5CE_DCD6, 0xF668_FF7A, 0xFFB1_CE7A,
+    ];
 
     /// Every model a placement block of the archive (blocks `0..=MAX_PLACEMENT_BLOCK`: `layers_static`,
     /// the `vz_state_*` and mission layers) places as a Prop or a terrain tile decodes and either builds
     /// its fixed bodies or is refused by the interim check: none is an error that would stop the
-    /// streamer. Prints the distinct models by outcome, and what the c3 blocks hold.
+    /// streamer. Prints the distinct models by outcome; asserts what the c3 blocks hold and which of
+    /// their models the placements and templates name.
     #[test]
     fn every_placed_model_builds_or_is_refused_by_the_interim_check() {
         let mut w = open_vz_wad();
@@ -2842,8 +2870,16 @@ mod retail {
         let named: std::collections::BTreeSet<u32> = catalog.iter().filter_map(|o| o.model.filter(|m| c3_models.contains(m))).collect();
         let naming = catalog.iter().filter(|o| o.model.is_some_and(|m| c3_models.contains(&m))).count();
         println!("[census-c3] {} models in the c3 blocks; {naming} placed entities name {} of them as their model", c3_models.len(), named.len());
+        // The c3 models a placed Prop names went through the loop above with that entity's owner.
+        let as_props: std::collections::BTreeSet<u32> = catalog.iter().filter(|o| o.archetype == crate::spawn::Archetype::Prop).filter_map(|o| o.model.filter(|m| c3_models.contains(m))).collect();
+        let by_template: std::collections::BTreeSet<u32> = templates.models.values().copied().filter(|m| c3_models.contains(m) && !named.contains(m)).collect();
+        let unnamed: Vec<u32> = c3_models.iter().copied().filter(|m| !named.contains(m) && !by_template.contains(m)).collect();
+        println!("[census-c3] {} of them the model of a placed Prop; {} named only by a worldentity template; {} named by neither: {unnamed:08X?}", as_props.len(), by_template.len(), unnamed.len());
         // A c3 block holds assets only: no entry is a layer or worldentity container.
-        assert_eq!(c3_entry_types.keys().copied().collect::<Vec<_>>(), C3_CELL_ENTRY_TYPES, "a c3 block holds an entry type that is not listed as an asset");
+        assert_eq!(c3_entry_types.iter().map(|(&t, &n)| (t, n)).collect::<Vec<_>>(), C3_CELL_ENTRY_TYPES, "the c3 blocks' entries by type");
+        assert_eq!((c3_models.len(), named.len(), naming), (2693, 2458, 76401), "c3 models; those placed entities name; the entities naming them");
+        assert_eq!((as_props.len(), by_template.len()), (2346, 213), "c3 models a placed Prop names; those named only by a template");
+        assert_eq!(unnamed, C3_UNNAMED_MODELS, "c3 models no placed entity and no template names");
         let mut errors = Vec::new();
         let mut outcomes: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
         let mut kinds: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
