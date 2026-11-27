@@ -80,15 +80,14 @@ assert_eq!(water.water_surface_height(0.0, 0.0), Some(OPEN_WATER_SURFACE_M));
 // Per-fixed-step: advance every Swimmer's FSM against the watermap.
 water.tick(&mut world);
 assert_eq!(world.get::<&Swimmer>(swimmer).unwrap().state, SwimState::Submerged);
-
-// A renderable water surface: one quad per wet cell, in world space (game Y-up).
-let (positions, indices) = water.watermap.as_ref().unwrap().surface_mesh();
 ```
 
 ## Modules
 
 - `watermap` — the static `watr` asset: `watr` parse, grid→world mapping, the wet/height query
-  (`WaterSample`), and `surface_mesh()`.
+  (`WaterSample`), the static HeightMap and ClipMap (`static_maps`, `FUN_004834D0`) and the vertex shaders'
+  `HeightScalingParams` (`height_scaling_params`, `FUN_00487540`).
+- `grid` — the projected grid's `SubDivParams` and `WakeWorldUV` (`build_grid`, `FUN_00486390`).
 - `waterline` — the executable's waterline query: `static_height` (`FUN_00481710`), `WaveRecord::new`
   (`FUN_004800A0`), `WaveTable::build` (`FUN_00480AF0`), `sine` (`0xCF2900`), `Waterline::query_first`
   (`FUN_004803A0`), `Waterline::query_full` (`FUN_00480440`, flag 1). Spec:
