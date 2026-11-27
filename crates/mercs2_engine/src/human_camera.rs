@@ -1,0 +1,573 @@
+//! The human (on-foot) camera: vtable `0xBD2100`, its update `FUN_0071DC40` and its message handler
+//! `FUN_0071E730`, as [`docs/reverse_engineer/controls/camera/human_camera_findings.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/controls/camera/human_camera_findings.md) of the notes repo
+//! reads them (pc-v10 addresses).
+//!
+//! * **Pitch is a parameter** `t` ∈ [0, 1] (`+0x61C`). The eye sits at the hero plus
+//!   `RotY(yaw + π)·Bézier(t; eye A, B, C)`; the view pitches down by
+//!   `φ = atan2(O.y − L.y, O.z − L.z)` from the eye curve `O` and the look curve `L` (`0x71E0B1`,
+//!   `0x71E17F`, `0x71E2B8`–`0x71E2EA`). No shoulder offset, and no follow lag: the hero's position goes
+//!   straight in.
+//! * **The control points** ease to the preset's targets with retention 0.85 per 1/60 s
+//!   (`FUN_0071F120`): the default row, or, while Crouch is held (`+0x7DD`), the crouch row lowered by
+//!   0.3 (0.5 in the crouched posture) (`FUN_0071ADF0`).
+//! * **The look input** (`FUN_0071D790`): a frame with mouse motion turns by `−mx·0.75°·30dt` yaw and
+//!   `my·0.75°·30dt` of `t` and skips the stick; otherwise each stick axis is signed-squared and fed to
+//!   a smoothing block (`FUN_0071A910`) and a gain block (`FUN_0071A780`), normal or crouched, whose
+//!   parameters interpolate the constructor's lo / mid / hi tables (`FUN_0071ED40`, `FUN_0071BC10`) by
+//!   the sensitivity `s = row scale × options slider` (`FUN_0071BE30`).
+//! * **The field of view** `+0x5E8` eases (0.75) to `0.95975 × Fov` (`× CrouchFov` with Crouch held):
+//!   a horizontal angle at 4:3 that the projection builder `FUN_00858F30` scales by the screen's aspect
+//!   snapped to 4:3 or 16:9 ([`crate::projection::build`]).
+//! * **The collision pull-in** (`FUN_00713A40`): from the hero plus 1.5 m (1.1 crouched) toward the eye,
+//!   the pulled distance eases in with 0.875, out with 0.95 when clear, and snaps out while blocked.
+//!
+//! Not modelled, for the reads they rest on are not done: the soft target and aim assist
+//! (`FUN_0071C670`, `FUN_0071D5B0`, `FUN_0071D0A0`; without a target `+0x760` stays 1.0), the scripted
+//! look-at mode (`A+0x2F4`), the other control-point rows (their actor states are not named), the
+//! shake, the per-weapon `HumanCameraModifier` (the camera's default record is used: rows 0 and Fov
+//! 1.0 / CrouchFov 0.75), and the collision cast's shape (`FUN_007112E0`): a single ray stands in.
+
+use mercs2_core::glam::{Mat4, Vec3};
+use mercs2_core::retention::{smooth, smooth_vec3};
+
+use crate::vehicle::controls::CameraRecord;
+
+/// The human camera's message ids (`FUN_0071E730`): Crouch held (`+0x7DD` = 1) and released (0),
+/// posted by the on-foot mapper from `held(17)` (`0x69E1C1`–`0x69E2DD`).
+pub mod message {
+    pub const CROUCH_HELD: u32 = 0xDF09BB24;
+    pub const CROUCH_RELEASED: u32 = 0x77ED14F8;
+}
+
+/// One stick axis's blocks' parameters, in the constructor's set order: `f_press`, `f_release`,
+/// `rate`, `gain_max`, `f_rise`, `f_fall`, `delay`, `min_rise`.
+type BlockSet = [f32; 8];
+
+/// The lo / mid / hi tables of the four sets (`FUN_0071ED40`, `0x71ED40`–`0x71F113`; the captures'
+/// `+0x7E4`..`+0x963` hold the same): yaw normal, pitch normal, yaw crouched, pitch crouched.
+const TABLES: [[BlockSet; 3]; 4] = [
+    [
+        [0.99, 0.5, 1.0, 1.0, 0.975, 0.0, 0.0, 0.0],
+        [0.9, 0.5, 1.0, 4.0, 0.975, 0.0, 0.125, 0.0],
+        [0.9, 0.0, 2.0, 4.0, 0.975, 0.0, 0.125, 3.0],
+    ],
+    [
+        [0.99, 0.8, 0.2, 0.5, 0.975, 0.0, 0.0, 0.0],
+        [0.8, 0.2, 0.5, 0.5, 0.975, 0.0, 0.125, 0.0],
+        [0.85, 0.0, 1.0, 0.0, 0.975, 0.0, 0.0, 0.0],
+    ],
+    [
+        [0.963, 0.725, 0.5, 0.5, 0.975, 0.0, 0.0, 0.0],
+        [0.95, 0.5, 1.0, 2.0, 0.985, 0.0, 0.125, 0.0],
+        [0.925, 0.7, 1.6, 2.0, 0.925, 0.0, 0.125, 0.4],
+    ],
+    [
+        [0.975, 0.2, 0.5, 0.0, 0.975, 0.0, 0.0, 0.0],
+        [0.925, 0.2, 0.75, 0.0, 0.975, 0.0, 0.0, 0.0],
+        [0.9, 0.2, 0.8, 1.0, 0.975, 0.0, 0.0, 0.0],
+    ],
+];
+
+/// The camera's row 0 elements [6] and [7] (`FUN_0071EB10`): the stick sensitivity's scale, normal and
+/// crouched. The default `HumanCameraModifier` record's categories select row 0.
+const ROW_SCALE: [f32; 2] = [1.0, 0.5];
+/// The default record's `Fov` and `CrouchFov` (`FUN_0065EAF0`), and the base field of view
+/// (`0x71BA63`–`0x71BAB2`).
+const FOV_SCALE: f32 = 1.0;
+const CROUCH_FOV_SCALE: f32 = 0.75;
+const BASE_FOV: f32 = 0.959_749_94;
+/// The field of view's retention (`0x71BA63`), the control points' (`FUN_0071F120`).
+const FOV_KEEP: f32 = 0.75;
+const POINT_KEEP: f32 = 0.85;
+/// The mouse: 0.75° (`0xBEB6A0`, a double) per unit per thirtieth of a second (`0xBEB480`).
+const MOUSE_RADIANS: f64 = 0.013_089_969_7;
+const MOUSE_FRAMES: f32 = 29.999_998;
+/// A frame has mouse motion past this (`[0xB92B3C]`); a yaw step under 1e-4 is dropped.
+const MOUSE_EPSILON: f32 = 1e-5;
+const YAW_EPSILON: f32 = 1e-4;
+/// The gain block: full tilt at `u² ≥ 0.9604` (`[0xBEAC0C]`), or past half with the other axis out.
+const FULL_TILT: f32 = 0.9604;
+/// The collision focus heights (`0xB9C650`, `0xDFDDBC`) and the pull's retentions in and out clear
+/// (`0xDFDDC0`, `0xDFDDC4`).
+const FOCUS_HEIGHT: f32 = 1.5;
+const FOCUS_HEIGHT_CROUCHED: f32 = 1.1;
+const PULL_IN_KEEP: f32 = 0.875;
+const PULL_OUT_KEEP: f32 = 0.95;
+/// The stand-in cast stops this far short of the wall (the radius the other cameras' boom uses).
+const CAST_RADIUS: f32 = 0.35;
+
+/// The six control points: eye A, B, C and look A, B, C (`+0x718`…`+0x75C`), in the yaw frame.
+type Points = [Vec3; 6];
+
+/// The default row (`.data 0xDFBE88`).
+const DEFAULT_POINTS: Points = [
+    Vec3::new(0.0, 3.5, 1.4),
+    Vec3::new(0.0, 2.1, 3.0),
+    Vec3::new(0.0, 0.5, 1.25),
+    Vec3::new(0.0, 2.0, 0.0),
+    Vec3::new(0.0, 1.5, 0.0),
+    Vec3::new(0.0, 2.0, 0.0),
+];
+/// The Crouch-held row (`.data 0xDFBED0`), before its every y is lowered.
+const CROUCH_POINTS: Points = [
+    Vec3::new(0.0, 2.8, 1.25),
+    Vec3::new(0.0, 1.75, 3.0),
+    Vec3::new(0.0, 0.7, 0.9),
+    Vec3::new(0.0, 1.85, -0.2),
+    Vec3::new(0.0, 1.75, 0.0),
+    Vec3::new(0.0, 1.8, 0.0),
+];
+/// How far the Crouch-held row is lowered, and how far in the crouched posture (`0xC8886020`).
+const CROUCH_DROP: f32 = 0.3;
+const CROUCHED_DROP: f32 = 0.5;
+
+/// `FUN_0070CCA0`: the quadratic Bézier through `a`, `b`, `c`; `t` outside [0, 1] gives an end.
+fn bezier(t: f32, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    if t < 0.0 {
+        return a;
+    }
+    if t > 1.0 {
+        return c;
+    }
+    a.lerp(b, t).lerp(b.lerp(c, t), t)
+}
+
+/// `FUN_0071BC10`: a set between the lo, mid and hi tables by `s`.
+fn interpolate(s: f32, [lo, mid, hi]: &[BlockSet; 3]) -> BlockSet {
+    let lerp = |a: &BlockSet, b: &BlockSet, w: f32| -> BlockSet { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w) };
+    if s < 0.0 {
+        *lo
+    } else if s <= 0.5 {
+        lerp(lo, mid, (2.0 * s).clamp(0.0, 1.0))
+    } else {
+        lerp(mid, hi, (2.0 * (s - 0.5)).clamp(0.0, 1.0))
+    }
+}
+
+/// `sign(v)·f(|v|)`.
+fn signed(v: f32, f: impl Fn(f32) -> f32) -> f32 {
+    let m = f(v.abs());
+    if v < 0.0 {
+        -m
+    } else {
+        m
+    }
+}
+
+/// One stick block (0x38 bytes at `+0x620` / `+0x658` / `+0x690` / `+0x6C8`).
+#[derive(Clone, Copy, Debug, Default)]
+struct StickBlock {
+    /// `+0x00`, `+0x04`: the smoothed signed square and the last input.
+    s: f32,
+    u_prev: f32,
+    /// The parameters (`+0x08`…`+0x24`), in [`BlockSet`] order.
+    set: BlockSet,
+    /// `+0x28`, `+0x2C`, `+0x30`: the gain, the time at full tilt, the last input of the gain block.
+    g: f32,
+    timer: f32,
+    u_prev2: f32,
+}
+
+impl StickBlock {
+    fn f_press(&self) -> f32 {
+        self.set[0]
+    }
+    fn f_release(&self) -> f32 {
+        self.set[1]
+    }
+    fn rate(&self) -> f32 {
+        self.set[2]
+    }
+    fn gain_max(&self) -> f32 {
+        self.set[3]
+    }
+    fn f_rise(&self) -> f32 {
+        self.set[4]
+    }
+    fn f_fall(&self) -> f32 {
+        self.set[5]
+    }
+    fn delay(&self) -> f32 {
+        self.set[6]
+    }
+    fn min_rise(&self) -> f32 {
+        self.set[7]
+    }
+
+    /// `FUN_0071A910`: the smoothing of the signed square `u` (`0x71A910`–`0x71AA55`).
+    fn smooth(&mut self, u: f32, dt: f32) {
+        let m = 0.5 * (u + self.u_prev);
+        if m == 0.0 {
+            self.s = smooth(self.s, 0.0, self.f_release(), dt);
+        } else if self.s * m < 0.0 {
+            let s0 = smooth(self.s, 0.0, self.f_release(), dt);
+            let w = if (m - s0).abs() > 1e-4 { 1.0 - (s0.abs() / (m - s0).abs()).min(1.0) } else { 0.0 };
+            self.s = smooth(0.0, m, self.f_press(), w * dt);
+        } else {
+            self.s = smooth(self.s, m, self.f_press(), dt);
+        }
+        self.u_prev = u;
+    }
+
+    /// `FUN_0071A780`: the gain, with `o` the other axis's raw input (`0x71A780`–`0x71A904`). The
+    /// target flag (a soft target held) is never set here.
+    fn gain(&mut self, o: f32, u: f32, dt: f32) {
+        let mag = (u * u + o * o).sqrt();
+        let cont = u * self.u_prev2 > 0.0;
+        let full = u * u >= FULL_TILT || (mag >= 0.5 && o * o > 0.01);
+        let (target, f) = if !cont {
+            self.timer = 0.0;
+            (0.0, self.f_fall())
+        } else if full {
+            self.timer += dt;
+            if self.timer > self.delay() || self.g > 0.1 {
+                (self.gain_max(), self.f_rise())
+            } else {
+                (self.g, self.f_fall())
+            }
+        } else {
+            self.timer = 0.0;
+            (0.0, if u * u > 0.01 { self.f_rise() } else { self.f_fall() })
+        };
+        let next = smooth(self.g, target, f, dt);
+        let rise = next - self.g;
+        self.g = if rise > 0.0 && self.min_rise() * dt > rise { self.g + (self.min_rise() * dt).min(self.gain_max() - self.g) } else { next };
+        self.u_prev2 = u;
+    }
+
+    /// The axis's step: `rate·s·k·dt`, plus `gain·e·dt·ramp³` when the two agree in sign (the ramp
+    /// is 1 outside a camera transition).
+    fn step(&self, e: f32, k: f32, dt: f32) -> f32 {
+        let base = self.rate() * self.s * k * dt;
+        let bonus = self.g * e * dt;
+        if base * bonus > 0.0 {
+            bonus + base
+        } else {
+            base
+        }
+    }
+}
+
+/// The camera's view for a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanView {
+    pub eye: Vec3,
+    /// The direction looked along: yaw, and pitched down by φ.
+    pub forward: Vec3,
+    /// `+0x5E8`, radians: the horizontal field of view at 4:3.
+    pub fov: f32,
+}
+
+impl HumanView {
+    /// The view matrix.
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::look_to_lh(self.eye, self.forward, Vec3::Y)
+    }
+}
+
+
+/// What the camera reads of the hero each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanCameraTarget {
+    pub position: Vec3,
+    /// The hero's capsule in the crouched mode (`A+0x414 == 1`): the collision focus is 1.1 m up.
+    pub crouched_capsule: bool,
+    /// The crouched posture (`0xC8886020`): the Crouch-held row is lowered by 0.5 rather than 0.3.
+    pub crouched_posture: bool,
+}
+
+/// The human camera.
+#[derive(Clone, Debug)]
+pub struct HumanCamera {
+    /// `+0x618`: yaw, radians, 0 along +Z, positive toward +X.
+    pub yaw: f32,
+    /// `+0x61C`: the pitch parameter.
+    pub t: f32,
+    /// `+0x610`, `+0x614`: the look stick's x (positive left) and y (positive up); `+0x10`, `+0x14`
+    /// the mouse's motion × sensitivity.
+    stick: [f32; 2],
+    mouse: [f32; 2],
+    /// `+0x7DD`: Crouch held.
+    pub crouch_held: bool,
+    /// `+0x504`: the options' look-sensitivity slider (options byte `+0xC4` / 100). Which menu item it
+    /// is, and its default, are not read; both captures hold 0.
+    pub sensitivity: f32,
+    /// The four stick blocks: yaw, pitch, yaw crouched, pitch crouched.
+    blocks: [StickBlock; 4],
+    points: Option<Points>,
+    fov: f32,
+    /// `+0x4D8`: the collision pull distance.
+    pull: f32,
+    /// `+0x7D4`: the eye height tracker.
+    eye_y: Option<f32>,
+}
+
+impl HumanCamera {
+    /// A camera at `yaw`, its pitch parameter where the view pitches down by `down` radians.
+    pub fn new(yaw: f32, down: f32) -> Self {
+        let mut cam = HumanCamera {
+            yaw,
+            t: 0.0,
+            stick: [0.0; 2],
+            mouse: [0.0; 2],
+            crouch_held: false,
+            sensitivity: 0.0,
+            blocks: [StickBlock::default(); 4],
+            points: None,
+            fov: BASE_FOV,
+            pull: 0.0,
+            eye_y: None,
+        };
+        cam.t = cam.parameter_of_pitch(down);
+        cam
+    }
+
+    /// `φ(t)` of the default row: the pitch down, radians.
+    fn pitch_of(points: &Points, t: f32) -> f32 {
+        let o = bezier(t, points[0], points[1], points[2]);
+        let l = bezier(t, points[3], points[4], points[5]);
+        (o.y - l.y).atan2(o.z - l.z)
+    }
+
+    /// The `t` at which the default row pitches down by `down` (φ falls with `t`), clamped to [0, 1].
+    fn parameter_of_pitch(&self, down: f32) -> f32 {
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..32 {
+            let mid = 0.5 * (lo + hi);
+            if Self::pitch_of(&DEFAULT_POINTS, mid) > down {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// The message handler `FUN_0071E730`: the look ring's yaw record sets `+0x610 = −v`, its pitch
+    /// record `+0x614 = v` (negated under `[Joystick] Invert` by the ring's drain, `0x70F3EE`), the
+    /// mouse records `+0x10` / `+0x14`, and the crouch messages `+0x7DD`.
+    pub fn message(&mut self, rec: &CameraRecord, invert: bool) {
+        use crate::vehicle::controls::look;
+        match rec.id {
+            look::YAW => self.stick[0] = -rec.value,
+            look::PITCH => self.stick[1] = if invert { rec.value * -1.0 } else { rec.value },
+            look::MOUSE_X => self.mouse[0] = rec.value,
+            look::MOUSE_Y => self.mouse[1] = rec.value,
+            message::CROUCH_HELD => self.crouch_held = true,
+            message::CROUCH_RELEASED => self.crouch_held = false,
+            _ => {}
+        }
+    }
+
+    /// The direction the camera looks along with its yaw, pitch parameter and control points: what the
+    /// on-foot mapper reads off the rendered camera (`0x69C733`).
+    pub fn forward(&self) -> Vec3 {
+        let phi = Self::pitch_of(self.points.as_ref().unwrap_or(&DEFAULT_POINTS), self.t);
+        let (sin, cos) = self.yaw.sin_cos();
+        Vec3::new(phi.cos() * sin, -phi.sin(), phi.cos() * cos)
+    }
+
+    /// `FUN_0071D790`: this frame's yaw and pitch-parameter deltas.
+    fn look_deltas(&mut self, dt: f32) -> (f32, f32) {
+        let [x, y] = self.stick;
+        let [mx, my] = self.mouse;
+        // `+0x760`: with no soft target it eases to, and stays at, 1.0.
+        let k = 1.0;
+        if mx.abs() > MOUSE_EPSILON || my.abs() > MOUSE_EPSILON {
+            let frames = (dt * MOUSE_FRAMES) as f64;
+            let dyaw = -((mx as f64 * frames * MOUSE_RADIANS) as f32) * k;
+            let dpitch = (my as f64 * frames * MOUSE_RADIANS) as f32 * k;
+            return (dyaw, dpitch);
+        }
+        // `FUN_0071BE30`: the blocks' parameters for this frame's sensitivity, one `s` for all four.
+        let s = ROW_SCALE[usize::from(self.crouch_held)] * self.sensitivity;
+        for (block, tables) in self.blocks.iter_mut().zip(&TABLES) {
+            block.set = interpolate(s, tables);
+        }
+        let (ux, uy) = (signed(x, |v| v * v), signed(y, |v| v * v));
+        let (ex, ey) = (signed(x, |v| 1.0 - (1.0 - v) * (1.0 - v)), signed(y, |v| 1.0 - (1.0 - v) * (1.0 - v)));
+        for i in [0, 2] {
+            self.blocks[i].smooth(ux, dt);
+            self.blocks[i].gain(y, ux, dt);
+        }
+        for i in [1, 3] {
+            self.blocks[i].smooth(uy, dt);
+            self.blocks[i].gain(x, uy, dt);
+        }
+        let crouch = if self.crouch_held { 2 } else { 0 };
+        (self.blocks[crouch].step(ex, k, dt), self.blocks[crouch + 1].step(ey, k, dt))
+    }
+
+    /// The update `FUN_0071DC40` for a frame of `dt` seconds around `target`, pulled in against
+    /// `collision`. The look input is consumed.
+    pub fn update(&mut self, target: &HumanCameraTarget, collision: &[[Vec3; 3]], dt: f32) -> HumanView {
+        // `FUN_0071ADF0`: the control points and the field of view.
+        let goal = if self.crouch_held {
+            let drop = if target.crouched_posture { CROUCHED_DROP } else { CROUCH_DROP };
+            CROUCH_POINTS.map(|p| p - Vec3::Y * drop)
+        } else {
+            DEFAULT_POINTS
+        };
+        let points = match self.points {
+            Some(p) => std::array::from_fn(|i| smooth_vec3(p[i], goal[i], POINT_KEEP, dt)),
+            None => goal,
+        };
+        self.points = Some(points);
+        let fov_goal = if self.crouch_held { CROUCH_FOV_SCALE } else { FOV_SCALE } * BASE_FOV;
+        self.fov = smooth(self.fov, fov_goal, FOV_KEEP, dt);
+
+        // The look deltas, then the yaw (a step under 1e-4 is dropped), the clamped parameter, and the
+        // yaw wrapped to [−π, π) (`0x71DFB2`–`0x71DFF5`).
+        let (dyaw, dpitch) = self.look_deltas(dt);
+        if dyaw.abs() > YAW_EPSILON {
+            self.yaw += dyaw;
+        }
+        self.t = (self.t + dpitch).clamp(0.0, 1.0);
+        self.yaw -= ((self.yaw + std::f32::consts::PI) * (1.0 / std::f32::consts::TAU)).floor() * std::f32::consts::TAU;
+        self.stick = [0.0; 2];
+        self.mouse = [0.0; 2];
+
+        // The pose: `R = O·RotY(yaw + π)` is `O` turned to behind the hero; the view pitches down by φ.
+        let o = bezier(self.t, points[0], points[1], points[2]);
+        let (sin, cos) = self.yaw.sin_cos();
+        let mut eye = target.position + Vec3::new(-o.z * sin, o.y, -o.z * cos);
+        let forward = self.forward();
+        // `FUN_0070D4C0` at `+0x7C4`, its rates zeroed: the eye height exactly at 60 Hz or slower, a
+        // share of the way at higher rates.
+        let y = self.eye_y.map_or(eye.y, |prev| smooth(prev, eye.y, 0.0, dt));
+        self.eye_y = Some(y);
+        eye.y = y;
+
+        // `FUN_00713A40`: the pull-in toward the focus.
+        let focus = target.position + Vec3::Y * if target.crouched_capsule { FOCUS_HEIGHT_CROUCHED } else { FOCUS_HEIGHT };
+        let d = focus - eye;
+        let len = d.length();
+        if len > 1e-4 {
+            let n = d / len;
+            let hit = if collision.is_empty() { None } else { crate::physics::broadphase::raycast(collision, focus, -n, len) };
+            let free = hit.map_or(len, |h| (h - CAST_RADIUS).max(0.0));
+            let pull = len - free;
+            let keep = if pull >= self.pull {
+                PULL_IN_KEEP
+            } else if hit.is_none() {
+                PULL_OUT_KEEP
+            } else {
+                0.0
+            };
+            self.pull = smooth(self.pull, pull, keep, dt);
+            eye += n * self.pull;
+        }
+        HumanView { eye, forward, fov: self.fov }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vehicle::controls::look;
+
+    const STEP: f32 = 1.0 / 60.0;
+
+    fn at(position: Vec3) -> HumanCameraTarget {
+        HumanCameraTarget { position, crouched_capsule: false, crouched_posture: false }
+    }
+
+    fn send(cam: &mut HumanCamera, id: u32, value: f32) {
+        cam.message(&CameraRecord { h0: 0, h1: 0, id, value }, false);
+    }
+
+    /// The default row's pitch: 47.0° down at t = 0, 7.9° down at 0.5, 50.2° up at 1.
+    #[test]
+    fn the_pitch_parameter_maps_through_the_curves() {
+        assert!((HumanCamera::pitch_of(&DEFAULT_POINTS, 0.0) - 0.820).abs() < 1e-3);
+        assert!((HumanCamera::pitch_of(&DEFAULT_POINTS, 0.5) - 0.138).abs() < 1e-3);
+        assert!((HumanCamera::pitch_of(&DEFAULT_POINTS, 1.0) + 0.876).abs() < 1e-3);
+    }
+
+    /// The capture `20261021_clean-load-chris-jacobs-7-percent`: yaw 0.0061252, t 0.5052709 and the
+    /// hero at (3794.04272, 450.80966, −3911.03223) put the eye at (3794.02954, 452.84384,
+    /// −3913.19385) and the pitch at 0.1307 down.
+    #[test]
+    fn the_capture_pose() {
+        let mut cam = HumanCamera::new(0.006_125_2, 0.0);
+        cam.t = 0.505_270_9;
+        let hero = Vec3::new(3794.042_7, 450.809_66, -3911.032_2);
+        let view = cam.update(&at(hero), &[], STEP);
+        let want = Vec3::new(3794.029_5, 452.843_84, -3913.193_8);
+        assert!((view.eye - want).length() < 1e-3, "{:?}", view.eye);
+        assert!(((-view.forward.y).asin() - 0.130_705).abs() < 1e-4, "{:?}", view.forward);
+    }
+
+    /// A new camera starts at the pitch it was handed.
+    #[test]
+    fn a_new_camera_keeps_the_pitch() {
+        let cam = HumanCamera::new(0.0, 0.12);
+        assert!((HumanCamera::pitch_of(&DEFAULT_POINTS, cam.t) - 0.12).abs() < 1e-4);
+    }
+
+    /// A mouse frame turns by −mx·0.75°·30dt and skips the stick.
+    #[test]
+    fn the_mouse_turns_and_skips_the_stick() {
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        send(&mut cam, look::MOUSE_X, 10.0);
+        send(&mut cam, look::YAW, 1.0);
+        cam.update(&at(Vec3::ZERO), &[], STEP);
+        let want = -(10.0 * (STEP * MOUSE_FRAMES) as f64 * MOUSE_RADIANS) as f32;
+        assert!((cam.yaw - want).abs() < 1e-6, "{} vs {want}", cam.yaw);
+        assert_eq!(cam.blocks[0].s, 0.0, "the stick blocks did not tick");
+    }
+
+    /// Full right stick at slider 0: the yaw rate rises toward rate + gain = 2 rad/s, to the right
+    /// (the yaw falls).
+    #[test]
+    fn the_stick_ramps_to_two_radians_a_second() {
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        let mut last = 0.0f32;
+        let mut rate = 0.0;
+        for frame in 0..600 {
+            send(&mut cam, look::YAW, 1.0);
+            cam.update(&at(Vec3::ZERO), &[], STEP);
+            let right = ((last - cam.yaw) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            if frame == 20 {
+                assert!(right / STEP < 1.0, "a third of a second in it is still rising: {}", right / STEP);
+            }
+            rate = right / STEP;
+            last = cam.yaw;
+        }
+        assert!(rate > 1.98 && rate < 2.001, "steady yaw rate {rate}");
+    }
+
+    /// Crouch held lowers the eye and narrows the field of view to 0.75 of it.
+    #[test]
+    fn crouch_held_lowers_and_narrows() {
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        let stand = cam.update(&at(Vec3::ZERO), &[], STEP);
+        send(&mut cam, message::CROUCH_HELD, 1.0);
+        let mut view = stand;
+        for _ in 0..120 {
+            view = cam.update(&at(Vec3::ZERO), &[], STEP);
+        }
+        assert!(view.eye.y < stand.eye.y - 0.3, "{} vs {}", view.eye.y, stand.eye.y);
+        assert!((view.fov - BASE_FOV * 0.75).abs() < 1e-4);
+        send(&mut cam, message::CROUCH_RELEASED, 1.0);
+        assert!(!cam.crouch_held);
+    }
+
+    /// A wall between the focus and the eye pulls the eye in over a few frames, never past the focus.
+    #[test]
+    fn a_wall_pulls_the_eye_in() {
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        let free = cam.update(&at(Vec3::ZERO), &[], STEP);
+        let wall = vec![
+            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0)],
+            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0), Vec3::new(-5.0, 5.0, -1.0)],
+        ];
+        let first = cam.update(&at(Vec3::ZERO), &wall, STEP);
+        assert!(first.eye.z > free.eye.z && first.eye.z < -1.0, "eases in: {}", first.eye.z);
+        let mut view = first;
+        for _ in 0..120 {
+            view = cam.update(&at(Vec3::ZERO), &wall, STEP);
+        }
+        assert!(view.eye.z > -1.0 && view.eye.z < 0.0, "in front of the wall: {}", view.eye.z);
+    }
+}
