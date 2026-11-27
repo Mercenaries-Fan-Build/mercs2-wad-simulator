@@ -35,7 +35,7 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, clip_segment, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{body_box_cast, clip_segment, game_ray, game_ray_with, object_cast_filter, object_ray, phantom_link_transform, ray_surface, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, GameRay, GameRayCollector, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, GAME_RAY_IGNORE_KEYS, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -1255,4 +1255,283 @@ fn the_extents_and_the_clip_equal_the_executable() {
     assert!(r.0.is_empty(), "{} bytes left in clip.bin", r.0.len());
     println!("[n12-clip] {} extents rows, {n} clip rows, AL = 1 by category {hits:?}, {} differ", extents.len(), bad.len());
     assert!(bad.is_empty(), "{} rows differ from the exe:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+// ---- G6: the game's world ray 0x4157C0 end to end ----
+//
+// `game_ray.bin` is made by the notes repo's
+// [`gate_game_ray.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_game_ray.py)
+// (seed 1701 on `20261021_chris-jacobs-mid-mission`), which executes `0x4157C0` from the exe's bytes: the
+// clip, the caster of G5, the game collector `0x412D70` with the capture's owners and links, the record
+// `0x414530` with `0x414360`, `0x417030` and the surface `0x536BE0` / `0x40E0B0`. hkpGroupFilter's
+// constructor `0x6AEF70` (SecuROM VM code) is replaced by a zeroed frame there; the two filter slots a ray
+// uses read no field of it. G5's world: the captured sweep, every collidable's transform, filter info and
+// key, synthetic shapes for the rigid bodies, the phantoms' captured capsules; a few owners' property
+// counts set to 0 (no link). Per row: AL, the record's normal, point, fraction (`+0x1C`), surface
+// (`+0x24`), byte `+0x28` and the root's node; for a caller's collector, its earlyOut, hitFraction, keys and
+// root after the cast.
+
+/// A node of G6's world: G5's collidable, and whether its owner has the `0x2001` link with its owner guid.
+struct G6Node {
+    node: G5Node,
+    link: bool,
+    guid: u32,
+}
+
+/// The record's normal, point, fraction, surface dword, byte `+0x28` and the root's node.
+type G6Record = ([u32; 3], [u32; 3], u32, u32, u8, u32);
+/// The caller's collector after the cast: earlyOut, hitFraction, shapeKeys and the root's node (0 = none).
+type G6Collector = (u32, u32, [u32; 8], u32);
+
+#[derive(Clone, Debug, PartialEq)]
+struct G6Answer {
+    record: Option<G6Record>,
+    collector: Option<G6Collector>,
+}
+
+struct G6Row {
+    category: u8,
+    from: [f32; 3],
+    to: [f32; 3],
+    mask: u32,
+    any_hit: bool,
+    caller: bool,
+    ignore: Vec<u32>,
+    cache_box: Option<([f32; 4], [f32; 4])>,
+    want: G6Answer,
+}
+
+struct G6 {
+    shapes: Vec<RootShape>,
+    nodes: Vec<G6Node>,
+    rows: Vec<G6Row>,
+    /// Rows on which the exe with the any-hit store skipped (`0x412EA2` `je` made `jmp`) answers
+    /// otherwise, with that exe's answer.
+    negative: Vec<(usize, G6Answer)>,
+}
+
+/// The table's category names, in its order (the generator's `sorted(set(CATS) | {'equal', 'ignore'})`).
+const G6_CATEGORIES: [&str; 13] = ["anyhit", "cached", "edge", "equal", "human", "ignore", "long", "nolink", "outside", "through", "two", "vertical", "zero"];
+
+fn g6_answer(r: &mut Reader, caller: bool) -> G6Answer {
+    let al = r.u8();
+    assert!(al <= 1, "AL = {al}");
+    let record = (al == 1).then(|| (r.u32s(), r.u32s(), r.u32(), r.u32(), r.u8(), r.u32()));
+    let collector = caller.then(|| (r.u32(), r.u32(), r.u32s(), r.u32()));
+    G6Answer { record, collector }
+}
+
+fn g6_table() -> G6 {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/game_ray.bin"));
+    let n = r.header(b"N12G");
+    let shapes = n12o_shapes(&mut r);
+    let count = r.u32() as usize;
+    let mut nodes = vec![G6Node { node: G5Node { kind: 0, key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None }, link: false, guid: 0 }];
+    for _ in 1..count {
+        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
+        let motion = r.u32s::<16>().map(f32::from_bits);
+        let shape = (kind != 0).then(|| r.u32() as usize);
+        let (link, guid) = (r.u8() != 0, r.u32());
+        nodes.push(G6Node { node: G5Node { kind, key, filter_info, motion, shape }, link, guid });
+    }
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let rows: Vec<G6Row> = (0..n)
+        .map(|_| {
+            let category = r.u8();
+            let (from, to) = (r.u32s::<3>().map(f32::from_bits), r.u32s::<3>().map(f32::from_bits));
+            let mask = r.u32();
+            let (any_hit, caller) = (r.u8() != 0, r.u8() != 0);
+            let ignore = (0..r.u32()).map(|_| r.u32()).collect();
+            let cache_box = (r.u8() != 0).then(|| (v4(r.u32s()), v4(r.u32s())));
+            let want = g6_answer(&mut r, caller);
+            G6Row { category, from, to, mask, any_hit, caller, ignore, cache_box, want }
+        })
+        .collect();
+    let negative = (0..r.u32())
+        .map(|_| {
+            let i = r.u32() as usize;
+            (i, g6_answer(&mut r, rows[i].caller))
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in game_ray.bin", r.0.len());
+    G6 { shapes, nodes, rows, negative }
+}
+
+/// The port's game ray on one G6 row over the captured sweep `bp` (handle = node).
+fn g6_cast(t: &G6, bp: &Broadphase<usize>, row: &G6Row) -> Result<G6Answer, String> {
+    let owner_of = |n: usize| t.nodes[n].link.then_some(t.nodes[n].guid);
+    let cache = row.cache_box.map(|(lo, hi)| bp.aabb_cache(lo, hi));
+    let mut collidable = |h: usize| {
+        let n = &t.nodes[h].node;
+        Ok(Collidable { shape: n.shape.map(|s| &t.shapes[s]), key: n.key, motion: n.motion, filter_info: n.filter_info })
+    };
+    let (hit, collector) = if row.caller {
+        let mut c = GameRayCollector::new(&row.ignore, row.any_hit, &owner_of)?;
+        let hit = game_ray_with(bp, row.from, row.to, row.mask, cache.as_ref(), &mut c, &mut collidable)?;
+        let h = c.closest.hit;
+        (hit, Some((c.closest.early_out.to_bits(), h.hit_fraction.to_bits(), h.shape_keys, h.root.map_or(0, |n| n as u32))))
+    } else {
+        let ray = GameRay { from: row.from, to: row.to, layer_mask: row.mask, ignore: &row.ignore, any_hit: row.any_hit, cache: cache.as_ref() };
+        (game_ray(bp, &ray, &mut collidable, &owner_of)?, None)
+    };
+    let record = hit.map(|h| (h.normal.map(f32::to_bits), h.point.map(f32::to_bits), h.fraction.to_bits(), u32::from(h.surface[0]) | u32::from(h.surface[1]) << 16, 0u8, h.root as u32));
+    Ok(G6Answer { record, collector })
+}
+
+/// G6: on every row the port's game ray answers AL, the record and (for a caller's collector) the
+/// collector as the exe's `0x4157C0` left them; on every row the negative control (the any-hit store
+/// skipped) changes, the port answers as the unmutated exe. Among the rows: an equal hit `0x8BF450`
+/// refuses under the any-hit byte, whose collector still ends at earlyOut 0.
+#[test]
+fn the_game_ray_equals_the_executable() {
+    let t = g6_table();
+    let (bp, _) = sweep(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"));
+    assert_eq!(t.nodes.len(), bp.nodes().len(), "game_ray.bin nodes against sweep_MM.tsv");
+    let mut bad = Vec::new();
+    let mut by_cat = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    let mut answers = Vec::with_capacity(t.rows.len());
+    let (mut refused_any_hit, mut no_link_hits, mut clipped) = (0usize, 0usize, 0usize);
+    for (i, row) in t.rows.iter().enumerate() {
+        let cat = G6_CATEGORIES[usize::from(row.category)];
+        let e = by_cat.entry(cat).or_default();
+        e.0 += 1;
+        e.1 += usize::from(row.want.record.is_some());
+        if let Some(rec) = &row.want.record {
+            no_link_hits += usize::from(!t.nodes[rec.5 as usize].link);
+            assert_eq!(rec.4, 0, "row {i}: the exe's record +0x28 byte");
+            clipped += usize::from(row.want.collector.is_some_and(|c| c.1 != rec.2));
+        }
+        if cat == "equal" && row.any_hit && row.want.record.is_none() && row.want.collector.is_some_and(|c| c.0 == 0) {
+            refused_any_hit += 1;
+        }
+        match g6_cast(&t, &bp, row) {
+            Ok(a) => {
+                if a != row.want {
+                    bad.push(format!("row {i} ({cat}): port {a:08X?}\n  exe {:08X?}", row.want));
+                }
+                answers.push(a);
+            }
+            Err(e) => {
+                bad.push(format!("row {i} ({cat}): {e}"));
+                answers.push(row.want.clone());
+            }
+        }
+    }
+    let mut negative_rejected = 0usize;
+    for (i, mutated) in &t.negative {
+        assert!(t.rows[*i].any_hit, "negative row {i} has no any-hit byte");
+        assert_ne!(mutated, &t.rows[*i].want, "negative row {i} equals the exe");
+        negative_rejected += usize::from(&answers[*i] != mutated);
+    }
+    println!(
+        "[n12-game-ray] {} rows (category: rows, hits) {by_cat:?}; {refused_any_hit} refused equal hits under any-hit; {clipped} hits whose fraction is not the clipped one; {no_link_hits} hits on a body without a link; {} of {} negative rows rejected; {} differ",
+        t.rows.len(),
+        negative_rejected,
+        t.negative.len(),
+        bad.len()
+    );
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert_eq!(negative_rejected, t.negative.len(), "negative rows the port answers as the mutated exe");
+    assert_eq!(no_link_hits, 0, "a hit on a body whose owner has no 0x2001 link");
+    assert!(refused_any_hit > 0 && !t.negative.is_empty() && clipped > 0, "a row kind the gate needs is missing");
+}
+
+/// A G6b shape of `kind` (1 hull, 2 box, 3 capsule, 4 translate, 5 transform of a box): its type is all
+/// the surface reads of it.
+fn g6b_convex(kind: u8) -> Convex {
+    let unit_box = || Convex::Box(BoxShape { radius: 0.05, half_extents: [1.0; 4] });
+    match kind {
+        1 => Convex::Vertices(ConvexVerticesShape { radius: 0.05, aabb_half_extents: [1.0; 4], aabb_center: [0.0; 4], rotated_vertices: Vec::new(), num_vertices: 0, plane_equations: Vec::new() }),
+        2 => unit_box(),
+        3 => Convex::Capsule(CapsuleShape { radius: 0.5, vertex_a: [0.0; 4], vertex_b: [0.0, 1.0, 0.0, 0.0] }),
+        4 => Convex::Translate(Box::new(ConvexTranslateShape::new(unit_box(), [0.0; 4]))),
+        5 => Convex::Transform(Box::new(ConvexTransformShape::new(unit_box(), [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]))),
+        k => panic!("G6b convex kind {k}"),
+    }
+}
+
+/// G6b (`surface.bin`, the notes repo's
+/// [`gate_surface.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_surface.py),
+/// seed 1702 on `20261021_chris-jacobs-mid-mission`): the surface `0x40E240` executed on synthetic lists
+/// of convex children and of MOPPs over meshes of given triangle counts (one triangle in all on some, so
+/// `0x40E0B0` asks the mesh's child), and convex roots, with the collector's key chains and random ones.
+/// The port's [`ray_surface`] answers the exe's two u16 on every row, and byte `+4` is the exe's 0.
+#[test]
+fn the_surface_equals_the_executable() {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/surface.bin"));
+    let n = r.header(b"N12S");
+    let roots: Vec<RootShape> = (0..r.u32())
+        .map(|_| match r.u8() {
+            6 => {
+                let children = (0..r.u32())
+                    .map(|_| {
+                        let kind = r.u8();
+                        let shape = if kind == 7 {
+                            let subparts = (0..r.u32())
+                                .map(|_| MeshSubpart { origin: [0.0; 4], scale: [1.0; 4], triangles: vec![MeshTriangle { indices: [0, 0, 0], extrusion: 0 }; r.u32() as usize], aabb_vertices: Vec::new() })
+                                .collect();
+                            let mesh = MeshShape { disable_welding: 0, radius: 0.01, subparts, pool: vec![[0, 0, 0]] };
+                            ChildShape::Mopp(MoppBvTreeShape { code: Vec::new(), info: MoppInfo { offset: [0.0; 3], ints_per_unit: 1.0 }, mesh })
+                        } else {
+                            ChildShape::Convex(g6b_convex(kind))
+                        };
+                        ListChild { shape, collision_filter_info: 0 }
+                    })
+                    .collect();
+                RootShape::List(ListShape::new(children))
+            }
+            kind => RootShape::Convex(g6b_convex(kind)),
+        })
+        .collect();
+    let mut bad = Vec::new();
+    let (mut keyed, mut mopp_leaves) = (0usize, 0usize);
+    for i in 0..n {
+        let root = &roots[r.u32() as usize];
+        let keys: [u32; 8] = r.u32s();
+        let (dword, word) = (r.u32(), r.u16());
+        assert_eq!(word & 0xFF, 0, "row {i}: the exe's byte +4");
+        keyed += usize::from(keys[0] != NO_KEY);
+        if let (RootShape::List(l), true) = (root, keys[0] != NO_KEY && keys[1] != NO_KEY) {
+            mopp_leaves += usize::from(matches!(l.children[keys[0] as usize].shape, ChildShape::Mopp(_)));
+        }
+        match ray_surface(root, &keys) {
+            Ok(s) if u32::from(s[0]) | u32::from(s[1]) << 16 == dword => {}
+            got => bad.push(format!("row {i}: keys {keys:08X?}: port {got:04X?}, exe {dword:08X}")),
+        }
+    }
+    assert!(r.0.is_empty(), "{} bytes left in surface.bin", r.0.len());
+    println!("[n12-surface] {n} rows ({keyed} with keys, {mopp_leaves} down a list's MOPP), {} differ", bad.len());
+    assert!(bad.is_empty(), "{} of {n} rows differ from the exe:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(keyed > 0 && mopp_leaves > 0, "a row kind the gate needs is missing");
+}
+
+/// The game ray collector refuses more ignore keys than its 64 slots (`0x416C90`).
+#[test]
+fn more_than_64_ignore_keys_are_refused() {
+    let owner_of = |_: usize| Some(1);
+    let keys = [0u32; GAME_RAY_IGNORE_KEYS + 1];
+    assert!(GameRayCollector::new(&keys, false, &owner_of).is_err());
+    assert!(GameRayCollector::new(&keys[..GAME_RAY_IGNORE_KEYS], false, &owner_of).is_ok());
+}
+
+/// The surface walk of `0x536BE0` on a list with one box child: no key; one key (the list's index, which
+/// is also the leaf, shifted by 24); two keys (the list key, and the leaf key's high byte); a list key past
+/// the children (an error); and a convex root's one key (not a collection: 0).
+#[test]
+fn the_surface_takes_the_list_key_and_the_leafs_high_byte() {
+    let hull = Convex::Box(BoxShape { radius: 0.0, half_extents: [1.0, 1.0, 1.0, 1.0] });
+    let list = RootShape::List(ListShape::new(vec![ListChild { shape: ChildShape::Convex(hull.clone()), collision_filter_info: 3 }]));
+    let mut keys = [NO_KEY; 8];
+    assert_eq!(ray_surface(&list, &keys), Ok([0xFFFF, 0xFFFF]));
+    keys[0] = 0;
+    assert_eq!(ray_surface(&list, &keys), Ok([0, 0]));
+    keys = [5, NO_KEY, 0, 0, 0, 0, 0, 0];
+    assert_eq!(ray_surface(&list, &keys), Ok([5, 0]));
+    keys = [0, 0x0300_0012, NO_KEY, 0, 0, 0, 0, 0];
+    assert_eq!(ray_surface(&list, &keys), Ok([0, 3]));
+    keys = [3, 0, NO_KEY, 0, 0, 0, 0, 0];
+    assert!(ray_surface(&list, &keys).is_err(), "a key past the list's children");
+    let root = RootShape::Convex(hull);
+    keys = [0, NO_KEY, 0, 0, 0, 0, 0, 0];
+    assert_eq!(ray_surface(&root, &keys), Ok([0, 0]));
 }
