@@ -120,8 +120,96 @@ fn bucket(start: &str, rms: f32) -> String {
     }
 }
 
+/// `audio-census --wavebanks <wad>... [--audios-dir <dir>] [--language <name>]`: every wavebank table of
+/// each WAD through the simulator's wavebank consumer (`wad_simulator::audio::wavebank`), one row per
+/// table `wad  asset_hash  stream  records  result`, then a tally. `result` is `ok`, the reader's refusal,
+/// or the stream findings; the notes (streams not looked for or not checked) follow the row as `#` lines.
+/// An error is returned when any table is refused or has a finding.
+fn wavebanks(args: &[String]) -> Result<(), String> {
+    use mercs2_formats::ffcs::load_ffcs_archive;
+    use mercs2_formats::sges::decompress_block;
+    use mercs2_formats::types::TYPE_ID_WAVEBANK;
+    use mercs2_formats::ucfx::{extract_data_chunk, walk_decompressed_block};
+    use wad_simulator::audio::wavebank::{consume_wavebank_with_options, WavebankConsumeOptions};
+
+    let usage = "audio-census --wavebanks <wad>... [--audios-dir <dir>] [--language <name>] [--audio-manifest <json>]";
+    let (mut wads, mut audios, mut language, mut manifest) = (Vec::new(), None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--wavebanks" => {}
+            "--audios-dir" => audios = Some(std::path::PathBuf::from(it.next().ok_or(usage)?)),
+            "--language" => language = Some(it.next().ok_or(usage)?.clone()),
+            "--audio-manifest" => manifest = Some(std::path::PathBuf::from(it.next().ok_or(usage)?)),
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}: {usage}")),
+            s => wads.push(s.to_string()),
+        }
+    }
+    if wads.is_empty() {
+        return Err(usage.to_string());
+    }
+    let map = manifest.as_deref().map(|p| {
+        wad_simulator::simulate::load_clip_pws_map(p).ok_or_else(|| format!("--audio-manifest {}: no clip names a .pws file", p.display()))
+    });
+    let map = map.transpose()?;
+    let opts = WavebankConsumeOptions { audios_dir: audios.as_deref(), language: language.as_deref(), clip_pws_map: map.as_ref() };
+    let (mut tables, mut refused, mut findings, mut notes) = (0usize, 0usize, 0usize, 0usize);
+    println!("wad\tasset_hash\tstream\trecords\tresult");
+    for wad in &wads {
+        let label = std::path::Path::new(wad).file_name().map_or(wad.clone(), |n| n.to_string_lossy().into_owned());
+        let mut f = std::fs::File::open(wad).map_err(|e| format!("{wad}: {e}"))?;
+        let size = f.metadata().map_err(|e| format!("{wad}: {e}"))?.len();
+        let arch = load_ffcs_archive(&mut f, size).map_err(|e| format!("{wad}: {e}"))?;
+        let mut blocks: Vec<u16> =
+            arch.aset.iter().filter(|a| a.type_id == TYPE_ID_WAVEBANK).map(|a| a.block_index()).collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        for b in blocks {
+            let dec = decompress_block(&mut f, &arch.indx, b).map_err(|e| format!("{wad} block {b}: {e}"))?;
+            let (parsed, _) = walk_decompressed_block(&dec, "audio-census");
+            for (i, e) in parsed.entries.iter().enumerate() {
+                if e.type_hash != TYPE_HASH_WAVEBANK {
+                    continue;
+                }
+                let body = extract_data_chunk(&parsed.containers[i])
+                    .ok_or_else(|| format!("{wad} block {b}: wavebank 0x{:08X} has no data chunk", e.name_hash))?;
+                let slice = mercs2_formats::safe_slice::SafeSlice::new(body.to_vec(), "audio-census");
+                tables += 1;
+                match consume_wavebank_with_options(&slice, e.name_hash, opts) {
+                    Err(err) => {
+                        refused += 1;
+                        println!("{label}\t0x{:08X}\t-\t-\trefused: {err}", e.name_hash);
+                    }
+                    Ok(wb) => {
+                        findings += wb.stream_findings.len();
+                        notes += wb.stream_notes.len();
+                        let result = if wb.stream_findings.is_empty() { "ok".to_string() } else { wb.stream_findings.join(" | ") };
+                        println!(
+                            "{label}\t0x{:08X}\t{}\t{}\t{result}",
+                            e.name_hash,
+                            wb.stream_name.as_deref().unwrap_or("-"),
+                            wb.clips.len()
+                        );
+                        for n in &wb.stream_notes {
+                            println!("# {n}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("# tables {tables}, refused {refused}, stream findings {findings}, stream notes {notes}");
+    if refused > 0 || findings > 0 {
+        return Err(format!("{refused} tables refused, {findings} stream findings"));
+    }
+    Ok(())
+}
+
 pub fn run(wadpath: &str, args: &[String]) -> Result<(), String> {
-    let usage = "audio-census <boot-trace.ndjson> <out.tsv> [--bank <name>:<soundbank|wavebank>]... [--at x,y,z] [--listener x,y,z]";
+    if args.first().map(String::as_str) == Some("--wavebanks") {
+        return wavebanks(args);
+    }
+    let usage = "audio-census <boot-trace.ndjson> <out.tsv> [--bank <name>:<soundbank|wavebank>]... [--at x,y,z] [--listener x,y,z]   |   audio-census --wavebanks <wad>... [--audios-dir <dir>] [--language <name>]";
     let mut positional = Vec::new();
     let mut extra = Vec::new();
     let (mut at, mut listener) = (None, None);
