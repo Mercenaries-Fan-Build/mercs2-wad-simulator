@@ -1195,16 +1195,29 @@ pub fn build_bodies(model: &ModelPhysics, args: &BuildArgs, groups: SystemGroups
 /// `FUN_00415EB0`. Neither picks the motion type again: a sphere motion stays one.
 pub fn create_physics(model: &ModelPhysics, args: &BuildArgs, groups: SystemGroups, mass: f32) -> Result<(Vec<BuiltBody>, [u16; GROUP_SLOTS]), String> {
     let (mut bodies, slots) = build_bodies(model, args, groups)?;
+    first_link_mass(model, &mut bodies, mass)?;
+    Ok((bodies, slots))
+}
+
+/// CreatePhysics's mass step on the built `bodies` (in the owner's link order, [`build_bodies`]): on the
+/// first link's body ([`first_link_sets_motion_type`] is the case that calls `FUN_0041D490`, an error).
+pub fn first_link_mass(model: &ModelPhysics, bodies: &mut [BuiltBody], mass: f32) -> Result<(), String> {
+    if first_link_sets_motion_type(bodies, mass) {
+        return Err("CreatePhysics with mass 0 calls FUN_0041D490 (setMotionType 7), which is not ported".into());
+    }
     if let Some(b) = bodies.first_mut() {
         if b.body.motion.motion_type != MOTION_FIXED && 0.0 <= mass {
-            if mass == 0.0 {
-                return Err("CreatePhysics with mass 0 calls FUN_0041D490 (setMotionType 7), which is not ported".into());
-            }
             b.body.motion.set_mass(mass);
             rescale_inertia(model, b)?;
         }
     }
-    Ok((bodies, slots))
+    Ok(())
+}
+
+/// Whether CreatePhysics's mass step takes the `FUN_0041D490` branch: the first link's body is not fixed and
+/// `mass` is 0.
+pub fn first_link_sets_motion_type(bodies: &[BuiltBody], mass: f32) -> bool {
+    bodies.first().is_some_and(|b| b.body.motion.motion_type != MOTION_FIXED && mass == 0.0)
 }
 
 /// `FUN_00415EB0` (EDI = body): with M = the mass record's mass of the body's node (skipped when 0,
