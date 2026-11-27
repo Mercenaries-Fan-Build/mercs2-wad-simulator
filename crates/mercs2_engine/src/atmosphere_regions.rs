@@ -33,7 +33,7 @@
 
 use std::collections::HashMap;
 
-use mercs2_formats::atmosphere::{Atmosphere, BloomParams, ScatterParams};
+use mercs2_formats::atmosphere::{Atmosphere, BloomParams, GradientTable, ScatterParams};
 use mercs2_formats::atmosphere_base::AtmosphereBase;
 use mercs2_formats::hash::pandemic_hash_m2;
 
@@ -316,8 +316,15 @@ impl AtmosphereRegions {
                 }
             } else {
                 self.interpolating = false;
+                // The ramp table's last blend step is t = 1.0, which quantises it (`FUN_004EC400`).
+                let end = GradientTable::lerp(
+                    &self.from.as_ref().expect("a change fills the blend start").monochrome,
+                    &self.to.monochrome,
+                    1.0,
+                );
                 self.from = Some(self.to.clone());
                 self.live = self.to.clone();
+                self.live.monochrome = end;
                 println!("[atmo] blend into 0x{:08X}/0x{:08X} complete", self.current.0, self.current.1);
             }
             self.elapsed += dt;
@@ -425,6 +432,8 @@ pub fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
             min_key_scale: l(p.min_key_scale, q.min_key_scale),
             max_key_scale: l(p.max_key_scale, q.max_key_scale),
         },
+        // `FUN_004A45E0` on the two records' ramp tables, `FUN_004EB2C0`'s `P+0x39`.
+        monochrome: GradientTable::lerp(&a.monochrome, &b.monochrome, t),
     }
 }
 
@@ -711,6 +720,15 @@ mod tests {
         let mut out: Vec<(u32, FieldValue)> = floats.iter().map(|n| (pandemic_hash_m2(n), FieldValue::F32(v))).collect();
         out.extend(words.iter().map(|n| (pandemic_hash_m2(n), FieldValue::U32(0xFFFF_FFFF))));
         out.push((pandemic_hash_m2("Name"), FieldValue::U32(pandemic_hash_m2(name))));
+        // The five ramps, empty (`Index1 == Index2`); the two colours above are set already.
+        for n in 0..5 {
+            for field in ["Index1", "Index2", "Color1", "Color2"] {
+                let key = pandemic_hash_m2(&format!("Gradient{n}_{field}"));
+                if out.iter().all(|(h, _)| *h != key) {
+                    out.push((key, FieldValue::U32(0)));
+                }
+            }
+        }
         out
     }
 
