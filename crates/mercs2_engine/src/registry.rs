@@ -224,6 +224,11 @@ impl AssetRegistry {
         for want in [type_id, None] {
             for src in (0..wads.len()).rev() {
                 let Some(block) = aset_block(&wads[src], name_hash, want) else { continue };
+                // A row naming no block: the per-archive lookup `FUN_00874E20` answers -2 and the walk
+                // goes on down the stack.
+                if block == 0xFFFF {
+                    continue;
+                }
                 self.make_resident(wads, src, block).map_err(|e| {
                     format!(
                         "0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}",
@@ -265,6 +270,9 @@ impl AssetRegistry {
             .ok_or_else(|| format!("singleton 0x{type_hash:08X}: no ASET type_id is known for this type hash"))?;
         for src in (0..wads.len()).rev() {
             for block in wad::aset_blocks_for_type_id(&wads[src], type_id) {
+                if block == 0xFFFF {
+                    continue; // no block: `FUN_00874E20`'s -2, the walk goes on
+                }
                 self.make_resident(wads, src, block).map_err(|e| {
                     format!("singleton 0x{type_hash:08X}: block {block} of {}: {e}", wad::wad_path(&wads[src]))
                 })?;
