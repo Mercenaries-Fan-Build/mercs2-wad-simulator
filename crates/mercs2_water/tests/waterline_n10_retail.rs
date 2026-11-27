@@ -83,6 +83,62 @@ fn vz_wad_watermap_and_queries_equal_capture_ng() {
     gate("query_NG.txt", "NG on vz.wad");
 }
 
+/// The rows of `gate_data/watermap/maps_rows.tsv`: the static HeightMap and ClipMap of the captures.
+struct MapsRows {
+    a: u32,
+    s: u32,
+    b: u32,
+    hm_sha256: String,
+    cm_sha256: String,
+    hm: Vec<(usize, usize, u32)>,
+    cm: Vec<(usize, usize, u16)>,
+}
+
+fn maps_rows() -> MapsRows {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/watermap/maps_rows.tsv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("hex {s:?}: {e}"));
+    let dec = |s: &str| s.parse::<usize>().unwrap_or_else(|e| panic!("decimal {s:?}: {e}"));
+    let mut rows = MapsRows { a: 0, s: 0, b: 0, hm_sha256: String::new(), cm_sha256: String::new(), hm: vec![], cm: vec![] };
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        match f[0] {
+            "map" => (rows.a, rows.s, rows.b) = (hex(f[2]), hex(f[4]), hex(f[6])),
+            "hm_sha256" => rows.hm_sha256 = f[1].to_string(),
+            "cm_sha256" => rows.cm_sha256 = f[1].to_string(),
+            "hm" => rows.hm.push((dec(f[1]), dec(f[2]), hex(f[3]))),
+            "cm" => rows.cm.push((dec(f[1]), dec(f[2]), hex(f[3]) as u16)),
+            other => panic!("maps_rows.tsv: unknown keyword {other:?}"),
+        }
+    }
+    rows
+}
+
+/// `Watermap::static_maps` on the `vz.wad` watermap with the amplitude sum `WaveTable` builds equals the two
+/// images `FUN_004834D0` leaves in memory in all five captures: the wave table's sum, `S` and `B` bit for
+/// bit, the SHA-256 of both images, and the sampled texels.
+#[test]
+fn static_maps_on_vz_wad_equal_the_captured_textures() {
+    let rows = maps_rows();
+    let map = retail_watermap();
+    let a = mercs2_water::WaveTable::shared().offset;
+    assert_eq!(a.to_bits(), rows.a, "[0xD6AF10]");
+    let m = map.static_maps(a).expect("a map read from a watr chunk");
+    assert_eq!((m.width, m.height), (256, 256));
+    assert_eq!((m.scale.to_bits(), m.bias.to_bits()), (rows.s, rows.b), "S and B");
+    let hm: Vec<u8> = m.height_map.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let cm: Vec<u8> = m.clip_map.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(sha256_hex(&hm), rows.hm_sha256, "HeightMap bytes");
+    assert_eq!(sha256_hex(&cm), rows.cm_sha256, "ClipMap bytes");
+    for &(i, j, bits) in &rows.hm {
+        assert_eq!(m.height_map[j * 256 + i].to_bits(), bits, "HeightMap ({i}, {j})");
+    }
+    for &(i, j, v) in &rows.cm {
+        assert_eq!(m.clip_map[j * 256 + i], v, "ClipMap ({i}, {j})");
+    }
+    assert!(rows.hm.len() >= 8 && rows.cm.len() >= 8);
+}
+
 /// `FUN_00481B30` on the `vz.wad` watermap: the element the executable appended for each of 300 adds
 /// per capture (`gate_data/n10_water/ripples_<capture>.txt`), its seven fields bit for bit. Half the
 /// adds sit on shore cells whose Layer 2 is not 255, so the bilinear of Layer 2 is exercised.
