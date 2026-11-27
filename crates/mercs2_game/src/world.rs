@@ -473,13 +473,7 @@ pub(crate) fn load_world_data(
     // PMC interior (`--interior`): placement-driven interior geometry from state block 667, placed
     // at authored world coords (floor Y≈450.8) so the spawn drops the player inside the room.
     let interior = if spawn_interior {
-        match load_pmc_interior(assets.base_mut(), recruits, stockpile) {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[interior] load failed: {e}");
-                Vec::new()
-            }
-        }
+        load_pmc_interior(assets.base_mut(), recruits, stockpile).map_err(|e| format!("PMC interior: {e}"))?
     } else {
         Vec::new()
     };
@@ -550,7 +544,7 @@ pub(crate) fn load_world_data(
 
     // Static watermap (the `watr` singleton in the resident block) — the surface-height + wet-mask grid
     // the player's swim FSM samples. Best-effort: a WAD without it (interior-only) just yields no swim.
-    let watermap = assets.load_watermap();
+    let watermap = assets.load_watermap()?;
     match &watermap {
         Some(wm) => {
             let wet = wm.wet_cell_count();
