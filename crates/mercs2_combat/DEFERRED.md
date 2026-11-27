@@ -9,34 +9,10 @@ section below), not a blind live capture.
 
 ## wpn_* stat data
 
-- **Reflection schemas recovered; per-weapon stat SOURCE is the remaining confirm** `[faithful-blocker: no]`
-  — the exact slot→named-field order + types + defaults for the five gun-stat classes are now recovered
-  first-hand from the schema-declarator bodies (`FUN_0065ca70` WeaponProjectileBase, `FUN_0065cc50`
-  WeaponScatter, `FUN_0065dc00` ProjectilePhysics, `FUN_0065d6e0` Explosive, `FUN_0065d930`
-  HomingWeapon) and encoded in `stats::schema`. `WeaponStats::apply_component_record(class_hash, words)`
-  decodes a genuine component record to NAMED per-weapon stats.
-  **⚠ Correction (verified 2026-08-04, retail `vz.wad` LE):** the `0x787c0871`
-  (`= pandemic_hash_m2("weapon")`) sub-objects that `parse_weapon_block` enumerates are **NOT** the
-  `WeaponProjectileBase`/`WeaponScatter`/… stat components — they are the weapon's **scene-graph nodes**.
-  Extracting the real weapon-def data chunks (sniperrifle 8 / combatrifle 10 / shotgun 8 / rocketlauncher
-  2 / antiair 1 records — matching the documented counts) shows every record shares a node header
-  (`0, flag, 0.96, flag, near, far, 1, 1, 1, …`), back-refs the weapon's own asset name-hash (e.g.
-  `0x071faae2` for sniperrifle) as an owner pointer, and carries `name_hash,child_index` slot pairs — a
-  render/attach graph (LOD near/far, tint, muzzle hardpoints). The proof they are not the stat classes:
-  in the whole weapon-def data chunk the stat class-hashes (`0xeb505c8b` …) appear **0×**,
-  `RateOfFire = 120.0` appears **0×**, and `iRoundsPerReload`/`FirstMagazine = -1` (`0xffffffff`, two
-  guaranteed `WeaponProjectileBase` fields) appear **0×**. So the per-weapon stat *values* are not in
-  this chunk; they live in a `vz_state` weapon overlay or a hand-rolled `.rdata` table
-  (`combat_vehicle_economy_gaps.md`, `data-defaults.md §1.4`), OR the reflection stream is delta-encoded
-  and the field-mask is unread. The prior memory note [[weapon-definitions-wpn-blocks]] read those node
-  words as "stat floats at fixed offsets" and observed real per-weapon diffs — but those are diffs in
-  LOD/transform node values, and the note itself admitted the offsets "misalign after ~0x100".
-  Naming node words as stats would invent numbers, which this loader refuses to do.
-  **CONFIRM-LIVE (the per-weapon stat source):** x32dbg BP on the `WeaponProjectileBase` `CopyFromStream`
-  (`PTR_CopyFromStream_00bbe328`) / `FUN_0064a600` while a `wpn_*` block loads, read the freshly-written
-  `0x28`-byte record, and cross-ref its `iClipSize`/`RateOfFire` against `stats::schema`. Until then a
-  non-overriding weapon genuinely uses the **declarator-recovered defaults** (`iClipSize 30`,
-  `MaxAmmoReserve 60`, `iBulletsPerShot 1`, `RateOfFire 120`, `MaxAimAngleAi 15`, scatter 1.5, etc.).
+- **Per-weapon stats come from the worldentity templates** — `stats::WeaponTemplates::read` takes every
+  weapon's and ammo's records by schema field name. The `wpn_*` blocks' weapon-def records are the
+  weapon's node graph; the exe takes the muzzle from the template's `WeaponBarrel.HardPoint`, a HIER
+  node of the weapon's own model (`FUN_00666220` `0x006664A4`), so nothing reads those blocks here.
 
 - **The other two ASET entries** `[faithful-blocker: no]` — a `wpn_*` block's entries [1] `sounddb`
   (`0xe5273c14`) and [2] `wavebank` (`0xf753f6d0`) are the weapon's audio; parsing them belongs to the
