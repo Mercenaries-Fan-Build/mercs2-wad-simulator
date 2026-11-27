@@ -30,9 +30,9 @@ pub mod widget;
 
 pub use marker::{Marker, MarkerKind, MarkerSet};
 pub use widget::{
-    rescale, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MovieData, RescaleInputs,
-    SpriteData, TextData, Widget, WidgetAnim, WidgetKind, SHELL_MOVIE,
-    ScreenEvent, ViewportSlot, ViewportTable, WidgetError, WidgetTree, COLOR_UNCHANGED,
+    rescale, Clock, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MovieData,
+    RescaleInputs, SpriteData, TextData, Widget, WidgetAnim, WidgetCall, WidgetKind, SHELL_MOVIE,
+    ScreenEvent, ViewportSlot, ViewportTable, WidgetError, WidgetTree,
 };
 
 #[cfg(test)]
