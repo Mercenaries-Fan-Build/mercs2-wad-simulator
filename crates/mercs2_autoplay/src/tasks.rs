@@ -69,7 +69,7 @@ fn walk(session: &Session) -> Result<Vec<TaskNode>, String> {
     let sh = &session.sh;
     // Re-binds the `MrxMissionFlow` global to the module the loader already holds, so the walk below
     // cannot read an auto-stub stand-in (which the stub layer hands out for any unloaded Capitalized name).
-    sh.import_module("MrxMissionFlow").map_err(|e| format!("MrxMissionFlow: {e}"))?;
+    sh.exec("import(\"MrxMissionFlow\")", "@task_walk").map_err(|e| format!("MrxMissionFlow: {e}"))?;
     let rows: Table = sh.eval(WALK_LUA).map_err(|e| format!("task-tree walk: {e}"))?;
     let mut nodes = Vec::new();
     for row in rows.sequence_values::<Table>() {
