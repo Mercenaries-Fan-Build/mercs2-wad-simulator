@@ -80,3 +80,27 @@ fn every_blend_target_is_one_record_as_the_port_reads_it() {
         assert_eq!(f4(&b, 0x370), hits[0].rim_color, "{cap}");
     }
 }
+
+/// The monochrome ramp table (`+0x380` of the blend's to-buffer, `FUN_004ED1B0`) the new-game capture
+/// holds is, byte for byte, the table the port builds from the `Gradient0..4_Index1/Index2/Color1/Color2`
+/// fields of the shipped record that capture's blend target is (`gate_data/n13_atmosphere/G_monochrome.tsv`,
+/// row `to`, 1024 bytes of buffer `0xDCE330`).
+#[test]
+fn the_new_game_ramp_table_is_built_from_its_record() {
+    let all = records();
+    let t = Table::load();
+    let b = t.words("NG", "to", "");
+    let hits: Vec<&AtmosphereBase> = all.iter().filter(|r| misses(r, &b).is_empty()).collect();
+    assert!(!hits.is_empty());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/n13_atmosphere/G_monochrome.tsv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let row = text.lines().find(|l| l.starts_with("to\t")).expect("a `to` row");
+    let hex = row.split('\t').nth(1).expect("the hex column");
+    let want: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex")).collect();
+    assert_eq!(want.len(), 1024);
+    for r in &hits {
+        let diff: Vec<usize> = (0..1024).filter(|&i| r.monochrome.0[i] != want[i]).collect();
+        assert!(diff.is_empty(), "record 0x{:08X} of entity 0x{:08X}: {} of 1024 table bytes differ, first at {:?}", r.name, r.entity_key, diff.len(), &diff[..diff.len().min(8)]);
+    }
+    println!("[n13] NG ramp table: {} record(s) rebuild all 1024 bytes", hits.len());
+}
