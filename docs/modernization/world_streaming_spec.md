@@ -274,24 +274,15 @@ The Streaming Runtime (a `mercs2_core` system, per tick) is therefore:
    ~20 near) + LOD-tier distances (100/60/20). Per tick, by player distance: wake/hibernate the
    entity. THIS is what "respects the configured settings on the model" means; it is not a separate
    layer.
-2b. **Per-object geometry streaming — the c3 "tier" is a SIZE-keyed spatial index, NOT LOD (RCA
-   CORRECTED 2026-07-02, `mercs2_core::streaming::BlockUnit.stream_out`).** An earlier reading treated
-   a cell's coarse (`c3####`) vs fine (deeper-chain) blocks as LOD levels to swap; `--lod-probe` proved
-   that WRONG. Real per-tier geometry AABBs: **c0 = 0 geometry blocks; c1 median 6 m / max 53 m /
-   ~10.7k verts; c2 median 9 m / max 143 m / ~13.3k verts; c3 median 10 m / MAX 257 m but only ~1.2k
-   verts.** The coarse tier holds BIG SIMPLE objects (ground, landmarks, up to 257 m); fine tiers hold
-   small detailed props. A cell's blocks are DISTINCT objects at distinct positions (cell 39998: 39
-   blocks, 1×1–10×10 m, clustered — 10 distinct real footprints of 16 sampled), not detail levels of a
-   shared surface. So the c3/c2/c1 chain is a **loose quadtree keyed by object size** (a Havok/scene
-   cull structure), and the correct model is **per-object distance streaming**: each geometry block
-   loads/unloads independently, with a `stream_out` distance scaled by its tier (size proxy) —
-   `tier_stream_out = [350, 350, 700, 1200]` m for c0..c3, so big landmarks stay visible far and small
-   props cull up close. This is the same per-object-distance model as `HibernationControl`, applied to
-   baked geometry. NOT done: scaling `stream_out` by each block's TRUE geometry AABB (would need to
-   decompress all 1849 blocks at startup) — tier is the cheap proxy. Per-PROP alternate-LOD mesh swap
-   is NOT in the data (`--lod-probe`: 766 sub-objects at `state_mask=0x01`, only 2 of 446 prop models
-   have geometry needing a tier swap) — not built. Verified via `--stream-probe` (1849 blocks stream by
-   per-object tier distance) and `--lod-probe`.
+2b. **c3 blocks are asset storage, not streamed geometry.** Retail requests a block per asset rung
+   (`FUN_00875760`) and installs its entries as named resources (`FUN_00875D80`); a c3 block's models
+   are drawn and collided at the placed entities that name them, and no capture holds a body owned by
+   a block
+   ([c3_cell_collision](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/c3_cell_collision/README.md)).
+   Measured per-tier geometry AABBs (`--lod-probe`): **c0 = 0 geometry blocks; c1 median 6 m / max
+   53 m / ~10.7k verts; c2 median 9 m / max 143 m / ~13.3k verts; c3 median 10 m / MAX 257 m but only
+   ~1.2k verts.** Per-PROP alternate-LOD mesh swap is NOT in the data (`--lod-probe`: 766 sub-objects
+   at `state_mask=0x01`, only 2 of 446 prop models have geometry needing a tier swap).
 3. **State overlay selection:** the active destruction/mission/faction state picks which `vz_state`
    overlay blocks load on top of the base (`_pristine`/`_destroyed` + `DestructionLink`/
    `DangerousBuilding`).
