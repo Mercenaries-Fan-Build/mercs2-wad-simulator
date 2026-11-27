@@ -75,6 +75,12 @@ impl PropRuntime {
         &self.controllers
     }
 
+    /// Send a door message to this entity (type 0 opens, 1 closes the door the message names): it is
+    /// delivered at the next [`Self::advance`].
+    pub fn post(&mut self, msg: DoorMessage) {
+        self.controllers.post(msg);
+    }
+
     /// The clip controls, in record order.
     pub fn clips(&self) -> &[ClipControl] {
         &self.clips
