@@ -878,37 +878,10 @@ pub fn build_streaming_catalog(
     _idx: &mercs2_formats::world_index::WorldIndex,
     cfg: mercs2_core::streaming::StreamingConfig,
 ) -> mercs2_core::streaming::StreamingManager {
-    // NOTE (2026-07-02): the c3-block residency path (`load_one_c3_cell` → the small 0x5B724250
-    // building `Model`) is DISABLED. That path placed the Model with a SYNTHESIZED position (c3-grid
-    // XZ + Y=0), which floated ~80 m off the terrain — the misalignment the user reported. The real
-    // per-cell hi-res content is the `0x7C569307` terrainmesh, now streamed correctly via the
-    // `TerrainObject`->Transform tiles (below). The building `Model`'s authored transform is a
-    // separate unsolved RCA (its position source is not the c3 cell-id); until it's recovered, we do
-    // NOT stream it rather than render floating geometry. Re-enable once that placement is known.
-    //
-    // CONFIRM-LIVE (investigation 2026-07-06) — WHY it stays disabled + what unblocks it:
-    //   Grounded in three independent facts, the c3 building `Model` placement is genuinely
-    //   unrecovered from the shipped data, NOT merely un-wired:
-    //   (1) `--comp-probe` (d) proved "exterior buildings ARE baked into c3 cell geometry (not placed
-    //       via ModelName)" — so, unlike every other prop, these buildings have NO `layers_static`
-    //       Transform/ModelName record we could register as a per-entity placement (the loops below).
-    //   (2) `WorldIndex`'s extent for a bare c3 cell is `Aabb::from_center_half(cx, cz, C3_CELL_SIZE/2)`
-    //       (world_index.rs) — the cell-CENTRE box. It carries an XZ proxy but NO authored Y and NO
-    //       per-object footprint offset (a cell holds up to ~39 distinct objects at distinct spots —
-    //       world_streaming_spec §10.2b), so it cannot place the Model, only bound it.
-    //   (3) The baked geometry is ORIGIN-LOCAL (a model LIBRARY — [[world-placements-no-model-hash]]);
-    //       `load_one_c3_cell` already returns identity for the rare cells whose verts test world-space,
-    //       and cell-local `[cx,0,cz]` (Y=0) for the rest — the float.
-    //   The authored per-cell origin the engine actually uses is built at runtime by
-    //   `TerrainObject::Activate FUN_0066cac0` (world_streaming_code_map §3): it stamps ≤16 patch
-    //   children under a PARENT record carrying the cell's world AABB. The building-cell analog of that
-    //   parent AABB origin is the missing datum. UNBLOCK = recover that authored origin, by either:
-    //     (a) x32dbg break on `FUN_0066cac0` / the c3-cell activate path and read the parent-record
-    //         AABB origin the engine assigns (read-only while PAUSED — [[x32dbg-mcp-no-resume]]); or
-    //     (b) locating a per-cell `Transform`/POFF record analogous to the terrain-tile
-    //         `TerrainObject->Transform` composition used for the 0x7C569307 tiles below.
-    //   Deriving Y from a terrain-height sample would be a FABRICATION (a building may sit on a roof /
-    //   in a pit) and is explicitly declined. Until (a) or (b) lands, do NOT stream it.
+    // No geometry block is registered: retail requests a block per asset rung (`FUN_00875760`) and
+    // installs its entries as named resources (`FUN_00875D80`); a c3 block's models are drawn and
+    // collided as the models of the placed entities that name them, buildings included
+    // (`_BuildingPhysics` entities).
     mercs2_core::streaming::StreamingManager::new(cfg)
 }
 
