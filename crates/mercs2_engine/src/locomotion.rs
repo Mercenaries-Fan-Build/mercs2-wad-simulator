@@ -19,6 +19,34 @@ use mercs2_core::physics_query::{ClosestPoint, PhysicsQuery, RayHit};
 
 use crate::worldutil::HeightMap;
 
+/// `HumanPhysics::Activate` (`FUN_004255C0`) and the activation virtual `FUN_00426590` for the human
+/// entity `entity`, whose GUID is `guid` and whose template's `_HumanPhysics` record is `physics`,
+/// standing at `position` (its feet): the actor
+/// ([`mercs2_physics::hkp::character::HumanPhysicsActor::activate`], its two system groups drawn from
+/// the Havok manager's counter), its phantom into `world` with its link
+/// ([`crate::havok::HavokGame::insert_human`]), and the actor as the entity's component. The same for
+/// every human, hero or NPC. An entity that has an actor already, or that is not in `ecs`, is an error.
+pub fn activate_human(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    entity: mercs2_core::Entity,
+    guid: u32,
+    physics: &mercs2_formats::human_physics::HumanPhysics,
+    position: Vec3,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    if !ecs.contains(entity) {
+        return Err(format!("human 0x{guid:08X}: its entity is not in the world"));
+    }
+    if ecs.get::<&HumanPhysicsActor>(entity).is_ok() {
+        return Err(format!("human 0x{guid:08X} is activated twice"));
+    }
+    let actor = HumanPhysicsActor::activate(world, physics, position, &mut game.system_groups().borrow_mut());
+    game.insert_human(world, guid, &actor)?;
+    ecs.insert_one(entity, actor).map_err(|e| format!("human 0x{guid:08X}: {e}"))
+}
+
 /// The streamed scene, as the character controller needs to see it.
 pub struct SceneLocomotion<'a> {
     /// The streamed collision world — walls/props/buildings, and the interior floor probe. This no longer
