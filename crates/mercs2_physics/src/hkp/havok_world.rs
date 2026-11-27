@@ -1550,24 +1550,27 @@ impl HavokWorld {
     /// `FUN_008F2650`, the actions of stepBegin (`0x8F74FB`, `world + 0xA0` set): for each active
     /// island in array order, each of its actions in list order (`vtbl[+0xC]` with the step info, no
     /// null test: a null is a hard error where the exe calls through it), `apply` being the caller's
-    /// application of an action by its handle. Then the deactivation frame flags
+    /// application of an action by its handle. The pass runs only when the world has an active
+    /// island (`0x8F74E5`: `[world + 0x2C]` > 0). Then the deactivation frame flags
     /// (`0x8F753E`–`0x8F758B`) and the active array's size for the finish (simulation `+0xF4`).
     pub fn apply_actions(&mut self, step: &Step, apply: &mut dyn FnMut(&mut HavokWorld, usize, &Step)) {
-        // 0x8F74E9..0x8F7503: with processActionsInSingleThread set the phantom lock count is lowered
-        // around the pass, so a phantom operation an action makes is not queued.
-        self.phantom_lock_count -= 1;
-        let mut i = 0;
-        while i < self.active.len() {
-            let island = self.active[i];
-            let mut k = 0;
-            while k < self.islands[island].actions.len() {
-                let action = self.islands[island].actions[k].unwrap_or_else(|| panic!("FUN_008F2650: island {island}'s action list holds a null at {k}; the exe calls through it"));
-                apply(self, action, step);
-                k += 1;
+        if !self.active.is_empty() {
+            // 0x8F74E9..0x8F7503: with processActionsInSingleThread set the phantom lock count is
+            // lowered around the pass, so a phantom operation an action makes is not queued.
+            self.phantom_lock_count -= 1;
+            let mut i = 0;
+            while i < self.active.len() {
+                let island = self.active[i];
+                let mut k = 0;
+                while k < self.islands[island].actions.len() {
+                    let action = self.islands[island].actions[k].unwrap_or_else(|| panic!("FUN_008F2650: island {island}'s action list holds a null at {k}; the exe calls through it"));
+                    apply(self, action, step);
+                    k += 1;
+                }
+                i += 1;
             }
-            i += 1;
+            self.phantom_lock_count += 1;
         }
-        self.phantom_lock_count += 1;
         self.world.advance_deactivation_flags();
         self.active_at_step_begin = self.active.len();
     }
