@@ -100,6 +100,7 @@ Udata *luaS_newudata (lua_State *L, size_t s, Table *e) {
   u = cast(Udata *, luaM_malloc(L, s + sizeof(Udata)));
   u->uv.marked = luaC_white(G(L));  /* is not finalized */
   u->uv.tt = LUA_TUSERDATA;
+  u->uv.id = G(L)->nextid++;
   u->uv.len = s;
   u->uv.metatable = NULL;
   u->uv.env = e;
