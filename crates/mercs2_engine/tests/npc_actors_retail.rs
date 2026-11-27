@@ -58,6 +58,68 @@ fn assets() -> AssetSource {
     AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// "OC Soldier" and "Civ Business B (male)": the two P1 population humans.
+const OC_SOLDIER: u32 = 0x8000_56E4;
+const CIV_BUSINESS_B: u32 = 0x8000_819E;
+
+/// A population human is built from its template's records, as gate G1 (the 46 live humans of the
+/// mid-mission capture against `we-template`) reads them: RuntimeHealth max = cur = the template's
+/// `Health` word 0 (OC Soldier 125, Civ Business B 40), the HumanStateMachine in `(Upright, Idle)`,
+/// the animation identity `{Gender, CharacterName}` (`{0, 0}`; `{Male, Civilian}`), its `ModelName`
+/// model, and the raw `Association`.
+#[test]
+fn population_humans_spawn_their_template_records() {
+    use mercs2_engine::spawn::{spawn_character, HumanTemplate, DEFAULT_ACTION, DEFAULT_STANCE};
+    use mercs2_formats::hash::pandemic_hash_m2;
+    let mut assets = assets();
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    for (template, health, identity, model, association) in [
+        (OC_SOLDIER, 125.0, (0, 0), 0x0D0B_8CF5u32, Some(0x8000_56C5u32)),
+        (CIV_BUSINESS_B, 40.0, (pandemic_hash_m2("Male"), pandemic_hash_m2("Civilian")), 0x3C9A_5987, templates.factions.get(&CIV_BUSINESS_B).copied()),
+    ] {
+        let human = HumanTemplate::of(&templates, template).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(human.health, health, "0x{template:08X}: Health word 0");
+        assert_eq!((human.identity.gender, human.identity.character), identity, "0x{template:08X}: HumanAnimationSet");
+        assert_eq!(templates.models.get(&template), Some(&model), "0x{template:08X}: ModelName");
+        assert_eq!(templates.archetypes.get(&template), Some(&mercs2_engine::spawn::Archetype::Character));
+        let mut world = mercs2_core::World::new();
+        let e = spawn_character(&mut world, &human, model, mercs2_core::Transform::IDENTITY);
+        assert_eq!(*world.get::<&mercs2_core::Health>(e).unwrap(), mercs2_core::Health { cur: health, max: health });
+        let st = *world.get::<&mercs2_core::HumanState>(e).unwrap();
+        assert_eq!((st.stance, st.action), (DEFAULT_STANCE, DEFAULT_ACTION));
+        assert_eq!(world.get::<&mercs2_engine::ai::AiFaction>(e).ok().map(|f| f.0), association);
+    }
+}
+
+/// The spawn worker `FUN_006746D0` as the population calls it (`flags` 5, `0x4E42E2`) registers the
+/// unit non-static and with `SceneObject+0x1B` bit 7 set (the 0.75 s activation fade-in); as
+/// `Pg.Spawn` calls it without the net flag, neither.
+#[test]
+fn the_population_spawn_flags_give_the_fade_in() {
+    use mercs2_engine::game_world::POPULATION_SPAWN_FLAGS;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(
+        &path,
+        mercs2_core::streaming::StreamingConfig::default(),
+        templates,
+        &mercs2_engine::render::LoadProgress::new(8),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+    let (_, mut sw) = data.into_streaming_world(guids, mercs2_engine::scene::WorldScope::new());
+    let pos = [2305.8, -33.7, 1516.1];
+    let pop = sw.spawn_unit(OC_SOLDIER, pos, [0.0, 0.0, 0.0, 1.0], POPULATION_SPAWN_FLAGS).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let o = sw.placed(pop).expect("catalogued");
+    assert!(o.runtime && o.fade_in && !o.is_static, "population: runtime, fade-in, non-static: {o:?}");
+    assert_eq!((o.parent, o.archetype), (OC_SOLDIER, mercs2_engine::spawn::Archetype::Character));
+    let script = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert!(!sw.placed(script).expect("catalogued").fade_in, "Pg.Spawn sets no fade-in");
+}
+
 /// Gate G5, the AnimationLookup query: for every clip node of every live Upright human, the row the
 /// port's query ([`HumanAnimData::row`]) picks for the node's Handle and the human's key holds the
 /// clip the capture's node holds.
