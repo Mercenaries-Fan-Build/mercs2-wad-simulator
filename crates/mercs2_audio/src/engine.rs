@@ -322,6 +322,11 @@ pub struct AudioEngine {
     pub vo: VoManager,
     /// 3D listeners.
     pub listeners: ListenerSet,
+    /// The listener record UpdateListeners keeps (`[0x015386C0]+0x18`): position and quaternion, `None`
+    /// before the first camera reached it.
+    listener_record: Option<(Vec3, [f32; 4])>,
+    /// `Sound.LockListenerPosition` (`[0x015386C0]+0x50`).
+    listener_locked: bool,
     /// Resident soundbanks keyed by bank hash — the first hop of the cue chain (`sounddb` entry →
     /// soundbank cue → group).
     soundbanks: HashMap<u32, Soundbank>,
@@ -377,6 +382,8 @@ impl AudioEngine {
             music: MusicStateMachine::new(),
             vo: VoManager::new(),
             listeners: ListenerSet::default(),
+            listener_record: None,
+            listener_locked: false,
             soundbanks: HashMap::new(),
             wavebanks: HashMap::new(),
             rng: PalRng::new(clock_seed()),
@@ -645,6 +652,27 @@ impl AudioEngine {
     /// `UpdateListeners` (`FUN_00608aa0`): set listener `slot`'s pose/velocity.
     pub fn set_listener(&mut self, slot: usize, l: Listener) {
         self.listeners.set(slot, l);
+    }
+
+    /// Once a frame, the listener from the camera: UpdateListeners (`FUN_00608AA0`) refreshes its
+    /// record from the camera owner's world matrix (`camera`, D3D row-major) — the quaternion of its
+    /// rotation (`FUN_008231D0`, `0x00608AFE`) and its translation (`0x00608AD9`..`0x00608ADD`) — unless
+    /// the position is locked (`0x00608ACE`) or there is no camera (`0x00608ACC`); either way the record
+    /// is appended (`0x00608B18`) and `FUN_00606560` sets listener slot 0 from it
+    /// ([`Listener::from_record`]). A locked listener so keeps its pose, and its velocity is zero.
+    pub fn update_listener(&mut self, camera: Option<&[f32; 16]>, dt: f32) {
+        if let (Some(m), false) = (camera, self.listener_locked) {
+            self.listener_record = Some((Vec3::new(m[12], m[13], m[14]), mercs2_core::d3dx::matrix_to_quaternion(m)));
+        }
+        if let Some((position, rotation)) = self.listener_record {
+            let slot0 = self.listeners.mix_listener().position;
+            self.listeners.set(0, Listener::from_record(position, rotation, slot0, dt));
+        }
+    }
+
+    /// `Sound.LockListenerPosition(bLock)` (`FUN_005E1430`): the byte UpdateListeners tests.
+    pub fn lock_listener_position(&mut self, lock: bool) {
+        self.listener_locked = lock;
     }
 
     // ---- Sound.* : playback ----------------------------------------------------------------------
@@ -2583,5 +2611,32 @@ mod playback_tests {
         assert_eq!(eng.object_emitter(0), None);
         eng.tick(0.05);
         assert!(!eng.cue_instances(c)[0].positional);
+    }
+
+    /// The camera sets listener 0 each frame; a locked listener keeps its last pose with zero velocity,
+    /// and a frame with no camera keeps the record (`FUN_00608AA0`).
+    #[test]
+    fn the_listener_follows_the_camera_unless_locked() {
+        let mut eng = AudioEngine::default();
+        let at = |x: f32| {
+            let mut m = [0.0f32; 16];
+            (m[0], m[5], m[10], m[15]) = (1.0, 1.0, 1.0, 1.0);
+            (m[12], m[13], m[14]) = (x, 2.0, 3.0);
+            m
+        };
+        eng.update_listener(Some(&at(10.0)), 0.5);
+        assert_eq!(eng.listeners.mix_listener().position, Vec3::new(10.0, 2.0, 3.0));
+        assert_eq!(eng.listeners.mix_listener().velocity, Vec3::new(20.0, 4.0, 6.0), "from the origin over 0.5 s");
+        eng.update_listener(Some(&at(11.0)), 0.5);
+        assert_eq!(eng.listeners.mix_listener().velocity, Vec3::new(2.0, 0.0, 0.0));
+        eng.lock_listener_position(true);
+        eng.update_listener(Some(&at(50.0)), 0.5);
+        assert_eq!(eng.listeners.mix_listener().position, Vec3::new(11.0, 2.0, 3.0));
+        assert_eq!(eng.listeners.mix_listener().velocity, Vec3::ZERO);
+        eng.lock_listener_position(false);
+        eng.update_listener(None, 0.5);
+        assert_eq!(eng.listeners.mix_listener().position, Vec3::new(11.0, 2.0, 3.0));
+        eng.update_listener(Some(&at(12.0)), 0.5);
+        assert_eq!(eng.listeners.mix_listener().position, Vec3::new(12.0, 2.0, 3.0));
     }
 }
