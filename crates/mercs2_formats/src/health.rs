@@ -4,7 +4,10 @@
 //! template's (`Transform.Parent`): the component lookup `FUN_005857E0` falls back to it (the notes
 //! repo's
 //! [`havok_contact/n10/buoyancy_action_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md)
-//! §3.5). The TINY slot rule `FUN_0050FBA0` reads `+0` (`0x50FC74`): a slot whose object has no
+//! §3.5, read for the `Buoyancy` container with its flag bit 3 clear). That the `Health` container
+//! (descriptor `0x017BBF58`, looked up at `0x50FC64`–`0x50FC83`) takes the same path, and that an own
+//! row wins over the template's when both exist, is INFERRED: no read of that container's flags and
+//! no captured object carrying both rows has been checked. The TINY slot rule `FUN_0050FBA0` reads `+0` (`0x50FC74`): a slot whose object has no
 //! RuntimeHealth and a `TestFloat` of 0.0 is ruined.
 
 use std::collections::{BTreeMap, HashMap};
