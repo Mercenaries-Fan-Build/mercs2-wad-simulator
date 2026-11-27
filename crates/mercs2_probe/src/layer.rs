@@ -303,6 +303,7 @@ pub fn layer_clips(wadpath: &str, capture: &Path) -> Result<(), String> {
     let hashes: BTreeSet<u32> = mercs2_engine::wad::aset_entries(&w).iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash).collect();
     // model -> (placed count, record set -> count)
     let mut models: BTreeMap<u32, (usize, BTreeMap<String, usize>)> = BTreeMap::new();
+    let mut archetypes: BTreeMap<u32, BTreeMap<String, usize>> = BTreeMap::new();
     for &h in &hashes {
         let block = mercs2_engine::worldutil::layer_container(&mut w, h)?.ok_or_else(|| format!("0x{h:08X}: no container"))?;
         let mut catalog = PlacedCatalog::default();
@@ -326,6 +327,7 @@ pub fn layer_clips(wadpath: &str, capture: &Path) -> Result<(), String> {
             let e = models.entry(model).or_default();
             e.0 += 1;
             *e.1.entry(set).or_insert(0) += 1;
+            *archetypes.entry(model).or_default().entry(format!("{:?}", o.archetype)).or_insert(0) += 1;
         }
     }
     let mut rigged = 0;
@@ -338,7 +340,8 @@ pub fn layer_clips(wadpath: &str, capture: &Path) -> Result<(), String> {
         }
         rigged += 1;
         let rig_match: Vec<String> = clips.iter().map(|c| format!("0x{:08X}", c.name_hash)).collect();
-        println!("model 0x{model:08X} placed {placed} rig {} bones", stats.rig.len());
+        let kinds: Vec<String> = archetypes.get(&model).into_iter().flatten().map(|(k, n)| format!("{k} x{n}")).collect();
+        println!("model 0x{model:08X} placed {placed} rig {} bones, archetype {}", stats.rig.len(), kinds.join(", "));
         println!("    rig_match: {}", if rig_match.is_empty() { "none".to_string() } else { rig_match.join(" ") });
         for (set, n) in sets {
             println!("    records ({n}): {set}");
