@@ -50,6 +50,7 @@ pub use components::{AnimState, Destructible, Health, ModelRef, NodeMatrices, Sk
 /// `mercs2_player`, so `mercs2_ai`/`mercs2_anim`/`mercs2_combat` can act on people without an edge to
 /// the player crate.
 pub use components::{Human, HumanState, PlayerControlled, ANY_STATE, MAX_PLAYERS};
+pub use components::{RtHuman, RT_HUMAN_FLAGS_3E_LIVE};
 
 /// The `GuidMap` (see `guidmap.rs`): the entity-key world a script guid (the entity's u32 key)
 /// addresses — the `Name` index `Pg.GetGuidByName` reads, the SceneObject rows with their activation
