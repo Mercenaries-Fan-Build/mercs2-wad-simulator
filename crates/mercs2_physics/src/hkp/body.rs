@@ -123,7 +123,7 @@ pub fn has_alternate_type(t: u8, bit: u32) -> bool {
 pub use mercs2_core::d3dx::matrix_multiply as d3dx_matrix_multiply;
 pub use mercs2_core::d3dx::vec3_transform_coord as d3dx_vec3_transform_coord;
 pub use mercs2_core::d3dx::vec3_transform_normal as d3dx_vec3_transform_normal;
-pub use mercs2_core::d3dx::RCPPS_ONE;
+pub use mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU;
 
 /// `D3DXQuaternionNormalize` (import `0x96BC7C`), in [`mercs2_core::d3dx`].
 pub use mercs2_core::d3dx::quaternion_normalize as d3dx_quaternion_normalize;
