@@ -206,6 +206,56 @@ pub struct CarCameraVehicle {
     /// The vehicle's steering as its drive holds it (a car's `+0x28`), which holds the camera's
     /// reverse timer at 0 while its square is above 0.1 (`FUN_00716580`).
     pub steer: f32,
+    /// What the vehicle-pitch filter's call condition reads of the vehicle's physics actor.
+    pub actor: PitchSource,
+}
+
+/// The vehicle's physics actor as the car camera reads it for its vehicle-pitch filter: the type its
+/// vt+0xE0 returns and, for a car, its drive's wheel count (`[actor+0x158]+0x208`).
+///
+/// `FUN_00716E30` hands the actor of `0x432740(cam+0x20)` to the look update `0x717130` only when its
+/// type is 2, else none (`0x716E45`–`0x716E69`); with none the filter `FUN_007179C0` is not called
+/// (`0x71731D`), and the filter skips itself when the actor's drive has 2 wheels (`0x7179D0`–`0x7179E2`).
+/// Executed on the captures: the new-game boat's actor (`0x1F0AD280`) has type 10, so the filter is not
+/// called; the mid-mission car's (`0x1CECB1E0`) type 2 and its drive 4 wheels, so it runs
+/// (`camera_collision/gates/gate_pitch_filter.py` of the notes repo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PitchSource {
+    /// The physics actor's type (vt+0xE0).
+    pub actor_type: u32,
+    /// The drive's wheel count (`+0x208` of the object at actor `+0x158`), when there is a drive.
+    pub wheels: Option<u32>,
+}
+
+/// The physics actor type of a `_CarPhysicsV2` vehicle (`PgPhysicsActorCar`, vtable `0xBA94A0`).
+pub const ACTOR_TYPE_CAR: u32 = 2;
+/// The physics actor type of a `_BoatPhysics` vehicle (vtable `0xBA9200`).
+pub const ACTOR_TYPE_BOAT: u32 = 10;
+
+impl PitchSource {
+    /// The actor a vehicle of `class` has, its class being the template's physics component
+    /// (`_CarPhysicsV2` → [`VehicleClass::Car`], `_BoatPhysics` → [`VehicleClass::Boat`], the
+    /// engine's `unit_archetype`), with `wheels` its car drive's wheel set. A 2-wheeled car (a
+    /// [`VehicleClass::Bike`]) is a `_CarPhysicsV2` actor too (`numWheels == 2`, the notes repo's
+    /// [vehicle code map](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_code_map.md)
+    /// §3, row C). The actor types of the other classes are not read: an error names the class.
+    pub fn of(class: VehicleClass, wheels: Option<usize>) -> Result<Self, String> {
+        match class {
+            VehicleClass::Car | VehicleClass::Bike => {
+                let wheels = wheels.ok_or_else(|| format!("a {class:?} vehicle without a wheel set"))?;
+                let wheels = u32::try_from(wheels).map_err(|e| format!("{wheels} wheels: {e}"))?;
+                Ok(PitchSource { actor_type: ACTOR_TYPE_CAR, wheels: Some(wheels) })
+            }
+            VehicleClass::Boat => Ok(PitchSource { actor_type: ACTOR_TYPE_BOAT, wheels: None }),
+            other => Err(format!("the physics actor type of a {other:?} vehicle is not read")),
+        }
+    }
+
+    /// Whether the car camera runs its vehicle-pitch filter: only for a type-2 actor whose drive has
+    /// not 2 wheels.
+    pub fn filters_pitch(&self) -> bool {
+        self.actor_type == ACTOR_TYPE_CAR && self.wheels != Some(2)
+    }
 }
 
 /// The car camera (vtable `0xBD2060`, mode 8; boats ride it too): its message handler `0x717B00`
@@ -370,7 +420,8 @@ impl CarCamera {
     ///    last yaw, so a free look fades back onto the spring over the last 0.5 s; looking back past
     ///    0.25 s, the heading + π.
     /// 7. The pitch: `clamp(P + dpitch, −1.2, 0.25)`, or while it eases back `w·P + (1 − w)·DefaultPitch`;
-    ///    the vehicle's pitch filtered by 0.05 a frame is added, the sum clamped to ±(π/2 − 1e−4).
+    ///    the vehicle's pitch filtered by 0.05 a frame is added (for a car: [`PitchSource::filters_pitch`];
+    ///    a boat's stays where the camera was built), the sum clamped to ±(π/2 − 1e−4).
     /// 8. The target is the vehicle's origin plus `FocusOffset` turned by its heading (y as its
     ///    absolute value), its height rising at once and falling through `FUN_00714D90` (0.8); the
     ///    distance and the field of view go from `StickLength` and `DefaultFov` at rest to
@@ -489,8 +540,10 @@ impl CarCamera {
         } else {
             self.pitch = (self.pitch + dpitch).clamp(PITCH_MIN, PITCH_MAX);
         }
-        let nose = fwd.y.clamp(-1.0, 1.0).asin();
-        self.vehicle_pitch += VEHICLE_PITCH_SHARE * (nose - self.vehicle_pitch);
+        if vehicle.actor.filters_pitch() {
+            let nose = fwd.y.clamp(-1.0, 1.0).asin();
+            self.vehicle_pitch += VEHICLE_PITCH_SHARE * (nose - self.vehicle_pitch);
+        }
         let limit = std::f32::consts::FRAC_PI_2 - 1e-4;
         let look_pitch = if looking_back { p.default_pitch } else { self.pitch };
         let pitch = (self.vehicle_pitch + look_pitch).clamp(-limit, limit);
@@ -549,8 +602,45 @@ mod tests {
         }
     }
 
+    /// The new-game boat's actor and the mid-mission car's, as `gate_pitch_filter.py` executed them:
+    /// type 10, and type 2 with a 4-wheeled drive.
+    const BOAT: PitchSource = PitchSource { actor_type: ACTOR_TYPE_BOAT, wheels: None };
+    const CAR: PitchSource = PitchSource { actor_type: ACTOR_TYPE_CAR, wheels: Some(4) };
+
+    /// The classes give those actors; a 2-wheeled car's drive skips the filter.
+    #[test]
+    fn the_pitch_filter_runs_for_the_captured_car_and_not_the_boat() {
+        assert_eq!(PitchSource::of(VehicleClass::Boat, None), Ok(BOAT));
+        assert_eq!(PitchSource::of(VehicleClass::Car, Some(4)), Ok(CAR));
+        assert!(!BOAT.filters_pitch());
+        assert!(CAR.filters_pitch());
+        assert!(!PitchSource::of(VehicleClass::Bike, Some(2)).unwrap().filters_pitch());
+        assert!(PitchSource::of(VehicleClass::Car, None).is_err());
+        assert!(PitchSource::of(VehicleClass::Tank, Some(4)).is_err());
+    }
+
+    /// Nose-up for two seconds: the car camera's pitch follows the vehicle's through the filter, the
+    /// boat camera's does not move.
+    #[test]
+    fn a_pitched_boat_leaves_the_view_pitch_and_a_pitched_car_moves_it() {
+        let nose_up = Quat::from_rotation_x(-0.3);
+        let run = |actor: PitchSource| {
+            let mut cam = CarCamera::new(cigarette(), HERO);
+            let vehicle = CarCameraVehicle { rotation: nose_up, actor, ..moving(0.0) };
+            let mut view = cam.update(&vehicle, STEP);
+            for _ in 0..120 {
+                view = cam.update(&vehicle, STEP);
+            }
+            view.pitch
+        };
+        let boat = run(BOAT);
+        let car = run(CAR);
+        assert!((boat - -0.25).abs() < 1e-6, "the boat's view stays at the rest pitch: {boat}");
+        assert!(car > -0.25 + 0.2, "the car's view follows its nose up: {car}");
+    }
+
     fn moving(speed: f32) -> CarCameraVehicle {
-        CarCameraVehicle { position: Vec3::ZERO, rotation: Quat::IDENTITY, velocity: Vec3::Z * speed, steer: 0.0 }
+        CarCameraVehicle { position: Vec3::ZERO, rotation: Quat::IDENTITY, velocity: Vec3::Z * speed, steer: 0.0, actor: BOAT }
     }
 
     fn look_right(cam: &mut CarCamera, value: f32) {
@@ -926,7 +1016,7 @@ mod tests {
         let rotation = Quat::from_rotation_y(0.7);
         let fwd = rotation * Vec3::Z;
         assert_eq!(fwd.y, 0.0, "{name}: the vehicle must be level");
-        let vehicle = CarCameraVehicle { position: Vec3::ZERO, rotation, velocity: fwd * speed, steer: 0.0 };
+        let vehicle = CarCameraVehicle { position: Vec3::ZERO, rotation, velocity: fwd * speed, steer: 0.0, actor: BOAT };
         let preset = cigarette();
         let mut cam = CarCamera::new(preset, HERO);
         let mut reference = Reference::new(&preset, Reference::heading(fwd.x, fwd.z));
