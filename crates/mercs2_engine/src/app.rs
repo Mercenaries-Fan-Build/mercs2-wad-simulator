@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
-use mercs2_core::frame::{LayerStack, LayerTransition, LAYER_GAME};
+use mercs2_core::frame::{LayerStack, LAYER_GAME};
 use mercs2_core::glam::Mat4;
 use mercs2_core::glam::Vec3;
 use mercs2_core::{Time, World};
@@ -50,6 +50,18 @@ pub enum MenuOutcome {
     Exit,
 }
 
+/// What a [`Game::settle`] call left of this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// More to do; the engine draws the loading screen.
+    Loading,
+    /// More to do, and the game drew and presented this frame itself (a movie its scripts play
+    /// during the load).
+    Drawn,
+    /// The world is up: play starts this frame.
+    Done,
+}
+
 /// Static configuration the engine reads ONCE, before it opens the window. Replaces the positional
 /// argument sprawl of `run_scene_world_loading` and the inline fog/sun/plate setup: the game declares
 /// *what* world it wants; the engine performs the *how* of standing it up.
@@ -76,6 +88,12 @@ pub struct GameConfig {
     /// The action→key/pad binding table (data-driven from `Mercs2.ini`). `Bindings::default()` is fine
     /// for boots that read raw keys (the dev free-fly cam).
     pub bindings: Bindings,
+    /// A diagnostic: every frame is drawn into an offscreen target the size of `Mercs2.ini`'s
+    /// `[Render] ScrW`×`ScrH` (retail's back buffer, defaults 1024×768 as `FUN_00753280` reads them),
+    /// through the same passes and shaders; the window stays hidden, the cursor is never grabbed, the
+    /// app takes no Dock icon and no focus, and each frame waits for the GPU so its work time can be
+    /// measured ([`Game::finished`] ends the run).
+    pub offscreen: bool,
 }
 
 /// The camera a `Game::update` produces for this frame. `pos` is exposed so a game that owns streaming
@@ -83,8 +101,17 @@ pub struct GameConfig {
 pub struct Camera {
     pub view: Mat4,
     pub pos: Vec3,
-    pub near: f32,
-    pub far: f32,
+    pub projection: CameraProjection,
+}
+
+/// How a [`Camera`]'s view is projected.
+pub enum CameraProjection {
+    /// The game's camera: the per-view record `FUN_00858F30` builds the projection from
+    /// ([`crate::projection`]).
+    Record(crate::projection::ViewRecord),
+    /// A tool's camera with no record: near, far, and `Some(degrees)` of horizontal field of view or
+    /// `None` for the scene's fixed one.
+    Perspective { near: f32, far: f32, horizontal_fov: Option<f32> },
 }
 
 /// Everything a hook may touch this frame, lent by the engine per phase.
@@ -119,9 +146,9 @@ pub struct Ctx<'a> {
     pub dt: f32,
 }
 
-/// A game is content + per-frame policy over the engine's generic loop. The engine calls, in order per
-/// rendered frame once the world is up: `setup` (once, on load completion), then each frame `update` →
-/// `fixed_update` × N → `render_prep` → `ui` → render.
+/// A game is content + per-frame policy over the engine's generic loop. The engine calls `setup` once
+/// on load completion, `settle` each loading frame after it until it answers true, then each frame
+/// `update` → `fixed_update` × N → `render_prep` → `ui` → render.
 pub trait Game {
     /// The game-specific result of the background load (e.g. `StreamingWorldData` or `WorldData`). Owned
     /// by the game; the engine only ferries it from the loader thread to `setup`.
@@ -154,6 +181,14 @@ pub trait Game {
     /// `StreamingWorld`). Generalizes `run_game_world`'s one-shot `populate` closure.
     fn setup(&mut self, ctx: &mut Ctx, data: Self::LoadData);
 
+    /// Called once a frame after `setup`, on the loading layer, until it answers [`Settle::Done`]: the
+    /// part of standing the world up that the game spreads over frames (its scripts' boot, the first
+    /// streaming around the player). A call returns within a frame's time. The default has nothing to
+    /// spread.
+    fn settle(&mut self, _ctx: &mut Ctx) -> Settle {
+        Settle::Done
+    }
+
     /// Variable-rate, once per rendered frame, BEFORE the fixed steps: drain input onto the camera rig +
     /// player look, run locomotion / streaming step, and return the view.
     fn update(&mut self, ctx: &mut Ctx) -> Camera;
@@ -167,10 +202,69 @@ pub trait Game {
     /// The 2D pass over the engine `ui` overlay (shell menu + HUD). Default no-op.
     fn ui(&mut self, _ctx: &mut Ctx) {}
 
+    /// Whether this frame shows the loading screen in place of the world (a game raises it while it
+    /// moves the player somewhere that has to stream in). The frame's hooks have run either way.
+    fn loading_screen(&self) -> bool {
+        false
+    }
+
+    /// Draw and present a loading frame, if the game has a loading screen of its own; false leaves
+    /// the frame to the engine's plate, bar and spinner. Called for every loading frame the game did
+    /// not draw otherwise: while the loader thread runs, after a [`Settle::Loading`], and in play
+    /// while [`Self::loading_screen`] says so.
+    fn draw_loading(&mut self, _ctx: &mut Ctx) -> bool {
+        false
+    }
+
     /// Binds the game read again since the last frame (the options' remap page saved new ones), for
     /// the engine's [`Input`] from now on.
     fn take_bindings(&mut self) -> Option<Bindings> {
         None
+    }
+
+    /// Whether the run is over: checked before every frame, the engine leaves the loop when it
+    /// answers true. The default runs until the window closes.
+    fn finished(&self) -> bool {
+        false
+    }
+}
+
+/// What an offscreen run ([`GameConfig::offscreen`]) measures of its play frames, printed every
+/// [`Self::FRAMES`] frames: the work of a frame (hooks, draw and the GPU's completion), the draws and
+/// the triangles the scene submitted.
+struct FrameWork {
+    frames: u32,
+    work: f32,
+    worst: f32,
+    draws: u64,
+    triangles: u64,
+}
+
+impl FrameWork {
+    const FRAMES: u32 = 60;
+
+    fn new() -> FrameWork {
+        FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0 }
+    }
+
+    fn frame(&mut self, work: f32, stats: crate::scene::FrameStats) {
+        self.frames += 1;
+        self.work += work;
+        self.worst = self.worst.max(work);
+        self.draws += u64::from(stats.draws);
+        self.triangles += stats.triangles;
+        if self.frames == Self::FRAMES {
+            let n = self.frames as f32;
+            println!(
+                "[offscreen] {} play frames: work {:.2} ms mean, {:.2} ms worst; {:.0} draws and {:.0} triangles a frame",
+                self.frames,
+                self.work * 1000.0 / n,
+                self.worst * 1000.0,
+                self.draws as f32 / n,
+                self.triangles as f32 / n
+            );
+            *self = FrameWork::new();
+        }
     }
 }
 
@@ -209,6 +303,103 @@ impl FpsMeter {
         let width = crate::ui::UiPass::text_width(&self.text, scale);
         scene.ui_rect(0.0, 0.0, width + 2.0 * pad, 8.0 * scale + 2.0 * pad, [0.0, 0.0, 0.0, 0.6]);
         scene.ui_text(pad, pad, scale, [1.0, 1.0, 1.0, 1.0], &self.text);
+    }
+}
+
+/// Which window source the look's mouse motion is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseSource {
+    /// Fewer than [`MouseMotion::SANE_EVENTS`] raw deltas so far: the cursor's motion is used.
+    Undecided,
+    /// Raw device deltas (`DeviceEvent::MouseMotion`), as retail reads the DirectInput mouse's
+    /// relative counts (`0x82BD30`) and never the cursor.
+    Raw,
+    /// A raw event carried an absolute coordinate (a host that streams them through raw input):
+    /// the cursor's motion from the window centre, the cursor recentred after each event.
+    Cursor,
+}
+
+/// The mouse motion between game frames, from the raw deltas and the cursor's offsets from the
+/// window centre, resolved to one look delta a frame by [`Self::take`].
+#[derive(Debug)]
+struct MouseMotion {
+    source: MouseSource,
+    sane_events: u32,
+    cursor: (f32, f32),
+    raw: (f32, f32),
+    /// Whether the cursor was last put at the window centre. From a grab until the first cursor
+    /// event after it the cursor is wherever it was when grabbed, and that event's offset from the
+    /// centre is not motion.
+    centred: bool,
+    /// The grab is `CursorGrabMode::Locked`: the OS holds the cursor still and reports raw deltas
+    /// only, so the cursor is no source and is never recentred. On macOS winit's
+    /// `set_cursor_position` ends with `associate_mouse_and_mouse_cursor_position(true)`
+    /// (winit 0.30.13 `platform_impl/macos/window_delegate.rs`), which releases that lock.
+    locked: bool,
+}
+
+impl MouseMotion {
+    /// Raw deltas this many nonzero, sane events in become the source.
+    const SANE_EVENTS: u32 = 10;
+    /// A raw delta past this on either axis is an absolute coordinate.
+    const ABSOLUTE: f32 = 2000.0;
+
+    fn new() -> Self {
+        MouseMotion { source: MouseSource::Undecided, sane_events: 0, cursor: (0.0, 0.0), raw: (0.0, 0.0), centred: false, locked: false }
+    }
+
+    /// The cursor was grabbed where it stood: its next offset from the centre is not motion.
+    /// `locked` is [`grab_cursor`]'s answer; a locked cursor makes the raw deltas the source.
+    fn grabbed(&mut self, locked: bool) {
+        self.centred = false;
+        self.locked = locked;
+        if locked {
+            self.source = MouseSource::Raw;
+        }
+    }
+
+    /// The cursor moved to `position` in a window centred at `centre`. Returns whether the caller
+    /// puts it back at the centre: never while the grab is locked.
+    fn cursor_moved(&mut self, position: (f64, f64), centre: (f64, f64)) -> bool {
+        if self.locked {
+            return false;
+        }
+        if self.centred && self.source != MouseSource::Raw {
+            self.cursor.0 += (position.0 - centre.0) as f32;
+            self.cursor.1 += (position.1 - centre.1) as f32;
+        }
+        self.centred = true;
+        true
+    }
+
+    /// A raw delta. Returns true when it is the absolute coordinate that turns the cursor into the
+    /// source; a locked cursor reports deltas only.
+    fn raw_motion(&mut self, delta: (f64, f64)) -> bool {
+        let (dx, dy) = (delta.0 as f32, delta.1 as f32);
+        if self.source == MouseSource::Cursor {
+            return false;
+        }
+        if !self.locked && (dx.abs() > Self::ABSOLUTE || dy.abs() > Self::ABSOLUTE) {
+            self.source = MouseSource::Cursor;
+            return true;
+        }
+        self.raw.0 += dx;
+        self.raw.1 += dy;
+        if self.source == MouseSource::Undecided && (dx != 0.0 || dy != 0.0) {
+            self.sane_events += 1;
+            if self.sane_events >= Self::SANE_EVENTS {
+                self.source = MouseSource::Raw;
+            }
+        }
+        false
+    }
+
+    /// The motion since the last call, from the source in use; both accumulations restart.
+    fn take(&mut self) -> (f32, f32) {
+        let delta = if self.source == MouseSource::Raw { self.raw } else { self.cursor };
+        self.cursor = (0.0, 0.0);
+        self.raw = (0.0, 0.0);
+        delta
     }
 }
 
@@ -273,42 +464,72 @@ where
 /// game's hooks. This is the one home for the window/cursor/mouse/`LayerStack`/`Time`/render machinery
 /// that `run_game_world` and `run_scene_world_loading` each used to duplicate.
 pub async fn run<G: Game + 'static>(game: G) {
-    let event_loop = EventLoop::new().expect("event loop");
-    let mut app = LoopApp::new(move |event_loop: &ActiveEventLoop| open(game, event_loop));
+    let cfg = game.config();
+    let event_loop = event_loop(cfg.offscreen);
+    let mut app = LoopApp::new(move |event_loop: &ActiveEventLoop| open(game, cfg, event_loop));
     event_loop.run_app(&mut app).expect("event loop run");
+}
+
+/// The event loop. An offscreen run's app is an accessory on macOS (no Dock icon, no menu bar) and
+/// does not take the focus from the app the user is in.
+fn event_loop(offscreen: bool) -> EventLoop<()> {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "macos")]
+    if offscreen {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = offscreen;
+    builder.build().expect("event loop")
 }
 
 /// [`run`]'s start, on the running loop: opens the window, stands the scene and the loader up, and
 /// returns the frame handler.
-fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &ActiveEventLoop) {
-    fn grab_cursor(window: &Window) {
-        if let Err(e) = window
-            .set_cursor_grab(CursorGrabMode::Confined)
-            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked))
-        {
-            eprintln!("[app] cursor grab unavailable ({e}); arrow keys still steer");
-        }
+fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &ActiveEventLoop) {
+    /// Grabs and hides the cursor. Returns whether the grab is `CursorGrabMode::Locked`
+    /// ([`MouseMotion::grabbed`]).
+    fn grab_cursor(window: &Window) -> bool {
+        let locked = match window.set_cursor_grab(CursorGrabMode::Confined) {
+            Ok(()) => false,
+            Err(_) => match window.set_cursor_grab(CursorGrabMode::Locked) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("[app] cursor grab unavailable ({e}); arrow keys still steer");
+                    false
+                }
+            },
+        };
         window.set_cursor_visible(false);
+        println!("[app] cursor grab: {}", if locked { "locked (raw deltas, no recentre)" } else { "confined (recentred)" });
+        locked
     }
 
-    let cfg = game.config();
     let starts_at_menu = game.starts_at_menu();
+    let offscreen = cfg.offscreen;
 
     let window = Arc::new(
         event_loop
             .create_window(
                 Window::default_attributes()
                     .with_title(cfg.title.clone())
-                    .with_inner_size(winit::dpi::LogicalSize::new(cfg.size.0, cfg.size.1)),
+                    .with_inner_size(winit::dpi::LogicalSize::new(cfg.size.0, cfg.size.1))
+                    .with_visible(!offscreen),
             )
             .expect("window"),
     );
     // A menu boot keeps the cursor free/visible until a save is picked; grab happens on `StartLoad`.
-    if cfg.grab_cursor && !starts_at_menu {
-        grab_cursor(&window);
-    }
+    let locked_at_open = cfg.grab_cursor && !starts_at_menu && !offscreen && grab_cursor(&window);
 
     let mut scene = pollster::block_on(Scene::new(window.clone()));
+    if offscreen {
+        let size = crate::ini::back_buffer(&cfg.vz_wad).unwrap_or_else(|e| {
+            eprintln!("[app] {e}");
+            std::process::exit(1);
+        });
+        scene.draw_offscreen(size);
+        println!("[app] offscreen: {}x{}, window hidden, input not grabbed", size[0], size[1]);
+    }
     scene.set_fog(cfg.fog.0, cfg.fog.1, cfg.fog.2);
     if let Some((az, el)) = cfg.sun {
         scene.set_sun(az, el);
@@ -336,7 +557,8 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
     let scope = crate::scene::WorldScope::new();
 
     let mut bindings = cfg.bindings;
-    let grab_on_load = cfg.grab_cursor;
+    let grab_on_load = cfg.grab_cursor && !offscreen;
+    let mut work = FrameWork::new();
     let mut gamepad = Gamepad::new();
     let mut held: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
     let mut prev_held: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
@@ -344,7 +566,8 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
 
     let mut time = Time::new(60.0);
     let mut layers = LayerStack::at(if starts_at_menu { LAYER_MENU } else { LAYER_LOADING });
-    let mut pending: Option<G::LoadData> = None;
+    // Whether `setup` has run and `settle` has not yet answered true.
+    let mut settling = false;
 
     let mut load_start = std::time::Instant::now();
     let mut bar_shown = 0.0f32;
@@ -357,12 +580,9 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
         std::process::exit(1);
     });
     let frame_period = std::time::Duration::from_secs_f64(1.0 / refresh_rate as f64);
-    // Dual-source mouse accumulators: CursorMoved (absolute, recentred) vs DeviceEvent raw delta. A
-    // Shadow-PC-style absolute raw stream is detected and ignored in favour of the recentre path.
-    let mut mouse_acc: (f32, f32) = (0.0, 0.0);
-    let mut mouse_raw_acc: (f32, f32) = (0.0, 0.0);
-    let mut mouse_src: u8 = 0;
-    let mut mouse_sane_events: u32 = 0;
+    // The look's mouse motion from both window sources (`MouseMotion`).
+    let mut mouse = MouseMotion::new();
+    mouse.grabbed(locked_at_open);
     // Where the free cursor is on the menu layer, in window pixels.
     let mut cursor = [0.0f32; 2];
     // The wheel's turns since the last frame: (up, down).
@@ -410,11 +630,15 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
                         return;
                     }
                     let (cx, cy) = (scene.size.width as f64 / 2.0, scene.size.height as f64 / 2.0);
-                    mouse_acc.0 += (position.x - cx) as f32;
-                    mouse_acc.1 += (position.y - cy) as f32;
-                    let _ = scene.window.set_cursor_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                    if mouse.cursor_moved((position.x, position.y), (cx, cy)) {
+                        let _ = scene.window.set_cursor_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                    }
                 }
                 WindowEvent::RedrawRequested => {
+                    if game.finished() {
+                        elwt.exit();
+                        return;
+                    }
                     let now = std::time::Instant::now();
                     let interval = (now - last).as_secs_f32();
                     let real_dt = interval.min(0.1);
@@ -450,7 +674,7 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
                             MenuOutcome::StartLoad => {
                                 rx = Some(game.spawn_loader(progress.clone()));
                                 if grab_on_load {
-                                    grab_cursor(&window);
+                                    mouse.grabbed(grab_cursor(&window));
                                 }
                                 load_start = std::time::Instant::now();
                                 // Actually LEAVE the menu layer this frame — `set_target` alone only moves
@@ -467,40 +691,67 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
                         }
                     }
 
-                    // LOADING layer: poll the background loader; on completion raise the target.
+                    // LOADING layer: poll the background loader and realize the world exactly once on its
+                    // completion, then let the game settle it over as many frames as it asks for; the
+                    // target rises when it has.
                     if layers.active() == LAYER_LOADING {
-                        if let Some(rx) = rx.as_ref() {
-                            match rx.try_recv() {
-                                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let loaded = if settling {
+                            None
+                        } else {
+                            match rx.as_ref().map(|rx| rx.try_recv()) {
+                                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => None,
+                                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                                     eprintln!("[app] loader thread died");
                                     elwt.exit();
                                     return;
                                 }
-                                Ok(Err(e)) => {
+                                Some(Ok(Err(e))) => {
                                     eprintln!("[app] load failed: {e}");
                                     elwt.exit();
                                     return;
                                 }
-                                Ok(Ok(data)) => {
-                                    pending = Some(data);
+                                Some(Ok(Ok(data))) => Some(data),
+                            }
+                        };
+                        if loaded.is_some() || settling {
+                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                            let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
+                            if let Some(data) = loaded {
+                                // The loader has answered; its channel is not polled again.
+                                rx = None;
+                                game.setup(&mut ctx, data);
+                            }
+                            match game.settle(&mut ctx) {
+                                Settle::Loading => settling = true,
+                                Settle::Drawn => {
+                                    settling = true;
+                                    return;
+                                }
+                                Settle::Done => {
+                                    settling = false;
                                     layers.set_target(LAYER_GAME);
                                 }
                             }
                         }
                     }
-                    // Climb the layer stack; realize the world exactly once on entering the GAME layer.
                     while !layers.settled() {
-                        if let Some(LayerTransition::Ascending(LAYER_GAME)) = layers.advance() {
-                            let Some(data) = pending.take() else { continue };
-                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
-                            let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
-                            game.setup(&mut ctx, data);
-                        }
+                        let _ = layers.advance();
                     }
 
-                    // While still loading, render the plate/spinner and stop here.
+                    // While still loading, draw the game's loading screen or render the plate/spinner,
+                    // and stop here.
                     if layers.active() != LAYER_GAME {
+                        // Mouse motion before the game layer is not look input: it is dropped here,
+                        // not carried into the first game frame.
+                        mouse.take();
+                        let own = {
+                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                            let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
+                            game.draw_loading(&mut ctx)
+                        };
+                        if own {
+                            return;
+                        }
                         let t = load_start.elapsed().as_secs_f32();
                         let dt = (t - bar_last_t).max(0.0);
                         bar_last_t = t;
@@ -516,10 +767,8 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
 
                     // GAME layer: fixed-step spine + the game hooks.
                     let steps = time.advance_frame(real_dt);
-                    // Resolve this frame's mouse delta from the selected source, then clear both.
-                    let mouse_delta = if mouse_src == 1 { mouse_raw_acc } else { mouse_acc };
-                    mouse_acc = (0.0, 0.0);
-                    mouse_raw_acc = (0.0, 0.0);
+                    // This frame's mouse delta, taken once whatever the number of fixed steps.
+                    let mouse_delta = mouse.take();
 
                     let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
                     let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta, time: &time, window: &window, dt: real_dt };
@@ -530,32 +779,39 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
                     game.render_prep(&mut ctx);
                     game.ui(&mut ctx);
 
-                    scene.set_view(cam.view, cam.near, cam.far);
-                    match scene.render(scope, &world.borrow()) {
+                    if game.loading_screen() && game.draw_loading(&mut ctx) {
+                        return;
+                    }
+                    match cam.projection {
+                        CameraProjection::Record(record) => scene.set_view_record(cam.view, record),
+                        CameraProjection::Perspective { near, far, horizontal_fov } => {
+                            scene.set_view(cam.view, near, far);
+                            if let Some(fov) = horizontal_fov {
+                                scene.set_view_horizontal_fov(fov);
+                            }
+                        }
+                    }
+                    let drawn = if game.loading_screen() {
+                        scene.render_loading(load_start.elapsed().as_secs_f32(), 1.0)
+                    } else {
+                        scene.render(scope, &world.borrow())
+                    };
+                    match drawn {
                         Ok(()) => {}
                         Err(SurfaceError::Lost | SurfaceError::Outdated) => scene.resize(scene.size),
                         Err(SurfaceError::Occluded) => {}
                         Err(e) => eprintln!("surface error: {e:?}"),
                     }
+                    if offscreen && !game.loading_screen() {
+                        scene.wait_idle().unwrap_or_else(|e| panic!("[app] offscreen: {e}"));
+                        work.frame(now.elapsed().as_secs_f32(), scene.frame_stats());
+                    }
                 }
                 _ => {}
             },
             Event::DeviceEvent { event: DeviceEvent::MouseMotion { delta }, .. } => {
-                let (dx, dy) = (delta.0 as f32, delta.1 as f32);
-                if mouse_src != 2 {
-                    if dx.abs() > 2000.0 || dy.abs() > 2000.0 {
-                        mouse_src = 2;
-                        eprintln!("[app] absolute-coordinate raw input detected -> cursor-recentre mode");
-                    } else {
-                        mouse_raw_acc.0 += dx;
-                        mouse_raw_acc.1 += dy;
-                        if mouse_src == 0 && (dx != 0.0 || dy != 0.0) {
-                            mouse_sane_events += 1;
-                            if mouse_sane_events >= 10 {
-                                mouse_src = 1;
-                            }
-                        }
-                    }
+                if mouse.raw_motion(delta) {
+                    eprintln!("[app] absolute-coordinate raw input detected -> cursor-recentre mode");
                 }
             }
             Event::AboutToWait => {
@@ -569,4 +825,91 @@ fn open<G: Game + 'static>(mut game: G, event_loop: &ActiveEventLoop) -> impl Fn
             _ => {}
         };
     frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MouseMotion, MouseSource};
+
+    const CENTRE: (f64, f64) = (640.0, 360.0);
+
+    /// Raw deltas until raw is the source.
+    fn latch_raw(m: &mut MouseMotion) {
+        for _ in 0..MouseMotion::SANE_EVENTS {
+            assert!(!m.raw_motion((1.0, 0.0)));
+        }
+        assert_eq!(m.source, MouseSource::Raw);
+        m.take();
+    }
+
+    /// Where the cursor stood at the grab is not motion: before raw takes over, the first cursor
+    /// event after a grab adds nothing; once raw is the source, no cursor event reaches the delta.
+    #[test]
+    fn the_grab_offset_never_reaches_the_look() {
+        let mut m = MouseMotion::new();
+        m.grabbed(false);
+        assert!(m.cursor_moved((168.0, 310.0), CENTRE));
+        assert_eq!(m.take(), (0.0, 0.0));
+        assert!(m.cursor_moved((643.0, 359.0), CENTRE));
+        assert_eq!(m.take(), (3.0, -1.0));
+
+        let mut m = MouseMotion::new();
+        m.grabbed(false);
+        m.cursor_moved((168.0, 310.0), CENTRE);
+        latch_raw(&mut m);
+        m.grabbed(false);
+        m.cursor_moved((168.0, 310.0), CENTRE);
+        m.raw_motion((2.0, -1.0));
+        m.cursor_moved((650.0, 360.0), CENTRE);
+        assert_eq!(m.take(), (2.0, -1.0));
+    }
+
+    /// A locked cursor is never recentred and never a source: the raw deltas are the motion from
+    /// the first event, the cursor's offsets add nothing, and a large delta is still a delta.
+    #[test]
+    fn a_locked_cursor_reads_raw_deltas_and_is_never_recentred() {
+        let mut m = MouseMotion::new();
+        m.grabbed(true);
+        assert_eq!(m.source, MouseSource::Raw);
+        assert!(!m.cursor_moved((168.0, 310.0), CENTRE));
+        assert!(!m.cursor_moved((168.0, 310.0), CENTRE));
+        assert_eq!(m.take(), (0.0, 0.0));
+        assert!(!m.raw_motion((5.0, -2.0)));
+        assert!(!m.cursor_moved((168.0, 310.0), CENTRE));
+        assert_eq!(m.take(), (5.0, -2.0));
+        assert!(!m.raw_motion((2500.0, 0.0)));
+        assert_eq!(m.source, MouseSource::Raw);
+        assert_eq!(m.take(), (2500.0, 0.0));
+    }
+
+    /// Raw motion is taken once a frame: what arrives between two takes is in the second, frames
+    /// with no motion give nothing, and nothing is carried over or repeated.
+    #[test]
+    fn raw_motion_is_taken_once_per_frame() {
+        let mut m = MouseMotion::new();
+        latch_raw(&mut m);
+        m.raw_motion((3.0, 1.0));
+        assert_eq!(m.take(), (3.0, 1.0));
+        assert_eq!(m.take(), (0.0, 0.0));
+        m.raw_motion((2.0, 0.0));
+        m.raw_motion((2.0, -4.0));
+        assert_eq!(m.take(), (4.0, -4.0));
+        assert_eq!(m.take(), (0.0, 0.0));
+    }
+
+    /// A raw event carrying an absolute coordinate turns the cursor into the source for good: the
+    /// cursor's offsets from the centre are the motion, and later raw events add nothing.
+    #[test]
+    fn an_absolute_raw_stream_falls_back_to_the_cursor() {
+        let mut m = MouseMotion::new();
+        m.cursor_moved((640.0, 360.0), CENTRE);
+        assert!(m.raw_motion((10444.0, 128250.0)));
+        assert_eq!(m.source, MouseSource::Cursor);
+        m.cursor_moved((652.0, 355.0), CENTRE);
+        assert!(!m.raw_motion((10450.0, 128250.0)));
+        m.cursor_moved((637.0, 360.0), CENTRE);
+        assert_eq!(m.take(), (9.0, -5.0));
+        assert!(!m.raw_motion((1.0, 1.0)));
+        assert_eq!(m.take(), (0.0, 0.0));
+    }
 }
