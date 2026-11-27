@@ -260,7 +260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut wrote_here = 0usize;
 
             for (idx, clip) in bank.clips.iter().enumerate() {
-                if clip.streaming || clip.samples.is_empty() {
+                if clip.is_streamed() || clip.samples.is_empty() {
                     skipped_empty += 1;
                     continue;
                 }
