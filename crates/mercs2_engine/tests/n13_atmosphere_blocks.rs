@@ -153,6 +153,18 @@ fn the_blocks_equal_the_captures() {
     assert_eq!(compared, 5 * 2 * 72);
 }
 
+/// The shadow range from the near plane and the shadow base distance the world script sets, 10
+/// (`vz/xQ!L.lua:582`; `[0xDFC2F8]+0x2BC0` reads 10 in all five captures, gate_CD), equals every
+/// capture's view 1: near, end and the four lengths, bit for bit.
+#[test]
+fn the_shadow_range_equals_the_captures() {
+    let t = Table::load();
+    for cap in CAPTURES {
+        let want = shadow_range(&t, cap);
+        assert_eq!(ShadowRange::from_base(want.near, 10.0), want, "{cap}");
+    }
+}
+
 /// Gate A1: NG's live L is the blend of its buffers at t0, all 47 floats.
 #[test]
 fn the_blend_equals_the_live_look() {
