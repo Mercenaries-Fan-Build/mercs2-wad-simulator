@@ -1,0 +1,9 @@
+# pc-v10 sine table: 8192 f32 at 0xCF2900. Written by water_sine_table.py.
+# image (unpacked pc-v10) sha256 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# capture WI: 0xCF2900..0xCFA900 equal the image bytes (sha256 a7a2bd1637c7575a7326ea9118706369b2fd310be3c88571938c7d92fe59f21a)
+# capture NG: 0xCF2900..0xCFA900 equal the image bytes (sha256 a7a2bd1637c7575a7326ea9118706369b2fd310be3c88571938c7d92fe59f21a)
+# on-disk executable (sha256 ada5545526c4d09d8000f0e7600c0cbc24b7b360638fa2dde407cd7f976534d7): 0xCF2900 is raw data of section .data, file offset 0x8F2900: equal the image bytes
+sha256 a7a2bd1637c7575a7326ea9118706369b2fd310be3c88571938c7d92fe59f21a
+entry 1 3a490fda
+entry 2048 3f800000
+entry 4096 b3bbbd4d
