@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mercs2_water::waterline::{Ripple, Ripples};
+use mercs2_water::waterline::{Ripple, Ripples, X87Pc};
 use mercs2_water::{WaveTable, Waterline, Watermap};
 use sha2::{Digest, Sha256};
 
@@ -131,7 +131,7 @@ pub fn check_queries(table: &QueryTable, map: &Watermap, label: &str) {
     let waves = WaveTable::build();
     assert_eq!(waves.offset.to_bits(), table.offset, "{label}: [0xD6AF10]");
     let ripples = Ripples::default();
-    let line = Waterline { watermap: Some(map), waves: &waves, waves_on: true, time: f32::from_bits(table.time), ripples: &ripples };
+    let line = Waterline { watermap: Some(map), waves: &waves, waves_on: true, time: f32::from_bits(table.time), ripples: &ripples, pc: X87Pc::Bits24 };
 
     assert!(table.points.len() >= 1500, "{label}: {} points", table.points.len());
     let mut bad = Vec::new();
