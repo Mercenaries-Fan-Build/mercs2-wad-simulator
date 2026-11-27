@@ -68,7 +68,7 @@ pub mod streaming;
 /// not the `mercs2_physics` impl. Grounded in `physics_code_map.md` §3/§4 (raycast / getClosestPoints
 /// / hkpCharacterProxy move).
 pub mod physics_query;
-pub use physics_query::{PhysicsQuery, RayHit};
+pub use physics_query::{PhysicsQuery, RayHit, WorldRay, WorldRayHit, WorldRayQuery};
 
 /// The engine's random generator and the game's global random state `DAT_00DFCBAC` (see
 /// `random.rs`): [`Lcg`](random::Lcg), and the seed the game-wide instance starts from.
