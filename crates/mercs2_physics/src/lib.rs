@@ -21,10 +21,9 @@
 //! | [`PhysicsQuery::closest_point`] | `LthkpWorld::getClosestPoints` `FUN_008db880` + closest collector | **exact math** — point/triangle (Ericson §5.1.5), signed by face normal |
 //! | [`PhysicsQuery::move_character`]| `hkpCharacterProxy` swept capsule / `HumanPhysics::Activate` `FUN_004255c0` | **swept linear cast** — conservative-advancement collide-and-slide + ground snap (tunnel-free) |
 //!
-//! The full on-foot controller — the recovered OnGround/InAir/Jumping state machine
-//! (`hkpCharacterContext FUN_0094d2e0`) with gravity, jump, slope + step limits — lives in
-//! [`CharacterController`]; minimal prop/debris dynamics live in [`RigidBody`] +
-//! [`StaticCollision::step_rigid_body`].
+//! The character proxy and the human physics actor that owns it (`HumanPhysics::Activate`
+//! `FUN_004255C0`) live in [`hkp::character`] ([`CharacterController`], [`HumanPhysicsActor`]); minimal
+//! prop/debris dynamics live in [`RigidBody`] + [`StaticCollision::step_rigid_body`].
 //!
 //! ## Fidelity note (what the physics system must replace for full Havok)
 //!
@@ -52,7 +51,7 @@
 //! |------|------|
 //! | [`StaticCollision`] (root) | the [`PhysicsQuery`] impl: [`raycast`][PhysicsQuery::raycast] / [`closest_point`][PhysicsQuery::closest_point] / [`move_character`][PhysicsQuery::move_character], plus [`linear_cast`][StaticCollision::linear_cast], [`move_swept`][StaticCollision::move_swept], [`ground_hit`][StaticCollision::ground_hit] and [`step_rigid_body`][StaticCollision::step_rigid_body] |
 //! | [`Heightmap`] / [`GroundHit`] (root) | bilinear terrain grid (`hkpSampledHeightFieldShape` stand-in) + the walkable-ground probe result |
-//! | [`CharacterController`] / [`CharacterState`] / [`CharacterInput`] (root) | the OnGround/Jumping/InAir locomotion state machine, gravity, jump, slope + step limits ([`DEFAULT_GRAVITY`], [`DEFAULT_MAX_SLOPE_COS`]) |
+//! | [`CharacterController`] / [`HumanPhysicsActor`] (root, from [`hkp::character`]) | the game's `hkpCharacterProxy` and the human physics actor `FUN_004255C0` builds: capsules, phantom, proxy, context, states ([`DEFAULT_GRAVITY`]) |
 //! | [`RigidBody`] (root) | minimal sphere-body props/debris dynamics, stepped by [`StaticCollision::step_rigid_body`] |
 //! | [`broadphase`] | the lighter *direct-tri* API — free functions over a raw `&[[Vec3; 3]]` with no world object ([`broadphase::raycast`], [`broadphase::move_character`], [`broadphase::ground_below`], [`broadphase::ray_tri`]), used by the engine's on-foot player controller + camera boom. Accelerated by the same uniform-grid broadphase (cached per triangle slice, since these functions don't own their triangles), with the exact **bbox-culled** per-triangle tests unchanged — so a large floor/wall triangle a player stands in the middle of is still kept. |
 //!
@@ -79,7 +78,7 @@ pub mod ragdoll;
 pub mod hkp;
 
 pub use ragdoll::{BodySeed, Ragdoll, RagdollBody, RagdollBodyDef, RagdollDef};
-pub use hkp::character::{CharacterController, CharacterInput, CharacterState, DEFAULT_GRAVITY, DEFAULT_MAX_SLOPE_COS};
+pub use hkp::character::{CharacterController, HumanPhysicsActor, DEFAULT_GRAVITY};
 
 // ---------------------------------------------------------------------------
 //   Triangle primitives (ported from mercs2_game::collision — leaf crate must
@@ -1201,140 +1200,6 @@ mod controller_tests {
         assert!((toi - 0.17).abs() < 0.05, "toi = {}", toi);
         // Normal points back toward the capsule (-X), i.e. into the free side.
         assert!(n.x < -0.9, "normal = {:?}", n);
-    }
-
-    // state machine: OnGround -> InAir on walk-off
-    #[test]
-    fn walk_off_edge_transitions_ground_to_air() {
-        // Floor only for x < 0 (a ledge at x = 0).
-        let phys = StaticCollision::new(tiled_floor(0.0, -12.0, 0.0, -12.0, 12.0));
-        let mut cc = CharacterController::new(Vec3::new(-0.2, 0.0, 0.0), 0.3, 1.8);
-        cc.move_speed = 5.0;
-        assert_eq!(cc.state, CharacterState::OnGround);
-        // Walk +X off the ledge.
-        for _ in 0..20 {
-            cc.step(&phys, CharacterInput { move_dir: Vec3::X, jump: false }, 1.0 / 60.0);
-            if cc.state == CharacterState::InAir {
-                break;
-            }
-        }
-        assert_eq!(cc.state, CharacterState::InAir, "should fall off the ledge");
-        assert!(cc.position.x > 0.0, "should have crossed the edge: x = {}", cc.position.x);
-    }
-
-    // state machine: air -> ground on landing
-    #[test]
-    fn falling_lands_on_ground() {
-        let phys = StaticCollision::new(big_floor(0.0));
-        let mut cc = CharacterController::new(Vec3::new(0.0, 5.0, 0.0), 0.3, 1.8);
-        cc.state = CharacterState::InAir; // spawned in the air
-        let mut landed = false;
-        for _ in 0..600 {
-            cc.step(&phys, CharacterInput::default(), 1.0 / 60.0);
-            if cc.state == CharacterState::OnGround {
-                landed = true;
-                break;
-            }
-            assert!(cc.position.y > -1.0, "fell through the floor: y = {}", cc.position.y);
-        }
-        assert!(landed, "never landed");
-        assert!(cc.position.y.abs() < 1e-2, "feet not resting on floor: y = {}", cc.position.y);
-        assert!(cc.velocity.y.abs() < 1e-3, "vertical velocity not cleared on land");
-    }
-
-    // state machine: jump takes off, arcs, and lands
-    #[test]
-    fn jump_launches_arcs_and_returns_to_ground() {
-        let phys = StaticCollision::new(big_floor(0.0));
-        let mut cc = CharacterController::new(Vec3::ZERO, 0.3, 1.8);
-        cc.jump_speed = 6.0;
-        // Jump.
-        cc.step(&phys, CharacterInput { move_dir: Vec3::ZERO, jump: true }, 1.0 / 60.0);
-        assert_eq!(cc.state, CharacterState::Jumping, "jump should enter the Jumping state");
-        assert!(cc.position.y > 0.0, "should leave the ground: y = {}", cc.position.y);
-        let mut max_y = cc.position.y;
-        let mut saw_inair = false;
-        let mut back_on_ground = false;
-        for _ in 0..600 {
-            cc.step(&phys, CharacterInput::default(), 1.0 / 60.0);
-            max_y = max_y.max(cc.position.y);
-            if cc.state == CharacterState::InAir {
-                saw_inair = true;
-            }
-            if saw_inair && cc.state == CharacterState::OnGround {
-                back_on_ground = true;
-                break;
-            }
-        }
-        assert!(max_y > 0.5, "jump apex too low: {}", max_y);
-        assert!(saw_inair, "never transitioned Jumping -> InAir at apex");
-        assert!(back_on_ground, "never landed after the jump");
-        assert!(cc.position.y.abs() < 1e-2, "did not settle on the floor: y = {}", cc.position.y);
-    }
-
-    // step limit: climbs a low ledge, refuses a tall one
-    #[test]
-    fn step_limit_climbs_low_refuses_tall() {
-        // Raised slab for x >= 1 (tiled small triangles).
-        let slab = |y: f32| tiled_floor(y, 1.0, 12.0, -12.0, 12.0);
-        // 0.3 ledge (below 0.4 step) -> climbs.
-        let mut low = big_floor(0.0);
-        low.extend(slab(0.3));
-        let phys_low = StaticCollision::new(low);
-        let mut cc = CharacterController::new(Vec3::new(0.5, 0.0, 0.0), 0.3, 1.8);
-        cc.step_height = 0.4;
-        for _ in 0..30 {
-            cc.step(&phys_low, CharacterInput { move_dir: Vec3::X, jump: false }, 1.0 / 60.0);
-        }
-        assert!(cc.position.x > 1.0, "did not advance onto the low ledge: x = {}", cc.position.x);
-        assert!((cc.position.y - 0.3).abs() < 1e-2, "did not climb the low ledge: y = {}", cc.position.y);
-
-        // 0.9 ledge (above 0.4 step) -> cannot climb; stays on the low floor (feet ~0).
-        let mut hi = big_floor(0.0);
-        hi.extend(slab(0.9));
-        let phys_hi = StaticCollision::new(hi);
-        let mut cc2 = CharacterController::new(Vec3::new(0.5, 0.0, 0.0), 0.3, 1.8);
-        cc2.step_height = 0.4;
-        for _ in 0..30 {
-            cc2.step(&phys_hi, CharacterInput { move_dir: Vec3::X, jump: false }, 1.0 / 60.0);
-        }
-        assert!(cc2.position.y < 0.4, "should not climb a ledge above the step limit: y = {}", cc2.position.y);
-    }
-
-    // slope limit: follows a shallow ramp, stays grounded
-    #[test]
-    fn slope_limit_walks_shallow_ramp() {
-        // Shallow 20-degree ramp rising in +X: y = tan(20) * x, for x in [0, 10].
-        let s = 20.0f32.to_radians().tan();
-        let strip = |x0: f32, x1: f32| {
-            let (z0, z1) = (-5.0, 5.0);
-            let a = Vec3::new(x0, s * x0, z0);
-            let b = Vec3::new(x1, s * x1, z0);
-            let c = Vec3::new(x1, s * x1, z1);
-            let d = Vec3::new(x0, s * x0, z1);
-            [[a, c, b], [a, d, c]]
-        };
-        let mut tris: Vec<[Vec3; 3]> = Vec::new();
-        for i in 0..20 {
-            let x = i as f32 * 0.5;
-            tris.extend(strip(x, x + 0.5));
-        }
-        let phys = StaticCollision::new(tris);
-        let mut cc = CharacterController::new(Vec3::new(0.25, s * 0.25, 0.0), 0.3, 1.8);
-        cc.step_height = 0.5;
-        cc.move_speed = 3.0;
-        for _ in 0..60 {
-            cc.step(&phys, CharacterInput { move_dir: Vec3::X, jump: false }, 1.0 / 60.0);
-        }
-        // Advanced up the ramp and stayed glued to its surface (y ~ slope*x), still grounded.
-        assert!(cc.position.x > 1.0, "did not climb the ramp: x = {}", cc.position.x);
-        assert!(
-            (cc.position.y - s * cc.position.x).abs() < 0.05,
-            "not following the ramp surface: y = {} expected {}",
-            cc.position.y,
-            s * cc.position.x
-        );
-        assert_eq!(cc.state, CharacterState::OnGround, "should stay grounded on a walkable slope");
     }
 
     // rigid body: falls and settles on the ground
