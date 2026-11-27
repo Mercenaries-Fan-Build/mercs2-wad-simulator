@@ -488,8 +488,9 @@ pub enum SystemGroups<'a> {
 /// CreatePhysics' and the owner's inputs to `FUN_0041B0D0`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuildArgs {
-    /// The matrix `FUN_0041A670` receives (CreatePhysics forms it as `FUN_004017A0()`·entity matrix with
-    /// `D3DXMatrixMultiply`).
+    /// The matrix `FUN_0041A670` receives (CreatePhysics forms it as `FUN_004017A0(M0)`·entity matrix
+    /// with `D3DXMatrixMultiply`, `FUN_004017A0` the rigid inverse and M0 the owner's pose record at its
+    /// root node index, `FUN_0068FBC0`).
     pub matrix: Matrix,
     /// The 8-dword layer record (CreatePhysics `[ebp+0xC]`, copied to REQ `+0x00`..`+0x1F`). A slot
     /// that is `None` is one the caller does not know; the layer selector reading it is an error that
