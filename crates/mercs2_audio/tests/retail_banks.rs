@@ -718,3 +718,62 @@ fn group_plus_0x14_decides_whether_an_instance_is_positional() {
         assert!(!eng.cue_instances(h2)[0].positional, "no position, no emitter: 2D");
     }
 }
+
+/// Every record of the three streamed wavebanks (`music` and `ambience` in `vz.wad`, `vo_stream` in
+/// `English.wad`) is a whole number of IMA blocks in its `.pws`, and each one decodes through the exe's
+/// block decoders (`mercs2_formats::ima`): no block's header step index is past the step table, so the
+/// exe's unclamped header index (`0x0083EFEE`) never reads past its table on shipped data. A streamed
+/// record's `+0x10` counts the decoded PCM16 bytes: it fits the decoded blocks, short of their end by
+/// less than 256 bytes. Each bank names its stream by the alias `OpenStreamFile` gave the file.
+#[test]
+fn every_streamed_record_decodes_through_the_exes_block_decoders() {
+    use mercs2_audio::wave::{decode_ima_mono, decode_ima_stereo, BLOCK_FRAMES, MONO_BLOCK_SIZE};
+    use std::io::{Read, Seek, SeekFrom};
+    let vz = vz_wad();
+    let audios = vz.parent().expect("vz.wad's folder").join("Audios");
+    let mut tables: Vec<Table> = of_type(retail_tables(), TYPE_HASH_WAVEBANK)
+        .map(|t| Table { block: t.block, name_hash: t.name_hash, type_hash: t.type_hash, body: t.body.clone() })
+        .collect();
+    tables.extend(english_tables().into_iter().filter(|t| t.type_hash == TYPE_HASH_WAVEBANK));
+    let mut seen: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut most_short: BTreeMap<u8, usize> = BTreeMap::new();
+    for t in &tables {
+        let file = WavebankFile::parse(&t.body).unwrap_or_else(|e| panic!("wavebank 0x{:08X}: {e}", t.name_hash));
+        let Some(name) = &file.stream_name else { continue };
+        // The bank names the stream by its alias; `MrxSoundBanks._OpenStreamFiles` opened the file under
+        // it, `vo_` names localized (`resident/mrxsoundbanks.lua:89-108`).
+        let stem = name.strip_suffix(".pws").expect("a .pws alias");
+        let path = audios.join(if stem.starts_with("vo_") { format!("{stem}.english.pws") } else { name.clone() });
+        let mut pws = File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+        let (records, blocks) = seen.entry(name.clone()).or_default();
+        for (i, r) in file.records.iter().enumerate() {
+            let WaveData::Streamed { offset, size, .. } = r.data else { panic!("{name} record {i} is embedded") };
+            let block = MONO_BLOCK_SIZE * usize::from(r.channels);
+            assert_eq!(size as usize % block, 0, "{name} record {i}: {size} bytes is whole blocks");
+            let mut data = vec![0u8; size as usize];
+            pws.seek(SeekFrom::Start(u64::from(offset))).unwrap();
+            pws.read_exact(&mut data).unwrap_or_else(|e| panic!("{name} record {i}: {size} B at {offset}: {e}"));
+            let pcm = if r.channels == 2 { decode_ima_stereo(&data) } else { decode_ima_mono(&data) }
+                .unwrap_or_else(|e| panic!("{name} record {i}: {e}"));
+            let decoded_bytes = 2 * pcm.len();
+            let n = size as usize / block;
+            assert_eq!(pcm.len(), n * BLOCK_FRAMES * usize::from(r.channels));
+            assert!(r.frames as usize <= decoded_bytes, "{name} record {i}: +0x10 {} against {decoded_bytes} decoded bytes", r.frames);
+            let short = decoded_bytes - r.frames as usize;
+            *most_short.entry(r.channels).or_default() = short.max(most_short.get(&r.channels).copied().unwrap_or(0));
+            *records += 1;
+            *blocks += n;
+        }
+    }
+    println!("streamed records decoded, by alias (records, blocks): {seen:?}; most decoded bytes past +0x10, by channels: {most_short:?}");
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [
+            ("ambience.pws".to_string(), (20, 1_084_258)),
+            ("music.pws".to_string(), (145, 10_555_428)),
+            ("vo_stream.pws".to_string(), (12_988, 22_175_218)),
+        ]
+    );
+    // +0x10 stops short of the decoded blocks by less than 256 bytes: two mono blocks, one stereo.
+    assert!(most_short.values().all(|&b| b < 2 * 2 * BLOCK_FRAMES), "{most_short:?}");
+}
