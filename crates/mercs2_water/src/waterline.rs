@@ -38,6 +38,8 @@ const C_ONE: f32 = 1.0;
 /// `0xD69AC0`, `0xD69BA4` and `0xD6AD70`: three `.data` cells that hold the float 2π, in the image and
 /// in both captures.
 const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// `0xBA8990`: the numerator of the water shaders' `OOWavelengthScale`.
+const C_WAVELENGTH_SCALE: f32 = 3.0;
 /// `0xBEAEE4`: the factor under the root of a record's `omega`.
 const C_BEAEE4: f32 = f32::from_bits(0x4112_E148);
 /// `0xB98748`: `FUN_00480440` goes on to the next record while that record's amplitude is above this.
@@ -222,6 +224,27 @@ impl WaveTable {
     pub fn shared() -> &'static WaveTable {
         static TABLE: OnceLock<WaveTable> = OnceLock::new();
         TABLE.get_or_init(WaveTable::build)
+    }
+
+    /// The `Waves` block of the water vertex shaders, `FUN_00488500` (called at `0x48770A` and `0x487F1F`) with the
+    /// water time `time` = `[[0xD6AF80] + 0xCA0]`: five groups of six rows, group `g` = records `4g..4g+3`, one
+    /// per lane, rows `kx`, `kz`, `1/k`, `OOWavelengthScale`, `amplitude`, `omega · time`. The scale is
+    /// `(1 / (2π / (1 / (1/k)))) · 3` in the listing's order (`1.0` at `0xB9B664`, 2π at `0xD6B3A0`, `3.0` at
+    /// `0xBA8990`).
+    pub fn vs_block(&self, time: f32) -> [[f32; 4]; 30] {
+        let mut block = [[0.0f32; 4]; 30];
+        for g in 0..WAVE_RECORDS / 4 {
+            for lane in 0..4 {
+                let r = &self.records[4 * g + lane];
+                block[6 * g][lane] = r.kx;
+                block[6 * g + 1][lane] = r.kz;
+                block[6 * g + 2][lane] = r.inv_k;
+                block[6 * g + 3][lane] = (C_ONE / (TWO_PI / (C_ONE / r.inv_k))) * C_WAVELENGTH_SCALE;
+                block[6 * g + 4][lane] = r.amplitude;
+                block[6 * g + 5][lane] = r.omega * time;
+            }
+        }
+        block
     }
 
     /// One record's term of the surface height: `sine[index] · amplitude`, with
