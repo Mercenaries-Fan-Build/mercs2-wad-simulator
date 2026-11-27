@@ -28,7 +28,7 @@
 
 use glam::{Quat, Vec3};
 use mercs2_formats::boat_physics::BoatPhysics;
-use mercs2_physics::hkp::body::{d3dx_vec3_transform_coord, BuiltBody, Matrix, WorldBody, IDENTITY_TRANSFORM, RCPPS_ONE};
+use mercs2_physics::hkp::body::{d3dx_vec3_transform_coord, BuiltBody, Matrix, WorldBody, IDENTITY_TRANSFORM, RCPPS_ONE_CAPTURE_CPU};
 pub use mercs2_physics::hkp::ground::GroundAnswer;
 use mercs2_physics::hkp::sse::{add, div, mul, sub};
 use mercs2_physics::hkp::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
@@ -265,16 +265,16 @@ impl Boat {
     }
 
     /// The pre-step (`FUN_00446BD0(dt, full)`, the action's slot 9) with the D3DX import's reciprocal
-    /// of 1.0 as [`RCPPS_ONE`]. `body` is the body's motion.
+    /// of 1.0 as [`RCPPS_ONE_CAPTURE_CPU`]. `body` is the body's motion.
     pub fn pre_step(&mut self, body: &Motion, input: &BoatInput, world: &dyn BoatWorld, dt: f32, full: bool) -> Result<(), String> {
-        self.pre_step_with(body, input, world, dt, full, RCPPS_ONE)
+        self.pre_step_with(body, input, world, dt, full, RCPPS_ONE_CAPTURE_CPU)
     }
 
     /// The pre-step (`FUN_00446BD0(dt, full)`): the pitch and roll states; then, when `full` is set,
     /// the terrain and water heights under the body and each spring's patch of water. The game's
     /// walker `FUN_00416AD0` passes `full` = (substep index == 0) (`0x416AD7`–`0x416B0C`): the queries
     /// run on a frame's first physics substep only. `rcpps_one` is what `rcpps` gives for 1.0 in the
-    /// D3DX import ([`RCPPS_ONE`]).
+    /// D3DX import ([`RCPPS_ONE_CAPTURE_CPU`]).
     ///
     /// The executable also writes the actor's `+0x164` here from the shape's box in the world
     /// (`0x446EBA`–`0x446F21`); nothing in the image reads that field, and it is not kept.
@@ -570,11 +570,11 @@ impl Boat {
     /// the step is shorter than 1e-4 s (`0x44727A`), else the contact timers, thrust, steering, the
     /// springs and drag, each on the step's dt.
     pub fn apply_action(&mut self, body: &mut dyn BoatBody, input: &BoatInput, info: &hkp::StepInfo) -> Result<(), String> {
-        self.apply_action_with(body, input, info, RCPPS_ONE)
+        self.apply_action_with(body, input, info, RCPPS_ONE_CAPTURE_CPU)
     }
 
     /// [`Self::apply_action`] with `rcpps_one` as what `rcpps` gives for 1.0 in the D3DX import the
-    /// springs place their corners with ([`RCPPS_ONE`]).
+    /// springs place their corners with ([`RCPPS_ONE_CAPTURE_CPU`]).
     pub fn apply_action_with(&mut self, body: &mut dyn BoatBody, input: &BoatInput, info: &hkp::StepInfo, rcpps_one: u32) -> Result<(), String> {
         let dt = info.delta_time;
         if EPSILON > dt {
