@@ -3549,7 +3549,7 @@ impl Scene {
         // set, drives the horizon so distant geometry dissolves into the sky.
         if self.sky_enabled {
             let inv = view_proj.inverse();
-            let sun = self.atmo.sun_dir();
+            let sun = crate::atmosphere_regions::derive(&self.atmo).sun;
             let sc = self.atmo.scatter;
             let horizon = self.fog.map(|(c, _, _)| c).unwrap_or([0.70, 0.66, 0.58]);
             let zenith = [0.16, 0.33, 0.60];
