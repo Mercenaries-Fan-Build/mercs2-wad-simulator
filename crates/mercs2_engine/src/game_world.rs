@@ -2014,10 +2014,15 @@ impl StreamingWorld {
         std::mem::take(&mut self.collision_ops)
     }
 
-    /// Whether the last step changed nothing and nothing waits: the grid emitted no event and no
-    /// activation is pending (the world-ready check `0x4BA2A7` waits for an empty queue).
+    /// Whether the last step changed nothing and nothing waits: the grid emitted no event, no
+    /// activation is pending (the world-ready check `0x4BA2A7` waits for an empty queue,
+    /// `DAT_00DF9C28 == 0`), and no asset request is outstanding. `FUN_004BA200` also requires the
+    /// streaming manager's four tier-2/3 request counters (`mgr+0x4C388`, `+0x4C38C`, `+0x4C398`,
+    /// `+0x4C39C`: requests queued on list B and issued on list C, not yet complete) to sum to 0; the
+    /// asset thread's jobs requested and not yet uploaded are the port's requests of that kind (every
+    /// job counts: the port keeps no tier on them).
     pub fn settled(&self) -> bool {
-        self.last_events == 0 && self.queue.is_empty()
+        self.last_events == 0 && self.queue.is_empty() && self.assets.as_ref().is_none_or(|a| a.pending.is_empty())
     }
 
     /// Every template's seats, by template key: the `SeatLink` records an entity's
@@ -4008,6 +4013,33 @@ mod terrain_texture_tests {
             assert!(second.textures.contains_key(&global(&second)), "a cell brings its own global map");
             let shared = second.textures.keys().filter(|h| first.textures.contains_key(h)).count();
             assert_eq!(shared, 0, "the second cell read a texture the first brought");
+        }
+
+        /// The world is not settled while the asset thread still owes a job (`FUN_004BA200` waits for the
+        /// streaming manager's request counters to reach 0): a thread held up by a loaded machine leaves
+        /// the world waiting, however empty the activation queue is.
+        #[test]
+        fn the_world_waits_for_an_asset_thread_job_still_owed() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let mut sw = data.into_streaming_world(guids, crate::scene::WorldScope::new()).1;
+            assert!(sw.settled(), "a world with nothing queued and no asset thread is settled");
+
+            // A thread that never answers: the job sits in `pending`, as one a slow thread has not finished.
+            let (jobs, _inbox) = std::sync::mpsc::channel();
+            let (_outbox, ready) = std::sync::mpsc::channel();
+            let mut thread = AssetThread { jobs, ready, pending: std::collections::HashSet::new() };
+            thread.request(0x4514_DE1F, AssetJob::Terrain { hash: 0x4514_DE1F, pos: [0.0; 3], fade: Default::default() }).unwrap();
+            sw.assets = Some(thread);
+            assert!(!sw.settled(), "an asset job still owed leaves the world unsettled");
+            assert_eq!(sw.loading(), (0, 1));
+
+            sw.assets.as_mut().unwrap().pending.clear();
+            assert!(sw.settled(), "the job uploaded, the world settles");
         }
 
         /// The two pixel shaders ground cover blends with read `COLOR0.a` into their output alpha, where
