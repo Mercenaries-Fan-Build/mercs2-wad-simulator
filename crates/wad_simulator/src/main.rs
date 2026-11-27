@@ -143,6 +143,12 @@ struct Cli {
     #[arg(long)]
     audio_manifest: Option<PathBuf>,
 
+    /// The language the game is simulated in (`Gui.GetLanguageName()`, e.g. `english`). With
+    /// `--audios-dir`, only that language's localized streams (`vo_*`) are resolved; without it they are
+    /// reported as not checked.
+    #[arg(long)]
+    language: Option<String>,
+
     /// Path to rainbow_table.json for annotating unresolved hashes with asset names
     #[arg(long)]
     rainbow_table: Option<PathBuf>,
@@ -291,6 +297,7 @@ fn main() {
             .and_then(|p| simulate::load_clip_pws_map(p));
         let opts = simulate::SimulateOptions {
             audios_dir: cli.audios_dir.as_deref(),
+            language: cli.language.as_deref(),
             clip_pws_map,
             skip_audio: cli.skip_audio,
             audio_only: cli.audio_only,
