@@ -323,22 +323,10 @@ pub struct Seats(pub Vec<SeatNode>);
 
 impl Seats {
     /// The seat a seat type names, as `Vehicle.Enter` and `Vehicle.GetSeatByType` pick it
-    /// (`0x005E8060`, `0x005E72D0`): the type's first character, lower-cased, selects a test of the
-    /// seat's `SeatParameters` flags — `d` `bIsDriverSeat`, `g` `bIsGunnerSeat`, `c` `bIsCargoSeat`,
-    /// `p` none of the three — and the first seat that passes is the one. Any other character
-    /// names no seat. A seat without `SeatParameters` passes no test here: what the executable
-    /// reads for it is not known.
+    /// (`0x005E8060`, `0x005E72D0`): the first seat that
+    /// [`Seat::is_of_type`](mercs2_formats::seat_link::Seat::is_of_type) passes.
     pub fn of_type(&self, kind: &str) -> Option<&SeatNode> {
-        let kind = kind.bytes().next()?.to_ascii_lowercase();
-        self.0.iter().find(|s| {
-            s.seat.flags.is_some_and(|f| match kind {
-                b'd' => f.driver,
-                b'g' => f.gunner,
-                b'c' => f.cargo,
-                b'p' => !f.driver && !f.gunner && !f.cargo,
-                _ => false,
-            })
-        })
+        self.0.iter().find(|s| s.seat.is_of_type(kind))
     }
 }
 
