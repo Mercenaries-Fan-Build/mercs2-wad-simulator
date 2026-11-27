@@ -104,6 +104,10 @@ name = "atmosphere_regions_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "ai_path_route_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "rider_animation_retail"
 required-features = ["retail"]
 
