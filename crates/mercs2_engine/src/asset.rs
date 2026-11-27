@@ -283,6 +283,39 @@ impl AssetSource {
         }))
     }
 
+    /// The block of every script of the mounted stack, as [`Self::script`] reads it: for each script
+    /// name, the block its row names in the highest-ranked archive that has one (a primary row before a
+    /// sub-entry row; a row naming no block, `0xFFFF`, passed over), as `(archive index, block)`; a
+    /// name listed again keeps its first block ([`mercs2_script::ScriptBlocks::new`]).
+    pub fn script_blocks(&self) -> Result<Vec<(u32, mercs2_script::ScriptBlock)>, String> {
+        let type_id = mercs2_formats::types::type_id_for_type_hash(mercs2_formats::types::TYPE_HASH_SCRIPT)
+            .ok_or("the script type hash has no ASET type id")?;
+        let mut rows = Vec::new();
+        for (src, w) in self.wads.iter().enumerate().rev() {
+            let scripts = || wad::aset_entries(w).iter().filter(|e| e.type_id == type_id && e.block_index() != 0xFFFF);
+            rows.extend(scripts().filter(|e| e.is_primary()).map(|e| (e.asset_hash, (src, e.block_index()))));
+            rows.extend(scripts().filter(|e| !e.is_primary()).map(|e| (e.asset_hash, (src, e.block_index()))));
+        }
+        Ok(rows)
+    }
+
+    /// The DEPS of every script `block` holds, by name hash, as each container stores them
+    /// (`0x59CF90`'s parse of the block).
+    pub fn script_block_deps(&mut self, block: mercs2_script::ScriptBlock) -> Result<std::collections::HashMap<u32, Vec<u32>>, String> {
+        let (src, index) = block;
+        let w = self.wads.get_mut(src).ok_or_else(|| format!("no archive {src} in the mounted stack"))?;
+        let path = wad::wad_path(w).to_string();
+        let bytes = wad::decompress_block_index(w, index)?;
+        let spans = mercs2_formats::ucfx::block_chunk_spans(&bytes).map_err(|e| format!("block {index} of {path}: {e}"))?;
+        let mut out = std::collections::HashMap::new();
+        for (e, range) in spans.iter().filter(|(e, _)| e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT) {
+            let deps = mercs2_formats::scripts_block::container_deps(&bytes[range.clone()])
+                .map_err(|m| format!("script 0x{:08X} in block {index} of {path}: DEPS: {m}", e.name_hash))?;
+            out.entry(e.name_hash).or_insert(deps);
+        }
+        Ok(out)
+    }
+
     /// Residency + registry counters (resident blocks, registered chunks, first-wins shadowed, evicted).
     pub fn registry_stats(&self) -> RegistryStats {
         self.registry.stats()
