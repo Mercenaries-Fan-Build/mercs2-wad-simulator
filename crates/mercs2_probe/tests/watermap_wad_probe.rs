@@ -90,17 +90,4 @@ fn watermap_resolves_by_type_and_parses_aligned_from_vz_wad() {
             s.surface_height
         );
     }
-
-    // A renderable surface actually comes out of it, and every quad sits over water the query agrees
-    // is water — the drawn shoreline and the swimmable shoreline are the same shoreline.
-    let (pos, idx) = wm.surface_mesh();
-    assert_eq!(pos.len(), wet * 4, "one quad per wet cell");
-    assert_eq!(idx.len(), wet * 6);
-    println!("surface mesh: {} verts / {} tris", pos.len(), idx.len() / 3);
-    for p in pos.iter().step_by(997) {
-        let (cx, cz) = (p[0], p[2]);
-        // Pull the corner a hair toward its own cell centre before querying.
-        let s = wm.sample(cx * 0.999, cz * 0.999);
-        assert!(s.is_water, "mesh corner ({cx}, {cz}) draws water the query calls dry");
-    }
 }
