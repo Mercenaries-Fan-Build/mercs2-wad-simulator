@@ -470,6 +470,13 @@ impl BoneControllerRuntime {
         std::mem::take(&mut self.posts)
     }
 
+    /// Post `msg` to this entity's doors, as a message sent to the entity reaches the deferred post
+    /// (`FUN_004E57D0`): it waits with the messages the doors posted and is delivered by the next
+    /// [`Self::deliver`] pass.
+    pub fn post(&mut self, msg: DoorMessage) {
+        self.posts.push(msg);
+    }
+
     /// The update pass (`FUN_00695B00`): each controller's update (slot 2) with `dt`, in list order.
     pub fn update(&mut self, dt: f32) {
         let entity = self.entity;
