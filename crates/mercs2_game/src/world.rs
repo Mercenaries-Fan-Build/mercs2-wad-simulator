@@ -3025,6 +3025,7 @@ impl Mercs2Game {
             let mut guids = self.guids.borrow_mut();
             mercs2_engine::riding::scene_follows_vehicles(&w, &mut guids);
             mercs2_engine::riding::seat_riders(&mut w, &mut guids, &seated).unwrap_or_else(|e| panic!("[riding] {e}"));
+            mercs2_engine::locomotion::seated_humans_follow_rows(&w, &guids, &mut self.runtime.havok_game, &mut self.runtime.havok).unwrap_or_else(|e| panic!("[riding] {e}"));
         }
         self.seated_animation(ctx);
         // Population draws from the game's one random state (`DAT_00DFCBAC`); a `Health*` spawner reads
