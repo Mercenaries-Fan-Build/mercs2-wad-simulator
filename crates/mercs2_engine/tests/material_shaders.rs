@@ -174,7 +174,7 @@ fn streamed_models_load_the_slot_1_texture_their_shader_samples() {
     let samplers = mercs2_engine::render::pixel_samplers(&path).unwrap_or_else(|e| panic!("{e}"));
     let mut w = wad::open(path.to_str().expect("UTF-8 vz.wad path")).unwrap_or_else(|e| panic!("{e}"));
     for model in [0xB1EB_099Fu32, 0xF747_670D, 0x39F4_7E08] {
-        let (m, _, _) = mercs2_engine::game_world::load_model_by_hash(&mut w, model).unwrap_or_else(|| panic!("model 0x{model:08X} does not load"));
+        let (m, _, _) = mercs2_engine::game_world::load_model_by_hash(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X} does not load: {e}"));
         let mut bound = Vec::new();
         for d in &m.draws {
             let s = material_slots(d, &samplers).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
