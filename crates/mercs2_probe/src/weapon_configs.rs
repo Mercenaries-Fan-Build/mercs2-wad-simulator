@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 use mercs2_engine::worldutil::TemplateRecords;
 use mercs2_formats::schema::{FieldValue, SchemaField, SchemaFieldType};
-use mercs2_formats::worldentity::{Value, WorldEntity};
+use mercs2_formats::worldentity::Value;
 use mercs2_quartermaster::names::{NameTable, PRODUCTION_NAMES};
 
 use crate::we_tables::{self, cells, field_label};
@@ -184,20 +184,6 @@ fn reach(
     out
 }
 
-/// Every record of the container by the template keys that hold it: `(component, record)` indices
-/// in container order.
-fn records_by_key(we: &WorldEntity) -> HashMap<u32, Vec<(usize, usize)>> {
-    let mut index: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
-    for (ci, c) in we.components.iter().enumerate() {
-        for (ri, r) in c.records.iter().enumerate() {
-            for &k in &r.keys {
-                index.entry(k).or_default().push((ci, ri));
-            }
-        }
-    }
-    index
-}
-
 pub fn run(wadpath: &str, dir: Option<String>, names_arg: Option<String>) -> i32 {
     let dir: PathBuf = match dir {
         Some(d) => PathBuf::from(d),
@@ -223,7 +209,7 @@ pub fn run(wadpath: &str, dir: Option<String>, names_arg: Option<String>) -> i32
         Err(e) => return setup_fail(format!("template records: {e}")),
     };
     let template_names: HashMap<u32, &str> = records.names.iter().map(|(k, n)| (*k, n.as_str())).collect();
-    let index = records_by_key(&we);
+    let index = we.records_by_key();
 
     // Every record a template holds, decoded once.
     let mut failures: Vec<String> = Vec::new();
