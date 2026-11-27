@@ -881,6 +881,8 @@ pub struct Scene {
     fx_demo_pending: bool,
     /// Last-frame timestamp for the particle sim's per-frame dt.
     last_frame: std::time::Instant,
+    /// The last inter-frame dt, which the post chain's adaptive-luminance step clamps itself.
+    frame_dt: f32,
     /// Registered render nodes (reflection / water / decals / sky-as-pass), each plugged
     /// into a canonical [`crate::render_graph::PassId`] slot. EMPTY by default → the `SCENE_ORDER`
     /// walk records nothing extra, so the carve stays behaviour-preserving until a system plugs in.
@@ -1805,6 +1807,7 @@ impl Scene {
             particles,
             fx_demo_pending,
             last_frame: std::time::Instant::now(),
+            frame_dt: 0.0,
             render_nodes: Vec::new(),
             decal_feed: None,
         }
@@ -3597,7 +3600,7 @@ impl Scene {
     ) {
         if hdr_world {
             let post = self.post.as_ref().unwrap();
-            post.update(&self.queue, &self.atmo);
+            post.update(&self.queue, &self.atmo, self.frame_dt);
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene hdr pass"),
@@ -3630,7 +3633,7 @@ impl Scene {
             // dome cross-fades it by depth).
             post.copy_scene(encoder);
             self.record_sky(encoder, post);
-            post.run(encoder, view_tex); // bright-pass → blur → composite + tone-map → swapchain
+            post.run(encoder, view_tex); // bloom pyramid, luminance chain, combiner, composite → swapchain
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene pass"),
@@ -3837,6 +3840,7 @@ impl Scene {
             // particles), then reap finished emitters. No-op when no effect is active.
             let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
             self.last_frame = std::time::Instant::now();
+            self.frame_dt = dt;
             if std::mem::take(&mut self.fx_demo_pending) {
                 self.particles.start_emitter_desc(scope, crate::particles::EmitterDesc::demo_smoke(), glam::Vec3::ZERO);
                 self.particles.start_emitter_desc(scope, crate::particles::EmitterDesc::demo_fire(), glam::Vec3::new(1.2, 0.0, 0.0));
