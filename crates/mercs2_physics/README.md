@@ -20,10 +20,10 @@ This crate is the collision/physics backend of the reimplementation. It has two 
   It also carries `ground_hit` (slope-limited walkable-ground probe) and `step_rigid_body`
   (semi-implicit Euler + impulse resolve for a spherical `RigidBody` — props/debris that fall, bounce
   and settle on the collider).
-* **`CharacterController`** — the on-foot locomotion state machine (`OnGround` / `Jumping` / `InAir`)
-  with gravity, jump impulse, air control, a slope limit (`max_slope_cos`) and a step-up limit
-  (`step_height`). It talks to the world *only* through `&dyn PhysicsQuery`, so it runs against
-  `StaticCollision` today and against the full Havok world later.
+* **`CharacterController`** / **`HumanPhysicsActor`** (`hkp::character`) — the game's
+  `hkpCharacterProxy` record and the human physics actor `HumanPhysics::Activate` `FUN_004255C0`
+  builds for every human: six capsules, the caching phantom (layer 21, a system group from the Havok
+  manager's counter), the proxy, the character context (state 2) and its five states' parameters.
 
 The `hkp` module is Havok 5.5's rigid-body path as the pc-v10 executable runs it, ported function by
 function (Havok's own prefix for its physics classes):
@@ -330,9 +330,8 @@ Provenance as recorded in the source ([`docs/reverse_engineer/physics_code_map.m
 | `PhysicsQuery::raycast` | `hkpWorldRayCaster` / Pangea `CastRay` |
 | `PhysicsQuery::closest_point` | `LthkpWorld::getClosestPoints` `FUN_008db880` + closest collector |
 | `PhysicsQuery::move_character` | `hkpCharacterProxy` swept capsule (`FUN_0094f2c0`) / `HumanPhysics::Activate` `FUN_004255c0` |
-| `CharacterController` state machine | `hkpCharacterContext` `FUN_0094d2e0` — OnGround (id 2, `FUN_0094ce90`), InAir (id 3, `FUN_0094d7b0`), Jumping (id 1, `FUN_00951ef0`) |
-| `air_control` blend | `hkpCharacterStateInAir` air-control setter `FUN_0094d780` |
-| `max_slope_cos` | proxy cinfo `maxSlopeCosine` at `+0xa4` (`FUN_0094dd30`) |
+| `CharacterController` | the game's `hkpCharacterProxy`: ctor `FUN_004241c0` → `FUN_0094f2c0` → setCinfo `FUN_0094dd30` (maxSlopeCosine at `+0xa4`) |
+| `HumanPhysicsActor` | `HumanPhysics::Activate` `FUN_004255c0`; context `FUN_0094d2e0`; states OnGround (id 0, `FUN_0094ce90`), Jumping (id 1, `FUN_00951ef0`), InAir (id 2, `FUN_0094d7b0`), game states 5 and 6 |
 | `DEFAULT_GRAVITY` | `hkpWorldCinfo` gravity `hkVector4` (`FUN_008e2da0`) |
 | `RigidBody` / `step_rigid_body` | `hkpRigidBody` (`FUN_008d4be0`) stepped by `hkpWorld::step` |
 | triangle set + `Heightmap` | `hkpMoppBvTreeShape` + `hkpSampledHeightFieldShape` world |
@@ -347,13 +346,12 @@ without constraints does decode, from its disassembly; that one is `hkp::integra
 
 ## Usage
 
-Library only — no binaries. Build a `StaticCollision` over world geometry, hand it to a
-`CharacterController`, and step:
+Library only — no binaries. Build a `StaticCollision` over world geometry and query it:
 
 ```rust
 use mercs2_core::glam::Vec3;
 use mercs2_core::physics_query::PhysicsQuery;
-use mercs2_physics::{CharacterController, CharacterInput, Heightmap, RigidBody, StaticCollision};
+use mercs2_physics::{Heightmap, RigidBody, StaticCollision};
 
 // A floor quad, wound +Y so it is walkable.
 let tris = vec![
@@ -366,12 +364,6 @@ let phys = StaticCollision::new(tris);
 // The PhysicsQuery seam.
 let hit = phys.raycast(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0).unwrap();
 assert!((hit.distance - 5.0).abs() < 1e-3);
-
-// The on-foot controller: walk +X for a second at 60 Hz.
-let mut cc = CharacterController::new(Vec3::ZERO, 0.3, 1.8);
-for _ in 0..60 {
-    cc.step(&phys, CharacterInput { move_dir: Vec3::X, jump: false }, 1.0 / 60.0);
-}
 
 // Props / debris.
 let mut body = RigidBody::new(Vec3::new(0.0, 5.0, 0.0), 0.5);
@@ -394,8 +386,7 @@ let boom = broadphase::raycast(&tris, feet, Vec3::Z, 5.0);             // camera
 
 * **(crate root)** — `StaticCollision` (the `PhysicsQuery` impl: raycast / closest_point /
   move_character / linear_cast / move_swept / ground_hit / step_rigid_body), `Heightmap`, `GroundHit`,
-  `CharacterController` + `CharacterState` + `CharacterInput`, `RigidBody`, `DEFAULT_GRAVITY`,
-  `DEFAULT_MAX_SLOPE_COS`.
+  `CharacterController` + `HumanPhysicsActor` (from `hkp::character`), `RigidBody`, `DEFAULT_GRAVITY`.
 * **`hkp`** — the ported Havok rigid-body path: `Motion`, `World` (`step_begin` / `step_end`,
   `Step`, `StepInfo`, `SolverInfo` with `set_tau_and_damping`, `DeactivationClass`),
   `integrate_single_object`, `build_accumulator`, `integrate_from_solver`, `RigidBody` / `Material` /
