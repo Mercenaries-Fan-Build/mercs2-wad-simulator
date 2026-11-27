@@ -1560,13 +1560,12 @@ fn shell_button(code: KeyCode) -> Option<i64> {
 }
 
 /// The 1-based hero of `MrxGuiShellBootstrap.GetSelectedCharacter`'s answer, which is `Chris`, `Jen`
-/// or `mattias` (`mrxguishell.lua:610`).
+/// or `mattias` (`mrxguishell.lua:610`); no answer is Mattias, as `MrxPlayer.GetSelectedCharacter`'s
+/// `or "mattias"` (`mrxplayer.lua:636`).
 fn hero_index(character: Option<&str>) -> u8 {
-    match character {
-        Some(c) if c.eq_ignore_ascii_case("chris") => 2,
-        Some(c) if c.eq_ignore_ascii_case("jen") => 3,
-        _ => 1,
-    }
+    character.map_or(Some(1), mercs2_engine::script_host::hero_index).unwrap_or_else(|| {
+        panic!("[shell] the selected hero {character:?} is none of mattias, chris, jen")
+    })
 }
 
 impl mercs2_engine::app::Game for Mercs2Game {
