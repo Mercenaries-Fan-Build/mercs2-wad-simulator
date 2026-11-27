@@ -228,8 +228,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `FUN_005E5F80` reads a global no plain code clears; the retail boot plays them.
     b.real("PlayIntroMovies", lua.create_function(|_, ()| Ok(true))?)?;
     b.real("GetAssetRequestMax", lua.create_function(|_, ()| Ok(0i64))?)?;
-    // Shell / flow getters — fresh boot: nothing finished, nothing to auto-load or skip.
-    b.real("FinishedShell", lua.create_function(|_, ()| Ok(false))?)?;
+    // Shell / flow getters — nothing to auto-load or skip. `FinishedShell` is the host's flag.
+    let h = host.clone();
+    b.real("FinishedShell", lua.create_function(move |_, ()| Ok(h.borrow().finished_shell()))?)?;
     b.real("AutoLoad", lua.create_function(|_, ()| Ok(false))?)?;
     b.real("GetINIBriefing", lua.create_function(|_, ()| Ok(false))?)?;
     b.real("GetINILoadLastSave", lua.create_function(|_, ()| Ok(false))?)?;
@@ -306,19 +307,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(Value::Boolean(true))
     })?)?;
 
-    // `Sys.RequiredAsset(sName, sType, iPriority, b)`. A `"layer"` is a layer load request: this is
-    // how the level's `<LevelName>_base` layer goes live at level start (`levelbootstrap.lua:14`). It
-    // is not loaded dynamically — no RuntimeLayerId rows, and the teardown can remove it only while
-    // `Pg.UnloadingStaticLayers` is set (`xQ!L.lua:618-620`). Other asset types stay recorded.
+    // `Sys.RequiredAsset(sName, sType, iPriority, b)` (`0x5E51F0` → `0x4C28F0`): the request joins
+    // the game state's list ([`crate::EngineHost::required_asset`]), whose processor serves it by
+    // priority level; it answers true. A `"layer"` is also a layer load request: this is how the
+    // level's `<LevelName>_base` layer goes live at level start (`levelbootstrap.lua:15`). It is not
+    // loaded dynamically — no RuntimeLayerId rows, and the teardown can remove it only while
+    // `Pg.UnloadingStaticLayers` is set (`xQ!L.lua:618-620`).
     let h = host.clone();
-    b.real("RequiredAsset", lua.create_function(move |_, args: MultiValue| {
-        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
-        if sa.get(1).map(String::as_str) == Some("layer") {
-            h.borrow_mut().layer_request("Load", &sa[0], false);
-        } else {
-            h.borrow_mut().script_cmd("Sys.RequiredAsset", sa);
+    b.real("RequiredAsset", lua.create_function(move |_, (name, kind, priority): (String, String, i64)| {
+        if kind == "layer" {
+            h.borrow_mut().layer_request("Load", &name, false);
         }
-        Ok(())
+        h.borrow_mut().required_asset(&name, &kind, priority).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        Ok(true)
     })?)?;
 
     // --- UNBACKED residue (burn-down): asset-preload/streaming controls + string-DB + intro movies +
