@@ -28,11 +28,11 @@ Derived from [`docs/reverse_engineer/weapons_combat_code_map.md`](https://github
 | `homing::homing_flight_system` — guided-flight integration | `FUN_0052e1f0` |
 | `projectile::projectile_system` | Xbox `Update::Gravity` → `Movement` → `Raycast` |
 
-Weapon stats live in **26 `wpn_*` reflection blocks** in the WAD, not in Lua. `stats::parse_weapon_block` unwraps such a block → the weapon-def container (type-hash `0x9f8bca10`) → its UCFX `data` chunk → the `0x787c0871`-tagged (`= pandemic_hash_m2("weapon")`) sub-objects, endian-aware (retail PC `vz.wad` is LE, the Xbox/PS3 source BE).
+Weapon stats live in the resident `worldentity` templates ("Carbine" `0x80007212` and its ammo "Carbine Bullet" `0x8000AF92`, …), not in Lua and not in the `wpn_*` blocks. `stats::WeaponTemplates::read` reads every `WeaponProjectileBase`, `WeaponScatter`, `WeaponBarrel`, `Equipment`, `ProjectilePhysics`, `ControllerVelocity` and `DamageKey` record by template key and schema field name; `stats::round_interval` is the exe's per-round interval from `RateOfFire`.
 
 Event identities (`HomingLockStart/Update/Clear`, `HomingLaunched`, `WeaponEvent`, `DamageMsg 0xC6507EE1`, `DestroyMsg 0x1ED7AD78`) are the verified hashes; a test asserts each equals `mercs2_formats::hash::pandemic_hash_m2(name)`.
 
-**The damage/explosion solver — recovered (sibling-engine), constants confirm-live:** the exe's own `ApplyDamage*` / `PhysicsCreateExplosion` math is SecuROM-thunked/unread, but the *algorithm* is recovered first-hand from the fully-decompiled sibling WildStar solver (24 fns, 0 bad instr) and structurally confirmed for Mercs2 by the Jul-08 Xenon prototype's profiler scopes (`ApplyDamageToPrimaryHealth`/`ApplyDamageToNodeHealth`/`ApplyExplosionToBodies`/…). `damage` implements the `health -= amount × damageScale` core, the two-tier hull/`NodeHealth` split, the linear box-nearest-point falloff, and the deferred + distance-staggered blast apply; its outputs (`DamageMsg`/`DestroyMsg`) are the exe's known outputs. Only the *numeric constants* (`1/30` stagger, `1.5 s`, force floor `200`) remain WildStar's — each marked `// CONFIRM-LIVE:` (the Mercs2 numeric bodies are VMX128/BSim-blocked). Weapon stats: the reflection schemas are recovered from the declarator bodies (`stats::schema`); **the retail `0x787c0871` sub-objects are the weapon's scene-graph nodes, not the stat components** — see the `stats` module correction — so per-weapon overrides come from a `vz_state` overlay / live deserializer (confirm-live), and a non-overriding weapon uses the declarator-recovered defaults (`iClipSize 30`, `RateOfFire 120`, …). See `DEFERRED.md`.
+**The damage/explosion solver — recovered (sibling-engine), constants confirm-live:** the exe's own `ApplyDamage*` / `PhysicsCreateExplosion` math is SecuROM-thunked/unread, but the *algorithm* is recovered first-hand from the fully-decompiled sibling WildStar solver (24 fns, 0 bad instr) and structurally confirmed for Mercs2 by the Jul-08 Xenon prototype's profiler scopes (`ApplyDamageToPrimaryHealth`/`ApplyDamageToNodeHealth`/`ApplyExplosionToBodies`/…). `damage` implements the `health -= amount × damageScale` core, the two-tier hull/`NodeHealth` split, the linear box-nearest-point falloff, and the deferred + distance-staggered blast apply; its outputs (`DamageMsg`/`DestroyMsg`) are the exe's known outputs. Only the *numeric constants* (`1/30` stagger, `1.5 s`, force floor `200`) remain WildStar's — each marked `// CONFIRM-LIVE:` (the Mercs2 numeric bodies are VMX128/BSim-blocked). See `DEFERRED.md`.
 
 ## Usage
 
@@ -72,18 +72,15 @@ for _ in 0..600 {
 }
 ```
 
-Parsing a real `wpn_*` block:
+Reading the weapon templates of a parsed `worldentity`:
 
 ```rust
-use mercs2_combat::stats::parse_weapon_block;
+use mercs2_combat::stats::WeaponTemplates;
 
-// `block` = the raw wpn_* block bytes; `false` = little-endian (retail PC vz.wad).
-if let Some(blob) = parse_weapon_block(block, false) {
-    for sub in &blob.sub_objects {
-        println!("sub-object @{:#x}: {} field words", sub.offset, sub.words.len());
-        // sub.f32(i) / sub.i32(i) read a field word; the offset→name binding is confirm-live.
-    }
-}
+// `we` = the resident worldentity (`mercs2_formats::worldentity::WorldEntity::parse`).
+let t = WeaponTemplates::read(&we)?;
+let carbine = t.projectile_base[&0x8000_7212];
+let bullet = t.projectile_physics[&carbine.ammo_template];
 ```
 
 `WeaponSystem::update(world, dt, bus, physics)` is the stateless entry point for callers that do not consume the impact channel.
@@ -93,7 +90,7 @@ if let Some(blob) = parse_weapon_block(block, false) {
 | Module | Owns |
 | --- | --- |
 | `components` | The live ECS instances: `RuntimeWeapon`, `RuntimeProjectile`, `RuntimeHomingWeapon`, `RuntimeExplosion`, `HomingState`, `RuntimeInventory`. (`Health` is `mercs2_core::Health`.) |
-| `stats` | The `wpn_*` weapon-def blob parser and the authored stat structs (`WeaponStats`, `ExplosiveStats`, `HomingStats`, `FireType`, `WeaponSubObject`, `WeaponDefBlob`). |
+| `stats` | The weapon and ammo template records (`WeaponTemplates`, `WeaponProjectileBase`, `WeaponScatter`, `WeaponBarrel`, `EquipmentRecord`, `ProjectilePhysics`, `ControllerVelocity`), `round_interval`, and the stat structs the firing / projectile / homing / damage passes read (`WeaponStats`, `ExplosiveStats`, `HomingStats`, `FireType`). |
 | `firing` | Trigger → shot: rate-of-fire, magazine/reload, hitscan vs projectile spawn; defers homing launches. |
 | `homing` | The lock-on FSM, missile launch, and guided-flight integration. |
 | `projectile` | Projectile integration (gravity/movement/raycast) and the explosion aging pass. |
@@ -105,7 +102,6 @@ if let Some(blob) = parse_weapon_block(block, false) {
 ## Notes / gotchas
 
 * **`damage` is the recovered sibling-engine algorithm, WildStar's numbers.** The falloff curve, mitigation, two-tier split, and stagger *shape* are recovered (and Mercs2-confirmed by the Xenon prototype's scope names); the *constants* marked `// CONFIRM-LIVE:` are WildStar's, awaiting a Mercs2 live capture. The taxonomy and emitted messages are Mercs2-exact.
-* **`WeaponStats` defaults are declarator-recovered; per-weapon overrides are confirm-live.** `stats::schema` pins the slot→field order + defaults from the declarator bodies, and `apply_component_record` decodes a genuine component record. But the retail `0x787c0871` sub-objects `parse_weapon_block` yields are the weapon's **scene-graph nodes**, not those components (proof + the real per-weapon stat source: `stats` module docs + `DEFERRED.md`).
 * Passing `physics: None` is legal and degrades predictably (hitscans miss; projectiles fly to lifetime; explosions still damage by ECS overlap) — it is how the crate ran before the physics system landed.
 * Explosion `Impact` normals are a fixed world-up (`+Y`, canonical game space) FX convention, not a measured surface; degenerate `RayHit` normals fall back to the negated travel direction.
 * The Lua *bindings* live in `mercs2_script`; this crate only supplies the bodies they call, because a leaf sim crate may not depend on the script host.
