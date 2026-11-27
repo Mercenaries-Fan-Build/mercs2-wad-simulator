@@ -132,6 +132,9 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     let sh = script_host::resident_script_host(host.clone()).ok_or(BootError::ScriptHost)?;
     let trace = Tracer::install(&sh, trace_out).map_err(BootError::Trace)?;
     host.borrow_mut().set_boot_context(hero.as_str());
+    // The widgets are placed on the configured display, as in the game.
+    let display = mercs2_engine::ini::back_buffer(path).map_err(BootError::Wad)?;
+    host.borrow_mut().set_display(display).map_err(|e| BootError::Wad(e.to_string()))?;
     script_host::run_boot_flow(&sh, &host, hero.as_str(), script_host::CORPUS_VZ_MASTER_SCRIPT, &mut || {
         let viewer = host.borrow().hero_position();
         let mut stream = stream.borrow_mut();
