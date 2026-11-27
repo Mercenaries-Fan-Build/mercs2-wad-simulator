@@ -560,6 +560,129 @@ mod tests {
             assert!(audio.borrow().banks.pending().is_empty());
         }
 
+        /// Integration: the banks the game's own boot Lua asks for, served as the game serves them, and
+        /// how every cue of the catalog they make resolves.
+        ///
+        /// The level's scripts come from the mounted stack (`level_script_host`, the host `mercs2_game`
+        /// boots, `world.rs`). Importing `MrxSoundBootstrap` runs its `Init`, which calls `LoadBanks`
+        /// (`resident/mrxsoundbootstrap.lua:108`, `:192-246`) as shipped: each `MrxSoundBanks._AddAssetRequest` submits at once (51 < `MAX_SUBMITTED`
+        /// 64) through `Sound.LoadBankWithCallback`, `vo_` names localized by `_GetLocalizedName`. Those
+        /// 51 requests are the boot's only bank calls: the `mercs2_autoplay boot --trace` record holds 51
+        /// `LoadBankWithCallback`, every one from `mrxsoundbanks:58`, and no unload or `LoadTempBank`. One
+        /// `pump_resident` round, the game's per-tick path, serves them (`serve_sound_banks`) and runs the
+        /// Lua callbacks; `_FlagAssetOpComplete` brings Lua's `_nOutstandingAssets` back to 0.
+        ///
+        /// A soundbank request brings the soundbank and the sounddb of its name (`0x00602768`–`0x006027A1`),
+        /// a wavebank request the wavebank. Every catalog cue then resolves through sounddb → soundbank cue
+        /// → every track's sounds → group → wavebank, or stops at a wave that streams from a `.pws`
+        /// (`Streamed`, the refusal `FUN_00837830`'s stream open replaces) or a wavebank no request made
+        /// resident; any other `ResolveError`, `SoundbankNotResident` among them, is a fault.
+        ///
+        /// The same catalog over the same wavebanks with no soundbank resolves nothing, every cue stopping at
+        /// `SoundbankNotResident`: the soundbank is the resolver's first hop. That engine is fed the tables
+        /// directly; it isolates the hop and is not a residency the game reaches.
+        ///
+        /// Against the twelve banks the port used to load at level load: wavebanks 12 → 13 (no
+        /// `ui_shell`, which no request of the boot names; plus the
+        /// `bulding_destruct` wavebank, spelled as `LoadBanks` spells it, and `vo_stream.english`),
+        /// soundbanks and sounddbs 11 → 38 (no `ui_shell`; plus `building_destruct` and the 27
+        /// localized `vo_*`), catalog cues 807 → 12,881, fully resolved 605 → 632. The census baseline
+        /// (`mercs2_probe audio-census` over the boot trace plus `veh_boatracing`, 12,891 cues) differs
+        /// by `veh_boatracing`'s 10 cues, every one of which resolves (its 642 started-or-refused-at-start
+        /// = 632 + 10); its `Streamed` (12,196) and wavebank-not-resident (53, same banks) are these.
+        #[test]
+        fn the_boots_bank_requests_resolve_every_catalog_cue() {
+            use crate::audio::banks::BankKind;
+            use crate::audio::ResolveError;
+            use crate::script_host::{level_script_host, pump_resident, GameScriptHost};
+            use mercs2_formats::types::TYPE_HASH_WAVEBANK;
+            use std::collections::BTreeMap;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let host = std::rc::Rc::new(std::cell::RefCell::new(GameScriptHost::new("vz")));
+            let sh = level_script_host(host.clone(), AssetSource::discover(&path, &[]).expect("mount the stack"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            sh.exec("import(\"MrxSoundBanks\")\nimport(\"MrxSoundBootstrap\")", "@sound_bootstrap")
+                .unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
+            let audio = host.borrow().audio();
+            assert_eq!(audio.borrow().banks.pending().len(), 51, "LoadBanks submits 51 requests");
+            pump_resident(&sh, &host, crate::script_host::BootFlow::ROUND_DT);
+            let outstanding: f64 = sh.eval("return MrxSoundBanks._nOutstandingAssets").expect("Lua's outstanding count");
+            assert_eq!(outstanding, 0.0, "every request's callback ran");
+
+            let eng = audio.borrow();
+            assert!(eng.banks.pending().is_empty(), "requests no archive answered: {:?}", eng.banks.pending());
+            let loaded = eng.banks.loaded();
+
+            // The tables those requests hold, read again from the same stack for the first-hop engine.
+            let mut assets = AssetSource::discover(&path, &[]).expect("mount the stack");
+            let mut table = |ty: u32, name: &str| {
+                let c = assets.resolve(ty, mercs2_formats::hash::pandemic_hash_m2(name)).unwrap_or_else(|| panic!("{name} 0x{ty:08X}"));
+                mercs2_formats::ucfx::extract_chunk_body(&c, b"data").unwrap_or_else(|| panic!("{name}: no data chunk"))
+            };
+            let mut bare = crate::audio::AudioEngine::default();
+            let mut per_table: BTreeMap<u32, usize> = BTreeMap::new();
+            let (mut wavebanks, mut soundbanks) = (0, 0);
+            for (name, kind) in &loaded {
+                match kind {
+                    BankKind::Wave => {
+                        wavebanks += 1;
+                        bare.load_wavebank(&table(TYPE_HASH_WAVEBANK, name)).expect("wavebank parses");
+                    }
+                    BankKind::Sound => {
+                        soundbanks += 1;
+                        let db = crate::audio::SoundDb::parse(&table(crate::audio::sounddb::ASSET_TYPE_SOUNDDB, name)).expect("sounddb parses");
+                        for c in &db.cues {
+                            *per_table.entry(c.guid).or_default() += 1;
+                        }
+                        bare.add_sounddb(&db);
+                    }
+                    other => panic!("{name}: LoadBanks asks for no {other:?} bank"),
+                }
+            }
+            let routed_twice = per_table.values().filter(|&&n| n > 1).count();
+
+            let (mut ok, mut streamed, mut elsewhere) = (0usize, 0usize, 0usize);
+            let mut not_resident: BTreeMap<u32, usize> = BTreeMap::new();
+            for c in &eng.sounddb.cues {
+                match eng.resolve_cue(c) {
+                    Ok(_) => ok += 1,
+                    Err(ResolveError::Streamed { .. }) => streamed += 1,
+                    Err(ResolveError::WavebankNotResident(h)) => {
+                        elsewhere += 1;
+                        *not_resident.entry(h).or_default() += 1;
+                    }
+                    Err(e) => panic!("cue 0x{:08X}: {e}", c.guid),
+                }
+            }
+            let first_hop = bare
+                .sounddb
+                .cues
+                .iter()
+                .filter(|c| matches!(bare.resolve_cue(c), Err(ResolveError::SoundbankNotResident(_))))
+                .count();
+            println!(
+                "[audio] {} requests resident: {wavebanks} wavebank, {soundbanks} soundbank (+ sounddb); {} catalog cues \
+                 ({} routed by more than one sounddb): {ok} resolve, {streamed} streamed, {elsewhere} wavebank not resident \
+                 {not_resident:08X?}; without soundbanks {first_hop} of {} stop at the first hop",
+                loaded.len(),
+                eng.sounddb.cues.len(),
+                routed_twice,
+                bare.sounddb.cues.len(),
+            );
+            assert_eq!((loaded.len(), wavebanks, soundbanks), (51, 13, 38), "the resident set");
+            assert_eq!(eng.sounddb.cues.len(), 12_881, "catalog cues");
+            assert_eq!(routed_twice, 0, "no guid is routed by two sounddbs, so the catalog is the same in any load order");
+            assert_eq!(ok + streamed + elsewhere, 12_881);
+            assert_eq!((ok, streamed, elsewhere), (632, 12_196, 53));
+            assert_eq!(
+                not_resident.into_iter().collect::<Vec<_>>(),
+                vec![(0x0843_A8DC, 40), (0x0CA0_3B08, 1), (0x1401_9539, 3), (0x3605_1D83, 1), (0x7B2B_2189, 2), (0x7FFB_6913, 1), (0xF79F_B29F, 5)],
+                "the wavebanks no boot request makes resident"
+            );
+            assert_eq!(bare.sounddb.cues.len(), 12_881);
+            assert_eq!(first_hop, 12_881, "without soundbanks every cue stops at the first hop");
+        }
+
         /// Integration: mount the real shipped stack and assert the documented order + that `base()` still
         /// means the LEVEL archive rather than `Loading.wad`, which now sits beneath it.
         ///
