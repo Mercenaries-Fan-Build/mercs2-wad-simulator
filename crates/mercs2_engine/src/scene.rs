@@ -1017,11 +1017,11 @@ impl Scene {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("mercs2_engine scene device"),
-                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM,
                 ..Default::default()
             })
             .await
-            .expect("request_device");
+            .expect("request_device: the adapter must offer TEXTURE_COMPRESSION_BC and TEXTURE_FORMAT_16BIT_NORM (the bloom blur targets are A16B16G16R16 UNORM, as in the exe)");
 
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
