@@ -67,11 +67,11 @@ pub fn read(body: &[u8]) -> Result<Collision, String> {
         match s {
             Shape::Mesh(m) => {
                 c.meshes += 1;
-                if !m.indices.is_empty() {
+                if !m.is_empty() {
                     c.meshes_decoded += 1;
                 }
-                c.tris += m.indices.len();
-                m.vertices.iter().for_each(&mut grow);
+                c.tris += m.num_triangles();
+                m.soup().0.iter().for_each(&mut grow);
             }
             Shape::Convex(h) => {
                 c.hulls += 1;
@@ -121,15 +121,12 @@ pub fn outlines(shapes: &[Shape]) -> Vec<Outline> {
     let mut out = Vec::new();
     for s in shapes {
         match s {
-            Shape::Mesh(m) if !m.indices.is_empty() => {
-                let mut edges = Vec::with_capacity(m.indices.len() * 3);
-                for t in &m.indices {
-                    let p = |i: u16| m.vertices.get(i as usize).copied();
-                    if let (Some(a), Some(b), Some(c)) = (p(t[0]), p(t[1]), p(t[2])) {
-                        edges.push([a, b]);
-                        edges.push([b, c]);
-                        edges.push([c, a]);
-                    }
+            Shape::Mesh(m) if !m.is_empty() => {
+                let mut edges = Vec::with_capacity(m.num_triangles() * 3);
+                for (_, [a, b, c]) in m.triangles() {
+                    edges.push([a, b]);
+                    edges.push([b, c]);
+                    edges.push([c, a]);
                 }
                 out.push(Outline::Edges(edges));
             }
