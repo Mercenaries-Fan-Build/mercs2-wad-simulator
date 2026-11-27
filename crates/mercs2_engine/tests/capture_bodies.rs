@@ -11,7 +11,7 @@
 //! The run loads the capture's layers into the streaming world, steps it headless at the viewer until it
 //! settles and puts in the physics of what it shows ([`StreamingWorld::physics_headless`]). The fixed
 //! bodies it makes — the static owner's (`0xBA9368`) and the terrain owner's (`0xBAA0A0`) — must be the
-//! capture's: the same multiset of (owner key, owner vtable, translation bits).
+//! capture's: the same multiset of (owner guid, owner kind, owner merge flag, translation bits).
 //!
 //! Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
 //! `.mercs2-local.toml` alone (no overlay), and fails when it is absent.
@@ -119,31 +119,38 @@ pub fn run(name: &str) -> CaptureRun {
     CaptureRun { table, world, ops }
 }
 
-/// A fixed body: owner key, owner vtable, translation bits.
-type Fixed = (u32, u32, [u32; 3]);
+/// A fixed body: its owner's guid (`+0x10`), kind (vtable `+0xE0`) and merge flag (`+0x15`), and the
+/// body's translation bits.
+type Fixed = (u32, i32, bool, [u32; 3]);
 
 /// The capture's rigid bodies of the static and terrain owners.
 pub fn capture_fixed(t: &Table) -> BTreeMap<Fixed, usize> {
     let mut m = BTreeMap::new();
     for r in t.rows.iter().filter(|r| r.typ == 1 && (r.owner_vt == STATIC_OWNER || r.owner_vt == TERRAIN_OWNER)) {
-        *m.entry((r.key, r.owner_vt, r.pos)).or_default() += 1;
+        *m.entry((r.key, r.kind, r.flag15 != 0, r.pos)).or_default() += 1;
     }
     m
 }
 
-/// The port's fixed bodies among `ops`.
+/// The port's fixed bodies among `ops`. Every unit is a placed entity, keyed by its guid.
 pub fn port_fixed(ops: &[HavokOp]) -> BTreeMap<Fixed, usize> {
     let mut m = BTreeMap::new();
     for op in ops {
         if let HavokOp::Insert(unit, owner, bodies, _) = op {
             let key = u32::try_from(*unit).unwrap_or_else(|_| panic!("unit 0x{unit:X} is not an entity key"));
+            assert_eq!(owner.guid, key, "unit 0x{unit:X}: its owner's guid is another entity's");
             for b in bodies {
                 let t = b.body.motion.translation;
-                *m.entry((key, *owner, [t[0].to_bits(), t[1].to_bits(), t[2].to_bits()])).or_default() += 1;
+                *m.entry((owner.guid, owner.type_id, owner.flag_15, [t[0].to_bits(), t[1].to_bits(), t[2].to_bits()])).or_default() += 1;
             }
         }
     }
     m
+}
+
+/// One fixed body as a line, with its counts on both sides.
+fn line(k: &Fixed, capture: usize, port: usize) -> String {
+    format!("key 0x{:08X} kind {} flag {} at {:?}: capture {capture}, port {port}", k.0, k.1, k.2, k.3.map(f32::from_bits))
 }
 
 /// The differences between two multisets, as lines.
@@ -152,12 +159,12 @@ fn differences(capture: &BTreeMap<Fixed, usize>, port: &BTreeMap<Fixed, usize>) 
     for (k, &n) in capture {
         let p = port.get(k).copied().unwrap_or(0);
         if p != n {
-            out.push(format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture {n}, port {p}", k.0, k.1, k.2.map(f32::from_bits)));
+            out.push(line(k, n, p));
         }
     }
     for (k, &p) in port {
         if !capture.contains_key(k) {
-            out.push(format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture 0, port {p}", k.0, k.1, k.2.map(f32::from_bits)));
+            out.push(line(k, 0, p));
         }
     }
     out
@@ -192,7 +199,7 @@ fn the_clean_load_holds_the_captures_fixed_bodies() {
     let r = run("clean_load");
     let capture = capture_fixed(&r.table);
     let port = port_fixed(&r.ops);
-    let missing: Vec<String> = capture.iter().filter(|(k, &n)| port.get(k).copied().unwrap_or(0) != n).map(|(k, n)| format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture {n}, port {}", k.0, k.1, k.2.map(f32::from_bits), port.get(k).copied().unwrap_or(0))).collect();
+    let missing: Vec<String> = capture.iter().filter(|(k, &n)| port.get(k).copied().unwrap_or(0) != n).map(|(k, &n)| line(k, n, port.get(k).copied().unwrap_or(0))).collect();
     assert!(missing.is_empty(), "{} capture bodies the port does not hold:\n{}", missing.len(), missing.join("\n"));
     assert_eq!(capture.values().sum::<usize>(), 12);
 }
