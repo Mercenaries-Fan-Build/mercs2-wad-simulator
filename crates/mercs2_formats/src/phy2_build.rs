@@ -1219,8 +1219,7 @@ pub fn build_phy2_kind(
     put_f32(&mut body, moppcode_off as usize + 16, mopp_info.offset[0]);
     put_f32(&mut body, moppcode_off as usize + 20, mopp_info.offset[1]);
     put_f32(&mut body, moppcode_off as usize + 24, mopp_info.offset[2]);
-    let lane3 = if mopp_info.scale.abs() > 0.0 { 1.0 / mopp_info.scale } else { 0.0 };
-    put_f32(&mut body, moppcode_off as usize + 28, lane3);
+    put_f32(&mut body, moppcode_off as usize + 28, mopp_info.ints_per_unit);
     // +32 m_data ptr (local fixup), +36 count, +40 cap, +44 buildType
     put_u32(&mut body, moppcode_off as usize + 36, mopp_count);
     put_u32(&mut body, moppcode_off as usize + 40, 0xC000_0000 | (mopp_count & 0x3FFF_FFFF));
@@ -1444,8 +1443,7 @@ pub fn build_phy2_multi_hashed_kind(
         put_f32(&mut body, moppcode_off as usize + 16, info.offset[0]);
         put_f32(&mut body, moppcode_off as usize + 20, info.offset[1]);
         put_f32(&mut body, moppcode_off as usize + 24, info.offset[2]);
-        let lane3 = if info.scale.abs() > 0.0 { 1.0 / info.scale } else { 0.0 };
-        put_f32(&mut body, moppcode_off as usize + 28, lane3);
+        put_f32(&mut body, moppcode_off as usize + 28, info.ints_per_unit);
         put_u32(&mut body, moppcode_off as usize + 36, *count);
         put_u32(&mut body, moppcode_off as usize + 40, 0xC000_0000 | (*count & 0x3FFF_FFFF));
         put_u32(&mut body, moppcode_off as usize + 44, 1); // buildType
@@ -1566,10 +1564,15 @@ mod tests {
         pf.shapes
             .iter()
             .find_map(|s| match s {
-                Shape::Mesh(m) if !m.indices.is_empty() => Some(m.clone()),
+                Shape::Mesh(m) if !m.is_empty() => Some(m.clone()),
                 _ => None,
             })
             .expect("a decoded WpMeshShape16 mesh")
+    }
+
+    /// Every triangle's raw pool indices, in key order.
+    fn raw_indices(m: &crate::havok::MeshShape) -> Vec<[u16; 3]> {
+        m.subparts.iter().flat_map(|s| s.triangles.iter().map(|t| t.indices)).collect()
     }
 
     fn edge(p: [f32; 3], q: [f32; 3]) -> f32 {
@@ -1583,14 +1586,15 @@ mod tests {
         let m = decoded_mesh(&body);
 
         // EXACT triangle indices (order + values).
-        let got: Vec<[u16; 3]> = m.indices.clone();
+        let got: Vec<[u16; 3]> = raw_indices(&m);
         let want: Vec<[u16; 3]> = tris.iter().map(|t| [t[0] as u16, t[1] as u16, t[2] as u16]).collect();
         assert_eq!(got, want, "{name}: triangle indices must round-trip exactly");
 
-        // Vertices within quantization error.
+        // Vertices within quantization error (one subpart: the soup is the pool in its frame).
+        let (vertices, _) = m.soup();
         let maxidx = tris.iter().flat_map(|t| t.iter()).copied().max().unwrap() as usize;
         for i in 0..=maxidx {
-            let d = edge(m.vertices[i], verts[i]);
+            let d = edge(vertices[i], verts[i]);
             assert!(d <= quant_tol, "{name}: vertex {i} dequant error {d} > {quant_tol}");
         }
     }
@@ -1711,7 +1715,7 @@ mod tests {
                 }
             }
             let cand: std::collections::HashSet<u32> =
-                mopp::query_aabb(code, info, qmin, qmax).into_iter().collect();
+                mopp::query_aabb(code, info, qmin, qmax).expect("query").into_iter().collect();
             // brute-force overlap
             for (j, t) in tris.iter().enumerate() {
                 let (ta, tb, tc) = (vc(t[0]), vc(t[1]), vc(t[2]));
@@ -1781,7 +1785,7 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|s| match s {
-                Shape::Mesh(m) if !m.indices.is_empty() => Some(m),
+                Shape::Mesh(m) if !m.is_empty() => Some(m),
                 _ => None,
             })
             .collect();
@@ -1793,10 +1797,11 @@ mod tests {
         let step = (sms.scale[0].powi(2) + sms.scale[1].powi(2) + sms.scale[2].powi(2)).sqrt();
         let tol = step * 2.0;
         for (i, (tris, verts)) in meshes.iter().enumerate() {
-            assert_eq!(decoded[i].indices.len(), tris.len(), "mesh {i}: triangle count");
+            let (dv, di) = decoded[i].soup();
+            assert_eq!(di.len(), tris.len(), "mesh {i}: triangle count");
             for (t, gt) in tris.iter().enumerate() {
                 for k in 0..3 {
-                    let got = decoded[i].vertices[decoded[i].indices[t][k] as usize];
+                    let got = dv[di[t][k] as usize];
                     let want = verts[gt[k] as usize];
                     assert!(edge(got, want) <= tol, "mesh {i} tri {t} corner {k}: pos err {} > {tol}", edge(got, want));
                 }
@@ -2221,10 +2226,10 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if !m.indices.is_empty() => Some((
-                        m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect(),
-                        m.vertices.clone(),
-                    )),
+                    Shape::Mesh(m) if !m.is_empty() => {
+                        let (vertices, tris) = m.soup();
+                        Some((tris, vertices))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2278,10 +2283,10 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if !m.indices.is_empty() => Some((
-                        m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect(),
-                        m.vertices.clone(),
-                    )),
+                    Shape::Mesh(m) if !m.is_empty() => {
+                        let (vertices, tris) = m.soup();
+                        Some((tris, vertices))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2328,7 +2333,7 @@ mod tests {
                         wlo[k] = wlo[k].min(lo[k]);
                         whi[k] = whi[k].max(hi[k]);
                     }
-                    if !mopp::query_aabb(&code, &info, lo, hi).contains(&(t as u32)) {
+                    if !mopp::query_aabb(&code, &info, lo, hi).expect("query").contains(&(t as u32)) {
                         miss += 1;
                     }
                 }
@@ -2346,8 +2351,8 @@ mod tests {
                 // Positive discrimination: a query overlapping ONLY triangle 0's tiny box must return far
                 // fewer than every triangle (a degenerate all-visit tree would return all ntris).
                 let (t0lo, t0hi) = tri_box(0);
-                let near0 = mopp::query_aabb(&code, &info, t0lo, t0hi).len();
-                let far_spatial = mopp::query_aabb(&code, &info, far_lo, far_hi).len();
+                let near0 = mopp::query_aabb(&code, &info, t0lo, t0hi).expect("query").len();
+                let far_spatial = mopp::query_aabb(&code, &info, far_lo, far_hi).expect("query").len();
                 assert!(
                     far_spatial < ntris && near0 < ntris,
                     "sub {i}: no pruning — far={far_spatial}/{ntris}, near0={near0}/{ntris} (degenerate all-visit)"
@@ -2406,10 +2411,10 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if !m.indices.is_empty() => Some((
-                        m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect(),
-                        m.vertices.clone(),
-                    )),
+                    Shape::Mesh(m) if !m.is_empty() => {
+                        let (vertices, tris) = m.soup();
+                        Some((tris, vertices))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2445,7 +2450,7 @@ mod tests {
                     });
                     for s in pf.shapes {
                         if let Shape::Mesh(m) = s {
-                            if !m.indices.is_empty() && m.vertices.len() <= 65_536 {
+                            if !m.is_empty() && m.soup().0.len() <= 65_536 {
                                 src_mesh = Some(m);
                                 break 'outer;
                             }
@@ -2456,9 +2461,7 @@ mod tests {
             }
             let src = src_mesh.expect("no decodable WpMeshShape16 in block 767");
 
-            let verts: Vec<[f32; 3]> = src.vertices.clone();
-            let tris: Vec<[u32; 3]> =
-                src.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+            let (verts, tris) = src.soup();
 
             let body = build_phy2("reauthored_building", &tris, &verts).expect("build");
             let pf = parse_phy2_body(&body).expect("re-parse authored building");
@@ -2466,11 +2469,13 @@ mod tests {
                 assert!(pf.class_counts.get(class).copied().unwrap_or(0) >= 1, "authored missing {class}");
             }
             let re = decoded_mesh(&body);
-            assert_eq!(re.indices, src.indices, "re-authored mesh must decode to the SAME triangle indices");
+            let want: Vec<[u16; 3]> = tris.iter().map(|t| t.map(|i| i as u16)).collect();
+            assert_eq!(raw_indices(&re), want, "re-authored mesh must decode to the SAME triangle indices");
             // vertices within quant error of the source (source is itself quantized, so tolerance is loose).
-            let maxidx = *src.indices.iter().flat_map(|t| t.iter()).max().unwrap() as usize;
+            let (re_verts, _) = re.soup();
+            let maxidx = *tris.iter().flat_map(|t| t.iter()).max().unwrap() as usize;
             for i in 0..=maxidx {
-                let d = edge(re.vertices[i], src.vertices[i]);
+                let d = edge(re_verts[i], verts[i]);
                 assert!(d < 0.05, "vertex {i} re-quant error {d}");
             }
             // functional MOPP: decodes to [0..ntris)
