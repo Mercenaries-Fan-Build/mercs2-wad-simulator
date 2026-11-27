@@ -39,7 +39,11 @@ Still ❌: shadows, multi-pass z-prepass/reflection, decals, LOD imposters, ECS 
 ### B. Materials / shading — 🟡 partial
 - ✅ MTRL diffuse (slot 0) + normal (slot 2). Alpha-tested cutout. Hi-res texture streaming
   (`extract_texture_hires`) + NAME labelling.
-- ❌ **Specular / gloss (slot 1, the `_sm` maps)** — dropped. Every interior material has one.
+- ✅ **Slot 1** — bound by what the material's pixel shader declares at stage 1 (`specularMap`, the
+  `_sm` mask, or `emissiveMap`; `render::material_slots`). Every model loader reads the same slots 0..2
+  (`render::draw_textures`), so streamed props, vehicles, characters, c3 cells and the hero all load
+  their slot-1 texture. Over the retail models: 16,161 materials, 9,005 slot-1 `specularMap` and 758
+  `emissiveMap` textures, every bound texture extracting (`tests/material_shaders.rs`).
 - ❌ Detail maps / slots 3-9 (MTRL is a fixed 10-slot array, reg line 354).
 - ❌ Per-material **shader permutations** (`_pl`/`_sl`/`_pl_sl` = point-light / shadow-light variants;
   `AmbientWind`/`Ruin`/`Morph`/`Tiny` mesh-shader variants). We have one übershader.
