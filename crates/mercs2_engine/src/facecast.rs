@@ -42,9 +42,13 @@ PROXY.__index = function(p, k)
 end
 PROXY.__call = function() return proxy() end
 
-local real_import = import
 import = function(sName)
-  if __REAL[string.lower(sName)] then return real_import(sName) end
+  if __REAL[string.lower(sName)] then
+    local m = _MODULES[string.lower(sName)]
+    if m == nil then error("facecast: " .. sName .. " is imported before the loader built its env") end
+    rawset(_G, sName, m)
+    return m
+  end
   local m = rawget(_G, sName)
   if m == nil then
     m = proxy()
@@ -145,12 +149,26 @@ pub struct Cast {
 impl Cast {
     /// Run the scripts (`fetch` gives a module's LuaQ bytecode by its lower-case name) and resolve
     /// each binding against the world's templates; `layer` gives a placement layer's block by name.
+    ///
+    /// Only [`MODULES`] run: their resources list as DEPS only the imports of one another, and every
+    /// other module they import is a stand-in the glue's `import` hands out.
     pub fn read(
         fetch: impl Fn(&str) -> Result<Vec<u8>, String> + 'static,
         mut layer: impl FnMut(&str) -> Result<Vec<u8>, String>,
         templates: &[KitTemplate],
     ) -> Result<Cast, String> {
-        let host = ScriptHost::with_module_source(move |name| fetch(&name.to_ascii_lowercase())).map_err(|e| format!("script host: {e}"))?;
+        let host = ScriptHost::with_module_source(move |hash| {
+            let real = |h: u32| MODULES.iter().any(|m| pandemic_hash_m2(m) == h);
+            let Some(name) = MODULES.iter().map(|m| m.to_ascii_lowercase()).find(|m| pandemic_hash_m2(m) == hash) else {
+                return Ok(None);
+            };
+            let chunk = fetch(&name)?;
+            let deps = mercs2_formats::script_meta::deps_of(&chunk)?;
+            let inherits = u8::try_from(deps.iter().filter(|d| d.inherit).count()).map_err(|_| format!("{name}: more than 255 inherit calls"))?;
+            let deps = deps.iter().map(|d| d.hash).filter(|&h| real(h)).collect();
+            Ok(Some(crate::script::ScriptResource { name, deps, inherits, chunk }))
+        })
+        .map_err(|e| format!("script host: {e}"))?;
         let lua = host.lua().clone();
         let g = lua.globals();
         let real = lua.create_table().map_err(|e| e.to_string())?;
@@ -159,6 +177,9 @@ impl Cast {
         }
         g.set("__REAL", real).map_err(|e| e.to_string())?;
         lua.load(GLUE).set_name("@facecast_glue").exec().map_err(|e| format!("glue: {e}"))?;
+        for name in MODULES {
+            host.load_module(name).map_err(|e| format!("{name}: {e}"))?;
+        }
         let cast: Function = g.get("__cast").map_err(|e| e.to_string())?;
         let rows: Table = cast.call(()).map_err(|e| format!("reading the scripts' FaceFX tables: {e}"))?;
 
