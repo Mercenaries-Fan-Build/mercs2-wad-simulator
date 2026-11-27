@@ -409,9 +409,8 @@ fn every_layer_reads_and_a_terrain_cell_is_a_ground_mesh() {
 
 /// The atmosphere settings retail ships: 56 records on the regions of `vz_atmosphere_regions` and the
 /// global `default` in the `worldentity`. A settled capture is one of them: the PMC capture's light
-/// block (`time_0.51`) is the ambient faces, rim colour and sun direction of a shipped record, and its
-/// light colour is that record's within the sun-height tint. Merida, where the Unreal slice is, lies
-/// in a region.
+/// block (`time_0.51`) is the ambient faces, rim colour, sun direction and light colour of a shipped
+/// record. Merida, where the Unreal slice is, lies in a region.
 #[test]
 fn the_atmosphere_settings_give_the_captured_light() {
     use mercs2_ue::atmosphere::{captures, Settings, GLOBAL_ENTITY};
@@ -447,9 +446,11 @@ fn the_atmosphere_settings_give_the_captured_light() {
     assert!(close(&a.rim_color, &noon.rim_color, 2e-5), "rim {:?} vs {:?}", a.rim_color, noon.rim_color);
     assert!(close(&a.toward_sun, &noon.toward_sun, 1e-3), "sun {:?} vs {:?}", a.toward_sun, noon.toward_sun);
     assert!((a.mie_g - noon.mie_g).abs() < 1e-5);
+    // The record's light colour through the exe's sun colour (`FUN_00464D40`): the capture's to the
+    // table's printed precision.
     let tint: Vec<f32> = (0..3).map(|c| noon.light_color[c] / a.light_color[c]).collect();
     println!("captured light colour / record's: {tint:?}");
-    assert!(tint.iter().all(|t| (0.8..=1.12).contains(t)), "{tint:?}");
+    assert!(tint.iter().all(|t| (t - 1.0).abs() < 1e-5), "{tint:?}");
     // The slice's centre, game (2000, -1400): a region, with a default setting, through the C interface.
     let merida = settings.entity_at(2000.0, -1400.0);
     println!("the entity at game (2000, -1400): 0x{merida:08X}");
