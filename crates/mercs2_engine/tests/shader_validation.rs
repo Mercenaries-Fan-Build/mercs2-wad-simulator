@@ -17,7 +17,8 @@ fn validate(name: &str, src: &str) {
 
 #[test]
 fn sky_shader_valid() {
-    validate("sky.wgsl", include_str!("../src/sky.wgsl"));
+    // The scene builds the sky module as `haze.wgsl` followed by `sky.wgsl`.
+    validate("haze.wgsl + sky.wgsl", concat!(include_str!("../src/haze.wgsl"), include_str!("../src/sky.wgsl")));
 }
 
 #[test]
@@ -27,7 +28,8 @@ fn post_shader_valid() {
 
 #[test]
 fn geometry_shader_valid() {
-    validate("shader.wgsl", include_str!("../src/shader.wgsl"));
+    // The scene builds the geometry module as `haze.wgsl` followed by `shader.wgsl`.
+    validate("haze.wgsl + shader.wgsl", concat!(include_str!("../src/haze.wgsl"), include_str!("../src/shader.wgsl")));
 }
 
 #[test]
