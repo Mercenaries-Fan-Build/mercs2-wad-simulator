@@ -1,0 +1,478 @@
+//! The animation node graph's core: the blend node's tracks, the clip sampler, the clip-event queue
+//! and the playback-rate draw (`blend_graph.md` §0.4, §0.5 of the NPC-actors notes,
+//! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/blend_graph.md>).
+//!
+//! Every function here is the exe's, gated by `tests/graph_gates.rs` against the bytes run in the notes
+//! emulator (`gates/a1a_graph_emu.py`): Blend Update `0x7386A0`, fade in `0x738360`, fade out `0x7383C0`,
+//! remove `0x7387A0`, track allocation `0x738500`; sampler Advance `0x745680` with the event window
+//! `0x67AF20` and the queue push `0x67BE70`; the rate draw `0x743950`. All arithmetic is the scalar
+//! `f32` SSE the exe uses.
+
+use mercs2_formats::anim_select::LookupRow;
+
+/// Track flag `+0x1E` bit 3: the track fades IN (its eased weight follows the rising curve).
+pub const TRACK_FADING_IN: u8 = 0x08;
+/// Track flag bit 4: the track is released when its weight reaches zero (`0x738754`).
+pub const TRACK_RELEASE: u8 = 0x10;
+/// Track flag bit 5: the slot holds a track (`0x738512`, `0x7387AF`).
+pub const TRACK_ALLOCATED: u8 = 0x20;
+
+/// `[0xB977F8]`: a track whose weight times eased weight is below this is not drawn, and is released
+/// when flagged.
+pub const WEIGHT_EPSILON: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xBEABFC]` = 1/7: one step of the rate draw's permutation table.
+const RATE_STEP: f32 = f32::from_bits(0x3E12_4925);
+/// The permutation the rate draw indexes with `(guid ^ clip) & 7` (`0x743967..0x74398C`).
+const RATE_PERM: [u8; 8] = [5, 2, 7, 1, 4, 0, 6, 3];
+/// The clip hash `FUN_00743CD0` starts every lookup with (`0x743CE5`): "no clip".
+pub const NO_CLIP: u32 = 0x9D88_6544;
+
+/// `FUN_00743950`: the playback rate of one clip on one entity, in `[min, max]`:
+/// `min + (max - min) * perm[(guid ^ clip) & 7] / 7` — the same for every play of that pair — and
+/// `min` when the range is a point (`ucomiss`-equal at `0x743953`).
+pub fn draw_playback_rate(guid: u32, clip: u32, min: f32, max: f32) -> f32 {
+    if min == max {
+        return min;
+    }
+    let step = f32::from(RATE_PERM[((guid ^ clip) & 7) as usize]) * RATE_STEP;
+    step * (max - min) + min
+}
+
+/// The playback rate the sampler binding `FUN_00743D80` (`0x743DE7..0x743E12`) sets for a lookup
+/// row: 1.0 unless the row's range is positive and ordered (`min > 0` and `max >= min`), then the
+/// pair's draw. A row without a range (`-1`, the table's default) plays at 1.0.
+pub fn binding_rate(guid: u32, clip: u32, min: f32, max: f32) -> f32 {
+    if min > 0.0 && max >= min {
+        draw_playback_rate(guid, clip, min, max)
+    } else {
+        1.0
+    }
+}
+
+/// `FUN_00743CD0`'s pick from the surviving lookup row: one clip of the row's list by the game
+/// LCG's integer draw, and the row's rate range (`0x743D25..0x743D70`). `draw` is
+/// `mercs2_core::random::Lcg::next_draw` of the game's one stream.
+pub fn pick_row_clip(row: &LookupRow, draw: u32) -> (u32, f32, f32) {
+    (row.clip_at(draw), row.min_time_scale, row.max_time_scale)
+}
+
+/// One track of a blend node (`0x24` bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// `+0x04`: the node feeding the track (its output port), `None` when unconnected.
+    pub source: Option<u32>,
+    /// `+0x08`: fade progress in `[0, 1]`.
+    pub progress: f32,
+    /// `+0x0C`: fade rate per second; 0 = no fade running.
+    pub rate: f32,
+    /// `+0x10`: the eased weight the progress maps to.
+    pub eased: f32,
+    /// `+0x14`: the track's own weight.
+    pub weight: f32,
+    /// `+0x18`: per-bone weights, `None` = 1.0 everywhere.
+    pub mask: Option<Vec<f32>>,
+    /// `+0x1E`: [`TRACK_FADING_IN`], [`TRACK_RELEASE`], [`TRACK_ALLOCATED`] and the blend mode in the low 3 bits.
+    pub flags: u8,
+    /// `+0x20`: the blend's owner.
+    pub owner: u32,
+}
+
+impl Track {
+    /// A slot no track occupies.
+    pub fn free() -> Track {
+        Track { source: None, progress: 0.0, rate: 0.0, eased: 0.0, weight: 0.0, mask: None, flags: 0, owner: 0 }
+    }
+
+    /// The weight the blend applies: own weight times eased weight.
+    pub fn effective_weight(&self) -> f32 {
+        self.weight * self.eased
+    }
+
+    /// `0x738360` (fade in over `duration` seconds). A duration under [`WEIGHT_EPSILON`] is instant.
+    pub fn fade_in(&mut self, duration: f32) {
+        if WEIGHT_EPSILON > duration {
+            self.flags |= TRACK_FADING_IN;
+            self.rate = 0.0;
+            self.progress = 1.0;
+            self.eased = 1.0;
+            return;
+        }
+        if self.flags & TRACK_FADING_IN == 0 {
+            self.progress = 1.0 - self.progress;
+        }
+        self.flags |= TRACK_FADING_IN;
+        self.rate = 1.0 / duration;
+    }
+
+    /// `0x7383C0` (fade out). The progress flips (`p := 1 - p`) when a fade in was running, so the
+    /// eased weight continues from where it was.
+    pub fn fade_out(&mut self, duration: f32) {
+        if WEIGHT_EPSILON > duration {
+            self.flags &= !TRACK_FADING_IN;
+            self.progress = 1.0;
+            self.eased = 0.0;
+            self.rate = 0.0;
+            return;
+        }
+        if self.flags & TRACK_FADING_IN != 0 {
+            self.progress = 1.0 - self.progress;
+        }
+        self.flags &= !TRACK_FADING_IN;
+        self.rate = 1.0 / duration;
+    }
+}
+
+/// A blend node's tracks: a fixed array of slots and the list of active ones in the order they were
+/// activated (`+0x28` array, `+0x2C` active pointers, `+0x6C` maximum, `+0x6D` count, `+0x6E` the one
+/// active track that carries weight).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blend {
+    slots: Vec<Track>,
+    active: Vec<usize>,
+    single: Option<usize>,
+    owner: u32,
+}
+
+impl Blend {
+    /// An empty blend of `max_tracks` slots (`0x738420`: count 0, single none).
+    pub fn new(max_tracks: usize, owner: u32) -> Blend {
+        Blend { slots: vec![Track::free(); max_tracks], active: Vec::new(), single: None, owner }
+    }
+
+    /// A blend holding `slots` with the first `active` of them... in the given active order, for a state
+    /// read from a capture or a gate row. `single` is the active-list index `+0x6E` holds.
+    pub fn from_state(slots: Vec<Track>, active: Vec<usize>, single: Option<usize>, owner: u32) -> Result<Blend, String> {
+        if let Some(&bad) = active.iter().find(|&&s| s >= slots.len()) {
+            return Err(format!("blend active list names slot {bad} of {}", slots.len()));
+        }
+        Ok(Blend { slots, active, single, owner })
+    }
+
+    /// `0x738500`: take the first free slot as a fully faded-in track of weight `weight`
+    /// (progress 1, eased 1, flags `(old & 0xE8) | 0x28`, no source, no rate, no mask) and activate it.
+    /// An error when every slot is taken: the exe then appends a null track to the active list.
+    pub fn add_track(&mut self, weight: f32) -> Result<usize, String> {
+        let slot = self
+            .slots
+            .iter()
+            .position(|t| t.flags & TRACK_ALLOCATED == 0)
+            .ok_or_else(|| format!("blend of {} tracks is full; the exe's 0x738500 appends a null track", self.slots.len()))?;
+        let t = &mut self.slots[slot];
+        t.progress = 1.0;
+        t.eased = 1.0;
+        t.rate = 0.0;
+        t.weight = weight;
+        t.source = None;
+        t.mask = None;
+        t.flags = (t.flags & 0xE8) | 0x28;
+        t.owner = self.owner;
+        self.active.push(slot);
+        Ok(slot)
+    }
+
+    /// The slot array.
+    pub fn slots(&self) -> &[Track] {
+        &self.slots
+    }
+
+    /// The slot array, writable (a graph connects sources and masks here).
+    pub fn slots_mut(&mut self) -> &mut [Track] {
+        &mut self.slots
+    }
+
+    /// The slots of the active tracks, in active order.
+    pub fn active(&self) -> &[usize] {
+        &self.active
+    }
+
+    /// The active-list index of the one track that carries weight, when exactly one does (`+0x6E`).
+    pub fn single(&self) -> Option<usize> {
+        self.single
+    }
+
+    /// `0x7386A0`: advance every active track's fade by `dt`, re-ease it, release the flagged tracks
+    /// that have faded out, and record which one track carries weight. Returns the sources of the
+    /// released tracks, which the exe detaches from their output lists (`0x736950`).
+    ///
+    /// A fade that passes progress 1 stops there (rate 0). The eased weight is the smoothstep of the
+    /// progress: `3p² - 2p³` when fading in, `2p³ - 3p² + 1` when out. Tracks with no fade running
+    /// keep their eased weight.
+    pub fn update(&mut self, dt: f32) -> Vec<u32> {
+        let mut detached = Vec::new();
+        if self.active.is_empty() {
+            self.single = None;
+            return detached;
+        }
+        let mut weighted = 0usize;
+        let mut single: Option<usize> = self.single;
+        let mut pos: u8 = 0;
+        loop {
+            let slot = self.active[usize::from(pos)];
+            let t = &mut self.slots[slot];
+            if t.rate != 0.0 {
+                t.progress = t.rate * dt + t.progress;
+                if t.progress > 1.0 {
+                    t.progress = 1.0;
+                    t.rate = 0.0;
+                }
+                let p = t.progress;
+                let p2 = p * p;
+                let p3 = p * p2;
+                t.eased = if t.flags & TRACK_FADING_IN != 0 { p3 * -2.0 + p2 * 3.0 } else { p3 * 2.0 + p2 * -3.0 + 1.0 };
+            }
+            if WEIGHT_EPSILON > t.weight * t.eased {
+                if t.flags & TRACK_RELEASE != 0 {
+                    if let Some(s) = self.remove(usize::from(pos)) {
+                        detached.push(s);
+                    }
+                    pos = pos.wrapping_sub(1);
+                }
+            } else {
+                weighted += 1;
+                single = Some(usize::from(pos));
+            }
+            pos = pos.wrapping_add(1);
+            if usize::from(pos) >= self.active.len() {
+                break;
+            }
+        }
+        self.single = if weighted == 1 { single } else { None };
+        detached
+    }
+
+    /// `0x7387A0`: drop the active track at active index `pos` — free its mask, clear its
+    /// allocated flag, take the last active entry into its place — and return the source it was fed
+    /// by, which the caller detaches.
+    fn remove(&mut self, pos: usize) -> Option<u32> {
+        let slot = self.active[pos];
+        let t = &mut self.slots[slot];
+        if t.flags & TRACK_ALLOCATED != 0 {
+            t.mask = None;
+            t.flags &= !TRACK_ALLOCATED;
+        }
+        let source = t.source.take();
+        let last = self.active.len() - 1;
+        self.active[pos] = self.active[last];
+        self.active.truncate(last);
+        source
+    }
+}
+
+/// A clip event: `time` seconds into the clip, and the two words the queue carries (`+4`, `+8`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipEvent {
+    pub time: f32,
+    pub a: u32,
+    pub b: u32,
+}
+
+/// The clip a sampler plays: its hash, duration (clip object `+0xC`) and event list (asset `+0x28`,
+/// `0xC` bytes each).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplerClip {
+    pub hash: u32,
+    pub duration: f32,
+    pub events: Vec<ClipEvent>,
+}
+
+/// Sampler flag `+0x40` bit 2: the last Advance wrapped (loop) or reached the end (once).
+pub const SAMPLER_WRAPPED: u8 = 0x04;
+/// Advance flag bit 0: loop.
+pub const ADVANCE_LOOP: u8 = 0x01;
+/// Advance flag bit 1: collect and queue the clip events over the step.
+pub const ADVANCE_EVENTS: u8 = 0x02;
+
+/// `0x67AF20` returns at most this many events per call (`mov esi, 0x10`).
+const EVENT_WINDOW_MAX: usize = 16;
+
+/// The clip sampler node (`0x50` bytes, vtable `0xBD3330`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sampler {
+    /// `+0x28` → clip; `None` is "(no anim)".
+    pub clip: Option<SamplerClip>,
+    /// `+0x30`: playback time in the clip, seconds.
+    pub time: f32,
+    /// `+0x34`: playback rate.
+    pub rate: f32,
+    /// `+0x38`: `1 / rate`.
+    pub inv_rate: f32,
+    /// `+0x40`.
+    pub flags: u8,
+    /// `+0x44`: the owning entity's guid.
+    pub owner: u32,
+    /// `+0x48`: the AnimationLookup Handle the clip was resolved for.
+    pub handle: u32,
+}
+
+impl Sampler {
+    /// `0x745640`: set the rate and its reciprocal.
+    pub fn set_rate(&mut self, rate: f32) {
+        self.rate = rate;
+        self.inv_rate = 1.0 / rate;
+    }
+
+    /// `0x745630`: the time in rate-independent units, `time * (1 / rate)`.
+    pub fn local_time(&self) -> f32 {
+        self.time * self.inv_rate
+    }
+
+    /// `0x745600`: set the time from rate-independent units, clamped to the clip's duration. An error
+    /// without a clip (the exe reads the clip's duration through a null pointer).
+    pub fn set_local_time(&mut self, x: f32) -> Result<(), String> {
+        let clip = self.clip.as_ref().ok_or("sampler without a clip: SetTime reads the clip's duration")?;
+        self.time = self.rate * x;
+        if self.time > clip.duration {
+            self.time = clip.duration;
+        }
+        Ok(())
+    }
+
+    /// `0x745670`: the duration in rate-independent units, `duration * (1 / rate)`.
+    pub fn local_duration(&self) -> Result<f32, String> {
+        let clip = self.clip.as_ref().ok_or("sampler without a clip: Duration reads the clip's duration")?;
+        Ok(clip.duration * self.inv_rate)
+    }
+
+    /// `0x745680 Advance(dt, flags, guid)`: clear the wrapped bit; with [`ADVANCE_EVENTS`] queue the
+    /// clip events the step `rate * dt` passes over (`0x67AF20`, each pushed to `queue` as
+    /// `(a, b, guid)`); move the time by `rate * dt`; at or past the end loop (subtract the duration
+    /// as often as needed, setting the wrapped bit each time) with [`ADVANCE_LOOP`], else stop at the
+    /// duration and set the bit. Without a clip only the bit is set.
+    ///
+    /// An error when the clip's duration is not positive and the step must wrap: the exe's
+    /// subtraction loops never end there.
+    pub fn advance(&mut self, dt: f32, flags: u8, guid: u32, queue: &mut ClipEventQueue) -> Result<(), String> {
+        self.flags &= !SAMPLER_WRAPPED;
+        let looped = flags & ADVANCE_LOOP != 0;
+        if flags & ADVANCE_EVENTS != 0 {
+            if let Some(clip) = &self.clip {
+                for ev in event_window(&clip.events, clip.duration, self.time, self.rate * dt, looped)? {
+                    queue.push(ev.a, ev.b, guid);
+                }
+            }
+        }
+        self.time = self.rate * dt + self.time;
+        let Some(clip) = &self.clip else {
+            self.flags |= SAMPLER_WRAPPED;
+            return Ok(());
+        };
+        if looped && self.time >= clip.duration && !(clip.duration > 0.0) {
+            return Err(format!("clip 0x{:08X} has duration {}; looping it never ends", clip.hash, clip.duration));
+        }
+        if looped {
+            while self.time >= clip.duration {
+                self.time -= clip.duration;
+                self.flags |= SAMPLER_WRAPPED;
+            }
+        } else if self.time >= clip.duration {
+            self.time = clip.duration;
+            self.flags |= SAMPLER_WRAPPED;
+        }
+        Ok(())
+    }
+}
+
+/// `0x67AF20`: the events a step of `step` seconds from `time` passes over, at most 16, in list
+/// order. A step at least as long as the clip, looping, returns the first events outright. Otherwise
+/// the start is reduced into `[0, duration)`, events with `start <= t < start + step` are taken, and
+/// when the window runs past the end and the clip loops, events with `t < start + step - duration`.
+/// An error when the start must be reduced by a duration that is not positive: the exe's loop never
+/// ends there.
+pub fn event_window(events: &[ClipEvent], duration: f32, time: f32, step: f32, looped: bool) -> Result<Vec<ClipEvent>, String> {
+    let cap = events.len().min(EVENT_WINDOW_MAX);
+    let mut out = Vec::new();
+    if events.is_empty() {
+        return Ok(out);
+    }
+    if step >= duration && looped {
+        return Ok(events[..cap].to_vec());
+    }
+    let mut start = time;
+    if start >= duration && !(duration > 0.0) {
+        return Err(format!("clip duration {duration}: reducing the time {time} into it never ends"));
+    }
+    while start >= duration {
+        start -= duration;
+    }
+    let mut end = start + step;
+    for ev in events {
+        if ev.time >= start && end > ev.time {
+            out.push(*ev);
+            if out.len() == cap {
+                return Ok(out);
+            }
+        }
+    }
+    if !(end > duration) || !looped {
+        return Ok(out);
+    }
+    end -= duration;
+    for ev in events {
+        if end > ev.time {
+            out.push(*ev);
+            if out.len() == cap {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One queued clip event (`0x1211B70 + 12 * i`) with the producer mask (`0x1212770 + i`) in force
+/// when it was pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuedClipEvent {
+    pub a: u32,
+    pub b: u32,
+    pub guid: u32,
+    pub mask: u8,
+}
+
+/// The clip-event queue `0x67BE70` fills: 256 slots, a producer mask byte (`0x1211B4C`) and one
+/// counter per mask bit (`0x1211B50`), counting the queued events pushed while that bit was set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipEventQueue {
+    entries: Vec<QueuedClipEvent>,
+    counters: [u32; 8],
+    /// `0x1211B4C`: stamped on every entry pushed.
+    pub mask: u8,
+    /// `0x1212870`: while set the push does nothing.
+    pub blocked: bool,
+}
+
+/// The queue's capacity (`cmp eax, 0x100` at `0x67BE9E`).
+pub const CLIP_EVENT_QUEUE_CAPACITY: usize = 0x100;
+
+impl ClipEventQueue {
+    pub fn new() -> ClipEventQueue {
+        ClipEventQueue { entries: Vec::new(), counters: [0; 8], mask: 0, blocked: false }
+    }
+
+    /// `0x67BE70`: queue `(a, b, guid)` unless blocked or full (a full queue drops it, as the exe
+    /// does), stamp the mask, and count it against each set mask bit.
+    pub fn push(&mut self, a: u32, b: u32, guid: u32) {
+        if self.blocked || self.entries.len() >= CLIP_EVENT_QUEUE_CAPACITY {
+            return;
+        }
+        self.entries.push(QueuedClipEvent { a, b, guid, mask: self.mask });
+        for (bit, c) in self.counters.iter_mut().enumerate() {
+            *c += u32::from(self.mask >> bit & 1);
+        }
+    }
+
+    /// The queued events, oldest first.
+    pub fn entries(&self) -> &[QueuedClipEvent] {
+        &self.entries
+    }
+
+    /// The per-mask-bit counters.
+    pub fn counters(&self) -> [u32; 8] {
+        self.counters
+    }
+}
+
+impl Default for ClipEventQueue {
+    fn default() -> Self {
+        ClipEventQueue::new()
+    }
+}
