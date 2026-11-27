@@ -1,0 +1,19 @@
+# file | function address | rows | command
+choice.txt | 0x8D4F5B..0x8D4FDC | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+set_mass.txt | 0x8DF370 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+get_inertia_local.txt | 0x8F5570 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+get_inertia_world.txt | 0x8F55D0 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+set_inertia_local.txt | 0x8F5630 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+set_inertia_inv_local.txt | 0x8F56C0 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+get_inertia_inv_local.txt | 0x8F5730 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+get_inertia_inv_world.txt | 0x8F5780 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+apply_point_impulse.txt | 0x8F57D0 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+apply_angular_impulse.txt | 0x8F5900 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+apply_force_at.txt | 0x8F59F0 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+apply_force.txt | 0x8F5960 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+apply_torque.txt | 0x8F5A40 | 300 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+accumulator_sphere.txt | 0x8EDCF0 | 250 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+accumulator_box.txt | 0x8EDCF0 | 250 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+integrate_sphere.txt | 0x8EE2D0 | 200 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+integrate_box.txt | 0x8EE2D0 | 200 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
+capture_chain.txt | 0x8EE2D0 | 10 | python3 -I gate_tables_sphere.py <mercs2_unpacked.exe> <20261021_chris-jacobs-flying-winch.dmp> <out dir>
