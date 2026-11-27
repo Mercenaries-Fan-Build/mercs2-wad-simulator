@@ -34,7 +34,7 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{body_box_cast, clip_segment, object_cast_filter, object_ray, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -1066,4 +1066,56 @@ fn the_closest_hit_copies_the_keys_below_the_root() {
         assert_eq!(c.hit.shape_keys, want, "depth {depth}");
         assert_eq!((c.hit.root, c.early_out, c.hit.hit_fraction), (Some(7), 0.5, 0.5), "depth {depth}");
     }
+}
+
+// ---- G6a: the broadphase extents 0x92F690 and the segment clip 0x414090 of the game's 0x415670 ----
+//
+// `clip.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_clip.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_clip.py)
+// (seed 1601): getExtents executed on the world sweeps of `20261103_new-game-first-mission-start` and
+// `20261021_chris-jacobs-mid-mission` and on 64 synthetic sweeps, and the clip executed on those captures'
+// extents boxes (shrunk by 1.0 as `0x415670` does) and on random boxes, with segments inside, crossing,
+// leaving, entering, missing, parallel within and just past 1e−4, on a face, zero-length, long, with an
+// infinite or NaN coordinate, or with random w lanes.
+
+/// The table's category names, in its order.
+const G6A_CATEGORIES: [&str; 13] = ["crossing", "entering", "eps", "eps_exact", "face", "inside", "leaving", "long", "missing", "parallel", "special", "wlane", "zero"];
+
+/// G6a: the port's [`Broadphase::extents`] equals `0x92F690` on every sweep, the captured two read from
+/// `sweep_NG.tsv` / `sweep_MM.tsv`; [`clip_segment`] answers AL and leaves from and to as `0x414090` does
+/// on every row.
+#[test]
+fn the_extents_and_the_clip_equal_the_executable() {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/clip.bin"));
+    let n = r.header(b"N12K");
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let extents: Vec<([u32; 4], [u32; 4], [u32; 4], [u32; 4])> = (0..r.u32()).map(|_| (r.u32s(), r.u32s(), r.u32s(), r.u32s())).collect();
+    let mut bad = Vec::new();
+    for (i, (off, scale, min, max)) in extents.iter().enumerate() {
+        // getExtents reads offsetLow and scale only: a sweep with no node but the sentinel.
+        let bp = Broadphase::<usize>::from_captured(v4(*off), [0.0; 4], v4(*scale), 0.0, &[[0; 6]], [Vec::new(), Vec::new(), Vec::new()]);
+        let (pmin, pmax) = bp.extents();
+        if (pmin.map(f32::to_bits), pmax.map(f32::to_bits)) != (*min, *max) {
+            bad.push(format!("extents row {i}: port {:08X?} {:08X?}, exe {min:08X?} {max:08X?}", pmin.map(f32::to_bits), pmax.map(f32::to_bits)));
+        }
+    }
+    for (k, (name, text)) in [("NG", include_str!("gate_data/n12_world_raycast/sweep_NG.tsv")), ("MM", include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"))].into_iter().enumerate() {
+        let (min, max) = sweep(text).0.extents();
+        assert_eq!((min.map(f32::to_bits), max.map(f32::to_bits)), (extents[k].2, extents[k].3), "{name}: the captured sweep's extents");
+    }
+    let mut hits = std::collections::BTreeMap::<&str, usize>::new();
+    for i in 0..n {
+        let cat = G6A_CATEGORIES[usize::from(r.u8())];
+        let (min, max, mut from, mut to) = (v4(r.u32s()), v4(r.u32s()), v4(r.u32s()), v4(r.u32s()));
+        let want = (r.u8() != 0, r.u32s::<4>(), r.u32s::<4>());
+        let al = clip_segment(&min, &max, &mut from, &mut to);
+        *hits.entry(cat).or_default() += usize::from(want.0);
+        let got = (al, from.map(f32::to_bits), to.map(f32::to_bits));
+        if got != want {
+            bad.push(format!("row {i} ({cat}): port {got:08X?}\n  exe {want:08X?}"));
+        }
+    }
+    assert!(r.0.is_empty(), "{} bytes left in clip.bin", r.0.len());
+    println!("[n12-clip] {} extents rows, {n} clip rows, AL = 1 by category {hits:?}, {} differ", extents.len(), bad.len());
+    assert!(bad.is_empty(), "{} rows differ from the exe:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
 }
