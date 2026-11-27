@@ -103,13 +103,29 @@ pub struct DecodedClip {
     pub sample_rate: u32,
     /// Interleaved int16 PCM (empty when the clip streams from an external `.pws`).
     pub samples: Vec<i16>,
-    /// True when the clip belongs to a streamed bank: its samples live in the bank's `.pws` file, not
+    /// Where the clip's samples are when it belongs to a streamed bank: in the bank's `.pws` file, not
     /// in the bank body. Decided by the bank header (`+0x0A` = 1 and a `.pws` name), which is the
     /// only thing that makes a record's offset point outside the body.
-    pub streaming: bool,
+    pub stream: Option<StreamRange>,
+}
+
+/// A streamed clip's bytes in its `.pws` and its decoded length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamRange {
+    /// Byte offset of the clip in the file (record `+0x20`).
+    pub offset: u32,
+    /// Bytes of IMA blocks (record `+0x0C`).
+    pub size: u32,
+    /// Decoded PCM16 bytes (record `+0x10`).
+    pub length: u32,
 }
 
 impl DecodedClip {
+    /// True when the clip's samples are in a `.pws`.
+    pub fn is_streamed(&self) -> bool {
+        self.stream.is_some()
+    }
+
     /// Frame count (samples / channels).
     pub fn frames(&self) -> usize {
         if self.channels == 0 {
@@ -501,13 +517,15 @@ fn check_padding(body: &[u8], from: usize, to: usize) -> Result<(), WaveError> {
 pub struct Wavebank {
     /// The bank's own hash (`+0x04` in the body).
     pub self_hash: u32,
+    /// The `.pws` name at `+0x18` of a streamed bank, the name `FUN_00837830` hands the stream table.
+    pub stream_name: Option<String>,
     /// Clips in record order (index = a soundbank group's wave index).
     pub clips: Vec<DecodedClip>,
 }
 
 impl Wavebank {
     /// Parse a decompressed wavebank body and decode every embedded clip to PCM16. A streamed bank's
-    /// clips carry no samples and `streaming: true` (the audio is in the bank's `.pws`).
+    /// clips carry no samples and a [`StreamRange`] (the audio is in the bank's `.pws`).
     pub fn parse(body: &[u8]) -> Result<Wavebank, WaveError> {
         Ok(Wavebank::from_file(&WavebankFile::parse(body)?))
     }
@@ -518,24 +536,26 @@ impl Wavebank {
             .records
             .iter()
             .map(|rec| {
-                let (samples, streaming) = match &rec.data {
+                let (samples, stream) = match &rec.data {
                     // WavebankFile::parse admits embedded data only at 2 bytes per sample.
                     WaveData::Embedded(bytes) => (
                         bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(),
-                        false,
+                        None,
                     ),
-                    WaveData::Streamed { .. } => (Vec::new(), true),
+                    WaveData::Streamed { offset, size, .. } => {
+                        (Vec::new(), Some(StreamRange { offset: *offset, size: *size, length: rec.length }))
+                    }
                 };
                 DecodedClip {
                     clip_hash: rec.clip_hash,
                     channels: rec.channels,
                     sample_rate: rec.sample_rate,
                     samples,
-                    streaming,
+                    stream,
                 }
             })
             .collect();
-        Wavebank { self_hash: file.bank_hash, clips }
+        Wavebank { self_hash: file.bank_hash, stream_name: file.stream_name.clone(), clips }
     }
 
     /// Find a resident clip by its hash.
@@ -633,7 +653,8 @@ mod tests {
         assert_eq!(bank.clips[0].samples, (0..5).collect::<Vec<i16>>(), "PCM16 decoded verbatim");
         assert_eq!(bank.clips[1].samples, (100..106).collect::<Vec<i16>>());
         assert_eq!(bank.clips[1].frames(), 3);
-        assert!(!bank.clips[0].streaming);
+        assert!(!bank.clips[0].is_streamed());
+        assert_eq!(bank.stream_name, None);
         assert!(bank.clip_by_hash(0x2222).is_some());
 
         assert_eq!(file.to_bytes().expect("encodes"), body, "the encoder reproduces the hand layout");
@@ -703,7 +724,8 @@ mod tests {
         assert_eq!(&bytes[24..37], b"ambience.pws\0");
         assert_eq!(WavebankFile::parse(&bytes).expect("parses"), file);
         let bank = Wavebank::parse(&bytes).expect("decodes");
-        assert!(bank.clips[0].streaming);
+        assert_eq!(bank.clips[0].stream, Some(StreamRange { offset: 0, size: 0x0026_DEA0, length: file.records[0].length }));
+        assert_eq!(bank.stream_name.as_deref(), Some("ambience.pws"));
         assert!(bank.clips[0].samples.is_empty());
     }
 
