@@ -339,6 +339,81 @@ pub fn build(vp: &Viewport, record: Option<&ViewRecord>) -> Projection {
     Projection { sx, sy, near, far, inv_near, lod_k, e74, rows }
 }
 
+/// The world-space frustum `FUN_00856ED0` builds into a view slot (`S+0x44..0x14B`): the eight corners
+/// (four near, four far), six view-space plane normals, the plane distances and the world-space normals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frustum {
+    /// `S+0x44..0xA3`: near corners 0–3, then far corners 0–3.
+    pub corners: [[f32; 3]; 8],
+    /// `S+0xA4..0xEB`: four side normals, then `(0, 0, 1)` and `(0, 0, −1)` (`[0xDFD2A0]`).
+    pub view_normals: [[f32; 3]; 6],
+    /// `S+0xEC..0x103`: plane i is `w_i · x + d_i`; the near plane's d has the near distance taken off, the
+    /// far plane's has the far added.
+    pub plane_d: [f32; 6],
+    /// `S+0x104..0x14B`.
+    pub world_normals: [[f32; 3]; 6],
+}
+
+/// `FUN_00401630` (edi = v, esi = out): `(x² + y²) + z²`, its `f32` square root (x87 `fsqrt`, stored), then
+/// `x · (1/len)` per lane in the listing's operand orders; a zero sum gives the zero vector.
+fn normalize_401630(v: [f32; 3]) -> [f32; 3] {
+    let s = (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
+    if s == 0.0 {
+        return [0.0; 3];
+    }
+    let i = ONE / s.sqrt();
+    [v[0] * i, i * v[1], i * v[2]]
+}
+
+/// `FUN_00856ED0(this, M, p0, p1, p2, p3)` for `this` = near, far: the side normals are
+/// `normalize(p_i × p_(i+1))`, the corners `p_i · (dist · (1/p_i.z))` through `D3DXVec3TransformCoord`
+/// by `m` (the camera-to-world), the planes through `D3DXVec3TransformNormal`. An error is a corner
+/// whose w has no reciprocal.
+pub fn frustum(near: f32, far: f32, p: &[[f32; 3]; 4], m: &[f32; 16]) -> Result<Frustum, String> {
+    use mercs2_core::d3dx::{rcpps_estimate, vec3_transform_coord_with, vec3_transform_normal};
+    let cross = |a: [f32; 3], b: [f32; 3]| [b[2] * a[1] - b[1] * a[2], b[0] * a[2] - b[2] * a[0], b[1] * a[0] - b[0] * a[1]];
+    let mut view_normals = [[0.0f32; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    for i in 0..4 {
+        view_normals[i] = normalize_401630(cross(p[i], p[(i + 1) % 4]));
+    }
+    let r = p.map(|q| ONE / q[2]);
+    let mut corners = [[0.0f32; 3]; 8];
+    for (j, dist) in [near, far].into_iter().enumerate() {
+        for i in 0..4 {
+            let k = dist * r[i];
+            let q = [p[i][0] * k, p[i][1] * k, p[i][2] * k];
+            corners[4 * j + i] = vec3_transform_coord_with(q, m, rcpps_estimate)?;
+        }
+    }
+    let world_normals = view_normals.map(|n| vec3_transform_normal(n, m));
+    let mut plane_d = world_normals.map(|o| NEG_ZERO - ((o[1] * m[13] + m[14] * o[2]) + o[0] * m[12]));
+    plane_d[4] -= near;
+    plane_d[5] += far;
+    Ok(Frustum { corners, view_normals, plane_d, world_normals })
+}
+
+/// The view slot's view matrix, camera-to-world and frustum as `FUN_00858F30` builds them for `projection`
+/// (its `sx`, `sy`, near and far) from the record's camera-to-world matrix (the identity for a slot with no
+/// record): `S+0xAA0` = `FUN_00822390(c2w)`, `S+0xAE0` = c2w, and the frustum of the corner directions
+/// `(∓sx, ±sy, 1)` (`0x8591CB`–`0x8593F2`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewFrustum {
+    pub view: [f32; 16],
+    pub camera_to_world: [f32; 16],
+    pub frustum: Frustum,
+}
+
+/// See [`ViewFrustum`].
+pub fn view_frustum(projection: &Projection, camera_to_world: &[f32; 16]) -> Result<ViewFrustum, String> {
+    let (nx, ny) = (NEG_ZERO - projection.sx, NEG_ZERO - projection.sy);
+    let p = [[nx, projection.sy, ONE], [nx, ny, ONE], [projection.sx, ny, ONE], [projection.sx, projection.sy, ONE]];
+    Ok(ViewFrustum {
+        view: mercs2_core::d3dx::matrix_inverse(camera_to_world),
+        camera_to_world: *camera_to_world,
+        frustum: frustum(projection.near, projection.far, &p, camera_to_world)?,
+    })
+}
+
 /// The billboard trees' far plane `c1` (render distance §D): the frustum record's far plane that
 /// `0x856ED0` builds into the slot from its camera-to-world `S+0xAE0` (`camera_to_world`, D3D
 /// row-major) and far `S+0x3C` — the normal −forward (the forward row's sign bits flipped) and
