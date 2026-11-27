@@ -46,6 +46,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, ObjectRayHit};
 use super::shape::{motion_transform, RootShape, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -1824,6 +1825,32 @@ impl HavokWorld {
     /// The 1n entries of the shape-vs-list entry of entities (a, b).
     pub fn list_entries(&self, a: usize, b: usize) -> Vec<(u32, u8, u8)> {
         narrowphase::list_entries(self.track_of(a, b), a, b)
+    }
+}
+
+/// The game's casts against given bodies of the world (the notes page `n12_world_raycast/README.md`
+/// §16.4): the followed-object cast and the body box cast. Each body's root shape and its motion state's
+/// transform (the entity's `+0x10` and `+0xE0`, which `0x41DC50` reads through the body's link).
+impl HavokWorld {
+    /// `0x4B9ED0` with flag 1 (the camera's `0x432C70`): `0x41C960` on each of `bodies` in their list
+    /// order (the object's `+0x4C`), the first that hits answering — not the closest. The index in
+    /// `bodies` and the hit.
+    ///
+    /// `0x41C960` rewrites the world's group filter before each cast ([`object_cast_filter`]); this world's
+    /// filter must already be that rewrite's fixed point (the opening level's captured table is), or the
+    /// exe's narrowphase would filter differently from here after the first cast: an error.
+    pub fn object_ray(&self, bodies: &[usize], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
+        let filter = object_cast_filter(&self.narrowphase.filter);
+        if filter != self.narrowphase.filter {
+            return Err("the followed-object cast 0x41C960 rewrites the world's group filter (0x6AF250, 0x41CA52, 0x41CA5C), and this world's layer table is not that rewrite's fixed point".into());
+        }
+        object_ray(bodies.iter().map(|&b| (&self.narrowphase.body(b).shape, motion_transform(self.motion(b)))), &filter, from, to)
+    }
+
+    /// `0x41CCF0` on `body`: the fraction along from → to of the box over its root shape's local AABB,
+    /// 1.0 on a miss ([`body_box_cast`]).
+    pub fn body_ray(&self, body: usize, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
+        body_box_cast(&self.narrowphase.body(body).shape, &motion_transform(self.motion(body)), from, to)
     }
 }
 
