@@ -174,7 +174,9 @@ impl Mirror {
         self.names = Rc::new(data.template_names().iter().map(|(_, n)| (pandemic_hash_m2(n), n.clone())).collect());
         let block_layers = data.static_block_layers().to_vec();
         let guids = Rc::new(RefCell::new(GuidMap::new()));
-        let (terrain, stream) = data.into_streaming_world(guids.clone(), self.scope);
+        // The mirror has no Havok world (it drops the streamer's Havok deltas): the system-group
+        // counter is the one the streamer's builds draw from.
+        let (terrain, stream) = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), self.scope);
         self.terrain = Some(terrain.hash);
         scene.load_model(self.scope, terrain.hash, &terrain.verts, &terrain.indices, &terrain.draws, &terrain.textures, &terrain.skin);
         self.world.spawn((
