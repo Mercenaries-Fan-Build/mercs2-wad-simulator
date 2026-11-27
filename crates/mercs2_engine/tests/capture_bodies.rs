@@ -96,7 +96,7 @@ pub fn run(name: &str) -> CaptureRun {
     let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
     let mut assets = mercs2_engine::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-    let data = mercs2_engine::game_world::load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &mercs2_engine::render::LoadProgress::new(8))
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(4))
         .unwrap_or_else(|e| panic!("{e}"));
     let statics = data.static_block_layers().to_vec();
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
