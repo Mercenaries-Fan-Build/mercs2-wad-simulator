@@ -194,8 +194,10 @@ pub fn run(wadpath: &str, names_arg: Option<String>, tsv: Option<String>) -> i32
 
     // The templates of each model, and the template keys that carry a vehicle component.
     let mut registry = AssetRegistry::default();
-    let Some((_, we_ref)) = registry.resolve_singleton(&mut wads, WORLDENTITY_TYPE_HASH) else {
-        return setup_fail("no worldentity chunk in the wad".into());
+    let we_ref = match registry.resolve_singleton(&mut wads, WORLDENTITY_TYPE_HASH) {
+        Ok(Some((_, we_ref))) => we_ref,
+        Ok(None) => return setup_fail("no worldentity chunk in the wad".into()),
+        Err(e) => return setup_fail(e),
     };
     let Some(bytes) = registry.slice(we_ref) else {
         return setup_fail("worldentity block evicted before read".into());
