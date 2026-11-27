@@ -199,7 +199,8 @@ pub struct PlayerObject {
     pub wait_for_in_game: bool,
     /// `+0x463` — in-PMC flag (`SetInPmc` `0x005DFD95`). **H**.
     pub in_pmc: bool,
-    /// `+0x464` — aim mode (`SetAimMode` `0x005DFEA5`). **H**.
+    /// `+0x464` — aim mode (`SetAimMode` `0x005DFEA5`). **H**. The constructor sets it to 1
+    /// (`0x006A01C3: C6 87 64 04 00 00 01  mov byte [edi+0x464], 1`).
     pub aim_mode: u8,
     /// `+0x158` — grapple-enabled byte (`SetGrappleEnabled` `0x005DFC85`). **H**.
     pub grapple_enabled: bool,
@@ -296,7 +297,7 @@ impl Default for PlayerObject {
             input_enabled_secondary: true,
             wait_for_in_game: false,
             in_pmc: false,
-            aim_mode: 0,
+            aim_mode: 1,
             grapple_enabled: false,
             health_clamp: false,
             scope_refcount: 0,
