@@ -422,16 +422,24 @@ impl WidgetTree {
         Some(rect)
     }
 
-    /// Whether a widget and everything above it is visible.
-    pub fn shown(&self, handle: u64) -> bool {
-        let mut at = Some(handle);
-        while let Some(id) = at {
-            match self.widgets.get(&id) {
-                Some(w) if w.visible => at = w.parent,
-                _ => return false,
+    /// `_GuiInternal.SetWidgetVisible` (`0x005B5850` → the widget's `+0x54`, `0x00627700`): the flag is
+    /// set on the widget and on every widget below it, so hiding a parent hides its subtree and
+    /// showing a child afterwards shows that child alone (`mrxguicinematic.lua`
+    /// `_ActivateCinematicState` hides the cinematic widget, then shows its movie).
+    pub fn set_visible(&mut self, handle: u64, visible: bool) {
+        let mut todo = vec![handle];
+        while let Some(id) = todo.pop() {
+            if let Some(w) = self.widgets.get_mut(&id) {
+                w.visible = visible;
+                todo.extend(w.children.iter().copied());
             }
         }
-        true
+    }
+
+    /// Whether a widget draws: its own flag, whatever its ancestors' are. The draw pass (`0x00619760`)
+    /// walks the manager's flat list and tests each widget's own flag (`0x0061982A`).
+    pub fn shown(&self, handle: u64) -> bool {
+        self.widgets.get(&handle).is_some_and(|w| w.visible)
     }
 
     /// The update callbacks of every widget that is awake, in creation order.
@@ -712,6 +720,28 @@ mod tests {
         // visibility roundtrips
         t.get_mut(w).unwrap().visible = false;
         assert!(!t.get(w).unwrap().visible);
+    }
+
+    /// Visibility is set down the subtree and tested on the widget alone: a child shown after its
+    /// parent was hidden draws, and showing a parent shows a child hidden before it.
+    #[test]
+    fn visibility_is_set_on_the_subtree_and_read_on_the_widget() {
+        let mut t = WidgetTree::new();
+        let root = t.create(WidgetKind::Container);
+        let back = t.create(WidgetKind::Image);
+        let movie = t.create(WidgetKind::Movie);
+        let nested = t.create(WidgetKind::Text);
+        t.add_child(root, back);
+        t.add_child(root, movie);
+        t.add_child(movie, nested);
+        t.set_visible(root, false);
+        assert!(![root, back, movie, nested].iter().any(|w| t.shown(*w)));
+        t.set_visible(movie, true);
+        assert!(t.shown(movie) && t.shown(nested), "the child and what is below it");
+        assert!(!t.shown(root) && !t.shown(back), "nothing above or beside it");
+        t.set_visible(back, false);
+        t.set_visible(root, true);
+        assert!(t.shown(back), "showing the parent shows a child hidden before");
     }
 
     #[test]
