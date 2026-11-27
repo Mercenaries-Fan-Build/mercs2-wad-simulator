@@ -326,6 +326,73 @@ fn lua_51_natives_the_corpus_uses_are_reachable() {
     assert_eq!(v, 3.0, "implicit vararg `arg` table");
 }
 
+/// One script, run in a fresh state, that keys a table by every object type Lua hashes by
+/// identity (tables, Lua closures, C closures, coroutines, full userdata) and returns the `pairs`
+/// order as the creation indices of the keys. Before every key it calls `churn(i)`, which the
+/// caller binds to a host allocator pattern: the script itself is identical in every state.
+const OBJECT_KEY_ORDER: &str = r#"
+    local t = {}
+    for i = 1, 96 do
+        churn(i)
+        local kind, k = i % 5
+        if kind == 0 then k = {}
+        elseif kind == 1 then k = function() return i end
+        elseif kind == 2 then k = string.gmatch("", "")
+        elseif kind == 3 then k = coroutine.create(function() end)
+        else k = newproxy(false) end
+        t[k] = i
+    end
+    local out = {}
+    for _, i in pairs(t) do out[#out + 1] = i end
+    return table.concat(out, ",")
+"#;
+
+/// Run [`OBJECT_KEY_ORDER`] with `churn(i)` holding `pattern(i)` freshly malloc'd blocks alive, so
+/// the system allocator hands the VM different addresses for the same objects in each run.
+fn object_key_order(pattern: fn(u32) -> Vec<usize>) -> String {
+    let lua = Lua::new().unwrap();
+    let held: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>> = Default::default();
+    let sink = held.clone();
+    let churn = lua
+        .create_function(move |_, i: f32| {
+            for size in pattern(i as u32) {
+                sink.borrow_mut().push(vec![0xA5u8; size]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    lua.globals().set("churn", churn).unwrap();
+    let order: String = lua.load(OBJECT_KEY_ORDER).eval().unwrap();
+    assert_eq!(order.split(',').count(), 96, "every key must be visited once: {order}");
+    order
+}
+
+/// `pairs` over keys hashed by object identity visits them in the same order whatever addresses
+/// the allocator returned: `mainposition` (`vendor/ltable.c`) hashes those keys by the creation
+/// id each object gets from its state's counter, not by `IntPoint` of the address. Three states,
+/// three different host allocation patterns interleaved with the script's own allocations, one
+/// order. Under address hashing this test fails: the order follows where malloc put each object.
+#[test]
+fn pairs_order_over_object_keys_does_not_depend_on_allocation_addresses() {
+    fn quiet(_: u32) -> Vec<usize> {
+        Vec::new()
+    }
+    fn small_blocks(i: u32) -> Vec<usize> {
+        vec![16 + 16 * (i as usize * 7 % 5); 1 + (i as usize % 3)]
+    }
+    fn mixed_blocks(i: u32) -> Vec<usize> {
+        (0..(i as usize * 5 % 4)).map(|j| 24 + 40 * j + (i as usize % 7) * 8).collect()
+    }
+
+    let reference = object_key_order(quiet);
+    // A different heap state before the second VM exists, too.
+    let _ballast: Vec<Vec<u8>> = (0..257).map(|n| vec![0u8; 8 + n % 96]).collect();
+    let small = object_key_order(small_blocks);
+    let mixed = object_key_order(mixed_blocks);
+    assert_eq!(small, reference, "host allocation pattern changed the pairs order");
+    assert_eq!(mixed, reference, "host allocation pattern changed the pairs order");
+}
+
 /// Values this layer does not model must still round-trip untouched rather than becoming nil.
 #[test]
 fn unmodelled_values_round_trip_losslessly() {
