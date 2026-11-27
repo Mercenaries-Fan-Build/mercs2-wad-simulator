@@ -1,29 +1,44 @@
-//! `PlayerController` — third-person on-foot locomotion for the local player.
+//! `PlayerController` — the hero's on-foot locomotion: the per-frame update of its physics actor
+//! (`FUN_00428C70`, vtable `0xBA8D90`) as the pc-v10 executable runs it, over the ground and water
+//! probes of [`LocomotionQuery`].
 //!
-//! # Honesty boundary — read this before treating anything here as recovered
+//! The read is [`docs/reverse_engineer/controls/onfoot_velocity_and_camera.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/controls/onfoot_velocity_and_camera.md) of the notes repo (§1,
+//! §2); the addresses below are pc-v10 virtual addresses. In the binary's order, each frame:
 //!
-//! **This is a modern stand-in, not a decompiled body.** Retail's on-foot controller is Havok:
-//! `HumanPhysics::Activate` (`FUN_004255C0`) builds 7 capsules + a phantom + an `hkpCharacterProxy`,
-//! driven by the 5-state `hkpCharacterContext` machine — all of it mapped in
-//! [`docs/reverse_engineer/physics_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/physics_code_map.md), and **none of it implemented here**. Every constant
-//! below is gameplay-derived from human scale, not read from the exe.
+//! 1. The on-foot mapper's records arrive (`FUN_00426D90`): the move vector (kind 1, clamped to length
+//!    1), the facing target (kind 2), the stance (kind 3), the jump (kind 4, `hkpCharacterInput.wantJump`)
+//!    and the sprint request (kind 5, which only sets the flag; the sprint gate clears it).
+//! 2. The velocity direction becomes the move direction whenever the move is longer than `1e-4`
+//!    (`FUN_0042A2F0`, `0x42AB00`–`0x42AB64`), and is kept with no input.
+//! 3. The gait and its speed fraction from the move's length (`FUN_00427B80`), against the hero
+//!    template's `_HumanPhysics` speeds over their maximum, with thresholds at their midpoints
+//!    (`FUN_0042BB50`): walk, jog, run, and sprint lerped from the run fraction to the sprint fraction
+//!    by the sprint ramp vector; crouched, the crouch-walk fraction for any move past the first
+//!    threshold.
+//! 4. The sprint gate and ramp (`FUN_0042B9C0`), the start ramp (`FUN_00427DD0`) and the run-stop skid
+//!    (`FUN_0042B3E0`).
+//! 5. The character state machine (`hkpCharacterContext::update` `0x94D420`: each state's transition
+//!    first, its update only when the state did not change): on the ground, the velocity is moved
+//!    toward `direction · fraction · maxSpeed` by `hkpCharacterMovementUtil::calculateMovement`
+//!    (`0x94C890`) with gain 0.95 and a step of at most 200·dt; leaving the ground drops the vertical
+//!    velocity and goes to the air state (`0x94CD30`); a jump sets the take-off velocity
+//!    `√(2·Gravity·JumpHeight)` up on the jumping state's first update (`0x951D60`); in the air the
+//!    same movement with `MaxAirSpeed`, gain 0.07 and 50·dt keeps the vertical velocity and adds
+//!    gravity (`0x94D7E0`).
+//! 6. The air time (`FUN_0042ADB0`, `0x42AEAC`–`0x42AF00`) and the body facing (`FUN_00429F00`): an
+//!    angular velocity that accelerates toward the target up to `MaxRotationSpeed`.
 //!
-//! What this *is*: a testable controller with the right shape (eased ground speed, collide-and-slide,
-//! jump/gravity, buoyant swim, a walk/run/idle clip FSM) sized so the Havok-faithful version can
-//! replace it behind the same [`LocomotionQuery`] seam without disturbing callers.
-//!
-//! # Why it lives in `mercs2_player`
-//!
-//! It was inside `mercs2_engine`'s world loop, then extracted into `mercs2_engine::player`. It belongs
-//! with the player concern, and moving it here is what lets the engine
-//! re-export the whole concern as one crate. Its three world reads — collision world, terrain
-//! heightfield, watermap — go through [`LocomotionQuery`] rather than direct crate edges, because a leaf
-//! crate may not depend on another leaf (the carve rule).
+//! What the query stands in for: retail's `hkpCharacterProxy` decides support by its own casts; here a
+//! character is supported when the ground the query reports is under its feet, or within the step
+//! height below them while it was standing (so it follows a slope down). The swim states (Havok states
+//! 5 and 6, `0x41F6E0` / `0x41F8D0`) are not read; swimming keeps its eased stand-in speed.
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use mercs2_core::glam::{Quat, Vec3};
+use mercs2_core::retention::smooth_vec3;
 use mercs2_core::{AnimState, Entity, LocomotionQuery, SwimConfig, SwimState, Transform, World};
+use mercs2_formats::human_physics::HumanPhysics;
 
 /// The character's on-foot locomotion clips, resolved from its template's animation identity and
 /// what it carries (`mercs2_engine::game_world::HumanAnimData`) — never fixed hashes: every merc and
@@ -35,113 +50,476 @@ pub struct LocomotionClips {
     pub run: u32,
 }
 
-// Locomotion feel tunables (human scale; the 1.0 s walk cycle strides ~2 m, so ~2 m/s keeps feet
-// planted under FOOT_SYNC). **Gameplay-derived, not exe-recovered** — see the module docs.
-pub const WALK_SPEED: f32 = 2.2; // m/s
-pub const RUN_SPEED: f32 = 6.5; // m/s (Shift)
-const TURN_RATE: f32 = 12.0; // rad/s exponential yaw damp toward the move direction
-const ACCEL: f32 = 12.0; // m/s^2 easing toward a higher target speed
-const DECEL: f32 = 16.0; // m/s^2 easing toward a lower target speed
-const FOOT_SYNC: bool = true; // scale locomotion playback by current/target speed (0.8..1.2)
-const PLAYER_RADIUS: f32 = 0.35;
-const PLAYER_HEIGHT: f32 = 1.8;
+/// The ground state's gain (`[0xB5AF50]`) and maximum acceleration (`[0xB58A1C]`), set by its
+/// constructor `FUN_0094CE90`.
+const GROUND_GAIN: f32 = 0.95;
+const GROUND_ACCELERATION: f32 = 200.0;
+/// The air state's gain, set by `HumanPhysics::Activate` (`[0xBEB4D0]`, `0x426067`), and its maximum
+/// acceleration (`[0xB5AF64]`, constructor `0x94D7B0`).
+const AIR_GAIN: f32 = 0.07;
+const AIR_ACCELERATION: f32 = 50.0;
+/// The start ramp's rise time (`[0xDFD668]`) and its stop hold (`[0xDFD66C]`).
+const START_TIME: f32 = 0.06;
+const STOP_HOLD: f32 = 0.25;
+/// The epsilon the actor's tests use (`[0xB977F8]`).
+const EPSILON: f32 = 1e-4;
+/// The sprint gate: the move's squared length above 0.25 (`[0xBBC7EC]`) and more than 1 s
+/// (`[0xB9B664]`) since the sprint stamp; the ramp's retention while sprinting (`[0xBEAA88]`) and
+/// otherwise (`[0xBBC7EC]`).
+const SPRINT_MOVE_SQUARED: f32 = 0.25;
+const SPRINT_DELAY: f64 = 1.0;
+const RAMP_KEEP: f32 = 0.925;
+const RAMP_DROP: f32 = 0.25;
+/// The run-stop skid: it starts between 0.05 s (`[0xDFD65C]`) and 0.25 s (`[0xDFD660]`) after the
+/// last frame at run speed, after a streak longer than 0.25 s (`[0xDFD664]`), and lasts 0.25 s
+/// (`[0xDFD640]`, `[0xDFD644]`).
+const SKID_DELAY: f64 = 0.05;
+const SKID_WINDOW: f64 = 0.25;
+const SKID_STREAK: f64 = 0.25;
+const SKID_TIME: f32 = 0.25;
+/// The facing: angular acceleration 50 rad/s² (`[0xDFD670]`), 10 while the start ramp rises
+/// (`[0xDFD674]`), 10000 in the aim stance (`[0xDFD678]`); no turn once the facing's dot with the
+/// target passes 0.9999 (`[0xBEAA74]`); the cap in the air, 0.8 rad/s (`[0xB9852C]`).
+const TURN_ACCELERATION: f32 = 50.0;
+const TURN_ACCELERATION_STARTING: f32 = 10.0;
+const TURN_ACCELERATION_AIM: f32 = 10000.0;
+const TURN_DONE: f32 = 0.9999;
+const TURN_CAP_IN_AIR: f32 = 0.8;
+/// The facing's angle steps: the 8192-entry sine table (`[0xBEA9A8]`, `0xCF2900`).
+const FACING_STEPS: f32 = 8192.0;
+/// The facing target only follows a move whose squared length passes 0.01 (mapper `FUN_0069C100`,
+/// `0x69CBE1`–`0x69CDB7`).
+const FACING_MOVE_SQUARED: f32 = 0.01;
+/// The capsule the collide-and-slide query sweeps steps this high.
 const STEP: f32 = 0.5;
-/// Jump/fall vertical dynamics. `GRAVITY` ≈ the game's human gravity; `JUMP_SPEED` gives a ~1 m hop
-/// (v²/2g). Landing is caught by a downward probe reaching `LAND_PROBE` below the feet.
-const GRAVITY: f32 = 18.0; // m/s²
-const JUMP_SPEED: f32 = 6.0; // m/s launch (apex ≈ 1.0 m)
-const LAND_PROBE: f32 = 4.0; // m — how far below the feet a landing surface is caught
-/// Swim locomotion: planar swim speed, the chest-deep rest waterline the body floats to (feet this far
-/// below the surface), and how fast buoyancy eases the body to that line.
+/// How far below the feet the ground query looks.
+const LAND_PROBE: f32 = 4.0;
+/// Swim stand-in: planar swim speed, its easing, the chest-deep rest waterline the body floats to
+/// (feet this far below the surface), and how fast buoyancy eases the body to that line. The swim
+/// states are not read.
 const SWIM_SPEED: f32 = 2.6; // m/s
+const SWIM_ACCEL: f32 = 12.0; // m/s²
+const SWIM_DECEL: f32 = 16.0; // m/s²
 const SWIM_WATERLINE: f32 = 1.2; // m — feet depth at the floating rest line
 const BUOYANCY_RATE: f32 = 4.0; // m/s vertical ease toward the waterline
+/// Clip playback follows the speed over the playing clip's root speed within this range.
+const FOOT_SYNC: (f32, f32) = (0.8, 1.2);
 
-/// One raw frame of on-foot intent.
-///
-/// Bundling the three input channels is what lets [`PlayerController::update`] take four parameters
-/// instead of nine — the old signature carried its own `#[allow(clippy::too_many_arguments)]`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LocomotionInput {
-    /// Planar input direction × magnitude.
-    pub move_dir: Vec3,
-    pub sprint: bool,
-    /// Raw Jump-button state. The controller rising-edge-latches it, so holding it hops once.
-    pub jump: bool,
+/// The stance bits of the character (`RTHuman+0x3C` & 3), which the mapper posts as kind 3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stance {
+    /// 0: neither aiming nor sprint-blocked.
+    #[default]
+    Neutral,
+    /// 2: the aim stance (`ControllerPlayer.TimeForAimState` names it): the body turns to the aim at
+    /// once and the sprint gate is shut.
+    Aim,
 }
 
-/// The third-person player: locomotion state + the entity it drives.
-///
-/// `walk_speed`/`run_speed`/`dur_walk`/`dur_run`/`foot`/`clips`/`entity` are filled when the
-/// avatar loads (the ground speeds are derived from each clip's baked root stride so the model advances
-/// exactly as fast as its feet).
+/// The gait `FUN_00427B80` picks (`RTHuman+0x3C` bits 2–4 carry it to the animation side).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gait {
+    #[default]
+    Still,
+    Walk,
+    Jog,
+    Run,
+    Sprint,
+}
+
+/// The two jump commands the mapper gives the state graph on a jump (`FUN_00423D10`): `JumpMoving`
+/// (`0x4BB71A5F`) when the move's squared length passes 0.5625 (`[0xBEAE54]`), else `JumpStationary`
+/// (`0x5CBC3867`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpCommand {
+    Moving,
+    Stationary,
+}
+
+impl JumpCommand {
+    /// The command for a jump with the move vector `move_dir`.
+    pub fn of_move(move_dir: Vec3) -> JumpCommand {
+        if move_dir.length_squared() > 0.5625 {
+            JumpCommand::Moving
+        } else {
+            JumpCommand::Stationary
+        }
+    }
+}
+
+/// The character state (`hkpCharacterContext`'s current state; ids from `HumanPhysics::Activate`
+/// `0x425FA0`–`0x426193`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterState {
+    /// 0: on the ground (vtable `0xBA8CE4`).
+    OnGround,
+    /// 1: jumping (`0xB5B07C`); `impulse` is whether the take-off has been applied.
+    Jumping { impulse: bool },
+    /// 2: in the air (vtable `0xBA8F1C`).
+    InAir,
+    /// 5: swimming (vtable `0xBA8F3C`, update `0x41F6E0`, not read: the swim stand-in runs).
+    Swimming,
+}
+
+/// One frame of what the on-foot mapper posts to the hero's physics actor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocomotionInput {
+    /// Kind 1: the move vector in the world's XZ plane, camera relative; the controller clamps it to
+    /// length 1.
+    pub move_dir: Vec3,
+    /// Kind 5: the sprint request. It sets the sprint flag; only the sprint gate clears it.
+    pub sprint: bool,
+    /// Kind 4: the jump (`wantJump`), already gated by the mapper ([`PlayerController::may_jump`]).
+    pub jump: bool,
+    /// The posture the state graph holds: crouched (the capsule's mode 1) or upright (mode 0).
+    pub crouch: bool,
+    /// Kind 3: the stance posted this frame.
+    pub stance: Option<Stance>,
+    /// The aim direction (`Player+0x13C`, the ray from the camera through the reticle): the facing
+    /// target in the aim stance, flattened.
+    pub aim: Vec3,
+}
+
+/// The run-stop skid in progress (`RTHuman+0x3E` bit 1): its progress, duration and speed fraction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Skid {
+    progress: f32,
+    duration: f32,
+    speed: f32,
+}
+
+/// The hero's physics actor: locomotion state and the entity it drives.
 pub struct PlayerController {
     pub pos: Vec3,
+    /// Facing, radians: 0 along +Z, positive toward +X.
     pub yaw: f32,
-    pub speed: f32,
-    pub move_dir: Vec3,
+    /// The velocity (m/s).
+    pub velocity: Vec3,
     /// Origin-to-lowest-vertex feet offset (so the avatar stands ON the ground sample).
     pub foot: f32,
-    pub walk_speed: f32,
-    pub run_speed: f32,
+    /// The root stride speeds of the walk and run clips, measured at load, and their durations: the
+    /// clip choice and its playback rate follow the speed against them.
+    pub walk_clip_speed: f32,
+    pub run_clip_speed: f32,
     pub dur_walk: f32,
     pub dur_run: f32,
     /// The resolved locomotion clips. `None` until the avatar loads; [`PlayerController::update`]
     /// refuses to run without them.
     pub clips: Option<LocomotionClips>,
     /// Swimming locomotion clip (shared human swim anim, resolved at load). `0` = none loaded → the
-    /// locomotion clips are used as a fallback while swimming.
+    /// locomotion clips are used while swimming.
     pub swim_clip: u32,
     pub entity: Option<Entity>,
-    /// Vertical velocity (m/s) for jump/fall, and whether the feet are on the ground this frame.
-    pub vel_y: f32,
-    pub grounded: bool,
-    /// Rising-edge latch for the jump button (jump fires once per press, not while held).
-    jump_latch: bool,
     /// Swim FSM state driven by the watermap (feet-depth → OnLand/Wading/Swimming/Submerged).
     pub swim: SwimState,
+    /// The hero template's `_HumanPhysics` record. `None` until the hero loads;
+    /// [`PlayerController::update`] refuses to run without it.
+    physics: Option<HumanPhysics>,
+    /// The state machine's state.
+    pub state: CharacterState,
+    /// The gait of the last update.
+    pub gait: Gait,
+    /// The stance bits.
+    pub stance: Stance,
+    /// The capsule mode the ground state runs (`OnGround+0x18`): crouched or not.
+    pub crouched: bool,
+    /// `PA+0x140`, `PA+0x228`, `PA+0x14C`: the move vector, the velocity direction, the facing target.
+    move_vec: Vec3,
+    direction: Vec3,
+    facing_target: Vec3,
+    /// `PA+0x16C`: the facing's angular velocity.
+    omega: f32,
+    /// `PA+0x15D`, `PA+0x1D4`: the sprint flag and ramp vector.
+    sprint: bool,
+    ramp: Vec3,
+    /// `PA+0x184`, `PA+0x188`: the start ramp's state (0 idle, 1 starting, 2 moving, 3 stopping) and
+    /// time in it.
+    start_state: u8,
+    start_time: f32,
+    /// The skid's stamps (`PA+0x1B4` last frame at run speed, `PA+0x1BC` the streak's start, `PA+0x1B1`
+    /// the sprint flag then) and the skid itself.
+    last_fast: Option<f64>,
+    streak_start: f64,
+    fast_sprinting: bool,
+    skid: Option<Skid>,
+    /// `PA+0x17C`, `PA+0x178`: the air time (−1 while supported) and whether the last update was
+    /// airborne.
+    air_time: f32,
+    airborne: bool,
+    /// The game clock (`0xDCBAD4`, seconds) and the sprint stamp (`PA+0x1C4`, set on activation).
+    clock: f64,
+    sprint_stamp: f64,
+}
+
+/// `a` wrapped to [−π, π).
+fn wrap(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+/// `hkpCharacterMovementUtil::calculateMovement` (`0x94C890`) over a flat surface at rest: the
+/// difference between the desired velocity (horizontal) and the velocity, its normal component
+/// included (`0x94CB9C`–`0x94CBAE`); when `gain·|diff|² > maxΔ²` (`0x94CBD2`–`0x94CBF4`) the step is
+/// `maxΔ` along it (`0x94CC56`–`0x94CC89`, where the gain cancels), else `gain·diff`.
+fn movement(velocity: Vec3, desired: Vec3, gain: f32, max_delta: f32) -> Vec3 {
+    let diff = Vec3::new(desired.x, 0.0, desired.z) - velocity;
+    let d = diff.length_squared();
+    let step = if gain * d > max_delta * max_delta { diff * (max_delta / gain / d.sqrt()) * gain } else { diff * gain };
+    velocity + step
+}
+
+/// A unit direction's heading, as [`PlayerController::yaw`].
+fn heading(v: Vec3) -> f32 {
+    v.x.atan2(v.z)
 }
 
 impl PlayerController {
-    /// A controller at `spawn_pos`, facing +Z, idle. Clip durations/speeds/foot/entity are filled when
-    /// the player avatar loads.
+    /// A controller at `spawn_pos`, facing +Z, idle. The physics record, clips, foot and entity are
+    /// filled when the hero loads.
     pub fn new(spawn_pos: Vec3) -> Self {
         PlayerController {
             pos: spawn_pos,
             yaw: 0.0,
-            speed: 0.0,
-            move_dir: Vec3::new(0.0, 0.0, 1.0),
+            velocity: Vec3::ZERO,
             foot: 0.0,
-            walk_speed: WALK_SPEED,
-            run_speed: RUN_SPEED,
+            walk_clip_speed: 0.0,
+            run_clip_speed: 0.0,
             dur_walk: 1.0,
             dur_run: 1.0,
             clips: None,
             swim_clip: 0,
             entity: None,
-            vel_y: 0.0,
-            grounded: true,
-            jump_latch: false,
             swim: SwimState::OnLand,
+            physics: None,
+            state: CharacterState::OnGround,
+            gait: Gait::Still,
+            stance: Stance::Neutral,
+            crouched: false,
+            move_vec: Vec3::ZERO,
+            direction: Vec3::Z,
+            facing_target: Vec3::Z,
+            omega: 0.0,
+            sprint: false,
+            ramp: Vec3::ZERO,
+            start_state: 0,
+            start_time: 0.0,
+            last_fast: None,
+            streak_start: 0.0,
+            fast_sprinting: false,
+            skid: None,
+            air_time: -1.0,
+            airborne: false,
+            clock: 0.0,
+            sprint_stamp: 0.0,
         }
     }
 
-    /// Advance one frame: classify swim state from the water column, ease ground speed toward the
-    /// walk/run/swim target, collide-and-slide, apply jump/gravity (or buoyant float while swimming),
-    /// turn toward motion, and drive the walk/run/idle clip FSM. Mutates the entity's `Transform` +
-    /// `AnimState` in `world`.
-    ///
-    /// `q` supplies the three world reads. Whether ground comes from a terrain heightfield or a capsule
-    /// probe is the query's business, not this function's — which is why there is no `interior` flag.
-    pub fn update(
-        &mut self,
-        world: &mut World,
-        input: LocomotionInput,
-        q: &dyn LocomotionQuery,
-        dt: f32,
-    ) {
-        let LocomotionInput { move_dir: mv, sprint, jump } = input;
-        let swim_cfg = SwimConfig::default();
+    /// Activate the actor with the hero template's `_HumanPhysics` record (`HumanPhysics::Activate`):
+    /// the sprint stamp is set to now (`0x4262FB`).
+    pub fn activate(&mut self, physics: HumanPhysics) {
+        self.physics = Some(physics);
+        self.sprint_stamp = self.clock;
+    }
+
+    /// The hero template's `_HumanPhysics` record.
+    pub fn physics(&self) -> &HumanPhysics {
+        self.physics.as_ref().expect("PlayerController: the hero's _HumanPhysics record was never activated")
+    }
+
+    /// `PA+0x17C`: seconds since the character left support, −1 while supported.
+    pub fn air_time(&self) -> f32 {
+        self.air_time
+    }
+
+    /// The mapper's jump gate (`0x69D50C`–`0x69D53A`): `max(JumpGraceSeconds − 0.25, 0)` (`[0xDFD6B0]`)
+    /// above the air time — supported, or within that grace of leaving support.
+    pub fn may_jump(&self) -> bool {
+        (self.physics().jump_grace_seconds - 0.25).max(0.0) > self.air_time
+    }
+
+    /// The maximum speed (`PA+0x258`): the larger of the run and sprint speeds, the ground state's
+    /// walk speed (`0x425FDD`–`0x426010`).
+    fn max_speed(&self) -> f32 {
+        let p = self.physics();
+        p.upright_run_speed.max(p.upright_sprint_speed)
+    }
+
+    /// The speed fractions `s0..s3` (walk, jog, run, sprint over the maximum; sprint −1 when it is not
+    /// faster than the run) and the thresholds at their midpoints (`FUN_0042BB50`).
+    fn fractions(&self) -> ([f32; 4], [f32; 4]) {
+        let p = *self.physics();
+        let max = self.max_speed();
+        let sprint = if p.upright_sprint_speed > p.upright_run_speed { p.upright_sprint_speed / max } else { -1.0 };
+        let s = [p.upright_walk_speed / max, p.upright_jog_speed / max, p.upright_run_speed / max, sprint];
+        (s, [s[0] / 2.0, (s[0] + s[1]) / 2.0, (s[1] + s[2]) / 2.0, (s[2] + s[3]) / 2.0])
+    }
+
+    /// `FUN_00427B80`: the gait and speed fraction for a move of length `m`.
+    fn gait_of(&self, m: f32) -> (Gait, f32) {
+        let (s, t) = self.fractions();
+        let m = m.abs();
+        let crouch = self.physics().crouch_walk_speed / self.max_speed();
+        if !(t[0] < m) {
+            return (Gait::Still, 0.0);
+        }
+        if self.crouched {
+            return (Gait::Walk, crouch);
+        }
+        if self.sprint && s[3] > s[2] {
+            return (Gait::Sprint, s[2] + (s[3] - s[2]) * self.ramp.dot(self.move_vec).max(0.0));
+        }
+        if t[1] > m {
+            (Gait::Walk, s[0])
+        } else if t[2] > m {
+            (Gait::Jog, s[1])
+        } else {
+            (Gait::Run, s[2])
+        }
+    }
+
+    /// `FUN_0042B9C0`: the sprint flag stays only while the move is long enough (or the ramp still
+    /// runs), more than a second has passed since the sprint stamp, and the stance is neutral; the
+    /// ramp vector follows the move while sprinting, else falls to zero.
+    fn sprint_gate(&mut self, gait: Gait, dt: f32) {
+        let keep = (self.move_vec.length_squared() > SPRINT_MOVE_SQUARED || self.ramp.length() > EPSILON)
+            && self.clock - self.sprint_stamp > SPRINT_DELAY
+            && self.stance == Stance::Neutral;
+        if !keep {
+            self.sprint = false;
+        }
+        self.ramp = if gait == Gait::Sprint && keep {
+            smooth_vec3(self.ramp, self.move_vec, RAMP_KEEP, dt)
+        } else {
+            smooth_vec3(self.ramp, Vec3::ZERO, RAMP_DROP, dt)
+        };
+    }
+
+    /// `FUN_00427DD0`: the start ramp. Idle → starting on a speed; starting → moving after 0.06 s, or
+    /// idle on none; moving → stopping on none; stopping → moving on a speed, or idle after 0.25 s.
+    /// While starting the speed is scaled by `(t / 0.06)²`.
+    fn start_ramp(&mut self, speed: f32, dt: f32) -> f32 {
+        let moving = speed > 0.0;
+        let next = match self.start_state {
+            0 if moving => 1,
+            1 if !moving => 0,
+            1 if self.start_time > START_TIME => 2,
+            2 if !moving => 3,
+            3 if moving => 2,
+            3 if self.start_time > STOP_HOLD => 0,
+            s => s,
+        };
+        if next != self.start_state {
+            self.start_state = next;
+            self.start_time = 0.0;
+        }
+        let mut out = speed;
+        if self.start_state == 1 {
+            let k = (self.start_time / START_TIME).clamp(0.0, 1.0);
+            out = k * k * speed;
+        }
+        self.start_time += dt;
+        out
+    }
+
+    /// `FUN_0042B3E0`: the run-stop skid. Each frame at run speed or faster stamps the last fast frame
+    /// (and a new streak's start). Let go after a streak longer than 0.25 s, the speed stays 0 for
+    /// 0.05 s, then the skid returns the run fraction (the sprint fraction if sprinting then) and
+    /// `(1 − p)` of it as `p` runs to 1 over 0.25 s, along the last direction. Any speed ends it.
+    fn skid(&mut self, speed: f32, run: f32, sprint: f32, dt: f32) -> f32 {
+        let neutral = self.stance == Stance::Neutral;
+        if !neutral {
+            self.skid = None;
+        }
+        if let Some(s) = self.skid.as_mut() {
+            if speed > 0.0 {
+                self.skid = None;
+                return speed;
+            }
+            s.progress += 1.0 / (s.duration + EPSILON) * dt;
+            if s.progress >= 1.0 {
+                self.skid = None;
+                return 0.0;
+            }
+            return (1.0 - s.progress) * s.speed;
+        }
+        if speed == 0.0 && neutral {
+            if let Some(last) = self.last_fast {
+                let since = self.clock - last;
+                let streak = (self.clock - self.streak_start) - since;
+                if SKID_WINDOW > since && streak > SKID_STREAK && since >= SKID_DELAY {
+                    let v = if self.fast_sprinting { sprint } else { run };
+                    self.skid = Some(Skid { progress: 0.0, duration: SKID_TIME, speed: v });
+                    return v;
+                }
+            }
+            return speed;
+        }
+        if speed > run - EPSILON {
+            let since = self.last_fast.map_or(f64::INFINITY, |last| self.clock - last);
+            if since > (dt + EPSILON) as f64 {
+                self.streak_start = self.clock;
+            }
+            self.last_fast = Some(self.clock);
+            self.fast_sprinting = self.sprint;
+        }
+        speed
+    }
+
+    /// `FUN_00429F00`: the body facing. No turn when the facing is within the done angle of the target,
+    /// or standing still in the neutral stance. Otherwise the angular velocity (zeroed when the
+    /// remaining angle changes sign) gains `a·dt` toward the target — 50 rad/s², 10 while the start ramp
+    /// rises, 10000 in the aim stance — up to `MaxRotationSpeed` (0.8 rad/s in the air), and the facing
+    /// steps by it without passing the target, on the sine table's 8192 steps.
+    fn turn(&mut self, dt: f32) {
+        let current = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+        let target = self.facing_target;
+        if target.dot(current) > TURN_DONE || (self.gait == Gait::Still && self.stance == Stance::Neutral) {
+            self.omega = 0.0;
+            return;
+        }
+        let a = if self.stance == Stance::Aim {
+            TURN_ACCELERATION_AIM
+        } else if self.start_state == 1 {
+            TURN_ACCELERATION_STARTING
+        } else {
+            TURN_ACCELERATION
+        };
+        let delta = wrap(heading(target) - self.yaw);
+        if delta * self.omega < 0.0 {
+            self.omega = 0.0;
+        }
+        let cap = if self.state == CharacterState::InAir { TURN_CAP_IN_AIR } else { self.physics().max_rotation_speed.to_radians() };
+        let sign = if 0.0 > delta { -1.0 } else { 1.0 };
+        self.omega = (self.omega + sign * a * dt).clamp(-cap, cap);
+        let step = if (self.omega * dt).abs() > delta.abs() { delta } else { self.omega * dt };
+        let index = (wrap(self.yaw + step) * FACING_STEPS / TAU + 0.5) as i32;
+        self.yaw = wrap((index & 0x1FFF) as f32 * TAU / FACING_STEPS);
+    }
+
+    /// Put the character at `pos`: its entity's `Transform`, which the next [`update`](Self::update)
+    /// starts from.
+    pub fn place(&mut self, world: &mut World, pos: Vec3) {
+        self.pos = pos;
+        if let Some(mut t) = self.entity.and_then(|e| world.get::<&mut Transform>(e).ok()) {
+            t.translation = pos;
+        }
+    }
+
+    /// Advance one frame of `dt` seconds (see the module docs for the order). Mutates the entity's
+    /// `Transform` + `AnimState` in `world`.
+    pub fn update(&mut self, world: &mut World, input: LocomotionInput, q: &dyn LocomotionQuery, dt: f32) {
+        let physics = *self.physics();
+        self.clock += dt as f64;
+
+        // The entity's `Transform` is where the character is: whatever moved or turned it since the
+        // last frame (a script's `Object.SetPosition` / `Object.SetYaw`, a seat exit) moved the
+        // character, so the frame starts from it.
+        if let Some(t) = self.entity.and_then(|e| world.get::<&Transform>(e).ok()) {
+            self.pos = t.translation;
+            let facing = t.rotation * Vec3::Z;
+            if facing.x != 0.0 || facing.z != 0.0 {
+                self.yaw = facing.x.atan2(facing.z);
+            }
+        }
 
         // --- Swim classification: feet depth below the water surface drives the OnLand→Submerged FSM. ---
         let feet_y = self.pos.y - self.foot;
@@ -149,93 +527,148 @@ impl PlayerController {
             Some(c) => c.surface_height - feet_y,
             None => -1.0, // dry: the FSM's "above water" sentinel
         };
-        self.swim = swim_cfg.advance(self.swim, depth);
+        self.swim = SwimConfig::default().advance(self.swim, depth);
         let swimming = self.swim.is_swimming();
 
-        // --- Horizontal speed ramp: ease toward the swim/walk/run target (or 0). ---
-        let target_sp = if mv != Vec3::ZERO {
-            if swimming {
-                SWIM_SPEED
-            } else if sprint {
-                self.run_speed
-            } else {
-                self.walk_speed
-            }
-        } else {
-            0.0
-        };
-        let rate = if target_sp > self.speed { ACCEL } else { DECEL };
-        self.speed += (target_sp - self.speed).clamp(-rate * dt, rate * dt);
-        if mv != Vec3::ZERO {
-            self.move_dir = mv.normalize();
+        // --- 1. The mapper's records. ---
+        self.move_vec = Vec3::new(input.move_dir.x, 0.0, input.move_dir.z).clamp_length_max(1.0);
+        if input.sprint {
+            self.sprint = true;
         }
-        let moving = self.speed > 1e-3;
-        if moving {
-            // Capsule collide-and-slide against walls; Y is owned below (jump/gravity/float), so the
-            // query's swept move must not also snap to the ground.
-            let horiz = self.move_dir * self.speed * dt;
-            self.pos = q.move_character(self.pos, horiz, PLAYER_RADIUS, PLAYER_HEIGHT, STEP);
+        if let Some(s) = input.stance {
+            self.stance = s;
+        }
+        let aim = Vec3::new(input.aim.x, 0.0, input.aim.z);
+        if self.stance == Stance::Aim && aim.length_squared() > EPSILON * EPSILON {
+            self.facing_target = aim.normalize();
+        } else if self.move_vec.length_squared() > FACING_MOVE_SQUARED {
+            self.facing_target = self.move_vec.normalize();
+        }
+        // The capsule mode follows the posture only on the ground (`FUN_00426850`, `PA+0x170 == 0`).
+        if self.state == CharacterState::OnGround && !swimming {
+            self.crouched = input.crouch;
         }
 
-        // --- Vertical axis: buoyant float while swimming, else jump + gravity onto the ground. ---
+        // --- 2.–4. Direction, gait, sprint, start ramp, skid. ---
+        if self.move_vec.length() > EPSILON {
+            self.direction = self.move_vec.normalize();
+        }
+        let (gait, fraction) = self.gait_of(self.move_vec.length());
+        self.gait = gait;
+        self.sprint_gate(gait, dt);
+        let fraction = self.start_ramp(fraction, dt);
+        let (s, _) = self.fractions();
+        let fraction = self.skid(fraction, s[2], s[3], dt);
+
+        // --- 5. The character state machine. ---
+        let height = if self.crouched { physics.proxy_capsule_crouch_height } else { physics.proxy_capsule_height };
+        let feet = Vec3::new(self.pos.x, self.pos.y - self.foot, self.pos.z);
+        let ground = q.ground_height(feet, physics.proxy_capsule_radius, LAND_PROBE).map(|g| g + self.foot);
+        let standing = self.state == CharacterState::OnGround;
+        let supported = !swimming
+            && self.velocity.y <= 0.0
+            && ground.is_some_and(|gy| self.pos.y <= gy + 1e-3 || (standing && self.pos.y - gy <= STEP));
+        let mut v = self.velocity;
         if swimming {
-            // Buoyancy: ease the feet toward a rest waterline (chest-deep) so the body floats at the
-            // surface instead of sinking. No ground snap, no gravity while swimming.
+            // The swim stand-in: an eased planar speed and buoyancy to the waterline.
+            let target = if self.move_vec != Vec3::ZERO { SWIM_SPEED } else { 0.0 };
+            let speed = Vec3::new(v.x, 0.0, v.z).length();
+            let rate = if target > speed { SWIM_ACCEL } else { SWIM_DECEL };
+            let speed = speed + (target - speed).clamp(-rate * dt, rate * dt);
+            v = self.direction * speed;
+            self.state = CharacterState::Swimming;
+        } else {
+            let gravity = physics.gravity;
+            match self.state {
+                CharacterState::OnGround => {
+                    if input.jump {
+                        self.state = CharacterState::Jumping { impulse: false };
+                    } else if !supported {
+                        v.y = 0.0;
+                        self.state = CharacterState::InAir;
+                    } else {
+                        let desired = self.direction * fraction * self.max_speed();
+                        v = movement(v, desired, GROUND_GAIN, GROUND_ACCELERATION * dt);
+                    }
+                }
+                CharacterState::Jumping { impulse: false } => {
+                    let up = (2.0 * gravity * physics.jump_height.abs()).sqrt();
+                    if up > v.y {
+                        v.y += up - v.y;
+                    }
+                    self.state = CharacterState::Jumping { impulse: true };
+                }
+                CharacterState::Jumping { impulse: true } => self.state = CharacterState::InAir,
+                // Out of the water: to the ground or the air.
+                CharacterState::Swimming => self.state = if supported { CharacterState::OnGround } else { CharacterState::InAir },
+                CharacterState::InAir => {
+                    if supported {
+                        self.state = CharacterState::OnGround;
+                    } else if input.jump {
+                        self.state = CharacterState::Jumping { impulse: false };
+                    } else {
+                        let desired = self.direction * fraction * physics.max_air_speed;
+                        let vy = v.y;
+                        v = movement(v, desired, AIR_GAIN, AIR_ACCELERATION * dt);
+                        v.y = vy - gravity * dt;
+                    }
+                }
+            }
+        }
+
+        // Integrate: collide-and-slide in the plane, then the vertical axis onto the ground.
+        let horizontal = Vec3::new(v.x, 0.0, v.z) * dt;
+        if horizontal.length_squared() > 0.0 {
+            self.pos = q.move_character(self.pos, horizontal, physics.proxy_capsule_radius, height, STEP);
+        }
+        if swimming {
             if let Some(c) = q.water_column(self.pos.x, self.pos.z) {
                 let target_y = c.surface_height - SWIM_WATERLINE + self.foot;
                 self.pos.y += (target_y - self.pos.y).clamp(-BUOYANCY_RATE * dt, BUOYANCY_RATE * dt);
             }
-            self.vel_y = 0.0;
-            self.grounded = false;
+            v.y = 0.0;
         } else {
-            // Ground height under the feet. The `+ foot` re-application stays here: the query answers in
-            // feet-space, the controller's `pos` is the entity origin.
+            self.pos.y += v.y * dt;
             let feet = Vec3::new(self.pos.x, self.pos.y - self.foot, self.pos.z);
-            let ground = q.ground_height(feet, PLAYER_RADIUS, LAND_PROBE).map(|g| g + self.foot);
-            // Jump on the button's rising edge, only when grounded.
-            if jump && !self.jump_latch && self.grounded {
-                self.vel_y = JUMP_SPEED;
-                self.grounded = false;
-            }
-            self.vel_y -= GRAVITY * dt;
-            self.pos.y += self.vel_y * dt;
-            match ground {
-                Some(gy) if self.pos.y <= gy && self.vel_y <= 0.0 => {
-                    // Landed (or standing): rest on the ground, cancel downward velocity.
+            if let Some(gy) = q.ground_height(feet, physics.proxy_capsule_radius, LAND_PROBE).map(|g| g + self.foot) {
+                let stick = self.state == CharacterState::OnGround && self.pos.y - gy <= STEP;
+                if v.y <= 0.0 && (self.pos.y <= gy || stick) {
                     self.pos.y = gy;
-                    self.vel_y = 0.0;
-                    self.grounded = true;
+                    v.y = 0.0;
                 }
-                _ => self.grounded = false, // airborne (jumping/falling) or over a gap
             }
         }
-        self.jump_latch = jump;
+        self.velocity = v;
+
+        // --- 6. Air time and facing. ---
+        let airborne = matches!(self.state, CharacterState::Jumping { .. } | CharacterState::InAir);
+        if airborne != self.airborne {
+            self.air_time = if airborne { 0.0 } else { -1.0 };
+        }
+        self.airborne = airborne;
+        if airborne {
+            self.air_time += dt;
+        }
+        self.turn(dt);
 
         let Some(e) = self.entity else { return };
-        let clips = self
-            .clips
-            .expect("PlayerController::update: the avatar's locomotion clips were never resolved");
+        let clips = self.clips.expect("PlayerController::update: the avatar's locomotion clips were never resolved");
         if let Ok(mut t) = world.get::<&mut Transform>(e) {
             t.translation = self.pos;
-            if moving {
-                // Smooth turning: exponential yaw damp toward the move direction, shortest arc.
-                let target = self.move_dir.x.atan2(self.move_dir.z);
-                let d = (target - self.yaw + PI).rem_euclid(2.0 * PI) - PI;
-                self.yaw += d * (1.0 - (-TURN_RATE * dt).exp());
-                t.rotation = Quat::from_rotation_y(self.yaw);
-            }
+            t.rotation = Quat::from_rotation_y(self.yaw);
         }
-        // Run under Shift, walk while moving, idle otherwise. A switch crossfades from the old clip;
-        // walk<->run carries the normalized cycle phase so the feet stay in step (idle restarts at 0).
+        // The clip: idle standing, else the walk or the run clip, whichever's root speed is nearer the
+        // speed (the gait → clip mapping is not read), with playback following the speed.
+        let speed = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
         if let Ok(mut a) = world.get::<&mut AnimState>(e) {
-            let want = if swimming && self.swim_clip != 0 {
-                // In water the whole body swims (arm strokes / tread) — one shared swim clip covers both
-                // stroking forward and treading in place.
-                self.swim_clip
-            } else if mv != Vec3::ZERO {
-                if sprint { clips.run } else { clips.walk }
+            let (want, clip_speed) = if swimming && self.swim_clip != 0 {
+                (self.swim_clip, 0.0)
+            } else if self.gait == Gait::Still && self.skid.is_none() {
+                (clips.idle, 0.0)
+            } else if (speed - self.run_clip_speed).abs() < (speed - self.walk_clip_speed).abs() {
+                (clips.run, self.run_clip_speed)
             } else {
-                clips.idle
+                (clips.walk, self.walk_clip_speed)
             };
             if a.clip != want {
                 a.prev_clip = a.clip;
@@ -250,12 +683,7 @@ impl PlayerController {
                 };
                 a.clip = want;
             }
-            // Foot-slide reduction: playback rate tracks the eased speed.
-            a.speed = if FOOT_SYNC && want != clips.idle && target_sp > 0.0 {
-                (self.speed / target_sp).clamp(0.8, 1.2)
-            } else {
-                1.0
-            };
+            a.speed = if clip_speed > 0.0 { (speed / clip_speed).clamp(FOOT_SYNC.0, FOOT_SYNC.1) } else { 1.0 };
         }
     }
 }
@@ -266,11 +694,9 @@ mod tests {
     use mercs2_core::physics_query::{ClosestPoint, PhysicsQuery, RayHit};
     use mercs2_core::WaterColumn;
 
+    const STEP_DT: f32 = 1.0 / 60.0;
+
     /// A synthetic world for the controller: an optional flat floor and an optional flat water surface.
-    ///
-    /// Implementing the seam rather than reaching for `mercs2_physics` is the point — these tests prove
-    /// the controller works against the *contract*, which is what makes the Havok-backed implementation
-    /// substitutable later.
     struct TestWorld {
         floor: Option<f32>,
         water: Option<f32>,
@@ -284,7 +710,6 @@ mod tests {
             None
         }
         fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-            // Open ground: the horizontal move always succeeds, and Y is the caller's.
             pos + Vec3::new(delta.x, 0.0, delta.z)
         }
     }
@@ -308,6 +733,46 @@ mod tests {
         TestWorld { floor: None, water: Some(surface) }
     }
 
+    /// Mattias's `_HumanPhysics` record as the retail WAD holds it (`mercs2_probe we-template mattias
+    /// --class _HumanPhysics`).
+    fn mattias() -> HumanPhysics {
+        HumanPhysics {
+            mass: 100.0,
+            proxy_capsule_radius: 0.4,
+            proxy_capsule_height: 1.8,
+            proxy_capsule_crouch_height: 1.1,
+            static_friction: 0.0,
+            dynamic_friction: 1.0,
+            character_strength: 500.0,
+            jump_height: 1.0,
+            upright_walk_speed: 1.5,
+            upright_jog_speed: 4.5,
+            upright_run_speed: 5.5,
+            upright_sprint_speed: 10.0,
+            swim_walk_speed: 1.0,
+            swim_jog_speed: 2.0,
+            swim_run_speed: 3.0,
+            swim_sprint_speed: 5.0,
+            carry_walk_speed: 1.5,
+            carry_jog_speed: 2.9,
+            crouch_walk_speed: 1.5,
+            max_air_speed: 10.0,
+            max_fall_speed: 3.0,
+            max_rotation_speed: 700.0,
+            gravity: 16.5,
+            impassable_slope_angle: 45.0,
+            fall_distance_light: 5.0,
+            fall_distance_heavy: 15.0,
+            fall_distance_death: 30.0,
+            fall_damage_light: 10.0,
+            fall_damage_heavy: 50.0,
+            stagger_cooldown: 0.0,
+            stagger_reset_seconds: 1.0,
+            jump_grace_seconds: 0.3,
+            toss_getup_seconds: 3.0,
+        }
+    }
+
     /// Synthetic clip hashes standing in for a resolved locomotion set.
     const CLIPS: LocomotionClips = LocomotionClips { idle: 0x1D1E, walk: 0x3A1C, run: 0x2B2B };
 
@@ -315,91 +780,238 @@ mod tests {
         world.spawn((Transform::from_translation(pos), AnimState::playing(CLIPS.idle)))
     }
 
-    /// A controller at `pos` driving `e`, with the synthetic clips resolved.
+    /// A controller at `pos` driving `e`, with Mattias's record and the synthetic clips (walk clip
+    /// root speed 1.6 m/s, run clip 5.0 m/s).
     fn controller(pos: Vec3, e: Entity) -> PlayerController {
         let mut p = PlayerController::new(pos);
         p.entity = Some(e);
         p.clips = Some(CLIPS);
+        p.walk_clip_speed = 1.6;
+        p.run_clip_speed = 5.0;
+        p.activate(mattias());
         p
     }
 
     fn walk(dir: Vec3) -> LocomotionInput {
-        LocomotionInput { move_dir: dir, sprint: false, jump: false }
+        LocomotionInput { move_dir: dir, ..LocomotionInput::default() }
     }
 
-    // ---- Deliverable 7, test 1: the migration is behaviour-preserving ----
-    /// Walking forward advances the player and switches the clip to WALK.
+    fn horizontal_speed(p: &PlayerController) -> f32 {
+        Vec3::new(p.velocity.x, 0.0, p.velocity.z).length()
+    }
+
+    /// The gait by the move's length against Mattias's speeds (thresholds 0.075 / 0.30 / 0.50):
+    /// a full move runs at 5.5 m/s, the Walk key's 0.4 jogs at 4.5, a 0.25 move walks at 1.5.
     #[test]
-    fn walks_forward_and_plays_walk_clip() {
+    fn the_gait_follows_the_moves_length() {
+        let mut world = World::new();
+        let q = flat_floor(0.0);
+        for (m, gait, speed) in [(1.0, Gait::Run, 5.5), (0.4, Gait::Jog, 4.5), (0.25, Gait::Walk, 1.5), (0.05, Gait::Still, 0.0)] {
+            let e = spawn_player(&mut world, Vec3::ZERO);
+            let mut p = controller(Vec3::ZERO, e);
+            for _ in 0..60 {
+                p.update(&mut world, walk(Vec3::Z * m), &q, STEP_DT);
+            }
+            assert_eq!(p.gait, gait, "move {m}");
+            assert!((horizontal_speed(&p) - speed).abs() < 1e-3, "move {m}: {} m/s", horizontal_speed(&p));
+        }
+    }
+
+    /// The start ramp holds the first frame at 0 and scales by (t / 0.06)²; the ground blend then
+    /// steps at most 200·dt (3.33 m/s at 60 Hz).
+    #[test]
+    fn the_start_ramp_and_the_ground_blend() {
         let mut world = World::new();
         let e = spawn_player(&mut world, Vec3::ZERO);
         let mut p = controller(Vec3::ZERO, e);
         let q = flat_floor(0.0);
-        for _ in 0..120 {
-            p.update(&mut world, walk(Vec3::new(0.0, 0.0, 1.0)), &q, 1.0 / 60.0);
+        p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        assert_eq!(horizontal_speed(&p), 0.0, "the first frame of the ramp is still");
+        p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        // (1/60 / 0.06)² · 5.5 m/s desired, under the clamp: 0.95 of it.
+        let k = (STEP_DT / START_TIME).powi(2);
+        assert!((horizontal_speed(&p) - 0.95 * 5.5 * k).abs() < 1e-4, "{}", horizontal_speed(&p));
+        for _ in 0..3 {
+            p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
         }
-        assert!(p.pos.z > 1.0, "player should walk forward; z = {}", p.pos.z);
-        assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.walk);
+        let before = horizontal_speed(&p);
+        p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        assert!(horizontal_speed(&p) - before <= 200.0 * STEP_DT + 1e-4);
     }
 
-    /// No input → speed decays to zero and the clip returns to idle.
+    /// The sprint flag needs a second since activation, then lifts the speed from the run toward the
+    /// sprint as the ramp vector follows the move; once set it holds without the request while the
+    /// move stays long, and stopping clears it. (A request the gate refuses still makes that frame's
+    /// gait the sprint, read before the gate: at the run speed, for the ramp stays at zero.)
     #[test]
-    fn idle_when_no_input() {
+    fn sprint_ramps_from_run_to_sprint() {
         let mut world = World::new();
         let e = spawn_player(&mut world, Vec3::ZERO);
         let mut p = controller(Vec3::ZERO, e);
-        p.speed = 5.0; // moving
+        let q = flat_floor(0.0);
+        let sprint = LocomotionInput { move_dir: Vec3::Z, sprint: true, ..LocomotionInput::default() };
+        for _ in 0..30 {
+            p.update(&mut world, sprint, &q, STEP_DT);
+        }
+        assert!((horizontal_speed(&p) - 5.5).abs() < 1e-3, "within a second of activation: the run, {}", horizontal_speed(&p));
+        assert!(!p.sprint, "the gate cleared the flag");
+        for _ in 0..180 {
+            p.update(&mut world, sprint, &q, STEP_DT);
+        }
+        assert_eq!(p.gait, Gait::Sprint);
+        assert!(horizontal_speed(&p) > 9.9, "{}", horizontal_speed(&p));
+        for _ in 0..30 {
+            p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        }
+        assert_eq!(p.gait, Gait::Sprint, "the flag holds without the request");
+        for _ in 0..30 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+        }
+        p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        assert_ne!(p.gait, Gait::Sprint, "stopping cleared it");
+    }
+
+    /// The aim stance shuts the sprint gate.
+    #[test]
+    fn the_aim_stance_blocks_sprint() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(0.0);
+        let aiming = LocomotionInput { move_dir: Vec3::Z, sprint: true, stance: Some(Stance::Aim), aim: Vec3::X, ..LocomotionInput::default() };
+        for _ in 0..120 {
+            p.update(&mut world, aiming, &q, STEP_DT);
+        }
+        assert!(!p.sprint);
+        assert!((horizontal_speed(&p) - 5.5).abs() < 1e-3, "{}", horizontal_speed(&p));
+    }
+
+    /// Let go after running: two frames' stop, then the skid carries the run speed down to 0 over a
+    /// quarter second along the last direction.
+    #[test]
+    fn letting_go_of_a_run_skids() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
         let q = flat_floor(0.0);
         for _ in 0..60 {
-            p.update(&mut world, walk(Vec3::ZERO), &q, 1.0 / 60.0);
+            p.update(&mut world, walk(Vec3::X), &q, STEP_DT);
         }
-        assert!(p.speed < 1e-2, "no input must decay speed to ~0, got {}", p.speed);
-        assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.idle);
+        let mut speeds = Vec::new();
+        for _ in 0..30 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+            speeds.push(horizontal_speed(&p));
+        }
+        assert!(speeds[1] < 0.5, "stopping first: {speeds:?}");
+        assert!(speeds[4] > 3.0, "then the skid: {speeds:?}");
+        assert!(speeds[25] < 1e-3, "and still: {speeds:?}");
+        assert!(p.velocity.z.abs() < 1e-4 && p.pos.x > 0.0);
     }
 
-    /// Sprinting uses RUN and covers more ground than a walk.
+    /// The facing turns by an angular velocity: a half turn takes more than a frame and arrives.
     #[test]
-    fn sprint_uses_run_clip_and_is_faster() {
+    fn the_body_turns_toward_the_move() {
         let mut world = World::new();
-        let ew = spawn_player(&mut world, Vec3::ZERO);
-        let er = spawn_player(&mut world, Vec3::ZERO);
-        let mut w = controller(Vec3::ZERO, ew);
-        let mut r = controller(Vec3::ZERO, er);
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
         let q = flat_floor(0.0);
-        let fwd = Vec3::new(0.0, 0.0, 1.0);
-        for _ in 0..120 {
-            w.update(&mut world, walk(fwd), &q, 1.0 / 60.0);
-            r.update(&mut world, LocomotionInput { move_dir: fwd, sprint: true, jump: false }, &q, 1.0 / 60.0);
+        p.update(&mut world, walk(-Vec3::Z), &q, STEP_DT);
+        p.update(&mut world, walk(-Vec3::Z), &q, STEP_DT);
+        assert!(p.yaw.abs() < 1.0, "one frame does not turn round: {}", p.yaw);
+        for _ in 0..60 {
+            p.update(&mut world, walk(-Vec3::Z), &q, STEP_DT);
         }
-        assert_eq!(world.get::<&AnimState>(er).unwrap().clip, CLIPS.run);
-        assert!(r.pos.z > w.pos.z, "sprint should cover more ground: run {} vs walk {}", r.pos.z, w.pos.z);
+        assert!((p.yaw.abs() - PI).abs() < 1e-2, "faces the move: {}", p.yaw);
+        // The velocity followed the move at once.
+        assert!(p.velocity.z < -5.0);
     }
 
-    /// Pressing Jump launches the player off the floor, then gravity returns them. The button is
-    /// edge-latched: holding it does not re-launch mid-air.
+    /// In the aim stance the body faces the aim and the move strafes.
+    #[test]
+    fn the_aim_stance_strafes() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(0.0);
+        let input = LocomotionInput { move_dir: Vec3::X, stance: Some(Stance::Aim), aim: Vec3::new(0.0, -0.3, 1.0), ..LocomotionInput::default() };
+        for _ in 0..30 {
+            p.update(&mut world, input, &q, STEP_DT);
+        }
+        assert!(p.yaw.abs() < 1e-2, "faces the aim: {}", p.yaw);
+        assert!(p.velocity.x > 5.0);
+    }
+
+    /// A jump leaves the ground at √(2·16.5·1.0) = 5.745 m/s, peaks near 1 m and lands; the air
+    /// time runs from 0 while airborne and is −1 on the ground.
     #[test]
     fn jump_launches_and_lands() {
         let mut world = World::new();
         let e = spawn_player(&mut world, Vec3::ZERO);
         let mut p = controller(Vec3::ZERO, e);
         let q = flat_floor(0.0);
+        p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+        assert_eq!(p.state, CharacterState::OnGround);
+        assert!(p.may_jump() && p.air_time() == -1.0);
 
-        p.update(&mut world, walk(Vec3::ZERO), &q, 1.0 / 60.0);
-        assert!(p.grounded, "player should rest on the floor");
-
-        let held = LocomotionInput { move_dir: Vec3::ZERO, sprint: false, jump: true };
+        p.update(&mut world, LocomotionInput { jump: true, ..LocomotionInput::default() }, &q, STEP_DT);
+        assert_eq!(p.state, CharacterState::Jumping { impulse: false });
+        p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+        assert!((p.velocity.y - 5.745).abs() < 1e-3, "take-off {}", p.velocity.y);
         let mut peak = p.pos.y;
-        for _ in 0..24 {
-            p.update(&mut world, held, &q, 1.0 / 60.0);
+        for _ in 0..30 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
             peak = peak.max(p.pos.y);
         }
-        assert!(peak > 0.5, "jump should lift the player well off the floor; peak y = {peak}");
-
-        for _ in 0..180 {
-            p.update(&mut world, walk(Vec3::ZERO), &q, 1.0 / 60.0);
+        assert!(peak > 0.9 && peak < 1.15, "apex {peak}");
+        assert!(!p.may_jump(), "no jump mid-air: air time {}", p.air_time());
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
         }
-        assert!(p.pos.y.abs() < 0.05, "player should land back on the floor; y = {}", p.pos.y);
-        assert!(p.grounded, "player should be grounded after landing");
+        assert!(p.pos.y.abs() < 1e-4 && p.state == CharacterState::OnGround);
+        assert_eq!(p.air_time(), -1.0);
+    }
+
+    /// The jump commands by the move's length.
+    #[test]
+    fn jump_moving_or_stationary() {
+        assert_eq!(JumpCommand::of_move(Vec3::Z), JumpCommand::Moving);
+        assert_eq!(JumpCommand::of_move(Vec3::Z * 0.75), JumpCommand::Stationary);
+        assert_eq!(JumpCommand::of_move(Vec3::ZERO), JumpCommand::Stationary);
+    }
+
+    /// Crouched, any move past the first threshold goes at the crouch-walk speed.
+    #[test]
+    fn crouched_moves_at_crouch_walk_speed() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(0.0);
+        for _ in 0..60 {
+            p.update(&mut world, LocomotionInput { move_dir: Vec3::Z, crouch: true, ..LocomotionInput::default() }, &q, STEP_DT);
+        }
+        assert!(p.crouched);
+        assert!((horizontal_speed(&p) - 1.5).abs() < 1e-3, "{}", horizontal_speed(&p));
+    }
+
+    /// The clip is idle standing, the run clip at run speed, the walk clip at walk speed.
+    #[test]
+    fn the_clip_follows_the_speed() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(0.0);
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::Z), &q, STEP_DT);
+        }
+        assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.run);
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::Z * 0.25), &q, STEP_DT);
+        }
+        assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.walk);
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+        }
+        assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.idle);
     }
 
     /// Dropped into deep water, the swim FSM leaves land and buoyancy floats the body toward the
@@ -412,7 +1024,7 @@ mod tests {
         let mut p = controller(start, e);
         let q = deep_water(0.0);
         for _ in 0..240 {
-            p.update(&mut world, walk(Vec3::ZERO), &q, 1.0 / 60.0);
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
         }
         assert!(p.swim.in_water(), "should be in water; swim state = {:?}", p.swim);
         let feet_y = p.pos.y - p.foot;
@@ -434,20 +1046,62 @@ mod tests {
 
         let wet = deep_water(0.0);
         for _ in 0..60 {
-            p.update(&mut world, walk(Vec3::new(0.0, 0.0, 1.0)), &wet, 1.0 / 60.0);
+            p.update(&mut world, walk(Vec3::new(0.0, 0.0, 1.0)), &wet, STEP_DT);
         }
         assert!(p.swim.in_water());
         assert_eq!(world.get::<&AnimState>(e).unwrap().clip, SWIM, "swimming should play the swim clip");
 
         let dry = flat_floor(-10.0);
-        for _ in 0..120 {
-            p.update(&mut world, walk(Vec3::new(0.0, 0.0, 1.0)), &dry, 1.0 / 60.0);
+        for _ in 0..180 {
+            p.update(&mut world, walk(Vec3::new(0.0, 0.0, 0.25)), &dry, STEP_DT);
         }
         assert!(!p.swim.in_water());
         assert_eq!(world.get::<&AnimState>(e).unwrap().clip, CLIPS.walk, "on land the walk clip returns");
     }
 
-    // ---- Deliverable 7, test 2: the seam's "no ground" contract ----
+    /// The entity is where the character is: a `Transform` written from outside the controller (a
+    /// script's `Object.SetPosition` and `Object.SetYaw` on the hero) moves and turns the player, and
+    /// the next frame's motion starts there.
+    #[test]
+    fn a_moved_entity_moves_the_player() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(450.0);
+        p.update(&mut world, walk(Vec3::ZERO), &flat_floor(0.0), STEP_DT);
+
+        let there = Vec3::new(3794.0, 450.0, -3911.0);
+        {
+            let mut t = world.get::<&mut Transform>(e).unwrap();
+            t.translation = there;
+            t.rotation = Quat::from_rotation_y(PI / 2.0);
+        }
+        p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+        assert_eq!(p.pos, there, "the player stands where the entity was put");
+        assert!((p.yaw - PI / 2.0).abs() < 1e-3, "and faces the way it was turned; yaw = {}", p.yaw);
+        assert_eq!(world.get::<&Transform>(e).unwrap().translation, there);
+
+        // Walking on goes from there, along +X from a +X facing.
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::new(1.0, 0.0, 0.0)), &q, STEP_DT);
+        }
+        assert!(p.pos.x > there.x + 0.5, "the walk continues from the new place; x = {}", p.pos.x);
+        assert!((p.pos.z - there.z).abs() < 1e-3, "straight along +X; z = {}", p.pos.z);
+    }
+
+    /// [`PlayerController::place`] moves the entity with the controller.
+    #[test]
+    fn place_moves_the_entity() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let there = Vec3::new(10.0, 2.0, -4.0);
+        p.place(&mut world, there);
+        assert_eq!(world.get::<&Transform>(e).unwrap().translation, there);
+        p.update(&mut world, walk(Vec3::ZERO), &flat_floor(2.0), STEP_DT);
+        assert_eq!(p.pos, there);
+    }
+
     /// `ground_height` returning `None` means a gap, and the controller must fall through it rather
     /// than treat the absence as y = 0.
     #[test]
@@ -457,9 +1111,21 @@ mod tests {
         let mut p = controller(Vec3::ZERO, e);
         let q = open_air();
         for _ in 0..60 {
-            p.update(&mut world, walk(Vec3::ZERO), &q, 1.0 / 60.0);
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
         }
         assert!(p.pos.y < -1.0, "with nothing to stand on the player falls; y = {}", p.pos.y);
-        assert!(!p.grounded);
+        assert_eq!(p.state, CharacterState::InAir);
+    }
+
+    /// Without the hero's record the controller does not run.
+    #[test]
+    #[should_panic(expected = "_HumanPhysics record was never activated")]
+    fn no_record_no_update() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = PlayerController::new(Vec3::ZERO);
+        p.entity = Some(e);
+        p.clips = Some(CLIPS);
+        p.update(&mut world, walk(Vec3::ZERO), &flat_floor(0.0), STEP_DT);
     }
 }
