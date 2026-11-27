@@ -109,8 +109,8 @@ fn run() -> i32 {
                 Shape::Mopp => shapes_json.push(json!({"kind": "mopp"})),
                 Shape::Mesh(m) => shapes_json.push(json!({
                     "kind": "mesh",
-                    "tris": m.indices.len(),
-                    "verts": m.vertices.len(),
+                    "tris": m.num_triangles(),
+                    "verts": m.pool.len(),
                     "xz_span": m.xz_span(),
                 })),
                 Shape::Other(name) => shapes_json.push(json!({"kind": "other", "class": name})),
