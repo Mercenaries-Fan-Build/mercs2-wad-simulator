@@ -352,9 +352,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let rate = if w.rate == 0 { 44100 } else { w.rate };
         let ch = w.channels.max(1) as u16;
         let pcm = if ch >= 2 {
-            wave::decode_ima_stereo(&blob)
+            wave::decode_ima_stereo(&blob)?
         } else {
-            wave::decode_ima_mono(&blob)
+            wave::decode_ima_mono(&blob)?
         };
         if pcm.is_empty() {
             oob += 1;
