@@ -2020,6 +2020,13 @@ impl StreamingWorld {
         self.last_events == 0 && self.queue.is_empty()
     }
 
+    /// Every template's seats, by template key: the `SeatLink` records an entity's
+    /// [`Seats`](crate::vehicle::components::Seats) are built from, for the template its SceneObject
+    /// row names.
+    pub fn template_seats(&self) -> &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>> {
+        &self.templates.seats
+    }
+
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
     pub fn entity_of_key(&self, key: u32) -> Option<mercs2_core::Entity> {
         self.prop_ents.get(&key).copied()
