@@ -243,6 +243,14 @@ pub struct GameScriptHost {
     /// Requested game states (`Sys.RequestGameState`) awaiting the engine's state-machine service — the
     /// resident pump drains these and fires the matching `Event.GameStateChange` to advance `MrxState`.
     pending_game_states: Vec<String>,
+    /// `Sys.RequiredAsset` requests not yet served (`+0x50`, count `+0x54` of the game state), as
+    /// `(name, type, priority)`; [`service_required_assets`] serves them.
+    required_assets: Vec<(String, String, i64)>,
+    /// The priority level the processor last requested; `None` before the first.
+    required_level: Option<i64>,
+    /// `[0x1175A72]`, what `Sys.FinishedShell` answers: set once the front end has handed over to
+    /// the world ([`BootFlow::start`]).
+    finished_shell: bool,
     /// The save the boot is resuming, in the shape `xQ!L.LoadSingleton(tSaveData)` reads — `None` for a
     /// NEW GAME. This is the single input that picks the master script's boot branch, so it is also what
     /// decides the hero's start position. See [`BootSaveState`] and [`run_boot_flow`].
@@ -614,6 +622,9 @@ impl GameScriptHost {
             near_far: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
+            required_assets: Vec::new(),
+            required_level: None,
+            finished_shell: false,
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
             boot_save_state: None,
@@ -2087,6 +2098,14 @@ impl EngineHost for GameScriptHost {
         log_binding("Net", verb, &args);
         self.net_events.push((verb.to_string(), args));
     }
+    fn finished_shell(&self) -> bool {
+        self.finished_shell
+    }
+    fn required_asset(&mut self, name: &str, kind: &str, priority: i64) -> Result<(), String> {
+        log_binding("Sys", "RequiredAsset", &[name.to_string(), kind.to_string(), priority.to_string()]);
+        self.required_assets.push((name.to_string(), kind.to_string(), priority));
+        Ok(())
+    }
     fn script_cmd(&mut self, verb: &str, args: Vec<String>) {
         // `verb` is already namespaced ("Ns.Verb"); split for a clean log line.
         let (ns, v) = verb.split_once('.').unwrap_or(("Script", verb));
@@ -2166,7 +2185,7 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
 pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset::AssetSource) -> Result<ScriptHost, String> {
     let assets = Rc::new(RefCell::new(assets));
     host.borrow_mut().attach_sound_assets(assets.clone());
-    let sh = ScriptHost::with_module_source(move |name| assets.borrow_mut().script_bytecode(name)).map_err(|e| format!("level script host: {e}"))?;
+    let sh = ScriptHost::with_module_source(move |hash| assets.borrow_mut().script(hash)).map_err(|e| format!("level script host: {e}"))?;
     let cov = sh.register_engine_reported(host).map_err(|e| format!("level script host: engine bindings: {e}"))?;
     let total: usize = cov.iter().map(|c| c.required.len()).sum();
     println!("[bind] engine binding surface installed: {total} cfuncs across {} namespaces", cov.len());
@@ -2275,6 +2294,10 @@ pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, charac
 pub struct BootFlow {
     joined: bool,
     idle_rounds: u32,
+    /// The master script the level loads with.
+    master: String,
+    /// Whether `LevelBootstrap.LoadLevel` has been called: once `gamebootstrap`'s pass is done.
+    level_requested: bool,
 }
 
 impl BootFlow {
@@ -2292,8 +2315,33 @@ impl BootFlow {
     pub fn start(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str) -> BootFlow {
         host.borrow_mut().player.profile.character =
             hero_index(character).unwrap_or_else(|| lua_fatal(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
+        // The world loads after the front end: `Sys.FinishedShell` answers true (`[0x1175A72]` = 1 in
+        // the new-game capture), so `GameBootstrap.Init` returns before the intro movies.
+        host.borrow_mut().finished_shell = true;
         start_boot_flow(sh, host, master);
-        BootFlow { joined: false, idle_rounds: 0 }
+        BootFlow { joined: false, idle_rounds: 0, master: master.to_string(), level_requested: false }
+    }
+
+    /// `LevelBootstrap.LoadLevel(level, master)`, called by name the way the engine calls it
+    /// (`0x5A0CC0` with module `0x49309051`; sites `0x4BCED6`, `0x6CF6FC`) once `gamebootstrap`'s pass
+    /// is done: the call needs `levelbootstrap` past state 3 (`0x5A0C30`), and the new-game capture
+    /// stamps `levelbootstrap` 28 and `gamebootstrap` 29, before every module of the master's pass.
+    fn load_level(&mut self, sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+        let level = host.borrow().get_level_name();
+        let master = self.master.clone();
+        let call = || -> mercs2_script::mercs2_luac::rt::Result<()> {
+            let modules: mercs2_script::mercs2_luac::rt::Table = sh.lua().globals().get("_MODULES")?;
+            let lb: mercs2_script::mercs2_luac::rt::Table = modules.raw_get("levelbootstrap")?;
+            let f: mercs2_script::mercs2_luac::rt::Function = lb.get("LoadLevel")?;
+            // `0x4BCED6` pushes (nil, nil, false) and `0x5A0CC0` appends the module env; the level and
+            // master are passed by name here, which is what LoadLevel's nil defaults read
+            // (`Sys.GetLevelName`, `Sys.GetMasterScriptName`).
+            f.call::<()>((level.as_str(), master.as_str(), false, lb.clone()))
+        };
+        if let Err(e) = call() {
+            lua_fatal(format_args!("LevelBootstrap.LoadLevel({level:?}, {master:?}): {e:?}"));
+        }
+        self.level_requested = true;
     }
 
     /// One round: `service` the world, pump the scripts by `dt` seconds, join the player once its
@@ -2305,6 +2353,10 @@ impl BootFlow {
         let before = host.borrow().lua_log_lines;
         let world_settled = service();
         pump_resident(sh, host, dt);
+        let level_requested_now = !self.level_requested && sh.script_state("gamebootstrap") == 5;
+        if level_requested_now {
+            self.load_level(sh, host);
+        }
         if !self.joined && host.borrow().player_joined_callback_bound() {
             player_joined(host);
             self.joined = true;
@@ -2313,7 +2365,14 @@ impl BootFlow {
         // Progress = a state was serviced OR the Lua produced new output (a timer/callback fired).
         // A queued `dynamic_import` is work still to do: retail's load waits for the table to empty
         // (`FUN_005A1D90`).
-        let progressed = serviced || host.borrow().lua_log_lines != before || !world_settled || sh.dynamic_imports_pending() > 0;
+        // So is a script still queued, or a required asset not yet served.
+        let progressed = serviced
+            || level_requested_now
+            || host.borrow().lua_log_lines != before
+            || !world_settled
+            || sh.dynamic_imports_pending() > 0
+            || !sh.queued_scripts().is_empty()
+            || !host.borrow().required_assets.is_empty();
         if progressed {
             self.idle_rounds = 0;
         } else {
@@ -2337,6 +2396,42 @@ impl BootFlow {
             ));
         }
         println!("[world] ===== boot flow settled =====");
+    }
+}
+
+/// The game state's `Sys.RequiredAsset` processor (`0x4C29C0`; body read in the x360 twin
+/// `0x82218B80`): one priority level at a time, highest first. A level is first requested, then served
+/// on later runs: a layer of it is dropped once its load request has completed, a script is dropped and
+/// queued (`0x59CD30`) since every script of the mounted archives is resident; when the level is
+/// empty the next lower one is requested. `levelbootstrap` asks for `<level>_base` at −2 and the master
+/// at −3 (`levelbootstrap.lua:15-16`), so the master is queued once the base layer is in. Another asset
+/// type is an error: no shipped script asks for one.
+pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+    let mut h = host.borrow_mut();
+    let Some(level) = h.required_assets.iter().map(|r| r.2).max() else { return };
+    if h.required_level != Some(level) {
+        h.required_level = Some(level);
+        return;
+    }
+    let pending = std::mem::take(&mut h.required_assets);
+    let mut queue = Vec::new();
+    for (name, kind, priority) in pending {
+        if priority != level {
+            h.required_assets.push((name, kind, priority));
+            continue;
+        }
+        match kind.as_str() {
+            "layer" if h.layer_request_status("Load", &name).is_none() => h.required_assets.push((name, kind, priority)),
+            "layer" => {}
+            "script" => queue.push(name),
+            other => lua_fatal(format_args!("Sys.RequiredAsset({name:?}, {other:?}, {priority}): no shipped script asks for a {other:?}")),
+        }
+    }
+    drop(h);
+    for name in queue {
+        if let Err(e) = sh.queue_script(&name) {
+            lua_fatal(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
+        }
     }
 }
 
@@ -2408,7 +2503,6 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
 
 fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: &str) {
     println!("[world] ===== vanilla boot Lua flow: MrxBootstrap.Start() =====");
-    let level = host.borrow().get_level_name();
     // Publish the save (or nothing) for the `Pg.LoadGame` seam below to hand to `LoadSingleton`.
     let resuming = install_boot_save_state(sh, host).unwrap_or_else(|e| lua_fatal(format_args!("the save's payload: {e:?}")));
     println!(
@@ -2424,16 +2518,17 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
             "NEW GAME -> VzaCon001_Start1 (opening contract)"
         }
     );
-    // Drive the flow the way the engine does: MrxBootstrap.Start() registers the callbacks, the master
-    // script's Init decides the spawn markers, and the player-joined path spawns the hero
-    // (CreatePlayerCharacter → Pg.GetGuidByName → Object.GetPosition → Pg.Spawn).
+    // Drive the flow the way the engine does: it queues `gamebootstrap` (the shell-to-game stepper
+    // requests `0x40CC2CB3` as a script, `0x4BC94D`); once its pass is done it calls
+    // `LevelBootstrap.LoadLevel` ([`BootFlow::load_level`]), whose `Sys.RequiredAsset` requests queue
+    // the master once the base layer is in ([`service_required_assets`]). The master's DEPS closure
+    // (MrxBootstrap, MrxPlayer, MrxPmc, …) runs in its pass, and its Init is the real boot:
+    // MrxBootstrap.Start() registers the callbacks, the master decides the spawn markers, and the
+    // player-joined path spawns the hero (CreatePlayerCharacter → Pg.GetGuidByName →
+    // Object.GetPosition → Pg.Spawn).
+    let module = master.to_ascii_lowercase();
     let src = format!(
-        "import(\"MrxBootstrap\")\n\
-         import(\"MrxPlayer\")\n\
-         import(\"MrxGui\")\n\
-         import(\"LevelBootstrap\")\n\
-         LevelBootstrap.LoadLevel(\"{level}\", \"{level}\")\n\
-         -- The engine's save-restore role. Retail `Pg.LoadGame(sName)` reads the profile and hands it to\n\
+        "-- The engine's save-restore role. Retail `Pg.LoadGame(sName)` reads the profile and hands it to\n\
          -- the master script's LoadSingleton; returning false means \"no save\", which is the signal Init\n\
          -- uses to call LoadSingleton(nil) itself (the NEW GAME branch). We must call LoadSingleton from\n\
          -- INSIDE this call, because Init only sets `_bNewSession = true` around it -- and LoadSingleton\n\
@@ -2442,25 +2537,26 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
          Pg.LoadGame = function(sName)\n\
            local tSave = __boot_save_state\n\
            if not tSave then return false end\n\
-           local M = _G[\"{master}\"]\n\
+           local M = _MODULES[\"{module}\"]\n\
            if not (M and M.LoadSingleton) then return false end\n\
            M.LoadSingleton(tSave)\n\
            return true\n\
          end\n\
-         -- Run the vz master script as the SOLE boot entry. Its Init is the real boot: \n\
-         --   SetHandleStateTransitions(false) + MrxBootstrap.Start(_AttemptGameplaySetup) +\n\
-         --   MrxState.EnableFade(false) + MrxPlayer.Reset + Pg.LoadGame -> LoadSingleton -> _LoadLayers ->\n\
-         --   MrxLayerManager.Add -> the layer streaming the pump completes (Pg.LoadLayer callback) ->\n\
-         --   _AttemptGameplaySetup static/dynamic -> MrxPlayer.Start (spawn) + _CompleteGameplaySetup\n\
-         --   (act staging). `MrxBootstrap._GuiLoaded` fires from MrxGuiManager.CreateGui once the join has\n\
-         --   built the player's GUI (mrxguimanager.lua:75-79, via SetLoadingCompleteCallback).\n\
-         local me, mi = pcall(import, \"{master}\")\n\
-         if not me then Debug.Printf(\"master script (vz) aborted: \" .. tostring(mi)) end\n",
+         -- The master's Init is the real boot: SetHandleStateTransitions(false) +\n\
+         --   MrxBootstrap.Start(_AttemptGameplaySetup) + MrxState.EnableFade(false) + MrxPlayer.Reset +\n\
+         --   Pg.LoadGame -> LoadSingleton -> _LoadLayers -> MrxLayerManager.Add -> the layer streaming the\n\
+         --   pump completes (Pg.LoadLayer callback) -> _AttemptGameplaySetup static/dynamic ->\n\
+         --   MrxPlayer.Start (spawn) + _CompleteGameplaySetup (act staging). `MrxBootstrap._GuiLoaded`\n\
+         --   fires from MrxGuiManager.CreateGui once the join has built the player's GUI\n\
+         --   (mrxguimanager.lua:75-79, via SetLoadingCompleteCallback).\n",
     );
-    match sh.exec(&src, "@boot_flow") {
-        Ok(()) => println!("[world] ===== boot flow started; servicing layers + state machine ====="),
-        Err(e) => lua_fatal(format_args!("boot flow (first divergence): {e}")),
+    if let Err(e) = sh.exec(&src, "@boot_flow") {
+        lua_fatal(format_args!("boot flow seam: {e}"));
     }
+    if let Err(e) = sh.queue_script("gamebootstrap") {
+        lua_fatal(format_args!("queue gamebootstrap: {e:?}"));
+    }
+    println!("[world] ===== boot flow started: gamebootstrap queued; servicing layers + state machine =====");
 }
 
 /// The engine's player-joined signal for the local player.
@@ -2558,11 +2654,13 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // polled conditions (`Event.ObjectHibernation` among them), so the MrxLayerManager fulfilment, the
     // gameplay-setup signal it triggers and the awake-gates it arms advance each tick. Both are called
     // from here, with no Lua frame above them, as retail's script update calls them.
-    // The script update answers the queued `dynamic_import`s before the layer poll and the event pump
-    // (`FUN_005A2BC0`: `0x005A1FA0`, then `0x005A28F0`; `FUN_005A1890` pumps events after it).
-    if let Err(e) = sh.drain_dynamic_imports() {
-        lua_fatal(format_args!("dynamic_import drain: {e:?}"));
+    // The script update walks the script queue and answers the queued `dynamic_import`s before the
+    // layer poll and the event pump (`FUN_005A2BC0`: the walk, `0x005A1FA0`, then `0x005A28F0`;
+    // `FUN_005A1890` pumps events after it).
+    if let Err(e) = sh.pump_scripts() {
+        lua_fatal(format_args!("script update: {e:?}"));
     }
+    service_required_assets(sh, host);
     if let Err(e) = sh.poll_layer_requests() {
         lua_fatal(format_args!("layer request poll: {e:?}"));
     }
@@ -3953,8 +4051,8 @@ mod tests {
                 .expect("the resident script host starts over the vendored Lua corpus");
 
             // Reset() bails early unless `Pg.GetAllLandingZones(1)` comes back non-empty (`:330-332`).
-            sh.exec(r#"MrxTransit = import("MrxTransit") MrxTransit.Reset()"#, "@transit")
-                .expect("MrxTransit.Reset runs");
+            sh.load_module("MrxTransit").expect("MrxTransit loads");
+            sh.exec(r#"MrxTransit.Reset()"#, "@transit").expect("MrxTransit.Reset runs");
             assert!(
                 sh.eval::<bool>("return MrxTransit.IsSystemInitialized()").unwrap(),
                 "Reset must have built _tLandingZones (it returns early on an empty zone list)"
@@ -4007,8 +4105,7 @@ mod tests {
             let key = host.borrow_mut().guid_by_name("Support Vehicle (Mig27)");
             assert_eq!(key, 0x8000_9AD2, "the Mig27 template's key");
 
-            sh.exec(r#"MrxBunkerBuster = import("MrxBunkerBuster")"#, "@bunker")
-                .expect("MrxBunkerBuster loads");
+            sh.load_module("MrxBunkerBuster").expect("MrxBunkerBuster loads");
             let (own_is_nil, inherited): (bool, bool) = sh
                 .eval(
                     "local o = MrxBunkerBuster:Create()\n\
@@ -4109,6 +4206,51 @@ mod tests {
         /// capture's widget manager holds 372 widgets: 87 base, 228 image, 41 text, 7 sprite, 2 movie,
         /// 6 flash and 1 minimap ([`widgets_20261103_new-game-first-mission-start.tsv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hud_pda/gates/widgets_20261103_new-game-first-mission-start.tsv),
         /// the `type` column).
+        /// The corpus host's DEPS are the shipped ones: every script of the vendored corpus compiled and
+        /// read for its literal `import`/`inherit` calls ([`mercs2_script::ScriptResource::from_source`])
+        /// lists the DEPS, and makes the inherit count, that its container in the base archive stores
+        /// (`vz.wad` for `resident/` and `vz/`, `shell.wad` for `shell/`).
+        #[test]
+        fn the_corpus_scripts_derive_the_deps_the_base_archives_store() {
+            let vz = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let shell = std::path::Path::new(&vz).with_file_name("shell.wad").to_string_lossy().into_owned();
+            let root = mercs2_script::corpus::root().expect("the vendored corpus ships with mercs2_script");
+            let (mut compared, mut absent, mut wrong) = (0usize, Vec::new(), Vec::new());
+            for (wad, dirs) in [(vz.clone(), &["resident", "vz"][..]), (shell, &["shell"][..])] {
+                let stored = crate::gfx_pass::WadImages::open(&[wad.clone()]).unwrap_or_else(|e| panic!("{wad}: {e}")).take_scripts();
+                for dir in dirs {
+                    let mut files: Vec<_> = std::fs::read_dir(root.join(dir)).expect("corpus dir").flatten().map(|e| e.path()).collect();
+                    files.sort();
+                    for path in files.iter().filter(|p| p.extension().and_then(|s| s.to_str()) == Some("lua")) {
+                        let stem = path.file_stem().and_then(|s| s.to_str()).expect("stem").to_string();
+                        // The decompile named `vz`'s master by its content.
+                        let name = if stem == CORPUS_VZ_MASTER_SCRIPT { "vz" } else { stem.as_str() };
+                        let Some(want) = stored.get(&pandemic_hash_m2(name)) else {
+                            absent.push(format!("{dir}/{stem}"));
+                            continue;
+                        };
+                        let src = std::fs::read_to_string(path).expect("corpus source");
+                        let got = mercs2_script::ScriptResource::from_source(&stem, &src).unwrap_or_else(|e| panic!("{dir}/{stem}: {e}"));
+                        compared += 1;
+                        if (got.deps.as_slice(), got.inherits) != (want.deps.as_slice(), want.inherits) {
+                            wrong.push(format!("{dir}/{stem}: derived {:08X?} / {}, stored {:08X?} / {}", got.deps, got.inherits, want.deps, want.inherits));
+                        }
+                    }
+                }
+            }
+            println!("[deps] {compared} corpus scripts compared; {} not in their base archive: {absent:?}", absent.len());
+            assert!(wrong.is_empty(), "derived DEPS differ from the stored ones:\n{}", wrong.join("\n"));
+            // `Init` and `Multi` are corpus files no base-archive script is named after.
+            assert_eq!(absent, ["resident/Init", "resident/Multi"], "corpus files with no script in their base archive");
+            assert_eq!(compared, 380, "corpus scripts compared");
+        }
+
+        /// Every script resource of the new-game capture (`20261103_new-game-first-mission-start.dmp`,
+        /// the objects with vtable `0x00BB4498`) that is ready (state `+0x44 & 0xF` = 5) with a pass
+        /// stamp `+0x48` of at most 46, as `name pass`: the passes the boot makes, through the pause
+        /// screen's and the PDA's layouts. Read with `mercs2_probe dump-find` / `dump-read`.
+        const NEW_GAME_SCRIPT_PASSES: &str = "mrxutil_shell 20,mrxguibase 21,mrxguinumericbox 21,mrxguidialogbox 22,mrxgui 23,mrxguishellbootstrap 24,mrxmusic 25,mrxsoundcategories 25,mrxsound 27,mrxsoundbanks 27,mrxsoundbootstrap 27,levelbootstrap 28,gamebootstrap 29,mrxguiloadscreen 30,mrxguiloadlayout 31,mrxguimanager 32,mrxguicinematic 33,mrxguicinematiclayout 34,mrxguiattractmode 35,mrxguiattractlayout 36,wifbios 37,wifcheatstockpile 37,wifstarterdata 37,mrxsupportdesignatorsmoke 37,mrxsupportdesignatorflare 37,mrxmultipagemenu 37,mrxguihudactionhijack 37,inheritable 37,mrxguitutorial 37,wifequipmentdata 37,wifbriefingdata 37,wifhqdata 37,mrxtaskstate 37,mrxguihudfactiongauge 37,mrxsupportdesignator 37,mrxtutorialmanager 37,mrxsupportdesignatorbeacon 37,mrxsubtitle 37,stagingact1 38,wifpmcgarage 40,wifvzboundary 40,wifvzregionnames 40,mrxtankbuster 40,mrxgunship 40,mrxsupporttransit 40,mrxstrategicmissile 40,munitions 40,mrxsupportmanager 40,mrxharmstrike 40,mrxmunitionspickup 40,mrxcoop 40,friendlygate 40,mrxpmc 40,mrxbombingrun 40,mrxartillery 40,mrxutil 40,mrxverifymanager 40,mrxmissionflow 40,enemyblippable 40,mrxstartermanager 40,mrxmoab 40,mrxcinematic 40,mrxplayer 40,hero 40,mrxhq 40,mrxstarter 40,mrxguisupportshop 40,mrxstatsmanager 40,blippable 40,mrxcruisemissile 40,mrxparkinglotmanager 40,mrxguiinterface 40,mrxguisatellite 40,mrxguigarage 40,mrxcheatbootstrap 40,mrxboatdelivery 40,dangerousbuilding 40,wifmissiondata 40,wifmissionflow 40,wifhints 40,wifpmcinterior 40,wifrecommendationdata 40,wiffreeplay 40,mrxclusterbomb 40,mrxfuelairbomb 40,mrxshop 40,mrxsatclusterbomb 40,mrxsupportdata 40,mrxactionhijack 40,mrxsupportcopterdelivery 40,mrxsupportdesignatorlaser 40,mrxsoldierdelivery 40,mrxstate 40,homingmissile 40,mrxachievements 40,mrxoilcon002delivery 40,mrxsupport 40,antiair 40,mrxbunkerbuster 40,mrxhqmanager 40,mrxdaisycutter 40,mrxguihudmessage 40,mrxtimer 40,mrxplaystate 40,mrxsupportpickup 40,mrxrocketartillery 40,mrxvosequence 40,mrxguibootstrap 40,mrxunlockfanfare 40,mrxfactionmanager 40,mrxrewarddata 40,mrxsatelliteguidedbomb 40,mrxsupportdelivery 40,mrxcombatairpatrol 40,mrxtaskobjective 40,mrxtask 40,mrxcarpetbomb 40,mrxlaserguidedbomb 40,mrxcratedelivery 40,mrxtransit 40,mrxbootstrap 40,mrxsupportdesignatorsatellite 40,mrxlayermanager 40,mrxsmartbomb 40,mrxsurgicalstrike 40,wifvzatmosphere 41,wifvzambience 42,vz 43,mrxshootinggallery 43,mrxguipausescreen 44,mrxguipauselayout 45,mrxguipda 46";
+
         #[test]
         fn boot_joins_through_on_player_joined_and_builds_the_gui() {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
@@ -4117,34 +4259,65 @@ mod tests {
             let (sw, _) = retail_world(&host);
             let sh = resident_script_host(host.clone())
                 .expect("the resident script host starts over the vendored Lua corpus");
-            // Note each step as it runs. The callbacks the scripts store by value (`OnPlayerJoined`,
-            // `_LocalPlayerJoined`, `_GuiLoaded`) are wrapped before `MrxBootstrap.Start` stores them.
+            // Note each step as it runs, through the engine's own surface only: the modules run in the
+            // master's pass, inside the boot, so the notes wrap the bindings before it. The callbacks
+            // the scripts store by value are noted where they reach the engine (`OnPlayerJoined`,
+            // through `Player.SetPlayerJoinedCallback`) or by the line each prints first
+            // (`_LocalPlayerJoined` "local player joined", `_GuiLoaded` "gui loaded",
+            // mrxbootstrap.lua:28-29, 40-41).
             sh.exec(
-                r#"import("MrxBootstrap")
-                   import("MrxPlayer")
-                   __order = {}
+                r#"__order = {}
                    local function note(s) __order[table.getn(__order) + 1] = s end
                    local function wrap(t, k, label)
                      local f = t[k]
                      assert(type(f) == "function", k)
                      t[k] = function(...) note(label(...)); return f(...) end
                    end
-                   wrap(MrxPlayer, "OnPlayerJoined", function(id, name, cfg, isLocal, localId)
-                     return "OnPlayerJoined " .. id .. " '" .. name .. "' " .. cfg.iIndex .. "," .. cfg.iUpgrade
-                       .. "," .. cfg.iCostume .. " " .. tostring(isLocal) .. " " .. localId
-                   end)
+                   local fSetJoined = Player.SetPlayerJoinedCallback
+                   assert(type(fSetJoined) == "function", "SetPlayerJoinedCallback")
+                   Player.SetPlayerJoinedCallback = function(f, ...)
+                     local fNoted = f and function(id, name, cfg, isLocal, localId)
+                       note("OnPlayerJoined " .. id .. " '" .. name .. "' " .. cfg.iIndex .. "," .. cfg.iUpgrade
+                         .. "," .. cfg.iCostume .. " " .. tostring(isLocal) .. " " .. localId)
+                       return f(id, name, cfg, isLocal, localId)
+                     end
+                     return fSetJoined(fNoted, ...)
+                   end
+                   local fPrintf = Debug.Printf
+                   assert(type(fPrintf) == "function", "Printf")
+                   Debug.Printf = function(s, ...)
+                     if s == "local player joined" then note("_LocalPlayerJoined") elseif s == "gui loaded" then note("_GuiLoaded") end
+                     return fPrintf(s, ...)
+                   end
                    wrap(Player, "GetProfileCostume", function() return "Player.GetProfileCostume" end)
                    wrap(Pg, "Spawn", function(s) return "Pg.Spawn " .. tostring(s) end)
                    wrap(Player, "BindToLocal", function(i, l) return "Player.BindToLocal " .. i .. " " .. l end)
                    wrap(Ai, "AddSubject", function() return "Ai.AddSubject" end)
-                   wrap(MrxBootstrap, "_LocalPlayerJoined", function() return "_LocalPlayerJoined" end)
                    wrap(Event, "Post", function(s) return "Event.Post " .. tostring(s) end)
-                   wrap(MrxBootstrap, "_GuiLoaded", function() return "_GuiLoaded" end)
+                   -- Who creates each widget, by the innermost of these scripts on the stack.
+                   __creators = {}
+                   local tScripts = {"mrxpmc", "mrxguiloadscreen", "mrxguiattract", "mrxguicinematic", "mrxguipause"}
+                   for k, f in pairs(_GuiInternal) do
+                     if type(f) == "function" and string.find(k, "^Create.*Widget$") then
+                       _GuiInternal[k] = function(...)
+                         local s = debug.traceback()
+                         local at, who = nil, "other"
+                         for _, sScript in ipairs(tScripts) do
+                           local i = string.find(s, sScript, 1, true)
+                           if i and (at == nil or i < at) then at, who = i, sScript end
+                         end
+                         __creators[table.getn(__creators) + 1] = who
+                         return f(...)
+                       end
+                     end
+                   end
                    local fImport = dynamic_import
                    dynamic_import = function(sName, fCallback, tData)
                      note("dynamic_import " .. sName)
                      local fNoted = fCallback and function(...) note("loaded " .. sName); return fCallback(...) end
-                     return fImport(sName, fNoted, tData)
+                     -- Not a tail call: `_SYS._GETFENV(2)` raises for a tail-called level, in retail too.
+                     local bQueued = fImport(sName, fNoted, tData)
+                     return bQueued
                    end"#,
                 "@g5",
             )
@@ -4179,6 +4352,50 @@ mod tests {
             // `MrxPlayer.SetLocalPlayerJoinedCallback` does not call it at `MrxBootstrap.Start`.
             let local_joins = order.lines().filter(|l| *l == "_LocalPlayerJoined").count();
             assert_eq!(local_joins, 1, "_LocalPlayerJoined runs once, from OnPlayerJoined; the notes:\n{order}");
+
+            // The order the boot's first widgets come in. The new-game capture's widget slots 6..28
+            // (ws-hud3's reading of its widget manager): the loadscreen and save box, the attract
+            // layout, the cinematic layout, `MrxPmc.Init`'s hi-score widget (slot 25,
+            // mrxpmc.lua:40-42, 484-491), then the pause layout. `MrxPmc` runs in the master's pass
+            // (its resource's pass stamp is 40 in the same capture, after the loadscreen's 30, the
+            // cinematic's 33 and the attract mode's 35, before the pause screen's 44).
+            let creators: Vec<String> = sh
+                .eval::<mercs2_script::mercs2_luac::rt::Table>("return __creators")
+                .expect("the creators read back")
+                .sequence_values::<String>()
+                .collect::<Result<_, _>>()
+                .expect("creator names");
+            let first = |who: &str| creators.iter().position(|c| c == who).unwrap_or_else(|| panic!("no widget from {who}: {creators:?}"));
+            let seen = [first("mrxguiloadscreen"), first("mrxguiattract"), first("mrxguicinematic"), first("mrxpmc"), first("mrxguipause")];
+            assert!(seen.windows(2).all(|w| w[0] < w[1]), "first widgets of loadscreen, attract, cinematic, MrxPmc, pause at {seen:?}: {creators:?}");
+            // The capture holds it at slot 25; here it is the 26th widget created.
+            assert_eq!(first("mrxpmc"), 25, "MrxPmc's widget is the 26th created, slot 25 in the capture: {creators:?}");
+
+            // The loader's passes against the capture's: every script resource the capture shows
+            // ready by pass 46 (`+0x48`, [`NEW_GAME_SCRIPT_PASSES`]) is ready here, and the passes they
+            // became ready in group and order them the same way (the numbers differ: retail's first 19
+            // passes stepped scripts whose blocks were still streaming in).
+            let mut rows: Vec<(&str, u64)> = NEW_GAME_SCRIPT_PASSES
+                .split(',')
+                .map(|r| {
+                    let (name, pass) = r.split_once(' ').expect("name pass");
+                    (if name == "vz" { CORPUS_VZ_MASTER_SCRIPT } else { name }, pass.parse().expect("pass"))
+                })
+                .collect();
+            rows.sort_by_key(|r| r.1);
+            let ours: Vec<(&str, u64, u64)> = rows
+                .iter()
+                .map(|&(name, pass)| {
+                    assert_eq!(sh.script_state(name), 5, "{name} is ready in the capture (pass {pass})");
+                    (name, pass, sh.script_stamp(name).expect("a ready script was stepped"))
+                })
+                .collect();
+            let wrong: Vec<String> = ours
+                .windows(2)
+                .filter(|w| (w[0].1 == w[1].1) != (w[0].2 == w[1].2) || w[0].2 > w[1].2)
+                .map(|w| format!("{} {}/{} then {} {}/{}", w[0].0, w[0].1, w[0].2, w[1].0, w[1].1, w[1].2))
+                .collect();
+            assert!(wrong.is_empty(), "scripts whose pass (capture/ours) groups or orders differently:\n{}", wrong.join("\n"));
 
             // `CreateGui` cached the local player's named widgets (`mrxguimanager.lua:58-64`).
             let cached: bool = sh
