@@ -150,6 +150,42 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
     }
 }
 
+/// The link solve's push of each seated human's transform into its actor (`0x4FC470`, body
+/// `0x4FC47C`..`0x4FCC8F`). A seated rider is a link child of its vehicle (both captured seated
+/// heroes' keys are in the child map `0xDF9160`); the solve runs when its root's SceneObject row
+/// changes (listener `0xDCEBF0`, slot 2 `0x4FD400` → request `0x4FC2B0` → job `0x4FD190`) and
+/// writes each child's SceneObject row in place (`0x4FCA33`..`0x4FCAA4`, no container set, so no
+/// listener hears it) and its RuntimeSceneObject record `0xDF9C90` (`0x4FCAAB`..`0x4FCAF1`: the float
+/// position and quaternion). Then, while the child's actor's physics is on (`+0x130`, `0x4FCBA5`;
+/// [`crate::havok::HavokGame::phantom_physics_is_on`]), the actor's SetTransform
+/// ([`crate::havok::HavokGame::transform_human`]) of that float transform: at once on the main
+/// thread (`0x4FCBBA`..`0x4FCBCB`), else as a record of the deferred list `[0x1175D60]` that the next
+/// solve on the main thread replays first (`0x4FC487`..`0x4FC4D3`). The mid-mission capture's
+/// seated hero (driver of a car whose rider is vulnerable, `+0x130` = 1) has the phantom motion of
+/// its record `0x21176788` bit for bit; the new-game capture's (driver of the boat, `+0x130` = 0)
+/// is 0.32 m from its record.
+///
+/// Here the rows (the seat writes of [`crate::riding::seat_riders`]) are read once per call, after
+/// the seat writes of the step, and pushed at once. A seated human without an entity key or a
+/// SceneObject row is an error.
+pub fn seated_humans_follow_rows(
+    ecs: &mercs2_core::World,
+    guids: &mercs2_core::GuidMap,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    for (e, actor) in ecs.query::<(mercs2_core::Entity, &HumanPhysicsActor)>().iter() {
+        if !actor.seated || !game.phantom_physics_is_on(actor.phantom())? {
+            continue;
+        }
+        let key = guids.key_of(e).ok_or_else(|| format!("seated human {e:?} has no entity key"))?;
+        let row = guids.scene(key).ok_or_else(|| format!("seated human 0x{key:08X} has no SceneObject row"))?;
+        game.transform_human(world, actor, row.pos, row.quat);
+    }
+    Ok(())
+}
+
 /// The streamed scene, as the character controller needs to see it.
 pub struct SceneLocomotion<'a> {
     /// The streamed collision world — walls/props/buildings, and the interior floor probe. This no longer
