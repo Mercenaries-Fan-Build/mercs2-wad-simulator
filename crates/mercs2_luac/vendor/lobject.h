@@ -216,6 +216,7 @@ typedef union Udata {
   L_Umaxalign dummy;  /* ensures maximum alignment for `local' udata */
   struct {
     CommonHeader;
+    unsigned int id;  /* creation id: the hash of this object as a table key */
     struct Table *metatable;
     struct Table *env;
     size_t len;
@@ -289,7 +290,9 @@ typedef struct UpVal {
 */
 
 #define ClosureHeader \
-	CommonHeader; lu_byte isC; lu_byte nupvalues; GCObject *gclist; \
+	CommonHeader; lu_byte isC; lu_byte nupvalues; \
+	unsigned int id;  /* creation id: the hash of this object as a table key */ \
+	GCObject *gclist; \
 	struct Table *env
 
 typedef struct CClosure {
@@ -339,6 +342,7 @@ typedef struct Table {
   CommonHeader;
   lu_byte flags;  /* 1<<p means tagmethod(p) is not present */ 
   lu_byte lsizenode;  /* log2 of size of `node' array */
+  unsigned int id;  /* creation id: the hash of this object as a table key */
   struct Table *metatable;
   TValue *array;  /* array part */
   Node *node;
