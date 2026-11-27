@@ -4,10 +4,8 @@ Improvements deliberately left for the physics system or later passes. None of t
 faithfulness blocker for the `PhysicsQuery` bridge (`StaticCollision`); each is tagged.
 
 - **DONE (controller pass).** `move_character` is now a **swept linear cast** (conservative
-  advancement, `StaticCollision::linear_cast` / `move_swept`) — tunnel-free at any speed — and a
-  faithful **3-locomotion-state machine** (`CharacterController`: OnGround/InAir/Jumping per the
-  recovered `hkpCharacterContext FUN_0094d2e0`) with gravity, jump, slope limit (`max_slope_cos`
-  ≈ cinfo `maxSlopeCosine +0xa4`) and step-up (`step_height`) now live in this crate. A minimal
+  advancement, `StaticCollision::linear_cast` / `move_swept`) — tunnel-free at any speed. The
+  character proxy is `hkp::character` (`CharacterController`, `HumanPhysicsActor`). A minimal
   `RigidBody` + `StaticCollision::step_rigid_body` (semi-implicit Euler + impulse resolve) covers
   props/debris. Remaining gaps below.
 
@@ -18,9 +16,8 @@ faithfulness blocker for the `PhysicsQuery` bridge (`StaticCollision`); each is 
 
 - **`// CONFIRM-LIVE:` integrator + tunables.** The per-frame integrator (`hkpWorld::step`) is
   VMX128/SSE and does not decode in either build (`physics_code_map.md` §10); the semi-implicit Euler
-  (character *and* rigid body) is a faithful modern equivalent, not the exe's exact solver. Gravity
-  (`DEFAULT_GRAVITY`), slope cosine (`DEFAULT_MAX_SLOPE_COS`), jump/move speeds, air control, and
-  rigid-body restitution/friction/mass are faithful defaults tagged `// CONFIRM-LIVE:` in source —
+  (rigid body) is a faithful modern equivalent, not the exe's exact solver. Gravity
+  (`DEFAULT_GRAVITY`) and rigid-body restitution/friction/mass are faithful defaults tagged `// CONFIRM-LIVE:` in source —
   pin by reading `hkpWorldCinfo` / proxy-cinfo / `hkpRigidBody` material fields live (`physics_code_map.md`
   §9). `[faithful-blocker: no]`
 
