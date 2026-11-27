@@ -28,6 +28,7 @@
 //! | [`render_state`] | The `Atmosphere` / `Bloom` / `Graphics` / `Fade` parameter state the render passes read. |
 //! | [`physics_query`] | The `PhysicsQuery` collision-query seam the sim systems compile against (no leaf→leaf edge to `mercs2_physics`). |
 //! | [`random`] | The engine's linear congruential generator and the game's global random state (`DAT_00DFCBAC`). |
+//! | [`sine`] | The executable's 8192-entry sine table at `0xCF2900`. |
 //!
 //! Name hashing is **caller-supplied** throughout: [`registry`], [`event`] and [`guidmap`] all key on
 //! a precomputed `u32` (the engine hash lives at the byte-decode boundary in `mercs2_formats`), so
@@ -70,6 +71,9 @@ pub use physics_query::{PhysicsQuery, RayHit};
 /// The engine's random generator and the game's global random state `DAT_00DFCBAC` (see
 /// `random.rs`): [`Lcg`](random::Lcg), and the seed the game-wide instance starts from.
 pub mod random;
+
+/// The executable's sine table `0xCF2900` (see `sine.rs`): [`sine`](sine::sine) and its length.
+pub mod sine;
 
 /// The engine's per-1/60 s retention smoother `FUN_00714D90` and its vector form `FUN_0070EE10` (see
 /// `retention.rs`), which the vehicle, the on-foot controller and the cameras all ease through.
