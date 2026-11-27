@@ -532,8 +532,14 @@ impl HeroRenderer {
             self.proj = proj;
             self.size = (w, h);
         }
-        let eye = cam.eye_for(self.bbox_center, self.bbox_radius);
-        let view = Mat4::look_at_rh(eye, self.bbox_center, Vec3::Y);
+        self.render_from(cam.eye_for(self.bbox_center, self.bbox_radius), self.bbox_center)
+    }
+
+    /// Draw one frame at the current size with the camera at `eye` looking at `target`, both in model
+    /// space, and return its RGBA8 bytes.
+    pub fn render_from(&mut self, eye: Vec3, target: Vec3) -> Vec<u8> {
+        let (w, h) = self.size;
+        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
         let mvp = self.flip_x * self.proj * view;
         self.queue.write_buffer(&self.cam_buf, 0, bytemuck::cast_slice(&mvp.to_cols_array()));
         self.queue.write_buffer(&self.cam_buf, 64, bytemuck::cast_slice(&[eye.x, eye.y, eye.z, 1.0f32]));
@@ -584,11 +590,36 @@ impl HeroRenderer {
     }
 }
 
+/// One named frame of [`render`] beside the canned three: the camera `distance` metres from `target`
+/// (model space) in the direction `yaw` and `pitch` give (radians, as [`OrbitCam`]: yaw 0 is on +Z,
+/// a positive pitch is above).
+pub struct View {
+    pub name: String,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub target: [f32; 3],
+}
+
+impl View {
+    /// `name:yaw,pitch,distance@x,y,z`, the angles in degrees.
+    pub fn parse(spec: &str) -> Result<View, String> {
+        let bad = || format!("view {spec:?}: expected name:yaw,pitch,distance@x,y,z (angles in degrees, metres)");
+        let (name, rest) = spec.split_once(':').ok_or_else(bad)?;
+        let (cam, target) = rest.split_once('@').ok_or_else(bad)?;
+        let numbers = |s: &str| s.split(',').map(|n| n.trim().parse::<f32>()).collect::<Result<Vec<f32>, _>>().map_err(|_| bad());
+        let (cam, target) = (numbers(cam)?, numbers(target)?);
+        let (&[yaw, pitch, distance], &[x, y, z]) = (cam.as_slice(), target.as_slice()) else { return Err(bad()) };
+        Ok(View { name: name.to_string(), yaw: yaw.to_radians(), pitch: pitch.to_radians(), distance, target: [x, y, z] })
+    }
+}
+
 /// Render `verts`/`indices` with the given `palette` (row-major skin matrices) from several angles;
 /// write one PNG per angle as `<out_prefix>_<angle>.png`. `bbox` frames the camera.
 ///
 /// Thin wrapper around [`HeroRenderer`]: builds a renderer, re-renders at three canned
-/// yaw/pitch combinations, writes a PNG per frame. The one-shot CLI probes in `main.rs` call this.
+/// yaw/pitch combinations and at each of `views`, writes a PNG per frame. The one-shot CLI probes in
+/// `main.rs` call this.
 pub fn render(
     verts: &[SV],
     indices: &[u32],
@@ -596,9 +627,19 @@ pub fn render(
     bbox: ([f32; 3], [f32; 3]),
     out_prefix: &str,
     draws: &[DrawTex],
+    views: &[View],
 ) {
     let (w, h) = (RENDER_W, RENDER_H);
     let mut r = HeroRenderer::new(verts, indices, palette, bbox, draws);
+    let write = |name: &str, rgba: &[u8]| {
+        let path = format!("{out_prefix}_{name}.png");
+        let file = std::fs::File::create(&path).expect("create png");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(rgba).unwrap();
+        println!("wrote {path}");
+    };
     // Match the three directions the pre-refactor `render` used: front / side / three-quarter.
     // Converted to (yaw, pitch) with yaw around Y, pitch above the XZ plane. zoom=1 → the old
     // `radius * 3.0` eye distance.
@@ -612,13 +653,13 @@ pub fn render(
     ];
     for (name, cam) in angles {
         let rgba = r.render_rgba(&cam, (w, h));
-        let path = format!("{out_prefix}_{name}.png");
-        let file = std::fs::File::create(&path).expect("create png");
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
-        println!("wrote {path}");
+        write(name, &rgba);
+    }
+    for v in views {
+        let target = Vec3::from(v.target);
+        let dir = Vec3::new(v.pitch.cos() * v.yaw.sin(), v.pitch.sin(), v.pitch.cos() * v.yaw.cos());
+        let rgba = r.render_from(target + dir * v.distance, target);
+        write(&v.name, &rgba);
     }
 }
 
