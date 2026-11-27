@@ -11,7 +11,7 @@ use mercs2_core::glam::Vec3;
 use mercs2_formats::human_physics::HumanPhysics;
 
 use super::body::next_system_group;
-use super::havok_world::HavokWorld;
+use super::havok_world::{EntityListener, HavokWorld, NoListener};
 use super::phantom::CachingShapePhantom;
 use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
 use super::x87::{ld, st};
@@ -193,14 +193,11 @@ impl CharacterController {
     }
 
     /// setPosition `0x94DB90(position)`: the phantom's setPosition `0x8E7860` with the extra tolerance
-    /// F(keepContactTolerance + keepDistance). Out of a world the phantom only moves; in one its new
-    /// box is the world's business, which no caller here reaches (a hard error).
-    fn set_position(&self, world: &mut HavokWorld, position: Vec4) {
+    /// F(keepContactTolerance + keepDistance). Out of a world the phantom only moves; in one the world
+    /// sets its new box ([`HavokWorld::set_phantom_position`]), whose pair changes reach `l`.
+    fn set_position(&self, world: &mut HavokWorld, position: Vec4, l: &mut dyn EntityListener) {
         let extra = st(ld(self.keep_contact_tolerance) + ld(self.keep_distance));
-        let tolerance = world.narrowphase.input.tolerance;
-        if world.phantoms[self.shape_phantom].set_position(position, tolerance, extra).is_some() {
-            panic!("0x94DB90: phantom {} is in a world at activation", self.shape_phantom);
-        }
+        world.set_phantom_position(self.shape_phantom, position, extra, l);
     }
 }
 
@@ -266,6 +263,10 @@ pub struct HumanPhysicsActor {
     pub context: CharacterContext,
     /// `+0x2DC`..`+0x2EC`.
     pub states: CharacterStates,
+    /// Byte `+0x224`: the human is seated, which `FUN_00428C70` tests before the move. Activation
+    /// writes 0 (`0x4257B2`); a rider's creation (`0x66A3A8`) and a seat entry (`0x534BAD`) write 1, a
+    /// seat exit (`0x534FF3`) 0.
+    pub seated: bool,
 }
 
 /// hkpCapsuleShape's constructor `0x8A9D00(vertexA, vertexB, radius)`: radius `+0x10`, the two
@@ -328,7 +329,7 @@ impl HumanPhysicsActor {
             refresh_manifold_in_check_support: false,
         };
         let proxy = CharacterController::new(&cinfo, world);
-        proxy.set_position(world, cinfo.position);
+        proxy.set_position(world, cinfo.position, &mut NoListener);
         let max_speed = above(physics.upright_run_speed, physics.upright_sprint_speed);
         let swim_speed = above(physics.swim_run_speed, physics.swim_sprint_speed);
         let bits = f32::to_bits;
@@ -348,12 +349,32 @@ impl HumanPhysicsActor {
             max_linear_velocity: CONTEXT_20,
             gain: ONE,
         };
-        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states }
+        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false }
     }
 
     /// `+0x2B4`: the phantom (the proxy's `+0x30`).
     pub fn phantom(&self) -> usize {
         self.proxy.shape_phantom
+    }
+
+    /// The proxy's setPosition ([`CharacterController`]'s `0x94DB90`) at `position` (the actor's
+    /// position, its feet) with keepDistance added to y, as activation places it (`0x425E07`).
+    pub fn set_position(&self, world: &mut HavokWorld, position: Vec3, l: &mut dyn EntityListener) {
+        self.proxy.set_position(world, [position.x, position.y + KEEP_DISTANCE, position.z, 0.0], l);
+    }
+
+    /// The actor's destructor `0x4263A0` after its physics went off: the proxy's release (its
+    /// destructor `0x94F350` takes property `0x1300` off the phantom, `0x8DC800`, and drops the
+    /// reference setCinfo `0x94DD30` took, `0x8DC750`) and the maker's (`0x4264C8`: `0x8DC750` on
+    /// `+0x2B4`).
+    /// The phantom must be out of the world; the link's reference is its owner's to drop.
+    pub fn release(self, world: &mut HavokWorld) {
+        let p = self.phantom();
+        if world.phantom(p).in_world() {
+            panic!("0x4263A0: phantom {p} is in the world at the actor's destruction; its physics goes off first (0x426B30)");
+        }
+        world.release_phantom(p);
+        world.release_phantom(p);
     }
 
     /// The actor's slot `+0x4C` `0x4244A0`: the proxy's velocity (`0x94DBC0` = proxy `+0x10`), x, y, z.
