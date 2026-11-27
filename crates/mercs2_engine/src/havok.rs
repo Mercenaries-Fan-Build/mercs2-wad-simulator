@@ -38,7 +38,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use mercs2_core::glam::{Quat, Vec3};
-use mercs2_core::{Entity, World};
+use mercs2_core::{Entity, World, WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_physics::hkp::raycast::{GameRay, GameRayHit};
 use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
     ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM,
@@ -957,6 +958,30 @@ impl EntityListener for Links {
     }
 }
 
+/// The game's world ray over the runtime's Havok world and its game side ([`HavokGame::game_ray`]), as the
+/// consumers ask it through [`WorldRayQuery`]. The AABB cache the camera passes (`0x413030`) is not on the
+/// seam: a consumer with a cache calls [`HavokGame::game_ray`] itself.
+pub struct WorldRays<'a> {
+    pub world: &'a HavokWorld,
+    pub game: &'a HavokGame,
+}
+
+impl WorldRayQuery for WorldRays<'_> {
+    fn cast_ray(&self, ray: &WorldRay) -> Result<Option<WorldRayHit>, String> {
+        let r = GameRay { from: ray.from.to_array(), to: ray.to.to_array(), layer_mask: ray.layer_mask, ignore: ray.ignore, any_hit: ray.any_hit, cache: None };
+        Ok(self.game.game_ray(self.world, &r)?.map(|(h, owner)| WorldRayHit {
+            point: Vec3::from(h.point),
+            normal: Vec3::from(h.normal),
+            fraction: h.fraction,
+            owner_guid: owner.guid,
+            owner_kind: owner.type_id,
+            owner_flag_15: owner.flag_15,
+            surface: h.surface,
+            shape_keys: h.shape_keys,
+        }))
+    }
+}
+
 /// One streamed unit's bodies in the world.
 struct Unit {
     /// The bodies in the order body construction built them, which is their owner's list's order
@@ -1162,6 +1187,16 @@ impl HavokGame {
             self.cells.store(&cell_box(world, e), Some(e));
         }
         Ok(())
+    }
+
+    /// The game's world ray `0x4157C0` over `world` (`mercs2_physics::hkp::raycast::game_ray`), each
+    /// collidable's `0x2001` link and its owner from [`Self::links`]: the record, and the owner of the
+    /// struck body's link (`[record + 0x18] + 0x40`).
+    pub fn game_ray(&self, world: &HavokWorld, ray: &GameRay) -> Result<Option<(GameRayHit<BroadphaseHandle>, LinkOwner)>, String> {
+        let owner_of = |h: BroadphaseHandle| self.links.get_handle(h).map(|l| l.owner.guid);
+        let Some(hit) = world.game_ray(ray, &owner_of)? else { return Ok(None) };
+        let link = self.links.get_handle(hit.root).ok_or_else(|| format!("0x414558: the hit's root {:?} has no game link", hit.root))?;
+        Ok(Some((hit, link.owner)))
     }
 
     /// `FUN_004423A0(x, z, &h, &n)` on the cell table and the cells' bodies in `world`
@@ -1754,6 +1789,28 @@ mod tests {
         assert!(r.game.links.remove_phantom(0).is_err() && r.game.links.get_handle(BroadphaseHandle::Phantom(0)).is_none());
         let refused = r.game.insert_terrain_unit(&mut r.world, 9, rig_owner(9, STATIC_OWNER), vec![fixed_block(Vec3::ZERO, Vec3::ONE)], ORIGIN).unwrap_err();
         assert!(refused.contains("kind 6"), "{refused}");
+    }
+
+    /// The game's world ray through [`WorldRays`]: a ray down onto a terrain owner's fixed box (layer 1)
+    /// hits its top, names the owner through the box's link and answers the fraction on the caller's
+    /// segment; ignoring that owner, or a mask without layer 1, misses.
+    #[test]
+    fn the_world_ray_names_the_struck_bodys_owner() {
+        use mercs2_physics::hkp::shape::{BoxShape, Convex};
+        let mut r = Rig::default();
+        let material = mercs2_physics::hkp::Material { response_type: mercs2_physics::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+        let body = mercs2_physics::hkp::RigidBody::new(mercs2_physics::hkp::Motion::new_fixed([0.0, -0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 0xFFFF_FFFF, 0xFFFF);
+        let slab = WorldBody { body, shape: RootShape::Convex(Convex::Box(BoxShape { radius: 0.0, half_extents: [5.0, 0.5, 5.0, 0.5] })), collision_filter_info: 1, quality_type: 1 };
+        r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        r.game.flush(&mut r.world);
+        let rays = WorldRays { world: &r.world, game: &r.game };
+        let down = WorldRay { from: Vec3::new(0.5, 10.0, 0.5), to: Vec3::new(0.5, -10.0, 0.5), layer_mask: 0x2230_051A, ignore: &[], any_hit: false };
+        let hit = rays.cast_ray(&down).unwrap_or_else(|e| panic!("{e}")).expect("the ray hits the slab");
+        assert_eq!((hit.owner_guid, hit.owner_kind), (0x0007_46D6, TERRAIN_TYPE));
+        assert_eq!((hit.point, hit.normal, hit.fraction), (Vec3::new(0.5, 0.0, 0.5), Vec3::Y, 0.5));
+        assert_eq!(hit.surface, [0xFFFF, 0xFFFF], "a convex root's hit holds no key");
+        assert_eq!(rays.cast_ray(&WorldRay { ignore: &[0x0007_46D6], ..down }), Ok(None));
+        assert_eq!(rays.cast_ray(&WorldRay { layer_mask: 0x2230_0518, ..down }), Ok(None));
     }
 
     /// The owner's link list (`owner + 0x4C`): a unit's bodies in their order, then the links put on
