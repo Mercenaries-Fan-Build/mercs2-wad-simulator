@@ -30,13 +30,22 @@
 //! the game list `0x8CC2B0` (every child, no isChildEnabled) and the MOPP `0xA12740` with the collector
 //! VM `0xA4AE10` and the terminal's collector branch `0xA4AB48`.
 //!
+//! The world ray cast over a broadphase is here too ([`world_cast_ray`]): `hkpWorldRayCaster::castRay`
+//! `0x6B2890` with the layer-mask filter of the game's `0x415670` (`0x724ED0`, `0x724E80`), the per-handle
+//! cast `0x6B26D0`, and Havok's closest-hit collector `0x8BF450` with its key copy `0x8D1EA0`
+//! ([`ClosestRayHit`]).
+//!
 //! The ray VM's first instructions (`0xA49B1C`) ask the Havok keycode check `FUN_00A3EA60(4)` once,
 //! caching its answer in the byte `0xE78B7D`, and return without a hit when it answers 0. The port
 //! treats the check as passed (the user's decision; the byte holds 1 in both captures,
 //! `20261103_new-game-first-mission-start` and `20261021_chris-jacobs-flying-winch`).
 
 use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE};
+use super::broadphase::{AabbCache, Broadphase};
 use super::narrowphase::GroupFilter;
+use super::sse;
+use std::fmt::Debug;
+use std::hash::Hash;
 use super::shape::{rotate, set_mul, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
@@ -907,6 +916,217 @@ impl CastRayWithCollector for MoppBvTreeShape {
         let mesh = CdBody { key: 0, motion: body.motion, parent: Some(body) };
         RayVm::collect(self, input, &mesh, collector, &mut trace)
     }
+}
+
+// ---- the world ray cast: hkpWorldRayCaster::castRay 0x6B2890 and its per-handle cast 0x6B26D0 ----
+//
+// The notes page's §4 and §16.6; gated by `world_cast_gate_n12`'s G5.
+
+/// `hkpWorldRayCastInput` (0x30 bytes): `+0x00` from, `+0x10` to, `+0x20` enableShapeCollectionFilter
+/// (a byte; the game's `0x4157C0` sets it to mask ≠ 0), `+0x24` filterInfo, the layer mask.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRayCastInput {
+    pub from: Vec4,
+    pub to: Vec4,
+    pub enable_shape_collection_filter: bool,
+    pub filter_info: u32,
+}
+
+/// What the per-handle cast `0x6B26D0` reads of a broadphase handle's collidable (`handle +
+/// (i8)handle[+5]`): `+0x00` the shape (`None` = NULL), `+0x04` the shape key, `+0x08` the motion's
+/// hkTransform and `+0x1C` the collisionFilterInfo.
+#[derive(Clone, Copy, Debug)]
+pub struct Collidable<'a> {
+    pub shape: Option<&'a RootShape>,
+    pub key: u32,
+    pub motion: Transform,
+    pub filter_info: u32,
+}
+
+/// `0x724ED0`, slot 1 of the filter's `+0x14` (vtable `0xBD2280`), `(hkBool*, input, collidable)`: a
+/// collidable passes when its layer (`collisionFilterInfo & 31`) is 0 or its bit is set in the input's
+/// filterInfo.
+pub fn layer_mask_collidable(input: &WorldRayCastInput, collidable_info: u32) -> bool {
+    let layer = collidable_info & 31;
+    layer == 0 || input.filter_info & (1 << layer) != 0
+}
+
+/// A collector of the world ray cast (`hkpRayHitCollector` as `0x6B26D0` hands it to each body's
+/// castRayWithCollector): `+0x04` earlyOutHitFraction and addRayHit, with the root collidable the hit's
+/// cdBody chain ends at, which is the handle the cast was made for (`0x6B26D0` passes the collidable as
+/// the root cdBody).
+pub trait WorldRayHitCollector<H> {
+    fn early_out(&self) -> f32;
+    fn add_ray_hit(&mut self, root: H, body: &CdBody, out: &RayOutput) -> Result<(), String>;
+}
+
+/// `hkpWorldRayCastOutput` as a collector holds it (`collector + 0x10`): `+0x00` normal, `+0x10`
+/// hitFraction, `+0x14` extraInfo, `+0x20` shapeKeys, `+0x50` the root collidable (`None` = NULL).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRayCastOutput<H> {
+    pub normal: Vec4,
+    pub hit_fraction: f32,
+    pub extra_info: u32,
+    pub shape_keys: [u32; KEY_SLOTS],
+    pub root: Option<H>,
+}
+
+/// `hkpClosestRayHitCollector` (vtable `0xBA8B2C`, slot 0 `0x8BF450`): `+0x04` earlyOut and the
+/// closest hit so far.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosestRayHit<H> {
+    pub early_out: f32,
+    pub hit: WorldRayCastOutput<H>,
+}
+
+impl<H> ClosestRayHit<H> {
+    /// The words the game collector's constructor `0x416F10` writes in its Havok part: earlyOut and
+    /// hitFraction f32 `[0xB9B664]` = 1.0, extraInfo and shapeKeys[0] `0xFFFFFFFF`, the root NULL. The
+    /// exe leaves the normal and shapeKeys[1..8] unwritten; here they are 0, which an accepted hit
+    /// overwrites (the keys up to their terminator) and which no reader takes without a hit.
+    pub fn new() -> ClosestRayHit<H> {
+        let mut shape_keys = [0; KEY_SLOTS];
+        shape_keys[0] = NO_KEY;
+        ClosestRayHit { early_out: 1.0, hit: WorldRayCastOutput { normal: [0.0; 4], hit_fraction: 1.0, extra_info: NO_KEY, shape_keys, root: None } }
+    }
+}
+
+impl<H> Default for ClosestRayHit<H> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `0x8D1EA0(keys, capacity 8, cdBody)` (`0x8BF4A2`): the keys of the cdBody chain from the level below
+/// the root down to the leaf, the root's own key not included, at most capacity − 1 of them (the levels
+/// nearest the root kept), then `0xFFFFFFFF`; slots after the terminator keep what they held. The chain
+/// is gathered into 8 stack slots unchecked (`0x8D1EB0`), so a chain of more than 8 levels below the root
+/// overwrites the function's return address: an error here.
+fn chain_keys(keys: &mut [u32; KEY_SLOTS], body: &CdBody) -> Result<(), String> {
+    let mut chain: Vec<u32> = Vec::new();
+    let mut b = body;
+    while let Some(p) = b.parent {
+        chain.push(b.key);
+        b = p;
+    }
+    if chain.len() > KEY_SLOTS {
+        return Err(format!("0x8D1EA0: a cdBody chain of {} levels below its root, more than the {KEY_SLOTS} stack slots it gathers them in", chain.len()));
+    }
+    let mut count = 0;
+    for &k in chain.iter().rev().take(KEY_SLOTS - 1) {
+        keys[count] = k;
+        count += 1;
+    }
+    keys[count] = NO_KEY;
+    Ok(())
+}
+
+impl<H: Copy> WorldRayHitCollector<H> for ClosestRayHit<H> {
+    fn early_out(&self) -> f32 {
+        self.early_out
+    }
+
+    /// `0x8BF450` addRayHit(cdBody, output), `ret 8`: a hit strictly closer than the one held
+    /// (`fld [out+0x10]; fld [this+0x20]; fcompp; test ah, 0x41; jne`, so an equal or unordered fraction
+    /// is refused) replaces it: the normal and the fraction (each word through `fld`/`fstp`), extraInfo,
+    /// the keys of the hit's cdBody chain ([`chain_keys`]), the root collidable, and earlyOut = the
+    /// fraction.
+    fn add_ray_hit(&mut self, root: H, body: &CdBody, out: &RayOutput) -> Result<(), String> {
+        if !(self.hit.hit_fraction > out.hit_fraction) {
+            return Ok(());
+        }
+        self.hit.normal = out.normal.map(|x| st(ld(x)));
+        self.hit.hit_fraction = st(ld(out.hit_fraction));
+        self.hit.extra_info = out.extra_info;
+        chain_keys(&mut self.hit.shape_keys, body)?;
+        self.hit.root = Some(root);
+        self.early_out = st(ld(out.hit_fraction));
+        Ok(())
+    }
+}
+
+/// The collector `0x6B26D0` hands a body's castRayWithCollector: the world collector, with the handle
+/// the cast is made for as the root of every hit's chain.
+struct RootedCollector<'c, H> {
+    root: H,
+    inner: &'c mut dyn WorldRayHitCollector<H>,
+}
+
+impl<H: Copy> RayHitCollector for RootedCollector<'_, H> {
+    fn early_out(&self) -> f32 {
+        self.inner.early_out()
+    }
+
+    fn add_ray_hit(&mut self, body: &CdBody, out: &RayOutput) -> Result<(), String> {
+        self.inner.add_ray_hit(self.root, body, out)
+    }
+}
+
+/// `p − T.t` turned into the body's frame as `0x6B26D0` does (`0x6B2726`..`0x6B27BD` for from,
+/// `0x6B27C2`..`0x6B2855` for to), in SSE f32 with the listing's operands: d = (p.x − T12, p.y − T13,
+/// p.z − T14); x = (T0·d.x + d.z·T2) + d.y·T1, y = (T4·d.x + T6·d.z) + T5·d.y,
+/// z = (T8·d.x + T10·d.z) + T9·d.y, w = +0 (`xorps`).
+fn into_body_frame(t: &Transform, p: &Vec4) -> Vec4 {
+    let d = [sse::sub(p[0], t[12]), sse::sub(p[1], t[13]), sse::sub(p[2], t[14])];
+    [
+        sse::add(sse::add(sse::mul(t[0], d[0]), sse::mul(d[2], t[2])), sse::mul(d[1], t[1])),
+        sse::add(sse::add(sse::mul(t[4], d[0]), sse::mul(t[6], d[2])), sse::mul(t[5], d[1])),
+        sse::add(sse::add(sse::mul(t[8], d[0]), sse::mul(t[10], d[2])), sse::mul(t[9], d[1])),
+        0.0,
+    ]
+}
+
+/// `hkpWorldRayCaster::castRay` `0x6B2890(broadphase, input, filter, cache, collector)` with the filter
+/// the game's `0x415670` builds (its `+0x14` the collidable test [`layer_mask_collidable`], its `+0x10`
+/// the child filter [`ShapeRayFilter::LayerMask`]; the image's two other callers of `0x6B2890`,
+/// `0x6B29B0` and `0x8D6330`, have no caller), over the broadphase `bp`.
+///
+/// `0x6B2890` installs the child filter when the input's enable byte is set (`0x6B28F0`), makes one
+/// cast from the input's from to its to through the broadphase's castRay `0x933130`
+/// ([`Broadphase::cast_ray`], `cache` its castInput `+0x1C`) and the per-handle cast `0x6B26D0` for each
+/// handle the walk hands over, which the walk is given the collector's earlyOut back from:
+/// - the handle's collidable (`collidable`; an error ends the cast with that error); a NULL shape
+///   returns at once (`0x6B26F6`);
+/// - [`layer_mask_collidable`] on its collisionFilterInfo, a refusal returning at once (`0x6B271A`);
+/// - from and to into the collidable's frame ([`into_body_frame`]), the shape input's filterInfo the
+///   input's mask (`0x6B285D`), and the shape's castRayWithCollector (vtable `+0x10`) with the
+///   collidable as the root cdBody {its key, its motion, no parent} and the collector.
+pub fn world_cast_ray<'s, H: Copy + Eq + Hash + Ord + Debug>(
+    bp: &Broadphase<H>,
+    input: &WorldRayCastInput,
+    cache: Option<&AabbCache>,
+    collector: &mut dyn WorldRayHitCollector<H>,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+) -> Result<(), String> {
+    let child_filter = input.enable_shape_collection_filter.then_some(ShapeRayFilter::LayerMask);
+    let mut failed: Option<String> = None;
+    bp.cast_ray(input.from, &[input.to], cache, &mut |h, _cast| {
+        if failed.is_some() {
+            return 0.0;
+        }
+        let c = match collidable(h) {
+            Ok(c) => c,
+            Err(e) => {
+                failed = Some(e);
+                return 0.0;
+            }
+        };
+        let Some(shape) = c.shape else {
+            return collector.early_out();
+        };
+        if !layer_mask_collidable(input, c.filter_info) {
+            return collector.early_out();
+        }
+        let shape_input = RayInput { from: into_body_frame(&c.motion, &input.from), to: into_body_frame(&c.motion, &input.to), filter_info: input.filter_info, filter: child_filter };
+        let root = CdBody { key: c.key, motion: c.motion, parent: None };
+        let mut rooted = RootedCollector { root: h, inner: &mut *collector };
+        if let Err(e) = shape.cast_ray_with_collector(&shape_input, &root, &mut rooted, None) {
+            failed = Some(e);
+            return 0.0;
+        }
+        collector.early_out()
+    });
+    failed.map_or(Ok(()), Err)
 }
 
 // ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
