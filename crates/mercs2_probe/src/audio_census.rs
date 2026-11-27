@@ -260,7 +260,7 @@ pub fn run(wadpath: &str, args: &[String]) -> Result<(), String> {
     // The same path the game serves Lua's requests by (`AudioEngine::serve_bank_requests`), each table
     // read through the mounted stack.
     eng.serve_bank_requests(|ty, name| {
-        let Some(c) = assets.resolve(ty, pandemic_hash_m2(name)) else { return Ok(None) };
+        let Some(c) = assets.resolve(ty, pandemic_hash_m2(name))? else { return Ok(None) };
         let b = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))?;
         let kind = match ty {
             TYPE_HASH_WAVEBANK => "wavebank",
