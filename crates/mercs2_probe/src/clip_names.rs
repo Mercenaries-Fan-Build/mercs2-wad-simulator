@@ -235,7 +235,7 @@ pub fn clip_names(wadpath: &str, out: &Path) -> Result<(), String> {
     // ── the tables ──
     let mut assets = AssetSource::discover(wadpath, &[])?;
     let mut table = |name: u32, what: &str| {
-        assets.resolve(TYPE_ANIMTABLE, name).ok_or_else(|| format!("{what} 0x{name:08X}: in no open wad"))
+        assets.resolve(TYPE_ANIMTABLE, name)?.ok_or_else(|| format!("{what} 0x{name:08X}: in no open wad"))
     };
     let lookup = table(ANIMLOOKUP, "AnimationLookup")?;
     let actions = table(ACTIONTABLE, "ActionTable")?;
@@ -276,7 +276,7 @@ pub fn clip_names(wadpath: &str, out: &Path) -> Result<(), String> {
     // grammar: `upright_walkforward_fb`), from every archive of the stack.
     let mut values: BTreeSet<u32> = BTreeSet::new();
     for &h in &table_names {
-        let cont = assets.resolve(TYPE_ANIMTABLE, h).ok_or_else(|| format!("animationtable 0x{h:08X}: in no open wad"))?;
+        let cont = assets.resolve(TYPE_ANIMTABLE, h)?.ok_or_else(|| format!("animationtable 0x{h:08X}: in no open wad"))?;
         let t = AnimTable::parse(&cont).map_err(|e| format!("animationtable 0x{h:08X}: {e}"))?;
         values.extend(t.defaults().iter().copied());
         values.extend(t.data_rows().flatten().copied());
