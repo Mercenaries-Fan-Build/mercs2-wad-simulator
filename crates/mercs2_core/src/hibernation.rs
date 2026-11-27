@@ -220,6 +220,20 @@ impl HibernationGrid {
         self.index.contains_key(&key)
     }
 
+    /// The smallest 3D distance from `p` to a viewer of this frame, seeded with 65536 (`[0xBEB400]`), as
+    /// `FUN_00665DC0` takes it over the active entries of the viewer table (`FUN_005170F0`).
+    pub fn nearest_viewer(&self, p: [f32; 3]) -> f32 {
+        self.viewers.iter().flatten().fold(65536.0f32, |best, vw| {
+            let d = [p[0] - vw.position[0], p[1] - vw.position[1], p[2] - vw.position[2]];
+            let dist = ((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]).sqrt();
+            if dist < best {
+                dist
+            } else {
+                best
+            }
+        })
+    }
+
     /// The entry of `key`, if registered.
     pub fn entry(&self, key: u32) -> Option<&GridEntry> {
         let cell = self.index.get(&key)?;
