@@ -148,6 +148,11 @@ pub struct SimulateReport {
     pub pws_files_found: usize,
     pub pws_files_validated: usize,
     pub streaming_clips: usize,
+    /// FATAL — a streamed bank's stream file (as the engine opens it) is missing or does not hold what
+    /// the records address. Only with `--audios-dir`.
+    pub audio_stream_findings: Vec<String>,
+    /// Not findings: streams this run did not look for or could not check, each with the reason.
+    pub audio_stream_notes: Vec<String>,
     pub has_base_wad: bool,
     pub has_audios_dir: bool,
     pub placements_checked: usize,
@@ -187,7 +192,11 @@ pub struct SimulateReport {
 
 pub struct SimulateOptions<'a> {
     pub audios_dir: Option<&'a Path>,
-    /// Optional clip_hash → .pws filename map (from dlc_audio_manifest.json).
+    /// The game language simulated (`Gui.GetLanguageName()`, e.g. `english`): only that language's
+    /// localized streams are resolved. No default.
+    pub language: Option<&'a str>,
+    /// Optional clip_hash → .pws filename map (from dlc_audio_manifest.json): the file of each clip of a
+    /// stream the boot script does not open.
     pub clip_pws_map: Option<std::collections::HashMap<u32, String>>,
     pub skip_audio: bool,
     /// Skip pass-1 mesh/texture/layer consumption (audio + PWS only).
@@ -210,6 +219,7 @@ impl Default for SimulateOptions<'_> {
     fn default() -> Self {
         Self {
             audios_dir: None,
+            language: None,
             clip_pws_map: None,
             skip_audio: false,
             audio_only: false,
@@ -494,6 +504,7 @@ pub fn run_simulate_with_options(
         ));
         let wb_opts = WavebankConsumeOptions {
             audios_dir: opts.audios_dir,
+            language: opts.language,
             clip_pws_map: opts.clip_pws_map.as_ref(),
         };
         let audio_entries: Vec<_> = all_entries
@@ -539,9 +550,11 @@ pub fn run_simulate_with_options(
             let body = SafeSlice::new(body_bytes, format!("{label}/data"));
 
             if entry.type_id == TYPE_ID_WAVEBANK {
-                match consume_wavebank_with_options(&body, wb_opts) {
+                match consume_wavebank_with_options(&body, entry.asset_hash, wb_opts) {
                     Ok(wb) => {
                         report.streaming_clips += wb.streaming_clip_count;
+                        report.audio_stream_findings.extend(wb.stream_findings.iter().cloned());
+                        report.audio_stream_notes.extend(wb.stream_notes.iter().cloned());
                         for iss in &wb.issues {
                             report
                                 .ucfx_issues
@@ -558,14 +571,10 @@ pub fn run_simulate_with_options(
                             },
                         );
                     }
-                    Err(crate::audio::wavebank::ConsumeError::Access(v)) => {
-                        report.access_violations.push(v.to_string());
-                    }
-                    Err(crate::audio::wavebank::ConsumeError::Decode { clip_index, detail }) => {
-                        report.decode_errors.push(format!(
-                            "wavebank 0x{:08X} clip[{clip_index}]: {detail}",
-                            entry.asset_hash
-                        ));
+                    Err(e) => {
+                        report
+                            .decode_errors
+                            .push(format!("wavebank 0x{:08X}: {e}", entry.asset_hash));
                     }
                 }
             } else {
@@ -1163,6 +1172,30 @@ pub fn print_simulate_report(report: &SimulateReport, rainbow: Option<&crate::na
         println!();
     }
 
+    if !report.audio_stream_findings.is_empty() {
+        println!(
+            "  {} {}",
+            "AUDIO STREAMS:".red().bold(),
+            report.audio_stream_findings.len()
+        );
+        for f in &report.audio_stream_findings {
+            println!("    {}", f.red());
+        }
+        println!();
+    }
+
+    if !report.audio_stream_notes.is_empty() {
+        println!(
+            "  {} {}",
+            "AUDIO STREAMS NOT CHECKED:".yellow().bold(),
+            report.audio_stream_notes.len()
+        );
+        for n in &report.audio_stream_notes {
+            println!("    {}", n.dimmed());
+        }
+        println!();
+    }
+
     if !report.ucfx_issues.is_empty() {
         println!(
             "  {} {}",
@@ -1198,13 +1231,9 @@ pub fn fatal_findings(report: &SimulateReport) -> Vec<String> {
     let fatal_ucfx = report
         .ucfx_issues
         .iter()
-        .filter(|u| {
-            u.contains("codec 0x05")
-                || u.contains("codec 0x01")
-                || u.contains("XMA")
-                || u.contains("streaming clip")
-        })
-        .count();
+        .filter(|u| u.contains("codec 0x05") || u.contains("codec 0x01") || u.contains("XMA"))
+        .count()
+        + report.audio_stream_findings.len();
     // NOTE: ecs_float_violations is intentionally NOT fatal — without per-field
     // world-position semantics it false-positives on retail-valid non-Transform
     // Vec3/Blob32 fields (e.g. Road@0x0 ref data). Use it differentially vs a
@@ -1302,6 +1331,7 @@ mod tests {
     fn simulate_options_default() {
         let opts = SimulateOptions::default();
         assert!(opts.audios_dir.is_none());
+        assert!(opts.language.is_none());
         assert!(opts.clip_pws_map.is_none());
         assert!(!opts.skip_audio);
         assert!(!opts.audio_only);
@@ -1424,7 +1454,8 @@ mod tests {
             structural_violations: 1,
             has_base_wad: true,
             unresolved_hashes: vec!["0x1".into(), "0x2".into()],
-            ucfx_issues: vec!["codec 0x01 (XMA) on PC build".into(), "harmless".into(), "streaming clip 0x1 needs .pws".into()],
+            ucfx_issues: vec!["codec 0x01 (XMA) on PC build".into(), "harmless".into()],
+            audio_stream_findings: vec!["wavebank 0x1 (stream music.pws): music.pws is not in Audios".into()],
             ..Default::default()
         };
         assert_eq!(
