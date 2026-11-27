@@ -62,6 +62,14 @@ name = "char_lowering"
 required-features = ["retail"]
 
 [[test]]
+name = "collision_cell_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "phy2_wrapper_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "texture_console_retail"
 required-features = ["retail"]
 
@@ -87,6 +95,10 @@ required-features = ["retail"]
 
 [[test]]
 name = "model_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "model_cubeize_retail"
 required-features = ["retail"]
 
 [[test]]
@@ -151,6 +163,10 @@ required-features = ["retail"]
 
 [[test]]
 name = "worldentity_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "atmosphere_base_retail"
 required-features = ["retail"]
 
 [[test]]
