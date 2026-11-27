@@ -72,12 +72,10 @@ pub struct GameConfig {
     pub size: (f64, f64),
     /// Grab + hide the cursor on boot (world play); leave free while a menu is up.
     pub grab_cursor: bool,
-    /// Distance fog: (`rgb`, density, start). Interior vs exterior differ — a game choice.
-    pub fog: ([f32; 3], f32, f32),
     /// Directional key light (`azimuth`, `elevation`); `None` = no outdoor sun (interior).
     pub sun: Option<(f32, f32)>,
-    /// Sky/atmosphere tunables (game content; engine renders them). `None` leaves the scene's default
-    /// atmosphere untouched (the TPS boot relies on fog-only, no explicit atmosphere).
+    /// The atmosphere the first frames draw with ([`crate::scene::Scene::set_atmosphere`]). `None`
+    /// leaves the scene without one (no sky, no haze) until the game sets the live look.
     pub atmosphere: Option<mercs2_formats::atmosphere::Atmosphere>,
     /// Path to the base `vz.wad`. The engine reads its siblings in the game's data folder: the
     /// `shell.wad` loading plate and `shader3.bin`, whose pixel shaders decide what each material
@@ -530,7 +528,12 @@ fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEven
         scene.draw_offscreen(size);
         println!("[app] offscreen: {}x{}, window hidden, input not grabbed", size[0], size[1]);
     }
-    scene.set_fog(cfg.fog.0, cfg.fog.1, cfg.fog.2);
+    // `[Render] SkyDetail`, read as the ini reader does (`FUN_00753280`: default 2, clamped to 0..2).
+    let sky_detail = crate::ini::int(&cfg.vz_wad, "Render", "SkyDetail").and_then(|v| scene.set_sky_detail(v.unwrap_or(2).clamp(0, 2) as u8));
+    if let Err(e) = sky_detail {
+        eprintln!("[app] {e}");
+        std::process::exit(1);
+    }
     if let Some((az, el)) = cfg.sun {
         scene.set_sun(az, el);
     }
