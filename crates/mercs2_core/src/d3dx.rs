@@ -215,9 +215,22 @@ pub fn matrix_rotation_quaternion(q: [f32; 4]) -> [[f32; 3]; 3] {
     ]
 }
 
+/// `D3DXMatrixScaling` (`d3dx9_36.dll`, import thunk `0x96BCA6`): the identity
+/// with `sx`, `sy`, `sz` on the diagonal.
+pub fn matrix_scaling(sx: f32, sy: f32, sz: f32) -> [f32; 16] {
+    [sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, sz, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scaling matrix is the identity with the diagonal set.
+    #[test]
+    fn scaling_sets_the_diagonal() {
+        let m = matrix_scaling(2.0, 3.0, 4.0);
+        assert_eq!(m, [2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    }
 
     /// 1e8 in f32 is a multiple of 8, so adding or subtracting 1 to it is lost: the order of the four
     /// terms shows in the result.
