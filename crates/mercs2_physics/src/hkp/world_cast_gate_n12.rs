@@ -475,25 +475,62 @@ struct G4bHit {
 /// The addRayHit calls in order, the collector's final earlyOut, the convex leaf and triangle calls.
 type G4bAnswer = (Vec<G4bHit>, u32, u32, u32);
 
-fn g4b_table() -> (Vec<[f32; 16]>, Vec<(usize, G4bAnswer)>) {
+/// G4b's own rows: a long ray across the mesh at one of the table's kd-split MOPP programs.
+struct G4bKdRow {
+    program: usize,
+    from: [u32; 4],
+    to: [u32; 4],
+    filter_info: u32,
+    filter: u8,
+    table: usize,
+    hit_fraction: u32,
+    motion: usize,
+    want: G4bAnswer,
+}
+
+struct G4b {
+    motions: Vec<[f32; 16]>,
+    /// Per G4a row: the motion and the exe's answer.
+    rows: Vec<(usize, G4bAnswer)>,
+    /// G4b's own programs (over G4a's mesh) and rows.
+    programs: Vec<(Vec<u8>, [f32; 4])>,
+    kd_rows: Vec<G4bKdRow>,
+}
+
+fn g4b_answer(r: &mut Reader) -> G4bAnswer {
+    let (early_out, leaf, tri) = (r.u32(), r.u32(), r.u32());
+    let hits = (0..r.u32())
+        .map(|_| {
+            let keys = (0..r.u8()).map(|_| r.u32()).collect();
+            G4bHit { keys, motion: r.u32s(), normal: r.u32s(), hit_fraction: r.u32(), extra: r.u32(), key0: r.u32(), index: r.u32() }
+        })
+        .collect();
+    (hits, early_out, leaf, tri)
+}
+
+fn g4b_table() -> G4b {
     let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/shape_collect.bin"));
     let n = r.header(b"N12C");
     let motions = (0..r.u32()).map(|_| r.u32s::<16>().map(f32::from_bits)).collect();
-    let rows = (0..n)
+    let rows = (0..n).map(|_| (r.u8() as usize, g4b_answer(&mut r))).collect();
+    let programs = (0..r.u32())
         .map(|_| {
-            let motion = r.u8() as usize;
-            let (early_out, leaf, tri) = (r.u32(), r.u32(), r.u32());
-            let hits = (0..r.u32())
-                .map(|_| {
-                    let keys = (0..r.u8()).map(|_| r.u32()).collect();
-                    G4bHit { keys, motion: r.u32s(), normal: r.u32s(), hit_fraction: r.u32(), extra: r.u32(), key0: r.u32(), index: r.u32() }
-                })
-                .collect();
-            (motion, (hits, early_out, leaf, tri))
+            let len = r.u32() as usize;
+            let code = r.bytes(len).to_vec();
+            (code, [r.f32(), r.f32(), r.f32(), r.f32()])
+        })
+        .collect();
+    let kd_rows = (0..r.u32())
+        .map(|_| {
+            let program = r.u32() as usize;
+            let (from, to) = (r.u32s(), r.u32s());
+            let (filter_info, filter, table) = (r.u32(), r.u8(), r.u8() as usize);
+            let (hit_fraction, motion) = (r.u32(), r.u8() as usize);
+            G4bKdRow { program, from, to, filter_info, filter, table, hit_fraction, motion, want: g4b_answer(&mut r) }
         })
         .collect();
     assert!(r.0.is_empty(), "{} bytes left in shape_collect.bin", r.0.len());
-    (motions, rows)
+    G4b { motions, rows, programs, kd_rows }
 }
 
 /// The gate's collector: each addRayHit recorded, the closest kept.
@@ -533,19 +570,25 @@ impl RayHitCollector for Recorder {
 /// The root cdBody's key in G4b (`HK_INVALID_SHAPE_KEY`).
 const G4B_ROOT_KEY: u32 = 0xFFFF_FFFF;
 
-/// The port's castRayWithCollector on one G4a row with G4b's root motion.
-fn g4b_collect(t: &G4, row: &G4Row, motion: &[f32; 16]) -> Result<G4bAnswer, String> {
-    let filter = match row.filter {
+/// A row's input: from, to, filterInfo and the filter kind (0 none, 1 the layer mask, 2 the group filter
+/// with the table's group table `table`).
+fn g4_input(t: &G4, from: [u32; 4], to: [u32; 4], filter_info: u32, filter: u8, table: usize) -> RayInput<'_> {
+    let filter = match filter {
         0 => None,
         1 => Some(ShapeRayFilter::LayerMask),
-        2 => Some(ShapeRayFilter::Group(&t.tables[row.table])),
+        2 => Some(ShapeRayFilter::Group(&t.tables[table])),
         f => panic!("filter kind {f}"),
     };
-    let input = RayInput { from: row.from.map(f32::from_bits), to: row.to.map(f32::from_bits), filter_info: row.filter_info, filter };
+    RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info, filter }
+}
+
+/// The port's castRayWithCollector of `shape` on `input`, the collector starting at `hit_fraction`, with
+/// G4b's root motion.
+fn g4b_collect(shape: &G4Shape, input: &RayInput, hit_fraction: u32, motion: &[f32; 16]) -> Result<G4bAnswer, String> {
     let root = CdBody { key: G4B_ROOT_KEY, motion: *motion, parent: None };
-    let mut rec = Recorder { early_out: f32::from_bits(row.hit_fraction), hits: Vec::new() };
+    let mut rec = Recorder { early_out: f32::from_bits(hit_fraction), hits: Vec::new() };
     let mut trace = RayTrace::default();
-    t.shapes[row.shape].collect(&input, &root, &mut rec, &mut trace)?;
+    shape.collect(input, &root, &mut rec, &mut trace)?;
     Ok((rec.hits, rec.early_out.to_bits(), trace.convex as u32, trace.triangles as u32))
 }
 
@@ -555,16 +598,17 @@ fn g4b_collect(t: &G4, row: &G4Row, motion: &[f32; 16]) -> Result<G4bAnswer, Str
 #[test]
 fn the_collector_casts_equal_the_executable() {
     let t = g4_table();
-    let (motions, want) = g4b_table();
-    assert_eq!(want.len(), t.rows.len(), "shape_collect.bin rows against shape_cast.bin rows");
+    let g = g4b_table();
+    assert_eq!(g.rows.len(), t.rows.len(), "shape_collect.bin rows against shape_cast.bin rows");
     let mut bad = Vec::new();
     let (mut adds, mut depths, mut cats) = (0usize, std::collections::BTreeMap::<usize, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
-    for (i, (row, (motion, exe))) in t.rows.iter().zip(&want).enumerate() {
+    for (i, (row, (motion, exe))) in t.rows.iter().zip(&g.rows).enumerate() {
         adds += exe.0.len();
         for h in &exe.0 {
             *depths.entry(h.keys.len()).or_default() += 1;
         }
-        match g4b_collect(&t, row, &motions[*motion]) {
+        let input = g4_input(&t, row.from, row.to, row.filter_info, row.filter, row.table);
+        match g4b_collect(&t.shapes[row.shape], &input, row.hit_fraction, &g.motions[*motion]) {
             Ok(got) if row.category != G4_NO_PLANES => {
                 if &got != exe {
                     *cats.entry(row.category.as_str()).or_default() += 1;
@@ -582,6 +626,39 @@ fn the_collector_casts_equal_the_executable() {
     println!("[n12-collect] {} rows, {adds} addRayHit calls, chain depths {depths:?}, {} differ", t.rows.len(), bad.len());
     assert!(bad.is_empty(), "{} of {} rows differ from the exe, by category {cats:?}:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
     assert!(adds > 1000, "{adds} addRayHit calls");
+}
+
+/// G4b's own rows: long low rays across the mesh at MOPP programs that split its triangles spatially,
+/// so the collector VM meets terminal after terminal and prunes with the fraction it reloads from the
+/// collector (`0xA4AB7A`); the port's addRayHit calls, earlyOut and triangle casts equal the exe's.
+#[test]
+fn the_collector_vm_prunes_as_the_executable() {
+    let t = g4_table();
+    let g = g4b_table();
+    let mesh = t
+        .shapes
+        .iter()
+        .find_map(|s| match s {
+            G4Shape::Mopp(m) => Some(m.mesh.clone()),
+            _ => None,
+        })
+        .expect("a MOPP shape over G4a's mesh");
+    let programs: Vec<G4Shape> = g.programs.iter().map(|(code, o)| G4Shape::Mopp(MoppBvTreeShape { code: code.clone(), info: MoppInfo { offset: [o[0], o[1], o[2]], ints_per_unit: o[3] }, mesh: mesh.clone() })).collect();
+    let mut bad = Vec::new();
+    let (mut hit_rows, mut triangles) = (0usize, 0u32);
+    for (i, row) in g.kd_rows.iter().enumerate() {
+        hit_rows += usize::from(!row.want.0.is_empty());
+        triangles += row.want.3;
+        let input = g4_input(&t, row.from, row.to, row.filter_info, row.filter, row.table);
+        match g4b_collect(&programs[row.program], &input, row.hit_fraction, &g.motions[row.motion]) {
+            Ok(got) if got == row.want => {}
+            Ok(got) => bad.push(format!("kd row {i}: port {got:08X?}\n  exe {:08X?}", row.want)),
+            Err(e) => bad.push(format!("kd row {i}: {e}")),
+        }
+    }
+    println!("[n12-collect] kd: {} rows, {hit_rows} with a hit, {triangles} triangle casts, {} differ", g.kd_rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} kd rows differ from the exe:\n{}", bad.len(), g.kd_rows.len(), bad.iter().take(8).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(hit_rows > g.kd_rows.len() / 2, "{hit_rows} of {} kd rows hit", g.kd_rows.len());
 }
 
 // ---- G7: the followed-object cast 0x4B9ED0 → 0x41C960 (flag 1) and the body box cast 0x41CCF0 ----
