@@ -12,10 +12,12 @@
 //!   over a 257×257 / 32 m grid, with the world XZ → wet/height query (`FUN_00480440`'s engine-owned
 //!   job, code map §4/§5).
 //! - [`waterline`] — the executable's waterline query ([`Waterline`]): `FUN_00481710`'s bilinear static
-//!   height, the 20 global wave records `FUN_00480AF0` builds, the sine table `0xCF2900`, and the two
-//!   queries `FUN_004803A0` and `FUN_00480440` (flag 1), in the listing's `f32` operation order.
+//!   height, the 20 global wave records `FUN_00480AF0` builds, the sine table `0xCF2900`, the ripple
+//!   list at `0xD6AF14` ([`Ripples`]), and the queries `FUN_004803A0` and `FUN_00480440` (flags 1 and 0),
+//!   in the listing's `f32` operation order.
 //! - [`swim`] — the TPS character swim-state FSM ([`SwimState`] / [`Swimmer`]), depth-driven off the
-//!   watermap query. Thresholds are gameplay-derived (the map does not pin them) — see [`swim`].
+//!   swimmer's waterline query (`FUN_004284A0`: `FUN_00480440` with flag 0). Thresholds are
+//!   gameplay-derived (the executable's HumanPhysics holds none) — see [`swim`].
 //! - [`zone`] — the [`AiWaterZone`] reflection component (`0xdf6533de`), the AI water-type tag.
 //!
 //! At the root, [`WaterWorld`] bundles what is world-global (the loaded [`Watermap`] + the
@@ -30,9 +32,8 @@
 //! **Deliberately NOT built (data / render-time / confirm-live per the code map):**
 //! - The **water render pass** (wake→occlusion→reflection→surface, the ping-pong `pHeightS`/`pNormalS`/
 //!   `pFoamMas` sim RTs, the reflection mirror-matrix, `PgWater*` shaders, `OWater::LOD` tessellation
-//!   banding) — code map §1–§3. That is the seam handled against `mercs2_engine`. The animated wave
-//!   field ([`WaveModel`]) is modelled here, on top of the static waterline; the engine's water shader
-//!   samples the same field.
+//!   banding) — code map §1–§3. That is the seam handled against `mercs2_engine`, which takes the wave
+//!   records from [`WaveTable`] and the time from [`WaterWorld::waterline`].
 //! - The **exact `FUN_00480440` return packing** (height-vs-boolean) — a SecuROM-island thunk, code map
 //!   §5 confirm-live; we expose both facts ([`watermap::WaterSample`]) and let the caller pick.
 //! - **`AiWaterZoneEnum` member names** — the table exists but is not itemised (ai_code_map §4); the
@@ -42,7 +43,6 @@
 pub mod swim;
 pub mod waterline;
 pub mod watermap;
-pub mod wave;
 pub mod zone;
 
 pub use swim::{update_swim_state, Swimmer};
@@ -50,8 +50,7 @@ pub use swim::{update_swim_state, Swimmer};
 /// on-foot controller can share the classification without a leaf→leaf edge; this re-export keeps
 /// `mercs2_water::{SwimState, SwimConfig}` working for existing consumers.
 pub use mercs2_core::{SwimConfig, SwimState};
-pub use wave::{WaveComponent, WaveModel};
-pub use waterline::{WaveRecord, WaveTable, Waterline};
+pub use waterline::{Ripple, Ripples, WaveRecord, WaveTable, Waterline};
 pub use watermap::{
     Watermap, WaterSample, WatermapError, CELL_SIZE_M, GRID_DIM, HEIGHT_MIN_M, OPEN_WATER_SURFACE_M,
     WATERMAP_HASH,
@@ -73,13 +72,9 @@ pub struct WaterWorld {
     pub watermap: Option<Watermap>,
     /// Swim-FSM thresholds (gameplay-derived defaults; see [`swim`]).
     pub swim_config: SwimConfig,
-    /// Animated surface waves ([`WaveModel`], WILDSTAR `CalcWaveOffsets` shape) — the displacement on
-    /// top of the static watermap level. Shared with the water render so the drawn surface and the
-    /// simulated one agree (swimmers bob on the waves the player sees).
-    pub wave: WaveModel,
-    /// Accumulated water time (s) driving the wave phase. Advanced by [`tick`](Self::tick); read by
-    /// the render via [`time`](Self::time) so both sample the same field.
-    time: f32,
+    /// The ripple list at `0xD6AF14` (the flag-0 term of the waterline query). Its writers are the
+    /// water-contact and wake code of the bodies that disturb the water ([`Ripples::add`]).
+    pub ripples: Ripples,
     /// The executable's water clock `[0x11759FC]`: zero at start, and `FUN_00466B80(.., dt)` adds its
     /// `dt` to it (`0x466BBA`). Advanced by [`advance_waterline_clock`](Self::advance_waterline_clock).
     waterline_clock: f32,
@@ -98,43 +93,47 @@ impl WaterWorld {
         self.watermap = Some(watermap);
     }
 
-    /// Water time (s) driving the wave phase — the render passes this to the surface shader so the
-    /// drawn wave matches the one [`sample`](Self::sample) reports.
-    pub fn time(&self) -> f32 {
-        self.time
-    }
-
     /// `FUN_00466B80`'s clock step (`0x466BAA..0x466BD1`): `[0x11759FC] += dt` as a float add, and with
     /// the water object and the watermap both present the sum is stored as the water object's time
-    /// (`FUN_004861F0`, `+0xCA0`). The caller supplies `dt` and the place in the frame: in the
-    /// executable it is the float the frame job `0xE4FBF71F` (`FUN_0046A2F0`) receives.
+    /// (`FUN_004861F0`, `+0xCA0`); then, at `0x466BE0`, the ripple list drops the elements whose life is
+    /// over ([`Ripples::expire`] on the clock). The caller supplies `dt` and the place in the frame: in
+    /// the executable it is the float the frame job `0xE4FBF71F` (`FUN_0046A2F0`) receives.
     pub fn advance_waterline_clock(&mut self, dt: f32) {
         self.waterline_clock += dt;
         if self.watermap.is_some() {
             self.waterline_time = self.waterline_clock;
         }
+        self.ripples.expire(self.waterline_clock);
+    }
+
+    /// The executable's water clock `[0x11759FC]`: the `t0` of a ripple added now.
+    pub fn waterline_clock(&self) -> f32 {
+        self.waterline_clock
     }
 
     /// The executable's waterline query (`FUN_004803A0`, `FUN_00480440`) over the loaded watermap, the
-    /// global wave records and the water object's time. The water object exists whenever a watermap is
-    /// loaded (the watermap's loader calls `FUN_00480290` at `0x48151D`), so the wave terms are on.
+    /// global wave records, the ripple list and the water object's time. The water object exists
+    /// whenever a watermap is loaded (the watermap's loader calls `FUN_00480290` at `0x48151D`), so the
+    /// wave terms are on.
     pub fn waterline(&self) -> Waterline<'_> {
         Waterline {
             watermap: self.watermap.as_ref(),
             waves: WaveTable::shared(),
             waves_on: true,
             time: self.waterline_time,
+            ripples: &self.ripples,
         }
     }
 
-    /// The full water query at a world XZ — `None` until a watermap is loaded, else the wet/height
-    /// sample (the engine-owned half of `FUN_00480440`), with the animated wave displacement applied.
+    /// The water at a world XZ — `None` until a watermap is loaded. Over water, the surface height is
+    /// the swimmer's: `FUN_00480440` with flag 0 (static height, wave records, ripples) from below the
+    /// surface; a dry cell keeps the watermap's sentinel.
     pub fn sample(&self, x: f32, z: f32) -> Option<WaterSample> {
         self.watermap.as_ref().map(|w| {
             let mut s = w.sample(x, z);
-            // Wave displacement applies to real water columns only; a dry cell keeps its sentinel.
             if s.is_water {
-                s.surface_height += self.wave.height_offset(x, z, self.time);
+                let (_, h) = self.waterline().query_480440([x, BELOW_ANY_SURFACE, z], 0);
+                s.surface_height = h.expect("FUN_00480440 writes the height of a wet point under the surface");
             }
             s
         })
@@ -145,23 +144,26 @@ impl WaterWorld {
         self.watermap.as_ref().is_some_and(|w| w.is_water(x, z))
     }
 
-    /// Water-surface height at this XZ where it is water (`None` over land / no watermap). Includes
-    /// the animated [`WaveModel`] displacement, so this is the surface the player actually sees.
+    /// Water-surface height at this XZ where it is water (`None` over land / no watermap): the
+    /// swimmer's flag-0 waterline (see [`sample`](Self::sample)).
     pub fn water_surface_height(&self, x: f32, z: f32) -> Option<f32> {
         self.sample(x, z).filter(|s| s.is_water).map(|s| s.surface_height)
     }
 
-    /// Per-fixed-step water update: advance the wave phase by `dt`, then advance every [`Swimmer`]'s
-    /// FSM against the **wave-displaced** surface. No-op (beyond the clock) until a watermap is loaded.
-    /// Returns the number of swimmers updated.
-    pub fn tick(&mut self, world: &mut World, dt: f32) -> usize {
-        self.time += dt;
-        match &self.watermap {
-            Some(wm) => update_swim_state(world, wm, &self.swim_config, &self.wave, self.time),
-            None => 0,
+    /// Per-fixed-step water update: advance every [`Swimmer`]'s FSM against its waterline
+    /// (`FUN_004284A0`'s flag-0 query at its position). No-op until a watermap is loaded. Returns the
+    /// number of swimmers updated.
+    pub fn tick(&mut self, world: &mut World, _dt: f32) -> usize {
+        if self.watermap.is_none() {
+            return 0;
         }
+        update_swim_state(world, &self.waterline(), &self.swim_config)
     }
 }
+
+/// A height under every water surface of the map (the lowest Layer-0 height is −50 m): a query point
+/// there gets the full surface height back (`FUN_00480440` returns true with `*out` written).
+const BELOW_ANY_SURFACE: f32 = -1000.0;
 
 #[cfg(test)]
 mod tests {
@@ -198,6 +200,27 @@ mod tests {
         assert_eq!(ww.tick(&mut world, 0.0), 1);
         assert_eq!(world.get::<&Swimmer>(e).unwrap().state, SwimState::Submerged);
         assert!(ww.is_water(0.0, 0.0));
-        assert_eq!(ww.water_surface_height(0.0, 0.0), Some(OPEN_WATER_SURFACE_M));
+        // The surface is the swimmer's waterline: the static −36 m plus the wave records at the water
+        // time (here 0) and the ripples (none), as `FUN_00480440` with flag 0 answers from below.
+        let (under, h) = ww.waterline().query_480440([0.0, -1000.0, 0.0], 0);
+        assert!(under);
+        assert_eq!(ww.water_surface_height(0.0, 0.0), h);
+        assert!((h.unwrap() - OPEN_WATER_SURFACE_M).abs() <= WaveTable::shared().offset, "within the amplitude sum of −36 m");
+    }
+
+    /// A ripple added under the swimmer's position is in the surface the world reports, and the clock
+    /// step drops it once its life is over (`FUN_00466B80`: `0x466BBA` then `0x466BE0`).
+    #[test]
+    fn ripples_join_the_surface_and_expire_with_the_clock() {
+        let mut ww = WaterWorld::new();
+        ww.set_watermap(Watermap::uniform(GRID_DIM, CELL_SIZE_M, OPEN_WATER_SURFACE_M, true));
+        ww.advance_waterline_clock(1.0);
+        let before = ww.water_surface_height(0.0, 0.0).unwrap();
+        ww.ripples.list.push(Ripple { x: 1.0, y: -36.0, z: 0.0, t0: 0.5, amplitude: 0.3, speed: 4.0, life: 4.0 });
+        let with = ww.water_surface_height(0.0, 0.0).unwrap();
+        assert_eq!(with, ww.ripples.sum(0.0, 0.0, 1.0) + before);
+        assert_ne!(with, before);
+        ww.advance_waterline_clock(3.5);
+        assert_eq!(ww.ripples.list.len(), 0, "age 4.0 ≥ life 4.0");
     }
 }
