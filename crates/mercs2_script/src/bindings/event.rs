@@ -510,8 +510,11 @@ pub fn fire_game_state_change(lua: &Lua, state: &str, phase: &str) -> LuaResult<
         m.regs
             .iter()
             .filter(|(_, r)| {
+                // Without case: the engine hashes a state's name without it (`Sys.RequestGameState`,
+                // `0x005E4AF0`), and the shipped scripts wait on `{"Loading", "Exit"}`,
+                // `{"Pause", "exit"}` and `{"unloading", "enter"}` alike.
                 r.kind == KIND_GAME_STATE_CHANGE
-                    && r.state_match.as_ref().is_some_and(|(s, p)| s == state && p == phase)
+                    && r.state_match.as_ref().is_some_and(|(s, p)| s.eq_ignore_ascii_case(state) && p.eq_ignore_ascii_case(phase))
             })
             .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
             .collect()
