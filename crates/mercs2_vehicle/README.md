@@ -23,7 +23,7 @@ A leaf library crate. It owns everything a drivable vehicle is in the reimplemen
   (`mercs2_physics::hkp::body::create_physics`) and set up by the hull setup `FUN_00446930`
   (`Boat::from_body`: the box from the shape's getAabb, the spring records, the centre of mass,
   `HullFriction`, the contact listener; the roll and pitch coefficients through the executable's
-  sine table `0xCF2900`, `mercs2_water::waterline::sine`). The action's impulses go through the
+  sine table `0xCF2900`, `mercs2_core::sine`). The action's impulses go through the
   motion's virtuals (applyLinearImpulse, applyPointImpulse for the four springs,
   applyAngularImpulse, setAngularVelocity, and setLinearVelocity in self-righting), each after the
   wake `FUN_008DDA50`, on a `BoatBody`. The action is skipped for a dt' under 1e-4; the body's step
@@ -91,7 +91,7 @@ A leaf library crate. It owns everything a drivable vehicle is in the reimplemen
   world's action callback) and `boat_transform_system`.
 
 Wheel raycasts go through `mercs2_core::PhysicsQuery`. The one physics crate the vehicle crate
-depends on is `mercs2_physics`, for the boat's Havok body (`hkp`); `mercs2_water` gives it the
+depends on is `mercs2_physics`, for the boat's Havok body (`hkp`); `mercs2_core::sine` gives it the
 executable's sine table.
 
 ## Where it comes from
@@ -112,7 +112,7 @@ Key decoded facts the source records:
   per-wheel ray `FUN_0044e2c0`; ground-normal average `FUN_0044cc90`; per-axle friction
   `FUN_00449dc0` / `FUN_004571b0`; traction impulse `FUN_0044a970`.
 - The donut / turn **sine LUT** is `DAT_00cf2900`, indexed `(t·f) & 0x1fff` ⇒ 0x2000 entries over
-  one full turn. Only the size and mask are read from the exe; the values are a plain sine.
+  one full turn; its entries are the exe's (`mercs2_core::sine`).
 - Tuning blocks: `_CarPhysicsV2` = 0x18c bytes / 99 dwords (registrar `FUN_0063e8b0`, ctor
   `FUN_00449460`), `_TankPhysics` = 0x78 (`FUN_0063e980`). `tuning.rs` carries the decoded
   dword → runtime-field scatter map.
