@@ -23,7 +23,7 @@
 //! (the two waterline queries). What it sends the game (the link's submerged fraction, the splash and
 //! the sunk records) is returned ([`BuoyancyEffects`]).
 
-use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE};
+use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE_CAPTURE_CPU};
 use super::shape::Aabb;
 use super::sse::{add, div, mul, sub};
 use super::x87::{fsqrt, ld, nan as x87, st};
@@ -237,7 +237,7 @@ struct PointInput {
     min_y: f32,
     /// One octant's volume.
     volume: f32,
-    /// What `rcpps` gives for 1.0 ([`RCPPS_ONE`]).
+    /// What `rcpps` gives for 1.0 ([`RCPPS_ONE_CAPTURE_CPU`]).
     rcpps_one: u32,
 }
 
@@ -372,11 +372,11 @@ impl BuoyancyAction {
     /// (init writes 8 or −1); a `D3DXVec3TransformCoord` whose w is not 1; and a body without a link
     /// reaching `0x458CCD`, where the executable reads `[link + 0x40]` with no null test.
     pub fn apply(&mut self, target: &mut dyn ActionBody, link: Option<&BuoyancyLink>, water: &dyn BuoyancyWater, info: &StepInfo) -> Result<BuoyancyEffects, String> {
-        self.apply_with(target, link, water, info, RCPPS_ONE)
+        self.apply_with(target, link, water, info, RCPPS_ONE_CAPTURE_CPU)
     }
 
     /// [`Self::apply`] with `rcpps_one` as what `rcpps` gives for 1.0 in `D3DXVec3TransformCoord`
-    /// ([`RCPPS_ONE`]).
+    /// ([`RCPPS_ONE_CAPTURE_CPU`]).
     pub fn apply_with(&mut self, target: &mut dyn ActionBody, link: Option<&BuoyancyLink>, water: &dyn BuoyancyWater, info: &StepInfo, rcpps_one: u32) -> Result<BuoyancyEffects, String> {
         let mut effects = BuoyancyEffects::default();
         if self.n < 1 {
