@@ -99,6 +99,7 @@ pub mod select;
 pub mod soundbank;
 pub mod sounddb;
 pub mod spatial;
+pub mod stream;
 pub mod vo;
 pub mod voice;
 pub mod wav;
