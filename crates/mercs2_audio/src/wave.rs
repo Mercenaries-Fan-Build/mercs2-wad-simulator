@@ -244,8 +244,10 @@ pub struct WaveRecord {
     pub format: u8,
     /// `+0x08` sample rate.
     pub sample_rate: u32,
-    /// `+0x10` frame count (samples per channel).
-    pub frames: u32,
+    /// `+0x10`: frames (samples per channel) in an embedded bank, so that the blob is `length × channels
+    /// × 2` bytes; the clip's decoded PCM16 byte count in a streamed bank (measured on all 62,421 shipped
+    /// streamed records: the decoded whole blocks hold it with under 256 bytes to spare).
+    pub length: u32,
     /// The samples, embedded or streamed.
     pub data: WaveData,
 }
@@ -373,7 +375,7 @@ impl WavebankFile {
                 cursor = end;
                 WaveData::Embedded(blob.to_vec())
             };
-            records.push(WaveRecord { clip_hash, channels, format, sample_rate, frames, data });
+            records.push(WaveRecord { clip_hash, channels, format, sample_rate, length: frames, data });
         }
 
         let expected_len = if streamed { table_end } else { align16(cursor) };
@@ -411,12 +413,12 @@ impl WavebankFile {
                     if rec.format != BYTES_PER_SAMPLE_PCM16 {
                         return Err(WaveError::UnsupportedFormat { record: i, format: rec.format });
                     }
-                    let want = rec.frames as u64 * rec.channels as u64 * rec.format as u64;
+                    let want = rec.length as u64 * rec.channels as u64 * rec.format as u64;
                     if want != bytes.len() as u64 {
                         return Err(WaveError::SizeMismatch {
                             record: i,
                             size: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-                            frames: rec.frames,
+                            frames: rec.length,
                             channels: rec.channels,
                             format: rec.format,
                         });
@@ -467,7 +469,7 @@ impl WavebankFile {
                 WaveData::Streamed { offset, size, word_1c } => (*size, *word_1c, *offset),
             };
             put_u32(&mut out, size);
-            put_u32(&mut out, rec.frames);
+            put_u32(&mut out, rec.length);
             out.extend_from_slice(&[0u8; 8]);
             put_u32(&mut out, word_1c);
             put_u32(&mut out, offset);
@@ -578,7 +580,7 @@ mod tests {
             channels,
             format: BYTES_PER_SAMPLE_PCM16,
             sample_rate: 22050,
-            frames: (samples.len() / channels as usize) as u32,
+            length: (samples.len() / channels as usize) as u32,
             data: WaveData::Embedded(pcm_bytes(samples)),
         }
     }
@@ -625,7 +627,7 @@ mod tests {
         assert_eq!(file.stream_name, None);
         assert_eq!(file.records.len(), 2);
         assert_eq!(file.records[1].channels, 2);
-        assert_eq!(file.records[1].frames, 3);
+        assert_eq!(file.records[1].length, 3);
 
         let bank = Wavebank::from_file(&file);
         assert_eq!(bank.clips[0].samples, (0..5).collect::<Vec<i16>>(), "PCM16 decoded verbatim");
@@ -692,7 +694,7 @@ mod tests {
                 channels: 2,
                 format: CODEC_STREAM,
                 sample_rate: 44100,
-                frames: 0x008A_3344,
+                length: 0x008A_3344,
                 data: WaveData::Streamed { offset: 0, size: 0x0026_DEA0, word_1c: 0x0002_43C0 },
             }],
         };
@@ -717,7 +719,7 @@ mod tests {
                 channels: 1,
                 format: CODEC_STREAM,
                 sample_rate: 44100,
-                frames: 9,
+                length: 9,
                 data: WaveData::Streamed { offset: 0, size: 2, word_1c: 0 },
             }],
         };
@@ -746,7 +748,7 @@ mod tests {
                 channels: 1,
                 format: CODEC_STREAM,
                 sample_rate: 1,
-                frames: 1,
+                length: 1,
                 data: WaveData::Streamed { offset: 0, size: 1, word_1c: 0 },
             }],
         };
@@ -758,7 +760,7 @@ mod tests {
         };
         assert_eq!(mixed.to_bytes(), Err(WaveError::DataKindMismatch { record: 0 }));
         let mut wrong = embedded(1, 1, &[0, 1]);
-        wrong.frames = 5;
+        wrong.length = 5;
         let bad = WavebankFile { bank_hash: 1, stream_name: None, records: vec![wrong] };
         assert!(matches!(bad.to_bytes(), Err(WaveError::SizeMismatch { .. })));
     }
