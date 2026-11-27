@@ -1836,15 +1836,16 @@ impl HavokWorld {
     /// order (the object's `+0x4C`), the first that hits answering — not the closest. The index in
     /// `bodies` and the hit.
     ///
-    /// `0x41C960` rewrites the world's group filter before each cast ([`object_cast_filter`]); this world's
-    /// filter must already be that rewrite's fixed point (the opening level's captured table is), or the
-    /// exe's narrowphase would filter differently from here after the first cast: an error.
-    pub fn object_ray(&self, bodies: &[usize], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
-        let filter = object_cast_filter(&self.narrowphase.filter);
-        if filter != self.narrowphase.filter {
-            return Err("the followed-object cast 0x41C960 rewrites the world's group filter (0x6AF250, 0x41CA52, 0x41CA5C), and this world's layer table is not that rewrite's fixed point".into());
+    /// `0x41C960` rewrites the world's group filter before each cast ([`object_cast_filter`]), and the
+    /// rewrite stays in the filter the narrowphase reads; it is the same on every call, so a list of any
+    /// length leaves the filter rewritten once, and an empty list (no call) leaves it as it was.
+    pub fn object_ray(&mut self, bodies: &[usize], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
+        if bodies.is_empty() {
+            return Ok(None);
         }
-        object_ray(bodies.iter().map(|&b| (&self.narrowphase.body(b).shape, motion_transform(self.motion(b)))), &filter, from, to)
+        self.narrowphase.filter = object_cast_filter(&self.narrowphase.filter);
+        let filter = &self.narrowphase.filter;
+        object_ray(bodies.iter().map(|&b| (&self.narrowphase.body(b).shape, motion_transform(self.motion(b)))), filter, from, to)
     }
 
     /// `0x41CCF0` on `body`: the fraction along from → to of the box over its root shape's local AABB,
