@@ -883,6 +883,9 @@ pub struct Scene {
     last_frame: std::time::Instant,
     /// The last inter-frame dt, which the post chain's adaptive-luminance step clamps itself.
     frame_dt: f32,
+    /// The options brightness slider as a fraction (`view+0x2BD8`), which the tone map's `imageParams.z`
+    /// blends in. 0.5 is the new-game capture's value.
+    brightness: f32,
     /// Registered render nodes (reflection / water / decals / sky-as-pass), each plugged
     /// into a canonical [`crate::render_graph::PassId`] slot. EMPTY by default → the `SCENE_ORDER`
     /// walk records nothing extra, so the carve stays behaviour-preserving until a system plugs in.
@@ -1808,6 +1811,7 @@ impl Scene {
             fx_demo_pending,
             last_frame: std::time::Instant::now(),
             frame_dt: 0.0,
+            brightness: 0.5,
             render_nodes: Vec::new(),
             decal_feed: None,
         }
@@ -2163,6 +2167,22 @@ impl Scene {
     pub fn set_sun(&mut self, intensity: f32, ambient: f32) {
         self.sun_intensity = intensity;
         self.ambient = ambient;
+    }
+
+    /// The options brightness slider, 0..100 (`videoBrightness`, `0x60E145` stores `value * 0.01` at
+    /// `view+0x2BD8`).
+    pub fn set_brightness(&mut self, slider: i32) {
+        self.brightness = slider as f32 * 0.01;
+    }
+
+    /// The tone map's grain texture, `global_noise` (`s2` of `PgToneMappingFP`), uploaded raw. An error
+    /// when it will not upload or the scene has no post chain.
+    pub fn set_grain_map(&mut self, td: &mercs2_formats::texture::TextureData) -> Result<(), String> {
+        let view = make_bc_view(&self.device, &self.queue, td, false)
+            .ok_or_else(|| format!("the grain map ({}x{}) will not upload", td.width, td.height))?;
+        let post = self.post.as_mut().ok_or("the scene has no post chain to take the grain map")?;
+        post.set_grain_map(&self.device, view);
+        Ok(())
     }
 
     /// Set the live atmosphere (the game's `Graphics.Atmosphere.*` model — see
@@ -3600,7 +3620,7 @@ impl Scene {
     ) {
         if hdr_world {
             let post = self.post.as_ref().unwrap();
-            post.update(&self.queue, &self.atmo, self.frame_dt);
+            post.update(&self.queue, &self.atmo, self.frame_dt, self.brightness);
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene hdr pass"),
@@ -3633,7 +3653,7 @@ impl Scene {
             // dome cross-fades it by depth).
             post.copy_scene(encoder);
             self.record_sky(encoder, post);
-            post.run(encoder, view_tex); // bloom pyramid, luminance chain, combiner, composite → swapchain
+            post.run(encoder, view_tex); // bloom pyramid, luminance chain, combiner, tone map → swapchain
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene pass"),
