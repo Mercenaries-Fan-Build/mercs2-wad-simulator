@@ -50,7 +50,7 @@ pub use swim::{update_swim_state, Swimmer};
 /// on-foot controller can share the classification without a leaf→leaf edge; this re-export keeps
 /// `mercs2_water::{SwimState, SwimConfig}` working for existing consumers.
 pub use mercs2_core::{SwimConfig, SwimState};
-pub use waterline::{Ripple, Ripples, WaveRecord, WaveTable, Waterline};
+pub use waterline::{Ripple, Ripples, WaveRecord, WaveTable, Waterline, X87Pc};
 pub use watermap::{
     Watermap, WaterSample, WatermapError, CELL_SIZE_M, GRID_DIM, HEIGHT_MIN_M, OPEN_WATER_SURFACE_M,
     WATERMAP_HASH,
@@ -114,7 +114,8 @@ impl WaterWorld {
     /// The executable's waterline query (`FUN_004803A0`, `FUN_00480440`) over the loaded watermap, the
     /// global wave records, the ripple list and the water object's time. The water object exists
     /// whenever a watermap is loaded (the watermap's loader calls `FUN_00480290` at `0x48151D`), so the
-    /// wave terms are on.
+    /// wave terms are on. The queries it answers run on the main thread (x87 precision 53): the swimmer's
+    /// is HumanPhysics `FUN_004284A0`, whose step the main thread drains from ring `0xFF4650`.
     pub fn waterline(&self) -> Waterline<'_> {
         Waterline {
             watermap: self.watermap.as_ref(),
@@ -122,6 +123,7 @@ impl WaterWorld {
             waves_on: true,
             time: self.waterline_time,
             ripples: &self.ripples,
+            pc: X87Pc::Bits53,
         }
     }
 
@@ -218,7 +220,7 @@ mod tests {
         let before = ww.water_surface_height(0.0, 0.0).unwrap();
         ww.ripples.list.push(Ripple { x: 1.0, y: -36.0, z: 0.0, t0: 0.5, amplitude: 0.3, speed: 4.0, life: 4.0 });
         let with = ww.water_surface_height(0.0, 0.0).unwrap();
-        assert_eq!(with, ww.ripples.sum(0.0, 0.0, 1.0) + before);
+        assert_eq!(with, ww.ripples.sum(0.0, 0.0, 1.0, X87Pc::Bits53) + before);
         assert_ne!(with, before);
         ww.advance_waterline_clock(3.5);
         assert_eq!(ww.ripples.list.len(), 0, "age 4.0 ≥ life 4.0");
