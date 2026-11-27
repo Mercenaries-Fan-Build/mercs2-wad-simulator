@@ -33,7 +33,8 @@ pub fn record_pcm(rec: &WaveRecord, pws: Option<&Path>) -> Result<Pcm, String> {
             f.seek(SeekFrom::Start(u64::from(*offset))).map_err(|e| format!("{}: seek to {offset}: {e}", pws.display()))?;
             let mut buf = vec![0u8; *size as usize];
             f.read_exact(&mut buf).map_err(|e| format!("{}: {size} B at {offset}: {e}", pws.display()))?;
-            let mut pcm = if channels >= 2 { decode_ima_stereo(&buf) } else { decode_ima_mono(&buf) };
+            let mut pcm = if channels >= 2 { decode_ima_stereo(&buf) } else { decode_ima_mono(&buf) }
+                .map_err(|e| format!("record 0x{:08X}: {e}", rec.clip_hash))?;
             pcm.truncate(rec.frames as usize / 2);
             pcm
         }
