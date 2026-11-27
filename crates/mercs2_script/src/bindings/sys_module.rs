@@ -7,13 +7,12 @@
 //!
 //! `_SYS` is the engine's low-level module-system bootstrap surface ([`docs/lua_engine_bindings_audit.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/lua_engine_bindings_audit.md)
 //! §_SYS): `_IMPORT(env, name)` / `_INHERIT(env, name)` / `_DYNAMIC_IMPORT` / `_DYNAMIC_REMOVE` /
-//! `_MODULEINDEX` / `_GETFENV(level)`. In this reimpl the authentic module system is implemented
-//! **natively in Rust** (`crate::ModuleSystem::import`/`inherit`, wired via the compat prelude), so
-//! these raw C primitives are not the load path here. `_GETFENV` is genuinely computable and gets a
-//! real body (returns the environment table); the five module-loader primitives are faithful no-ops
-//! (`b.stub`) — the native module system, not these cfuncs, resolves imports in this build.
+//! `_MODULEINDEX` / `_GETFENV(level)`. The script host's loader installs all six before the engine
+//! bindings (`ScriptHost::with_loader`, over its script resources), and the module bootstrap wraps
+//! them as `import`, `inherit`, `dynamic_import` and `dynamic_remove`; this namespace registers the
+//! loader's bodies.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
+use mercs2_luac::rt::{Function, Lua, Result as LuaResult, Table};
 
 use super::{Installed, NsBuilder, Required};
 use crate::SharedHost;
@@ -34,26 +33,15 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "_GETFENV", corpus_calls: 0 },
 ];
 
-/// `_GETFENV` is real (returns the environment); the module-loader primitives are faithful no-ops.
+/// Every `_SYS` function is the loader's: a host whose `_SYS` lacks one is an error naming it.
 pub fn install(lua: &Lua, _host: &SharedHost) -> LuaResult<Installed> {
+    let loader: Table = lua.globals().get(GLOBAL)?;
     let mut b = NsBuilder::new(lua)?;
-
-    // _GETFENV(level) -> environment table. The authentic engine env is a single shared script env —
-    // the globals table — returned regardless of `level`, which is what callers read/write.
-    b.real(
-        "_GETFENV",
-        lua.create_function(|lua, _level: Option<i64>| Ok(lua.globals()))?,
-    )?;
-
-    // Module-loader primitives: the native ModuleSystem (Rust) is the real load path in this build, so
-    // these raw engine cfuncs are deliberate no-ops here. _IMPORT/_INHERIT return nil (the engine's
-    // own success return); the dynamic + index hooks likewise no-op.
-    for name in ["_IMPORT", "_INHERIT", "_DYNAMIC_IMPORT", "_DYNAMIC_REMOVE", "_MODULEINDEX"] {
-        b.stub(
-            name,
-            lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
-        )?;
+    for r in REQUIRED {
+        let f: Function = loader.get(r.name).map_err(|e| {
+            mercs2_luac::rt::Error::RuntimeError(format!("_SYS.{}: the script host's loader installs none ({e})", r.name))
+        })?;
+        b.real(r.name, f)?;
     }
-
     b.install_global(GLOBAL)
 }
