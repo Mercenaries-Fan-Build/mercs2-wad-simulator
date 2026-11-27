@@ -1,12 +1,15 @@
 //! Atmosphere / sky / HDR-bloom parameter model — faithful to the game's
 //! `Graphics.Atmosphere.*` runtime namespace.
 //!
-//! In Mercenaries 2 the sky/atmosphere and the HDR tone-map + bloom post chain are NOT a WAD
-//! chunk: the world's Lua *assembles* the look by calling a named key/value engine API,
-//! bracketed by `Begin()` / `End()` (see `crates/mercs2_script/corpus/mercs2-luacd/src/resident/mrxbootstrap.lua`
-//! `SetDefaultAtmosphere`, and the `airstrike_atomsphere_*` FX overrides). The engine implements
-//! those setters. This module is the engine-side data model + a parser that ingests exactly that
-//! command stream, so `mercs2_engine` can drive its sky/HDR/bloom from the authentic parameters.
+//! In Mercenaries 2 the sky/atmosphere and the HDR tone-map + bloom post chain come from two
+//! sources. The named region settings ship as `AtmosphereBase` component records on the
+//! `rgn_atmo_*` region entities ([`crate::atmosphere_base`], applied with
+//! [`crate::atmosphere_base::AtmosphereBase::apply_to`]). The world's Lua also *assembles* a look
+//! by calling a named key/value engine API, bracketed by `Begin()` / `End()` (see
+//! `crates/mercs2_script/corpus/mercs2-luacd/src/resident/mrxbootstrap.lua`
+//! `SetDefaultAtmosphere`, and the `airstrike_atomsphere_*` FX overrides). This module is the
+//! engine-side data model + a parser that ingests exactly that command stream, so `mercs2_engine`
+//! can drive its sky/HDR/bloom from the authentic parameters.
 //!
 //! The namespace (verified across the decompiled Lua corpus + the `.rdata` tunable-name strings in
 //! [`docs/mercs2-pdb-analysis/rendering-shaders.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/rendering-shaders.md)):
@@ -14,7 +17,7 @@
 //!   color setters   — `SetColorValue("ui…", r,g,b,a)` (0..255) : uiAmbientColor, uiAmbientCube0..5,
 //!                     uiGradient0_Color2, uiGradient1_Color1, uiRimColor
 //!   typed setters   — SetTime, SetTimeSpeed, SetLightIntensity, SetAmbientColor(3×0..1),
-//!                     SetAmbientCube(18×0..1), SetSky("name"),
+//!                     SetAmbientCube(18×0..1),
 //!                     SetInscatteringMultiplier / SetExtinctionMultiplier /
 //!                     SetBetaRayMultiplier / SetBetaMieMultiplier / SetHenyeyGreensteinConst
 //!
@@ -99,7 +102,6 @@ pub struct Atmosphere {
     pub rim_color: [f32; 4], // uiRimColor
     pub scatter: ScatterParams,
     pub bloom: BloomParams,
-    pub sky_preset: Option<String>, // SetSky("afternoon" | "Maracaibo" | …)
 }
 
 impl Default for Atmosphere {
@@ -126,7 +128,6 @@ impl Default for Atmosphere {
             rim_color: [0.5, 0.5, 0.5, 1.0],
             scatter: ScatterParams::default(),
             bloom: BloomParams::default(),
-            sky_preset: Some("afternoon".to_string()),
         }
     }
 }
@@ -227,7 +228,6 @@ impl Atmosphere {
             "SetHenyeyGreensteinConst" => self.scatter.henyey_greenstein = f(0),
             "SetInscatteringMultiplier" => self.scatter.inscattering = f(0),
             "SetExtinctionMultiplier" => self.scatter.extinction = f(0),
-            "SetSky" if !args.is_empty() => self.sky_preset = Some(unquote(&args[0]).to_string()),
             _ => return false,
         }
         true
@@ -356,7 +356,6 @@ mod tests {
         assert_eq!(a.scatter.inscattering, 50.0);
         assert_eq!(a.scatter.extinction, 0.8);
         assert_eq!(a.ambient_color, [0.45, 0.45, 0.45]);
-        assert_eq!(a.sky_preset.as_deref(), Some("afternoon"));
     }
 
     #[test]
@@ -403,7 +402,6 @@ mod tests {
         assert_eq!(a.scatter.henyey_greenstein, 0.9);
         assert_eq!(a.scatter.inscattering, 50.0);
         assert_eq!(a.scatter.extinction, 0.8);
-        assert_eq!(a.sky_preset.as_deref(), Some("afternoon"));
     }
 
     #[test]
