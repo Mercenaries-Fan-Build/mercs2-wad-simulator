@@ -21,7 +21,7 @@
 //! | [`event`] | **Keystone B** — the name-hash event / RPC bus shared by GUI, Net and AI (typed args ≤ 7, immediate dispatch + a bounded deferred queue). |
 //! | [`broadcast`] | The per-consumer-mask message queue the exe instantiates per record type (AI ring, entity command queue, damage mailbox): records delivered to every consumer subscribed at post time. |
 //! | [`frame`] | **Keystone C** — the master frame spine: the 5-slot application-[`LayerStack`](frame::LayerStack) the engine's master tick climbs 0→4. |
-//! | [`streaming`] | The world-streaming decision core for geometry blocks and the population region cache. Emits a `StreamDiff` the host executes. |
+//! | [`streaming`] | The population region cache's decision core. Emits a `RegionCacheDiff` the host executes. |
 //! | [`hibernation`] | Retail's hibernation grid: every entity's wake/sleep (viewer mask) and ring tier, the registration radius and quantisation, the event consumer's wake order. |
 //! | [`activation`] | Retail's entity activation (`FUN_004F8DA0`) and its pending queue: begin, the readiness poll, complete within a time budget, the stall breaker. |
 //! | [`guidmap`] | Name-hash → `Entity` and guid ↔ `Entity` (the engine's resident guidmap singleton). |
