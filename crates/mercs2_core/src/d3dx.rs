@@ -1,7 +1,9 @@
 //! The rotation routines several subsystems run on retail's data: the exe's own matrix → quaternion
 //! (`FUN_008231D0`) and the two `d3dx9_36.dll` exports it imports for the way back,
 //! `D3DXQuaternionNormalize` and `D3DXMatrixRotationQuaternion`. One home because the hibernation
-//! grid, the audio listener and the physics bodies all run them.
+//! grid, the audio listener and the physics bodies all run them. The matrix and vector exports
+//! (`D3DXMatrixMultiply`, `D3DXVec3Transform*`, `D3DXVec4Transform`) and the exe's 4×4 inverse
+//! (`FUN_00822390`) are here too, in the operation order of the SSE bodies the captures run.
 //!
 //! Matrices are D3D row-major `[f32; 16]`: element (row r, column c) at `4·r + c`, rows 0–2 the
 //! basis, row 3 the translation.
@@ -80,16 +82,85 @@ pub fn vec3_transform_normal(v: [f32; 3], m: &[f32; 16]) -> [f32; 3] {
 /// `D3DXVec3TransformCoord(out, v, m)` (import `0x96BC70`, the SSE body the flying-winch capture's module
 /// runs at `0x6CC9D34A`): s = (v.y·m[1] + v.x·m[0]) + (v.z·m[2] + m[3]) per lane; r0 = rcpps(s);
 /// inv = (r0 + r0) − (r0·s)·r0; out = inv.w·s, the x, y and z lanes stored. `rcpps_one` is the value
-/// `rcpps` gives for 1.0 ([`RCPPS_ONE`]); a matrix whose s.w is not exactly 1.0 is an error, the
-/// reciprocal of another value not being modelled.
+/// `rcpps` gives for 1.0 ([`RCPPS_ONE`]). For any other w the CPU's estimate is not modelled: r0 is
+/// `f32(1/w)` (equal to [`RCPPS_ONE`] at w = 1 on a CPU whose estimate is exact there), then the same
+/// Newton step, a departure of a few ulp from the capture CPU, whose table was not read
+/// ([water grid spec §5](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
+/// A w that is zero or not finite is an error: the divide has no value.
 pub fn vec3_transform_coord(v: [f32; 3], m: &[f32; 16], rcpps_one: u32) -> Result<[f32; 3], String> {
     let s = [0, 1, 2, 3].map(|i| (v[1] * m[4 + i] + v[0] * m[i]) + (v[2] * m[8 + i] + m[12 + i]));
-    if s[3] != 1.0 {
-        return Err(format!("D3DXVec3TransformCoord (0x96BC70) with w = {} (0x{:08X}): rcpps of a value other than 1.0 is not modelled", s[3], s[3].to_bits()));
+    if s[3] == 0.0 || !s[3].is_finite() {
+        return Err(format!("D3DXVec3TransformCoord (0x96BC70) with w = {} (0x{:08X}): no reciprocal", s[3], s[3].to_bits()));
     }
-    let r0 = f32::from_bits(rcpps_one);
+    let r0 = if s[3] == 1.0 { f32::from_bits(rcpps_one) } else { 1.0 / s[3] };
     let inv = (r0 + r0) - (r0 * s[3]) * r0;
     Ok([inv * s[0], inv * s[1], inv * s[2]])
+}
+
+/// The identity, row-major.
+pub const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+/// `D3DXMatrixMultiply(out, a, b)` (import `0x96BC94`; the SSE body the captures' module runs at
+/// `0x6CB5C5BF`): out = a·b with p_k = a_ik·b_kj, rows 0 and 3 summed pairwise `(p0 + p1) + (p2 + p3)`,
+/// rows 1 and 2 left to right `((p0 + p1) + p2) + p3`
+/// ([water grid spec §2.10](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
+pub fn matrix_multiply(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for i in 0..4 {
+        for j in 0..4 {
+            let p = [0, 1, 2, 3].map(|k| a[4 * i + k] * b[4 * k + j]);
+            out[4 * i + j] = if i == 0 || i == 3 { (p[0] + p[1]) + (p[2] + p[3]) } else { ((p[0] + p[1]) + p[2]) + p[3] };
+        }
+    }
+    out
+}
+
+/// `D3DXVec4Transform(out, v, m)` (the SSE body the captures' module runs at `0x6CB5ECEB`): per lane `(v.w·m[3] + v.z·m[2]) + (v.y·m[1] + v.x·m[0])` over the rows of `m`.
+pub fn vec4_transform(v: [f32; 4], m: &[f32; 16]) -> [f32; 4] {
+    [0, 1, 2, 3].map(|c| (v[3] * m[12 + c] + v[2] * m[8 + c]) + (v[1] * m[4 + c] + v[0] * m[c]))
+}
+
+/// `[0xBEAAC0]` = 2⁻²³: [`matrix_inverse`]'s determinant floor.
+const INVERSE_MIN_DET: f32 = f32::from_bits(0x3400_0000);
+
+/// `FUN_00822390` (esi → edi), the exe's own 4×4 inverse by cofactors in the listing's operation order
+/// (`0x822391..0x82254E` the determinant, `0x8225CA..0x822CA0` the cofactors); a determinant whose
+/// magnitude is below 2⁻²³ (x87 `fabs`, `fcomi`) gives the identity, a NaN one goes on.
+pub fn matrix_inverse(m: &[f32; 16]) -> [f32; 16] {
+    let det = (((((m[0] * m[5] - m[1] * m[4]) * (m[10] * m[15] - m[11] * m[14]) - (m[9] * m[0] - m[8] * m[1]) * (m[6] * m[15] - m[7] * m[14]))
+        + (m[13] * m[0] - m[12] * m[1]) * (m[6] * m[11] - m[7] * m[10]))
+        + (m[9] * m[4] - m[8] * m[5]) * (m[2] * m[15] - m[3] * m[14]))
+        - (m[13] * m[4] - m[12] * m[5]) * (m[2] * m[11] - m[3] * m[10]))
+        + (m[13] * m[8] - m[12] * m[9]) * (m[2] * m[7] - m[3] * m[6]);
+    if det.abs() < INVERSE_MIN_DET {
+        return IDENTITY;
+    }
+    let r = 1.0 / det;
+    // (((m[a]·m[b] − m[c]·m[d])·m[e] + (m[f]·m[g] − m[h]·m[i])·m[j]) + (m[k]·m[l] − m[n]·m[o])·m[p])·(1/det)
+    let t = |i: [usize; 15]| {
+        let x = (m[i[0]] * m[i[1]] - m[i[2]] * m[i[3]]) * m[i[4]];
+        let x = x + (m[i[5]] * m[i[6]] - m[i[7]] * m[i[8]]) * m[i[9]];
+        let x = x + (m[i[10]] * m[i[11]] - m[i[12]] * m[i[13]]) * m[i[14]];
+        x * r
+    };
+    let mut o = [0.0f32; 16];
+    o[0] = t([6, 11, 7, 10, 13, 7, 14, 6, 15, 9, 10, 15, 11, 14, 5]);
+    o[4] = t([12, 7, 4, 15, 10, 8, 15, 12, 11, 6, 4, 11, 8, 7, 14]);
+    o[8] = t([4, 9, 8, 5, 15, 12, 5, 4, 13, 11, 8, 13, 12, 9, 7]);
+    o[12] = t([13, 10, 9, 14, 4, 5, 14, 13, 6, 8, 9, 6, 5, 10, 12]);
+    o[1] = t([3, 10, 2, 11, 13, 2, 15, 3, 14, 9, 11, 14, 10, 15, 1]);
+    o[5] = t([0, 15, 3, 12, 10, 11, 12, 8, 15, 2, 3, 8, 0, 11, 14]);
+    o[9] = t([1, 8, 9, 0, 15, 13, 0, 1, 12, 11, 9, 12, 13, 8, 3]);
+    o[13] = t([13, 2, 1, 14, 8, 1, 10, 9, 2, 12, 9, 14, 13, 10, 0]);
+    o[2] = t([14, 3, 2, 15, 5, 6, 15, 7, 14, 1, 7, 2, 6, 3, 13]);
+    o[6] = t([3, 12, 0, 15, 6, 7, 0, 4, 3, 14, 4, 15, 7, 12, 2]);
+    o[10] = t([1, 12, 0, 13, 7, 4, 13, 5, 12, 3, 0, 5, 1, 4, 15]);
+    o[14] = t([2, 5, 6, 1, 12, 6, 13, 14, 5, 0, 14, 1, 2, 13, 4]);
+    o[3] = t([10, 7, 11, 6, 1, 11, 2, 10, 3, 5, 6, 3, 2, 7, 9]);
+    o[7] = t([11, 0, 8, 3, 6, 8, 7, 11, 4, 2, 3, 4, 7, 0, 10]);
+    o[11] = t([9, 0, 8, 1, 7, 8, 5, 9, 4, 3, 1, 4, 0, 5, 11]);
+    o[15] = t([6, 1, 5, 2, 8, 5, 10, 6, 9, 0, 2, 9, 1, 10, 4]);
+    o
 }
 
 /// `D3DXQuaternionNormalize` (`d3dx9_36.dll`; imported through IAT `0xB05650`, thunk `0x96BC7C`): the
@@ -118,4 +189,82 @@ pub fn matrix_rotation_quaternion(q: [f32; 4]) -> [[f32; 3]; 3] {
         [(d(xy) - d(wz)) as f32, (1.0 - d(xx) - d(zz)) as f32, (d(yz) + d(wx)) as f32],
         [(d(xz) + d(wy)) as f32, (d(yz) - d(wx)) as f32, (1.0 - d(xx) - d(yy)) as f32],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1e8 in f32 is a multiple of 8, so adding or subtracting 1 to it is lost: the order of the four
+    /// terms shows in the result.
+    const BIG: f32 = 1.0e8;
+
+    #[test]
+    fn matrix_multiply_sums_rows_0_and_3_pairwise_and_rows_1_and_2_left_to_right() {
+        // Column 0 of b is (1, 1, 1, 1); each row of a is (BIG, 1, -BIG, 1).
+        let mut a = [0.0f32; 16];
+        for r in 0..4 {
+            a[4 * r..4 * r + 4].copy_from_slice(&[BIG, 1.0, -BIG, 1.0]);
+        }
+        let mut b = [0.0f32; 16];
+        for r in 0..4 {
+            b[4 * r] = 1.0;
+        }
+        let o = matrix_multiply(&a, &b);
+        // pairwise: (BIG + 1) + (-BIG + 1) = BIG + -BIG = 0; left to right: ((BIG + 1) + -BIG) + 1 = 1.
+        assert_eq!([o[0], o[4], o[8], o[12]], [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn matrix_multiply_by_the_identity_is_exact() {
+        let m: [f32; 16] = core::array::from_fn(|i| (i as f32) * 0.37 - 2.0);
+        assert_eq!(matrix_multiply(&m, &IDENTITY), m);
+        assert_eq!(matrix_multiply(&IDENTITY, &m), m);
+    }
+
+    #[test]
+    fn vec4_transform_sums_w_and_z_then_y_and_x() {
+        // Column 0 of m is (BIG, 1, -BIG, 1) from row 0 to row 3; v = (1, 1, 1, 1).
+        let mut m = [0.0f32; 16];
+        m[0] = BIG;
+        m[4] = 1.0;
+        m[8] = -BIG;
+        m[12] = 1.0;
+        // (w·m12 + z·m8) + (y·m4 + x·m0) = (1 - BIG) + (1 + BIG) = -BIG + BIG = 0; x to w left to right gives 1.
+        assert_eq!(vec4_transform([1.0; 4], &m)[0], 0.0);
+    }
+
+    #[test]
+    fn transform_coord_divides_by_w_with_the_newton_step() {
+        let mut m = IDENTITY;
+        m[15] = 2.0;
+        // r0 = 0.5, inv = (0.5 + 0.5) - (0.5·2)·0.5 = 0.5.
+        assert_eq!(vec3_transform_coord([2.0, 4.0, 6.0], &m, RCPPS_ONE).unwrap(), [1.0, 2.0, 3.0]);
+        // w = 1 takes the CPU's value for 1.0: rcpps 0x3F7FF000 gives inv 0x3F7FFFFF.
+        let inv = f32::from_bits(0x3F7F_FFFF);
+        assert_eq!(vec3_transform_coord([1.0, 1.0, 1.0], &IDENTITY, 0x3F7F_F000).unwrap(), [inv; 3]);
+    }
+
+    #[test]
+    fn transform_coord_refuses_a_w_with_no_reciprocal() {
+        let mut m = IDENTITY;
+        m[15] = 0.0;
+        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE).is_err());
+        m[15] = f32::NAN;
+        assert!(vec3_transform_coord([1.0, 1.0, 1.0], &m, RCPPS_ONE).is_err());
+    }
+
+    #[test]
+    fn matrix_inverse_of_a_diagonal_and_of_a_singular_matrix() {
+        let mut m = IDENTITY;
+        m[0] = 2.0;
+        m[5] = 4.0;
+        m[10] = 8.0;
+        let mut want = IDENTITY;
+        want[0] = 0.5;
+        want[5] = 0.25;
+        want[10] = 0.125;
+        assert_eq!(matrix_inverse(&m), want);
+        assert_eq!(matrix_inverse(&[0.0; 16]), IDENTITY);
+    }
 }
