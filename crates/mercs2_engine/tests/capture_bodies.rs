@@ -1,0 +1,184 @@
+//! The port's fixed bodies at a capture's viewer against the capture's Havok world.
+//!
+//! Each table in `gate_data/capture_bodies/` is one capture of the running retail game, written by
+//! [`gate_table.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/c3_cell_collision/gates/gate_table.py)
+//! from [`body_census.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/c3_cell_collision/gates/body_census.py):
+//! the hibernation grid's viewer (`0x179C800`), every layer whose keys the capture holds, and every
+//! broadphase node of the world (`[[0x117504C]+0x23C]+0x54`) with its owner game object (property
+//! `0x2001` → link `+0x40`): the owner's vtable, the constant its vtable `+0xE0` returns (kind), its key
+//! (`+0x10`), its merge flag (`+0x15`) and the body's translation (`+0x110`), as bits.
+//!
+//! The run loads the capture's layers into the streaming world, steps it headless at the viewer until it
+//! settles and puts in the physics of what it shows ([`StreamingWorld::physics_headless`]). The fixed
+//! bodies it makes — the static owner's (`0xBA9368`) and the terrain owner's (`0xBAA0A0`) — must be the
+//! capture's: the same multiset of (owner key, owner vtable, translation bits).
+//!
+//! Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
+//! `.mercs2-local.toml` alone (no overlay), and fails when it is absent.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use mercs2_engine::game_world::{HavokOp, StreamingWorld};
+use mercs2_engine::havok::{STATIC_OWNER, TERRAIN_OWNER};
+
+/// One broadphase node of a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub node: u32,
+    /// Handle `+4`: 1 an entity (rigid body), 2 a phantom.
+    pub typ: u8,
+    /// The owner game object's vtable; 0 for a node without a `0x2001` link.
+    pub owner_vt: u32,
+    /// The constant the owner vtable's `+0xE0` returns; -1 without an owner.
+    pub kind: i32,
+    /// Owner `+0x10`.
+    pub key: u32,
+    /// Owner `+0x15`.
+    pub flag15: u8,
+    /// Body `+0x110`, as bits.
+    pub pos: [u32; 3],
+}
+
+/// One capture's table.
+pub struct Table {
+    pub viewer: [u32; 3],
+    pub layers: Vec<u32>,
+    pub rows: Vec<Row>,
+}
+
+fn hex(s: &str) -> u32 {
+    u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{s}: {e}"))
+}
+
+/// The table `gate_data/capture_bodies/<name>.tsv`.
+pub fn table(name: &str) -> Table {
+    let path = format!("{}/gate_data/capture_bodies/{name}.tsv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (mut viewer, mut layers, mut rows) = (None, Vec::new(), Vec::new());
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "viewer" => viewer = Some([hex(f[1]), hex(f[2]), hex(f[3])]),
+            "layer" => layers.push(hex(f[1])),
+            "body" => rows.push(Row {
+                node: f[1].parse().unwrap_or_else(|e| panic!("{line}: {e}")),
+                typ: f[2].parse().unwrap_or_else(|e| panic!("{line}: {e}")),
+                owner_vt: hex(f[3]),
+                kind: f[4].parse().unwrap_or_else(|e| panic!("{line}: {e}")),
+                key: hex(f[5]),
+                flag15: f[6].parse().unwrap_or_else(|e| panic!("{line}: {e}")),
+                pos: [hex(f[7]), hex(f[8]), hex(f[9])],
+            }),
+            other => panic!("{path}: unknown row {other:?}"),
+        }
+    }
+    Table { viewer: viewer.unwrap_or_else(|| panic!("{path}: no viewer row")), layers, rows }
+}
+
+/// The port at one capture's viewer: the streaming world with the capture's layers, stepped headless
+/// until settled, and the Havok deltas its activations made.
+pub struct CaptureRun {
+    pub table: Table,
+    pub world: StreamingWorld,
+    pub ops: Vec<HavokOp>,
+}
+
+/// The most headless steps a run takes to settle.
+const MAX_STEPS: usize = 400;
+
+/// Run the port at capture `name`'s viewer.
+pub fn run(name: &str) -> CaptureRun {
+    let table = table(name);
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut assets = mercs2_engine::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let statics = data.static_block_layers().to_vec();
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    for &l in &table.layers {
+        guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, l, !statics.contains(&l));
+    }
+    let (_, mut world) = data.into_streaming_world(guids, mercs2_engine::scene::WorldScope::new());
+    let viewer = table.viewer.map(f32::from_bits);
+    let mut settled = false;
+    for _ in 0..MAX_STEPS {
+        world.step_headless(viewer, &|_| false).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if world.settled() {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "{name}: the streaming world did not settle in {MAX_STEPS} steps");
+    world.physics_headless().unwrap_or_else(|e| panic!("{name}: {e}"));
+    let ops = world.take_havok_ops();
+    CaptureRun { table, world, ops }
+}
+
+/// A fixed body: owner key, owner vtable, translation bits.
+type Fixed = (u32, u32, [u32; 3]);
+
+/// The capture's rigid bodies of the static and terrain owners.
+pub fn capture_fixed(t: &Table) -> BTreeMap<Fixed, usize> {
+    let mut m = BTreeMap::new();
+    for r in t.rows.iter().filter(|r| r.typ == 1 && (r.owner_vt == STATIC_OWNER || r.owner_vt == TERRAIN_OWNER)) {
+        *m.entry((r.key, r.owner_vt, r.pos)).or_default() += 1;
+    }
+    m
+}
+
+/// The port's fixed bodies among `ops`.
+pub fn port_fixed(ops: &[HavokOp]) -> BTreeMap<Fixed, usize> {
+    let mut m = BTreeMap::new();
+    for op in ops {
+        if let HavokOp::Insert(unit, owner, bodies, _) = op {
+            let key = u32::try_from(*unit).unwrap_or_else(|_| panic!("unit 0x{unit:X} is not an entity key"));
+            for b in bodies {
+                let t = b.body.motion.translation;
+                *m.entry((key, *owner, [t[0].to_bits(), t[1].to_bits(), t[2].to_bits()])).or_default() += 1;
+            }
+        }
+    }
+    m
+}
+
+/// The differences between two multisets, as lines.
+fn differences(capture: &BTreeMap<Fixed, usize>, port: &BTreeMap<Fixed, usize>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, &n) in capture {
+        let p = port.get(k).copied().unwrap_or(0);
+        if p != n {
+            out.push(format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture {n}, port {p}", k.0, k.1, k.2.map(f32::from_bits)));
+        }
+    }
+    for (k, &p) in port {
+        if !capture.contains_key(k) {
+            out.push(format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture 0, port {p}", k.0, k.1, k.2.map(f32::from_bits)));
+        }
+    }
+    out
+}
+
+/// Every node of capture `name` is either a rigid body owned by a physics-component game object or a
+/// phantom without a link; its static and terrain owners' bodies are the port's, one for one, at the
+/// same translation bits. Returns the number of fixed bodies.
+fn fixed_bodies_match(name: &str) -> usize {
+    let r = run(name);
+    let unowned: Vec<&Row> = r.table.rows.iter().filter(|x| x.owner_vt == 0).collect();
+    assert!(unowned.iter().all(|x| x.typ == 2), "{name}: rigid bodies without an owner: {unowned:?}");
+    let capture = capture_fixed(&r.table);
+    let port = port_fixed(&r.ops);
+    let diff = differences(&capture, &port);
+    assert!(diff.is_empty(), "{name}: {} differences:\n{}", diff.len(), diff.join("\n"));
+    capture.values().sum()
+}
+
+/// The new game, hero in the opening boat: 65 rocks' static bodies and 14 terrain cells.
+#[test]
+fn the_new_game_start_holds_the_ports_fixed_bodies() {
+    assert_eq!(fixed_bodies_match("new_game"), 79);
+}
