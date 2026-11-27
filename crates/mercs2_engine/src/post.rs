@@ -345,7 +345,7 @@ impl Post {
             bind_group_layouts: &[Some(&postu_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
-        let make_pipe = |entry: &str, fmt: wgpu::TextureFormat| {
+        let make_pipe = |entry: &str, fmt: wgpu::TextureFormat, mask: wgpu::ColorWrites| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -361,7 +361,7 @@ impl Post {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: fmt,
                         blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: mask,
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -376,16 +376,19 @@ impl Post {
                 cache: None,
             })
         };
-        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT);
-        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT);
-        let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT);
-        let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT);
-        let pipe_combine = make_pipe("fs_combine", PYRAMID_FORMAT);
-        let pipe_log_lum = make_pipe("fs_log_lum", LUM_FORMAT);
-        let pipe_down_lum = make_pipe("fs_down", LUM_FORMAT);
-        let pipe_exp_avg = make_pipe("fs_exp_avg", LUM_FORMAT);
-        let pipe_adaptive = make_pipe("fs_adaptive", LUM_FORMAT);
-        let pipe_tonemap = make_pipe("fs_tonemap", swap_format);
+        let all = wgpu::ColorWrites::ALL;
+        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT, all);
+        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT, all);
+        let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT, all);
+        let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT, all);
+        let pipe_combine = make_pipe("fs_combine", PYRAMID_FORMAT, all);
+        let pipe_log_lum = make_pipe("fs_log_lum", LUM_FORMAT, all);
+        let pipe_down_lum = make_pipe("fs_down", LUM_FORMAT, all);
+        let pipe_exp_avg = make_pipe("fs_exp_avg", LUM_FORMAT, all);
+        let pipe_adaptive = make_pipe("fs_adaptive", LUM_FORMAT, all);
+        // The tone map writes its luma to oC0.w; the presented frame has no alpha, so the swapchain keeps
+        // the pass's cleared alpha of 1.
+        let pipe_tonemap = make_pipe("fs_tonemap", swap_format, wgpu::ColorWrites::COLOR);
 
         let uniforms = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
