@@ -12,7 +12,7 @@ use mercs2_formats::anim_select::{AnimTable, TYPE_ANIMTABLE};
 pub fn anim_table(wadpath: &str, name: u32, handle: Option<u32>, list_col: Option<&str>) -> Result<(), String> {
     let mut assets = AssetSource::discover(wadpath, &[])?;
     let cont = assets
-        .resolve(TYPE_ANIMTABLE, name)
+        .resolve(TYPE_ANIMTABLE, name)?
         .ok_or_else(|| format!("animationtable 0x{name:08X}: in no open wad"))?;
     let t = AnimTable::parse(&cont).map_err(|e| format!("animationtable 0x{name:08X}: {e}"))?;
     let list_idx = match list_col {
