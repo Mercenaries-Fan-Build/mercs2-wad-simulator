@@ -1,17 +1,17 @@
-//! The world-streaming decision core for geometry blocks and the population region cache.
+//! The population region cache's decision core (PgSysPopulation CacheIn/CacheOut).
 //!
-//! PURE data + logic: given the player position and a catalog of coarse blocks from the world index,
-//! it decides per tick which blocks are resident, emitting a [`StreamDiff`] the engine executes. Each
-//! placed entity's wake/sleep is the hibernation grid's ([`crate::hibernation`]), not this module's.
-//! There is NO wgpu, no file I/O and no asset knowledge here. See
-//! `docs/modernization/world_streaming_spec.md` §10.
+//! PURE data + logic: given the player position it decides per tick which population regions are
+//! cached, emitting a [`RegionCacheDiff`] the engine executes. Each placed entity's wake/sleep is the
+//! hibernation grid's ([`crate::hibernation`]), and an asset's blocks are requested per asset rung
+//! (`FUN_00875760`), neither by this module. There is NO wgpu, no file I/O and no asset knowledge
+//! here.
 //!
 //! Coordinates are native game space (left-handed, +Y up); proximity is measured in world metres.
 
 use std::collections::{HashMap, HashSet};
 
-/// An axis-aligned box on the ground plane (XZ), native game metres. Used for a block's spatial
-/// extent; streaming proximity is horizontal (Y ignored — matches `WorldIndex::Aabb::overlaps_xz`).
+/// An axis-aligned box on the ground plane (XZ), native game metres. Used for a region's spatial
+/// extent; proximity is horizontal (Y ignored — matches `WorldIndex::Aabb::overlaps_xz`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent2 {
     pub min: [f32; 2],
@@ -35,103 +35,23 @@ impl Extent2 {
     }
 }
 
-/// Tunables for the streaming decision (all metres unless noted).
-#[derive(Debug, Clone, Copy)]
-pub struct StreamingConfig {
-    /// Hysteresis: a resident block is only released once it is beyond its `stream_out + margin`.
-    pub block_unload_margin: f32,
-    /// Max block LOADs emitted per update (I/O throttle). Unloads are never throttled.
-    pub block_budget: usize,
-    /// Per-object geometry-block stream-out distance BY c3 chain tier `[c0, c1, c2, c3]`. The c3
-    /// chain is a loose-quadtree spatial index keyed by object SIZE (verified: `tier` is index depth,
-    /// NOT a LOD detail level — big landmarks bucket shallow at c3, small props deep at c1), so a
-    /// block's tier is a size proxy: coarse-tier objects stream out far (visible from a distance),
-    /// fine-tier objects stream out near. Used when a `BlockUnit` gives no explicit `stream_out`.
-    pub tier_stream_out: [f32; 4],
-}
-
-impl Default for StreamingConfig {
-    fn default() -> Self {
-        StreamingConfig {
-            block_unload_margin: 120.0,
-            block_budget: 8,
-            tier_stream_out: [350.0, 350.0, 700.0, 1200.0],
-        }
-    }
-}
-
-/// A streamable geometry block — ONE baked object indexed in the c3 loose-quadtree. The engine's
-/// c3/c2/c1 chain is a size-keyed spatial index (NOT LOD levels of a shared surface — verified: a
-/// cell's blocks are distinct objects, tier == index depth ≈ object size), so each block loads/
-/// unloads independently by proximity, with a per-object `stream_out` distance scaled to its size/
-/// tier (big landmarks visible far, small props cull near). Buildings are baked into these blocks,
-/// so loading the near ones == "render the city" (spec §2B). `always_resident` marks a base layer
-/// that never streams out.
-#[derive(Debug, Clone, Copy)]
-pub struct BlockUnit {
-    pub block: u16,
-    pub extent: Extent2,
-    /// Distance past which this object streams out (its extent-to-player horizontal distance). Size/
-    /// tier-scaled by the catalog (see `StreamingConfig::tier_stream_out`).
-    pub stream_out: f32,
-    pub always_resident: bool,
-}
-
-/// The per-update decision the engine executes. Empty when nothing changed this tick.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct StreamDiff {
-    /// Blocks to decompress + instantiate (throttled to `block_budget`).
-    pub load_blocks: Vec<u16>,
-    /// Blocks to despawn + free (net-new GPU unload).
-    pub unload_blocks: Vec<u16>,
-}
-
-impl StreamDiff {
-    pub fn is_empty(&self) -> bool {
-        self.load_blocks.is_empty() && self.unload_blocks.is_empty()
-    }
-}
-
-/// The streaming decision manager: owns the block catalog and its residency, and the population region
-/// cache, and turns a player position into a [`StreamDiff`] each tick. Pure — no wgpu, no I/O.
+/// The streaming decision manager: owns the population region cache and turns a player position into
+/// a [`RegionCacheDiff`] each tick. Pure — no wgpu, no I/O.
 pub struct StreamingManager {
-    cfg: StreamingConfig,
-    blocks: Vec<BlockUnit>,
-    // ---- live state ----
-    resident: HashSet<u16>,
     /// Region cache (PgSysPopulation CacheIn/CacheOut, row 9) — a coarser decision layer than
     /// per-object hibernation: caches a whole region's population lump in/out by region containment.
     region_cache: RegionCache,
 }
 
+impl Default for StreamingManager {
+    fn default() -> Self {
+        StreamingManager::new()
+    }
+}
+
 impl StreamingManager {
-    pub fn new(cfg: StreamingConfig) -> StreamingManager {
-        StreamingManager {
-            cfg,
-            blocks: Vec::new(),
-            resident: HashSet::new(),
-            region_cache: RegionCache::new(RegionCacheConfig::default()),
-        }
-    }
-
-    pub fn config(&self) -> &StreamingConfig {
-        &self.cfg
-    }
-
-    /// Register a streamable geometry block (one baked object in the loose quadtree).
-    pub fn add_block(&mut self, unit: BlockUnit) {
-        self.blocks.push(unit);
-    }
-
-    pub fn block_count(&self) -> usize {
-        self.blocks.len()
-    }
-    /// Number of resident geometry blocks.
-    pub fn resident_count(&self) -> usize {
-        self.resident.len()
-    }
-    pub fn is_resident(&self, block: u16) -> bool {
-        self.resident.contains(&block)
+    pub fn new() -> StreamingManager {
+        StreamingManager { region_cache: RegionCache::new(RegionCacheConfig::default()) }
     }
 
     // ---- region cache (PgSysPopulation CacheIn/CacheOut, row 9) ----
@@ -140,8 +60,8 @@ impl StreamingManager {
     pub fn add_region(&mut self, r: RegionUnit) {
         self.region_cache.add_region(r);
     }
-    /// Compute + apply the per-tick region-cache decision for `player` (a sibling phase to
-    /// [`update`], mirroring the engine's distinct PgSysPopulation cache-in/out pump).
+    /// Compute + apply the per-tick region-cache decision for `player` (the engine's PgSysPopulation
+    /// cache-in/out pump).
     pub fn update_regions(&mut self, player: [f32; 3]) -> RegionCacheDiff {
         self.region_cache.update(player)
     }
@@ -165,48 +85,6 @@ impl StreamingManager {
     /// Immutable access to the region cache (kept-ring inspection, etc.).
     pub fn region_cache(&self) -> &RegionCache {
         &self.region_cache
-    }
-
-    /// Compute the per-tick block decision for `player` (world XYZ) and apply it to the live state.
-    /// The returned diff is what the engine should execute.
-    pub fn update(&mut self, player: [f32; 3]) -> StreamDiff {
-        let mut diff = StreamDiff::default();
-        self.update_blocks(player, &mut diff);
-        diff
-    }
-
-    fn update_blocks(&mut self, player: [f32; 3], diff: &mut StreamDiff) {
-        let (px, pz) = (player[0], player[2]);
-        // Per-object proximity: each block loads within its own size/tier-scaled `stream_out` and
-        // unloads past `stream_out + margin` (hysteresis). Big landmark objects (coarse tier, large
-        // stream_out) stay visible from far; small props (fine tier) cull up close.
-        let mut to_load: Vec<(f32, u16)> = Vec::new();
-        for b in &self.blocks {
-            let d = b.extent.dist_xz(px, pz);
-            let resident = self.resident.contains(&b.block);
-            if b.always_resident {
-                if !resident {
-                    to_load.push((d, b.block));
-                }
-                continue;
-            }
-            if resident {
-                if d > b.stream_out + self.cfg.block_unload_margin {
-                    diff.unload_blocks.push(b.block);
-                }
-            } else if d <= b.stream_out {
-                to_load.push((d, b.block));
-            }
-        }
-        for b in &diff.unload_blocks {
-            self.resident.remove(b);
-        }
-        // Throttle loads: nearest first, up to the budget. The rest wait for later ticks.
-        to_load.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_d, block) in to_load.into_iter().take(self.cfg.block_budget) {
-            self.resident.insert(block);
-            diff.load_blocks.push(block);
-        }
     }
 }
 
@@ -459,68 +337,6 @@ mod tests {
         assert!((e.dist_xz(150.0, 250.0) - (100f32 + 100.0).sqrt()).abs() < 1e-4);
     }
 
-    fn blk(id: u16, cx: f32, cz: f32, stream_out: f32) -> BlockUnit {
-        BlockUnit { block: id, extent: Extent2::from_center_half(cx, cz, 5.0), stream_out, always_resident: false }
-    }
-
-    #[test]
-    fn block_streams_by_its_own_size_scaled_distance() {
-        // A big landmark (large stream_out) and a small prop (small stream_out) at the same spot.
-        let mut m = StreamingManager::new(StreamingConfig::default());
-        m.add_block(blk(1, 0.0, 0.0, 1200.0)); // coarse/big -> visible far
-        m.add_block(blk(2, 0.0, 0.0, 350.0)); //  fine/small -> near only
-        // At 500 m from the origin: the big object is resident, the small one is not.
-        let d = m.update([505.0, 0.0, 0.0]); // extent half 5 -> ~500 m to the box
-        assert_eq!(d.load_blocks, vec![1]);
-        assert!(m.is_resident(1) && !m.is_resident(2));
-        // Move within 350: the small one now loads too.
-        let d = m.update([300.0, 0.0, 0.0]);
-        assert_eq!(d.load_blocks, vec![2]);
-        assert!(m.is_resident(1) && m.is_resident(2));
-    }
-
-    #[test]
-    fn block_unloads_past_stream_out_plus_margin() {
-        let mut cfg = StreamingConfig::default();
-        cfg.block_unload_margin = 50.0;
-        let mut m = StreamingManager::new(cfg);
-        m.add_block(blk(1, 0.0, 0.0, 100.0));
-        m.update([0.0, 0.0, 0.0]); // resident
-        assert!(m.is_resident(1));
-        // 130 m (extent-dist ~125): past 100 but within +50 margin -> stays resident.
-        let d = m.update([130.0, 0.0, 0.0]);
-        assert!(d.unload_blocks.is_empty() && m.is_resident(1));
-        // 170 m (~165): past 100 + 50 -> unloads.
-        let d = m.update([170.0, 0.0, 0.0]);
-        assert_eq!(d.unload_blocks, vec![1]);
-        assert!(!m.is_resident(1));
-    }
-
-    #[test]
-    fn block_load_budget_throttles_nearest_first() {
-        let mut cfg = StreamingConfig::default();
-        cfg.block_budget = 1;
-        let mut m = StreamingManager::new(cfg);
-        m.add_block(blk(10, 10.0, 0.0, 600.0)); // nearest
-        m.add_block(blk(11, 30.0, 0.0, 600.0)); // farther
-        let d = m.update([0.0, 0.0, 0.0]);
-        assert_eq!(d.load_blocks, vec![10]);
-        let d = m.update([0.0, 0.0, 0.0]);
-        assert_eq!(d.load_blocks, vec![11]);
-    }
-
-    #[test]
-    fn always_resident_block_loads_and_never_unloads() {
-        let mut m = StreamingManager::new(StreamingConfig::default());
-        m.add_block(BlockUnit { block: 29, extent: Extent2::from_center_half(0.0, 0.0, 5.0), stream_out: 0.0, always_resident: true });
-        let d = m.update([0.0, 0.0, 0.0]);
-        assert_eq!(d.load_blocks, vec![29]);
-        // Far away — still resident, no unload.
-        let d = m.update([9000.0, 0.0, 9000.0]);
-        assert!(d.unload_blocks.is_empty());
-        assert!(m.is_resident(29));
-    }
-
     // ---- region cache (PgSysPopulation CacheIn/CacheOut, row 9) ----
 
     fn region(key: u32, cx: f32, cz: f32, half: f32, prio: i32) -> RegionUnit {
@@ -646,7 +462,7 @@ mod tests {
 
     #[test]
     fn streaming_manager_delegates_region_cache() {
-        let mut m = StreamingManager::new(StreamingConfig::default());
+        let mut m = StreamingManager::new();
         m.add_region(region(1, 0.0, 0.0, 10.0, 0));
         assert_eq!(m.region_count(), 1);
         let d = m.update_regions([50.0, 0.0, 0.0]);
