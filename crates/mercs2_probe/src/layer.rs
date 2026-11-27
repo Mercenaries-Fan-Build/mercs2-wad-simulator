@@ -283,6 +283,71 @@ pub fn layer_loaded(wadpath: &str, capture: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `layer --clips <capture>`: for every placed entity of the layers a retail capture holds live keys of
+/// (as `--loaded` measures them), what starts a clip on its model.
+/// - `rig_match`: the clips `game_world::load_clips_for_model` lists for the model's rig. These are
+///   candidates by rig match, order unspecified; the game's streamer used to play one of them, picked by
+///   HashMap order.
+/// - `records`: the entity's AnimationResponse records, its own else its template's. A `default` one is
+///   started at activation complete (`0x668F60`); any other waits for its message (`FUN_00693BB0` callers).
+/// One row per model, with the number of placed entities and how many carry each record set.
+pub fn layer_clips(wadpath: &str, capture: &Path) -> Result<(), String> {
+    use mercs2_formats::bone_controllers::MESSAGE_DEFAULT;
+    let cap = crate::dump::Capture::open(capture)?;
+    let mem = cap.mem()?;
+    let table = mem.container_named("SceneObject")?;
+    let live: BTreeSet<u32> = mem.records(&table)?.iter().map(|r| r.key).collect();
+    let mut assets = AssetSource::discover(wadpath, &[])?;
+    let templates = TemplateRecords::from_worldentity(&world(&mut assets)?)?;
+    let mut w = mercs2_engine::wad::open(wadpath)?;
+    let hashes: BTreeSet<u32> = mercs2_engine::wad::aset_entries(&w).iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash).collect();
+    // model -> (placed count, record set -> count)
+    let mut models: BTreeMap<u32, (usize, BTreeMap<String, usize>)> = BTreeMap::new();
+    for &h in &hashes {
+        let block = mercs2_engine::worldutil::layer_container(&mut w, h)?.ok_or_else(|| format!("0x{h:08X}: no container"))?;
+        let mut catalog = PlacedCatalog::default();
+        let keys = catalog.add_block(&block, &templates).map_err(|e| format!("0x{h:08X}: {e}"))?;
+        if !keys.iter().any(|k| live.contains(k)) {
+            continue;
+        }
+        for &k in &keys {
+            let o = catalog.get(k).expect("add_block returned the key");
+            let Some(model) = o.model else { continue };
+            let r = catalog.entity_records(k, &templates).expect("catalogued");
+            let set = if r.animation_responses.is_empty() {
+                "no AnimationResponse record: static".to_string()
+            } else {
+                r.animation_responses
+                    .iter()
+                    .map(|a| format!("{} 0x{:08X} loop {}", if a.message == MESSAGE_DEFAULT { "default".to_string() } else { format!("message 0x{:08X}", a.message) }, a.animation, a.looped))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let e = models.entry(model).or_default();
+            e.0 += 1;
+            *e.1.entry(set).or_insert(0) += 1;
+        }
+    }
+    let mut rigged = 0;
+    for (&model, (placed, sets)) in &models {
+        let m = mercs2_engine::model::Model::load(&mut w, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        let (_, _, _, stats) = m.flatten();
+        let clips = mercs2_engine::game_world::load_clips_for_model(&mut w, &stats.rig);
+        if clips.is_empty() && sets.keys().all(|s| s.starts_with("no AnimationResponse")) {
+            continue;
+        }
+        rigged += 1;
+        let rig_match: Vec<String> = clips.iter().map(|c| format!("0x{:08X}", c.name_hash)).collect();
+        println!("model 0x{model:08X} placed {placed} rig {} bones", stats.rig.len());
+        println!("    rig_match: {}", if rig_match.is_empty() { "none".to_string() } else { rig_match.join(" ") });
+        for (set, n) in sets {
+            println!("    records ({n}): {set}");
+        }
+    }
+    println!("{rigged} of {} placed models have a rig-match clip or an AnimationResponse record", models.len());
+    Ok(())
+}
+
 /// A model's HIER nodes at rest, by name hash.
 fn node_worlds(container: &[u8]) -> HashMap<u32, Mat4> {
     let hier = mercs2_formats::orchestrator::parse_hier(container);
