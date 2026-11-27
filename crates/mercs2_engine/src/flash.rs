@@ -439,6 +439,75 @@ impl FlashStage {
     }
 }
 
+/// The engine's loading screen: the movie `loadingscreen_standalone` in a Flash widget the app owns,
+/// outside the scripts' widgets (`0x0060AFA0`, shown by the `loading` game state's enter).
+///
+/// It plays its wipe at four times its speed; the movie's `wipeComplete` slows it to its own and
+/// starts the skull spinning (`skullSpin(true)`, `0x0060B1C0`). [`Self::global_exit`]
+/// (`Gui.OnGlobalExit`, `0x0060B290`) has it fade out at four times its speed again, and the movie's
+/// `close` ends it: the app destroys the widget on its next tick. The two hint widgets retail draws
+/// with it after two seconds are not here.
+pub struct LoadingScreen {
+    live: Live,
+    speed: f32,
+    closed: bool,
+}
+
+/// `[0x00B97744]`: the loading screen's play speed while it wipes in and while it fades out.
+const LOADING_FAST: f32 = 4.0;
+
+impl LoadingScreen {
+    /// The movie's name (`0x00BBBD70`).
+    pub const MOVIE: &'static str = "loadingscreen_standalone";
+
+    /// Step the movie by `dt` seconds and answer its events.
+    pub fn advance(&mut self, dt: f32) -> Result<(), String> {
+        if self.closed {
+            return Ok(());
+        }
+        self.live.player.advance((dt * self.speed) as f64 * 1000.0)?;
+        for line in std::mem::take(&mut self.live.player.traces) {
+            println!("[flash] {line}");
+        }
+        for (command, _) in std::mem::take(&mut self.live.player.fscommands) {
+            match command.as_str() {
+                "wipeComplete" => {
+                    self.speed = 1.0;
+                    self.live.invoke("skullSpin", &[Value::Bool(true)])?;
+                }
+                "close" => self.closed = true,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `Gui.OnGlobalExit`: fade the screen out.
+    pub fn global_exit(&mut self) -> Result<(), String> {
+        self.speed = LOADING_FAST;
+        self.live.invoke("fadeOut", &[Value::Bool(true)])
+    }
+
+    /// Whether the movie has said `close`: the screen is gone.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The movie as it stands, to draw over the whole screen.
+    pub fn draw(&mut self) -> Result<FlashDraw, String> {
+        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()? })
+    }
+}
+
+impl FlashStage {
+    /// Open the engine's loading screen from this stage's WADs, with its fonts and strings.
+    pub fn loading_screen(&mut self) -> Result<LoadingScreen, String> {
+        let mut live = self.open_movie(LoadingScreen::MOVIE)?;
+        live.setup()?;
+        Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false })
+    }
+}
+
 fn read_movie(assets: &mut WadImages, stem: &str) -> Result<MovieDef, String> {
     let bytes = assets.movie(stem)?;
     MovieDef::read(&bytes).map_err(|e| format!("{stem}: {e}"))
