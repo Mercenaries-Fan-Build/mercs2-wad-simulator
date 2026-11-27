@@ -119,6 +119,10 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     .map_err(BootError::Wad)?;
 
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    // The boot's `Sound.OpenStreamFile` calls open the install's `.pws` files from the game folder.
+    host.borrow_mut().set_game_dir(
+        mercs2_engine::paths::game_dir_from(path).ok_or_else(|| BootError::Wad(format!("{path} is in no game folder")))?,
+    );
     // Stepped headless: no scene draws this world, so its scope is its own and unused.
     let scope = mercs2_engine::scene::WorldScope::new();
     // No Havok world either: the system-group counter is the one the streamer's builds draw from.
