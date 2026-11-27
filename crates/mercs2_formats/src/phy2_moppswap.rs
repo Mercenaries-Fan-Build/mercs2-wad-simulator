@@ -166,13 +166,7 @@ fn mesh_of_mopp(
     }
     let mesh = crate::havok::decode_mesh_shape16(pk, raw, shape)
         .ok_or_else(|| format!("the WpMeshShape16 at 0x{shape:x} does not decode"))?;
-    let obj = raw.data_pk + shape;
-    let mut keys = Vec::with_capacity(mesh.indices.len());
-    for s in 0..u32_le(pk, obj + 32) {
-        for t in 0..u32_le(pk, obj + 48 + s as usize * 48 + 36) {
-            keys.push(s << 24 | t);
-        }
-    }
+    let keys = mesh.triangles().map(|(key, _)| key).collect();
     Ok((mesh, keys))
 }
 
@@ -248,16 +242,12 @@ fn build_replacement(
                     keys.len()
                 ));
             }
-            let tris: Vec<[u32; 3]> = mesh
-                .indices
-                .iter()
-                .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
-                .collect();
+            let (vertices, tris) = mesh.soup();
             let room = u32_le(pk, raw.data_pk + src + 36) as usize;
             let tunings = if fit { &mopp::Tuning::TO_FIT[..] } else { &mopp::Tuning::TO_FIT[..1] };
             let mut built = None;
             for &tuning in tunings {
-                let code = mopp::encode_keyed_tuned(&tris, &mesh.vertices, &keys, tuning);
+                let code = mopp::encode_keyed_tuned(&tris, &vertices, &keys, tuning);
                 let fits = code.0.len() <= room;
                 built = Some(code);
                 if fits {
@@ -324,15 +314,14 @@ fn swap(body: &[u8], mopp_index: usize, mode: SwapMode, fit: bool) -> Result<(Ve
     new_pk[raw.data_pk + src + 40..raw.data_pk + src + 44]
         .copy_from_slice(&(cap_flags | (new_len as u32 & 0x3FFF_FFFF)).to_le_bytes());
 
-    // Spatial: rewrite m_info (offset.xyz @ +16/+20/+24, lane3 = 1/scale @ +28).
+    // Spatial: rewrite m_info (offset.xyz @ +16/+20/+24, lane3 = ints per unit @ +28).
     let mut info_rewritten = false;
     if let Some(info) = new_info {
         let base = raw.data_pk + src + 16;
         for (k, v) in info.offset.iter().enumerate() {
             new_pk[base + k * 4..base + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
-        let lane3 = if info.scale.abs() > 0.0 { 1.0 / info.scale } else { 0.0f32 };
-        new_pk[base + 12..base + 16].copy_from_slice(&lane3.to_le_bytes());
+        new_pk[base + 12..base + 16].copy_from_slice(&info.ints_per_unit.to_le_bytes());
         new_pk[raw.data_pk + src + 44] = BUILT_WITHOUT_CHUNKS;
         info_rewritten = true;
     }
@@ -489,7 +478,7 @@ pub fn validate_swapped_body(
     g.mesh_still_decodes = pf
         .shapes
         .iter()
-        .any(|s| matches!(s, crate::havok::Shape::Mesh(m) if !m.indices.is_empty()));
+        .any(|s| matches!(s, crate::havok::Shape::Mesh(m) if !m.is_empty()));
 
     // 2. Re-decode the swapped MOPP.
     let dec = match decode_phy2_mopp_keys(body, mopp_index) {
@@ -698,7 +687,7 @@ mod retail {
             .shapes
             .iter()
             .filter_map(|s| match s {
-                crate::havok::Shape::Mesh(m) if !m.indices.is_empty() => Some(m.indices.len()),
+                crate::havok::Shape::Mesh(m) if !m.is_empty() => Some(m.num_triangles()),
                 _ => None,
             })
             .collect();
