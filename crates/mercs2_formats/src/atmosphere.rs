@@ -95,6 +95,46 @@ impl Default for BloomParams {
     }
 }
 
+/// Bytes of the tone map's monochrome lookup table: 256 entries of 4 bytes (`P+0x39`).
+pub const GRADIENT_TABLE_BYTES: usize = 1024;
+
+/// A record's `Gradient0..4` ramps as the exe keeps them (`FUN_004ED1B0`, record `+0x380`): 256 entries
+/// of 4 bytes, the bytes in the order of the colour dword's little-endian bytes (red first). All zero
+/// where no ramp reaches. The post object's table (`P+0x39`) is the blend of two of these
+/// ([`GradientTable::lerp`]); the tone map reads it as a 256 x 1 texture indexed by luminance.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct GradientTable(pub [u8; GRADIENT_TABLE_BYTES]);
+
+impl std::fmt::Debug for GradientTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GradientTable({GRADIENT_TABLE_BYTES} bytes, entry 0 {:?}, entry 255 {:?})", &self.0[..4], &self.0[1020..])
+    }
+}
+
+impl Default for GradientTable {
+    fn default() -> Self {
+        GradientTable([0; GRADIENT_TABLE_BYTES])
+    }
+}
+
+/// f32 1/255 (`[0xBAC8BC]`), the scale `FUN_004A45E0` reads each byte at.
+const GRADIENT_BYTE_SCALE: f32 = f32::from_bits(0x3B80_8081);
+
+impl GradientTable {
+    /// `FUN_004A45E0`: every byte `b` of `from` and `a` of `to` becomes
+    /// `trunc(clamp((a/255 - b/255) * t + b/255, 0, 1) * 255)`, in float32 with the exe's operation order.
+    pub fn lerp(from: &GradientTable, to: &GradientTable, t: f32) -> GradientTable {
+        let mut out = [0u8; GRADIENT_TABLE_BYTES];
+        for (i, o) in out.iter_mut().enumerate() {
+            let b = f32::from(from.0[i]) * GRADIENT_BYTE_SCALE;
+            let a = f32::from(to.0[i]) * GRADIENT_BYTE_SCALE;
+            let v = ((a - b) * t + b).max(0.0).min(1.0);
+            *o = ((v * 255.0) as i32 & 0xFF) as u8;
+        }
+        GradientTable(out)
+    }
+}
+
 /// The full atmosphere state a world assembles via `Graphics.Atmosphere.*`. One value per key in
 /// the namespace; unknown keys are ignored on parse so the model is forward-compatible.
 ///
@@ -126,6 +166,8 @@ pub struct Atmosphere {
     pub rim_color: [f32; 4], // uiRimColor
     pub scatter: ScatterParams,
     pub bloom: BloomParams,
+    /// The record's `Gradient0..4` ramps (`FUN_004ED1B0`); all zero until a record applies.
+    pub monochrome: GradientTable,
 }
 
 impl Default for Atmosphere {
@@ -157,6 +199,7 @@ impl Default for Atmosphere {
             rim_color: [0.5, 0.5, 0.5, 1.0],
             scatter: ScatterParams::default(),
             bloom: BloomParams::default(),
+            monochrome: GradientTable::default(),
         }
     }
 }
