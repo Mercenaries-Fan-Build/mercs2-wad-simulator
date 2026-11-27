@@ -1806,12 +1806,18 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 let settled = {
                     let (host, world) = (self.script_host.clone(), ctx.world.clone());
                     let scene = &mut *ctx.scene;
+                    // The grid advances once a frame, as in retail (`FUN_004F8460`): its activation
+                    // queue's stall breaker counts passes, so rounds beyond the first of this frame
+                    // answer requests only.
+                    let mut grid_pass = true;
                     let mut service = || {
                         let viewer = host.borrow().hero_position();
                         adopt_possessed(&host.borrow(), &stream);
                         let mut stream = stream.borrow_mut();
+                        let first_round = std::mem::take(&mut grid_pass);
                         match viewer {
-                            Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
+                            Some(v) if !interior_only && first_round => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
+                            Some(_) if !interior_only => stream.step_requests(&mut *scene, &mut world.borrow_mut(), &|_| false),
                             Some(v) => stream.step_headless(v, &|_| false),
                             None => stream.apply_layer_ops(&|_| false),
                         }
