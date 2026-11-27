@@ -274,7 +274,7 @@ pub fn c3_meta(wadpath: &str, outfile: &str) -> Result<(), String> {
 
 /// Extract + build the `0x7C569307` terrainmesh from a c3 cell block (or auto-find one), reporting
 /// vertex bounds (WORLD vs cell-local — the real placement question) and draw/material count (the
-/// splat). This is the geometry `load_one_c3_cell` should be loading for terrain, not the small Model.
+/// splat). This is the terrain geometry a c3 block holds beside its models.
 pub fn terrainmesh_probe(wadpath: &str, block: Option<u16>) -> Result<(), String> {
     use mercs2_formats::ucfx::parse_block_entry_table;
     let mut w = wad::open(wadpath)?;
@@ -324,7 +324,7 @@ pub fn terrainmesh_probe(wadpath: &str, block: Option<u16>) -> Result<(), String
             }
         };
         let (count, entries) = parse_block_entry_table(&dec);
-        // Locate the terrainmesh chunk span (mirrors load_one_c3_cell's model walk).
+        // Locate the terrainmesh chunk span (the block entry table's walk).
         let mut pos = 4 + count as usize * 16;
         let mut span: Option<(usize, usize)> = None;
         let mut tm_hash = 0u32;
