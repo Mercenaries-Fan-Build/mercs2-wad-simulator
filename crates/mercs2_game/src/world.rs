@@ -2939,7 +2939,7 @@ impl Mercs2Game {
                     self.moved_units.0, self.moved_units.1
                 );
             }
-            sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt);
+            sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
         }
         // Animation (idle/walk/run/swim + crossfade) at the fixed tick.
         // (a) The hero + AnimState-driven rigs, over the AssetStore.
