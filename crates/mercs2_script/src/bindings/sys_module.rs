@@ -41,7 +41,12 @@ pub fn install(lua: &Lua, _host: &SharedHost) -> LuaResult<Installed> {
         let f: Function = loader.get(r.name).map_err(|e| {
             mercs2_luac::rt::Error::RuntimeError(format!("_SYS.{}: the script host's loader installs none ({e})", r.name))
         })?;
-        b.real(r.name, f)?;
+        // `_DYNAMIC_REMOVE` reads its argument but makes no release (the edge, Deinit at 0): debt.
+        if r.name == "_DYNAMIC_REMOVE" {
+            b.stub(r.name, f)?;
+        } else {
+            b.real(r.name, f)?;
+        }
     }
     b.install_global(GLOBAL)
 }
