@@ -200,7 +200,9 @@ pub struct Widget {
     /// `Widget:GetLocation()` destructures four back (`mrxguibase.lua:746/759`); returning fewer
     /// makes callers like `MrxGuiLoadScreen.InitSaveIcon` compute on a nil.
     pub location: [f32; 4],
-    /// Safe-area-corrected rect, same `[x1, y1, x2, y2]` layout (`SetWidgetCorrectedLocation`).
+    /// The corrected rect `+0x40..+0x4C`, same `[x1, y1, x2, y2]` layout: a cache, written by the rescale
+    /// core `0x00627DA0` when a trigger runs (see [`WidgetTree::set_rect`]) or by
+    /// `SetWidgetCorrectedLocation` (`0x005B53C0` → vtable `+0x24`). Nothing recomputes it on read.
     pub corrected_location: [f32; 4],
     /// RGBA in the caller's domain (the game passes D3DCOLOR-style `0..255`); default white/opaque.
     pub color: [f32; 4],
@@ -217,6 +219,11 @@ pub struct Widget {
     /// it sits in the 640×480 frame scaled onto its parent, rather than at its raw coordinate.
     pub use_resolution_correction: bool,
     pub parent: Option<u64>,
+    /// `+0x61`: the rescale core places this widget in its parent's frame (`0x00627DE1`). Set exactly
+    /// when a parent is set (the Xbox 360 twin of `AddWidgetChild`, `0x8238EB20`, stores `parent != 0`
+    /// beside the parent) and cleared by `RemoveAllWidgetChildren` (`0x00627B70`).
+    pub relative_to_parent: bool,
+    /// Children in the order they were added (the parent's `+0xF0` list appends).
     pub children: Vec<u64>,
     /// Draw order (higher = front); `PushWidgetToFront/Back` restamp it.
     pub z: i32,
@@ -249,6 +256,7 @@ impl Widget {
             fullscreen: Fullscreen::Off,
             use_resolution_correction: true,
             parent: None,
+            relative_to_parent: false,
             children: Vec::new(),
             z,
             image: matches!(kind, WidgetKind::Image).then(ImageData::default),
@@ -407,6 +415,82 @@ fn retail_modes(w: &Widget) -> (u32, u32, u32) {
     (mode, h, v)
 }
 
+/// One viewport slot of the render-view object `[0x00DFC2F8]` (`view + i·0xE80`): the rect
+/// `[slot+0x20]`, `[slot+0x24]`, `[slot+0x28]`, `[slot+0x2C]` as integers (`0x00609F78`). The rescale
+/// core reads the last two as the viewport's size (`0x00627DE5`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportSlot {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// What the HUD reads from the render-view object `[0x00DFC2F8]` (`0x017CFAF0`): the slots, the slot
+/// the screen-size check reads (`[view+0x2B92]`), and the aspect `[view+0x2BD0]` (display aspect over
+/// content aspect, 1.0 unless a script sets a screen ratio).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportTable {
+    pub slots: Vec<ViewportSlot>,
+    pub primary: u16,
+    pub aspect: f32,
+}
+
+/// The parameter bag `0x00609F78` queues for the scripts when the primary slot's size differs from the
+/// manager's stored one: `NewScreenWidth`, `NewScreenHeight`, `NewPixelWidth`, `NewPixelHeight`,
+/// `NewScreenPositionX`, `NewScreenPositionY` (strings `0x00BBBC58..0x00BBBCAC`), as f32.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenEvent {
+    pub screen_width: f32,
+    pub screen_height: f32,
+    /// `[0x00B9B664]` = 1.0 in both pixel fields.
+    pub pixel_width: f32,
+    pub pixel_height: f32,
+    pub position_x: f32,
+    pub position_y: f32,
+}
+
+/// A widget operation the tree cannot carry out as the exe does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WidgetError {
+    /// No handle: the exe's binders return nil for an unknown id.
+    NoSuchWidget(u64),
+    /// A trigger ran before [`WidgetTree::set_viewports`]: the exe's table `[0x00DFC2F8]` exists from
+    /// start-up, and the host must say what it holds before any script can move a widget.
+    NoViewports,
+    /// The widget's viewport index `+0x1C` names a slot the host's table does not have.
+    ViewportOutOfRange { widget: u64, index: i32, slots: usize },
+    /// The table names a different number of viewports than the one the tree holds. The exe answers
+    /// with the `+0x5C` loop over the widget list (`0x00609F52`, in `0x00609EC0`), which needs the
+    /// activation list.
+    ViewportCountChanged { from: usize, to: usize },
+    /// The table's primary slot index is not one of its slots.
+    PrimaryViewportMissing { primary: u16, slots: usize },
+    /// The widget's class overrides the operation with code this tree does not carry.
+    Unported { widget: u64, kind: WidgetKind, what: &'static str },
+}
+
+impl std::fmt::Display for WidgetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WidgetError::NoSuchWidget(w) => write!(f, "no widget {w}"),
+            WidgetError::NoViewports => write!(f, "a widget was placed before the host gave the tree its viewport table"),
+            WidgetError::ViewportOutOfRange { widget, index, slots } => {
+                write!(f, "widget {widget} is on viewport {index}, the host's table has {slots} slots")
+            }
+            WidgetError::ViewportCountChanged { from, to } => {
+                write!(f, "the viewport count changed from {from} to {to}: the +0x5C loop of 0x00609F52 is not ported")
+            }
+            WidgetError::PrimaryViewportMissing { primary, slots } => {
+                write!(f, "the table's primary viewport {primary} is not one of its {slots} slots")
+            }
+            WidgetError::Unported { widget, kind, what } => write!(f, "widget {widget} ({kind:?}): {what}"),
+        }
+    }
+}
+
+impl std::error::Error for WidgetError {}
+
 /// The HUD widget registry — the retained-mode scene graph the `Hud.*` surface drives and the renderer
 /// walks. Handles are stable, non-zero, unique.
 #[derive(Default)]
@@ -431,6 +515,12 @@ pub struct WidgetTree {
     signin: bool,
     /// An engine player plays the movie widgets; see [`Self::attach_movie_player`].
     movie_player: bool,
+    /// The viewport table the rescale core reads; `None` until the host gives it.
+    viewports: Option<ViewportTable>,
+    /// `[[mgr+0x60]+4]`, `[[mgr+0x60]+8]`: the screen size the manager last saw.
+    screen_size: Option<[f32; 2]>,
+    /// The parameter bags `0x00609F78` queued, awaiting the scripts.
+    screen_events: Vec<ScreenEvent>,
 }
 
 impl WidgetTree {
@@ -510,23 +600,168 @@ impl WidgetTree {
     /// `CorrectWidgetForResolution` runs it. `aspect` is the display aspect over the content aspect
     /// (`[[0xDFC2F8]+0x2BD0]`, 1.0 unless a script sets a screen ratio). A widget with a parent is placed
     /// in its parent's rect; one without, in the 640×480 virtual screen mapped onto the whole screen.
-    pub fn corrected_rect(&self, handle: u64, screen: [f32; 2], aspect: f32) -> Option<[f32; 4]> {
-        let w = self.widgets.get(&handle)?;
-        let parent_frames = match w.parent {
-            Some(p) => Some((self.widgets.get(&p)?.location, self.corrected_rect(p, screen, aspect)?)),
-            None => None,
+    /// Give the tree the viewport table the HUD reads (`[0x00DFC2F8]`). Required before any trigger runs.
+    ///
+    /// The first table is the manager's initial state. A later one is what `SetResolution` `0x007490E0`
+    /// leaves in the view followed by `0x00609F78`: the primary slot's right and bottom edges are
+    /// compared with the size the manager stored and, when either differs, a [`ScreenEvent`] is queued
+    /// and the size stored. No widget is recomputed (the exe's `+0x5C` loops run on a viewport-count
+    /// change, `0x00609F52`, which this returns as an error, and on a change of `[view+0x2BC4]`,
+    /// `0x00609922`, which the table does not carry).
+    pub fn set_viewports(&mut self, table: ViewportTable) -> Result<(), WidgetError> {
+        let primary = *table
+            .slots
+            .get(table.primary as usize)
+            .ok_or(WidgetError::PrimaryViewportMissing { primary: table.primary, slots: table.slots.len() })?;
+        if let Some(old) = &self.viewports {
+            if old.slots.len() != table.slots.len() {
+                return Err(WidgetError::ViewportCountChanged { from: old.slots.len(), to: table.slots.len() });
+            }
+        }
+        let size = [primary.right as f32, primary.bottom as f32];
+        if let Some(stored) = self.screen_size {
+            if stored != size {
+                self.screen_events.push(ScreenEvent {
+                    screen_width: size[0],
+                    screen_height: size[1],
+                    pixel_width: 1.0,
+                    pixel_height: 1.0,
+                    position_x: primary.left as f32,
+                    position_y: primary.top as f32,
+                });
+            }
+        }
+        self.screen_size = Some(size);
+        self.viewports = Some(table);
+        Ok(())
+    }
+
+    /// Drain the screen-size events `0x00609F78` queued, in order.
+    pub fn take_screen_events(&mut self) -> Vec<ScreenEvent> {
+        std::mem::take(&mut self.screen_events)
+    }
+
+    /// The viewport table the host gave, if any.
+    pub fn viewports(&self) -> Option<&ViewportTable> {
+        self.viewports.as_ref()
+    }
+
+    /// Vtable `+0x70`, the rescale core `0x00627DA0`: recompute the widget's corrected rect from its
+    /// authored rect, modes and anchors, its viewport slot, and (with `+0x61` set) its parent's authored
+    /// and cached corrected rects (`0x00627DE1`, `0x00627E14`), and store it in the cache (vtable `+0x24`).
+    fn rescale_widget(&mut self, handle: u64) -> Result<(), WidgetError> {
+        let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let table = self.viewports.as_ref().ok_or(WidgetError::NoViewports)?;
+        let viewport = if w.viewport < 0 {
+            None
+        } else {
+            let slot = table.slots.get(w.viewport as usize).ok_or(WidgetError::ViewportOutOfRange {
+                widget: handle,
+                index: w.viewport,
+                slots: table.slots.len(),
+            })?;
+            Some([slot.right as f32, slot.bottom as f32])
+        };
+        let parent_frames = match (w.relative_to_parent, w.parent) {
+            (true, Some(p)) => {
+                let parent = self.widgets.get(&p).ok_or(WidgetError::NoSuchWidget(p))?;
+                Some((parent.location, parent.corrected_location))
+            }
+            _ => None,
         };
         let (mode, h_anchor, v_anchor) = retail_modes(w);
-        Some(rescale(&RescaleInputs {
-            viewport: Some(screen),
-            aspect,
+        let corrected = rescale(&RescaleInputs {
+            viewport,
+            aspect: table.aspect,
             rect: w.location,
             mode,
             h_anchor,
             v_anchor,
             resolution_correction: w.use_resolution_correction,
             parent_frames,
-        }))
+        });
+        self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.corrected_location = corrected;
+        Ok(())
+    }
+
+    /// Vtable `+0x5C` (`CorrectWidgetForResolution` `0x005B6D70`, and what a mode change or an activation
+    /// calls): the rescale core on this widget alone.
+    pub fn correct_for_resolution(&mut self, handle: u64) -> Result<(), WidgetError> {
+        self.rescale_widget(handle)
+    }
+
+    /// The children of `handle` that follow it when it moves by `delta`: the ones with
+    /// `+0x60` (resolution correction) set (`0x006272E8`, `0x006273C0`), each as its authored corner plus
+    /// the delta, in the parent's list order.
+    fn followers(&self, handle: u64, delta: [f32; 2]) -> Result<Vec<(u64, [f32; 2])>, WidgetError> {
+        let parent = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let mut out = Vec::new();
+        for &c in &parent.children {
+            let child = self.widgets.get(&c).ok_or(WidgetError::NoSuchWidget(c))?;
+            if child.use_resolution_correction {
+                out.push((c, [child.location[0] + delta[0], child.location[1] + delta[1]]));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Vtable `+0x14`, `Move` `0x00627270`: the authored rect moves by `to - corner` on all four sides,
+    /// the rescale core runs, and with `recurse` each following child is moved to its corner plus the
+    /// same delta (recursively).
+    pub fn move_to(&mut self, handle: u64, to: [f32; 2], recurse: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let delta = [to[0] - w.location[0], to[1] - w.location[1]];
+        w.location = [w.location[0] + delta[0], w.location[1] + delta[1], w.location[2] + delta[0], w.location[3] + delta[1]];
+        self.rescale_widget(handle)?;
+        if recurse {
+            for (child, pos) in self.followers(handle, delta)? {
+                self.move_to(child, pos, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Vtable `+0x10`, `SetRect` `0x00627360` (the Text and Minimap classes override it, `0x006224E0` and
+    /// `0x0061FA70`): the authored rect is replaced, the rescale core runs, and with `recurse` each
+    /// following child is moved by the shift of the rect's corner.
+    pub fn set_rect(&mut self, handle: u64, rect: [f32; 4], recurse: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        if w.kind == WidgetKind::Minimap {
+            return Err(WidgetError::Unported { widget: handle, kind: w.kind, what: "SetRect is the Minimap override 0x0061FA70, which recentres the widget and sets its radius" });
+        }
+        let delta = [rect[0] - w.location[0], rect[1] - w.location[1]];
+        w.location = rect;
+        self.rescale_widget(handle)?;
+        if recurse {
+            for (child, pos) in self.followers(handle, delta)? {
+                self.move_to(child, pos, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `SetWidgetAnchoring` (`0x005B5E70`) after it has bucketed its numbers: an axis that was given is
+    /// stored and, when either was, both are stored and the rescale core runs (`0x005B5FBE`). Values as
+    /// [`Widget::anchoring`] holds them (−1 left/top, 0 centre, 1 right/bottom).
+    pub fn set_anchoring(&mut self, handle: u64, h: Option<i32>, v: Option<i32>) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        if h.is_none() && v.is_none() {
+            return Ok(());
+        }
+        if let Some(h) = h {
+            w.anchoring[0] = h;
+        }
+        if let Some(v) = v {
+            w.anchoring[1] = v;
+        }
+        self.rescale_widget(handle)
+    }
+
+    /// `SetWidgetFullscreen` (`0x005B6BC0`): the mode is stored and vtable `+0x5C` runs (`0x005B6C82`,
+    /// `0x005B6CEF`, `0x005B6D0D`, `0x005B6D36`).
+    pub fn set_fullscreen(&mut self, handle: u64, mode: Fullscreen) -> Result<(), WidgetError> {
+        self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.fullscreen = mode;
+        self.rescale_widget(handle)
     }
 
     /// `_GuiInternal.SetWidgetVisible` (`0x005B5850` → the widget's `+0x54`, `0x00627700`): the flag is
@@ -725,6 +960,7 @@ impl WidgetTree {
             for c in w.children {
                 if let Some(child) = self.widgets.get_mut(&c) {
                     child.parent = None;
+                    child.relative_to_parent = false;
                 }
             }
         }
@@ -749,7 +985,9 @@ impl WidgetTree {
                 op.children.retain(|&c| c != child);
             }
         }
-        self.widgets.get_mut(&child).unwrap().parent = Some(parent);
+        let c = self.widgets.get_mut(&child).unwrap();
+        c.parent = Some(parent);
+        c.relative_to_parent = true;
         let siblings = &mut self.widgets.get_mut(&parent).unwrap().children;
         if !siblings.contains(&child) {
             siblings.push(child);
@@ -764,6 +1002,7 @@ impl WidgetTree {
         if let Some(c) = self.widgets.get_mut(&child) {
             if c.parent == Some(parent) {
                 c.parent = None;
+                c.relative_to_parent = false;
             }
         }
     }
@@ -774,6 +1013,7 @@ impl WidgetTree {
         for c in &kids {
             if let Some(child) = self.widgets.get_mut(c) {
                 child.parent = None;
+                child.relative_to_parent = false;
             }
         }
         if let Some(p) = self.widgets.get_mut(&parent) {
@@ -978,21 +1218,156 @@ mod tests {
     #[test]
     fn the_shell_movie_pane_lands_where_retail_puts_it() {
         let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
         let shell = t.create(WidgetKind::Container);
         let movie = t.create(WidgetKind::Movie);
         t.add_child(shell, movie);
-        {
-            let s = t.get_mut(shell).unwrap();
-            s.location = [0.0, 0.0, 640.0, 480.0];
-            s.fullscreen = Fullscreen::PanAndScan;
-        }
-        let m = t.get_mut(movie).unwrap();
-        m.location = [640.0 - 396.6667, 0.0, 640.0, 480.0];
-        m.anchoring = [1, 0];
-        let rect = t.corrected_rect(movie, [1600.0, 900.0], 1.0).unwrap();
+        t.set_rect(shell, [0.0, 0.0, 640.0, 480.0], true).unwrap();
+        t.set_fullscreen(shell, Fullscreen::PanAndScan).unwrap();
+        t.set_rect(movie, [640.0 - 396.6667, 0.0, 640.0, 480.0], true).unwrap();
+        t.set_anchoring(movie, Some(1), Some(0)).unwrap();
+        let rect = t.get(movie).unwrap().corrected_location;
         for (got, want) in rect.iter().zip([856.25, 0.0, 1600.0, 900.0]) {
             assert!((got - want).abs() < 0.01, "{rect:?}");
         }
+    }
+
+    fn table(w: i32, h: i32) -> ViewportTable {
+        ViewportTable { slots: vec![ViewportSlot { left: 0, top: 0, right: w, bottom: h }], primary: 0, aspect: 1.0 }
+    }
+
+    /// A display-size change after the first table does what `0x00609F78` does and no more: one
+    /// [`ScreenEvent`] with the six fields, the stored size replaced, and no widget's rect touched. The
+    /// same size queues nothing; a different viewport count is the `+0x5C` loop's case and fails.
+    #[test]
+    fn a_size_change_queues_the_event_and_recomputes_nothing() {
+        let mut t = placed();
+        let w = t.create(WidgetKind::Image);
+        t.get_mut(w).unwrap().location = [0.0, 0.0, 640.0, 480.0];
+        t.correct_for_resolution(w).unwrap();
+        let before = t.get(w).unwrap().corrected_location;
+        t.set_viewports(table(1600, 900)).unwrap();
+        assert!(t.take_screen_events().is_empty(), "the first table and an equal one queue nothing");
+        t.set_viewports(table(1280, 720)).unwrap();
+        assert_eq!(
+            t.take_screen_events(),
+            vec![ScreenEvent { screen_width: 1280.0, screen_height: 720.0, pixel_width: 1.0, pixel_height: 1.0, position_x: 0.0, position_y: 0.0 }]
+        );
+        assert_eq!(t.get(w).unwrap().corrected_location, before, "no widget is recomputed");
+        t.correct_for_resolution(w).unwrap();
+        near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 960.0, 720.0]);
+        let mut two = table(1280, 720);
+        two.slots.push(two.slots[0]);
+        assert_eq!(t.set_viewports(two), Err(WidgetError::ViewportCountChanged { from: 1, to: 2 }));
+        let mut bad = table(1280, 720);
+        bad.primary = 4;
+        assert_eq!(t.set_viewports(bad), Err(WidgetError::PrimaryViewportMissing { primary: 4, slots: 1 }));
+    }
+
+    fn placed() -> WidgetTree {
+        let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
+        t
+    }
+
+    fn near(got: [f32; 4], want: [f32; 4]) {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-3, "{got:?} != {want:?}");
+        }
+    }
+
+    /// A trigger before the host gave the tree its viewport table fails, and a widget on a slot the table
+    /// lacks fails; neither stores a rect.
+    #[test]
+    fn a_trigger_needs_the_viewport_table() {
+        let mut t = WidgetTree::new();
+        let w = t.create(WidgetKind::Container);
+        assert_eq!(t.set_rect(w, [0.0, 0.0, 640.0, 480.0], true), Err(WidgetError::NoViewports));
+        assert_eq!(t.correct_for_resolution(w), Err(WidgetError::NoViewports));
+        t.set_viewports(table(1600, 900)).unwrap();
+        t.get_mut(w).unwrap().viewport = 3;
+        assert_eq!(t.correct_for_resolution(w), Err(WidgetError::ViewportOutOfRange { widget: w, index: 3, slots: 1 }));
+        assert_eq!(t.correct_for_resolution(999), Err(WidgetError::NoSuchWidget(999)));
+    }
+
+    /// The corrected rect is a cache: only the triggers write it (`0x00627360`, `0x00627270`,
+    /// `0x005B5FBE`, vtable `+0x5C`); a write of the authored rect, the mode or the correction flag does
+    /// not, and a negative viewport stores (0, 0, 100, 100) (`0x00627DB3`).
+    #[test]
+    fn the_corrected_rect_is_a_cache_written_by_the_triggers() {
+        let mut t = placed();
+        let w = t.create(WidgetKind::Image);
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
+        t.get_mut(w).unwrap().location = [0.0, 0.0, 640.0, 480.0];
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4], "the plain write is not a trigger");
+        t.correct_for_resolution(w).unwrap();
+        near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 1200.0, 900.0]);
+        t.get_mut(w).unwrap().location = [64.0, 48.0, 704.0, 528.0];
+        t.get_mut(w).unwrap().use_resolution_correction = false;
+        near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 1200.0, 900.0]);
+        t.get_mut(w).unwrap().viewport = -1;
+        t.correct_for_resolution(w).unwrap();
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0, 0.0, 100.0, 100.0]);
+    }
+
+    /// `SetWidgetAnchoring` with neither axis given stores and recomputes nothing; with one it stores
+    /// that axis and recomputes.
+    #[test]
+    fn anchoring_recomputes_only_when_an_axis_is_given() {
+        let mut t = placed();
+        let w = t.create(WidgetKind::Image);
+        t.get_mut(w).unwrap().location = [0.0, 0.0, 320.0, 240.0];
+        t.set_anchoring(w, None, None).unwrap();
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
+        t.set_anchoring(w, Some(1), None).unwrap();
+        assert_eq!(t.get(w).unwrap().anchoring, [1, -1]);
+        near(t.get(w).unwrap().corrected_location, [200.0, 0.0, 800.0, 450.0]);
+    }
+
+    /// `Move` shifts the authored rect and the children that have `+0x60` set, each by the same delta and
+    /// each through its own core; a child with `+0x60` clear stays where it was. `SetRect` shifts them by
+    /// the corner's delta.
+    #[test]
+    fn moving_a_widget_moves_the_children_that_follow() {
+        let mut t = placed();
+        let root = t.create(WidgetKind::Container);
+        let follows = t.create(WidgetKind::Image);
+        let stays = t.create(WidgetKind::Image);
+        t.add_child(root, follows);
+        t.add_child(root, stays);
+        t.set_rect(root, [0.0, 0.0, 640.0, 480.0], true).unwrap();
+        t.set_rect(follows, [10.0, 20.0, 110.0, 120.0], true).unwrap();
+        t.set_rect(stays, [10.0, 20.0, 110.0, 120.0], true).unwrap();
+        t.get_mut(stays).unwrap().use_resolution_correction = false;
+        t.move_to(root, [100.0, 50.0], true).unwrap();
+        assert_eq!(t.get(root).unwrap().location, [100.0, 50.0, 740.0, 530.0]);
+        assert_eq!(t.get(follows).unwrap().location, [110.0, 70.0, 210.0, 170.0]);
+        assert_eq!(t.get(stays).unwrap().location, [10.0, 20.0, 110.0, 120.0]);
+        t.set_rect(root, [150.0, 60.0, 800.0, 540.0], true).unwrap();
+        assert_eq!(t.get(follows).unwrap().location, [160.0, 80.0, 260.0, 180.0]);
+        t.move_to(root, [0.0, 0.0], false).unwrap();
+        assert_eq!(t.get(follows).unwrap().location, [160.0, 80.0, 260.0, 180.0], "no recursion without the flag");
+    }
+
+    /// A child is placed in its parent's authored and cached rects only while `+0x61` is set, which
+    /// adding to a parent sets and removing clears; the parent's cache is read as it stands.
+    #[test]
+    fn a_child_uses_the_parents_cache_only_while_relative() {
+        let mut t = placed();
+        let parent = t.create(WidgetKind::Container);
+        let child = t.create(WidgetKind::Image);
+        assert!(!t.get(child).unwrap().relative_to_parent);
+        t.add_child(parent, child);
+        assert!(t.get(child).unwrap().relative_to_parent);
+        t.get_mut(parent).unwrap().location = [0.0, 0.0, 640.0, 480.0];
+        t.get_mut(parent).unwrap().corrected_location = [100.0, 100.0, 420.0, 340.0];
+        t.get_mut(child).unwrap().location = [320.0, 240.0, 640.0, 480.0];
+        t.correct_for_resolution(child).unwrap();
+        near(t.get(child).unwrap().corrected_location, [260.0, 220.0, 860.0, 670.0]);
+        t.remove_all_children(parent);
+        assert!(!t.get(child).unwrap().relative_to_parent);
+        t.correct_for_resolution(child).unwrap();
+        near(t.get(child).unwrap().corrected_location, [800.0, 450.0, 1400.0, 900.0]);
     }
 
     /// A callback registered against a non-movie widget is rejected rather than silently accepted, so a
