@@ -1906,26 +1906,42 @@ fn inject_multi_into_donor_block_ex(
     // there is no LOD chain left to be part of. One full-detail mesh at every distance is the
     // honest outcome, and it is what the single-host path has been shipping.
     {
+        let donor = read_u32_le(container_block, 4);
         let seg_of_group: std::collections::HashMap<usize, usize> =
             crate::model_cubeize::read_model_meshes(ucfx)
-                .map(|ms| ms.iter().map(|m| (m.group_index, m.seg_id)).collect())
-                .unwrap_or_default();
+                .map_err(|e| format!("donor 0x{donor:08X}: the model reader rejects it: {e}"))?
+                .iter()
+                .map(|m| (m.group_index, m.seg_id))
+                .collect();
+        let host_segs = targets
+            .iter()
+            .map(|&(gi, _, _)| {
+                seg_of_group.get(&gi).map(|&s| (gi, s)).ok_or_else(|| {
+                    format!("donor 0x{donor:08X}: host group {gi} has no mesh in the model reader's output")
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        // Without a SEGM leaf there is no record to clear: the model reader gives every group of such
+        // a container mask 0 / node 0 (`model_cubeize::read_model_meshes_segm`).
         let segm_row = rows
             .iter()
             .position(|r| &r.tag == b"SEGM" && r.u0 != 0xFFFF_FFFF);
         if let Some(sr) = segm_row {
             let mut segm = leaf(ucfx, data_off, &rows[sr]).to_vec();
             let mut touched = false;
-            for &(gi, _, _) in &targets {
-                let Some(&seg_id) = seg_of_group.get(&gi) else { continue };
+            for &(gi, seg_id) in &host_segs {
                 let o = seg_id * 4;
-                if o + 4 <= segm.len() {
-                    segm[o..o + 2].copy_from_slice(&0xFFFFu16.to_le_bytes()); // node = -1 (i16)
-                    segm[o + 2] = seg_id as u8; // SEGM[i].seg_id == i self-check invariant
-                    segm[o + 3] = 0x7F; // present at every LOD tier
-                    stats.unbound_segs.push(seg_id);
-                    touched = true;
+                if o + 4 > segm.len() {
+                    return Err(format!(
+                        "donor 0x{donor:08X}: host group {gi} names seg_id {seg_id}, SEGM holds {} records",
+                        segm.len() / 4
+                    ));
                 }
+                segm[o..o + 2].copy_from_slice(&0xFFFFu16.to_le_bytes()); // node = -1 (i16)
+                segm[o + 2] = seg_id as u8; // SEGM[i].seg_id == i self-check invariant
+                segm[o + 3] = 0x7F; // present at every LOD tier
+                stats.unbound_segs.push(seg_id);
+                touched = true;
             }
             if touched {
                 stats.unbound_seg = stats.unbound_segs.first().copied();
@@ -2856,11 +2872,10 @@ pub fn inject_static_into_donor_block(
     let targets: Vec<usize> = if neutralize_only {
         Vec::new()
     } else if !raw_targets.is_empty() {
-        raw_targets
-            .iter()
-            .copied()
-            .filter(|&g| g < groups.len())
-            .collect()
+        if let Some(&g) = raw_targets.iter().find(|&&g| g >= groups.len()) {
+            return Err(format!("raw host group {g} out of range (the donor has {} PRMG groups)", groups.len()));
+        }
+        raw_targets.to_vec()
     } else if all_groups {
         drawing.clone()
     } else {
@@ -2870,12 +2885,12 @@ pub fn inject_static_into_donor_block(
         let g = &groups[tgi];
         let stride = read_u32_le(leaf(ucfx, data_off, &rows[g.strm_info]), 4) as usize;
         if !(8..=256).contains(&stride) {
-            continue;
+            return Err(format!("host group {tgi}: vertex stride {stride} is outside 8..=256, so it cannot take the mesh"));
         }
         let decl_bytes = leaf(ucfx, data_off, &rows[g.strm_decl]).to_vec();
         let elems = parse_decl(&decl_bytes);
         if !elems.iter().any(|e| e.usage == 0) {
-            continue;
+            return Err(format!("host group {tgi}: its vertex declaration has no POSITION, so it cannot take the mesh"));
         }
         let vb = encode_strm_from_decl(mesh, &tans, &elems, stride);
         // STRM info: keep template stride, new vcount. decl kept verbatim.
@@ -2977,27 +2992,35 @@ pub fn inject_static_into_donor_block(
     //     bone-LOCAL and get flung by that node's transform).
     // `SEGM[i].seg_id == i` is the format's self-check invariant — preserve it.
     if !neutralize_only {
+        let donor = read_u32_le(container_block, 4);
         let seg_id = crate::model_cubeize::read_model_meshes(ucfx)
-            .ok()
-            .and_then(|ms| {
-                ms.iter()
-                    .find(|m| m.group_index == target_gi)
-                    .map(|m| m.seg_id)
-            });
+            .map_err(|e| format!("donor 0x{donor:08X}: the model reader rejects it: {e}"))?
+            .iter()
+            .find(|m| m.group_index == target_gi)
+            .map(|m| m.seg_id)
+            .ok_or_else(|| {
+                format!("donor 0x{donor:08X}: host group {target_gi} has no mesh in the model reader's output")
+            })?;
+        // Without a SEGM leaf there is no record to clear: the model reader gives every group of such
+        // a container mask 0 / node 0 (`model_cubeize::read_model_meshes_segm`).
         let segm_row = rows
             .iter()
             .position(|r| &r.tag == b"SEGM" && r.u0 != 0xFFFF_FFFF);
-        if let (Some(seg_id), Some(sr)) = (seg_id, segm_row) {
+        if let Some(sr) = segm_row {
             let mut segm = leaf(ucfx, data_off, &rows[sr]).to_vec();
             let o = seg_id * 4;
-            if o + 4 <= segm.len() {
-                segm[o..o + 2].copy_from_slice(&0xFFFFu16.to_le_bytes()); // node = -1 (i16)
-                segm[o + 2] = seg_id as u8; // seg_id self-reference invariant
-                segm[o + 3] = 0x7F; // present at every LOD tier
-                new_bodies.insert(sr, segm);
-                stats.unbound_seg = Some(seg_id);
-                stats.unbound_segs.push(seg_id);
+            if o + 4 > segm.len() {
+                return Err(format!(
+                    "donor 0x{donor:08X}: host group {target_gi} names seg_id {seg_id}, SEGM holds {} records",
+                    segm.len() / 4
+                ));
             }
+            segm[o..o + 2].copy_from_slice(&0xFFFFu16.to_le_bytes()); // node = -1 (i16)
+            segm[o + 2] = seg_id as u8; // seg_id self-reference invariant
+            segm[o + 3] = 0x7F; // present at every LOD tier
+            new_bodies.insert(sr, segm);
+            stats.unbound_seg = Some(seg_id);
+            stats.unbound_segs.push(seg_id);
         }
     }
 
@@ -3785,8 +3808,11 @@ pub fn inject_parts_into_template(
 
     // HIER world-rest matrices: needed to push a node-bound part into its node LOCAL space.
     let wrapped = wrap_block(ucfx, new_name_hash);
-    let skel = crate::skeleton::Skeleton::from_block(&wrapped).ok();
-    let meshes = crate::model_cubeize::read_model_meshes(ucfx).unwrap_or_default();
+    // A template without a HIER is only an error where a part or a retarget needs the rig.
+    let skel = crate::skeleton::Skeleton::from_block(&wrapped)
+        .map_err(|e| format!("template: its skeleton does not read: {e}"));
+    let meshes = crate::model_cubeize::read_model_meshes(ucfx)
+        .map_err(|e| format!("template: the model reader rejects it: {e}"))?;
     let mut new_bodies: std::collections::HashMap<usize, Vec<u8>> =
         std::collections::HashMap::new();
     let mut segm_body: Option<Vec<u8>> = None;
@@ -3853,7 +3879,8 @@ pub fn inject_parts_into_template(
     }
 
     if !node_ats.is_empty() || stats.rig_scaled {
-        if let Some(s) = skel.as_ref() {
+        {
+            let s = skel.as_ref().map_err(|e| e.clone())?;
             let n = s.bones.len();
             let parent: Vec<i32> = s.bones.iter().map(|b| b.parent).collect();
             let mut ats: Vec<(usize, [f32; 3])> = node_ats.to_vec();
@@ -3926,6 +3953,7 @@ pub fn inject_parts_into_template(
         // Use the RETARGETED world (see the node-retarget pass above), not the donor's original —
         // the geometry must be expressed relative to where the node now IS.
         let node_inv = if spec.node >= 0 {
+            skel.as_ref().map_err(|e| e.clone())?;
             let w = worlds
                 .get(spec.node as usize)
                 .ok_or_else(|| format!("node {} not in HIER", spec.node))?;
@@ -3945,7 +3973,7 @@ pub fn inject_parts_into_template(
                     pmx[k] = pmx[k].max(w[k]);
                 }
             }
-            if let Some(b) = skel.as_ref().and_then(|s| s.bones.get(spec.node as usize)) {
+            if let Some(b) = skel.as_ref().ok().and_then(|s| s.bones.get(spec.node as usize)) {
                 shift[0] = b.world[3][0] - (pmn[0] + pmx[0]) * 0.5;
                 shift[2] = b.world[3][2] - (pmn[2] + pmx[2]) * 0.5;
             }
