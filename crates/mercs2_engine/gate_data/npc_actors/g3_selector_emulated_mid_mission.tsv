@@ -1,0 +1,13 @@
+# Gate G3, the PC outfit selector FUN_004609A0 (SecuROM VM) run by the notes emulator (havok_contact/n10/gates/emu.py) on
+# 20261021_chris-jacobs-mid-mission.dmp memory and code: ecx = the OC kit mixer 0x1DD25480, edi = profile hash, one stack
+# argument out[32] (one byte per part); generator g3_selector_emu.py. Calls in a row share the emulated memory;
+# run b first writes 15 into slot 4's cursor (the capture holds 4 there).
+# mask = the returned part mask (eax; out[i] = bit i); cursor_after = mixer +0x2C[slot] after the call.
+run	call	profile	slot	cursor_before	mask	cursor_after
+a	0	0xFD7F47D9	4	4	0x00011142	5
+a	1	0xFD7F47D9	4	5	0x00011144	6
+a	2	0xFD7F47D9	4	6	0x00014442	7
+b	0	0xFD7F47D9	4	15	0x00014144	0
+b	1	0xFD7F47D9	4	0	0x00011842	1
+c	0	0x66CFF0F6	1	0	0x00012121	1
+d	0	0x12345678	0	0	0xFFFFFFFF	0
