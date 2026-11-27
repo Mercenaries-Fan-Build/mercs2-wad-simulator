@@ -2430,7 +2430,25 @@ impl StreamingWorld {
     /// event consumer (`FUN_004F8460`): deactivate entities whose viewer mask cleared, activate those
     /// whose mask was set (largest own `HibernationControl.Distance` first, deferred), pump the pending
     /// activations, and follow each ring-tier change with the entity's model residency.
+    ///
+    /// After [`step_requests`](Self::step_requests) the step runs what retail runs once a frame: the
+    /// region cache (`FUN_00502510`) and the grid (`FUN_004F8460`) and the trees (`FUN_004A4060`) are
+    /// each called once from the frame's world update `FUN_004C9740`; the TINY registry's per-frame
+    /// writer is the render pass `FUN_00466A00`, which `FUN_004C9740` does not call.
     pub fn step(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3], exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
+        self.step_requests(scene, world, exempt)?;
+        self.step_regions(viewer);
+        self.step_grid(Some((scene, world)), viewer)?;
+        self.step_tiny(scene, world)?;
+        self.step_trees(scene, viewer)
+    }
+
+    /// The part of a step that answers requests and does not advance the grid: the queued layer
+    /// requests, the moved entities, the destroyed visuals, the asset thread's finished jobs and the
+    /// visuals waiting on them. A caller that runs several script rounds inside one frame calls this
+    /// for each round and [`step`](Self::step) once: the activation queue's stall breaker counts grid
+    /// passes (`0x4F8CF8` / `0x4F8D2E`), which retail makes once a frame.
+    pub fn step_requests(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
         self.apply_layer_ops(exempt)?;
         self.apply_moved()?;
         self.sync_layer_scene(scene, world);
@@ -2438,10 +2456,7 @@ impl StreamingWorld {
         for k in std::mem::take(&mut self.pending_visuals) {
             self.sync_visual(k, scene, world)?;
         }
-        self.step_regions(viewer);
-        self.step_grid(Some((scene, world)), viewer)?;
-        self.step_tiny(scene, world)?;
-        self.step_trees(scene, viewer)
+        Ok(())
     }
 
     /// The scripts called `Graphics.InitTinyGeometry` (`mrxtaskmission.lua:14`): the next step runs the
