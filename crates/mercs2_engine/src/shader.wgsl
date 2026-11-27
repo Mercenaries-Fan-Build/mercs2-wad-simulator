@@ -172,6 +172,90 @@ fn vs_main(
     @location(5) joints: vec4<u32>,   // BLENDINDICES (global bone indices)
     @location(6) weights: vec4<f32>,  // BLENDWEIGHT (Unorm8x4 -> 0..1)
 ) -> VSOut {
+    return model_vertex(record, pos, color, uv, normal, tangent, joints, weights, 1.0);
+}
+
+// A TINY stand-in's `ObjectIDScaleArray` (`c0..c199` in retail): its registry record's slot states,
+// four to a register. A record holds at most 255 slots (its N is a u8), so 64 registers.
+struct TinySlots {
+    regs: array<vec4<f32>, 64>,
+};
+@group(2) @binding(1) var<uniform> tiny_slots: TinySlots;
+
+// `trunc` as `PgMeshTinyVP` builds it from `frc`: `floor(x) + (x < 0 && frac(x) > 0)`.
+fn tiny_trunc(x: f32) -> f32 {
+    let fr = x - floor(x);
+    let fl = x - fr;
+    return select(0.0, 1.0, x < -x) * select(0.0, 1.0, -fr < fr) + fl;
+}
+
+// What `PgMeshTinyVP` / `_Ruin` (shader3.bin records 391/392) read for a vertex whose `POSITION.w` is
+// `w`: register trunc(w/4), component trunc(frac(w/4)·4); component 0 reads .x, the others
+// lrp(|c−1|, lrp(|c−2|, .w, .z), .y) — component 3 reads 2·.w − .y. D3D9 lrp is t·(a − b) + b.
+// `crate::render_state::tiny_vertex_value` is the same arithmetic, gated against the captures.
+fn tiny_value(w: f32) -> f32 {
+    let i = tiny_trunc(0.25 * w);
+    let sign = select(-4.0, 4.0, 4.0 * w >= -4.0 * w);
+    let q = (1.0 / sign) * w;
+    let c = tiny_trunc(sign * (q - floor(q)));
+    let r = tiny_slots.regs[u32(round(i))];
+    if (c != 0.0) {
+        let inner = abs(c - 2.0) * (r.w - r.z) + r.z;
+        return abs(c - 1.0) * (inner - r.y) + r.y;
+    }
+    return r.x;
+}
+
+// 1 when the vertex is kept: its value less the shader's constant (1 intact, 3 ruin; `def c228`) is 0
+// (`sge -|v|, |v|`). A dropped vertex has its world position multiplied by 0.
+fn tiny_keep(w: f32, shown: f32) -> f32 {
+    let v = tiny_value(w) - shown;
+    return select(0.0, 1.0, -abs(v) >= abs(v));
+}
+
+// `PgMeshTinyVP`: the intact sub-object of a stand-in keeps the vertices of slots in state 1.
+@vertex
+fn vs_tiny(
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) normal: vec3<f32>,
+    @location(4) tangent: vec4<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(11) slot: f32,          // POSITION.w: the vertex's slot in the container's TINY list
+) -> VSOut {
+    return model_vertex(0u, pos, color, uv, normal, tangent, joints, weights, tiny_keep(slot, 1.0));
+}
+
+// `PgMeshTinyVP_Ruin`: the ruin sub-object keeps the vertices of slots in state 3.
+@vertex
+fn vs_tiny_ruin(
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) normal: vec3<f32>,
+    @location(4) tangent: vec4<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
+    @location(11) slot: f32,
+) -> VSOut {
+    return model_vertex(0u, pos, color, uv, normal, tangent, joints, weights, tiny_keep(slot, 3.0));
+}
+
+// A model vertex: skinned in model space, then its homogeneous position scaled by `keep` (1 for every
+// model; a TINY stand-in's 0 or 1, as `PgMeshTinyVP` scales the world vector).
+fn model_vertex(
+    record: u32,
+    pos: vec3<f32>,
+    color: vec4<f32>,
+    uv: vec2<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+    keep: f32,
+) -> VSOut {
     var out: VSOut;
 
     // Linear blend skinning in model space. cam.mvp already folds in the fit (centre/scale),
@@ -194,7 +278,8 @@ fn vs_main(
         tng += w * (m3 * tangent.xyz);
     }
 
-    out.clip_pos = cam.mvp * vec4<f32>(skinned.xyz, 1.0);
+    let local = keep * vec4<f32>(skinned.xyz, 1.0);
+    out.clip_pos = cam.mvp * local;
     out.view_depth = out.clip_pos.w;
     out.record = record;
     out.color = color;
@@ -206,7 +291,7 @@ fn vs_main(
     out.n = mw * nrm;
     out.t = mw * tng;
     out.b = cross(out.n, out.t) * tangent.w; // bitangent, handedness from tangent.w
-    out.wpos = (cam.model * vec4<f32>(skinned.xyz, 1.0)).xyz;
+    out.wpos = (cam.model * local).xyz;
     let h = vertex_haze(out.wpos);
     out.lex = h.lex;
     out.lin = h.lin;
