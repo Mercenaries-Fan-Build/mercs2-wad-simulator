@@ -29,7 +29,7 @@ A library crate with three parts:
   `REQUIRED` cfunc list (with per-name corpus call counts), and an `install()` that wires this build's
   bodies. `install_all` returns per-namespace `NsCoverage`, from which `coverage_json` writes the
   machine-readable `binding_coverage.json`. Current baseline (asserted by the `coverage_report` test):
-  **1094 required / 1060 real / 34 stub / 0 missing**, i.e. 34 "stubs remaining".
+  **1094 required / 1063 real / 31 stub / 0 missing**, i.e. 31 "stubs remaining".
 * **The engine's own Lua.** Each row of retail's namespace registry can carry a Lua chunk the engine
   runs after registering the row's table; `BOOTSTRAP_GLUE` (`src/lib.rs`) holds them as the image
   does. They define the names the shipped scripts use bare: `StringToGuid`, `GetGuidByName`, the
