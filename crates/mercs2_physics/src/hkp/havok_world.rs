@@ -1,0 +1,1649 @@
+//! `hkpWorld` with its multithreaded simulation (vtable `0xB59E04`) as pc-v10 runs it on one thread:
+//! the entities and their islands, the broadphase, the world lock with its pending operations, the
+//! adds and the removal, the island merge, activation and deactivation, and the step over every
+//! active island.
+//!
+//! Sources, each function read again at the addresses its doc gives: the notes repo's
+//! [`islands_and_dynamic_pairs.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/islands_and_dynamic_pairs.md)
+//! (the island, the adds, `FUN_008EB300`, the merge, the step order, activation),
+//! [`islands_followup.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/islands_followup.md)
+//! with its sub-pages `n9/exec/pending_operations.md`, `n9/time/wake_sleep_callees.md`,
+//! `n9/remove/entity_removal.md` and `n9/jobs/narrowphase_jobs.md` (the queue and its executor, the
+//! callees of wake and sleep, the removal, the narrowphase job), and
+//! [`pair_order_and_broadphase.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/pair_order_and_broadphase.md)
+//! §2 (the add paths and the pair listener).
+//!
+//! **The world's settings** are the two captures' (`n7/caps/census.md` §3, §4), identical in both:
+//! `+0xA0` processActionsInSingleThread 1 (the actions run in stepBegin, `0x8F74FB`), `+0xA4`
+//! minDesiredIslandSize 1, `+0xB8` wantSimulationIslands 1, `+0xC5` wantDeactivation 1. The branches
+//! of the other values are not ported; the functions here name the one they take.
+//!
+//! **One step** ([`HavokWorld::step`]) in the exe's order for the one thread that runs every job
+//! (thread type 2; `islands_followup.md` §7.3): stepBegin `FUN_008F72C0` (the lock, the times, the
+//! world-time reset over the active islands, the dirty-island cleanup `0x6B1C80`, then the actions of
+//! every active island, `FUN_008F2650`); the integrate job `FUN_009001B0` of every active island in
+//! ascending index (solve or integrate, `FUN_008EF520`, the split); then per island in descending
+//! index the broadphase job `FUN_008FE2E0` followed by its narrowphase job `FUN_008FDA80`, each
+//! island a split made right after its parent; the finish `FUN_008F7B60`.
+//!
+//! **Listeners.** The entity listeners the game hangs on every body (`[entity + 0xCC]`) are the
+//! caller's [`EntityListener`], handed to every call that can reach one. The world's own listener
+//! arrays (`+0xFC`, `+0x12C`, `+0xF0`, `+0x114`) are empty in both captures and are not kept.
+//!
+//! **The flush block** `world + 0x8C` is set only by operations that are not ported (the collision
+//! filter update `0x8DBC40`, the constraint add `FUN_008DBFC0`, the motion-type change `0x6B15E0`),
+//! so every unlock here flushes.
+
+use super::aabb::Aabb32;
+use super::activation::{collapse_motion_state, final_energy_test, set_time_words};
+use super::broadphase::{finish_deferred, remove_duplicates, Broadphase, FloatAabb};
+use super::contact::ContactPoint;
+use super::entities::{Entities, OwnerCall};
+use super::entity::{stamp_world_select_flags, RigidBody};
+use super::input::{CollisionInput, QualityInputs};
+use super::integrate::integrate_single_object;
+use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
+use super::motion::Motion;
+use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
+use super::shape::{motion_transform, RootShape, Vec4};
+use super::slab::Slab;
+use super::sort::hoare_quicksort;
+use super::world::{Step, World};
+use super::x87::{ld, st};
+
+/// `world + 0xE0` as the world constructor leaves it (`or edi, -1` at `0x8D8DBC`, stored at
+/// `0x8D8DBF`); each add increments it first, so the first body added has uid 0.
+pub const UID_BEFORE_THE_FIRST_ADD: u32 = 0xFFFF_FFFF;
+/// `f64 [0xBEA940]` = 0.5: the batch add's half tolerance, f32(tolerance·0.5) (`0x8DA61D`–`0x8DA630`).
+const HALF: f64 = 0.5;
+/// The integrate job keeps the header's deactivation flag only when the integrators answer more than
+/// this (`0x900425`–`0x90042A`: `[hdr + 8]` = 0 unless r > 5, signed).
+const DEACTIVATION_FRAMES: i32 = 5;
+/// `f32 [0xBEAB40]`: the energy maxima `FUN_008DD660` writes (`0x8DD6E8`).
+const ENERGY_MAXIMUM_BITS: u32 = 0x7F7F_FFEE;
+/// The activation argument that puts a body's new island in the active array (`0x247EFBA`: the
+/// compare with 1).
+pub const ACTIVATE: u32 = 1;
+/// The activation argument every game add passes (`islands_followup.md` §5.1).
+pub const DO_NOT_ACTIVATE: u32 = 0;
+
+/// The dirty-island comparator `0x6B1C40(out, a, b)` on two slots of the dirty list, each the uid of
+/// its island's first entity or `None` for a null slot: b null answers false, a null answers true,
+/// else uid(a) < uid(b), unsigned.
+pub(crate) fn dirty_less(a: Option<u32>, b: Option<u32>) -> bool {
+    match (a, b) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x < y,
+    }
+}
+
+/// Where `FUN_008E1030` inserts a master record of key `key` (priority, uid of A, uid of B) in a
+/// list of `keys`: before the first record whose key is greater, so after its equals
+/// (`0x8E117D`–`0x8E120E`).
+pub(crate) fn master_position<K: PartialOrd>(keys: impl Iterator<Item = K>, key: &K) -> usize {
+    let mut n = 0;
+    for k in keys {
+        if k > *key {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// The listeners on an entity (`[entity + 0xCC]`: the game's link, in both of its arrays).
+pub trait EntityListener {
+    /// The entity-added callback (`FUN_008F4930`, from the end of both adds, the world locked).
+    fn entity_added(&mut self, world: &mut HavokWorld, entity: usize);
+    /// The entity-removed callback (`FUN_008F49E0` `0x8F49EF`, the world locked).
+    fn entity_removed(&mut self, world: &mut HavokWorld, entity: usize);
+    /// The island-activated callback for one of its entities (`FUN_008EA8E0`, the world locked).
+    fn entity_activated(&mut self, world: &mut HavokWorld, entity: usize);
+    /// The island-deactivated callback for one of its entities (`FUN_008EAA90`, after the island's
+    /// bodies were frozen and stopped, the world locked).
+    fn entity_deactivated(&mut self, world: &mut HavokWorld, entity: usize);
+}
+
+/// An entity listener array with no entry.
+pub struct NoListener;
+
+impl EntityListener for NoListener {
+    fn entity_added(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+    fn entity_removed(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+    fn entity_activated(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+    fn entity_deactivated(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+}
+
+/// An action as the world holds it: its entities (the action's `vtbl[+0x10]`), its world (`+0x08`)
+/// and its island (`+0x0C`). What the action does is its owner's ([`HavokWorld::step`]'s caller
+/// applies it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub entities: Vec<usize>,
+    pub(crate) in_world: bool,
+    pub(crate) island: Option<usize>,
+    pub(crate) references: u16,
+}
+
+impl Action {
+    /// `+0x0C`: the island the action is in.
+    pub fn island(&self) -> Option<usize> {
+        self.island
+    }
+
+    /// `+0x08`: whether the action is in the world.
+    pub fn in_world(&self) -> bool {
+        self.in_world
+    }
+}
+
+/// A pending operation (`world + 0x7C`'s 0x14-byte record), by its type byte.
+#[derive(Clone, Debug, PartialEq)]
+enum Operation {
+    /// 1: `FUN_008D65A0`'s locked branch (`0x8D65A6`).
+    AddEntity { entity: usize, activation: u32 },
+    /// 2: `FUN_008D75D0`'s (`0x8D75D6`).
+    RemoveEntity { entity: usize },
+    /// 6: `FUN_008DA450`'s (`0x8DA46C`), with its copy of the entity array.
+    AddEntityBatch { entities: Vec<usize>, activation: u32 },
+    /// 0x0A: `FUN_008DAE30`'s (`0x8DAE39`).
+    AddAction { action: usize },
+    /// 0x0C: `FUN_006B1200`'s (`0x32B0026`).
+    MergeIslands { a: usize, b: usize },
+    /// 0x20: the wrapper `0x8DDAC0`'s.
+    ActivateEntity { entity: usize },
+    /// 0x21: the wrapper `0x8DD720`'s.
+    DeactivateEntity { entity: usize },
+}
+
+/// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
+/// broadphase job reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskHeader {
+    /// The job's island.
+    pub island: usize,
+    /// `+0x08`: 1 from the job's start, 0 once the integrators answer 5 or less.
+    pub may_deactivate: bool,
+    /// `+0x5C`: the islands the job's split made.
+    pub new_islands: Vec<usize>,
+}
+
+/// The Havok world.
+pub struct HavokWorld {
+    /// The clock, gravity and solver info.
+    pub world: World,
+    /// The rigid bodies and contact managers.
+    pub entities: Entities,
+    /// The collidables, the collision input (`+0x6C`) and the filter (`+0x70`).
+    pub narrowphase: Narrowphase,
+    pub(crate) islands: Slab<Island>,
+    /// `+0x20` the fixed island.
+    pub(crate) fixed_island: usize,
+    /// `+0x28` the active islands, `+0x34` the inactive ones, `+0x40` the dirty ones (a slot is nulled
+    /// when its island is merged away or deleted).
+    pub(crate) active: Vec<usize>,
+    pub(crate) inactive: Vec<usize>,
+    pub(crate) dirty: Vec<Option<usize>>,
+    /// `+0x54`.
+    broadphase: Broadphase<usize>,
+    /// `+0xE0` lastEntityUid.
+    last_entity_uid: u32,
+    /// `+0x84` criticalOperationsLockCount.
+    lock_count: i32,
+    /// `+0x80` pendingOperationsCount.
+    pending_count: i32,
+    /// `+0x7C`: the queue's operations, its deferred merges and its defer flag (`Q + 0x1C`).
+    operations: Vec<Operation>,
+    deferred_merges: Vec<(usize, usize)>,
+    defer_merges: bool,
+    /// Simulation `+0x68`: set from stepBegin to the finish.
+    stepping: bool,
+    /// Simulation `+0x6C` and `+0xA8`: the pairs of two non-fixed bodies in different islands that
+    /// the broadphase reported during the step.
+    deferred_adds: Vec<(usize, usize)>,
+    deferred_removes: Vec<(usize, usize)>,
+    /// Simulation `+0xF4`: the active array's size at stepBegin.
+    active_at_step_begin: usize,
+    pub(crate) actions: Slab<Action>,
+}
+
+impl Default for HavokWorld {
+    /// The opening level's world ([`World::default`]) with an empty broadphase over the captured world
+    /// AABB ([`Broadphase::opening_level`]), its collision input, quality inputs and filter
+    /// ([`CollisionInput::opening_level`], [`QualityInputs::opening_level`],
+    /// [`OPENING_LEVEL_LAYER_TABLE`]).
+    fn default() -> HavokWorld {
+        HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, Broadphase::opening_level())
+    }
+}
+
+impl HavokWorld {
+    /// A world with no entity: the fixed island (`world + 0x20`, its `+0x20` 0xFFFF), no other
+    /// island, an unlocked world with an empty queue.
+    pub fn new(world: World, input: CollisionInput, quality_inputs: QualityInputs, filter: GroupFilter, broadphase: Broadphase<usize>) -> HavokWorld {
+        let mut islands = Slab::default();
+        let fixed_island = islands.insert(Island::new());
+        HavokWorld {
+            world,
+            entities: Entities::default(),
+            narrowphase: Narrowphase::new(input, quality_inputs, filter),
+            islands,
+            fixed_island,
+            active: Vec::new(),
+            inactive: Vec::new(),
+            dirty: Vec::new(),
+            broadphase,
+            last_entity_uid: UID_BEFORE_THE_FIRST_ADD,
+            lock_count: 0,
+            pending_count: 0,
+            operations: Vec::new(),
+            deferred_merges: Vec::new(),
+            defer_merges: false,
+            stepping: false,
+            deferred_adds: Vec::new(),
+            deferred_removes: Vec::new(),
+            active_at_step_begin: 0,
+            actions: Slab::default(),
+        }
+    }
+
+    /// The island of handle `island`.
+    pub fn island(&self, island: usize) -> &Island {
+        &self.islands[island]
+    }
+
+    /// `+0x28`: the active islands' handles, in array order.
+    pub fn active_islands(&self) -> &[usize] {
+        &self.active
+    }
+
+    /// `+0x34`: the inactive islands' handles, in array order.
+    pub fn inactive_islands(&self) -> &[usize] {
+        &self.inactive
+    }
+
+    /// `+0x40`: the dirty islands' handles, in array order; `None` is a nulled slot.
+    pub fn dirty_islands(&self) -> &[Option<usize>] {
+        &self.dirty
+    }
+
+    /// `+0x20`: the fixed island's handle.
+    pub fn fixed_island(&self) -> usize {
+        self.fixed_island
+    }
+
+    /// `+0x54`.
+    pub fn broadphase(&self) -> &Broadphase<usize> {
+        &self.broadphase
+    }
+
+    /// `+0x84` ≠ 0.
+    pub fn is_locked(&self) -> bool {
+        self.lock_count != 0
+    }
+
+    /// `+0x80`.
+    pub fn pending_operations(&self) -> i32 {
+        self.pending_count
+    }
+
+    /// The motion of entity `e`.
+    pub fn motion(&self, e: usize) -> &Motion {
+        &self.entities.bodies[e].motion
+    }
+
+    /// The motion of entity `e`, to write.
+    pub fn motion_mut(&mut self, e: usize) -> &mut Motion {
+        &mut self.entities.bodies[e].motion
+    }
+
+    /// The action of handle `action`.
+    pub fn action(&self, action: usize) -> &Action {
+        &self.actions[action]
+    }
+
+    /// The track that holds the agent entry of entities (`a`, `b`): `FUN_008EB3E0`'s choice
+    /// (`0x8EB405`–`0x8EB433`).
+    pub fn track_of(&self, a: usize, b: usize) -> &[AgentEntry] {
+        let id = self.narrowphase.find_entry(a, b).unwrap_or_else(|| panic!("no agent entry for entities ({a}, {b})"));
+        &self.islands[self.entry_island(id, a, b)].track
+    }
+
+    // ---- entities ------------------------------------------------------------------------------
+
+    /// A rigid body outside the world (the entity constructor's result: no island, an invalid
+    /// bounding-volume record, the maker's one reference): `body` with the collidable of `shape`,
+    /// `collision_filter_info` and `quality_type`. Its handle.
+    pub fn create_entity(&mut self, body: RigidBody, shape: RootShape, collision_filter_info: u32, quality_type: u16) -> usize {
+        let e = self.entities.add_body(body);
+        self.narrowphase.add_body(CollisionBody::new(e, shape, collision_filter_info, quality_type));
+        e
+    }
+
+    /// addReference (`FUN_008DC740`): the entity's count rises.
+    pub fn add_reference(&mut self, e: usize) {
+        self.entities.bodies[e].references += 1;
+    }
+
+    /// removeReference (`0x8DC750`, `0x8F84B0`): the count drops, and at 0 the entity is deleted.
+    pub fn release_entity(&mut self, e: usize) {
+        let body = &mut self.entities.bodies[e];
+        body.references -= 1;
+        if body.references == 0 {
+            if body.in_world {
+                panic!("entity {e} lost its last reference while it is in the world");
+            }
+            self.entities.bodies.remove(e);
+            self.narrowphase.remove_body(e);
+        }
+    }
+
+    fn fixed(&self, e: usize) -> bool {
+        self.entities.bodies[e].is_fixed()
+    }
+
+    fn island_of(&self, e: usize) -> usize {
+        self.entities.bodies[e].island.unwrap_or_else(|| panic!("entity {e} is in no island"))
+    }
+
+    // ---- the lock and the pending operations ---------------------------------------------------
+
+    /// The unlock every world operation ends with (45 sites of one form, `pending_operations.md`
+    /// §3.2): `[world + 0x84] −= 1`; at 0 with operations pending, `FUN_008D6370`:
+    /// `[world + 0x80]` = 0 (`0x4FF5FE`), then the executor.
+    fn unlock(&mut self, l: &mut dyn EntityListener) {
+        self.lock_count -= 1;
+        if self.lock_count == 0 && self.pending_count != 0 {
+            self.pending_count = 0;
+            self.execute(l);
+        }
+    }
+
+    /// `0x8F8530(Q; rec)`: the record appended, `[world + 0x80] += 1`, a reference taken on each
+    /// object it names; a merge queued while the defer flag is set goes to the deferred list
+    /// (`0x8F86AB`–`0x8F86FA`; its count stays).
+    fn queue(&mut self, op: Operation) {
+        self.pending_count += 1;
+        match &op {
+            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } => self.entities.bodies[*entity].references += 1,
+            Operation::AddEntityBatch { entities, .. } => {
+                for &e in entities {
+                    self.entities.bodies[e].references += 1;
+                }
+            }
+            Operation::AddAction { action } => self.actions[*action].references += 1,
+            Operation::MergeIslands { a, b } => {
+                self.entities.bodies[*a].references += 1;
+                self.entities.bodies[*b].references += 1;
+                if self.defer_merges {
+                    self.deferred_merges.push((*a, *b));
+                    return;
+                }
+            }
+        }
+        self.operations.push(op);
+    }
+
+    /// The comparator `0x8F84D0` of the deferred merges: (index of A's island, index of B's island)
+    /// lexicographic, each the u16 `+0x20` of the island the entity is in when the flush runs. An
+    /// entity that left its island is a hard error: the exe reads `+0x20` of a null island.
+    fn merge_key(&self, m: (usize, usize)) -> (u16, u16) {
+        let idx = |e: usize| {
+            let i = self.entities.bodies[e].island.unwrap_or_else(|| panic!("0x8F84D0: entity {e} of a deferred island merge is in no island"));
+            self.islands[i].storage_index
+        };
+        (idx(m.0), idx(m.1))
+    }
+
+    /// The executor `FUN_008F8AF0(Q)`: the deferred merges first, sorted by the quicksort `0x93FBF0`
+    /// with `0x8F84D0` when there are several (`0x8F8AFD`–`0x8F8B36`); then the queue, taken whole,
+    /// in order; after every record whatever was queued meanwhile runs before the next
+    /// (`0x8F93BE`). It does not lock the world: each case is the world's own call.
+    fn execute(&mut self, l: &mut dyn EntityListener) {
+        let mut deferred = std::mem::take(&mut self.deferred_merges);
+        if deferred.len() > 1 {
+            let keys: Vec<((usize, usize), (u16, u16))> = deferred.iter().map(|&m| (m, self.merge_key(m))).collect();
+            let mut keyed = keys;
+            let hi = keyed.len() as i32 - 1;
+            hoare_quicksort(&mut keyed, &|x: &((usize, usize), (u16, u16)), y: &((usize, usize), (u16, u16))| x.1 < y.1, 0, hi);
+            deferred = keyed.into_iter().map(|(m, _)| m).collect();
+        }
+        let mut local: Vec<Operation> = deferred.into_iter().map(|(a, b)| Operation::MergeIslands { a, b }).collect();
+        local.append(&mut self.operations);
+        for op in local {
+            match op {
+                // Case 1 (`0x8F8B92`).
+                Operation::AddEntity { entity, activation } => {
+                    if !self.entities.bodies[entity].in_world {
+                        self.add_entity(entity, activation, l);
+                    }
+                    self.release_entity(entity);
+                }
+                // Case 2 (`0x8F8BB7`).
+                Operation::RemoveEntity { entity } => {
+                    if self.entities.bodies[entity].in_world {
+                        self.remove_entity(entity, l);
+                    }
+                    self.release_entity(entity);
+                }
+                // Case 6 (`0x8F8C49`). The exe tests no entity; one that is in the world by then
+                // would be added a second time, which is refused here.
+                Operation::AddEntityBatch { entities, activation } => {
+                    if let Some(&e) = entities.iter().find(|&&e| self.entities.bodies[e].in_world) {
+                        panic!("FUN_008F8AF0 0x8F8C49: the queued batch add holds entity {e}, which is in the world by the time the queue runs; the exe adds it a second time");
+                    }
+                    self.add_entities(&entities, activation, l);
+                    for e in entities {
+                        self.release_entity(e);
+                    }
+                }
+                // Case 0x0A (`0x8F8DBE`): only an action outside the world whose entities are all in it.
+                Operation::AddAction { action } => {
+                    if !self.actions[action].in_world && self.actions[action].entities.iter().all(|&e| self.entities.bodies[e].in_world) {
+                        self.add_action(action, l);
+                    }
+                    self.release_action(action);
+                }
+                // Case 0x0C (`0x8F8E75`).
+                Operation::MergeIslands { a, b } => {
+                    let (ba, bb) = (&self.entities.bodies[a], &self.entities.bodies[b]);
+                    if ba.in_world && bb.in_world && !ba.is_fixed() && !bb.is_fixed() && ba.island != bb.island {
+                        self.merge_request(a, b, l);
+                    }
+                    self.release_entity(a);
+                    self.release_entity(b);
+                }
+                // Case 0x20 (`0x8F92E4`): no world test.
+                Operation::ActivateEntity { entity } => {
+                    self.activate(entity);
+                    self.release_entity(entity);
+                }
+                // Case 0x21 (`0x8F92FB`).
+                Operation::DeactivateEntity { entity } => {
+                    if self.entities.bodies[entity].in_world {
+                        self.deactivate_entity(entity);
+                    }
+                    self.release_entity(entity);
+                }
+            }
+            if !self.operations.is_empty() {
+                self.execute(l);
+            }
+        }
+    }
+
+    // ---- adds ----------------------------------------------------------------------------------
+
+    /// The add-to-island `0x6AF9A0(world, entity, activation)` (moved code `0x247EF60`–`0x247F163`):
+    /// the entity's world set; a fixed body (motion type 7) joins the fixed island; any other gets a
+    /// new island, in the active array when `activation` is 1 and else in the inactive one, its
+    /// place bits and mark both that choice (`0x247F09A`–`0x247F0B3`), its `+0x20` the array's size
+    /// and its `+0x24` the low byte of the entity's uid (`0x247F153`).
+    ///
+    /// The search of the last ten active islands for a sparse one to join (`0x247EFD4`–`0x247F03D`)
+    /// tests max(constraints + 3, entities + 1) < `world + 0xA4`, which is 1: it never holds.
+    pub fn add_entity_to_island(&mut self, e: usize, activation: u32) {
+        self.entities.bodies[e].in_world = true;
+        if self.fixed(e) {
+            let f = self.fixed_island;
+            self.islands[f].add_entity(f, &mut self.entities, e);
+            return;
+        }
+        let want = u8::from(activation == ACTIVATE);
+        let mut isl = Island::new();
+        isl.flags26 = (isl.flags26 & 0xF0) | (want << 2) | want;
+        let arr = if want != 0 { &mut self.active } else { &mut self.inactive };
+        isl.storage_index = u16::try_from(arr.len()).unwrap_or_else(|_| panic!("0x247F0B6: {} islands do not fit the u16 island +0x20", arr.len()));
+        let h = self.islands.insert(isl);
+        arr.push(h);
+        self.islands[h].add_entity(h, &mut self.entities, e);
+        self.islands[h].split_counter = self.entities.bodies[e].uid as u8;
+    }
+
+    /// The single add `FUN_008D65A0(world, entity, activation)`. With the world locked it is queued
+    /// (operation 1) and answers false. Else: `FUN_008DD7D0` (the child-AABB array and the invalid
+    /// record), the motion state's time words to +0.0 (`FUN_00896A20`), both inactive counts to 0,
+    /// uid = ++`world + 0xE0`, the world's reference, the island ([`Self::add_entity_to_island`]), the
+    /// select-flag stamp `FUN_006AF2D0`; then with the world locked `FUN_006AF720` (`FUN_008EF520`
+    /// with the world's collision input, the broadphase's single add of the unexpanded record,
+    /// addPairs) and the entity-added listeners; the unlock, where the merges the pairs asked for
+    /// run.
+    pub fn add_entity(&mut self, e: usize, activation: u32, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::AddEntity { entity: e, activation });
+            return false;
+        }
+        if self.entities.bodies[e].in_world {
+            panic!("FUN_008D65A0: entity {e} is already in the world");
+        }
+        self.reset_bounding_volume(e);
+        let body = &mut self.entities.bodies[e];
+        set_time_words(&mut body.motion, 0.0, 0.0);
+        body.motion.deactivation_num_inactive_frames = [0, 0];
+        self.last_entity_uid = self.last_entity_uid.wrapping_add(1);
+        body.uid = self.last_entity_uid;
+        body.references += 1;
+        self.add_entity_to_island(e, activation);
+        stamp_world_select_flags(&mut self.entities.bodies[e].motion, &self.world.solver_info);
+        self.lock_count += 1;
+        let motion = self.entities.bodies[e].motion.clone();
+        self.narrowphase.update_aabb(e, &motion);
+        let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+        let pairs = self.broadphase.add(e, &record.unexpanded());
+        self.add_pairs(&pairs, l);
+        l.entity_added(self, e);
+        self.unlock(l);
+        true
+    }
+
+    /// The batch add `FUN_008DA450(world; entities, n, activation)`. With the world locked it is
+    /// queued (operation 6) and answers false. Else, under the lock: one new island for every
+    /// non-fixed body of the batch, flagged for a split check, in the active array when `activation`
+    /// is 1 and else in the inactive one with place bits and mark 0 (`0x8DA570`–`0x8DA5E0`); per
+    /// entity in order its uid, the world's reference, the time words, the inactive counts, its
+    /// world, the select-flag stamp, its island (the fixed island for motion type 7), its shape's
+    /// getAabb at the motion state's transform with f32(tolerance·0.5) for the broadphase,
+    /// `FUN_008DD7D0`, and the invalid bounding-volume record (`0x8DA78C`, `0x8DA793`); the island's
+    /// `+0x24` the low byte of its first entity's uid and its push (an island that got no entity is
+    /// deleted); the broadphase's batch add and addPairs; the entity-added listeners of every entity
+    /// in order; the unlock.
+    pub fn add_entities(&mut self, entities: &[usize], activation: u32, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::AddEntityBatch { entities: entities.to_vec(), activation });
+            return false;
+        }
+        if let Some(&e) = entities.iter().find(|&&e| self.entities.bodies[e].in_world) {
+            panic!("FUN_008DA450: entity {e} is already in the world");
+        }
+        self.lock_count += 1;
+        let active = activation == ACTIVATE;
+        let mut isl = Island::new();
+        isl.request_split();
+        if active {
+            isl.flags26 = (isl.flags26 & !0xA) | 5;
+            isl.storage_index = self.active.len() as u16;
+        } else {
+            isl.flags26 &= 0xF0;
+            isl.storage_index = self.inactive.len() as u16;
+        }
+        let g = self.islands.insert(isl);
+        let half_tol = st(ld(self.narrowphase.input.tolerance) * HALF);
+        let mut objects = Vec::with_capacity(entities.len());
+        let mut any = false;
+        for &e in entities {
+            self.last_entity_uid = self.last_entity_uid.wrapping_add(1);
+            let body = &mut self.entities.bodies[e];
+            body.uid = self.last_entity_uid;
+            body.references += 1;
+            set_time_words(&mut body.motion, 0.0, 0.0);
+            body.motion.deactivation_num_inactive_frames = [0, 0];
+            body.in_world = true;
+            stamp_world_select_flags(&mut body.motion, &self.world.solver_info);
+            if self.fixed(e) {
+                let f = self.fixed_island;
+                self.islands[f].add_entity(f, &mut self.entities, e);
+            } else {
+                self.islands[g].add_entity(g, &mut self.entities, e);
+                any = true;
+            }
+            let aabb = self.narrowphase.body(e).shape.get_aabb(&motion_transform(&self.entities.bodies[e].motion), half_tol);
+            objects.push((e, FloatAabb { min: aabb.min, max: aabb.max }));
+            self.reset_bounding_volume(e);
+        }
+        if any {
+            let first = self.islands[g].entities[0];
+            self.islands[g].split_counter = self.entities.bodies[first].uid as u8;
+            (if active { &mut self.active } else { &mut self.inactive }).push(g);
+        } else {
+            self.islands.remove(g);
+        }
+        let pairs = self.broadphase.add_batch(&objects);
+        self.add_pairs(&pairs, l);
+        for &e in entities {
+            l.entity_added(self, e);
+        }
+        self.unlock(l);
+        true
+    }
+
+    /// `FUN_008DD7D0(entity; world, shape)` and the batch add's stores `0x8DA78C` / `0x8DA793`: the
+    /// child-shape AABB array re-allocated (its records are `FUN_008EF520`'s to write) and the
+    /// invalid bounding-volume record `[+0x30]` = 1, `[+0x40]` = 0.
+    fn reset_bounding_volume(&mut self, e: usize) {
+        let c = self.narrowphase.body_mut(e);
+        c.child_aabbs = None;
+        if let Some(record) = &mut c.entity_aabb {
+            record.invalidate();
+        }
+    }
+
+    // ---- pairs ---------------------------------------------------------------------------------
+
+    /// addPairs `FUN_008CD7A0` in array order: the filter's collidable test (`filter->vtbl[+4]`,
+    /// `0x6AF0B0`: `FUN_006AF040` with ECX = collB's filter info and the pushed one collA's), then the
+    /// entity listener ([`Self::pair_added`]).
+    fn add_pairs(&mut self, pairs: &[(usize, usize)], l: &mut dyn EntityListener) {
+        for &(a, b) in pairs {
+            let (ia, ib) = (self.narrowphase.body(a).collision_filter_info, self.narrowphase.body(b).collision_filter_info);
+            if self.narrowphase.filter.is_collision_enabled(ib, ia) {
+                self.pair_added(a, b, l);
+            }
+        }
+    }
+
+    /// removePairs `FUN_008CD810` in array order, with no filter (`0x8CD822`..`0x8CD83B`).
+    fn remove_pairs(&mut self, pairs: &[(usize, usize)], l: &mut dyn EntityListener) {
+        for &(a, b) in pairs {
+            self.pair_removed(a, b, l);
+        }
+    }
+
+    /// The entity listener's new overlap `FUN_008F70A0` of entities (`a`, `b`): during a step
+    /// (simulation `+0x68`) a pair of two bodies of motion type other than 7 in different islands is
+    /// deferred to the finish (`0x8F70C9`–`0x8F711D`); otherwise the pair's collision quality
+    /// (`0x8F712D`–`0x8F7143`), and unless it is 0 the agent ([`Self::create_agent`]).
+    pub fn pair_added(&mut self, a: usize, b: usize, l: &mut dyn EntityListener) {
+        if self.stepping && !self.fixed(a) && !self.fixed(b) && self.entities.bodies[a].island != self.entities.bodies[b].island {
+            self.deferred_adds.push((a, b));
+            return;
+        }
+        if self.narrowphase.pair_quality(a, b) != 0 {
+            self.create_agent(a, b, l);
+        }
+    }
+
+    /// The entity listener's ended overlap `FUN_008F7170`: the same deferral (`0x8F7198`–`0x8F71F2`),
+    /// else the pair's entry found by `FUN_00908DA0` is destroyed ([`Self::destroy_agent`]); no entry
+    /// does nothing (`0x8F7206`).
+    pub fn pair_removed(&mut self, a: usize, b: usize, l: &mut dyn EntityListener) {
+        if self.stepping && !self.fixed(a) && !self.fixed(b) && self.entities.bodies[a].island != self.entities.bodies[b].island {
+            self.deferred_removes.push((a, b));
+            return;
+        }
+        if let Some(id) = self.narrowphase.find_entry(a, b) {
+            self.destroy_agent(id, a, b, l);
+        }
+    }
+
+    /// `FUN_008EB300(collA, collB, input)`: two bodies of motion type other than 7 in different
+    /// islands are merged first, or the merge is queued (`FUN_006B1200` at `0x8EB33F`); the entry goes
+    /// on the track of A's island, or of B's when A's is the fixed island and B's is not
+    /// (`0x8EB347`–`0x8EB368`, the islands read again after the call); then the dispatch, the manager
+    /// and the entry ([`Narrowphase::create_entry`]). Answers the island and the entry's place on its
+    /// track.
+    fn create_agent(&mut self, a: usize, b: usize, l: &mut dyn EntityListener) -> (usize, usize) {
+        if !self.fixed(a) && !self.fixed(b) && self.entities.bodies[a].island != self.entities.bodies[b].island {
+            self.merge_request(a, b, l);
+        }
+        let (ia, ib) = (self.island_of(a), self.island_of(b));
+        let t = if self.islands[ia].storage_index == NO_INDEX && self.islands[ib].storage_index != NO_INDEX { ib } else { ia };
+        let place = self.narrowphase.create_entry(&mut self.entities, &mut self.islands[t].track, a, b);
+        (t, place)
+    }
+
+    /// The island whose track holds entry `id` of entities (`a`, `b`), as `FUN_008EB3E0` picks it:
+    /// their island when they share one; the other's when one has motion type 7; else the one of the
+    /// two whose track holds the entry (`0x8EB140`).
+    fn entry_island(&self, id: u64, a: usize, b: usize) -> usize {
+        let (ia, ib) = (self.island_of(a), self.island_of(b));
+        if ia == ib {
+            ia
+        } else if self.fixed(a) {
+            ib
+        } else if self.fixed(b) {
+            ia
+        } else if self.islands[ia].track.iter().any(|e| e.id == id) {
+            ia
+        } else {
+            ib
+        }
+    }
+
+    /// `FUN_008EB3E0(entry)` for the entry `id` of entities (`a`, `b`): the split request on the
+    /// island when both are in one (`0x8EB405`), on both islands when both bodies are non-fixed and
+    /// in two (`0x8EB433`), on none when one body has motion type 7; `FUN_00909A20`
+    /// ([`Narrowphase::destroy_entry`]), whose removed points' owner is the island (each call at
+    /// once); then the manager's deletion (`vtbl[+0x24]` → `0x8D46E0`): a manager that still holds
+    /// points takes its constraint out through `0x6B0270` (the split request on the constraint's
+    /// island, then `FUN_008E0BF0`). `FUN_008EB480`, the finish's form, first drops the manager's ToI
+    /// events (`0x92B480`), of which the port has none.
+    fn destroy_agent(&mut self, id: u64, a: usize, b: usize, l: &mut dyn EntityListener) {
+        let (ia, ib) = (self.island_of(a), self.island_of(b));
+        let t = self.entry_island(id, a, b);
+        if ia == ib {
+            self.islands[ia].request_split();
+        } else if !self.fixed(a) && !self.fixed(b) {
+            self.islands[ia].request_split();
+            self.islands[ib].request_split();
+        }
+        let manager = self.narrowphase.destroy_entry(&mut self.entities, &mut self.islands[t].track, id);
+        self.play_owner_calls(l);
+        if self.entities.managers[manager].atom.num_contact_points() != 0 {
+            let i = self.entities.managers[manager].island.unwrap_or_else(|| panic!("0x8D46E0: contact manager {manager} holds points and is in no island"));
+            self.islands[i].request_split();
+            self.remove_constraint(manager);
+        }
+        self.entities.managers.remove(manager);
+    }
+
+    // ---- constraints ---------------------------------------------------------------------------
+
+    /// `FUN_008E1030(world, instance)` for contact manager `c`: the master is the instance's entity A
+    /// unless A's motion type is 7, then B (`0x8E1099`–`0x8E10D9`); two bodies of motion type other
+    /// than 7 in different islands are merged first or the merge is queued (`FUN_006B1200` at
+    /// `0x8E10BD`); the instance's owner is the master's island, whose `+0x1C` counts it
+    /// (`0x8E10DD`–`0x8E10E6`); the record's callback request starts at 0 (`0x8E10F0`: a contact
+    /// atom, type 0x16, takes neither special case); the record is inserted in the master's list
+    /// before the first record whose key (priority, uid of A, uid of B, each unsigned) is greater, so
+    /// after its equals (`0x8E117D`–`0x8E120E`); the slave's list gets the instance at its end and the
+    /// record that index (`0x8E1383`–`0x8E13C2`).
+    fn add_constraint(&mut self, c: usize, l: &mut dyn EntityListener) {
+        let (a, b) = (self.entities.managers[c].body_a, self.entities.managers[c].body_b);
+        let master_is_b = self.fixed(a);
+        if !master_is_b && !self.fixed(b) && self.entities.bodies[a].island != self.entities.bodies[b].island {
+            self.merge_request(a, b, l);
+        }
+        let (master, slave) = if master_is_b { (b, a) } else { (a, b) };
+        let island = self.island_of(master);
+        self.islands[island].num_constraints += 1;
+        let key = |w: &HavokWorld, m: usize| {
+            let x = &w.entities.managers[m];
+            (x.priority, w.entities.bodies[x.body_a].uid, w.entities.bodies[x.body_b].uid)
+        };
+        let k = key(self, c);
+        let pos = master_position(self.entities.bodies[master].constraints_master.iter().map(|&x| key(self, x)), &k);
+        self.entities.bodies[master].constraints_master.insert(pos, c);
+        let slave_index = self.entities.bodies[slave].constraints_slave.len();
+        self.entities.bodies[slave].constraints_slave.push(c);
+        let m = &mut self.entities.managers[c];
+        m.island = Some(island);
+        m.master_is_b = master_is_b;
+        m.slave_index = u16::try_from(slave_index).unwrap_or_else(|_| panic!("0x8E1391: {slave_index} slave constraints do not fit the u16 record +0x22"));
+        m.callback_request_flags = 0;
+    }
+
+    /// `FUN_008E0BF0(instance)` for contact manager `c`: the split request on its island
+    /// (`0x8E0BF5`), the island's `+0x1C` less one, the owner cleared (`0x4B6586`); the slave's list
+    /// loses the instance by swap-with-last, the moved instance's record taking the index
+    /// (`0x8E0C43`–`0x8E0C77`); the master's list loses the record by an ordered erase
+    /// (`0x8E0CC8`–`0x8E0D13`).
+    fn remove_constraint(&mut self, c: usize) {
+        let m = &self.entities.managers[c];
+        let island = m.island.unwrap_or_else(|| panic!("FUN_008E0BF0: contact manager {c} is in no island"));
+        let (master, slave) = if m.master_is_b { (m.body_b, m.body_a) } else { (m.body_a, m.body_b) };
+        let k = usize::from(m.slave_index);
+        self.islands[island].request_split();
+        self.islands[island].num_constraints -= 1;
+        let list = &mut self.entities.bodies[slave].constraints_slave;
+        if list.get(k) != Some(&c) {
+            panic!("FUN_008E0BF0 0x8E0C43: contact manager {c} holds the slave index {k}, where entity {slave}'s list holds {:?}", list.get(k));
+        }
+        list.swap_remove(k);
+        if let Some(&moved) = list.get(k) {
+            self.entities.managers[moved].slave_index = k as u16;
+        }
+        let list = &mut self.entities.bodies[master].constraints_master;
+        let pos = list.iter().position(|&x| x == c).unwrap_or_else(|| panic!("FUN_008E0BF0 0x8E0CC8: contact manager {c} is not in the master list of entity {master}"));
+        list.remove(pos);
+        self.entities.managers[c].island = None;
+    }
+
+    /// The constraint owner calls recorded since the last play, each at once: the island as owner
+    /// (vtable `0xB59BB8`): slot `+0x0C` `0x8EB4C0` → `FUN_006B01C0` (`FUN_008E1030`, then the
+    /// constraint-added listeners of `world + 0x114`, none here), `+0x10` `0x8EB4E0` → `FUN_006B01E0`
+    /// → `FUN_008E0BF0`, `+0x14` `0x8EB500` (the record's callback request, which needs the record).
+    fn play_owner_calls(&mut self, l: &mut dyn EntityListener) {
+        for call in std::mem::take(&mut self.entities.owner_calls) {
+            match call {
+                OwnerCall::Add(c) => self.add_constraint(c, l),
+                OwnerCall::Remove(c) => self.remove_constraint(c),
+                OwnerCall::RequestCallback(c, flags) => {
+                    let m = &mut self.entities.managers[c];
+                    if !m.in_island() {
+                        panic!("0x8EB500: contact manager {c} asks its island for callback {flags} with no internal record (the exe writes through a null pointer)");
+                    }
+                    m.callback_request_flags |= flags;
+                }
+            }
+        }
+    }
+
+    /// addContactPoint ([`Entities::add_contact_point`]) with the island as the constraint owner.
+    pub fn add_contact_point(&mut self, manager: usize, cd_a: usize, point: ContactPoint, l: &mut dyn EntityListener) -> Option<u16> {
+        let id = self.entities.add_contact_point(manager, cd_a, point);
+        self.play_owner_calls(l);
+        id
+    }
+
+    /// removeContactPoint ([`Entities::remove_contact_point`]) with the island as the constraint
+    /// owner.
+    pub fn remove_contact_point(&mut self, manager: usize, id: u16, l: &mut dyn EntityListener) {
+        self.entities.remove_contact_point(manager, id);
+        self.play_owner_calls(l);
+    }
+
+    // ---- the merge -----------------------------------------------------------------------------
+
+    /// `FUN_006B1200(world, A, B)` (moved code `0x32B0000`–`0x32B009A`): with the world locked the
+    /// merge is queued (operation 0x0C, `0x32B0026`–`0x32B0042`), else the islands of A and B merge at
+    /// once (`0x32B0074`–`0x32B0081`).
+    fn merge_request(&mut self, a: usize, b: usize, l: &mut dyn EntityListener) {
+        if self.lock_count != 0 {
+            self.queue(Operation::MergeIslands { a, b });
+        } else {
+            let (x, y) = (self.island_of(a), self.island_of(b));
+            self.merge_islands(x, y, l);
+        }
+    }
+
+    /// The merge `0x6B1260(world, X, Y)`; answers the surviving island. The island with more
+    /// entities survives, on a tie X when its `+0x20` is below or equal to Y's (unsigned u16, whatever
+    /// arrays they are in; `0x6B1262`–`0x6B1285`). Under the world lock: when either is in the active
+    /// array, the one that is not is marked and activated now (`0x6B12BC`–`0x6B12E6`, the marks
+    /// sampled before); the sparse bits are joined; the absorbed island's track is merged into the
+    /// survivor's ([`merge_tracks`]); its entities are appended in their order with their `+0xB8` and
+    /// `+0x94` (`0x6B1332`–`0x6B13A1`), its actions that are not null in theirs, the constraints of
+    /// its entities' master records re-owned, the constraint counts summed; it leaves its world array
+    /// by swap-with-last (`0x6B1473`–`0x6B14BA`); the survivor's split-request and null-action bits
+    /// are either island's, its mark the sampled one; a dirty absorbed island hands its place on the
+    /// dirty list over as a new slot and its own slot is nulled (`0x6B1514`–`0x6B156B`); the absorbed
+    /// island is deleted; a survivor in the active array that now outnumbers `active[0]` takes its
+    /// place (`0x6B157A`–`0x6B15A7`); the unlock.
+    pub fn merge_islands(&mut self, x: usize, y: usize, l: &mut dyn EntityListener) -> usize {
+        let (nx, ny) = (self.islands[x].entities.len(), self.islands[y].entities.len());
+        let (big, small) = if nx > ny {
+            (x, y)
+        } else if nx < ny {
+            (y, x)
+        } else if self.islands[x].storage_index <= self.islands[y].storage_index {
+            (x, y)
+        } else {
+            (y, x)
+        };
+        self.lock_count += 1;
+        let either_active = self.islands[big].is_active() || self.islands[small].is_active();
+        let either_marked = self.islands[big].is_marked_active() || self.islands[small].is_marked_active();
+        if either_active {
+            if !self.islands[big].is_active() {
+                self.islands[big].mark_active();
+                self.activate_island(big, l);
+            } else if !self.islands[small].is_active() {
+                self.islands[small].mark_active();
+                self.activate_island(small, l);
+            }
+        }
+        let small_sparse = self.islands[small].flags25 & 0xC;
+        self.islands[big].flags25 |= small_sparse;
+        let mut absorbed = self.islands.remove(small);
+        merge_tracks(&mut self.islands[big].track, &mut absorbed.track);
+        let old = self.islands[big].entities.len();
+        for (i, &e) in absorbed.entities.iter().enumerate() {
+            let body = &mut self.entities.bodies[e];
+            body.island = Some(big);
+            body.storage_index = u16::try_from(old + i).unwrap_or_else(|_| panic!("0x6B1332: an island of {} entities does not fit the u16 entity +0x94", old + i));
+            self.islands[big].entities.push(e);
+        }
+        for a in absorbed.actions.iter().flatten() {
+            self.actions[*a].island = Some(big);
+            self.islands[big].actions.push(Some(*a));
+        }
+        for &e in &absorbed.entities {
+            for k in 0..self.entities.bodies[e].constraints_master.len() {
+                let m = self.entities.bodies[e].constraints_master[k];
+                self.entities.managers[m].island = Some(big);
+            }
+        }
+        self.islands[big].num_constraints += absorbed.num_constraints;
+        let arr = if absorbed.is_active() { &mut self.active } else { &mut self.inactive };
+        let idx = usize::from(absorbed.storage_index);
+        if arr.get(idx) != Some(&small) {
+            panic!("0x6B1473: island {small} holds the index {idx}, where its world array holds {:?}", arr.get(idx));
+        }
+        arr.swap_remove(idx);
+        if let Some(&moved) = arr.get(idx) {
+            self.islands[moved].storage_index = idx as u16;
+        }
+        let isl = &mut self.islands[big];
+        let split = u8::from(isl.flags25 & 3 != 0 || absorbed.flags25 & 3 != 0);
+        let nulls = u8::from(isl.flags25 & 0x30 != 0 || absorbed.flags25 & 0x30 != 0);
+        isl.flags25 = (isl.flags25 & 0xCC) | split | (nulls << 4);
+        isl.flags26 = (isl.flags26 & 0xF3) | (u8::from(either_marked) << 2);
+        if absorbed.dirty_index != NO_INDEX {
+            if isl.dirty_index == NO_INDEX {
+                isl.dirty_index = self.dirty.len() as u16;
+                self.dirty.push(Some(big));
+            }
+            self.dirty[usize::from(absorbed.dirty_index)] = None;
+        }
+        let k = usize::from(self.islands[big].storage_index);
+        if self.islands[big].is_active() && k != 0 && self.islands[big].entities.len() > self.islands[self.active[0]].entities.len() {
+            let first = self.active[0];
+            self.islands[big].storage_index = 0;
+            self.islands[first].storage_index = k as u16;
+            self.active[0] = big;
+            self.active[k] = first;
+        }
+        self.unlock(l);
+        big
+    }
+
+    // ---- activation ----------------------------------------------------------------------------
+
+    /// `FUN_008DDA50(entity)`: for a body of motion type other than 7 that is in the world and whose
+    /// island is not marked active: both inactive counts to 0, the island marked and put on the dirty
+    /// list (`0x6B20C0`, body `0x28E7000`: no lock), and the select-flag stamp `FUN_006AF2D0`. The
+    /// island moves to the active array at the next stepBegin's cleanup.
+    pub fn activate(&mut self, e: usize) {
+        let body = &self.entities.bodies[e];
+        let unmarked = body.island.is_none_or(|i| (self.islands[i].flags26 >> 2) & 3 == 0);
+        if !unmarked || body.is_fixed() || !body.in_world {
+            return;
+        }
+        let island = self.island_of(e);
+        self.entities.bodies[e].motion.deactivation_num_inactive_frames = [0, 0];
+        self.islands[island].mark_active();
+        self.push_dirty(island);
+        stamp_world_select_flags(&mut self.entities.bodies[e].motion, &self.world.solver_info);
+    }
+
+    /// The wrapper `0x8DDAC0` of [`Self::activate`]: with the world locked the call is queued
+    /// (operation 0x20).
+    pub fn activate_when_unlocked(&mut self, e: usize) {
+        if self.entities.bodies[e].in_world && self.lock_count != 0 {
+            self.queue(Operation::ActivateEntity { entity: e });
+        } else {
+            self.activate(e);
+        }
+    }
+
+    /// The dirty-list push of `0x6B2050`, `0x6B2000` and `0x6B20C0`: an island that is not on the
+    /// list takes its end (`0x2486286`).
+    fn push_dirty(&mut self, island: usize) {
+        let isl = &mut self.islands[island];
+        if isl.dirty_index == NO_INDEX {
+            isl.dirty_index = self.dirty.len() as u16;
+            self.dirty.push(Some(island));
+        }
+    }
+
+    /// The deactivation request `0x6B2050(world, island)` (body `0x2486260`; `0x6B2000`, body
+    /// `0x6116C0`, is the same without the lock on `world + 0xB0`): the active mark off
+    /// (`0x248626A`) and the island on the dirty list. It moves and zeroes nothing.
+    fn request_deactivation(&mut self, island: usize) {
+        self.islands[island].flags26 &= 0xF3;
+        self.push_dirty(island);
+    }
+
+    /// `FUN_008DD660(entity)`, the entity's deactivation request: nothing for a body in no island or
+    /// in one that is not marked active; an island with a split request or sparse bits is split now
+    /// (`0x6B10C0`, with `world + 0xA4` forced to 0, the sparse bits cleared and the request set,
+    /// `0x8DD68D`–`0x8DD6D2`); then, in the island the entity is in after that, every body's two
+    /// energy maxima are set to `f32 [0xBEAB40]` (`0x8DD6E8`) and the island's deactivation is
+    /// requested (`0x6B2000`).
+    pub fn deactivate_entity(&mut self, e: usize) {
+        let Some(island) = self.entities.bodies[e].island else { return };
+        if (self.islands[island].flags26 >> 2) & 3 == 0 {
+            return;
+        }
+        if self.islands[island].flags25 & 0x0F != 0 {
+            self.islands[island].flags25 &= 0xF3;
+            self.islands[island].request_split();
+            self.split_in_world(island);
+        }
+        let island = self.island_of(e);
+        for k in 0..self.islands[island].entities.len() {
+            let m = self.islands[island].entities[k];
+            let motion = &mut self.entities.bodies[m].motion;
+            motion.deactivation_ref_position[0][3] = f32::from_bits(ENERGY_MAXIMUM_BITS);
+            motion.deactivation_ref_position[1][3] = f32::from_bits(ENERGY_MAXIMUM_BITS);
+        }
+        self.request_deactivation(island);
+    }
+
+    /// The wrapper `0x8DD720` of [`Self::deactivate_entity`]: with the world locked the call is
+    /// queued (operation 0x21).
+    pub fn deactivate_entity_when_unlocked(&mut self, e: usize) {
+        if self.entities.bodies[e].in_world && self.lock_count != 0 {
+            self.queue(Operation::DeactivateEntity { entity: e });
+        } else {
+            self.deactivate_entity(e);
+        }
+    }
+
+    /// The uid of an island's first entity, the key of the dirty-list sort (`0x6B1C40`) and of the
+    /// finish's sort of new islands (`0x8F6F30`). An island with no entity is a hard error: the exe
+    /// reads past its array.
+    fn first_uid(&self, island: usize) -> u32 {
+        let e = *self.islands[island].entities.first().unwrap_or_else(|| panic!("island {island} holds no entity; the island sorts read its first entity's uid"));
+        self.entities.bodies[e].uid
+    }
+
+    /// The dirty-island cleanup `0x6B1C80(world)` (body `0x248A400`), at stepBegin (`0x8F73C7`): the
+    /// dirty list sorted by `FUN_0092F040` with `0x6B1C40` when it holds several (nulls first, then
+    /// ascending uid of the first entity; `hi` = n − 1, the dword `0x2460768` being −1 in both
+    /// captures), then taken from the back until it is empty: a null is skipped; the island leaves
+    /// the list; a list of actions with nulls is compacted in order (`+0x25` bits 4–5); an island
+    /// whose mark differs from its place is activated or deactivated. An island a callback puts back
+    /// on the list is taken again by the same loop.
+    fn cleanup(&mut self, l: &mut dyn EntityListener) {
+        let n = self.dirty.len();
+        if n > 1 {
+            let mut keyed: Vec<(Option<usize>, Option<u32>)> = self.dirty.iter().map(|&d| (d, d.map(|i| self.first_uid(i)))).collect();
+            hoare_quicksort(&mut keyed, &|a: &(Option<usize>, Option<u32>), b: &(Option<usize>, Option<u32>)| dirty_less(a.1, b.1), 0, n as i32 - 1);
+            self.dirty = keyed.into_iter().map(|(d, _)| d).collect();
+        }
+        while let Some(slot) = self.dirty.pop() {
+            let Some(island) = slot else { continue };
+            let isl = &mut self.islands[island];
+            isl.dirty_index = NO_INDEX;
+            if isl.flags25 & 0x30 != 0 {
+                isl.actions.retain(Option::is_some);
+                isl.flags25 &= 0xCF;
+            }
+            let (mark, place) = ((isl.flags26 >> 2) & 3, isl.flags26 & 3);
+            if mark == place {
+                continue;
+            }
+            if mark != 0 {
+                self.activate_island(island, l);
+            } else {
+                self.deactivate_island(island, l);
+            }
+        }
+    }
+
+    /// The deactivation `0x6B1F00(world; island)`: the final energy test `FUN_008EBD70`
+    /// ([`final_energy_test`]) refuses it by setting the mark again (`0x6B1F26`); else the island is
+    /// pushed on the inactive array and leaves the active one by swap-with-last, its place bits 0
+    /// and its `+0x20` its new index; its `+0x44` is the step's start (`world + 0x190`); every entity
+    /// in order has its motion state collapsed at that time (`FUN_008978E0`,
+    /// [`collapse_motion_state`]) and both velocities set to 0 (the motion's slots `+0x40`, `+0x44`
+    /// with the zero vector `0xB132F0`); then the deactivation listeners `FUN_008EAA90`.
+    fn deactivate_island(&mut self, island: usize, l: &mut dyn EntityListener) {
+        let passes = final_energy_test(self.islands[island].entities.iter().map(|&e| &self.entities.bodies[e].motion));
+        if !passes {
+            self.islands[island].mark_active();
+            return;
+        }
+        self.inactive.push(island);
+        let k = usize::from(self.islands[island].storage_index);
+        if self.active.get(k) != Some(&island) {
+            panic!("0x6B1F00: island {island} holds the index {k}, where the active array holds {:?}", self.active.get(k));
+        }
+        self.active.swap_remove(k);
+        if let Some(&moved) = self.active.get(k) {
+            self.islands[moved].storage_index = k as u16;
+        }
+        let start = self.narrowphase.input.step_info.start_time;
+        let isl = &mut self.islands[island];
+        isl.flags26 &= 0xFC;
+        isl.storage_index = (self.inactive.len() - 1) as u16;
+        isl.time_of_deactivation = start;
+        for k in 0..self.islands[island].entities.len() {
+            let e = self.islands[island].entities[k];
+            let m = &mut self.entities.bodies[e].motion;
+            collapse_motion_state(start, m);
+            m.set_linear_velocity([0.0; 4]);
+            m.set_angular_velocity([0.0; 4]);
+        }
+        self.lock_count += 1;
+        let mut k = 0;
+        while k < self.islands[island].entities.len() {
+            let e = self.islands[island].entities[k];
+            l.entity_deactivated(self, e);
+            k += 1;
+        }
+        self.unlock(l);
+    }
+
+    /// The activation `0x6B1D80(world; island)`: the island leaves the inactive array by
+    /// swap-with-last and is pushed on the active one, its `+0x20` its new index, its place bit set;
+    /// every entity in order has its time words set to +0.0 (`FUN_00896A20`), both inactive counts
+    /// to 0 and the select-flag stamp (`0x6B1E1E`..); the agents' times are walked with (the island's
+    /// `+0x44`, the step's start `world + 0x190`) (`FUN_008EB290`, `0x6B1E9D`–`0x6B1EB5`); an island
+    /// that is not first and outnumbers `active[0]` takes its place; then the activation listeners
+    /// `FUN_008EA8E0`.
+    fn activate_island(&mut self, island: usize, l: &mut dyn EntityListener) {
+        let k = usize::from(self.islands[island].storage_index);
+        if self.inactive.get(k) != Some(&island) {
+            panic!("0x6B1D80: island {island} holds the index {k}, where the inactive array holds {:?}", self.inactive.get(k));
+        }
+        self.inactive.swap_remove(k);
+        if let Some(&moved) = self.inactive.get(k) {
+            self.islands[moved].storage_index = k as u16;
+        }
+        self.active.push(island);
+        let start = self.narrowphase.input.step_info.start_time;
+        let isl = &mut self.islands[island];
+        isl.storage_index = (self.active.len() - 1) as u16;
+        isl.flags26 = (isl.flags26 & !2) | 1;
+        let slept_at = isl.time_of_deactivation;
+        for k in 0..self.islands[island].entities.len() {
+            let e = self.islands[island].entities[k];
+            let m = &mut self.entities.bodies[e].motion;
+            set_time_words(m, 0.0, 0.0);
+            m.deactivation_num_inactive_frames = [0, 0];
+            stamp_world_select_flags(m, &self.world.solver_info);
+        }
+        narrowphase::shift_times(&mut self.islands[island].track, slept_at, start);
+        let k = usize::from(self.islands[island].storage_index);
+        if k != 0 && self.islands[island].entities.len() > self.islands[self.active[0]].entities.len() {
+            let first = self.active[0];
+            self.islands[island].storage_index = 0;
+            self.islands[first].storage_index = k as u16;
+            self.active[0] = island;
+            self.active[k] = first;
+        }
+        self.lock_count += 1;
+        let mut k = 0;
+        while k < self.islands[island].entities.len() {
+            let e = self.islands[island].entities[k];
+            l.entity_activated(self, e);
+            k += 1;
+        }
+        self.unlock(l);
+    }
+
+    // ---- actions -------------------------------------------------------------------------------
+
+    /// An action on `entities`, outside the world, held by its maker's one reference.
+    pub fn create_action(&mut self, entities: Vec<usize>) -> usize {
+        self.actions.insert(Action { entities, in_world: false, island: None, references: 1 })
+    }
+
+    /// removeReference on an action; at 0 it is deleted.
+    pub fn release_action(&mut self, action: usize) {
+        let a = &mut self.actions[action];
+        a.references -= 1;
+        if a.references == 0 {
+            if a.in_world {
+                panic!("action {action} lost its last reference while it is in the world");
+            }
+            self.actions.remove(action);
+        }
+    }
+
+    /// addAction `FUN_008DAE30(world; action)`. With the world locked it is queued (operation 0x0A,
+    /// `0x8DAE39`–`0x8DAE59`) and answers false. Else the world's reference, and under the lock: the
+    /// action's world; each of its entities in order gets the action at the end of its list
+    /// (`+0x1F8`); the first entity outside the fixed island gives the action its island
+    /// (`0x8EB8C0`: the island's list gets it at its end); a later entity in another island is merged
+    /// with that first one or the merge is queued (`FUN_006B1200` at `0x8DAF1B`); an action with no
+    /// entity outside the fixed island goes to the island of its first entity (`0x8DAF34`); the
+    /// unlock. The action-added listeners of `FUN_008E9E90` are the world's, none here.
+    pub fn add_action(&mut self, action: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::AddAction { action });
+            return false;
+        }
+        self.actions[action].references += 1;
+        self.lock_count += 1;
+        self.actions[action].in_world = true;
+        let entities = self.actions[action].entities.clone();
+        let mut first = None;
+        for &e in &entities {
+            self.entities.bodies[e].actions.push(action);
+            let isl = self.island_of(e);
+            if self.islands[isl].storage_index == NO_INDEX {
+                continue;
+            }
+            match first {
+                None => {
+                    first = Some(e);
+                    self.islands[isl].actions.push(Some(action));
+                    self.actions[action].island = Some(isl);
+                }
+                Some(f) => {
+                    if self.entities.bodies[f].island != Some(isl) {
+                        self.merge_request(f, e, l);
+                    }
+                }
+            }
+        }
+        if first.is_none() {
+            let e = *entities.first().unwrap_or_else(|| panic!("FUN_008DAE30 0x8DAF34: action {action} has no entity (the exe reads the island of a null entity)"));
+            let isl = self.island_of(e);
+            self.islands[isl].actions.push(Some(action));
+            self.actions[action].island = Some(isl);
+        }
+        self.unlock(l);
+        true
+    }
+
+    /// removeAction `FUN_008DAFB0(world; action)`, which does not test the lock (its queueing form is
+    /// the wrapper `FUN_008DC1C0`, operation 0x0B, case `0x8F8E58`, which is not ported): under the
+    /// lock each of the action's entities loses it from its list by swap-with-last (`0x8DB010`); its
+    /// island's slot is nulled and the island gets the split request and the null-actions bits
+    /// (`0x8EB590`: `(b & 0xDD) | 0x11`); the action's island and world are cleared and the world's
+    /// reference dropped; the island goes on the dirty list (`0x8DB09A`, its mark untouched); the
+    /// unlock.
+    pub fn remove_action(&mut self, action: usize, l: &mut dyn EntityListener) {
+        if !self.actions[action].in_world {
+            panic!("FUN_008DAFB0: action {action} is not in the world");
+        }
+        self.lock_count += 1;
+        for e in self.actions[action].entities.clone() {
+            let list = &mut self.entities.bodies[e].actions;
+            let k = list.iter().position(|&a| a == action).unwrap_or_else(|| panic!("FUN_008DAFB0 0x8DB010: action {action} is not in the list of its entity {e} (the exe writes slot −1)"));
+            list.swap_remove(k);
+        }
+        let island = self.actions[action].island.unwrap_or_else(|| panic!("FUN_008DAFB0 0x8DB06F: action {action} is in no island"));
+        let isl = &mut self.islands[island];
+        let k = isl.actions.iter().position(|&a| a == Some(action)).unwrap_or_else(|| panic!("0x8EB590: action {action} is not in the list of its island {island}"));
+        isl.actions[k] = None;
+        isl.flags25 = (isl.flags25 & 0xDD) | 0x11;
+        self.actions[action].island = None;
+        self.actions[action].in_world = false;
+        self.release_action(action);
+        self.push_dirty(island);
+        self.unlock(l);
+    }
+
+    // ---- removal -------------------------------------------------------------------------------
+
+    /// The single removal `FUN_008D75D0(world; result, entity)`. With the world locked it is queued
+    /// (operation 2) and answers false. Else, under the lock: `0x6AFB20` (the simulation's reset,
+    /// which writes the invalid bounding-volume record `0x8EF4F0`; the broadphase's removal and its
+    /// delete pairs (removed, other) through removePairs, each ending its agent entry); the
+    /// entity-removed listeners, then `FUN_008F49E0`'s loops over what the entity still holds
+    /// (constraints: none can be left, the contact constraints went with their managers; actions:
+    /// each removed, `0x8E8330` → `FUN_008DAFB0`); `0x6AFD40` (the entity's world cleared, the
+    /// island's swap-remove `0x8EB530`, and an island other than the fixed one that is left empty
+    /// leaves its world array by swap-with-last with its dirty slot nulled, `0x6B0140`, and is
+    /// deleted); the child-AABB array freed; the world's reference dropped; the unlock. Nothing is
+    /// woken.
+    pub fn remove_entity(&mut self, e: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::RemoveEntity { entity: e });
+            return false;
+        }
+        if !self.entities.bodies[e].in_world {
+            panic!("FUN_008D75D0: entity {e} is not in the world");
+        }
+        self.lock_count = 1;
+        if let Some(record) = &mut self.narrowphase.body_mut(e).entity_aabb {
+            record.invalidate();
+        }
+        let pairs = self.broadphase.remove(e);
+        if !pairs.is_empty() {
+            self.remove_pairs(&pairs, l);
+        }
+        l.entity_removed(self, e);
+        let body = &self.entities.bodies[e];
+        if !body.constraints_master.is_empty() || !body.constraints_slave.is_empty() {
+            panic!("FUN_008F49E0 0x8F4A8F: entity {e} leaves the world with constraints {:?} / {:?}, whose agent entries the broadphase did not end", body.constraints_master, body.constraints_slave);
+        }
+        while let Some(&a) = self.entities.bodies[e].actions.first() {
+            self.remove_action(a, l);
+        }
+        let island = self.island_of(e);
+        self.entities.bodies[e].in_world = false;
+        self.islands[island].remove_entity(&mut self.entities, e);
+        if self.islands[island].storage_index != NO_INDEX && self.islands[island].entities.is_empty() {
+            self.delete_empty_island(island);
+        }
+        self.narrowphase.body_mut(e).child_aabbs = None;
+        self.release_entity(e);
+        self.unlock(l);
+        true
+    }
+
+    /// `0x6B0140(island, world)` and the deletion that follows it (`0x6AFD77`–`0x6AFD82`): the island
+    /// leaves the active or inactive array (by its place bits) by swap-with-last, the moved island
+    /// taking its index; its dirty slot is nulled, the list's size kept. The "largest island first"
+    /// order is not restored.
+    fn delete_empty_island(&mut self, island: usize) {
+        let isl = self.islands.remove(island);
+        let arr = if isl.is_active() { &mut self.active } else { &mut self.inactive };
+        let k = usize::from(isl.storage_index);
+        if arr.get(k) != Some(&island) {
+            panic!("0x6B0140: island {island} holds the index {k}, where its world array holds {:?}", arr.get(k));
+        }
+        arr.swap_remove(k);
+        if let Some(&moved) = arr.get(k) {
+            self.islands[moved].storage_index = k as u16;
+        }
+        if isl.dirty_index != NO_INDEX {
+            self.dirty[usize::from(isl.dirty_index)] = None;
+        }
+        if !isl.track.is_empty() || isl.actions.iter().any(Option::is_some) {
+            panic!("0x6AFD82: island {island} is deleted with {} agent entries and actions {:?}", isl.track.len(), isl.actions);
+        }
+    }
+
+    // ---- the step ------------------------------------------------------------------------------
+
+    /// stepBegin `FUN_008F72C0(dt)` up to its actions: the deferral flag (simulation `+0x68`,
+    /// `0x8F7300`), the world lock (`0x8F7307`), the queue's defer flag (`0x8F7314`); the step's
+    /// times and the world-time reset `FUN_008FA410` over the active islands (each body's com0.w
+    /// moved, each island's agent times walked with the step's end before and after the reset,
+    /// `0x8FA54B`–`0x8FA565`); the step info into the collision input; the dirty-island cleanup
+    /// ([`Self::cleanup`], `0x8F73C7`); the solver info's step fields.
+    pub fn step_begin(&mut self, dt: f32, l: &mut dyn EntityListener) -> Step {
+        if self.stepping {
+            panic!("FUN_008F72C0: the world's step began twice");
+        }
+        self.stepping = true;
+        self.lock_count += 1;
+        self.defer_merges = true;
+        let (info, time_reset) = if self.world.time_reset_due(self.world.current_psi_time) {
+            let handles: Vec<usize> = self.active.iter().flat_map(|&i| self.islands[i].entities.iter().copied()).collect();
+            let world = &mut self.world;
+            with_motions(&mut self.entities, &handles, |motions| world.step_times(dt, motions))
+        } else {
+            self.world.step_times(dt, &mut [])
+        };
+        if let Some((old_end, new_end)) = time_reset {
+            for k in 0..self.active.len() {
+                let i = self.active[k];
+                narrowphase::shift_times(&mut self.islands[i].track, old_end, new_end);
+            }
+        }
+        self.narrowphase.input.step_info = info;
+        self.cleanup(l);
+        self.world.step_of(info, time_reset)
+    }
+
+    /// `FUN_008F2650`, the actions of stepBegin (`0x8F74FB`, `world + 0xA0` set): for each active
+    /// island in array order, each of its actions in list order (`vtbl[+0xC]` with the step info, no
+    /// null test: a null is a hard error where the exe calls through it), `apply` being the caller's
+    /// application of an action by its handle. Then the deactivation frame flags
+    /// (`0x8F753E`–`0x8F758B`) and the active array's size for the finish (simulation `+0xF4`).
+    pub fn apply_actions(&mut self, step: &Step, apply: &mut dyn FnMut(&mut HavokWorld, usize, &Step)) {
+        let mut i = 0;
+        while i < self.active.len() {
+            let island = self.active[i];
+            let mut k = 0;
+            while k < self.islands[island].actions.len() {
+                let action = self.islands[island].actions[k].unwrap_or_else(|| panic!("FUN_008F2650: island {island}'s action list holds a null at {k}; the exe calls through it"));
+                apply(self, action, step);
+                k += 1;
+            }
+            i += 1;
+        }
+        self.world.advance_deactivation_flags();
+        self.active_at_step_begin = self.active.len();
+    }
+
+    /// The integrate job `FUN_009001B0` of `island`: the per-step counter and the split decision
+    /// (`0x9002CC`–`0x900330`: with no sparse bit, a requested split on every eighth count); the
+    /// single-object integrator `FUN_008EC5B0` for an island without a constraint, else the
+    /// single-CPU solver `FUN_008FD040` ([`solve_island`]), each followed by `FUN_008EF520` over the
+    /// island's entities (`0x90039E`, `0x8FD717`); the header's deactivation flag kept only when the
+    /// integrators answer more than 5 (`0x900425`); then the split (`FUN_008FE740`, `0x900431`).
+    pub fn integrate_job(&mut self, island: usize, step: &Step) -> (StepOutcome, TaskHeader) {
+        let isl = &mut self.islands[island];
+        isl.split_counter = isl.split_counter.wrapping_add(1);
+        if isl.flags25 & 0x0C != 0 {
+            panic!("FUN_009001B0 0x9002FE: island {island} has its sparse bits set (+0x25 = 0x{:02X}); that branch of the split decision is not ported (no setter of those bits is reachable with world+0xA4 = 1)", isl.flags25);
+        }
+        let split = isl.flags25 & 3 != 0 && isl.split_counter & 7 == 0;
+        let entities = isl.entities.clone();
+        let outcome = if isl.num_constraints == 0 {
+            let inactive_frames = with_motions(&mut self.entities, &entities, |motions| integrate_single_object(&self.world.solver_info, step, motions));
+            StepOutcome { inactive_frames, solved: false, impulse_limit_breaches: Vec::new() }
+        } else {
+            let (inactive_frames, impulse_limit_breaches) = solve_island(&mut self.entities, &self.islands[island], island, &self.world, step);
+            StepOutcome { inactive_frames, solved: true, impulse_limit_breaches }
+        };
+        for &e in &entities {
+            let motion = self.entities.bodies[e].motion.clone();
+            self.narrowphase.update_aabb(e, &motion);
+        }
+        let mut header = TaskHeader { island, may_deactivate: outcome.inactive_frames > DEACTIVATION_FRAMES, new_islands: Vec::new() };
+        if split {
+            self.split_in_job(island, &mut header.new_islands);
+        }
+        (outcome, header)
+    }
+
+    /// The broadphase job `FUN_008FE2E0` of `island` under the header `may_deactivate` flag of its
+    /// integrate job (a split-off island's job reads its parent's header): the deactivation request
+    /// when the flag is set, the island is marked active and has no sparse bit (`0x8FE323`–`0x8FE349`,
+    /// `world + 0xC5` set); the broadphase's update with every entity's expanded record, in entity
+    /// order (`FUN_0092CB10`; a record that is invalid is written first, `0x92CCBB`); removeDuplicates
+    /// `FUN_008CD850`; removePairs, then addPairs.
+    pub fn broadphase_job(&mut self, island: usize, may_deactivate: bool, l: &mut dyn EntityListener) {
+        let isl = &self.islands[island];
+        if may_deactivate && isl.is_marked_active() && isl.flags25 & 0x0C == 0 {
+            self.request_deactivation(island);
+        }
+        let entities = self.islands[island].entities.clone();
+        let mut objects: Vec<(usize, Aabb32)> = Vec::with_capacity(entities.len());
+        for &e in &entities {
+            if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
+                let motion = self.entities.bodies[e].motion.clone();
+                self.narrowphase.update_aabb(e, &motion);
+            }
+            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+            objects.push((e, record.expanded()));
+        }
+        let (mut new, mut del) = self.broadphase.update(&objects);
+        remove_duplicates(&mut new, &mut del);
+        self.remove_pairs(&del, l);
+        self.add_pairs(&new, l);
+    }
+
+    /// The narrowphase job `FUN_008FDA80` over `island`'s track in order (one job or several of
+    /// `world + 0xD4` sectors each: for one thread the same sequence, `narrowphase_jobs.md` §5): per
+    /// entry [`Narrowphase::process_entry`], then the job's constraint owner (vtable `0xB5A058`)
+    /// turns what the entry's manager asked for into at most one command: the first-point calls less
+    /// the last-point calls (`0x8FD9F0`, `0x8FDA00`), positive an add with the callback flags asked
+    /// of a manager without a record (`0x8FDA10`), negative a remove; the flags are cleared after a
+    /// zero count or an add (`0x8FDC9A`–`0x8FDD09`). After the walk the commands run in order
+    /// (`FUN_009010F0`): an add is `FUN_008E1030` and then the record's flags, a remove
+    /// `FUN_008E0BF0`.
+    pub fn narrowphase_job(&mut self, island: usize, l: &mut dyn EntityListener) {
+        enum Command {
+            Add(usize, u8),
+            Remove(usize),
+        }
+        let mut track = std::mem::take(&mut self.islands[island].track);
+        let mut commands = Vec::new();
+        let mut flags = 0u8;
+        for e in &mut track {
+            self.narrowphase.process_entry(&mut self.entities, e);
+            let (mut count, mut constraint) = (0i32, None);
+            for call in std::mem::take(&mut self.entities.owner_calls) {
+                match call {
+                    OwnerCall::Add(c) => {
+                        count += 1;
+                        constraint = Some(c);
+                    }
+                    OwnerCall::Remove(c) => {
+                        count -= 1;
+                        constraint = Some(c);
+                    }
+                    OwnerCall::RequestCallback(c, f) => {
+                        let m = &mut self.entities.managers[c];
+                        if m.in_island() {
+                            m.callback_request_flags |= f;
+                        } else {
+                            flags |= f;
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                commands.push(Command::Add(constraint.expect("a counted call names its constraint"), flags));
+                flags = 0;
+            } else if count < 0 {
+                commands.push(Command::Remove(constraint.expect("a counted call names its constraint")));
+            } else {
+                flags = 0;
+            }
+        }
+        if !self.islands[island].track.is_empty() {
+            panic!("FUN_008FDA80: island {island}'s track got entries during its narrowphase job");
+        }
+        self.islands[island].track = track;
+        for command in commands {
+            match command {
+                Command::Add(c, f) => {
+                    self.add_constraint(c, l);
+                    self.entities.managers[c].callback_request_flags |= f;
+                }
+                Command::Remove(c) => self.remove_constraint(c),
+            }
+        }
+    }
+
+    /// The finish `FUN_008F7B60`: the islands appended to the active array since stepBegin are
+    /// sorted by the uid of their first entity (`FUN_0092F040` with `0x8F6F30`, when there are
+    /// several) and take their indices (`0x8F7BA6`–`0x8F7BF7`); the deferred pairs lose their
+    /// duplicates and are ordered ([`finish_deferred`]); each deferred add, in order, merges the two
+    /// islands directly when they differ (`0x8F7D2F`), then, unless its quality is 0, gets its agent
+    /// (`FUN_008EB300`) and is collided at once with the island as its constraint owner
+    /// (`0x8F7DE4`, `0x8F7E0E`); each deferred remove whose entry exists ends it (`FUN_008EB480`);
+    /// the deferral flag and the queue's defer flag are cleared and the world unlocked, where the
+    /// queued operations run (`0x8F7F1A`–`0x8F7F46`); then the simulation's time advances
+    /// (`0x8F7F4B`–`0x8F7F54`).
+    pub fn step_finish(&mut self, l: &mut dyn EntityListener) {
+        if !self.stepping {
+            panic!("FUN_008F7B60: the world's step did not begin");
+        }
+        let first = self.active_at_step_begin;
+        if self.active.len() > first + 1 {
+            let mut keyed: Vec<(usize, u32)> = self.active[first..].iter().map(|&i| (i, self.first_uid(i))).collect();
+            let hi = keyed.len() as i32 - 1;
+            hoare_quicksort(&mut keyed, &|a: &(usize, u32), b: &(usize, u32)| a.1 < b.1, 0, hi);
+            for (k, (i, _)) in keyed.into_iter().enumerate() {
+                self.active[first + k] = i;
+            }
+        }
+        for i in first..self.active.len() {
+            let h = self.active[i];
+            self.islands[h].storage_index = i as u16;
+        }
+        if !self.deferred_adds.is_empty() || !self.deferred_removes.is_empty() {
+            let (mut adds, mut removes) = (std::mem::take(&mut self.deferred_adds), std::mem::take(&mut self.deferred_removes));
+            finish_deferred(&mut adds, &mut removes, |e| self.entities.bodies[e].uid as i32);
+            for (a, b) in adds {
+                let (ia, ib) = (self.island_of(a), self.island_of(b));
+                if ia != ib {
+                    self.merge_islands(ia, ib, l);
+                }
+                if self.narrowphase.pair_quality(a, b) == 0 {
+                    continue;
+                }
+                let (t, place) = self.create_agent(a, b, l);
+                let mut entry = self.islands[t].track.remove(place);
+                self.narrowphase.process_entry(&mut self.entities, &mut entry);
+                self.islands[t].track.insert(place, entry);
+                self.play_owner_calls(l);
+            }
+            for (a, b) in removes {
+                if let Some(id) = self.narrowphase.find_entry(a, b) {
+                    self.destroy_agent(id, a, b, l);
+                }
+            }
+        }
+        self.stepping = false;
+        self.defer_merges = false;
+        self.unlock(l);
+        self.world.step_end();
+    }
+
+    /// One step of the game's `dt` (see the module doc for the order): [`Self::step_begin`],
+    /// [`Self::apply_actions`] with the caller's `apply`, the integrate job of every active island in
+    /// ascending index, then per island in descending index its broadphase and narrowphase jobs, the
+    /// islands its split made being appended to the active array when its broadphase job is taken
+    /// (`0x901140`: each its `+0x20` there) and run right after it in their order under its header,
+    /// then [`Self::step_finish`]. Answers each island's integrate outcome, in job order.
+    pub fn step(&mut self, dt: f32, l: &mut dyn EntityListener, apply: &mut dyn FnMut(&mut HavokWorld, usize, &Step)) -> Vec<(usize, StepOutcome)> {
+        let step = self.step_begin(dt, l);
+        self.apply_actions(&step, apply);
+        let mut outcomes = Vec::new();
+        let mut headers = Vec::new();
+        for i in 0..self.active_at_step_begin {
+            let island = self.active[i];
+            let (outcome, header) = self.integrate_job(island, &step);
+            outcomes.push((island, outcome));
+            headers.push(header);
+        }
+        for header in headers.into_iter().rev() {
+            for &n in &header.new_islands {
+                self.islands[n].storage_index = self.active.len() as u16;
+                self.active.push(n);
+            }
+            self.broadphase_job(header.island, header.may_deactivate, l);
+            self.narrowphase_job(header.island, l);
+            for &n in &header.new_islands {
+                self.broadphase_job(n, header.may_deactivate, l);
+                self.narrowphase_job(n, l);
+            }
+        }
+        self.step_finish(l);
+        outcomes
+    }
+}
+
+/// The agent entry views of [`super::narrowphase`] on the track that holds the entry of entities
+/// (a, b).
+impl HavokWorld {
+    /// The contact manager of the entry of entities (a, b).
+    pub fn entry_manager(&self, a: usize, b: usize) -> usize {
+        narrowphase::entry_manager(self.track_of(a, b), a, b)
+    }
+
+    /// The command and agent3 type of the entry of entities (a, b).
+    pub fn entry_kind(&self, a: usize, b: usize) -> (u8, u8) {
+        narrowphase::entry_kind(self.track_of(a, b), a, b)
+    }
+
+    /// The time, separating normal and numContactPoints of the command-4 entry of entities (a, b).
+    pub fn convex_entry(&self, a: usize, b: usize) -> (f32, Vec4, u8) {
+        narrowphase::convex_entry(self.track_of(a, b), a, b)
+    }
+
+    /// The child entries of the list-vs-list entry of entities (a, b).
+    pub fn child_entries(&self, a: usize, b: usize) -> Vec<(u32, u32, u8)> {
+        narrowphase::child_entries(self.track_of(a, b), a, b)
+    }
+
+    /// The triangle entries under a bv-tree child of the list-vs-list entry of entities (a, b).
+    pub fn triangle_entries(&self, a: usize, b: usize, key_a: u32, key_b: u32) -> Vec<(u32, u8, u8)> {
+        narrowphase::triangle_entries(self.track_of(a, b), a, b, key_a, key_b)
+    }
+
+    /// The entries under a nested list-vs-list child of the list-vs-list entry of entities (a, b).
+    pub fn nested_entries(&self, a: usize, b: usize, key_a: u32, key_b: u32) -> Vec<(u32, u32, u8, u8)> {
+        narrowphase::nested_entries(self.track_of(a, b), a, b, key_a, key_b)
+    }
+
+    /// The 1n entries of the shape-vs-list entry of entities (a, b).
+    pub fn list_entries(&self, a: usize, b: usize) -> Vec<(u32, u8, u8)> {
+        narrowphase::list_entries(self.track_of(a, b), a, b)
+    }
+}
+
+#[cfg(test)]
+impl HavokWorld {
+    /// A step of the world's jobs without the broadphase jobs, for scenes that report their pairs
+    /// themselves ([`Self::pair_added`]) and whose bodies are not in the broadphase: stepBegin, no
+    /// action, every active island's integrate job in ascending index, every island's narrowphase job
+    /// in descending index, the finish. With no broadphase job no island asks to be deactivated.
+    pub(crate) fn step_without_broadphase(&mut self, dt: f32) -> Vec<(usize, StepOutcome)> {
+        self.step_with_collide(dt, &mut |w, island| w.narrowphase_job(island, &mut NoListener))
+    }
+
+    /// [`Self::step_without_broadphase`] with `collide` in the narrowphase job's place.
+    pub(crate) fn step_with_collide(&mut self, dt: f32, collide: &mut dyn FnMut(&mut HavokWorld, usize)) -> Vec<(usize, StepOutcome)> {
+        let l = &mut NoListener;
+        let step = self.step_begin(dt, l);
+        self.apply_actions(&step, &mut |_, _, _| {});
+        let mut outcomes = Vec::new();
+        for i in 0..self.active_at_step_begin {
+            let island = self.active[i];
+            let (outcome, _) = self.integrate_job(island, &step);
+            outcomes.push((island, outcome));
+        }
+        for i in (0..self.active_at_step_begin).rev() {
+            let island = self.active[i];
+            collide(self, island);
+        }
+        self.step_finish(l);
+        outcomes
+    }
+}
