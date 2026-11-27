@@ -53,7 +53,7 @@ fn blob_shader_valid() {
 }
 
 /// The post shader declares the fragment programs of `FUN_0074F8D0`'s chain (downsample, blur H/V,
-/// combiner, log luminance, exp-avg, adaptive, composite) sharing one uniform + one 4-texture group.
+/// combiner, log luminance, exp-avg, adaptive, tone map) sharing one uniform + one 5-texture group.
 /// Assert every entry point is present so the pipelines can be built.
 #[test]
 fn post_shader_has_expected_entry_points() {
@@ -61,7 +61,7 @@ fn post_shader_has_expected_entry_points() {
     let names: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
     for want in [
         "vs_main", "fs_down", "fs_down_enc", "fs_blur_h", "fs_blur_v", "fs_combine", "fs_log_lum", "fs_exp_avg",
-        "fs_adaptive", "fs_composite",
+        "fs_adaptive", "fs_tonemap",
     ] {
         assert!(names.contains(&want), "post.wgsl missing entry point {want}; has {names:?}");
     }
