@@ -84,9 +84,9 @@ fn main() {
                         Shape::Mesh(m) => {
                             println!(
                                 "    shape[{si}] MESH #{mesh_i}: {} tris, {} verts, decoded={}",
-                                m.indices.len(),
-                                m.vertices.len(),
-                                !m.indices.is_empty()
+                                m.num_triangles(),
+                                m.pool.len(),
+                                !m.is_empty()
                             );
                             mesh_i += 1;
                         }
