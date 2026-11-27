@@ -89,8 +89,9 @@ impl PlayerRoster {
         Self::default()
     }
 
-    /// The single-player boot roster: one joined local player in slot 0 whose player object is `key`
-    /// (a runtime key the caller minted).
+    /// A roster with one joined local player in slot 0 whose player object is `key` (a runtime key the
+    /// caller minted): the state after the join's `Player.BindToLocal`. The boot starts from an
+    /// unjoined record instead.
     pub fn single_player(key: u64) -> Self {
         PlayerRoster {
             records: vec![PlayerObject::joined_local(0, key)],
