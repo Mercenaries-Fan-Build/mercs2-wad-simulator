@@ -357,7 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_default();
                 println!(
                     "  [{i:>5}] clip 0x{:08X} {} ch {} Hz {} frames  {cue}",
-                    r.clip_hash, r.channels, r.sample_rate, r.frames
+                    r.clip_hash, r.channels, r.sample_rate, r.length
                 );
             }
             continue;
