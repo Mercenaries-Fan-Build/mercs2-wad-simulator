@@ -30,7 +30,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use super::body::RCPPS_ONE;
-use super::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyOwner, ActionBody, BuoyancyWater, RECORDS};
+use super::buoyancy::{BuoyancyAction, BuoyancyLink, LinkOwner, ActionBody, BuoyancyWater, RECORDS};
 use super::motion::Motion;
 use super::shape::Aabb;
 use super::world::StepInfo;
@@ -249,7 +249,7 @@ fn the_stepped_actions_of_the_captures_hold_the_dry_paths_state() {
             let mut m = r.motion.clone();
             m.com1 = [r.com[0], r.com[1], r.com[2], 0.0];
             let mut body = Body { motion: m, aabb: r.aabb, gravity: [0.0, -9.0, 0.0, 0.0], effects: Vec::new(), counts: [0; 3] };
-            let link = BuoyancyLink { owner: r.owner_type.map(|type_id| BuoyancyOwner { guid: r.guid, type_id, flag_15: false }) };
+            let link = BuoyancyLink { owner: r.owner_type.map(|type_id| LinkOwner { guid: r.guid, type_id, flag_15: false }) };
             let mut fraction = None;
             for _ in 0..2 {
                 fraction = a.apply(&mut body, Some(&link), &NoWater, &info).unwrap_or_else(|e| panic!("{e}")).fraction;
@@ -411,7 +411,7 @@ fn replay(table: &[u8], rcpps_one: u32, steps_per_case: u32) -> usize {
         let has_row = t.u8() != 0;
         let b = [t.f32(), t.f32(), t.f32(), t.f32(), t.f32()];
         assert_eq!(t.u8(), 1, "{name}: every case has an owner");
-        let owner = BuoyancyOwner { type_id: t.u32() as i32, guid: t.u32(), flag_15: t.u8() != 0 };
+        let owner = LinkOwner { type_id: t.u32() as i32, guid: t.u32(), flag_15: t.u8() != 0 };
         let gravity = t.v4();
         m.rotation = [t.v4(), t.v4(), t.v4()];
         m.translation = t.v4();
