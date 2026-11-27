@@ -104,6 +104,17 @@ pub fn refresh_rate(vz_wad: &str) -> Result<u32, String> {
     u32::try_from(rate).ok().filter(|r| *r > 0).ok_or_else(|| format!("[Render] RefreshRate {rate} is not a rate"))
 }
 
+/// `[Render] ScrW` × `ScrH`, the back buffer retail creates; 1024 × 768 when absent, the defaults
+/// `FUN_00753280` passes (`0x7533BC`, `0x7533FF`).
+pub fn back_buffer(vz_wad: &str) -> Result<[u32; 2], String> {
+    let w = int(vz_wad, "Render", "ScrW")?.unwrap_or(1024);
+    let h = int(vz_wad, "Render", "ScrH")?.unwrap_or(768);
+    match (u32::try_from(w), u32::try_from(h)) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => Ok([w, h]),
+        _ => Err(format!("[Render] ScrW {w} × ScrH {h} is not a back buffer")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
