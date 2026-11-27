@@ -91,6 +91,42 @@ pub fn seat_riders(world: &mut World, guids: &mut GuidMap, seated: &[(u64, u64, 
     Ok(())
 }
 
+/// Where a rider is, as its physics actor needs it ([`crate::locomotion::Riding`]): on foot for
+/// `None`, else the `SeatParameters` flags of the seat of type `kind` of `vehicle`. A vehicle without
+/// an entity, without a SeatLink or without a seat of the type is an error.
+pub fn riding_of(world: &World, guids: &GuidMap, seat: Option<(u64, &str)>) -> Result<crate::locomotion::Riding, String> {
+    let Some((vehicle, kind)) = seat else { return Ok(crate::locomotion::Riding::OnFoot) };
+    let key = u32::try_from(vehicle).map_err(|_| format!("seat in 0x{vehicle:X}: not an entity key"))?;
+    let e = guids.entity_of(key).ok_or_else(|| format!("a rider's seat is in 0x{key:08X}, which has no entity"))?;
+    let seats = world.get::<&Seats>(e).map_err(|_| format!("a rider is seated in 0x{key:08X}, whose template has no SeatLink"))?;
+    let node = seats.of_type(kind).ok_or_else(|| format!("a rider is seated in 0x{key:08X}, which has no seat of type {kind:?}"))?;
+    Ok(crate::locomotion::Riding::Seated(node.seat.flags))
+}
+
+/// The seat changes the script host's bindings made (`GameScriptHost::take_seat_changes`), applied
+/// in their order to the riders' physics actors ([`crate::locomotion::change_seat`]). A rider
+/// without a physics actor is left as the exe leaves it (each seat path finds no PhysicsActor of
+/// kind 1).
+pub fn apply_seat_changes(
+    world: &mut World,
+    guids: &GuidMap,
+    game: &mut crate::havok::HavokGame,
+    havok: &mut mercs2_physics::hkp::HavokWorld,
+    changes: &[crate::script_host::SeatChange],
+) -> Result<(), String> {
+    for c in changes {
+        let Ok(key) = u32::try_from(c.rider) else { continue };
+        let Some(e) = guids.entity_of(key) else { continue };
+        if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_err() {
+            continue;
+        }
+        let side = |s: &Option<(u64, String)>| riding_of(world, guids, s.as_ref().map(|(v, k)| (*v, k.as_str())));
+        let (from, to) = (side(&c.from)?, side(&c.to)?);
+        crate::locomotion::change_seat(world, game, havok, e, from, to)?;
+    }
+    Ok(())
+}
+
 /// A driver's steering state: what each Turn command (`0x3483DBF1`) posts to its vehicle's driver
 /// (`FUN_005402B0` on the car ring, `FUN_00540370` on the boat ring → `FUN_00535590`). Each state
 /// plays its own looping clip; `Zero` is the `InVehicle` stance's `Idle`.
@@ -211,7 +247,7 @@ mod tests {
     use mercs2_formats::seat_link::{Seat, SeatFlags};
 
     fn seat(driver: bool, local: Option<(Vec3, Quat)>) -> SeatNode {
-        let flags = SeatFlags { driver, gunner: false, cargo: false, player_usable: true };
+        let flags = SeatFlags { driver, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
         SeatNode { seat: Seat { template: 0x8000_0001, hard_point: 0xD6EB_E292, name: 0, flags: Some(flags), controller: None }, local }
     }
 
