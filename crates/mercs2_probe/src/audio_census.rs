@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 
 use mercs2_core::glam::Vec3;
 use mercs2_engine::audio::mixer::rms_i16;
-use mercs2_engine::audio::{AudioEngine, Listener, SoundDb};
+use mercs2_engine::audio::banks::BankKind;
+use mercs2_engine::audio::{AudioEngine, Listener};
 use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
 
@@ -162,35 +163,29 @@ pub fn run(wadpath: &str, args: &[String]) -> Result<(), String> {
     let mut eng = AudioEngine::default();
     eng.set_rng_seed(SEED);
     let mut out = String::new();
-    let mut catalog = SoundDb::default();
-    let body = |assets: &mut mercs2_engine::asset::AssetSource, ty: u32, name: &str| -> Result<Option<Vec<u8>>, String> {
-        let Some(c) = assets.resolve(ty, pandemic_hash_m2(name)) else { return Ok(None) };
-        mercs2_formats::ucfx::extract_chunk_body(&c, b"data")
-            .map(Some)
-            .ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))
-    };
     for r in &requests {
-        let tables: &[(u32, &str)] =
-            if r.wave { &[(TYPE_HASH_WAVEBANK, "wavebank")] } else { &[(TYPE_HASH_SOUNDBANK, "soundbank"), (TYPE_HASH_SOUNDDB, "sounddb")] };
-        for &(ty, kind) in tables {
-            match body(&mut assets, ty, &r.name)? {
-                None => out.push_str(&format!("# missing\t{}\t{kind}\n", r.name)),
-                Some(b) => {
-                    match ty {
-                        TYPE_HASH_WAVEBANK => {
-                            eng.load_wavebank(&b).map_err(|e| format!("wavebank {}: {e}", r.name))?;
-                        }
-                        TYPE_HASH_SOUNDBANK => {
-                            eng.load_soundbank(&b).map_err(|e| format!("soundbank {}: {e}", r.name))?;
-                        }
-                        _ => catalog.merge(&SoundDb::parse(&b).map_err(|e| format!("sounddb {}: {e}", r.name))?),
-                    }
-                    out.push_str(&format!("# bank\t{}\t{kind}\t{} bytes\n", r.name, b.len()));
-                }
-            }
+        let kind = if r.wave { BankKind::Wave } else { BankKind::Sound };
+        if !eng.banks.load(&r.name, kind, None) {
+            return Err(format!("the bank manager refused {} ({kind:?})", r.name));
         }
     }
-    eng.set_sounddb(catalog);
+    // The same path the game serves Lua's requests by (`AudioEngine::serve_bank_requests`), each table
+    // read through the mounted stack.
+    eng.serve_bank_requests(|ty, name| {
+        let Some(c) = assets.resolve(ty, pandemic_hash_m2(name)) else { return Ok(None) };
+        let b = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))?;
+        let kind = match ty {
+            TYPE_HASH_WAVEBANK => "wavebank",
+            TYPE_HASH_SOUNDBANK => "soundbank",
+            TYPE_HASH_SOUNDDB => "sounddb",
+            _ => "?",
+        };
+        out.push_str(&format!("# bank\t{name}\t{kind}\t{} bytes\n", b.len()));
+        Ok(Some(b))
+    })?;
+    for (name, kind) in eng.banks.pending() {
+        out.push_str(&format!("# missing\t{name}\t{kind:?}\n"));
+    }
     let guids: Vec<u32> = eng.sounddb.cues.iter().map(|c| c.guid).collect();
     out.push_str(&format!("# {} requests, {} catalog cues\n", requests.len(), guids.len()));
     out.push_str("guid\tstart\trms_2d\trms_at_origin_listener\trms_at_listener\n");
