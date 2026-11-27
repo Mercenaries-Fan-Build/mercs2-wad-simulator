@@ -182,3 +182,17 @@ fn fixed_bodies_match(name: &str) -> usize {
 fn the_new_game_start_holds_the_ports_fixed_bodies() {
     assert_eq!(fixed_bodies_match("new_game"), 79);
 }
+
+/// The clean load at the PMC headquarters: every one of the capture's 7 static and 5 terrain bodies is
+/// the port's, and every unit the port puts in is a placed entity. The port also holds PMC-interior
+/// pieces (layer block 667, at the interior's origin) that the capture does not; which of them retail
+/// holds is not determined here, so those are not compared.
+#[test]
+fn the_clean_load_holds_the_captures_fixed_bodies() {
+    let r = run("clean_load");
+    let capture = capture_fixed(&r.table);
+    let port = port_fixed(&r.ops);
+    let missing: Vec<String> = capture.iter().filter(|(k, &n)| port.get(k).copied().unwrap_or(0) != n).map(|(k, n)| format!("key 0x{:08X} owner 0x{:08X} at {:?}: capture {n}, port {}", k.0, k.1, k.2.map(f32::from_bits), port.get(k).copied().unwrap_or(0))).collect();
+    assert!(missing.is_empty(), "{} capture bodies the port does not hold:\n{}", missing.len(), missing.join("\n"));
+    assert_eq!(capture.values().sum::<usize>(), 12);
+}
