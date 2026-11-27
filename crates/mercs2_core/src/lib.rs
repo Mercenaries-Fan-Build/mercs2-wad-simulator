@@ -42,7 +42,7 @@ pub use hecs;
 pub use hecs::{Entity, World};
 
 mod components;
-pub use components::{AnimState, Destructible, Health, ModelRef, SkinPalette, Transform};
+pub use components::{AnimState, Destructible, Health, ModelRef, NodeMatrices, SkinPalette, Transform};
 /// The humanoid vocabulary (see `components.rs` §Humanoid): every person in the world carries
 /// [`Human`] + [`HumanState`], and the ≤[`MAX_PLAYERS`] of them a player is driving additionally
 /// carry [`PlayerControlled`] — a denormalization of retail's possession *field* `player+0x20` (see
