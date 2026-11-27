@@ -104,6 +104,33 @@ impl mercs2_engine::anim::AnimAssets for StoreAnimAssets<'_> {
 /// Everything `--world` needs loaded before play: plain CPU data (Send), so it can be produced
 /// on a background thread while the window shows the loading spinner.
 pub struct WorldData {
+    /// The HQ-interior hero spawn, derived the base-game way (actor position + `hp_playerA_enter`
+    /// hardpoint) when `spawn_interior`. `None` for the exterior boot (the hero uses a named marker).
+    interior_spawn: Option<[f32; 3]>,
+    /// The streaming-world runtime (K2 unification): block index, template records and WAD handle,
+    /// built on this load thread (it is `Send`). `setup` uploads its terrain and takes ownership of the
+    /// [`StreamingWorld`] executor, which loads the layers the scripts request — the world's placed
+    /// entities, names, landing pads and lights. Opaque here (its fields are crate-private to
+    /// `mercs2_engine`); consumed via `into_streaming_world`.
+    streaming: StreamingWorldData,
+    /// The decompressed `layers_static` block (block 29), carried off the load thread so `setup` can feed
+    /// its authored `PopulationSimpleSpawner` COMPs into the runtime's population manager
+    /// (`GameRuntime::load_population_spawners`). Without this the spawner pool stays empty → no ambient
+    /// crowds/traffic ever spawn. It is the SAME `ls` the terrain/placement/light passes read above.
+    population_block: Vec<u8>,
+    /// The `PopulationList` unit lists and unit templates (`game_world::PopulationData`), handed to the
+    /// runtime in `setup` before its spawners register.
+    population: mercs2_engine::game_world::PopulationData,
+    /// The atmosphere regions and their `AtmosphereBase` settings, read from `layers_static`; `setup`
+    /// loads them into the script host's manager before the scripts' boot.
+    atmosphere: mercs2_engine::atmosphere_regions::AtmosphereRegionData,
+    /// What is realized once the scripts' boot has placed the hero (`Mercs2Game::realize`).
+    scene: SceneData,
+}
+
+/// The part of [`WorldData`] realized after the scripts' boot: the hero, the static geometry around
+/// it, the audio and the effects.
+struct SceneData {
     /// The merged low-res terrain mesh. DEAD post-K2-streaming: `setup` uploads the streamer's own
     /// terrain (`into_streaming_world`), never this — kept only so the loader's "[world] terrain:" log
     /// + the "vertices" progress phase are unchanged. Remove when the terrain build is pruned.
@@ -116,6 +143,13 @@ pub struct WorldData {
     /// The shared swim locomotion clip hash resolved for the hero (loaded into `player.clips`), so the
     /// controller can switch to it in water. `None` if unresolved.
     player_swim_clip: Option<u32>,
+    /// The hero template's `_HumanPhysics` and `ControllerPlayer` records
+    /// (`TemplateRecords::hero_records`): its speeds, jump, gravity, capsule and aim-state time.
+    player_physics: mercs2_formats::human_physics::HumanPhysics,
+    player_controller: mercs2_formats::human_physics::ControllerPlayer,
+    /// The animation tables and every template's animation identity: what the hero's clips in a
+    /// seat are resolved from in play.
+    anim: mercs2_engine::game_world::HumanAnimData,
     /// The held-weapon model (global_weapon_ak47) + the hero rig's `bone_rhand` index it attaches to.
     weapon: Option<LoadedModel>,
     weapon_hand_bone: Option<usize>,
@@ -136,9 +170,6 @@ pub struct WorldData {
     /// Drives the player's swim-state FSM (wade/swim/submerge) and buoyant float. `None` if the WAD has
     /// no watermap (e.g. the interior-only boot).
     watermap: Option<mercs2_engine::water_sim::Watermap>,
-    /// The HQ-interior hero spawn, derived the base-game way (actor position + `hp_playerA_enter`
-    /// hardpoint) when `spawn_interior`. `None` for the exterior boot (the hero uses a named marker).
-    interior_spawn: Option<[f32; 3]>,
     /// Authored `global_particle_*` FX placements: the effect and where it stands, run by
     /// `mercs2_engine::fx_sim`. Static environmental *glows* (god-ray light shafts) are split out into
     /// `glow_cards` at load, where the WAD is open to read their effect template.
@@ -157,20 +188,6 @@ pub struct WorldData {
     /// completes so scripted `Sound.*` cues resolve (sounddb → soundbank cue → group → wave) and play
     /// real decoded waves. Empty for interior-only.
     resident_audio: mercs2_engine::asset::ResidentAudio,
-    /// The streaming-world runtime (K2 unification): block index, template records and WAD handle,
-    /// built on this load thread (it is `Send`). `setup` uploads its terrain and takes ownership of the
-    /// [`StreamingWorld`] executor, which loads the layers the scripts request — the world's placed
-    /// entities, names, landing pads and lights. Opaque here (its fields are crate-private to
-    /// `mercs2_engine`); consumed via `into_streaming_world`.
-    streaming: StreamingWorldData,
-    /// The decompressed `layers_static` block (block 29), carried off the load thread so `setup` can feed
-    /// its authored `PopulationSimpleSpawner` COMPs into the runtime's population manager
-    /// (`GameRuntime::load_population_spawners`). Without this the spawner pool stays empty → no ambient
-    /// crowds/traffic ever spawn. It is the SAME `ls` the terrain/placement/light passes read above.
-    population_block: Vec<u8>,
-    /// The `PopulationList` unit lists and unit templates (`game_world::PopulationData`), handed to the
-    /// runtime in `setup` before its spawners register.
-    population: mercs2_engine::game_world::PopulationData,
     /// Every model a `layers_static` spawner's list can spawn, built on the load thread with each
     /// Character unit's idle bound (`game_world::load_population_models`). Realized in `setup` (scene +
     /// AssetStore + runtime registration) so population-spawned units render and animate.
@@ -586,9 +603,18 @@ pub(crate) fn load_world_data(
         ..mercs2_core::streaming::StreamingConfig::default()
     };
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
+    let (player_physics, player_controller) = templates.hero_records(hero_template)?;
+    println!(
+        "[world] hero template {hero_template:?} _HumanPhysics: walk {} jog {} run {} sprint {} m/s, crouch {} m/s, air {} m/s",
+        player_physics.upright_walk_speed, player_physics.upright_jog_speed, player_physics.upright_run_speed,
+        player_physics.upright_sprint_speed, player_physics.crouch_walk_speed, player_physics.max_air_speed
+    );
+    let atmosphere = mercs2_engine::atmosphere_regions::AtmosphereRegionData::load(&ls, &mut assets, &templates.atmospheres)?;
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, stream_cfg, templates, progress)?;
+    println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    Ok(WorldData { terrain, player, player_clips, player_swim_clip, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, interior_spawn, effects, fx_atlas, particle_fx, glow_cards, resident_audio, streaming, population_block: ls, population, population_models })
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards, resident_audio, population_models };
+    Ok(WorldData { interior_spawn, streaming, population_block: ls, population, atmosphere, scene })
 }
 
 /// Whether a `global_particle_*` name is a static environmental light-shaft ("god ray") FX. These are
@@ -668,16 +694,13 @@ fn resolve_pmc_geometry(
         match wad::extract_container(w, hash) {
             Ok(container) => match mesh::build_indexed_from_container(&container) {
                 Ok((verts, indices, draws, stats)) => {
-                    let mut textures: TexMap = std::collections::HashMap::new();
-                    for d in &draws {
-                        for h in [d.diffuse, d.normal].into_iter().flatten() {
-                            if !textures.contains_key(&h) {
-                                if let Ok(t) = wad::extract_texture(w, h) {
-                                    textures.insert(h, t);
-                                }
-                            }
+                    let textures = match mercs2_engine::render::draw_textures(&draws, |h| wad::extract_texture(w, h)) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            println!("[pmc-geo] model 0x{hash:08X}: {e}");
+                            continue;
                         }
-                    }
+                    };
                     let mut skin = stats.skin_data();
                     skin.center = [0.0, 0.0, 0.0];
                     skin.scale = 1.0;
@@ -854,20 +877,9 @@ fn load_from_wad(
     let container = wad::extract_container(assets.base_mut(), hash)?;
     let (verts, indices, draws, s) = mesh::build_indexed_from_container(&container)?;
 
-    // Extract each unique diffuse + normal-map texture (DXT/BC bytes) for the placed groups.
-    let mut textures: TexMap = std::collections::HashMap::new();
-    for d in &draws {
-        for h in [d.diffuse, d.normal].into_iter().flatten() {
-            if !textures.contains_key(&h) {
-                match wad::extract_texture(assets.base_mut(), h) {
-                    Ok(t) => {
-                        textures.insert(h, t);
-                    }
-                    Err(e) => println!("  texture 0x{h:08X} unavailable: {e}"),
-                }
-            }
-        }
-    }
+    // Extract every texture the placed groups bind (DXT/BC bytes), slot 1 included.
+    let textures = mercs2_engine::render::draw_textures(&draws, |h| wad::extract_texture(assets.base_mut(), h))
+        .map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
 
     let ntris = indices.len() / 3;
     println!(
@@ -918,43 +930,22 @@ enum CamMode {
     ThirdPerson,
 }
 
+/// The level this game boots: its WAD's name, and the name its master script ships under.
+const LEVEL: &str = "vz";
+
 /// Row-major identity matrix for static-entity skin palettes.
 const GAME_IDENTITY: [[f32; 4]; 4] =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 /// Animation crossfade duration on clip switches (was fn-local in run_scene_world_loading).
 const GAME_ANIM_BLEND_SEC: f32 = 0.25;
 
-/// The Mercenaries 2 third-person game as a `Game` over the engine's unified `app::run` loop.
-/// A minimal [`mercs2_core::PhysicsQuery`] over the game's static+streamed collision world, used to
-/// ground the vehicle drive step's wheel raycasts (`mercs2_vehicle::drive_step_system`). Wraps the
-/// engine's triangle-set raycast; the broadphase raycast returns only a hit distance, so the surface
-/// normal is approximated as world-up — adequate for wheel suspension on mostly-flat ground, a
-/// `// CONFIRM-LIVE:` refinement for steep terrain (the real path returns the triangle normal).
-struct TriPhysicsQuery<'a> {
-    tris: &'a [[Vec3; 3]],
-}
+/// The seat type the `Use` key asks a vehicle for.
+const DRIVER_SEAT: &str = "d";
 
 /// The persistent-broadphase unit key for the STATIC collision baseline (interior shells + furniture),
 /// inserted once in `setup`. Kept clear of the streamed block/prop keys (`block_key` ≈ `2^32+`, `prop_key`
 /// < `2^32`) so it never aliases a streamed unit's insert/remove.
 const STATIC_COLLISION_KEY: u64 = 1u64 << 60;
-
-impl mercs2_core::PhysicsQuery for TriPhysicsQuery<'_> {
-    fn raycast(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<mercs2_core::RayHit> {
-        mercs2_engine::physics::broadphase::raycast(self.tris, origin, dir, max).map(|t| mercs2_core::RayHit {
-            point: origin + dir * t,
-            normal: Vec3::Y,
-            distance: t,
-            entity: None,
-        })
-    }
-    fn closest_point(&self, _p: Vec3, _max: f32) -> Option<mercs2_core::physics_query::ClosestPoint> {
-        None
-    }
-    fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-        pos + delta
-    }
-}
 
 /// A live death ragdoll: the recovered multi-body `mercs2_physics` sim plus the per-entity data its
 /// per-tick step + skin read-back need (the character's rig, and the working model-space pose whose
@@ -986,6 +977,51 @@ fn to_anim_rig(rig: &[mesh::BoneRig]) -> Vec<mercs2_engine::anim::pose::BoneRig>
             local_bind: b.local_bind,
         })
         .collect()
+}
+
+/// The effects of a [`SceneData`], started when play begins.
+/// The hero's animation in a seat: the seat it was resolved for, its clips
+/// ([`mercs2_engine::riding::SeatedClips`], loaded onto the hero's model), and whether its rider
+/// receives the steering states. `clips` is `None` for a seat whose resolution failed.
+struct SeatedAnim {
+    vehicle: u64,
+    kind: String,
+    clips: Option<(mercs2_engine::riding::SeatedClips, bool)>,
+}
+
+struct SceneFx {
+    glow_cards: Vec<mercs2_engine::particles::GlowCard>,
+    fx_atlas: Option<(mercs2_formats::texture::TextureData, Vec<mercs2_formats::fxdict::FxRect>)>,
+    effects: Vec<(mercs2_formats::fxdict::EffectContainer, [f32; 3])>,
+    particle_fx: Vec<(mercs2_engine::particles::EmitterDesc, [f32; 3])>,
+}
+
+/// How long one `settle` call works before it hands the frame back to the loading screen.
+const SETTLE_SLICE: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// How long the boot may have nothing to do before the scripts have dropped the loading screen. Their
+/// longest wait with nothing happening is a 2 s poll (`wifvzatmosphere.lua` `SetupBoundaryEvents`); a
+/// boot idle this long has stranded its state machine, and the game stops and says so.
+const BOOT_STALL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Where the world's standing up is between `setup` and play (`Mercs2Game::settle`).
+enum Settling {
+    /// The scripts' boot is running: its rounds, the streaming world they load layers into, and the
+    /// scene data realized when it settles.
+    Boot {
+        flow: mercs2_engine::script_host::BootFlow,
+        scene: SceneData,
+        stream: Rc<RefCell<StreamingWorld>>,
+        interior_only: bool,
+        rounds: usize,
+        frames: usize,
+        /// When the last round ran: the scripts' clock advances by the wall's.
+        clock: std::time::Instant,
+        /// Since when the boot has had nothing to do, if it has nothing to do.
+        idle_since: Option<std::time::Instant>,
+    },
+    /// The streamer is settling around where the boot left the hero.
+    Prewarm { fx: SceneFx, steps: usize, frames: usize },
 }
 
 pub struct Mercs2Game {
@@ -1040,7 +1076,7 @@ pub struct Mercs2Game {
     // World in `setup`.
     guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
     script_host: std::rc::Rc<std::cell::RefCell<mercs2_engine::script_host::GameScriptHost>>,
-    script: Option<mercs2_engine::script::ScriptHost>,
+    script: mercs2_engine::script::ScriptHost,
     audio: std::rc::Rc<std::cell::RefCell<mercs2_engine::audio::AudioEngine>>,
     store: std::rc::Rc<std::cell::RefCell<AssetStore>>,
     runtime: mercs2_engine::runtime::GameRuntime,
@@ -1051,15 +1087,33 @@ pub struct Mercs2Game {
     free_cam: mercs2_engine::camera::FreeCamera,
     tp_yaw: f32,
     tp_pitch: f32,
-    /// The vehicle the hero is currently driving (seated in the driver seat), or `None` on foot.
-    /// Real ride state (W4): enter/exit on `Use`, drive via the `mercs2_vehicle` sim, chase-cam via
-    /// the recovered vehicle camera preset. Resolves to a real entity once a drivable vehicle is
-    /// entered (drivable vehicles are fed into the ECS by the W1/W2 content streams).
-    ridden: Option<Entity>,
-    /// Rising-edge latch for the `Use` (enter/exit) button.
+    /// Rising-edge latch for the `Use` (enter/exit) button. Who sits where is the script host's seat
+    /// map: the `Use` key and the scripts both write it, and the camera, the controls and the
+    /// streamer read the hero's seat from it.
     use_prev: bool,
-    /// The donut/turn sine LUT the vehicle drive step samples (built once, reused each ride frame).
-    veh_lut: mercs2_engine::vehicle::DonutLut,
+    /// The animation tables the hero's seat clips are resolved from; set when the scene is realized.
+    human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
+    /// The seat the hero's clips were last resolved for.
+    seated_anim: Option<SeatedAnim>,
+    /// The last frame's input record's held bits, which this frame's pressed and released bits are
+    /// taken against (`FUN_004FB090`).
+    pad_held: u32,
+    /// The vehicle and seat the hero rides and the car camera built from that seat's preset.
+    car_camera: Option<(u64, String, mercs2_engine::vehicle::camera::CarCamera)>,
+    /// The on-foot state's mapper (`FUN_0069C100`) and the human camera it feeds (`FUN_0071DC40`),
+    /// built when the hero goes on foot.
+    onfoot: mercs2_engine::onfoot::OnFootMapper,
+    human_camera: Option<mercs2_engine::human_camera::HumanCamera>,
+    /// The hero template's `ControllerPlayer.TimeForAimState`, set when the scene is realized.
+    time_for_aim_state: f32,
+    /// The control records the hero's mapper made in the last frame, for its vehicle's ring: posted at
+    /// the next fixed step, before the pump.
+    pending_controls: Option<(mercs2_engine::vehicle::VehicleClass, Vec<mercs2_engine::vehicle::CommandRecord>)>,
+    /// The units whose static-collision triangles were placed again because their bodies moved them,
+    /// and the triangles placed, since the world began (the `[world] … havok:` line prints them).
+    moved_units: (usize, usize),
+    /// The archive seat clips are decoded from, opened at the first seat.
+    clip_assets: Option<mercs2_engine::asset::AssetSource>,
     /// The STATIC collision baseline — interior shells + interior furniture (the exterior props + c3
     /// cells that used to live here are streamed now). Inserted ONCE into the persistent broadphase as
     /// one unit ([`STATIC_COLLISION_KEY`]) in `setup`; the streamer then feeds per-unit WAKE/HIBERNATE
@@ -1069,6 +1123,33 @@ pub struct Mercs2Game {
     /// and shared with the script host for `Pg.Spawn`. `None` before load, and on the static
     /// `--interior` boot (which streams nothing after the boot).
     stream: Option<Rc<RefCell<StreamingWorld>>>,
+    /// What `setup` left for `settle` to carry on, a slice a frame; `None` before the load and once
+    /// play has begun.
+    settling: Option<Settling>,
+    /// The Bink player of the scripts' movie widgets (a cinematic), from `setup` on.
+    movies: Option<mercs2_engine::movie::MovieStage>,
+    /// The engine's loading screen and the stage its movie reads from, from the first loading frame
+    /// until the movie has faded out over play.
+    loading_flash: Option<(mercs2_engine::flash::FlashStage, mercs2_engine::flash::LoadingScreen)>,
+    /// `--world-shot <seconds> <out.png>`, a diagnostic and as many as given: the frames to write,
+    /// each by the seconds it is due after `setup`, or after play began when it was given as
+    /// `play+<seconds>` (the flag); the one asked of the scene and not yet read back; when `setup`
+    /// ran; and when play began.
+    world_shots: Vec<(bool, f32, std::path::PathBuf)>,
+    world_shot_pending: Option<std::path::PathBuf>,
+    /// Whether `setup` has read the `--world-shot` flags.
+    world_shots_armed: bool,
+    /// The five camera owners (`[0x11761B0] + 0x20 + i·0x620`); owner 0's record is the gameplay
+    /// view's.
+    camera_owners: [mercs2_engine::projection::CameraOwner; mercs2_engine::script_host::CAMERA_OWNERS],
+    /// `[Render] ViewDistance`, read at boot.
+    view_distance: i32,
+    /// `--offscreen`, a diagnostic: the frames are drawn offscreen with the window hidden
+    /// ([`mercs2_engine::app::GameConfig::offscreen`]) and the run ends after the last `--world-shot`;
+    /// with `--offscreen-view`, the view of every play frame is the one it names.
+    offscreen: Option<OffscreenRun>,
+    world_clock: std::time::Instant,
+    play_clock: Option<std::time::Instant>,
     hmap: Option<HeightMap>,
     watermap: Option<mercs2_engine::water_sim::Watermap>,
     fire_cooldown: f32,
@@ -1080,6 +1161,31 @@ pub struct Mercs2Game {
     /// The live-bridge server (see [`crate::bridge_host`]), if the REPL port was free at boot. `update` drains
     /// its queued chunks each frame and evaluates them on this (the main) thread's Lua VM.
     bridge: Option<crate::bridge_host::BridgeHost>,
+}
+
+/// `--offscreen` and `--offscreen-view <eye x,y,z> <target x,y,z>`.
+pub(crate) struct OffscreenRun {
+    /// The eye and the point it looks at, in game coordinates, for every play frame.
+    view: Option<(Vec3, Vec3)>,
+}
+
+impl OffscreenRun {
+    fn from_args(args: &[String]) -> Option<OffscreenRun> {
+        if !args.iter().any(|a| a == "--offscreen") {
+            return None;
+        }
+        let point = |s: Option<&String>| -> Vec3 {
+            let v: Vec<f32> = s
+                .map(|s| s.split(',').map(|x| x.trim().parse::<f32>().unwrap_or_else(|e| panic!("--offscreen-view {s:?}: {e}"))).collect())
+                .unwrap_or_default();
+            match v[..] {
+                [x, y, z] => Vec3::new(x, y, z),
+                _ => panic!("--offscreen-view takes <eye x,y,z> <target x,y,z>"),
+            }
+        };
+        let view = args.iter().position(|a| a == "--offscreen-view").map(|at| (point(args.get(at + 1)), point(args.get(at + 2))));
+        Some(OffscreenRun { view })
+    }
 }
 
 impl Mercs2Game {
@@ -1100,21 +1206,33 @@ impl Mercs2Game {
         // Persistent mission-Lua host. The live World is attached in `setup` (it's owned by the engine
         // loop, not available at construction) so `Object.*` resolve real entities; the host's entity-key
         // registry is shared with the streaming world. Seed the economy from the save now.
-        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new("vz")));
+        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(LEVEL)));
         let guids = script_host.borrow().guids();
         script_host.borrow_mut().set_cash(stockpile.cash);
-        let script = mercs2_engine::script_host::resident_script_host(script_host.clone());
-        if script.is_some() {
-            println!("[world] persistent mission-Lua host resident (Event.__pump + runtime Pg.Spawn live)");
-        }
+        // The level's scripts are the ones its WAD stack ships, a patch archive's copy first.
+        let script = mercs2_engine::asset::AssetSource::discover(&wadpath, &[])
+            .and_then(|assets| mercs2_engine::script_host::level_script_host(script_host.clone(), assets))
+            .unwrap_or_else(|e| {
+                eprintln!("mercs2_game: the level's scripts did not start: {e}");
+                std::process::exit(1);
+            });
         // Shared audio engine (host + fleet drive ONE engine); route it to the output device.
         let audio = script_host.borrow().audio();
-        if audio.borrow_mut().attach_output_device() {
+        // An offscreen run is a diagnostic run beside whatever the user is doing: its mixer runs
+        // with no output device.
+        let offscreen = OffscreenRun::from_args(&std::env::args().collect::<Vec<_>>());
+        if offscreen.is_some() {
+            println!("[audio] offscreen run — no output device, mixer silent");
+        } else if audio.borrow_mut().attach_output_device() {
             println!("[audio] output device attached — mixer live");
         } else {
             println!("[audio] no output device — running headless (silent)");
         }
         let runtime = mercs2_engine::runtime::GameRuntime::new(audio.clone());
+        let view_distance = mercs2_engine::projection::view_distance(&wadpath).unwrap_or_else(|e| {
+            eprintln!("mercs2_game: {e}");
+            std::process::exit(1);
+        });
         let bindings = mercs2_engine::input::find_mercs2_ini()
             .map(|p| mercs2_engine::input::Bindings::load(&p, mercs2_engine::input::Bindings::XBOX_360_SECTION))
             .unwrap_or_default();
@@ -1162,11 +1280,30 @@ impl Mercs2Game {
             ),
             tp_yaw: 0.0,
             tp_pitch: -0.12,
-            ridden: None,
             use_prev: false,
-            veh_lut: mercs2_engine::vehicle::DonutLut::new(),
+            human_anim: None,
+            seated_anim: None,
+            pad_held: 0,
+            car_camera: None,
+            onfoot: mercs2_engine::onfoot::OnFootMapper::default(),
+            human_camera: None,
+            time_for_aim_state: 0.0,
+            pending_controls: None,
+            moved_units: (0, 0),
+            clip_assets: None,
             collision_tris: Vec::new(),
             stream: None,
+            settling: None,
+            movies: None,
+            loading_flash: None,
+            world_shots: Vec::new(),
+            world_shot_pending: None,
+            world_shots_armed: false,
+            camera_owners: Default::default(),
+            view_distance,
+            offscreen,
+            world_clock: std::time::Instant::now(),
+            play_clock: None,
             hmap: None,
             watermap: None,
             fire_cooldown: 0.0,
@@ -1405,6 +1542,18 @@ fn read_bindings(vz_wad: &str, pads: &[mercs2_engine::controls::Pad]) -> Result<
     Ok(mercs2_engine::input::Bindings::load(&ini, pad))
 }
 
+/// The third-person look from the keyboard's look keys (and the arrows) at `look` radians a frame and
+/// the right stick's `gamepad` delta (`Input::look_delta`), the pitch clamped once at the end.
+fn stick_look(yaw: &mut f32, pitch: &mut f32, inp: &mercs2_engine::input::Input, look: f32, gamepad: (f32, f32)) {
+    use mercs2_engine::input::Action;
+    if inp.keys.contains(&KeyCode::ArrowUp) || inp.kb_held(Action::LookUp) { *pitch += look; }
+    if inp.keys.contains(&KeyCode::ArrowDown) || inp.kb_held(Action::LookDown) { *pitch -= look; }
+    if inp.keys.contains(&KeyCode::ArrowLeft) || inp.kb_held(Action::LookLeft) { *yaw = mercs2_engine::camera::turn_right(*yaw, -look); }
+    if inp.keys.contains(&KeyCode::ArrowRight) || inp.kb_held(Action::LookRight) { *yaw = mercs2_engine::camera::turn_right(*yaw, look); }
+    *yaw = mercs2_engine::camera::turn_right(*yaw, gamepad.0);
+    *pitch = (*pitch + gamepad.1).clamp(-1.2, 0.6);
+}
+
 /// The controller button a key stands in for on the front end.
 fn shell_button(code: KeyCode) -> Option<i64> {
     match code {
@@ -1455,7 +1604,13 @@ impl mercs2_engine::app::Game for Mercs2Game {
             vz_wad: self.wadpath.clone(),
             load_stages: LOAD_STAGES,
             bindings,
+            offscreen: self.offscreen.is_some(),
         }
+    }
+
+    /// An offscreen run ends once the last `--world-shot` is written.
+    fn finished(&self) -> bool {
+        self.offscreen.is_some() && self.world_shots_armed && self.world_shots.is_empty() && self.world_shot_pending.is_none()
     }
 
     fn starts_at_menu(&self) -> bool {
@@ -1573,8 +1728,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
         rx
     }
 
-    fn setup(&mut self, ctx: &mut mercs2_engine::app::Ctx, mut data: WorldData) {
-        const IDENTITY: [[f32; 4]; 4] = GAME_IDENTITY;
+    fn setup(&mut self, ctx: &mut mercs2_engine::app::Ctx, data: WorldData) {
+        let WorldData { interior_spawn, streaming, population_block, population, atmosphere, scene: scene_data } = data;
         // Marry the Lua host to the engine's live World (the one the renderer draws): now `Object.*` and
         // every spawn below land in the World that actually renders.
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
@@ -1593,19 +1748,18 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // this the spawner pool was empty, so no crowds/traffic ever ran. Base-game content, loaded on
         // every boot branch (the spawners live in the always-present base layer). The load thread already
         // registered these same spawners against the same lists, so a failure here is a broken invariant.
-        self.runtime.set_population_data(data.population);
+        self.runtime.set_population_data(population);
         let pop_spawners = self
             .runtime
-            .load_population_spawners(&data.population_block)
+            .load_population_spawners(&population_block)
             .unwrap_or_else(|e| panic!("[population] {e}"));
         println!("[world] population: registered {pop_spawners} ambient spawners from layers_static");
         // ---- Provisional hero spawn ----
-        // The AUTHORITATIVE spawn comes from the boot Lua flow below (the master script picks the start
-        // marker; `CreatePlayerCharacter` resolves it through `Pg.GetGuidByName` against the live world).
-        // This is only the fallback for a boot where the script host is absent or the flow never reached
-        // `Pg.Spawn` — without it the player would sit at the origin. It is NOT the game's answer, so it
-        // is deliberately overwritten, not consulted, once the flow has run.
-        if let Some(sp) = data.interior_spawn {
+        // The AUTHORITATIVE spawn comes from the boot Lua flow `settle` runs (the master script picks the
+        // start marker; `CreatePlayerCharacter` resolves it through `Pg.GetGuidByName` against the live
+        // world). This is NOT the game's answer, so it is deliberately overwritten, not consulted, once
+        // the flow has run.
+        if let Some(sp) = interior_spawn {
             self.player.pos = Vec3::new(sp[0], sp[1] + 2.0, sp[2]);
             println!("[world] provisional spawn: HQ interior (actor + hardpoint) -> ({:.1}, {:.1}, {:.1})", self.player.pos.x, self.player.pos.y, self.player.pos.z);
         }
@@ -1617,7 +1771,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // terrain peak and the exterior would occlude it, so that boot keeps the exterior out of the
         // scene: its world steps headless during the boot and is not kept.
         let interior_only = std::env::args().any(|a| a == "--interior");
-        let (stream_terrain, stream) = data.streaming.into_streaming_world(self.guids.clone(), ctx.scope);
+        let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
         if !interior_only {
@@ -1637,28 +1791,304 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 SkinPalette { mats: scene.model_rest_palette(scope, stream_terrain.hash) },
             ));
         }
-        if let Some(sh) = &self.script {
-            self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
-            // Between pumps the world performs the scripts' layer requests and, once the hero exists,
-            // steps around it, so what the scripts wait on (the opening boat) activates.
-            let host = self.script_host.clone();
-            let world = ctx.world.clone();
-            mercs2_engine::script_host::run_boot_flow(sh, &self.script_host, &self.hero_character, &mut || {
-                let viewer = host.borrow().hero_position();
-                adopt_possessed(&host.borrow(), &stream);
-                let mut stream = stream.borrow_mut();
-                match viewer {
-                    Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
-                    Some(v) => stream.step_headless(v, &|_| false),
-                    None => stream.apply_layer_ops(&|_| false),
-                }
-                .unwrap_or_else(|e| panic!("[stream] {e}"));
-                stream.settled()
+        // `--world-shot <seconds> <out.png>`, as many as given; `play+<seconds>` counts from play.
+        let args: Vec<String> = std::env::args().collect();
+        for (at, _) in args.iter().enumerate().filter(|(_, a)| *a == "--world-shot") {
+            let when = args.get(at + 1).map(|s| match s.strip_prefix("play+") {
+                Some(rest) => (true, rest.parse::<f32>().ok()),
+                None => (false, s.parse::<f32>().ok()),
             });
+            match (when, args.get(at + 2)) {
+                (Some((from_play, Some(seconds))), Some(path)) => self.world_shots.push((from_play, seconds, std::path::PathBuf::from(path))),
+                _ => panic!("--world-shot takes <seconds> or play+<seconds>, then <out.png>"),
+            }
+        }
+        if self.offscreen.is_some() && self.world_shots.is_empty() {
+            panic!("--offscreen draws nothing anyone sees: give it at least one --world-shot");
+        }
+        self.world_shots_armed = true;
+        self.world_clock = std::time::Instant::now();
+        // The movies the scripts play (the opening cinematic) come out of the install's `Movies`
+        // folder, and none skips on a first run, as in the front end. Before the boot: with a player
+        // attached a movie widget ends when its movie does, not at once.
+        let movies_dir = mercs2_engine::shell::movies_dir(&self.wadpath).unwrap_or_else(|e| panic!("[movies] {e}"));
+        let first_run = mercs2_engine::shell::first_run(&self.wadpath).unwrap_or_else(|e| panic!("[movies] {e}"));
+        self.movies = Some(mercs2_engine::movie::MovieStage::new(movies_dir, self.script_host.borrow_mut().widgets(), first_run));
+        // The atmosphere regions the scripts' `ChangeLineRegionSetting` names, loaded before they run.
+        self.script_host.borrow().atmosphere_regions().borrow_mut().load(atmosphere).unwrap_or_else(|e| panic!("[atmo] {e}"));
+        // The scripts' boot starts here and `settle` carries it on, a slice a frame.
+        self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
+        let flow = mercs2_engine::script_host::BootFlow::start(&self.script, &self.script_host, &self.hero_character, LEVEL);
+        self.settling = Some(Settling::Boot {
+            flow,
+            scene: scene_data,
+            stream,
+            interior_only,
+            rounds: 0,
+            frames: 0,
+            clock: std::time::Instant::now(),
+            idle_since: None,
+        });
+    }
+
+    fn settle(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Settle {
+        use mercs2_engine::app::Settle;
+        self.world_shot(ctx);
+        let since = std::time::Instant::now();
+        let spent = || since.elapsed() >= SETTLE_SLICE;
+        match self.settling.take() {
+            None => Settle::Done,
+            Some(Settling::Boot { mut flow, scene: scene_data, stream, interior_only, mut rounds, frames, mut clock, mut idle_since }) => {
+                let frames = frames + 1;
+                // Between pumps the world performs the scripts' layer requests and, once the hero
+                // exists, steps around it, so what the scripts wait on (the opening boat) activates.
+                let settled = {
+                    let (host, world) = (self.script_host.clone(), ctx.world.clone());
+                    let scene = &mut *ctx.scene;
+                    let mut service = || {
+                        let viewer = host.borrow().hero_position();
+                        adopt_possessed(&host.borrow(), &stream);
+                        let mut stream = stream.borrow_mut();
+                        match viewer {
+                            Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
+                            Some(v) => stream.step_headless(v, &|_| false),
+                            None => stream.apply_layer_ops(&|_| false),
+                        }
+                        .unwrap_or_else(|e| panic!("[stream] {e}"));
+                        stream.settled()
+                    };
+                    loop {
+                        // The scripts' clock is the wall's, as in play: their timers (the fade's
+                        // 1.1 s, the first objective's delays) take the time they name however many
+                        // rounds the streaming needs.
+                        let now = std::time::Instant::now();
+                        let dt = (now - clock).as_secs_f32().min(mercs2_engine::script_host::BootFlow::ROUND_DT);
+                        clock = now;
+                        rounds += 1;
+                        let idle = flow.round(&self.script, &self.script_host, dt, &mut service);
+                        // The scripts dismiss the loading screen when the load is over
+                        // (`Gui.OnGlobalExit` in `MrxState._GlobalExit`, `mrxstate.lua:121`); what
+                        // they do next is play.
+                        if self.script_host.borrow().loading_screen() == Some(false) {
+                            break true;
+                        }
+                        // A movie the scripts wait on (the opening cinematic) is something to do.
+                        let idle = idle && !self.movies.as_ref().is_some_and(|m| m.any_open());
+                        match (idle, idle_since) {
+                            (false, _) => idle_since = None,
+                            (true, None) => idle_since = Some(now),
+                            (true, Some(t)) if now - t > BOOT_STALL => panic!(
+                                "the boot has had nothing to do for {} s and the scripts have not dismissed the loading \
+                                 screen (`Gui.OnGlobalExit`, mrxstate.lua:121): `MrxState` never reached its global exit",
+                                BOOT_STALL.as_secs()
+                            ),
+                            (true, Some(_)) => {}
+                        }
+                        if spent() {
+                            break false;
+                        }
+                    }
+                };
+                // The atmosphere regions are tested during the load as in play, in the immediate mode
+                // the scripts turn on for it, so play starts in the look of where the hero is. INFERRED:
+                // the capture of a New Game's first mission has the blend to `night` starting from
+                // the island's own `default`, fully applied, not from the look outside every region.
+                {
+                    let host = self.script_host.borrow();
+                    if let Some(p) = host.hero_position() {
+                        host.atmosphere_regions().borrow_mut().tick([p[0], p[2]], ctx.dt);
+                    }
+                }
+                if !settled {
+                    self.settling = Some(Settling::Boot { flow, scene: scene_data, stream, interior_only, rounds, frames, clock, idle_since });
+                    // A movie the scripts play during the load (the opening cinematic) is the frame.
+                    let layers = self.movie_frame(ctx, false);
+                    if layers.is_empty() {
+                        return Settle::Loading;
+                    }
+                    match ctx.scene.render_front_end(&layers) {
+                        Ok(()) => {}
+                        Err(SurfaceError::Lost | SurfaceError::Outdated) => ctx.scene.resize(ctx.scene.size),
+                        Err(SurfaceError::Occluded) => {}
+                        Err(e) => println!("surface error: {e:?}"),
+                    }
+                    return Settle::Drawn;
+                }
+                flow.finish();
+                println!("[world] boot flow: {rounds} rounds over {frames} frames");
+                // The realization is a frame's work by itself: the pre-warm starts next frame.
+                let fx = self.realize(ctx, scene_data, stream, interior_only);
+                self.settling = Some(Settling::Prewarm { fx, steps: 0, frames: 0 });
+                Settle::Loading
+            }
+            Some(Settling::Prewarm { fx, mut steps, frames }) => {
+                let frames = frames + 1;
+                // Streaming PRE-WARM: step the streamer at the hero's spawn BEFORE the loading bar
+                // clears until the hibernation grid has settled and no activation is pending, so the
+                // surroundings are awake and the hero has streamed collision under them the instant
+                // control starts. Exterior boots only (`self.stream` is `None` for the interior boot).
+                if let Some(sw) = &self.stream {
+                    adopt_possessed(&self.script_host.borrow(), sw);
+                    let mut sw = sw.borrow_mut();
+                    let viewer = self.player.pos.to_array();
+                    let settled = loop {
+                        sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
+                        // Each pre-warm step's Havok deltas go to the add queue, which the enqueue
+                        // flushes when it is full and the first physics step otherwise; a unit that
+                        // wakes and hibernates before its flush has its pending add cancelled.
+                        self.runtime.apply_havok_ops(sw.take_havok_ops()).unwrap_or_else(|e| panic!("[havok] {e}"));
+                        steps += 1;
+                        if sw.settled() {
+                            break true;
+                        }
+                        if spent() {
+                            break false;
+                        }
+                    };
+                    if !settled {
+                        drop(sw);
+                        self.settling = Some(Settling::Prewarm { fx, steps, frames });
+                        return Settle::Loading;
+                    }
+                    println!("[world] streaming pre-warm: {} entities awake around spawn after {steps} steps over {frames} frames", sw.stats().awake);
+                }
+                self.begin_play(ctx, fx);
+                Settle::Done
+            }
+        }
+    }
+
+    fn update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
+        self.frame_update(ctx)
+    }
+
+    fn fixed_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        self.fixed_step(ctx);
+    }
+
+    fn render_prep(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        self.prepare_render(ctx);
+    }
+
+    /// The engine's loading screen is up while the scripts have asked for the `loading` state and
+    /// not yet called `Gui.OnGlobalExit` (`GameScriptHost::loading_screen`).
+    fn loading_screen(&self) -> bool {
+        self.script_host.borrow().loading_screen() == Some(true)
+    }
+
+    fn draw_loading(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> bool {
+        self.loading_frame(ctx);
+        true
+    }
+}
+
+impl Mercs2Game {
+    /// `--world-shot`: write the frame asked for last time, once it has been presented, and ask the
+    /// scene for the next one that is due. Called at the top of every frame from `setup` on.
+    fn world_shot(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        if self.world_shot_pending.is_some() {
+            let Some(frame) = ctx.scene.take_capture() else { return };
+            let path = self.world_shot_pending.take().expect("checked above");
+            let frame = frame.unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
+            let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), frame.width, frame.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .and_then(|mut w| w.write_image_data(&frame.rgba))
+                .unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
+            println!("[world] --world-shot: wrote {}", path.display());
+        }
+        let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.play_clock.map(|t| t.elapsed().as_secs_f32()));
+        let due = self.world_shots.iter().position(|(from_play, at, _)| match from_play {
+            false => since_setup >= *at,
+            true => since_play.is_some_and(|t| t >= *at),
+        });
+        if let Some(index) = due {
+            let (_, _, path) = self.world_shots.remove(index);
+            ctx.scene.request_capture().unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
+            self.world_shot_pending = Some(path);
+        }
+    }
+
+    /// Advance the scripts' movie widgets by this frame and prepare the ones that show: the layers to
+    /// draw, back to front, empty when no movie shows. A held skip button skips the movie, as the
+    /// engine does every frame whatever the scripts are doing (`FUN_004C9740`: buttons 1, `0x14` and 6;
+    /// 1 and 6 are the two the front end's pad map binds, `shell_frame`).
+    ///
+    /// `over_play`: the frame is a play frame, and the engine's loading screen, while it is still
+    /// fading out, goes over everything else.
+    fn movie_frame(&mut self, ctx: &mut mercs2_engine::app::Ctx, over_play: bool) -> Vec<mercs2_engine::scene::FrontLayer> {
+        use mercs2_engine::input::Action;
+        use mercs2_engine::scene::FrontLayer;
+        let Some(movies) = self.movies.as_mut() else { return Vec::new() };
+        let screen = [ctx.scene.size.width as f32, ctx.scene.size.height as f32];
+        {
+            let mut host = self.script_host.borrow_mut();
+            if ctx.input.held(Action::SelectUp) || ctx.input.held(Action::Jump) {
+                movies.skip(host.widgets());
+            }
+            movies.advance(host.widgets(), ctx.dt, screen).unwrap_or_else(|e| panic!("[movies] {e}"));
+        }
+        let host = self.script_host.borrow();
+        let mut draws = movies.draws(host.widgets_ref());
+        draws.sort_by_key(|(z, _)| *z);
+        let draws: Vec<mercs2_engine::movie::MovieDraw> = draws.into_iter().map(|(_, d)| d).collect();
+        let mut flash = Vec::new();
+        let mut none = mercs2_engine::gfx_pass::NoImages;
+        let images: &mut dyn mercs2_engine::gfx_pass::GfxImages = match self.loading_flash.as_mut() {
+            Some((stage, loading)) if over_play => {
+                flash.push(loading.draw().unwrap_or_else(|e| panic!("[loading screen] {e}")));
+                stage.images()
+            }
+            _ => &mut none,
+        };
+        if draws.is_empty() && flash.is_empty() {
+            return Vec::new();
+        }
+        ctx.scene.prepare_front_end(&flash, images, &draws).unwrap_or_else(|e| panic!("[movies] {e}"));
+        (0..draws.len()).map(FrontLayer::Movie).chain((0..flash.len()).map(FrontLayer::Flash)).collect()
+    }
+
+    /// The engine's loading screen as retail has it ([`mercs2_engine::flash::LoadingScreen`]), made
+    /// when a loading frame first asks for it: step it, draw it and present the frame.
+    fn loading_frame(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        if self.loading_flash.is_none() {
+            let wads = mercs2_engine::shell::loading_wads(&self.wadpath).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+            let mut stage = mercs2_engine::flash::FlashStage::open(&wads, "english").unwrap_or_else(|e| panic!("[loading screen] {e}"));
+            let loading = stage.loading_screen().unwrap_or_else(|e| panic!("[loading screen] {e}"));
+            self.loading_flash = Some((stage, loading));
+        }
+        let (stage, loading) = self.loading_flash.as_mut().expect("made above");
+        loading.advance(ctx.dt).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+        let draw = loading.draw().unwrap_or_else(|e| panic!("[loading screen] {e}"));
+        ctx.scene.prepare_front_end(&[draw], stage.images(), &[]).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+        match ctx.scene.render_front_end(&[mercs2_engine::scene::FrontLayer::Flash(0)]) {
+            Ok(()) => {}
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => ctx.scene.resize(ctx.scene.size),
+            Err(SurfaceError::Occluded) => {}
+            Err(e) => println!("surface error: {e:?}"),
+        }
+    }
+
+    /// Realize the scene data around where the scripts' boot left the hero: the static geometry, the
+    /// hero and its weapon, the population's models, the water and the resident audio. Answers the
+    /// effects, which start when play begins ([`Self::begin_play`]).
+    fn realize(&mut self, ctx: &mut mercs2_engine::app::Ctx, mut data: SceneData, stream: Rc<RefCell<StreamingWorld>>, interior_only: bool) -> SceneFx {
+        const IDENTITY: [[f32; 4]; 4] = GAME_IDENTITY;
+        let scene = &mut *ctx.scene;
+        let scope = ctx.scope;
+        let fx = SceneFx {
+            glow_cards: std::mem::take(&mut data.glow_cards),
+            fx_atlas: data.fx_atlas.take(),
+            effects: std::mem::take(&mut data.effects),
+            particle_fx: std::mem::take(&mut data.particle_fx),
+        };
+        {
             // The game's own answer, unconditionally: where the boot left the hero — spawned at its
             // start marker, then wherever the scripts moved it (the HQ's `_TeleportHero` into the
             // interior), or the vehicle they seated it in (a New Game's opening boat). It wins over the
-            // provisional guess above.
+            // provisional guess `setup` made.
             let host = self.script_host.borrow();
             let p = host.hero_position().unwrap_or_else(|| {
                 panic!("the boot settled without placing the hero: CreatePlayerCharacter never reached Pg.Spawn")
@@ -1777,10 +2207,16 @@ impl mercs2_engine::app::Game for Mercs2Game {
         }
 
         // Player avatar.
+        self.human_anim = Some(data.anim);
+        // `HumanPhysics::Activate`: the hero's speeds, jump and capsule from its template.
+        self.player.activate(data.player_physics);
+        self.time_for_aim_state = data.player_controller.time_for_aim_state;
         if let Some(p) = data.player {
             let loco = data.player_clips;
             self.player.clips = Some(loco);
             self.player.swim_clip = data.player_swim_clip.unwrap_or(0);
+            // The walk and run clips' root stride speeds: which clip plays, and its rate, follow the
+            // speed against them.
             for c in &p.clips {
                 let d = c.clip.duration.max(1e-3);
                 let sp = pose::clip_root_speed(
@@ -1793,10 +2229,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 );
                 if c.name_hash == loco.walk {
                     self.player.dur_walk = d;
-                    if sp > 0.1 { self.player.walk_speed = sp; }
+                    self.player.walk_clip_speed = sp;
                 } else if c.name_hash == loco.run {
                     self.player.dur_run = d;
-                    if sp > 0.1 { self.player.run_speed = sp; }
+                    self.player.run_clip_speed = sp;
                 }
             }
             scene.load_model(scope, p.hash, &p.verts, &p.indices, &p.draws, &p.textures, &p.skin);
@@ -1936,27 +2372,14 @@ impl mercs2_engine::app::Game for Mercs2Game {
             }
         }
         println!("[world] collision: {} world-space triangles (buildings + interior shells)", self.collision_tris.len());
-        // Streaming PRE-WARM: step the streamer at the hero's spawn BEFORE the loading bar clears until
-        // the hibernation grid has settled and no activation is pending, so the surroundings are awake
-        // and the hero has streamed collision under them the instant control starts. Exterior boots
-        // only (`self.stream` is `None` for the interior boot).
-        if let Some(sw) = &self.stream {
-            adopt_possessed(&self.script_host.borrow(), sw);
-            let mut sw = sw.borrow_mut();
-            let viewer = self.player.pos.to_array();
-            let mut steps = 0usize;
-            loop {
-                {
-                    let mut w = ctx.world.borrow_mut();
-                    sw.step(&mut *scene, &mut w, viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
-                }
-                steps += 1;
-                if sw.settled() {
-                    break;
-                }
-            }
-            println!("[world] streaming pre-warm: {} entities awake around spawn after {steps} frames", sw.stats().awake);
-        }
+        fx
+    }
+
+    /// The last of the world's standing up, once the streamer has settled around the hero: the
+    /// collision broadphase, the terrain for the fleet, the effects, the camera.
+    fn begin_play(&mut self, ctx: &mut mercs2_engine::app::Ctx, mut data: SceneFx) {
+        let scene = &mut *ctx.scene;
+        let scope = ctx.scope;
         // Seed the PERSISTENT broadphase (retail `hkpWorld`): the STATIC baseline (interior shells +
         // furniture) as ONE unit, then the pre-warmed streamed prop/building units applied incrementally
         // (drain the ops the pre-warm steps accumulated). This is the SINGLE structure every consumer reads
@@ -1977,6 +2400,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     mercs2_engine::game_world::CollisionOp::Remove(key) => phys.remove_unit(key),
                 }
             }
+            // The pre-warmed units' bodies into the Havok world.
+            let havok = sw.borrow_mut().take_havok_ops();
+            self.runtime.apply_havok_ops(havok).unwrap_or_else(|e| panic!("[havok] {e}"));
             println!(
                 "[world] collision broadphase seeded: {} resident collision tris (static baseline + pre-warmed units)",
                 self.runtime.gameplay.physics().tris().len()
@@ -2019,38 +2445,41 @@ impl mercs2_engine::app::Game for Mercs2Game {
             self.mode = CamMode::ThirdPerson;
         }
         self.game_start = std::time::Instant::now();
+        self.play_clock = Some(self.game_start);
+        // The scripts' `Gui.OnGlobalExit` ended the load; the loading screen fades out from here,
+        // over the world, not over the frames that stood the world up after that call.
+        if let Some((_, loading)) = self.loading_flash.as_mut() {
+            loading.global_exit().unwrap_or_else(|e| panic!("[loading screen] {e}"));
+        }
     }
 
-    fn update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
+    /// [`mercs2_engine::app::Game::update`].
+    fn frame_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
         use mercs2_engine::input::Action;
+        self.world_shot(ctx);
         // ── Live bridge (see `bridge_host`): answer any REPL chunks the worker thread queued since the
         // last frame, HERE on the main thread — the only one that may touch the Lua VM. Collect first
         // so the immutable borrow of `self.bridge` is released before we reach for `self.script`. ──
         let pending = self.bridge.as_ref().map(|b| b.take_pending()).unwrap_or_default();
         for req in pending {
-            let out = match &self.script {
-                // `exec` runs the chunk in the game's own VM; the reply is what the console sees. A
-                // call the reimpl has not bound yet (`Loader.Printf`, an unimplemented `Object.*`)
-                // returns its Lua error verbatim — an honest report of what this engine serves today,
-                // which grows as the bindings do.
-                // Mirror the retail lua-bridge: run the chunk and return its VALUE, stringified — so
-                // the console and the A/B harness (`mercs2_repl --ab`) diff actual results, not just
-                // "ok". Wrapping in a function lets a chunk `return X` or run as statements; a throw
-                // (e.g. an `Object.*` the reimpl hasn't bound) surfaces verbatim, an honest report of
-                // what this engine serves today.
-                Some(sh) => {
-                    let wrapped = format!(
-                        "local __f = function() {} end\nlocal __ok, __r = pcall(__f)\nif not __ok then error(__r, 0) end\nreturn tostring(__r)",
-                        req.chunk()
-                    );
-                    // Framed as the bridge frames it (`mercs2_formats::lua_exec`), so a client reads one
-                    // format from either host.
-                    match sh.eval::<String>(&wrapped) {
-                        Ok(s) => format!("[ok]\t\"{s}\""),
-                        Err(e) => format!("[runtime] \"{e}\""),
-                    }
-                }
-                None => "<no script host loaded>".to_string(),
+            // `exec` runs the chunk in the game's own VM; the reply is what the console sees. A
+            // call the reimpl has not bound yet (`Loader.Printf`, an unimplemented `Object.*`)
+            // returns its Lua error verbatim — an honest report of what this engine serves today,
+            // which grows as the bindings do.
+            // Mirror the retail lua-bridge: run the chunk and return its VALUE, stringified — so
+            // the console and the A/B harness (`mercs2_repl --ab`) diff actual results, not just
+            // "ok". Wrapping in a function lets a chunk `return X` or run as statements; a throw
+            // (e.g. an `Object.*` the reimpl hasn't bound) surfaces verbatim, an honest report of
+            // what this engine serves today.
+            let wrapped = format!(
+                "local __f = function() {} end\nlocal __ok, __r = pcall(__f)\nif not __ok then error(__r, 0) end\nreturn tostring(__r)",
+                req.chunk()
+            );
+            // Framed as the bridge frames it (`mercs2_formats::lua_exec`), so a client reads one
+            // format from either host.
+            let out = match self.script.eval::<String>(&wrapped) {
+                Ok(s) => format!("[ok]\t\"{s}\""),
+                Err(e) => format!("[runtime] \"{e}\""),
             };
             req.respond(out);
         }
@@ -2070,16 +2499,17 @@ impl mercs2_engine::app::Game for Mercs2Game {
             println!("[mouse] in=({:+.1},{:+.1}) applied=({:+.4},{:+.4})", src.0, src.1, mdx, mdy);
             self.mouse_dbg_frames += 1;
         }
-        match self.mode {
-            CamMode::Free => self.free_cam.apply_mouse(mdx, mdy),
-            CamMode::ThirdPerson => {
-                self.tp_yaw = mercs2_engine::camera::turn_right(self.tp_yaw, mdx);
-                self.tp_pitch = (self.tp_pitch - mdy).clamp(-1.2, 0.6);
-            }
+        if self.mode == CamMode::Free {
+            self.free_cam.apply_mouse(mdx, mdy);
         }
 
         let inp = ctx.input;
         let (gp_yaw, gp_pitch) = inp.look_delta(dt);
+        // The view's horizontal field of view, when its camera sets one (the car camera).
+        // The camera's own field of view for its record (`cam+0x5E8`, radians), when its camera sets
+        // one: the car camera's (`0x717DF6`) and the human camera's; a camera that is not read keeps
+        // the base ctor's.
+        let mut camera_fov = None;
         let mut view = match self.mode {
             CamMode::Free => {
                 // Arrow-key + gamepad look, accumulated then applied once (clamped) — the engine's
@@ -2103,86 +2533,211 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 self.free_cam.view()
             }
             CamMode::ThirdPerson => {
-                if inp.keys.contains(&KeyCode::ArrowUp) || inp.kb_held(Action::LookUp) { self.tp_pitch += look; }
-                if inp.keys.contains(&KeyCode::ArrowDown) || inp.kb_held(Action::LookDown) { self.tp_pitch -= look; }
-                if inp.keys.contains(&KeyCode::ArrowLeft) || inp.kb_held(Action::LookLeft) { self.tp_yaw = mercs2_engine::camera::turn_right(self.tp_yaw, -look); }
-                if inp.keys.contains(&KeyCode::ArrowRight) || inp.kb_held(Action::LookRight) { self.tp_yaw = mercs2_engine::camera::turn_right(self.tp_yaw, look); }
-                self.tp_yaw = mercs2_engine::camera::turn_right(self.tp_yaw, gp_yaw);
-                self.tp_pitch = (self.tp_pitch + gp_pitch).clamp(-1.2, 0.6);
-                let (mx, my) = inp.move_vec();
-                // ── Vehicle ride (W4). `ridden` is the seated vehicle entity, or `None` on foot.
-                // Enter/exit on `Use` (rising edge); while seated, feed input to the vehicle's controls
-                // and step the real `mercs2_vehicle` drive sim, then follow with the recovered vehicle
-                // camera preset (`for_ridden(Some(class))`). This is the real ride mechanism — it
-                // activates whenever a drivable `Vehicle`-tagged entity exists in the ECS. ──
-                use mercs2_engine::vehicle::{SeatKind, Vehicle, VehicleClass, VehicleControls};
-                let use_edge = inp.held(Action::Use) && !self.use_prev;
+                // `Player.SetInputEnabled`: the scripts take the hero's controls away across a load and
+                // its fade-in (`MrxState._GlobalEnter`/`_GlobalExit`) and around cinematics. Disabled,
+                // every state mapper reads under mask 0 (`FUN_006A0710`): no move, no stick or key look,
+                // no vehicle input; the mouse's look is read without the mask and stays.
+                let input_on = self.script_host.borrow().player().roster.local().is_none_or(|p| p.input_enabled);
+                let (mx, my) = if input_on { inp.move_vec() } else { (0.0, 0.0) };
+                // This frame's input record (`FUN_004FB270`), for the state's mapper and its camera,
+                // read under the state's mask: the vehicle state's while seated, else the on-foot
+                // state's (`FUN_006AA740`).
+                let state_mask = if self.script_host.borrow().hero_seat().is_some() {
+                    mercs2_engine::vehicle::controls::VEHICLE_MASK
+                } else {
+                    mercs2_engine::onfoot::ON_FOOT_MASK
+                };
+                let mask = if input_on { state_mask } else { 0 };
+                let record = inp.record(mask, input_on, src, self.pad_held);
+                self.pad_held = record.held;
+                // ── Vehicle ride. The hero's seat is the script host's: the scripts seat it
+                // (`Vehicle.Enter`), and so does `Use` here, through the same call, so a script
+                // watching the seat (`Event.ObjectInSeat`) sees either. While seated, the input goes to
+                // the vehicle's controls when the seat is a control seat; the fixed step drives the
+                // vehicle and puts the hero at the seat (`riding::seat_riders`). ──
+                use mercs2_engine::script::EngineHost;
+                use mercs2_engine::vehicle::{CommandRecord, Seats, Vehicle, VehicleClass, VehicleControls};
+                let use_edge = input_on && inp.held(Action::Use) && !self.use_prev;
                 self.use_prev = inp.held(Action::Use);
-
-                // Enter: seat the hero in the nearest usable vehicle within reach (4 m).
-                if self.ridden.is_none() && use_edge {
-                    if let Some(player_ent) = self.player.entity {
-                        let mut w = ctx.world.borrow_mut();
-                        let mut best: Option<(Entity, f32)> = None;
-                        for (e, _v, xf) in w.query::<(Entity, &Vehicle, &Transform)>().iter() {
-                            let d = xf.translation.distance_squared(self.player.pos);
-                            if d < 16.0 && best.map_or(true, |(_, bd)| d < bd) {
-                                best = Some((e, d));
+                let hero = self.script_host.borrow().local_character();
+                let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+                if let (true, Some(hero)) = (use_edge, hero) {
+                    match &seated {
+                        // Enter: the nearest vehicle within reach (4 m) whose driver's seat the player
+                        // may use and nobody is in.
+                        None => {
+                            let nearest = {
+                                let w = ctx.world.borrow();
+                                let guids = self.guids.borrow();
+                                let host = self.script_host.borrow();
+                                let mut best: Option<(u32, f32)> = None;
+                                for (e, _v, seats, xf) in w.query::<(Entity, &Vehicle, &Seats, &Transform)>().iter() {
+                                    let Some(key) = guids.key_of(e) else { continue };
+                                    let usable = seats.of_type(DRIVER_SEAT).is_some_and(|s| s.seat.flags.is_some_and(|f| f.player_usable));
+                                    let taken = host.riders_of(u64::from(key)).iter().any(|(_, kind)| kind == DRIVER_SEAT);
+                                    let d = xf.translation.distance_squared(self.player.pos);
+                                    if usable && !taken && d < 16.0 && best.map_or(true, |(_, bd)| d < bd) {
+                                        best = Some((key, d));
+                                    }
+                                }
+                                best
+                            };
+                            if let Some((key, _)) = nearest {
+                                self.script_host.borrow_mut().vehicle_enter(u64::from(key), hero, DRIVER_SEAT);
                             }
                         }
-                        if let Some((veh, _)) = best {
-                            if mercs2_engine::vehicle::lua_surface::enter(&mut w, veh, player_ent, SeatKind::Driver).is_some() {
-                                self.ridden = Some(veh);
+                        // Exit: leave the seat and step out beside the vehicle.
+                        Some((vehicle, _)) => {
+                            self.script_host.borrow_mut().vehicle_exit(hero);
+                            let entity = u32::try_from(*vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
+                            let mut w = ctx.world.borrow_mut();
+                            // Nobody holds the controls any more: the vehicle state's leave posts
+                            // ClearControls to the vehicle's ring (`0x698850` for a car and a tank). The
+                            // boat mapper's record (`0x698FB0`) carries the payload 1.0 (`0x698FB9`,
+                            // `f32 [0xB9B664]`), so the boat's handler wakes the body for it.
+                            if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
+                                if v.class != VehicleClass::Jet {
+                                    let payload = if v.class == VehicleClass::Boat { 1.0 } else { 0.0 };
+                                    self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, payload)]));
+                                }
+                            }
+                            let beside = entity.and_then(|e| w.get::<&Transform>(e).ok().map(|xf| xf.translation + xf.rotation * Vec3::new(2.5, 0.0, 0.0)));
+                            if let Some(beside) = beside {
+                                self.player.place(&mut w, beside);
                             }
                         }
                     }
                 }
 
-                // Exit: on `Use` while seated, dismount and step out beside the vehicle.
-                if let Some(veh) = self.ridden {
-                    if use_edge {
-                        let mut w = ctx.world.borrow_mut();
-                        if let Some(player_ent) = self.player.entity {
-                            mercs2_engine::vehicle::lua_surface::exit(&mut w, player_ent);
-                        }
-                        if let Ok(xf) = w.get::<&Transform>(veh) {
-                            self.player.pos = xf.translation + xf.rotation * Vec3::new(2.5, 0.0, 0.0);
-                        }
-                        drop(w);
-                        self.ridden = None;
+                let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+                if let Some((vehicle, kind)) = seated {
+                    // The on-foot state's mapper and camera go with it (`FUN_006AA7C0`); on foot again
+                    // the state builds new ones.
+                    self.onfoot = mercs2_engine::onfoot::OnFootMapper::default();
+                    self.human_camera = None;
+                    // The hero is where its vehicle is: the camera's target and the streamer's viewer.
+                    if let Some(at) = self.script_host.borrow().hero_position() {
+                        self.player.pos = Vec3::from(at);
                     }
-                }
-
-                if let Some(veh) = self.ridden {
-                    // Drive: input → controls, step the vehicle sim over the collision world, chase-cam.
-                    let (veh_pos, class) = {
-                        let mut w = ctx.world.borrow_mut();
-                        if let Ok(mut c) = w.get::<&mut VehicleControls>(veh) {
-                            c.accel = my.max(0.0);
-                            c.brake = (-my).max(0.0);
-                            c.turn = -mx;
-                            c.handbrake = if inp.held(Action::Jump) { 1.0 } else { 0.0 };
+                    let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
+                    let hero = u32::try_from(hero.expect("a seated hero has a character")).expect("a character's key is 32 bits");
+                    // The ridden vehicle's mapper (`FUN_006AB040` picks it by the seat's controller):
+                    // a control seat's rider posts the vehicle's commands; every seat's rider posts
+                    // the look records (`FUN_00697790`).
+                    let ridden = entity.and_then(|e| {
+                        let w = ctx.world.borrow();
+                        let v = *w.get::<&Vehicle>(e).ok()?;
+                        let node = w.get::<&Seats>(e).ok().and_then(|s| s.of_type(&kind).cloned());
+                        let controller = node.as_ref().and_then(|n| n.seat.controller);
+                        Some((e, v, node, controller))
+                    });
+                    let mut looks = mercs2_engine::vehicle::controls::map_look(&record, hero);
+                    if let Some((_, v, _, Some(controller))) = &ridden {
+                        use mercs2_engine::vehicle::controls as map;
+                        let mapped = match *controller {
+                            // The throttle cap byte `0x017C6654` is 0 in the capture, and nothing that
+                            // writes it is known.
+                            "ControllerCar" => map::map_car(&record, v.handle, hero, false),
+                            "ControllerBoat" => map::map_boat(&record, v.handle),
+                            "ControllerHelicopter" => map::map_helicopter(&record, v.handle),
+                            // The tank's records (`FUN_00699B40`, `map::map_tank`) go to a handler that
+                            // is not read; the tank keeps the stick's throttle and brake, through the
+                            // car handler that stands in for its own.
+                            "ControllerTank" => {
+                                let post = |id, payload| CommandRecord::new(v.handle, id, payload);
+                                let handbrake = if input_on && inp.held(Action::Jump) { 1.0 } else { 0.0 };
+                                use mercs2_engine::vehicle::cmd;
+                                map::Mapped {
+                                    commands: vec![post(cmd::ACCELERATE, my.max(0.0)), post(cmd::REVERSE, (-my).max(0.0)), post(cmd::TURN, -mx), post(cmd::HANDBRAKE, handbrake)],
+                                    camera: Vec::new(),
+                                }
+                            }
+                            // `ControllerLW` (`FUN_006992D0`) and `ControllerLadder` (`FUN_0069A430`)
+                            // are not read.
+                            other => panic!("[vehicle] 0x{:08X}: no mapper for a {other} seat", v.handle),
+                        };
+                        looks.splice(0..0, mapped.camera);
+                        self.pending_controls = Some((v.class, mapped.commands));
+                    }
+                    match ridden {
+                        // A car's or a boat's driver rides the car camera (`FUN_00716E30`) of the
+                        // seat's preset.
+                        Some((e, v, node, Some("ControllerCar" | "ControllerBoat"))) => {
+                            let w = ctx.world.borrow();
+                            let seat = node.unwrap_or_else(|| panic!("[camera] vehicle 0x{:08X} has no seat of type {kind:?}", v.handle)).seat.name;
+                            if self.car_camera.as_ref().is_none_or(|(at, k, _)| *at != vehicle || *k != kind) {
+                                let preset = w
+                                    .get::<&mercs2_engine::vehicle::CameraPresets>(e)
+                                    .ok()
+                                    .and_then(|p| p.of_seat(seat).copied())
+                                    .unwrap_or_else(|| panic!("[camera] vehicle 0x{:08X} names no CameraCarPreset for seat 0x{seat:08X}", v.handle));
+                                self.car_camera = Some((vehicle, kind.clone(), mercs2_engine::vehicle::camera::CarCamera::new(preset, hero)));
+                            }
+                            let xf = *w.get::<&Transform>(e).unwrap_or_else(|_| panic!("[camera] vehicle 0x{:08X} has no Transform", v.handle));
+                            let velocity = match (w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e), w.get::<&mercs2_engine::vehicle::ChassisBody>(e)) {
+                                (Ok(boat), _) => self.runtime.havok.motion(boat.body).linear_velocity(),
+                                (Err(_), Ok(body)) => body.linvel,
+                                _ => panic!("[camera] vehicle 0x{:08X} has neither a boat body nor a chassis", v.handle),
+                            };
+                            let c = *w.get::<&VehicleControls>(e).unwrap_or_else(|_| panic!("[camera] vehicle 0x{:08X} has no controls", v.handle));
+                            // The camera's reverse timer reads the drive's steering: a car's `+0x28`;
+                            // for a boat its actor's turn, the field the boat's handler writes.
+                            let steer = if v.class == VehicleClass::Boat { c.boat_turn } else { c.turn };
+                            let (_, _, cam) = self.car_camera.as_mut().expect("set above");
+                            for r in &looks {
+                                cam.message(r, self.bindings.joy_invert);
+                            }
+                            let state = mercs2_engine::vehicle::camera::CarCameraVehicle { position: xf.translation, rotation: xf.rotation, velocity, steer };
+                            let car_view = cam.update(&state, dt);
+                            // On foot again, the third-person camera starts from where this one looks.
+                            (self.tp_yaw, self.tp_pitch) = (car_view.yaw, car_view.pitch);
+                            // `0x717DF6`: fov = [0xDFBE68] (π/180, `0x3C8EFA35`) · lerp(DefaultFov, MaxFov, …).
+                            camera_fov = Some(car_view.fov * f32::from_bits(0x3C8E_FA35));
+                            mercs2_engine::camera::car_view(&car_view, self.runtime.gameplay.physics().tris())
                         }
-                        let q = TriPhysicsQuery { tris: self.runtime.gameplay.physics().tris() };
-                        mercs2_engine::vehicle::drive_step_system(&mut w, &q, &self.veh_lut, dt);
-                        let pos = w.get::<&Transform>(veh).map(|x| x.translation).unwrap_or(self.player.pos);
-                        let class = w.get::<&Vehicle>(veh).map(|v| v.class).unwrap_or(VehicleClass::Car);
-                        (pos, class)
-                    };
-                    // Keep the hero coupled to the vehicle so exit + other player-pos consumers follow.
-                    self.player.pos = veh_pos;
-                    let class_name = match class {
-                        VehicleClass::Tank => "CameraTank",
-                        VehicleClass::Helicopter => "CameraHelicopter",
-                        _ => "CameraCarPreset",
-                    };
-                    let preset = mercs2_engine::camera::CameraMode::for_ridden(Some(class_name)).preset();
-                    mercs2_engine::camera::view_with_preset(&preset, veh_pos, self.tp_yaw, self.tp_pitch, self.runtime.gameplay.physics().tris())
+                        // The tank and helicopter cameras (`0xBD21A8`, `0xBD20B0`), and what a
+                        // passenger's or a gunner's seat rides, are not read: their stand-in presets
+                        // orbit with the mouse and stick as on foot. Seated in a vehicle that is not
+                        // built yet: nothing to frame but the place.
+                        other => {
+                            self.car_camera = None;
+                            self.tp_yaw = mercs2_engine::camera::turn_right(self.tp_yaw, mdx);
+                            self.tp_pitch = (self.tp_pitch - mdy).clamp(-1.2, 0.6);
+                            if input_on {
+                                stick_look(&mut self.tp_yaw, &mut self.tp_pitch, inp, look, (gp_yaw, gp_pitch));
+                            }
+                            let preset = match other.map(|(_, v, _, _)| v.class) {
+                                Some(VehicleClass::Tank) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraTank")),
+                                Some(VehicleClass::Helicopter) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraHelicopter")),
+                                Some(_) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraCarPreset")),
+                                None => mercs2_engine::camera::CameraMode::for_ridden(None),
+                            }
+                            .preset();
+                            mercs2_engine::camera::view_with_preset(&preset, self.player.pos, self.tp_yaw, self.tp_pitch, self.runtime.gameplay.physics().tris())
+                        }
+                    }
                 } else {
                     // ── On foot ──
-                    let fwd_flat = Vec3::new(self.tp_yaw.sin(), 0.0, self.tp_yaw.cos()).normalize();
-                    let right_flat = mercs2_engine::camera::screen_right(fwd_flat);
-                    let mv = fwd_flat * my + right_flat * mx;
+                    self.car_camera = None;
+                    // The on-foot state builds its human camera on entering (`FUN_006AA5B0`), its yaw
+                    // taken from the view it follows (`0x71AD2F`). Where its pitch parameter starts is
+                    // not read: it starts where that view pitched.
+                    let (yaw, pitch) = (self.tp_yaw, self.tp_pitch);
+                    let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::new(yaw, -pitch));
+                    // The on-foot mapper (`FUN_0069C100`): the move on the camera's flattened look, the
+                    // sprint, jump, crouch and aim-stance records, and the camera's look records.
+                    let aim_mode = self.script_host.borrow().player().roster.local().is_some_and(|p| p.aim_mode != 0);
+                    let frame = self.onfoot.map(
+                        &record,
+                        mercs2_engine::onfoot::OnFootContext {
+                            player: &self.player,
+                            look: camera.forward(),
+                            armed: self.weapon_entity.is_some() && !self.player.swim.is_swimming(),
+                            aim_mode,
+                            time_for_aim_state: self.time_for_aim_state,
+                        },
+                        dt,
+                    );
                     // The controller reads the world through `LocomotionQuery` rather than taking the collider,
                     // heightmap and watermap as separate parameters — it lives in `mercs2_player` now, and a
                     // leaf crate cannot name `mercs2_water` or the engine's heightmap. `SceneLocomotion`
@@ -2197,35 +2752,38 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         // not in the collision broadphase (`runtime.gameplay.physics()`).
                         terrain: stream.as_ref().map(|sw| sw.terrain_field()),
                         water: self.watermap.as_ref(),
-                        interior: self.spawn_interior,
                     };
-                    self.player.update(
-                        &mut ctx.world.borrow_mut(),
-                        mercs2_engine::player::LocomotionInput {
-                            move_dir: mv,
-                            sprint: inp.held(Action::Sprint),
-                            jump: inp.held(Action::Jump),
-                        },
-                        &q,
-                        dt,
-                    );
+                    self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
+                    // The human camera (`FUN_0071DC40`) after the hero moved, through its message
+                    // handler's records.
+                    let camera = self.human_camera.as_mut().expect("built above");
+                    for r in &frame.camera {
+                        camera.message(r, self.bindings.joy_invert);
+                    }
+                    let target = mercs2_engine::human_camera::HumanCameraTarget {
+                        position: self.player.pos,
+                        crouched_capsule: self.player.crouched,
+                        crouched_posture: self.onfoot.crouched,
+                    };
+                    let human_view = camera.update(&target, self.runtime.gameplay.physics().tris(), dt);
+                    camera_fov = Some(human_view.fov);
+                    // A vehicle's stand-in camera starts from where this one looks.
+                    (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
                     // Player weapon fire — STAND-IN (raycast + invented range/interval; the real path is the
                     // equipped weapon's `Weapon.*` fire through its `wpn_*` stats). Gated on actually holding a
                     // weapon, so with no equipped gun (e.g. the unarmed PMC) there is no fire.
                     self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
                     let can_fire = self.weapon_entity.is_some() && !self.player.swim.is_swimming();
-                    if can_fire && inp.held(Action::PrimaryAttack) && self.fire_cooldown <= 0.0 {
+                    if can_fire && input_on && inp.held(Action::PrimaryAttack) && self.fire_cooldown <= 0.0 {
                         self.fire_cooldown = PLAYER_FIRE_INTERVAL;
-                        let aim = Vec3::new(self.tp_pitch.cos() * self.tp_yaw.sin(), self.tp_pitch.sin(), self.tp_pitch.cos() * self.tp_yaw.cos()).normalize();
+                        let aim = human_view.forward;
                         let eye = self.player.pos + Vec3::Y * PLAYER_EYE_HEIGHT;
                         if let Some(t) = mercs2_engine::physics::broadphase::raycast(self.runtime.gameplay.physics().tris(), eye, aim, PLAYER_WEAPON_RANGE) {
                             let point = eye + aim * t;
                             self.runtime.push_impact(mercs2_engine::combat::Impact::from_hit(point, Vec3::ZERO, aim, false));
                         }
                     }
-                    // Mode-based camera: on foot → the RE-pinned `HumanCameraModifier` preset.
-                    let preset = mercs2_engine::camera::CameraMode::for_ridden(None).preset();
-                    mercs2_engine::camera::view_with_preset(&preset, self.player.pos, self.tp_yaw, self.tp_pitch, self.runtime.gameplay.physics().tris())
+                    human_view.matrix()
                 }
             }
         };
@@ -2240,23 +2798,126 @@ impl mercs2_engine::app::Game for Mercs2Game {
             view = Mat4::look_at_lh(eye, ANCHOR, Vec3::Y);
         }
 
+        // `--offscreen-view`: a fixed diagnostic view for every play frame.
+        if let Some((eye, target)) = self.offscreen.as_ref().and_then(|o| o.view) {
+            view = Mat4::look_at_lh(eye, target, Vec3::Y);
+        }
+
         let pos = if self.mode == CamMode::Free { self.free_cam.pos } else { self.player.pos };
-        // Near/far: on foot use the reflected preset (PMC `SetNearFar(0, 0.3, 500, 0)` from the game's
-        // Lua); free-fly/orbit keep the wide far so the whole world stays visible.
-        let (near, far) = if self.interior_orbit || self.mode == CamMode::Free {
-            (if self.interior_orbit { 1.0 } else { 0.5 }, 30000.0)
-        } else if self.ridden.is_some() {
-            // Riding → the recovered vehicle preset near/far (CameraCarPreset far f13 = 150).
-            let p = mercs2_engine::camera::CameraMode::Car.preset();
-            (p.near, p.far)
+        // The camera owners (`FUN_0070AE10`), every frame: the scripts' near/far calls, then the
+        // gameplay owner's tick on its camera's record. The camera's near is what `0x713A40` writes
+        // with nothing between the camera and what it follows (v = 0, d ≥ √2): the camera collision
+        // that gives it d and v is not ported. Its far is the base ctor's sentinel, which no camera
+        // class writes; `FUN_007140B0` turns it into the ViewDistance far.
+        for call in self.script_host.borrow_mut().take_near_far() {
+            let owner = &mut self.camera_owners[call.viewport];
+            match call.what {
+                mercs2_engine::script_host::NearFar::Set { near, far } => owner.set_near_far(near, far, call.seconds),
+                mercs2_engine::script_host::NearFar::Restore => owner.restore_near_far(call.seconds),
+            }
+        }
+        let mut camera = mercs2_engine::projection::RECORD_START;
+        camera[mercs2_engine::projection::NEAR] = mercs2_engine::projection::unobstructed_near();
+        camera[mercs2_engine::projection::FOV] = camera_fov.unwrap_or(mercs2_engine::projection::FOV_START);
+        let record = self.camera_owners[0].tick(&camera, self.view_distance, dt);
+        // The free-fly and orbit cameras are the port's own tools, with no camera record.
+        let projection = if self.interior_orbit || self.mode == CamMode::Free {
+            mercs2_engine::app::CameraProjection::Perspective { near: if self.interior_orbit { 1.0 } else { 0.5 }, far: 30000.0, horizontal_fov: None }
         } else {
-            let p = mercs2_engine::camera::CameraMode::for_ridden(None).preset();
-            (p.near, p.far)
+            mercs2_engine::app::CameraProjection::Record(record)
         };
-        mercs2_engine::app::Camera { view, pos, near, far }
+        mercs2_engine::app::Camera { view, pos, projection }
     }
 
-    fn fixed_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+    /// The hero's animation in a seat ([`docs/reverse_engineer/rider_animation`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/rider_animation) of the notes repo).
+    /// A rider is in the `InVehicle` stance; its seat's name and its vehicle's
+    /// `VehicleAnimationSet` pick one looping clip per state
+    /// ([`mercs2_engine::riding::SeatedClips`]), and each Turn command its vehicle receives posts
+    /// the driver's steering state ([`mercs2_engine::riding::Steer`]). The clips are resolved and
+    /// loaded onto the hero's model when it takes the seat. A state with no clip to loop leaves
+    /// the hero's clip as it is; out of the seat, the on-foot controller picks the clip again.
+    fn seated_animation(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        use mercs2_engine::riding::{steers_by_sweep, SeatedClips, Steer};
+        use mercs2_engine::vehicle::{Seats, Vehicle, VehicleClass, VehicleControls};
+        let seat = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+        let Some((vehicle, kind)) = seat else {
+            self.seated_anim = None;
+            return;
+        };
+        // A vehicle or a hero that is not built yet: the seat is animated once both are.
+        let Some(vehicle_e) = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k)) else { return };
+        let (Some(hero_e), Some(anim)) = (self.player.entity, self.human_anim.as_ref()) else { return };
+        let w = ctx.world.borrow();
+        let Ok(class) = w.get::<&Vehicle>(vehicle_e).map(|v| v.class) else { return };
+        if self.seated_anim.as_ref().is_none_or(|s| s.vehicle != vehicle || s.kind != kind) {
+            let key = u32::try_from(vehicle).expect("an entity's key");
+            let template = self.guids.borrow().scene(key).map(|row| row.template).unwrap_or_else(|| panic!("[riding] vehicle 0x{key:08X} has no SceneObject row"));
+            let node = w.get::<&Seats>(vehicle_e).ok().and_then(|s| s.of_type(&kind).cloned()).unwrap_or_else(|| panic!("[riding] vehicle 0x{key:08X} has no seat of type {kind:?}"));
+            let resolved = SeatedClips::of_seat(anim, template, node.seat.name).and_then(|clips| {
+                let steers = node.seat.controller.is_some() && !steers_by_sweep(anim.vehicle_identity(template)?, class);
+                Ok((clips, steers))
+            });
+            let clips = match resolved {
+                Ok((clips, steers)) => {
+                    let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
+                    let mut store = self.store.borrow_mut();
+                    let ma = store.models.get_mut(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
+                    let missing: Vec<u32> = clips.all().into_iter().filter(|c| !ma.clips.contains_key(c)).collect();
+                    if !missing.is_empty() {
+                        let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+                        let wadpath = &self.wadpath;
+                        let assets = self.clip_assets.get_or_insert_with(|| {
+                            mercs2_engine::asset::AssetSource::discover(wadpath, &[]).unwrap_or_else(|e| panic!("[riding] {e}"))
+                        });
+                        let loaded = mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &missing)
+                            .unwrap_or_else(|e| panic!("[riding] seat 0x{:08X} of template 0x{template:08X}: {e}", node.seat.name));
+                        ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c)));
+                    }
+                    println!(
+                        "[riding] hero in seat 0x{:08X} of template 0x{template:08X}: {:08X?}{}",
+                        node.seat.name,
+                        clips.0,
+                        if steers { ", steering states" } else { "" }
+                    );
+                    Some((clips, steers))
+                }
+                Err(e) => {
+                    eprintln!("[riding] hero in seat 0x{:08X} of template 0x{template:08X}: no seat animation: {e}", node.seat.name);
+                    None
+                }
+            };
+            self.seated_anim = Some(SeatedAnim { vehicle, kind, clips });
+        }
+        let Some(SeatedAnim { clips: Some((clips, steers)), .. }) = &self.seated_anim else { return };
+        // The Turn record's value, positive left, which the steering state is posted from
+        // (`FUN_005402B0`, `FUN_00540370`): the boat's actor holds it as it comes; a car's drive
+        // object holds it negated and clamped, which keeps its band. Helicopters and jets receive no
+        // Turn command.
+        let steer = match (steers, w.get::<&VehicleControls>(vehicle_e)) {
+            (true, Ok(c)) => match class {
+                VehicleClass::Boat => Steer::of_turn(c.boat_turn),
+                VehicleClass::Car | VehicleClass::Bike | VehicleClass::Tank => Steer::of_turn(-c.turn),
+                VehicleClass::Helicopter | VehicleClass::Jet => Steer::Zero,
+            },
+            _ => Steer::Zero,
+        };
+        let Some(want) = clips.clip(steer) else { return };
+        let Ok(mut a) = w.get::<&mut AnimState>(hero_e) else { return };
+        if a.clip != want || !a.playing {
+            a.prev_clip = a.clip;
+            a.prev_time = a.time;
+            a.blend = 0.0;
+            a.time = 0.0;
+            a.speed = 1.0;
+            a.clip = want;
+            a.playing = true;
+        }
+    }
+
+    /// [`mercs2_engine::app::Game::fixed_update`].
+    fn fixed_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        // The atmosphere regions at the hero (`mercs2_engine::atmosphere_regions`).
+        self.script_host.borrow().atmosphere_regions().borrow_mut().tick([self.player.pos.x, self.player.pos.z], ctx.time.fixed_dt);
         // Streaming tick (K2 unification): decide + execute the LOAD/WAKE/UNLOAD/HIBERNATE diff around
         // the hero, then — only when the streamed collision set actually changed — rebuild the runtime
         // physics collider as the STATIC interior shells MERGED with the streamer's live world-space collider.
@@ -2265,14 +2926,21 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // follows the seated vehicle).
         let viewer = self.player.pos.to_array();
         // A dynamic layer's unload spares the player-controlled entity: the vehicle the hero rides.
-        let ridden = self.ridden.and_then(|e| self.guids.borrow().key_of(e));
+        let seated = self.script_host.borrow().seated();
+        let ridden = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok());
         if let Some(sw) = &self.stream {
             adopt_possessed(&self.script_host.borrow(), sw);
             let mut sw = sw.borrow_mut();
             {
                 let mut w = ctx.world.borrow_mut();
                 sw.step(&mut *ctx.scene, &mut w, viewer, &|k| Some(k) == ridden).unwrap_or_else(|e| panic!("[stream] {e}"));
+                // A vehicle somebody sits in moves.
+                for key in seated.iter().filter_map(|(_, vehicle, _)| u32::try_from(*vehicle).ok()) {
+                    sw.wake_vehicle(key, &mut w).unwrap_or_else(|e| panic!("[riding] {e}"));
+                }
             }
+            // The same wakes, hibernates and unloads move the Havok world's bodies.
+            self.runtime.apply_havok_ops(sw.take_havok_ops()).unwrap_or_else(|e| panic!("[havok] {e}"));
             let ops = sw.take_collision_ops();
             if !ops.is_empty() {
                 // Apply the per-unit deltas INCREMENTALLY to the ONE persistent broadphase — `insert_unit`
@@ -2306,8 +2974,11 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 // NOT O(resident). `resident` is the full collider size for context (it is NOT re-touched).
                 let st = sw.stats();
                 println!(
-                    "[world] streamed collision Δ: +{ins} / -{rem} unit(s), {touched} tri(s) touched (O(changed)) | resident={} authored tris | authored_phy2={} no_authored={}",
-                    self.runtime.gameplay.physics().tris().len(), st.coll_authored, st.coll_no_authored
+                    "[world] streamed collision Δ: +{ins} / -{rem} unit(s), {touched} tri(s) touched (O(changed)) | resident={} authored tris | authored_phy2={} no_authored={} | havok: {} fixed bodies, units={} props={} interim={} ({} models), buoyancy actions={} splashes={} sunk={}, moved-unit triangle copies={} ({} tris)",
+                    self.runtime.gameplay.physics().tris().len(), st.coll_authored, st.coll_no_authored,
+                    self.runtime.havok.island(self.runtime.havok.fixed_island()).entities.len(), st.havok_units, st.havok_props, st.havok_interim, st.havok_interim_models,
+                    self.runtime.havok_game.buoyancy_actions(), self.runtime.havok_game.buoyancy_events.splashes, self.runtime.havok_game.buoyancy_events.sunk.len(),
+                    self.moved_units.0, self.moved_units.1
                 );
             }
             sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt);
@@ -2335,7 +3006,11 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // Fleet gameplay (player roster → vehicle/combat/physics/audio) + population, same fixed cadence.
         // The player concern is owned by the script host — Lua is its primary driver — so the tick
         // borrows it rather than holding its own copy. Scoped so the host borrow ends before the
-        // mission-Lua pump below takes its own.
+        // mission-Lua pump below takes its own. The hero's mapper's last records go to its vehicle's
+        // ring first; the tick's pump applies them before the drive step.
+        if let Some((class, records)) = self.pending_controls.take() {
+            self.runtime.gameplay.post_controls(class, &records).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        }
         {
             let mut host = self.script_host.borrow_mut();
             // Sound emitters follow their objects before the audio tick inside `runtime.tick`, as
@@ -2343,6 +3018,38 @@ impl mercs2_engine::app::Game for Mercs2Game {
             host.update_sound_emitters(ctx.time.fixed_dt);
             self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), ctx.time.fixed_dt);
         }
+        // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
+        // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
+        // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
+        // again where the unit is now (the port's bookkeeping beside the Havok world, not a rule of
+        // the executable): the unit's triangles are replaced under its key, O(the unit's triangles).
+        for (unit, translation, rotation) in self.runtime.havok_game.unit_transforms(&self.runtime.havok) {
+            let sw = self.stream.as_ref().unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a body in the Havok world and there is no streamer"));
+            let e = sw.borrow().entity_of_unit(unit).unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a moving body in the Havok world and no entity"));
+            {
+                let w = ctx.world.borrow_mut();
+                let mut t = w.get::<&mut Transform>(e).unwrap_or_else(|_| panic!("[havok] the entity of unit 0x{unit:X} has no Transform"));
+                if (t.translation, t.rotation) == (translation, rotation) {
+                    continue;
+                }
+                (t.translation, t.rotation) = (translation, rotation);
+            }
+            let key = u32::try_from(unit).unwrap_or_else(|_| panic!("[havok] unit 0x{unit:X} has an entity and no entity key"));
+            self.guids.borrow_mut().set_transform(key, translation.to_array(), rotation.to_array());
+            if let Some(tris) = sw.borrow_mut().moved_collision(key, translation, rotation).unwrap_or_else(|e| panic!("[havok] {e}")) {
+                self.moved_units.0 += 1;
+                self.moved_units.1 += tris.len();
+                self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
+            }
+        }
+        // The vehicles the tick moved take their SceneObject rows with them, and their riders.
+        {
+            let mut w = ctx.world.borrow_mut();
+            let mut guids = self.guids.borrow_mut();
+            mercs2_engine::riding::scene_follows_vehicles(&w, &mut guids);
+            mercs2_engine::riding::seat_riders(&mut w, &mut guids, &seated).unwrap_or_else(|e| panic!("[riding] {e}"));
+        }
+        self.seated_animation(ctx);
         // Population draws from the game's one random state (`DAT_00DFCBAC`); a `Health*` spawner reads
         // its owner — the object carrying the spawner, awake in the streamer — through `FUN_004E3DD0`.
         {
@@ -2446,12 +3153,26 @@ impl mercs2_engine::app::Game for Mercs2Game {
         }
         // Persistent mission-Lua: advance the event/timer system. Its `Pg.Spawn`s register in the
         // streamer inside the call; their entities follow at its next step.
-        if let Some(sh) = &self.script {
-            mercs2_engine::script_host::pump_resident(sh, &self.script_host, ctx.time.fixed_dt);
-        }
+        mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt);
+        // The game states the scripts asked for this tick (`Sys.RequestGameState`): without their
+        // change events `MrxState` never leaves a state it entered during play.
+        let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
+        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
     }
 
-    fn render_prep(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+    /// [`mercs2_engine::app::Game::render_prep`].
+    fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        // The engine's loading screen fades out over the first of play, until its movie says `close`
+        // (the app destroys the widget on its next tick, `0x006097F6`).
+        if let Some((_, loading)) = self.loading_flash.as_mut() {
+            loading.advance(ctx.dt).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+            if loading.closed() {
+                self.loading_flash = None;
+            }
+        }
+        // A movie the scripts play during play draws over the world, and the loading screen over it.
+        let layers = self.movie_frame(ctx, true);
+        ctx.scene.stage_front_layers(&layers);
         // Pump the software mixer at wall-clock rate.
         self.audio.borrow_mut().pump(ctx.dt);
         // Held weapon follows the hero's right-hand bone (after the anim schedule posed the hero).
@@ -2525,7 +3246,18 @@ impl mercs2_engine::app::Game for Mercs2Game {
             .collect();
         ctx.scene.set_decals(&decals);
 
+        // The look the atmosphere regions show: the sky/HDR parameters, and the sun's intensity from
+        // its LightIntensity. The ambient fill stays the boot branch's (`atmosphere_for`): the data's
+        // AmbientColor is a colour, the scene's fill a scalar, and no reduction between them is known.
+        let atmo = self.script_host.borrow().atmosphere_regions().borrow().live().clone();
+        if let (_, Some((_, ambient))) = atmosphere_for(self.spawn_interior) {
+            ctx.scene.set_sun(atmo.light_intensity, ambient);
+        }
+        ctx.scene.set_atmosphere(atmo);
+
         // Directional shadow key light, centred on the player (overhead indoors, sun-aligned outdoors).
+        // The data does not determine its direction: retail's azimuth is `SetLightAngle`'s, and the
+        // elevation from the time of day is not known.
         let shadow_dir = if self.spawn_interior { [-0.15, -1.0, 0.1] } else { [-0.4, -0.7, 0.5] };
         ctx.scene.set_shadow(self.player.pos.to_array(), shadow_dir, 18.0);
     }
