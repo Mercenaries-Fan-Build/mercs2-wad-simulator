@@ -19,13 +19,13 @@
 //!   patches) — so the shipped corpus runs as authored rather than through a compatibility layer.
 //!   No migration shims: `unpack`, `table.getn`, `getfenv`/`setfenv` and friends are native here.
 //!   The `PRELUDE` that remains is engine setup only — `ASSERT`, `math.randi`, the capitalized
-//!   `Math` namespace, and the `_MODULES` registry.
-//! - The **module system**: `import(name)` / `dynamic_import(name)` load a corpus `.lua` into its own
-//!   `_ENV` table (metatable `__index → _G`) so the file's bare `function Foo()` become module members;
-//!   `inherit(base)` chains `__index → base`; results cache in `_MODULES`. This is the C-level
-//!   environment-set the original engine did (`_SYS._IMPORT`), done here with `Chunk::set_environment`.
-//!   A module's parameterless `Init()` is auto-invoked, **deferred** two-phase (load all, then Init in
-//!   load order).
+//!   `Math` namespace.
+//! - The **module system**, the engine's script loader: a script resource (INFO name, DEPS, chunk)
+//!   runs when it is queued (boot, a queued parent's DEPS, `Sys.RequiredAsset`, `dynamic_import`'s
+//!   dispatcher), stepped by [`mercs2_formats::script_loader::ScriptQueue`] — env (`_MODULES[name]`,
+//!   `_THIS`, `[1]`, `_MODULESMETATABLE`), body, then `Init(env)` — in the exe's order
+//!   ([`ScriptHost::pump_scripts`]). `import` only binds an env, `inherit` appends to the env's inherit
+//!   list `[2]`; neither runs anything.
 //! - The **engine binding surface**: 39 namespaces / 1094 required cfuncs, one [`bindings`] module per
 //!   `luaL_Reg` table, seeded from the live Surface-B trace
 //!   (`mods/lua_trace_asi/reference/binding_map.json`; human index
@@ -41,11 +41,12 @@
 //! - [`bindings`] — the per-namespace binding files + the coverage harness ([`install_all`], [`totals`],
 //!   [`coverage_json`], [`NsCoverage`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_luac::rt::{Lua, Result as LuaResult, Table, Value};
 
 pub mod bindings;
@@ -1346,6 +1347,19 @@ pub trait EngineHost {
         let _ = (verb, args);
     }
 
+    /// `Sys.FinishedShell()` (`0x5E54C0`): whether the byte `[0x1175A72]` is set. The new-game capture
+    /// holds 1 there (the world loads after the front end); it starts 0.
+    fn finished_shell(&self) -> bool {
+        false
+    }
+
+    /// `Sys.RequiredAsset(sName, sType, iPriority, b)` (`0x5E51F0` → `0x4C28F0`): append the request
+    /// to the game state's list, which its processor (`0x4C29C0`) serves one priority level at a
+    /// time, highest first. A host without that list refuses it.
+    fn required_asset(&mut self, name: &str, kind: &str, priority: i64) -> Result<(), String> {
+        Err(format!("Sys.RequiredAsset({name:?}, {kind:?}, {priority}): this host has no required-asset list"))
+    }
+
     /// `LTILibName.LTIPauseItemChanged(item)`: the option pages' `key=value` dispatcher
     /// (`FUN_005C37E0`). A host without option pages refuses it.
     fn options_item_changed(&mut self, item: &str) -> Result<(), String> {
@@ -1493,9 +1507,40 @@ if not Math.randi then Math.randi = math.randi end
 -- real table, so `Math.floor`/`Math.random`/`Math.randi`/… all resolve.
 if type(Math) ~= "table" or type(Math.floor) ~= "function" then Math = math end
 if not Math.randi then Math.randi = math.randi end
+"#;
 
--- The module registry `import`/`inherit` cache into.
-_MODULES = _MODULES or {}
+/// The engine's module bootstrap: the exe's chunk at `0xBB4EE0` (`import`, `dynamic_import`,
+/// `inherit`, `dynamic_remove` over the `_SYS` hooks), after two hooks written in Lua here:
+///
+/// - `_SYS._MODULEINDEX` (`0x5AEB90`), the `__index` of every module env: each base of the env's
+///   inherit list `[2]` in order (a non-raw read, so each base's own chain), the first non-nil wins,
+///   then the globals. Retail reads the globals raw (`0x5AEC9A`); this read is not raw, so the
+///   bring-up auto-stub layer ([`AUTOSTUB_LUA`]) still answers a module's read of an engine table this
+///   build lacks.
+/// - `_SYS._GETFENV(level)` (`0x5AE160`): the env of the function `level` levels above its caller.
+///   Retail differs from `getfenv` where this does not follow it: a level with no frame gives nil
+///   (here an error), and an env's `__fenv` field replaces the env.
+const MODULE_BOOTSTRAP: &str = r#"
+function _SYS._GETFENV(level) return getfenv(level + 1) end
+function _SYS._MODULEINDEX(t, key)
+  local bases = rawget(t, 2)
+  if bases ~= nil then
+    local i = 1
+    local base = rawget(bases, i)
+    while base ~= nil do
+      local v = base[key]
+      if v ~= nil then return v end
+      i = i + 1
+      base = rawget(bases, i)
+    end
+  end
+  return _G[key]
+end
+_G._MODULES = {}; _MODULESMETATABLE = { __index = _SYS._MODULEINDEX };
+function _G.import(module) return _SYS._IMPORT(getfenv(2), module); end;
+function _G.dynamic_import(module, callbackfunc, callbackdata) return _SYS._DYNAMIC_IMPORT(_SYS._GETFENV(2) or _G, module, callbackfunc, callbackdata); end;
+function _G.inherit(module) return _SYS._INHERIT(getfenv(2), module); end;
+function _G.dynamic_remove(module) return _SYS._DYNAMIC_REMOVE(_SYS._GETFENV(2), module); end;
 "#;
 
 /// Bring-up auto-stub layer (opt-in). Installs a `_G` metatable so a read of an as-yet-unimplemented
@@ -1523,36 +1568,68 @@ setmetatable(_G, {
 })
 "#;
 
-/// Where `import` finds a module's chunk.
-enum ModuleSource {
-    /// lowercased module name (file stem) → source path.
-    Files(HashMap<String, PathBuf>),
-    /// module name → chunk bytes, source or LuaQ bytecode (the shipped scripts in the game's WADs).
-    Fetch(Box<dyn Fn(&str) -> Result<Vec<u8>, String>>),
+/// One script resource (`{name hash, 0x42498680}`) as the loader reads it (`0x59CF90`): its INFO
+/// name, its DEPS and its chunk, source or LuaQ bytecode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptResource {
+    /// The INFO name: the bare lowercase script name, `_MODULES[name]` and the env's `[1]`.
+    pub name: String,
+    /// The DEPS entries: one name hash per literal `import`/`inherit` call, in call order, duplicates
+    /// kept.
+    pub deps: Vec<u32>,
+    /// INFO's inherit count (`+0x2A`): whether state 2 gives the env its inherit list `[2]`.
+    pub inherits: u8,
+    pub chunk: Vec<u8>,
 }
 
-/// The module loader: resolves `import`/`inherit` names to corpus `.lua` files, executes each in its
-/// own environment, and caches the result. Held behind an `Rc` and captured by the loader closures.
+impl ScriptResource {
+    /// The resource retail's compiler makes of Lua `source` named `name`: DEPS lists the literal
+    /// `import`/`inherit` calls of the compiled chunk ([`mercs2_formats::script_meta::deps_of`], the
+    /// rule that reproduces every retail DEPS chunk). A source that does not compile is an error.
+    pub fn from_source(name: &str, source: &str) -> Result<Self, String> {
+        let luaq = mercs2_luac::compile(source, &format!("@{name}")).map_err(|e| format!("{name}: {e}"))?;
+        let deps = mercs2_formats::script_meta::deps_of(&luaq).map_err(|e| format!("{name}: {e}"))?;
+        let inherits = u8::try_from(deps.iter().filter(|d| d.inherit).count()).map_err(|_| format!("{name}: more than 255 inherit calls"))?;
+        Ok(ScriptResource {
+            name: name.to_ascii_lowercase(),
+            deps: deps.iter().map(|d| d.hash).collect(),
+            inherits,
+            chunk: source.as_bytes().to_vec(),
+        })
+    }
+}
+
+/// Where the loader finds a script resource, by name hash.
+enum ModuleSource {
+    /// name hash of the lowercased file stem → (that stem, the source path).
+    Files(HashMap<u32, (String, PathBuf)>),
+    /// name hash → the resource, `None` when no archive holds one (the shipped scripts in the game's
+    /// WADs).
+    Fetch(Box<dyn Fn(u32) -> Result<Option<ScriptResource>, String>>),
+}
+
+/// One script resource the loader holds.
+struct Resource {
+    name: String,
+    deps: Vec<u32>,
+    inherits: u8,
+    /// The chunk until the resource is ready (`0x59CF0B` frees the bytecode at state 5).
+    chunk: Option<Vec<u8>>,
+    /// The module env, from state 2 (`registry[+0x40]`).
+    env: Option<Table>,
+}
+
+/// The module loader: the script resources, the engine's queue and stepper over them
+/// ([`mercs2_formats::script_loader::ScriptQueue`]) and `dynamic_import`'s request table. Held behind
+/// an `Rc` and captured by the `_SYS` closures.
 struct Loader {
     source: ModuleSource,
-    /// lowercased module name → its loaded environment table (also the module's public surface).
-    loaded: RefCell<HashMap<String, Table>>,
-    /// Stack of environment tables for the currently-executing `import` chain, so `inherit()` can find
-    /// "the module being defined right now" and set its `__index` to the base.
-    stack: RefCell<Vec<Table>>,
-    /// Modules whose body has finished loading and that define a parameterless `Init()`, awaiting the
-    /// deferred **two-phase** init flush (load ALL modules, then run their `Init`s in load order). This
-    /// is what the engine does — running a module's `Init` immediately would fire it mid-cycle while a
-    /// dependency is only half-loaded (e.g. `MrxShop.Init` before `MrxFactionManager` finished).
-    pending_init: RefCell<Vec<Table>>,
-    /// Re-entrancy guard: true while the init queue is being flushed (an `Init` may itself `import`).
-    flushing: Cell<bool>,
+    /// Every resource read so far, by name hash; a hash the source holds no script for is absent.
+    resources: RefCell<HashMap<u32, Resource>>,
+    queue: mercs2_formats::script_loader::ScriptQueue,
     /// `dynamic_import`'s request table: 128 slots, the first free one taken (`FUN_005A1ED0`, table at
     /// `obj+0x28`, stride `0x18`). See [`DynamicImport`].
     dynamic: RefCell<Vec<Option<DynamicImport>>>,
-    /// Drain passes run so far ([`ScriptHost::drain_dynamic_imports`]), to tell a request made before
-    /// the current pass from one made inside it.
-    drain_pass: Cell<u64>,
 }
 
 /// The slots of `dynamic_import`'s request table: `FUN_005A1ED0` scans `i < 0x80`.
@@ -1563,18 +1640,16 @@ pub const DYNAMIC_IMPORT_SLOTS: usize = 128;
 /// `_SYS._DYNAMIC_IMPORT` (`0x005AE580`) hashes the name, asks the stream manager for the `script`
 /// asset (`FUN_00874150`, type `0x42498680`), stores the request in the first free slot and returns
 /// only whether a slot was free; it runs neither the module nor the callback. The script update
-/// (`FUN_005A2BC0`, from `FUN_005A1890` before the event pump) first steps every pending script
-/// resource to ready, then drains the table (`0x005A1FA0`; read in the x360 twin `0x8230A838`, whose
-/// PC body is SecuROM-veiled): a slot whose script is ready runs `_SYS._IMPORT(env, name)` and then
-/// the callback as `fCallback(unpack(tData), mModule)`; a slot whose script failed calls the callback
-/// with `nil`; the slot is freed either way.
+/// (`FUN_005A2BC0`, from `FUN_005A1890` before the event pump) first walks the queue, then the
+/// dispatcher (`0x005A1FA0`; read in the x360 twin `0x8230A838`, whose PC body is SecuROM-veiled)
+/// goes over the slots in index order: a slot whose script is ready runs `_SYS._IMPORT(env, name)`
+/// and then the callback as `fCallback(unpack(tData), mModule)`, a slot whose script no archive holds
+/// calls the callback with `nil`, each freeing its slot after the call; a slot whose script is
+/// resident but not ready queues it (`0x823063A0`), for the next walk.
 struct DynamicImport {
     name: String,
     callback: Option<mercs2_luac::rt::Function>,
     args: Option<Table>,
-    /// The drain pass this request was made before: the script update steps a new request's resource
-    /// at the start of its next pass, so the request is answered in that pass at the earliest.
-    pass: u64,
 }
 
 impl Loader {
@@ -1583,74 +1658,193 @@ impl Loader {
         for root in roots {
             index_lua_files(root, &mut index);
         }
-        Self::with_source(ModuleSource::Files(index))
+        let by_hash = index.into_iter().map(|(stem, path)| (pandemic_hash_m2(&stem), (stem, path))).collect();
+        Self::with_source(ModuleSource::Files(by_hash))
     }
 
     fn with_source(source: ModuleSource) -> Self {
         Loader {
             source,
-            loaded: RefCell::new(HashMap::new()),
-            stack: RefCell::new(Vec::new()),
-            pending_init: RefCell::new(Vec::new()),
-            flushing: Cell::new(false),
+            resources: RefCell::new(HashMap::new()),
+            queue: mercs2_formats::script_loader::ScriptQueue::default(),
             dynamic: RefCell::new((0..DYNAMIC_IMPORT_SLOTS).map(|_| None).collect()),
-            drain_pass: Cell::new(0),
         }
+    }
+
+    /// Whether a script resource named by `hash` exists, reading it from the source the first time.
+    fn exists(&self, hash: u32) -> LuaResult<bool> {
+        if self.resources.borrow().contains_key(&hash) {
+            return Ok(true);
+        }
+        let found = match &self.source {
+            ModuleSource::Files(index) => match index.get(&hash) {
+                Some((stem, path)) => {
+                    let src = std::fs::read_to_string(path).map_err(|e| rt_err(format!("{stem}: {e}")))?;
+                    Some(ScriptResource::from_source(stem, &src).map_err(rt_err)?)
+                }
+                None => None,
+            },
+            ModuleSource::Fetch(fetch) => fetch(hash).map_err(rt_err)?,
+        };
+        let Some(r) = found else { return Ok(false) };
+        self.resources
+            .borrow_mut()
+            .insert(hash, Resource { name: r.name, deps: r.deps, inherits: r.inherits, chunk: Some(r.chunk), env: None });
+        Ok(true)
+    }
+
+    /// Read `hash` and every resource its DEPS reach. A DEPS entry no source holds is an error: retail
+    /// creates an empty resource for it (`0x59CF90`), which never loads, so its importer would wait
+    /// for it forever.
+    fn read_closure(&self, hash: u32) -> LuaResult<()> {
+        let mut todo = vec![hash];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(h) = todo.pop() {
+            if !seen.insert(h) {
+                continue;
+            }
+            if !self.exists(h)? {
+                return Err(rt_err(format!("script 0x{h:08X} is in no mounted archive")));
+            }
+            let (name, deps) = {
+                let res = self.resources.borrow();
+                let r = &res[&h];
+                (r.name.clone(), r.deps.clone())
+            };
+            for d in deps {
+                if !self.exists(d)? {
+                    return Err(rt_err(format!(
+                        "script {name}'s DEPS name 0x{d:08X}, which no mounted archive holds; the engine would leave {name} unloaded"
+                    )));
+                }
+                todo.push(d);
+            }
+        }
+        Ok(())
+    }
+
+    /// The DEPS children of a resource read already.
+    fn deps(&self, hash: u32) -> Vec<u32> {
+        self.resources.borrow().get(&hash).map(|r| r.deps.clone()).unwrap_or_default()
+    }
+
+    /// `0x59CD30`: queue `hash` and its DEPS closure.
+    fn queue(&self, hash: u32) -> LuaResult<()> {
+        self.read_closure(hash)?;
+        self.queue.queue(hash, &|h| self.deps(h));
+        Ok(())
+    }
+
+    /// The handler of the state a resource climbs to (`0x59CD70`'s switch).
+    fn run_stage(&self, lua: &Lua, stage: mercs2_formats::script_loader::Stage, hash: u32) -> LuaResult<()> {
+        use mercs2_formats::script_loader::Stage;
+        match stage {
+            Stage::Env => self.build_env(lua, hash),
+            Stage::Body => {
+                let (name, chunk, env) = {
+                    let res = self.resources.borrow();
+                    let r = &res[&hash];
+                    (r.name.clone(), r.chunk.clone().expect("a resource below state 5 holds its chunk"), r.env.clone().expect("state 2 built the env"))
+                };
+                lua.load(&chunk).set_name(format!("@{name}")).set_environment(env).exec()
+            }
+            Stage::Init => {
+                // `0x5A0DB0`: `env.Init(env)` when `Init` is a function, read through the env's
+                // `__index` (`lua_getfield`).
+                let env = self.resources.borrow()[&hash].env.clone().expect("state 2 built the env");
+                if let Ok(init) = env.get::<mercs2_luac::rt::Function>("Init") {
+                    crate::attribution::call_attributed::<()>(&init, env.clone(), "Module.Init")?;
+                }
+                // State 5 frees the bytecode (`0x59CF0B`).
+                self.resources.borrow_mut().get_mut(&hash).expect("read").chunk = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// State 2 (`0x5A30D0` → `0x246B5A0`): `_MODULES[name]` when it exists, else a new table stored
+    /// there; `env._THIS = env`, `env[1] = name`, `setmetatable(env, _MODULESMETATABLE)`, `env[2] = {}`
+    /// when the script makes an `inherit` call.
+    fn build_env(&self, lua: &Lua, hash: u32) -> LuaResult<()> {
+        let (name, inherits) = {
+            let res = self.resources.borrow();
+            let r = &res[&hash];
+            (r.name.clone(), r.inherits)
+        };
+        let modules: Table = lua.globals().get("_MODULES")?;
+        let env = match modules.raw_get::<Option<Table>>(name.as_str())? {
+            Some(t) => t,
+            None => {
+                let t = lua.create_table()?;
+                modules.raw_set(name.as_str(), t.clone())?;
+                t
+            }
+        };
+        env.raw_set("_THIS", env.clone())?;
+        env.raw_set(1, name.as_str())?;
+        let mt: Table = lua.globals().get("_MODULESMETATABLE")?;
+        let _ = env.set_metatable(Some(mt));
+        if inherits > 0 {
+            env.raw_set(2, lua.create_table()?)?;
+        }
+        self.resources.borrow_mut().get_mut(&hash).expect("read").env = Some(env);
+        Ok(())
+    }
+
+    /// `0x5A2BC0`: walk the queue, then the dispatcher (`0x5A1FA0`).
+    fn pump(&self, lua: &Lua) -> LuaResult<()> {
+        self.queue.walk(&|h| self.deps(h), &mut |stage, h| self.run_stage(lua, stage, h))?;
+        self.dispatch_dynamic(lua)
     }
 
     /// `_SYS._DYNAMIC_IMPORT`: queue `name` in the first free slot; false when all 128 are taken.
     fn request_dynamic(&self, name: String, callback: Option<mercs2_luac::rt::Function>, args: Option<Table>) -> bool {
         let mut slots = self.dynamic.borrow_mut();
         let Some(slot) = slots.iter_mut().find(|s| s.is_none()) else { return false };
-        *slot = Some(DynamicImport { name, callback, args, pass: self.drain_pass.get() });
+        *slot = Some(DynamicImport { name, callback, args });
         true
     }
 
-    /// Answer every request whose script is ready, in slot order (`0x005A1FA0`). A request made before
-    /// this pass is ready; one made inside it (by a callback) is ready only when its module is loaded
-    /// already, as retail's freshly requested script is first stepped by the next update.
-    fn drain_dynamic(&self, lua: &Lua) -> LuaResult<()> {
-        let pass = self.drain_pass.get() + 1;
-        self.drain_pass.set(pass);
+    /// The dispatcher (`0x8230A838`), slot by slot in index order, reading each slot as it gets there:
+    /// a request a callback makes lands in the first free slot and is seen by this loop only if that
+    /// slot lies ahead.
+    fn dispatch_dynamic(&self, lua: &Lua) -> LuaResult<()> {
         for index in 0..DYNAMIC_IMPORT_SLOTS {
-            let ready = match &self.dynamic.borrow()[index] {
-                Some(r) => r.pass < pass || self.loaded.borrow().contains_key(&r.name.to_ascii_lowercase()),
-                None => false,
-            };
-            if !ready {
+            let Some((name, hash)) = self.dynamic.borrow()[index].as_ref().map(|r| (r.name.clone(), pandemic_hash_m2(&r.name))) else {
                 continue;
-            }
-            // The slot stays taken while its module runs and its callback is called, and is freed after
-            // (`*puVar8 = 0` follows the call in `0x8230A838`), so a request made meanwhile takes another.
-            let request = {
+            };
+            let module = if !self.exists(hash)? {
+                // A name no archive holds: the placeholder resource is failed, the callback gets nil.
+                println!("[script] dynamic_import({name}): no script resource in any mounted archive; its callback receives nil");
+                None
+            } else if self.queue.state(hash) == 5 {
+                self.bind(lua, &name, hash)?;
+                self.resources.borrow()[&hash].env.clone()
+            } else {
+                // Resident, not ready: queued for the next walk.
+                self.queue(hash)?;
+                continue;
+            };
+            // The slot stays taken while the callback runs and is freed after (`*puVar8 = 0`), so a
+            // request the callback makes takes another slot.
+            let (callback, args) = {
                 let slots = self.dynamic.borrow();
                 let r = slots[index].as_ref().expect("checked above");
-                DynamicImport { name: r.name.clone(), callback: r.callback.clone(), args: r.args.clone(), pass: r.pass }
+                (r.callback.clone(), r.args.clone())
             };
-            let answered = self.answer_dynamic(lua, request);
+            let called = match callback {
+                Some(cb) => {
+                    let mut vals: Vec<mercs2_luac::rt::Value> = match args {
+                        Some(t) => t.sequence_values::<mercs2_luac::rt::Value>().collect::<LuaResult<_>>()?,
+                        None => Vec::new(),
+                    };
+                    vals.push(module.map_or(mercs2_luac::rt::Value::Nil, mercs2_luac::rt::Value::Table));
+                    crate::attribution::call_attributed::<()>(&cb, mercs2_luac::rt::Variadic::from_iter(vals), "DynamicImport.Callback")
+                }
+                None => Ok(()),
+            };
             self.dynamic.borrow_mut()[index] = None;
-            answered?;
-        }
-        Ok(())
-    }
-
-    /// Run one ready request's module and call its callback.
-    fn answer_dynamic(&self, lua: &Lua, request: DynamicImport) -> LuaResult<()> {
-        let module = match self.fetch(&request.name) {
-            Ok(src) => Some(self.run(lua, &request.name, src)?),
-            // The script failed to load: the callback gets `nil` (`0x8230A838`'s failure branch).
-            Err(e) => {
-                println!("[script] dynamic_import({}): {e}; its callback receives nil", request.name);
-                None
-            }
-        };
-        if let Some(cb) = request.callback {
-            let mut vals: Vec<mercs2_luac::rt::Value> = match request.args {
-                Some(t) => t.sequence_values::<mercs2_luac::rt::Value>().collect::<LuaResult<_>>()?,
-                None => Vec::new(),
-            };
-            vals.push(module.map_or(mercs2_luac::rt::Value::Nil, mercs2_luac::rt::Value::Table));
-            crate::attribution::call_attributed::<()>(&cb, mercs2_luac::rt::Variadic::from_iter(vals), "DynamicImport.Callback")?;
+            called?;
         }
         Ok(())
     }
@@ -1660,124 +1854,54 @@ impl Loader {
         self.dynamic.borrow().iter().filter(|s| s.is_some()).count()
     }
 
-    /// A module's chunk from the source; `Ok` of the cached nothing when it is loaded already.
-    fn fetch(&self, name: &str) -> Result<Vec<u8>, String> {
-        let key = name.to_ascii_lowercase();
-        if self.loaded.borrow().contains_key(&key) {
-            return Ok(Vec::new());
-        }
-        match &self.source {
-            ModuleSource::Files(index) => {
-                let path = index.get(&key).cloned().ok_or_else(|| format!("module '{name}' not found in roots"))?;
-                std::fs::read_to_string(&path).map(String::into_bytes).map_err(|e| format!("{name}: {e}"))
-            }
-            ModuleSource::Fetch(fetch) => fetch(name),
+    /// A resource's module env: built at state 2, `None` before (`registry[+0x40]` is then -1).
+    fn env(&self, hash: u32) -> Option<Table> {
+        self.resources.borrow().get(&hash).and_then(|r| r.env.clone())
+    }
+
+    /// `_SYS._IMPORT`'s store: the module's env under `name`, or nil when its env was never built.
+    /// Bound as a global of the VM.
+    fn bind(&self, lua: &Lua, name: &str, hash: u32) -> LuaResult<()> {
+        match self.env(hash) {
+            Some(env) => lua.globals().set(name, env),
+            None => lua.globals().set(name, mercs2_luac::rt::Value::Nil),
         }
     }
 
-    /// `dynamic_remove(name)` — forget a loaded module, so the next `import` re-executes its body.
-    /// Nothing to do if it was never loaded.
-    fn remove(&self, lua: &Lua, name: &str) {
-        let key = name.to_ascii_lowercase();
-        if self.loaded.borrow_mut().remove(&key).is_some() {
-            let _ = lua.globals().raw_remove(name);
+    /// `_SYS._IMPORT` (`0x5AE2D0`): bind `name`'s module; nothing runs and nothing is returned. A name
+    /// with no script resource is an error (retail reads `[NULL+0x40]` and crashes, `0x5AE372`).
+    fn import(&self, lua: &Lua, name: &str) -> LuaResult<()> {
+        let hash = pandemic_hash_m2(name);
+        if !self.exists(hash)? {
+            return Err(rt_err(format!("import(\"{name}\"): no script resource in any mounted archive")));
         }
+        self.bind(lua, name, hash)
     }
 
-    /// The registered name of an already-loaded module table, for the `dynamic_remove(oModule)` shape.
-    ///
-    /// Identity comparison, not structural: two modules can be structurally equal and must still be
-    /// distinguishable.
-    fn name_of_module(&self, module: &Table) -> Option<String> {
-        self.loaded
-            .borrow()
-            .iter()
-            .find(|(_, t)| *t == module)
-            .map(|(k, _)| k.clone())
-    }
-
-    /// `import(name)` — load `name` once (cached), bind it as a global, return its module table.
-    fn import(&self, lua: &Lua, name: &str) -> LuaResult<Table> {
-        let src = self.fetch(name).map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("import: {e}")))?;
-        self.run(lua, name, src)
-    }
-
-    /// Run a fetched module chunk (or hand back the loaded module, for which [`Self::fetch`] gave no
-    /// chunk), bind it as a global and return its table.
-    fn run(&self, lua: &Lua, name: &str, src: Vec<u8>) -> LuaResult<Table> {
-        let key = name.to_ascii_lowercase();
-        if let Some(t) = self.loaded.borrow().get(&key) {
-            lua.globals().set(name, t.clone())?;
-            return Ok(t.clone());
+    /// `_SYS._INHERIT` (`0x5AE3B0`): append the base's env to the caller env's inherit list `[2]`
+    /// (`luaL_ref`, so in call order, duplicates again) and store it in the caller env under `base`;
+    /// a base whose env was never built appends nothing and stores nil. A base with no script resource
+    /// is an error (retail crashes, `0x5AE451`), and so is a caller env without the list (its INFO
+    /// counts no inherit call).
+    fn inherit(&self, env: &Table, base: &str) -> LuaResult<()> {
+        let hash = pandemic_hash_m2(base);
+        if !self.exists(hash)? {
+            return Err(rt_err(format!("inherit(\"{base}\"): no script resource in any mounted archive")));
         }
-
-        // Fresh environment; misses fall through to the globals (stdlib, other modules, engine tables).
-        let env = lua.create_table()?;
-        let mt = lua.create_table()?;
-        mt.set("__index", lua.globals())?;
-        let _ = env.set_metatable(Some(mt));
-
-        // `_THIS` = the module's own table. The task framework relies on it to refer to itself without
-        // knowing its own name (`MrxTask.CreateChild` does `_THIS:Create()`; `Cleanup` restores
-        // `setmetatable(self, {__index = _THIS})`), so a module that inherits `MrxTask` is broken
-        // without it.
-        env.set("_THIS", env.clone())?;
-
-        // Register BEFORE exec so a cyclic import sees the (partial) table instead of re-loading.
-        self.loaded.borrow_mut().insert(key.clone(), env.clone());
-        lua.globals().set(name, env.clone())?;
-
-        self.stack.borrow_mut().push(env.clone());
-        let res = lua
-            .load(&src)
-            .set_name(format!("@{name}"))
-            .set_environment(env.clone())
-            .exec();
-        self.stack.borrow_mut().pop();
-        res?;
-
-        // Pandemic module convention: a module's parameterless `Init()` is auto-invoked by the loader
-        // (no explicit `Module.Init()` call exists anywhere in the 62 modules that define one — the
-        // framework owns that call; it builds the module's state tables, e.g. `MrxGuiManager.Init` →
-        // `_tPlayerGuiList = {}`). It is DEFERRED into a queue and flushed only when the whole import
-        // chain has settled (two-phase: load all, then Init all in load order) — running it eagerly
-        // would fire a module's Init mid-cycle while a dependency is still half-loaded.
-        if env.get::<mercs2_luac::rt::Function>("Init").is_ok() {
-            self.pending_init.borrow_mut().push(env.clone());
-        }
-        if self.stack.borrow().is_empty() && !self.flushing.get() {
-            self.flushing.set(true);
-            // Drain FIFO; an `Init` that imports more modules appends to the queue and is drained too.
-            let mut i = 0;
-            loop {
-                let next = self.pending_init.borrow().get(i).cloned();
-                let Some(m) = next else { break };
-                i += 1;
-                let init: mercs2_luac::rt::Function = m.get("Init")?;
-                self.stack.borrow_mut().push(m.clone());
-                let r = crate::attribution::call_attributed::<()>(&init, (), "Module.Init");
-                self.stack.borrow_mut().pop();
-                r?;
-            }
-            self.pending_init.borrow_mut().clear();
-            self.flushing.set(false);
-        }
-        Ok(env)
+        let Some(base_env) = self.env(hash) else {
+            return env.raw_set(base, mercs2_luac::rt::Value::Nil);
+        };
+        let list: Table = env
+            .raw_get::<Option<Table>>(2)?
+            .ok_or_else(|| rt_err(format!("inherit(\"{base}\") from an env with no inherit list: its script's INFO counts no inherit call")))?;
+        // `luaL_ref` with no freed ref: the slot after `#list`.
+        list.push(base_env.clone())?;
+        env.raw_set(base, base_env)
     }
+}
 
-    /// `inherit(base)` — the OO base-class mechanism: ensure `base` is loaded, then point the
-    /// currently-defining module's `__index` at it (so it inherits base's methods; base itself still
-    /// chains to `_G`).
-    fn inherit(&self, lua: &Lua, base: &str) -> LuaResult<Table> {
-        let base_tbl = self.import(lua, base)?;
-        let cur = self.stack.borrow().last().cloned();
-        if let Some(cur) = cur {
-            let mt = lua.create_table()?;
-            mt.set("__index", base_tbl.clone())?;
-            let _ = cur.set_metatable(Some(mt));
-        }
-        Ok(base_tbl)
-    }
+fn rt_err(msg: impl Into<String>) -> mercs2_luac::rt::Error {
+    mercs2_luac::rt::Error::RuntimeError(msg.into())
 }
 
 /// The engine's Lua script host.
@@ -1793,9 +1917,9 @@ impl ScriptHost {
         Self::with_loader(Loader::new(&roots))
     }
 
-    /// Build a host whose `import`/`inherit` take each module's chunk from `fetch(name)` — source or
-    /// LuaQ bytecode, e.g. the shipped scripts read out of the game's WADs.
-    pub fn with_module_source(fetch: impl Fn(&str) -> Result<Vec<u8>, String> + 'static) -> LuaResult<Self> {
+    /// Build a host whose script resources come from `fetch(name hash)` — `None` when no archive holds
+    /// one; e.g. the shipped scripts read out of the game's WADs.
+    pub fn with_module_source(fetch: impl Fn(u32) -> Result<Option<ScriptResource>, String> + 'static) -> LuaResult<Self> {
         Self::with_loader(Loader::with_source(ModuleSource::Fetch(Box::new(fetch))))
     }
 
@@ -1809,49 +1933,45 @@ impl ScriptHost {
 
         let loader = Rc::new(loader);
 
+        // The `_SYS` hooks the engine's bootstrap chunk wraps ([`MODULE_BOOTSTRAP`]).
+        let sys = lua.create_table()?;
         let imp = loader.clone();
-        let import_fn = lua.create_function(move |lua, name: String| imp.import(lua, &name))?;
-        lua.globals().set("import", import_fn)?;
-
-        // `dynamic_import(name [, fCallback [, tArgs]])` — `_SYS._DYNAMIC_IMPORT` (`0x005AE580`): queue the
-        // request and answer whether a slot was free. The module runs, and the callback is called as
-        // `fCallback(unpack(tArgs), mModule)`, when the script update drains the table
-        // ([`ScriptHost::drain_dynamic_imports`]). `MrxTask.Activate` drives the whole task-instantiation
-        // chain through it (`dynamic_import(tConfig.sModuleName, self._ModuleLoaded, {self})` →
-        // `_ModuleLoaded(self, mModule)`), so the arg-then-module order is load-bearing, not cosmetic.
-        let dimp = loader.clone();
-        let dyn_import_fn = lua.create_function(
-            move |_, (name, cb, args): (String, Option<mercs2_luac::rt::Function>, Option<Table>)| {
-                Ok(dimp.request_dynamic(name, cb, args))
-            },
-        )?;
-        lua.globals().set("dynamic_import", dyn_import_fn)?;
-
-        // `dynamic_remove(nameOrModule)` — drop a dynamically-loaded module so a later `import` re-runs
-        // its body. `MrxTask.Cleanup` calls this on the task's own `sModuleName` when a mission tears
-        // down, which is how a contract's module-level state is reset between plays.
-        //
-        // ⚠ **Two shapes ship.** `MrxTask.Cleanup` passes the name *string*, but
-        // `MrxGuiCinematic.SubtitleImportCallback` (resident/mrxguicinematic.lua:153) passes the module
-        // *table* it was just handed. A string-only signature raises on the second, which aborts the
-        // cinematic callback chain mid-boot.
-        let drem = loader.clone();
-        let dyn_remove_fn = lua.create_function(move |lua, target: Value| {
-            let name = match target {
-                Value::String(s) => Some(s.to_string_lossy()),
-                Value::Table(ref t) => drem.name_of_module(t),
-                _ => None,
-            };
-            if let Some(name) = name {
-                drem.remove(lua, &name);
-            }
-            Ok(())
-        })?;
-        lua.globals().set("dynamic_remove", dyn_remove_fn)?;
-
+        sys.set("_IMPORT", lua.create_function(move |lua, (_env, name): (Table, String)| imp.import(lua, &name))?)?;
         let inh = loader.clone();
-        let inherit_fn = lua.create_function(move |lua, base: String| inh.inherit(lua, &base))?;
-        lua.globals().set("inherit", inherit_fn)?;
+        sys.set("_INHERIT", lua.create_function(move |_, (env, name): (Table, String)| inh.inherit(&env, &name))?)?;
+
+        // `_SYS._DYNAMIC_IMPORT(env, name [, fCallback [, tArgs]])` (`0x005AE580`): take a slot and
+        // answer whether one was free. The callback is called as `fCallback(unpack(tArgs), mModule)` by
+        // the script update's dispatcher ([`ScriptHost::pump_scripts`]). `MrxTask.Activate` drives the
+        // whole task-instantiation chain through it (`dynamic_import(tConfig.sModuleName,
+        // self._ModuleLoaded, {self})` → `_ModuleLoaded(self, mModule)`), so the arg-then-module order is
+        // load-bearing. The importer env is not used: the dispatcher binds into the globals.
+        let dimp = loader.clone();
+        sys.set(
+            "_DYNAMIC_IMPORT",
+            lua.create_function(move |_, (_env, name, cb, args): (Value, String, Option<mercs2_luac::rt::Function>, Option<Table>)| {
+                Ok(dimp.request_dynamic(name, cb, args))
+            })?,
+        )?;
+
+        // `_SYS._DYNAMIC_REMOVE(env, nameOrModule)` (`0x5AEA50`): a name string or number, or a module
+        // table (its `[1]`). `MrxTask.Cleanup` passes the name *string*,
+        // `MrxGuiCinematic.SubtitleImportCallback` (resident/mrxguicinematic.lua:153) the module *table*.
+        // The release it makes (the importer's edge, then Deinit at a count of 0) is not modelled: the
+        // module stays loaded and bound.
+        sys.set(
+            "_DYNAMIC_REMOVE",
+            lua.create_function(move |_, (_env, target): (Value, Value)| match target {
+                Value::String(_) | Value::Number(_) => Ok(()),
+                Value::Table(t) => match t.raw_get::<Value>(1)? {
+                    Value::String(_) => Ok(()),
+                    other => Err(rt_err(format!("dynamic_remove of a table whose [1] is {other:?}, not a module name"))),
+                },
+                other => Err(rt_err(format!("dynamic_remove of {other:?}: neither a module name nor a module"))),
+            })?,
+        )?;
+        lua.globals().set("_SYS", sys)?;
+        lua.load(MODULE_BOOTSTRAP).set_name("@module_bootstrap").exec()?;
 
         Ok(ScriptHost { lua, loader })
     }
@@ -1911,16 +2031,52 @@ impl ScriptHost {
         &self.lua
     }
 
-    /// Load and cache a corpus module by name, returning its table.
-    pub fn import_module(&self, name: &str) -> LuaResult<Table> {
-        self.loader.import(&self.lua, name)
+    /// Queue the script `name` and its DEPS closure (`0x59CD30`), the way the engine queues a boot
+    /// script or a requested one: the next [`Self::pump_scripts`] runs them.
+    pub fn queue_script(&self, name: &str) -> LuaResult<()> {
+        self.loader.queue(pandemic_hash_m2(name))
     }
 
-    /// The script update's `dynamic_import` drain (`FUN_005A2BC0` → `0x005A1FA0`): run each queued
-    /// module whose script is ready and call its callback, in slot order. The engine calls this once
-    /// per script update, before the layer poll and the event pump, as `FUN_005A1890` does.
-    pub fn drain_dynamic_imports(&self) -> LuaResult<()> {
-        self.loader.drain_dynamic(&self.lua)
+    /// The loader state of the script `name`: 1 parsed (or never read), 2 env built, 3 body ran,
+    /// 5 ready.
+    pub fn script_state(&self, name: &str) -> u8 {
+        self.loader.queue.state(pandemic_hash_m2(name))
+    }
+
+    /// The scripts waiting in the queue, head first, by name hash.
+    pub fn queued_scripts(&self) -> Vec<u32> {
+        self.loader.queue.queued()
+    }
+
+    /// The pass the script `name` was last stepped in (`+0x48`), `None` when it never was.
+    pub fn script_stamp(&self, name: &str) -> Option<u64> {
+        self.loader.queue.stamp(pandemic_hash_m2(name))
+    }
+
+    /// A tool's way to have a module: queue `name` and walk the queue (no `dynamic_import`
+    /// dispatch) until it is ready, bind its env as the global `name` and return it. A walk that
+    /// leaves it short of ready with
+    /// nothing advancing is an error, as is a name no source holds.
+    pub fn load_module(&self, name: &str) -> LuaResult<Table> {
+        let hash = pandemic_hash_m2(name);
+        self.loader.queue(hash)?;
+        while self.loader.queue.state(hash) != 5 {
+            let was = (self.loader.queue.states(), self.loader.queue.queued());
+            self.loader.queue.walk(&|h| self.loader.deps(h), &mut |stage, h| self.loader.run_stage(&self.lua, stage, h))?;
+            if (self.loader.queue.states(), self.loader.queue.queued()) == was {
+                return Err(rt_err(format!("load_module(\"{name}\"): the queue stopped advancing at state {}", self.loader.queue.state(hash))));
+            }
+        }
+        self.lua.globals().set(name, self.loader.env(hash).expect("a ready script has its env"))?;
+        Ok(self.loader.env(hash).expect("a ready script has its env"))
+    }
+
+    /// The script update (`FUN_005A2BC0`): walk the queue — every queued script stepped, its env,
+    /// body and `Init` run as its DEPS allow — then the `dynamic_import` dispatcher (`0x005A1FA0`).
+    /// The engine calls this once per script update, before the layer poll and the event pump, as
+    /// `FUN_005A1890` does.
+    pub fn pump_scripts(&self) -> LuaResult<()> {
+        self.loader.pump(&self.lua)
     }
 
     /// How many `dynamic_import` requests are waiting: retail's loading state waits for none
@@ -2186,7 +2342,7 @@ mod tests {
         .unwrap();
 
         let h = ScriptHost::new(vec![dir.clone()]).unwrap();
-        let child = h.import_module("ChildThing").unwrap();
+        let child = h.load_module("ChildThing").unwrap();
         // own method
         let kind: String = child.get::<mercs2_luac::rt::Function>("Kind").unwrap().call(()).unwrap();
         assert_eq!(kind, "CHILD");
@@ -2507,47 +2663,84 @@ mod tests {
         );
     }
 
-    /// A fetched chunk may be bytecode: `import` runs it in its own environment, `inherit` chains to
-    /// another fetched module, and `Init` runs once the chain settles — the same as a `.lua` file.
+    /// A source holding `scripts` (name, Lua source), each compiled to bytecode with its DEPS.
+    fn bytecode_source(scripts: &[(&str, &str)]) -> impl Fn(u32) -> Result<Option<ScriptResource>, String> + 'static {
+        let held: HashMap<u32, ScriptResource> = scripts
+            .iter()
+            .map(|(name, src)| {
+                let mut r = ScriptResource::from_source(name, src).unwrap();
+                r.chunk = mercs2_luac::compile(src, &format!("@{name}")).unwrap();
+                (pandemic_hash_m2(name), r)
+            })
+            .collect();
+        move |hash| Ok(held.get(&hash).cloned())
+    }
+
+    /// A fetched chunk may be bytecode: it runs in its own env, `inherit` adds a fetched base to the
+    /// env's inherit list, and `Init(env)` runs once the module's DEPS let it — the same as a `.lua`
+    /// file.
     #[test]
     fn module_source_runs_fetched_bytecode() {
-        let base = mercs2_luac::compile("function Greet() return 'hi' end", "@base").unwrap();
-        let child = mercs2_luac::compile("inherit('Base')\nfunction Init() nInit = 7 end", "@child").unwrap();
-        let h = ScriptHost::with_module_source(move |name| match name {
-            "Base" => Ok(base.clone()),
-            "Child" => Ok(child.clone()),
-            other => Err(format!("no module {other}")),
-        })
+        let h = ScriptHost::with_module_source(bytecode_source(&[
+            ("Base", "function Greet() return 'hi' end"),
+            ("Child", "inherit('Base')\nfunction Init(self) nInit = 7; bSelf = self == _THIS end"),
+        ]))
         .unwrap();
-        let m = h.import_module("Child").unwrap();
+        let m = h.load_module("Child").unwrap();
         assert_eq!(m.get::<i64>("nInit").unwrap(), 7);
+        assert!(m.get::<bool>("bSelf").unwrap(), "Init is called with the module's env (`0x5A0DB0`)");
         let greet: mercs2_luac::rt::Function = m.get("Greet").unwrap();
         assert_eq!(greet.call::<String>(()).unwrap(), "hi");
     }
 
-    /// A module the source cannot supply fails the import with the source's own message.
+    /// `import` only binds (`_SYS._IMPORT`, `0x5AE2D0`): it runs nothing, returns nothing, binds the
+    /// env of a module whose env was built and nil for one never queued; a name with no script
+    /// resource is an error (retail crashes reading `[NULL+0x40]`, `0x5AE372`).
+    #[test]
+    fn import_binds_and_never_runs_a_module() {
+        let h = ScriptHost::with_module_source(bytecode_source(&[("Quiet", "nRan = 1")])).unwrap();
+        let (returned, bound): (bool, bool) = h.eval("local r = import('Quiet') return r == nil, Quiet == nil").unwrap();
+        assert!(returned && bound, "a never-queued module binds nil and import returns nothing");
+        assert_eq!(h.script_state("Quiet"), 1, "importing it queued nothing");
+        let m = h.load_module("Quiet").unwrap();
+        let same: bool = h.eval("import('Quiet') return Quiet == _MODULES.quiet and Quiet.nRan == 1").unwrap();
+        assert!(same, "once its env is built, import binds it: {m:?}");
+        let e = h.exec("import('Nowhere')", "@t").unwrap_err().to_string();
+        assert!(e.contains("no script resource"), "{e}");
+    }
+
+    /// A module's own `import` binds the env its DEPS made: the importer's body reads the imported
+    /// module's table (its body ran first: it is a DEPS child).
+    #[test]
+    fn a_body_reads_the_module_it_imports() {
+        let h = ScriptHost::with_module_source(bytecode_source(&[
+            ("Dep", "function Get() return 41 end"),
+            ("User", "import('Dep')\nnGot = Dep.Get() + 1"),
+        ]))
+        .unwrap();
+        let m = h.load_module("User").unwrap();
+        assert_eq!(m.get::<i64>("nGot").unwrap(), 42);
+    }
+
+    /// A module no source holds is an error naming it.
     #[test]
     fn module_source_reports_a_missing_module() {
-        let h = ScriptHost::with_module_source(|name| Err(format!("{name} is not in any open wad"))).unwrap();
-        let e = h.import_module("Nowhere").unwrap_err().to_string();
-        assert!(e.contains("Nowhere is not in any open wad"), "{e}");
+        let h = ScriptHost::with_module_source(|_| Ok(None)).unwrap();
+        let e = h.load_module("Nowhere").unwrap_err().to_string();
+        assert!(e.contains("is in no mounted archive"), "{e}");
     }
 
     /// A host whose source holds `Late` (a module that sets `nLoaded`) and nothing else.
     fn late_host() -> ScriptHost {
-        let late = mercs2_luac::compile("nLoaded = 1", "@late").unwrap();
-        ScriptHost::with_module_source(move |name| match name {
-            "Late" => Ok(late.clone()),
-            other => Err(format!("{other} is not in any open wad")),
-        })
-        .unwrap()
+        ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1")])).unwrap()
     }
 
-    /// `_SYS._DYNAMIC_IMPORT` (`0x005AE580`) only queues: it answers `true` and runs neither the module
-    /// nor the callback; the script update's drain (`0x005A1FA0`) runs the module and then calls
-    /// `fCallback(unpack(tData), mModule)`.
+    /// `_SYS._DYNAMIC_IMPORT` (`0x005AE580`) only takes a slot: it answers `true` and runs neither the
+    /// module nor the callback. The first dispatcher after it (`0x8230A838`) finds `Late` resident
+    /// and not ready and queues it (`0x823063A0`); the next script update's walk runs it, and that
+    /// update's dispatcher calls `fCallback(unpack(tData), mModule)`.
     #[test]
-    fn dynamic_import_answers_at_the_next_drain() {
+    fn dynamic_import_answers_once_a_walk_has_run_the_module() {
         let h = late_host();
         h.exec(
             "tGot = nil\nbQueued = dynamic_import('Late', function(a, b, m) tGot = {a, b, m.nLoaded} end, {'x', 'y'})",
@@ -2555,9 +2748,12 @@ mod tests {
         )
         .unwrap();
         assert!(h.eval::<bool>("return bQueued").unwrap(), "a free slot answers true");
-        assert!(h.eval::<bool>("return tGot == nil").unwrap(), "the callback waits for the drain");
+        assert!(h.eval::<bool>("return tGot == nil").unwrap(), "the callback waits for the dispatcher");
         assert_eq!(h.dynamic_imports_pending(), 1);
-        h.drain_dynamic_imports().unwrap();
+        h.pump_scripts().unwrap();
+        assert!(h.eval::<bool>("return tGot == nil").unwrap(), "the first dispatcher only queues the module");
+        assert_eq!(h.script_state("Late"), 1);
+        h.pump_scripts().unwrap();
         assert_eq!(h.eval::<(String, String, i64)>("return tGot[1], tGot[2], tGot[3]").unwrap(), ("x".into(), "y".into(), 1));
         assert_eq!(h.dynamic_imports_pending(), 0, "the slot is freed");
     }
@@ -2570,39 +2766,37 @@ mod tests {
         assert!(h.eval::<bool>("return tAnswers[128]").unwrap());
         assert!(!h.eval::<bool>("return tAnswers[129]").unwrap(), "no slot left");
         assert_eq!(h.dynamic_imports_pending(), DYNAMIC_IMPORT_SLOTS);
-        h.drain_dynamic_imports().unwrap();
+        h.pump_scripts().unwrap();
+        h.pump_scripts().unwrap();
         assert_eq!(h.dynamic_imports_pending(), 0);
     }
 
-    /// A script that cannot load reaches the callback as `nil` (`0x8230A838`'s failure branch).
+    /// A name no archive holds reaches the callback as `nil` at the first dispatcher (`0x8230A838`'s
+    /// failure branch).
     #[test]
     fn a_dynamic_import_that_cannot_load_calls_back_with_nil() {
         let h = late_host();
         h.exec("bCalled = false\ndynamic_import('Nowhere', function(m) bCalled = true; mGot = m end)", "@t").unwrap();
-        h.drain_dynamic_imports().unwrap();
+        h.pump_scripts().unwrap();
         assert!(h.eval::<bool>("return bCalled and mGot == nil").unwrap());
     }
 
-    /// A request a callback makes during a drain waits for the next one unless its module is loaded
-    /// already: retail steps a newly requested script only at the start of the next update.
+    /// The dispatcher reads each slot as it reaches it and frees a slot after its callback: a request
+    /// the callback of slot 0 makes takes slot 1 or 2. `Late`, ready, is answered by the same loop;
+    /// `Other`, resident and not ready, is queued by it, run by the next walk and answered then.
     #[test]
-    fn a_request_made_inside_the_drain_waits_for_the_next_pass() {
-        let other = mercs2_luac::compile("nOther = 2", "@other").unwrap();
-        let late = mercs2_luac::compile("nLoaded = 1", "@late").unwrap();
-        let h = ScriptHost::with_module_source(move |name| match name {
-            "Late" => Ok(late.clone()),
-            "Other" => Ok(other.clone()),
-            n => Err(format!("{n} is not in any open wad")),
-        })
-        .unwrap();
+    fn a_request_made_by_a_callback_is_seen_by_the_same_loop_in_a_later_slot() {
+        let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ("Other", "nOther = 2")])).unwrap();
         h.exec(
             "nSeen = 0\ndynamic_import('Late', function() dynamic_import('Other', function() nSeen = nSeen + 1 end); dynamic_import('Late', function() nSeen = nSeen + 10 end) end)",
             "@t",
         )
         .unwrap();
-        h.drain_dynamic_imports().unwrap();
-        assert_eq!(h.eval::<i64>("return nSeen").unwrap(), 10, "the loaded module answers in the same pass, the new one does not");
-        h.drain_dynamic_imports().unwrap();
+        h.pump_scripts().unwrap();
+        assert_eq!(h.eval::<i64>("return nSeen").unwrap(), 0, "the first dispatcher queues Late");
+        h.pump_scripts().unwrap();
+        assert_eq!(h.eval::<i64>("return nSeen").unwrap(), 10, "the ready module answers in the same loop, the queued one does not");
+        h.pump_scripts().unwrap();
         assert_eq!(h.eval::<i64>("return nSeen").unwrap(), 11);
     }
 
