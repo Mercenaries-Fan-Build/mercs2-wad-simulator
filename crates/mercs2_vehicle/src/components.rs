@@ -163,45 +163,56 @@ impl Wheel {
 pub struct WheelSet(pub Vec<Wheel>);
 
 /// The drive-object input fields the per-class `HandleCommand` switch writes into
-/// (`vehicle_code_map.md` §1.4). Car/tank use `+0x28..+0x38`; heli uses four axes `+0xF8..+0x104`;
-/// boat uses two `+0x28/+0x2C`.
+/// (`vehicle_code_map.md` §1.4). Car/tank use `+0x28..+0x38`; heli uses four words `+0x28..+0x34` of
+/// its own actor; boat uses four `+0xF8..+0x104`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleControls {
-    // ---- car / tank (drive obj `this[0x56]`) ----
-    /// `+0x28` Turn — `clamp(1.0 − payload)` for id `0x3483DBF1`. Signed: <0 left, >0 right.
+    // ---- car / tank (drive obj `actor+0x158`; the handler `FUN_00437300`) ----
+    /// `+0x28` Turn: `clamp(−payload)` of id `0x3483DBF1`, whose players' payload is positive left, so
+    /// positive steers right.
     pub turn: f32,
-    /// `+0x2c` forward accel channel (`0x0490757F`, or the combined `0x460C5913`).
+    /// `+0x2C`: the throttle in the regime's direction (`0x7D3B632C` going forward, `0x0490757F` in
+    /// reverse, or the combined `0x460C5913`).
     pub accel: f32,
-    /// `+0x30` brake (`0x55B8E0A1`).
+    /// `+0x30`: the brake (`0x55B8E0A1`, `0x0490757F` going forward, `0x7D3B632C` in reverse).
     pub brake: f32,
-    /// `+0x34` 5th/open channel (`0x37086E0A`).
-    pub aux5: f32,
-    /// `+0x38` handbrake (`0x574220AC`).
+    /// `+0x34` handbrake (`0x37086E0A`).
     pub handbrake: f32,
+    /// `+0x38` (`0x574220AC`, clamped): the car mapper's gated stick y plus W − S + Space − C. What the
+    /// drive reads it for is not determined, and the drive here does not read it.
+    pub channel_38: f32,
 
-    // ---- helicopter (drive obj `this+0x140`, 4 axes) ----
-    /// `+0xF8` lift/collective (`0x7D3B632C`).
-    pub heli_lift: f32,
-    /// `+0xFC` (`0x0490757F`).
-    pub heli_a: f32,
-    /// `+0x100` yaw (`0x3483DBF1`).
-    pub heli_yaw: f32,
-    /// `+0x104` (`0x37086E0A`).
-    pub heli_b: f32,
+    // ---- helicopter (the owner's handler `FUN_004396C0` writes the actor at `owner+0x140`) ----
+    /// The actor's four input words at `+0x28`, `+0x2C`, `+0x30`, `+0x34`, each payload as it comes
+    /// (`0xE6FA6B1B`, `0x30FBBF64`, `0x330850A1`, `0x11C78A3C`). Which stick each is: not read.
+    pub heli: [f32; 4],
 
-    // ---- boat (drive obj `this+0x140`, 2 axes) ----
-    /// `+0x28` throttle (`0x7D3B632C`).
+    // ---- boat (the owner's handler `FUN_00435790` writes the actor at `owner+0x140`; each payload
+    // is stored as it comes) ----
+    /// Actor `+0xF8` throttle (`0x7D3B632C`).
     pub boat_throttle: f32,
-    /// `+0x2C` turn, stored as `1.0 − payload` (BoatTurn reuses the CarTurn id `0x3483DBF1`).
+    /// Actor `+0xFC` brake, and reverse (`0x0490757F`).
+    pub boat_brake: f32,
+    /// Actor `+0x100` turn (`0x3483DBF1`).
     pub boat_turn: f32,
+    /// Actor `+0x104` handbrake (`0x37086E0A`).
+    pub boat_handbrake: f32,
+    /// A command whose payload is not 0.0 (a NaN included) reached the boat's handler: the handler's
+    /// head wakes the actor's body (`0x4357AE`–`0x4357DA`: `ucomiss payload, 0; lahf; test ah, 0x44;
+    /// jnp` past it, then `FUN_008DDA50` on `[actor+0x18]` when `0x8DD630` reports its island not
+    /// marked active). The Havok world's owner takes the flag and wakes the body.
+    pub boat_wake: bool,
 }
 
 /// Per-frame drive scratch — the runtime actor fields that persist across frames but are not tuning
 /// and not input (`vehicle_code_map.md` §4 field map).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleRuntime {
-    /// `+0x98` reverse flag — the car is in its reverse regime.
+    /// The car is in its reverse regime: the drive object's `+0x98 == 0`, the state the handler
+    /// swaps the throttle and the reverse by.
     pub reverse: bool,
+    /// `+0x274`: the regime switch's hold, −0.1 (forward) … 0.1 (reverse) (`FUN_0044A620`).
+    pub regime_hold: f32,
     /// `+0x170` round-robin raycast index (which single wheel gets raycast on a slow frame).
     pub rr_index: usize,
     /// `+0x174` forward speed (chassis velocity along the ground-forward axis).
@@ -288,6 +299,58 @@ impl Seating {
     /// Index of the driver seat, if the vehicle has one.
     pub fn driver_seat(&self) -> Option<usize> {
         self.seats.iter().position(|s| s.kind == SeatKind::Driver)
+    }
+}
+
+/// A placed vehicle nobody has entered: it stands at its placed transform and the drive step leaves
+/// it alone. Removed when a rider is seated in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Dormant;
+
+/// One seat of an entity: a `SeatLink` record of its template, and where the record's `HardPoint`
+/// node is in the entity's model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeatNode {
+    pub seat: mercs2_formats::seat_link::Seat,
+    /// The node's place in model space: its translation and rotation. `None` when the model has no
+    /// node of that name.
+    pub local: Option<(Vec3, Quat)>,
+}
+
+/// An entity's seats, in its template's `SeatLink` record order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seats(pub Vec<SeatNode>);
+
+impl Seats {
+    /// The seat a seat type names, as `Vehicle.Enter` and `Vehicle.GetSeatByType` pick it
+    /// (`0x005E8060`, `0x005E72D0`): the type's first character, lower-cased, selects a test of the
+    /// seat's `SeatParameters` flags — `d` `bIsDriverSeat`, `g` `bIsGunnerSeat`, `c` `bIsCargoSeat`,
+    /// `p` none of the three — and the first seat that passes is the one. Any other character
+    /// names no seat. A seat without `SeatParameters` passes no test here: what the executable
+    /// reads for it is not known.
+    pub fn of_type(&self, kind: &str) -> Option<&SeatNode> {
+        let kind = kind.bytes().next()?.to_ascii_lowercase();
+        self.0.iter().find(|s| {
+            s.seat.flags.is_some_and(|f| match kind {
+                b'd' => f.driver,
+                b'g' => f.gunner,
+                b'c' => f.cargo,
+                b'p' => !f.driver && !f.gunner && !f.cargo,
+                _ => false,
+            })
+        })
+    }
+}
+
+/// A vehicle's car-camera presets, `(seat NAME, preset)` in its template's `CameraCarPresetLink`
+/// record order: the rider of a seat rides the car camera its seat's preset builds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CameraPresets(pub Vec<(u32, mercs2_formats::camera_car_preset::CameraCarPreset)>);
+
+impl CameraPresets {
+    /// The preset of the seat named `seat` (a `SeatLink` `NAME`).
+    pub fn of_seat(&self, seat: u32) -> Option<&mercs2_formats::camera_car_preset::CameraCarPreset> {
+        self.0.iter().find(|(s, _)| *s == seat).map(|(_, p)| p)
     }
 }
 
