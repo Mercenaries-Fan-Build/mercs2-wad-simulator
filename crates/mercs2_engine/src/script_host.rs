@@ -973,6 +973,16 @@ impl GameScriptHost {
         &mut self.hud
     }
 
+    /// Tell the widget tree the display it places widgets on: retail's render-view object `[0x00DFC2F8]`
+    /// holds the configured width and height (`[0x00DFC328]`/`[0x00DFC32C]`, `0x007490E0`), one viewport
+    /// covering all of it (`0x0085A740`, count 1), and aspect 1.0 until a script sets a screen ratio.
+    /// Called with the ini's back buffer ([`crate::ini::back_buffer`]) before any widget script runs, and
+    /// again when the render target's size differs; see [`mercs2_ui::WidgetTree::set_viewports`].
+    pub fn set_display(&mut self, size: [u32; 2]) -> Result<(), mercs2_ui::WidgetError> {
+        let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 };
+        self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot], primary: 0, aspect: 1.0 })
+    }
+
     pub fn widgets_ref(&self) -> &crate::widgets::WidgetTree {
         &self.hud
     }
@@ -2993,6 +3003,7 @@ mod tests {
     #[test]
     fn game_lua_hud_drives_real_widget_tree() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        host.borrow_mut().set_display([1600, 900]).unwrap();
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
@@ -3053,6 +3064,7 @@ mod tests {
     #[test]
     fn set_widget_location_keeps_what_it_is_not_given() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        host.borrow_mut().set_display([1600, 900]).unwrap();
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         let at = |lua: &str| -> (f32, f32, f32, f32) {
@@ -3782,6 +3794,8 @@ mod tests {
 
         /// [`boot`], with the module the master script loads as.
         fn boot_as(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, character: &str, master: &str) {
+            // The size the retail captures were taken at (`Mercs2.ini` `[Render]` 1600x900).
+            host.borrow_mut().set_display([1600, 900]).unwrap();
             run_boot_flow(sh, host, character, master, &mut || {
                 let viewer = host.borrow().hero_position();
                 let mut sw = sw.borrow_mut();
