@@ -41,7 +41,7 @@ fn payload_str(p: &Payload) -> String {
 pub fn we_template(wadpath: &str, q: Query) -> Result<(), String> {
     let mut assets = AssetSource::discover(wadpath, &[])?;
     let bytes = assets
-        .resolve(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)
+        .resolve(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
         .ok_or("worldentity: in no open wad")?;
     let we = WorldEntity::parse(&bytes).map_err(|e| format!("worldentity: {e}"))?;
     let names = we.names()?;
