@@ -78,8 +78,10 @@ pub fn grain_map_hash() -> u32 {
     pandemic_hash_m2("global_noise")
 }
 
-/// `filterParams.z`, the grain scale (`P+0x30`). Only `Graphics.SetBoundaryEffect` (`0x5B2B20`) writes it;
-/// the port has no caller of that function, so it holds the constructor's value, 0 in the new-game capture.
+/// `filterParams.z`, the grain scale (`P+0x30`). Only `Graphics.SetBoundaryEffect` (`0x5B2B20`) writes it,
+/// together with a rewrite of the ramp table (`P+0x39`, from `0xE8AE78`). The port's binding keeps the
+/// strength in `render_state.graphics.boundary_effect` and nothing reads it here, so the scale is the
+/// new-game capture's 0 (`0x20389900+8`).
 pub const GRAIN_SCALE: f32 = 0.0;
 
 /// Entries of the monochrome lookup (`MonochromeLookup_%d`, 256 x 1, `D3DFMT_A8R8G8B8`).
