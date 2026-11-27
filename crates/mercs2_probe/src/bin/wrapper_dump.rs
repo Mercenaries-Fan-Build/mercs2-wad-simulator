@@ -64,7 +64,7 @@ fn main() {
         let Some((s, sz)) = phy2_span(c) else { continue };
         let body = &c[s..s + sz];
         let Ok(pf) = parse_phy2_body(body) else { continue };
-        let n_mesh = pf.shapes.iter().filter(|s| matches!(s, Shape::Mesh(m) if !m.indices.is_empty())).count();
+        let n_mesh = pf.shapes.iter().filter(|s| matches!(s, Shape::Mesh(m) if !m.is_empty())).count();
         if n_mesh == 0 {
             continue;
         }
@@ -79,11 +79,11 @@ fn main() {
         // decoded verts to re-quantize is not available; instead report the reader's decoded verts bbox.
         for (mi, sh) in pf.shapes.iter().enumerate() {
             if let Shape::Mesh(m) = sh {
-                if m.indices.is_empty() {
+                if m.is_empty() {
                     continue;
                 }
                 let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                for v in &m.vertices {
+                for v in &m.soup().0 {
                     for k in 0..3 {
                         lo[k] = lo[k].min(v[k]);
                         hi[k] = hi[k].max(v[k]);
@@ -91,7 +91,7 @@ fn main() {
                 }
                 println!(
                     "  mesh(shape[{mi}]): {} tris {} verts  bbox min[{:.1},{:.1},{:.1}] max[{:.1},{:.1},{:.1}]",
-                    m.indices.len(), m.vertices.len(), lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+                    m.num_triangles(), m.pool.len(), lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
                 );
             }
         }
