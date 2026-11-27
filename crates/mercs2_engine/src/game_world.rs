@@ -235,19 +235,66 @@ pub fn load_model_by_hash_state(
     assemble_loaded(w, hash, &m, Some(active_bit))
 }
 
+/// What a TINY container (render class `0xBAB160`) adds to its loaded model: its slot list (the
+/// container's `TINY` GUIDs, the registry record's key list), each uploaded vertex's slot
+/// (`POSITION.w`), and per draw whether it is the ruin sub-object (its group's vertex shader is
+/// `PgMeshTinyVP_Ruin`, else `PgMeshTinyVP`).
+pub struct TinyStandIn {
+    pub slots: Vec<u32>,
+    pub vertex_slots: Vec<f32>,
+    pub ruin: Vec<bool>,
+}
+
 /// A model as the streamer loads it, every block of its chain with every draw, and its distance-LOD
-/// fields ([`crate::model::Model::lod`]): the scene picks the rung each frame. A TINY container is
-/// its own render class (`0xBAB160`) with no LOD fields: it loads as [`load_model_by_hash`] loads it.
-pub fn load_model_with_lod(w: &mut wad::Wad, hash: u32) -> Result<(LoadedModel, Option<crate::model::LodModel>), String> {
+/// fields ([`crate::model::Model::lod`]): the scene picks the rung each frame. A TINY container has no
+/// LOD fields and no SEGM selection: every draw of both sub-objects loads, with its [`TinyStandIn`].
+pub fn load_model_with_lod(w: &mut wad::Wad, hash: u32) -> Result<(LoadedModel, Option<crate::model::LodModel>, Option<TinyStandIn>), String> {
     let container = wad::extract_container(w, hash).map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
     let m = crate::model::Model::load(w, hash).map_err(|e| format!("model 0x{hash:08X}: {e}"))?;
-    let (keep, lod) = if mercs2_formats::tiny_model::is_tiny_container(&container) {
-        (Some(LOADED_VIEW_STATE), None)
+    let lod = if mercs2_formats::tiny_model::is_tiny_container(&container) {
+        None
     } else {
-        (None, Some(m.lod().map_err(|e| format!("model 0x{hash:08X}: {e}"))?))
+        Some(m.lod().map_err(|e| format!("model 0x{hash:08X}: {e}"))?)
     };
-    let (loaded, _, _) = assemble_loaded(w, hash, &m, keep).ok_or_else(|| format!("model 0x{hash:08X}: a texture its draws bind did not load"))?;
-    Ok((loaded, lod))
+    let (loaded, _, _) = assemble_loaded(w, hash, &m, None).ok_or_else(|| format!("model 0x{hash:08X}: a texture its draws bind did not load"))?;
+    let tiny = match lod {
+        None => Some(tiny_stand_in(&container, &loaded).map_err(|e| format!("TINY model 0x{hash:08X}: {e}"))?),
+        Some(_) => None,
+    };
+    Ok((loaded, lod, tiny))
+}
+
+/// The [`TinyStandIn`] of a TINY container whose model loaded as `loaded`. The model loader's vertices
+/// must be the container's, group by group in order, or this is an error.
+fn tiny_stand_in(container: &[u8], loaded: &LoadedModel) -> Result<TinyStandIn, String> {
+    use mercs2_formats::hash::pandemic_hash_m2;
+    let t = mercs2_formats::tiny_model::TinyModel::decode(container)?;
+    let (intact, ruin) = (pandemic_hash_m2("PgMeshTinyVP"), pandemic_hash_m2("PgMeshTinyVP_Ruin"));
+    let groups: Vec<&mercs2_formats::tiny_model::PrimGroup> = t.sub_objects.iter().flat_map(|s| &s.groups).collect();
+    let half = |h: u16| mercs2_formats::model_inject::read_f16_le(&h.to_le_bytes(), 0);
+    let vertices: Vec<&mercs2_formats::tiny_model::TinyVertex> = groups.iter().flat_map(|g| &g.vertices).collect();
+    if vertices.len() != loaded.verts.len() {
+        return Err(format!("{} container vertices, {} loaded", vertices.len(), loaded.verts.len()));
+    }
+    for (i, (v, l)) in vertices.iter().zip(&loaded.verts).enumerate() {
+        let p = [half(v.position[0]), half(v.position[1]), half(v.position[2])];
+        if p.map(f32::to_bits) != l.pos.map(f32::to_bits) {
+            return Err(format!("vertex {i}: container {p:?}, loaded {:?}", l.pos));
+        }
+    }
+    let ruin = loaded
+        .draws
+        .iter()
+        .map(|d| {
+            let g = groups.get(d.group_index).ok_or_else(|| format!("draw of group {} of {}", d.group_index, groups.len()))?;
+            match g.vertex_shader {
+                v if v == intact => Ok(false),
+                v if v == ruin => Ok(true),
+                v => Err(format!("group {}: vertex shader 0x{v:08X} is neither PgMeshTinyVP nor PgMeshTinyVP_Ruin", d.group_index)),
+            }
+        })
+        .collect::<Result<Vec<bool>, String>>()?;
+    Ok(TinyStandIn { slots: t.slots, vertex_slots: vertices.iter().map(|v| half(v.position[3])).collect(), ruin })
 }
 
 /// [`LoadedModel`] of an assembled model, its draws kept to those sharing a bit with `keep` (and the
@@ -1742,6 +1789,8 @@ enum AssetReady {
         model: Box<LoadedModel>,
         /// Its distance-LOD fields, `None` for a TINY container ([`load_model_with_lod`]).
         lod: Option<crate::model::LodModel>,
+        /// A TINY container's slots and roles ([`load_model_with_lod`]).
+        tiny: Option<TinyStandIn>,
         /// Its authored collision ([`load_authored_collision`]) and its render-node sphere: both read
         /// the block the model is in.
         collision: Option<Vec<[mercs2_core::glam::Vec3; 3]>>,
@@ -1825,10 +1874,10 @@ fn read_asset(
             Ok(AssetReady::Terrain { model: Box::new(model), tris, havok })
         }
         AssetJob::Model { hash, node } => {
-            let (model, lod) = load_model_with_lod(w, hash)?;
+            let (model, lod, tiny) = load_model_with_lod(w, hash)?;
             let sphere = spheres.sphere(w, node)?;
             let havok = wad::extract_container(w, hash).and_then(|c| crate::havok::UnitModel::from_container(&c));
-            Ok(AssetReady::Model { model: Box::new(model), lod, collision: load_authored_collision(w, hash), node, sphere, havok })
+            Ok(AssetReady::Model { model: Box::new(model), lod, tiny, collision: load_authored_collision(w, hash), node, sphere, havok })
         }
         AssetJob::Scrub { hash } => {
             let (geometry, textures) = load_scrub(w, hash, &|h| uploaded.contains(&h))?;
@@ -1906,6 +1955,12 @@ pub struct StreamingWorld {
     /// hash (with the model on the asset thread, or on first use); `None` for a model without a
     /// state machine.
     model_states: std::collections::HashMap<u32, Option<crate::render_state::RenderState>>,
+    /// The TINY registry (`0x01535A68`), the containers whose models arrived and wait to register, and
+    /// each slot object's activation state as last seen ([`Self::step_tiny`]).
+    tiny: crate::render_state::TinyRegistry,
+    tiny_pending: Vec<(u32, Vec<u32>)>,
+    tiny_seen: std::collections::HashMap<u32, u8>,
+    tiny_init: bool,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -2011,6 +2066,10 @@ impl StreamingWorld {
             anim_store: std::collections::HashMap::new(),
             model_nodes: std::collections::HashMap::new(),
             model_states: std::collections::HashMap::new(),
+            tiny: crate::render_state::TinyRegistry::default(),
+            tiny_pending: Vec::new(),
+            tiny_seen: std::collections::HashMap::new(),
+            tiny_init: false,
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -2430,7 +2489,78 @@ impl StreamingWorld {
         }
         self.step_regions(viewer);
         self.step_grid(Some((scene, world)), viewer)?;
+        self.step_tiny(scene, world)?;
         self.step_trees(scene, viewer)
+    }
+
+    /// The scripts called `Graphics.InitTinyGeometry` (`mrxtaskmission.lua:14`): the next step runs the
+    /// slot rule over every record ([`crate::render_state::TinyRegistry::eval_all`]).
+    pub fn init_tiny_geometry(&mut self) {
+        self.tiny_init = true;
+    }
+
+    /// The TINY registry's side of a step ([render distance §C](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance/distance_spec.md)):
+    /// - containers whose models arrived register, every slot through the rule `FUN_0050FBA0`;
+    /// - an object whose view-1 fade copy changed last frame shows its slot unless the copy is past
+    ///   0.9999 (`FUN_00466A00`, `0x466A75`–`0x466ABE`);
+    /// - an object that went to sleep shows its slot (`0x6695B1`/`0x6695C8`);
+    /// - after `Graphics.InitTinyGeometry` ([`Self::init_tiny_geometry`]) every slot of every record
+    ///   goes through the rule again;
+    ///
+    /// then each changed record goes to its stand-in.
+    ///
+    /// The rule's inputs, per slot GUID: its SceneObject row's activation state; its entity's fade copy;
+    /// its entity's `mercs2_core::Health.cur` for RuntimeHealth `+4` (RuntimeHealth `0x017BEF78` is
+    /// `{+0 max, +4 current}`, `GetHealth` `0x005CBDB0`, made for any model by the ModelName listener
+    /// `0x6696A0`; the port's component is its stand-in, `cur` for `+4`; no port code gives a placed
+    /// prop one); its catalogued `Health` `+0`, own or its template's. SceneObject `+0x1A` is 0: its bit 0 is written
+    /// from RuntimeHealth at deactivation (`0x66954B`/`0x669551`, `0x4D0892`/`0x4D0898`: `0.01 >
+    /// [rh+4]`) and by `0x4A33A2`, `0x4D0778`, `0x4D3A5B`, `0x704567`, `0x706CF6`, none of which the
+    /// port runs.
+    fn step_tiny(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
+        use crate::render_state::{TinySlotObject, FADE_FULL};
+        let scope = self.scope;
+        {
+            let (gm, catalog, scene_ref, world_ref) = (self.guids.borrow(), &self.catalog, &*scene, &*world);
+            let object = |g: u32| {
+                let e = gm.entity_of(g);
+                TinySlotObject {
+                    scene_object: gm.scene(g).map(|r| (u16::from(r.state) << 12, 0)),
+                    fade_copy: e.and_then(|e| scene_ref.entity_fade_copy(scope, e)),
+                    runtime_health: e.and_then(|e| world_ref.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur)),
+                    health: catalog.get(g).and_then(|o| o.health),
+                }
+            };
+            for (key, guids) in std::mem::take(&mut self.tiny_pending) {
+                self.tiny.register(key, guids, object)?;
+            }
+            if std::mem::take(&mut self.tiny_init) {
+                self.tiny.eval_all(object);
+            }
+        }
+        for (s, e, copy) in scene.take_fade_changes() {
+            if s != scope {
+                continue;
+            }
+            if let Some(key) = self.guids.borrow().key_of(e) {
+                self.tiny.set_drawn(key, !(copy > FADE_FULL));
+            }
+        }
+        let gm = self.guids.borrow();
+        for g in self.tiny.guids() {
+            let state = gm.state(g).unwrap_or(0);
+            if self.tiny_seen.insert(g, state).is_some_and(|was| was != 0) && state == 0 {
+                self.tiny.set_drawn(g, true);
+            }
+        }
+        drop(gm);
+        for key in self.tiny.take_changed() {
+            if scene.has_model(scope, key) {
+                let r = self.tiny.record(key).expect("a changed record is registered");
+                scene.set_tiny_slots(scope, key, &r.floats, r.drawn)?;
+            }
+        }
+        Ok(())
     }
 
     /// The trees' side of a step (`FUN_004a4060`): a tree inside its species' range becomes an entity, one
@@ -2709,12 +2839,20 @@ impl StreamingWorld {
                     thread.pending.remove(&hash);
                     scene.load_scrub(self.scope, hash, geometry, &textures);
                 }
-                AssetReady::Model { model: m, lod, collision, node, sphere, havok } => {
+                AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
                     scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
                     if let Some(lod) = lod {
                         scene.set_model_lod(self.scope, m.hash, lod);
+                    }
+                    // A TINY container registers once (`0x50F260`); a record outlives its model.
+                    if let Some(t) = tiny {
+                        scene.set_tiny_model(self.scope, m.hash, &m.indices, &t.vertex_slots, t.ruin)?;
+                        match self.tiny.record(m.hash) {
+                            Some(r) => scene.set_tiny_slots(self.scope, m.hash, &r.floats, r.drawn)?,
+                            None => self.tiny_pending.push((m.hash, t.slots)),
+                        }
                     }
                     self.phy2_local.entry(m.hash).or_insert(collision);
                     self.havok_models.entry(m.hash).or_insert(havok.map(|h| h.map(std::rc::Rc::new)));
