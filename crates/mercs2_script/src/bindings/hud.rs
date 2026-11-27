@@ -488,14 +488,31 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     // `0x005B5B50` → `0x00618DD0`; the id is read raw and the manager checks it.
     let hh = host.clone();
-    b.real("ActivateWidget", lua.create_function(move |_, (wid, on): (Option<i64>, Option<bool>)| {
+    // The id reader `0x005A0000` and the boolean reader `0x0059F6D0` answer 0 for an absent argument (the
+    // argument index is past the stack top) and for a value of the wrong type (the boolean reader takes
+    // a boolean or nil; nil reads as false); the binder then pushes nil and calls nothing
+    // (`0x005B5B80`, `0x005B5BBA`). An explicit nil boolean activates with false.
+    b.real("ActivateWidget", lua.create_function(move |_, args: MultiValue| {
+        let id = match (args.len() > 0).then(|| args.get(0)) {
+            Some(Value::Number(n)) => Some(n as i64),
+            _ => None,
+        };
+        let on = match (args.len() > 1).then(|| args.get(1)) {
+            Some(Value::Boolean(b)) => Some(b),
+            Some(Value::Nil) => Some(false),
+            _ => None,
+        };
+        let (Some(id), Some(on)) = (id, on) else {
+            return Ok(MultiValue::from_vec(vec![Value::Nil]));
+        };
         let mut host = hh.borrow_mut();
-        let Some(t) = host.hud() else { return Ok(()) };
-        if t.get(slot(wid)).is_none() {
-            return Ok(());
+        let Some(t) = host.hud() else { return Ok(MultiValue::new()) };
+        if t.get(slot(Some(id))).is_none() {
+            return Ok(MultiValue::new());
         }
-        t.activate(slot(wid), on.unwrap_or(false))
-            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("ActivateWidget: {e}")))
+        t.activate(slot(Some(id)), on)
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("ActivateWidget: {e}")))?;
+        Ok(MultiValue::new())
     })?)?;
     // The flag goes down the widget's subtree (`WidgetTree::set_visible`).
     let hh = host.clone();
