@@ -1,24 +1,28 @@
 //! HDR post-processing chain for the world render path.
 //!
 //! The scene (sky + geometry) renders into an offscreen **`Rgba16Float` HDR** target instead of the
-//! swapchain; this module then runs the exe's bloom pyramid of `FUN_0074F8D0` (four levels at 1/2, 1/4,
-//! 1/8 and 1/16 of the screen: `PgDownSampleFP`, then 0 / 1 / 2 / 4 `PgBlurHFP` + `PgBlurVFP` pairs) and
-//! presents the composite to the swapchain.
+//! swapchain; this module then runs the post chain of the exe's `FUN_0074F8D0`: the bloom pyramid (four
+//! levels at 1/2, 1/4, 1/8 and 1/16 of the screen: `PgDownSampleFP`, then 0 / 1 / 2 / 4 `PgBlurHFP` +
+//! `PgBlurVFP` pairs), the luminance chain (64x64 log luminance, 16x16, 4x4, 1x1, adaptive feedback with
+//! the previous 1x1) and `PgBloomCombinerFP`, and presents the composite to the swapchain.
 //! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/atmosphere_lighting/post_chain_spec.md>
 //!
 //! Robustness: construction is fallible ([`Post::new`] returns `None`). When it returns `None` the
 //! caller keeps rendering the scene straight to the swapchain (no HDR, no post), so the world path
 //! degrades to the pre-existing forward render rather than breaking.
 
-use mercs2_formats::atmosphere::Atmosphere;
+use mercs2_formats::atmosphere::{Atmosphere, BloomParams};
 
 /// HDR internal format. `Rgba16Float` is a render-attachment + filterable-sample format on every
 /// wgpu backend we target, so highlights above 1.0 survive into the pyramid.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The pyramid targets are `D3DFMT_A16B16G16R16` (0x24, creator `FUN_0074DC90` at `0x74DD2E`). Needs
-/// `wgpu::Features::TEXTURE_FORMAT_16BIT_NORM`, which the device request names.
+/// The pyramid and combiner targets are `D3DFMT_A16B16G16R16` (0x24, creator `FUN_0074DC90` at
+/// `0x74DD2E`, combiner target at `0x74E0A0`). Needs `wgpu::Features::TEXTURE_FORMAT_16BIT_NORM`.
 pub const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Unorm;
+
+/// The luminance chain targets are `D3DFMT_A16B16G16R16F` (0x71).
+const LUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Pyramid levels (`cmp edi,4` at `0x74FCA1`).
 pub const LEVELS: usize = 4;
@@ -26,6 +30,11 @@ pub const LEVELS: usize = 4;
 pub const LEVEL_DIVISOR: [u32; LEVELS] = [2, 4, 8, 16];
 /// Blur H+V pairs per level (`[L+0xB0+4k]`, literal immediates).
 pub const BLUR_PAIRS: [u32; LEVELS] = [0, 1, 2, 4];
+/// Sizes of the luminance chain: 64x64 log luminance, 16x16, 4x4, 1x1 (viewports of packets 54..57).
+pub const LUM_SIZES: [u32; 4] = [64, 16, 4, 1];
+/// Frame-time clamp of the adaptive step: `[0xBEB468]` (1/120) and `[0xB92B58]` (0.1).
+pub const ADAPT_DT_RANGE: (f32, f32) = (1.0 / 120.0, 0.1);
+
 /// Blur scale of level 2 (`f32 [0xBEB46C]`) and level 3 (`[0xDFDDC4]`); level 1 is the post object's
 /// BloomBlurRadius (`P+4`) times `[0xB9852C]`. Values read from the new-game packets 37/38, 40..52.
 const BLUR_SCALE_L1_FACTOR: f32 = 0.8;
@@ -49,39 +58,57 @@ pub fn blur_c0(k: usize, blur_radius: f32, w: u32, h: u32) -> [f32; 4] {
     [bs / lw as f32, bs / lh as f32, 1.0 / lw as f32, 1.0 / lh as f32]
 }
 
-/// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 32 bytes.
+/// `adaptiveParams` (c0 of `PgAdaptiveLuminanceFP`, `0x75003E..0x7500AE`):
+/// `(clamp(dt), P+0x10, P+0x14, pow(P+0x10, P+0x14 * clamp(dt)))`.
+pub fn adaptive_c0(dt: f32, b: &BloomParams) -> [f32; 4] {
+    let dt = dt.clamp(ADAPT_DT_RANGE.0, ADAPT_DT_RANGE.1);
+    [dt, b.adaptive_luminance_percent, b.adaptive_luminance_scale, b.adaptive_luminance_percent.powf(b.adaptive_luminance_scale * dt)]
+}
+
+/// `minmaxAdaptiveParams` (c1): `(P+0x18, P+0x1C, P+0x20, P+0x24)`.
+pub fn adaptive_c1(b: &BloomParams) -> [f32; 4] {
+    [b.adaptive_luminance_min, b.adaptive_luminance_max, b.min_key_scale, b.max_key_scale]
+}
+
+/// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 48 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PostU {
     c0: [f32; 4],
+    c1: [f32; 4],
     amount: f32,
-    multiplier: f32,
-    exposure: f32,
-    tonemap_mode: f32,
+    _pad: [f32; 3],
 }
+
+// Indices of the per-pass uniform buffers.
+const U_COMPOSITE: usize = 0; // also the passes with no constants (log luminance, combiner)
+const U_DOWN: usize = 1; // 1..=4: downsample of pyramid level k
+const U_BLUR: usize = 5; // 5..=7: blur of pyramid level k (1..=3) at U_BLUR + k - 1
+const U_LUM_DOWN: usize = 8; // 8, 9: 64 -> 16 and 16 -> 4
+const U_EXP_AVG: usize = 10; // 4 -> 1
+const U_ADAPT: usize = 11;
+const N_UNIFORMS: usize = 12;
 
 /// The per-pass bind groups. Rebuilt whenever the targets are (re)created, because they capture
-/// texture views. `u_*` are the group-0 uniform binds (stable buffers); the rest are group-1
+/// texture views. `ubinds` are the group-0 uniform binds (stable buffers); the rest are group-1
 /// texture binds.
 struct Binds {
-    u_main: wgpu::BindGroup,
-    u_down: [wgpu::BindGroup; LEVELS],
-    /// Levels 1..=3 at index k-1.
-    u_blur: [wgpu::BindGroup; LEVELS - 1],
+    ubinds: [wgpu::BindGroup; N_UNIFORMS],
     /// Level 0 reads the scene, level k the previous level's A target.
     down_tex: [wgpu::BindGroup; LEVELS],
-    /// Levels 1..=3 at index k-1: A -> B.
+    /// Levels 1..=3 at index k-1: A -> B, then B -> A.
     blur_h_tex: [wgpu::BindGroup; LEVELS - 1],
-    /// Levels 1..=3 at index k-1: B -> A.
     blur_v_tex: [wgpu::BindGroup; LEVELS - 1],
-    composite_tex: wgpu::BindGroup, // hdr, level-1 A
+    /// Pyramid levels 0..3 in sampler order s0..s3 of the combiner is (A0, A1, A2, A3).
+    combine_tex: wgpu::BindGroup,
+    /// Luminance chain: [scene -> 64, 64 -> 16, 16 -> 4, 4 -> 1].
+    lum_tex: [wgpu::BindGroup; 4],
+    /// Current 1x1 (s0) and previous 1x1 (s1).
+    adapt_tex: wgpu::BindGroup,
+    composite_tex: wgpu::BindGroup, // scene, combiner output
 }
 
-struct Uniforms {
-    main: wgpu::Buffer,
-    down: [wgpu::Buffer; LEVELS],
-    blur: [wgpu::Buffer; LEVELS - 1],
-}
+type Target = (wgpu::Texture, wgpu::TextureView);
 
 struct Targets {
     hdr_tex: wgpu::Texture,
@@ -92,9 +119,16 @@ struct Targets {
     scene_copy_view: wgpu::TextureView,
     size: (u32, u32),
     /// Array `renderer+0x22A0+4k`: the level's downsample target and blur-pair result.
-    pyr_a: [(wgpu::Texture, wgpu::TextureView); LEVELS],
+    pyr_a: [Target; LEVELS],
     /// `renderer+0x22B0+4k` for levels 1..=3 at index k-1: the H pass result.
-    pyr_b: [(wgpu::Texture, wgpu::TextureView); LEVELS - 1],
+    pyr_b: [Target; LEVELS - 1],
+    /// The combiner output at level 0 size.
+    combined: Target,
+    /// 64x64, 16x16, 4x4 and 1x1 luminance targets.
+    lum: [Target; 4],
+    /// The adaptive result and the copy of the previous one.
+    adapt: Target,
+    prev: Target,
 }
 
 pub struct Post {
@@ -103,15 +137,20 @@ pub struct Post {
 
     sampler: wgpu::Sampler,
     postu_bgl: wgpu::BindGroupLayout,
-    tex2_bgl: wgpu::BindGroupLayout,
+    tex_bgl: wgpu::BindGroupLayout,
 
     pipe_down_enc: wgpu::RenderPipeline,
     pipe_down: wgpu::RenderPipeline,
     pipe_blur_h: wgpu::RenderPipeline,
     pipe_blur_v: wgpu::RenderPipeline,
+    pipe_combine: wgpu::RenderPipeline,
+    pipe_log_lum: wgpu::RenderPipeline,
+    pipe_down_lum: wgpu::RenderPipeline,
+    pipe_exp_avg: wgpu::RenderPipeline,
+    pipe_adaptive: wgpu::RenderPipeline,
     pipe_composite: wgpu::RenderPipeline,
 
-    uniforms: Uniforms,
+    uniforms: [wgpu::Buffer; N_UNIFORMS],
 }
 
 fn make_target(
@@ -121,7 +160,7 @@ fn make_target(
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
     label: &str,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> Target {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -137,29 +176,35 @@ fn make_target(
 }
 
 fn make_targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {
-    let pyr_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-    // COPY_SRC / COPY_DST: the HDR target is copied into `scene_copy` for the sky pass.
-    let hdr_usage = pyr_usage | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
-    let (hdr, hdr_view) = make_target(device, w, h, HDR_FORMAT, hdr_usage, "hdr color");
-    let (scene_copy, scene_copy_view) = make_target(device, w, h, HDR_FORMAT, hdr_usage, "hdr scene copy");
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    // COPY_SRC / COPY_DST: the HDR target is copied into `scene_copy` for the sky pass, and the
+    // adaptive result into `prev` before it is redrawn.
+    let copy_usage = usage | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let (hdr_tex, hdr_view) = make_target(device, w, h, HDR_FORMAT, copy_usage, "hdr color");
+    let (scene_copy, scene_copy_view) = make_target(device, w, h, HDR_FORMAT, copy_usage, "hdr scene copy");
     let pyr_a = std::array::from_fn(|k| {
         let (lw, lh) = level_size(w, h, k);
-        make_target(device, lw, lh, PYRAMID_FORMAT, pyr_usage, "bloom pyramid a")
+        make_target(device, lw, lh, PYRAMID_FORMAT, usage, "bloom pyramid a")
     });
     let pyr_b = std::array::from_fn(|i| {
         let (lw, lh) = level_size(w, h, i + 1);
-        make_target(device, lw, lh, PYRAMID_FORMAT, pyr_usage, "bloom pyramid b")
+        make_target(device, lw, lh, PYRAMID_FORMAT, usage, "bloom pyramid b")
     });
-    Targets { hdr_tex: hdr, hdr_view, scene_copy, scene_copy_view, size: (w, h), pyr_a, pyr_b }
+    let (cw, ch) = level_size(w, h, 0);
+    let combined = make_target(device, cw, ch, PYRAMID_FORMAT, usage, "bloom combined");
+    let lum = std::array::from_fn(|i| make_target(device, LUM_SIZES[i], LUM_SIZES[i], LUM_FORMAT, usage, "luminance"));
+    let adapt = make_target(device, 1, 1, LUM_FORMAT, copy_usage, "adaptive luminance");
+    let prev = make_target(device, 1, 1, LUM_FORMAT, copy_usage, "previous luminance");
+    Targets { hdr_tex, hdr_view, scene_copy, scene_copy_view, size: (w, h), pyr_a, pyr_b, combined, lum, adapt, prev }
 }
 
 fn build_binds(
     device: &wgpu::Device,
     postu_bgl: &wgpu::BindGroupLayout,
-    tex2_bgl: &wgpu::BindGroupLayout,
+    tex_bgl: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     t: &Targets,
-    u: &Uniforms,
+    uniforms: &[wgpu::Buffer; N_UNIFORMS],
 ) -> Binds {
     let u_bind = |buf: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -168,35 +213,34 @@ fn build_binds(
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         })
     };
-    let tex_bind = |a: &wgpu::TextureView, b: &wgpu::TextureView, label: &str| {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: tex2_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
-            ],
-        })
+    // The views bound to s0..s3; a pass that reads fewer repeats its last view.
+    let tex_bind = |v: [&wgpu::TextureView; 4], label: &str| {
+        let mut entries: Vec<wgpu::BindGroupEntry> = v
+            .iter()
+            .enumerate()
+            .map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) })
+            .collect();
+        entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sampler) });
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: tex_bgl, entries: &entries })
     };
+    let one = |v: &wgpu::TextureView, label: &str| tex_bind([v, v, v, v], label);
     let a = |k: usize| &t.pyr_a[k].1;
     let b = |k: usize| &t.pyr_b[k - 1].1;
+    let lum = |i: usize| &t.lum[i].1;
     Binds {
-        u_main: u_bind(&u.main),
-        u_down: std::array::from_fn(|k| u_bind(&u.down[k])),
-        u_blur: std::array::from_fn(|i| u_bind(&u.blur[i])),
-        down_tex: std::array::from_fn(|k| {
-            let src = if k == 0 { &t.hdr_view } else { a(k - 1) };
-            tex_bind(src, src, "downsample tex bind")
-        }),
-        blur_h_tex: std::array::from_fn(|i| tex_bind(a(i + 1), a(i + 1), "blur h tex bind")),
-        blur_v_tex: std::array::from_fn(|i| tex_bind(b(i + 1), b(i + 1), "blur v tex bind")),
-        composite_tex: tex_bind(&t.hdr_view, a(1), "composite tex bind"),
+        ubinds: std::array::from_fn(|i| u_bind(&uniforms[i])),
+        down_tex: std::array::from_fn(|k| one(if k == 0 { &t.hdr_view } else { a(k - 1) }, "downsample tex bind")),
+        blur_h_tex: std::array::from_fn(|i| one(a(i + 1), "blur h tex bind")),
+        blur_v_tex: std::array::from_fn(|i| one(b(i + 1), "blur v tex bind")),
+        combine_tex: tex_bind([a(0), a(1), a(2), a(3)], "combine tex bind"),
+        lum_tex: std::array::from_fn(|i| one(if i == 0 { &t.hdr_view } else { lum(i - 1) }, "luminance tex bind")),
+        adapt_tex: tex_bind([lum(3), &t.prev.1, &t.prev.1, &t.prev.1], "adaptive tex bind"),
+        composite_tex: tex_bind([&t.hdr_view, &t.combined.1, &t.combined.1, &t.combined.1], "composite tex bind"),
     }
 }
 
 impl Post {
-    /// Build the HDR target + bloom chain sized to `(w,h)` presenting to `swap_format`. Returns
+    /// Build the HDR target + post chain sized to `(w,h)` presenting to `swap_format`. Returns
     /// `None` if the surface is degenerate so the caller can fall back to direct presentation.
     pub fn new(device: &wgpu::Device, swap_format: wgpu::TextureFormat, w: u32, h: u32) -> Option<Post> {
         if w == 0 || h == 0 {
@@ -238,13 +282,15 @@ impl Post {
             },
             count: None,
         };
-        let tex2_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post tex2 bgl"),
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("post tex bgl"),
             entries: &[
                 tex_entry(0),
                 tex_entry(1),
+                tex_entry(2),
+                tex_entry(3),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
+                    binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -255,12 +301,12 @@ impl Post {
         let shader = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post pipeline layout"),
-            bind_group_layouts: &[Some(&postu_bgl), Some(&tex2_bgl)],
+            bind_group_layouts: &[Some(&postu_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
-        let make_pipe = |entry: &str, fmt: wgpu::TextureFormat, label: &str| {
+        let make_pipe = |entry: &str, fmt: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
+                label: Some(entry),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -289,38 +335,43 @@ impl Post {
                 cache: None,
             })
         };
-        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT, "post downsample level 0");
-        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT, "post downsample");
-        let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT, "post blur h");
-        let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT, "post blur v");
-        let pipe_composite = make_pipe("fs_composite", swap_format, "post composite");
+        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT);
+        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT);
+        let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT);
+        let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT);
+        let pipe_combine = make_pipe("fs_combine", PYRAMID_FORMAT);
+        let pipe_log_lum = make_pipe("fs_log_lum", LUM_FORMAT);
+        let pipe_down_lum = make_pipe("fs_down", LUM_FORMAT);
+        let pipe_exp_avg = make_pipe("fs_exp_avg", LUM_FORMAT);
+        let pipe_adaptive = make_pipe("fs_adaptive", LUM_FORMAT);
+        let pipe_composite = make_pipe("fs_composite", swap_format);
 
-        let mk_u = |label: &str| {
+        let uniforms = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
+                label: Some("post uniform"),
                 size: std::mem::size_of::<PostU>() as wgpu::BufferAddress,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
-        };
-        let uniforms = Uniforms {
-            main: mk_u("post u_main"),
-            down: std::array::from_fn(|_| mk_u("post u_down")),
-            blur: std::array::from_fn(|_| mk_u("post u_blur")),
-        };
+        });
 
-        let binds = build_binds(device, &postu_bgl, &tex2_bgl, &sampler, &targets, &uniforms);
+        let binds = build_binds(device, &postu_bgl, &tex_bgl, &sampler, &targets, &uniforms);
 
         Some(Post {
             targets,
             binds,
             sampler,
             postu_bgl,
-            tex2_bgl,
+            tex_bgl,
             pipe_down_enc,
             pipe_down,
             pipe_blur_h,
             pipe_blur_v,
+            pipe_combine,
+            pipe_log_lum,
+            pipe_down_lum,
+            pipe_exp_avg,
+            pipe_adaptive,
             pipe_composite,
             uniforms,
         })
@@ -351,64 +402,64 @@ impl Post {
             return;
         }
         self.targets = make_targets(device, w, h);
-        self.binds =
-            build_binds(device, &self.postu_bgl, &self.tex2_bgl, &self.sampler, &self.targets, &self.uniforms);
+        self.binds = build_binds(device, &self.postu_bgl, &self.tex_bgl, &self.sampler, &self.targets, &self.uniforms);
     }
 
-    /// Upload this frame's post parameters from the atmosphere.
-    pub fn update(&self, queue: &wgpu::Queue, atmo: &Atmosphere) {
+    /// Upload this frame's post parameters from the atmosphere; `dt` is the frame time the adaptive
+    /// step clamps to [`ADAPT_DT_RANGE`].
+    pub fn update(&self, queue: &wgpu::Queue, atmo: &Atmosphere, dt: f32) {
         let b = &atmo.bloom;
         let (w, h) = self.targets.size;
-        let pass = |c0: [f32; 4]| PostU {
-            c0,
-            amount: b.amount,
-            multiplier: b.multiplier,
-            exposure: atmo.exposure(),
-            tonemap_mode: 0.0, // ACES
+        let write = |slot: usize, c0: [f32; 4], c1: [f32; 4]| {
+            let u = PostU { c0, c1, amount: b.amount, _pad: [0.0; 3] };
+            queue.write_buffer(&self.uniforms[slot], 0, bytemuck::bytes_of(&u));
         };
-        queue.write_buffer(&self.uniforms.main, 0, bytemuck::bytes_of(&pass([0.0; 4])));
+        let none = [0.0; 4];
+        write(U_COMPOSITE, none, none);
         // Downsample c0 = texSize of the source: the scene for level 0, the previous level otherwise.
         for k in 0..LEVELS {
             let (sw, sh) = if k == 0 { (w, h) } else { level_size(w, h, k - 1) };
-            let c0 = [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0];
-            queue.write_buffer(&self.uniforms.down[k], 0, bytemuck::bytes_of(&pass(c0)));
+            write(U_DOWN + k, [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], none);
         }
         for k in 1..LEVELS {
-            let c0 = blur_c0(k, b.blur_radius, w, h);
-            queue.write_buffer(&self.uniforms.blur[k - 1], 0, bytemuck::bytes_of(&pass(c0)));
+            write(U_BLUR + k - 1, blur_c0(k, b.blur_radius, w, h), none);
         }
+        // Packets 55..57: c0 = (1/64, 1/64), (1/16, 1/16), (1/4, 1/4).
+        for i in 0..2 {
+            let s = 1.0 / LUM_SIZES[i] as f32;
+            write(U_LUM_DOWN + i, [s, s, 0.0, 0.0], none);
+        }
+        let s = 1.0 / LUM_SIZES[2] as f32;
+        write(U_EXP_AVG, [s, s, 0.0, 0.0], none);
+        write(U_ADAPT, adaptive_c0(dt, b), adaptive_c1(b));
     }
 
-    /// Run the pyramid and the composite, presenting into `swap_view`. Assumes the scene has already
-    /// been rendered into [`Post::hdr_view`].
+    /// Run the post chain, presenting into `swap_view`. Assumes the scene has already been rendered
+    /// into [`Post::hdr_view`].
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, swap_view: &wgpu::TextureView) {
         let t = &self.targets;
+        let b = &self.binds;
         for k in 0..LEVELS {
             let pipe = if k == 0 { &self.pipe_down_enc } else { &self.pipe_down };
-            self.blit(encoder, &t.pyr_a[k].1, pipe, &self.binds.u_down[k], &self.binds.down_tex[k], "post downsample");
+            self.blit(encoder, &t.pyr_a[k].1, pipe, &b.ubinds[U_DOWN + k], &b.down_tex[k], "post downsample");
             if k == 0 {
                 continue;
             }
             for _ in 0..BLUR_PAIRS[k] {
-                self.blit(
-                    encoder,
-                    &t.pyr_b[k - 1].1,
-                    &self.pipe_blur_h,
-                    &self.binds.u_blur[k - 1],
-                    &self.binds.blur_h_tex[k - 1],
-                    "post blur h",
-                );
-                self.blit(
-                    encoder,
-                    &t.pyr_a[k].1,
-                    &self.pipe_blur_v,
-                    &self.binds.u_blur[k - 1],
-                    &self.binds.blur_v_tex[k - 1],
-                    "post blur v",
-                );
+                self.blit(encoder, &t.pyr_b[k - 1].1, &self.pipe_blur_h, &b.ubinds[U_BLUR + k - 1], &b.blur_h_tex[k - 1], "post blur h");
+                self.blit(encoder, &t.pyr_a[k].1, &self.pipe_blur_v, &b.ubinds[U_BLUR + k - 1], &b.blur_v_tex[k - 1], "post blur v");
             }
         }
-        self.blit(encoder, swap_view, &self.pipe_composite, &self.binds.u_main, &self.binds.composite_tex, "post composite");
+        // Packets 54..58: log luminance, 16x16, 4x4, 1x1, then the previous result is copied and the
+        // adaptive step redraws the 1x1.
+        self.blit(encoder, &t.lum[0].1, &self.pipe_log_lum, &b.ubinds[U_COMPOSITE], &b.lum_tex[0], "post log luminance");
+        self.blit(encoder, &t.lum[1].1, &self.pipe_down_lum, &b.ubinds[U_LUM_DOWN], &b.lum_tex[1], "post luminance 16");
+        self.blit(encoder, &t.lum[2].1, &self.pipe_down_lum, &b.ubinds[U_LUM_DOWN + 1], &b.lum_tex[2], "post luminance 4");
+        self.blit(encoder, &t.lum[3].1, &self.pipe_exp_avg, &b.ubinds[U_EXP_AVG], &b.lum_tex[3], "post luminance 1");
+        encoder.copy_texture_to_texture(t.adapt.0.as_image_copy(), t.prev.0.as_image_copy(), t.adapt.0.size());
+        self.blit(encoder, &t.adapt.1, &self.pipe_adaptive, &b.ubinds[U_ADAPT], &b.adapt_tex, "post adaptive luminance");
+        self.blit(encoder, &t.combined.1, &self.pipe_combine, &b.ubinds[U_COMPOSITE], &b.combine_tex, "post bloom combiner");
+        self.blit(encoder, swap_view, &self.pipe_composite, &b.ubinds[U_COMPOSITE], &b.composite_tex, "post composite");
     }
 
     fn blit(
@@ -445,15 +496,16 @@ mod tests {
     use super::*;
 
     const GATE: &str = include_str!("../gate_data/n13_atmosphere/C_pyramid.tsv");
+    const LN2: f32 = 0.693_147_2;
 
-    /// `PgBlurHFP` / `PgBlurVFP` tap decode (`c1.w`, `c2.x..w`, `c1.z`), per channel.
+    /// `PgBlurHFP` / `PgBlurVFP` / `PgBloomCombinerFP` texel decode (`c1.w`, `c2.x..w`, `c1.z`).
     fn decode(v: f32) -> f32 {
         let lo = v.max(0.0).min(0.375) * 2.666_666_7;
         let hi = ((v - 0.375).max(0.0).min(0.625) * 255.0).powf(1.85);
         lo + hi
     }
 
-    /// Encode of the weighted sum (`c3.z`, `c3.w`, `c4.x`, `c1.z`), per channel.
+    /// Encode of a value (`c3.z`, `c3.w`, `c4.x`, `c1.z`).
     fn encode(s: f32) -> f32 {
         let hi = (s - 1.0).max(0.0).min(11957.0).powf(0.540_540_5) * 0.003_921_569;
         s.clamp(0.0, 1.0) * 0.375 + hi
@@ -479,12 +531,52 @@ mod tests {
         out
     }
 
+    fn log_lum(c: [f32; 4]) -> [f32; 4] {
+        let l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+        [(l + 0.001).log2() * LN2, (l.log2() * 2.5).exp2(), 0.0, 0.0]
+    }
+
+    fn exp_avg(taps: &[[f32; 4]]) -> [f32; 4] {
+        let sx: f32 = taps.iter().map(|t| t[0]).sum();
+        let sy: f32 = taps.iter().map(|t| t[1]).sum();
+        [(sx * 0.090_168_44).exp2(), ((sy * 0.0625).log2() * 0.4).exp2(), 0.0, 0.0]
+    }
+
+    fn adaptive(c0: [f32; 4], c1: [f32; 4], cur: [f32; 4], prev: [f32; 4]) -> [f32; 4] {
+        let lum = c1[1].min((cur[0] + 0.1 * (cur[1] - cur[0])).max(c1[0]));
+        let t = (lum.log2() * LN2 - c1[0].log2() * LN2) / (c1[1].log2() * LN2 - c1[0].log2() * LN2);
+        let key = t * (c1[3] - c1[2]) + c1[2];
+        let p = prev[0] + 0.1 * (prev[1] - prev[0]);
+        [((lum * key - p) * (1.0 - c0[3]) + p).clamp(0.0, 1.0); 4]
+    }
+
+    fn combine(s: &[[f32; 4]]) -> [f32; 4] {
+        let w = [0.6, 0.3, 0.08, 0.02];
+        let mut p = [0.0f32; 3];
+        for c in 0..3 {
+            let sum: f32 = (0..4).map(|i| decode(s[i][c]) * w[i]).sum();
+            p[c] = (sum.log2() * 0.4).exp2();
+        }
+        let lum = p[0] * 0.2126 + p[1] * 0.7152 + p[2] * 0.0722;
+        [encode(p[0].max(0.001)), encode(p[1].max(0.001)), encode(p[2].max(0.001)), encode(lum)]
+    }
+
     fn floats(s: &str) -> Vec<f32> {
         s.split_whitespace().map(|x| x.parse().unwrap()).collect()
     }
 
-    /// The CPU mirror against `sm3eval.py` evaluating records 18 / 19 / 334 of `shader3.bin`
-    /// (gate table `C_pyramid.tsv`).
+    fn near(line: &str, got: &[f32], want: &[f32], rel: f32) {
+        for c in 0..want.len() {
+            assert!((got[c] - want[c]).abs() <= rel * want[c].abs().max(1.0), "{line}: ch {c} {} vs {}", got[c], want[c]);
+        }
+    }
+
+    fn quads(v: &[f32]) -> Vec<[f32; 4]> {
+        v.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
+    }
+
+    /// The CPU mirror of every program against `sm3eval.py` evaluating records 18 / 19 / 334 / 348 /
+    /// 335 / 5 / 17 of `shader3.bin` (gate table `C_pyramid.tsv`).
     #[test]
     fn mirror_matches_the_evaluated_listings() {
         let mut rows = 0;
@@ -494,24 +586,22 @@ mod tests {
             match f[0] {
                 "blur_h" | "blur_v" => {
                     let taps: Vec<[f32; 3]> = ins.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-                    let got = blur(&taps);
-                    for c in 0..3 {
-                        assert!((got[c] - out[c]).abs() <= 2e-4 * out[c].abs().max(1.0), "{line}: ch {c} {} vs {}", got[c], out[c]);
-                    }
+                    near(line, &blur(&taps), &out[..3], 2e-4);
                     assert_eq!(out[3], 1.0);
                 }
-                "down" => {
-                    let taps: Vec<[f32; 4]> = ins.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-                    let got = down(&taps);
-                    for c in 0..4 {
-                        assert!((got[c] - out[c]).abs() <= 1e-6 * out[c].abs().max(1.0), "{line}");
-                    }
+                "down" => near(line, &down(&quads(&ins)), &out, 1e-6),
+                "loglum" => near(line, &log_lum([ins[0], ins[1], ins[2], ins[3]]), &out, 2e-4),
+                "expavg" => near(line, &exp_avg(&quads(&ins)), &out, 2e-4),
+                "adaptive" => {
+                    let c = floats(f[2]);
+                    near(line, &adaptive([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]], [ins[0], ins[1], 0.0, 0.0], [ins[4], ins[5], 0.0, 0.0]), &out, 2e-4);
                 }
+                "combine" => near(line, &combine(&quads(&ins)), &out, 2e-3),
                 k => panic!("unknown gate row kind {k}"),
             }
             rows += 1;
         }
-        assert_eq!(rows, 72);
+        assert_eq!(rows, 184);
     }
 
     /// The blur's decode inverts its encode over the whole range the sums can take.
@@ -545,5 +635,30 @@ mod tests {
                 assert!(d <= 2, "level {} c0.{c}: {:#x} vs {:#x}", k + 1, got[c].to_bits(), want[c]);
             }
         }
+    }
+
+    /// The adaptive constants against packet 58 (`0x203898D0` / `0x203898E0`) with the new-game post
+    /// object (P+0x10..P+0x24) and the frame time the capture's c0.x holds.
+    #[test]
+    fn adaptive_constants_match_the_capture() {
+        let b = BloomParams {
+            adaptive_luminance_percent: f32::from_bits(0x3f7a_e148),
+            adaptive_luminance_scale: f32::from_bits(0x41f0_1244),
+            adaptive_luminance_min: f32::from_bits(0x3c23_d70a),
+            adaptive_luminance_max: f32::from_bits(0x3f4b_912a),
+            min_key_scale: 2.5,
+            max_key_scale: f32::from_bits(0x3ee6_6666),
+            ..BloomParams::default()
+        };
+        let c0 = adaptive_c0(f32::from_bits(0x3c88_164f), &b);
+        let want0 = [0x3c88_164f, 0x3f7a_e148, 0x41f0_1244, 0x3f7d_6f47];
+        for c in 0..4 {
+            assert!(c0[c].to_bits().abs_diff(want0[c]) <= 2, "c0.{c}: {:#x} vs {:#x}", c0[c].to_bits(), want0[c]);
+        }
+        let c1 = adaptive_c1(&b);
+        assert_eq!(c1.map(f32::to_bits), [0x3c23_d70a, 0x3f4b_912a, 0x4020_0000, 0x3ee6_6666]);
+        // A frame outside the clamp range takes the range's ends.
+        assert_eq!(adaptive_c0(0.0, &b)[0], 1.0 / 120.0);
+        assert_eq!(adaptive_c0(5.0, &b)[0], 0.1);
     }
 }
