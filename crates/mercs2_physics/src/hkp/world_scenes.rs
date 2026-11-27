@@ -5,7 +5,7 @@
 //! operation leaves (`n9_islands_gate`), not its course, so each scene here checks the listing's
 //! rule on a synthetic world and says so.
 
-use super::broadphase::Broadphase;
+use super::broadphase::{Broadphase, BroadphaseHandle};
 use super::contact::{ContactPoint, ProcessEntry, FLAG_NEW};
 use super::entities::{SEED_EPS, SEED_FACTOR};
 use super::entity::{ContactPointCounter, Deactivator, Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
@@ -561,7 +561,7 @@ fn removing_the_floor_under_a_sleeping_body_does_not_wake_it() {
 
     assert!(w.remove_entity(a, &mut l));
     assert!(w.inactive_islands().is_empty() && w.active_islands().is_empty());
-    assert!(!w.broadphase().contains(a) && !w.broadphase().contains(g));
+    assert!(!w.broadphase().contains(BroadphaseHandle::Entity(a)) && !w.broadphase().contains(BroadphaseHandle::Entity(g)));
     w.release_entity(a);
     w.release_entity(g);
     assert!(w.entities.bodies.is_empty());
@@ -640,4 +640,39 @@ fn deferred_merges_run_sorted_at_the_finish() {
     assert_eq!([islands[0], islands[5], islands[2]].map(|i| w.island(i).entities.clone()), [vec![c[0], c[1]], vec![c[5], c[4]], vec![c[2], c[3]]]);
     assert_eq!([islands[0], islands[5], islands[2]].map(|i| w.island(i).num_constraints), [1, 1, 1]);
     assert!(managers.iter().all(|&(m, a)| w.entities.managers[m].island == w.entities.bodies[a].island()));
+}
+
+/// Caching phantoms in the world through the typed pair dispatch: added, a capsule phantom caches an
+/// agent with the fixed box it overlaps (agent2 #29, capsule vs convex vertices) and nothing with the
+/// box's side of the pair; a second phantom over the first caches both, and the first caches it (#38);
+/// moved away by setPosition the first drops both and the second drops it; removed, the second leaves
+/// `+0xE4` by swap-with-last and is deleted with its last reference. No exe gate: the captures hold no
+/// operation's before and after (the census gate in `phantom.rs` checks the resulting sets).
+#[test]
+fn phantoms_cache_their_overlaps_through_the_pair_dispatch() {
+    use super::phantom::{CachingShapePhantom, CollisionDetail};
+    use super::shape::{CapsuleShape, SHAPE_CAPSULE, SHAPE_CONVEX_VERTICES};
+    let mut w = world();
+    let ground = w.create_entity(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF), RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], HALF))), 0x000B_0003, 1);
+    assert!(w.add_entity(ground, DO_NOT_ACTIVATE, &mut NoListener));
+    let capsule = || RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+    let at = |x: f32, y: f32, z: f32| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 0.0];
+    let p = w.create_phantom(CachingShapePhantom::new(capsule(), &at(0.0, 0.3, 0.0), 0x0063_0015));
+    assert!(w.add_phantom(p, &mut NoListener));
+    let (g, ph) = (BroadphaseHandle::Entity(ground), BroadphaseHandle::Phantom(p));
+    assert_eq!(w.phantom(p).collision_details(), [CollisionDetail { agent2_type: super::dispatch::agent2_type(SHAPE_CAPSULE, SHAPE_CONVEX_VERTICES), collidable: g }]);
+    assert_eq!(w.world_phantoms(), [p]);
+    let q = w.create_phantom(CachingShapePhantom::new(capsule(), &at(0.2, 0.3, 0.1), 0x0064_0015));
+    assert!(w.add_phantom(q, &mut NoListener));
+    let qh = BroadphaseHandle::Phantom(q);
+    assert_eq!(w.phantom(q).collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [g, ph]);
+    assert_eq!(w.phantom(p).collision_details().iter().map(|d| (d.collidable, d.agent2_type)).collect::<Vec<_>>(), [(g, 29), (qh, 38)]);
+    w.set_phantom_position(p, [100.0, 0.3, 0.0, 0.0], 0.0, &mut NoListener);
+    assert!(w.phantom(p).collision_details().is_empty());
+    assert_eq!(w.phantom(q).collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [g]);
+    assert!(w.remove_phantom(q, &mut NoListener));
+    assert_eq!(w.world_phantoms(), [p]);
+    assert!(!w.broadphase().contains(qh) && w.broadphase().contains(ph));
+    w.release_phantom(q);
+    assert!(w.phantoms.get(q).is_none());
 }
