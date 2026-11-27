@@ -44,3 +44,7 @@ required-features = ["retail"]
 [[test]]
 name = "xref_fan_in_measurement"
 required-features = ["retail"]
+
+[[test]]
+name = "wavebank_reads"
+required-features = ["retail"]
