@@ -1292,6 +1292,14 @@ pub fn object_cast(shape: &RootShape, t: &Transform, filter: &GroupFilter, from:
     Ok(Some(ObjectRayHit { fraction: hf, point, normal }))
 }
 
+/// `0x41DE00`: the hkTransform `0x41DC50` takes from a phantom's link (no body at `link + 0x38`, a
+/// phantom at `+0x34`): the phantom's motion state transform at `+0xA0`, copied by `fld dword` /
+/// `fstp dword` word by word (`0x41F2C0`, then `0x41DE0E`..`0x41DE26`), so a signalling NaN comes out
+/// quiet (bit 22 set), its sign and payload kept; every other word is unchanged.
+pub fn phantom_link_transform(t: &Transform) -> Transform {
+    t.map(|x| if x.is_nan() { f32::from_bits(x.to_bits() | 0x0040_0000) } else { x })
+}
+
 /// `0x4B9ED0` with flag 1 (the camera's `0x432C70`): [`object_cast`] on each body in the object's list
 /// order (`+0x4C`; each its root shape and transform), the first that hits answering (`0x4B9F23`:
 /// `test al, al; jne`), not the closest. The body's index in the list and the hit; none for an empty
