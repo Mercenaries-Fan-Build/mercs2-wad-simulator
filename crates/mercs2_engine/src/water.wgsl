@@ -1,9 +1,13 @@
-// Translucent water surface (PgWaterFP/VP screenshot-match — a flat lit plane with depth-based
-// deepening + distance fog, not the retail reflection/refraction stack). One flat quad per wet
-// watermap cell at its surface height; blended over the scene with the scene's fog aesthetic.
+// The water surface draw. The module is `haze.wgsl`, `water_vs.wgsl`, then this file.
+//
+// Vertex stage: PgWaterVP2 / VP3 / VP5 (`water_vs.wgsl`) on the projected grid: each vertex is (u, v) of the
+// 128 x 128 lattice, its world point comes from SubDivParams, and WakeMap / HeightMap are the point fetches
+// `texldl (u, v, 0, 1)` of HeightSurf and HeightSurf2. The sampler states of the two vertex samplers (257,
+// 258) are the device defaults, WRAP and POINT without mips (the game never names those slots).
+//
+// Fragment stage: STAND-IN until part 4 (PgWaterFP): a flat translucent tint of `Uni`, not the exe's pixel shader.
 
 struct Uni {
-    view_proj: mat4x4<f32>,
     cam_pos: vec4<f32>,     // xyz = camera world pos
     shallow: vec4<f32>,     // rgb = shallow water tint, a = base alpha
     deep: vec4<f32>,        // rgb = deep water tint, a = fresnel alpha boost
@@ -11,18 +15,49 @@ struct Uni {
     params: vec4<f32>,      // x = fog start (m), y = time (s), z/w unused
 };
 
+// The vertex shaders' constants of one frame.
+struct Frame {
+    waves: array<vec4<f32>, 30>,    // c0, the Waves block
+    sub_div: array<vec4<f32>, 5>,   // c53, SubDivParams
+    hsp: vec4<f32>,                 // c58, HeightScalingParams
+    view_proj: array<vec4<f32>, 4>, // rows of ViewProj (the D3D constant rows)
+    cam: vec4<f32>,                 // CamPos
+    z_world_to_view: vec4<f32>,     // zWorldToView
+    groups: vec4<u32>,              // x = wave groups (2, 3, 5 for WaterDetail 0, 1, 2)
+};
+
 @group(0) @binding(0) var<uniform> U: Uni;
+@group(0) @binding(1) var<uniform> F: Frame;
+@group(0) @binding(2) var<uniform> A: FrameAtmosphere;
+@group(0) @binding(3) var height_surf: texture_2d<f32>;
+@group(0) @binding(4) var height_surf2: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
 };
 
+// `texldl` at (u, v) of a 128 x 128 map with address mode WRAP and point filtering.
+fn surf_fetch(t: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(t));
+    let texel = vec2<i32>(floor(uv * vec2<f32>(size))) & (size - vec2<i32>(1));
+    return textureLoad(t, texel, 0);
+}
+
 @vertex
-fn vs_water(@location(0) pos: vec3<f32>) -> VsOut {
+fn vs_water(@location(0) uv: vec2<f32>) -> VsOut {
+    var light: array<vec4<f32>, 10>;
+    for (var k = 0u; k < 10u; k = k + 1u) {
+        light[k] = A.global_light[k];
+    }
+    let grid = water_grid(F.sub_div, uv);
+    let v = water_vp(
+        F.waves, F.groups.x, light, A.atmosphere_data, F.view_proj, F.cam, F.z_world_to_view,
+        grid, F.hsp, surf_fetch(height_surf, uv), surf_fetch(height_surf2, uv),
+    );
     var o: VsOut;
-    o.world = pos;
-    o.clip = U.view_proj * vec4<f32>(pos, 1.0);
+    o.clip = v.o0;
+    o.world = v.o4.xyz;
     return o;
 }
 
@@ -37,15 +72,10 @@ fn fs_water(in: VsOut) -> @location(0) vec4<f32> {
     let ndotv = clamp(view_dir.y, 0.0, 1.0);
     let fresnel = pow(1.0 - ndotv, 4.0);
 
-    // The wave field — MUST stay in lockstep with `mercs2_water::WaveModel::default()` (WILDSTAR
-    // `WSWater::CalcWaveOffsets` shape: two summed, time-animated sinusoids). Sampling the SAME field
-    // the swim/buoyancy query uses means the crests drawn here are the crests a swimmer bobs on.
-    // The surface mesh is one quad per 32 m watermap cell — far too coarse to displace geometry, so
-    // the field modulates surface tone instead (true displacement needs the deferred `OWater::LOD`
-    // tessellation, water code map §1–§3).
+    // Tone modulation by two summed sinusoids of the surface point and time.
     let t = U.params.y;
     let wave = 0.13 * sin(in.world.x * 0.15 + t * 1.3) + 0.07 * sin(in.world.z * 0.31 - t * 1.1);
-    let ripple = 0.5 + 0.5 * (wave / 0.20); // /max_amplitude (0.13+0.07) → 0..1
+    let ripple = 0.5 + 0.5 * (wave / 0.20);
 
     var color = mix(U.shallow.rgb, U.deep.rgb, fresnel);
     color = color * (0.85 + 0.15 * ripple);
