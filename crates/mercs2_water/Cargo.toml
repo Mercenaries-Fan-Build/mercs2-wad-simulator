@@ -10,3 +10,16 @@ repository.workspace = true
 [dependencies]
 mercs2_core = { workspace = true }
 mercs2_formats = { workspace = true }
+
+[dev-dependencies]
+# The waterline gates compare the sine table and the watermap arrays with the captures' by SHA-256.
+sha2 = "0.10"
+
+[features]
+# Builds the game-gated tests, which read the retail vz.wad named by the repo-root .mercs2-local.toml;
+# run them with `cargo xtask retail-test`.
+retail = []
+
+[[test]]
+name = "waterline_n10_retail"
+required-features = ["retail"]
