@@ -156,7 +156,8 @@ impl PlayerWorld {
         PlayerWorld { player_start: DEFAULT_PLAYER_START.to_string(), ..Default::default() }
     }
 
-    /// The single-player boot state: one joined local player in slot 0 whose player object is `key`.
+    /// A world with one joined local player in slot 0 whose player object is `key`: the state after
+    /// the join's `Player.BindToLocal`. The boot starts from an unjoined record instead.
     pub fn single_player(key: u64) -> Self {
         PlayerWorld { roster: PlayerRoster::single_player(key), ..PlayerWorld::new() }
     }
