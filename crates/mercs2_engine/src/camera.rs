@@ -128,6 +128,52 @@ impl CameraMode {
     }
 }
 
+// --- The camera collision `FUN_00713A40` (vtable slot +0x3C of every camera class) ---
+// The spec is `camera_collision/README.md` of the notes repo:
+// https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/camera_collision/README.md
+
+/// `[0xDFDDC0]`, `[0xDFDDC4]`: the pull's retention while it grows, and while it shrinks with nothing inside
+/// the followed object's depth.
+const PULL_IN_KEEP: f32 = 0.875;
+const PULL_OUT_KEEP: f32 = 0.95;
+
+/// The distance from `eye` to `focus` and the unit direction toward the focus, as `FUN_00713A40` forms them
+/// (`0x713C87`–`0x713D0C`): `len` from `(dz² + dy²) + dx²`, the direction through `0x401630`, which
+/// normalises `(dx² + dy²) + dz²` and gives zero for a zero length. Square roots are taken to double and
+/// rounded to single, as the x87 `fsqrt` at 53 bits and the `fstp dword` do.
+pub fn toward_focus(eye: Vec3, focus: Vec3) -> (f32, Vec3) {
+    let (dx, dy, dz) = (focus.x - eye.x, focus.y - eye.y, focus.z - eye.z);
+    let len = ((((dz * dz) + (dy * dy)) + (dx * dx)) as f64).sqrt() as f32;
+    let norm = (((dx * dx) + (dy * dy)) + (dz * dz)) as f64;
+    let dir = if norm.sqrt() != 0.0 {
+        let inv = 1.0 / (norm.sqrt() as f32);
+        Vec3::new(dx * inv, inv * dy, inv * dz)
+    } else {
+        Vec3::ZERO
+    };
+    (len, dir)
+}
+
+/// The tail of `FUN_00713A40` (`0x713D31`–`0x713DE6`): from the clear distance `clear` that the cast
+/// found from the focus toward the eye, the pull `pull` (`+0x4D8`) moves toward `len − clear` through
+/// [`mercs2_core::retention::smooth`] — retention 0.875 while the wanted pull is at least the current one,
+/// else 0.95, or 0 (a snap) when `hit` (the cast's flag that the obstacle lies inside the followed object's
+/// depth) — and the eye moves that far along `dir` toward the focus. The wanted pull is formed and compared
+/// in double (the x87 `fsubr` and `fcomi` at 53 bits) and handed to the smoother as single; an unordered
+/// compare takes the shrinking branch. Returns the new pull and the new eye.
+pub fn pull_in(clear: f32, len: f32, pull: f32, hit: bool, dir: Vec3, eye: Vec3, dt: f32) -> (f32, Vec3) {
+    let want = len as f64 - clear as f64;
+    let keep = if want >= pull as f64 {
+        PULL_IN_KEEP
+    } else if hit {
+        0.0
+    } else {
+        PULL_OUT_KEEP
+    };
+    let pull = mercs2_core::retention::smooth(pull, want as f32, keep, dt);
+    (pull, Vec3::new(eye.x + dir.x * pull, eye.y + dir.y * pull, eye.z + dir.z * pull))
+}
+
 // --- Boom-collision mechanism (engine "how", not a reflected gameplay value) ---
 /// Camera collision radius — the boom stops this far short of the nearest wall.
 const CAM_RADIUS: f32 = 0.35;
