@@ -1082,7 +1082,7 @@ mod tests {
                         rv[i / 4][c][i % 4] = f32::from_bits(v[c]);
                     }
                 }
-                Box::new(ConvexVerticesShape { radius: 0.05, aabb_half_extents: [0.0; 4], aabb_center: [0.0; 4], rotated_vertices: rv, num_vertices: n as i32 })
+                Box::new(ConvexVerticesShape { radius: 0.05, aabb_half_extents: [0.0; 4], aabb_center: [0.0; 4], rotated_vertices: rv, num_vertices: n as i32, plane_equations: Vec::new() })
             }
             Spec::Tri(vs, ext) => {
                 let extrusion = ext.map(f32::from_bits);
