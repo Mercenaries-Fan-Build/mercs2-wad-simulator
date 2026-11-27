@@ -195,7 +195,7 @@ impl WadStack {
     pub fn extract_container(&mut self, hash: u32) -> Result<Vec<u8>, String> {
         let WadStack { wads, registry, .. } = self;
         registry
-            .resolve(wads, wad::MODEL_TYPE_HASH, hash)
+            .resolve(wads, wad::MODEL_TYPE_HASH, hash)?
             .and_then(|c| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or_else(|| format!("0x{hash:08X}: no model chunk in any open wad"))
     }
@@ -205,7 +205,7 @@ impl WadStack {
     pub fn typed_container(&mut self, type_hash: u32, hash: u32) -> Result<Vec<u8>, String> {
         let WadStack { wads, registry, .. } = self;
         let c = registry
-            .resolve(wads, type_hash, hash)
+            .resolve(wads, type_hash, hash)?
             .and_then(|c| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or_else(|| format!("0x{hash:08X}: no chunk of type 0x{type_hash:08X} in any open wad"))?;
         if type_hash == mercs2_formats::types::TYPE_HASH_LAYER {
@@ -250,7 +250,7 @@ impl WadStack {
         let name_hash = mercs2_formats::hash::pandemic_hash_m2(name);
         let WadStack { wads, registry, .. } = self;
         let container = registry
-            .resolve(wads, mercs2_formats::types::TYPE_HASH_STRINGDB, name_hash)
+            .resolve(wads, mercs2_formats::types::TYPE_HASH_STRINGDB, name_hash)?
             .and_then(|c| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or_else(|| format!("string table `{name}`: not in any open wad"))?;
         let keys = mercs2_formats::ucfx::extract_chunk_body(&container, b"KEYS")
@@ -282,7 +282,7 @@ impl WadStack {
         let name_hash = mercs2_formats::hash::pandemic_hash_m2(name);
         let WadStack { wads, registry, .. } = self;
         let container = registry
-            .resolve(wads, mercs2_formats::types::TYPE_HASH_SCRIPT, name_hash)
+            .resolve(wads, mercs2_formats::types::TYPE_HASH_SCRIPT, name_hash)?
             .and_then(|c| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or_else(|| format!("script `{name}`: not in any open wad"))?;
         let lay = mercs2_formats::scripts_block::parse_container(&container)
@@ -299,7 +299,7 @@ impl WadStack {
         };
         let WadStack { wads, registry, .. } = self;
         let container = registry
-            .resolve(wads, WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)
+            .resolve(wads, WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .and_then(|c| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or("worldentity: not in any open wad")?;
         let container = self.named_ecs(container)?;
@@ -318,7 +318,7 @@ impl WadStack {
     pub fn worldentity(&mut self) -> Result<Vec<u8>, String> {
         let WadStack { wads, registry, .. } = self;
         let c = registry
-            .resolve_singleton(wads, mercs2_formats::worldentity::WORLDENTITY_TYPE_HASH)
+            .resolve_singleton(wads, mercs2_formats::worldentity::WORLDENTITY_TYPE_HASH)?
             .and_then(|(_, c)| registry.slice(c).map(<[u8]>::to_vec))
             .ok_or_else(|| "no worldentity chunk in any open wad".to_string())?;
         self.named_ecs(c)
