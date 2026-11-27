@@ -19,6 +19,7 @@
 //! |---|---|
 //! | [`registry`] | **Keystone A** — the reflection / component-descriptor table (type-hash → class, `cdbsizes.ini` pool budgets, reflected field layout). |
 //! | [`event`] | **Keystone B** — the name-hash event / RPC bus shared by GUI, Net and AI (typed args ≤ 7, immediate dispatch + a bounded deferred queue). |
+//! | [`broadcast`] | The per-consumer-mask message queue the exe instantiates per record type (AI ring, entity command queue, damage mailbox): records delivered to every consumer subscribed at post time. |
 //! | [`frame`] | **Keystone C** — the master frame spine: the 5-slot application-[`LayerStack`](frame::LayerStack) the engine's master tick climbs 0→4. |
 //! | [`streaming`] | The world-streaming decision core for geometry blocks and the population region cache. Emits a `StreamDiff` the host executes. |
 //! | [`hibernation`] | Retail's hibernation grid: every entity's wake/sleep (viewer mask) and ring tier, the registration radius and quantisation, the event consumer's wake order. |
@@ -111,6 +112,9 @@ pub use render_state::{AtmosphereState, BloomState, FadeState, GraphicsState, Re
 /// the engine shares across GUI (`ToggleHud`), Networking (`NetEventCallback`), and AI
 /// (`DirectAction`). Typed args (≤7), an immediate dispatch path, and a bounded deferred queue
 /// drained once per fixed tick from the [`Schedule`] below.
+// The per-consumer-mask message queue (the AI ring, the entity command queue, the damage mailbox).
+pub mod broadcast;
+
 pub mod event;
 pub use event::{Event, EventArg, EventBus, EventError, SubId};
 
