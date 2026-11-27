@@ -4064,7 +4064,7 @@ mod terrain_texture_tests {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
             let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let data = load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &crate::render::LoadProgress::new(8))
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
                 .unwrap_or_else(|e| panic!("{e}"));
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
             let mut sw = data.into_streaming_world(guids, crate::scene::WorldScope::new()).1;
@@ -4093,7 +4093,7 @@ mod terrain_texture_tests {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
             let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let data = load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &crate::render::LoadProgress::new(8))
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
                 .unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(data.static_block_layers().len(), 173, "the layers_static block carries 173 layers");
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
