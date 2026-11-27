@@ -1018,21 +1018,72 @@ impl HavokGame {
         self.system_groups.clone()
     }
 
-    /// A human's phantom into the world (`FUN_00426590` and the physics-on after it): the game link
-    /// on the phantom (`0x41C530`; property `0x2001`) with the actor as its owner, `guid` its key and
-    /// kind [`HUMAN_TYPE`], its `+0x64` set; then addPhantom. The link's reference on the phantom and
-    /// the add are INFERRED from the captures and the readable twin: `0x426590` sets the link's object
-    /// through SecuROM thunks (`0x24E9E60` → `0x41CF90`, `0x24E60E0` → `0x41C5E0`), and physics-on
-    /// `0x4301A0` hands a link without a body to `0x41D5D0`, a jump into the VM; `FUN_00420C90` takes the
-    /// same branch readably, calling addPhantom `0x8D7760` for a link whose object is a phantom. Every
-    /// captured human phantom is in the world with four references (the maker's, the proxy's, the
-    /// world's, and one more) and its link's `+0x64` = 1. A phantom that has a link already is an error.
-    pub fn insert_human(&mut self, world: &mut HavokWorld, guid: u32, actor: &mercs2_physics::hkp::character::HumanPhysicsActor) -> Result<(), String> {
+    /// A human's link and its physics (`FUN_00426590`, then `FUN_00431760`'s choice at `0x431EBE`):
+    /// the game link on the phantom (`0x41C530`; property `0x2001`) with the actor as its owner,
+    /// `guid` its key and kind [`HUMAN_TYPE`], and its reference on the phantom; then the owner's
+    /// physics on ([`Self::phantom_physics_on`], slot `+0x1C`) when `physics` is set, else its physics
+    /// off (slot `+0x20`), which for a link never on does nothing (`0x430280` returns at once when the
+    /// actor's `+0x130` is 0). The link's reference is INFERRED from the captures: `0x426590` sets the
+    /// link's object through SecuROM thunks (`0x24E9E60` → `0x41CF90`, `0x24E60E0` → `0x41C5E0`), and
+    /// every captured human phantom in the world has four references (the maker's, the proxy's, the
+    /// world's and the link's). A phantom that has a link already is an error.
+    pub fn insert_human(&mut self, world: &mut HavokWorld, guid: u32, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, physics: bool) -> Result<(), String> {
         let p = actor.phantom();
-        self.links.insert_phantom(p, Link { owner: LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: true })?;
+        self.links.insert_phantom(p, Link { owner: LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: false })?;
         world.reference_phantom(p);
-        world.add_phantom(p, &mut self.links);
+        if physics {
+            self.phantom_physics_on(world, p)?;
+        }
         Ok(())
+    }
+
+    /// The owner's physics on (slot `+0x1C`, `0x4301A0`) for the link on phantom `p`: a link whose
+    /// `+0x64` is 0 hands its object to `0x41D5D0` (moved code `0x28BC000`), which for a phantom (the
+    /// collidable's type byte 2) calls addPhantom `0x8D7760` at once (`0x28BC07C`..`0x28BC086`) and
+    /// sets `+0x64` (`0x28BC090`); a link whose `+0x64` is set is left (`0x28BC026`..`0x28BC036`). A
+    /// phantom without a link is an error.
+    pub fn phantom_physics_on(&mut self, world: &mut HavokWorld, p: usize) -> Result<(), String> {
+        let link = self.links.by_phantom.get(&p).ok_or_else(|| format!("0x4301A0: phantom {p} has no game link"))?;
+        if link.physics_on {
+            return Ok(());
+        }
+        world.add_phantom(p, &mut self.links);
+        self.links.by_phantom.get_mut(&p).expect("the link was read above").physics_on = true;
+        Ok(())
+    }
+
+    /// The owner's physics off (slot `+0x20`, `0x430280`) for the link on phantom `p`: `0x41D630`
+    /// (body `0x51DA80`) leaves a link whose `+0x64` is 0 (`0x51DAA3`..`0x51DAB3`), else removes the
+    /// phantom from the world with removePhantom `0x8D66D0` (`0x51DAF2`..`0x51DAFC`) and clears
+    /// `+0x64` (`0x51DB0A`). A phantom without a link is an error.
+    pub fn phantom_physics_off(&mut self, world: &mut HavokWorld, p: usize) -> Result<(), String> {
+        let link = self.links.by_phantom.get(&p).ok_or_else(|| format!("0x430280: phantom {p} has no game link"))?;
+        if !link.physics_on {
+            return Ok(());
+        }
+        world.remove_phantom(p, &mut self.links);
+        self.links.by_phantom.get_mut(&p).expect("the link was read above").physics_on = false;
+        Ok(())
+    }
+
+    /// The human actor's destruction (`0x4263A0`, the actor's slot 0 `0x426380`): its physics off
+    /// first (`0x426B30` → [`Self::phantom_physics_off`]), the actor's references released
+    /// ([`HumanPhysicsActor::release`](mercs2_physics::hkp::character::HumanPhysicsActor::release)),
+    /// then the base destructor `0x42F340` deletes the links, the last holder of the phantom. A
+    /// phantom without a link is an error.
+    pub fn remove_human(&mut self, world: &mut HavokWorld, actor: mercs2_physics::hkp::character::HumanPhysicsActor) -> Result<(), String> {
+        let p = actor.phantom();
+        self.phantom_physics_off(world, p)?;
+        actor.release(world);
+        self.links.remove_phantom(p)?;
+        world.release_phantom(p);
+        Ok(())
+    }
+
+    /// The human's proxy moved to `position` (its feet) through the proxy's setPosition `0x94DB90`:
+    /// in the world the phantom's new box and its pair changes.
+    pub fn move_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, position: Vec3) {
+        actor.set_position(world, position, &mut self.links);
     }
 
     /// The bodies waiting in the add queue, in its order.
@@ -1781,7 +1832,7 @@ mod tests {
         r.game.flush(&mut r.world);
         *r.game.system_groups().borrow_mut() = 0x62;
         let e = r.ecs.spawn(());
-        crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO).unwrap_or_else(|e| panic!("{e}"));
+        crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, crate::locomotion::Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
         let actor: HumanPhysicsActor = (*r.ecs.get::<&HumanPhysicsActor>(e).expect("the actor is the entity's")).clone();
         let p = actor.phantom();
         assert_eq!((actor.groups, *r.game.system_groups().borrow()), ([0x63, 0x64], 0x64));
@@ -1792,13 +1843,75 @@ mod tests {
         assert_eq!(ph.collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [BroadphaseHandle::Entity(floor)]);
         let link = r.game.links.get_handle(BroadphaseHandle::Phantom(p)).expect("the phantom's link");
         assert_eq!((link.owner, link.physics_on), (LinkOwner { guid: 0x4000_5398, type_id: HUMAN_TYPE, flag_15: false }, true));
-        let twice = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO).unwrap_err();
+        let twice = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, crate::locomotion::Riding::OnFoot).unwrap_err();
         assert!(twice.contains("twice"), "{twice}");
         let gone = r.ecs.spawn(());
         r.ecs.despawn(gone).expect("spawned");
-        let missing = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, gone, 7, &mattias(), Vec3::ZERO).unwrap_err();
+        let missing = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, gone, 7, &mattias(), Vec3::ZERO, crate::locomotion::Riding::OnFoot).unwrap_err();
         assert!(missing.contains("not in the world"), "{missing}");
         assert_eq!(r.world.world_phantoms(), [p], "a refused activation makes no phantom");
+    }
+
+    /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
+    /// it (the opening boat's driver seat `0x8000A01D`, word 0x1021) has its phantom out of the world
+    /// with three references (the new-game capture: phantom `+0x08` = 0, no cached agents) and is
+    /// seated; a seat template without the record leaves the physics on (`0x66A381`). Exit turns it
+    /// on, entry into a seat without the bit turns it off, a move between seats whose bits differ
+    /// follows the new seat (into the 4-seat car's driver seat `0x800063DC`, word 0x1521, the
+    /// mid-mission capture's seated hero, whose phantom is in the world); a seat change without
+    /// SeatParameters is an error. On foot, the proxy follows the entity; the destruction takes the
+    /// phantom out and deletes it.
+    #[test]
+    fn a_seat_without_rider_vulnerable_keeps_the_phantom_out() {
+        use crate::locomotion::{activate_human, change_seat, follow_humans, remove_human, Riding};
+        use mercs2_formats::seat_link::SeatFlags;
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let driver = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
+        let car = SeatFlags { rider_vulnerable: true, ..driver };
+        let mut r = Rig::default();
+        let floor = r.unit(5, vec![fixed_block(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 0.2, 5.0))], ORIGIN)[0];
+        r.game.flush(&mut r.world);
+        let e = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_4E98, &mattias(), Vec3::ZERO, Riding::Seated(Some(driver))).unwrap_or_else(|e| panic!("{e}"));
+        let p = r.ecs.get::<&HumanPhysicsActor>(e).expect("activated").phantom();
+        let state = |r: &Rig| {
+            let actor = r.ecs.get::<&HumanPhysicsActor>(e).expect("activated");
+            let ph = r.world.phantom(p);
+            let on = r.game.links.get_handle(BroadphaseHandle::Phantom(p)).expect("the phantom's link").physics_on;
+            (actor.seated, ph.in_world(), on, ph.references(), ph.collision_details().len())
+        };
+        assert_eq!(state(&r), (true, false, false, 3, 0));
+        assert!(r.world.world_phantoms().is_empty());
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(driver)), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (false, true, true, 4, 1));
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::OnFoot, Riding::Seated(Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (true, true, true, 4, 1), "a vulnerable seat keeps the physics");
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(car)), Riding::Seated(Some(driver))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (true, false, false, 3, 0));
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(driver)), Riding::Seated(Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (true, true, true, 4, 1));
+        let refused = change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(car)), Riding::Seated(None)).unwrap_err();
+        assert!(refused.contains("no SeatParameters"), "{refused}");
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(car)), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (false, true, true, 4, 1));
+        // On foot, the proxy is where the entity is, keepDistance above its feet; off the floor the
+        // phantom's cached agent goes with the pair.
+        r.ecs.get::<&mut mercs2_core::Transform>(e).expect("spawned with one").translation = Vec3::new(1.0, 0.0, 2.0);
+        follow_humans(&r.ecs, &mut r.game, &mut r.world);
+        assert_eq!(r.world.phantom(p).motion.translation, [1.0, f32::from_bits(0x3D4C_CCCD), 2.0, 0.0]);
+        assert_eq!(r.world.phantom(p).collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [BroadphaseHandle::Entity(floor)]);
+        r.ecs.get::<&mut mercs2_core::Transform>(e).expect("spawned with one").translation = Vec3::new(1.0, 100.0, 2.0);
+        follow_humans(&r.ecs, &mut r.game, &mut r.world);
+        assert_eq!(state(&r), (false, true, true, 4, 0));
+        remove_human(&mut r.ecs, &mut r.game, &mut r.world, e).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.world.world_phantoms().is_empty() && r.game.links.get_handle(BroadphaseHandle::Phantom(p)).is_none());
+        assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_err());
+        assert!(remove_human(&mut r.ecs, &mut r.game, &mut r.world, e).unwrap_err().contains("no physics actor"));
+        // Without a SeatParameters record the physics goes on.
+        let other = r.ecs.spawn(());
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, other, 7, &mattias(), Vec3::ZERO, Riding::Seated(None)).unwrap_or_else(|e| panic!("{e}"));
+        let q = r.ecs.get::<&HumanPhysicsActor>(other).expect("activated").phantom();
+        assert!(r.world.phantom(q).in_world() && r.ecs.get::<&HumanPhysicsActor>(other).expect("activated").seated);
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
