@@ -75,7 +75,7 @@ pub use boundary::{Boundary, BoundarySet, NetAuthority};
 pub use callbacks::{CallbackArg, CallbackFire, CallbackId, CallbackRegistry, CallbackSlot};
 pub use components::{ControllerPlayer, GrappleParameters, ModelMixerProfile, VehicleDisguiseScale, CONTROL_BINDING_TYPES};
 pub use disguise::DisguiseRequest;
-pub use locomotion::{LocomotionClips, LocomotionInput, PlayerController, RUN_SPEED, WALK_SPEED};
+pub use locomotion::{CharacterState, Gait, JumpCommand, LocomotionClips, LocomotionInput, PlayerController, Stance};
 pub use object::{
     BoundaryState, PdaMapMode, PlayerDisguise, PlayerMode, PlayerObject, ReticleState, SatelliteScan,
     SurvivalState, NOT_JOINED, PDA_WIDGET_TYPE_HASH, PLAYER_OBJECT_MIN_SIZE,
