@@ -1,0 +1,386 @@
+//! The camera's near and far planes, its record and its projection, as pc-v10 builds them
+//! ([`distance_spec.md` §A](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance/distance_spec.md)).
+//!
+//! - **Far.** Every camera's record starts with the sentinel far 2400 (`[0xBEAEF8]`, base ctor
+//!   `0x70FAE0`) and no camera writes it again; `FUN_007140B0` replaces the sentinel with
+//!   `((ViewDistance · 0.01) · 2000) + 400`, `[Render] ViewDistance` of `Mercs2.ini` (default 100):
+//!   [`view_distance_far`].
+//! - **Near.** `0x713A40`: [`near_plane`].
+//! - **Blends.** Three channels per camera owner (`p+0x1F0` params, `p+0x350` fov, `p+0x4B0`
+//!   near/far) blend the camera's record toward script overrides (`Graphics.Camera.SetNearFar` /
+//!   `RestoreNearFar`): [`BlendChannel`], [`CameraOwner`].
+//! - **Projection.** `FUN_00858F30` (native body `0x858F3C`): the field of view quantised through the
+//!   8192-entry sine table at `0xCF2900`, X mirrored (`_11 < 0`), D3D depth `[0, 1]`: [`build`].
+
+use mercs2_core::glam::Mat4;
+
+use crate::water_sim::waterline::sine;
+
+/// `[0xBEAEF8]`: the far plane a camera's record starts with, the value `FUN_007140B0` replaces.
+pub const FAR_SENTINEL: f32 = 2400.0;
+/// `[0xB9854C]`: the near plane a camera's record starts with (base ctor `0x70FAE0`).
+pub const NEAR_START: f32 = 0.2;
+/// `[0xBEAE2C]`: the field of view a camera's record starts with, radians.
+pub const FOV_START: f32 = f32::from_bits(0x3F75_B22C);
+/// `[0xBEB458]`: the LOD distance factor a slot built from a camera record gets (`S+0xE70`, `0x8590B6`).
+pub const RECORD_LOD_K: f32 = f32::from_bits(0x3F2C_092D);
+/// `[0x3C23D70A]` = 0.01, the ViewDistance scale `FUN_007140B0` multiplies by.
+const VD_SCALE: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0xB977F8]` = 1e−4: a blend whose duration is at most this is instant.
+const BLEND_EPS: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xBEAA2C]`: the listing negates with `−0.0 − x`.
+const NEG_ZERO: f32 = -0.0;
+/// `[0xD2FA5C]`: 2π.
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// The builder's constants: `[0xBEA9A8]` 8192, `[0xB9776C]` 0.75, `[0xBBB99C]` 0.5, `[0xB9B664]` 1,
+/// `[0xB984A8]` 200 (the far of a slot with no record).
+const TABLE_STEPS: f32 = 8192.0;
+const FOV_SCALE: f32 = 0.75;
+const HALF: f32 = 0.5;
+const ONE: f32 = 1.0;
+const NO_RECORD_FAR: f32 = 200.0;
+
+/// `FUN_007140B0`'s far: `far` itself unless it is exactly the sentinel 2400 (`ucomiss`, so a NaN
+/// passes through too), else `f32(((fild ViewDistance) · 0.01f) · 2000f + 400f)`, evaluated on the
+/// main thread at x87 precision PC53 (FCW `0x027F`): each step rounds to a double, the store to a
+/// float. `fild` reads the value signed and adds 2³² when it is negative (`0x7141F0`–`0x714210`).
+pub fn view_distance_far(view_distance: i32, far: f32) -> f32 {
+    // `jp`/`jne` on the `ucomiss`: anything but an ordered equal passes through.
+    if far.partial_cmp(&FAR_SENTINEL) != Some(std::cmp::Ordering::Equal) {
+        return far;
+    }
+    let mut v = f64::from(view_distance);
+    if view_distance < 0 {
+        v += 4_294_967_296.0;
+    }
+    let v = v * f64::from(VD_SCALE);
+    let v = v * 2000.0;
+    let v = v + 400.0;
+    v as f32
+}
+
+/// `0x713A40`'s near plane: `max(min(0.5·d², 1 − min(v, 0.8)), 0.2)` (`0x713E1F`, `0x713E3C`); `d` is
+/// the clearance `FUN_007112E0` writes through its last argument and `v` the pull-in distance
+/// `cam+0x4D8`, in the listing's compare-and-branch order (`0x713DF6`–`0x713E39`): a NaN `v` reads as
+/// 0.8, a NaN `d` leaves 0.2.
+pub fn near_plane(d: f32, v: f32) -> f32 {
+    const PULL_CAP: f32 = f32::from_bits(0x3F4C_CCCD); // [0xB9852C] 0.8
+    // comiss 0.8, v; ja keeps v.
+    let v = if PULL_CAP > v { v } else { PULL_CAP };
+    let open = ONE - v;
+    let near = (d * d) * HALF;
+    // comiss near, open; jbe keeps near (an unordered compare keeps it too).
+    let near = if near > open { open } else { near };
+    // comiss near, 0.2; ja keeps near.
+    if near > NEAR_START {
+        near
+    } else {
+        NEAR_START
+    }
+}
+
+/// [`near_plane`] with nothing between the camera and what it follows: no pull-in (v = 0) and a
+/// clearance of at least √2 m, which gives 1.0, the near plane of every camera in the five captures.
+pub fn unobstructed_near() -> f32 {
+    near_plane(f32::INFINITY, 0.0)
+}
+
+/// `[Render] ViewDistance` of the install's `Mercs2.ini`, 100 when absent: the dword `[0xDFC348]`
+/// that `0x7537FA` stores from the INI read with the default `push 0x64`.
+pub fn view_distance(vz_wad: &str) -> Result<i32, String> {
+    Ok(crate::ini::int(vz_wad, "Render", "ViewDistance")?.unwrap_or(100) as i32)
+}
+
+/// The ten blended parameters of a camera record (`+0x40..+0x64`): near, far, fov, the five
+/// params `+0x4C..+0x5C`, `+0x60`, `+0x64`.
+pub type RecordParams = [f32; 10];
+/// Index of near, far and fov in [`RecordParams`].
+pub const NEAR: usize = 0;
+pub const FAR: usize = 1;
+pub const FOV: usize = 2;
+
+/// A camera's record parameters as the base ctor `0x70FAE0` seeds them: near 0.2, far the sentinel,
+/// fov 0.95975, params (0, 0.1, 100, 300, 0.3), `+0x60` 1, `+0x64` 0.
+pub const RECORD_START: RecordParams = [
+    NEAR_START,
+    FAR_SENTINEL,
+    FOV_START,
+    0.0,
+    f32::from_bits(0x3DCC_CCCD),
+    100.0,
+    300.0,
+    f32::from_bits(0x3E99_999A),
+    1.0,
+    0.0,
+];
+
+/// One of a camera owner's three blend channels (`0x160` bytes): the override record `C+0x00`, the
+/// blend's start `C+0x70`, its output `C+0xE0`, elapsed `C+0x150`, duration `C+0x154` and the override
+/// flag `C+0x158`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlendChannel {
+    pub target: RecordParams,
+    pub from: RecordParams,
+    pub out: RecordParams,
+    pub elapsed: f32,
+    pub duration: f32,
+    pub overridden: bool,
+}
+
+impl BlendChannel {
+    /// A channel as the owner seed `0x70AEF6` leaves it: every record at the start values, no blend.
+    pub fn new() -> BlendChannel {
+        BlendChannel { target: RECORD_START, from: RECORD_START, out: RECORD_START, elapsed: 0.0, duration: 0.0, overridden: false }
+    }
+
+    /// `0x70B460`: a new blend over `seconds` from what the channel outputs now.
+    fn rebase(&mut self, seconds: f32) {
+        self.elapsed = 0.0;
+        self.duration = seconds;
+        self.from = self.out;
+    }
+
+    /// `0x70B0A0` (`SetNearFar` through `0x70A960`): blend to `target` over `seconds`.
+    pub fn set(&mut self, target: RecordParams, seconds: f32) {
+        self.overridden = true;
+        self.target = target;
+        self.rebase(seconds);
+    }
+
+    /// `RestoreNearFar` (`0x5B06F0`): blend back to the camera's own record over `seconds`.
+    pub fn restore(&mut self, seconds: f32) {
+        self.overridden = false;
+        self.rebase(seconds);
+    }
+
+    /// `0x70B100` (ecx = channel, edx = `input`, xmm0 = `dt`): advance the blend and write the output,
+    /// all scalar f32: `el = min(dur, el + dt)`; `s = el/dur`, or 1 when `dur ≤ 1e−4`;
+    /// `w = 1 − (1 − s)²`; `out = from + w·(target − from)` toward the override when the flag is set,
+    /// else toward `input`.
+    pub fn tick(&mut self, input: &RecordParams, dt: f32) {
+        let t = dt + self.elapsed;
+        // `comiss dur, t; ja`: t when the duration is above it, else the duration.
+        self.elapsed = if self.duration > t { t } else { self.duration };
+        let s = if self.duration > BLEND_EPS { self.elapsed / self.duration } else { ONE };
+        let one_minus = ONE - s;
+        let w = ONE - one_minus * one_minus;
+        let target = if self.overridden { self.target } else { *input };
+        for k in 0..self.out.len() {
+            let d = target[k] - self.from[k];
+            self.out[k] = self.from[k] + d * w;
+        }
+    }
+}
+
+impl Default for BlendChannel {
+    fn default() -> Self {
+        BlendChannel::new()
+    }
+}
+
+/// A camera owner (`[0x11761B0] + 0x20 + i·0x620`) as the main thread ticks it (`FUN_0070AE10`):
+/// its camera's record through `FUN_007140B0`, its three channels, and the per-view record
+/// `FUN_004665E0` assembles from them.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct CameraOwner {
+    pub params: BlendChannel,
+    pub fov: BlendChannel,
+    pub near_far: BlendChannel,
+    /// `p+0x618`, added to the fov channel's output; 0 in all five captures, its writer not read.
+    pub fov_add: f32,
+}
+
+/// The per-view record the projection builder reads (`rec+0x50` near, `+0x54` far, `+0x58` fov,
+/// `+0x5C..+0x6C` params, `+0x74`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewRecord {
+    pub near: f32,
+    pub far: f32,
+    pub fov: f32,
+    pub params: [f32; 5],
+    /// `rec+0x74`, written by `Graphics.SetLodParams` only (no shipped Lua calls it).
+    pub e74: f32,
+}
+
+impl CameraOwner {
+    /// One main-thread tick: the camera's record `camera` (its own near, far and fov, far still the
+    /// sentinel when no class wrote it), `view_distance` from `[Render] ViewDistance`, `dt` seconds.
+    /// `FUN_007140B0` replaces the sentinel far, `0x70B100` runs the three channels on that record,
+    /// and `FUN_004665E0` stores near = `p+0x5D0`, far = `p+0x5D4`, fov = `p+0x618 + p+0x478`, params
+    /// = `p+0x31C..+0x32C` (`0x70AE7D`–`0x70AED9`).
+    pub fn tick(&mut self, camera: &RecordParams, view_distance: i32, dt: f32) -> ViewRecord {
+        let mut input = *camera;
+        input[FAR] = view_distance_far(view_distance, input[FAR]);
+        self.params.tick(&input, dt);
+        self.fov.tick(&input, dt);
+        self.near_far.tick(&input, dt);
+        let p = &self.params.out;
+        ViewRecord {
+            near: self.near_far.out[NEAR],
+            far: self.near_far.out[FAR],
+            fov: self.fov_add + self.fov.out[FOV],
+            params: [p[3], p[4], p[5], p[6], p[7]],
+            e74: 0.0,
+        }
+    }
+
+    /// `SetNearFar(vp, near, far, t)` (`0x5B0600` → `0x70A960`): a record of the start values with
+    /// this near and far, blended to over `seconds`.
+    pub fn set_near_far(&mut self, near: f32, far: f32, seconds: f32) {
+        let mut target = RECORD_START;
+        target[NEAR] = near;
+        target[FAR] = far;
+        self.near_far.set(target, seconds);
+    }
+
+    /// `RestoreNearFar(vp, t)` (`0x5B06F0`).
+    pub fn restore_near_far(&mut self, seconds: f32) {
+        self.near_far.restore(seconds);
+    }
+}
+
+/// What the builder reads of the render-view root and the slot: the slot's rect `S+0x10..+0x1C`,
+/// the back buffer `R+0x2B98/+0x2B9C` (`[Render] ScrW`/`ScrH`), the resolution scale `R+0x2BD4` and the
+/// aspect terms `R+0x2BC8/+0x2BCC`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub rect: [i32; 4],
+    pub back_buffer: [i32; 2],
+    pub scale: f32,
+    pub aspect: [f32; 2],
+}
+
+impl Viewport {
+    /// The full-screen gameplay slot of a back buffer `w`×`h` as retail sets it up: slot 1's rect
+    /// is `(0, 0, W0, H0)` (`FUN_0085A740`), the scale 1.0 (ctor `0x85A635`), and both aspect terms the
+    /// back buffer's ratio snapped to 16:9 or 4:3, whichever is nearer, 4:3 on a tie
+    /// (`0x7491DC`–`0x74925D`).
+    pub fn full_screen(w: u32, h: u32) -> Viewport {
+        let (w, h) = (w as i32, h as i32);
+        let x = w as f32 / h as f32;
+        const WIDE: f32 = f32::from_bits(0x3FE3_8E39); // [0xB92680] 16/9
+        const STANDARD: f32 = f32::from_bits(0x3FAA_AAAB); // [0xB9267C] 4/3
+        let a = if (x - WIDE).abs() < (x - STANDARD).abs() { WIDE } else { STANDARD };
+        Viewport { rect: [0, 0, w, h], back_buffer: [w, h], scale: 1.0, aspect: [a, a] }
+    }
+}
+
+/// The slot `FUN_00858F30` builds (`S+0x30..+0x40`, `+0xE70`, `+0xE74`, the projection `+0xB20`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projection {
+    pub sx: f32,
+    pub sy: f32,
+    pub near: f32,
+    pub far: f32,
+    pub inv_near: f32,
+    /// `S+0xE70`, the LOD distance factor k.
+    pub lod_k: f32,
+    pub e74: f32,
+    /// The D3D projection, row-major `_11 … _44`.
+    pub rows: [f32; 16],
+}
+
+impl Projection {
+    /// The projection as a glam matrix: the D3D row-vector matrix's rows are glam's columns, so
+    /// `matrix() * view_space_point` is the clip position.
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_cols_array(&self.rows)
+    }
+}
+
+/// `cvttss2si`.
+fn trunc(x: f32) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// `FUN_00858F30` for one slot: `record` is the per-view record it reads (`rec[[p]]`), `None` for a
+/// slot with no camera owner (slot 0: near 1, far 200, T 0.5). Scalar SSE f32 throughout, in the
+/// listing's order (`0x858F8A`–`0x8592D0`).
+pub fn build(vp: &Viewport, record: Option<&ViewRecord>) -> Projection {
+    let [_, _, w, h] = vp.rect;
+    let k = vp.scale;
+    // FUN_0085A570, the path the builder takes after clearing S+0x20.
+    let wf = trunc(w as f32 * k) as f32;
+    let hf = trunc(h as f32 * k) as f32;
+    let q1 = wf / trunc(vp.back_buffer[0] as f32 * k) as f32;
+    let q2 = hf / trunc(vp.back_buffer[1] as f32 * k) as f32;
+    let r = q1 / q2;
+    let a = vp.aspect[0] * r;
+    let b = vp.aspect[1] * r;
+    let (near, far, t, lod_k, e74) = match record {
+        Some(rec) => {
+            let mut x = rec.fov * FOV_SCALE;
+            x *= a;
+            x *= TABLE_STEPS / TWO_PI;
+            x += ONE;
+            x *= HALF;
+            let i = trunc(x);
+            let t = sine(i as u32) / (NEG_ZERO - sine(i.wrapping_sub(0x800) as u32));
+            (rec.near, rec.far, t, RECORD_LOD_K, rec.e74)
+        }
+        None => (ONE, NO_RECORD_FAR, HALF, ONE, 0.0),
+    };
+    let inv_near = ONE / near;
+    let mut sx = (hf * a) / wf;
+    let ia = ONE / a;
+    sx *= ia * b;
+    sx *= t;
+    let sy = ia * t;
+    let mut rows = [0.0f32; 16];
+    rows[0] = NEG_ZERO - ONE / sx;
+    rows[5] = ONE / sy;
+    rows[10] = far / (far - near);
+    rows[11] = ONE;
+    rows[14] = NEG_ZERO - near * rows[10];
+    Projection { sx, sy, near, far, inv_near, lod_k, e74, rows }
+}
+
+/// The billboard trees' far plane `c1` (render distance §D): the frustum record's far plane that
+/// `0x856ED0` builds into the slot from its camera-to-world `S+0xAE0` (`camera_to_world`, D3D
+/// row-major) and far `S+0x3C` — the normal −forward (the forward row's sign bits flipped) and
+/// `d = f32(far + (−0 − ((n.y·eye.y + eye.z·n.z) + n.x·eye.x)))` (`0x857456`–`0x8574BD`) — with the far
+/// bias `[0x1175C44]` taken off `d` (`0x4A08BF`), as `FUN_004A24A0` uploads it.
+pub fn billboard_far_plane(camera_to_world: &[f32; 16], far: f32, bias: f32) -> [f32; 4] {
+    let n = [-camera_to_world[8], -camera_to_world[9], -camera_to_world[10]];
+    let eye = [camera_to_world[12], camera_to_world[13], camera_to_world[14]];
+    let t = (n[1] * eye[1] + eye[2] * n[2]) + n[0] * eye[0];
+    let d = (NEG_ZERO - t) + far;
+    [n[0], n[1], n[2], d - bias]
+}
+
+/// `PgBillboardTreeVP_3`'s constant `c38.y` = 0.004 (`0x3B83126F`, shader3.bin blob `0x4770`): the
+/// fade over the last 250 m before the far plane.
+pub const BILLBOARD_FADE_SLOPE: f32 = f32::from_bits(0x3B83_126F);
+
+/// `PgBillboardTreeVP_3`'s fade of a tree at its base `v0`: `saturate((dot3(c1, v0) + c1.w) · 0.004)`
+/// (`dp3`, `add`, `mul_sat`), the dot summed `(x + y) + z` in f32 (the GPU's order is not fixed by the
+/// bytes).
+pub fn billboard_fade(c1: [f32; 4], base: [f32; 3]) -> f32 {
+    let pre = ((base[0] * c1[0] + base[1] * c1[1]) + base[2] * c1[2]) + c1[3];
+    (pre * BILLBOARD_FADE_SLOPE).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// View distance 100, the default, gives back the sentinel: the far plane stays 2400.
+    #[test]
+    fn the_default_view_distance_gives_2400() {
+        assert_eq!(view_distance_far(100, FAR_SENTINEL), 2400.0);
+        assert_eq!(view_distance_far(50, FAR_SENTINEL), 1400.0);
+        assert_eq!(view_distance_far(150, 500.0), 500.0);
+    }
+
+    /// Unobstructed (v = 0, d ≥ √2) the near plane is 1.0, the captured value.
+    #[test]
+    fn the_unobstructed_near_plane_is_one() {
+        assert_eq!(near_plane(10.0, 0.0), 1.0);
+        assert_eq!(near_plane(0.0, 0.0), 0.2);
+        assert_eq!(near_plane(f32::NAN, 0.0), 0.2);
+    }
+}
