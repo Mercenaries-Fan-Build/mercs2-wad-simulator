@@ -47,7 +47,7 @@ use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
 use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
-use super::shape::{motion_transform, RootShape, Vec4};
+use super::shape::{motion_transform, RootShape, Transform, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
 use super::world::{Step, World};
@@ -1496,6 +1496,15 @@ impl HavokWorld {
     pub fn set_phantom_position(&mut self, p: usize, position: Vec4, extra_tolerance: f32, l: &mut dyn EntityListener) {
         let tol = self.narrowphase.input.tolerance;
         if let Some(aabb) = self.phantoms[p].set_position(position, tol, extra_tolerance) {
+            self.set_phantom_aabb(p, &aabb, l);
+        }
+    }
+
+    /// setTransform `0x8E7800(transform)` of phantom `p`: the motion state's transform, and in the
+    /// world the AABB set of the box it answers ([`Self::set_phantom_aabb`]).
+    pub fn set_phantom_transform(&mut self, p: usize, transform: &Transform, l: &mut dyn EntityListener) {
+        let tol = self.narrowphase.input.tolerance;
+        if let Some(aabb) = self.phantoms[p].set_transform(transform, tol) {
             self.set_phantom_aabb(p, &aabb, l);
         }
     }
