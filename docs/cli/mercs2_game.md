@@ -31,8 +31,10 @@ Every mode needs `vz.wad`. The install resolves from `--game-dir`, then `MERCS2_
 ## GPU requirements
 
 `Scene::new` requests the adapter features `TEXTURE_COMPRESSION_BC` (the game's DXT textures) and
-`TEXTURE_FORMAT_16BIT_NORM` (the bloom blur targets are `A16B16G16R16` UNORM, as in the exe). An adapter
-without either makes the boot fail at device creation with a message naming both features.
+`TEXTURE_FORMAT_16BIT_NORM` and `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (the bloom pyramid targets are
+`A16B16G16R16` UNORM render targets, as in the exe; wgpu grants render-attachment use of that format only
+through the adapter's own format features). An adapter without any of them makes the boot fail at device
+creation with a message naming all three.
 
 ## Options
 
