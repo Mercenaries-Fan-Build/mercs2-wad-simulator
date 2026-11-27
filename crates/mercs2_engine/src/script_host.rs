@@ -257,6 +257,18 @@ pub struct GameScriptHost {
     /// Deferred because `Vehicle.Enter` is called FROM Lua, so firing inline would reenter the host
     /// mid-borrow.
     pending_seat_events: Vec<(u64, u64, String, &'static str)>,
+    /// Seat changes in the order the bindings made them, for the riders' physics actors
+    /// ([`GameScriptHost::take_seat_changes`]).
+    seat_changes: Vec<SeatChange>,
+}
+
+/// One seat change a `Vehicle.*` binding made: the rider, the `(vehicle, seat code)` it left and the
+/// one it took (`None` = on foot).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatChange {
+    pub rider: u64,
+    pub from: Option<(u64, String)>,
+    pub to: Option<(u64, String)>,
 }
 
 /// Script-driven cinematic camera controller state (`CameraFx.*`): the pose/shake/blend the camera
@@ -607,6 +619,7 @@ impl GameScriptHost {
             boot_save_state: None,
             seats: std::collections::HashMap::new(),
             pending_seat_events: Vec::new(),
+            seat_changes: Vec::new(),
         }
     }
 
@@ -791,6 +804,11 @@ impl GameScriptHost {
     /// `(occupant, vehicle, seat, action)` with `action` ∈ `{"e", "x"}`.
     pub fn take_pending_seat_events(&mut self) -> Vec<(u64, u64, String, &'static str)> {
         std::mem::take(&mut self.pending_seat_events)
+    }
+
+    /// Drain the seat changes `Vehicle.Enter`/`Vehicle.Exit` made, in their order.
+    pub fn take_seat_changes(&mut self) -> Vec<SeatChange> {
+        std::mem::take(&mut self.seat_changes)
     }
 
     /// Who is in `vehicle`, as `(rider, seat)` pairs. Read-only view for engine systems that need the
@@ -1128,11 +1146,13 @@ impl EngineHost for GameScriptHost {
             return false;
         }
         let seat = if seat.is_empty() { "d" } else { seat }.to_ascii_lowercase();
-        if let Some((old_veh, old_seat)) = self.seats.remove(&rider) {
+        let from = self.seats.remove(&rider);
+        if let Some((old_veh, old_seat)) = from.clone() {
             if old_veh != veh || old_seat != seat {
                 self.pending_seat_events.push((rider, old_veh, old_seat, "x"));
             }
         }
+        self.seat_changes.push(SeatChange { rider, from, to: Some((veh, seat.clone())) });
         self.seats.insert(rider, (veh, seat.clone()));
         self.pending_seat_events.push((rider, veh, seat, "e"));
         true
@@ -1142,6 +1162,7 @@ impl EngineHost for GameScriptHost {
     fn vehicle_exit(&mut self, rider: u64) -> bool {
         match self.seats.remove(&rider) {
             Some((veh, seat)) => {
+                self.seat_changes.push(SeatChange { rider, from: Some((veh, seat.clone())), to: None });
                 self.pending_seat_events.push((rider, veh, seat, "x"));
                 true
             }
@@ -4864,6 +4885,13 @@ mod seat_tests {
         assert!(host.borrow().riders_of(veh).is_empty());
         // Exiting a rider who is not seated is false, not a panic or a phantom event.
         assert!(!sh.eval::<bool>(&format!("return Vehicle.Exit(uRider)")).unwrap());
+        // The rider's physics actor sees the two changes in their order; a second drain is empty.
+        let seat = Some((veh, "d".to_string()));
+        assert_eq!(
+            host.borrow_mut().take_seat_changes(),
+            [SeatChange { rider, from: None, to: seat.clone() }, SeatChange { rider, from: seat, to: None }]
+        );
+        assert!(host.borrow_mut().take_seat_changes().is_empty());
     }
 
     /// A rider moved to another vehicle emits the EXIT for the old seat before the enter — so a handler
