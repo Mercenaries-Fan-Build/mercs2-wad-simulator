@@ -178,8 +178,8 @@ fn main() {
     let bvtree = pf.class_counts.get("hkpMoppBvTreeShape").copied().unwrap_or(0);
     let mcode = pf.class_counts.get("hkpMoppCode").copied().unwrap_or(0);
     check!(bvtree == nshapes as u32 && mcode == nshapes as u32, "one BvTree + one MoppCode per shape (got {bvtree}/{mcode} for {nshapes})");
-    let total_tris: usize = meshes.iter().map(|m| m.indices.len()).sum();
-    let total_verts: usize = meshes.iter().map(|m| m.vertices.len()).sum();
+    let total_tris: usize = meshes.iter().map(|m| m.num_triangles()).sum();
+    let total_verts: usize = meshes.iter().map(|m| m.pool.len()).sum();
     check!(total_tris == want_tris, "shapes cover the FULL mesh: {total_tris} tris (want {want_tris})");
     // The shared pool concatenates each shape's own vertex set, so boundary verts appear in more than
     // one shape — the pool is LARGER than the source vertex count, never smaller (no vertex is lost).
@@ -192,7 +192,7 @@ fn main() {
     let mopps = mopp::extract_mopp_with_info(&body);
     check!(mopps.len() == nshapes, "one hkpMoppCode buffer per shape ({} for {nshapes})", mopps.len());
     for (si, m) in meshes.iter().enumerate() {
-        let ntris = m.indices.len();
+        let ntris = m.num_triangles();
         let Some((code, info)) = mopps.get(si) else { continue };
         let dec = mopp::decode(code);
         check!(dec.error.is_none(), "shape[{si}] MOPP decodes clean: {:?}", dec.error);
@@ -201,19 +201,23 @@ fn main() {
         check!(ks.len() == ntris && range == Some((0, ntris as u32 - 1)) && missing.is_empty(),
             "shape[{si}] MOPP keys are exactly [0..{ntris}) ({} keys, range {range:?}, {} missing)", ks.len(), missing.len());
 
-        let vc = |i: u16| m.vertices[i as usize];
+        let (verts, tris) = m.soup();
+        let vc = |i: u32| verts[i as usize];
         let step = (ntris / 60).max(1);
         let (mut self_miss, mut overlap_miss, mut probes) = (0usize, 0usize, 0usize);
         let mut ti = 0usize;
         while ti < ntris {
             let mut qmin = [f32::MAX; 3];
             let mut qmax = [f32::MIN; 3];
-            for v in [vc(m.indices[ti][0]), vc(m.indices[ti][1]), vc(m.indices[ti][2])] {
+            for v in [vc(tris[ti][0]), vc(tris[ti][1]), vc(tris[ti][2])] {
                 for k in 0..3 { qmin[k] = qmin[k].min(v[k]); qmax[k] = qmax[k].max(v[k]); }
             }
-            let cand: HashSet<u32> = mopp::query_aabb(code, info, qmin, qmax).into_iter().collect();
+            let cand: HashSet<u32> = mopp::query_aabb(code, info, qmin, qmax)
+                .unwrap_or_else(|e| panic!("shape[{si}]: {e}"))
+                .into_iter()
+                .collect();
             if !cand.contains(&(ti as u32)) { self_miss += 1; }
-            for (j, t) in m.indices.iter().enumerate() {
+            for (j, t) in tris.iter().enumerate() {
                 let mut tlo = [f32::MAX; 3];
                 let mut thi = [f32::MIN; 3];
                 for v in [vc(t[0]), vc(t[1]), vc(t[2])] {
