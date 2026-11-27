@@ -58,6 +58,8 @@ struct HarnessHost {
     ai: mercs2_ai::AiWorld,
     ai_states: HashMap<u64, mercs2_ai::AiBehavior>,
     guids: Rc<RefCell<mercs2_core::GuidMap>>,
+    /// The real widget tree the `_GuiInternal` binders drive.
+    hud: mercs2_ui::WidgetTree,
 }
 
 impl HarnessHost {
@@ -182,6 +184,12 @@ impl EngineHost for HarnessHost {
     // The player concern is backed by the REAL mechanism, exactly as `Ai.*` is backed by a real
     // `mercs2_ai::AiWorld` here — so these hooks exercise `mercs2_player` rather than a hand-rolled
     // stand-in that can drift from it.
+    fn hud(&mut self) -> Option<&mut mercs2_ui::WidgetTree> {
+        Some(&mut self.hud)
+    }
+    fn hud_ref(&self) -> Option<&mercs2_ui::WidgetTree> {
+        Some(&self.hud)
+    }
     fn player_world(&mut self) -> Option<&mut mercs2_player::PlayerWorld> {
         Some(&mut self.player)
     }
@@ -357,6 +365,39 @@ fn h_player_secondary_is_nil_singleplayer() {
     let (sh, _h) = setup();
     let is_nil: bool = sh.eval("return Player.GetSecondaryCharacter() == nil").unwrap();
     assert!(is_nil);
+}
+
+/// `Player.GetViewportId` (`0x005DAF10`): 0 without a record, 1 for a joined local player whatever its
+/// slot, -1 for a remote or unjoined one.
+#[test]
+fn player_viewport_id_is_the_retail_answer() {
+    let (sh, _h) = setup();
+    let v: i64 = sh.eval("return Player.GetViewportId(Player.GetPrimaryPlayer())").unwrap();
+    assert_eq!(v, 1, "a joined local player answers 1");
+    let v: i64 = sh.eval("return Player.GetViewportId()").unwrap();
+    assert_eq!(v, 0, "an absent argument looks up guid 0: no record answers 0");
+    let v: i64 = sh.eval("local p = Player.GetPrimaryPlayer(); Player.BindToRemote(0); return Player.GetViewportId(p)").unwrap();
+    assert_eq!(v, -1, "a remote record answers -1");
+    let v: i64 = sh.eval("local p = Player.GetPrimaryPlayer(); Player.Unbind(0); return Player.GetViewportId(p)").unwrap();
+    assert_eq!(v, -1, "an unjoined local record answers -1");
+}
+
+/// `_GuiInternal.ActivateWidget` (`0x005B5B50`): the id reader `0x005A0000` and the boolean reader
+/// `0x0059F6D0` answer 0 for an absent argument, and the binder then answers nil and activates nothing;
+/// an explicit nil boolean reads as false.
+#[test]
+fn activate_widget_absent_argument_activates_nothing() {
+    let (sh, h) = setup();
+    let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: 1600, bottom: 900 };
+    h.borrow_mut().hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0 }).unwrap();
+    let id: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
+    let r: mercs2_luac::rt::MultiValue = sh.eval(&format!("return _GuiInternal.ActivateWidget({id})")).unwrap();
+    assert_eq!(r.len(), 1, "an absent boolean answers one nil");
+    assert!(!h.borrow().hud.get(id as u64).unwrap().activating, "an absent boolean activates nothing");
+    sh.exec(&format!("_GuiInternal.ActivateWidget({id}, true)"), "@activate").unwrap();
+    assert!(h.borrow().hud.get(id as u64).unwrap().activating, "true queues the activation");
+    sh.exec(&format!("_GuiInternal.ActivateWidget({id}, nil)"), "@deactivate").unwrap();
+    assert!(h.borrow().hud.get(id as u64).unwrap().deactivating, "an explicit nil reads as false");
 }
 
 // --- Object life/labels/health (collectable.lua: Object.IsAlive/Kill/HasLabel; enemyblippable) ---
