@@ -357,30 +357,6 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         Broadphase::new(min, max, 0, &Aabb32Info::from_world_aabb(min, max))
     }
 
-    /// A captured sweep's state for its gates: the 16-bit offsets (`+0x40`, `+0x50`) and scale
-    /// (`+0x60`), `+0xDC`, every node's six endpoint indices (node `n`'s handle is `n`, the sentinel's
-    /// none) and the three axes' endpoints {value, node}. The fields neither the ray walk nor the AABB
-    /// cache reads are zero.
-    #[cfg(test)]
-    pub(crate) fn from_captured(offset_low: Vec4, offset_high: Vec4, scale: Vec4, ray_bias: f32, nodes: &[[u16; 6]], axes: [Vec<Endpoint>; 3]) -> Broadphase<usize> {
-        let nodes: Vec<Node<usize>> = nodes.iter().enumerate().map(|(n, index)| Node { index: *index, handle: (n != 0).then_some(n) }).collect();
-        let ids = (1..nodes.len()).map(|n| (n, n as u16)).collect();
-        Broadphase {
-            aabb_min: [0.0; 4],
-            aabb_max: [0.0; 4],
-            offset_low,
-            offset_high,
-            scale,
-            offset_low32: [0.0; 4],
-            offset_high32: [0.0; 4],
-            scale32: [0.0; 4],
-            ray_bias,
-            nodes,
-            axes,
-            ids,
-        }
-    }
-
     /// Whether `handle` has a node.
     pub fn contains(&self, handle: H) -> bool {
         self.ids.contains_key(&handle)
