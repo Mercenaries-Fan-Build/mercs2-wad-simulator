@@ -132,34 +132,9 @@ pub fn d3dx_matrix_multiply(a: &Matrix, b: &Matrix) -> Matrix {
     out
 }
 
-/// What `rcpps` gives for 1.0 in [`d3dx_vec3_transform_coord`], as bits: exactly 1.0. The instruction is
-/// an approximation whose value the CPU defines, and which body of the import runs is the D3DX build's
-/// choice for the CPU, so the executable's result depends on both
-/// ([spec §13](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/buoyancy_action_spec.md));
-/// `0x3F7F_F000` is the other value the gate tables cover.
-pub const RCPPS_ONE: u32 = 0x3F80_0000;
-
-/// `D3DXVec3TransformNormal(out, v, m)` (import `0x96BC76`, the SSE body the flying-winch capture's module
-/// runs at `0x6CC9F5FE`): per lane (v.y·m[1] + v.x·m[0]) + v.z·m[2] over the rows of `m`, the x, y and z
-/// lanes stored.
-pub fn d3dx_vec3_transform_normal(v: [f32; 3], m: &Matrix) -> [f32; 3] {
-    [0, 1, 2].map(|i| (v[1] * m[4 + i] + v[0] * m[i]) + v[2] * m[8 + i])
-}
-
-/// `D3DXVec3TransformCoord(out, v, m)` (import `0x96BC70`, the SSE body the flying-winch capture's module
-/// runs at `0x6CC9D34A`): s = (v.y·m[1] + v.x·m[0]) + (v.z·m[2] + m[3]) per lane; r0 = rcpps(s);
-/// inv = (r0 + r0) − (r0·s)·r0; out = inv.w·s, the x, y and z lanes stored. `rcpps_one` is the value
-/// `rcpps` gives for 1.0 ([`RCPPS_ONE`]); a matrix whose s.w is not exactly 1.0 is an error, the
-/// reciprocal of another value not being modelled.
-pub fn d3dx_vec3_transform_coord(v: [f32; 3], m: &Matrix, rcpps_one: u32) -> Result<[f32; 3], String> {
-    let s = [0, 1, 2, 3].map(|i| (v[1] * m[4 + i] + v[0] * m[i]) + (v[2] * m[8 + i] + m[12 + i]));
-    if s[3] != 1.0 {
-        return Err(format!("D3DXVec3TransformCoord (0x96BC70) with w = {} (0x{:08X}): rcpps of a value other than 1.0 is not modelled", s[3], s[3].to_bits()));
-    }
-    let r0 = f32::from_bits(rcpps_one);
-    let inv = (r0 + r0) - (r0 * s[3]) * r0;
-    Ok([inv * s[0], inv * s[1], inv * s[2]])
-}
+pub use mercs2_core::d3dx::vec3_transform_coord as d3dx_vec3_transform_coord;
+pub use mercs2_core::d3dx::vec3_transform_normal as d3dx_vec3_transform_normal;
+pub use mercs2_core::d3dx::RCPPS_ONE;
 
 /// `D3DXQuaternionNormalize` (import `0x96BC7C`), in [`mercs2_core::d3dx`].
 pub use mercs2_core::d3dx::quaternion_normalize as d3dx_quaternion_normalize;
