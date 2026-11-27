@@ -393,6 +393,7 @@ mod tests {
             aabb_center: bits4(winch::HULL_CENTER),
             rotated_vertices: winch::HULL_BLOCKS.iter().map(|b| [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| f32::from_bits(b[4 * r + k])))).collect(),
             num_vertices: winch::HULL_NUM_VERTICES,
+            plane_equations: Vec::new(),
         }
     }
 
@@ -497,6 +498,7 @@ mod tests {
             aabb_center: [0.0, 0.5, 0.0, 0.0],
             rotated_vertices: BLOCKS.iter().map(|b| [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| f32::from_bits(b[4 * r + k])))).collect(),
             num_vertices: 13,
+            plane_equations: Vec::new(),
         }
     }
 
