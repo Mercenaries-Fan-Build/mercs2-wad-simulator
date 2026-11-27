@@ -229,8 +229,14 @@ pub fn entity_matrix(pos: [f32; 3], quat: [f32; 4]) -> Matrix {
     m
 }
 
-/// CreatePhysics' arguments for an owner of class `record`: the entity matrix (CreatePhysics multiplies
-/// `FUN_004017A0()` into it; that factor is taken as the identity, INFERRED), no extra shape (whether any
+/// CreatePhysics' arguments for an owner of class `record`: the entity matrix. CreatePhysics passes
+/// `inverse(M0) · entity` (`0x430F5C`–`0x430F88`: `FUN_004017A0`, the rigid inverse, of M0 =
+/// `FUN_0068FBC0`, the rotation and translation of the 0x20-byte pose record `[pose + 4] + 0x20 · [pose +
+/// 0x2A4]`, pose = `[[owner + 0xB0] + 0x30]`); the port does not hold the pose record and passes the
+/// entity matrix alone, which is `inverse(M0) · entity` when that record is the identity. Every body
+/// the captures can test against its owner's entity (five of the new-game capture: the boat, two
+/// static owners, two props; one owner of class `0xBA95E8` in the mid-mission one) sits at its
+/// entity's transform. No extra shape (whether any
 /// class passes one is not determined, §7 item 10), subsystem bits 0, no merge (`owner+0x15` and the
 /// owner vtable `+0x104` value are 0 on every captured owner), no quality promotion (`[0x117502A]` is
 /// 0 in both captures) and the stabilized flag 0 (CreatePhysics' `push 0` at `0x430FE1`).
