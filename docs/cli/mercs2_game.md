@@ -28,6 +28,12 @@ When run from source: `cargo run -p mercs2_game -- <args>`.
 Every mode needs `vz.wad`. The install resolves from `--game-dir`, then `MERCS2_GAME_DIR`, then
 `VZ_WAD`, then (Windows only) the EA Games registry key (see [Failure modes](#failure-modes)).
 
+## GPU requirements
+
+`Scene::new` requests the adapter features `TEXTURE_COMPRESSION_BC` (the game's DXT textures) and
+`TEXTURE_FORMAT_16BIT_NORM` (the bloom blur targets are `A16B16G16R16` UNORM, as in the exe). An adapter
+without either makes the boot fail at device creation with a message naming both features.
+
 ## Options
 
 `mercs2_game` takes at most one positional argument and a handful of `--` flags. No flag takes an
