@@ -26,7 +26,7 @@
 //!   environment-set the original engine did (`_SYS._IMPORT`), done here with `Chunk::set_environment`.
 //!   A module's parameterless `Init()` is auto-invoked, **deferred** two-phase (load all, then Init in
 //!   load order).
-//! - The **engine binding surface**: 37 namespaces / 1092 required cfuncs, one [`bindings`] module per
+//! - The **engine binding surface**: 39 namespaces / 1094 required cfuncs, one [`bindings`] module per
 //!   `luaL_Reg` table, seeded from the live Surface-B trace
 //!   (`mods/lua_trace_asi/reference/binding_map.json`; human index
 //!   [`docs/reverse_engineer/scripting_host_binding_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scripting_host_binding_code_map.md) §3). Coverage is machine-readable
@@ -615,7 +615,8 @@ pub trait EngineHost {
     }
     /// `Sys.RequestAutosave`.
     fn sys_request_autosave(&mut self) {}
-    /// `Sys.IsLoadingOrStreaming` — the busy-flag gate (`mgr+0x4c35c`).
+    /// `Sys.IsLoadingOrStreaming` (`0x005E4D40`): whether the current game state is `loading` or
+    /// `waitforstreaming`.
     fn sys_is_loading_or_streaming(&self) -> bool {
         false
     }
@@ -1252,11 +1253,11 @@ pub trait EngineHost {
     }
 
     // ===== Facial animation (`Face.*`). =====
-    /// `Face.BindFaceAnimSet(guid, set)` / `UnbindFaceAnimSet(guid)` — the bound facial anim set.
+    /// `Animation.BindFaceAnimSet(guid, set)` / `UnbindFaceAnimSet(guid)` — the bound facial anim set.
     fn face_bind_anim_set(&mut self, guid: u64, set: Option<&str>) {
         let _ = (guid, set);
     }
-    /// `Face.PlayFaceAnim`/`PlayFacialExpression(guid, name)` — the current facial anim/expression.
+    /// `Animation.PlayFaceAnim`/`PlayFacialExpression(guid, name)` — the current facial anim/expression.
     fn face_play(&mut self, guid: u64, name: &str) {
         let _ = (guid, name);
     }
@@ -1343,6 +1344,18 @@ pub trait EngineHost {
     fn options_call(&mut self, name: &str, arg: Option<String>) -> Result<(), String> {
         Err(format!("LTILibName.{name}({arg:?}): this host has no option pages"))
     }
+
+    /// `Graphics.Atmosphere.ChangeLineRegionSetting(region, name)`: `setting` is
+    /// `pandemic_hash_m2(name)`. A host without atmosphere regions refuses it.
+    fn atmosphere_change_region_setting(&mut self, region: u64, setting: u32) -> Result<(), String> {
+        Err(format!("ChangeLineRegionSetting(0x{region:X}, 0x{setting:08X}): this host has no atmosphere regions"))
+    }
+
+    /// `Graphics.Atmosphere.EnableImmediatelyChangeMode(on)`. A host without atmosphere regions
+    /// refuses it.
+    fn atmosphere_set_immediate(&mut self, on: bool) -> Result<(), String> {
+        Err(format!("EnableImmediatelyChangeMode({on}): this host has no atmosphere regions"))
+    }
 }
 
 /// The layer operation a `Pg.*Layer` request type names. Only the three bindings call this, with
@@ -1366,39 +1379,47 @@ fn layer_hash(layer: &str) -> u32 {
 /// no `Send` is required (and `mercs2_luac`'s `Lua` is not `Send` either).
 pub type SharedHost = Rc<RefCell<dyn EngineHost>>;
 
-/// The engine's **own** Lua bootstrap glue, recovered verbatim from the binary's string pool
-/// ([`docs/mercs2-pdb-analysis/lua-scripting.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/lua-scripting.md), "Notable strings"):
+/// The engine's **own** Lua bootstrap glue: the Lua source each namespace's registry row carries.
 ///
-/// ```text
-/// _tostring = tostring; tostring = Sys.ToStringL; help = Sys.Help; StringToGuid = Sys.StringToGuid;
-/// ASSERT = Debug.Assert; print = Debug.Printf
-/// ```
+/// The namespace registry at `0x00DFD478` (pc-v10, `mercs2_unpacked.exe` sha256 `8c179a99…`) is 31
+/// rows of `{name*, luaL_Reg*, chunk*}`; the engine registers a row's table and then runs its chunk.
+/// The statements below are each row's chunk as the image holds it, the rows in registry order
+/// (1 `Sys`, 2 `Pg`, 8 `Debug`, 11 `Gui`, 12 `_GuiInternal`, 15 `ObjectFilter`, 23 `VO`). They are
+/// where the names the shipped scripts use without a namespace come from: bare `StringToGuid(...)`
+/// and `GetGuidByName(...)`, the `Controller` button ids the action-hijack tables are built from, and
+/// the `Marker` table, which is `Gui`'s marker functions under other names.
+/// `VO.PRIORITY_SCRIPTED_BOUNDTIES` is the image's spelling; the scripts read
+/// `VO.PRIORITY_SCRIPTED_BOUNTIES`, which nothing defines.
 ///
-/// This is the mechanism behind the namespace registry's third field — each `{name, luaL_Reg*,
-/// initLuaChunk}` row can carry a Lua source string the engine runs at registration — and it is why the
-/// shipped scripts call **bare** `StringToGuid(...)` (8 sites in `mrxguihudvehicledisguise.lua` alone)
-/// alongside the qualified `Sys.StringToGuid(...)`. Without it, `mrxguihudvehicledisguise` was the one
-/// module of 370 that failed to import: `StringToGuid` resolved to nil and the faction-texture table
-/// took a nil key.
+/// Three rows with a chunk are not here. Row 0 (`_SYS`) defines `import`, `dynamic_import`, `inherit`
+/// and `dynamic_remove` over `_SYS._IMPORT` and its siblings, which this host's module loader
+/// provides itself. Row 17 registers its table under `math` and runs `Math = math`; this crate
+/// installs that table as `Math` ([`bindings`]' `math_ns`). The remaining rows' chunks are empty.
 ///
 /// It runs **after** the bindings, not in [`PRELUDE`], because every right-hand side is a member
-/// of a namespace that does not exist until `install_all` has run.
-///
-/// Each alias is guarded on its source existing, because our binding surface is a subset of retail's —
-/// `Sys.Help` in particular is a dev-console entry point we do not implement. Guarding keeps a missing
-/// cfunc from taking the whole glue chunk down with it; the aliases whose targets *do* exist still land.
+/// of a namespace that does not exist until `install_all` has run. A right-hand side this crate has
+/// no body for assigns nil, as reading it would.
 const BOOTSTRAP_GLUE: &str = r#"
--- Recovered verbatim; see the Rust doc comment for provenance.
-if Sys then
-  _tostring = tostring
-  if Sys.ToStringL then tostring = Sys.ToStringL end
-  if Sys.Help then help = Sys.Help end
-  if Sys.StringToGuid then StringToGuid = Sys.StringToGuid end
-end
-if Debug then
-  if Debug.Assert then ASSERT = Debug.Assert end
-  if Debug.Printf then print = Debug.Printf end
-end
+_tostring = tostring; tostring = Sys.ToStringL; help = Sys.Help; StringToGuid = Sys.StringToGuid;
+GetGuidByName = Pg.GetGuidByName; GetAllGuidsByName = Pg.GetAllGuidsByName; Controller = { LPad_Up = 1, LPad_Down = 2, LPad_Left = 3, LPad_Right = 4, RPad_Up = 5, RPad_Down = 6, RPad_Left = 7, RPad_Right = 8, LStick_Up = 11, LStick_Down = 12, LStick_Left = 9, LStick_Right = 10, RStick_Up = 15, RStick_Down = 16, RStick_Left = 13, RStick_Right = 14, L1 = 17, L2 = 18, L3 = 19, R1 = 20, R2 = 21, R3 = 22, LStick_LeftRight = 25, Use_Melee = 26, Use_Reload = 27 }
+ASSERT = Debug.Assert; print = Debug.Printf
+_G.Marker               = {}
+_G.Marker.Add           = Gui._MarkerAddOld
+_G.Marker.AddBlip       = Gui._MarkerAdd
+_G.Marker.AddTripwire   = Gui._MarkerAddTripwire
+_G.Marker.AddDisc       = Gui._MarkerAddDisc
+_G.Marker.Add3D		  = Gui._MarkerAdd3D
+_G.Marker.Remove        = Gui._MarkerRemove
+_G.Marker.SetGroupedBlipLimit = Gui._MarkerSetBlipLimit
+_G.Marker.SetLocation   = Gui._MarkerSetLocation
+_G.Marker.SetColor      = Gui._MarkerSetColor
+_G.Marker.SetFollowGuid = Gui._MarkerSetFollowGuid
+_G.Marker.SetScale      = Gui._MarkerSetScale
+_G.Marker.Pulse         = Gui._MarkerPulse
+_G.Marker.HaltPulse     = Gui._MarkerHaltPulse
+_GuiInternal.nVersion = 2
+_OFMETATABLE = { __gc = ObjectFilter._GC, __index = ObjectFilter }
+VO.PRIORITY_CINEMATIC = 0;	VO.PRIORITY_SCRIPTED_BRIEFING = 1;	VO.PRIORITY_SCRIPTED_CONTRACT = 2;	VO.PRIORITY_SCRIPTED_BOUNDTIES = 3;	VO.PRIORITY_SCRIPTED_FREEPLAY = 4;	VO.PRIORITY_CHATTER = 5;
 "#;
 
 /// The Lua-side prelude, installed before any module loads.
@@ -1740,7 +1761,7 @@ impl ScriptHost {
     /// Install the engine binding tables backed by `host`. Idempotent-ish: call once after `new`.
     ///
     /// The surface is modular: one file per engine namespace under [`bindings`], each declaring its
-    /// required cfunc surface and installing this build's real/stub bodies. All 1092 required cfuncs
+    /// required cfunc surface and installing this build's real/stub bodies. All 1094 required cfuncs
     /// are installed and callable; the ones still lacking a real engine-backed body are the "stubs
     /// remaining" tally (see [`Self::register_engine_reported`] / [`bindings::coverage_json`]). The
     /// `Mrx*` modules are *game* Lua and come from the corpus via `import`, not from here.
@@ -2176,9 +2197,12 @@ mod tests {
         // 4 cfuncs) was missing from this crate entirely, so the harness had been under-counting the
         // engine surface by one namespace and four bindings. Its four are `stub`, and deliberately
         // NOT counted as real — retail has real bodies there; we simply have no movie playback yet.
-        const EXPECTED_NAMESPACES: usize = 37;
-        const EXPECTED_REQUIRED: usize = 1092;
-        // Binding-surface burn-down. ALL 1092 Required cfuncs are installed & callable
+        // 37 → 39 and 1092 → 1094: the `Disguise` and `FactionZone` tables (registry rows 28 and 29,
+        // VAs 0x00B98F94 and 0x00B98FA4, one `Init` each) were missing from this crate, and row 22's
+        // table was installed as `Face` where the registry and the scripts name it `Animation`.
+        const EXPECTED_NAMESPACES: usize = 39;
+        const EXPECTED_REQUIRED: usize = 1094;
+        // Binding-surface burn-down. ALL 1094 Required cfuncs are installed & callable
         // (tests/binding_smoke.rs enforces that). The split is the HONEST progress metric:
         //   real  = BACKED — wired to a real engine mechanism (`mercs2_ai`/`faction`/`population`/
         //           `audio`/…) or reads real host state. A wrong body here is a bug.
@@ -2224,13 +2248,17 @@ mod tests {
         // entire GUI — every fade and menu transition, the intro cinematic, and with it the release of
         // `STATE_WAITFORGAME`. Real/stub totals were never the signal here; whether a callback can fire
         // is. ~205 verbs still route to `script_cmds` with no drain — that remains open.
-        const EXPECTED_REAL: usize = 1060;
+        // 1060 → 1059: `Atmosphere.SetSky` is a stub, the shared `return 0` no-op in every retail build.
+        const EXPECTED_REAL: usize = 1059;
         // 28 → 32 on 2026-07-26 with the `Movie` namespace. Note these four are the one place in this
         // crate where `stub` does NOT mean "retail also does nothing": `Movie.{Start,Stop,Pause,Resume}`
         // have real retail bodies (`0x005C6510`/`0x005C6480`/`0x005C64B0`/`0x005C64E0`, none of them the
         // shared `0x006D5640` no-op). They are unimplemented here pending a movie/Bink path, and are
         // counted as debt rather than as faithful no-ops.
-        const EXPECTED_STUB: usize = 32;
+        // 32 → 34 with `Disguise.Init` and `FactionZone.Init`: retail bodies (`0x005E0B50`,
+        // `0x005E0C80`) that take a callback no system here calls yet. Debt, as the `Movie` four are.
+        // 34 → 35 with `Atmosphere.SetSky`, which retail also does nothing for.
+        const EXPECTED_STUB: usize = 35;
 
         let host = Rc::new(RefCell::new(RecordingHost::default()));
         let h = ScriptHost::bare().unwrap();
