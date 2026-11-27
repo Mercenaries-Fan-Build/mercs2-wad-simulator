@@ -18,8 +18,9 @@
 //! * **The field of view** `+0x5E8` eases (0.75) to `0.95975 × Fov` (`× CrouchFov` with Crouch held):
 //!   a horizontal angle at 4:3 that the projection builder `FUN_00858F30` scales by the screen's aspect
 //!   snapped to 4:3 or 16:9 ([`crate::projection::build`]).
-//! * **The collision pull-in** (`FUN_00713A40`): from the hero plus 1.5 m (1.1 crouched) toward the eye,
-//!   the pulled distance eases in with 0.875, out with 0.95 when clear, and snaps out while blocked.
+//! * **The collision pull-in** (`FUN_00713A40`, [`crate::camera::pull_in`]): from the hero plus 1.5 m
+//!   (1.1 crouched) toward the eye, the pulled distance eases in with 0.875, out with 0.95, and snaps out
+//!   while the cast's flag is set.
 //!
 //! Not modelled, for the reads they rest on are not done: the soft target and aim assist
 //! (`FUN_0071C670`, `FUN_0071D5B0`, `FUN_0071D0A0`; without a target `+0x760` stays 1.0), the scripted
@@ -87,12 +88,9 @@ const MOUSE_EPSILON: f32 = 1e-5;
 const YAW_EPSILON: f32 = 1e-4;
 /// The gain block: full tilt at `u² ≥ 0.9604` (`[0xBEAC0C]`), or past half with the other axis out.
 const FULL_TILT: f32 = 0.9604;
-/// The collision focus heights (`0xB9C650`, `0xDFDDBC`) and the pull's retentions in and out clear
-/// (`0xDFDDC0`, `0xDFDDC4`).
+/// The collision focus heights (`0xB9C650`, `0xDFDDBC`).
 const FOCUS_HEIGHT: f32 = 1.5;
 const FOCUS_HEIGHT_CROUCHED: f32 = 1.1;
-const PULL_IN_KEEP: f32 = 0.875;
-const PULL_OUT_KEEP: f32 = 0.95;
 /// The stand-in cast stops this far short of the wall (the radius the other cameras' boom uses).
 const CAST_RADIUS: f32 = 0.35;
 
@@ -440,23 +438,11 @@ impl HumanCamera {
 
         // `FUN_00713A40`: the pull-in toward the focus.
         let focus = target.position + Vec3::Y * if target.crouched_capsule { FOCUS_HEIGHT_CROUCHED } else { FOCUS_HEIGHT };
-        let d = focus - eye;
-        let len = d.length();
-        if len > 1e-4 {
-            let n = d / len;
-            let hit = if collision.is_empty() { None } else { crate::physics::broadphase::raycast(collision, focus, -n, len) };
-            let free = hit.map_or(len, |h| (h - CAST_RADIUS).max(0.0));
-            let pull = len - free;
-            let keep = if pull >= self.pull {
-                PULL_IN_KEEP
-            } else if hit.is_none() {
-                PULL_OUT_KEEP
-            } else {
-                0.0
-            };
-            self.pull = smooth(self.pull, pull, keep, dt);
-            eye += n * self.pull;
-        }
+        // The cast is the single stand-in ray of the module doc; its hit takes the place of the cast's flag.
+        let (len, n) = crate::camera::toward_focus(eye, focus);
+        let hit = if collision.is_empty() || n == Vec3::ZERO { None } else { crate::physics::broadphase::raycast(collision, focus, -n, len) };
+        let free = hit.map_or(len, |h| (h - CAST_RADIUS).max(0.0));
+        (self.pull, eye) = crate::camera::pull_in(free, len, self.pull, hit.is_some(), n, eye, dt);
         HumanView { eye, forward, fov: self.fov }
     }
 }
