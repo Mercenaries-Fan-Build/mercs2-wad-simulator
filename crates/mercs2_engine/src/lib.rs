@@ -33,7 +33,7 @@
 //! - [`scene`] — the multi-entity `Scene` renderer over the `mercs2_core` ECS `World`.
 //! - [`pose`] — skinning-palette recomposition (depends only on `mesh::BoneRig`).
 //! - [`post`] — HDR target + bright-pass → bloom → tone-map (fallible; degrades to plain forward).
-//! - [`water`] — `WaterNode`, the translucent water-surface render node.
+//! - [`water`] — `WaterNode`, the water-surface render node.
 //! - [`particles`] — CPU billboard particle system driven by `fxdict` effect templates.
 //! - [`ui`] — 2D overlay pass: screen-space quads + monospace text (`ui.wgsl`).
 //!
