@@ -1,0 +1,83 @@
+//! Retail gate of `mercs2_water::waterline`: the watermap `Watermap::from_watr_bytes` reads from
+//! `vz.wad` is the one the executable holds in the captures `20261021_chris-jacobs-flying-winch` (WI) and
+//! `20261103_new-game-first-mission-start` (NG), and the two waterline queries on it equal the
+//! executable's.
+//!
+//! Tables `gate_data/n10_water/query_WI.txt` and `query_NG.txt`, written by
+//! [`water_query.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n10/gate/water_query.py):
+//! the captured watermap object's fields (`+0x18`, `+0x1C`, `+0x28`, `+0x30`, `+0x38`), the SHA-256 of its
+//! height array (`[+0x3C]`) and of its wet array (`[+0x40]`), and `FUN_004803A0` / `FUN_00480440` (flag 1)
+//! executed from the image on 1,500 points per capture.
+//!
+//! Game-gated: built by the `retail` feature, reads the `vz.wad` named by the repo-root
+//! `.mercs2-local.toml`, and fails if it is absent.
+
+mod n10_water;
+
+use std::path::Path;
+
+use mercs2_formats::ffcs::load_ffcs_archive;
+use mercs2_formats::sges::decompress_block;
+use mercs2_formats::types::{type_id_for_type_hash, TYPE_HASH_WATERMAP};
+use mercs2_formats::ucfx::{block_chunk_spans, extract_chunk_body};
+use mercs2_water::Watermap;
+use n10_water::{check_queries, query_table, sha256_hex};
+
+/// The one watermap of the retail archive: the chunk of type `watermap` in a block an ASET row of that
+/// class names, parsed by `Watermap::from_watr_bytes`.
+fn retail_watermap() -> Watermap {
+    let wad = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut f = std::fs::File::open(&wad).unwrap_or_else(|e| panic!("open {}: {e}", wad.display()));
+    let size = f.metadata().expect("stat vz.wad").len();
+    let arch = load_ffcs_archive(&mut f, size).expect("read FFCS tables");
+    let type_id = type_id_for_type_hash(TYPE_HASH_WATERMAP).expect("watermap is an asset class");
+    let mut found = Vec::new();
+    let mut blocks: Vec<u16> = arch.aset.iter().filter(|e| e.type_id == type_id).map(|e| e.block_index()).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    for block in blocks {
+        let dec = decompress_block(&mut f, &arch.indx, block).unwrap_or_else(|e| panic!("block {block}: {e}"));
+        let spans = block_chunk_spans(&dec).unwrap_or_else(|e| panic!("block {block}: {e}"));
+        for (entry, range) in spans {
+            if entry.type_hash == TYPE_HASH_WATERMAP {
+                let watr = extract_chunk_body(&dec[range], b"watr").expect("the watermap container carries a watr chunk");
+                found.push(Watermap::from_watr_bytes(&watr).unwrap_or_else(|e| panic!("watr: {e:?}")));
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "vz.wad holds {} watermaps", found.len());
+    found.remove(0)
+}
+
+/// The `vz.wad` watermap against the captured object, then the query rows on it.
+fn gate(table_name: &str, label: &str) {
+    let t = query_table(table_name);
+    let map = retail_watermap();
+
+    // The object's fields. `FUN_00481710` takes the row stride and x count from +0x1C and the z count
+    // from +0x18.
+    assert_eq!((map.width(), map.height()), (t.w, t.h), "{label}: grid");
+    assert_eq!(map.cell_size().to_bits(), t.cell, "{label}: cell size (+0x28)");
+    assert_eq!(map.origin_x.to_bits(), t.origin_x, "{label}: origin x (+0x30)");
+    assert_eq!(map.origin_z.to_bits(), t.origin_z, "{label}: origin z (+0x38)");
+
+    // Both arrays, every byte.
+    let heights: Vec<u8> = map.heights().iter().flat_map(|h| h.to_le_bytes()).collect();
+    assert_eq!(sha256_hex(&heights), t.heights_sha256, "{label}: the {} height bytes at [+0x3C]", heights.len());
+    assert_eq!(sha256_hex(map.wet()), t.wet_sha256, "{label}: the {} wet bytes at [+0x40]", map.wet().len());
+    for &(index, height, wet) in &t.cells {
+        assert_eq!((map.heights()[index].to_bits(), map.wet()[index]), (height, wet), "{label}: cell {index}");
+    }
+
+    check_queries(&t, &map, label);
+}
+
+#[test]
+fn vz_wad_watermap_and_queries_equal_capture_wi() {
+    gate("query_WI.txt", "WI on vz.wad");
+}
+
+#[test]
+fn vz_wad_watermap_and_queries_equal_capture_ng() {
+    gate("query_NG.txt", "NG on vz.wad");
+}
