@@ -130,7 +130,7 @@ impl<'a> Cursor<'a> {
                 let blocks = self.word();
                 let num_vertices = self.word() as i32;
                 let rotated_vertices = (0..blocks).map(|_| [self.v4(), self.v4(), self.v4()]).collect();
-                Convex::Vertices(ConvexVerticesShape { radius, rotated_vertices, num_vertices, aabb_half_extents: self.v4(), aabb_center: self.v4() })
+                Convex::Vertices(ConvexVerticesShape { radius, rotated_vertices, num_vertices, aabb_half_extents: self.v4(), aabb_center: self.v4(), plane_equations: Vec::new() })
             }
             other => panic!("{} line {}: child kind {other:?}", self.file, self.line),
         }
