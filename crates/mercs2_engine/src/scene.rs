@@ -3776,6 +3776,7 @@ impl Scene {
         view: glam::Mat4,
         cam_pos: glam::Vec3,
         time: f32,
+        projection: Option<crate::projection::Projection>,
     ) {
         for node in &self.render_nodes {
             if node.id() != slot {
@@ -3795,6 +3796,7 @@ impl Scene {
                 surface_format: self.config.format,
                 items,
                 time,
+                projection,
             };
             node.record(&mut ctx);
         }
@@ -4232,7 +4234,7 @@ impl Scene {
             // After the built-in pass for this slot, run any node plugged into it, handed
             // the fully-populated PassCtx (camera + lights + surface format + the collected `items`
             // list). With no node registered for the slot this is a no-op.
-            self.dispatch_nodes(node, &mut encoder, &view_tex, &items, view_proj, view, cam_world, t);
+            self.dispatch_nodes(node, &mut encoder, &view_tex, &items, view_proj, view, cam_world, t, record);
         }
 
         if still.is_some() {
@@ -4686,7 +4688,8 @@ mod tests {
         validate_wgsl("haze.wgsl + sky.wgsl", SKY_WGSL);
         validate_wgsl("loading.wgsl", include_str!("loading.wgsl"));
         validate_wgsl("blob.wgsl", include_str!("blob.wgsl"));
-        validate_wgsl("water.wgsl", include_str!("water.wgsl"));
+        validate_wgsl("haze.wgsl + water_vs.wgsl + water.wgsl", crate::water::SURFACE_WGSL);
+        validate_wgsl("water_maps.wgsl", crate::water::MAPS_WGSL);
         validate_wgsl("decal.wgsl", include_str!("decal.wgsl")); // projected-decal DecalNode pass
     }
 
