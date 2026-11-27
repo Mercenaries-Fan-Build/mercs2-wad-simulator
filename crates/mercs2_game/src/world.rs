@@ -2687,7 +2687,9 @@ impl Mercs2Game {
                             for r in &looks {
                                 cam.message(r, self.bindings.joy_invert);
                             }
-                            let state = mercs2_engine::vehicle::camera::CarCameraVehicle { position: xf.translation, rotation: xf.rotation, velocity, steer };
+                            let wheels = w.get::<&mercs2_engine::vehicle::WheelSet>(e).ok().map(|s| s.0.len());
+                            let actor = mercs2_engine::vehicle::camera::PitchSource::of(v.class, wheels).unwrap_or_else(|err| panic!("[camera] vehicle 0x{:08X}: {err}", v.handle));
+                            let state = mercs2_engine::vehicle::camera::CarCameraVehicle { position: xf.translation, rotation: xf.rotation, velocity, steer, actor };
                             let car_view = cam.update(&state, dt);
                             // On foot again, the third-person camera starts from where this one looks.
                             (self.tp_yaw, self.tp_pitch) = (car_view.yaw, car_view.pitch);
