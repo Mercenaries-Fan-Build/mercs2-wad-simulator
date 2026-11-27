@@ -83,15 +83,18 @@ fn main() {
             .iter()
             .enumerate()
             .filter_map(|(mi, sh)| match sh {
-                Shape::Mesh(m) if !m.indices.is_empty() => Some((mi, m)),
+                Shape::Mesh(m) if !m.is_empty() => Some((mi, m)),
                 _ => None,
             })
             .collect();
 
         for (mi, m) in &mesh_shapes {
+            // The triangles' global pool indices, and the decoded vertices for the AABB.
+            let indices: Vec<[u16; 3]> = m.subparts.iter().flat_map(|s| s.triangles.iter().map(|t| t.indices)).collect();
+            let (vertices, _) = m.soup();
             // recover min/scale from decoded verts: min = componentwise min, scale = (max-min)/0xffff.
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for v in &m.vertices {
+            for v in &vertices {
                 for k in 0..3 {
                     lo[k] = lo[k].min(v[k]);
                     hi[k] = hi[k].max(v[k]);
@@ -102,7 +105,7 @@ fn main() {
                 (hi[1] - lo[1]) / 65535.0,
                 (hi[2] - lo[2]) / 65535.0,
             ];
-            let nverts = m.vertices.len();
+            let nverts = m.pool.len();
             let getb = |pool: usize, v: usize| -> [f32; 3] {
                 let o = pool + v * 6;
                 [
@@ -116,13 +119,13 @@ fn main() {
             };
             let score = |pool: usize| -> f64 {
                 let mut ok = 0usize;
-                for t in &m.indices {
+                for t in &indices {
                     let (a, b, cc) = (getb(pool, t[0] as usize), getb(pool, t[1] as usize), getb(pool, t[2] as usize));
                     if edge(a, b) < 40.0 && edge(b, cc) < 40.0 && edge(a, cc) < 40.0 {
                         ok += 1;
                     }
                 }
-                ok as f64 / m.indices.len() as f64
+                ok as f64 / indices.len() as f64
             };
             // scan whole body for high-scoring bases; collect local maxima (report a few, with region).
             let end = body.len().saturating_sub(nverts * 6);
@@ -152,7 +155,7 @@ fn main() {
             let region = |o: usize| if o >= pk_end { format!("WRAPPER+{}", o - pk_end) } else { format!("packfile+{o}") };
             println!(
                 "  shape[{mi}] {} tris {} verts  min[{:.1},{:.1},{:.1}] scale[{:.4},{:.4},{:.4}]  →  {} candidate pool bases (score>0.95):",
-                m.indices.len(), nverts, lo[0], lo[1], lo[2], scale[0], scale[1], scale[2], merged.len()
+                indices.len(), nverts, lo[0], lo[1], lo[2], scale[0], scale[1], scale[2], merged.len()
             );
             for (o, sc) in merged.iter().take(8) {
                 println!("      base @body+{o:<7} [{}]  score {:.3}  (pool spans {}..{})",
