@@ -2171,7 +2171,25 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
             return None;
         }
     };
+    // The corpus's scripts live in the blocks the base `vz.wad` puts them in: the loader reads a
+    // block's scripts together and decides a release by its block. Without a `vz.wad` it has no
+    // blocks, and a release to no reference is an error naming the script.
+    if let Some(vz) = mercs2_formats::game_paths::vz_wad(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))) {
+        let vz = vz.to_string_lossy().into_owned();
+        let set = crate::asset::AssetSource::open(&vz, &[])
+            .and_then(|a| Ok((a.script_blocks()?, a)))
+            .and_then(|(rows, a)| sh.set_script_blocks(script_blocks(rows, Rc::new(RefCell::new(a)))).map_err(|e| format!("{e:?}")));
+        if let Err(e) = set {
+            println!("[script] resident host: the script blocks of {vz}: {e}; world runs script-less");
+            return None;
+        }
+    }
     bind_resident(sh, host)
+}
+
+/// The loader's blocks over `assets`: its rows, and each block's DEPS read from it.
+fn script_blocks(rows: Vec<(u32, mercs2_script::ScriptBlock)>, assets: Rc<RefCell<crate::asset::AssetSource>>) -> mercs2_script::ScriptBlocks {
+    mercs2_script::ScriptBlocks::new(rows, Box::new(move |block| assets.borrow_mut().script_block_deps(block)))
 }
 
 /// The level's script host over the game's own scripts: every `import` takes the module's LuaQ chunk
@@ -2183,9 +2201,12 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
 /// that indexes or calls an engine name this build lacks raises, and a script error stops the game
 /// ([`lua_fatal`]).
 pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset::AssetSource) -> Result<ScriptHost, String> {
+    let rows = assets.script_blocks().map_err(|e| format!("level script host: {e}"))?;
     let assets = Rc::new(RefCell::new(assets));
     host.borrow_mut().attach_sound_assets(assets.clone());
+    let blocks = script_blocks(rows, assets.clone());
     let sh = ScriptHost::with_module_source(move |hash| assets.borrow_mut().script(hash)).map_err(|e| format!("level script host: {e}"))?;
+    sh.set_script_blocks(blocks).map_err(|e| format!("level script host: {e}"))?;
     let cov = sh.register_engine_reported(host).map_err(|e| format!("level script host: engine bindings: {e}"))?;
     let total: usize = cov.iter().map(|c| c.required.len()).sum();
     println!("[bind] engine binding surface installed: {total} cfuncs across {} namespaces", cov.len());
@@ -2411,6 +2432,14 @@ pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost
     let Some(level) = h.required_assets.iter().map(|r| r.2).max() else { return };
     if h.required_level != Some(level) {
         h.required_level = Some(level);
+        // The request (`0x873F20(key, 3)`): find or create, AddRef — the master's reference.
+        let scripts: Vec<String> = h.required_assets.iter().filter(|r| r.2 == level && r.1 == "script").map(|r| r.0.clone()).collect();
+        drop(h);
+        for name in scripts {
+            if let Err(e) = sh.add_script_ref(&name) {
+                lua_fatal(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
+            }
+        }
         return;
     }
     let pending = std::mem::take(&mut h.required_assets);
@@ -2553,7 +2582,9 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
     if let Err(e) = sh.exec(&src, "@boot_flow") {
         lua_fatal(format_args!("boot flow seam: {e}"));
     }
-    if let Err(e) = sh.queue_script("gamebootstrap") {
+    // The stepper's request holds `gamebootstrap`'s one reference (the new-game capture: `+0x12` = 1,
+    // and no script's DEPS names it).
+    if let Err(e) = sh.add_script_ref("gamebootstrap").and_then(|()| sh.queue_script("gamebootstrap")) {
         lua_fatal(format_args!("queue gamebootstrap: {e:?}"));
     }
     println!("[world] ===== boot flow started: gamebootstrap queued; servicing layers + state machine =====");
@@ -4313,6 +4344,9 @@ mod tests {
                    end
                    local fImport = dynamic_import
                    dynamic_import = function(sName, fCallback, tData)
+                     -- The importer is the caller's module (`_SYS._GETFENV(2)` of the call below):
+                     -- this note runs in its env.
+                     setfenv(1, getfenv(2))
                      note("dynamic_import " .. sName)
                      local fNoted = fCallback and function(...) note("loaded " .. sName); return fCallback(...) end
                      -- Not a tail call: `_SYS._GETFENV(2)` raises for a tail-called level, in retail too.
@@ -4454,6 +4488,7 @@ mod tests {
             let mut lines = table.lines();
             let header = lines.next().expect("the table has a header comment");
             assert!(header.contains("capacity 384 append 256 draw_list 284 update_list 14"), "{header}");
+            {
             let mut h = host.borrow_mut();
             let tree = h.widgets();
             let want_slots: Vec<(usize, String)> = lines
@@ -4526,7 +4561,85 @@ mod tests {
                 only_capture.iter().take(40).map(|s| s.as_str()).collect::<Vec<_>>().join("\n"),
             );
             assert_eq!(got, want, "the same rows, the same number of times");
+            }
+
+            // The releases the boot makes, against the same capture. `_SetupMasterLayouts`
+            // (mrxguimanager.lua:329-332) dynamic_removes the four layouts once the GUI is built: they
+            // live in `guilayouts_P000_Q3`, whose scripts then hold no reference, so they are destroyed
+            // (none of the capture's script resources is one of them), and the HUD modules only their
+            // DEPS held are released: state 3, flag `0x40`, no reference (`+0x12` = 0).
+            for layout in ["MrxGuiHudLayout2", "MrxGuiBinocularsLayout", "MrxGuiSatelliteLayout", "MrxGuiPdaLayout"] {
+                assert!(!sh.script_held(layout), "{layout} is destroyed");
+            }
+            for name in NEW_GAME_RELEASED_BY_THE_LAYOUTS {
+                assert_eq!(
+                    (sh.script_state(name), sh.script_released(name), sh.script_refs(name)),
+                    (3, true, 0),
+                    "{name}: state, released, references (the capture: 3, flag 0x40, 0)"
+                );
+            }
+
+            // A destroyed layout loads again from scratch: a fresh env, its body run again.
+            assert!(sh.eval::<bool>("return _MODULES.mrxguipdalayout == nil").unwrap(), "the destroyed layout's env left _MODULES");
+            sh.exec("MrxGuiBase.LoadGUIFile('MrxGuiPdaLayout', function(m) mPdaAgain = m end)", "@reload").unwrap();
+            for _ in 0..2 {
+                sh.pump_scripts().unwrap();
+            }
+            let reloaded: bool = sh
+                .eval("return mPdaAgain ~= nil and mPdaAgain == _MODULES.mrxguipdalayout and rawget(mPdaAgain, 'LocalWidgetList') ~= nil")
+                .unwrap();
+            assert!(reloaded, "the layout's body ran again in a new env");
+            // Its block parsed again: the HUD and PDA layouts' DEPS both name the text buffer.
+            assert_eq!(
+                (sh.script_state("MrxGuiTextBuffer"), sh.script_refs("MrxGuiTextBuffer")),
+                (5, 2),
+                "its released DEPS child is held again and ready, its Init run under the layout's step"
+            );
+
+            // A tutorial (`MrxTutorialManager.DestroyTutorial`, mrxtutorialmanager.lua:166-171) and the
+            // opening contract (`MrxTask.Cleanup`, mrxtask.lua:146-150): the only reference each holds is
+            // its importer's edge (the capture: `wiftutorialboat` and `vzacon001` at `+0x12` = 1 before
+            // the release, the tutorial at 3 after it), and their blocks stay held by their neighbours,
+            // so the release runs `Deinit`, leaves them at 3 and destroys nothing.
+            for (name, importer) in [("WifTutorialBoat", "mrxtutorialmanager"), ("VzaCon001", "mrxtask")] {
+                assert_eq!((sh.script_state(name), sh.script_refs(name)), (5, 1), "{name} before its release");
+                sh.exec(&format!("setfenv(function() dynamic_remove('{name}') end, _MODULES.{importer})()"), "@release").unwrap();
+                assert_eq!((sh.script_state(name), sh.script_released(name), sh.script_refs(name)), (3, true, 0), "{name} released");
+                assert!(sh.script_held(name), "{name} is not destroyed");
+            }
+            // The contract activated again (`MrxTask.Activate`, mrxtask.lua:288): the AddRef queues it,
+            // and only its `Init` runs, in the env that kept its globals — the body's `iGate = 1`
+            // (vzacon001.lua:26) does not run again.
+            sh.exec("_MODULES.vzacon001.iGate = 7; mContract = nil", "@t").unwrap();
+            sh.exec("setfenv(function() dynamic_import('VzaCon001', function(m) _G.mContract = m end) end, _MODULES.mrxtask)()", "@activate").unwrap();
+            for _ in 0..2 {
+                sh.pump_scripts().unwrap();
+            }
+            assert_eq!(sh.script_state("VzaCon001"), 5);
+            let kept: (bool, bool, String) = sh.eval("return mContract ~= nil, mContract == _MODULES.vzacon001, tostring(_MODULES.vzacon001.iGate)").unwrap();
+            assert_eq!(kept, (true, true, "7".to_string()), "the contract came back in its own env with its globals as the Deinit left them");
         }
+
+        /// The capture's script resources at state 3 with flag `0x40` and no reference that the four
+        /// HUD layouts' DEPS alone held (`20261103_new-game-first-mission-start.dmp`, vtable
+        /// `0x00BB4498`, `+0x44`, `+0x0C..+0x12`). The fifteenth, `wiftutorialboat`, is released by
+        /// `MrxTutorialManager.DestroyTutorial`.
+        const NEW_GAME_RELEASED_BY_THE_LAYOUTS: [&str; 14] = [
+            "mrxguitextbuffer",
+            "mrxguisniperscope",
+            "mrxguibinoculars",
+            "mrxguihuddamageindicator",
+            "mrxguihudradar",
+            "mrxguihudvehicledisguise",
+            "mrxguihudfactionbuffer",
+            "mrxguihudresourcecounter",
+            "mrxguihudmelee",
+            "mrxguihudobjectivetray",
+            "mrxguihudsupportmenu",
+            "mrxguihudhealthcounter",
+            "mrxguihudammocountersnew",
+            "mrxguihudreticle",
+        ];
 
         /// The models awake around the new-game start (the boot flow above, then
         /// [`crate::game_world::StreamingWorld::wanted_models`]), loaded as the asset thread loads them
