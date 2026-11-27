@@ -166,7 +166,7 @@ impl Mirror {
     pub fn leave(&self, scene: &mut Scene) {
         scene.set_lights(Vec::new());
         scene.set_spot_lights(Vec::new());
-        scene.clear_fog();
+        scene.clear_atmosphere();
         scene.set_terrain_hidden(self.scope, None);
     }
 
