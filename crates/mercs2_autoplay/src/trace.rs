@@ -81,10 +81,22 @@ local function wrap(path, t)
   end
   for _, k in ipairs(fns) do
     local f = t[k]
-    t[k] = function(...)
-      local i = getinfo(2, "Sl")
-      rec_engine(path, k, i and i.source or "", i and i.currentline or -1, ...)
-      return f(...)
+    if path == "_SYS" and k == "_GETFENV" then
+      -- `_GETFENV(level)` reads the stack `level` frames above its caller; this wrapper is one frame
+      -- more (retail's recorder hooks the C function and adds none), so the level it passes on is one
+      -- deeper. Not a tail call: a tail call counts as a level too (`lua_getstack`).
+      t[k] = function(level, ...)
+        local i = getinfo(2, "Sl")
+        rec_engine(path, k, i and i.source or "", i and i.currentline or -1, level, ...)
+        local env = f(level + 1, ...)
+        return env
+      end
+    else
+      t[k] = function(...)
+        local i = getinfo(2, "Sl")
+        rec_engine(path, k, i and i.source or "", i and i.currentline or -1, ...)
+        return f(...)
+      end
     end
   end
   for _, k in ipairs(subs) do wrap(path .. "." .. k, t[k]) end
