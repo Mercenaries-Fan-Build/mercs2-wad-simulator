@@ -57,6 +57,34 @@ const SHADOW_CASCADES: usize = 4;
 const CASCADE_STRIDE: u64 = 256;
 /// Max concurrent spot lights uploaded per frame (the `_sl` / `_pl_sl` per-pixel spot set).
 const MAX_SPOT: usize = 16;
+/// The shader's `Camera`: mvp, model, cam_pos, sun, overlay (vec4s of floats).
+const CAMERA_UNIFORM_FLOATS: usize = 16 + 16 + 4 + 4 + 4;
+const CAMERA_UNIFORM_BYTES: u64 = CAMERA_UNIFORM_FLOATS as u64 * 4;
+/// Where `overlay` starts in the camera uniform.
+const CAMERA_OVERLAY: usize = 40;
+/// `haze.wgsl`'s `FrameAtmosphere`: atmosphereData (7 rows) + globalLightData (27 rows), vec4 each.
+const FRAME_ATMOSPHERE_BYTES: u64 = (7 + 27) * 16;
+/// The geometry module: WGSL has no include, so the shared haze is prepended.
+const GEOMETRY_WGSL: &str = concat!(include_str!("haze.wgsl"), include_str!("shader.wgsl"));
+/// The sky module, the same way.
+const SKY_WGSL: &str = concat!(include_str!("haze.wgsl"), include_str!("sky.wgsl"));
+
+/// The sky dome of grid size `n` ([`crate::atmosphere_regions::sky_dome`]) as GPU buffers.
+fn build_sky_dome(device: &wgpu::Device, n: u32) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+    use wgpu::util::DeviceExt;
+    let (vertices, indices) = crate::atmosphere_regions::sky_dome(n);
+    let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("sky dome vertices"),
+        contents: bytemuck::cast_slice(&vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("sky dome indices"),
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    (vbuf, ibuf, indices.len() as u32)
+}
 
 /// Nested cascade half-extents (metres) as multiples of the caller's base `half_extent` in
 /// [`Scene::set_shadow`]. Cascade 0 = the tight box around the focus (crisp near shadows); each
@@ -655,23 +683,29 @@ pub struct Scene {
     view_record: Option<crate::projection::ViewRecord>,
     /// Terrain is not drawn: the base mesh's model, in its world ([`set_terrain_hidden`](Self::set_terrain_hidden)).
     terrain_hidden: Option<(WorldScope, u32)>,
-    /// Distance-fog params (color, density, start). `None` = fog + sky pass disabled, so the
-    /// `--ecs` / `--animate` visuals are unchanged. PLACEHOLDER for PgSky/PgSun/PgCloud.
-    fog: Option<([f32; 3], f32, f32)>,
     /// Directional-sun intensity + ambient fill, SCENE-controlled (see `set_sun`). Exterior defaults;
     /// the interior sets sun = 0 (no phantom outdoor sun indoors) + a higher ambient. Written into the
-    /// per-entity camera uniform (`fog_misc.w` / `cam_pos.w`).
+    /// per-entity camera uniform (`sun.w` / `cam_pos.w`).
     sun_intensity: f32,
     ambient: f32,
-    /// Whether the sky pass + HDR/bloom world path is active (enabled by `set_fog`/`set_atmosphere`).
-    /// `--ecs`/`--animate` leave this false and render directly to the swapchain (no regression).
+    /// Whether the scene has an atmosphere ([`Scene::set_atmosphere`]): the sky pass, the vertex haze and
+    /// the HDR/bloom world path. A tool's preview (`--ecs`/`--animate`, the Workshop's pages) has none
+    /// and draws unhazed, straight to the swapchain.
     sky_enabled: bool,
+    /// `Graphics.SetShadowBaseDistance`'s value, which sizes the shadow range of the light block
+    /// ([`Scene::set_shadow_base_distance`]).
+    shadow_base_distance: f32,
+    /// The frame's `FrameAtmosphere` (`haze.wgsl`): atmosphereData and globalLightData, group 3 binding 5.
+    frame_atmo_buf: wgpu::Buffer,
     /// Sky/atmosphere + HDR/bloom parameters (the game's `Graphics.Atmosphere.*` model). Defaults to
     /// the base-game "afternoon" preset (`mrxbootstrap.lua`).
     atmo: mercs2_formats::atmosphere::Atmosphere,
-    sky_pipeline: wgpu::RenderPipeline,
-    /// Sky pipeline targeting the HDR format (world path). `None` if the post chain is unavailable.
+    /// The sky pass (`sky.wgsl`, after the opaque draws, into the HDR target). `None` if the post chain
+    /// is unavailable.
     sky_pipeline_hdr: Option<wgpu::RenderPipeline>,
+    sky_bgl: wgpu::BindGroupLayout,
+    /// The dome of the ini's `SkyDetail` ([`Scene::set_sky_detail`]): vertices, strip indices, count.
+    sky_dome: (wgpu::Buffer, wgpu::Buffer, u32),
     /// Geometry pipeline targeting the HDR format (world path). `None` if the post chain is unavailable.
     world_pipeline: Option<wgpu::RenderPipeline>,
     world_pipeline_t: Option<wgpu::RenderPipeline>,
@@ -697,7 +731,6 @@ pub struct Scene {
     /// HDR + bloom post chain. `None` = fall back to direct swapchain present.
     post: Option<crate::post::Post>,
     sky_buf: wgpu::Buffer,
-    sky_bind: wgpu::BindGroup,
     loading_pipeline: wgpu::RenderPipeline,
     loading_buf: wgpu::Buffer,
     loading_bind: wgpu::BindGroup,
@@ -876,7 +909,7 @@ impl Scene {
             present_modes: capabilities.present_modes,
         };
 
-        // group 0: per-entity MVP uniform (+ fog params, read by the fragment stage).
+        // group 0: per-entity MVP uniform (+ the scene light scalars, read by the fragment stage).
         let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("camera bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1084,7 +1117,24 @@ impl Scene {
                     },
                     count: None,
                 },
+                // binding 5: the frame's atmosphereData + globalLightData (`haze.wgsl` `FrameAtmosphere`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(FRAME_ATMOSPHERE_BYTES),
+                    },
+                    count: None,
+                },
             ],
+        });
+        let frame_atmo_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame atmosphere"),
+            size: FRAME_ATMOSPHERE_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         // vec4 count (16) + MAX_LIGHTS * (vec4 pos_radius + vec4 color_intensity = 32 B) bytes.
         let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1108,6 +1158,7 @@ impl Scene {
                 },
                 wgpu::BindGroupEntry { binding: 3, resource: shadow_params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: spot_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: frame_atmo_buf.as_entire_binding() },
             ],
         });
 
@@ -1124,7 +1175,7 @@ impl Scene {
         });
         let tree_camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tree camera"),
-            size: 192,
+            size: CAMERA_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1134,7 +1185,10 @@ impl Scene {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: tree_camera.as_entire_binding() }],
         });
 
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shader.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(GEOMETRY_WGSL.into()),
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene pipeline layout"),
             bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl), Some(&bone_bgl), Some(&lights_bgl)],
@@ -1323,42 +1377,57 @@ impl Scene {
             cache: None,
         });
 
-        // Sky pass (PLACEHOLDER for the game's PgSky/PgSun/PgCloud shader stack): a fullscreen
-        // gradient dome, no vertex buffers, drawn first at the far plane with depth writes off.
-        let sky_shader = device.create_shader_module(wgpu::include_wgsl!("sky.wgsl"));
+        // Sky pass (`PgSkyVP` + `PgSkyFP`, `sky.wgsl`): the dome after the opaque draws, reading the
+        // depth and a copy of the colour target, writing the HDR target with no depth attachment.
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(SKY_WGSL.into()),
+        });
+        let uniform_entry = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
         let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
-        // mat4 inv_view_proj (64) + sun_dir (16) + horizon (16) + zenith (16) + scatter (16) +
-        // moon (16) + cloud (16) = 160 B. (moon/cloud added for the PgMoon + PgCloud analytic layers.)
+        // mat4 view_proj (64) + cam (16) + scale (16) + project (16).
         let sky_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky uniform"),
-            size: 160,
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let sky_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky bind"),
-            layout: &sky_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: sky_buf.as_entire_binding() }],
         });
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky pipeline layout"),
             bind_group_layouts: &[Some(&sky_bgl)],
             immediate_size: 0,
         });
-        // Sky pipeline builder, parameterised by color-target format (swapchain for the fallback
-        // path, HDR for the tone-mapped world path).
         let build_sky_pipeline = |format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("sky pipeline"),
@@ -1366,7 +1435,11 @@ impl Scene {
                 vertex: wgpu::VertexState {
                     module: &sky_shader,
                     entry_point: Some("vs_main"),
-                    buffers: &[],
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }],
+                    })],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -1380,23 +1453,20 @@ impl Scene {
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: Some(wgpu::IndexFormat::Uint32),
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
+                depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let sky_pipeline = build_sky_pipeline(config.format);
+        // `[Render] SkyDetail` defaults to 2 in the ini reader (`FUN_00753280`); the game passes the
+        // ini's own value through `set_sky_detail`.
+        let sky_dome = build_sky_dome(&device, crate::atmosphere_regions::SKY_DOME_SIZES[2]);
 
         // HDR + bloom post chain (see `post.rs`). Fallible: on `None` the world path falls back to a
         // direct forward present, so nothing regresses. When present, build HDR-format geometry + sky
@@ -1557,13 +1627,16 @@ impl Scene {
             view_hfov: None,
             view_record: None,
             terrain_hidden: None,
-            fog: None,
             sun_intensity: 0.9, // exterior default (matches the previous hardcoded key light)
             ambient: 0.35,
             sky_enabled: false,
+            // `GraphicsState`'s initial value; the game passes the live one each frame.
+            shadow_base_distance: 0.0,
+            frame_atmo_buf,
             atmo: mercs2_formats::atmosphere::Atmosphere::default(),
-            sky_pipeline,
             sky_pipeline_hdr,
+            sky_bgl,
+            sky_dome,
             world_pipeline,
             world_pipeline_t,
             geom_shader: shader,
@@ -1580,7 +1653,6 @@ impl Scene {
             tree_camera_bind,
             post,
             sky_buf,
-            sky_bind,
             loading_pipeline,
             loading_buf,
             loading_bind,
@@ -1911,17 +1983,32 @@ impl Scene {
         self.terrain_hidden = base.map(|b| (scope, b));
     }
 
-    /// Enable distance fog + the sky pass (PLACEHOLDER for PgSky/PgSun/PgCloud).
-    /// `density` drives `1 - exp(-density * (view_depth - start))`; the sky horizon matches `color`.
-    pub fn set_fog(&mut self, color: [f32; 3], density: f32, start: f32) {
-        self.fog = Some((color, density, start));
-        self.sky_enabled = true;
+    /// Undo [`set_atmosphere`](Self::set_atmosphere): no sky and no haze, the preview a tool draws.
+    pub fn clear_atmosphere(&mut self) {
+        self.atmo = mercs2_formats::atmosphere::Atmosphere::default();
+        self.sky_enabled = false;
     }
 
-    /// Undo [`set_fog`](Self::set_fog): no fog, no sky.
-    pub fn clear_fog(&mut self) {
-        self.fog = None;
-        self.sky_enabled = false;
+    /// `[Render] SkyDetail` (0..=2): the sky dome's grid size ([`crate::atmosphere_regions::SKY_DOME_SIZES`]).
+    /// A level outside 0..=2 is an error, as the ini reader clamps it there.
+    pub fn set_sky_detail(&mut self, level: u8) -> Result<(), String> {
+        let n = *crate::atmosphere_regions::SKY_DOME_SIZES
+            .get(usize::from(level))
+            .ok_or_else(|| format!("SkyDetail {level} is not 0, 1 or 2"))?;
+        self.sky_dome = build_sky_dome(&self.device, n);
+        Ok(())
+    }
+
+    /// The frame's `FrameAtmosphere` (`haze.wgsl`): atmosphereData and globalLightData, written each
+    /// frame before the passes record, for a node outside the scene's pipelines (the water) to bind.
+    pub fn frame_atmosphere_buffer(&self) -> &wgpu::Buffer {
+        &self.frame_atmo_buf
+    }
+
+    /// `Graphics.SetShadowBaseDistance`'s value: the light block's shadow range is its cascade lengths
+    /// from the near plane ([`crate::atmosphere_regions::ShadowRange::from_base`]).
+    pub fn set_shadow_base_distance(&mut self, base: f32) {
+        self.shadow_base_distance = base;
     }
 
     /// Directional-sun intensity + ambient fill. `intensity = 0` disables the sun entirely (interiors:
@@ -1932,9 +2019,9 @@ impl Scene {
         self.ambient = ambient;
     }
 
-    /// Set the sky/atmosphere + HDR-bloom parameters (the game's `Graphics.Atmosphere.*` model —
-    /// see `mercs2_formats::atmosphere`). Enables the sky + HDR/bloom world path. Fog (the geometry
-    /// haze) stays governed by `set_fog`; call both for the full look.
+    /// Set the live atmosphere (the game's `Graphics.Atmosphere.*` model — see
+    /// `mercs2_formats::atmosphere`): each frame's constant blocks are built from it, and it enables the
+    /// sky, the vertex haze and the HDR/bloom world path.
     pub fn set_atmosphere(&mut self, atmo: mercs2_formats::atmosphere::Atmosphere) {
         self.atmo = atmo;
         self.sky_enabled = true;
@@ -2511,7 +2598,7 @@ impl Scene {
         pack.placed += 1;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scrub camera"),
-            size: 192,
+            size: CAMERA_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2629,24 +2716,20 @@ impl Scene {
         self.stats.set(FrameStats { draws: s.draws + 1, triangles: s.triangles + u64::from(triangles) * u64::from(instances) });
     }
 
-    /// A drawn thing's camera uniform (192 B, the shader's `Camera`): mvp(16) + model(16) + cam_pos(4)
-    /// + fog_color_density(4) + fog_misc(4) + overlay(4). Fog stays disabled unless set_fog was called.
-    fn camera_uniform(&self, mvp: glam::Mat4, model: glam::Mat4, cam_world: glam::Vec3) -> [f32; 48] {
-        let mut uni = [0f32; 48];
+    /// A drawn thing's camera uniform ([`CAMERA_UNIFORM_BYTES`], the shader's `Camera`): mvp(16) +
+    /// model(16) + cam_pos(4) + sun(4) + overlay(4).
+    fn camera_uniform(&self, mvp: glam::Mat4, model: glam::Mat4, cam_world: glam::Vec3) -> [f32; CAMERA_UNIFORM_FLOATS] {
+        let mut uni = [0f32; CAMERA_UNIFORM_FLOATS];
         uni[..16].copy_from_slice(&mvp.to_cols_array());
         uni[16..32].copy_from_slice(&model.to_cols_array());
         uni[32..35].copy_from_slice(&[cam_world.x, cam_world.y, cam_world.z]);
         uni[35] = self.ambient; // cam_pos.w = ambient fill (scene-controlled)
-        if let Some((color, density, fog_start)) = self.fog {
-            uni[36..40].copy_from_slice(&[color[0], color[1], color[2], density]);
-            uni[40] = 1.0; // fog enable
-            uni[41] = fog_start;
-        }
-        uni[43] = self.sun_intensity; // fog_misc.w = sun intensity (0 indoors)
-        uni[44] = self.model_alpha; // overlay.x = model opacity (1 = opaque)
+        uni[36] = if self.sky_enabled { 1.0 } else { 0.0 }; // sun.x = the scene has an atmosphere
+        uni[39] = self.sun_intensity; // sun.w = sun intensity (0 indoors)
+        uni[CAMERA_OVERLAY] = self.model_alpha; // overlay.x = model opacity (1 = opaque)
         // overlay.yzw = the instance-alpha records' alphas (shared, finer, coarser), 1 for a draw that
         // has none (`crate::render_state::record_alphas`).
-        uni[45..48].copy_from_slice(&[1.0, 1.0, 1.0]);
+        uni[CAMERA_OVERLAY + 1..CAMERA_OVERLAY + 4].copy_from_slice(&[1.0, 1.0, 1.0]);
         uni
     }
 
@@ -2755,9 +2838,8 @@ impl Scene {
         }
         let mvp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("entity mvp"),
-            // mat4 mvp (64) + mat4 model (64) + vec4 cam_pos (16) + vec4 fog_color_density (16)
-            // + vec4 fog_misc (16) + vec4 overlay (16) = 192 bytes (matches the shader `Camera` struct).
-            size: 192,
+            // The shader `Camera` struct.
+            size: CAMERA_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -3192,9 +3274,9 @@ impl Scene {
         out
     }
 
-    /// [`render_graph::PassId::Color`] node — the main color draw (`PgScene::RenderColor`). Combined
-    /// forward pass: a fullscreen sky draw (engine approximation of the canonical sky-as-pass) then the
-    /// opaque geometry. Prefers the HDR world path (scene → `Rgba16Float` → tone-map + bloom →
+    /// [`render_graph::PassId::Color`] node — the main color draw (`PgScene::RenderColor`): the
+    /// geometry, then on the HDR world path the sky pass over it ([`Self::record_sky`]). Prefers the HDR
+    /// world path (scene → `Rgba16Float` → tone-map + bloom →
     /// swapchain); falls back to a direct forward present when the post chain is absent (default
     /// `--ecs`/`--animate`, or if HDR setup failed — nothing regresses). `draw_geometry` binds the
     /// group-3 lights itself.
@@ -3230,9 +3312,6 @@ impl Scene {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(self.sky_pipeline_hdr.as_ref().unwrap());
-                pass.set_bind_group(0, &self.sky_bind, &[]);
-                pass.draw(0..3, 0..1);
                 let pl = if self.model_alpha < 0.999 {
                     self.world_pipeline_t.as_ref().unwrap()
                 } else {
@@ -3240,6 +3319,10 @@ impl Scene {
                 };
                 self.draw_geometry(&mut pass, items, scope, pl, crate::post::HDR_FORMAT);
             }
+            // The sky pass after the scene (`FUN_0047F7C0`'s packet `C()`: the target copied, then the
+            // dome cross-fades it by depth).
+            post.copy_scene(encoder);
+            self.record_sky(encoder, post);
             post.run(encoder, view_tex); // bright-pass → blur → composite + tone-map → swapchain
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3262,14 +3345,42 @@ impl Scene {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if self.sky_enabled {
-                pass.set_pipeline(&self.sky_pipeline);
-                pass.set_bind_group(0, &self.sky_bind, &[]);
-                pass.draw(0..3, 0..1);
-            }
             let pl = if self.model_alpha < 0.999 { &self.pipeline_t } else { &self.pipeline };
             self.draw_geometry(&mut pass, items, scope, pl, self.config.format);
         }
+    }
+
+    /// The sky pass (`PgSkyVP`/`PgSkyFP`): the dome into the HDR target, reading the scene's depth and
+    /// the copy of its colour, with no depth attachment.
+    fn record_sky(&self, encoder: &mut wgpu::CommandEncoder, post: &crate::post::Post) {
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky bind"),
+            layout: &self.sky_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.sky_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.frame_atmo_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.depth_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(post.scene_copy_view()) },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: post.hdr_view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(self.sky_pipeline_hdr.as_ref().expect("the HDR world path has the sky pipeline"));
+        pass.set_bind_group(0, &bind, &[]);
+        pass.set_vertex_buffer(0, self.sky_dome.0.slice(..));
+        pass.set_index_buffer(self.sky_dome.1.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.sky_dome.2, 0, 0..1);
     }
 
     /// [`render_graph::PassId::TransparentFx`] node — transparent FX (billboard particles + light
@@ -3510,7 +3621,7 @@ impl Scene {
             // Entity transform placed in fitted world space, + handedness flip.
             let mut uni = self.camera_uniform(view_proj * model, model, cam_world);
             if let Some(l) = self.entity_lod.get(&(scope, *e)) {
-                uni[45..48].copy_from_slice(&l.alphas.array());
+                uni[CAMERA_OVERLAY + 1..CAMERA_OVERLAY + 4].copy_from_slice(&l.alphas.array());
             }
             let eg = self.entities.get_mut(&(scope, *e)).expect("ensure_entity made it");
             // Out of view only the shadow pass reads this entity, and it reads the model matrix alone.
@@ -3540,39 +3651,37 @@ impl Scene {
                 (None, Some((_, _, far))) => far,
                 (None, None) => 100.0,
             };
-            uniform[44..48].copy_from_slice(&crate::projection::billboard_far_plane(&view.inverse().to_cols_array(), far, 0.0));
+            uniform[CAMERA_OVERLAY..CAMERA_OVERLAY + 4].copy_from_slice(&crate::projection::billboard_far_plane(&view.inverse().to_cols_array(), far, 0.0));
             self.queue.write_buffer(&self.tree_camera, 0, bytemuck::cast_slice(&uniform));
         }
 
-        // Sky uniform (128 B): inverse view-proj (per-pixel ray reconstruction) + sun direction +
-        // horizon/zenith colors + Rayleigh/Mie scattering, from the atmosphere model. Fog color, if
-        // set, drives the horizon so distant geometry dissolves into the sky.
+        // The frame's atmosphereData and globalLightData (`FUN_00465630`) from the live atmosphere, the
+        // shadow range from this frame's near plane (view `+0x260`) and the shadow base distance.
+        // Rows 11–26 (`worldShadowProj`) are the shadow view's matrices: zero, as no shader reads them.
+        let derived = crate::atmosphere_regions::derive(&self.atmo);
+        // This frame's near and far planes and the projection's `_33` / `_43` (D3D row-vector depth:
+        // `d = _33 + _43 / z`): the game camera's record, or the perspective built above.
+        let (near, far, m33, m43) = match (&record, cam) {
+            (Some(p), _) => (p.near, p.far, p.rows[10], p.rows[14]),
+            (None, Some((_, near, far))) => (near, far, far / (far - near), -near * far / (far - near)),
+            (None, None) => (0.1, 100.0, 100.0 / 99.9, -0.1 * 100.0 / 99.9),
+        };
+        {
+            let range = crate::atmosphere_regions::ShadowRange::from_base(near, self.shadow_base_distance);
+            let mut block = [[0f32; 4]; 7 + 27];
+            block[..7].copy_from_slice(&crate::atmosphere_regions::atmosphere_data(&self.atmo, &derived));
+            block[7..18].copy_from_slice(&crate::atmosphere_regions::light_block(&self.atmo, &derived, &range));
+            self.queue.write_buffer(&self.frame_atmo_buf, 0, bytemuck::cast_slice(&block));
+        }
+
+        // The sky pass's constants (`FUN_0047F7C0`): the scene's view-projection, the eye, the dome
+        // scale (20000, 10000, 20000, 1) (`[0xB9C5D0]`, `[0xBEA9B0]`) and projectParams.
         if self.sky_enabled {
-            let inv = view_proj.inverse();
-            let sun = crate::atmosphere_regions::derive(&self.atmo).sun;
-            let sc = self.atmo.scatter;
-            let horizon = self.fog.map(|(c, _, _)| c).unwrap_or([0.70, 0.66, 0.58]);
-            let zenith = [0.16, 0.33, 0.60];
-            let li = self.atmo.light_intensity.max(0.05);
-            // Night factor from the sun's elevation (the atmosphere `sun_dir` clamps the sun just above
-            // the horizon; a low sun = dusk/night). Drives the PgMoon layer + the sky/cloud night tint.
-            let night = (1.0 - sun[1] * 3.0).clamp(0.0, 1.0);
-            // Moon: opposite the sun in azimuth, held above the horizon; brightens at night (PgMoon).
-            let moon = glam::Vec3::new(-sun[0], sun[1] * 0.4 + 0.3, -sun[2])
-                .normalize_or_zero()
-                .to_array();
-            let moon_b = night * 0.6;
-            // Cloud coverage rises with the atmosphere particulate force (ash/overcast, `fAtmosphereForce`);
-            // `t` scrolls the layer; density fixed. (Exact PgCloud coverage source is confirm-live.)
-            let coverage = (0.32 + self.atmo.atmosphere_force * 0.30).clamp(0.0, 0.9);
-            let mut su = [0f32; 40];
-            su[..16].copy_from_slice(&inv.to_cols_array());
-            su[16..20].copy_from_slice(&[sun[0], sun[1], sun[2], 6.0]); // w = sun-disc intensity (HDR)
-            su[20..24].copy_from_slice(&[horizon[0], horizon[1], horizon[2], li]);
-            su[24..28].copy_from_slice(&[zenith[0], zenith[1], zenith[2], sc.henyey_greenstein]);
-            su[28..32].copy_from_slice(&[sc.beta_ray, sc.beta_mie, sc.inscattering, sc.extinction]);
-            su[32..36].copy_from_slice(&[moon[0], moon[1], moon[2], moon_b]);
-            su[36..40].copy_from_slice(&[coverage, t, 1.0, night]);
+            let mut su = [0f32; 28];
+            su[..16].copy_from_slice(&view_proj.to_cols_array());
+            su[16..20].copy_from_slice(&[cam_world.x, cam_world.y, cam_world.z, 1.0]);
+            su[20..24].copy_from_slice(&[f32::from_bits(0x469C_4000), f32::from_bits(0x461C_4000), f32::from_bits(0x469C_4000), 1.0]);
+            su[24..28].copy_from_slice(&crate::atmosphere_regions::sky_project_params(m33, m43, far));
             self.queue.write_buffer(&self.sky_buf, 0, bytemuck::cast_slice(&su));
         }
 
@@ -4246,21 +4355,24 @@ mod tests {
 
     #[test]
     fn shaders_parse_and_validate() {
-        validate_wgsl("shader.wgsl", include_str!("shader.wgsl"));
+        validate_wgsl("haze.wgsl + shader.wgsl", GEOMETRY_WGSL);
         validate_wgsl("shadow.wgsl", include_str!("shadow.wgsl"));
-        validate_wgsl("sky.wgsl", include_str!("sky.wgsl")); // now carries PgMoon + PgCloud layers
+        validate_wgsl("haze.wgsl + sky.wgsl", SKY_WGSL);
         validate_wgsl("loading.wgsl", include_str!("loading.wgsl"));
         validate_wgsl("blob.wgsl", include_str!("blob.wgsl"));
         validate_wgsl("water.wgsl", include_str!("water.wgsl"));
         validate_wgsl("decal.wgsl", include_str!("decal.wgsl")); // projected-decal DecalNode pass
     }
 
-    /// The camera uniform we upload (44 f32 = 176 B) matches the shader `Camera` struct size, the point
-    /// light packing (16 B count + MAX_LIGHTS * 32 B) matches the buffer we allocate, and the spot
-    /// record is the 64 B (4 × vec4) the shader `SpotLight` expects.
+    /// The camera uniform we upload matches the shader `Camera` struct size, the point light packing
+    /// (16 B count + MAX_LIGHTS * 32 B) matches the buffer we allocate, and the spot record is the 64 B
+    /// (4 × vec4) the shader `SpotLight` expects.
     #[test]
     fn uniform_sizes_match() {
-        assert_eq!(44 * 4, 176); // mvp(64)+model(64)+cam_pos(16)+fog_color_density(16)+fog_misc(16)
+        // mvp(64) + model(64) + cam_pos(16) + sun(16) + overlay(16), overlay the last vec4.
+        assert_eq!(CAMERA_UNIFORM_BYTES, 176);
+        assert_eq!(CAMERA_OVERLAY + 4, CAMERA_UNIFORM_FLOATS);
+        assert_eq!(FRAME_ATMOSPHERE_BYTES, 544);
         assert_eq!(std::mem::size_of::<GpuLight>(), 32);
         assert_eq!(16 + MAX_LIGHTS * 32, 16 + 32 * 32);
         assert_eq!(std::mem::size_of::<SpotLightGpu>(), 64);
