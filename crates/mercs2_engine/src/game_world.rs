@@ -2929,7 +2929,7 @@ impl StreamingWorld {
                 // ([`wake_vehicle`](Self::wake_vehicle)). A spawned one moves from its spawn.
                 if !runtime {
                     let _ = world.insert_one(e, crate::vehicle::components::Dormant);
-                    self.insert_collision(key, model, p, q);
+                    self.collision_on(key)?;
                 }
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
@@ -2939,7 +2939,7 @@ impl StreamingWorld {
             (crate::spawn::Archetype::Character, false) => {}
             (crate::spawn::Archetype::Prop, _) => self.physics_on(key)?,
         }
-        self.insert_collision(key, model, p, q);
+        self.collision_on(key)?;
         self.ensure_model_anim(model)?;
         // A placed entity of a character template: the rig-match stand-in below. Every other entity
         // plays what its own records name ([`PropRuntime`]), or nothing.
@@ -3014,6 +3014,38 @@ impl StreamingWorld {
         }
         let posed = rt.pose(ma).map_err(|e| format!("entity 0x{key:08X}: {e}"))?;
         Ok(Some((rt, posed)))
+    }
+
+    /// Whether [`Self::spawn_visual`] gives the placed entity `o` its model's static collision
+    /// ([`Self::insert_collision`]): every entity with a model except a runtime spawn of a character or
+    /// a vehicle template. Ground cover has none, and a terrain tile's ground is the heightfield
+    /// ([`Self::terrain_field`]).
+    fn takes_static_collision(o: &crate::worldutil::PlacedObject) -> bool {
+        o.scrub.is_none() && o.terrain_mesh.is_none() && o.model.is_some() && (!o.runtime || o.archetype == crate::spawn::Archetype::Prop)
+    }
+
+    /// [`Self::insert_collision`] for the placed entity `key` at its catalogued transform, when
+    /// [`Self::takes_static_collision`] holds for it.
+    fn collision_on(&mut self, key: u32) -> Result<(), String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        if let (true, Some(model)) = (Self::takes_static_collision(&o), o.model) {
+            self.insert_collision(key, model, Vec3::from(o.pos), Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]));
+        }
+        Ok(())
+    }
+
+    /// What a presented step's [`Self::spawn_visual`] would have put in the static collision by now, for
+    /// a headless run ([`Self::step_headless`]): [`Self::collision_on`] for every entity whose visual is
+    /// wanted ([`Self::wants_visual`]) and whose assets the archive carries, as [`CollisionOp::Insert`]s
+    /// drained with [`Self::take_collision_ops`]. Each call inserts every such unit again, under the key
+    /// a consumer replaces the unit's triangles by.
+    pub fn collision_headless(&mut self) -> Result<(), String> {
+        let keys: Vec<u32> = self.catalog.iter().map(|o| o.key).filter(|&k| self.wants_visual(k) && self.assets_present(k)).collect();
+        for k in keys {
+            self.collision_on(k)?;
+        }
+        Ok(())
     }
 
     /// `key`'s static collision: `model`'s AUTHORED PHY2 only, placed at `p` and `q`, computed once
