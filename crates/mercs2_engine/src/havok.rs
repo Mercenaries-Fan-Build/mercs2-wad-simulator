@@ -1998,7 +1998,7 @@ mod retail {
     /// The level's water.
     fn level_water() -> crate::water_sim::WaterWorld {
         let mut water = crate::water_sim::WaterWorld::new();
-        water.set_watermap(crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap().load_watermap().expect("the level's watermap"));
+        water.set_watermap(crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap().load_watermap().unwrap_or_else(|e| panic!("{e}")).expect("the level's watermap"));
         water
     }
 
