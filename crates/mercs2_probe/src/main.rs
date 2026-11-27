@@ -49,6 +49,7 @@
 //! registry), others from a WAD path argument, a `--wad` flag, or `game_paths`' local config.
 
 mod anim_table;
+mod audio_census;
 mod block_neuter;
 mod bone_census;
 mod c3_veg_forge;
@@ -146,6 +147,7 @@ fn usage() -> ! {
          \x20 save-dump <profile> [needle]  overlays <profile>\n\
          \x20 stockpile-restore <profile> --expect restored|dropped   (run --wad's wifpmcinterior on the save's HQ stockpile mark: BUG-015)\n\
          \x20 anim-table <name|0xH> [--handle 0xH] [--list <column>]   (an animationtable's rows verbatim)\n\
+         \x20 audio-census <boot-trace.ndjson> <out.tsv> [--bank <name>:<soundbank|wavebank>]... [--at x,y,z] [--listener x,y,z]   (start every cue of the banks a boot asked for, render to memory, tally what is heard)\n\
          \x20 clip-names <review.tsv>       (name AnimationLookup clips from their rows; a review file, merges nothing)\n\
          \x20 lua-globals [--exe <unpacked exe>] <out.tsv>  (capitalised globals the level's scripts read that nothing defines)\n\
          \x20 facefx <name|0xH> | --all     (a FaceFX actor / anim set by name; --all reads every one and prints the census)\n\
@@ -1745,6 +1747,7 @@ fn main() {
             run(save_dump(&prof, needle.as_deref()));
         }
         "stockpile-restore" => std::process::exit(stockpile_restore::main(&wadpath, &args)),
+        "audio-census" => run(audio_census::run(&wadpath, &args)),
         "anim-table" => {
             let name = first_positional(&args).unwrap_or_else(|| {
                 eprintln!("anim-table: usage: mercs2_probe anim-table <name|0xH> [--handle 0xH] [--list <column>]");
