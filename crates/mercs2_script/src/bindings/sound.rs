@@ -270,8 +270,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // category volume/pitch reads → neutral (unity gain / unity pitch).
     b.real("GetCategoryVolume", lua.create_function(|_, _: MultiValue| Ok(1.0f32))?)?;
     b.real("GetCategoryPitch", lua.create_function(|_, _: MultiValue| Ok(1.0f32))?)?;
-    // stream file handle → nil (no async stream file opened).
-    b.real("OpenStreamFile", lua.create_function(|_, _: MultiValue| Ok(Option::<i64>::None))?)?;
+    // `Sound.OpenStreamFile(path, alias)` (`FUN_005E4020`) takes two strings and returns nothing;
+    // `Sound.CloseStreamFile(name)` (`FUN_005E40D0`) takes one.
+    let h = host.clone();
+    b.real("OpenStreamFile", lua.create_function(move |_, (path, alias): (String, String)| {
+        h.borrow_mut().sound_open_stream_file(&path, &alias);
+        Ok(())
+    })?)?;
+    let h = host.clone();
+    b.real("CloseStreamFile", lua.create_function(move |_, (name, _alias): (String, Option<String>)| {
+        h.borrow_mut().sound_close_stream_file(&name);
+        Ok(())
+    })?)?;
 
     // --- Category pitch → `AudioEngine::set_category_pitch`. ---
     let h = host.clone();
@@ -337,7 +347,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetLowPassFilterSettings", "SetLowPassFilter", "SetSurvivalMode", "SetVehicleEngineBoost",
         "SetCinematicMode", "ForceActionTransition", "ClearFadeCategories", "AddFadeCategory",
         "ClearPitchCategories", "AddPitchCategory", "PitchCategoryActivate", "PitchCategoryDeactivate",
-        "SetSystemPause", "SetPauseFilter", "RegisterReadyCallback", "CloseStreamFile",
+        "SetSystemPause", "SetPauseFilter", "RegisterReadyCallback",
         "OverrideUserMusic", "RestoreUserMusic", "_SummonEd",
     ] {
         let h = host.clone();
