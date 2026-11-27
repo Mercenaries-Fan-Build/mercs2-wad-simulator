@@ -704,7 +704,8 @@ fn rebuilt_hq_collision_parses_and_never_misses_an_edited_triangle() {
                     hi[a] = hi[a].max(verts[v as usize][a]);
                 }
             }
-            let got = mercs2_formats::mopp::query_aabb(code, info, lo, hi);
+            let got = mercs2_formats::mopp::query_aabb(code, info, lo, hi)
+                .unwrap_or_else(|e| panic!("shape {patch}: {e}"));
             assert!(
                 got.contains(&(k as u32)),
                 "shape {patch}: the MOPP misses triangle {k}"
