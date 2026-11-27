@@ -60,7 +60,7 @@ items left for a live/x32dbg read:
   that rect (and the priority `+0x38`) for a placed region and replace the point-anchor +
   `POPULATION_REGION_CACHE_IN/OUT` tunables with the authored rect. `[faithful-blocker: no]`
 - **Region cache radii are tunables.** `POPULATION_REGION_CACHE_IN=250` / `_OUT=400` (metres) are
-  streaming tunables analogous to `StreamingConfig::tier_stream_out`, pending the live rect above.
+  streaming tunables, pending the live rect above.
   `[faithful-blocker: no]`
 - **PopulationDensity field semantics.** 7 fields decoded (`0x263c1369`/`0xc63c9abc` f32-encoded
   small ints = density levels; `0x77e838e4`/`0xafb45fd9` = name/template refs; `0x87519019` f32-int;
