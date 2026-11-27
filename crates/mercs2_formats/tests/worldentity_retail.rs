@@ -253,3 +253,119 @@ fn hero_templates_carry_their_animation_identity() {
         );
     }
 }
+
+/// Every template's seats read by field name. The `Speed Boat` (`0x80006A22`, the opening boat's
+/// template) has the four its `mercs2_probe we-template "Speed Boat"` rows show, and one of them, the
+/// seat whose template carries `ControllerBoat`, is its driver's.
+#[test]
+fn template_seats_read_by_name() {
+    use mercs2_formats::seat_link::{template_seats, Seat, SeatFlags};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_seats(&we).unwrap_or_else(|e| panic!("{e}"));
+    let passenger = SeatFlags { driver: false, gunner: false, cargo: false, player_usable: false };
+    let boarding = Some(SeatFlags { cargo: true, player_usable: true, ..passenger });
+    assert_eq!(
+        all[&0x8000_6A22],
+        [
+            Seat { template: 0x8000_6F81, hard_point: 0x2EF1_BB00, name: 0x6E95_01D2, flags: boarding, controller: None },
+            Seat { template: 0x8000_A01E, hard_point: 0xD721_FC8C, name: 0xF7BE_15DE, flags: Some(passenger), controller: None },
+            Seat { template: 0x8000_6F80, hard_point: 0xCEF7_340E, name: 0x3734_298B, flags: boarding, controller: None },
+            Seat {
+                template: 0x8000_A01D,
+                hard_point: 0xD6EB_E292,
+                name: 0xF8B8_325F,
+                flags: Some(SeatFlags { driver: true, player_usable: true, ..passenger }),
+                controller: Some("ControllerBoat"),
+            },
+        ]
+    );
+    // How a driver's seat and a control seat relate, over every seat of every template.
+    let (mut seats, mut drivers, mut controls, mut both, mut unflagged) = (0, 0, 0, 0, 0);
+    for s in all.values().flatten() {
+        let driver = s.flags.is_some_and(|f| f.driver);
+        seats += 1;
+        drivers += usize::from(driver);
+        controls += usize::from(s.controller.is_some());
+        both += usize::from(driver && s.controller.is_some());
+        unflagged += usize::from(s.flags.is_none());
+    }
+    assert_eq!((all.len(), seats, drivers, controls, both, unflagged), (959, 3670, 892, 1493, 874, 1));
+}
+
+/// Every template's `_BoatPhysics` reads by field name: 110 templates, and the `Speed Boat`'s
+/// (`0x80006A22`) fields are the words of its `mercs2_probe we-template --class _BoatPhysics` row.
+#[test]
+fn template_boat_physics_reads_by_name() {
+    use mercs2_formats::boat_physics::{template_boat_physics, BoatPhysics};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_boat_physics(&we).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(all.len(), 110);
+    assert_eq!(
+        all[&0x8000_6A22],
+        BoatPhysics {
+            mass: 8000.0,
+            max_speed: 120.0,
+            max_speed_reverse: 40.0,
+            steering: 1.4,
+            water_drag_side: 2.0,
+            water_drag_fwd: 0.2,
+            water_drag_up: 2.0,
+            ang_damp_yaw: 2.5,
+            out_of_water_gravity_factor_up: 2.0,
+            out_of_water_gravity_factor_down: 2.0,
+            engine_torque_multi_at_collision: 1.0,
+            hull_friction: 0.3,
+            ang_damp_roll: 8.0,
+            ang_damp_pitch: 20.0,
+            brake_drag: 3.0,
+            no_speed_steering: 0.2,
+            low_speed_steering: 2.0,
+            low_speed_limit: 60.0,
+            high_speed_steer_loss: 0.27,
+            steer_inertia: 0.87,
+            steer_no_input_inertia: 0.75,
+            air_ctrl_steering: 4.0,
+            engine_torque: 1000.0,
+            engine_reverse_torque: 500.0,
+            engine_inertia: 0.975,
+            engine_torque_ratio: [1.0, 0.7, 0.6, 0.5],
+            engine_torque_pos: [0.25, 0.5],
+            roll_from_turning: 0.3,
+            roll_inertia: 0.8,
+            pitch_from_acceleration: 0.1,
+            pitch_up_speed: 0.5,
+            pitch_down_inertia: 0.98,
+            spring_lo_speed_start_offset: 0.6,
+            spring_lo_speed_end_offset: -0.1,
+            spring_hi_speed_start_offset: 1.0,
+            spring_hi_speed_end_offset: -0.1,
+            spring_lo_speed_strength: 7.0,
+            spring_hi_speed_strength: 6.0,
+            spring_lo_speed_dampening: 1.0,
+            spring_hi_speed_dampening: 0.5,
+            hand_brake_inertia: 0.98,
+            hand_brake_steer_boost: 1.5,
+            hand_brake_anti_side_drag: 0.0,
+            hand_brake_momentum_keep: 0.2,
+            shallow_depth: 5.0,
+            shallow_lin_damp: 0.5,
+            shallow_ang_damp: 0.0,
+            spring_water_smoothing: 0.5,
+            collision_stabilization: 0.5,
+            center_of_mass_offset: [0.0; 3],
+            vis_rudder_bone: 0,
+            vis_rudder_max_angle: 0.0,
+            vis_rudder_inertia: 0.0,
+            wake_offset: [0.0, 0.0, 1.0],
+            wake_rate: 0.09,
+            wake_speed: 6.0,
+            wake_life_time: 4.0,
+            wake_size: 0.35,
+            num_samples_per_spring_x: 1,
+            num_samples_per_spring_z: 1,
+            flip_on_land_enable: true,
+        }
+    );
+}
