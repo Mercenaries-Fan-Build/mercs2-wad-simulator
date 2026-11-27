@@ -113,7 +113,7 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
 | --- | --- |
 | (crate root) | `World`/`Entity` + `glam`/`hecs` re-exports, `Time` (fixed-step clock), `Schedule` (ordered systems), and the core components `Transform` / `ModelRef` / `AnimState` / `SkinPalette`. |
 | `registry` | Keystone A — `ComponentRegistry` / `ComponentDescriptor` / `FieldLayout` / `FieldKind`: component classes keyed by type-hash, with `cdbsizes.ini` pool budgets (`load_budgets`) and the reflected field schema. |
-| `event` | Keystone B — `EventBus` / `Event` / `EventArg` / `SubId`: name-hash pub/sub, ≤7 typed args (`MAX_EVENT_ARGS`), immediate `emit` plus a bounded deferred queue (`DEFAULT_QUEUE_CAP` = 2048) drained by `dispatch_all`. |
+| `event` | Keystone B — `EventBus` / `Event` / `EventArg` / `SubId`: name-hash pub/sub, ≤7 typed args (`MAX_EVENT_ARGS`), immediate `emit` plus a deferred queue drained by `dispatch_all`. |
 | `frame` | Keystone C — `LayerStack` / `LayerTransition` / `LAYER_COUNT` / `LAYER_GAME`: the 5-slot application-layer stack, index-only (the per-layer `Update` bodies live in the host). |
 | `streaming` | The world-streaming decision core: `StreamingManager` → `StreamDiff` (block residency), `RegionCache`. |
 | `hibernation` | Retail's hibernation grid ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md)): `HibernationGrid` / `Registration` / `HibernationEvent`, `HibernationScale`, `quantize`, `evaluate`, `wake_decisions` (the event consumer's order), `node_input` (the render-node re-cell input). |
@@ -136,9 +136,8 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
   small props deep) — not a detail level of a shared surface.
 * **Streaming throttles only the additive direction.** `block_budget` caps loads per update; unloads
   are never throttled.
-* **Event-bus overflow is dropped, never blocked.** A full deferred queue increments
-  `dropped_count()`; `EmitBuilder::arg` past the 7-arg cap drops the arg and sets `overflowed()`
-  (use `Event::try_push` when you want a hard `Err`).
+* **The deferred event queue has no bound** (none is known in the exe). `EmitBuilder::arg` past the
+  7-arg cap drops the arg and sets `overflowed()` (use `Event::try_push` when you want a hard `Err`).
 * `DEFERRED.md` lists the non-blocking gaps deliberately left open (region-catalog wiring, the full
   population spawner, the 8-vs-64 kept-ring discrepancy). Each
   is tagged with whether it is a faithfulness blocker.
