@@ -3492,6 +3492,33 @@ mod tests {
     /// Build a 2-group synthetic UCFX model donor block for the e2e test. Layout
     /// per group: PRMG marker, INFO(56), STRM{info,decl,data}, IBUF{info,data},
     /// PRMT(16). Plus a top INFO(72) and an MTRL holding the repoint target.
+    /// A donor the model reader rejects fails the injection with the reader's message, naming the
+    /// donor, instead of skipping the SEGM unbind. Group 1's INFO here counts five list-A records over
+    /// a PRMT of one, which `model_cubeize::read_model_meshes` refuses; group 0 is the host.
+    #[test]
+    fn a_donor_the_reader_rejects_fails_the_injection() {
+        let mut block = build_synthetic_donor();
+        let ulen = read_u32_le(&block, 16) as usize;
+        let (data_off, _n, rows) = parse_rows(&block[20..20 + ulen]);
+        let prmg: Vec<usize> = (0..rows.len()).filter(|&i| &rows[i].tag == b"PRMG").collect();
+        let info = &rows[prmg[1] + 1];
+        assert_eq!(&info.tag, b"INFO");
+        let at = 20 + data_off + info.u0 as usize;
+        block[at..at + 4].copy_from_slice(&5u32.to_le_bytes());
+        let mesh = ExternalMesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.5, 1.0, 0.1], [-0.5, 0.8, -0.1]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2]],
+            ..Default::default()
+        };
+        let Err(e) = inject_multi_into_donor_block(&block, &mesh, &[0], &[], 0xC15489A1) else {
+            panic!("a donor the reader rejects must not inject");
+        };
+        assert!(e.contains("donor 0x786ADB07: the model reader rejects it"), "{e}");
+        assert!(e.contains("INFO counts records 0..5 and the PRMT holds 1"), "{e}");
+    }
+
     fn build_synthetic_donor() -> Vec<u8> {
         // descriptor rows we will emit (tag, is_container, body)
         struct R {
