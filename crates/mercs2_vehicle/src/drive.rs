@@ -223,13 +223,10 @@ impl<'a> DriveSim<'a> {
         let v = self.body.linvel.dot(fwd_ground);
         self.rt.fwd_speed = v;
 
-        // Reverse regime: brake-as-reverse when nearly stopped and only the brake is held.
-        let mut throttle = self.ctrl.accel;
-        self.rt.reverse = false;
-        if throttle.abs() < 1e-3 && self.ctrl.brake > 1e-3 && v <= 0.2 {
-            self.rt.reverse = true;
-            throttle = -self.ctrl.brake;
-        }
+        self.regime(dt);
+        // `+0x2C` is the throttle in the regime's direction (the handler swaps the player's throttle
+        // and reverse into it by the regime) and `+0x30` the brake.
+        let throttle = self.ctrl.accel;
         let vmax = if self.rt.reverse {
             self.tuning.max_speed_reverse
         } else {
@@ -282,8 +279,8 @@ impl<'a> DriveSim<'a> {
             }
         }
 
-        // Braking: oppose forward velocity, clamped by brake torque, when not using brake-as-reverse.
-        if self.ctrl.brake > 1e-3 && !self.rt.reverse {
+        // Braking: oppose forward velocity, clamped by brake torque.
+        if self.ctrl.brake > 1e-3 {
             let eff_mass = self.body.mass / self.rt.grounded.max(1) as f32;
             for w in self.wheels.iter() {
                 if !w.contact {
@@ -300,6 +297,43 @@ impl<'a> DriveSim<'a> {
         }
 
         self.rt.moving_fwd = v > 0.0;
+    }
+
+    /// The forward / reverse regime. `FUN_0044A6A0` asks for the other regime while the car is slower
+    /// than 2 m/s forward (`[0xB92874]`), brakes past 0.9 (`[0xBB3E44]`) and accelerates under 0.1
+    /// (`[0xB92B58]`); `FUN_0044A620` moves the hold `+0x274` by dt toward the asked regime's end
+    /// (from 0 when it was at the other's), clamped to −0.1 … 0.1 (`[0xB984B8]`, `[0xB92B58]`), and
+    /// answers reverse at 0.1, forward at −0.1, and the regime unchanged between. That the answer is the
+    /// regime the handler swaps by (`+0x98`) is read from the two functions' use of `+0x98`, not from
+    /// its writer.
+    fn regime(&mut self, dt: f32) {
+        let switch = 2.0 > self.rt.fwd_speed && self.ctrl.brake > f32::from_bits(0x3F66_6666) && f32::from_bits(0x3DCC_CCCD) > self.ctrl.accel;
+        let (lo, hi) = (f32::from_bits(0xBDCC_CCCD), f32::from_bits(0x3DCC_CCCD));
+        let hold = if self.rt.reverse != switch {
+            let x = self.rt.regime_hold + dt;
+            if 0.0 > x {
+                0.0
+            } else if x > hi {
+                hi
+            } else {
+                x
+            }
+        } else {
+            let x = self.rt.regime_hold - dt;
+            if lo > x {
+                lo
+            } else if x > 0.0 {
+                0.0
+            } else {
+                x
+            }
+        };
+        self.rt.regime_hold = hold;
+        if hold >= hi {
+            self.rt.reverse = true;
+        } else if !(lo < hold) {
+            self.rt.reverse = false;
+        }
     }
 
     /// Tank track differential (`TankPhysics` steering): left vs right tracks push opposite ways
@@ -369,6 +403,8 @@ impl VehicleActor for CarActor {
         sim.raycast_wheels();
         sim.ground_state();
         sim.suspension(dt);
+        // `turn` is the drive object's `+0x28`, positive right: a positive angle turns the steered
+        // wheels' side axis (+X, the model's left) toward +Z, so they roll toward −X.
         let steer_angle = sim.ctrl.turn.clamp(-1.0, 1.0) * sim.tuning.max_steer;
         sim.lateral_friction(steer_angle, dt);
         sim.forward_drive(dt);
