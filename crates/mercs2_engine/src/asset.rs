@@ -92,22 +92,17 @@ impl AssetSource {
     /// callers that genuinely want just one archive (tools, fixtures). **The game boot should use
     /// [`discover`](Self::discover)**, which mounts the full retail seven-slot stack.
     ///
-    /// An overlay that fails to open is logged and skipped (a missing patch must not brick the game).
-    /// Fails only if the level WAD itself won't open.
+    /// Fails, naming the archive, if the level WAD or any overlay named here does not open.
     pub fn open(base: &str, overlays: &[String]) -> Result<AssetSource, String> {
-        let mut wads = vec![wad::open(base)?];
+        let mut wads = vec![wad::open(base).map_err(|e| format!("level WAD {base}: {e}"))?];
         let mut labels = vec![base.to_string()];
         let mut slots = vec![MountSlot::Level];
         for o in overlays {
-            match wad::open(o) {
-                Ok(w) => {
-                    println!("[asset] overlay: {o}");
-                    wads.push(w);
-                    labels.push(o.clone());
-                    slots.push(MountSlot::LevelPatch);
-                }
-                Err(e) => println!("[asset] overlay {o}: {e} (skipped)"),
-            }
+            let w = wad::open(o).map_err(|e| format!("overlay {o}: {e}"))?;
+            println!("[asset] overlay: {o}");
+            wads.push(w);
+            labels.push(o.clone());
+            slots.push(MountSlot::LevelPatch);
         }
         Ok(AssetSource {
             wads,
@@ -130,11 +125,12 @@ impl AssetSource {
     /// ```
     ///
     /// Every sibling is resolved next to `base`, which is how retail builds them too — one directory,
-    /// `%s\<name>.wad`. Missing archives are skipped, not fatal: retail soft-fails each open, and a
-    /// stack of one still boots. `extra_overlays` mount in the `Extra` slot (4), which is where retail's
-    /// config-gated archive goes — above the level patch, below the language WAD.
+    /// `%s\<name>.wad`. An absent sibling is not mounted, and a stack of one still boots; a sibling
+    /// that is present but does not open fails the mount, naming its path. `extra_overlays` mount in
+    /// the `Extra` slot (4), which is where retail's config-gated archive goes — above the level
+    /// patch, below the language WAD; each one named must open.
     ///
-    /// Only the level WAD is required. Note the resulting rank order means **`english.wad` beats
+    /// Note the resulting rank order means **`english.wad` beats
     /// `vz.wad`** — the reason the localized main-menu art is visible at all — and that
     /// `loading-patch.wad` is *below* both, despite its name.
     pub fn discover(base: &str, extra_overlays: &[String]) -> Result<AssetSource, String> {
@@ -164,20 +160,14 @@ impl AssetSource {
         push(&mut plan, MountSlot::LanguagePatch, "english-patch.wad");
 
         for (slot, path) in plan {
-            let required = slot == MountSlot::Level;
-            match wad::open(&path) {
-                Ok(w) => {
-                    if slot == MountSlot::Level {
-                        level = wads.len();
-                    }
-                    println!("[asset] mount {}: {slot:?} <- {path}", wads.len());
-                    wads.push(w);
-                    labels.push(path);
-                    slots.push(slot);
-                }
-                Err(e) if required => return Err(e),
-                Err(e) => println!("[asset] {slot:?} {path}: {e} (skipped)"),
+            let w = wad::open(&path).map_err(|e| format!("{slot:?} WAD {path}: {e}"))?;
+            if slot == MountSlot::Level {
+                level = wads.len();
             }
+            println!("[asset] mount {}: {slot:?} <- {path}", wads.len());
+            wads.push(w);
+            labels.push(path);
+            slots.push(slot);
         }
         println!(
             "[asset] stack: {} archive(s), resolution is last-wins (top = {:?})",
@@ -243,23 +233,26 @@ impl AssetSource {
     }
 
     /// Resolve a chunk through the residency registry: `(type_hash, name_hash)` → bytes, streaming the
-    /// owning block in on demand and registering *every* chunk it carries. Returns `None` when the hash
-    /// is in no open archive.
+    /// owning block in on demand and registering *every* chunk it carries. Returns `Ok(None)` when the
+    /// hash is in no open archive, and an error when the block that holds it does not decompress.
     ///
     /// This is the seam the retail engine actually has. Resolving one asset makes its whole block
     /// resident, so its block-mates are registered too and later lookups for them are free — which is
     /// how a model in block 3350 binds textures that live in blocks 2976/2977.
-    pub fn resolve(&mut self, type_hash: u32, name_hash: u32) -> Option<Vec<u8>> {
+    pub fn resolve(&mut self, type_hash: u32, name_hash: u32) -> Result<Option<Vec<u8>>, String> {
         let AssetSource { wads, registry, .. } = self;
-        let c = registry.resolve(wads, type_hash, name_hash)?;
-        registry.slice(c).map(<[u8]>::to_vec)
+        let Some(c) = registry.resolve(wads, type_hash, name_hash)? else { return Ok(None) };
+        registry
+            .slice(c)
+            .map(|b| Some(b.to_vec()))
+            .ok_or_else(|| format!("0x{type_hash:08X}/0x{name_hash:08X}: registered, but block {} is not resident", c.block))
     }
 
     /// An ECS container (`worldentity`, a layer) in the named form its readers take. A compact one,
     /// as a console bake or the DLC stores it, inflates through the layouts of the game's `vz.wad`
     /// beside the level, whichever level is open.
     pub fn ecs_container(&mut self, type_hash: u32, name_hash: u32) -> Result<Option<Vec<u8>>, String> {
-        let Some(c) = self.resolve(type_hash, name_hash) else { return Ok(None) };
+        let Some(c) = self.resolve(type_hash, name_hash)? else { return Ok(None) };
         if !is_compact(&c) {
             return Ok(Some(c));
         }
@@ -276,7 +269,7 @@ impl AssetSource {
     pub fn script_bytecode(&mut self, name: &str) -> Result<Vec<u8>, String> {
         let hash = mercs2_formats::hash::pandemic_hash_m2(&name.to_ascii_lowercase());
         let container = self
-            .resolve(mercs2_formats::types::TYPE_HASH_SCRIPT, hash)
+            .resolve(mercs2_formats::types::TYPE_HASH_SCRIPT, hash)?
             .ok_or_else(|| format!("no script {name} (0x{hash:08X}) in the mounted WADs"))?;
         let layout = mercs2_formats::scripts_block::parse_container(&container).map_err(|e| format!("script {name}: {e}"))?;
         Ok(container[layout.luaq_off..layout.csum_off].to_vec())
@@ -289,13 +282,13 @@ impl AssetSource {
 
     /// Model container by hash.
     pub fn extract_container(&mut self, hash: u32) -> Result<Vec<u8>, String> {
-        self.resolve(wad::MODEL_TYPE_HASH, hash)
+        self.resolve(wad::MODEL_TYPE_HASH, hash)?
             .ok_or_else(|| format!("0x{hash:08X}: no model chunk in any open wad"))
     }
 
     /// A typed CHDR-class container (terrainmesh / watermap / wavebank / sounddb) by hash.
     pub fn extract_container_typed(&mut self, hash: u32, chunk_type: u32) -> Result<Vec<u8>, String> {
-        self.resolve(chunk_type, hash)
+        self.resolve(chunk_type, hash)?
             .ok_or_else(|| format!("0x{hash:08X}: no 0x{chunk_type:08X} chunk in any open wad"))
     }
 
@@ -305,11 +298,15 @@ impl AssetSource {
     /// These have no addressable name: the ASET row's `asset_hash` names the resident group that holds
     /// the chunk, and the chunk's own `name_hash` is an unrelated authored hash, so
     /// [`extract_container_typed`](Self::extract_container_typed) can never find one. Returns the
-    /// chunk's `name_hash` alongside its bytes for logging/diagnostics.
-    pub fn extract_singleton(&mut self, chunk_type: u32) -> Option<(u32, Vec<u8>)> {
+    /// chunk's `name_hash` alongside its bytes for logging/diagnostics; `Ok(None)` when no open
+    /// archive carries the class.
+    pub fn extract_singleton(&mut self, chunk_type: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
         let AssetSource { wads, registry, .. } = self;
-        let (name_hash, c) = registry.resolve_singleton(wads, chunk_type)?;
-        registry.slice(c).map(|b| (name_hash, b.to_vec()))
+        let Some((name_hash, c)) = registry.resolve_singleton(wads, chunk_type)? else { return Ok(None) };
+        registry
+            .slice(c)
+            .map(|b| Some((name_hash, b.to_vec())))
+            .ok_or_else(|| format!("singleton 0x{chunk_type:08X}: registered, but block {} is not resident", c.block))
     }
 
     /// Resident-mip texture (fast path — model loads) by hash — last wins.
@@ -358,29 +355,24 @@ impl AssetSource {
     /// it every time. [`extract_singleton`](Self::extract_singleton) walks the type-0 ASET rows the way
     /// the engine walks the resident entry table. See `docs/watermap_format.md`. Relocated from
     /// `mercs2_game::world::load_watermap`.
-    pub fn load_watermap(&mut self) -> Option<crate::water_sim::Watermap> {
+    ///
+    /// `Ok(None)` when no mounted WAD carries a watermap; an error when one is carried and does not
+    /// read (its block does not decompress, it has no `watr` chunk, or the chunk does not parse).
+    pub fn load_watermap(&mut self) -> Result<Option<crate::water_sim::Watermap>, String> {
         let ty = mercs2_formats::types::TYPE_HASH_WATERMAP;
-        let Some((name_hash, container)) = self.extract_singleton(ty) else {
+        let Some((name_hash, container)) = self.extract_singleton(ty)? else {
             println!("[world] no watermap chunk (type 0x{ty:08X}) in any mounted WAD");
-            return None;
+            return Ok(None);
         };
-        let Some(watr) = mercs2_formats::ucfx::extract_chunk_body(&container, b"watr") else {
-            println!("[world] watermap 0x{name_hash:08X}: container carries no `watr` chunk");
-            return None;
-        };
-        match crate::water_sim::Watermap::from_watr_bytes(&watr) {
-            Ok(wm) => {
-                println!(
-                    "[world] watermap 0x{name_hash:08X}: {}x{} @ {} m ({} B watr), origin ({:.0}, {:.0})",
-                    wm.width(), wm.height(), wm.cell_size(), watr.len(), wm.origin_x, wm.origin_z
-                );
-                Some(wm)
-            }
-            Err(e) => {
-                println!("[world] watermap 0x{name_hash:08X}: watr parse failed: {e:?}");
-                None
-            }
-        }
+        let watr = mercs2_formats::ucfx::extract_chunk_body(&container, b"watr")
+            .ok_or_else(|| format!("watermap 0x{name_hash:08X}: container carries no `watr` chunk"))?;
+        let wm = crate::water_sim::Watermap::from_watr_bytes(&watr)
+            .map_err(|e| format!("watermap 0x{name_hash:08X}: watr parse failed: {e:?}"))?;
+        println!(
+            "[world] watermap 0x{name_hash:08X}: {}x{} @ {} m ({} B watr), origin ({:.0}, {:.0})",
+            wm.width(), wm.height(), wm.cell_size(), watr.len(), wm.origin_x, wm.origin_z
+        );
+        Ok(Some(wm))
     }
 }
 
