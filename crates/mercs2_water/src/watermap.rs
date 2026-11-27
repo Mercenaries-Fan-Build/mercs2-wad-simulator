@@ -107,6 +107,8 @@ pub enum WatermapError {
     TooShortForLayers,
     /// A format version below [`WATR_VERSION`]: the loader's old path, which no shipped chunk takes.
     OldVersion(u32),
+    /// The map was built in code and holds no Layers 2-3 or header heights.
+    NoTail,
 }
 
 /// A loaded static watermap: the Layer-0 height field + Layer-1 wet mask over a regular XZ grid, plus
@@ -162,6 +164,37 @@ pub struct WatrTail {
     pub coarse_scale: f32,
     /// The coarse heights (object `+0x4C`), row-major u16.
     pub coarse: Vec<u16>,
+}
+
+/// `0xBEADE4`: the numerator of the HeightMap scale `S` (the texel range is `±S·(hi − lo)/2 = ±32`).
+const C_HEIGHT_SCALE: f32 = 64.0;
+/// `0xBEB4A8`: the numerator of the HeightMap bias `B` (the texel of the middle height is 0).
+const C_HEIGHT_BIAS: f32 = -32.0;
+
+/// `FUN_004834D0`'s size: the highest power of two not above `n` (`((n | n>>1 | ... | n>>16) + 1) >> 1`).
+fn pow2_floor(n: u32) -> u32 {
+    let mut m = n;
+    for s in [16, 8, 4, 2, 1] {
+        m |= m >> s;
+    }
+    m.wrapping_add(1) >> 1
+}
+
+/// The two static textures of the water surface, as `FUN_004834D0` writes them: texel `(i, j)` is the
+/// watermap cell `(i, j)` (the 257th row and column are dropped), at a tight pitch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticMaps {
+    /// Texture width and height (256 for the 257 × 257 retail map).
+    pub width: usize,
+    pub height: usize,
+    /// `S` and `B` of `HeightMap = (height + B) · S`.
+    pub scale: f32,
+    pub bias: f32,
+    /// HeightMap, R32F, row-major.
+    pub height_map: Vec<f32>,
+    /// ClipMap, A4R4G4B4 as a `u16`, row-major: R = Layer 2's high nibble, G = Layer 3's high nibble,
+    /// B = Layer 1's low nibble, A = 0.
+    pub clip_map: Vec<u16>,
 }
 
 /// The `watr` format version `FUN_004811C0` reads with the full header; below it the loader derives the
@@ -242,6 +275,29 @@ impl Watermap {
     /// The `watr` fields past Layer 1; `None` for a map built in code.
     pub fn tail(&self) -> Option<&WatrTail> {
         self.tail.as_ref()
+    }
+
+    /// The static HeightMap and ClipMap `FUN_004834D0` builds from this map; `amplitude_sum` is `[0xD6AF10]`
+    /// ([`WaveTable::offset`](crate::waterline::WaveTable::offset)). Refuses a map built in code: the clip
+    /// map needs Layers 2 and 3 and the height scale needs the header's lowest and highest heights.
+    pub fn static_maps(&self, amplitude_sum: f32) -> Result<StaticMaps, WatermapError> {
+        let tail = self.tail.as_ref().ok_or(WatermapError::NoTail)?;
+        let (w, h) = (self.width, self.height);
+        let (tw, th) = (pow2_floor(w as u32) as usize, pow2_floor(h as u32) as usize);
+        let lo = tail.lowest - amplitude_sum;
+        let hi = tail.highest + amplitude_sum;
+        let scale = C_HEIGHT_SCALE / (hi - lo);
+        let bias = C_HEIGHT_BIAS / scale - lo;
+        let mut height_map = Vec::with_capacity(tw * th);
+        let mut clip_map = Vec::with_capacity(tw * th);
+        for j in 0..th {
+            for i in 0..tw {
+                height_map.push((self.heights[j.min(h - 1) * w + i.min(w - 1)] + bias) * scale);
+                let k = j * w + i;
+                clip_map.push((u16::from(tail.layer2[k] & 0xF0) << 4) | u16::from(tail.layer3[k] & 0xF0) | u16::from(self.wet[k] & 0x0F));
+            }
+        }
+        Ok(StaticMaps { width: tw, height: th, scale, bias, height_map, clip_map })
     }
 
     /// Layer 2 (object `+0x44`); `None` for a map built in code.
@@ -505,6 +561,47 @@ mod tests {
         assert_eq!(Watermap::from_watr_bytes(&buf[..buf.len() - 1]), Err(WatermapError::TooShortForLayers));
         buf[0..4].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(Watermap::from_watr_bytes(&buf), Err(WatermapError::OldVersion(4)));
+    }
+
+    /// The size is the highest power of two not above the grid (`FUN_004834D0`'s bit smear), and a map built in
+    /// code has no Layers 2-3 to build the clip map from.
+    #[test]
+    fn static_maps_size_and_refusal() {
+        for (n, want) in [(1u32, 1u32), (2, 2), (3, 2), (4, 4), (5, 4), (255, 128), (256, 256), (257, 256)] {
+            assert_eq!(pow2_floor(n), want, "pow2_floor({n})");
+        }
+        assert_eq!(Watermap::uniform(5, 32.0, -36.0, true).static_maps(1.0), Err(WatermapError::NoTail));
+    }
+
+    /// Texel `(i, j)` is cell `(i, j)` (the last row and column of the 5 x 5 grid are dropped), the height
+    /// range `[lowest - A, highest + A]` maps onto `[-32, 32]`, and the clip word is R = Layer 2 high nibble,
+    /// G = Layer 3 high nibble, B = Layer 1 low nibble.
+    #[test]
+    fn static_maps_texels_follow_the_formulas() {
+        let (w, h) = (5usize, 5usize);
+        let mut buf = watr_header(w, h, 32.0);
+        for k in 0..w * h {
+            buf.extend_from_slice(&(k as f32 * 3.0 - 20.0).to_le_bytes());
+        }
+        buf.extend(std::iter::repeat_n(0xFFu8, w * h)); // Layer 1
+        buf.extend((0..w * h).map(|k| 0xA7 ^ k as u8)); // Layer 2
+        buf.extend((0..w * h).map(|k| 0x5C ^ k as u8)); // Layer 3
+        buf.extend(std::iter::repeat_n(0u8, (w / 2 + 1) * (h / 2 + 1) * 2));
+        let wm = Watermap::from_watr_bytes(&buf).expect("parse");
+        let a = 1.5f32;
+        let m = wm.static_maps(a).expect("maps");
+        assert_eq!((m.width, m.height), (4, 4));
+        let (lo, hi) = (HEIGHT_MIN_M - a, 325.256073f32 + a);
+        assert!((m.scale * (hi - lo) - 64.0).abs() < 1e-4);
+        assert!((((lo + hi) * 0.5 + m.bias) * m.scale).abs() < 1e-3, "the middle height is texel 0");
+        for j in 0..4 {
+            for i in 0..4 {
+                let k = j * w + i;
+                assert_eq!(m.height_map[j * 4 + i], (wm.heights()[k] + m.bias) * m.scale, "height ({i}, {j})");
+                let want = (u16::from((0xA7 ^ k as u8) & 0xF0) << 4) | u16::from((0x5C ^ k as u8) & 0xF0) | 0x0F;
+                assert_eq!(m.clip_map[j * 4 + i], want, "clip ({i}, {j})");
+            }
+        }
     }
 
     /// A round-trip through the `watr` byte parser recovers dimensions, height and mask, and centres
