@@ -746,14 +746,14 @@ fn hero_character_name(hero_idx: u8) -> &'static str {
     }
 }
 
-/// Fog + sun for the two boot environments, as `((color, density, start), Some((intensity, ambient)))`.
-/// Interior: no outdoor sun + a dark neutral fog (metres, not km). Exterior: key light + thin haze.
-/// Shared by `config` (opening value) and `setup` (branch-correct value) so the two cannot drift.
-fn atmosphere_for(interior: bool) -> (([f32; 3], f32, f32), Option<(f32, f32)>) {
+/// Sun intensity and ambient fill for the two boot environments, `Some((intensity, ambient))`.
+/// Interior: no outdoor sun. Shared by `config` (opening value) and `setup` (branch-correct value) so
+/// the two cannot drift.
+fn atmosphere_for(interior: bool) -> Option<(f32, f32)> {
     if interior {
-        (([0.16, 0.17, 0.18], 0.0075, 2.0), Some((0.0, 0.30)))
+        Some((0.0, 0.30))
     } else {
-        (([0.55, 0.62, 0.70], 0.00016, 60.0), Some((0.9, 0.35)))
+        Some((0.9, 0.35))
     }
 }
 
@@ -1588,9 +1588,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
     fn config(&self) -> mercs2_engine::app::GameConfig {
         // NOTE: the engine reads this ONCE, before the menu runs (`app::run`), so on a menu boot the
         // interior/exterior branch is not decided yet — `apply_boot` only learns it when a save is
-        // picked. `setup` re-applies the branch-correct pair via `Scene::set_fog`/`set_sun`; what is
-        // chosen here is just the opening value.
-        let (fog, sun) = atmosphere_for(self.spawn_interior);
+        // picked. `setup` re-applies the branch-correct value via `Scene::set_sun`; what is chosen here
+        // is just the opening value.
+        let sun = atmosphere_for(self.spawn_interior);
         let bindings = mercs2_engine::input::find_mercs2_ini()
             .map(|p| mercs2_engine::input::Bindings::load(&p, mercs2_engine::input::Bindings::XBOX_360_SECTION))
             .unwrap_or_default();
@@ -1598,9 +1598,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
             title: "Mercenaries 2 — world (Tab: free / third-person)".into(),
             size: (1280.0, 720.0),
             grab_cursor: true,
-            fog,
             sun,
-            atmosphere: None, // TPS boot is fog-only (no explicit atmosphere), preserved
+            // The live look is set every frame once the world plays (`update`).
+            atmosphere: None,
             vz_wad: self.wadpath.clone(),
             load_stages: LOAD_STAGES,
             bindings,
@@ -1735,11 +1735,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
         let scene = &mut *ctx.scene;
         let scope = ctx.scope;
-        // Re-apply the atmosphere now that the boot branch IS known (see `config`): a new game starts
-        // outdoors at the opening contract and must not inherit the interior's sunless dark fog.
-        let (fog, sun) = atmosphere_for(self.spawn_interior);
-        scene.set_fog(fog.0, fog.1, fog.2);
-        if let Some((intensity, ambient)) = sun {
+        // Re-apply the sun now that the boot branch IS known (see `config`): a new game starts outdoors
+        // at the opening contract and must not inherit the interior's sunless setting.
+        if let Some((intensity, ambient)) = atmosphere_for(self.spawn_interior) {
             scene.set_sun(intensity, ambient);
         }
         // ---- Ambient population: load the authored spawner definitions ----
@@ -3256,9 +3254,10 @@ impl Mercs2Game {
         // its LightIntensity. The ambient fill stays the boot branch's (`atmosphere_for`): the data's
         // AmbientColor is a colour, the scene's fill a scalar, and no reduction between them is known.
         let atmo = self.script_host.borrow().atmosphere_regions().borrow().live().clone();
-        if let (_, Some((_, ambient))) = atmosphere_for(self.spawn_interior) {
+        if let Some((_, ambient)) = atmosphere_for(self.spawn_interior) {
             ctx.scene.set_sun(atmo.light_intensity, ambient);
         }
+        ctx.scene.set_shadow_base_distance(self.script_host.borrow().shadow_base_distance());
         let shadow_sun = mercs2_engine::atmosphere_regions::derive(&atmo).shadow_sun;
         ctx.scene.set_atmosphere(atmo);
 
