@@ -22,6 +22,7 @@ use mercs2_formats::bone_controllers::{
     mask_classes, AnimationResponseRecord, DoorCouplingRecord, DoorRecord, EntityRecords, ANIMATION_RESPONSE, BUILDER_CLASSES, DOOR, MESSAGE_DEFAULT,
 };
 use mercs2_formats::hash::pandemic_hash_m2;
+use mercs2_formats::orchestrator::{activation_state_of, StateMachine, TemplateStates};
 
 /// A message a controller posts through the exe's deferred post `FUN_004E57D0`: the 16-byte record
 /// `{u32 type, u32 entity, u32 door name, u8 flag}`. Door types: 0 open, 1 close (both also
@@ -436,6 +437,23 @@ impl BoneControllerRuntime {
     }
 }
 
+/// What `GetState` (`FUN_004D4680`) answers the Door message handler for the door's `node` of `entity`
+/// (the `model_state` of [`BoneControllerRuntime::deliver`]).
+///
+/// The answer is known only while the entity's machine stands where activation left it:
+/// [`activation_state_of`]. `machine_moved` is the caller's knowledge that a state change has reached
+/// the entity since (a damage message delivered, a `SetState`); nothing here can follow the machine
+/// further, so a model with a machine whose machine moved is an error naming the entity and the node.
+/// A model with no machine has no `RuntimeModelState` to move: `Ok(None)`.
+pub fn door_model_state(entity: u32, machine: Option<&StateMachine>, template: &TemplateStates, node: u32, machine_moved: bool) -> Result<Option<u32>, String> {
+    if machine.is_some() && machine_moved {
+        return Err(format!(
+            "entity 0x{entity:08X}: its model's state machine has moved since activation, so GetState (FUN_004D4680) of door node 0x{node:08X} is not known (plan part 3 ports node states after activation)"
+        ));
+    }
+    Ok(activation_state_of(machine, template, node))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,6 +647,22 @@ mod tests {
         assert_eq!(rt.take_posts(), vec![DoorMessage { kind: door_message::OPENED, entity: 0x000C_C784, name: 0x1BC8_ADC4, flag: 1 }]);
         let BoneController::Door(d) = &rt.controllers()[0] else { panic!("door first") };
         assert_eq!(d.state(), door_state::OPEN);
+    }
+
+    /// A model with a machine whose machine moved after activation is an unknown answer, an error
+    /// naming the entity and the node; an unmoved machine answers as activation left it, and a model
+    /// without a machine has no state to ask.
+    #[test]
+    fn a_moved_machine_is_an_unknown_model_state() {
+        use mercs2_formats::orchestrator::{StateDef, SwitchNodeDef, STATE_PRISTINE};
+        let node = SwitchNodeDef { name_hash: 0xAAAA, states: vec![StateDef { name_hash: STATE_PRISTINE, enter: Vec::new(), exit: Vec::new() }] };
+        let sm = StateMachine { switch_slots: Vec::new(), nodes: vec![node] };
+        let t = TemplateStates::new();
+        assert_eq!(door_model_state(1, Some(&sm), &t, 0xAAAA, false), Ok(Some(STATE_PRISTINE)));
+        assert_eq!(door_model_state(1, Some(&sm), &t, 0xBBBB, false), Ok(Some(0)));
+        assert_eq!(door_model_state(1, None, &t, 0xAAAA, true), Ok(None));
+        let e = door_model_state(0x000C_C784, Some(&sm), &t, 0xBBBB, true).unwrap_err();
+        assert!(e.contains("0x000CC784") && e.contains("0x0000BBBB"), "{e}");
     }
 
     /// The coupling walk: primary → `couple_open` at the secondary-open delay; secondary →
