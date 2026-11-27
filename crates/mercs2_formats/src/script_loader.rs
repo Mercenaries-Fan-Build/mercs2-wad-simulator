@@ -155,6 +155,27 @@ impl ScriptQueue {
         }
     }
 
+    /// A ready script released to no reference (`0x59C730`, after its `Deinit`): it goes from 5 to 3
+    /// (`0x649D20`) and leaves the queue with its queued flag cleared — the new-game capture's 15
+    /// released scripts read state 3 with `+0x44 & 0x20` clear — so a later queue steps it again,
+    /// from 3: its `Init` runs and its body does not.
+    pub fn release(&self, r: u32) {
+        let mut q = self.inner.borrow_mut();
+        q.state.insert(r, 3);
+        q.queued.remove(&r);
+        q.list.retain(|&x| x != r);
+    }
+
+    /// A destroyed script: its state, stamp and queue entry are gone, so a later load reads it anew
+    /// and starts it at state 1.
+    pub fn forget(&self, r: u32) {
+        let mut q = self.inner.borrow_mut();
+        q.state.remove(&r);
+        q.mark.remove(&r);
+        q.queued.remove(&r);
+        q.list.retain(|&x| x != r);
+    }
+
     /// `0x59CD70`: step `r` (`top` for a step the walk makes); true when it is ready. `run` is the
     /// handler of the state the script climbs to; its error stops the step and is returned.
     pub fn step<E>(
@@ -362,5 +383,34 @@ mod tests {
         })
         .unwrap());
         assert_eq!(events, vec![(Stage::Init, P)], "at its target 3: climbs to 4, runs Init, is ready");
+    }
+
+    /// A released script sits at 3 off the queue; queued again, the walk runs its `Init` alone. A
+    /// forgotten one starts over at 1 and runs env, body and `Init`.
+    #[test]
+    fn a_released_script_requeues_into_its_init_and_a_forgotten_one_starts_over() {
+        const K: u32 = 1;
+        let deps = |_: u32| Vec::new();
+        let q = ScriptQueue::default();
+        let mut events = Vec::new();
+        let mut run = |s: Stage, r: u32| -> Result<(), ()> {
+            events.push((s, r));
+            Ok(())
+        };
+        q.queue(K, &deps);
+        q.walk(&deps, &mut run).unwrap();
+        assert_eq!(q.state(K), 5);
+        q.release(K);
+        assert_eq!((q.state(K), q.queued()), (3, vec![]));
+        q.queue(K, &deps);
+        assert_eq!(q.queued(), vec![K], "the queued flag was cleared");
+        q.walk(&deps, &mut run).unwrap();
+        assert_eq!(q.state(K), 5);
+        q.forget(K);
+        assert_eq!((q.state(K), q.stamp(K)), (1, None));
+        q.queue(K, &deps);
+        q.walk(&deps, &mut run).unwrap();
+        let want = [Stage::Env, Stage::Body, Stage::Init, Stage::Init, Stage::Env, Stage::Body, Stage::Init];
+        assert_eq!(events, want.iter().map(|&s| (s, K)).collect::<Vec<_>>());
     }
 }
