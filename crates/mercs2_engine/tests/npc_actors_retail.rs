@@ -120,6 +120,88 @@ fn the_population_spawn_flags_give_the_fade_in() {
     assert!(!sw.placed(script).expect("catalogued").fade_in, "Pg.Spawn sets no fade-in");
 }
 
+/// Gate G3, the dressing: every live OC Soldier of the mid-mission capture shows exactly one outfit of
+/// its kit's profile — its render object's node enables (`g3_oc_soldier_nodes_mid_mission.tsv`, from
+/// `mercs2_probe dump-object`, written by
+/// [`g3_kit_nodes.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/g3_kit_nodes.py))
+/// equal the table the port builds for one entry of [`mercs2_formats::mixr::Mixr::outfits`] (the
+/// exe's enumeration `0x006A1BEC` / `FUN_00460710`): the part nodes set `visible`
+/// (`Mixr::outfit_node_states`, the spawn loop at `0x004D03F3`) run through the model's state
+/// machine (`orchestrator::machine_node_enable`). Read from the base `vz.wad` only.
+#[test]
+fn g3_every_live_oc_soldier_shows_one_outfit_of_its_profile() {
+    use mercs2_formats::orchestrator as orch;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut base = AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut base).unwrap_or_else(|e| panic!("{e}"));
+    let model = *templates.models.get(&OC_SOLDIER).expect("OC Soldier names a model");
+    assert_eq!(model, 0x0D0B_8CF5);
+    let c = base.extract_container(model).unwrap_or_else(|e| panic!("{e}"));
+    let mixr = mercs2_formats::mixr::Mixr::find(&c).unwrap_or_else(|e| panic!("{e}")).expect("the OC Soldier kit has a MIXR");
+    let hier = orch::parse_hier(&c);
+    let sm = orch::parse_state_machine(&c).expect("the kit has a state machine");
+    let profile = mixr.profile_index(0xFD7F_47D9).expect("ModelMixerProfile 0xFD7F47D9 is a profile of the kit");
+    let tables: Vec<Vec<bool>> = mixr
+        .outfits(profile)
+        .iter()
+        .map(|&o| orch::machine_node_enable(&sm, &hier, &mixr.outfit_node_states(&sm, &hier, o).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}")))
+        .collect();
+    let soldiers = rows("g3_oc_soldier_nodes_mid_mission.tsv");
+    assert_eq!(soldiers.len(), 14, "the 14 live OC Soldiers");
+    let mut shown = Vec::new();
+    for r in &soldiers {
+        let n: usize = r.s("nodes").parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line));
+        let off: Vec<usize> = r.s("off").split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect();
+        let live: Vec<bool> = (0..n).map(|i| !off.contains(&i)).collect();
+        let hits: Vec<usize> = tables.iter().enumerate().filter(|(_, t)| **t == live).map(|(i, _)| i).collect();
+        assert_eq!(hits.len(), 1, "line {} ({}): live enables match outfits {hits:?} of {}", r.line, r.s("key"), tables.len());
+        shown.push((r.s("key").to_string(), hits[0]));
+    }
+    println!("[g3] {} outfits; by key: {shown:?}", tables.len());
+
+    // The live mixer's per-slot lists hold exactly the port's enumeration of each profile (slot 0
+    // empty), in a stored order of their own (`FUN_004603A0` shuffles at load); the PC selector run
+    // on the capture (`g3_selector_emulated_mid_mission.tsv`) over those lists is `OutfitSelector`.
+    let live = rows("g3_oc_kit_mixer_mid_mission.tsv");
+    assert_eq!(live.len(), 1 + mixr.profiles.len(), "slot 0 + one slot per profile");
+    let mut lists = Vec::new();
+    for (slot, r) in live.iter().enumerate() {
+        assert_eq!(r.s("slot"), slot.to_string(), "line {}: slots in order", r.line);
+        let masks: Vec<u32> = match r.s("masks") {
+            "-" => Vec::new(),
+            m => m.split(',').map(|x| u32::from_str_radix(x.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect(),
+        };
+        let mut sorted = masks.clone();
+        sorted.sort_unstable();
+        let mut enumerated = if slot == 0 { Vec::new() } else { mixr.outfits(slot - 1) };
+        enumerated.sort_unstable();
+        assert_eq!(sorted, enumerated, "slot {slot}: the live list holds the enumeration's outfits");
+        if slot > 0 {
+            assert_eq!(mixr.profiles[slot - 1].hash, r.hex("profile"), "slot {slot}'s profile");
+        }
+        lists.push(masks);
+    }
+    let fresh = mercs2_formats::mixr::OutfitSelector::from_lists(lists);
+    let mut selector = fresh.clone();
+    let mut run = String::new();
+    for r in rows("g3_selector_emulated_mid_mission.tsv") {
+        if r.s("run") != run {
+            run = r.s("run").to_string();
+            selector = fresh.clone();
+        }
+        let slot: usize = r.s("slot").parse().unwrap();
+        let before: usize = r.s("cursor_before").parse().unwrap();
+        if slot > 0 && r.s("call") == "0" {
+            selector.set_cursor(slot, before);
+        }
+        assert_eq!(selector.cursor(slot), before, "line {}: cursor before", r.line);
+        assert_eq!(selector.select(&mixr, r.hex("profile")), r.hex("mask"), "line {}: mask", r.line);
+        assert_eq!(selector.cursor(slot), r.s("cursor_after").parse::<usize>().unwrap(), "line {}: cursor after", r.line);
+    }
+}
+
 /// Gate G5, the AnimationLookup query: for every clip node of every live Upright human, the row the
 /// port's query ([`HumanAnimData::row`]) picks for the node's Handle and the human's key holds the
 /// clip the capture's node holds.
