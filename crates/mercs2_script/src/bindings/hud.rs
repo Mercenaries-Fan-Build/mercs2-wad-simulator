@@ -423,22 +423,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // that is not a number keeps the current value. Given `x1` and `y1` and neither far corner, it
     // moves the widget (vtbl `+0x14`, `0x00627270`: the offset is added to all four, so the size is
     // kept), as `MrxGuiLoadScreen.InitSaveIcon`'s `oText:SetLocation(128, 68)` does; any other mix
-    // sets the whole rect (vtbl `+0x10`), as `MrxGuiHudFactionGauge`'s `SetLocation(nX2, nil, nX2, nil)`
-    // does. A trailing "resize children" flag is optional (`mrxguibase.lua:747/756` pass it,
-    // `TextWidget:SetLocation` at :949 does not).
-    fn rect(current: [f32; 4], args: [Option<f32>; 4]) -> [f32; 4] {
-        match args {
-            [Some(x), Some(y), None, None] => {
-                let (dx, dy) = (x - current[0], y - current[1]);
-                [x, y, current[2] + dx, current[3] + dy]
-            }
-            _ => std::array::from_fn(|i| args[i].unwrap_or(current[i])),
-        }
-    }
-    b.real("SetWidgetLocation", lua.create_function(move |_, (wid, x1, y1, x2, y2, _resize): (i64, Value, Value, Value, Value, Option<bool>)| {
+    // sets the whole rect (vtbl `+0x10`, `0x00627360`), as `MrxGuiHudFactionGauge`'s
+    // `SetLocation(nX2, nil, nX2, nil)` does. The trailing "resize children" flag is read by
+    // `FUN_0059F6D0` and is true when absent (`0x005B513C`); it is the recursion argument of both calls.
+    b.real("SetWidgetLocation", lua.create_function(move |_, (wid, x1, y1, x2, y2, resize): (i64, Value, Value, Value, Value, Option<bool>)| {
         let args = [&x1, &y1, &x2, &y2].map(|v| super::pg::lua_number(Some(v)));
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid as u64) { w.location = rect(w.location, args); } }
-        Ok(())
+        let resize = resize.unwrap_or(true);
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        let Some(w) = t.get(wid as u64) else { return Ok(()) };
+        let current = w.location;
+        let done = match args {
+            [Some(x), Some(y), None, None] => t.move_to(wid as u64, [x, y], resize),
+            _ => t.set_rect(wid as u64, std::array::from_fn(|i| args[i].unwrap_or(current[i])), resize),
+        };
+        done.map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetLocation: {e}")))
     })?)?;
     let hh = host.clone();
     b.real("SetWidgetCorrectedLocation", lua.create_function(move |_, (wid, x1, y1, x2, y2): (i64, f32, f32, Option<f32>, Option<f32>)| {
@@ -466,15 +465,25 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let hh = host.clone();
     b.real("SetWidgetAnchoring", lua.create_function(move |_, (wid, h, v): (i64, Option<f64>, Option<f64>)| {
         let side = |n: f64| if n < -0.5 { -1 } else if n > 0.5 { 1 } else { 0 };
-        if let Some(w) = hh.borrow_mut().hud().and_then(|t| t.get_mut(wid as u64)) {
-            if let Some(h) = h {
-                w.anchoring[0] = side(h);
-            }
-            if let Some(v) = v {
-                w.anchoring[1] = side(v);
-            }
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        if t.get(wid as u64).is_none() {
+            return Ok(());
         }
-        Ok(())
+        t.set_anchoring(wid as u64, h.map(side), v.map(side))
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetAnchoring: {e}")))
+    })?)?;
+    // `0x005B6D70`: the rescale core on the widget (vtbl `+0x5C`).
+    let hh = host.clone();
+    b.real("CorrectWidgetForResolution", lua.create_function(move |_, wid: Option<i64>| {
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        let wid = wid.unwrap_or(0) as u64;
+        if t.get(wid).is_none() {
+            return Ok(());
+        }
+        t.correct_for_resolution(wid)
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("CorrectWidgetForResolution: {e}")))
     })?)?;
     // `0x005B6E10` takes a boolean and raises without one.
     wset!("SetWidgetUseResolutionCorrection", bool, |w, v| { w.use_resolution_correction = v; });
@@ -492,10 +501,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             },
             other => return Err(mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: a {} is not a mode", other.type_name()))),
         };
-        if let Some(w) = hh.borrow_mut().hud().and_then(|t| t.get_mut(wid as u64)) {
-            w.fullscreen = mode;
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        if t.get(wid as u64).is_none() {
+            return Ok(());
         }
-        Ok(())
+        t.set_fullscreen(wid as u64, mode)
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: {e}")))
     })?)?;
 
     // --- tree / z-order ---
@@ -884,7 +896,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "CreateFlashWidget", "MinimapCreate", "DeleteWidget", "MinimapDelete", "SetWidgetLocation",
         "SetWidgetCorrectedLocation", "SetWidgetColor", "SetWidgetVisible", "SetWidgetIgnoresPause",
         "SetWidgetSleep", "SetWidgetHighlightable", "SetWidgetAnchoring", "SetWidgetViewport",
-        "SetWidgetFullscreen", "PushWidgetToFront", "PushWidgetToBack", "AddWidgetChild", "SetWidgetChild",
+        "SetWidgetFullscreen", "CorrectWidgetForResolution", "PushWidgetToFront", "PushWidgetToBack", "AddWidgetChild", "SetWidgetChild",
         "RemoveWidgetChild", "RemoveAllWidgetChildren", "SetImageTexture", "SetImageRotation",
         "SetImageTiling", "SetImageTextureCoordinates", "SetTextText", "SetTextFont", "SetTextWrapping",
         "SetTextJustification", "SetTextScale", "SetSpriteTexture", "SetSpriteFrame", "SetSpriteTextureSize",
