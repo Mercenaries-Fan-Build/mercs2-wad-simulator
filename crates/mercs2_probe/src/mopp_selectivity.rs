@@ -64,14 +64,14 @@ fn pieces(from: [f32; 3], to: [f32; 3], step: f32) -> Vec<Aabb> {
 }
 
 /// The keys a code hands back for a segment's boxes, and the opcodes its walks ran.
-fn candidates(code: &[u8], info: &MoppInfo, boxes: &[Aabb]) -> (HashSet<u32>, usize) {
+fn candidates(code: &[u8], info: &MoppInfo, boxes: &[Aabb]) -> Result<(HashSet<u32>, usize), String> {
     let (mut seen, mut steps): (HashSet<u32>, usize) = (HashSet::new(), 0);
     for (lo, hi) in boxes {
-        let (keys, n) = mopp::query_aabb_steps(code, info, *lo, *hi);
+        let (keys, n) = mopp::query_aabb_steps(code, info, *lo, *hi)?;
         seen.extend(keys);
         steps += n;
     }
-    (seen, steps)
+    Ok((seen, steps))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -120,7 +120,7 @@ fn measure(label: &str, seed: u64, body: &[u8], fitted: Option<&[(Vec<u8>, MoppI
         t.problems.push(format!("{label}: {n} hkpMoppCode objects but {} readable codes", source.len()));
         return;
     }
-    for i in 0..n {
+    'code: for i in 0..n {
         let (mesh, keys) = match phy2_mopp_mesh(body, i) {
             Ok(m) => m,
             Err(e) => {
@@ -128,15 +128,16 @@ fn measure(label: &str, seed: u64, body: &[u8], fitted: Option<&[(Vec<u8>, MoppI
                 continue;
             }
         };
+        let pool = mesh.pool.len();
+        if let Some(vi) = mesh.subparts.iter().flat_map(|s| s.triangles.iter().flat_map(|t| t.indices)).find(|&vi| vi as usize >= pool) {
+            t.problems.push(format!("{label} code {i}: a triangle names vertex {vi} of {pool}"));
+            continue;
+        }
+        // Each triangle in key order, the order `keys` holds, its corners in its own subpart's frame.
         let (mut tri_boxes, mut centroids): (Vec<Aabb>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
-        let mut bad = None;
-        for tri in &mesh.indices {
+        for (_, tri) in mesh.triangles() {
             let (mut lo, mut hi, mut c) = ([f32::MAX; 3], [f32::MIN; 3], [0f32; 3]);
-            for &vi in tri {
-                let Some(v) = mesh.vertices.get(vi as usize) else {
-                    bad = Some(vi);
-                    break;
-                };
+            for v in tri {
                 for a in 0..3 {
                     lo[a] = lo[a].min(v[a]);
                     hi[a] = hi[a].max(v[a]);
@@ -145,10 +146,6 @@ fn measure(label: &str, seed: u64, body: &[u8], fitted: Option<&[(Vec<u8>, MoppI
             }
             tri_boxes.push((lo, hi));
             centroids.push(c);
-        }
-        if let Some(vi) = bad {
-            t.problems.push(format!("{label} code {i}: a triangle names vertex {vi} of {}", mesh.vertices.len()));
-            continue;
         }
         let rebaked = match fitted {
             Some(codes) => codes.to_vec(),
@@ -190,7 +187,20 @@ fn measure(label: &str, seed: u64, body: &[u8], fitted: Option<&[(Vec<u8>, MoppI
                 pieces([c[0], c[1] + 1.5, c[2]], [c[0] + 60.0 * dx, c[1] + 1.5 + rise, c[2] + 60.0 * dz], 1.0),
             ];
             for (k, boxes) in segments.iter().enumerate() {
-                let ((s, s_steps), (r, r_steps)) = (candidates(sc, si, boxes), candidates(rc, ri, boxes));
+                let (s, s_steps) = match candidates(sc, si, boxes) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        t.problems.push(format!("{label} code {i}: the source code's query: {e}"));
+                        continue 'code;
+                    }
+                };
+                let (r, r_steps) = match candidates(rc, ri, boxes) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        t.problems.push(format!("{label} code {i}: the recomputed code's query: {e}"));
+                        continue 'code;
+                    }
+                };
                 sums[k].source_steps += s_steps as f64;
                 sums[k].rebaked_steps += r_steps as f64;
                 // The triangles whose own box one of the segment's boxes overlaps: what any code must hand back.
@@ -227,8 +237,8 @@ fn measure(label: &str, seed: u64, body: &[u8], fitted: Option<&[(Vec<u8>, MoppI
             keys.len(),
             sc.len(),
             rc.len(),
-            si.scale * ROOT_SPAN,
-            ri.scale * ROOT_SPAN,
+            ROOT_SPAN / si.ints_per_unit,
+            ROOT_SPAN / ri.ints_per_unit,
             sc == rc
         );
         for (k, s) in sums.iter().enumerate() {
