@@ -10,7 +10,7 @@
 //! [`prop_behaviours/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/prop_behaviours/README.md)
 //! §2.3.
 
-use mercs2_anim::bone_controllers::{BoneController, BoneControllerRuntime};
+use mercs2_anim::bone_controllers::{door_message, BoneController, BoneControllerRuntime, DoorMessage};
 use mercs2_formats::bone_controllers::{AnimationResponseRecord, EntityRecords, MESSAGE_DEFAULT};
 
 use crate::pose::{clip_layer, pose_layers, PoseLayer, Posed};
@@ -35,6 +35,9 @@ pub struct ClipControl {
 pub struct PropRuntime {
     controllers: BoneControllerRuntime,
     clips: Vec<ClipControl>,
+    /// The door notifications (types 2 to 5: opening, opened, closing, closed) the doors posted, which
+    /// the event bus has no consumer of yet (plan part 2).
+    notifications: Vec<DoorMessage>,
 }
 
 impl PropRuntime {
@@ -57,7 +60,12 @@ impl PropRuntime {
                 clips.extend(a.default_responses.iter().map(|r| ClipControl { clip: r.animation, time: 0.0 }));
             }
         }
-        Ok(PropRuntime { controllers, clips })
+        Ok(PropRuntime { controllers, clips, notifications: Vec::new() })
+    }
+
+    /// The door notifications posted so far.
+    pub fn notifications(&self) -> &[DoorMessage] {
+        &self.notifications
     }
 
     /// The bone controllers.
@@ -86,9 +94,35 @@ impl PropRuntime {
         self.controllers.controllers().is_empty()
     }
 
-    /// Advance every clip control by `dt` seconds; a looping control wraps at its clip's duration.
-    /// An error names a clip `ma` does not hold.
-    pub fn advance(&mut self, dt: f32, ma: &ModelAnim) -> Result<(), String> {
+    /// One tick of `dt` seconds:
+    /// - The door messages posted before this tick are delivered to the doors (slot 11, `0x683C40`):
+    ///   types 0 and 1 reach every door of the entity, with `model_state(node)` as the entity's
+    ///   `GetState` answer for the door's node (an error from it ends the tick); types 2 to 5 are kept
+    ///   as [`Self::notifications`].
+    /// - The controllers' update runs (`FUN_00695B00`, slot 2 with `dt`).
+    /// - Every clip control advances by `dt`; a looping control wraps at its clip's duration.
+    ///
+    /// The order of delivery against the update inside one frame is not read (the exe posts through the
+    /// deferred `FUN_004E57D0`): a message posted by the update is delivered at the next tick.
+    pub fn advance(&mut self, dt: f32, ma: &ModelAnim, model_state: &dyn Fn(u32) -> Result<Option<u32>, String>) -> Result<(), String> {
+        let failure: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+        for msg in self.controllers.take_posts() {
+            if msg.kind > door_message::CLOSE {
+                self.notifications.push(msg);
+                continue;
+            }
+            self.controllers.deliver(&msg, |node| match model_state(node) {
+                Ok(s) => s,
+                Err(e) => {
+                    failure.borrow_mut().get_or_insert(e);
+                    None
+                }
+            });
+        }
+        if let Some(e) = failure.into_inner() {
+            return Err(e);
+        }
+        self.controllers.update(dt);
         for c in &mut self.clips {
             let ca = ma.clips.get(&c.clip).ok_or_else(|| format!("clip 0x{:08X} is not loaded for its model", c.clip))?;
             c.time = (c.time + dt) % ca.clip.duration.max(1e-3);
@@ -153,6 +187,41 @@ mod tests {
         let rt = PropRuntime::build(1, &records(swivel())).unwrap();
         assert_eq!(rt.clips(), &[ClipControl { clip: 0x68C0_FEB2, time: 0.0 }]);
         assert_eq!(rt.clip_hashes(), vec![0x68C0_FEB2]);
+    }
+
+    /// A door built with its start-open word opens: the build's open message reaches the door at the first
+    /// tick (`GetState` 0: the post is made, the door is opening), the door is open once its open time is
+    /// out, and opening and opened are kept as notifications.
+    #[test]
+    fn a_start_open_door_opens_in_its_open_time() {
+        use mercs2_anim::bone_controllers::{door_state, BoneController};
+        use mercs2_formats::bone_controllers::{class_mask, DoorRecord, DOOR};
+        let records = EntityRecords {
+            classes: class_mask(std::iter::once(DOOR)),
+            doors: vec![DoorRecord { kind: 0, name: 0x1BC8_ADC4, node: 0x5E99_F424, axis: [1.0, 0.0, 0.0], open_angle: 45.0, time_to_open: 1.5, time_to_close: 1.5, start_open: 1 }],
+            ..Default::default()
+        };
+        let mut rt = PropRuntime::build(0x000C_C784, &records).unwrap();
+        let ma = ModelAnim { rig: Vec::new(), clips: Default::default() };
+        let state = |_: u32| Ok(Some(0));
+        let door = |rt: &PropRuntime| match &rt.controllers().controllers()[0] {
+            BoneController::Door(d) => *d,
+            c => panic!("{c:?}"),
+        };
+        assert_eq!(door(&rt).state(), door_state::CLOSED);
+        for _ in 0..89 {
+            rt.advance(1.0 / 60.0, &ma, &state).unwrap();
+        }
+        assert_eq!(door(&rt).state(), door_state::OPENING, "1.483 s of 1.5");
+        for _ in 0..2 {
+            rt.advance(1.0 / 60.0, &ma, &state).unwrap();
+        }
+        assert_eq!(door(&rt).state(), door_state::OPEN);
+        rt.advance(1.0 / 60.0, &ma, &state).unwrap();
+        let kinds: Vec<u32> = rt.notifications().iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, vec![mercs2_anim::bone_controllers::door_message::OPENING, mercs2_anim::bone_controllers::door_message::OPENED]);
+        let e = rt.advance(1.0, &ma, &|_| Err("unknown".to_string()));
+        assert!(e.is_ok(), "no message waits, so the state is not asked: {e:?}");
     }
 
     /// A response that is not an immediate default start is an error naming the entity.
