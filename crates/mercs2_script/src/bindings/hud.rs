@@ -450,7 +450,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { w.color = [r, g, bl, a.unwrap_or(255.0)]; } }
         Ok(())
     })?)?;
-    wset!("SetWidgetVisible", bool, |w, v| { w.visible = v; });
+    // The flag goes down the widget's subtree (`WidgetTree::set_visible`).
+    let hh = host.clone();
+    b.real("SetWidgetVisible", lua.create_function(move |_, (wid, visible): (i64, bool)| {
+        if let Some(tree) = hh.borrow_mut().hud() {
+            tree.set_visible(wid as u64, visible);
+        }
+        Ok(())
+    })?)?;
     wset!("SetWidgetIgnoresPause", bool, |w, v| { w.ignores_pause = v; });
     wset!("SetWidgetSleep", bool, |w, v| { w.sleep = v; });
     wset!("SetWidgetHighlightable", bool, |w, v| { w.highlightable = v; });
