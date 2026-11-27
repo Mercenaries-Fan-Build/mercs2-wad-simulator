@@ -1,10 +1,10 @@
-//! HDR + bloom post-processing chain for the world render path.
+//! HDR post-processing chain for the world render path.
 //!
 //! The scene (sky + geometry) renders into an offscreen **`Rgba16Float` HDR** target instead of the
-//! swapchain; this module then runs the game's post stack — bright-pass → separable gaussian blur
-//! (ping-pong, a couple of iterations at quarter res) → composite + ACES/Reinhard tone-map — and
-//! presents the result to the swapchain. Driven by the `fBloom*` tunables + adaptive-exposure
-//! approximation from [`mercs2_formats::atmosphere::Atmosphere`].
+//! swapchain; this module then runs the exe's bloom pyramid of `FUN_0074F8D0` (four levels at 1/2, 1/4,
+//! 1/8 and 1/16 of the screen: `PgDownSampleFP`, then 0 / 1 / 2 / 4 `PgBlurHFP` + `PgBlurVFP` pairs) and
+//! presents the composite to the swapchain.
+//! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/atmosphere_lighting/post_chain_spec.md>
 //!
 //! Robustness: construction is fallible ([`Post::new`] returns `None`). When it returns `None` the
 //! caller keeps rendering the scene straight to the swapchain (no HDR, no post), so the world path
@@ -13,23 +13,51 @@
 use mercs2_formats::atmosphere::Atmosphere;
 
 /// HDR internal format. `Rgba16Float` is a render-attachment + filterable-sample format on every
-/// wgpu backend we target, so highlights above 1.0 survive to feed the bloom bright-pass.
+/// wgpu backend we target, so highlights above 1.0 survive into the pyramid.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// Uniform block shared by all three post fragment programs (see post.wgsl `PostU`). 48 bytes.
+/// The pyramid targets are `D3DFMT_A16B16G16R16` (0x24, creator `FUN_0074DC90` at `0x74DD2E`). Needs
+/// `wgpu::Features::TEXTURE_FORMAT_16BIT_NORM`, which the device request names.
+pub const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Unorm;
+
+/// Pyramid levels (`cmp edi,4` at `0x74FCA1`).
+pub const LEVELS: usize = 4;
+/// Viewport divisors per level (`FUN_0074F8D0` locals `[L+0xA0+4k]`).
+pub const LEVEL_DIVISOR: [u32; LEVELS] = [2, 4, 8, 16];
+/// Blur H+V pairs per level (`[L+0xB0+4k]`, literal immediates).
+pub const BLUR_PAIRS: [u32; LEVELS] = [0, 1, 2, 4];
+/// Blur scale of level 2 (`f32 [0xBEB46C]`) and level 3 (`[0xDFDDC4]`); level 1 is the post object's
+/// BloomBlurRadius (`P+4`) times `[0xB9852C]`. Values read from the new-game packets 37/38, 40..52.
+const BLUR_SCALE_L1_FACTOR: f32 = 0.8;
+const BLUR_SCALE_L2: f32 = 0.45;
+const BLUR_SCALE_L3: f32 = 0.95;
+
+/// Size of pyramid level `k` for a `w` x `h` scene: integer divide by the level's divisor.
+pub fn level_size(w: u32, h: u32, k: usize) -> (u32, u32) {
+    ((w / LEVEL_DIVISOR[k]).max(1), (h / LEVEL_DIVISOR[k]).max(1))
+}
+
+/// c0 of the blur programs for level `k` (1..=3): `{bs/W, bs/H, 1/W, 1/H}` with W,H the level size.
+pub fn blur_c0(k: usize, blur_radius: f32, w: u32, h: u32) -> [f32; 4] {
+    let bs = match k {
+        1 => blur_radius * BLUR_SCALE_L1_FACTOR,
+        2 => BLUR_SCALE_L2,
+        3 => BLUR_SCALE_L3,
+        _ => panic!("pyramid level {k} has no blur pass"),
+    };
+    let (lw, lh) = level_size(w, h, k);
+    [bs / lw as f32, bs / lh as f32, 1.0 / lw as f32, 1.0 / lh as f32]
+}
+
+/// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 32 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PostU {
-    threshold: f32,
-    contrast_mult: f32,
-    contrast_limit: f32,
+    c0: [f32; 4],
     amount: f32,
     multiplier: f32,
     exposure: f32,
     tonemap_mode: f32,
-    _pad0: f32,
-    blur_dir: [f32; 2],
-    texel: [f32; 2],
 }
 
 /// The per-pass bind groups. Rebuilt whenever the targets are (re)created, because they capture
@@ -37,12 +65,22 @@ struct PostU {
 /// texture binds.
 struct Binds {
     u_main: wgpu::BindGroup,
-    u_blur_h: wgpu::BindGroup,
-    u_blur_v: wgpu::BindGroup,
-    bright_tex: wgpu::BindGroup,    // hdr, hdr
-    blur_h_tex: wgpu::BindGroup,    // bloom_a, bloom_a
-    blur_v_tex: wgpu::BindGroup,    // bloom_b, bloom_b
-    composite_tex: wgpu::BindGroup, // hdr, bloom_a
+    u_down: [wgpu::BindGroup; LEVELS],
+    /// Levels 1..=3 at index k-1.
+    u_blur: [wgpu::BindGroup; LEVELS - 1],
+    /// Level 0 reads the scene, level k the previous level's A target.
+    down_tex: [wgpu::BindGroup; LEVELS],
+    /// Levels 1..=3 at index k-1: A -> B.
+    blur_h_tex: [wgpu::BindGroup; LEVELS - 1],
+    /// Levels 1..=3 at index k-1: B -> A.
+    blur_v_tex: [wgpu::BindGroup; LEVELS - 1],
+    composite_tex: wgpu::BindGroup, // hdr, level-1 A
+}
+
+struct Uniforms {
+    main: wgpu::Buffer,
+    down: [wgpu::Buffer; LEVELS],
+    blur: [wgpu::Buffer; LEVELS - 1],
 }
 
 struct Targets {
@@ -52,11 +90,11 @@ struct Targets {
     /// the StretchRect copy of the target).
     scene_copy: wgpu::Texture,
     scene_copy_view: wgpu::TextureView,
-    _bloom_a: wgpu::Texture,
-    bloom_a_view: wgpu::TextureView,
-    _bloom_b: wgpu::Texture,
-    bloom_b_view: wgpu::TextureView,
-    bloom_size: (u32, u32),
+    size: (u32, u32),
+    /// Array `renderer+0x22A0+4k`: the level's downsample target and blur-pair result.
+    pyr_a: [(wgpu::Texture, wgpu::TextureView); LEVELS],
+    /// `renderer+0x22B0+4k` for levels 1..=3 at index k-1: the H pass result.
+    pyr_b: [(wgpu::Texture, wgpu::TextureView); LEVELS - 1],
 }
 
 pub struct Post {
@@ -67,28 +105,31 @@ pub struct Post {
     postu_bgl: wgpu::BindGroupLayout,
     tex2_bgl: wgpu::BindGroupLayout,
 
-    pipe_bright: wgpu::RenderPipeline,
-    pipe_blur: wgpu::RenderPipeline,
+    pipe_down_enc: wgpu::RenderPipeline,
+    pipe_down: wgpu::RenderPipeline,
+    pipe_blur_h: wgpu::RenderPipeline,
+    pipe_blur_v: wgpu::RenderPipeline,
     pipe_composite: wgpu::RenderPipeline,
 
-    u_main: wgpu::Buffer,
-    u_blur_h: wgpu::Buffer,
-    u_blur_v: wgpu::Buffer,
+    uniforms: Uniforms,
 }
 
-fn make_target(device: &wgpu::Device, w: u32, h: u32, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
+fn make_target(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+    label: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: HDR_FORMAT,
-        // COPY_SRC / COPY_DST: the HDR target is copied into `scene_copy` for the sky pass.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
+        format,
+        usage,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -96,35 +137,29 @@ fn make_target(device: &wgpu::Device, w: u32, h: u32, label: &str) -> (wgpu::Tex
 }
 
 fn make_targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {
-    let bw = (w / 4).max(1);
-    let bh = (h / 4).max(1);
-    let (hdr, hdr_view) = make_target(device, w, h, "hdr color");
-    let (scene_copy, scene_copy_view) = make_target(device, w, h, "hdr scene copy");
-    let (ba, ba_view) = make_target(device, bw, bh, "bloom a");
-    let (bb, bb_view) = make_target(device, bw, bh, "bloom b");
-    Targets {
-        hdr_tex: hdr,
-        hdr_view,
-        scene_copy,
-        scene_copy_view,
-        _bloom_a: ba,
-        bloom_a_view: ba_view,
-        _bloom_b: bb,
-        bloom_b_view: bb_view,
-        bloom_size: (bw, bh),
-    }
+    let pyr_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    // COPY_SRC / COPY_DST: the HDR target is copied into `scene_copy` for the sky pass.
+    let hdr_usage = pyr_usage | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let (hdr, hdr_view) = make_target(device, w, h, HDR_FORMAT, hdr_usage, "hdr color");
+    let (scene_copy, scene_copy_view) = make_target(device, w, h, HDR_FORMAT, hdr_usage, "hdr scene copy");
+    let pyr_a = std::array::from_fn(|k| {
+        let (lw, lh) = level_size(w, h, k);
+        make_target(device, lw, lh, PYRAMID_FORMAT, pyr_usage, "bloom pyramid a")
+    });
+    let pyr_b = std::array::from_fn(|i| {
+        let (lw, lh) = level_size(w, h, i + 1);
+        make_target(device, lw, lh, PYRAMID_FORMAT, pyr_usage, "bloom pyramid b")
+    });
+    Targets { hdr_tex: hdr, hdr_view, scene_copy, scene_copy_view, size: (w, h), pyr_a, pyr_b }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_binds(
     device: &wgpu::Device,
     postu_bgl: &wgpu::BindGroupLayout,
     tex2_bgl: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     t: &Targets,
-    u_main: &wgpu::Buffer,
-    u_blur_h: &wgpu::Buffer,
-    u_blur_v: &wgpu::Buffer,
+    u: &Uniforms,
 ) -> Binds {
     let u_bind = |buf: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -144,14 +179,19 @@ fn build_binds(
             ],
         })
     };
+    let a = |k: usize| &t.pyr_a[k].1;
+    let b = |k: usize| &t.pyr_b[k - 1].1;
     Binds {
-        u_main: u_bind(u_main),
-        u_blur_h: u_bind(u_blur_h),
-        u_blur_v: u_bind(u_blur_v),
-        bright_tex: tex_bind(&t.hdr_view, &t.hdr_view, "bright tex bind"),
-        blur_h_tex: tex_bind(&t.bloom_a_view, &t.bloom_a_view, "blur h tex bind"),
-        blur_v_tex: tex_bind(&t.bloom_b_view, &t.bloom_b_view, "blur v tex bind"),
-        composite_tex: tex_bind(&t.hdr_view, &t.bloom_a_view, "composite tex bind"),
+        u_main: u_bind(&u.main),
+        u_down: std::array::from_fn(|k| u_bind(&u.down[k])),
+        u_blur: std::array::from_fn(|i| u_bind(&u.blur[i])),
+        down_tex: std::array::from_fn(|k| {
+            let src = if k == 0 { &t.hdr_view } else { a(k - 1) };
+            tex_bind(src, src, "downsample tex bind")
+        }),
+        blur_h_tex: std::array::from_fn(|i| tex_bind(a(i + 1), a(i + 1), "blur h tex bind")),
+        blur_v_tex: std::array::from_fn(|i| tex_bind(b(i + 1), b(i + 1), "blur v tex bind")),
+        composite_tex: tex_bind(&t.hdr_view, a(1), "composite tex bind"),
     }
 }
 
@@ -249,8 +289,10 @@ impl Post {
                 cache: None,
             })
         };
-        let pipe_bright = make_pipe("fs_bright", HDR_FORMAT, "post bright");
-        let pipe_blur = make_pipe("fs_blur", HDR_FORMAT, "post blur");
+        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT, "post downsample level 0");
+        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT, "post downsample");
+        let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT, "post blur h");
+        let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT, "post blur v");
         let pipe_composite = make_pipe("fs_composite", swap_format, "post composite");
 
         let mk_u = |label: &str| {
@@ -261,11 +303,13 @@ impl Post {
                 mapped_at_creation: false,
             })
         };
-        let u_main = mk_u("post u_main");
-        let u_blur_h = mk_u("post u_blur_h");
-        let u_blur_v = mk_u("post u_blur_v");
+        let uniforms = Uniforms {
+            main: mk_u("post u_main"),
+            down: std::array::from_fn(|_| mk_u("post u_down")),
+            blur: std::array::from_fn(|_| mk_u("post u_blur")),
+        };
 
-        let binds = build_binds(device, &postu_bgl, &tex2_bgl, &sampler, &targets, &u_main, &u_blur_h, &u_blur_v);
+        let binds = build_binds(device, &postu_bgl, &tex2_bgl, &sampler, &targets, &uniforms);
 
         Some(Post {
             targets,
@@ -273,12 +317,12 @@ impl Post {
             sampler,
             postu_bgl,
             tex2_bgl,
-            pipe_bright,
-            pipe_blur,
+            pipe_down_enc,
+            pipe_down,
+            pipe_blur_h,
+            pipe_blur_v,
             pipe_composite,
-            u_main,
-            u_blur_h,
-            u_blur_v,
+            uniforms,
         })
     }
 
@@ -301,63 +345,69 @@ impl Post {
         &self.targets.scene_copy_view
     }
 
-    /// Recreate the HDR + bloom targets for a new surface size.
+    /// Recreate the HDR + pyramid targets for a new surface size.
     pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         if w == 0 || h == 0 {
             return;
         }
         self.targets = make_targets(device, w, h);
-        self.binds = build_binds(
-            device,
-            &self.postu_bgl,
-            &self.tex2_bgl,
-            &self.sampler,
-            &self.targets,
-            &self.u_main,
-            &self.u_blur_h,
-            &self.u_blur_v,
-        );
+        self.binds =
+            build_binds(device, &self.postu_bgl, &self.tex2_bgl, &self.sampler, &self.targets, &self.uniforms);
     }
 
     /// Upload this frame's post parameters from the atmosphere.
     pub fn update(&self, queue: &wgpu::Queue, atmo: &Atmosphere) {
         let b = &atmo.bloom;
-        let main = PostU {
-            threshold: b.threshold,
-            contrast_mult: b.contrast_multiplier,
-            contrast_limit: b.contrast_limit,
+        let (w, h) = self.targets.size;
+        let pass = |c0: [f32; 4]| PostU {
+            c0,
             amount: b.amount,
             multiplier: b.multiplier,
             exposure: atmo.exposure(),
             tonemap_mode: 0.0, // ACES
-            _pad0: 0.0,
-            blur_dir: [0.0, 0.0],
-            texel: [0.0, 0.0],
         };
-        // Blur step = fBloomBlurRadius scaled by one bloom-texel, clamped so a wide radius can't run
-        // off the small buffer.
-        let (bw, bh) = self.targets.bloom_size;
-        let r = b.blur_radius.clamp(0.1, 4.0);
-        let tx = r / bw as f32;
-        let ty = r / bh as f32;
-        let blur_h = PostU { blur_dir: [1.0, 0.0], texel: [tx, ty], ..main };
-        let blur_v = PostU { blur_dir: [0.0, 1.0], texel: [tx, ty], ..main };
-        queue.write_buffer(&self.u_main, 0, bytemuck::bytes_of(&main));
-        queue.write_buffer(&self.u_blur_h, 0, bytemuck::bytes_of(&blur_h));
-        queue.write_buffer(&self.u_blur_v, 0, bytemuck::bytes_of(&blur_v));
+        queue.write_buffer(&self.uniforms.main, 0, bytemuck::bytes_of(&pass([0.0; 4])));
+        // Downsample c0 = texSize of the source: the scene for level 0, the previous level otherwise.
+        for k in 0..LEVELS {
+            let (sw, sh) = if k == 0 { (w, h) } else { level_size(w, h, k - 1) };
+            let c0 = [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0];
+            queue.write_buffer(&self.uniforms.down[k], 0, bytemuck::bytes_of(&pass(c0)));
+        }
+        for k in 1..LEVELS {
+            let c0 = blur_c0(k, b.blur_radius, w, h);
+            queue.write_buffer(&self.uniforms.blur[k - 1], 0, bytemuck::bytes_of(&pass(c0)));
+        }
     }
 
-    /// Run bright-pass → blur (2 iterations) → composite, presenting into `swap_view`. Assumes the
-    /// scene has already been rendered into [`Post::hdr_view`].
+    /// Run the pyramid and the composite, presenting into `swap_view`. Assumes the scene has already
+    /// been rendered into [`Post::hdr_view`].
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, swap_view: &wgpu::TextureView) {
-        // Bright-pass: hdr -> bloom_a.
-        self.blit(encoder, &self.targets.bloom_a_view, &self.pipe_bright, &self.binds.u_main, &self.binds.bright_tex, "post bright");
-        // Two blur iterations (H then V each), ping-ponging bloom_a <-> bloom_b.
-        for _ in 0..2 {
-            self.blit(encoder, &self.targets.bloom_b_view, &self.pipe_blur, &self.binds.u_blur_h, &self.binds.blur_h_tex, "post blur h");
-            self.blit(encoder, &self.targets.bloom_a_view, &self.pipe_blur, &self.binds.u_blur_v, &self.binds.blur_v_tex, "post blur v");
+        let t = &self.targets;
+        for k in 0..LEVELS {
+            let pipe = if k == 0 { &self.pipe_down_enc } else { &self.pipe_down };
+            self.blit(encoder, &t.pyr_a[k].1, pipe, &self.binds.u_down[k], &self.binds.down_tex[k], "post downsample");
+            if k == 0 {
+                continue;
+            }
+            for _ in 0..BLUR_PAIRS[k] {
+                self.blit(
+                    encoder,
+                    &t.pyr_b[k - 1].1,
+                    &self.pipe_blur_h,
+                    &self.binds.u_blur[k - 1],
+                    &self.binds.blur_h_tex[k - 1],
+                    "post blur h",
+                );
+                self.blit(
+                    encoder,
+                    &t.pyr_a[k].1,
+                    &self.pipe_blur_v,
+                    &self.binds.u_blur[k - 1],
+                    &self.binds.blur_v_tex[k - 1],
+                    "post blur v",
+                );
+            }
         }
-        // Composite + tonemap: hdr + bloom_a -> swapchain.
         self.blit(encoder, swap_view, &self.pipe_composite, &self.binds.u_main, &self.binds.composite_tex, "post composite");
     }
 
@@ -387,5 +437,113 @@ impl Post {
         pass.set_bind_group(0, u_bind, &[]);
         pass.set_bind_group(1, tex_bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GATE: &str = include_str!("../gate_data/n13_atmosphere/C_pyramid.tsv");
+
+    /// `PgBlurHFP` / `PgBlurVFP` tap decode (`c1.w`, `c2.x..w`, `c1.z`), per channel.
+    fn decode(v: f32) -> f32 {
+        let lo = v.max(0.0).min(0.375) * 2.666_666_7;
+        let hi = ((v - 0.375).max(0.0).min(0.625) * 255.0).powf(1.85);
+        lo + hi
+    }
+
+    /// Encode of the weighted sum (`c3.z`, `c3.w`, `c4.x`, `c1.z`), per channel.
+    fn encode(s: f32) -> f32 {
+        let hi = (s - 1.0).max(0.0).min(11957.0).powf(0.540_540_5) * 0.003_921_569;
+        s.clamp(0.0, 1.0) * 0.375 + hi
+    }
+
+    const WEIGHTS: [f32; 5] = [0.24, 0.15, 0.10, 0.08, 0.05];
+
+    /// `taps[k + 4]` rgb -> rgb, the blur shader's arithmetic.
+    fn blur(taps: &[[f32; 3]]) -> [f32; 3] {
+        let mut out = [0.0; 3];
+        for c in 0..3 {
+            let s: f32 = (0..9).map(|i| decode(taps[i][c]) * WEIGHTS[(i as i32 - 4).unsigned_abs() as usize]).sum();
+            out[c] = encode(s);
+        }
+        out
+    }
+
+    fn down(taps: &[[f32; 4]]) -> [f32; 4] {
+        let mut out = [0.0; 4];
+        for c in 0..4 {
+            out[c] = taps.iter().map(|t| t[c]).sum::<f32>() * 0.0625;
+        }
+        out
+    }
+
+    fn floats(s: &str) -> Vec<f32> {
+        s.split_whitespace().map(|x| x.parse().unwrap()).collect()
+    }
+
+    /// The CPU mirror against `sm3eval.py` evaluating records 18 / 19 / 334 of `shader3.bin`
+    /// (gate table `C_pyramid.tsv`).
+    #[test]
+    fn mirror_matches_the_evaluated_listings() {
+        let mut rows = 0;
+        for line in GATE.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (ins, out) = (floats(f[3]), floats(f[4]));
+            match f[0] {
+                "blur_h" | "blur_v" => {
+                    let taps: Vec<[f32; 3]> = ins.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                    let got = blur(&taps);
+                    for c in 0..3 {
+                        assert!((got[c] - out[c]).abs() <= 2e-4 * out[c].abs().max(1.0), "{line}: ch {c} {} vs {}", got[c], out[c]);
+                    }
+                    assert_eq!(out[3], 1.0);
+                }
+                "down" => {
+                    let taps: Vec<[f32; 4]> = ins.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+                    let got = down(&taps);
+                    for c in 0..4 {
+                        assert!((got[c] - out[c]).abs() <= 1e-6 * out[c].abs().max(1.0), "{line}");
+                    }
+                }
+                k => panic!("unknown gate row kind {k}"),
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 72);
+    }
+
+    /// The blur's decode inverts its encode over the whole range the sums can take.
+    #[test]
+    fn encode_decode_round_trip() {
+        for i in 0..2000 {
+            let s = (i as f32 * 0.37).powf(1.6) / 50.0;
+            let r = decode(encode(s));
+            assert!((r - s).abs() <= 2e-3 * s.max(1.0), "{s} -> {r}");
+        }
+    }
+
+    /// Level sizes and blur c0 against the new-game capture (1600x900; packets 36..52, constants
+    /// `0x20389330/40/50`).
+    #[test]
+    fn levels_and_blur_constants_match_the_capture() {
+        let sizes: Vec<_> = (0..LEVELS).map(|k| level_size(1600, 900, k)).collect();
+        assert_eq!(sizes, [(800, 450), (400, 225), (200, 112), (100, 56)]);
+        assert_eq!(BLUR_PAIRS, [0, 1, 2, 4]);
+        // The four floats at 0x20389330 / 0x20389340 / 0x20389350 in the capture, as raw words, with the
+        // post object's BloomBlurRadius 0.55 (P+4).
+        let packets: [[u32; 4]; 3] = [
+            [0x3a90_2de0, 0x3b00_28c8, 0x3b23_d70a, 0x3b91_a2b4],
+            [0x3b13_74bc, 0x3b83_a83b, 0x3ba3_d70a, 0x3c12_4925],
+            [0x3c1b_a5e3, 0x3c8a_f8b0, 0x3c23_d70a, 0x3c92_4925],
+        ];
+        for (k, want) in packets.iter().enumerate() {
+            let got = blur_c0(k + 1, 0.55, 1600, 900);
+            for c in 0..4 {
+                let d = got[c].to_bits().abs_diff(want[c]);
+                assert!(d <= 2, "level {} c0.{c}: {:#x} vs {:#x}", k + 1, got[c].to_bits(), want[c]);
+            }
+        }
     }
 }
