@@ -374,8 +374,10 @@ mod tests {
             fields.push((data::hash(name), FieldValue::U32(0x80FF_8040)));
             fields.push((data::hash(&format!("{name}Multiplier")), FieldValue::F32(2.0)));
         }
-        for name in ["Gradient0_Color2", "Gradient1_Color1"] {
-            fields.push((data::hash(name), FieldValue::U32(0)));
+        for n in 0..5 {
+            for field in ["Index1", "Index2", "Color1", "Color2"] {
+                fields.push((data::hash(&format!("Gradient{n}_{field}")), FieldValue::U32(0)));
+            }
         }
         Setting { entity: 7, name: data::hash("default"), fields }
     }
