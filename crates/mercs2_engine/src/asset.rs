@@ -384,90 +384,6 @@ impl AssetSource {
     }
 }
 
-/// The always-resident gameplay / UI / ambience sound banks (`MrxSoundBootstrap.LoadBanks`) — each
-/// ships a `wavebank` (PCM), a `soundbank` (groups + cues) and a `sounddb` (cue routing) under the same
-/// asset name. (`amb_shared` ships a wavebank only; its waves are played by other banks' groups.)
-pub const RESIDENT_SOUND_BANKS: &[&str] = &[
-    "ui_hud", "ui_shell", "wpn_shared", "veh_shared", "veh_support", "ambience", "amb_birds",
-    "amb_shared", "collision_shared", "destruction_shared", "fol_shared", "music",
-];
-
-/// The resident banks' table bodies, read off the load thread. A cue resolves through all three kinds:
-/// sounddb entry → soundbank cue → group → wavebank wave.
-#[derive(Clone, Debug, Default)]
-pub struct ResidentAudio {
-    /// `wavebank` bodies (decoded to PCM by the audio engine).
-    pub wavebanks: Vec<Vec<u8>>,
-    /// `soundbank` bodies (groups + cues).
-    pub soundbanks: Vec<Vec<u8>>,
-    /// Per-bank `sounddb` bodies (cue routing).
-    pub sounddbs: Vec<Vec<u8>>,
-}
-
-/// What [`ResidentAudio::install`] loaded.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ResidentAudioStats {
-    /// Clips that carry decoded samples.
-    pub audible_clips: usize,
-    /// Soundbank cues held resident.
-    pub soundbank_cues: usize,
-    /// Entries in the merged cue catalog.
-    pub catalog_cues: usize,
-}
-
-impl ResidentAudio {
-    /// True when no bank was found (an interior-only WAD).
-    pub fn is_empty(&self) -> bool {
-        self.wavebanks.is_empty() && self.soundbanks.is_empty() && self.sounddbs.is_empty()
-    }
-
-    /// Hold every table resident in `eng` and install the merged cue catalog. A table outside the
-    /// measured layout is an error naming which kind it was, never a partial load.
-    pub fn install(&self, eng: &mut crate::audio::AudioEngine) -> Result<ResidentAudioStats, String> {
-        let mut stats = ResidentAudioStats::default();
-        for body in &self.wavebanks {
-            stats.audible_clips += eng.load_wavebank(body).map_err(|e| format!("resident wavebank: {e}"))?;
-        }
-        for body in &self.soundbanks {
-            stats.soundbank_cues += eng.load_soundbank(body).map_err(|e| format!("resident soundbank: {e}"))?;
-        }
-        let mut catalog = crate::audio::SoundDb::default();
-        for body in &self.sounddbs {
-            let db = crate::audio::SoundDb::parse(body).map_err(|e| format!("resident sounddb: {e}"))?;
-            catalog.merge(&db);
-        }
-        stats.catalog_cues = catalog.cues.len();
-        eng.set_sounddb(catalog);
-        Ok(stats)
-    }
-}
-
-/// Extract the resident wavebank, soundbank and sounddb bodies from the WAD. A bank whose table is
-/// absent from the WAD is skipped (e.g. `amb_shared` has no soundbank or sounddb); every bank that
-/// loads adds resolvable cues. Runs on the load thread, so it hands back raw bytes the main thread
-/// feeds the engine ([`ResidentAudio::install`]). Relocated from
-/// `mercs2_game::world::load_resident_audio`.
-pub fn load_resident_audio(w: &mut Wad) -> ResidentAudio {
-    use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
-    let sounddb_type = crate::audio::sounddb::ASSET_TYPE_SOUNDDB;
-    let mut out = ResidentAudio::default();
-    for name in RESIDENT_SOUND_BANKS {
-        let nh = mercs2_formats::hash::pandemic_hash_m2(name);
-        for (ty, dst) in [
-            (TYPE_HASH_WAVEBANK, &mut out.wavebanks),
-            (TYPE_HASH_SOUNDBANK, &mut out.soundbanks),
-            (sounddb_type, &mut out.sounddbs),
-        ] {
-            if let Ok(c) = wad::extract_container_typed(w, nh, ty) {
-                if let Some(body) = mercs2_formats::ucfx::extract_chunk_body(&c, b"data") {
-                    dst.push(body);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The standard patch-WAD path for a base: `vz-patch.wad` alongside `vz.wad`. Kept separate so the
 /// discovery contract is unit-testable without a real archive on disk.
 #[cfg(test)]
@@ -597,62 +513,51 @@ mod tests {
     mod retail {
         use super::*;
 
-        /// Integration: the game's resident-audio path — `load_resident_audio` then `install` — resolves
-        /// resident cues through sounddb → soundbank cue → every track's sounds → group → wavebank to
-        /// decoded PCM. Without the soundbanks the same catalog resolves nothing (the first hop is the
-        /// soundbank).
+        /// Integration: the bank requests the scripts make are answered from the mounted stack
+        /// (`GameScriptHost::serve_sound_banks`). A soundbank request brings its sounddb, so a cue the
+        /// catalog routes resolves through sounddb → soundbank cue → group → wavebank and plays; the
+        /// localized VO banks come from `English.wad` under their `.english` names; a name no archive
+        /// holds stays loading and is released, callback fired, once 20 s have passed.
         #[test]
-        fn resident_audio_path_resolves_cues_through_the_soundbank() {
-            let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
-            let res = load_resident_audio(&mut w);
-            println!(
-                "[audio] {} wavebanks, {} soundbanks, {} sounddbs",
-                res.wavebanks.len(),
-                res.soundbanks.len(),
-                res.sounddbs.len()
-            );
-            assert_eq!(res.wavebanks.len(), 12);
-            assert_eq!(res.soundbanks.len(), 11, "every resident bank but amb_shared has a soundbank");
-            assert_eq!(res.sounddbs.len(), 11);
-
-            // Every catalog cue either resolves through the full chain, or stops at a wave that streams
-            // from a .pws or a wavebank outside the resident set — never at a structural fault.
-            let tally = |r: &ResidentAudio| {
-                let mut eng = crate::audio::AudioEngine::default();
-                let stats = r.install(&mut eng).expect("resident tables install");
-                let (mut ok, mut streamed, mut elsewhere, mut no_soundbank) = (0, 0, 0, 0);
-                for c in &eng.sounddb.cues {
-                    match eng.resolve_cue(c) {
-                        Ok(_) => ok += 1,
-                        Err(crate::audio::ResolveError::Streamed { .. }) => streamed += 1,
-                        Err(crate::audio::ResolveError::WavebankNotResident(_)) => elsewhere += 1,
-                        Err(crate::audio::ResolveError::SoundbankNotResident(_)) => no_soundbank += 1,
-                        Err(e) => panic!("cue 0x{:08X}: {e}", c.guid),
-                    }
-                }
-                (stats, ok, streamed, elsewhere, no_soundbank)
-            };
-            let (stats, with, streamed, elsewhere, _) = tally(&res);
-            let (_, without, _, _, no_soundbank) = tally(&ResidentAudio { soundbanks: Vec::new(), ..res.clone() });
-            println!(
-                "[audio] {} catalog cues: {with} resolve through every path; {streamed} reach a .pws-streamed \
-                 wave, {elsewhere} a wavebank outside the resident set; without soundbanks {without} resolve",
-                stats.catalog_cues
-            );
-            assert_eq!(stats.catalog_cues, 807);
-            assert_eq!(with + streamed + elsewhere, 807);
-            assert_eq!(with, 605);
-            assert_eq!((without, no_soundbank), (0, 807));
-
-            // A resolved cue plays audibly through the engine's mixer.
-            let mut eng = crate::audio::AudioEngine::default();
-            res.install(&mut eng).expect("resident tables install");
-            let guid = mercs2_formats::hash::pandemic_hash_m2("ui_PDA_Open_01_st");
-            eng.cue_sound(guid, None).expect("ui_PDA_Open_01_st starts");
-            for _ in 0..8 {
-                eng.tick(0.02);
+        fn bank_requests_are_answered_from_the_mounted_stack() {
+            use crate::audio::banks::BankKind;
+            use crate::script_host::GameScriptHost;
+            use mercs2_script::EngineHost;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut host = GameScriptHost::new("vz");
+            host.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(AssetSource::discover(&path, &[]).expect("mount the stack"))));
+            let requests = [
+                ("ui_hud", false, 1),
+                ("ui_hud", true, 2),
+                ("vo_fiona.english", false, 3),
+                ("vo_stream.english", true, 4),
+                ("no_such_bank", false, 5),
+            ];
+            for (name, wave, cb) in requests {
+                assert!(host.sound_bank_op_with_callback(name, wave, true, cb), "{name} accepted");
             }
-            assert!(crate::audio::mixer::rms_i16(&eng.render(4096)) > 0.0, "ui_PDA_Open_01_st is audible");
+            host.serve_sound_banks().expect("the tables parse");
+            let audio = host.audio();
+            assert_eq!(audio.borrow_mut().banks.drain_callbacks(), vec![1, 2, 3, 4]);
+            assert_eq!(audio.borrow().banks.pending(), vec![("no_such_bank".to_string(), BankKind::Sound)]);
+
+            let ui = mercs2_formats::hash::pandemic_hash_m2("ui_PDA_Open_01_st");
+            audio.borrow_mut().cue_sound(ui, None).expect("ui_PDA_Open_01_st starts");
+            for _ in 0..8 {
+                audio.borrow_mut().tick(0.02);
+            }
+            assert!(crate::audio::mixer::rms_i16(&audio.borrow_mut().render(4096)) > 0.0, "ui_PDA_Open_01_st is audible");
+
+            // The boot's VO line routes through vo_Fiona's sounddb to the streamed vo_stream wave.
+            let fiona = mercs2_formats::hash::pandemic_hash_m2("Fiona-In-Mission-Contract-Vz01-146");
+            let entry = *audio.borrow().sounddb.find_cue(fiona).expect("vo_Fiona routes the line");
+            assert_eq!((entry.bank_hash, entry.cue_index), (mercs2_formats::hash::pandemic_hash_m2("vo_fiona"), 723));
+
+            for _ in 0..160 {
+                audio.borrow_mut().tick(0.125);
+            }
+            assert_eq!(audio.borrow_mut().banks.drain_callbacks(), vec![5], "released after 20 s");
+            assert!(audio.borrow().banks.pending().is_empty());
         }
 
         /// Integration: mount the real shipped stack and assert the documented order + that `base()` still
