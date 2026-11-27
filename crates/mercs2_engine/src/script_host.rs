@@ -984,12 +984,15 @@ impl GameScriptHost {
 
     /// Tell the widget tree the display it places widgets on: retail's render-view object `[0x00DFC2F8]`
     /// holds the configured width and height (`[0x00DFC328]`/`[0x00DFC32C]`, `0x007490E0`), one viewport
-    /// covering all of it (`0x0085A740`, count 1), and aspect 1.0 until a script sets a screen ratio.
+    /// covers all of it in two slots, aspect 1.0 until a script sets a screen ratio. Slot 0 is the global
+    /// GUI's and slot 1 the one player's (`0x0085A740` count 1 fills slot 1; the new-game capture holds
+    /// `[view+0x2B90] == 2`, primary slot `[view+0x2B92] == 0`, and the rect `(0, 0, 1600, 900)` in slots 0
+    /// and 1). `Player.GetViewportId` answers 1 for the local player, so its widgets sit on slot 1.
     /// Called with the ini's back buffer ([`crate::ini::back_buffer`]) before any widget script runs, and
     /// again when the render target's size differs; see [`mercs2_ui::WidgetTree::set_viewports`].
     pub fn set_display(&mut self, size: [u32; 2]) -> Result<(), mercs2_ui::WidgetError> {
         let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 };
-        self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot], primary: 0, aspect: 1.0 })
+        self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0 })
     }
 
     pub fn widgets_ref(&self) -> &crate::widgets::WidgetTree {
@@ -4125,35 +4128,45 @@ mod tests {
             assert_eq!(kinds, retail, "the boot's widgets by type, against the new-game first-mission-start capture");
 
             // G1 against the same capture's manager (`g1_manager.py`): the slot array's capacity and
-            // append index, the length of the draw list, and the rows (type, viewport, mode, anchors,
-            // flags, colour bits, parent or not, on the draw list or not) as a multiset. A widget's
-            // slot and place in the list depend on the order the scripts create and activate things in,
-            // which follows the order modules initialise in; the rows do not. The update list is not
-            // compared: 12 text widgets, 14 image widgets, 6 base widgets and the movies hold update
-            // references the text layout, the image transience and the movie playback take, which the
-            // port does not model yet.
+            // append index, the length of the draw list, and every widget's row (type, viewport, mode,
+            // anchors, all ten flags, colour bits, parent or not, on the draw list or not). Slots 6..28
+            // are the GUI layouts the loader finishes in a different order than the port (the MrxPmc
+            // dummy widget takes slot 25 in the capture; the port's loader runs a module's Init at its
+            // first import), so those 23 rows are compared as a set; every other slot is compared
+            // one to one. The update list is not compared: 12 text widgets, 14 image widgets, 6 base
+            // widgets and the movies hold update references the text layout, the image transience and
+            // the movie playback take, which the port does not model yet.
+            //
+            // `HUD_STATE_SLOTS` are the rows that differ, all written by layout event handlers after
+            // the boot (the capture is the first mission start; the port's boot ends before the engine
+            // feeds these events): the reticle (30..47, `MrxGuiHudReticle`), the explosive and gun ammo
+            // counters (53..70 and 71..93, `MrxGuiHudAmmoCountersNew`: `GuiShowAmmoCounter`,
+            // `GuiWeaponEquippedUpdate`, `GuiAmmoUpdate`; their count texts 70 and 90..92 also take
+            // their colour there), the health counter (94..102, `MrxGuiHudHealthCounter`, its text 102
+            // colour), the vehicle display (189..194, `MrxGuiHudVehicleDisguise`:
+            // `GuiVehicleNameUpdate`) and the tutorial text (217, `MrxGuiTutorial`). Their visible flag
+            // and alpha (and, on 70 and 102, the text colour) are what the capture holds after those
+            // events. The list shrinks as the engine feeds the events.
+            const HUD_STATE_SLOTS: &[usize] = &[
+                31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 58, 60, 61, 62, 64, 65, 66, 67, 68, 69, 70, 74, 75, 76,
+                78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 96, 97, 98, 99, 100, 101, 102, 189, 190, 191,
+                192, 193, 194, 217,
+            ];
             let table = include_str!("../../mercs2_ui/tests/g1/new_game.tsv");
             let mut lines = table.lines();
             let header = lines.next().expect("the table has a header comment");
             assert!(header.contains("capacity 384 append 256 draw_list 284 update_list 14"), "{header}");
             let mut h = host.borrow_mut();
             let tree = h.widgets();
-            // Left out, each with its reason (the rows that differ are in the stream's report): the
-            // viewport (the capture's HUD widgets are on viewport 1 and the port's player stamps
-            // viewport 0, `mercs2_player` `object.rs:331`), and the visible flag and alpha (ten rows
-            // are hidden in the capture because its mission has begun; the boot stops before), and the
-            // colour of text widgets (two rows carry colours gameplay scripts set after the boot).
-            let without_visible = |f: &str| format!("{}{}", &f[..2], &f[3..]);
-            let rgb = |c: &str, tag: &str| if tag == "2" { String::new() } else { c.split(',').take(3).collect::<Vec<_>>().join(",") };
-            let mut want: Vec<String> = lines
+            let want_slots: Vec<(usize, String)> = lines
                 .filter(|l| !l.starts_with('#') && !l.starts_with("slot\t"))
                 .map(|l| {
                     let r: Vec<&str> = l.split('\t').collect();
                     let flag = |i: &str| if i == "-1" { "-" } else { "+" };
-                    format!("tag {} mode {} h {} v {} flags {} parent {} draw {} colour {}", r[1], r[6], r[7], r[8], without_visible(r[9]), flag(r[4]), flag(r[2]), rgb(r[12], r[1]))
+                    (r[0].parse().unwrap(), format!("tag {} vp {} mode {} h {} v {} flags {} parent {} draw {} colour {}", r[1], r[5], r[6], r[7], r[8], r[9], flag(r[4]), flag(r[2]), r[12]))
                 })
                 .collect();
-            let mut got: Vec<String> = tree
+            let got_slots: Vec<(usize, String)> = tree
                 .iter()
                 .map(|(slot, w)| {
                     use crate::widgets::WidgetKind as K;
@@ -4178,19 +4191,30 @@ mod tests {
                         .collect();
                     let on = |b: bool| if b { "+" } else { "-" };
                     let colour = w.color.map(|c| format!("{:08X}", c.to_bits())).join(",");
-                    format!(
-                        "tag {tag} mode {mode} h {} v {} flags {} parent {} draw {} colour {}",
+                    (slot as usize, format!(
+                        "tag {tag} vp {} mode {mode} h {} v {} flags {} parent {} draw {} colour {}",
+                        w.viewport,
                         w.h_anchor,
                         w.v_anchor,
-                        without_visible(&flags),
+                        flags,
                         on(w.parent.is_some()),
                         on(tree.active_list().contains(&slot)),
-                        rgb(&colour, &tag.to_string()),
-                    )
+                        colour,
+                    ))
                 })
                 .collect();
             assert_eq!(tree.slot_capacity(), (384, 256), "the slot array after 372 widgets");
             assert_eq!(tree.active_list().len(), 284, "the draw list");
+            let mut differing: Vec<usize> = Vec::new();
+            for ((ws, wr), (gs, gr)) in want_slots.iter().zip(got_slots.iter()) {
+                assert_eq!(ws, gs, "the same slots");
+                if !(6..=28).contains(ws) && wr != gr {
+                    differing.push(*ws);
+                }
+            }
+            assert_eq!(differing, HUD_STATE_SLOTS, "the slots whose rows differ from the capture's");
+            let mut want: Vec<String> = want_slots.iter().filter(|(s, _)| (6..=28).contains(s)).map(|(_, r)| r.clone()).collect();
+            let mut got: Vec<String> = got_slots.iter().filter(|(s, _)| (6..=28).contains(s)).map(|(_, r)| r.clone()).collect();
             want.sort();
             got.sort();
             let only_port: Vec<&String> = got.iter().filter(|r| !want.contains(r)).collect();
