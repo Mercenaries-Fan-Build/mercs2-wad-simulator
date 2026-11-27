@@ -445,7 +445,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
 const FIXED_CONVEX_TYPES: [u8; 4] = [SHAPE_CONVEX_VERTICES, SHAPE_BOX, SHAPE_CONVEX_TRANSLATE, SHAPE_CONVEX_TRANSFORM];
 
 /// The owner classes whose bodies the streamer puts in the world as fixed bodies ([`fixed_unit`]'s
-/// callers: placed props and c3 cells as static owners, terrain tiles as terrain owners).
+/// callers: placed props as static owners, terrain tiles as terrain owners).
 const FIXED_OWNERS: [u32; 2] = [STATIC_OWNER, TERRAIN_OWNER];
 
 /// What a fixed body of the world can bring to a pair with a boat, from the world's rules: for each
@@ -589,7 +589,7 @@ pub fn interim_unsupported(model: &ModelPhysics, record: &ClassRecord, enable: &
         let mass = model.records.masses[nodes[root].mass.expect("a root carries a mass record")].mass;
         if mass > 0.0 && FIXED_OWNERS.contains(&record.owner_vtable) {
             return Ok(Some(format!(
-                "node {root} (0x{:08X}, mass {mass}): a dynamic body under the {} class (vtable 0x{:08X}), whose build slot (owner vtable +0x120) is not read for a body that moves; a c3 block's own instance of a model is no entity and has no physics component to give it another class",
+                "node {root} (0x{:08X}, mass {mass}): a dynamic body under the {} class (vtable 0x{:08X}), whose build slot (owner vtable +0x120) is not read for a body that moves",
                 nodes[root].hash, record.name, record.owner_vtable
             )));
         }
@@ -2140,8 +2140,7 @@ mod retail {
 
     /// What the streamer gives the Havok world around the opening boat, from the base layer
     /// (`layers_static`) within 300 m of it: every placed Prop entity with a model (a static owner),
-    /// every placed terrain tile (a terrain owner) and every c3 block (a static owner) whose cell centre
-    /// is that near. Each model either builds or is refused by the interim check; none is an error.
+    /// and every placed terrain tile (a terrain owner). Each model either builds or is refused by the interim check; none is an error.
     /// Prints the counts by reason.
     #[test]
     fn the_opening_area_builds_or_is_refused_by_the_interim_check() {
@@ -2199,22 +2198,6 @@ mod retail {
                 let c = crate::wad::extract_container(w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
                 if let Some(m) = UnitModel::from_container(&c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
                     units.push((model, "prop", STATIC_OWNER, m, o.pos, o.quat));
-                }
-            }
-        }
-        let blocks: Vec<u16> = crate::wad::block_paths(w)
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| crate::worldutil::c3_cell_id_from_path(p).is_some_and(|id| {
-                let (x, z) = crate::worldutil::c3_cell_centre(id);
-                Vec2::new(x - start.x, z - start.z).length() < radius
-            }))
-            .map(|(i, _)| i as u16)
-            .collect();
-        for b in blocks {
-            if let Some((m, off, _, havok)) = crate::game_world::load_one_c3_cell(w, b) {
-                if let Some(h) = havok.unwrap_or_else(|e| panic!("c3 block {b}: {e}")) {
-                    units.push((m.hash, "c3 block", STATIC_OWNER, h, off, [0.0, 0.0, 0.0, 1.0]));
                 }
             }
         }
@@ -2730,14 +2713,14 @@ mod retail {
         assert!(slowest_after < 0.5 * before, "the boat kept its speed: {slowest_after} of {before} m/s");
     }
 
-    /// The entry types the c3 cell blocks hold, sorted: animation, facefxactor, model, scrub,
-    /// terrainmesh and texture (`mercs2_formats::types`), each an asset.
-    const C3_CELL_ENTRY_TYPES: [u32; 6] = [0x1816_6555, 0x1CF6_49BB, 0x5B72_4250, 0x600B_904E, 0x7C56_9307, 0xF011_157A];
+    /// The entry types the c3 blocks hold, sorted: animation, facefxactor, model, scrub, terrainmesh,
+    /// sequencetable, texture and scaleformgfx (`mercs2_formats::types`), each an asset.
+    const C3_CELL_ENTRY_TYPES: [u32; 8] = [0x1816_6555, 0x1CF6_49BB, 0x5B72_4250, 0x600B_904E, 0x7C56_9307, 0xACCE_47F2, 0xF011_157A, 0xFE0E_8320];
 
     /// Every model a placement block of the archive (blocks `0..=MAX_PLACEMENT_BLOCK`: `layers_static`,
-    /// the `vz_state_*` and mission layers) places as a Prop or a terrain tile, and every c3 cell model,
-    /// decodes and either builds its fixed bodies or is refused by the interim check: none is an error
-    /// that would stop the streamer. Prints the distinct models by outcome.
+    /// the `vz_state_*` and mission layers) places as a Prop or a terrain tile decodes and either builds
+    /// its fixed bodies or is refused by the interim check: none is an error that would stop the
+    /// streamer. Prints the distinct models by outcome, and what the c3 blocks hold.
     #[test]
     fn every_placed_model_builds_or_is_refused_by_the_interim_check() {
         let mut w = open_vz_wad();
@@ -2836,32 +2819,31 @@ mod retail {
             assert!(covered, "built prop bodies hold the kind {what} type {t} layer {l}, which world_moving_sides does not test");
         }
         assert!(prop_outcomes.iter().any(|(o, _)| o.starts_with("built: one")), "no dynamic prop of the archive is built with a body that moves");
+        // Every c3 block's entries, and which of its models a placed entity names. Retail requests a block
+        // for an asset's rung (`FUN_00875760`) and installs each entry as a named resource
+        // (`FUN_00875D80`); a block is no entity, so its models are drawn and collided only as the
+        // models of the entities that name them, which the loop above builds.
         let n_blocks = crate::wad::block_paths(&w).len() as u16;
         for b in 0..n_blocks {
             if crate::worldutil::c3_cell_id_from_path(&crate::wad::block_paths(&w)[b as usize]).is_none() {
                 continue;
             }
-            if let Some((m, _, _, havok)) = crate::game_world::load_one_c3_cell(&mut w, b) {
-                models.entry((m.hash, "c3 block")).or_insert(havok);
-                *placed.entry((m.hash, "c3 block")).or_default() += 1;
-                // What a c3 cell's block holds besides its model, and whether a placed entity names
-                // the model: the data a physics component of the cell could come from.
-                let dec = crate::wad::decompress_block_index(&mut w, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
-                for e in mercs2_formats::ucfx::parse_block_entry_table(&dec).1 {
-                    *c3_entry_types.entry(e.type_hash).or_default() += 1;
+            let dec = crate::wad::decompress_block_index(&mut w, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
+            for e in mercs2_formats::ucfx::parse_block_entry_table(&dec).1 {
+                *c3_entry_types.entry(e.type_hash).or_default() += 1;
+                if e.type_hash == crate::wad::MODEL_TYPE_HASH {
+                    c3_models.insert(e.name_hash);
                 }
-                c3_models.insert(m.hash);
             }
         }
         for (t, n) in &c3_entry_types {
-            println!("[census-c3] {n} entries of type 0x{t:08X} in the c3 cell blocks");
+            println!("[census-c3] {n} entries of type 0x{t:08X} in the c3 blocks");
         }
         let named: std::collections::BTreeSet<u32> = catalog.iter().filter_map(|o| o.model.filter(|m| c3_models.contains(m))).collect();
         let naming = catalog.iter().filter(|o| o.model.is_some_and(|m| c3_models.contains(&m))).count();
-        println!("[census-c3] {} c3 cell models; {naming} placed entities name {} of them as their model", c3_models.len(), named.len());
-        // A c3 block holds assets only, so its own instance of its model has no entity and no physics
-        // component: no entry is a layer or worldentity container.
-        assert_eq!(c3_entry_types.keys().copied().collect::<Vec<_>>(), C3_CELL_ENTRY_TYPES, "a c3 cell block holds an entry type that is not listed as an asset");
+        println!("[census-c3] {} models in the c3 blocks; {naming} placed entities name {} of them as their model", c3_models.len(), named.len());
+        // A c3 block holds assets only: no entry is a layer or worldentity container.
+        assert_eq!(c3_entry_types.keys().copied().collect::<Vec<_>>(), C3_CELL_ENTRY_TYPES, "a c3 block holds an entry type that is not listed as an asset");
         let mut errors = Vec::new();
         let mut outcomes: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
         let mut kinds: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
