@@ -34,7 +34,7 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, CastRay, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, CastRay, CastRayWithCollector, CdBody, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -438,6 +438,150 @@ fn the_shape_cast_rays_fail_each_negative_control() {
         assert!(r.0.is_empty());
         println!("[n12-shape] negative {name}: {n} rows");
     }
+}
+
+// ---- G4b: castRayWithCollector (vtable +0x10) on G4a's rows ----
+//
+// `shape_collect.bin` is made by the same run of `gate_shape_cast.py` as `shape_cast.bin`: each G4a row
+// cast again through the root shape's slot `+0x10`, with a root cdBody {key 0xFFFFFFFF, one of 16
+// random rigid motions, no parent} and a collector whose addRayHit is hooked: it records each call and
+// keeps the closest (earlyOut = the hit's fraction when strictly below it). The game list's
+// getFirstKey `0x6D5640` is the capture's `xor eax, eax; ret` (the unpacked file holds a runtime
+// detour there).
+
+impl G4Shape {
+    fn collect(&self, input: &RayInput, body: &CdBody, collector: &mut dyn RayHitCollector, trace: &mut RayTrace) -> Result<(), String> {
+        match self {
+            G4Shape::Convex(c) => c.cast_ray_with_collector(input, body, collector, Some(trace)),
+            G4Shape::List(l) => l.cast_ray_with_collector(input, body, collector, Some(trace)),
+            G4Shape::Mopp(m) => m.cast_ray_with_collector(input, body, collector, Some(trace)),
+        }
+    }
+}
+
+/// One addRayHit call: the cdBody chain's keys (leaf first), the leaf's motion, the output's normal,
+/// hitFraction, extraInfo, shapeKeys[0] and shapeKeyIndex.
+#[derive(Debug, PartialEq)]
+struct G4bHit {
+    keys: Vec<u32>,
+    motion: [u32; 16],
+    normal: [u32; 4],
+    hit_fraction: u32,
+    extra: u32,
+    key0: u32,
+    index: u32,
+}
+
+/// The addRayHit calls in order, the collector's final earlyOut, the convex leaf and triangle calls.
+type G4bAnswer = (Vec<G4bHit>, u32, u32, u32);
+
+fn g4b_table() -> (Vec<[f32; 16]>, Vec<(usize, G4bAnswer)>) {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/shape_collect.bin"));
+    let n = r.header(b"N12C");
+    let motions = (0..r.u32()).map(|_| r.u32s::<16>().map(f32::from_bits)).collect();
+    let rows = (0..n)
+        .map(|_| {
+            let motion = r.u8() as usize;
+            let (early_out, leaf, tri) = (r.u32(), r.u32(), r.u32());
+            let hits = (0..r.u32())
+                .map(|_| {
+                    let keys = (0..r.u8()).map(|_| r.u32()).collect();
+                    G4bHit { keys, motion: r.u32s(), normal: r.u32s(), hit_fraction: r.u32(), extra: r.u32(), key0: r.u32(), index: r.u32() }
+                })
+                .collect();
+            (motion, (hits, early_out, leaf, tri))
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in shape_collect.bin", r.0.len());
+    (motions, rows)
+}
+
+/// The gate's collector: each addRayHit recorded, the closest kept.
+struct Recorder {
+    early_out: f32,
+    hits: Vec<G4bHit>,
+}
+
+impl RayHitCollector for Recorder {
+    fn early_out(&self) -> f32 {
+        self.early_out
+    }
+
+    fn add_ray_hit(&mut self, body: &CdBody, out: &RayOutput) -> Result<(), String> {
+        let mut keys = Vec::new();
+        let mut b = Some(body);
+        while let Some(c) = b {
+            keys.push(c.key);
+            b = c.parent;
+        }
+        self.hits.push(G4bHit {
+            keys,
+            motion: body.motion.map(f32::to_bits),
+            normal: out.normal.map(f32::to_bits),
+            hit_fraction: out.hit_fraction.to_bits(),
+            extra: out.extra_info,
+            key0: out.shape_keys[0],
+            index: out.shape_key_index as u32,
+        });
+        if out.hit_fraction < self.early_out {
+            self.early_out = out.hit_fraction;
+        }
+        Ok(())
+    }
+}
+
+/// The root cdBody's key in G4b (`HK_INVALID_SHAPE_KEY`).
+const G4B_ROOT_KEY: u32 = 0xFFFF_FFFF;
+
+/// The port's castRayWithCollector on one G4a row with G4b's root motion.
+fn g4b_collect(t: &G4, row: &G4Row, motion: &[f32; 16]) -> Result<G4bAnswer, String> {
+    let filter = match row.filter {
+        0 => None,
+        1 => Some(ShapeRayFilter::LayerMask),
+        2 => Some(ShapeRayFilter::Group(&t.tables[row.table])),
+        f => panic!("filter kind {f}"),
+    };
+    let input = RayInput { from: row.from.map(f32::from_bits), to: row.to.map(f32::from_bits), filter_info: row.filter_info, filter };
+    let root = CdBody { key: G4B_ROOT_KEY, motion: *motion, parent: None };
+    let mut rec = Recorder { early_out: f32::from_bits(row.hit_fraction), hits: Vec::new() };
+    let mut trace = RayTrace::default();
+    t.shapes[row.shape].collect(&input, &root, &mut rec, &mut trace)?;
+    Ok((rec.hits, rec.early_out.to_bits(), trace.convex as u32, trace.triangles as u32))
+}
+
+/// G4b: on every G4a row, the port's castRayWithCollector makes the exe's addRayHit calls (cdBody chain,
+/// motion, normal, fraction, extraInfo, key, index) in the exe's order, leaves the exe's earlyOut and
+/// calls as many leaves; the row on a hull without planes is the port's error.
+#[test]
+fn the_collector_casts_equal_the_executable() {
+    let t = g4_table();
+    let (motions, want) = g4b_table();
+    assert_eq!(want.len(), t.rows.len(), "shape_collect.bin rows against shape_cast.bin rows");
+    let mut bad = Vec::new();
+    let (mut adds, mut depths, mut cats) = (0usize, std::collections::BTreeMap::<usize, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
+    for (i, (row, (motion, exe))) in t.rows.iter().zip(&want).enumerate() {
+        adds += exe.0.len();
+        for h in &exe.0 {
+            *depths.entry(h.keys.len()).or_default() += 1;
+        }
+        match g4b_collect(&t, row, &motions[*motion]) {
+            Ok(got) if row.category != G4_NO_PLANES => {
+                if &got != exe {
+                    *cats.entry(row.category.as_str()).or_default() += 1;
+                    bad.push(format!("row {i} ({}): port {got:08X?}\n  exe {exe:08X?}", row.category));
+                }
+            }
+            Ok(got) => bad.push(format!("row {i} ({}): a hull without planes answered {got:?}", row.category)),
+            Err(e) if row.category == G4_NO_PLANES => {
+                assert!(exe.0.is_empty(), "the exe adds no hit for a hull without planes");
+                assert!(e.contains("0x8BB7F0") && e.contains("no plane equations"), "{e}");
+            }
+            Err(e) => bad.push(format!("row {i} ({}): {e}", row.category)),
+        }
+    }
+    println!("[n12-collect] {} rows, {adds} addRayHit calls, chain depths {depths:?}, {} differ", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe, by category {cats:?}:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(adds > 1000, "{adds} addRayHit calls");
 }
 
 // ---- G7: the followed-object cast 0x4B9ED0 → 0x41C960 (flag 1) and the body box cast 0x41CCF0 ----
