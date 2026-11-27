@@ -236,6 +236,7 @@ pub mod spawner_record;
 pub mod boat_physics;
 pub mod bone_controllers;
 pub mod camera_car_preset;
+pub mod health;
 pub mod hibernation_control;
 pub mod human_physics;
 pub mod model_name;
