@@ -151,6 +151,7 @@ pub mod gfx_stream;
 pub mod gfx_tags;
 pub mod hash;
 pub mod havok;
+pub mod ima;
 pub mod havok_write;
 pub mod ini;
 pub mod keys;
