@@ -1080,10 +1080,11 @@ impl StreamingWorldData {
         group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> (LoadedModel, StreamingWorld) {
-        let StreamingWorldData { wad, terrain, manager, templates, lowres_draw_by_cell, static_block_layers: _, trees } = self;
+        let StreamingWorldData { wad, terrain, manager, templates, lowres_draw_by_cell, static_block_layers, trees } = self;
         let terrain_hash = terrain.hash;
         let mut sw = StreamingWorld::new(wad, manager, templates, lowres_draw_by_cell, terrain_hash, guids, group_counter, scope);
         sw.trees = trees;
+        sw.static_block_layers = static_block_layers;
         (terrain, sw)
     }
 }
@@ -1830,6 +1831,9 @@ pub struct StreamingWorld {
     external: std::collections::HashSet<u32>,
     /// Entities `Object.Remove` took out (SceneObject `+0x1A` bit3): the grid never wakes them again.
     removed: std::collections::HashSet<u32>,
+    /// The layers of the one block that carries several (`layers_static`), in block order: the first
+    /// load of any of them instantiates all of them ([`apply_layer_ops`](Self::apply_layer_ops)).
+    pub static_block_layers: Vec<u32>,
     /// How many events the grid emitted in the last step.
     last_events: usize,
     /// The pending activations (`0xDF9C10`).
@@ -1957,6 +1961,7 @@ impl StreamingWorld {
             pending_visuals: Vec::new(),
             external: std::collections::HashSet::new(),
             removed: std::collections::HashSet::new(),
+            static_block_layers: Vec::new(),
             last_events: 0,
             queue: mercs2_core::activation::ActivationQueue::default(),
             epoch: std::time::Instant::now(),
@@ -2281,10 +2286,30 @@ impl StreamingWorld {
                 LayerOp::Load => {
                     if self.guids.borrow().layer(layer).is_some_and(|r| r.status == 0) {
                         self.load_layer(layer)?;
+                        self.load_block_siblings(layer)?;
                     }
                 }
                 LayerOp::Reload => self.load_layer(layer)?,
                 LayerOp::Unload => self.unload_layer(layer, exempt),
+            }
+        }
+        Ok(())
+    }
+
+    /// Every layer of `layer`'s block is instantiated when the block is: the new-game capture holds
+    /// SceneObject rows for all 173 layers of the `layers_static` block, with `OnLoad` run (record
+    /// `+0x14` = 2) on the four that no script requests (`+0x18` = 0, where `Pg.LoadLayer` sets bit 2 or
+    /// bit 0). Those four stay at status 2 with no request flags, as retail's records do. INFERRED: the
+    /// per-entry dispatcher that calls `OnLoad` on the siblings is unread (the SecuROM side on PC), so
+    /// its order and whether it runs for every multi-layer block are not known; `layers_static` is the
+    /// only block of `vz.wad` that carries more than one layer.
+    fn load_block_siblings(&mut self, layer: u32) -> Result<(), String> {
+        if !self.static_block_layers.contains(&layer) {
+            return Ok(());
+        }
+        for sibling in self.static_block_layers.clone() {
+            if self.guids.borrow().layer(sibling).is_none_or(|r| r.status == 0) {
+                self.load_layer(sibling)?;
             }
         }
         Ok(())
@@ -3396,6 +3421,7 @@ where
         let groups = std::rc::Rc::new(std::cell::RefCell::new(0));
         let mut stream = StreamingWorld::new(data.wad, data.manager, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, groups, ctx.scope);
         stream.trees = data.trees;
+        stream.static_block_layers = data.static_block_layers;
         self.stream = Some(stream);
     }
 
@@ -4040,6 +4066,40 @@ mod terrain_texture_tests {
 
             sw.assets.as_mut().unwrap().pending.clear();
             assert!(sw.settled(), "the job uploaded, the world settles");
+        }
+
+        /// A script's request of one `layers_static` layer instantiates every layer of that block, as in the
+        /// new-game capture: the four no script requests (`vz_angel_falls_scrub` 51 entities,
+        /// `vz_chi_job005_b` 188, `vz_angel_falls_base` 2,266, `vz_gur_job012_e` 0) have OnLoad run
+        /// (record status 2) and no request flags (`+0x18` = 0), and their entities have SceneObject rows.
+        #[test]
+        fn a_static_layer_request_instantiates_the_whole_block() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, mercs2_core::streaming::StreamingConfig::default(), templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(data.static_block_layers().len(), 173, "the layers_static block carries 173 layers");
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), crate::scene::WorldScope::new()).1;
+
+            let requested = pandemic_hash_m2("vz_amazon_base");
+            assert_eq!(requested, 0x0D15_77C0);
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, requested, false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+
+            let unrequested = [("vz_angel_falls_scrub", 0x3125_88D0u32, 51usize), ("vz_chi_job005_b", 0x4B51_C150, 188), ("vz_angel_falls_base", 0xCCF5_DA2C, 2266), ("vz_gur_job012_e", 0xFEFB_C483, 0)];
+            let gm = guids.borrow();
+            for (name, hash, entities) in unrequested {
+                assert_eq!(pandemic_hash_m2(name), hash, "{name}");
+                let rec = gm.layer(hash).unwrap_or_else(|| panic!("{name}: no layer record"));
+                assert_eq!(rec.status, 2, "{name}: OnLoad ran");
+                assert_eq!((rec.dynamic, rec.statik, rec.refs), (false, false, 0), "{name}: never requested");
+                assert_eq!(rec.keys.len(), entities, "{name}: entities");
+                assert!(rec.keys.iter().all(|&k| gm.scene(k).is_some()), "{name}: a SceneObject row per entity");
+            }
+            assert_eq!(gm.layer(requested).unwrap().keys.len(), 3013, "vz_amazon_base entities");
         }
 
         /// The two pixel shaders ground cover blends with read `COLOR0.a` into their output alpha, where
