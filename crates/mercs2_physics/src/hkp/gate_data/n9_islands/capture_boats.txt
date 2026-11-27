@@ -1,0 +1,7 @@
+# every action of vtable 0xBA9340 (the boat) in an entity's list (entity+0x1F8), with what its slot +0x20 (0x447300) reads
+# line format: capture, the entity's uid, f32 action+0x15C, f32 action+0x160, whether [action+0x23C] is set, f32 [[action+0x23C]+0x14] (0 when unset) | state of the entity's island (1 = active array), u8 link+0x5A
+# captures: 0 = 20261103_new-game-first-mission-start, 1 = 20261021_chris-jacobs-flying-winch, 2 = 20261021_chris-jacobs-mid-mission (in capture_masters.txt only); every word is the capture's own
+# generator and listings: https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/havok_contact/n9/gate/islands
+00000000 00000055 C2C6AB70 C20EB40D 00000001 00000000 | 00000001 00000001
+00000001 0000EB10 C21D1BE0 C2106AC8 00000001 410A9D70 | 00000001 00000001
+00000001 0000EB0D C25A6780 C210ACCB 00000001 00000000 | 00000001 00000001
