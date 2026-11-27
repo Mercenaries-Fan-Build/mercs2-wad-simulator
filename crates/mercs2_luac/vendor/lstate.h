@@ -85,6 +85,7 @@ typedef struct global_State {
   lu_mem gcdept;  /* how much GC is `behind schedule' */
   int gcpause;  /* size of pause between successive GCs */
   int gcstepmul;  /* GC `granularity' */
+  unsigned int nextid;  /* creation id of the next table/closure/udata/thread */
   lua_CFunction panic;  /* to be called in unprotected errors */
   TValue l_registry;
   struct lua_State *mainthread;
@@ -100,6 +101,7 @@ typedef struct global_State {
 struct lua_State {
   CommonHeader;
   lu_byte status;
+  unsigned int id;  /* creation id: the hash of this object as a table key */
   StkId top;  /* first free slot in the stack */
   StkId base;  /* base of current function */
   global_State *l_G;
