@@ -622,6 +622,11 @@ impl GameScriptHost {
         self.atmosphere.clone()
     }
 
+    /// `Graphics.SetShadowBaseDistance`'s value, for the frame loop's light block.
+    pub fn shadow_base_distance(&self) -> f32 {
+        self.render.graphics.shadow_base_distance
+    }
+
     /// The runtime key of the hero character: possessed by the local player from construction (so
     /// `Player.Get*Character` resolve during the boot), and the object `MrxUtil._TeleportHero`'s
     /// `Object.SetPosition` moves. The loop binds the player entity to it.
