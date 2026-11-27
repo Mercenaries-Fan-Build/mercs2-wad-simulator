@@ -1,0 +1,49 @@
+# pc-v10 global wave records: 0xD6AD80 (20 x 0x14 bytes) and the f32 at 0xD6AF10.
+# Written by water_wave_table.py from the exe bytes and the two captures.
+# capture WI: 0xD6AD80..0xD6AF10 and 0xD6AF10 equal the bytes FUN_00480AF0 writes when executed
+# capture NG: 0xD6AD80..0xD6AF10 and 0xD6AF10 equal the bytes FUN_00480AF0 writes when executed
+# call k: operands of the k-th call of FUN_004800A0 in FUN_00480AF0: xmm1, [esp], [esp+4] as f32 bits,
+#         then the .rdata address each is read from
+call 0 3ea353f7 416851ec 3e14af4f 00beb3ec 00beb3e8 00beb3f0
+call 1 bef22d0f 4143d70a 3dfaacd9 00beb3e0 00beb3dc 00beb3e4
+call 2 be981062 40d147ae 3d85f06f 00beb3d4 00beb3d0 00beb3d8
+call 3 be3f7cef 40c1eb85 3d7837b4 00beb3c8 00beb3c4 00beb3cc
+call 4 3f208314 40a147ae 3d4e703a 00beb3bc 00beb3b8 00beb3c0
+call 5 3d6147a0 40828f5c 3d271de6 00beb3b0 00beb3ac 00beb3b4
+call 6 3e56041d 406a3d71 3d15e9e2 00beb3a4 00beb3a0 00beb3a8
+call 7 be28f5c1 40628f5c 3d10ff97 00beb398 00beb394 00beb39c
+call 8 bf208313 404f5c2a 3d04b5dd 00beb38c 00beb388 00beb390
+call 9 be072b03 4043d70a 3cfaacd9 00beb380 00beb37c 00beb384
+call 10 3f2353f9 40347ae1 3ce703af 00beb374 00beb370 00beb378
+call 11 be818938 402147ae 3cce703a 00beb368 00beb364 00beb36c
+call 12 3c34394d 4015c28f 3cbfb15b 00beb35c 00beb358 00beb360
+call 13 be818938 40028f5c 3ca71de6 00beb368 00beb350 00beb354
+call 14 bf7d70a4 40028f5c 3ca71de6 00beb34c 00beb350 00beb354
+call 15 3f208314 3fd70a3e 3c89a027 00beb3bc 00beb344 00beb348
+call 16 bf533334 3fc00000 3c75c28f 00beb33c 00b9c650 00beb340
+call 17 bf0f9db2 3fa147ae 3c4e703a 00beb334 00beb330 00beb338
+call 18 3cb4394d 3f8a3d71 3c30f27c 00beb328 00beb324 00beb32c
+call 19 3e343956 3f75c28f 3c1d4951 00beb31c 00beb318 00beb320
+# rec k: record k as the captures hold it: +0x00 +0x04 +0x08 +0x0C +0x10 as f32 bits
+rec 0 3e0afefd 3ed25fa0 4013e646 3e14af4f 3fff1dbc
+rec 1 be6f372c 3eea087b 3ff959eb 3dfaacd9 400aee73
+rec 2 be8f82e1 3f6b3f44 3f853b56 3d85f06f 403e10ab
+rec 3 be44bc97 3f826a71 3f76e816 3d7837b4 404572f2
+rec 4 3f3b2741 3f81415c 3f4d591b 3d4e703a 4058824f
+rec 5 3dae14bc 3fc4d1ae 3f263bf1 3d271de6 4070a2e7
+rec 6 3eb60ae0 3fd6f9ac 3f151f2f 3d15e9e2 407e1185
+rec 7 be947d83 3fe0229c 3f103b8a 3d10ff97 40812b5e
+rec 8 bf9168cd 3fc92ce9 3f04026d 3d04b5dd 40870460
+rec 9 be897d3a 400248cd 3ef959eb 3cfaacd9 408aee73
+rec 10 3fa9e3d8 3fe511f7 3ee5cb55 3ce703af 4090b904
+rec 11 bf1f5cca 401a84f9 3ecd591b 3cce703a 40991852
+rec 12 3cec30ee 402bd681 3ebeae2b 3cbfb15b 409edfca
+rec 13 bf44dc09 403ee080 3ea63bf1 3ca71de6 40aa27d4
+rec 14 c024bbe9 3fd881c6 3ea63bf1 3ca71de6 40aa27d4
+rec 15 400c5d70 4041e209 3e88e612 3c89a027 40bb8097
+rec 16 c044d4c6 4036013f 3e747645 3c75c28f 40c66f0d
+rec 17 c0297feb 4087350f 3e4d591b 3c4e703a 40d8824f
+rec 18 3e047f66 40ba1f56 3e30033c 3c30f27c 40e9db42
+rec 19 3f92639d 40ce379c 3e1c74a7 3c1d4951 40f80ad1
+# offset: the f32 at 0xD6AF10
+offset 3f4d5cf9
