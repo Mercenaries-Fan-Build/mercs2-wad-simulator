@@ -46,7 +46,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, world_cast_ray, Collidable, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, Collidable, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -1832,20 +1832,33 @@ impl HavokWorld {
 /// §16.4): the followed-object cast and the body box cast. Each body's root shape and its motion state's
 /// transform (the entity's `+0x10` and `+0xE0`, which `0x41DC50` reads through the body's link).
 impl HavokWorld {
-    /// `0x4B9ED0` with flag 1 (the camera's `0x432C70`): `0x41C960` on each of `bodies` in their list
-    /// order (the object's `+0x4C`), the first that hits answering — not the closest. The index in
-    /// `bodies` and the hit.
+    /// `0x4B9ED0` with flag 1 (the camera's `0x432C70`): `0x41C960` on the object of each of `links` in
+    /// the object's list order (`+0x4C`), the first that hits answering — not the closest. The index in
+    /// `links` and the hit.
+    ///
+    /// Each link's object gives its collidable's root shape (`[[link + 0x34] + 0x10]`) and the matrix of
+    /// `0x41DC50`: a body's hkTransform (`[link + 0x38] + 0xE0`, `movss` copies), or, for a link with no
+    /// body whose object's handle type byte is 2 and whose slot `+0x14` answers non-zero (the caching
+    /// shape phantom's `0x8E7980`: 2), the phantom's motion state transform ([`phantom_link_transform`]).
     ///
     /// `0x41C960` rewrites the world's group filter before each cast ([`object_cast_filter`]), and the
     /// rewrite stays in the filter the narrowphase reads; it is the same on every call, so a list of any
     /// length leaves the filter rewritten once, and an empty list (no call) leaves it as it was.
-    pub fn object_ray(&mut self, bodies: &[usize], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
-        if bodies.is_empty() {
+    pub fn object_ray(&mut self, links: &[BroadphaseHandle], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
+        if links.is_empty() {
             return Ok(None);
         }
         self.narrowphase.filter = object_cast_filter(&self.narrowphase.filter);
         let filter = &self.narrowphase.filter;
-        object_ray(bodies.iter().map(|&b| (&self.narrowphase.body(b).shape, motion_transform(self.motion(b)))), filter, from, to)
+        object_ray(
+            links.iter().map(|&h| match h {
+                BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
+                BroadphaseHandle::Phantom(p) => (&self.phantoms[p].shape, phantom_link_transform(&self.phantoms[p].motion.transform())),
+            }),
+            filter,
+            from,
+            to,
+        )
     }
 
     /// `0x41CCF0` on `body`: the fraction along from → to of the box over its root shape's local AABB,
