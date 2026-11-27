@@ -402,6 +402,16 @@ fn patch_name_for(base: &str) -> String {
 /// prefix, or Linux) the exact-name open silently fails and the archive is never mounted — losing the
 /// localized art with no error. Matching on a lowercased comparison reproduces the Windows behaviour
 /// everywhere. Called out explicitly in `wad_duplicate_inventory.md` §B.2.
+/// The WAD of level `level` next to `base`: retail's level slot opens `<data>\<level>.wad`
+/// (`%s\<name>.wad`). A level whose archive is not there is an error naming the file.
+pub fn level_wad(base: &str, level: &str) -> Result<String, String> {
+    if level.is_empty() || level.contains(['/', '\\']) {
+        return Err(format!("level name {level:?} is not a file name"));
+    }
+    let name = format!("{level}.wad");
+    sibling_ci(base, &name).ok_or_else(|| format!("level {level:?}: {name} is not next to {base}"))
+}
+
 fn sibling_ci(base: &str, name: &str) -> Option<String> {
     let dir = std::path::Path::new(base).parent()?;
     let exact = dir.join(name);
@@ -496,6 +506,27 @@ mod tests {
         assert!(sibling_ci(&base, "english.wad").is_some(), "english.wad must find English.wad");
         assert!(sibling_ci(&base, "English.wad").is_some(), "exact match still works");
         assert!(sibling_ci(&base, "nope.wad").is_none(), "a genuinely absent archive stays absent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The level slot opens `<level>.wad` next to the base; a level with no archive, or a name that is
+    /// not a file name, is an error naming it.
+    #[test]
+    fn level_wad_is_the_sibling_named_for_the_level() {
+        let dir = std::env::temp_dir().join(format!("mercs2_asset_level_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("vz.wad");
+        std::fs::write(&base, b"x").unwrap();
+        std::fs::write(dir.join("DLC01.wad"), b"x").unwrap();
+        let base = base.to_string_lossy().into_owned();
+
+        // A case-insensitive filesystem answers with the asked spelling, a case-sensitive one with the shipped.
+        assert!(level_wad(&base, "dlc01").unwrap().eq_ignore_ascii_case(&dir.join("DLC01.wad").to_string_lossy()));
+        assert_eq!(level_wad(&base, "vz").unwrap(), base);
+        assert!(level_wad(&base, "nope").unwrap_err().contains("nope.wad"));
+        assert!(level_wad(&base, "../vz").is_err());
+        assert!(level_wad(&base, "").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
