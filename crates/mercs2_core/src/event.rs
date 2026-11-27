@@ -19,7 +19,7 @@
 //!   **7** on the wire.
 //!
 //! This module is the modern analog: a name-hash-keyed publish/subscribe bus with typed args,
-//! plus a bounded deferred queue so it can be driven once per fixed tick from the [`crate::Schedule`]
+//! plus a deferred queue (no bound: none is known in the exe) so it can be driven once per fixed tick from the [`crate::Schedule`]
 //! (Keystone C), mirroring the engine's per-frame dispatch.
 //!
 //! ## What is verified vs. a design choice
@@ -43,11 +43,6 @@ use std::collections::VecDeque;
 /// Maximum arguments carried by one event. The exe caps argc at 7 on the wire
 /// (`NetEventCallback`/`ToggleHud`); we enforce the same cap. **Verified.**
 pub const MAX_EVENT_ARGS: usize = 7;
-
-/// Default bound on the deferred [`EventBus`] queue, so a runaway producer can't grow it without limit.
-/// A design choice: the 2048 is the Lua C-stack limit of `lua_checkstack` (`FUN_82878c50`, refuses past
-/// `0x801` slots), not a cap the exe puts on events. Overflow is dropped (see [`EventBus::queue`]).
-pub const DEFAULT_QUEUE_CAP: usize = 2048;
 
 /// A single typed event argument — the modern form of the exe's 4-type TLV arg stream.
 ///
@@ -139,7 +134,7 @@ pub struct SubId(u64);
 type Handler = Box<dyn FnMut(&Event)>;
 
 /// The engine event / RPC bus: a name-hash-keyed publish/subscribe hub with typed events, an
-/// immediate dispatch path, and a bounded deferred queue drained once per tick.
+/// immediate dispatch path, and a deferred queue drained once per tick.
 ///
 /// See the [module docs](self) for how this maps to the exe.
 pub struct EventBus {
@@ -147,12 +142,8 @@ pub struct EventBus {
     handlers: HashMap<u32, Vec<(SubId, Handler)>>,
     /// Events queued for the next [`dispatch_all`](EventBus::dispatch_all).
     queue: VecDeque<Event>,
-    /// Upper bound on `queue`; further [`queue`](EventBus::queue) calls are dropped and counted.
-    queue_cap: usize,
     /// Monotonic source of [`SubId`]s.
     next_sub: u64,
-    /// How many events were dropped because the queue was full — a health signal for tuning the cap.
-    dropped: u64,
 }
 
 impl Default for EventBus {
@@ -162,19 +153,12 @@ impl Default for EventBus {
 }
 
 impl EventBus {
-    /// A bus with the default queue bound ([`DEFAULT_QUEUE_CAP`]).
+    /// An empty bus.
     pub fn new() -> Self {
-        Self::with_queue_cap(DEFAULT_QUEUE_CAP)
-    }
-
-    /// A bus with an explicit deferred-queue bound.
-    pub fn with_queue_cap(queue_cap: usize) -> Self {
         Self {
             handlers: HashMap::new(),
             queue: VecDeque::new(),
-            queue_cap,
             next_sub: 0,
-            dropped: 0,
         }
     }
 
@@ -220,17 +204,11 @@ impl EventBus {
         }
     }
 
-    /// Enqueue `event` for deferred delivery on the next [`dispatch_all`](Self::dispatch_all).
-    /// Returns `false` (and increments [`dropped_count`](Self::dropped_count)) if the queue is at
-    /// [`queue_cap`](Self::with_queue_cap) — overflow is dropped, never blocked, so a stuck consumer
-    /// can't stall producers.
-    pub fn queue(&mut self, event: Event) -> bool {
-        if self.queue.len() >= self.queue_cap {
-            self.dropped += 1;
-            return false;
-        }
+    /// Enqueue `event` for deferred delivery on the next [`dispatch_all`](Self::dispatch_all). No exe
+    /// bound on pending events is known (the only 2048 found is `lua_checkstack`'s, `FUN_82878c50`), so
+    /// nothing is refused or dropped.
+    pub fn queue(&mut self, event: Event) {
         self.queue.push_back(event);
-        true
     }
 
     /// Drain the deferred queue in FIFO order, dispatching each event to its handlers. Returns the
@@ -249,11 +227,6 @@ impl EventBus {
     /// Number of events currently waiting in the deferred queue.
     pub fn queued_len(&self) -> usize {
         self.queue.len()
-    }
-
-    /// Total events dropped so far due to a full queue.
-    pub fn dropped_count(&self) -> u64 {
-        self.dropped
     }
 
     /// Number of handlers registered for `name_hash`.
@@ -309,9 +282,8 @@ impl<'a> EmitBuilder<'a> {
         bus.emit(event);
     }
 
-    /// Enqueue the built event for deferred delivery via [`EventBus::queue`]. Returns `false` if the
-    /// queue was full (the event was dropped).
-    pub fn queue(self) -> bool {
+    /// Enqueue the built event for deferred delivery via [`EventBus::queue`].
+    pub fn queue(self) {
         let EmitBuilder { bus, event, .. } = self;
         bus.queue(event)
     }
@@ -443,7 +415,7 @@ mod tests {
 
         // Queued events do not fire until dispatch_all.
         for n in 0..5 {
-            assert!(bus.emit_hashed(NET_EVENT).arg(EventArg::Int(n)).queue());
+            bus.emit_hashed(NET_EVENT).arg(EventArg::Int(n)).queue();
         }
         assert!(log.borrow().is_empty());
         assert_eq!(bus.queued_len(), 5);
@@ -457,14 +429,19 @@ mod tests {
         assert_eq!(bus.dispatch_all(), 0);
     }
 
+    /// The deferred queue refuses and drops nothing, however many events a tick produces.
     #[test]
-    fn queue_is_bounded_and_counts_drops() {
-        let mut bus = EventBus::with_queue_cap(2);
-        assert!(bus.queue(Event::new(NET_EVENT)));
-        assert!(bus.queue(Event::new(NET_EVENT)));
-        assert!(!bus.queue(Event::new(NET_EVENT))); // full → dropped
-        assert_eq!(bus.dropped_count(), 1);
-        assert_eq!(bus.queued_len(), 2);
+    fn queue_keeps_every_event_past_the_lua_stack_figure() {
+        let seen = Rc::new(RefCell::new(0usize));
+        let s = seen.clone();
+        let mut bus = EventBus::new();
+        bus.on(NET_EVENT, move |_| *s.borrow_mut() += 1);
+        for _ in 0..5000 {
+            bus.queue(Event::new(NET_EVENT));
+        }
+        assert_eq!(bus.queued_len(), 5000);
+        assert_eq!(bus.dispatch_all(), 5000);
+        assert_eq!(*seen.borrow(), 5000);
     }
 
     #[test]
