@@ -135,40 +135,6 @@ fn save_games_dir() -> Option<PathBuf> {
     SAVES_DIR.get().and_then(|o| o.clone())
 }
 
-/// Recruit-unlock + stockpile state from the newest save (for dev tools without a `SaveState` in hand).
-fn newest_save_interior() -> (pmc::RecruitUnlocks, pmc::Stockpile) {
-    let dir = save_games_dir();
-    let path = dir.as_ref().and_then(|d| newest_profile(d));
-    println!("[save] SaveGames dir = {dir:?}");
-    println!("[save] newest .profile = {path:?}");
-    let prof = path
-        .as_ref()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| match save::parse(&b) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                println!("[save] parse FAILED: {e}");
-                None
-            }
-        });
-    let ss = prof.as_ref().and_then(|p| match p.save_state() {
-        Ok(s) => Some(s),
-        Err(e) => {
-            println!("[save] save_state FAILED: {e}");
-            None
-        }
-    });
-    println!("[save] unlocked_starters = {:?}", ss.as_ref().map(|s| &s.unlocked_starters));
-    let recruits = ss
-        .map(|s| pmc::RecruitUnlocks::from_starters(&s.unlocked_starters))
-        .unwrap_or_default();
-    let stockpile = pmc::Stockpile {
-        cash: prof.as_ref().map(|p| p.cash as i64).unwrap_or(0),
-        ..Default::default()
-    };
-    (recruits, stockpile)
-}
-
 /// The most-recently-modified `.profile` in `dir` (the game's autosave/continue slot).
 fn newest_profile(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir)
@@ -206,11 +172,43 @@ fn main() {
         .find(|(i, a)| !a.starts_with("--") && !value_idxs.contains(i) && !is_shot_value(&args, *i))
         .map(|(_, a)| PathBuf::from(a));
 
+    // `--new-game`: a New Game without the front end, as an explicit .profile boots a save without
+    // it. Mattias in his default skin, which is what the front end's New Game starts with.
+    if args.iter().any(|a| a == "--new-game") {
+        if explicit.is_some() || plan_only || args.iter().any(|a| a == "--stream") {
+            eprintln!("mercs2_game: --new-game takes no .profile and goes with neither --plan nor --stream");
+            std::process::exit(2);
+        }
+        let orbit = args.iter().any(|a| a == "--interior-orbit");
+        let mut game = world::Mercs2Game::new(
+            wadpath,
+            true,
+            true,
+            true,
+            true,
+            true,
+            orbit,
+            pmc::RecruitUnlocks::default(),
+            pmc::Stockpile::default(),
+            hero::player_model_candidates(1, 0),
+            None,
+        );
+        game.apply_boot(None);
+        pollster::block_on(mercs2_engine::app::run(game));
+        return;
+    }
+
+    // `--offscreen` runs with no one at the controls, so it boots a New Game or a save directly.
+    if args.iter().any(|a| a == "--offscreen") && (explicit.is_none() || plan_only || args.iter().any(|a| a == "--stream")) {
+        eprintln!("mercs2_game: --offscreen goes with --new-game or a .profile, and with neither --plan nor --stream");
+        std::process::exit(2);
+    }
+
     // ── Default boot = the SHELL MENU (retail flow) ──────────────────────────
     // No explicit .profile and no dev mode: open on the main menu; the player picks
     // Continue / New Game / Load Game (save browser) / Quit and the selected save drives the
-    // world boot in-loop. An explicit .profile arg, `--plan` and `--stream` keep the direct
-    // no-menu boots (dev workflows).
+    // world boot in-loop. An explicit .profile arg, `--plan`, `--stream` and `--new-game` keep the
+    // direct no-menu boots (dev workflows).
     if explicit.is_none() && !plan_only && !args.iter().any(|a| a == "--stream") {
         let dev_menu = args.iter().any(|a| a == "--dev-menu");
         let slots = menu::scan_slots(save_games_dir());
@@ -403,9 +401,11 @@ fn main() {
 /// — without this, `mercs2_game --game-dir <install>` would try to load the install folder as a save.
 const VALUE_FLAGS: &[&str] = &["--game-dir", "--wad", "--saves-dir", "--saves"];
 
-/// Whether `arg` is a value of `--shell-shot`, which takes two.
+/// Whether `arg` is a value of `--shell-shot` or of a `--world-shot`, which each take two.
 fn is_shot_value(args: &[String], index: usize) -> bool {
-    args.iter().position(|a| a == "--shell-shot").is_some_and(|at| index == at + 1 || index == at + 2)
+    args.iter()
+        .enumerate()
+        .any(|(at, a)| (a == "--shell-shot" || a == "--world-shot" || a == "--offscreen-view") && (index == at + 1 || index == at + 2))
 }
 
 /// GAME world population: once the engine's streaming world has loaded, spawn the PMC interior into
