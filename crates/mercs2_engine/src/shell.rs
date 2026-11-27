@@ -128,8 +128,6 @@ pub struct Shell {
     /// What the running `preoperation` is for: `saveCompleteContinue` hands it back.
     operation: String,
     audio: Rc<RefCell<crate::audio::AudioEngine>>,
-    /// The cue catalog of every sound bank read so far.
-    catalog: crate::audio::SoundDb,
     /// The movie's playing cues by name, for its `Sound.Stop`.
     cues: std::collections::HashMap<String, crate::audio::CueHandle>,
     /// The controller buttons down now.
@@ -178,7 +176,6 @@ impl Shell {
             saves,
             operation: String::new(),
             audio,
-            catalog: crate::audio::SoundDb::default(),
             cues: std::collections::HashMap::new(),
             held: std::collections::BTreeSet::new(),
         })
@@ -187,29 +184,8 @@ impl Shell {
     /// Read the banks the scripts asked for from the shell's WADs, which completes their loads
     /// (`FUN_00603110`): a soundbank brings its cue table with it.
     fn serve_banks(&mut self) -> Result<(), String> {
-        use crate::audio::banks::BankKind;
-        use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
-        let pending = self.audio.borrow().banks.pending();
-        for (name, kind) in pending {
-            let images = self.flash.images();
-            let mut audio = self.audio.borrow_mut();
-            match kind {
-                BankKind::Wave => {
-                    let body = images.sound_data(TYPE_HASH_WAVEBANK, &name)?.ok_or_else(|| format!("no wavebank {name} in the shell's WADs"))?;
-                    audio.load_wavebank(&body).map_err(|e| format!("wavebank {name}: {e:?}"))?;
-                }
-                BankKind::Sound | BankKind::Temp | BankKind::Ambience => {
-                    let body = images.sound_data(TYPE_HASH_SOUNDBANK, &name)?.ok_or_else(|| format!("no soundbank {name} in the shell's WADs"))?;
-                    audio.load_soundbank(&body).map_err(|e| format!("soundbank {name}: {e:?}"))?;
-                    if let Some(db) = images.sound_data(crate::audio::sounddb::ASSET_TYPE_SOUNDDB, &name)? {
-                        self.catalog.merge(&crate::audio::SoundDb::parse(&db).map_err(|e| format!("sounddb {name}: {e:?}"))?);
-                        audio.set_sounddb(self.catalog.clone());
-                    }
-                }
-            }
-            audio.banks.complete_load(&name, kind);
-        }
-        Ok(())
+        let images = self.flash.images();
+        self.audio.borrow_mut().serve_bank_requests(|ty, name| images.sound_data(ty, name))
     }
 
     /// The movie's sound FSCommands, which `FUN_0061C250` plays by the hash of their argument.
