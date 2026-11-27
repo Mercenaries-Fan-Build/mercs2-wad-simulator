@@ -2059,7 +2059,7 @@ pub(crate) mod tests {
                     }
                 }
                 assert!(
-                    crate::mopp::query_aabb(code, info, lo, hi).contains(&(k as u32)),
+                    crate::mopp::query_aabb(code, info, lo, hi).expect("query").contains(&(k as u32)),
                     "MOPP misses triangle {k}"
                 );
             }
