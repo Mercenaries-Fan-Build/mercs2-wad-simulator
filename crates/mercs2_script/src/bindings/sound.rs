@@ -218,6 +218,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("LockActionLevelMusic", lua.create_function(move |_, lock: Option<bool>| { h.borrow_mut().sound_lock_action_level_music(lock.unwrap_or(true)); Ok(()) })?)?;
 
+    // `Sound.LockListenerPosition(bLock)` (`FUN_005E1430`, `mrxsound.lua` Enter/ExitScopeView): while set,
+    // the listener keeps its pose (`FUN_00608AA0` skips the camera at `0x00608ACE`).
+    let h = host.clone();
+    b.real("LockListenerPosition", lua.create_function(move |_, lock: bool| {
+        h.borrow_mut().sound_lock_listener(lock);
+        Ok(())
+    })?)?;
+
     // --- info ---
     let h = host.clone();
     b.real("GetAudioDir", lua.create_function(move |_, ()| Ok(h.borrow().sound_audio_dir()))?)?;
@@ -318,7 +326,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // the config the music FSM/DSP applies). EAX hardware reverb has no portable analog, but the preset
     // params are real state. ---
     for name in [
-        "LockListenerPosition", "SetTimerUpdateMusic", "AddFactionMusic", "SetFactionMusic",
+        "SetTimerUpdateMusic", "AddFactionMusic", "SetFactionMusic",
         "LockFactionMusic", "SetActionLevelsMusic", "SetHostilityDecayRateMusic", "SetSourceMusic",
         "SetSourceEnterMusic", "SetSourceExitMusic", "SetSourceMusicTransition",
         "ClearSourceMusicTransitions", "AddSourceMusicEntryState", "ClearSourceMusicEntryStates",
