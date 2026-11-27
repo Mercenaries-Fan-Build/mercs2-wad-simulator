@@ -1743,7 +1743,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // terrain peak and the exterior would occlude it, so that boot keeps the exterior out of the
         // scene: its world steps headless during the boot and is not kept.
         let interior_only = std::env::args().any(|a| a == "--interior");
-        let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), ctx.scope);
+        let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), self.runtime.havok_game.system_groups(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
         if !interior_only {
@@ -2275,6 +2275,12 @@ impl Mercs2Game {
                     .filter(|&c| c != 0)
                     .expect("the local player possesses a character after the boot");
                 host.bind_entity(character, pe);
+                drop(host);
+                // `HumanPhysics::Activate`: the hero's physics actor and its phantom in the Havok world.
+                let rt = &mut self.runtime;
+                let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
+                mercs2_engine::locomotion::activate_human(&mut ctx.world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, pe, guid, &data.player_physics, self.player.pos)
+                    .unwrap_or_else(|e| panic!("[havok] {e}"));
             }
             // TEST WORLD: a visible NPC (same merc model) facing the hero — an actor to build onto.
             if self.test_world {
