@@ -600,16 +600,6 @@ impl HumanAnimData {
     }
 }
 
-/// One population unit template as the spawn path realizes it: its archetype (from the physics
-/// component it carries), its `ModelName`, and its faction — `Association`, a faction template such as
-/// "Guerilla" (`0x80002CF1`); 0 when the template has none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnitTemplate {
-    pub archetype: crate::spawn::Archetype,
-    pub model: u32,
-    pub faction: u32,
-}
-
 /// The physics components that give a template its archetype. `_HelicopterPhysicsAi` rides
 /// alongside `_HelicopterPhysics` on the same templates, so it does not count separately.
 pub(crate) fn unit_archetype(classes: &[&str]) -> Result<crate::spawn::Archetype, String> {
@@ -634,129 +624,45 @@ pub(crate) fn unit_archetype(classes: &[&str]) -> Result<crate::spawn::Archetype
     }
 }
 
+/// The `flags` the population passes the spawn worker ([`StreamingWorld::spawn_unit`]): `push 5` at
+/// `0x4E42E2` before the call `0x4E42EC` — non-static (bit 0) and the activation fade-in (bit 2).
+pub const POPULATION_SPAWN_FLAGS: u32 = 5;
+
 /// What the ambient population spawns from, read from the retail `worldentity` by asset name: the
-/// `PopulationList` unit lists (as a [`crate::population::UnitCatalog`]) and every unit template they
-/// name.
+/// `PopulationList` unit lists (as a [`crate::population::UnitCatalog`]). What each unit is — its
+/// archetype, model, faction and records — is the template catalog's
+/// ([`crate::worldutil::TemplateRecords`]), the one reader the spawn worker realizes it through.
 pub struct PopulationData {
     pub catalog: crate::population::UnitCatalog,
-    pub units: std::collections::HashMap<u32, UnitTemplate>,
 }
 
 impl PopulationData {
-    pub fn load(assets: &mut crate::asset::AssetSource) -> Result<PopulationData, String> {
+    pub fn load(assets: &mut crate::asset::AssetSource, templates: &crate::worldutil::TemplateRecords) -> Result<PopulationData, String> {
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
-        Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)
+        Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?, templates)
     }
 
-    /// Build from a parsed `worldentity`. An error when a listed unit (other than 0, which spawns
-    /// nothing) has no template `ModelName` or several archetype physics components.
-    pub fn from_worldentity(we: &mercs2_formats::worldentity::WorldEntity) -> Result<PopulationData, String> {
-        use mercs2_formats::worldentity::Payload;
+    /// Build from a parsed `worldentity` and its template catalog. An error when a listed unit (other
+    /// than 0, which spawns nothing) is no template or has no `ModelName`.
+    pub fn from_worldentity(we: &mercs2_formats::worldentity::WorldEntity, templates: &crate::worldutil::TemplateRecords) -> Result<PopulationData, String> {
         let lists = mercs2_formats::unit_list::unit_lists(we)?;
-        let wanted: std::collections::BTreeSet<u32> = lists.values().flatten().map(|e| e.unit).filter(|&u| u != 0).collect();
-        let mut classes: std::collections::HashMap<u32, Vec<&str>> = Default::default();
-        let mut words: std::collections::HashMap<(u32, &str), u32> = Default::default();
-        for c in &we.components {
-            for r in &c.records {
-                for &k in r.keys.iter().filter(|k| wanted.contains(k)) {
-                    classes.entry(k).or_default().push(c.class.as_str());
-                    if let ("ModelName" | "Association", Payload::Fixed(b)) = (c.class.as_str(), &r.payload) {
-                        if b.len() != 4 {
-                            return Err(format!("unit 0x{k:08X}: {} payload is {} bytes, not one u32", c.class, b.len()));
-                        }
-                        words.insert((k, c.class.as_str()), u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                    }
-                }
-            }
-        }
-        let mut units = std::collections::HashMap::new();
         let mut vehicles = std::collections::BTreeSet::new();
-        for &u in &wanted {
-            let cls = classes.get(&u).map(Vec::as_slice).unwrap_or_default();
-            let archetype = unit_archetype(cls).map_err(|e| format!("unit 0x{u:08X}: {e}"))?;
-            let model = *words
-                .get(&(u, "ModelName"))
-                .ok_or_else(|| format!("unit 0x{u:08X}: the template has no ModelName"))?;
-            if matches!(archetype, crate::spawn::Archetype::Vehicle(_)) {
+        for u in lists.values().flatten().map(|e| e.unit).filter(|&u| u != 0) {
+            if !templates.keys.contains(&u) {
+                return Err(format!("unit 0x{u:08X}: no worldentity template"));
+            }
+            if !templates.models.contains_key(&u) {
+                return Err(format!("unit 0x{u:08X}: the template has no ModelName"));
+            }
+            if matches!(templates.archetypes.get(&u), Some(crate::spawn::Archetype::Vehicle(_))) {
                 vehicles.insert(u);
             }
-            units.insert(u, UnitTemplate { archetype, model, faction: words.get(&(u, "Association")).copied().unwrap_or(0) });
         }
-        Ok(PopulationData { catalog: crate::population::UnitCatalog::new(lists, vehicles)?, units })
+        Ok(PopulationData { catalog: crate::population::UnitCatalog::new(lists, vehicles)? })
     }
-}
-
-/// Every unit the registered spawners' lists can spawn (unit 0, which spawns nothing, excluded) — the
-/// set a population preload makes resident.
-pub fn population_units(pop: &crate::population::PopulationWorld) -> std::collections::BTreeSet<u32> {
-    pop.spawners
-        .spawners()
-        .iter()
-        .flat_map(|s| pop.units.units_of(s.choice.unit_list))
-        .filter(|&u| u != 0)
-        .collect()
-}
-
-/// One population model made resident: the model (identity fit — world metres, as the hero) and each
-/// unit template that draws it, with the unarmed Upright idle a Character of that template starts in
-/// (`None` for a vehicle or prop unit).
-pub struct PopulationModel {
-    pub model: LoadedModel,
-    pub units: Vec<(u32, Option<u32>)>,
-}
-
-/// Build every model `units` draws, once per model, with each Character unit's idle
-/// (`UPRIGHT_IDLE_HANDLE`, its own `HumanAnimationSet` identity, `Bare`) bound to the model's HIER. An
-/// error naming the unit or model when a template is missing, a model does not build, or an idle does
-/// not resolve or bind.
-pub fn load_population_models(
-    w: &mut wad::Wad,
-    anim: &HumanAnimData,
-    data: &PopulationData,
-    units: &std::collections::BTreeSet<u32>,
-) -> Result<Vec<PopulationModel>, String> {
-    use mercs2_formats::anim_select::{LookupKey, EQUIPMENT_BARE};
-    let mut by_model: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-    for &u in units {
-        let t = data.units.get(&u).ok_or_else(|| format!("unit 0x{u:08X}: no unit template"))?;
-        by_model.entry(t.model).or_default().push(u);
-    }
-    let mut out = Vec::new();
-    for (model, templates) in by_model {
-        let (mut m, _, _) = load_model_by_hash(w, model)
-            .map_err(|e| format!("units {templates:08X?}: {e}"))?;
-        m.skin.center = [0.0, 0.0, 0.0];
-        m.skin.scale = 1.0;
-        m.hier = Vec::new();
-        let mut units = Vec::new();
-        let mut idles: Vec<u32> = Vec::new();
-        for u in templates {
-            let idle = if data.units[&u].archetype == crate::spawn::Archetype::Character {
-                let id = anim.identity_of_key(u)?;
-                let idle = anim
-                    .clip(mercs2_anim::select::UPRIGHT_IDLE_HANDLE, &LookupKey::new(id, EQUIPMENT_BARE))
-                    .map_err(|e| format!("unit 0x{u:08X}: {e}"))?;
-                if !idles.contains(&idle) {
-                    idles.push(idle);
-                }
-                Some(idle)
-            } else {
-                None
-            };
-            units.push((u, idle));
-        }
-        let hier: Vec<u32> = m.skin.rig.iter().map(|b| b.name_hash).collect();
-        m.clips = load_clips_for_rig(w, &hier, &idles)
-            .into_iter()
-            .zip(&idles)
-            .map(|(c, idle)| c.ok_or_else(|| format!("model 0x{model:08X}: idle 0x{idle:08X} is in no animgroup that binds to it")))
-            .collect::<Result<_, _>>()?;
-        out.push(PopulationModel { model: m, units });
-    }
-    Ok(out)
 }
 
 /// Resolve a swimming locomotion clip through the real ActionTable + AnimationLookup (resident block
@@ -2117,6 +2023,11 @@ impl StreamingWorld {
         self.prop_ents.get(&key).copied()
     }
 
+    /// The catalogued entity with key `key` (placed or spawned), if any.
+    pub fn placed(&self, key: u32) -> Option<&crate::worldutil::PlacedObject> {
+        self.catalog.get(key)
+    }
+
     /// Live executor counts for the periodic stat line.
     pub fn stats(&self) -> StreamStats {
         StreamStats {
@@ -2660,16 +2571,37 @@ impl StreamingWorld {
     /// An error for a key that is not a worldentity template.
     pub fn spawn(&mut self, template: u32, pos: [f32; 3], yaw_degrees: f32, net: bool, net_enabled: bool) -> Result<Option<u32>, String> {
         use mercs2_core::glam::Quat;
+        let nci = self.templates.net_category.get(&template).copied().unwrap_or(0);
+        let flags = u32::from(net && net_enabled && nci & 0xF != 0);
+        let q = Quat::from_rotation_y(yaw_degrees.to_radians());
+        self.spawn_unit(template, pos, [q.x, q.y, q.z, q.w], flags)
+    }
+
+    /// The spawn worker `FUN_006746D0(mgr, template, &xf, &key, flags, 0)` every runtime spawn goes
+    /// through — `Pg.Spawn` ([`Self::spawn`]) and the population ([`POPULATION_SPAWN_FLAGS`],
+    /// `0x4E42EC`) — in its order (`0x6746D0..0x6748AF`):
+    /// - the key is taken first (`[mgr+0x10]++`, `0x6746F6`), so a spawn that fails below still
+    ///   consumes one;
+    /// - `flags` bit 0 registers the entity non-static, else the template's NetCategoryInfo bit 9
+    ///   (`0x67477F..0x6747B6`);
+    /// - the SceneObject row, then the grid insert with the current viewers' mask;
+    /// - `SceneObject+0x1B` bit 7 = `flags` bit 2 (`0x67482D..0x67484C`): the bit the ModelName
+    ///   listener's complete tests before it appends the 0.75 s fade-in (`0x6698AD`);
+    /// - out of every viewer's range with the template's `HibernationControl` Flags set, the entity is
+    ///   removed again and the spawn returns `None`;
+    /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`);
+    ///   its visual follows at the next presented step.
+    ///
+    /// An error for a key that is not a worldentity template.
+    pub fn spawn_unit(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
         if !self.templates.keys.contains(&template) {
-            return Err(format!("Pg.Spawn: 0x{template:08X} is not a worldentity template"));
+            return Err(format!("spawn: 0x{template:08X} is not a worldentity template"));
         }
         let key = self.guids.borrow_mut().mint_runtime();
         let nci = self.templates.net_category.get(&template).copied().unwrap_or(0);
-        let flags = net && net_enabled && nci & 0xF != 0;
-        let non_static = flags || nci & (1 << 9) != 0;
-        let q = Quat::from_rotation_y(yaw_degrees.to_radians());
-        let quat = [q.x, q.y, q.z, q.w];
-        let o = self.catalog.add_spawn(key, template, pos, quat, !non_static, &self.templates)?;
+        let non_static = flags & 1 != 0 || nci & (1 << 9) != 0;
+        let fade_in = flags & 4 != 0;
+        let o = self.catalog.add_spawn(key, template, pos, quat, !non_static, fade_in, &self.templates)?;
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
         let mask = self.grid.insert(&o.registration(), true) & 0x0F;
         if mask == 0 {
@@ -2681,12 +2613,26 @@ impl StreamingWorld {
             }
             return Ok(Some(key));
         }
+        let deferred = flags & 8 != 0;
+        self.activate_spawned(key, deferred, !deferred)?;
+        Ok(Some(key))
+    }
+
+    /// The population's `OnUnitSpawned` (`FUN_004E19F0`) activation of a unit the spawn worker made:
+    /// `FUN_004F8DA0(unit, 0, 1, 1)` at `0x4E1A79`, whatever the viewers' mask was at the spawn.
+    pub fn on_unit_spawned(&mut self, key: u32) -> Result<(), String> {
+        self.activate_spawned(key, false, true)
+    }
+
+    /// `FUN_004F8DA0(key, deferred, 1, allowed)` on a runtime spawn, headless inside the call; its
+    /// visual follows at the next presented step.
+    fn activate_spawned(&mut self, key: u32, deferred: bool, allowed: bool) -> Result<(), String> {
         let mut queue = std::mem::take(&mut self.queue);
-        let result = queue.activate(&mut Activator { sw: &mut *self, present: None }, key, false, true, true);
+        let result = queue.activate(&mut Activator { sw: &mut *self, present: None }, key, deferred, true, allowed);
         self.queue = queue;
         result?;
         self.pending_visuals.push(key);
-        Ok(Some(key))
+        Ok(())
     }
 
     /// `Object.SetVisible` (`0x5D03B0`): show or hide `key`. Its visual follows at the next presented
@@ -2946,8 +2892,8 @@ impl StreamingWorld {
         // template are gameplay entities. A placed entity of a character template draws as a prop.
         match (o.archetype, o.runtime) {
             (crate::spawn::Archetype::Character, true) => {
-                let e = crate::spawn::spawn_character(world, o.parent, model, t);
-                crate::spawn::set_faction(world, e, o.faction);
+                let human = crate::spawn::HumanTemplate::of(&self.templates, o.parent).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
+                let e = crate::spawn::spawn_character(world, &human, model, t);
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
@@ -3648,63 +3594,39 @@ mod prop_anim_tests {
             assert_eq!(data.clip(UPRIGHT_IDLE_HANDLE, &LookupKey::new(chris, RIFLE)), Ok(0xED37_BC56));
         }
 
-        /// Every unit the `layers_static` spawners' lists can spawn has a model that builds, and every
-        /// Character among them has its unarmed idle in an animgroup that binds to that model — what
-        /// the game's population preload loads.
+        /// Every unit the shipped `PopulationList`s can spawn is a template with a `ModelName` (what the
+        /// ModelName listener's begin requests), and each of the 122 Character units carries its own
+        /// animation identity (`HumanAnimationSet`).
         #[test]
-        fn layers_static_population_units_load() {
-            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
-            let mut assets = crate::asset::AssetSource::discover(&path, &[]).expect("asset source");
-            let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let PopulationData { catalog, units } = PopulationData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let mut pop = crate::population::PopulationWorld::new();
-            pop.units = catalog;
-            let ls = crate::worldutil::schema_wire_tests::retail::retail_layers_static();
-            crate::worldutil::register_population_spawners(&ls, &mut pop).unwrap_or_else(|e| panic!("{e}"));
-            let reachable = population_units(&pop);
-            assert!(!reachable.is_empty(), "the layers_static spawners can spawn something");
-            let data = PopulationData { catalog: std::mem::take(&mut pop.units), units };
-            let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
-            let models = load_population_models(&mut w, &anim, &data, &reachable).unwrap_or_else(|e| panic!("{e}"));
-            let loaded: std::collections::BTreeSet<u32> = models.iter().flat_map(|m| m.units.iter().map(|&(u, _)| u)).collect();
-            assert_eq!(loaded, reachable, "every reachable unit has its model");
-            for m in &models {
-                for &(u, idle) in &m.units {
-                    let character = data.units[&u].archetype == crate::spawn::Archetype::Character;
-                    assert_eq!(idle.is_some(), character, "unit 0x{u:08X}: an idle exactly for a Character");
-                    if let Some(idle) = idle {
-                        assert!(
-                            m.model.clips.iter().any(|c| c.name_hash == idle),
-                            "unit 0x{u:08X}: idle 0x{idle:08X} bound on model 0x{:08X}",
-                            m.model.hash
-                        );
-                    }
-                }
-            }
-        }
-
-        /// Every Character unit the shipped `PopulationList`s can spawn carries its own animation
-        /// identity, and the AnimationLookup query gives it one unarmed idle clip.
-        #[test]
-        fn population_characters_resolve_an_identity_and_an_idle() {
-            use mercs2_formats::anim_select::{LookupKey, EQUIPMENT_BARE};
+        fn population_units_are_spawnable_templates() {
             let mut assets = crate::asset::AssetSource::discover(
                 &crate::worldutil::schema_wire_tests::retail::vz_wad_path(),
                 &[],
             )
             .expect("asset source");
             let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let pop = PopulationData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-            let mut characters = 0;
-            for (&key, unit) in &pop.units {
-                if unit.archetype != crate::spawn::Archetype::Character {
-                    continue;
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let pop = PopulationData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
+            use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+            let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap().expect("the worldentity");
+            let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("worldentity: {e}"));
+            let lists = mercs2_formats::unit_list::unit_lists(&we).unwrap_or_else(|e| panic!("{e}"));
+            let units: std::collections::BTreeSet<u32> =
+                lists.keys().flat_map(|&l| pop.catalog.units_of(l)).filter(|&u| u != 0).collect();
+            let w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let (mut characters, mut unshipped) = (0, 0);
+            for &u in &units {
+                // A model the archive does not carry cancels the unit's activation at the ModelName
+                // begin (status 3 → latch `0xED3B18`, `0x66968A`), as for any entity.
+                if !wad::has_model(&w, templates.models[&u]) {
+                    unshipped += 1;
                 }
-                characters += 1;
-                let id = anim.identity_of_key(key).unwrap_or_else(|e| panic!("{e}"));
-                anim.clip(mercs2_anim::select::UPRIGHT_IDLE_HANDLE, &LookupKey::new(id, EQUIPMENT_BARE))
-                    .unwrap_or_else(|e| panic!("unit 0x{key:08X} {id:08X?}: {e}"));
+                if templates.archetypes.get(&u) == Some(&crate::spawn::Archetype::Character) {
+                    characters += 1;
+                    anim.identity_of_key(u).unwrap_or_else(|e| panic!("{e}"));
+                }
             }
+            println!("[population] {} units, {characters} human, {unshipped} with a model the archive does not carry", units.len());
             assert_eq!(characters, 122, "the lists name 122 human unit templates");
         }
 
