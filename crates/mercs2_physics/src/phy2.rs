@@ -15,7 +15,7 @@
 //! [`AuthoredCollision::is_complete`] — and the engine then gives the unit no collision, never a
 //! render-mesh substitute):
 //! * [`Shape::Mesh`] (`WpMeshShape16`) — the static building/terrain collision mesh, now DECODED
-//!   ([`mercs2_formats::havok::MeshShape`]: dequantized verts + index triples). A **building-scale** mesh
+//!   ([`mercs2_formats::havok::MeshShape`]: per-subpart frames over one quantized pool). A **building-scale** mesh
 //!   (small XZ span / low tri count) drops straight into the collider. A **terrain-scale** mesh (a full c3 cell, ≈400 m XZ span, ~10k–18k tris) is deliberately
 //!   NOT fed into the collider — that would re-create the 273k-triangle rebuild churn the heightfield fix
 //!   removed. The terrain heightfield already covers those cells, so a terrain-scale mesh is counted
@@ -103,13 +103,13 @@ pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
             // re-create the broadphase-rebuild churn the heightfield fix removed. An empty (undecoded)
             // mesh makes the collider incomplete.
             Shape::Mesh(mesh) => {
-                if mesh.indices.is_empty() {
+                if mesh.is_empty() {
                     saw_undecoded_mesh = true;
                 } else {
                     let [sx, sz] = mesh.xz_span();
                     let terrain_scale = sx > TERRAIN_MESH_SPAN_M
                         || sz > TERRAIN_MESH_SPAN_M
-                        || mesh.indices.len() > TERRAIN_MESH_TRIS;
+                        || mesh.num_triangles() > TERRAIN_MESH_TRIS;
                     if terrain_scale {
                         out.n_terrain_mesh += 1;
                     } else {
@@ -254,24 +254,17 @@ pub fn box_tris(half: [f32; 3]) -> Vec<[Vec3; 3]> {
     tris
 }
 
-/// Model-local collision triangles of a decoded `WpMeshShape16`: each index triple gathers its three
-/// dequantized vertices (skipping any triple with an out-of-range index — a malformed decode). Same
-/// model-local collision contribution as [`hull_tris`]/[`box_tris`].
+/// Model-local collision triangles of a decoded `WpMeshShape16`, in shape-key order: each triangle's
+/// A, B, C dequantized in its own subpart's frame ([`MeshShape::triangles`]). Same model-local
+/// collision contribution as [`hull_tris`]/[`box_tris`].
 pub fn mesh_tris(mesh: &MeshShape) -> Vec<[Vec3; 3]> {
-    mesh.indices
-        .iter()
-        .filter_map(|t| {
-            let a = mesh.vertices.get(t[0] as usize)?;
-            let b = mesh.vertices.get(t[1] as usize)?;
-            let c = mesh.vertices.get(t[2] as usize)?;
-            Some([Vec3::from(*a), Vec3::from(*b), Vec3::from(*c)])
-        })
-        .collect()
+    mesh.triangles().map(|(_, t)| t.map(Vec3::from)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mercs2_formats::havok::{MeshSubpart, MeshTriangle};
 
     /// A unit cube expressed as an `hkpConvexVerticesShape` (8 verts, 6 axis planes) triangulates to
     /// exactly 12 tris that enclose the cube volume (centroids of the 6 faces sit on the box surface).
@@ -343,6 +336,48 @@ mod tests {
         }
     }
 
+    /// A one-subpart mesh in the unit frame (origin 0, scale 1), so pool entries are the coordinates.
+    fn unit_frame_mesh(pool: Vec<[u16; 3]>, tris: Vec<[u16; 3]>) -> MeshShape {
+        MeshShape {
+            disable_welding: 0,
+            radius: 0.01,
+            subparts: vec![MeshSubpart {
+                origin: [0.0; 4],
+                scale: [1.0; 4],
+                triangles: tris.into_iter().map(|indices| MeshTriangle { indices, extrusion: 0 }).collect(),
+                aabb_vertices: Vec::new(),
+            }],
+            pool,
+        }
+    }
+
+    /// Each subpart's triangles come out in that subpart's own frame, in key order.
+    #[test]
+    fn mesh_tris_dequantizes_each_subpart_in_its_frame() {
+        let sp = |origin: [f32; 4], scale: [f32; 4], tris: &[[u16; 3]]| MeshSubpart {
+            origin,
+            scale,
+            triangles: tris.iter().map(|&indices| MeshTriangle { indices, extrusion: 10 }).collect(),
+            aabb_vertices: Vec::new(),
+        };
+        let mesh = MeshShape {
+            disable_welding: 0,
+            radius: 0.01,
+            subparts: vec![
+                sp([0.0; 4], [1.0; 4], &[[0, 1, 2]]),
+                sp([100.0, -5.0, 50.0, 0.0], [0.5, 2.0, 0.5, 1.0], &[[0, 1, 2]]),
+            ],
+            pool: vec![[0, 0, 0], [4, 0, 0], [0, 1, 4]],
+        };
+        let tris = mesh_tris(&mesh);
+        assert_eq!(tris.len(), 2);
+        assert_eq!(tris[0], [Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 4.0)]);
+        assert_eq!(
+            tris[1],
+            [Vec3::new(100.0, -5.0, 50.0), Vec3::new(102.0, -5.0, 50.0), Vec3::new(100.0, -3.0, 52.0)]
+        );
+    }
+
     #[test]
     fn box_tris_is_twelve_and_outward() {
         let tris = box_tris([2.0, 1.0, 0.5]);
@@ -374,18 +409,18 @@ mod tests {
         assert_eq!(convex_only.n_hulls, 1);
         assert_eq!(convex_only.tris.len(), 12);
 
-        // An UNDECODED mesh (empty verts/indices) makes the collider incomplete.
-        let empty_mesh = Shape::Mesh(MeshShape { vertices: Vec::new(), indices: Vec::new() });
+        // An UNDECODED mesh (no subparts, no pool) makes the collider incomplete.
+        let empty_mesh = Shape::Mesh(MeshShape::undecoded());
         let with_mesh = authored_collision(&[Shape::Convex(cube.clone()), empty_mesh]);
         assert!(!with_mesh.is_complete(), "an undecoded static mesh makes the collider incomplete");
         assert!(with_mesh.has_undecoded_mesh);
 
         // A BUILDING-scale decoded mesh (small span, few tris) drops its tris into the collider and is
         // complete. Two tris forming a small quad at the origin.
-        let bldg = Shape::Mesh(MeshShape {
-            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
-            indices: vec![[0, 1, 2], [0, 2, 3]],
-        });
+        let bldg = Shape::Mesh(unit_frame_mesh(
+            vec![[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+            vec![[0, 1, 2], [0, 2, 3]],
+        ));
         let with_bldg = authored_collision(&[bldg]);
         assert!(with_bldg.is_complete(), "a decoded building mesh is a complete authored collider");
         assert_eq!(with_bldg.n_mesh, 1);
@@ -393,10 +428,7 @@ mod tests {
 
         // A TERRAIN-scale decoded mesh (≈400 m XZ span) is recognised and kept OUT of the collider, yet still
         // counts as complete: the terrain heightfield covers the cell.
-        let terrain = Shape::Mesh(MeshShape {
-            vertices: vec![[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [400.0, 0.0, 400.0]],
-            indices: vec![[0, 1, 2]],
-        });
+        let terrain = Shape::Mesh(unit_frame_mesh(vec![[0, 0, 0], [400, 0, 0], [400, 0, 400]], vec![[0, 1, 2]]));
         let with_terrain = authored_collision(&[terrain]);
         assert!(with_terrain.tris.is_empty(), "a terrain-scale mesh must NOT flood the collider");
         assert_eq!(with_terrain.n_terrain_mesh, 1);
@@ -404,10 +436,7 @@ mod tests {
 
         // A MOPP alongside a DECODED building mesh is that mesh's BV-tree wrapper, NOT extra geometry — the
         // body stays complete (this is the real-data shape of a building prop: WpMesh + its MOPP pair).
-        let bldg2 = Shape::Mesh(MeshShape {
-            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]],
-            indices: vec![[0, 1, 2]],
-        });
+        let bldg2 = Shape::Mesh(unit_frame_mesh(vec![[0, 0, 0], [1, 0, 0], [1, 0, 1]], vec![[0, 1, 2]]));
         let wrapped = authored_collision(&[bldg2, Shape::Mopp, Shape::Mopp]);
         assert!(!wrapped.has_undecoded_mesh, "MOPP wrapping a decoded mesh is not undecoded geometry");
         assert!(wrapped.is_complete(), "mesh + its MOPP wrapper is a complete authored collider");
