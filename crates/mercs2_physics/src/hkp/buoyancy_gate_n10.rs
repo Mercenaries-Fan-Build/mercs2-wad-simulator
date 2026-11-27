@@ -29,7 +29,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use super::body::RCPPS_ONE;
+use super::body::RCPPS_ONE_CAPTURE_CPU;
 use super::buoyancy::{BuoyancyAction, BuoyancyLink, LinkOwner, ActionBody, BuoyancyWater, RECORDS};
 use super::motion::Motion;
 use super::shape::Aabb;
@@ -470,21 +470,20 @@ fn replay(table: &[u8], rcpps_one: u32, steps_per_case: u32) -> usize {
     compared
 }
 
-/// The whole of applyAction against the exe's bytes with `rcpps(1.0)` exactly 1.0, the value the port
-/// runs with ([`RCPPS_ONE`]): 9,000 steps on six captured bodies (a hull prop, a list prop, a
-/// sphere-inertia prop, a car, a helicopter, a ragdoll part), every step's hash equal, all 21 branch
-/// and effect counters reached.
+/// The whole of applyAction against the exe's bytes with `rcpps(1.0)` exactly 1.0 (the table's value):
+/// 9,000 steps on six captured bodies (a hull prop, a list prop, a sphere-inertia prop, a car, a
+/// helicopter, a ragdoll part), every step's hash equal, all 21 branch and effect counters reached.
 #[test]
 fn apply_action_equals_the_executable_step_by_step() {
-    assert_eq!(RCPPS_ONE, 0x3F80_0000);
-    assert_eq!(replay(APPLY_SEED7, RCPPS_ONE, 1500), 9000);
+    assert_eq!(replay(APPLY_SEED7, 0x3F80_0000, 1500), 9000);
 }
 
-/// The same with `rcpps(1.0)` = `0x3F7FF000`, the other value the import's reciprocal step may see:
-/// 3,000 steps of another seed.
+/// The same with `rcpps(1.0)` = [`RCPPS_ONE_CAPTURE_CPU`], the value the port runs with: 3,000 steps of
+/// another seed.
 #[test]
-fn apply_action_equals_the_executable_under_the_other_reciprocal() {
-    assert_eq!(replay(APPLY_SEED21, 0x3F7F_F000, 500), 3000);
+fn apply_action_equals_the_executable_under_the_capture_cpu_reciprocal() {
+    assert_eq!(RCPPS_ONE_CAPTURE_CPU, 0x3F7F_F000);
+    assert_eq!(replay(APPLY_SEED21, RCPPS_ONE_CAPTURE_CPU, 500), 3000);
 }
 
 /// The gravity scaler ([`super::gravity_scaler`], vtable `0xBA91C4`) against the exe's bytes and the
