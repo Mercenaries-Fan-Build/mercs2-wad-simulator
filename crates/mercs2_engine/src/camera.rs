@@ -11,21 +11,21 @@
 //! (see [`docs/reverse_engineer/camera_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/camera_code_map.md) + memory `camera-live-capture-and-mode-system`)
 //!  - **On-foot offset + rest pitch:** live x32dbg capture of the *paused* PMC-interior on-foot camera —
 //!    eye ≈ up +2.1, back −2.2, ~0 side; rest pitch ≈ −7.5° (from the owner-record quat @+0x54).
-//!  - **near / far:** the game's own Lua — `Graphics.Camera.SetNearFar(0, 0.3, 500, 0)`
-//!    (`wifpmcinterior.lua`), i.e. near 0.3 / far 500 in the PMC interior.
+//!  - **near / far** are not a preset's: every camera's record holds the base ctor's far sentinel and
+//!    the near `0x713A40` writes, through the camera owner's blends ([`crate::projection`]).
 //!  - **On-foot blend + weights:** `HumanCameraModifier` reflection-schema defaults read from the exe
 //!    `.rdata` (`FUN_0065eaf0`): blend `DAT_00bbb99c` = 0.5; weight scalars 0.6 / 0.75.
-//!  - **Car FOV / blend / far:** `CameraCarPreset` schema defaults (`FUN_0065e1d0`, values read from
-//!    `image.bin`): f0 = 7.5, f3 = 3.25, f4 = −0.25, f5 = 2.0, f6 = 1.0, f8/f10 = 0.1 (blend),
-//!    f11 = 55 & f12 = 65 (DefaultFov/MaxFov, deg), f13 = 150 (far). Its three boom **offset vec3s**
-//!    (`FUN_00656610(0)`) are all **`(0,0,0)` in the schema** — the real per-vehicle boom offset lives
-//!    in the per-vehicle WAD component stream, not an exe literal, so it is `CONFIRM-LIVE` (pin by a
-//!    paused drive-trace, same method as on-foot). The vehicle presets below therefore carry the
-//!    **recovered scalars** (FOV 55, far 150, blend 0.1) with a clearly-marked chase-offset stand-in.
-//!  - **One camera class serves every vehicle.** On PC only `CameraCarPreset` (`s_CameraCarPreset_00bc4e7c`)
-//!    exists as a reflection class — there is **no** `CameraTank` / `CameraTurret` / `CameraHelicopter`
-//!    schema. Per-mode framing differences are entirely in the per-vehicle WAD offsets, so the Tank /
-//!    Turret / Helicopter presets share the recovered Car scalars and differ only in the stand-in boom.
+//!  - **Cars and boats** ride the car camera (`mercs2_vehicle::camera::CarCamera`), built per seat
+//!    from the vehicle's `CameraCarPreset` record (`mercs2_formats::camera_car_preset`): chase distance
+//!    `StickLength`, focus `FocusOffset`, rest pitch `DefaultPitch`, heading spring, and a horizontal
+//!    FOV from `DefaultFov` to `MaxFov` with speed (`FovMaxSpeed`, km/h). [`car_view`] makes its view.
+//!    The schema defaults (`FUN_0065e1d0`) are f0 = 7.5, f3 = 3.25, f4 = −0.25, f5 = 2.0, f6 = 1.0,
+//!    f8/f10 = 0.1 (the in-vehicle view's pitches), f11 = 55 / f12 = 65 (FOV, degrees), f13 = 150
+//!    (the speed of the top FOV, km/h).
+//!  - **Tank / Turret / Helicopter** presets below are stand-ins: their booms are not recovered values,
+//!    and their `blend_time` 0.1 is not a `CameraCarPreset` field of that meaning (0.1 is the
+//!    in-vehicle pitch f8/f10). The tank and helicopter cameras (vtables `0xBD21A8`, `0xBD20B0`) are not
+//!    read.
 
 use mercs2_core::glam::{Mat4, Vec3};
 
@@ -42,69 +42,51 @@ pub struct CameraPreset {
     pub blend_time: f32,
     /// Vertical FOV, degrees.
     pub fov: f32,
-    /// Near clip plane.
-    pub near: f32,
-    /// Far clip plane.
-    pub far: f32,
 }
 
 impl CameraPreset {
-    /// On-foot (`HumanCameraModifier`). Offset + rest pitch from the live PMC capture; near/far from the
-    /// PMC-interior Lua `SetNearFar(0, 0.3, 500, 0)`; blend from the schema default `DAT_00bbb99c` = 0.5.
-    /// Lateral offset is 0 as measured (the paused capture had ~0 yaw; a shoulder offset, if any, awaits
-    /// a yaw-varied capture — not invented here).
+    /// On-foot (`HumanCameraModifier`). Offset + rest pitch from the live PMC capture; blend from the
+    /// schema default `DAT_00bbb99c` = 0.5. Lateral offset is 0 as measured (the paused capture had ~0
+    /// yaw; a shoulder offset, if any, awaits a yaw-varied capture — not invented here).
     pub const ON_FOOT: CameraPreset = CameraPreset {
         offset: Vec3::new(0.0, 2.1, 2.2),
         pitch_offset: -0.1309, // −7.5° rest pitch (live owner-record quat)
         blend_time: 0.5,       // HumanCameraModifier DAT_00bbb99c
         fov: 55.0,             // shared default FOV (CameraCarPreset f11 = 55)
-        near: 0.3,             // wifpmcinterior.lua SetNearFar
-        far: 500.0,
     };
 
-    /// Car / generic-vehicle chase preset. **Recovered `CameraCarPreset` scalars** (`FUN_0065e1d0`):
-    /// `fov` = DefaultFov f11 = 55°, `far` = f13 = 150, `blend_time` = f8/f10 = 0.1. `near` reuses the
-    /// PMC 0.3 (the car schema does not emit a near). The `offset` boom is the schema `(0,0,0)` vec3 →
-    /// `// CONFIRM-LIVE:` per-vehicle WAD / paused drive-trace; the value here is a usable chase
-    /// stand-in (behind + above), NOT a recovered number.
+    /// The generic-vehicle preset. A car or a boat is framed by its `CameraCarPreset` instead
+    /// ([`car_view`]); 0.1 is not a blend time but the in-vehicle pitch f8/f10.
     pub const CAR: CameraPreset = CameraPreset {
         offset: Vec3::new(0.0, 2.2, 6.0), // CONFIRM-LIVE boom (schema vec3 = 0,0,0)
         pitch_offset: -0.1309,
-        blend_time: 0.1, // recovered CameraCarPreset f8/f10
-        fov: 55.0,       // recovered f11 DefaultFov
-        near: 0.3,
-        far: 150.0, // recovered f13
+        blend_time: 0.1,
+        fov: 55.0,
     };
 
-    /// Tank chase preset. Same recovered `CameraCarPreset` scalars (no distinct tank schema on PC);
-    /// only the CONFIRM-LIVE boom stand-in differs (higher + further back for the hull).
+    /// Tank chase preset: a stand-in boom (higher + further back for the hull) with the generic
+    /// preset's scalars.
     pub const TANK: CameraPreset = CameraPreset {
         offset: Vec3::new(0.0, 3.5, 8.5), // CONFIRM-LIVE boom (schema vec3 = 0,0,0)
         pitch_offset: -0.15,
         blend_time: 0.1,
         fov: 55.0,
-        near: 0.3,
-        far: 150.0,
     };
 
-    /// Turret preset — tight boom (CONFIRM-LIVE), recovered Car scalars.
+    /// Turret preset — tight boom (CONFIRM-LIVE), the generic preset's scalars.
     pub const TURRET: CameraPreset = CameraPreset {
         offset: Vec3::new(0.0, 1.6, 3.5), // CONFIRM-LIVE boom (schema vec3 = 0,0,0)
         pitch_offset: -0.1309,
         blend_time: 0.1,
         fov: 55.0,
-        near: 0.3,
-        far: 150.0,
     };
 
-    /// Helicopter preset — pulled further back (CONFIRM-LIVE), recovered Car scalars.
+    /// Helicopter preset — pulled further back (CONFIRM-LIVE), the generic preset's scalars.
     pub const HELICOPTER: CameraPreset = CameraPreset {
         offset: Vec3::new(0.0, 3.0, 10.0), // CONFIRM-LIVE boom (schema vec3 = 0,0,0)
         pitch_offset: -0.1,
         blend_time: 0.1,
         fov: 55.0,
-        near: 0.3,
-        far: 150.0,
     };
 }
 
@@ -133,10 +115,8 @@ impl CameraMode {
         }
     }
 
-    /// The reflected preset for this mode. `OnFoot` is RE-pinned; the vehicle modes carry the
-    /// **recovered `CameraCarPreset` scalars** (FOV 55, far 150, blend 0.1) — the only camera-preset
-    /// reflection class on PC — with a `CONFIRM-LIVE` chase-boom stand-in (the schema offset vec3s are
-    /// `(0,0,0)`; the real per-vehicle boom is WAD-stream data, pinned by a paused drive-trace).
+    /// The reflected preset for this mode. `OnFoot` is RE-pinned; the vehicle modes are stand-ins
+    /// (see [`CameraPreset::CAR`]); a car or a boat is framed by its `CameraCarPreset` ([`car_view`]).
     pub fn preset(self) -> CameraPreset {
         match self {
             CameraMode::OnFoot => CameraPreset::ON_FOOT,
@@ -186,18 +166,30 @@ pub fn view_with_preset(
     let dir = Vec3::new(p.cos() * yaw.sin(), p.sin(), p.cos() * yaw.cos()).normalize();
     let focus = player_pos + Vec3::Y * preset.offset.y;
     let want_eye = focus - dir * preset.offset.z + screen_right(dir) * preset.offset.x;
-    let eye = if collision.is_empty() {
-        want_eye
-    } else {
-        let boom_vec = want_eye - focus;
-        let boom_len = boom_vec.length();
-        let boom_dir = boom_vec / boom_len;
-        match crate::physics::broadphase::raycast(collision, focus, boom_dir, boom_len) {
-            Some(hit) => focus + boom_dir * (hit - CAM_RADIUS).max(MIN_BOOM),
-            None => want_eye,
-        }
-    };
+    let eye = boom_eye(focus, want_eye, collision);
     Mat4::look_to_lh(eye, (focus - eye).normalize(), Vec3::Y)
+}
+
+/// `want_eye`, or, when `collision` is non-empty and a wall stands between `focus` and it, the
+/// point just short of the wall along the boom (never nearer the focus than the minimum boom).
+fn boom_eye(focus: Vec3, want_eye: Vec3, collision: &[[Vec3; 3]]) -> Vec3 {
+    if collision.is_empty() {
+        return want_eye;
+    }
+    let boom_vec = want_eye - focus;
+    let boom_len = boom_vec.length();
+    let boom_dir = boom_vec / boom_len;
+    match crate::physics::broadphase::raycast(collision, focus, boom_dir, boom_len) {
+        Some(hit) => focus + boom_dir * (hit - CAM_RADIUS).max(MIN_BOOM),
+        None => want_eye,
+    }
+}
+
+/// The car camera's view matrix: from [`CarView::eye`](crate::vehicle::camera::CarView::eye) toward its
+/// target, the boom pulled in against `collision` as [`view_with_preset`]'s is.
+pub fn car_view(view: &crate::vehicle::camera::CarView, collision: &[[Vec3; 3]]) -> Mat4 {
+    let eye = boom_eye(view.target, view.eye(), collision);
+    Mat4::look_to_lh(eye, view.forward(), Vec3::Y)
 }
 
 /// Back-compat convenience: the on-foot third-person view (the `CameraMode::OnFoot` preset).
@@ -283,13 +275,11 @@ mod tests {
         assert!(eye.y > 0.0, "eye should be raised toward the focus height, y = {}", eye.y);
     }
 
-    /// The on-foot preset carries the RE-sourced PMC values (near/far from Lua, blend from the schema
-    /// default) — a guard so a future edit can't silently swap in invented numbers.
+    /// The on-foot preset carries the RE-sourced PMC values (blend from the schema default) — a guard
+    /// so a future edit can't silently swap in invented numbers.
     #[test]
     fn on_foot_preset_is_re_sourced() {
         let p = CameraPreset::ON_FOOT;
-        assert_eq!(p.near, 0.3, "PMC near from wifpmcinterior.lua SetNearFar");
-        assert_eq!(p.far, 500.0, "PMC far from wifpmcinterior.lua SetNearFar");
         assert_eq!(p.blend_time, 0.5, "HumanCameraModifier DAT_00bbb99c");
         assert!((p.pitch_offset + 0.1309).abs() < 1e-3, "−7.5° live rest pitch");
     }
