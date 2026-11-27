@@ -4,14 +4,16 @@
 //! swapchain; this module then runs the post chain of the exe's `FUN_0074F8D0`: the bloom pyramid (four
 //! levels at 1/2, 1/4, 1/8 and 1/16 of the screen: `PgDownSampleFP`, then 0 / 1 / 2 / 4 `PgBlurHFP` +
 //! `PgBlurVFP` pairs), the luminance chain (64x64 log luminance, 16x16, 4x4, 1x1, adaptive feedback with
-//! the previous 1x1) and `PgBloomCombinerFP`, and presents the composite to the swapchain.
+//! the previous 1x1) and `PgBloomCombinerFP`, and presents `PgToneMappingFP` (the `_3l` record 383 of
+//! `shader3Low.bin`) to the swapchain.
 //! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/atmosphere_lighting/post_chain_spec.md>
 //!
 //! Robustness: construction is fallible ([`Post::new`] returns `None`). When it returns `None` the
 //! caller keeps rendering the scene straight to the swapchain (no HDR, no post), so the world path
 //! degrades to the pre-existing forward render rather than breaking.
 
-use mercs2_formats::atmosphere::{Atmosphere, BloomParams};
+use mercs2_formats::atmosphere::{Atmosphere, BloomParams, GradientTable};
+use mercs2_formats::hash::pandemic_hash_m2;
 
 /// HDR internal format. `Rgba16Float` is a render-attachment + filterable-sample format on every
 /// wgpu backend we target, so highlights above 1.0 survive into the pyramid.
@@ -70,24 +72,48 @@ pub fn adaptive_c1(b: &BloomParams) -> [f32; 4] {
     [b.adaptive_luminance_min, b.adaptive_luminance_max, b.min_key_scale, b.max_key_scale]
 }
 
-/// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 48 bytes.
+/// The texture the tone map's grain stage samples (`s2`): the shipped `global_noise`, bound to the
+/// tone-map material by `0x84EAB0(hash, 2)` at `0x46BEAF`.
+pub fn grain_map_hash() -> u32 {
+    pandemic_hash_m2("global_noise")
+}
+
+/// `filterParams.z`, the grain scale (`P+0x30`). Only `Graphics.SetBoundaryEffect` (`0x5B2B20`) writes it;
+/// the port has no caller of that function, so it holds the constructor's value, 0 in the new-game capture.
+pub const GRAIN_SCALE: f32 = 0.0;
+
+/// Entries of the monochrome lookup (`MonochromeLookup_%d`, 256 x 1, `D3DFMT_A8R8G8B8`).
+const MONO_ENTRIES: u32 = 256;
+
+/// `imageParams` (c0 of `PgToneMappingFP`, `0x7502D0..0x750323`): `(P+8, P+0xC, (1 - V) * 0.5 + V * 1.5)`
+/// with V the brightness slider as a fraction (`view+0x2BD8`). The fourth lane is not read by the
+/// `_3l` program.
+pub fn image_params(b: &BloomParams, brightness: f32) -> [f32; 4] {
+    [b.amount, b.target_luminance, (1.0 - brightness) * 0.5 + brightness * 1.5, 0.0]
+}
+
+/// `filterParams` (c1): `(P+0x28, P+0x2C, P+0x30)`; the fourth lane is not read by the `_3l` program.
+pub fn filter_params(b: &BloomParams) -> [f32; 4] {
+    [b.contrast_limit, b.contrast_multiplier, GRAIN_SCALE, 0.0]
+}
+
+/// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 32 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PostU {
     c0: [f32; 4],
     c1: [f32; 4],
-    amount: f32,
-    _pad: [f32; 3],
 }
 
 // Indices of the per-pass uniform buffers.
-const U_COMPOSITE: usize = 0; // also the passes with no constants (log luminance, combiner)
+const U_NONE: usize = 0; // the passes with no constants (log luminance, combiner)
 const U_DOWN: usize = 1; // 1..=4: downsample of pyramid level k
 const U_BLUR: usize = 5; // 5..=7: blur of pyramid level k (1..=3) at U_BLUR + k - 1
 const U_LUM_DOWN: usize = 8; // 8, 9: 64 -> 16 and 16 -> 4
 const U_EXP_AVG: usize = 10; // 4 -> 1
 const U_ADAPT: usize = 11;
-const N_UNIFORMS: usize = 12;
+const U_TONE: usize = 12;
+const N_UNIFORMS: usize = 13;
 
 /// The per-pass bind groups. Rebuilt whenever the targets are (re)created, because they capture
 /// texture views. `ubinds` are the group-0 uniform binds (stable buffers); the rest are group-1
@@ -105,7 +131,9 @@ struct Binds {
     lum_tex: [wgpu::BindGroup; 4],
     /// Current 1x1 (s0) and previous 1x1 (s1).
     adapt_tex: wgpu::BindGroup,
-    composite_tex: wgpu::BindGroup, // scene, combiner output
+    /// Tone map: s0 scene, s1 the previous adaptive result, s2 `global_noise`, s3 the monochrome
+    /// lookup, s4 the combiner output. `None` until the grain map is set.
+    tone_tex: Option<wgpu::BindGroup>,
 }
 
 type Target = (wgpu::Texture, wgpu::TextureView);
@@ -148,9 +176,17 @@ pub struct Post {
     pipe_down_lum: wgpu::RenderPipeline,
     pipe_exp_avg: wgpu::RenderPipeline,
     pipe_adaptive: wgpu::RenderPipeline,
-    pipe_composite: wgpu::RenderPipeline,
+    pipe_tonemap: wgpu::RenderPipeline,
 
     uniforms: [wgpu::Buffer; N_UNIFORMS],
+
+    /// `MonochromeLookup_%d`: 256 x 1 `Rgba8Unorm`, texel `(b0, b1, b2, b3)` of the atmosphere's table.
+    mono: Target,
+    /// The table last written to `mono` (`P+0x38`'s dirty flag, the other way round: a changed table
+    /// is the exe's set flag).
+    mono_uploaded: std::cell::Cell<Option<GradientTable>>,
+    /// `global_noise`, set by [`Post::set_grain_map`].
+    grain: Option<wgpu::TextureView>,
 }
 
 fn make_target(
@@ -205,6 +241,8 @@ fn build_binds(
     sampler: &wgpu::Sampler,
     t: &Targets,
     uniforms: &[wgpu::Buffer; N_UNIFORMS],
+    mono: &wgpu::TextureView,
+    grain: Option<&wgpu::TextureView>,
 ) -> Binds {
     let u_bind = |buf: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -213,17 +251,17 @@ fn build_binds(
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         })
     };
-    // The views bound to s0..s3; a pass that reads fewer repeats its last view.
-    let tex_bind = |v: [&wgpu::TextureView; 4], label: &str| {
+    // The views bound to s0..s4; a pass that reads fewer repeats its last view.
+    let tex_bind = |v: [&wgpu::TextureView; 5], label: &str| {
         let mut entries: Vec<wgpu::BindGroupEntry> = v
             .iter()
             .enumerate()
             .map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) })
             .collect();
-        entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sampler) });
+        entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) });
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: tex_bgl, entries: &entries })
     };
-    let one = |v: &wgpu::TextureView, label: &str| tex_bind([v, v, v, v], label);
+    let one = |v: &wgpu::TextureView, label: &str| tex_bind([v, v, v, v, v], label);
     let a = |k: usize| &t.pyr_a[k].1;
     let b = |k: usize| &t.pyr_b[k - 1].1;
     let lum = |i: usize| &t.lum[i].1;
@@ -232,10 +270,10 @@ fn build_binds(
         down_tex: std::array::from_fn(|k| one(if k == 0 { &t.hdr_view } else { a(k - 1) }, "downsample tex bind")),
         blur_h_tex: std::array::from_fn(|i| one(a(i + 1), "blur h tex bind")),
         blur_v_tex: std::array::from_fn(|i| one(b(i + 1), "blur v tex bind")),
-        combine_tex: tex_bind([a(0), a(1), a(2), a(3)], "combine tex bind"),
+        combine_tex: tex_bind([a(0), a(1), a(2), a(3), a(3)], "combine tex bind"),
         lum_tex: std::array::from_fn(|i| one(if i == 0 { &t.hdr_view } else { lum(i - 1) }, "luminance tex bind")),
-        adapt_tex: tex_bind([lum(3), &t.prev.1, &t.prev.1, &t.prev.1], "adaptive tex bind"),
-        composite_tex: tex_bind([&t.hdr_view, &t.combined.1, &t.combined.1, &t.combined.1], "composite tex bind"),
+        adapt_tex: tex_bind([lum(3), &t.prev.1, &t.prev.1, &t.prev.1, &t.prev.1], "adaptive tex bind"),
+        tone_tex: grain.map(|g| tex_bind([&t.hdr_view, &t.prev.1, g, mono, &t.combined.1], "tone map tex bind")),
     }
 }
 
@@ -289,8 +327,9 @@ impl Post {
                 tex_entry(1),
                 tex_entry(2),
                 tex_entry(3),
+                tex_entry(4),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                    binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -344,7 +383,7 @@ impl Post {
         let pipe_down_lum = make_pipe("fs_down", LUM_FORMAT);
         let pipe_exp_avg = make_pipe("fs_exp_avg", LUM_FORMAT);
         let pipe_adaptive = make_pipe("fs_adaptive", LUM_FORMAT);
-        let pipe_composite = make_pipe("fs_composite", swap_format);
+        let pipe_tonemap = make_pipe("fs_tonemap", swap_format);
 
         let uniforms = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -355,7 +394,15 @@ impl Post {
             })
         });
 
-        let binds = build_binds(device, &postu_bgl, &tex_bgl, &sampler, &targets, &uniforms);
+        let mono = make_target(
+            device,
+            MONO_ENTRIES,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            "monochrome lookup",
+        );
+        let binds = build_binds(device, &postu_bgl, &tex_bgl, &sampler, &targets, &uniforms, &mono.1, None);
 
         Some(Post {
             targets,
@@ -372,9 +419,27 @@ impl Post {
             pipe_down_lum,
             pipe_exp_avg,
             pipe_adaptive,
-            pipe_composite,
+            pipe_tonemap,
             uniforms,
+            mono,
+            mono_uploaded: std::cell::Cell::new(None),
+            grain: None,
         })
+    }
+
+    /// Bind `global_noise` as the tone map's grain texture (`s2`).
+    pub fn set_grain_map(&mut self, device: &wgpu::Device, view: wgpu::TextureView) {
+        self.grain = Some(view);
+        self.rebuild_binds(device);
+    }
+
+    /// Whether [`Self::set_grain_map`] has run.
+    pub fn has_grain_map(&self) -> bool {
+        self.grain.is_some()
+    }
+
+    fn rebuild_binds(&mut self, device: &wgpu::Device) {
+        self.binds = build_binds(device, &self.postu_bgl, &self.tex_bgl, &self.sampler, &self.targets, &self.uniforms, &self.mono.1, self.grain.as_ref());
     }
 
     /// The HDR view the caller renders the scene (geometry, then the sky pass) into.
@@ -402,20 +467,32 @@ impl Post {
             return;
         }
         self.targets = make_targets(device, w, h);
-        self.binds = build_binds(device, &self.postu_bgl, &self.tex_bgl, &self.sampler, &self.targets, &self.uniforms);
+        self.rebuild_binds(device);
     }
 
     /// Upload this frame's post parameters from the atmosphere; `dt` is the frame time the adaptive
-    /// step clamps to [`ADAPT_DT_RANGE`].
-    pub fn update(&self, queue: &wgpu::Queue, atmo: &Atmosphere, dt: f32) {
+    /// step clamps to [`ADAPT_DT_RANGE`], `brightness` the options brightness slider as a fraction
+    /// (`view+0x2BD8`). The monochrome lookup is written again when the atmosphere's table changed
+    /// (`P+0x38`, `0x74EC21..0x74ECEB`).
+    pub fn update(&self, queue: &wgpu::Queue, atmo: &Atmosphere, dt: f32, brightness: f32) {
         let b = &atmo.bloom;
         let (w, h) = self.targets.size;
         let write = |slot: usize, c0: [f32; 4], c1: [f32; 4]| {
-            let u = PostU { c0, c1, amount: b.amount, _pad: [0.0; 3] };
+            let u = PostU { c0, c1 };
             queue.write_buffer(&self.uniforms[slot], 0, bytemuck::bytes_of(&u));
         };
         let none = [0.0; 4];
-        write(U_COMPOSITE, none, none);
+        write(U_NONE, none, none);
+        write(U_TONE, image_params(b, brightness), filter_params(b));
+        if self.mono_uploaded.get() != Some(atmo.monochrome) {
+            queue.write_texture(
+                self.mono.0.as_image_copy(),
+                &atmo.monochrome.0,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * MONO_ENTRIES), rows_per_image: Some(1) },
+                wgpu::Extent3d { width: MONO_ENTRIES, height: 1, depth_or_array_layers: 1 },
+            );
+            self.mono_uploaded.set(Some(atmo.monochrome));
+        }
         // Downsample c0 = texSize of the source: the scene for level 0, the previous level otherwise.
         for k in 0..LEVELS {
             let (sw, sh) = if k == 0 { (w, h) } else { level_size(w, h, k - 1) };
@@ -452,14 +529,15 @@ impl Post {
         }
         // Packets 54..58: log luminance, 16x16, 4x4, 1x1, then the previous result is copied and the
         // adaptive step redraws the 1x1.
-        self.blit(encoder, &t.lum[0].1, &self.pipe_log_lum, &b.ubinds[U_COMPOSITE], &b.lum_tex[0], "post log luminance");
+        self.blit(encoder, &t.lum[0].1, &self.pipe_log_lum, &b.ubinds[U_NONE], &b.lum_tex[0], "post log luminance");
         self.blit(encoder, &t.lum[1].1, &self.pipe_down_lum, &b.ubinds[U_LUM_DOWN], &b.lum_tex[1], "post luminance 16");
         self.blit(encoder, &t.lum[2].1, &self.pipe_down_lum, &b.ubinds[U_LUM_DOWN + 1], &b.lum_tex[2], "post luminance 4");
         self.blit(encoder, &t.lum[3].1, &self.pipe_exp_avg, &b.ubinds[U_EXP_AVG], &b.lum_tex[3], "post luminance 1");
         encoder.copy_texture_to_texture(t.adapt.0.as_image_copy(), t.prev.0.as_image_copy(), t.adapt.0.size());
         self.blit(encoder, &t.adapt.1, &self.pipe_adaptive, &b.ubinds[U_ADAPT], &b.adapt_tex, "post adaptive luminance");
-        self.blit(encoder, &t.combined.1, &self.pipe_combine, &b.ubinds[U_COMPOSITE], &b.combine_tex, "post bloom combiner");
-        self.blit(encoder, swap_view, &self.pipe_composite, &b.ubinds[U_COMPOSITE], &b.composite_tex, "post composite");
+        self.blit(encoder, &t.combined.1, &self.pipe_combine, &b.ubinds[U_NONE], &b.combine_tex, "post bloom combiner");
+        let tone = b.tone_tex.as_ref().expect("post: the tone map's grain map (global_noise) was never set");
+        self.blit(encoder, swap_view, &self.pipe_tonemap, &b.ubinds[U_TONE], tone, "post tone map");
     }
 
     fn blit(
@@ -559,6 +637,107 @@ mod tests {
         }
         let lum = p[0] * 0.2126 + p[1] * 0.7152 + p[2] * 0.0722;
         [encode(p[0].max(0.001)), encode(p[1].max(0.001)), encode(p[2].max(0.001)), encode(lum)]
+    }
+
+    const TONE_GATE: &str = include_str!("../gate_data/n13_atmosphere/D_tonemap.tsv");
+    const MONO_GATE: &str = include_str!("../gate_data/n13_atmosphere/G_monochrome.tsv");
+
+    fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// `PgToneMappingFP_3l`, the listing in order; the monochrome texel at `u` is the gate's
+    /// `(0.9u, 0.5u + 0.1, 1 - u, 0.3 + 0.2u)`.
+    fn tonemap(c0: [f32; 4], c1: [f32; 4], blur: [f32; 4], scene: [f32; 4], lum: f32, grain: [f32; 4]) -> [f32; 4] {
+        let hi = |v: f32| ((v - 0.375).max(0.0).min(0.625) * 255.0).powf(1.85);
+        let dec = blur.map(|v| v.max(0.0).min(0.375) * 2.666_666_7 + hi(v));
+        let alpha = dec[3] * c0[1];
+        let col: [f32; 3] = std::array::from_fn(|i| c0[0] * (dec[i] * 1.2 - scene[i]) + scene[i]);
+        let yy = dot3(col, [0.2126, 0.7152, 0.0722]);
+        let xx = dot3(col, [0.4124, 0.3576, 0.1805]);
+        let zz = dot3(col, [0.0193, 0.1192, 0.9505]);
+        let rs = 1.0 / (zz + (yy + xx));
+        let cz = 1.0 - xx * rs - yy * rs;
+        let cx = xx * rs;
+        let inv_cy = 1.0 / (yy * rs);
+        let inv_l = 1.0 / (lum + 0.001);
+        let y_scaled = yy * c0[1] * inv_l * 0.8;
+        let a = alpha * inv_l;
+        let curve = 1.0 / (a.min(a.powf(0.7)).min(10.0) + 0.7);
+        let y_new = y_scaled * curve * c0[2];
+        let xyz = [inv_cy * (cx * y_new), y_new, cz * (inv_cy * y_new)];
+        let rgb = [dot3(xyz, [3.2406, -1.5372, -0.4986]), dot3(xyz, [-0.9689, 1.8758, 0.0722]), dot3(xyz, [0.0557, -0.204, 1.057])];
+        let graded: [f32; 3] = std::array::from_fn(|i| (c1[1] * (rgb[i] - c1[0]) + c1[0]).clamp(0.0, 1.0));
+        let grained: [f32; 3] = std::array::from_fn(|i| (grain[3] * grain[i] * c1[2] + graded[i]).clamp(0.0, 1.0));
+        let u = dot3(grained, [0.299, 0.587, 0.114]);
+        let m = [u * 0.9, u * 0.5 + 0.1, 1.0 - u, 0.3 + 0.2 * u];
+        let out: [f32; 3] = std::array::from_fn(|i| m[3] * (m[i] - grained[i]) + grained[i]);
+        [out[0], out[1], out[2], dot3(out, [0.299, 0.587, 0.114])]
+    }
+
+    /// The CPU mirror of the tone map against `sm3eval.py` evaluating record 383 of `shader3Low.bin`.
+    #[test]
+    fn tone_map_mirror_matches_the_evaluated_listing() {
+        let mut rows = 0;
+        for line in TONE_GATE.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f[0], "tonemap");
+            let c = floats(f[2]);
+            let i = floats(f[3]);
+            let want = floats(f[4]);
+            let got = tonemap([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]], [i[0], i[1], i[2], i[3]], [i[4], i[5], i[6], i[7]], i[8], [i[12], i[13], i[14], i[15]]);
+            near(line, &got, &want, 2e-3);
+            rows += 1;
+        }
+        assert_eq!(rows, 60);
+    }
+
+    /// `imageParams` and `filterParams` against packet 60 of the new-game capture (`0x203898F0`,
+    /// `0x20389900`) with the post object's `P+8`, `P+0xC`, `P+0x28`, `P+0x2C` and the brightness the
+    /// capture holds at `view+0x2BD8` (0x3F000000 = 0.5).
+    #[test]
+    fn tone_map_constants_match_the_capture() {
+        let b = BloomParams {
+            amount: f32::from_bits(0x3e80_0000),
+            target_luminance: f32::from_bits(0x3eb3_3333),
+            contrast_limit: f32::from_bits(0x3e19_5a79),
+            contrast_multiplier: f32::from_bits(0x3fff_b117),
+            ..BloomParams::default()
+        };
+        let c0 = image_params(&b, f32::from_bits(0x3f00_0000));
+        let c1 = filter_params(&b);
+        assert_eq!(c0[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), [0x3e80_0000, 0x3eb3_3333, 0x3f80_0000]);
+        assert_eq!(c1[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), [0x3e19_5a79, 0x3fff_b117, 0]);
+        // The slider's ends: 0 -> 0.5, 100 -> 1.5.
+        assert_eq!(image_params(&b, 0.0)[2], 0.5);
+        assert_eq!(image_params(&b, 1.0)[2], 1.5);
+    }
+
+    /// `global_noise` is the name the tone-map material binds to slot 2 (`0x46BE7E..0x46BEAF`).
+    #[test]
+    fn grain_map_name_is_global_noise() {
+        assert_eq!(grain_map_hash(), 0x45D1_0A6F);
+    }
+
+    fn hex_line(tag: &str) -> Vec<u8> {
+        let l = MONO_GATE.lines().find(|l| l.starts_with(&format!("{tag}\t"))).unwrap_or_else(|| panic!("no {tag} row"));
+        let h = l.split('\t').nth(1).unwrap();
+        (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect()
+    }
+
+    /// `FUN_004A45E0` on the new-game capture's two buffers (`0xDCD7A0`, `0xDCE330`) at the t that
+    /// reproduces the record fields reproduces the post object's table (`P+0x39`), all 1024 bytes.
+    #[test]
+    fn ramp_blend_reproduces_the_captured_table() {
+        let table = |v: Vec<u8>| GradientTable(v.try_into().expect("1024 bytes"));
+        let (from, to, p) = (table(hex_line("from")), table(hex_line("to")), table(hex_line("p")));
+        let t = f32::from_bits(u32::from_str_radix(MONO_GATE.lines().find(|l| l.starts_with("t\t")).unwrap().split('\t').nth(1).unwrap(), 16).unwrap());
+        assert_eq!(GradientTable::lerp(&from, &to, t), p);
+        // The blend's last step is t = 1.0 (`FUN_004EC400`); 255 * (b / 255) truncates, so a byte
+        // lands on the target's or one below it.
+        let end = GradientTable::lerp(&from, &to, 1.0);
+        assert!((0..1024).all(|i| end.0[i] == to.0[i] || end.0[i] + 1 == to.0[i]));
+        assert_ne!(end, to);
     }
 
     fn floats(s: &str) -> Vec<f32> {
