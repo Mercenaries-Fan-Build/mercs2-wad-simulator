@@ -13,6 +13,10 @@
 //! - Synthetic tests of the update, the single and batch adds (with ties), the removal with the
 //!   last-node move, the re-query, removeDuplicates in both branches and the deferral sort. They have
 //!   no retail gate: the captures hold no operation's before and after.
+//! - The float add `0x92FD00` (its conversion), the float update `0x9317A0` and the uint32 update
+//!   `0x9321A0` executed from the exe's bytes on the clean-load and mid-mission captures' broadphases
+//!   (`gate_data/broadphase/bp_f32_*`): the conversions on 2055 boxes, and 420 whole updates per capture
+//!   with their pairs in order and the post-update state.
 
 use super::aabb::{Aabb32, EntityAabb};
 use super::broadphase::{finish_deferred, remove_duplicates, sort_deferred_pairs, Aabb32Info, Broadphase, Endpoint, FloatAabb, Quantized};
@@ -359,4 +363,223 @@ fn the_deferral_finish_orders_by_uid() {
     let mut removes = vec![(1, 3)];
     finish_deferred(&mut adds, &mut removes, uid);
     assert_eq!((adds, removes), (vec![(2, 1)], vec![]));
+}
+
+// ---- the float entry points 0x92FD00 / 0x9317A0 and the uint32 update 0x9321A0, executed from the exe ----
+//
+// Tables of the notes repo's `character_proxy/gates/gate_broadphase_f32.py`
+// (https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/character_proxy/README.md
+// §12.1 step 1): the exe's bytes run by the N10 emulator on the clean-load capture (CL, 44 nodes, the hero's
+// caching phantom node 43) and the mid-mission capture (MM, 1066 nodes, 60 phantoms).
+
+const F32_CONV: &str = include_str!("gate_data/broadphase/bp_f32_CL_conv.tsv");
+const CL_PRE: &str = include_str!("gate_data/broadphase/bp_f32_CL_pre.txt");
+const CL_CASES: &str = include_str!("gate_data/broadphase/bp_f32_CL_cases.txt");
+const MM_PRE: &str = include_str!("gate_data/broadphase/bp_f32_MM_pre.txt");
+const MM_CASES: &str = include_str!("gate_data/broadphase/bp_f32_MM_cases.txt");
+
+fn hex_list(s: &str) -> Vec<u32> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(',').map(hex).collect()
+}
+
+fn float_aabb(w: &[u32]) -> FloatAabb {
+    let l = |k: usize| [w[k], w[k + 1], w[k + 2], w[k + 3]].map(f32::from_bits);
+    FloatAabb { min: l(0), max: l(4) }
+}
+
+/// A `_pre.txt` table: the captured fields, nodes and endpoint arrays.
+fn captured_broadphase(text: &str) -> Broadphase<u32> {
+    let mut fields = [[0u32; 4]; 8];
+    let mut nodes = Vec::new();
+    let mut axes: [Vec<Endpoint>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for t in rows(text) {
+        match t[0] {
+            "F" => {
+                let k = (hex(t[1]) as usize - 0x20) / 0x10;
+                fields[k] = [hex(t[2]), hex(t[3]), hex(t[4]), hex(t[5])];
+            }
+            "N" => {
+                let i: usize = t[1].parse().expect("node index");
+                assert_eq!(i, nodes.len(), "nodes in order");
+                let index: Vec<u16> = t[2..8].iter().map(|s| s.parse().expect("u16")).collect();
+                let h = hex(t[8]);
+                nodes.push(super::broadphase::Node { index: index.try_into().expect("6 indices"), handle: if i == 0 { None } else { Some(h) } });
+            }
+            "E" => {
+                let a: usize = t[1].parse().expect("axis");
+                axes[a].push(Endpoint { value: t[2].parse().expect("value"), node: t[3].parse().expect("node") });
+            }
+            other => panic!("pre table: unknown row {other}"),
+        }
+    }
+    let bp = Broadphase::from_parts(fields, nodes, axes);
+    assert_consistent(&bp);
+    bp
+}
+
+/// The FNV-1a 64 digest `gate_broadphase_f32.py`'s `state_digest` takes: every node's six u16 indices in
+/// node order, then each axis's endpoints as (value, node), little-endian.
+fn state_digest(bp: &Broadphase<u32>) -> u64 {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    let mut eat = |v: u16| {
+        for b in v.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01B3);
+        }
+    };
+    for n in bp.nodes() {
+        for i in n.index {
+            eat(i);
+        }
+    }
+    for a in 0..3 {
+        for e in bp.axis(a) {
+            eat(e.value);
+            eat(e.node);
+        }
+    }
+    h
+}
+
+/// 0x92FD00's eight uint32 words handed to the single add, against the AABB update's quantisation on the
+/// captured `+0x70`/`+0x80`/`+0x90` (all eight lanes, w included), and 0x9317A0's head values against the float
+/// update of one node on a broadphase built with the captured fields (2055 rows each: random boxes, boxes outside
+/// the world, every lane at both conversions' clamps with ±3 ulp, the 16-bit grid's half-unit ties, NaN, ±inf, ±0,
+/// subnormal-scale and ±3.4e38 values).
+#[test]
+fn the_float_conversions_equal_the_exes_on_2055_boxes() {
+    let mut n = 0;
+    for t in rows(F32_CONV) {
+        let lanes = hex_list(t[1]);
+        let words = hex_list(t[2]);
+        let head: Vec<u16> = hex_list(t[3]).iter().map(|&v| v as u16).collect();
+        let f = float_aabb(&lanes);
+        let bp: Broadphase<u32> = broadphase();
+        for k in 0..4 {
+            let lo = super::aabb::quantize(f.min[k], bp.offset_low32[k], bp.scale32[k]);
+            let hi = super::aabb::quantize(f.max[k], bp.offset_high32[k], bp.scale32[k]);
+            assert_eq!((lo, hi), (words[k], words[4 + k]), "0x92FD00 lane {k}, row {}", t[1]);
+        }
+        let mut bp = bp;
+        bp.add(1, &box32([0x100, 0x100, 0x100], [0x101, 0x101, 0x101]));
+        bp.update_f32(&[(1, f)]);
+        let (lo, hi) = bp.values(1);
+        assert_eq!([lo, hi].concat(), head, "0x9317A0 head, row {}", t[1]);
+        n += 1;
+    }
+    assert_eq!(n, 2055);
+}
+
+/// `add_f32` is the single add of the quantised box: on the clean-load capture's broadphase it gives the
+/// same node, endpoints and pairs as `add` with 0x92FD00's words, for the first 300 table rows.
+#[test]
+fn add_f32_is_the_single_add_of_the_quantised_box() {
+    let handle = 0x7000_0000;
+    for t in rows(F32_CONV).take(300) {
+        let lanes = hex_list(t[1]);
+        let w = hex_list(t[2]);
+        let mut a = captured_broadphase(CL_PRE);
+        let mut b = captured_broadphase(CL_PRE);
+        let pa = a.add_f32(handle, &float_aabb(&lanes));
+        let pb = b.add(handle, &Aabb32 { min: [w[0], w[1], w[2]], max: [w[4], w[5], w[6]] });
+        assert_eq!(pa, pb, "row {}", t[1]);
+        assert_eq!(state_digest(&a), state_digest(&b), "row {}", t[1]);
+    }
+}
+
+/// Replays one `_cases.txt` table: each case starts from the captured broadphase, runs the port's float
+/// (0x9317A0) or uint32 (0x9321A0) update on the listed nodes' handles in order, and must give the exe's new and
+/// deleted pairs in order and its post-update state (the changed nodes and endpoints, or the digest).
+fn replay_cases(pre: &str, cases: &str) -> (usize, usize) {
+    let (mut f32_cases, mut u32_cases) = (0, 0);
+    let base = captured_broadphase(pre);
+    let mut lines = cases.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    while let Some(head) = lines.next() {
+        let t: Vec<&str> = head.split_whitespace().collect();
+        assert_eq!(t[0], "C", "case header: {head}");
+        let mut bp = base.clone();
+        let objects: Vec<(u32, Vec<u32>)> = t[2..]
+            .iter()
+            .map(|o| {
+                let (i, b) = o.split_once(':').expect("node:box");
+                let i: usize = i.parse().expect("node");
+                (base.nodes()[i].handle.expect("a handle"), hex_list(b))
+            })
+            .collect();
+        let (new, del) = match t[1] {
+            "f32" => {
+                f32_cases += 1;
+                bp.update_f32(&objects.iter().map(|(h, b)| (*h, float_aabb(b))).collect::<Vec<_>>())
+            }
+            "u32" => {
+                u32_cases += 1;
+                bp.update(&objects.iter().map(|(h, b)| (*h, Aabb32 { min: [b[0], b[1], b[2]], max: [b[4], b[5], b[6]] })).collect::<Vec<_>>())
+            }
+            k => panic!("case kind {k}"),
+        };
+        let pairs = |l: &str, tag: &str| -> Vec<(u32, u32)> {
+            let rest = l.strip_prefix(tag).unwrap_or_else(|| panic!("expected `{tag}`: {l}")).trim();
+            if rest.is_empty() {
+                return Vec::new();
+            }
+            rest.split_whitespace()
+                .map(|p| {
+                    let v = hex_list(p);
+                    (v[0], v[1])
+                })
+                .collect()
+        };
+        assert_eq!(new, pairs(lines.next().expect("new pairs"), "P new"), "new pairs of {head}");
+        assert_eq!(del, pairs(lines.next().expect("del pairs"), "P del"), "deleted pairs of {head}");
+        let mut want_nodes: Vec<[u16; 6]> = base.nodes().iter().map(|n| n.index).collect();
+        let mut want_axes: [Vec<Endpoint>; 3] = [0, 1, 2].map(|a| base.axis(a).to_vec());
+        let mut digest = None;
+        for l in lines.by_ref() {
+            let r: Vec<&str> = l.split_whitespace().collect();
+            match r[0] {
+                "." => break,
+                "N" => {
+                    let i: usize = r[1].parse().expect("node");
+                    let v: Vec<u16> = r[2..8].iter().map(|s| s.parse().expect("u16")).collect();
+                    want_nodes[i] = v.try_into().expect("6 indices");
+                }
+                "E" => {
+                    let (a, i): (usize, usize) = (r[1].parse().expect("axis"), r[2].parse().expect("index"));
+                    want_axes[a][i] = Endpoint { value: r[3].parse().expect("value"), node: r[4].parse().expect("node") };
+                }
+                "H" => digest = Some(u64::from_str_radix(r[1], 16).expect("digest")),
+                k => panic!("case row {k}"),
+            }
+        }
+        match digest {
+            Some(dg) => assert_eq!(state_digest(&bp), dg, "post-update state of {head}"),
+            None => {
+                let got: Vec<[u16; 6]> = bp.nodes().iter().map(|n| n.index).collect();
+                assert_eq!(got, want_nodes, "nodes after {head}");
+                for (a, w) in want_axes.iter().enumerate() {
+                    assert_eq!(bp.axis(a), w.as_slice(), "axis {a} after {head}");
+                }
+            }
+        }
+    }
+    (f32_cases, u32_cases)
+}
+
+/// The whole float update 0x9317A0 and the uint32 update 0x9321A0 on the clean-load capture's broadphase
+/// (210 cases each: the hero's phantom and the other nodes moved by 0 to 300 m and resized, single and in batches
+/// of 2–4, 3 % of them with a NaN min lane and 3 % with a max lane at ±5000 or +inf): the pairs in order and every
+/// changed node and endpoint.
+#[test]
+fn the_float_and_uint32_updates_equal_the_exes_on_the_clean_load_broadphase() {
+    assert_eq!(replay_cases(CL_PRE, CL_CASES), (210, 210));
+}
+
+/// The same on the mid-mission capture's broadphase (1066 nodes; batches of 2–8 of its 60 phantoms, so
+/// phantom–phantom pairs and the object order count): the pairs in order and the post-update state's digest.
+#[test]
+fn the_float_and_uint32_updates_equal_the_exes_on_the_mid_mission_broadphase() {
+    assert_eq!(replay_cases(MM_PRE, MM_CASES), (210, 210));
 }
