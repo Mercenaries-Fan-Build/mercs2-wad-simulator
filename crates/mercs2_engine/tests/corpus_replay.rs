@@ -51,6 +51,8 @@ fn replay_host() -> Option<(ScriptHost, Rc<RefCell<GameScriptHost>>)> {
         return None;
     }
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    // The HUD's viewport table exists from start-up (`[0x00DFC2F8]`); the widget triggers need it.
+    host.borrow_mut().set_display([1600, 900]).expect("the display");
     let sh = ScriptHost::new(roots).expect("lua");
     sh.register_engine(host.clone()).expect("bindings");
     // The join's bind (`mrxplayer.lua:193`): the boot roster's player is local only once bound
