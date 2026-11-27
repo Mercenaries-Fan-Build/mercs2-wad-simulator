@@ -44,6 +44,30 @@ pub struct Seat {
     pub controller: Option<&'static str>,
 }
 
+impl Seat {
+    /// Whether the seat is one a seat type names, as `Vehicle.Enter` and `Vehicle.GetSeatByType`
+    /// test it (`0x005E8060`, `0x005E72D0`): the type's first character, lower-cased, selects a test
+    /// of the seat's `SeatParameters` flags — `d` `bIsDriverSeat`, `g` `bIsGunnerSeat`, `c`
+    /// `bIsCargoSeat`, `p` none of the three. Any other character names no seat. A seat without
+    /// `SeatParameters` passes no test here: what the executable reads for it is not known.
+    pub fn is_of_type(&self, kind: &str) -> bool {
+        let Some(kind) = kind.bytes().next().map(|b| b.to_ascii_lowercase()) else { return false };
+        self.flags.is_some_and(|f| match kind {
+            b'd' => f.driver,
+            b'g' => f.gunner,
+            b'c' => f.cargo,
+            b'p' => !f.driver && !f.gunner && !f.cargo,
+            _ => false,
+        })
+    }
+}
+
+/// The seat of `seats` a seat type names: the first, in `SeatLink` record order, that
+/// [`Seat::is_of_type`] passes.
+pub fn seat_of_type<'a>(seats: &'a [Seat], kind: &str) -> Option<&'a Seat> {
+    seats.iter().find(|s| s.is_of_type(kind))
+}
+
 /// The one-bit fields of a `SeatParameters` record this crate's readers use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SeatFlags {
