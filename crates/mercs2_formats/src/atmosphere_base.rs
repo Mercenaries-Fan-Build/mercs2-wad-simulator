@@ -17,7 +17,7 @@
 //! [`crate::atmosphere::Atmosphere`]. The other carried fields (`SunEmissiveColor`, wind) have none
 //! there.
 
-use crate::atmosphere::{Atmosphere, BloomParams};
+use crate::atmosphere::{Atmosphere, BloomParams, GradientTable, GRADIENT_TABLE_BYTES};
 use crate::hash::pandemic_hash_m2;
 use crate::schema::FieldValue;
 
@@ -80,6 +80,52 @@ pub struct AtmosphereBase {
     pub wind_direction: [f32; 2],
     /// `WindForce`.
     pub wind_force: f32,
+    /// `Gradient0..4_Index1/Index2/Color1/Color2` built into the record's ramp table
+    /// ([`GradientTable::build`]).
+    pub monochrome: GradientTable,
+}
+
+/// One `Gradient<N>` of a record: the entries `index1..=index2` ramp from `color1` to `color2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GradientStops {
+    pub index1: i32,
+    pub index2: i32,
+    pub color1: u32,
+    pub color2: u32,
+}
+
+/// The five gradients, `Gradient0` first.
+pub const GRADIENTS: usize = 5;
+
+impl GradientTable {
+    /// `FUN_004ED1B0`: the five gradients, in order, each through `FUN_004A4660`. A gradient whose
+    /// `index1 >= index2` (signed) writes nothing; one of `index1..=index2` writes entries `index1`
+    /// through `index2` inclusive, each byte `trunc(channel · 255)`, the channel starting at the
+    /// unpacked `color1` and gaining `(color2 − color1) · (1 / (index2 − index1))` per entry, all float32.
+    /// Later gradients overwrite shared entries. An entry past 255 or below 0 is an error: the exe
+    /// would write outside the 1024 bytes.
+    pub fn build(stops: &[GradientStops; GRADIENTS]) -> Result<GradientTable, String> {
+        let mut table = [0u8; GRADIENT_TABLE_BYTES];
+        for (n, s) in stops.iter().enumerate() {
+            if s.index1 >= s.index2 {
+                continue;
+            }
+            if s.index1 < 0 || s.index2 > 255 {
+                return Err(format!("Gradient{n}: entries {}..={} lie outside the 256-entry table", s.index1, s.index2));
+            }
+            let (a, b) = (unpack(s.color1), unpack(s.color2));
+            let inv = 1.0f32 / (s.index2 - s.index1) as f32;
+            let step: [f32; 4] = std::array::from_fn(|j| (b[j] - a[j]) * inv);
+            let mut cur = a;
+            for i in s.index1..=s.index2 {
+                for j in 0..4 {
+                    table[4 * i as usize + j] = ((cur[j] * 255.0) as i32 & 0xFF) as u8;
+                    cur[j] += step[j];
+                }
+            }
+        }
+        Ok(GradientTable(table))
+    }
 }
 
 impl AtmosphereBase {
@@ -111,6 +157,16 @@ impl AtmosphereBase {
         for (i, c) in ambient_cube.iter_mut().enumerate() {
             *c = colour(&format!("AmbientCube{i}"))?;
         }
+        let mut stops = [GradientStops { index1: 0, index2: 0, color1: 0, color2: 0 }; GRADIENTS];
+        for (n, s) in stops.iter_mut().enumerate() {
+            *s = GradientStops {
+                index1: word(&format!("Gradient{n}_Index1"))? as i32,
+                index2: word(&format!("Gradient{n}_Index2"))? as i32,
+                color1: word(&format!("Gradient{n}_Color1"))?,
+                color2: word(&format!("Gradient{n}_Color2"))?,
+            };
+        }
+        let monochrome = GradientTable::build(&stops).map_err(|e| format!("{CLASS}: {e}"))?;
         Ok(AtmosphereBase {
             entity_key,
             name: word("Name")?,
@@ -151,6 +207,7 @@ impl AtmosphereBase {
             },
             wind_direction: [f("WindDirection_X")?, f("WindDirection_Y")?],
             wind_force: f("WindForce")?,
+            monochrome,
         })
     }
 
@@ -181,6 +238,7 @@ impl AtmosphereBase {
         a.haze_limit = self.haze_limit;
         a.haze_force = self.haze_force;
         a.bloom = self.bloom;
+        a.monochrome = self.monochrome;
     }
 }
 
@@ -304,7 +362,46 @@ mod tests {
             v.push((pandemic_hash_m2(name), FieldValue::U32(0xFFC4_A29D)));
         }
         v.push((pandemic_hash_m2("Name"), FieldValue::U32(pandemic_hash_m2("night"))));
+        for n in 0..GRADIENTS {
+            for field in ["Index1", "Index2", "Color1", "Color2"] {
+                let name = format!("Gradient{n}_{field}");
+                if v.iter().all(|(h, _)| *h != pandemic_hash_m2(&name)) {
+                    v.push((pandemic_hash_m2(&name), FieldValue::U32(0)));
+                }
+            }
+        }
         v
+    }
+
+    /// A ramp covers its entries inclusively and nothing else; a flat ramp is one value; an empty or
+    /// reversed one writes nothing; one past the table is an error.
+    #[test]
+    fn a_gradient_fills_index1_through_index2() {
+        let mut stops = [GradientStops { index1: 0, index2: 0, color1: 0, color2: 0 }; GRADIENTS];
+        stops[2] = GradientStops { index1: 3, index2: 6, color1: 0x4030_2010, color2: 0x4030_2010 };
+        stops[3] = GradientStops { index1: 9, index2: 9, color1: 0xFFFF_FFFF, color2: 0xFFFF_FFFF };
+        stops[4] = GradientStops { index1: 12, index2: 11, color1: 0xFFFF_FFFF, color2: 0xFFFF_FFFF };
+        let t = GradientTable::build(&stops).unwrap().0;
+        let entry = |i: usize| t[4 * i..4 * i + 4].to_vec();
+        assert_eq!(entry(2), [0; 4]);
+        assert_eq!(entry(3), entry(6));
+        assert_ne!(entry(3), [0; 4]);
+        assert_eq!(entry(7), [0; 4]);
+        assert_eq!(entry(9), [0; 4], "index1 == index2 is skipped");
+        assert_eq!(entry(12), [0; 4]);
+        stops[0] = GradientStops { index1: 250, index2: 256, color1: 0, color2: 0 };
+        assert!(GradientTable::build(&stops).unwrap_err().contains("Gradient0"));
+    }
+
+    /// A later gradient overwrites the entry a segment end shares with the next segment's start.
+    #[test]
+    fn a_later_gradient_wins_a_shared_entry() {
+        let mut stops = [GradientStops { index1: 0, index2: 0, color1: 0, color2: 0 }; GRADIENTS];
+        stops[0] = GradientStops { index1: 0, index2: 4, color1: 0x0000_0000, color2: 0x0000_0064 };
+        stops[1] = GradientStops { index1: 4, index2: 8, color1: 0x0000_00C8, color2: 0x0000_00C8 };
+        let t = GradientTable::build(&stops).unwrap().0;
+        assert_eq!(t[16], t[20]);
+        assert_ne!(t[16], 100);
     }
 
     #[test]
