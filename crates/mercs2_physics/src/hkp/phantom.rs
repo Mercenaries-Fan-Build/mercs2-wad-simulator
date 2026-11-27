@@ -134,6 +134,25 @@ impl CachingShapePhantom {
         Some(FloatAabb { min: a.min, max: a.max })
     }
 
+    /// setTransform `0x8E7800(transform)`: the motion state's rotation columns and translation take the
+    /// transform's words (`0x41DE00`: `0x41F2C0` copies the columns, then the translation, by
+    /// `fld`/`fstp`; its `this` is set inside the SecuROM split `0x8E7812`..`0x8E7818`, INFERRED the
+    /// motion state). The swept transform's quaternion stays: the mid-mission capture's seated hero
+    /// phantom `0x1EB5A400` holds identity quaternions beside its tilted rotation. Then, in a world,
+    /// the box the AABB set `FUN_008FA060` takes: the shape's getAabb at `transform` with tolerance
+    /// F(worldTolerance·0.5) (`0x8E7824`..`0x8E784A`). Out of a world the phantom only moves.
+    pub fn set_transform(&mut self, transform: &Transform, world_tolerance: f32) -> Option<FloatAabb> {
+        for c in 0..3 {
+            self.motion.rotation[c].copy_from_slice(&transform[4 * c..4 * c + 4]);
+        }
+        self.motion.translation.copy_from_slice(&transform[12..16]);
+        if !self.in_world {
+            return None;
+        }
+        let a = self.shape.get_aabb(transform, st(ld(world_tolerance) * HALF));
+        Some(FloatAabb { min: a.min, max: a.max })
+    }
+
     /// Slot 7 addOverlappingCollidable `0x8E7BD0(collidable)`, the overlap of another collidable whose
     /// shape type is `other_shape_type`: (the null-shape test `0x8E7BD8` and the listeners' veto
     /// `FUN_008DF200` find a shape and no listener here) the entry `{agent, collidable}` pushed onto
@@ -320,6 +339,26 @@ mod tests {
         // 86 entries against lists (#19), 4 against convex shapes (#29, types 7 and 12), 2 between two
         // phantoms (#38, capsule against capsule: each phantom holds the other).
         assert_eq!(vt.into_iter().collect::<Vec<_>>(), [(19, 0x00B5_7254), (29, 0x00B5_875C), (38, 0x00B5_7724)]);
+    }
+
+    /// setTransform takes every word of the transform into the motion state and keeps its
+    /// quaternion; in a world it answers the box at the new transform with F(0.1·0.5), the box
+    /// calcAabb gives there.
+    #[test]
+    fn set_transform_takes_the_words_and_answers_the_box_in_a_world() {
+        let mut p = CachingShapePhantom::new(cap0(), &at(0.0, 0.0, 0.0), 0x15);
+        let q = p.motion.quaternion;
+        let (c, s) = (0.6f32, 0.8f32);
+        let t: Transform = [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 5.0, 6.0, 7.0, 1.0];
+        assert_eq!(p.set_transform(&t, 0.1), None);
+        assert_eq!(p.motion.transform(), t);
+        assert_eq!(p.motion.quaternion, q);
+        p.in_world = true;
+        let b = p.set_transform(&at(1.0, 2.0, 3.0), 0.1).expect("in a world");
+        let calc = p.calc_aabb(0.1);
+        assert_eq!((b.min, b.max), (calc.min, calc.max));
+        let want = p.shape.get_aabb(&at(1.0, 2.0, 3.0), st(ld(0.1) * HALF));
+        assert_eq!((b.min, b.max), (want.min, want.max));
     }
 
     /// Out of a world setPosition only moves the phantom; in one it answers the box at the moved
