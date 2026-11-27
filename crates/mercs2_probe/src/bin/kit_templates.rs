@@ -80,6 +80,7 @@ fn main() {
     let mut registry = AssetRegistry::default();
     let (_, we_ref) = registry
         .resolve_singleton(&mut wads, WORLDENTITY_TYPE_HASH)
+        .unwrap_or_else(|e| fail(e))
         .unwrap_or_else(|| fail("no worldentity chunk in the wad".into()));
     let we_block = we_ref.block;
     let bytes = registry.slice(we_ref).unwrap_or_else(|| fail("worldentity block evicted before read".into()));
