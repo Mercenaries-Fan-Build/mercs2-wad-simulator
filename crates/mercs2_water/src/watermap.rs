@@ -171,6 +171,9 @@ const C_HEIGHT_SCALE: f32 = 64.0;
 /// `0xBEB4A8`: the numerator of the HeightMap bias `B` (the texel of the middle height is 0).
 const C_HEIGHT_BIAS: f32 = -32.0;
 
+/// `0xBEACE8`: 1/64, the factor of the shaders' `HeightScalingParams` step.
+const C_HEIGHT_STEP: f32 = 1.0 / 64.0;
+
 /// `FUN_004834D0`'s size: the highest power of two not above `n` (`((n | n>>1 | ... | n>>16) + 1) >> 1`).
 fn pow2_floor(n: u32) -> u32 {
     let mut m = n;
@@ -300,6 +303,17 @@ impl Watermap {
         Ok(StaticMaps { width: tw, height: th, scale, bias, height_map, clip_map })
     }
 
+    /// The vertex shaders' `HeightScalingParams` (`FUN_00487540`, c58): `((lo)/S + 32, S, 1, 1)` with
+    /// `lo = lowest − A`, `hi = highest + A` and `S = (hi − lo) · (1/64)` (`0xBEACE8`), so a HeightMap texel `t` is the
+    /// height `(t + x) · y`. `amplitude_sum` is `[0xD6AF10]`. Refuses a map built in code (no header heights).
+    pub fn height_scaling_params(&self, amplitude_sum: f32) -> Result<[f32; 4], WatermapError> {
+        let tail = self.tail.as_ref().ok_or(WatermapError::NoTail)?;
+        let lo = tail.lowest - amplitude_sum;
+        let hi = tail.highest + amplitude_sum;
+        let step = (hi - lo) * C_HEIGHT_STEP;
+        Ok([lo / step + 32.0, step, 1.0, 1.0])
+    }
+
     /// Layer 2 (object `+0x44`); `None` for a map built in code.
     pub fn layer2(&self) -> Option<&[u8]> {
         self.tail.as_ref().map(|t| t.layer2.as_slice())
@@ -377,7 +391,7 @@ impl Watermap {
 
     /// Whether a world XZ lies inside the grid footprint at all (outside → no water data). The
     /// footprint is the union of the sample *cells*, so it runs half a cell past the outermost sample
-    /// on each side — the same extent [`surface_mesh`](Self::surface_mesh) draws.
+    /// on each side.
     pub fn contains(&self, x: f32, z: f32) -> bool {
         let half = self.cell_size * 0.5;
         let min_x = self.origin_x - half;
@@ -389,41 +403,6 @@ impl Watermap {
 
     fn idx(&self, ix: usize, iz: usize) -> usize {
         iz * self.width + ix
-    }
-
-    /// Build a renderable surface mesh over every **wet** cell: one flat quad per cell at that cell's
-    /// Layer-0 surface height, in world space (game Y-up). Returns `(positions, indices)` for a
-    /// translucent water pass. Empty when the map has no wet cells. Positions are `[x, y, z]`; indices
-    /// are `u32` triangles (two per quad, CCW seen from above).
-    ///
-    /// Each quad is the sample's own footprint — `±cell_size/2` **centred on** the sample, matching
-    /// [`cell_at`](Self::cell_at)'s nearest-sample rounding. Drawing `[ix*cs, (ix+1)*cs]` instead
-    /// would put the visible surface half a cell (16 m on retail) off the water the swim/buoyancy
-    /// query reports, so the shoreline you see and the shoreline you can swim in would disagree.
-    pub fn surface_mesh(&self) -> (Vec<[f32; 3]>, Vec<u32>) {
-        let mut pos = Vec::new();
-        let mut idx = Vec::new();
-        let cs = self.cell_size;
-        let half = cs * 0.5;
-        for iz in 0..self.height {
-            for ix in 0..self.width {
-                let i = self.idx(ix, iz);
-                if self.wet[i] != WET {
-                    continue;
-                }
-                let h = self.heights[i];
-                let x0 = self.origin_x + ix as f32 * cs - half;
-                let z0 = self.origin_z + iz as f32 * cs - half;
-                let (x1, z1) = (x0 + cs, z0 + cs);
-                let base = pos.len() as u32;
-                pos.push([x0, h, z0]);
-                pos.push([x1, h, z0]);
-                pos.push([x1, h, z1]);
-                pos.push([x0, h, z1]);
-                idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
-        }
-        (pos, idx)
     }
 
     /// The full query at a world XZ: wet flag + surface height. Positions outside the grid are dry with
@@ -471,54 +450,19 @@ mod tests {
         assert_eq!(Watermap::centred_origin(GRID_DIM, CELL_SIZE_M), -4096.0);
     }
 
-    /// `surface_mesh` emits one quad (4 verts, 6 indices) per WET cell at that cell's surface height,
-    /// in world space — and nothing for dry cells.
+    /// [`Watermap::sample`] marks the wet column of a 3×3 map as water at its height and the dry columns
+    /// as dry.
     #[test]
-    fn surface_mesh_covers_only_wet_cells() {
-        // 2×2 grid, cell 10 m, origin (0,0). Two wet cells (heights 3.0), two dry.
-        let heights = vec![3.0, 3.0, -50.0, -50.0];
-        let wet = vec![WET, WET, 0, 0];
-        let wm = Watermap::from_parts(2, 2, 10.0, 0.0, 0.0, heights, wet);
-        let (pos, idx) = wm.surface_mesh();
-        assert_eq!(pos.len(), 8, "2 wet cells → 8 verts");
-        assert_eq!(idx.len(), 12, "2 wet cells → 12 indices (2 tris each)");
-        // Every emitted vertex sits at a wet cell's surface height.
-        assert!(pos.iter().all(|p| (p[1] - 3.0).abs() < 1e-6), "verts at the 3.0 m waterline");
-        // The sample at index (0,0) sits at world (0,0), so its quad is CENTRED there: [-5,5]².
-        assert_eq!(pos[0], [-5.0, 3.0, -5.0]);
-        assert_eq!(pos[2], [5.0, 3.0, 5.0]);
-    }
-
-    /// The drawn surface and the queried surface cover the same ground: every quad corner the mesh
-    /// emits lies over a cell that [`Watermap::sample`] agrees is water, and each quad is centred on
-    /// its sample. A half-cell slip here shows up in-game as a shoreline you can see but not swim in.
-    #[test]
-    fn surface_mesh_and_sample_agree_on_where_the_water_is() {
+    fn sample_reports_the_wet_column_only() {
         // 3×3 grid, 10 m cells, centred → samples at -10, 0, +10 on each axis. Middle column wet.
         let heights = vec![-50.0, 2.0, -50.0, -50.0, 2.0, -50.0, -50.0, 2.0, -50.0];
         let wet = vec![DRY, WET, DRY, DRY, WET, DRY, DRY, WET, DRY];
         let wm = Watermap::from_parts(3, 3, 10.0, -10.0, -10.0, heights, wet);
-        let (pos, _) = wm.surface_mesh();
-        for p in &pos {
-            // Nudge each corner a hair inward so it lands unambiguously inside its own cell.
-            let (cx, cz) = (p[0] * 0.98, p[2] * 0.98);
-            let s = wm.sample(cx, cz);
-            assert!(s.is_water, "mesh corner ({cx}, {cz}) draws water the query calls dry");
-            assert_eq!(s.surface_height, p[1], "drawn height differs from the queried height");
-        }
-        // And the converse at the cell centres: the dry columns are not drawn.
         for z in [-10.0f32, 0.0, 10.0] {
             assert!(!wm.sample(-10.0, z).is_water, "left column is dry");
             assert!(wm.sample(0.0, z).is_water, "middle column is wet");
+            assert_eq!(wm.sample(0.0, z).surface_height, 2.0);
         }
-    }
-
-    /// A dry map yields an empty mesh (the caller then skips registering the water node).
-    #[test]
-    fn surface_mesh_empty_when_no_water() {
-        let wm = Watermap::from_parts(2, 2, 10.0, 0.0, 0.0, vec![-50.0; 4], vec![0u8; 4]);
-        let (pos, idx) = wm.surface_mesh();
-        assert!(pos.is_empty() && idx.is_empty());
     }
 
     /// A retail-shaped `watr` header: the full 44 bytes, in the recovered field order.
