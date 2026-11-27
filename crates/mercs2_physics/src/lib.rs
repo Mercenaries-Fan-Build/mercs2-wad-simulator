@@ -72,6 +72,12 @@ pub mod broadphase;
 /// [`ragdoll::Ragdoll`] / [`ragdoll::RagdollDef`].
 pub mod ragdoll;
 
+/// Havok 5.5's rigid-body path ported from the pc-v10 executable: the box and sphere motions, the
+/// world with its simulation islands and its step, the single-object integrator `FUN_008EC5B0`, and
+/// the contact solve of an island (contact manager, Jacobians, solver, export, solver-path
+/// integrator). See [`hkp`].
+pub mod hkp;
+
 pub use ragdoll::{BodySeed, Ragdoll, RagdollBody, RagdollBodyDef, RagdollDef};
 
 // ---------------------------------------------------------------------------
