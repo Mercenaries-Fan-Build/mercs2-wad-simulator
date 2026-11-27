@@ -223,6 +223,117 @@ fn g1_the_four_spotlights_pose_every_node_as_captured() {
     println!("G1: worst rotation deviation {worst_rot:e}, worst translation deviation {worst_tr:e}");
 }
 
+/// The merc bar building `_outskirt_bld_mercbar`, placed as entity `0x000C7042` (layer `0xD51825F2`): its
+/// model and its own records.
+const MERCBAR: u32 = 0x000C_7042;
+
+/// The model and the records of the placed entity `key`, from the layer of `vz.wad` that places it.
+fn placed_entity(path: &str, w: &mut wad::Wad, key: u32) -> (u32, EntityRecords) {
+    use mercs2_formats::types::TYPE_ID_LAYER;
+    let mut assets = mercs2_engine::asset::AssetSource::discover(path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let hashes: std::collections::BTreeSet<u32> = wad::aset_entries(w).iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash).collect();
+    for h in hashes {
+        let Some(block) = layer_container(w, h).unwrap_or_else(|e| panic!("layer 0x{h:08X}: {e}")) else { continue };
+        let mut catalog = PlacedCatalog::default();
+        let keys = catalog.add_block(&block, &templates).unwrap_or_else(|e| panic!("layer 0x{h:08X}: {e}"));
+        if keys.contains(&key) {
+            let model = catalog.get(key).and_then(|o| o.model).unwrap_or_else(|| panic!("0x{key:08X} has no model"));
+            return (model, catalog.entity_records(key, &templates).unwrap_or_else(|| panic!("0x{key:08X} is not placed")));
+        }
+    }
+    panic!("no layer of vz.wad places 0x{key:08X}");
+}
+
+/// Entity `0x000C7042`: no clip, no `AnimationResponse`: two coupled `Door` records (80 degrees about
+/// -Y and +Y, 0.5 s to open, 0.6 s to close, neither open at start) are all that poses its model.
+/// - Built, it stands at its reference pose: every node matrix is the rig's bind world.
+/// - A message that opens the primary door of the coupling swings that door about its axis by
+///   80 degrees x t / 0.5 s, and its secondary 0.1 s of door time later: each door node's matrix is its
+///   hinge rotation (a rotation about the door axis, the local reference translation kept) over its
+///   parent's bind world, to the sine table's quantisation of half the angle (`FUN_0040B470`, 1e-3).
+///   G2 gates the arithmetic bit for bit; this checks the whole path on a prop that no capture holds.
+/// - Both doors end open (state 1, t = 0.6 s) with their opening and opened notifications.
+#[test]
+fn the_mercbar_doors_swing_when_opened() {
+    use mercs2_anim::bone_controllers::{door_message, DoorMessage};
+    use mercs2_formats::skeleton::mat4_mul;
+    let path = vz_wad_path();
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let (model, records) = placed_entity(&path, &mut w, MERCBAR);
+    assert_eq!(model, 0x91E2_FC68);
+    assert_eq!(records.doors.len(), 2);
+    let m = Model::load(&mut w, model).unwrap_or_else(|e| panic!("{e}"));
+    let (_, _, _, stats) = m.flatten();
+    let ma = ModelAnim { rig: stats.skin_data().rig, clips: Default::default() };
+    let container = mercs2_engine::wad::extract_container(&mut w, model).unwrap_or_else(|e| panic!("{e}"));
+    let machine = mercs2_formats::orchestrator::parse_state_machine(&container);
+    let template = mercs2_formats::orchestrator::TemplateStates::new();
+    let state = |node: u32| mercs2_anim::bone_controllers::door_model_state(MERCBAR, machine.as_ref(), &template, node, false);
+    let mut rt = PropRuntime::build(MERCBAR, &records).unwrap_or_else(|e| panic!("{e}"));
+    assert!(rt.clips().is_empty());
+
+    let bind = mercs2_engine::pose::compose(&ma.rig, &mercs2_engine::pose::bind_qs(&ma.rig));
+    let rest = rt.pose(&ma).unwrap_or_else(|e| panic!("{e}"));
+    let mut worst = 0.0f32;
+    for b in 0..ma.rig.len() {
+        worst = worst.max(deviation(&flat(&rest.nodes[b]), &flat(&bind.nodes[b]), &(0..16).collect::<Vec<_>>()));
+    }
+    println!("MERCBAR: closed pose deviates from the bind pose by {worst:e}");
+    assert!(worst <= 1e-5, "{worst:e}");
+
+    let coupling = records.door_couplings[0];
+    let primary = records.doors.iter().find(|d| d.name == coupling.primary).expect("the coupling's primary is a door of the entity");
+    rt.post(DoorMessage { kind: door_message::OPEN, entity: MERCBAR, name: primary.name, flag: 0 });
+    // The hinge: a rotation of `theta` about the door's axis (+Y or -Y) over the bone's reference
+    // translation, in the row-vector convention of `D3DXMatrixRotationY`, over the parent's bind world.
+    let expected = |d: &mercs2_anim::bone_controllers::DoorController, bone: usize| {
+        let b = &ma.rig[bone];
+        assert!(d.axis[0] == 0.0 && d.axis[2] == 0.0 && d.axis[1].abs() == 1.0, "a door about Y");
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((b.local_bind[r][c] - if r == c { 1.0 } else { 0.0 }).abs() < 1e-6, "the door bone's reference rotation is the identity");
+            }
+        }
+        let frac = match d.state() {
+            door_state::CLOSED => 0.0,
+            door_state::OPENING => d.t / d.open_time,
+            _ => d.t / d.close_time,
+        };
+        let (s, c) = (d.angle * frac * d.axis[1]).sin_cos();
+        let mut local = b.local_bind;
+        local[0] = [c, 0.0, -s, 0.0];
+        local[2] = [s, 0.0, c, 0.0];
+        assert!(!records.doors.iter().any(|o| ma.rig.iter().position(|r| r.name_hash == o.node) == Some(b.parent as usize)), "a door bone's parent is no door bone");
+        mat4_mul(&local, &bind.nodes[b.parent as usize])
+    };
+    let mut worst = 0.0f32;
+    let mut peak = [0.0f32; 2];
+    for _ in 0..75 {
+        rt.advance(1.0 / 60.0, &ma, &|n| state(n)).unwrap_or_else(|e| panic!("{e}"));
+        let posed = rt.pose(&ma).unwrap_or_else(|e| panic!("{e}"));
+        for (i, c) in rt.controllers().controllers().iter().enumerate() {
+            let BoneController::Door(d) = c else { panic!("only doors") };
+            let bone = ma.rig.iter().position(|b| b.name_hash == d.node).unwrap_or_else(|| panic!("door node 0x{:08X} is not a bone of the model", d.node));
+            let want = expected(d, bone);
+            let dev = deviation(&flat(&posed.nodes[bone]), &flat(&want), &(0..16).collect::<Vec<_>>());
+            assert!(dev <= 1e-3, "door 0x{:08X} at t = {} state {}: deviates by {dev:e}", d.name, d.t, d.state());
+            worst = worst.max(dev);
+            peak[i] = peak[i].max(d.t);
+        }
+    }
+    println!("MERCBAR: worst deviation from the hinge {worst:e}; door clocks peak at {peak:?}");
+    for c in rt.controllers().controllers() {
+        let BoneController::Door(d) = c else { panic!("only doors") };
+        assert_eq!((d.state(), d.t), (door_state::OPEN, d.close_time), "door 0x{:08X} ends open", d.name);
+    }
+    let mut kinds: Vec<(u32, u32)> = rt.notifications().iter().map(|m| (m.kind, m.name)).collect();
+    kinds.sort_unstable();
+    let mut want: Vec<(u32, u32)> = records.doors.iter().flat_map(|d| [(door_message::OPENING, d.name), (door_message::OPENED, d.name)]).collect();
+    want.sort_unstable();
+    assert_eq!(kinds, want, "each door announced opening and opened once");
+}
+
 /// A looping control wraps at its clip's duration (33.3333 s): one second past the end is one second in.
 #[test]
 fn a_looping_clip_control_wraps() {
