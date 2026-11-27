@@ -2943,6 +2943,9 @@ impl Mercs2Game {
         if let Some(sw) = &self.stream {
             adopt_possessed(&self.script_host.borrow(), sw);
             let mut sw = sw.borrow_mut();
+            for _ in 0..self.script_host.borrow_mut().take_tiny_inits() {
+                sw.init_tiny_geometry();
+            }
             {
                 let mut w = ctx.world.borrow_mut();
                 sw.step(&mut *ctx.scene, &mut w, viewer, &|k| Some(k) == ridden).unwrap_or_else(|e| panic!("[stream] {e}"));
