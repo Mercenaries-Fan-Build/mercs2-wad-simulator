@@ -1574,12 +1574,13 @@ pub enum CollisionOp {
 
 /// One change to the Havok world's fixed bodies, emitted by [`StreamingWorld::step`] at the same wake,
 /// load, hibernate and unload events as the [`CollisionOp`]s and drained with
-/// [`StreamingWorld::take_havok_ops`]: a unit's bodies in, with its owner class's vtable and the
-/// translation and rotation of the unit's entity they were built at (the owner's "physics on",
+/// [`StreamingWorld::take_havok_ops`]: a unit's bodies in, with the owner their links point at (the
+/// entity's guid and its owner class's kind, `crate::havok::link_owner`) and the translation and
+/// rotation of the unit's entity they were built at (the owner's "physics on",
 /// `crate::havok::HavokGame::insert_unit`; a terrain owner's bodies also enter the cell table,
 /// `crate::havok::HavokGame::insert_terrain_unit`), or out on hibernate or unload (its "physics off").
 pub enum HavokOp {
-    Insert(u64, u32, Vec<mercs2_physics::hkp::body::WorldBody>, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
+    Insert(u64, mercs2_physics::hkp::buoyancy::LinkOwner, Vec<mercs2_physics::hkp::body::WorldBody>, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
     /// A dynamic prop's owner in: its bodies with their buoyancy actions
     /// (`crate::havok::HavokGame::insert_owner`).
     InsertOwner(u64, crate::havok::UnitBuild, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
@@ -2185,9 +2186,11 @@ impl StreamingWorld {
     }
 
     /// Put the fixed bodies of unit `unit`, an instance of model `hash` (`model`, `None` without a
-    /// `PHY2`: no bodies) whose owner class is `owner` at `pos`, `quat`, into the Havok world: an
-    /// [`HavokOp::Insert`], or nothing when the interim check refuses the model (reported once).
-    fn havok_insert(&mut self, unit: u64, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, owner: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+    /// `PHY2`: no bodies) of the placed entity `guid` whose owner class is `owner` at `pos`, `quat`,
+    /// into the Havok world: an [`HavokOp::Insert`] whose links point at that owner, or nothing when
+    /// the interim check refuses the model (reported once).
+    fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, owner: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let link = crate::havok::link_owner(guid, owner)?;
         let Some(model) = model else { return Ok(()) };
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
@@ -2198,7 +2201,7 @@ impl StreamingWorld {
                 self.havok_units += 1;
                 if self.havok_held.insert(unit) {
                     let at = (mercs2_core::glam::Vec3::from(pos), mercs2_core::glam::Quat::from_array(quat));
-                    self.havok_ops.push(HavokOp::Insert(unit, owner, bodies, at));
+                    self.havok_ops.push(HavokOp::Insert(unit, link, bodies, at));
                 } else {
                     return Err(format!("unit 0x{unit:X} woke with its Havok bodies still in the world"));
                 }
@@ -2224,7 +2227,7 @@ impl StreamingWorld {
         let model = self.havok_model(hash)?;
         let unit = prop_key(key);
         match crate::havok::placed_owner(physics) {
-            crate::havok::PlacedOwner::Static => self.havok_insert(unit, hash, model, crate::havok::STATIC_OWNER, pos, quat),
+            crate::havok::PlacedOwner::Static => self.havok_insert(unit, key, hash, model, crate::havok::STATIC_OWNER, pos, quat),
             crate::havok::PlacedOwner::Out(reason) => {
                 if model.is_some() {
                     self.havok_refused(hash, &reason);
@@ -2627,10 +2630,10 @@ impl StreamingWorld {
     }
 
     /// The block/region decision and its GPU/ECS work: UNLOAD blocks that left the working radius,
-    /// LOAD c3-cell geometry. A cell model's fixed bodies enter and leave the Havok world with it at the
-    /// cell's offset, as a static owner's (`crate::havok::STATIC_OWNER`): which owner class holds a c3
-    /// cell model's bodies is not determined (no capture names one; the captured terrain cell is a
-    /// terrainmesh tile, [`Self::spawn_visual`]), INFERRED from their being placed fixed structure.
+    /// LOAD c3-cell geometry. A cell model with Havok bodies is an error: every link the game makes
+    /// points at the placed entity that owns its body (`crate::havok::link_owner`), and no placed
+    /// entity owns a c3 cell (no capture holds a c3 cell's body; the captured terrain cell is a
+    /// terrainmesh tile, [`Self::spawn_visual`]).
     fn step_blocks(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3]) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
@@ -2689,8 +2692,8 @@ impl StreamingWorld {
                 block_ents.insert(*b, e);
             }
         }
-        for (b, hash, off, model) in cells {
-            self.havok_insert(block_key(b), hash, model.map(std::rc::Rc::new), crate::havok::STATIC_OWNER, off, [0.0, 0.0, 0.0, 1.0])?;
+        if let Some((b, hash, _, _)) = cells.iter().find(|c| c.3.is_some()) {
+            return Err(format!("c3 block {b} model 0x{hash:08X}: its Havok bodies have no placed entity to own their links"));
         }
         Ok(())
     }
@@ -2877,7 +2880,7 @@ impl StreamingWorld {
                 .cloned()
                 .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
                 .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
-            self.havok_insert(prop_key(key), tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat)?;
+            self.havok_insert(prop_key(key), key, tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat)?;
             return Ok(());
         }
         let model = o.model.expect("sync_visual spawns only an entity with a model");
