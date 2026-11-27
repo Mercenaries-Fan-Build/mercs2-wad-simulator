@@ -1,0 +1,19 @@
+# Batch-add consistency rows (pair_order_and_broadphase.md §5): every WI top-level #9/#10 agent entry whose
+# fixed body F has an invalid record (batch-add signature) and uid(F) > uid(D), so F was batch-added after
+# the dynamic body D. Capture WI = 20261021_chris-jacobs-flying-winch.dmp; generator
+# extract_endpoints.py (notes repo, docs/reverse_engineer/havok_contact/n7/gate/broadphase; n6/verify3.py's rules). Fields: entry, agent type, the stored
+# collA (A) and collB (B) bodies (entry +0x10/+0x14 minus 0x10), F, D, uids (entity +0xC0), X-min endpoint
+# indices, the six endpoint values of F and of D (X.min Y.min Z.min X.max Y.max Z.max), whether F and D
+# overlap by value in Y and Z, whether their X-min values tie.
+1d9b7600 t10 A=1d2a8600 B=1e772000 F=1d2a8600 D=1e772000 uidF=59994 uidD=59791 xF=2948 xD=2982 F=d712,7e2a,612a,d73d,7e81,6155 D=d732,7e38,6144,d743,7e61,6155 yzvalues=True xtie=False
+1d9b7680 t10 A=1d3d8e00 B=1e772000 F=1d3d8e00 D=1e772000 uidF=59992 uidD=59791 xF=2964 xD=2982 F=d724,7e2c,614a,d73d,7e83,6165 D=d732,7e38,6144,d743,7e61,6155 yzvalues=True xtie=False
+1e38ca00 t10 A=1d490400 B=1e39f800 F=1e39f800 D=1d490400 uidF=59745 uidD=59606 xF=1462 xD=1458 F=d2be,7e38,5fd0,d2db,7e5d,5fed D=d2ba,7e32,5fea,d2c9,7e5d,5ff9 yzvalues=True xtie=False
+1e38ca80 t9 A=1e47e600 B=1ed4e400 F=1e47e600 D=1ed4e400 uidF=59851 uidD=59622 xF=583 xD=614 F=cfec,7dee,63f0,d10d,7e33,6511 D=d004,7e32,641a,d00d,7e73,6423 yzvalues=True xtie=False
+1e38cb00 t9 A=1e47e600 B=1eb19800 F=1e47e600 D=1eb19800 uidF=59851 uidD=59623 xF=583 xD=689 F=cfec,7dee,63f0,d10d,7e33,6511 D=d034,7e32,63ee,d03d,7e73,63f7 yzvalues=True xtie=False
+1e3c7500 t9 A=1e2fb600 B=1d95c600 F=1e2fb600 D=1d95c600 uidF=59002 uidD=58995 xF=1042 xD=2127 F=d15a,7dfc,5dd2,d53f,7eb7,61b7 D=d4ae,7e42,5dfa,d4d7,7f07,5e23 yzvalues=True xtie=False
+1e3c7580 t9 A=1e2d1c00 B=1d95c600 F=1e2d1c00 D=1d95c600 uidF=59028 uidD=58995 xF=2000 xD=2127 F=d456,7e34,5d88,d4dd,7fa3,5e0f D=d4ae,7e42,5dfa,d4d7,7f07,5e23 yzvalues=True xtie=False
+1e421100 t9 A=1e2fb600 B=1e2ec000 F=1e2fb600 D=1e2ec000 uidF=59002 uidD=58994 xF=1042 xD=2217 F=d15a,7dfc,5dd2,d53f,7eb7,61b7 D=d4fa,7e42,5e44,d521,7f07,5e6d yzvalues=True xtie=False
+1e421180 t9 A=1e2ec000 B=1e478a00 F=1e478a00 D=1e2ec000 uidF=59030 uidD=58994 xF=2234 xD=2217 F=d504,7e30,5e38,d58b,7fa1,5ebf D=d4fa,7e42,5e44,d521,7f07,5e6d yzvalues=True xtie=False
+1e561c00 t10 A=1e2f2000 B=1e022e00 F=1e2f2000 D=1e022e00 uidF=59956 uidD=59181 xF=2747 xD=2776 F=d686,7e2c,6106,d6b1,7e81,612f D=d696,7e34,611c,d6a9,7e5f,612d yzvalues=True xtie=False
+1e6d7400 t10 A=1d2c5a00 B=1e50da00 F=1d2c5a00 D=1e50da00 uidF=60139 uidD=59478 xF=1860 xD=1883 F=d3fc,7e34,62ca,d409,7e6f,62d7 D=d406,7e32,62c0,d419,7e5d,62d3 yzvalues=True xtie=False
+1e774780 t10 A=1e323a00 B=1e5cfa00 F=1e5cfa00 D=1e323a00 uidF=59381 uidD=59180 xF=2614 xD=2598 F=d630,7e2a,617c,d645,7e85,6191 D=d626,7e2e,616a,d639,7e59,617d yzvalues=True xtie=False
