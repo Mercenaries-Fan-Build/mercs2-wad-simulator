@@ -21,7 +21,7 @@ fn main() {
     println!("type hash 0x{TYPE_HASH_WATERMAP:08X} = pandemic_hash_m2(\"watermap\")");
     assert_eq!(mercs2_formats::hash::pandemic_hash_m2("watermap"), TYPE_HASH_WATERMAP);
 
-    let Some((name_hash, container)) = assets.extract_singleton(TYPE_HASH_WATERMAP) else {
+    let Some((name_hash, container)) = assets.extract_singleton(TYPE_HASH_WATERMAP).expect("watermap singleton") else {
         println!("NOT FOUND: no watermap chunk in any mounted archive");
         std::process::exit(1);
     };
