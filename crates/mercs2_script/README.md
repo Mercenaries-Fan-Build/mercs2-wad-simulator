@@ -13,13 +13,17 @@ A library crate with three parts:
   `table.getn`, `getfenv`/`setfenv` and friends are native. The host still installs the engine's own
   math extension `math.randi(n)` / `math.randi(a,b)` and aliases the engine's capitalized `Math`
   namespace onto it.
-* **The module system.** `import(name)` / `dynamic_import(name)` resolve a module name to a `.lua` file
-  under the configured roots (index is by **lowercased file stem**; first root wins), execute it in its
-  own environment table whose metatable `__index` chains to `_G`, cache it in `_MODULES`, and bind it as
-  a global. `inherit(base)` loads `base` and points the currently-defining module's `__index` at it.
-  A module's parameterless `Init()` is auto-invoked by the loader, **deferred**: all modules load first,
-  then the queued `Init`s run in load order (running them eagerly fires a module's `Init` while a
-  dependency is still half-loaded).
+* **The module system** is the engine's script loader. A script resource (its INFO name, its DEPS
+  — one name hash per literal `import`/`inherit` call — and its chunk) runs only when it is queued:
+  `ScriptHost::queue_script` (the engine's boot scripts), a queued parent's DEPS, `Sys.RequiredAsset`
+  of a `"script"`, or `dynamic_import`'s dispatcher. `ScriptHost::pump_scripts` is the script update:
+  it steps the queue with `mercs2_formats::script_loader::ScriptQueue` (state 2 builds the env:
+  `_MODULES[name]`, `_THIS`, `[1]`, `_MODULESMETATABLE`; 3 runs the body; 4 calls `Init(env)`), then
+  the `dynamic_import` dispatcher. `import` only binds a module's env (nil before it is built) and
+  `inherit` appends one to the env's inherit list `[2]`; neither runs anything. Resources come from the
+  game's WADs (stored INFO and DEPS) or from `.lua` files under the configured roots (by **lowercased
+  file stem**; DEPS derived from the compiled chunk). `ScriptHost::load_module` is the tools' way to
+  have one module and its DEPS run.
 * **The binding surface.** 39 engine namespaces — one `src/bindings/<ns>.rs` per `luaL_Reg` table —
   covering **1094 required cfuncs**. Each file declares `NAMESPACE`, `GLOBAL`, `TABLE_VA`, the full
   `REQUIRED` cfunc list (with per-name corpus call counts), and an `install()` that wires this build's
@@ -40,7 +44,7 @@ The crate is **asset-agnostic** — it knows nothing about Mercenaries. The bind
 engine directly: the engine implements the `EngineHost` trait and hands it in via
 `ScriptHost::register_engine`, so the dependency points *into* this crate — the same shape as the
 original `Sys.*` C-binding table calling into the native engine. The game's `Mrx*` / mission / contract
-modules are *game* Lua and arrive through `import`, not from here: from the game's WADs as shipped
+modules are *game* Lua and arrive through the loader, not from here: from the game's WADs as shipped
 bytecode (`ScriptHost::with_module_source`, which `mercs2_game` and the front end use) or from the
 decompiled corpus as source (`ScriptHost::new`, which `mercs2_autoplay` and the corpus tests use).
 
