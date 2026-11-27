@@ -101,9 +101,12 @@ pub struct GameScriptHost {
     /// [`hero_key`](Self::hero_key)).
     hero: u64,
     /// The live audio system the game's `Sound.*` / music Lua drives. **Shared** (`Rc<RefCell>`) so the
-    /// game loop ticks the SAME engine each frame (`GameplaySystems::tick` → `audio.tick`) that the Lua
+    /// game loop ticks the SAME engine each frame (`GameplaySystems::tick_audio`) that the Lua
     /// `EngineHost` forwarding cues into — one `mercs2_audio` stack, driven from both sides.
     audio: Rc<RefCell<AudioEngine>>,
+    /// The level's mounted WAD stack the sound banks Lua asks for are read from
+    /// ([`serve_sound_banks`](Self::serve_sound_banks)); shared with the level's script loader.
+    sound_assets: Option<Rc<RefCell<crate::asset::AssetSource>>>,
     /// The game's global random state (`DAT_00DFCBAC`, `mercs2_core::random`): the ONE game-wide
     /// instance, starting at `GAME_RNG_SEED`. Every system that mirrors a draw the exe takes from it
     /// takes it from here ([`game_rng`](Self::game_rng)), so the draws interleave in one sequence as
@@ -509,6 +512,7 @@ impl GameScriptHost {
             guids,
             hero,
             audio: Rc::new(RefCell::new(AudioEngine::default())),
+            sound_assets: None,
             game_rng: Rc::new(RefCell::new(Lcg::game())),
             ai: Rc::new(RefCell::new(crate::ai::AiWorld::new())),
             ai_states: std::collections::HashMap::new(),
@@ -798,6 +802,26 @@ impl GameScriptHost {
     #[allow(dead_code)]
     pub fn audio(&self) -> Rc<RefCell<AudioEngine>> {
         self.audio.clone()
+    }
+
+    /// Read the sound banks Lua asked for from `assets` from now on.
+    pub fn attach_sound_assets(&mut self, assets: Rc<RefCell<crate::asset::AssetSource>>) {
+        self.sound_assets = Some(assets);
+    }
+
+    /// `UpdateLoads` (`FUN_00601DD0`): answer the pending bank requests from the level's WAD stack —
+    /// each table resolved by `(type, m2(name))` through the mounted archives, the highest-ranked first,
+    /// its `data` chunk the table ([`crate::audio::AudioEngine::serve_bank_requests`]). Nothing to read
+    /// from before a stack is attached.
+    pub fn serve_sound_banks(&mut self) -> Result<(), String> {
+        let Some(assets) = self.sound_assets.clone() else { return Ok(()) };
+        let mut assets = assets.borrow_mut();
+        self.audio.borrow_mut().serve_bank_requests(|ty, name| {
+            let Some(c) = assets.resolve(ty, pandemic_hash_m2(name)) else { return Ok(None) };
+            mercs2_formats::ucfx::extract_chunk_body(&c, b"data")
+                .map(Some)
+                .ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))
+        })
     }
 
     /// A shared handle to the AI state the `Ai.*` Lua drives, for the runtime to tick (one `AiWorld`
@@ -2035,7 +2059,8 @@ pub fn resident_script_host(host: Rc<RefCell<GameScriptHost>>) -> Option<ScriptH
 /// that indexes or calls an engine name this build lacks raises, and a script error stops the game
 /// ([`lua_fatal`]).
 pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset::AssetSource) -> Result<ScriptHost, String> {
-    let assets = RefCell::new(assets);
+    let assets = Rc::new(RefCell::new(assets));
+    host.borrow_mut().attach_sound_assets(assets.clone());
     let sh = ScriptHost::with_module_source(move |name| assets.borrow_mut().script_bytecode(name)).map_err(|e| format!("level script host: {e}"))?;
     let cov = sh.register_engine_reported(host).map_err(|e| format!("level script host: engine bindings: {e}"))?;
     let total: usize = cov.iter().map(|c| c.required.len()).sum();
@@ -2427,6 +2452,12 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     }
     if let Err(e) = sh.pump_events(dt) {
         lua_fatal(format_args!("event pump: {e:?}"));
+    }
+
+    // The sound banks the scripts asked for, read from the level's WAD stack, so their completion
+    // callbacks fire in the pump below.
+    if let Err(e) = host.borrow_mut().serve_sound_banks() {
+        lua_fatal(format_args!("sound banks: {e}"));
     }
 
     // Then the engine-completed callbacks: movie ends, boundary crossings, PDA/satellite, disguise.
