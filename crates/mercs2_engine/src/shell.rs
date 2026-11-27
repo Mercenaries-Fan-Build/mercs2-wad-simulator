@@ -34,8 +34,9 @@ end
 /// What the session asks of the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellExit {
-    /// `Sys.StartSingleplayer`, and the hero picked for it.
-    NewGame { character: Option<String> },
+    /// `Sys.StartSingleplayer`, the hero picked for it, and the level and master script the session
+    /// had set (`Sys.SetLevelName` / `Sys.SetMasterScriptName`, the globals `FUN_006B3560` starts from).
+    NewGame { character: Option<String>, level: String, master: String },
     /// The `LoadSaveGame` FSCommand.
     Load(std::path::PathBuf),
     /// `Sys.RequestGameState("Exiting")`.
@@ -344,7 +345,9 @@ impl Shell {
         }
         if self.exit.is_none() && self.host.borrow().singleplayer_started() {
             let character = self.script.eval::<Option<String>>("return __shell_character()").map_err(|e| format!("the picked hero: {e:?}"))?;
-            self.exit = Some(ShellExit::NewGame { character });
+            let host = self.host.borrow();
+            let (level, master) = (mercs2_script::EngineHost::get_level_name(&*host), mercs2_script::EngineHost::sys_master_script_name(&*host));
+            self.exit = Some(ShellExit::NewGame { character, level, master });
         }
         Ok(self.exit.clone())
     }
