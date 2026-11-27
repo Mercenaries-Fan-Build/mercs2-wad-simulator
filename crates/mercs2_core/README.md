@@ -22,7 +22,7 @@ clock, the ordered system schedule and the core components — renderer- and ass
   render/post-FX parameter state, and the `PhysicsQuery` seam.
 
 There is no wgpu, no file I/O and no asset knowledge in this crate. Modules that decide things emit
-plain data (e.g. `StreamDiff`) for the host to execute.
+plain data (e.g. `RegionCacheDiff`) for the host to execute.
 
 Canonical space ≡ game space: left-handed, +Y up, +Z north, +X east (`docs/coordinate_systems.md`).
 The asset-load basis transform is the identity.
@@ -55,7 +55,7 @@ use mercs2_core::{
     event::{Event, EventArg, EventBus},
     frame::{LayerStack, LAYER_GAME},
     hibernation::{HibernationGrid, HibernationScale, Registration, Viewer, DEFAULT_RINGS, MAX_VIEWERS},
-    streaming::{BlockUnit, Extent2, StreamingConfig, StreamingManager},
+    streaming::{Extent2, RegionUnit, StreamingManager},
     ModelRef, Schedule, Time, Transform, World,
 };
 use mercs2_core::glam::Vec3;
@@ -83,16 +83,17 @@ bus.on(toggle_hud, |e: &Event| { let _ = &e.args; });
 bus.emit_hashed(toggle_hud).arg(EventArg::Int(1)).queue();
 let _dispatched = bus.dispatch_all();
 
-// 4. The streaming decision core: catalog in, StreamDiff out. No I/O, no GPU.
-let mut mgr = StreamingManager::new(StreamingConfig::default());
-mgr.add_block(BlockUnit {
-    block: 3490,
+// 4. The population region cache: regions in, RegionCacheDiff out. No I/O, no GPU.
+let mut mgr = StreamingManager::new();
+mgr.add_region(RegionUnit {
+    key: 1,
     extent: Extent2::from_center_half(3794.0, -3911.0, 64.0),
-    stream_out: 700.0,
-    always_resident: false,
+    priority: 0,
+    cache_in: 50.0,
+    cache_out: 80.0,
 });
-let diff = mgr.update([3794.0, 451.0, -3911.0]);   // load_blocks / unload_blocks
-assert!(diff.load_blocks.contains(&3490));
+let diff = mgr.update_regions([3794.0, 451.0, -3911.0]);   // cache_in / cache_out / cleared
+assert_eq!(diff.cache_in, vec![(1, false)]);
 
 // 5. The hibernation grid: register entities, set the viewers each frame, read the wake/sleep events.
 let mut grid = HibernationGrid::new(HibernationScale::single_player());
@@ -115,7 +116,7 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
 | `registry` | Keystone A — `ComponentRegistry` / `ComponentDescriptor` / `FieldLayout` / `FieldKind`: component classes keyed by type-hash, with `cdbsizes.ini` pool budgets (`load_budgets`) and the reflected field schema. |
 | `event` | Keystone B — `EventBus` / `Event` / `EventArg` / `SubId`: name-hash pub/sub, ≤7 typed args (`MAX_EVENT_ARGS`), immediate `emit` plus a deferred queue drained by `dispatch_all`. |
 | `frame` | Keystone C — `LayerStack` / `LayerTransition` / `LAYER_COUNT` / `LAYER_GAME`: the 5-slot application-layer stack, index-only (the per-layer `Update` bodies live in the host). |
-| `streaming` | The world-streaming decision core: `StreamingManager` → `StreamDiff` (block residency), `RegionCache`. |
+| `streaming` | The population region cache's decision core: `StreamingManager` → `RegionCacheDiff`, `RegionCache`. |
 | `hibernation` | Retail's hibernation grid ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md)): `HibernationGrid` / `Registration` / `HibernationEvent`, `HibernationScale`, `quantize`, `evaluate`, `wake_decisions` (the event consumer's order), `node_input` (the render-node re-cell input). |
 | `activation` | Retail's entity activation and pending queue: `ActivationQueue` (`activate` / `deactivate` / `pump`) over an `ActivationHost`. |
 | `guidmap` | `GuidMap`, the entity-key world a script guid addresses: the name index (first registration wins), SceneObject rows (`SceneRow`: transform, template, activation state), key ↔ `Entity` links, the runtime key counter (`RUNTIME_KEY_BASE` = `0x40000000`, post-increment), layer records and their requests (`LayerRecord`, `LayerOp`, status-polled completion), RuntimeLayerId, and LandingZone rows. |
@@ -131,11 +132,8 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
   `mercs2_formats` so there is a single implementation and no drift. Callers pass the hash in.
 * **Registration order is the tick order.** `Schedule` intentionally has no dependency solver — an
   auto-scheduler would reorder work away from the oracle.
-* **c3 "tier" is a size index, not a LOD level.** `StreamingConfig::tier_stream_out` is indexed by
-  the c3 chain tier, which is loose-quadtree *depth* ≈ object size (big landmarks bucket shallow,
-  small props deep) — not a detail level of a shared surface.
-* **Streaming throttles only the additive direction.** `block_budget` caps loads per update; unloads
-  are never throttled.
+* **The region cache throttles only the additive direction.** `cache_in_budget` caps cache-ins per
+  update; cache-outs are never throttled.
 * **The deferred event queue has no bound** (none is known in the exe). `EmitBuilder::arg` past the
   7-arg cap drops the arg and sets `overflowed()` (use `Event::try_push` when you want a hard `Err`).
 * `DEFERRED.md` lists the non-blocking gaps deliberately left open (region-catalog wiring, the full
