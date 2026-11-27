@@ -18,8 +18,8 @@ use mercs2_formats::worldentity::{WorldEntity, WORLDENTITY_TYPE_HASH};
 
 pub fn facefx(wadpath: &str, name: u32) -> Result<(), String> {
     let mut assets = AssetSource::discover(wadpath, &[])?;
-    let actor = assets.resolve(TYPE_HASH_FACEFX_ACTOR, name);
-    let set = assets.resolve(TYPE_HASH_FACEFX_ANIMSET, name);
+    let actor = assets.resolve(TYPE_HASH_FACEFX_ACTOR, name)?;
+    let set = assets.resolve(TYPE_HASH_FACEFX_ANIMSET, name)?;
     if actor.is_none() && set.is_none() {
         return Err(format!("0x{name:08X}: no facefxactor or facefxanimationset in {:?}", assets.paths()));
     }
@@ -29,7 +29,7 @@ pub fn facefx(wadpath: &str, name: u32) -> Result<(), String> {
         print_actor(&a.root);
         // The model of the same name: each face bone's HIER local beside the actor's reference
         // pose as the solve writes it into the clip's space.
-        if let Some(m) = assets.resolve(mercs2_formats::types::TYPE_HASH_MODEL, name) {
+        if let Some(m) = assets.resolve(mercs2_formats::types::TYPE_HASH_MODEL, name)? {
             let hier = mercs2_formats::orchestrator::parse_hier(&m);
             let rig = mercs2_engine::anim::facefx::FaceRig::new(&a.root)?;
             println!("model 0x{name:08X}: {} HIER nodes; face bone reference pose vs HIER local", hier.len());
@@ -256,7 +256,7 @@ pub fn facefx_all(wadpath: &str) -> Result<(), String> {
     for m in facecast::MODULES {
         let name = m.to_ascii_lowercase();
         let hash = mercs2_formats::hash::pandemic_hash_m2(&name);
-        let c = assets.resolve(TYPE_HASH_SCRIPT, hash).ok_or_else(|| format!("script {name}: not in any mounted WAD"))?;
+        let c = assets.resolve(TYPE_HASH_SCRIPT, hash)?.ok_or_else(|| format!("script {name}: not in any mounted WAD"))?;
         scripts.insert(name, facecast::script_luaq(&c)?);
     }
     let fetch = move |name: &str| scripts.get(name).cloned().ok_or_else(|| format!("{name} is not one of facecast::MODULES"));
