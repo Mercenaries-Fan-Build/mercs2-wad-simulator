@@ -274,52 +274,6 @@ pub fn tonemap_reinhard(x: f32) -> f32 {
     x / (1.0 + x)
 }
 
-/// Bright-pass used by the bloom bright extract: soft-knee threshold with a contrast lift, matching
-/// the shader's CPU-side reference. `luma` is the pixel luminance, `color` the linear rgb.
-/// Returns the rgb contribution kept for bloom.
-pub fn bright_pass(
-    color: [f32; 3],
-    luma: f32,
-    threshold: f32,
-    contrast_mult: f32,
-    contrast_limit: f32,
-) -> [f32; 3] {
-    // Soft knee around the threshold, then a contrast lift clamped by contrast_limit.
-    let knee = (luma - threshold).max(0.0);
-    let w = knee / (knee + 0.25); // 0 at threshold, →1 well above it (soft shoulder)
-    let lift = 1.0 + (contrast_mult - 1.0).clamp(-contrast_limit, contrast_limit);
-    [
-        color[0] * w * lift,
-        color[1] * w * lift,
-        color[2] * w * lift,
-    ]
-}
-
-/// Rec.709 luminance of a linear rgb color.
-pub fn luminance(c: [f32; 3]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-}
-
-/// Normalised, symmetric 1-D Gaussian kernel of the given radius (in taps each side). Sums to 1.
-/// `sigma` derived from the radius; used to build the separable blur weights CPU-side (and to
-/// validate the shader's hard-coded weights track a real gaussian).
-pub fn gaussian_kernel(radius: usize, sigma: f32) -> Vec<f32> {
-    let sigma = sigma.max(1e-3);
-    let n = radius * 2 + 1;
-    let mut k = vec![0f32; n];
-    let mut sum = 0.0;
-    for i in 0..n {
-        let x = i as f32 - radius as f32;
-        let w = (-(x * x) / (2.0 * sigma * sigma)).exp();
-        k[i] = w;
-        sum += w;
-    }
-    for w in &mut k {
-        *w /= sum;
-    }
-    k
-}
-
 /// Split a comma-separated argument list, respecting double-quoted strings, trimming whitespace.
 fn parse_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -483,26 +437,5 @@ mod tests {
         }
         assert!(tonemap_aces(0.0).abs() < 1e-6);
         assert!(tonemap_reinhard(0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn bright_pass_gates_on_threshold() {
-        // Below threshold → suppressed; above → passes with contrast lift.
-        let dim = bright_pass([0.3, 0.3, 0.3], 0.3, 0.8, 0.925, 0.5);
-        assert!(luminance(dim) < 0.01, "dim pixel should be gated out");
-        let bright = bright_pass([2.0, 2.0, 2.0], 2.0, 0.8, 0.925, 0.5);
-        assert!(luminance(bright) > 1.0, "bright pixel should pass");
-    }
-
-    #[test]
-    fn gaussian_kernel_normalised_and_symmetric() {
-        let k = gaussian_kernel(4, 2.0);
-        assert_eq!(k.len(), 9);
-        let sum: f32 = k.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-5, "kernel must sum to 1");
-        for i in 0..4 {
-            assert!((k[i] - k[8 - i]).abs() < 1e-6, "kernel must be symmetric");
-        }
-        assert!(k[4] > k[0], "center weight must dominate");
     }
 }
