@@ -19,9 +19,9 @@
 
 mod n10_water;
 
-use mercs2_water::waterline::{sine, SINE_TABLE_LEN, WAVE_RECORDS};
+use mercs2_water::waterline::{sine, Ripple, Ripples, SINE_TABLE_LEN, WAVE_RECORDS};
 use mercs2_water::{WaterWorld, WaveRecord, WaveTable, Waterline, Watermap};
-use n10_water::{check_queries, dec, hex, query_table, rows, sha256_hex, QueryTable};
+use n10_water::{check_queries, dec, hex, query_table, ripple_table, rows, sha256_hex, QueryTable};
 
 /// Gate 1: the records `FUN_00480AF0` builds and the amplitude sum, byte for byte as both captures hold
 /// them; and `FUN_004800A0` on each call's operands as the table reads them from the image.
@@ -113,7 +113,8 @@ fn no_water_object_and_no_watermap() {
     let t = query_table("query_NG.txt");
     let map = listed_cells(&t);
     let waves = WaveTable::build();
-    let mut line = Waterline { watermap: Some(&map), waves: &waves, waves_on: false, time: f32::from_bits(t.time) };
+    let ripples = Ripples::default();
+    let mut line = Waterline { watermap: Some(&map), waves: &waves, waves_on: false, time: f32::from_bits(t.time), ripples: &ripples };
     let mut compared = 0;
     for pt in t.points.iter().filter(|pt| pt.full.0) {
         let p = pt.p.map(f32::from_bits);
@@ -132,13 +133,61 @@ fn no_water_object_and_no_watermap() {
     assert_eq!(line.static_height(p[0], p[2]), None);
 }
 
-/// Flag 0 of `FUN_00480440` adds `FUN_00481CA0`; the query refuses it.
+/// Gate 4: `FUN_00481CA0` executed from the image on 1,500 points per list (captures WI with 23
+/// elements, MM with 2, NG with 40 injected), bit for bit; and `FUN_00481C40` on 60 times per list, the
+/// kept elements and their order.
 #[test]
-#[should_panic(expected = "0x481CA0")]
-fn flag_zero_is_refused() {
+fn ripple_sum_and_expire_equal_the_executable() {
+    for name in ["ripples_WI.txt", "ripples_MM.txt", "ripples_NG_inj40.txt"] {
+        let t = ripple_table(name);
+        assert!(!t.list.list.is_empty(), "{name}: an empty list gates nothing");
+        let time = f32::from_bits(t.time);
+        let mut nonzero = 0;
+        for (n, [x, z, want]) in t.sums.iter().enumerate() {
+            let got = t.list.sum(f32::from_bits(*x), f32::from_bits(*z), time).to_bits();
+            assert_eq!(got, *want, "{name}: sum {n} at ({}, {}): got {got:08x}, the executable {want:08x}", f32::from_bits(*x), f32::from_bits(*z));
+            nonzero += usize::from(want & 0x7FFF_FFFF != 0);
+        }
+        assert!(t.sums.len() >= 1500 && nonzero > 100, "{name}: {} sums, {nonzero} nonzero", t.sums.len());
+        for (tt, kept) in &t.expires {
+            let mut list = t.list.clone();
+            list.expire(f32::from_bits(*tt));
+            let want: Vec<Ripple> = kept.iter().map(|&i| t.list.list[i]).collect();
+            assert_eq!(list.list, want, "{name}: expire at {}", f32::from_bits(*tt));
+        }
+        assert!(t.expires.len() >= 60, "{name}: {} expires", t.expires.len());
+    }
+}
+
+/// `FUN_00480440` with flag 0 is the flag-1 answer with `FUN_00481CA0` added to the height before the
+/// final test (`0x480531..0x480550`), and only with the water object present.
+#[test]
+fn flag_zero_adds_the_ripple_sum() {
+    let q = query_table("query_WI.txt");
+    let map = listed_cells(&q);
+    let r = ripple_table("ripples_WI.txt");
     let waves = WaveTable::build();
-    let line = Waterline { watermap: None, waves: &waves, waves_on: true, time: 0.0 };
-    line.query_480440([0.0, 0.0, 0.0], 0);
+    let empty = Ripples::default();
+    let time = f32::from_bits(r.time);
+    let with = Waterline { watermap: Some(&map), waves: &waves, waves_on: true, time, ripples: &r.list };
+    let without = Waterline { ripples: &empty, ..with };
+    let mut differs = 0;
+    for pt in &q.points {
+        let p = pt.p.map(f32::from_bits);
+        let Some(hs) = with.static_height(p[0], p[2]) else { continue };
+        let deep = [p[0], hs - 10.0, p[2]];
+        let (_, h1) = without.query_480440(deep, 1);
+        let (ok0, h0) = with.query_480440(deep, 0);
+        let want = r.list.sum(p[0], p[2], time) + h1.expect("a wet point under the surface");
+        assert_eq!((ok0, h0.map(f32::to_bits)), (true, Some(want.to_bits())), "flag 0 at {p:?}");
+        differs += usize::from(h0 != h1);
+    }
+    assert!(differs > 0, "no point near a ripple");
+    let off = Waterline { waves_on: false, ..with };
+    for pt in q.points.iter().take(200) {
+        let p = pt.p.map(f32::from_bits);
+        assert_eq!(off.query_480440(p, 0), off.query_480440(p, 1), "no water object: no ripple term");
+    }
 }
 
 /// A grid that is not square is refused: the executable and `Watermap` take the row stride from
