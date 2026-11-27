@@ -543,12 +543,14 @@ impl GameScriptHost {
             faction: crate::faction::FactionWorld::with_default_relations(),
             population: Rc::new(RefCell::new(crate::population::PopulationWorld::new())),
             hero_character: String::new(),
-            // The single-player boot roster: one joined local player in slot 0, already possessing the
-            // hero. Possession at construction (rather than waiting for an `AttachToCharacter`) is what
-            // makes `Player.GetLocalCharacter`/`GetPrimaryCharacter` resolve during boot — the game
-            // queries them constantly before any script attaches anything.
+            // The single-player boot roster: the slot-0 player record, already possessing the hero, so
+            // `Player.GetPrimaryCharacter` resolves during boot. It is not joined: retail's player ctor
+            // writes `+0x30 = -1` (`FUN_0069FE20`), and `GetLocalPlayer` (`FUN_005DE0B0`) finds a local
+            // player only through `FUN_006CD960`, which skips `+0x30 == -1` — so it answers nil until the
+            // join's `Player.BindToLocal` (`mrxplayer.lua:193`).
             player: {
-                let mut w = mercs2_player::PlayerWorld::single_player(player_key);
+                let mut w = mercs2_player::PlayerWorld::new();
+                w.roster.create(0, || player_key);
                 mercs2_player::possession::attach_to_character(
                     &mut w.roster,
                     0,
@@ -2398,11 +2400,13 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
 /// So the spawn markers — which live in static layers — are named by the time the player joins.
 ///
 /// The engine calls the stored callback with `(iPlayerId, sPlayerName, tCharacterConfig, bLocalPlayer,
-/// iLocalId)` (x360 `FUN_82467230`, the local join: `pushnumber(+0x40)`, `pushstring(record)`, a new
-/// table `{iIndex = +0x44, iUpgrade = +0x45, iCostume = +0x46}`, `pushboolean(+0x47)`, `pushnumber(0)`,
-/// then `FUN_82309000(…, 5, …)`). The port fills the three bytes from the profile's `+0x61`/`+0x62`/
-/// `+0x63`; the code that writes the join record is not read, so that source is inferred. The name is
-/// `""`, the answer `Player.GetName` gives; what retail's PC record holds there is not read.
+/// iLocalId)` from a join record (`0x006CD410`, the join listener at vtable `0x00BD0138` `+0x38`;
+/// x360 `FUN_82467230`): `pushnumber(+0x40)`, `pushstring(+0x00)`, a new table `{iIndex = +0x44,
+/// iUpgrade = +0x45, iCostume = +0x46}`, `pushboolean(+0x47)`, `pushnumber(0)`, then a 5-argument call
+/// (`0x005A06B0`). The record is built at `0x006D7890`: its name is the constant `"player"`
+/// (`0x00BAD434`), and its three bytes are the profile's `+0x61`/`+0x62`/`+0x63`
+/// (`[0x01176054]+0x10` then `+0x51..+0x53`, `0x006D78B2..0x006D78F3`). The five retail captures hold
+/// that record at `0x014CA1E8`, and each one's `+0x44..+0x46` equals its profile's `+0x61..+0x63`.
 ///
 /// The callback is queued on the player's join sink 0 and runs at the next pump's callback dispatch.
 fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
@@ -2416,7 +2420,7 @@ fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
     ];
     let args = vec![
         CallbackArg::Number(0.0),
-        CallbackArg::Text(String::new()),
+        CallbackArg::Text("player".to_string()),
         CallbackArg::Table(config),
         CallbackArg::Bool(true),
         CallbackArg::Number(0.0),
@@ -2733,6 +2737,8 @@ mod tests {
 
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
+        // The join's bind (`mrxplayer.lua:193`): only a bound player is local (`FUN_006CD960`).
+        sh.exec("Player.BindToLocal(0, 0)", "@join").unwrap();
         let returned: i64 = sh.eval(r##"return select("#", Sound.TestCueSound("mod_test_cue"))"##).unwrap();
         assert_eq!(returned, 0, "the shim returns no value");
         let em = audio.borrow().object_emitter(character).expect("the cue is on the local character's record");
@@ -3333,6 +3339,8 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
+        // The join's bind (`mrxplayer.lua:193`): only a bound player is local (`FUN_006CD960`).
+        sh.exec("Player.BindToLocal(0, 0)", "@join").unwrap();
 
         // The shipped shape: the player handle first, then the value.
         sh.exec(
@@ -3383,6 +3391,8 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
+        // The join's bind (`mrxplayer.lua:193`): only a bound player is local (`FUN_006CD960`).
+        sh.exec("Player.BindToLocal(0, 0)", "@join").unwrap();
 
         assert!(
             sh.eval::<Option<i64>>("return Player.GetSecondaryPlayer()").unwrap().is_none(),
@@ -3560,6 +3570,8 @@ mod tests {
         let hero = u32::try_from(host.borrow().hero_key()).expect("the hero is a u32 key");
         host.borrow().guids().borrow_mut().set_scene(hero, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 0 });
         let sh = resident_script_host(host.clone()).expect("resident host");
+        // The join's bind (`mrxplayer.lua:193`): only a bound player is local (`FUN_006CD960`).
+        sh.exec("Player.BindToLocal(0, 0)", "@join").unwrap();
         // Exactly what MrxUtil._TeleportHero does: move the local character to a world position.
         sh.exec(
             "Object.SetPosition(Player.GetLocalCharacter(), 3794.0, 451.0, -3911.0, false)",
@@ -3977,8 +3989,8 @@ mod tests {
         }
 
         /// The boot joins the player the way retail does: the engine calls the stored
-        /// `MrxPlayer.OnPlayerJoined` with `(0, name, {iIndex, iUpgrade, iCostume}, true, 0)` (x360
-        /// `FUN_82467230`), which spawns the hero, binds the local player, and has
+        /// `MrxPlayer.OnPlayerJoined` with `(0, "player", {iIndex, iUpgrade, iCostume}, true, 0)`
+        /// (`0x006CD410`, record from `0x006D7890`), which spawns the hero, binds the local player, and has
         /// `MrxGuiManager.CreateGui` request the four GUI layouts. The layouts answer on a later script
         /// update (the drain, x360 `FUN_8230A838`), after the rest of `OnPlayerJoined` has run
         /// (`mrxplayer.lua:176-227`, `mrxguimanager.lua:4-16`), and `MrxBootstrap._GuiLoaded` fires once
@@ -4031,7 +4043,7 @@ mod tests {
 
             let order: String = sh.eval("return table.concat(__order, '\\n')").expect("the notes read back");
             let want = [
-                "OnPlayerJoined 0 '' 2,0,0 true 0",
+                "OnPlayerJoined 0 'player' 2,0,0 true 0",
                 "Player.GetProfileCostume",
                 "Pg.Spawn chris",
                 "Player.BindToLocal 0 0",
@@ -4052,6 +4064,10 @@ mod tests {
             for step in want {
                 assert!(rest.any(|l| l == step), "the boot never reached {step:?} in retail order; the notes:\n{order}");
             }
+            // Only the join makes a local player (`GetLocalPlayer` is nil before `BindToLocal`), so
+            // `MrxPlayer.SetLocalPlayerJoinedCallback` does not call it at `MrxBootstrap.Start`.
+            let local_joins = order.lines().filter(|l| *l == "_LocalPlayerJoined").count();
+            assert_eq!(local_joins, 1, "_LocalPlayerJoined runs once, from OnPlayerJoined; the notes:\n{order}");
 
             // `CreateGui` cached the local player's named widgets (`mrxguimanager.lua:58-64`).
             let cached: bool = sh
