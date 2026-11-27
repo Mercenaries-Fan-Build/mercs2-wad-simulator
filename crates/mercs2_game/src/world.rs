@@ -2268,7 +2268,8 @@ impl Mercs2Game {
                 self.apply_seat_changes(ctx.world);
                 let rt = &mut self.runtime;
                 let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
-                let riding = mercs2_engine::riding::riding_of(&ctx.world.borrow(), &self.guids.borrow(), self.script_host.borrow().hero_seat())
+                let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
+                let riding = mercs2_engine::riding::riding_of(&self.guids.borrow(), stream.borrow().template_seats(), self.script_host.borrow().hero_seat())
                     .unwrap_or_else(|e| panic!("[havok] the hero's seat: {e}"));
                 mercs2_engine::locomotion::activate_human(&mut ctx.world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, pe, guid, &data.player_physics, self.player.pos, riding)
                     .unwrap_or_else(|e| panic!("[havok] {e}"));
@@ -3153,11 +3154,24 @@ impl Mercs2Game {
     /// The seat changes the scripts made since the last call, applied to the riders' physics actors
     /// (`mercs2_engine::riding::apply_seat_changes`). Called after every Lua entry of the loop (the
     /// mission pump and the game states above, the live bridge in `frame_update`) and before the
-    /// hero's activation reads the seat map.
+    /// hero's activation reads the seat map. The seats are the templates' of the streaming world the
+    /// boot attached to the script host, which the interior boot keeps there too.
     fn apply_seat_changes(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
         let changes = self.script_host.borrow_mut().take_seat_changes();
-        mercs2_engine::riding::apply_seat_changes(&mut world.borrow_mut(), &self.guids.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok, &changes)
-            .unwrap_or_else(|e| panic!("[riding] {e}"));
+        if changes.is_empty() {
+            return;
+        }
+        let stream = self.script_host.borrow().stream().unwrap_or_else(|| panic!("[riding] {} seat changes and no streaming world attached", changes.len()));
+        let templates = stream.borrow();
+        mercs2_engine::riding::apply_seat_changes(
+            &mut world.borrow_mut(),
+            &self.guids.borrow(),
+            templates.template_seats(),
+            &mut self.runtime.havok_game,
+            &mut self.runtime.havok,
+            &changes,
+        )
+        .unwrap_or_else(|e| panic!("[riding] {e}"));
     }
 
     /// [`mercs2_engine::app::Game::render_prep`].
