@@ -16,7 +16,7 @@
 //! expression follows [`super::x87`]; the SSE code of the triangle collection is plain `f32`.
 
 use super::motion::Motion;
-use super::x87::{ld, st};
+use super::x87::{fadd, fmul, ld, st};
 use mercs2_formats::havok::{MeshShape, RawPackfile, SHAPE_KEY_SUBPART_SHIFT};
 use mercs2_formats::mopp::MoppInfo;
 
@@ -137,13 +137,18 @@ pub struct ConvexVerticesShape {
     pub rotated_vertices: Vec<[[f32; 4]; 3]>,
     /// `+0x4C` numVertices.
     pub num_vertices: i32,
+    /// `+0x50` planeEquations (count `+0x54`; member 4 of the reflection table `0xB6C690`): one plane
+    /// (n.x, n.y, n.z, w) per face, a point p inside where n·p + w < 0. The castRay `0x8BB7F0` reads
+    /// only these.
+    pub plane_equations: Vec<Vec4>,
 }
 
 impl ConvexVerticesShape {
     /// The object at packfile offset `src` (`hkpConvexVerticesShape` in PHY2's Havok 5.5 layout, the
     /// runtime layout above): radius `+16`, aabbHalfExtents `+32`, aabbCenter `+48`, rotatedVertices
-    /// pointer `+64` (local fixup) and block count `+68`, numVertices `+76`. The runtime children of the
-    /// boat's list are these blocks byte for byte (README §1.3).
+    /// pointer `+64` (local fixup) and block count `+68`, numVertices `+76`, planeEquations pointer `+80`
+    /// (local fixup) and count `+84`. The runtime children of the boat's list are these blocks byte for
+    /// byte (README §1.3).
     pub fn from_packfile(pk: &[u8], raw: &RawPackfile, src: usize) -> Result<ConvexVerticesShape, String> {
         let obj = raw.data_pk + src;
         let v4 = |o: usize| -> Result<Vec4, String> { Ok([f32_at(pk, o)?, f32_at(pk, o + 4)?, f32_at(pk, o + 8)?, f32_at(pk, o + 12)?]) };
@@ -159,7 +164,15 @@ impl ConvexVerticesShape {
         if (num_vertices as usize).div_ceil(4) != blocks {
             return Err(format!("hkpConvexVerticesShape at 0x{src:x}: {num_vertices} vertices in {blocks} blocks"));
         }
-        Ok(ConvexVerticesShape { radius: f32_at(pk, obj + 16)?, aabb_half_extents: v4(obj + 32)?, aabb_center: v4(obj + 48)?, rotated_vertices, num_vertices })
+        let planes = u32_at(pk, obj + 84)? as usize;
+        let mut plane_equations = Vec::with_capacity(planes);
+        if planes > 0 {
+            let ptr = raw.lf.get(&(src + 80)).ok_or_else(|| format!("hkpConvexVerticesShape at 0x{src:x}: {planes} planeEquations without a local fixup"))?;
+            for p in 0..planes {
+                plane_equations.push(v4(raw.data_pk + ptr + 16 * p)?);
+            }
+        }
+        Ok(ConvexVerticesShape { radius: f32_at(pk, obj + 16)?, aabb_half_extents: v4(obj + 32)?, aabb_center: v4(obj + 48)?, rotated_vertices, num_vertices, plane_equations })
     }
 
     /// The vertex of `id` (`0x8BB1BB`..`0x8BB1EB`, `0x8BB230`): lane id & 3 of block id >> 2.
@@ -1007,10 +1020,18 @@ pub fn transform_position(t: &Transform, v: &Vec4) -> Vec4 {
 /// `0x88EB30` (ECX = out, transform, vector): the rotation of a vector, x = f32((T4·y + T0·x) + T8·z),
 /// y = f32((T5·y + T1·x) + T9·z), z = f32((T2·x + T6·y) + T10·z), w = 0. `FUN_008CBB60` turns the
 /// translation and `FUN_00893280` each column with the same grouping.
+///
+/// Each operation in `0x88EB30`'s operand order, the destination first (`x87::fadd` and `fmul`
+/// propagate the destination's NaN when both operands are NaN): x = T8·z + (T0·x + T4·y),
+/// y = (T5·y + T1·x) + T9·z, z = (x·T2 + y·T6) + z·T10.
 pub fn rotate(t: &Transform, v: &[f32; 3]) -> [f32; 3] {
     let (x, y, z) = (ld(v[0]), ld(v[1]), ld(v[2]));
     let t = t.map(ld);
-    [st((t[4] * y + t[0] * x) + t[8] * z), st((t[5] * y + t[1] * x) + t[9] * z), st((t[2] * x + t[6] * y) + t[10] * z)]
+    [
+        st(fadd(fmul(t[8], z), fadd(fmul(t[0], x), fmul(t[4], y)))),
+        st(fadd(fadd(fmul(t[5], y), fmul(t[1], x)), fmul(t[9], z))),
+        st(fadd(fadd(fmul(x, t[2]), fmul(y, t[6])), fmul(z, t[10]))),
+    ]
 }
 
 /// `FUN_00893280` setMul (ECX = out; A, B; `ret 8`): out = A·B. For j = 3 (the translation), 2, 1, 0
@@ -1098,7 +1119,7 @@ mod tests {
                 rv[i / 4][c][i % 4] = v[c];
             }
         }
-        ConvexVerticesShape { radius: 0.05, aabb_half_extents: [1.0; 4], aabb_center: [0.0; 4], rotated_vertices: rv, num_vertices: n as i32 }
+        ConvexVerticesShape { radius: 0.05, aabb_half_extents: [1.0; 4], aabb_center: [0.0; 4], rotated_vertices: rv, num_vertices: n as i32, plane_equations: Vec::new() }
     }
 
     /// The padding lanes win ties against the last vertex (the highest lane of the earliest block that
