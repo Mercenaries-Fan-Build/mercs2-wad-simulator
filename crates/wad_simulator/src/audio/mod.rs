@@ -1,4 +1,3 @@
-pub mod ima;
 pub mod soundbank;
 pub mod wavebank;
 
