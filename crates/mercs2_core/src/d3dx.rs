@@ -72,6 +72,23 @@ pub fn matrix_to_quaternion(m: &[f32; 16]) -> [f32; 4] {
 /// `0x3F7F_F000` is the other value the gate tables cover.
 pub const RCPPS_ONE: u32 = 0x3F80_0000;
 
+/// What the capture CPU's `rcpps` gave for 1.0, as bits (`0x3F7FF000`): the value that reproduces the
+/// exe's own frustum-corner build on five captures
+/// ([water grid spec §0](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/grid/grid_spec.md)).
+/// It differs from [`RCPPS_ONE`], the value of the physics gates' captures.
+pub const RCPPS_ONE_WATER_CAPTURES: u32 = 0x3F7F_F000;
+
+/// The reciprocal estimate for the water and frustum code: [`RCPPS_ONE_WATER_CAPTURES`] at `w = 1`,
+/// `f32(1/w)` elsewhere (the capture CPU's table was not read; a few ulp from it, which the water grid's
+/// ill-conditioning turns into metres at the far row: grid spec §5, form (b)).
+pub fn rcpps_estimate(w: f32) -> f32 {
+    if w == 1.0 {
+        f32::from_bits(RCPPS_ONE_WATER_CAPTURES)
+    } else {
+        1.0 / w
+    }
+}
+
 /// `D3DXVec3TransformNormal(out, v, m)` (import `0x96BC76`, the SSE body the flying-winch capture's module
 /// runs at `0x6CC9F5FE`): per lane (v.y·m[1] + v.x·m[0]) + v.z·m[2] over the rows of `m`, the x, y and z
 /// lanes stored.
