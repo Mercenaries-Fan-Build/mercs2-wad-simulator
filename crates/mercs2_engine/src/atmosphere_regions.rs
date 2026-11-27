@@ -11,6 +11,10 @@
 //! `0x82318988`) stores a region's setting, applies it at once when that region is the current one,
 //! and clears the region's inside bit so the next frame enters it afresh.
 //!
+//! The live look's per-frame derive ([`derive`], `FUN_004654D0`: the two sun arcs, the sun colour, the
+//! scattering coefficients) and the two constant blocks the shaders read ([`atmosphere_data`],
+//! [`light_block`], `FUN_00465630`) are here too.
+//!
 //! The blend is carried in [`Atmosphere`] space: a setting is its record written over the live look
 //! ([`AtmosphereBase::apply_to`]), and the fields the record does not set keep their live values. Cloud
 //! fields, which retail copies rather than blends, have no home in [`Atmosphere`].
@@ -370,14 +374,14 @@ impl AtmosphereRegions {
     }
 }
 
-/// `a + (b − a)·t` for every float of the look.
-fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
+/// `a + (b − a)·t` for every float of the look: `FUN_004EB2C0`'s `(to − from)·t + from`, the same
+/// float32 operations.
+pub fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
     let l = |x: f32, y: f32| x + (y - x) * t;
-    let l3 = |x: [f32; 3], y: [f32; 3]| [l(x[0], y[0]), l(x[1], y[1]), l(x[2], y[2])];
     let l4 = |x: [f32; 4], y: [f32; 4]| [l(x[0], y[0]), l(x[1], y[1]), l(x[2], y[2]), l(x[3], y[3])];
-    let mut ambient_cube = [[0.0; 3]; 6];
+    let mut ambient_cube = [[0.0; 4]; 6];
     for (i, c) in ambient_cube.iter_mut().enumerate() {
-        *c = l3(a.ambient_cube[i], b.ambient_cube[i]);
+        *c = l4(a.ambient_cube[i], b.ambient_cube[i]);
     }
     let (s, u) = (&a.scatter, &b.scatter);
     let (p, q) = (&a.bloom, &b.bloom);
@@ -385,11 +389,16 @@ fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
         time: l(a.time, b.time),
         time_speed: l(a.time_speed, b.time_speed),
         time_restore: l(a.time_restore, b.time_restore),
+        // No record carries it, so the blend does not touch `L+0x18`.
+        light_angle: b.light_angle,
         light_intensity: l(a.light_intensity, b.light_intensity),
-        ambient_color: l3(a.ambient_color, b.ambient_color),
+        light_multiplier: l4(a.light_multiplier, b.light_multiplier),
+        ambient_color: l4(a.ambient_color, b.ambient_color),
         ambient_cube,
         atmosphere_force: l(a.atmosphere_force, b.atmosphere_force),
         atmosphere_limit: l(a.atmosphere_limit, b.atmosphere_limit),
+        haze_limit: l(a.haze_limit, b.haze_limit),
+        haze_force: l(a.haze_force, b.haze_force),
         gradient0_color2: l4(a.gradient0_color2, b.gradient0_color2),
         gradient1_color1: l4(a.gradient1_color1, b.gradient1_color1),
         rim_color: l4(a.rim_color, b.rim_color),
@@ -399,6 +408,7 @@ fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
             henyey_greenstein: l(s.henyey_greenstein, u.henyey_greenstein),
             inscattering: l(s.inscattering, u.inscattering),
             extinction: l(s.extinction, u.extinction),
+            turbinity: l(s.turbinity, u.turbinity),
         },
         bloom: BloomParams {
             amount: l(p.amount, q.amount),
@@ -412,6 +422,195 @@ fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
             adaptive_luminance_percent: l(p.adaptive_luminance_percent, q.adaptive_luminance_percent),
         },
     }
+}
+
+// ---- The live look's derived fields and its two per-frame constant blocks ----
+//
+// Each frame the exe derives the sun and the scattering coefficients from the live params
+// (`FUN_004654D0`, reached from `FUN_00466B80` through `FUN_004651B0`) and builds the shaders' constant
+// structs `atmosphereData` and `globalLightData` from them (`FUN_00465630`). The arithmetic below is in
+// the exe's instruction order and float32, the MSVCR80 `__libm_sse2_*` calls as f64 then cast. Its
+// constants are the `.rdata` words named beside them; the truncated π and degree factor are the exe's
+// own. Spec: atmosphere spec A.3/A.4,
+// https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/atmosphere_lighting/atmosphere_spec.md
+
+const HALF: f32 = f32::from_bits(0x3F00_0000); // 0xBBB99C
+const DEG_TO_RAD: f32 = f32::from_bits(0x3C8E_F34D); // 0xBEAB18, 0.01745
+const RAD_TO_DEG: f32 = f32::from_bits(0x4265_2EEE); // 0xBEAB1C
+const PI_3141: f32 = f32::from_bits(0x4049_0624); // 0xBEAB20, 3.141
+const SHADOW_TIME_SCALE: f32 = f32::from_bits(0x3F4C_CCCC); // 0xBEB404, 0.8
+const SHADOW_TIME_BIAS: f32 = f32::from_bits(0x3DCC_CCCD); // 0xB92B58, 0.1
+const HALF_PI_15705: f32 = f32::from_bits(0x3FC9_0624); // 0xBEAD40, 1.5705
+const TURBIDITY_SCALE: f32 = f32::from_bits(0x3D3C_C238); // 0xBEAD3C
+const TURBIDITY_BIAS: f32 = f32::from_bits(0x3D3B_D7F8); // 0xBEAD38
+const AIR_MASS_DEG: f32 = f32::from_bits(0x42BB_C51F); // 0xBEAD34, 93.885
+const AIR_MASS_EXP: f32 = f32::from_bits(0xBFA0_624E); // 0xBEAD30, -1.253
+const SINE_STEPS: f32 = f32::from_bits(0x4600_0000); // 0xBEA9A8, 8192
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB); // 0xD69AC0
+const AIR_MASS_K: f32 = f32::from_bits(0x3E19_999A); // 0xB9C328, 0.15
+const ONE: f32 = f32::from_bits(0x3F80_0000); // 0xB9B664
+/// Red, green, blue wavelengths, µm (`0xBEAD2C/28/24`).
+const WAVELENGTH: [f32; 3] = [f32::from_bits(0x3F26_6666), f32::from_bits(0x3F11_EB85), f32::from_bits(0x3EF3_3333)];
+const AEROSOL_EXP: f32 = f32::from_bits(0xBFA6_6666); // 0xBEAD20, -1.3
+const RAYLEIGH_EXP: f32 = f32::from_bits(0xC082_8F5C); // 0xBEAD1C, -4.08
+const RAYLEIGH_K: f32 = f32::from_bits(0xBC0F_1D3F); // 0xBEAD18, -0.008735
+const NEG_ZERO: f32 = f32::from_bits(0x8000_0000); // 0xBEAA2C
+const BETA_RAY: [f32; 3] = [f32::from_bits(0x3A36_C122), f32::from_bits(0x3A9A_85C8), f32::from_bits(0x3B20_3583)]; // 0xBEAF28/24/20
+const BETA_RAY_DASH: [f32; 3] = [f32::from_bits(0x382E_8482), f32::from_bits(0x3893_8EE6), f32::from_bits(0x3918_FD05)]; // 0xBEAF1C/18/14
+const BETA_MIE: [f32; 3] = [f32::from_bits(0x3BBC_1B9E), f32::from_bits(0x3BF2_7912), f32::from_bits(0x3C2C_4439)]; // 0xBEAF04/00/FC
+const BETA_MIE_DASH: [f32; 3] = [f32::from_bits(0x3AAE_D27B), f32::from_bits(0x3AE3_56BC), f32::from_bits(0x3B23_AF17)]; // 0xBEAF10/0C/08
+const TWO: f32 = f32::from_bits(0x4000_0000); // 0xB92874
+const SHADOW_FADE: f32 = f32::from_bits(0x4248_0000); // 0xB984AC, 50 m
+const MINUS_ONE: f32 = f32::from_bits(0xBF80_0000); // 0xDFDB5C
+
+/// What `FUN_004654D0` writes into the live params.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Derived {
+    /// `L+0x20`: the unit direction toward the sun (w 0). The lit shaders take its negation.
+    pub sun: [f32; 4],
+    /// `L+0x30`: toward the shadow sun, the arc at time `0.8·T + 0.1`. The shadow cascades take its
+    /// negation (`0x466BEA`–`0x466C40` → view `+0x2BB0`).
+    pub shadow_sun: [f32; 4],
+    /// `L+0x40`: the sun's colour through the air (`FUN_00464D40`), light intensity included, w 0.
+    pub sun_colour: [f32; 4],
+    /// `L+0xF0`: the shadow arc with its zenith turned by ±1.5705 (`FUN_00464C40`). No reader is known.
+    pub aux: [f32; 4],
+    /// `L+0x148`, `+0x154`, `+0x160`, `+0x16C`: βR, βR′, βM, βM′ (`FUN_00464F40`).
+    pub beta_ray: [f32; 3],
+    pub beta_ray_dash: [f32; 3],
+    pub beta_mie: [f32; 3],
+    pub beta_mie_dash: [f32; 3],
+    /// `L+0x1A8`, `+0x1AC`: the first arc's zenith and azimuth, which the exe caches.
+    pub zenith: f32,
+    pub azimuth: f32,
+}
+
+fn libm(f: fn(f64) -> f64, x: f32) -> f32 {
+    f(f64::from(x)) as f32
+}
+
+/// `FUN_00466010`: `pow` through f64.
+fn powf(a: f32, b: f32) -> f32 {
+    f64::from(a).powf(f64::from(b)) as f32
+}
+
+/// `0x4654DF`–`0x46551A`: a time of day and the light angle to (zenith, azimuth).
+fn sun_angles(time: f32, angle: f32) -> (f32, f32) {
+    let az = angle * DEG_TO_RAD;
+    if HALF > time {
+        ((HALF - time) * PI_3141, az + PI_3141)
+    } else {
+        ((time - HALF) * PI_3141, az)
+    }
+}
+
+/// `FUN_00464C40`: the direction of (zenith, azimuth), and the same azimuth at the zenith turned by
+/// ±1.5705.
+fn sphere_dir(zen: f32, az: f32) -> ([f32; 4], [f32; 4]) {
+    let s = libm(f64::sin, zen);
+    let caz = libm(f64::cos, az);
+    let x = caz * s;
+    let y = libm(f64::cos, zen);
+    let saz = libm(f64::sin, az);
+    let z = saz * s;
+    let zen2 = if zen > HALF_PI_15705 { zen + HALF_PI_15705 } else { zen - HALF_PI_15705 };
+    let s2 = libm(f64::sin, zen2);
+    ([x, y, z, 0.0], [caz * s2, libm(f64::cos, zen2), saz * s2, 0.0])
+}
+
+/// `FUN_00464D40`: the sun at zenith `theta` through `m` air masses, Rayleigh and aerosol (turbidity)
+/// attenuation per wavelength, times the light multiplier and intensity. `cos θ` comes from the sine
+/// table at `0xCF2900`.
+fn sun_colour(theta: f32, a: &Atmosphere) -> [f32; 4] {
+    let beta = a.scatter.turbinity * TURBIDITY_SCALE - TURBIDITY_BIAS;
+    let p = powf(AIR_MASS_DEG - theta * RAD_TO_DEG, AIR_MASS_EXP);
+    let index = ((SINE_STEPS / TWO_PI) * theta + HALF).trunc() as i32;
+    let m = ONE / (p * AIR_MASS_K - crate::water_sim::waterline::sine(index.wrapping_sub(0x800) as u32));
+    let mut out = [0.0f32; 4];
+    for i in 0..3 {
+        let q = (powf(WAVELENGTH[i], AEROSOL_EXP) * m) * beta;
+        let aerosol = (f64::from(NEG_ZERO - q)).exp() as f32;
+        let r = (powf(WAVELENGTH[i], RAYLEIGH_EXP) * m) * RAYLEIGH_K;
+        let rayleigh = f64::from(r).exp() as f32;
+        let v = a.light_multiplier[i] * (aerosol * rayleigh);
+        out[i] = a.light_intensity * if v > 0.0 { v } else { 0.0 };
+    }
+    out[3] = a.light_intensity * 0.0;
+    out
+}
+
+/// `FUN_004654D0` on the live look.
+pub fn derive(a: &Atmosphere) -> Derived {
+    let (zenith, azimuth) = sun_angles(a.time, a.light_angle);
+    let (sun, _) = sphere_dir(zenith, azimuth);
+    let (zen2, az2) = sun_angles(a.time * SHADOW_TIME_SCALE + SHADOW_TIME_BIAS, a.light_angle);
+    let (shadow_sun, aux) = sphere_dir(zen2, az2);
+    let scale = |k: [f32; 3], m: f32| [k[0] * m, k[1] * m, k[2] * m];
+    Derived {
+        sun,
+        shadow_sun,
+        sun_colour: sun_colour(zenith, a),
+        aux,
+        beta_ray: scale(BETA_RAY, a.scatter.beta_ray),
+        beta_ray_dash: scale(BETA_RAY_DASH, a.scatter.beta_ray),
+        beta_mie: scale(BETA_MIE, a.scatter.beta_mie),
+        beta_mie_dash: scale(BETA_MIE_DASH, a.scatter.beta_mie),
+        zenith,
+        azimuth,
+    }
+}
+
+/// `atmosphereData` (`FUN_00465630`, ring `0x017E51E0 + 0x70·slot`): `ScatteringConst`,
+/// `ScatteringOneOverBeta1Plus2`, `ScatteringBeta1Plus2`, `ScatteringBetaDash1`, `ScatteringBetaDash2`,
+/// `ScatteringHG`, `ScatteringTermMultiplier`. Row 5's `y` is `g + 1` (`addss` at `0x465828`).
+pub fn atmosphere_data(a: &Atmosphere, d: &Derived) -> [[f32; 4]; 7] {
+    let sum = [d.beta_ray[0] + d.beta_mie[0], d.beta_ray[1] + d.beta_mie[1], d.beta_ray[2] + d.beta_mie[2]];
+    let g = a.scatter.henyey_greenstein;
+    [
+        [a.atmosphere_force, ONE / a.atmosphere_limit, a.haze_force, ONE / a.haze_limit],
+        [ONE / sum[0], ONE / sum[1], ONE / sum[2], 0.0],
+        [sum[0], sum[1], sum[2], 0.0],
+        [d.beta_ray_dash[0], d.beta_ray_dash[1], d.beta_ray_dash[2], 0.0],
+        [d.beta_mie_dash[0], d.beta_mie_dash[1], d.beta_mie_dash[2], 0.0],
+        [ONE - g * g, g + ONE, g * TWO, 0.0],
+        [a.scatter.extinction, a.scatter.inscattering, 0.0, 0.0],
+    ]
+}
+
+/// The view's shadow range as the light block reads it: the near plane (`+0x260`), the end of the
+/// shadowed range (`+0x264`) and the four cascade lengths (`+0x950..+0x95C`, ShadowBaseDistance·3^i,
+/// `0x859320`–`0x859377`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowRange {
+    pub near: f32,
+    pub end: f32,
+    pub lengths: [f32; 4],
+}
+
+/// `globalLightData` rows 0–10 (`FUN_00465630`, ring `0x018C1FE0 + 0x1B0·slot`): `dirLightDir`,
+/// `dirLightColor`, `rimLightColor`, `ambientCube[6]` (+X, −X, +Y, −Y, +Z, −Z), `shadowFade`,
+/// `shadowSlices`. Rows 11–26, `worldShadowProj[4]`, are the shadow view's matrices, copied straight
+/// from the view (`0x465C3B`); they are not built here.
+pub fn light_block(a: &Atmosphere, d: &Derived, s: &ShadowRange) -> [[f32; 4]; 11] {
+    let mut r = [[0.0f32; 4]; 11];
+    r[0] = d.sun.map(|c| NEG_ZERO - c);
+    r[1] = d.sun_colour;
+    r[2] = a.rim_color;
+    for face in 0..6 {
+        r[3 + face] = std::array::from_fn(|i| a.ambient_cube[face][i] * a.ambient_color[i]);
+    }
+    let start = s.end - SHADOW_FADE;
+    let inv = ONE / (s.end - start);
+    r[9] = [start, s.end, inv * MINUS_ONE, inv * s.end];
+    let mut sum = s.lengths[0];
+    let s0 = s.near + sum;
+    sum = s.lengths[1] + sum;
+    let s1 = s.near + sum;
+    sum = s.lengths[2] + sum;
+    let s2 = s.near + sum;
+    let s3 = (s.lengths[3] + sum) + s.near;
+    r[10] = [s0, s1, s2, s3];
+    r
 }
 
 #[cfg(test)]
