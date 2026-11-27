@@ -46,7 +46,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, Collidable, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -1879,6 +1879,13 @@ impl HavokWorld {
     /// gives it.
     pub fn cast_ray(&self, input: &WorldRayCastInput, cache: Option<&AabbCache>, collector: &mut dyn WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
         world_cast_ray(&self.broadphase, input, cache, collector, &mut |h| Ok(self.collidable(h)))
+    }
+
+    /// The game's world ray `0x4157C0` over this world ([`game_ray`]; the notes page's §16.9), each
+    /// handle's collidable as [`Self::collidable`] gives it and each one's `0x2001` link owner's guid as
+    /// `owner_of` answers it (`None`: no link).
+    pub fn game_ray(&self, ray: &GameRay, owner_of: &dyn Fn(BroadphaseHandle) -> Option<u32>) -> Result<Option<GameRayHit<BroadphaseHandle>>, String> {
+        game_ray(&self.broadphase, ray, &mut |h| Ok(self.collidable(h)), owner_of)
     }
 
     /// What `0x6B26D0` reads of a handle's collidable (`handle + (i8)handle[+5]`): an entity's
