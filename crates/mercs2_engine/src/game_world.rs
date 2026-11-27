@@ -2,8 +2,8 @@
 //!
 //! `run_game_world` is the public entry point the engine binary's default boot AND `mercs2_game`
 //! (the game exe) both call. It owns the wgpu window, the background WAD loader, and the per-frame
-//! streaming executor (load/unload c3 cells + wake/hibernate `ModelName` props by proximity). The
-//! render-coupled WAD loaders it uses on WAKE (`load_one_c3_cell`, `load_terrainmesh_tile`,
+//! streaming executor (wake/hibernate `ModelName` props by proximity). The
+//! render-coupled WAD loaders it uses on WAKE (`load_terrainmesh_tile`,
 //! `load_model_by_hash`, …) live here too, plus the shared prop/interior loaders the engine binary's
 //! `--world` path consumes.
 //!
@@ -184,54 +184,6 @@ fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Option<Vec<[mercs2_co
     let container = wad::extract_container(w, hash).ok()?;
     authored_collision_from_container(&container)
 }
-
-/// Load one c3 streaming cell's `model` container by block index (the streaming executor's LOAD path).
-/// Slices the `model` chunk out of the block, builds it, resolves its textures, and returns the
-/// placed `LoadedModel`, the cell-origin offset (zero when the verts prove already world-space), and the
-/// authored PHY2 collision tris (`Some` iff the model container carries a complete authored collider;
-/// `None` → NO collision — see [`authored_collision_from_container`]), and the container's Havok model
-/// ([`crate::havok::UnitModel::from_container`]: `None` without a `PHY2`, an error for one that does
-/// not decode).
-pub fn load_one_c3_cell(w: &mut wad::Wad, block: u16) -> Option<C3Cell> {
-    use mercs2_formats::ucfx::parse_block_entry_table;
-    let path = wad::block_paths(w).get(block as usize)?.clone();
-    let cell_id = c3_cell_id_from_path(&path)?;
-    let (cx, cz) = c3_cell_centre(cell_id);
-    let dec = wad::decompress_block_index(w, block).ok()?;
-    let (count, entries) = parse_block_entry_table(&dec);
-    let mut pos = 4 + count as usize * 16;
-    let mut model: Option<(u32, usize, usize)> = None;
-    for e in &entries {
-        let end = pos + e.chunk_size as usize;
-        if e.type_hash == wad::MODEL_TYPE_HASH && end <= dec.len() {
-            model = Some((e.name_hash, pos, end));
-            break;
-        }
-        pos = end;
-    }
-    let (hash, s0, s1) = model?;
-    let (verts, indices, draws, stats) = mesh::build_indexed_from_container(&dec[s0..s1]).ok()?;
-    // Authored PHY2 collision from the SAME sliced container (no second decompress): Some iff it is a
-    // complete authored collider (the c3 model→PHY2 linkage, verified against vz.wad).
-    let phy2 = authored_collision_from_container(&dec[s0..s1]);
-    let havok = crate::havok::UnitModel::from_container(&dec[s0..s1]);
-    // World-space check (identical to load_c3_cells): bbox centre already inside this cell's bounds
-    // => verts are world-space (identity); else cell-local (offset to the cell centre).
-    let bcx = (stats.bbox_min[0] + stats.bbox_max[0]) * 0.5;
-    let bcz = (stats.bbox_min[2] + stats.bbox_max[2]) * 0.5;
-    let half = C3_CELL_SIZE * 0.5;
-    let world_space = (bcx - cx).abs() <= half && (bcz - cz).abs() <= half;
-    let offset = if world_space { [0.0, 0.0, 0.0] } else { [cx, 0.0, cz] };
-    let textures = crate::render::draw_textures(&draws, |h| wad::extract_texture(w, h)).ok()?;
-    let mut skin = stats.skin_data();
-    skin.center = [0.0, 0.0, 0.0];
-    skin.scale = 1.0;
-    Some((LoadedModel { hash, verts, indices, draws, textures, skin, clips: Vec::new(), machine: None, hier: Vec::new() }, offset, phy2, havok))
-}
-
-/// What [`load_one_c3_cell`] answers: the cell's model, its origin offset, its authored collision
-/// triangles and its Havok model.
-pub type C3Cell = (LoadedModel, [f32; 3], Option<Vec<[mercs2_core::glam::Vec3; 3]>>, Result<Option<crate::havok::UnitModel>, String>);
 
 /// Extract one model container by hash and build its renderable `LoadedModel` (verts/tris + draws +
 /// textures + skin), with `skin.center=0 / scale=1` so world placement comes purely from the entity
@@ -1521,7 +1473,6 @@ pub struct StreamStats {
     pub awake: usize,
     pub cached_regions: usize,
     pub regions: usize,
-    pub block_ents: usize,
     pub props: usize,
     pub models: usize,
     /// Cumulative streamed units that used AUTHORED PHY2 (convex/box/mesh) collision.
@@ -1551,10 +1502,7 @@ fn pos_to_cell(p: [f32; 3]) -> Option<usize> {
 }
 
 // --- K2 S2 collision-delta helpers ---
-/// Distinct tagged keys so block (u16) and prop (u32) collision entries never collide in one map.
-fn block_key(b: u16) -> u64 {
-    (1u64 << 32) | b as u64
-}
+/// A placed entity's unit key in the collision and Havok maps: its entity key.
 fn prop_key(k: u32) -> u64 {
     k as u64
 }
@@ -1949,7 +1897,6 @@ pub struct StreamingWorld {
     trees: Vec<TreeSpecies>,
     /// Entities `Object.SetVisible` turned off: no visual while they stay here.
     hidden: std::collections::HashSet<u32>,
-    block_ents: std::collections::HashMap<u16, mercs2_core::Entity>,
     model_refs: std::collections::HashMap<u32, u32>,
     anim_store: std::collections::HashMap<u32, crate::scene::ModelAnim>,
     /// Each loaded model's nodes: name hash and place in model space at rest ([`node_places`];
@@ -1962,7 +1909,7 @@ pub struct StreamingWorld {
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
-    /// Props and c3 blocks do NOT populate this: they collide via AUTHORED PHY2 ([`phy2_local`](Self::phy2_local))
+    /// Props do NOT populate this: they collide via AUTHORED PHY2 ([`phy2_local`](Self::phy2_local))
     /// or not at all — never from render-mesh triangles. Keyed by model hash.
     local_tris: std::collections::HashMap<u32, Vec<[mercs2_core::glam::Vec3; 3]>>,
     /// Per-model **authored PHY2** model-local collision tris, cached on first load. `Some(tris)` = the
@@ -1972,8 +1919,8 @@ pub struct StreamingWorld {
     /// model hash — the model→PHY2 linkage is the `PHY2` sub-chunk inside the model's UCFX container.
     phy2_local: std::collections::HashMap<u32, Option<Vec<[mercs2_core::glam::Vec3; 3]>>>,
     /// Ordered log of the per-unit collision deltas produced this step (a PROP/building unit woke/loaded →
-    /// `Insert`, or hibernated/unloaded → `Remove`), keyed per streamed unit (block or prop — see
-    /// `block_key`/`prop_key`). The consumer drains it each tick via [`take_collision_ops`](Self::take_collision_ops)
+    /// `Insert`, or hibernated/unloaded → `Remove`), keyed per streamed unit (see `prop_key`). The
+    /// consumer drains it each tick via [`take_collision_ops`](Self::take_collision_ops)
     /// and replays it INCREMENTALLY into its persistent broadphase (`insert_unit`/`remove_unit`) — no
     /// whole-grid clone or regrid. Terrain tiles do NOT append here — they bake into
     /// [`terrain_field`](Self::terrain_field) — so a terrain wake/hibernate never touches the broadphase.
@@ -2060,7 +2007,6 @@ impl StreamingWorld {
             scrub_placed: std::collections::HashSet::new(),
             trees: Vec::new(),
             hidden: std::collections::HashSet::new(),
-            block_ents: std::collections::HashMap::new(),
             model_refs: std::collections::HashMap::new(),
             anim_store: std::collections::HashMap::new(),
             model_nodes: std::collections::HashMap::new(),
@@ -2121,7 +2067,6 @@ impl StreamingWorld {
             awake: self.catalog.iter().filter(|o| self.state(o.key) == 2).count(),
             cached_regions: self.manager.cached_region_count(),
             regions: self.manager.region_count(),
-            block_ents: self.block_ents.len(),
             props: self.prop_ents.len(),
             models: self.model_refs.len(),
             coll_authored: self.coll_authored,
@@ -2430,7 +2375,7 @@ impl StreamingWorld {
 
     /// One streaming step with `viewer` — the local player's camera target (the character on foot, the
     /// vehicle when riding): the queued layer requests ([`apply_layer_ops`](Self::apply_layer_ops), with
-    /// `exempt` as there), the block/region decision, then one frame of the hibernation grid and its
+    /// `exempt` as there), the region decision, then one frame of the hibernation grid and its
     /// event consumer (`FUN_004F8460`): deactivate entities whose viewer mask cleared, activate those
     /// whose mask was set (largest own `HibernationControl.Distance` first, deferred), pump the pending
     /// activations, and follow each ring-tier change with the entity's model residency.
@@ -2442,7 +2387,7 @@ impl StreamingWorld {
         for k in std::mem::take(&mut self.pending_visuals) {
             self.sync_visual(k, scene, world)?;
         }
-        self.step_blocks(scene, world, viewer)?;
+        self.step_regions(viewer);
         self.step_grid(Some((scene, world)), viewer)?;
         self.step_trees(scene, viewer)
     }
@@ -2629,73 +2574,12 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// The block/region decision and its GPU/ECS work: UNLOAD blocks that left the working radius,
-    /// LOAD c3-cell geometry. A cell model with Havok bodies is an error: every link the game makes
-    /// points at the placed entity that owns its body (`crate::havok::link_owner`), and no placed
-    /// entity owns a c3 cell (no capture holds a c3 cell's body; the captured terrain cell is a
-    /// terrainmesh tile, [`Self::spawn_visual`]).
-    fn step_blocks(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3]) -> Result<(), String> {
-        use mercs2_core::glam::{Quat, Vec3};
-        use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
-        let diff = self.manager.update(viewer);
-        // Seam B — drive the RegionCache decision layer each tick (PgSysPopulation CacheIn/CacheOut).
+    /// The population region cache's decision for `viewer` (PgSysPopulation CacheIn/CacheOut). A c3
+    /// block is never loaded here: retail requests a block per asset, for a model rung its ASET row
+    /// names (`FUN_00875760`), and installs its entries as named resources (`FUN_00875D80`), so every
+    /// model drawn or collided is an entity's, put in by the entity's activation.
+    fn step_regions(&mut self, viewer: [f32; 3]) {
         let _region_diff = self.manager.update_regions(viewer);
-        for b in &diff.unload_blocks {
-            self.havok_remove(block_key(*b));
-        }
-        let mut cells = Vec::new();
-        let Self { scope, wad, block_ents, model_refs, phy2_local, collision_ops, coll_authored, coll_no_authored, .. } = self;
-
-        // UNLOAD first (free GPU): blocks that left the working radius.
-        for b in &diff.unload_blocks {
-            if let Some(e) = block_ents.remove(b) {
-                if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
-                    dec_model_ref(model_refs, mr, (scene, *scope));
-                }
-                let _ = world.despawn(e);
-                scene.forget_entity(*scope, e);
-            }
-            collision_ops.push(CollisionOp::Remove(block_key(*b)));
-        }
-        // LOAD c3-cell blocks (throttled by the manager's block budget).
-        for b in &diff.load_blocks {
-            if block_ents.contains_key(b) {
-                continue;
-            }
-            if let Some((m, off, phy2, havok)) = load_one_c3_cell(wad, *b) {
-                cells.push((*b, m.hash, off, havok.map_err(|e| format!("c3 block {b} model 0x{:08X}: {e}", m.hash))?));
-                if !scene.has_model(*scope, m.hash) {
-                    scene.load_model(*scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
-                }
-                // Collision: AUTHORED PHY2 only (convex/box hulls + decoded static mesh), model-local,
-                // placed at `off` (identity rotation). `phy2 == Some` only for a COMPLETE authored
-                // collider; `None` (an undecoded WpMeshShape16 cell) gets NO collision op — a logged
-                // decode gap, never a render-mesh substitute. Retail collides the static world from its
-                // authored Havok shapes, so that is the only source here.
-                phy2_local.entry(m.hash).or_insert_with(|| phy2);
-                if let Some(a) = phy2_local.get(&m.hash).and_then(|o| o.as_ref()) {
-                    *coll_authored += 1;
-                    collision_ops.push(CollisionOp::Insert(
-                        block_key(*b),
-                        placed_tris(a, Vec3::new(off[0], off[1], off[2]), Quat::IDENTITY),
-                    ));
-                } else {
-                    *coll_no_authored += 1;
-                }
-                let e = world.spawn((
-                    Transform::from_translation(Vec3::new(off[0], off[1], off[2])),
-                    ModelRef { model: m.hash },
-                    AnimState::default(),
-                    SkinPalette { mats: scene.model_rest_palette(*scope, m.hash) },
-                ));
-                *model_refs.entry(m.hash).or_insert(0) += 1;
-                block_ents.insert(*b, e);
-            }
-        }
-        if let Some((b, hash, _, _)) = cells.iter().find(|c| c.3.is_some()) {
-            return Err(format!("c3 block {b} model 0x{hash:08X}: its Havok bodies have no placed entity to own their links"));
-        }
-        Ok(())
     }
 
     /// The grid re-cell an activation's SetTransform causes (`0x518140` → `FUN_00515F60` →
@@ -3107,7 +2991,7 @@ impl StreamingWorld {
 /// `--stream`). Mirrors the original engine's ONE streaming system (spec §10): a background loader
 /// builds the block index + Layer-2 decision catalog, then each frame the pure `StreamingManager`
 /// turns the camera position into a load/unload/wake/hibernate diff, and this executor performs the
-/// GPU work — LOAD c3-cell geometry + WAKE `ModelName` props (via the proven recipes), and the
+/// GPU work — WAKE `ModelName` props (via the proven recipes), and the
 /// net-new UNLOAD path (despawn + free GPU). Free-fly camera reuses the Shadow-PC dual-source mouse
 /// input (CursorMoved+recentre fallback, never DeviceEvent on absolute-coordinate streams).
 ///
@@ -3347,9 +3231,9 @@ where
                 self.stat_last = std::time::Instant::now();
                 let s = sw.stats();
                 println!(
-                    "[stream] cam({:.0},{:.0},{:.0}) resident={} awake={} regions={}/{} | live_blk_ents={} props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
+                    "[stream] cam({:.0},{:.0},{:.0}) resident={} awake={} regions={}/{} | props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
                     self.free_pos.x, self.free_pos.y, self.free_pos.z,
-                    s.resident, s.awake, s.cached_regions, s.regions, s.block_ents, s.props, s.models,
+                    s.resident, s.awake, s.cached_regions, s.regions, s.props, s.models,
                     s.coll_authored, s.coll_no_authored, s.havok_units, s.havok_interim, s.havok_interim_models
                 );
             }
@@ -3739,15 +3623,6 @@ mod prop_anim_tests {
 mod stream_collision_tests {
     use super::*;
     use mercs2_core::glam::{Quat, Vec3};
-
-    /// A block and a prop with the same numeric key must never collide in the one collision map.
-    #[test]
-    fn block_and_prop_keys_are_disjoint() {
-        assert_ne!(block_key(5), prop_key(5));
-        assert_ne!(block_key(0), prop_key(0));
-        assert_eq!(prop_key(0xDEAD_BEEF), 0xDEAD_BEEF_u64);
-        assert_eq!(block_key(1), (1u64 << 32) | 1);
-    }
 
     /// `placed_tris` applies an instance's rotation + translation so the collision matches what's drawn.
     #[test]
