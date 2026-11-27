@@ -378,16 +378,22 @@ fn cue_length_rule_reproduces_every_retail_cue_but_sixteen() {
 /// Resolve every `vz.wad` sounddb entry through the chain — every track of a multi-track cue, every
 /// entry of every sound, every wave of every group — with every `vz.wad` bank resident, and then again
 /// with `English.wad`'s wavebanks resident too (the game mounts it as the language archive; two
-/// wavebanks `vz.wad` cues name live there). Only a wave that streams from a `.pws`, or a wavebank not
-/// resident, may stop a cue, and each such cue is named; anything else fails the test. Every resolved
-/// cue is then started once through the engine's own picks (fixed seed).
+/// wavebanks `vz.wad` cues name live there). Only a wavebank not resident may stop a cue, and each such
+/// cue is named; anything else fails the test. Every resolved cue is then started once through the
+/// engine's own picks (fixed seed), a streamed one reading its `.pws` from the install as the boot's
+/// `OpenStreamFile` calls open them (`resident/mrxsoundbanks.lua:89-108`).
 #[test]
-fn every_retail_cue_resolves_but_the_streamed_and_absent_ones() {
+fn every_retail_cue_resolves_but_the_absent_ones() {
     let tables = retail_tables();
     let english = english_tables();
 
     let mut eng = AudioEngine::default();
     eng.set_rng_seed(0x5EED_0001);
+    let game_dir = vz_wad().parent().and_then(std::path::Path::parent).expect("the install folder").to_path_buf();
+    eng.set_game_dir(game_dir);
+    for (file, alias) in [("vo_stream.english.pws", "vo_stream.pws"), ("music.pws", "music.pws"), ("ambience.pws", "ambience.pws")] {
+        eng.open_stream_file(&format!("{}\\{file}", eng.get_audio_dir()), alias).unwrap_or_else(|e| panic!("{e}"));
+    }
     for t in of_type(tables, TYPE_HASH_WAVEBANK) {
         eng.load_wavebank(&t.body).expect("wavebank loads");
     }
@@ -401,28 +407,28 @@ fn every_retail_cue_resolves_but_the_streamed_and_absent_ones() {
     eng.set_sounddb(catalog);
     let vz_only = tally(&mut eng, tables, "vz.wad banks");
     assert_eq!(vz_only.total, 1198);
-    assert_eq!(vz_only.streamed.values().sum::<usize>(), 177);
     assert_eq!(vz_only.absent.values().map(Vec::len).sum::<usize>(), 9);
-    assert_eq!(vz_only.resolved, 1198 - 177 - 9);
+    assert_eq!(vz_only.resolved, 1198 - 9);
     assert_eq!(vz_only.filtered, FILTERED);
     assert_eq!(vz_only.filtered_audible, FILTERED, "each filtered cue mixes audibly through its filter");
-    assert_eq!(vz_only.looping, LOOPING_WAVE, "every cue that reaches a looping wave plays");
+    let mut vz_looping: Vec<u32> = LOOPING_WAVE.iter().chain(&LOOPING_WAVE_STREAMED).copied().collect();
+    vz_looping.sort_unstable();
+    assert_eq!(vz_only.looping, vz_looping, "every cue that reaches a looping wave plays");
     assert_eq!(vz_only.played, vz_only.resolved);
-    assert_eq!(vz_only.played, 1012);
+    assert_eq!(vz_only.played, 1189);
 
     for t in of_type(&english, TYPE_HASH_WAVEBANK) {
         eng.load_wavebank(&t.body).expect("English.wad wavebank loads");
     }
     let with_english = tally(&mut eng, tables, "vz.wad banks + English.wad wavebanks");
-    assert_eq!(with_english.streamed.values().sum::<usize>(), 179);
     assert!(with_english.absent.is_empty());
-    assert_eq!(with_english.resolved, 1198 - 179);
-    let mut looping: Vec<u32> = LOOPING_WAVE.iter().chain(&LOOPING_WAVE_ENGLISH).copied().collect();
+    assert_eq!(with_english.resolved, 1198);
+    let mut looping: Vec<u32> = vz_looping.iter().chain(&LOOPING_WAVE_ENGLISH).copied().collect();
     looping.sort_unstable();
     assert_eq!(with_english.looping, looping);
-    assert_eq!(with_english.filtered, FILTERED);
-    assert_eq!(with_english.filtered_audible, FILTERED, "each filtered cue mixes audibly through its filter");
-    assert_eq!(with_english.played, 1019);
+    assert_eq!(with_english.filtered, FILTERED_WITH_ENGLISH);
+    assert_eq!(with_english.filtered_audible, FILTERED_WITH_ENGLISH, "each filtered cue mixes audibly through its filter");
+    assert_eq!(with_english.played, 1198);
 }
 
 /// The `vz.wad` cues (sounddb guids) that can reach a group that loops its wave (`+0x2C` ≠ 0); the
@@ -465,18 +471,37 @@ const LOOPING_WAVE: [u32; 278] = [
     0xFA7E_BB45, 0xFA82_AEE1, 0xFAED_86A8, 0xFC63_9562, 0xFE9E_7626, 0xFF9C_12D5,
 ];
 
+/// The `vz.wad` cues that reach a looping wave streamed from `music.pws` or `ambience.pws`: they play
+/// since a streamed wave is made (`FUN_00837830` opens its `.pws` instead of refusing the wave).
+const LOOPING_WAVE_STREAMED: [u32; 92] = [
+    0x018F_6E62, 0x01CF_3FE8, 0x03D4_6092, 0x03EF_5376, 0x068F_45C6, 0x080A_C2C2, 0x0824_D88B, 0x0829_55B9,
+    0x0954_A08B, 0x0CA0_3B08, 0x0CBE_9166, 0x10FF_04C3, 0x1401_9539, 0x15C4_E3DD, 0x25D6_D4AF, 0x2957_13DE,
+    0x2CC7_BE66, 0x2DF5_1449, 0x2E27_52F4, 0x2EE3_C270, 0x33A6_DC88, 0x3605_1D83, 0x3823_72DB, 0x3AC0_05B2,
+    0x3ADF_09C9, 0x3D22_5030, 0x3DA4_ADAF, 0x4059_F1E3, 0x4EA3_50E8, 0x4F13_F1AD, 0x52B2_4440, 0x56AB_555F,
+    0x57F2_64B0, 0x59BD_DC77, 0x5A07_13B6, 0x5CFF_41FF, 0x5EB9_3649, 0x6073_5A67, 0x6392_473F, 0x63B2_074B,
+    0x6C02_4AAE, 0x6F5E_BEAA, 0x74A9_4602, 0x7B2B_2189, 0x7BAB_5DCD, 0x7F58_8CAC, 0x7FFB_6913, 0x81AA_C58C,
+    0x8396_F6CD, 0x8403_E5D4, 0x85F6_DBE1, 0x86A1_F7D8, 0x8896_CE31, 0x88E8_DE6D, 0x89B4_81B4, 0x8BED_597E,
+    0x8D1C_7A0D, 0x8EE2_723D, 0x9508_2750, 0x9734_3D6A, 0x98D7_4EFE, 0x98E0_2613, 0x9BA8_AFE3, 0x9DD6_7674,
+    0xA4A1_D676, 0xA5DE_7FE5, 0xA7D2_69D1, 0xAB0F_F297, 0xABCA_1523, 0xAECF_46D1, 0xB172_7C94, 0xB676_2060,
+    0xB82F_D7E1, 0xB928_3556, 0xB9E3_AB08, 0xC112_53D0, 0xC834_F3EC, 0xC97C_272A, 0xCAB2_A2AD, 0xCBF2_06D3,
+    0xCE09_A0B9, 0xD04E_7DFD, 0xD9DD_AE68, 0xDA2F_B11A, 0xE026_C636, 0xE771_EA55, 0xECE1_ECE9, 0xF24B_3C09,
+    0xF6B0_CE6D, 0xF79F_B29F, 0xFBEF_B5FD, 0xFFA4_7DAC,
+];
+
 /// The cues that resolve only with `English.wad`'s wavebanks and reach a looping wave too.
 const LOOPING_WAVE_ENGLISH: [u32; 5] = [0x2417_22F2, 0x904F_C40D, 0xA156_2A38, 0xDF09_1314, 0xDF37_C1E2];
 
 /// The cues whose waves carry the kind-9 filter (their first event is kind 9).
-const FILTERED: [u32; 2] = [0xD8CE_1427, 0xF23B_9836];
+const FILTERED: [u32; 3] = [0x12D6_7F74, 0xD8CE_1427, 0xF23B_9836];
+
+/// The same with `English.wad`'s wavebanks resident: one streamed `vo_stream` cue carries the filter too.
+const FILTERED_WITH_ENGLISH: [u32; 4] = [0x12D6_7F74, 0xD051_A52F, 0xD8CE_1427, 0xF23B_9836];
 
 #[derive(Default)]
 struct Tally {
     total: usize,
     resolved: usize,
     played: usize,
-    streamed: BTreeMap<u32, usize>,
     absent: BTreeMap<u32, Vec<u32>>,
     /// Played cues that can reach a looping wave (a group `+0x2C` count), sorted.
     looping: Vec<u32>,
@@ -529,10 +554,6 @@ fn tally(eng: &mut AudioEngine, tables: &[Table], label: &str) -> Tally {
                         Err(err) => panic!("cue 0x{:08X} refused at start: {err}", e.guid),
                     }
                 }
-                Err(ResolveError::Streamed { clip_hash }) => {
-                    let _ = clip_hash;
-                    *t.streamed.entry(e.bank_hash).or_default() += 1
-                }
                 Err(ResolveError::WavebankNotResident(h)) => t.absent.entry(h).or_default().push(e.guid),
                 Err(other) => panic!("cue 0x{:08X}: structural resolve failure: {other}", e.guid),
             }
@@ -551,9 +572,6 @@ fn tally(eng: &mut AudioEngine, tables: &[Table], label: &str) -> Tally {
         t.looping.len(),
         t.filtered.len()
     );
-    for (bank, n) in &t.streamed {
-        println!("  not resolved, a wave streams from a .pws: {n} cues of soundbank 0x{bank:08X}");
-    }
     for (wb, cues) in &t.absent {
         println!("  not resolved, wavebank 0x{wb:08X} is not resident: cues {cues:08X?}");
     }
@@ -717,6 +735,83 @@ fn group_plus_0x14_decides_whether_an_instance_is_positional() {
         eng.tick(0.02);
         assert!(!eng.cue_instances(h2)[0].positional, "no position, no emitter: 2D");
     }
+}
+
+/// The boot's Fiona line (`vo_stream` record 3737, `Fiona-In-Mission-Contract-Vz01-146`) read through
+/// the stream table the way the exe reads it: the file opened by `Sound.OpenStreamFile` under its alias,
+/// the wave finding it by the bank's `+0x18` name, the clip read in 65,520-byte chunks. Each of its
+/// 2,102 blocks equals the output of the exe's own `FUN_0083EFD0` (gate G1, `data/g1_ima.tsv` of
+/// `mercs2_formats`, executed from the exe's bytes), and the clip is 3.0505 s long.
+#[test]
+fn the_boot_fiona_line_streams_as_the_exe_decodes_it() {
+    use mercs2_audio::stream::{StreamTable, StreamedPcm, AUDIO_DIR};
+    const G1: &str = include_str!("../../mercs2_formats/data/g1_ima.tsv");
+    let fnv64 = |s: &[i16]| {
+        s.iter().flat_map(|v| v.to_le_bytes()).fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3))
+    };
+    let english = english_tables();
+    let table_of = english
+        .iter()
+        .find(|t| t.type_hash == TYPE_HASH_WAVEBANK && WavebankFile::parse(&t.body).expect("wavebank").bank_hash == m2("vo_stream"))
+        .expect("English.wad holds the vo_stream wavebank");
+    let bank = mercs2_audio::Wavebank::parse(&table_of.body).expect("vo_stream decodes");
+    let range = bank.clips[3737].stream.expect("record 3737 streams");
+    assert_eq!((range.offset, range.size), (234_154_352, 75_672));
+    assert_eq!(bank.stream_name.as_deref(), Some("vo_stream.pws"));
+
+    let mut table = StreamTable::default();
+    table.set_game_dir(vz_wad().parent().and_then(std::path::Path::parent).expect("the install folder").to_path_buf());
+    table.open(&format!("{AUDIO_DIR}\\vo_stream.english.pws"), "vo_stream.pws").unwrap_or_else(|e| panic!("{e}"));
+    let file = table.wave_open("vo_stream.pws").unwrap_or_else(|e| panic!("{e}")).expect("the table has room");
+    assert_eq!(table.count(), 1, "the wave found the entry the script's open made");
+    let mut pcm =
+        StreamedPcm::new(&table, file, u64::from(range.offset), u64::from(range.size), 1, u64::from(range.length)).expect("whole blocks");
+    let seconds = pcm.frames() as f64 / f64::from(bank.clips[3737].sample_rate);
+    assert!((seconds - 3.0505).abs() < 5e-4, "the line is {seconds} s");
+
+    let rows: Vec<u64> = G1
+        .lines()
+        .filter(|l| l.split('\t').next() == Some("vo_stream_3737"))
+        .map(|l| u64::from_str_radix(l.split('\t').nth(4).expect("hash column").strip_prefix("0x").expect("hex"), 16).expect("hex"))
+        .collect();
+    assert_eq!(rows.len(), 2_102);
+    for (b, want) in rows.iter().enumerate() {
+        let block: Vec<i16> = (0..64).map(|f| pcm.sample((b * 64 + f) as u64, 0)).collect();
+        assert_eq!(fnv64(&block), *want, "block {b}");
+    }
+}
+
+/// The same line as a cue: the engine resolves `Fiona-In-Mission-Contract-Vz01-146` through
+/// `vo_fiona.english` to the streamed wave, opens its `.pws` by the bank's name from the table the boot's
+/// `OpenStreamFile` filled, and mixes it: audible for about its 3.05 s, then the cue ends.
+#[test]
+fn the_boot_fiona_cue_plays_its_streamed_wave() {
+    use mercs2_audio::stream::AUDIO_DIR;
+    let english = english_tables();
+    let mut eng = AudioEngine::default();
+    eng.set_rng_seed(0x5EED_0002);
+    let mut catalog = SoundDb::default();
+    for t in &english {
+        match t.type_hash {
+            TYPE_HASH_WAVEBANK => drop(eng.load_wavebank(&t.body).expect("wavebank loads")),
+            TYPE_HASH_SOUNDBANK => drop(eng.load_soundbank(&t.body).expect("soundbank loads")),
+            TYPE_HASH_SOUNDDB => catalog.merge(&SoundDb::parse(&t.body).expect("sounddb")),
+            _ => {}
+        }
+    }
+    eng.set_sounddb(catalog);
+    eng.set_game_dir(vz_wad().parent().and_then(std::path::Path::parent).expect("the install folder").to_path_buf());
+    eng.open_stream_file(&format!("{AUDIO_DIR}\\vo_stream.english.pws"), "vo_stream.pws").unwrap_or_else(|e| panic!("{e}"));
+    let h = eng.cue_sound(m2("Fiona-In-Mission-Contract-Vz01-146"), None).expect("the line starts");
+    let (mut loud_blocks, mut ticks_alive) = (0, 0);
+    for _ in 0..240 {
+        eng.tick(1.0 / 60.0);
+        loud_blocks += usize::from(mercs2_audio::mixer::rms_i16(&eng.render(735)) > 0.0);
+        ticks_alive += usize::from(!eng.cue_voices(h).is_empty());
+    }
+    assert!((120..=200).contains(&loud_blocks), "audible for {loud_blocks} of 240 tenth-second-ish blocks");
+    assert!((120..=200).contains(&ticks_alive), "the cue holds a voice for {ticks_alive} ticks");
+    assert_eq!(eng.open_stream_count(), 1);
 }
 
 /// Every record of the three streamed wavebanks (`music` and `ambience` in `vz.wad`, `vo_stream` in
