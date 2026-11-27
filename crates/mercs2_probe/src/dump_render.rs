@@ -118,7 +118,7 @@ fn print_batches(mem: &Mem) -> Result<(), String> {
 pub fn foliage_list(wadpath: &str) -> Result<(), String> {
     let mut assets = mercs2_engine::asset::AssetSource::discover(wadpath, &[])?;
     let (name, chunk) = assets
-        .extract_singleton(mercs2_formats::foliage::TYPE_HASH)
+        .extract_singleton(mercs2_formats::foliage::TYPE_HASH)?
         .ok_or("no foliage chunk in any open wad")?;
     let foliage = mercs2_formats::foliage::Foliage::decode(&chunk)?;
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
@@ -181,7 +181,7 @@ pub fn foliage_check(wadpath: &str, capture: &str) -> Result<(), String> {
     const SAME_PLACE: f32 = 0.01;
     let mut assets = mercs2_engine::asset::AssetSource::discover(wadpath, &[])?;
     let (_, chunk) = assets
-        .extract_singleton(mercs2_formats::foliage::TYPE_HASH)
+        .extract_singleton(mercs2_formats::foliage::TYPE_HASH)?
         .ok_or("no foliage chunk in any open wad")?;
     let foliage = mercs2_formats::foliage::Foliage::decode(&chunk)?;
     let cap = Capture::open(std::path::Path::new(capture))?;
