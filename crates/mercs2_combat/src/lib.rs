@@ -13,8 +13,8 @@
 //!   **guided-flight integration** `FUN_0052e1f0` — cross-product steering + gravity + detonation timer
 //!   ([`homing::homing_flight_system`]); the projectile lifecycle (velocity + gravity + swept raycast,
 //!   [`projectile::projectile_system`]); the firing pipeline (`RateOfFire`/`iClipSize`/reload,
-//!   [`firing::weapon_firing_system`]); the `wpn_*` reflection-blob container parse
-//!   ([`stats::parse_weapon_block`]); the `Weapon`/`Airstrike` Lua-cfunc bodies ([`lua_surface`]).
+//!   [`firing::weapon_firing_system`]); the weapon and ammo template records
+//!   ([`stats::WeaponTemplates`]); the `Weapon`/`Airstrike` Lua-cfunc bodies ([`lua_surface`]).
 //! - **Recovered sibling-engine solver** ([`damage`]): the exe's own
 //!   `ApplyDamage*`/`UpdateExplosions`/`PhysicsCreateExplosion` math is SecuROM-thunked/unread, but the
 //!   **algorithm** is recovered first-hand from the fully-decompiled sibling WildStar solver (24 fns, 0
@@ -25,18 +25,15 @@
 //!   constants* (`1/30` stagger, `1.5 s`, force floor `200`) remain WildStar's and are marked
 //!   `// CONFIRM-LIVE:` (the Mercs2 numeric bodies are VMX128/BSim-blocked). Its **outputs**
 //!   (`DamageMsg`/`DestroyMsg` into the destruction FSM) are the exe's known outputs.
-//! - **Weapon stats** (`stats`): the reflection schemas (order/types/defaults) are recovered from the
-//!   declarator bodies (`FUN_0065ca70` et al.), so [`WeaponStats::apply_component_record`] decodes a
-//!   genuine component record to NAMED per-weapon stats. **CONFIRM-LIVE:** the retail `wpn_*` entry[0]
-//!   `0x787c0871` sub-objects are the weapon's scene-graph nodes, not those components, so the per-weapon
-//!   stat *source* (a `vz_state` overlay or the live deserializer) is the remaining confirm; a
-//!   non-overriding weapon uses the declarator-recovered defaults. See `stats` module docs + `DEFERRED.md`.
+//! - **Weapon templates** (`stats`): every weapon's and ammo's authored records come from the resident
+//!   `worldentity` templates by schema field name ([`stats::WeaponTemplates::read`]).
 //!
 //! # Module map
 //! - [`components`] — the live ECS instances ([`RuntimeWeapon`], [`RuntimeProjectile`],
 //!   [`RuntimeHomingWeapon`], [`RuntimeExplosion`], [`HomingState`], [`RuntimeInventory`]).
-//! - [`stats`] — the `wpn_*` weapon-def blob parser ([`stats::parse_weapon_block`]) and the authored
-//!   stat structs ([`WeaponStats`], [`ExplosiveStats`], [`HomingStats`], [`FireType`]).
+//! - [`stats`] — the weapon and ammo template records ([`WeaponTemplates`]) and the stat structs the
+//!   firing / projectile / homing / damage passes read ([`WeaponStats`], [`ExplosiveStats`],
+//!   [`HomingStats`], [`FireType`]).
 //! - [`firing`] — trigger → shot: rate-of-fire, magazine/reload, hitscan-vs-projectile dispatch.
 //! - [`homing`] — the lock-on FSM, missile launch, and guided-flight integration.
 //! - [`projectile`] — projectile integration (gravity → movement → swept raycast) + the explosion pass.
@@ -77,7 +74,10 @@ pub use damage::{
 };
 pub use impact::{Impact, ImpactKind};
 pub use ragdoll::{Ragdoll, Ragdollable, RagdollState};
-pub use stats::{ExplosiveStats, FireType, HomingStats, WeaponDefBlob, WeaponStats, WeaponSubObject};
+pub use stats::{
+    ControllerVelocity, EquipmentRecord, ExplosiveStats, FireType, HomingStats, ProjectilePhysics, WeaponBarrel,
+    WeaponProjectileBase, WeaponScatter, WeaponStats, WeaponTemplates,
+};
 
 /// The weapon-system per-frame driver — the reimpl of `FUN_0051cff0` (code map §2), an entry in the
 /// layer-4 fixed-order gameplay-system list beside the vehicle pump and population update. Sequences
