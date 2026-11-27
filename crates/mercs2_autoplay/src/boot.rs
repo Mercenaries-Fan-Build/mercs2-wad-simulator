@@ -121,7 +121,8 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     // Stepped headless: no scene draws this world, so its scope is its own and unused.
     let scope = mercs2_engine::scene::WorldScope::new();
-    let stream = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), scope).1));
+    // No Havok world either: the system-group counter is the one the streamer's builds draw from.
+    let stream = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Rc::new(RefCell::new(0)), scope).1));
     host.borrow_mut().attach_stream(stream.clone());
     // The atmosphere regions the opening mission's `ChangeLineRegionSetting` names.
     let (_, layers_static) = worldutil::find_terrain_blocks(assets.base_mut()).map_err(BootError::Wad)?;
