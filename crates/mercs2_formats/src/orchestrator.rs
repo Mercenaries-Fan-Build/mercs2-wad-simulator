@@ -670,6 +670,23 @@ pub fn default_state_index_in(node: &SwitchNodeDef, template: &TemplateStates) -
     0
 }
 
+/// What the exe's `GetState` (`FUN_004D4680`) answers for `node` of an entity that has just activated,
+/// the question a door asks before it posts its opening or closing message (`0x683C40`).
+/// - `None`: the entity has no `RuntimeModelState` (the model has no state machine; `FUN_00520EF0`
+///   finds none).
+/// - `Some(0)`: the node is not a switch node of the machine.
+/// - `Some(state)`: the name hash of the state the node was entered into at activation
+///   ([`default_state_index_in`], as [`machine_run_in`] enters it); `0` for a node with no states.
+///
+/// This is the state at activation only. Whether the machine has moved since is the caller's
+/// knowledge: a state change after activation (destruction, a state-change message) has no source in
+/// this function, so a caller that knows the machine moved must not use its answer.
+pub fn activation_state_of(machine: Option<&StateMachine>, template: &TemplateStates, node: u32) -> Option<u32> {
+    let machine = machine?;
+    let Some(n) = machine.nodes.iter().find(|n| n.name_hash == node) else { return Some(0) };
+    Some(n.states.get(default_state_index_in(n, template)).map_or(0, |s| s.name_hash))
+}
+
 // ── Health-driven destruction: run the state machine as the engine does, from HEALTH. ───────────
 // The engine drives each switch node through its state graph via DAMAGE MESSAGES (SetStateOnMsg),
 // against native Health/RuntimeNodeHealth components. We reconstruct that: given how much damage has
@@ -1513,5 +1530,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `activation_state_of`: no machine → `None`; a node outside the machine → `Some(0)`; a switch
+    /// node → the state its `InitState` enters.
+    #[test]
+    fn the_activation_state_of_a_node_follows_init_state() {
+        let setstate = crate::hash::pandemic_hash_m2("setstate");
+        let node = SwitchNodeDef {
+            name_hash: 0xAAAA,
+            states: vec![
+                StateDef { name_hash: STATE_INIT, enter: vec![1, STATE_WRECK, 2, setstate], exit: Vec::new() },
+                StateDef { name_hash: STATE_PRISTINE, enter: Vec::new(), exit: Vec::new() },
+                StateDef { name_hash: STATE_WRECK, enter: Vec::new(), exit: Vec::new() },
+            ],
+        };
+        let sm = StateMachine { switch_slots: Vec::new(), nodes: vec![node] };
+        let t = TemplateStates::new();
+        assert_eq!(activation_state_of(None, &t, 0xAAAA), None);
+        assert_eq!(activation_state_of(Some(&sm), &t, 0xBBBB), Some(0));
+        assert_eq!(activation_state_of(Some(&sm), &t, 0xAAAA), Some(STATE_WRECK));
     }
 }
