@@ -16,20 +16,19 @@
 //! **All operands are big-endian.** Buffers extracted by [`crate::havok`] are raw u8 (no unscramble);
 //! only the stale `output/_scratch/old_mopp.bin` dump needs [`unreverse_u32`].
 //!
-//! Encoder scope (P3.5 — in-game ready): the split-plane *coordinates* are now **spatially
-//! conservative** and geometry-gated. A MOPP node is a Bounding-Interval-Hierarchy split — two planes
-//! on one axis: the inline (LEFT) child's UPPER bound (`code[+1]`) and the offset (RIGHT) child's LOWER
-//! bound (`code[+2]`); a query descends LEFT iff `qmin[axis] ≤ Lmax`, RIGHT iff `qmax[axis] ≥ Rmin`.
-//! [`encode`] quantizes those bounds OUTWARD (upper→up, lower→down) so a query can never miss a boundary
-//! triangle, and [`query_aabb`] is the real VM's pruning walk (narrowphase stripped). The no-miss and
-//! semantics-cross-check gates below prove `query_aabb(encode(mesh)) ⊇ {tris overlapping the query}` on
-//! synthetic + real `WpMeshShape16` data, and that `query_aabb` matches Havok's VM on real `vz.wad`
-//! MOPPs. A node re-anchors (`0x01–0x04`), cuts (`0x26–0x28`) and raises its key base (`0x09–0x0b`)
-//! ahead of its split, and holds nothing retail's own codes do not, bar the two differences the format
-//! doc lists under "What Havok's own codes hold". Only axis splits are emitted (`0x10–0x12` / `0x23–0x25`); the 26-DOP diagonal splits
-//! (`0x13–0x1c`) are still avoided by the encoder — `query_aabb` handles them by visiting both children
-//! unpruned (their plane geometry is INFERRED; conservative fallback). See the "Split geometry" section
-//! of `docs/reverse_engineer/mopp_bytecode_format.md`.
+//! [`query_aabb`] is the pc-v10 exe's AABB query (`FUN_00A12380` → `FUN_00A49960` → `FUN_00A48E10`)
+//! transcribed: the same integer machine, the same key set in the same order, for every opcode.
+//!
+//! Encoder scope: the split-plane *coordinates* are **spatially conservative** and geometry-gated. A
+//! MOPP node is a Bounding-Interval-Hierarchy split — two planes on one axis: the inline (LEFT) child's
+//! UPPER bound (`code[+1]`) and the offset (RIGHT) child's LOWER bound (`code[+2]`). [`encode`]
+//! quantizes those bounds OUTWARD (upper→up, lower→down) so a query can never miss a boundary triangle;
+//! the no-miss gates below prove `query_aabb(encode(mesh)) ⊇ {tris overlapping the query}` on synthetic
+//! and real `WpMeshShape16` data. A node re-anchors (`0x01–0x04`), cuts (`0x26–0x28`) and raises its key
+//! base (`0x09–0x0b`) ahead of its split, and holds nothing retail's own codes do not, bar the two
+//! differences the format doc lists under "What Havok's own codes hold". Only axis splits are emitted
+//! (`0x10–0x12` / `0x23–0x25`); the encoder does not emit the diagonal splits (`0x13–0x1c`). See
+//! `docs/reverse_engineer/mopp_bytecode_format.md`.
 
 use crate::havok::{self, HAVOK_MAGIC};
 
@@ -103,9 +102,10 @@ const CHUNK: usize = 512;
 
 /// [`decode`] of a PS3 MOPP: 512-byte chunks padded with `0xCD`, joined by opcode `0x0C`, a jump to the
 /// chunk numbered by its BE16 operand, with the walk's key base unchanged. Four of the retail PC exe's
-/// 14 walkers follow that jump (AabbCast `0x928E00`, Obb `0xA48E10`, LongRay `0xA49B10`, Modify
-/// `0xA4DB70`, pc-v10); the other ten take it for an unknown command, so a PC body never holds this
-/// form: [`crate::phy2_moppswap::rebake_phy2_mopps`] replaces it.
+/// 14 walkers follow that jump (AabbCast `0x928E00`, Obb `0xA48E10` — the query VM [`query_aabb`]
+/// transcribes, its case at `0xA491E8` —, LongRay `0xA49B10`, Modify `0xA4DB70`, pc-v10); the other ten
+/// take it for an unknown command, so a PC body never holds this form:
+/// [`crate::phy2_moppswap::rebake_phy2_mopps`] replaces it.
 pub fn decode_chunked(code: &[u8]) -> Decoded {
     walk(code, true).0
 }
@@ -357,15 +357,12 @@ pub fn extract_mopp_buffers(buf: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// Like [`extract_mopp_buffers`] but also recovers each MOPP's [`MoppInfo`] quantization frame — the
-/// `hkpMoppCode::CodeInfo m_info` (a `hkVector4 m_offset`) that [`query_aabb`] needs to dequantize
-/// split planes back to world coordinates. On this 32-bit Havok 5.5 layout `m_info` sits at `obj+16`
-/// (offset.xyz @ `+16/+20/+24`, and lane 3 @ `+28`), immediately before the `m_data` hkArray
-/// (`ptr @ +32`, `count @ +36`) the reader already pins.
+/// `hkpMoppCode::CodeInfo m_info` (a `hkVector4 m_offset`) that [`query_aabb`] quantizes a query with.
+/// On this 32-bit Havok 5.5 layout `m_info` sits at `obj+16` (offset.xyz @ `+16/+20/+24`, and lane 3 @
+/// `+28`), immediately before the `m_data` hkArray (`ptr @ +32`, `count @ +36`) the reader already pins.
 ///
-/// **Lane 3 is the RECIPROCAL scale.** Measured on retail `vz.wad`, `+28` holds values ~`1e6`–`2e6`
-/// (e.g. 2 280 380 for a ~30 m cell) — far too large to be a world-per-unit step; its reciprocal
-/// (~`4.4e-7`) is the sane per-integer-unit world scale for a ~24-bit frame, matching the VM's
-/// `realCoord = intCoord * this[0x10]` multiply. So [`MoppInfo::scale`] = `1.0 / f32(+28)`.
+/// **Lane 3 is integer units per world unit** (retail: ~`4e4`–`2e6`, e.g. 41 613.285 for a 400 m
+/// terrain cell), kept bit-for-bit in [`MoppInfo::ints_per_unit`].
 pub fn extract_mopp_with_info(buf: &[u8]) -> Vec<(Vec<u8>, MoppInfo)> {
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -385,15 +382,13 @@ pub fn extract_mopp_with_info(buf: &[u8]) -> Vec<(Vec<u8>, MoppInfo)> {
                         let obj = raw.data_pk + src;
                         let count = u32_le(pk, obj + 36) as usize;
                         if count > 0 && ptr + count <= pk.len() {
-                            let w = f32_le(pk, obj + 28); // lane 3 = 1/scale
-                            let scale = if w.is_finite() && w.abs() > 0.0 { 1.0 / w } else { 0.0 };
                             let info = MoppInfo {
                                 offset: [
                                     f32_le(pk, obj + 16),
                                     f32_le(pk, obj + 20),
                                     f32_le(pk, obj + 24),
                                 ],
-                                scale,
+                                ints_per_unit: f32_le(pk, obj + 28),
                             };
                             out.push((pk[ptr..ptr + count].to_vec(), info));
                         }
@@ -409,17 +404,20 @@ pub fn extract_mopp_with_info(buf: &[u8]) -> Vec<(Vec<u8>, MoppInfo)> {
 
 // ─────────────────────────── ENCODER (Phase 3) ───────────────────────────
 
-/// The `hkpMoppCode::CodeInfo` quantization frame that pairs with an emitted [`encode`] buffer:
-/// `world_coord = int_coord * scale + offset` (per axis; `scale` is uniform — Havok's lane-3 scalar).
+/// The `hkpMoppCode::CodeInfo` quantization frame (`hkpMoppCode+0x10..+0x1C`): `int_coord =
+/// (world_coord - offset) * ints_per_unit` per axis, the product the pc-v10 query VM forms in
+/// `FUN_00A49960` (`fsub [code+0x10+4k]; fmul [code+0x1C]`).
 ///
 /// The [`decode`] path recovers triangle indices WITHOUT this frame; it is what a serializer needs to
-/// write the full `hkpMoppCode` struct (`m_offset = [offset.x, offset.y, offset.z, scale]`).
+/// write the full `hkpMoppCode` struct (`m_offset = [offset.x, offset.y, offset.z, ints_per_unit]`) and
+/// what [`query_aabb`] quantizes a query with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoppInfo {
-    /// AABB-min origin of the integer frame, per axis.
+    /// AABB-min origin of the integer frame, per axis (`m_offset.xyz`).
     pub offset: [f32; 3],
-    /// Uniform scale: `world = int * scale + offset`. `int` spans the 16-bit root frame `[0, 0xFFFF]`.
-    pub scale: f32,
+    /// Integer units per world unit (`m_offset.w`, the f32 at `hkpMoppCode+0x1C`), stored as read: the VM
+    /// multiplies by it, so its exact bits decide every quantized bound.
+    pub ints_per_unit: f32,
 }
 
 /// Build a valid MOPP `m_data` buffer over a triangle soup, plus its [`MoppInfo`] quantization frame.
@@ -491,7 +489,7 @@ pub fn encode_keyed_tuned(tris: &[[u32; 3]], verts: &[[f32; 3]], keys: &[u32], t
     // mesh enclosed in `int ∈ [0, ROOT_INT_MAX]`. This is Havok's own frame choice, reproduced: retail's
     // 4 floor MOPPs each hold `scale ≈ ext_max/0xFF0000`. Floor avoids a zero/degenerate scale.
     let scale = (max_ext / ROOT_INT_MAX).max(1e-9);
-    let info = MoppInfo { offset: lo, scale };
+    let info = MoppInfo { offset: lo, ints_per_unit: 1.0 / scale };
 
     if tris.is_empty() {
         return (vec![0x00], info);
@@ -504,7 +502,7 @@ pub fn encode_keyed_tuned(tris: &[[u32; 3]], verts: &[[f32; 3]], keys: &[u32], t
         hi: [i64; 3],
         c: [f32; 3],
     }
-    let int = |w: f32, k: usize| (w - info.offset[k]) as f64 / info.scale as f64;
+    let int = |w: f32, k: usize| (w - info.offset[k]) as f64 / scale as f64;
     let tri: Vec<Tri> = tris
         .iter()
         .map(|t| {
@@ -766,7 +764,7 @@ pub(crate) fn leaf_boxes(
     if code.is_empty() {
         return out;
     }
-    let scale = info.scale as f64;
+    let scale = 1.0 / info.ints_per_unit as f64;
     let offv = info.offset;
     let plane = |opd: i64, origin_a: i64, shift: u32, axis: usize| -> f32 {
         ((((opd << shift) + origin_a) as f64) * scale + offv[axis] as f64) as f32
@@ -960,7 +958,8 @@ pub(crate) fn leaf_boxes(
 /// p3root = 0) and Havok's compiler chose each mesh's `scale = ext_max / 0xFF0000` so the far face
 /// maps to byte operand `0xFF` (`0xFF << 16`). REANCHOR ops (`0x01–0x04`) refine sub-cells by adding
 /// to the origin and *decreasing* the shift; [`encode`] does not emit them (it stays at root
-/// precision), but [`query_aabb`] tracks the shift so it walks real refined MOPPs correctly.
+/// precision). The pc-v10 query VM builds its root state with the same shift (`FUN_00A49960`
+/// `movsx word [vm+0x22]` @ `0xA49A4F` = `qmin >> 16`), which [`query_aabb`] reproduces.
 ///
 /// ⚠ Historically pinned to 8, which made `query_aabb`/`encode` internally self-consistent (the
 /// FindAll + leaf-box gates passed because both sides used the same wrong shift) but off by 256× vs
@@ -1005,254 +1004,405 @@ impl Tuning {
     ];
 }
 
-/// Geometric MOPP walk mirroring the HCT OBB/KDop virtual machine with narrowphase stripped — the real
-/// broadphase minus the per-triangle test. Returns the candidate shape-keys whose leaves a query AABB
-/// `[qmin, qmax]` (world/model-local coordinates, same frame as `info`) could overlap.
+/// The pc-v10 MOPP AABB query: the shape keys the exe's `hkpMoppBvTreeShape::queryAabb` returns for a
+/// query box `[qmin, qmax]` in the MOPP's local frame, in the exe's order (depth-first, pre-order, the
+/// inline / "lo" child of every two-child split enumerated before the offset child).
 ///
-/// **Conservative:** a child is pruned only when its half-space/bounds provably cannot overlap the
-/// query, so the result is a superset of the true overlap set — it never misses. Node bounds are
-/// reconstructed in the exact integer frame the VM uses (`world = (operand<<shift + origin)*scale +
-/// offset`), tracking REANCHOR (`0x01–0x04`) for shift/origin, CUT (`0x26–0x2b`) for tightened
-/// per-axis bounds, and every split family. The 26-DOP diagonal splits (`0x13–0x1c`) are visited
-/// unpruned (their plane geometry is not decoded — over-include rather than risk a miss).
+/// A transcription of the exe's integer machine, not a geometric walk:
+/// * `FUN_00A12380` (`hkpMoppBvTreeShape` vtable `0xB6C588` slot 11; slot 10 `FUN_00A12800` has the same
+///   clamp) clamps the query to the shape's `codeInfoCopy` (shape `+0x20..+0x2C`). The finish
+///   constructor `FUN_00A0CC30` and the constructor `FUN_00A125A0` copy that field from
+///   `hkpMoppCode+0x10..+0x1C`, which is `info`; every retail `hkpMoppBvTreeShape` ships it zeroed, so it
+///   is always the code's own frame.
+/// * `FUN_00A49960` quantizes the clamped box once (`qmin = fistp(..) - 1`, `qmax = fistp(..) + 1`) and
+///   builds the root state `L = qmin >> 16`, `H = (qmax >> 16) + 1`, chunk mask = `data[0] == 0x0D`.
+/// * `FUN_00A48E10` runs the bytecode with signed 32-bit integer compares; the handler of each opcode is
+///   cited where it is implemented below.
 ///
-/// A small `scale`-sized slop on the disjoint test absorbs f32-vs-f64 boundary rounding so a triangle
-/// sitting exactly on a plane is never dropped.
-pub fn query_aabb(code: &[u8], info: &MoppInfo, qmin: [f32; 3], qmax: [f32; 3]) -> Vec<u32> {
-    query_aabb_shift(code, info, qmin, qmax, ROOT_SHIFT).0
+/// Spec: [`havok_contact/n1/mopp/mopp_vm.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n1/mopp/mopp_vm.md) in the notes repo (§2.2–2.5).
+///
+/// Not modelled: the one-time Havok keycode gate `FUN_00A3EA60(4)` at `0xA48E1C` (the shipped game
+/// passes it), and slot 10's fixed-capacity output buffer (the caller `FUN_00907EF0` handles overflow).
+///
+/// Errors (each is a case the exe does not complete or this port does not cover):
+/// * an invalid opcode (`0x08, 0x0E, 0x0F, 0x1D–0x1F, 0x2C–0x2F, 0x54–0x5F, > 0x6B`) — the exe reports
+///   it (`hkpMoppObbVirtualMachine.cpp` line 450, `0xA49404`) and re-dispatches the same byte;
+/// * a pc or operand past the end of `code`;
+/// * a NaN query bound — slot 11 keeps a NaN bound and slot 10 replaces it with the frame, so the
+///   result depends on which slot called.
+pub fn query_aabb(code: &[u8], info: &MoppInfo, qmin: [f32; 3], qmax: [f32; 3]) -> Result<Vec<u32>, String> {
+    query_aabb_steps(code, info, qmin, qmax).map(|(keys, _)| keys)
 }
 
 /// [`query_aabb`] and the count of opcodes the walk ran to answer: what a code costs to walk, where its
-/// candidates are what it costs to test.
-pub fn query_aabb_steps(code: &[u8], info: &MoppInfo, qmin: [f32; 3], qmax: [f32; 3]) -> (Vec<u32>, usize) {
-    query_aabb_shift(code, info, qmin, qmax, ROOT_SHIFT)
-}
-
-/// [`query_aabb`] with an explicit root integer-frame shift (bits the root byte operand occupies). The
-/// public entry pins [`ROOT_SHIFT`]; this exists so the frame can be resolved on real data whose bit
-/// depth differs. `offset`/`scale` come from `info`.
-pub(crate) fn query_aabb_shift(
+/// candidates are what it costs to test. Every instruction the VM dispatches counts once, in every
+/// invocation of `FUN_00A48E10`.
+pub fn query_aabb_steps(
     code: &[u8],
     info: &MoppInfo,
     qmin: [f32; 3],
     qmax: [f32; 3],
-    root_shift: u32,
-) -> (Vec<u32>, usize) {
-    let mut keys = Vec::new();
-    if code.is_empty() {
-        return (keys, 0);
+) -> Result<(Vec<u32>, usize), String> {
+    if let Some(v) = qmin.iter().chain(&qmax).find(|v| v.is_nan()) {
+        return Err(format!("MOPP query bound {v} is NaN: [{qmin:?}, {qmax:?}]"));
     }
-    let scale = info.scale as f64;
-    let offv = info.offset;
-    // world = (int)*scale + offset[axis]
-    let plane = |opd: i64, origin_a: i64, shift: u32, axis: usize| -> f32 {
-        ((((opd << shift) + origin_a) as f64) * scale + offv[axis] as f64) as f32
-    };
-    // BE24-absolute coordinate (CUT 0x29–0x2b): no shift/origin, just `int*scale + offset`.
-    let abs_coord = |v: u32, axis: usize| -> f32 { ((v as f64) * scale + offv[axis] as f64) as f32 };
-    // Slop: one quantum of the frame, so a boundary triangle is never pruned by float rounding.
-    let eps = (info.scale.abs() * 1.5).max(1e-4);
-
-    #[derive(Clone)]
-    struct Frame {
-        pc: usize,
-        origin: [i64; 3],
-        shift: u32,
-        kb: u32,
-        blo: [f32; 3],
-        bhi: [f32; 3],
+    let (cmin, cmax) = clamp_to_code_frame(info, qmin, qmax);
+    let mut vm = QueryVm { code, qmin: [0; 3], qmax: [0; 3], chunk_mask: 0, keys: Vec::new(), steps: 0 };
+    // FUN_00A49960 @0xA49986..0xA49A40: per axis, min then max.
+    for k in 0..3 {
+        vm.qmin[k] = fistp(quantize(cmin[k], info.offset[k], info.ints_per_unit)).wrapping_sub(1);
+        vm.qmax[k] = fistp(quantize(cmax[k], info.offset[k], info.ints_per_unit)).wrapping_add(1);
     }
-    let inf = f32::INFINITY;
-    let mut stack = vec![Frame {
-        pc: 0,
-        origin: [0; 3],
-        shift: root_shift,
-        kb: 0,
-        blo: [-inf; 3],
-        bhi: [inf; 3],
-    }];
-    let disjoint = |blo: &[f32; 3], bhi: &[f32; 3]| -> bool {
-        (0..3).any(|a| qmax[a] < blo[a] - eps || qmin[a] > bhi[a] + eps)
+    let root = QueryState {
+        h: vm.qmax.map(|q| (q >> 16).wrapping_add(1)), // @0xA49A5B..0xA49A83
+        l: vm.qmin.map(|q| q >> 16),                   // @0xA49A4F, 0xA49A66, 0xA49A7C
+        off: [0; 3],
+        prim: 0,
+        shift: 0,
     };
+    // `cmp byte [data], 0x0D; setne; sub 1` @0xA49AA4..0xA49AC0.
+    vm.chunk_mask = match code.first() {
+        Some(0x0D) => u32::MAX,
+        Some(_) => 0,
+        None => return Err("MOPP code is empty".into()),
+    };
+    vm.run(root, 0, 0)?;
+    Ok((vm.keys, vm.steps))
+}
 
-    let mut steps = 0usize;
-    while let Some(mut fr) = stack.pop() {
+/// `FUN_00A12380` @`0xA1238C..0xA12490`: bound the query's min from below by the frame origin and its
+/// max from above by `origin + 2^24 / ints_per_unit` (the 24-bit integer frame; `fdivr qword [0xB6D490]`
+/// = 2^24). Neither bound is clamped from the other side, and min ≤ max is not checked.
+fn clamp_to_code_frame(info: &MoppInfo, qmin: [f32; 3], qmax: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let ext = x87_round_f32(16_777_216.0 / info.ints_per_unit as f64);
+    let mut cmin = qmin;
+    let mut cmax = qmax;
+    for k in 0..3 {
+        let lim = x87_round_f32(info.offset[k] as f64 + ext as f64);
+        if qmin[k] < info.offset[k] {
+            cmin[k] = info.offset[k];
+        }
+        if qmax[k] > lim {
+            cmax[k] = lim;
+        }
+    }
+    (cmin, cmax)
+}
+
+/// `FUN_00A49960` @`0xA49986..0xA49990`: `fld x; fsub off; fmul ints_per_unit; fstp dword`.
+fn quantize(x: f32, off: f32, ints_per_unit: f32) -> f32 {
+    x87_round_f32((x as f64 - off as f64) * ints_per_unit as f64)
+}
+
+/// The x87 precision model of the thread that runs the query: every intermediate rounded to 53 bits
+/// (precision control 53, round to nearest), then one rounding to f32 at the `fstp dword`.
+///
+/// Spec: [`havok_contact/manifold_arithmetic.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/manifold_arithmetic.md) §6 in the notes repo. PROVEN there: the narrowphase job
+/// `FUN_008FDA80` that runs this query executes only on the Pimp cpu-0 (main-loop) thread, whose
+/// captured control word is `0x027F` (PC=53, RC nearest); every `fldcw` in `.text` changes the rounding
+/// mode only; a captured contact point replays bit-exactly at PC=53 and PC=64 and not at PC=24, so the
+/// step runs at PC >= 53. INFERRED: 53 rather than 64. Measured on the captured terrain MOPP: the PC=24
+/// and PC=53 models quantize different bounds on 13,156 of 20,000 random queries and return a
+/// different key sequence on none. This function and its callers' `f64` arithmetic are the only place
+/// the model lives.
+fn x87_round_f32(v: f64) -> f32 {
+    v as f32
+}
+
+/// `fistp dword` under round-to-nearest-even: a value outside the i32 range (or NaN) stores the
+/// integer indefinite `0x80000000`.
+fn fistp(t: f32) -> i32 {
+    let r = t.round_ties_even();
+    if r >= -2_147_483_648.0 && r < 2_147_483_648.0 {
+        r as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// One instruction of the pc-v10 MOPP bytecode, as both of the executable's virtual machines decode
+/// it: the AABB query VM `FUN_00A48E10` ([`query_aabb`]) and the ray VM `FUN_00A49B10`
+/// (`mercs2_physics::hkp::raycast`). The two dispatch tables send every opcode to handlers that read
+/// the same operands (the ray VM's index table at `0xA4AC24`, notes repo
+/// [`havok_contact/n11/raycast_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n11/raycast_spec.md) §2.3; the query VM's, [`havok_contact/n1/mopp/mopp_vm.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n1/mopp/mopp_vm.md) §2.3).
+/// Operands are big-endian; a child or jump target is the absolute pc in the code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instruction {
+    /// `0x00`: the invocation returns.
+    Return,
+    /// `0x01..=0x04`: rescale by `1 << shift` about the byte offsets `offset` (x, y, z).
+    Rescale { shift: u8, offset: [u8; 3] },
+    /// `0x05`, `0x06`, `0x07`: continue at `target` (pc + 2 + u8, pc + 3 + BE16, pc + 4 + BE24).
+    Jump { target: usize },
+    /// `0x09` (u8), `0x0A` (BE16): add to the primitive offset.
+    AddPrimitive(u32),
+    /// `0x0B` (BE32): set the primitive offset.
+    SetPrimitive(u32),
+    /// `0x0C` (BE16): continue at `chunk · 512`; the chunk becomes the invocation's.
+    JumpChunk { chunk: u32 },
+    /// `0x0D`: the 5-byte chunk header, no effect when executed.
+    ChunkHeader,
+    /// `0x10..=0x12` (inline child at pc + 4, offset child at pc + 4 + u8) and `0x23..=0x25` (pc + 7 +
+    /// BE16 each): a split on `axis`, `lo` the inline child's upper plane, `hi` the offset child's lower.
+    Split { axis: usize, lo: u8, hi: u8, inline: usize, offset: usize },
+    /// `0x13..=0x1C`: a diagonal split (`op` the opcode); inline child at pc + 4, offset at pc + 4 + u8.
+    Diagonal { op: u8, lo: u8, hi: u8, inline: usize, offset: usize },
+    /// `0x20..=0x22`: a split on `axis` by one plane value; inline child at pc + 3, offset at pc + 3 + u8.
+    SplitOne { axis: usize, value: u8, inline: usize, offset: usize },
+    /// `0x26..=0x28`: a cut on `axis` by two byte bounds.
+    Cut { axis: usize, lo: u8, hi: u8 },
+    /// `0x29..=0x2B`: a cut on `axis` by two BE24 bounds.
+    Cut24 { axis: usize, lo: u32, hi: u32 },
+    /// `0x30..=0x4F` (op − 0x30), `0x50`..`0x53` (u8, BE16, BE24, BE32): a terminal's value.
+    Terminal(u32),
+    /// `0x60..=0x63` (u8), `0x64..=0x67` (BE16), `0x68..=0x6B` (BE32): property `op & 3` set.
+    Property { slot: u8, value: u32 },
+    /// Every other byte, which both dispatch tables send to their error handler (`0xA49404` in the
+    /// query VM, `0xA4A9FA` in the ray VM), each of which reports it and re-dispatches the same byte.
+    Invalid(u8),
+}
+
+/// The instruction at `pc` of `code` and the pc after its operands. A pc or an operand past the end
+/// of the code is an error.
+pub fn instruction(code: &[u8], pc: usize) -> Result<(Instruction, usize), String> {
+    let byte = |at: usize| code.get(at).copied().ok_or_else(|| format!("MOPP pc {at} is past the end of the {}-byte code", code.len()));
+    let be = |at: usize, n: usize| -> Result<u32, String> {
+        let mut v = 0u32;
+        for i in 0..n {
+            v = (v << 8) | byte(at + i)? as u32;
+        }
+        Ok(v)
+    };
+    let op = byte(pc)?;
+    Ok(match op {
+        0x00 => (Instruction::Return, pc + 1),
+        0x01..=0x04 => (Instruction::Rescale { shift: op, offset: [byte(pc + 1)?, byte(pc + 2)?, byte(pc + 3)?] }, pc + 4),
+        0x05 => (Instruction::Jump { target: pc + 2 + byte(pc + 1)? as usize }, pc + 2),
+        0x06 => (Instruction::Jump { target: pc + 3 + be(pc + 1, 2)? as usize }, pc + 3),
+        0x07 => (Instruction::Jump { target: pc + 4 + be(pc + 1, 3)? as usize }, pc + 4),
+        0x09 => (Instruction::AddPrimitive(byte(pc + 1)? as u32), pc + 2),
+        0x0A => (Instruction::AddPrimitive(be(pc + 1, 2)?), pc + 3),
+        0x0B => (Instruction::SetPrimitive(be(pc + 1, 4)?), pc + 5),
+        0x0C => (Instruction::JumpChunk { chunk: be(pc + 1, 2)? }, pc + 3),
+        0x0D => (Instruction::ChunkHeader, pc + 5),
+        0x10..=0x12 => {
+            let (lo, hi, off) = (byte(pc + 1)?, byte(pc + 2)?, byte(pc + 3)? as usize);
+            (Instruction::Split { axis: (op - 0x10) as usize, lo, hi, inline: pc + 4, offset: pc + 4 + off }, pc + 4)
+        }
+        0x13..=0x1C => {
+            let (lo, hi, off) = (byte(pc + 1)?, byte(pc + 2)?, byte(pc + 3)? as usize);
+            (Instruction::Diagonal { op, lo, hi, inline: pc + 4, offset: pc + 4 + off }, pc + 4)
+        }
+        0x20..=0x22 => {
+            let (value, off) = (byte(pc + 1)?, byte(pc + 2)? as usize);
+            (Instruction::SplitOne { axis: (op - 0x20) as usize, value, inline: pc + 3, offset: pc + 3 + off }, pc + 3)
+        }
+        0x23..=0x25 => {
+            let (lo, hi) = (byte(pc + 1)?, byte(pc + 2)?);
+            let (lo_off, hi_off) = (be(pc + 3, 2)? as usize, be(pc + 5, 2)? as usize);
+            (Instruction::Split { axis: (op - 0x23) as usize, lo, hi, inline: pc + 7 + lo_off, offset: pc + 7 + hi_off }, pc + 7)
+        }
+        0x26..=0x28 => (Instruction::Cut { axis: (op - 0x26) as usize, lo: byte(pc + 1)?, hi: byte(pc + 2)? }, pc + 3),
+        0x29..=0x2B => (Instruction::Cut24 { axis: (op - 0x29) as usize, lo: be(pc + 1, 3)?, hi: be(pc + 4, 3)? }, pc + 7),
+        0x30..=0x4F => (Instruction::Terminal((op - 0x30) as u32), pc + 1),
+        0x50..=0x53 => {
+            let n = (op - 0x4F) as usize;
+            (Instruction::Terminal(be(pc + 1, n)?), pc + 1 + n)
+        }
+        0x60..=0x63 => (Instruction::Property { slot: op & 3, value: byte(pc + 1)? as u32 }, pc + 2),
+        0x64..=0x67 => (Instruction::Property { slot: op & 3, value: be(pc + 1, 2)? }, pc + 3),
+        0x68..=0x6B => (Instruction::Property { slot: op & 3, value: be(pc + 1, 4)? }, pc + 5),
+        _ => (Instruction::Invalid(op), pc + 1),
+    })
+}
+
+/// The VM object `FUN_00A49960` builds (`ecx` of `FUN_00A48E10`): `+0x10 qmax`, `+0x20 qmin`, `+0x30
+/// code`, `+0x34 chunk mask`, `+0x00` the output array.
+struct QueryVm<'a> {
+    code: &'a [u8],
+    qmin: [i32; 3],
+    qmax: [i32; 3],
+    chunk_mask: u32,
+    keys: Vec<u32>,
+    /// The instructions dispatched so far ([`query_aabb_steps`]).
+    steps: usize,
+}
+
+/// The per-invocation state of `FUN_00A48E10` (`+0x00 H`, `+0x10 L`, `+0x20 off`, `+0x2C primOffset`,
+/// `+0x30 shift`); the properties at `+0x34..` are written but never read by this VM.
+#[derive(Clone, Copy)]
+struct QueryState {
+    h: [i32; 3],
+    l: [i32; 3],
+    off: [i32; 3],
+    prim: u32,
+    shift: i32,
+}
+
+impl QueryVm<'_> {
+    /// One invocation of `FUN_00A48E10(state, pc, chunkId)`: walks until a RETURN, a terminal or a
+    /// failed test ends this subtree. `recurse` is its self-call @`0xA49025` / `0xA4909E` / `0xA49121`.
+    /// The operands are [`instruction`]'s.
+    fn run(&mut self, mut s: QueryState, mut pc: usize, mut chunk: u32) -> Result<(), String> {
         loop {
-            steps += 1;
-            if steps > 100_000_000 {
-                break; // defensive livelock guard for malformed data
-            }
-            if fr.pc >= code.len() || disjoint(&fr.blo, &fr.bhi) {
-                break;
-            }
-            let op = code[fr.pc];
-            macro_rules! need {
-                ($n:expr) => {
-                    if fr.pc + $n > code.len() {
-                        break;
-                    }
-                };
-            }
-            match op {
-                0x00 => break, // RETURN
-                0x01..=0x04 => {
-                    need!(4);
-                    let s = fr.shift;
+            let (ins, next) = instruction(self.code, pc)?;
+            self.steps += 1;
+            match ins {
+                // table index 0 → 0xA494B7
+                Instruction::Return => return Ok(()),
+                // 0xA49203: rescale. off = (b + off) << n; shift += n; bounds re-read from the globals.
+                Instruction::Rescale { shift, offset } => {
+                    let n = shift as u32;
+                    let ns = s.shift.wrapping_add(shift as i32);
+                    let sh = 16i32.wrapping_sub(ns) as u32; // `sar` count is `& 31`
+                    let mut moved = s;
                     for k in 0..3 {
-                        fr.origin[k] += (code[fr.pc + 1 + k] as i64) << s;
+                        let noff = (offset[k] as i32).wrapping_add(s.off[k]).wrapping_shl(n);
+                        moved.off[k] = noff;
+                        moved.l[k] = self.qmin[k].wrapping_shr(sh).wrapping_sub(noff);
+                        moved.h[k] = self.qmax[k].wrapping_shr(sh).wrapping_sub(noff).wrapping_add(1);
                     }
-                    fr.shift = fr.shift.saturating_sub(op as u32);
-                    fr.pc += 4;
+                    moved.shift = ns;
+                    s = moved;
+                    pc = next;
                 }
-                0x05 => {
-                    need!(2);
-                    fr.pc += code[fr.pc + 1] as usize + 2;
+                // 0xA491A3, 0xA491B1, 0xA491C8
+                Instruction::Jump { target } => pc = target,
+                // 0xA492B9, 0xA492E4
+                Instruction::AddPrimitive(v) => {
+                    s.prim = s.prim.wrapping_add(v);
+                    pc = next;
                 }
-                0x06 => {
-                    need!(3);
-                    fr.pc += code[fr.pc + 1] as usize * 256 + code[fr.pc + 2] as usize + 3;
+                // 0xA49318
+                Instruction::SetPrimitive(v) => {
+                    s.prim = v;
+                    pc = next;
                 }
-                0x07 => {
-                    need!(4);
-                    fr.pc += be(code, fr.pc + 1, 2) as usize * 256 + code[fr.pc + 3] as usize + 4;
+                // 0xA491E8: jump to chunk BE16 (512-byte chunks); the chunk id is this invocation's and
+                // is what its recursions inherit.
+                Instruction::JumpChunk { chunk: c } => {
+                    chunk = c;
+                    pc = (c as usize) << 9;
                 }
-                0x09 => {
-                    need!(2);
-                    fr.kb = fr.kb.wrapping_add(code[fr.pc + 1] as u32);
-                    fr.pc += 2;
+                Instruction::ChunkHeader => pc = next, // 0xA49356
+                // 0xA49033 (0x10..0x12) and 0xA490A8 (0x23..0x25): axis split.
+                Instruction::Split { axis: a, lo, hi, inline, offset } => {
+                    let (b1, b2) = (lo as i32, hi as i32);
+                    if s.h[a] > b2 {
+                        if s.l[a] < b1 {
+                            self.run(s, inline, chunk)?;
+                        }
+                        pc = offset;
+                        continue;
+                    }
+                    if s.l[a] >= b1 {
+                        return Ok(());
+                    }
+                    pc = inline;
                 }
-                0x0a => {
-                    need!(3);
-                    fr.kb = fr.kb.wrapping_add(be(code, fr.pc + 1, 2));
-                    fr.pc += 3;
+                // 0xA48E6A..0xA48FED → common tail 0xA48FF0: diagonal split.
+                Instruction::Diagonal { op, lo, hi, inline, offset } => {
+                    let (hc, lc, r, t) = diagonal(op, &s, lo as i32, hi as i32);
+                    if hc > r {
+                        if lc < t {
+                            self.run(s, inline, chunk)?;
+                        }
+                        pc = offset;
+                        continue;
+                    }
+                    if lc < t {
+                        pc = inline;
+                        continue;
+                    }
+                    return Ok(());
                 }
-                0x0b => {
-                    need!(5);
-                    fr.kb = be(code, fr.pc + 1, 4);
-                    fr.pc += 5;
+                // 0xA49071: one-value axis split.
+                Instruction::SplitOne { axis: a, value, inline, offset } => {
+                    let v = value as i32;
+                    if s.h[a] <= v {
+                        pc = inline;
+                        continue;
+                    }
+                    pc = offset;
+                    if s.l[a] > v {
+                        continue;
+                    }
+                    self.run(s, inline, chunk)?;
                 }
-                0x0c => {
-                    // Jump to a chunk, as the retail walkers' case 12 does (OBB `0xA491E8`, long ray
-                    // `0xA4A74A`, pc-v10): `pc = m_data + BE16(+1) * 512`.
-                    need!(3);
-                    fr.pc = be(code, fr.pc + 1, 2) as usize * CHUNK;
+                // 0xA4912B: cut on the state's bounds.
+                Instruction::Cut { axis: a, lo, hi } => {
+                    if s.h[a] < lo as i32 || s.l[a] >= hi as i32 {
+                        return Ok(());
+                    }
+                    pc = next;
                 }
-                0x10..=0x12 => {
-                    need!(4);
-                    let axis = (op - 0x10) as usize;
-                    let lmax = plane(code[fr.pc + 1] as i64, fr.origin[axis], fr.shift, axis);
-                    let rmin = plane(code[fr.pc + 2] as i64, fr.origin[axis], fr.shift, axis);
-                    let rpc = fr.pc + 4 + code[fr.pc + 3] as usize;
-                    let mut rblo = fr.blo;
-                    rblo[axis] = rblo[axis].max(rmin);
-                    stack.push(Frame {
-                        pc: rpc,
-                        blo: rblo,
-                        ..fr.clone()
-                    });
-                    fr.bhi[axis] = fr.bhi[axis].min(lmax);
-                    fr.pc += 4;
+                // 0xA49155: BE24 cut on the VM's full-resolution query bounds, not the state.
+                Instruction::Cut24 { axis: a, lo, hi } => {
+                    if self.qmax[a] < lo as i32 || self.qmin[a] > hi as i32 {
+                        return Ok(());
+                    }
+                    pc = next;
                 }
-                0x13..=0x1c => {
-                    // 26-DOP diagonal split — plane geometry INFERRED, not decoded. Visit BOTH
-                    // children unpruned (conservative). hdr 4, LEFT @ +4, RIGHT @ +4+code[+3].
-                    need!(4);
-                    let rpc = fr.pc + 4 + code[fr.pc + 3] as usize;
-                    stack.push(Frame { pc: rpc, ..fr.clone() });
-                    fr.pc += 4;
+                // 0xA49478..0xA494B5: terminal, key = (mask & chunk << 8) | (prim + v); no re-indexing.
+                Instruction::Terminal(v) => {
+                    self.keys.push((self.chunk_mask & (chunk << 8)) | s.prim.wrapping_add(v));
+                    return Ok(());
                 }
-                0x20..=0x22 => {
-                    need!(3);
-                    let axis = (op - 0x20) as usize;
-                    let v = code[fr.pc + 1] as i64;
-                    let lmax = plane(v + 1, fr.origin[axis], fr.shift, axis);
-                    let rmin = plane(v, fr.origin[axis], fr.shift, axis);
-                    let rpc = fr.pc + 3 + code[fr.pc + 2] as usize;
-                    let mut rblo = fr.blo;
-                    rblo[axis] = rblo[axis].max(rmin);
-                    stack.push(Frame {
-                        pc: rpc,
-                        blo: rblo,
-                        ..fr.clone()
-                    });
-                    fr.bhi[axis] = fr.bhi[axis].min(lmax);
-                    fr.pc += 3;
+                // 0xA4935E / 0xA4936E / 0xA49387: property writes, never read by this VM.
+                Instruction::Property { .. } => pc = next,
+                Instruction::Invalid(op) => {
+                    return Err(format!(
+                        "MOPP opcode 0x{op:02x} at pc {pc} is invalid in the pc-v10 query VM (FUN_00A48E10 \
+                         reports it at 0xA49404 and re-dispatches it)"
+                    ))
                 }
-                0x23..=0x25 => {
-                    need!(7);
-                    let axis = (op - 0x23) as usize;
-                    let lmax = plane(code[fr.pc + 1] as i64, fr.origin[axis], fr.shift, axis);
-                    let rmin = plane(code[fr.pc + 2] as i64, fr.origin[axis], fr.shift, axis);
-                    let loff = be(code, fr.pc + 3, 2) as usize;
-                    let roff = be(code, fr.pc + 5, 2) as usize;
-                    let rpc = fr.pc + 7 + roff;
-                    let mut rblo = fr.blo;
-                    rblo[axis] = rblo[axis].max(rmin);
-                    stack.push(Frame {
-                        pc: rpc,
-                        blo: rblo,
-                        ..fr.clone()
-                    });
-                    fr.bhi[axis] = fr.bhi[axis].min(lmax);
-                    fr.pc += 7 + loff;
-                }
-                0x26..=0x28 => {
-                    // CUT: narrow this branch's box on one axis (min=code[+1], max=code[+2]).
-                    need!(3);
-                    let axis = (op - 0x26) as usize;
-                    fr.blo[axis] = plane(code[fr.pc + 1] as i64, fr.origin[axis], fr.shift, axis);
-                    fr.bhi[axis] = plane(code[fr.pc + 2] as i64, fr.origin[axis], fr.shift, axis);
-                    fr.pc += 3;
-                }
-                0x29..=0x2b => {
-                    // CUT with BE24 absolute coords.
-                    need!(7);
-                    let axis = (op - 0x29) as usize;
-                    fr.blo[axis] = abs_coord(be(code, fr.pc + 1, 3), axis);
-                    fr.bhi[axis] = abs_coord(be(code, fr.pc + 4, 3), axis);
-                    fr.pc += 7;
-                }
-                0x30..=0x4f => {
-                    keys.push(fr.kb.wrapping_add(op as u32 - 0x30));
-                    break;
-                }
-                0x50 => {
-                    need!(2);
-                    keys.push(fr.kb.wrapping_add(code[fr.pc + 1] as u32));
-                    break;
-                }
-                0x51 => {
-                    need!(3);
-                    keys.push(fr.kb.wrapping_add(be(code, fr.pc + 1, 2)));
-                    break;
-                }
-                0x52 => {
-                    need!(4);
-                    keys.push(fr.kb.wrapping_add(be(code, fr.pc + 1, 3)));
-                    break;
-                }
-                0x53 => {
-                    need!(5);
-                    keys.push(fr.kb.wrapping_add(be(code, fr.pc + 1, 4)));
-                    break;
-                }
-                0x60..=0x63 => {
-                    need!(2);
-                    fr.pc += 2;
-                }
-                0x64..=0x67 => {
-                    need!(3);
-                    fr.pc += 3;
-                }
-                0x68..=0x6b => {
-                    need!(5);
-                    fr.pc += 5;
-                }
-                _ => break, // INVALID — stop this branch
             }
         }
     }
-    (keys, steps)
+}
+
+/// The diagonal-split terms `(Hc, Lc, R, T)` of opcodes `0x13–0x1C` (handlers `0xA48E6A`, `0xA48E8B`,
+/// `0xA48EB6`, `0xA48ED6`, `0xA48F00`, `0xA48F20`, `0xA48F44`, `0xA48F6C`, `0xA48F97`, `0xA48FC2`): the
+/// offset child is taken iff `Hc > R`, the inline child iff `Lc < T`.
+fn diagonal(op: u8, s: &QueryState, b1: i32, b2: i32) -> (i32, i32, i32, i32) {
+    let (h, l) = (s.h, s.l);
+    let (x, y, z) = (0, 1, 2);
+    let two = |b: i32| b.wrapping_mul(2);
+    let two_m = |b: i32| b.wrapping_mul(2).wrapping_sub(0xFF);
+    let three = |b: i32, c: i32| b.wrapping_sub(c).wrapping_mul(3);
+    match op {
+        0x13 => (h[z].wrapping_add(h[y]), l[z].wrapping_add(l[y]), two(b2), two(b1)),
+        0x14 => (h[y].wrapping_sub(l[z]), l[y].wrapping_sub(h[z]), two_m(b2), two_m(b1)),
+        0x15 => (h[z].wrapping_add(h[x]), l[z].wrapping_add(l[x]), two(b2), two(b1)),
+        0x16 => (h[x].wrapping_sub(l[z]), l[x].wrapping_sub(h[z]), two_m(b2), two_m(b1)),
+        0x17 => (h[y].wrapping_add(h[x]), l[y].wrapping_add(l[x]), two(b2), two(b1)),
+        0x18 => (h[x].wrapping_sub(l[y]), l[x].wrapping_sub(h[y]), two_m(b2), two_m(b1)),
+        0x19 => (
+            h[z].wrapping_add(h[y]).wrapping_add(h[x]),
+            l[z].wrapping_add(l[y]).wrapping_add(l[x]),
+            three(b2, 0),
+            three(b1, 0),
+        ),
+        0x1A => (
+            h[y].wrapping_sub(l[z]).wrapping_add(h[x]),
+            l[y].wrapping_sub(h[z]).wrapping_add(l[x]),
+            three(b2, 0x55),
+            three(b1, 0x55),
+        ),
+        0x1B => (
+            h[z].wrapping_sub(l[y]).wrapping_add(h[x]),
+            l[z].wrapping_sub(h[y]).wrapping_add(l[x]),
+            three(b2, 0x55),
+            three(b1, 0x55),
+        ),
+        0x1C => (
+            h[x].wrapping_sub(l[z]).wrapping_sub(l[y]),
+            l[x].wrapping_sub(h[z]).wrapping_sub(h[y]),
+            three(b2, 0xAA),
+            three(b1, 0xAA),
+        ),
+        _ => unreachable!("diagonal() is dispatched only for opcodes 0x13..=0x1C, not 0x{op:02x}"),
+    }
 }
 
 #[cfg(test)]
@@ -1498,9 +1648,9 @@ mod tests {
         code[9] = 0x31;
         code[512] = 0x32;
         // One byte of the root frame is one metre: the planes are at x = 128 (inline max) and 112 (offset min).
-        let info = MoppInfo { offset: [0.0; 3], scale: 1.0 / (1u32 << ROOT_SHIFT) as f32 };
+        let info = MoppInfo { offset: [0.0; 3], ints_per_unit: (1u32 << ROOT_SHIFT) as f32 };
         let at = |x: f32| {
-            let mut k = query_aabb(&code, &info, [x, 0.0, 0.0], [x, 0.0, 0.0]);
+            let mut k = query_aabb(&code, &info, [x, 0.0, 0.0], [x, 0.0, 0.0]).unwrap_or_else(|e| panic!("x = {x}: {e}"));
             k.sort_unstable();
             k
         };
@@ -1520,7 +1670,7 @@ mod tests {
         // Return-all pins split planes to the frame extremes (Lmax=0xFF, Rmin=0x00), which are
         // shift-INVARIANT, so it returns every key under ANY frame/box — including the 24-bit
         // ROOT_SHIFT=16 frame (int [0, 0xFF0000] → world [0, 16711680] per axis at scale 1.0).
-        let info = MoppInfo { offset: [0.0; 3], scale: 1.0 };
+        let info = MoppInfo { offset: [0.0; 3], ints_per_unit: 1.0 };
         let inf = f32::INFINITY;
         for &n in &[1u32, 2, 3, 5, 76, 255, 256, 1000, 5000] {
             let code = encode_return_all(n);
@@ -1539,7 +1689,7 @@ mod tests {
                 ([100.0, 200.0, 300.0], [40000.0, 50000.0, 60000.0]),
                 ([1.0; 3], [2.0; 3]),
             ] {
-                let mut q = query_aabb(&code, &info, qmin, qmax);
+                let mut q = query_aabb(&code, &info, qmin, qmax).expect("query");
                 q.sort_unstable();
                 q.dedup();
                 assert_eq!(q, want, "n={n}: query_aabb([{qmin:?},{qmax:?}]) must return all keys");
@@ -1580,9 +1730,9 @@ mod tests {
         // Every vertex must dequantize back inside the 24-bit root frame [offset, offset + scale*0xFF0000]
         // per axis (root byte operand `0xFF` at ROOT_SHIFT=16 → int 0xFF0000).
         let hi = [
-            info.offset[0] + info.scale * ROOT_INT_MAX,
-            info.offset[1] + info.scale * ROOT_INT_MAX,
-            info.offset[2] + info.scale * ROOT_INT_MAX,
+            info.offset[0] + ROOT_INT_MAX / info.ints_per_unit,
+            info.offset[1] + ROOT_INT_MAX / info.ints_per_unit,
+            info.offset[2] + ROOT_INT_MAX / info.ints_per_unit,
         ];
         for v in &verts {
             for k in 0..3 {
@@ -1666,7 +1816,7 @@ mod tests {
                     truth.push(ti as u32);
                 }
             }
-            let mut cand = query_aabb(&code, &info, qmin, qmax);
+            let mut cand = query_aabb(&code, &info, qmin, qmax).expect("query");
             cand.sort_unstable();
             cand.dedup();
             let candset: std::collections::HashSet<u32> = cand.iter().copied().collect();
@@ -1757,7 +1907,7 @@ mod tests {
                     hi[a] = hi[a].max(verts[v as usize][a]);
                 }
             }
-            assert!(query_aabb(&code, &info, lo, hi).contains(&(k as u32)), "query misses triangle {k}");
+            assert!(query_aabb(&code, &info, lo, hi).expect("query").contains(&(k as u32)), "query misses triangle {k}");
         }
     }
 
@@ -1784,6 +1934,149 @@ mod tests {
         // Sanity: a small query must not drag in essentially every triangle.
         assert!(frac < 0.9, "over-inclusion fraction {frac:.3} implies query_aabb barely prunes");
         let _ = ratio;
+    }
+
+    // ── pc-v10 query VM, opcode by opcode ──
+    //
+    // Hand-built code under the frame offset 0, 1 integer unit per world unit, so a world coordinate `x`
+    // quantizes to `qmin = x - 1`, `qmax = x + 1` and the root state is `L = qmin >> 16`, `H = (qmax >> 16)
+    // + 1`. Every expected key list was derived by hand from <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n1/mopp/mopp_vm.md> §2.2–2.4 and
+    // agrees with that spec's emulator `pcvm.py` (quantizer on the same PC=53 model) on every case.
+
+    const UNIT: MoppInfo = MoppInfo { offset: [0.0; 3], ints_per_unit: 1.0 };
+
+    fn q(code: &[u8], qmin: [f32; 3], qmax: [f32; 3]) -> Vec<u32> {
+        query_aabb(code, &UNIT, qmin, qmax).unwrap_or_else(|e| panic!("query {code:02x?}: {e}"))
+    }
+
+    /// CUT `0x26–0x28` (`0xA4912B`): keep iff `H >= b1` and `L < b2`. `H == b1` keeps, `L == b2` prunes.
+    #[test]
+    fn cut_keeps_its_lower_operand_cell_and_prunes_its_upper() {
+        for a in 0..3 {
+            let code = [0x26 + a as u8, 2, 5, 0x30];
+            let mut p = [0.0f32; 3];
+            p[a] = 100_000.0; // H = (100001 >> 16) + 1 = 2 = b1
+            assert_eq!(q(&code, p, p), [0], "0x{:02x}: H == b1 keeps", 0x26 + a);
+            p[a] = 50_000.0; // H = 1 < b1
+            assert_eq!(q(&code, p, p), Vec::<u32>::new(), "0x{:02x}: H < b1 prunes", 0x26 + a);
+            p[a] = 327_681.0; // L = 327680 >> 16 = 5 = b2
+            assert_eq!(q(&code, p, p), Vec::<u32>::new(), "0x{:02x}: L == b2 prunes", 0x26 + a);
+        }
+    }
+
+    /// Diagonal splits `0x13–0x1C` at the state `H = (2, 3, 4)`, `L = (1, 2, 3)`: per opcode, an operand
+    /// pair that takes the inline child only, the offset child only, both (inline first), and neither.
+    #[test]
+    fn diagonal_splits_prune_by_their_plane_sums() {
+        let p = [70_000.0f32, 140_000.0, 210_000.0];
+        // (op, (b1, b2) inline only, (b1, b2) offset only); Hc/Lc/R/T per the spec table:
+        let table: [(u8, (u8, u8), (u8, u8)); 10] = [
+            (0x13, (3, 4), (2, 3)),       // Hc = Hz+Hy = 7,  Lc = 5,  R = 2·b2,        T = 2·b1
+            (0x14, (127, 128), (126, 127)), // Hc = Hy-Lz = 0,  Lc = -2, R = 2·b2-255,    T = 2·b1-255
+            (0x15, (3, 3), (2, 2)),       // Hc = Hz+Hx = 6,  Lc = 4
+            (0x16, (127, 127), (126, 126)), // Hc = Hx-Lz = -1, Lc = -3
+            (0x17, (2, 3), (1, 2)),       // Hc = Hy+Hx = 5,  Lc = 3
+            (0x18, (127, 128), (126, 127)), // Hc = Hx-Ly = 0,  Lc = -2
+            (0x19, (3, 3), (2, 2)),       // Hc = 9, Lc = 6,  R = 3·b2,               T = 3·b1
+            (0x1A, (85, 86), (84, 85)),   // Hc = Hy-Lz+Hx = 2, Lc = -1, R = 3·(b2-0x55), T = 3·(b1-0x55)
+            (0x1B, (86, 87), (85, 86)),   // Hc = Hz-Ly+Hx = 4, Lc = 1
+            (0x1C, (169, 169), (167, 168)), // Hc = Hx-Lz-Ly = -3, Lc = -6, R = 3·(b2-0xAA), T = 3·(b1-0xAA)
+        ];
+        for (op, inl, off) in table {
+            assert_eq!(q(&[op, inl.0, inl.1, 1, 0x30, 0x31], p, p), [0], "0x{op:02x}: inline only");
+            assert_eq!(q(&[op, off.0, off.1, 1, 0x30, 0x31], p, p), [1], "0x{op:02x}: offset only");
+            assert_eq!(q(&[op, inl.0, off.1, 1, 0x30, 0x31], p, p), [0, 1], "0x{op:02x}: both, inline first");
+            assert_eq!(q(&[op, off.0, inl.1, 1, 0x30, 0x31], p, p), Vec::<u32>::new(), "0x{op:02x}: neither");
+        }
+    }
+
+    /// Axis splits: `0x10` (`0xA49033`) inline iff `L < b1`, offset iff `H > b2`; `0x20` (`0xA49071`)
+    /// inline iff `H <= v` or `L <= v`, offset iff `H > v`; `0x23` (`0xA490A8`) visits its "lo" child first.
+    #[test]
+    fn axis_splits_test_the_widened_integer_bounds() {
+        assert_eq!(q(&[0x10, 1, 1, 1, 0x30, 0x31], [65_537.0; 3], [65_537.0; 3]), [1]);
+        assert_eq!(q(&[0x10, 1, 1, 1, 0x30, 0x31], [65_536.0; 3], [65_536.0; 3]), [0, 1]);
+        assert_eq!(q(&[0x20, 1, 1, 0x30, 0x31], [131_082.0; 3], [131_082.0; 3]), [1]);
+        assert_eq!(q(&[0x20, 1, 1, 0x30, 0x31], [65_536.0; 3], [65_536.0; 3]), [0, 1]);
+        assert_eq!(q(&[0x20, 1, 1, 0x30, 0x31], [0.0; 3], [0.0; 3]), [0]);
+        assert_eq!(q(&[0x23, 1, 1, 0, 1, 0, 2, 0x30, 0x31, 0x32], [65_536.0; 3], [65_536.0; 3]), [1, 2]);
+    }
+
+    /// REANCHOR `0x01` (`0xA49203`): `off = (b + off) << 1`, the bounds re-read from the global ints at
+    /// shift `16 - 1`. With `b.x = 1` the node starts at x = 65536 in cells of 32768.
+    #[test]
+    fn reanchor_rescales_the_bounds_from_the_global_ints() {
+        let code = [0x01, 1, 0, 0, 0x26, 1, 1, 0x30];
+        assert_eq!(q(&code, [70_000.0, 0.0, 0.0], [70_000.0, 0.0, 0.0]), [0]); // L = 0, H = 1
+        assert_eq!(q(&code, [100_000.0, 0.0, 0.0], [100_000.0, 0.0, 0.0]), Vec::<u32>::new()); // L = 1
+        assert_eq!(q(&code, [60_000.0, 0.0, 0.0], [60_000.0, 0.0, 0.0]), Vec::<u32>::new()); // H = 0
+    }
+
+    /// CUT24 `0x29–0x2B` (`0xA49155`) compares the VM's full-resolution `qmin`/`qmax`, ±1 widened.
+    #[test]
+    fn cut24_compares_the_global_query_ints() {
+        let info = MoppInfo { offset: [0.0; 3], ints_per_unit: 65_536.0 };
+        let code = [0x29, 0x00, 0x03, 0xE8, 0x00, 0x07, 0xD0, 0x30]; // x in [1000, 2000]
+        let at = |x: f32| [x / 65_536.0, 1500.0 / 65_536.0, 1500.0 / 65_536.0];
+        assert_eq!(query_aabb(&code, &info, at(997.0), at(997.0)), Ok(vec![])); // qmax = 998 < 1000
+        assert_eq!(query_aabb(&code, &info, at(999.0), at(999.0)), Ok(vec![0])); // qmax = 1000
+    }
+
+    /// `0x0C` (`0xA491E8`) jumps to the 512-byte chunk its BE16 names; `data[0] == 0x0D` turns on the chunk
+    /// mask, so terminals OR in `chunk << 8` (`0xA4947B`); `0x0D` (`0xA49356`) is otherwise a 5-byte skip.
+    #[test]
+    fn chunk_jump_and_chunk_mask() {
+        let mut code = vec![0u8; 1024];
+        code[0..3].copy_from_slice(&[0x0C, 0x00, 0x01]);
+        code[512] = 0x31;
+        assert_eq!(q(&code, [0.0; 3], [1.0; 3]), [1]);
+        let mut code = vec![0u8; 1536];
+        code[0..8].copy_from_slice(&[0x0D, 0, 0, 0, 0, 0x0C, 0x00, 0x02]);
+        code[1024..1027].copy_from_slice(&[0x09, 0x05, 0x33]);
+        assert_eq!(q(&code, [0.0; 3], [1.0; 3]), [0x208]);
+        assert_eq!(q(&[0x0D, 9, 9, 9, 9, 0x32], [0.0; 3], [1.0; 3]), [2]);
+    }
+
+    /// Terminal keys `prim + v` after `0x0B` (set), `0x0A` and `0x09` (add); `0x53` carries a BE32.
+    #[test]
+    fn terminal_key_is_the_primitive_offset_plus_its_operand() {
+        let code = [0x0B, 0x01, 0x02, 0x03, 0x04, 0x0A, 0x01, 0x00, 0x09, 0x05, 0x53, 0, 0, 0, 1];
+        assert_eq!(q(&code, [0.0; 3], [1.0; 3]), [0x0102_040A]);
+    }
+
+    /// `FUN_00A12380` clamps min up to the frame origin before quantizing: z min −100000 becomes 0, so
+    /// `L.z = -1` (not −2) and the diagonal `0x1A` sees `Hc = 3`, not 4. A min far below the frame would
+    /// otherwise `fistp` to the integer indefinite and wrap `L` to 32767.
+    #[test]
+    fn query_is_clamped_to_the_code_frame_before_quantizing() {
+        assert_eq!(q(&[0x1A, 85, 86, 1, 0x30, 0x31], [0.0, 0.0, -100_000.0], [0.0; 3]), [0]);
+        assert_eq!(q(&[0x26, 0, 255, 0x30], [-3e9, 0.0, 0.0], [10.0; 3]), [0]);
+    }
+
+    /// `fistp` outside the i32 range stores `0x80000000`; `qmax = 0x80000000 + 1` then gives `H < 0`.
+    #[test]
+    fn fistp_overflow_is_the_integer_indefinite() {
+        assert_eq!(fistp(3e9), i32::MIN);
+        assert_eq!(fistp(-3e9), i32::MIN);
+        assert_eq!(fistp(f32::NAN), i32::MIN);
+        assert_eq!(fistp(2.5), 2);
+        assert_eq!(fistp(-2.5), -2);
+        assert_eq!(q(&[0x26, 0, 255, 0x30], [0.0; 3], [-3e9, 0.0, 0.0]), Vec::<u32>::new());
+    }
+
+    /// Every opcode the exe's dispatch table sends to its INVALID handler is a hard error naming it, as
+    /// is running off the end of the code and a NaN query bound.
+    #[test]
+    fn invalid_opcodes_and_truncated_code_are_errors() {
+        let invalid = [0x08u8, 0x0E, 0x0F, 0x1D, 0x1E, 0x1F, 0x2C, 0x2D, 0x2E, 0x2F, 0x54, 0x5F, 0x6C, 0xFF];
+        for op in invalid {
+            let e = query_aabb(&[op], &UNIT, [0.0; 3], [1.0; 3]).expect_err("invalid opcode");
+            assert!(e.contains(&format!("0x{op:02x}")), "{e}");
+        }
+        assert!(query_aabb(&[0x26, 0], &UNIT, [0.0; 3], [1.0; 3]).is_err());
+        assert!(query_aabb(&[0x09, 1], &UNIT, [0.0; 3], [1.0; 3]).is_err());
+        assert!(query_aabb(&[], &UNIT, [0.0; 3], [1.0; 3]).is_err());
+        assert!(query_aabb(&[0x30], &UNIT, [f32::NAN, 0.0, 0.0], [1.0; 3]).is_err());
     }
 
     /// Game-gated live validation: built by the `retail` feature, reads the `vz.wad` named by the
@@ -1887,21 +2180,16 @@ mod tests {
                 .into_iter()
                 .flat_map(|(_off, pf)| pf.shapes.into_iter())
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if !m.indices.is_empty() => Some(m),
+                    Shape::Mesh(m) if !m.is_empty() => Some(m),
                     _ => None,
                 })
-                .min_by_key(|m| m.indices.len())
+                .min_by_key(|m| m.num_triangles())
                 .expect("block 767 must carry a decoded WpMeshShape16");
 
-            let verts: Vec<[f32; 3]> = mesh.vertices.clone();
-            let tris: Vec<[u32; 3]> = mesh
-                .indices
-                .iter()
-                .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
-                .collect();
+            let (verts, tris) = mesh.soup();
 
             let (code, info) = encode(&tris, &verts);
-            assert!(info.scale > 0.0);
+            assert!(info.ints_per_unit > 0.0);
             let d = decode(&code);
             assert!(d.error.is_none(), "encoded real-mesh MOPP decode error: {:?}", d.error);
             assert_eq!(d.consumed, code.len(), "encoded real-mesh MOPP must be 100% covered");
@@ -1932,18 +2220,16 @@ mod tests {
                 .into_iter()
                 .flat_map(|(_o, pf)| pf.shapes.into_iter())
                 .filter_map(|s| match s {
-                    Shape::Mesh(m) if m.indices.len() >= 4 => Some(m),
+                    Shape::Mesh(m) if m.num_triangles() >= 4 => Some(m),
                     _ => None,
                 })
                 .collect();
-            meshes.sort_by_key(|m| m.indices.len());
+            meshes.sort_by_key(|m| m.num_triangles());
             assert!(!meshes.is_empty(), "block 767 must carry a decoded WpMeshShape16");
 
             let mut checked = 0usize;
             for m in meshes.iter().take(5) {
-                let verts = m.vertices.clone();
-                let tris: Vec<[u32; 3]> =
-                    m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+                let (verts, tris) = m.soup();
                 no_miss_gate(&tris, &verts, 0xD0 + checked as u64, 1500, "real-wpmesh16");
                 checked += 1;
             }
@@ -1968,7 +2254,7 @@ mod tests {
                 for (code, info) in extract_mopp_with_info(&dec) {
                     let mut want = decode(&code).keys;
                     want.sort_unstable();
-                    let mut got = query_aabb(&code, &info, [-inf; 3], [inf; 3]);
+                    let mut got = query_aabb(&code, &info, [-inf; 3], [inf; 3]).expect("query");
                     got.sort_unstable();
                     assert_eq!(
                         got, want,
@@ -1986,11 +2272,16 @@ mod tests {
 
         /// WAD-gated SEMANTICS CROSS-CHECK (part 2 — pruning correctness on real geometry). For each REAL
         /// MOPP, reconstruct every leaf's node box from the real bytecode ([`leaf_boxes`]) and, for the
-        /// fully-bounded leaves, query with a point deep inside that box: [`query_aabb`] MUST return that
-        /// leaf's key. This is the pruning theorem — every ancestor box encloses the leaf box, so a query
-        /// inside the leaf box can never be pruned — verified against Havok's OWN cut/split/reanchor stream
-        /// (not our encoder's). A MISS would mean a node box that fails to nest (a non-conservative
-        /// prune). Fails when `vz.wad` is absent.
+        /// fully-bounded leaves, query with that whole box: [`query_aabb`] MUST return that leaf's key.
+        /// This is the pruning theorem — the leaf's geometry lies inside its box and inside every
+        /// ancestor's bound, so a query covering the box can never be pruned — verified against Havok's
+        /// OWN cut/split/reanchor stream (not our encoder's). A MISS would mean a node bound that fails
+        /// to nest (a non-conservative prune).
+        ///
+        /// The query is the box, not a point in it: [`leaf_boxes`] carries the axis bounds only, and the
+        /// executable also prunes on the diagonal splits (`0x13`–`0x1C`), so a point of the box can lie
+        /// outside the leaf's diagonal slab and is rightly dropped (block 767's MOPP 7 drops key 111 at
+        /// its box centre in the executable's machine too). Fails when `vz.wad` is absent.
         #[test]
         fn query_aabb_reaches_every_leaf_box_on_real_mopps_if_present() {
             use crate::sges::decompress_block;
@@ -2002,9 +2293,9 @@ mod tests {
                     .unwrap_or_else(|e| panic!("decompress block {blk}: {e}"));
                 for (mi, (code, info)) in extract_mopp_with_info(&dec).into_iter().enumerate() {
                     assert!(
-                        info.scale.is_finite() && info.scale != 0.0,
-                        "block {blk} mopp[{mi}]: m_info scale {} is not a usable quantization scale",
-                        info.scale
+                        info.ints_per_unit.is_finite() && info.ints_per_unit != 0.0,
+                        "block {blk} mopp[{mi}]: m_info lane 3 {} is not a usable quantization scale",
+                        info.ints_per_unit
                     );
                     let boxes = leaf_boxes(&code, &info, ROOT_SHIFT);
                     let mut this_mopp_tested = 0usize;
@@ -2013,18 +2304,12 @@ mod tests {
                         if !(0..3).all(|k| blo[k].is_finite() && bhi[k].is_finite() && bhi[k] > blo[k]) {
                             continue;
                         }
-                        // A point at the box centre (a hair of extent) — must land inside the leaf box.
-                        let c = [
-                            0.5 * (blo[0] + bhi[0]),
-                            0.5 * (blo[1] + bhi[1]),
-                            0.5 * (blo[2] + bhi[2]),
-                        ];
                         let cand: std::collections::HashSet<u32> =
-                            query_aabb(&code, &info, c, c).into_iter().collect();
+                            query_aabb(&code, &info, *blo, *bhi).expect("query").into_iter().collect();
                         assert!(
                             cand.contains(key),
-                            "block {blk}: leaf key {key} unreachable by a query at its own box centre \
-                             {c:?} (box [{blo:?},{bhi:?}]) — pruning drops a leaf it must keep",
+                            "block {blk}: leaf key {key} unreachable by a query of its own box \
+                             [{blo:?},{bhi:?}] — pruning drops a leaf it must keep",
                         );
                         leaves_tested += 1;
                         this_mopp_tested += 1;
