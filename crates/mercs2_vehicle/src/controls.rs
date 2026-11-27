@@ -204,9 +204,9 @@ const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
 const SINE_STEPS: f32 = 8192.0;
 const SQRT_2: f32 = f32::from_bits(0x3FB5_04F3);
 
-/// `DAT_00CF2900[i & 0x1FFF]`: `sin(2π·i / 8192)`, as [`crate::lut::DonutLut`] builds it.
+/// `DAT_00CF2900[i & 0x1FFF]` (`mercs2_core::sine`).
 fn sine(i: i32) -> f32 {
-    (std::f32::consts::TAU * (i & 0x1FFF) as f32 / 8192.0).sin()
+    mercs2_core::sine::sine(i as u32)
 }
 
 /// The stick gate (`FUN_00697000`, and inline in `FUN_006988A0` and `FUN_00699B40`): with
