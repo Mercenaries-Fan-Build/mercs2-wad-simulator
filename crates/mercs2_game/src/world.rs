@@ -1802,7 +1802,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
         self.script_host.borrow().atmosphere_regions().borrow_mut().load(atmosphere).unwrap_or_else(|e| panic!("[atmo] {e}"));
         // The scripts' boot starts here and `settle` carries it on, a slice a frame.
         self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
-        let flow = mercs2_engine::script_host::BootFlow::start(&self.script, &self.script_host, &self.hero_character, LEVEL);
+        // The display the widgets are placed on is the configured one, from before any widget script.
+        let display = mercs2_engine::ini::back_buffer(&self.wadpath).unwrap_or_else(|e| panic!("[display] {e}"));
+        self.script_host.borrow_mut().set_display(display).unwrap_or_else(|e| panic!("[display] {e}"));
+        let flow =mercs2_engine::script_host::BootFlow::start(&self.script, &self.script_host, &self.hero_character, LEVEL);
         self.settling = Some(Settling::Boot {
             flow,
             scene: scene_data,
@@ -2043,7 +2046,8 @@ impl Mercs2Game {
             if ctx.input.held(Action::SelectUp) || ctx.input.held(Action::Jump) {
                 movies.skip(host.widgets());
             }
-            movies.advance(host.widgets(), ctx.dt, screen).unwrap_or_else(|e| panic!("[movies] {e}"));
+            host.set_display([screen[0] as u32, screen[1] as u32]).unwrap_or_else(|e| panic!("[display] {e}"));
+            movies.advance(host.widgets(), ctx.dt).unwrap_or_else(|e| panic!("[movies] {e}"));
         }
         let host = self.script_host.borrow();
         let mut draws = movies.draws(host.widgets_ref());
