@@ -90,6 +90,7 @@ pub mod paths;
 pub mod pose;
 pub mod post;
 pub mod projection;
+pub mod prop_runtime;
 pub mod registry;
 pub mod render;
 pub mod render_graph;
