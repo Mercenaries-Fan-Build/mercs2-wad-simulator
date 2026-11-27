@@ -9,13 +9,13 @@
 //! region entity's polygon is its `LineRegion` component ([`crate::lineregion`]). The runtime that
 //! selects and blends them is `mercs2_engine::atmosphere_regions`.
 //!
-//! A colour field is a u32 whose byte 0 is red (`r | g<<8 | b<<16 | a<<24`), read as `rgba / 255`
-//! times its `…Multiplier` field. The multiplier on all four channels is PROVEN for `RimColor` (its
+//! A colour field is a u32 whose byte 0 is red (`r | g<<8 | b<<16 | a<<24`), read as each byte times
+//! f32 1/255, times its `…Multiplier` field ([`colour`]). The multiplier on all four channels is PROVEN for `RimColor` (its
 //! alpha reaches the live parameters as 1.12) and INFERRED for the others.
 //!
 //! [`AtmosphereBase::apply_to`] writes the fields that have a home in
-//! [`crate::atmosphere::Atmosphere`]. The other carried fields (`LightMultiplier`, `SunEmissiveColor`,
-//! `ScatterTurbinity`, `HazeLimit`/`HazeForce`, wind) have none there.
+//! [`crate::atmosphere::Atmosphere`]. The other carried fields (`SunEmissiveColor`, wind) have none
+//! there.
 
 use crate::atmosphere::{Atmosphere, BloomParams};
 use crate::hash::pandemic_hash_m2;
@@ -101,14 +101,8 @@ impl AtmosphereBase {
             FieldValue::U32(v) => Ok(v),
             other => Err(format!("{CLASS}: {name} is {other:?}, not a 32-bit word")),
         };
-        let rgba = |name: &str| -> Result<[f32; 4], String> {
-            let w = word(name)?.to_le_bytes();
-            Ok(w.map(|b| b as f32 / 255.0))
-        };
-        let colour = |name: &str| -> Result<[f32; 4], String> {
-            let m = f(&format!("{name}Multiplier"))?;
-            Ok(rgba(name)?.map(|c| c * m))
-        };
+        let rgba = |name: &str| -> Result<[f32; 4], String> { Ok(unpack(word(name)?)) };
+        let colour = |name: &str| -> Result<[f32; 4], String> { Ok(colour(word(name)?, f(&format!("{name}Multiplier"))?)) };
         let xyzw = |name: &str| -> Result<[f32; 4], String> {
             Ok([f(&format!("{name}_X"))?, f(&format!("{name}_Y"))?, f(&format!("{name}_Z"))?, f(&format!("{name}_W"))?])
         };
@@ -156,30 +150,49 @@ impl AtmosphereBase {
     }
 
     /// Write this setting into `a`: time of day (`LightTime`, only while `a.time_speed` is 0, as
-    /// retail writes it), light intensity, ambient colour and cube (rgb), rim colour, the two gradient
-    /// colours, the scatter constants, `AtmosphereLimit`/`AtmosphereForce` and the bloom fields. The
-    /// record does not set `time_speed` or `time_restore`; they keep the values `a` has.
+    /// retail writes it), the light multiplier and intensity, ambient colour and cube (rgba), rim
+    /// colour, the two gradient colours, the scatter constants with the turbidity, both height layers
+    /// (`AtmosphereLimit`/`Force`, `HazeLimit`/`Force`) and the bloom fields. The record does not set
+    /// `time_speed`, `time_restore` or `light_angle`; they keep the values `a` has.
     pub fn apply_to(&self, a: &mut Atmosphere) {
         if a.time_speed == 0.0 {
             a.time = self.light_time;
         }
+        a.light_multiplier = self.light_multiplier;
         a.light_intensity = self.light_intensity;
-        a.ambient_color = [self.ambient_color[0], self.ambient_color[1], self.ambient_color[2]];
-        for (dst, src) in a.ambient_cube.iter_mut().zip(&self.ambient_cube) {
-            *dst = [src[0], src[1], src[2]];
-        }
+        a.ambient_color = self.ambient_color;
+        a.ambient_cube = self.ambient_cube;
         a.rim_color = self.rim_color;
         a.gradient0_color2 = self.gradient0_color2;
         a.gradient1_color1 = self.gradient1_color1;
         a.scatter.henyey_greenstein = self.scatter_hg_g;
+        a.scatter.turbinity = self.scatter_turbinity;
         a.scatter.inscattering = self.scatter_inscattering;
         a.scatter.extinction = self.scatter_extinction;
         a.scatter.beta_ray = self.scatter_beta_ray;
         a.scatter.beta_mie = self.scatter_beta_mie;
         a.atmosphere_limit = self.atmosphere_limit;
         a.atmosphere_force = self.atmosphere_force;
+        a.haze_limit = self.haze_limit;
+        a.haze_force = self.haze_force;
         a.bloom = self.bloom;
     }
+}
+
+/// f32 1/255, the record reader's byte scale (`[0xBAC8BC]` = `0x3B808081`).
+const ONE_255TH: f32 = f32::from_bits(0x3B80_8081);
+
+/// A packed colour word as the record reader unpacks it (`FUN_004EAEA0`): each byte, red first, times
+/// f32 1/255.
+pub fn unpack(word: u32) -> [f32; 4] {
+    word.to_le_bytes().map(|b| f32::from(b) * ONE_255TH)
+}
+
+/// A packed colour times its multiplier, as `FUN_004ED6F0` scales the unpacked lanes: `(byte · 1/255) ·
+/// multiplier`, all four. The order is the exe's: `(byte / 255) · multiplier` and `byte · (multiplier /
+/// 255)` differ from it by an ulp on retail records (`mercs2_engine` test `n13_atmosphere_blocks`).
+pub fn colour(word: u32, multiplier: f32) -> [f32; 4] {
+    unpack(word).map(|c| c * multiplier)
 }
 
 /// Every `AtmosphereBase` record of a decompressed placement block or a layer container
@@ -294,10 +307,12 @@ mod tests {
         assert_eq!((r.entity_key, r.name, r.interpolate_time), (0x000C_C5DC, 0xBB74_C311, 1.0));
         assert_eq!(r.light_multiplier, [2.0, 3.0, 4.0, 5.0]);
         assert_eq!((r.light_intensity, r.light_time), (6.0, 7.0));
-        // 0xFFC4A29D: byte 0 is red (157), then 162, 196, 255; times AmbientColorMultiplier (12).
-        let c = [157.0 / 255.0 * 12.0, 162.0 / 255.0 * 12.0, 196.0 / 255.0 * 12.0, 12.0];
+        // 0xFFC4A29D: byte 0 is red (157), then 162, 196, 255; each times f32 1/255, then times
+        // AmbientColorMultiplier (12).
+        let k = f32::from_bits(0x3B80_8081);
+        let c = [157.0 * k * 12.0, 162.0 * k * 12.0, 196.0 * k * 12.0, 255.0 * k * 12.0];
         assert_eq!(r.ambient_color, c);
-        assert_eq!(r.gradient0_color2, [157.0 / 255.0, 162.0 / 255.0, 196.0 / 255.0, 1.0]);
+        assert_eq!(r.gradient0_color2, [157.0 * k, 162.0 * k, 196.0 * k, 255.0 * k]);
         assert_eq!(r.bloom.amount, 30.0);
         assert_eq!(r.wind_direction, [39.0, 40.0]);
         assert_eq!(r.wind_force, 41.0);
@@ -320,8 +335,11 @@ mod tests {
         let mut a = Atmosphere::default();
         r.apply_to(&mut a);
         assert_eq!((a.time, a.light_intensity), (7.0, 6.0));
-        assert_eq!(a.ambient_color, [r.ambient_color[0], r.ambient_color[1], r.ambient_color[2]]);
+        assert_eq!((a.ambient_color, a.ambient_cube), (r.ambient_color, r.ambient_cube));
         assert_eq!(a.scatter.henyey_greenstein, r.scatter_hg_g);
+        assert_eq!((a.light_multiplier, a.scatter.turbinity), (r.light_multiplier, r.scatter_turbinity));
+        assert_eq!((a.haze_limit, a.haze_force), (r.haze_limit, r.haze_force));
+        assert_eq!(a.light_angle, Atmosphere::default().light_angle);
         assert_eq!(a.bloom, r.bloom);
         assert_eq!(a.time_restore, Atmosphere::default().time_restore);
         // A running clock keeps its time.
