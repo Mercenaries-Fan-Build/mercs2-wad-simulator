@@ -234,7 +234,10 @@ pub fn load_pmc_interior(
                     })
                 });
             let Some(hash) = hash else { continue };
-            let Some((m, bmin, bmax)) = load_model_by_hash(w, hash) else { continue };
+            if !wad::has_model(w, hash) {
+                continue;
+            }
+            let (m, bmin, bmax) = load_model_by_hash(w, hash).map_err(|e| format!("interior block {blk}: {e}"))?;
             tv += m.verts.len();
             tt += m.indices.len() / 3;
             for c in 0..3 {
@@ -295,7 +298,8 @@ pub fn load_pmc_interior(
     }
     for name in &interior_parts {
         let hash = pandemic_hash_m2(name);
-        if let Some((m, bmin, bmax)) = load_model_by_hash_state(w, hash, 0x01) {
+        if wad::has_model(w, hash) {
+            let (m, bmin, bmax) = load_model_by_hash_state(w, hash, 0x01).map_err(|e| format!("interior actor part '{name}': {e}"))?;
             for c in 0..3 {
                 wmin[c] = wmin[c].min(ACTOR_ORIGIN[c] + bmin[c]);
                 wmax[c] = wmax[c].max(ACTOR_ORIGIN[c] + bmax[c]);
