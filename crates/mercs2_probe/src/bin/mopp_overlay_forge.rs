@@ -115,10 +115,10 @@ fn author_whole_phy2(
         .shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Mesh(m) if !m.indices.is_empty() => Some((
-                m.indices.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect::<Vec<_>>(),
-                m.vertices.clone(),
-            )),
+            Shape::Mesh(m) if !m.is_empty() => {
+                let (verts, tris) = m.soup();
+                Some((tris, verts))
+            }
             _ => None,
         })
         .collect();
@@ -189,7 +189,7 @@ fn author_whole_phy2(
         .shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Mesh(m) if !m.indices.is_empty() => Some(m),
+            Shape::Mesh(m) if !m.is_empty() => Some(m),
             _ => None,
         })
         .collect();
@@ -199,20 +199,24 @@ fn author_whole_phy2(
     // For a multi-shape (shared-pool) body the packfile index arrays are GLOBAL indices, so validate GEOMETRY
     // (triangle vertex POSITIONS, order-preserving) rather than raw index equality. Single-shape stays local,
     // so raw index equality still holds there.
+    let re_soups: Vec<(Vec<[f32; 3]>, Vec<[u32; 3]>)> = re_meshes.iter().map(|m| m.soup()).collect();
     if n_shapes == 1 {
         let want: Vec<[u16; 3]> =
             meshes[0].0.iter().map(|t| [t[0] as u16, t[1] as u16, t[2] as u16]).collect();
-        if re_meshes[0].indices != want {
+        let got: Vec<[u16; 3]> =
+            re_meshes[0].subparts.iter().flat_map(|s| s.triangles.iter().map(|t| t.indices)).collect();
+        if got != want {
             return Err("authored gate: single-shape mesh indices did not round-trip".into());
         }
     } else {
         for (i, (tris, verts)) in meshes.iter().enumerate() {
-            if re_meshes[i].indices.len() != tris.len() {
+            let (re_verts, re_tris) = &re_soups[i];
+            if re_tris.len() != tris.len() {
                 return Err(format!("authored gate: mesh[{i}] triangle count changed"));
             }
             for (t, gt) in tris.iter().enumerate() {
                 for k in 0..3 {
-                    let got = re_meshes[i].vertices[re_meshes[i].indices[t][k] as usize];
+                    let got = re_verts[re_tris[t][k] as usize];
                     let want = verts[gt[k] as usize];
                     let d = ((got[0] - want[0]).powi(2) + (got[1] - want[1]).powi(2) + (got[2] - want[2]).powi(2)).sqrt();
                     if d > 0.1 {
@@ -224,12 +228,12 @@ fn author_whole_phy2(
     }
     // For single-shape, verticies must round-trip within quant error (the reader locks the one pool).
     if n_shapes == 1 {
-        let re = re_meshes[0];
+        let (re_verts, _) = &re_soups[0];
         let (tris, verts) = &meshes[0];
         let maxidx = *tris.iter().flat_map(|t| t.iter()).max().unwrap() as usize;
         let mut worst = 0.0f32;
         for i in 0..=maxidx {
-            let (a, b) = (re.vertices[i], verts[i]);
+            let (a, b) = (re_verts[i], verts[i]);
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
             worst = worst.max(d);
         }
