@@ -7,7 +7,8 @@
 //!
 //! - `ToggleHud @8255e488` (GUI) and `NetEventCallback @825d3ce8` (Net) both marshal through the
 //!   same four-call **quartet**: allocate an event frame (`FUN_8241d458`) → reserve N 8-byte arg
-//!   slots (`FUN_82878c50`, frame cap **2048** slots) → build-and-dispatch under a 32-bit event
+//!   slots (`FUN_82878c50`, which is Lua's `lua_checkstack` on 8-byte stack slots: it refuses a stack past
+//!   `0x801` slots, the C-stack limit, so the 2048 is not a property of this bus) → build-and-dispatch under a 32-bit event
 //!   hash + name label (`FUN_82420690`) → finalize (`FUN_8256eb28`). The AI's `DirectAction` queue is a
 //!   different exe structure (the 1024-slot message ring `FUN_00423D10`, `mercs2_ai::bus`). Evidence: [`docs/mercs2-pdb-analysis/gui-hud.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/gui-hud.md) §"ToggleHud is a textbook bus
 //!   call", [`docs/mercs2-pdb-analysis/networking.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/networking.md) §NetEventCallback,
@@ -23,7 +24,7 @@
 //!
 //! ## What is verified vs. a design choice
 //! - **Verified** (from the decompiled bodies): 32-bit name-hash identity; 4 typed arg kinds;
-//!   argc ≤ 7; the per-frame slot cap of 2048; the bus being shared by GUI / Net.
+//!   argc ≤ 7; the bus being shared by GUI / Net.
 //! - **Design choice** (not byte-verified — the exe's router `FUN_82420690` collapses to
 //!   unrecovered stubs, so the on-the-wire format is unknown): the in-memory [`Event`] layout, the
 //!   subscription/handler model, the immediate-vs-queued split, and treating the exe's single
@@ -43,9 +44,9 @@ use std::collections::VecDeque;
 /// (`NetEventCallback`/`ToggleHud`); we enforce the same cap. **Verified.**
 pub const MAX_EVENT_ARGS: usize = 7;
 
-/// Default bound on the deferred [`EventBus`] queue. The exe reserves event args from a per-frame
-/// slot pool capped at 2048 (`FUN_82878c50`); we bound the deferred event queue at the same figure
-/// so a runaway producer can't grow it without limit. Overflow is dropped (see [`EventBus::queue`]).
+/// Default bound on the deferred [`EventBus`] queue, so a runaway producer can't grow it without limit.
+/// A design choice: the 2048 is the Lua C-stack limit of `lua_checkstack` (`FUN_82878c50`, refuses past
+/// `0x801` slots), not a cap the exe puts on events. Overflow is dropped (see [`EventBus::queue`]).
 pub const DEFAULT_QUEUE_CAP: usize = 2048;
 
 /// A single typed event argument — the modern form of the exe's 4-type TLV arg stream.
