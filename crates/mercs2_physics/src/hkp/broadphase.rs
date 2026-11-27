@@ -408,6 +408,21 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         self.offset_high[3] = 0.0;
     }
 
+    /// Slot `+0x3C` getExtents `0x92F690(min, max)`, in x87: min = −offsetLow (`+0x40`, `fchs` on four
+    /// lanes); max_k = f32(f32(f32(1/scale_k)·65532) + min_k) for x, y, z (scale `+0x60`, f64 `[0xB5A920]`),
+    /// and max.w = f32(65532 + min.w) (the `fadd` at `0x92F725` takes the constant still on the stack; the
+    /// f32 `[0xB5A930]` stored there before is overwritten).
+    pub fn extents(&self) -> (Vec4, Vec4) {
+        let min = self.offset_low.map(|o| -o);
+        let mut max = [0.0f32; 4];
+        for k in 0..3 {
+            let inv = st(1.0 / ld(self.scale[k]));
+            max[k] = st(ld(st(ld(inv) * AABB16_SCALE_NUMERATOR)) + ld(min[k]));
+        }
+        max[3] = st(AABB16_SCALE_NUMERATOR + ld(min[3]));
+        (min, max)
+    }
+
     /// The nodes (`+0xA0`), node 0 the sentinel.
     pub fn nodes(&self) -> &[Node<H>] {
         &self.nodes
