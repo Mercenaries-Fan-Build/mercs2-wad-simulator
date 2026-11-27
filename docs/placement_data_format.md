@@ -298,6 +298,15 @@ unexplained. The 901 placed records resolve with no remainder: 891 children are 
 layer, 10 are templates (`mercs2_probe layer --all`). A placed child's `Transform` is not its position
 (§2.5). The `Position` padding word is a version counter (`max(a, b) + 1`, `0x673282`, `0x665AF0`).
 
+**`AtmosphereBase`** (`mercs2_formats::atmosphere_base`): `[u32 key]` then 740 bytes, 185 fields, every
+one 4 bytes, read by name through the `schm`. Block 29 carries one group of 56 records (layer
+`vz_atmosphere_regions`); a key carries several, each named by the hash of its `Name` (`+0x000`:
+`default`, `night`, `warzone`, …), with `InterpolateTime` at `+0x004`, `LightIntensity` `+0x018`,
+`LightTime` `+0x01C`, `AmbientColor` and its multiplier `+0x034`/`+0x038`. A colour field is a u32 whose
+byte 0 is red. The 40 keys are the `rgn_atmo_*` entities, every one with a `default` record and a
+`LineRegion`, the polygon the setting applies in (`mercs2_engine::atmosphere_regions`). Test:
+`crates/mercs2_formats/tests/atmosphere_base_retail.rs`.
+
 **Positions held outside `Transform`:**
 
 | Class | Stored | Frame | Grade |
