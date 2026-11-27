@@ -20,9 +20,9 @@
 //!   (`[0x24596FC]` = `0x24F2C50` at run time): a hard error.
 //! - The node matrices go through `d3dx9_36.dll`'s `D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion`
 //!   and `D3DXMatrixMultiply` (import thunks `0x96BC7C`, `0x96BC82`, `0x96BC94`). Their code is outside the
-//!   image: [`d3dx_quaternion_normalize`], [`d3dx_matrix_rotation_quaternion`] and [`d3dx_matrix_multiply`]
-//!   are the reference formulas in `f32`, exact for identity rotations and pure translations; the rounding
-//!   the DLL gives a general rotation is not read.
+//!   image: [`d3dx_quaternion_normalize`] and [`d3dx_matrix_rotation_quaternion`] are the DLL paths of
+//!   [`mercs2_core::d3dx`]; [`d3dx_matrix_multiply`] is the reference formula in `f32`, exact for identity
+//!   rotations and pure translations, the rounding the DLL gives a general rotation not read.
 //! - A mass record's initial velocity is turned by `D3DXVec3TransformNormal` (`0x96BC76`, `0x41AB93`): a
 //!   nonzero one is a hard error.
 //! - Which layer record and quality each owner class passes, the node-enable bitset, the owner's merge
@@ -161,40 +161,14 @@ pub fn d3dx_vec3_transform_coord(v: [f32; 3], m: &Matrix, rcpps_one: u32) -> Res
     Ok([inv * s[0], inv * s[1], inv * s[2]])
 }
 
-/// `D3DXQuaternionNormalize` (import `0x96BC7C`): q / |q|, |q| = sqrt(x² + y² + z² + w²), zero for a zero
-/// quaternion. The DLL's code is outside the image; this is the reference formula in `f32`.
-pub fn d3dx_quaternion_normalize(q: [f32; 4]) -> [f32; 4] {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n == 0.0 {
-        return [0.0; 4];
-    }
-    q.map(|v| v / n)
-}
+/// `D3DXQuaternionNormalize` (import `0x96BC7C`), in [`mercs2_core::d3dx`].
+pub use mercs2_core::d3dx::quaternion_normalize as d3dx_quaternion_normalize;
 
-/// `D3DXMatrixRotationQuaternion` (import `0x96BC82`): the rotation of a unit quaternion for row vectors,
-/// rows (1 − 2(y² + z²), 2(xy + zw), 2(xz − yw)), (2(xy − zw), 1 − 2(x² + z²), 2(yz + xw)),
-/// (2(xz + yw), 2(yz − xw), 1 − 2(x² + y²)), row 3 (0, 0, 0, 1). The DLL's code is outside the image; this is
-/// the reference formula in `f32`.
+/// `D3DXMatrixRotationQuaternion` (import `0x96BC82`) as a full matrix: rows 0–2 the rotation of
+/// [`mercs2_core::d3dx::matrix_rotation_quaternion`] with column 3 zero, row 3 (0, 0, 0, 1).
 pub fn d3dx_matrix_rotation_quaternion(q: [f32; 4]) -> Matrix {
-    let [x, y, z, w] = q;
-    [
-        1.0 - 2.0 * (y * y + z * z),
-        2.0 * (x * y + z * w),
-        2.0 * (x * z - y * w),
-        0.0,
-        2.0 * (x * y - z * w),
-        1.0 - 2.0 * (x * x + z * z),
-        2.0 * (y * z + x * w),
-        0.0,
-        2.0 * (x * z + y * w),
-        2.0 * (y * z - x * w),
-        1.0 - 2.0 * (x * x + y * y),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-    ]
+    let r = mercs2_core::d3dx::matrix_rotation_quaternion(q);
+    [r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, 0.0, 0.0, 0.0, 1.0]
 }
 
 /// A node's local matrix as `FUN_0041BE30` builds it (and `FUN_004177E0`, `FUN_00417DD0`, `FUN_00418320`
