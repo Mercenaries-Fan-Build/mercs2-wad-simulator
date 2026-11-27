@@ -166,7 +166,7 @@ impl GameRuntime {
     }
 
     /// Advance the per-frame game update one fixed step over `world`: the fleet gameplay systems
-    /// (physics / vehicle / combat / audio), the AI per-entity perception update (§2.4), the water swim
+    /// (physics / vehicle / combat; audio follows in [`GameplaySystems::tick_audio`]), the AI per-entity perception update (§2.4), the water swim
     /// FSM, and the decal pool aging. Every one idles until entities/content carry their components —
     /// the same data-driven way the engine's systems idle. (Population needs the camera anchor, so it's
     /// [`tick_population`](Self::tick_population).)
