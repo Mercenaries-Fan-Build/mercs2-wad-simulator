@@ -38,8 +38,10 @@ pub struct GameRuntime {
     pub havok_game: crate::havok::HavokGame,
     /// The population mechanism (PgSysPopulation spawners + density + death). Ticked via
     /// [`tick_population`](Self::tick_population) (it needs the camera anchor for the death gate), which
-    /// realizes each unit its spawners choose by the unit template's archetype.
-    pub population: crate::population::PopulationWorld,
+    /// realizes each unit its spawners choose by the unit template's archetype. The one instance the
+    /// `Ai.TweakAttachedSpawners*` Lua also drives: shared with the script host
+    /// ([`crate::script_host::GameScriptHost::population_world`]).
+    pub population: Rc<RefCell<crate::population::PopulationWorld>>,
     /// Monotonic runtime GUID source for population-spawned actors (distinct high space so they don't
     /// collide with script-spawned handles).
     next_pop_handle: u32,
@@ -107,8 +109,13 @@ fn perp(n: Vec3) -> Vec3 {
 impl GameRuntime {
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
     /// and ticked) and `ai` (shared with the Lua `Ai.*` forwarding so one AI state is both ordered and
-    /// ticked).
-    pub fn new(audio: Rc<RefCell<AudioEngine>>, ai: Rc<RefCell<crate::ai::AiWorld>>) -> Self {
+    /// ticked) and `population` (shared with the Lua `Ai.TweakAttachedSpawners*` forwarding so one
+    /// population is both tweaked and ticked).
+    pub fn new(
+        audio: Rc<RefCell<AudioEngine>>,
+        ai: Rc<RefCell<crate::ai::AiWorld>>,
+        population: Rc<RefCell<crate::population::PopulationWorld>>,
+    ) -> Self {
         GameRuntime {
             gameplay: GameplaySystems::new(audio),
             ai,
@@ -116,7 +123,7 @@ impl GameRuntime {
             decal: crate::decal::DecalWorld::new(),
             havok: mercs2_physics::hkp::HavokWorld::default(),
             havok_game: crate::havok::HavokGame::default(),
-            population: crate::population::PopulationWorld::new(),
+            population,
             next_pop_handle: 0x2000_0000,
             pop_spawned_total: 0,
             render_impacts: Vec::new(),
@@ -129,7 +136,7 @@ impl GameRuntime {
     /// Call before [`load_population_spawners`](Self::load_population_spawners): spawners are checked
     /// against the lists when they register.
     pub fn set_population_data(&mut self, data: crate::game_world::PopulationData) {
-        self.population.units = data.catalog;
+        self.population.borrow_mut().units = data.catalog;
         self.unit_templates = data.units;
     }
 
@@ -229,7 +236,7 @@ impl GameRuntime {
     /// many spawners were registered (0 if the block has none); an error when a spawner names no
     /// `PopulationList` or no `SpawnerWeightTypeEnum` value.
     pub fn load_population_spawners(&mut self, block: &[u8]) -> Result<usize, String> {
-        crate::worldutil::register_population_spawners(block, &mut self.population)
+        crate::worldutil::register_population_spawners(block, &mut self.population.borrow_mut())
     }
 
     /// Advance the population system one fixed step and realize its output. `focus` is the camera/player
@@ -250,10 +257,14 @@ impl GameRuntime {
         use crate::spawn::Archetype;
         let mut time = mercs2_core::Time::new(60.0);
         time.dt = dt;
-        self.population.tick(world, &time, &[focus], next, owner_health);
+        let (requests, retired) = {
+            let mut population = self.population.borrow_mut();
+            population.tick(world, &time, &[focus], next, owner_health);
+            (population.take_requests(), population.take_retired())
+        };
         let mut spawned_this_tick = 0u32;
         let (mut pmin, mut pmax) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for req in self.population.take_requests() {
+        for req in requests {
             let handle = self.next_pop_handle;
             self.next_pop_handle = self.next_pop_handle.wrapping_add(1);
             spawned_this_tick += 1;
@@ -290,7 +301,7 @@ impl GameRuntime {
                 }
             }
         }
-        for e in self.population.take_retired() {
+        for e in retired {
             let _ = world.despawn(e);
         }
         if spawned_this_tick > 0 {
@@ -344,7 +355,7 @@ mod tests {
     #[test]
     fn player_shot_pushes_a_render_impact() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
         let hit = Vec3::new(2.0, 1.0, 5.0);
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
         let drained = rt.take_render_impacts();
@@ -363,7 +374,7 @@ mod tests {
         use crate::ai::{AiFaction, Perception, PerceptionRecord, Stimulus, Target};
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
         rt.ai.borrow_mut().set_relation(1, 2, -100); // faction 1 hostile to 2
 
         let mut world = World::new();
@@ -388,7 +399,7 @@ mod tests {
     #[test]
     fn tick_ages_the_decal_pool() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
         rt.decal.spawn(crate::decal::DecalType::BulletHole, Vec3::new(1.0, 0.0, 0.0), Vec3::Y, Vec3::X);
         assert_eq!(rt.decal.pool.live_count(), 1);
 
@@ -412,7 +423,7 @@ mod tests {
         use crate::spawn::Archetype;
         use mercs2_formats::unit_list::UnitListEntry;
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
         let list = entries.iter().map(|&(unit, weight)| UnitListEntry { unit, weight }).collect();
         rt.set_population_data(PopulationData {
             catalog: crate::population::UnitCatalog::new(
@@ -456,7 +467,7 @@ mod tests {
         use mercs2_core::{Health, Human, ModelRef};
 
         let mut rt = population_runtime(&[(PERSON, 1)]);
-        rt.population.spawners.register(list_spawner(Vec3::new(10.0, 0.0, 0.0))).unwrap();
+        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(10.0, 0.0, 0.0))).unwrap();
         let mut world = World::new();
         tick(&mut rt, &mut world);
 
@@ -478,7 +489,7 @@ mod tests {
     fn tick_population_realizes_a_vehicle_unit() {
         use mercs2_core::ModelRef;
         let mut rt = population_runtime(&[(CAR, 1)]);
-        rt.population.spawners.register(list_spawner(Vec3::new(3.0, 0.0, 0.0))).unwrap();
+        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(3.0, 0.0, 0.0))).unwrap();
         let mut world = World::new();
         tick(&mut rt, &mut world);
         let mut q = world.query::<(&Vehicle, &ModelRef)>();
@@ -502,7 +513,7 @@ mod tests {
         let idle = 0x1234_5678;
         rt.register_npc_model(PERSON, vec![IDENT; 3], idle);
         assert_eq!(rt.npc_model_count(), 1);
-        rt.population.spawners.register(list_spawner(Vec3::new(5.0, 0.0, 0.0))).unwrap();
+        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(5.0, 0.0, 0.0))).unwrap();
 
         let mut world = World::new();
         tick(&mut rt, &mut world);
@@ -525,7 +536,7 @@ mod tests {
         use mercs2_core::{ModelRef, SkinPalette};
 
         let mut rt = population_runtime(&[(PERSON, 1)]); // no register_npc_model
-        rt.population.spawners.register(list_spawner(Vec3::new(1.0, 0.0, 0.0))).unwrap();
+        rt.population.borrow_mut().spawners.register(list_spawner(Vec3::new(1.0, 0.0, 0.0))).unwrap();
         let mut world = World::new();
         tick(&mut rt, &mut world);
 
