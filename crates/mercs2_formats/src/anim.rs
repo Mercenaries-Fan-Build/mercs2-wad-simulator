@@ -507,12 +507,13 @@ fn wv_entropy_n(block_size: usize, bw: u32, preserved: usize) -> usize {
 }
 
 /// FUN_009fdd50 (decomp line ~919935): quantized-int → float dequant of one
-/// DOF's block. `value = ((float)code + bias) * (2^-bw * mult) + off`, where
-/// `2^-bw` is the `DAT_00b6b808` power-of-two scale table and `bias =
-/// _DAT_00bea940 = 0.0` (both read live from the exe). `mult` is the clip's
-/// per-DOF scale array (obj+0x38), `off` the offset array (obj+0x34). Returns
-/// `block_size` wavelet coefficients (still in wavelet space; caller applies
-/// the inverse transform).
+/// DOF's block. `value = ((float)code + 0.5) * (2^-bw * mult) + off`, where
+/// `2^-bw` is the `DAT_00b6b808` power-of-two scale table and the 0.5 is the
+/// DOUBLE at `0xBEA940` (`0x3FE0000000000000`), loaded by `fld qword [0xBEA940]`
+/// at `0x9FDF14`, `0x9FDF97` and `0x9FE0C7` (the bw 8, bw 16 and general paths).
+/// `mult` is the clip's per-DOF scale array (obj+0x38), `off` the offset array
+/// (obj+0x34). Returns `block_size` wavelet coefficients (still in wavelet
+/// space; caller applies the inverse transform).
 fn wv_dequant(
     stream: &[u8],
     bw: u32,
@@ -540,7 +541,8 @@ fn wv_dequant(
         let v = (acc & mask) as u32;
         acc >>= bw;
         nbits = nbits.saturating_sub(bw);
-        out[preserved + k] = v as f32 * scale + off; // + _DAT_00bea940 (0.0)
+        // x87: the product and the sum stay in extended precision, one rounding to f32 at the store.
+        out[preserved + k] = ((f64::from(v) + 0.5) * f64::from(scale) + f64::from(off)) as f32;
     }
     out
 }
@@ -636,10 +638,11 @@ pub fn forward_wavelet_8(samples: &[f32; 8]) -> [f32; 8] {
     out
 }
 
-/// Forward affine quantize of one DOF's `block_size` wavelet coefficients — the exact inverse of
-/// [`wv_dequant`] (`value = code · 2^-bw · mult + off`). Chooses `off = min` and `mult` so the
-/// coefficient range spans the full `2^bw` codes, then `code = round((coeff − off) / scale)`
-/// clamped to `[0, 2^bw − 1]`. `preserved` leading coefficients are kept as raw f32 (retail
+/// Forward affine quantize of one DOF's `block_size` wavelet coefficients — the inverse of
+/// [`wv_dequant`] (`value = (code + 0.5) · 2^-bw · mult + off`). Chooses `mult` so the coefficient
+/// range spans the full `2^bw` codes, `code = round((coeff − min) / scale)` clamped to
+/// `[0, 2^bw − 1]`, and returns `off = min − scale / 2` so the decoded grid is `min + code · scale`.
+/// `preserved` leading coefficients are kept as raw f32 (retail
 /// `preserved = 0`). Returns `(codes, mult, off)`; `mult == 0` for a constant block (all codes 0).
 pub fn forward_quantize(coeffs: &[f32], bw: u32, preserved: usize) -> (Vec<u32>, f32, f32) {
     let n = coeffs.len();
@@ -670,7 +673,9 @@ pub fn forward_quantize(coeffs: &[f32], bw: u32, preserved: usize) -> (Vec<u32>,
         let q = (((c - off) / scale).round() as i64).clamp(0, maxcode);
         codes.push(q as u32);
     }
-    (codes, mult, off)
+    // `mult == 0` decodes every code to `off`; otherwise the decoder adds half a step.
+    let off_coded = if mult == 0.0 { off } else { off - 0.5 * scale };
+    (codes, mult, off_coded)
 }
 
 /// Pack one block's quantized codes into the raw on-disk entropy blob, ALL-PRESENT — the inverse of
@@ -1123,20 +1128,11 @@ fn decode_wavelet(blob: &[u8]) -> Option<WaveletDecoded> {
         let mut p = qd_base + boff;
         for d in 0..num_d {
             let bwd = bw[d];
-            if bwd == 0 || bwd >= 16 {
-                // Only the general (bw<16) path is exercised by retail clips;
-                // guard the shift/mask arithmetic against a degenerate width.
-                for _ in 0..poses_here {
-                    per_dof_frames[d].push(addend[d]);
-                }
-                let bw1 = bwd.max(1);
-                p += wv_entropy_advance(
-                    block_size,
-                    bw1,
-                    preserved,
-                    wv_entropy_n(block_size, bw1, preserved),
-                );
-                continue;
+            // Widths 1 to 16 are the exe's three paths (8, 16, other: gated by
+            // `entropy_unpack_matches_the_exe_byte_for_byte`); 0 and above 16 occur in no shipped clip and
+            // have no decode, so the clip does not decode.
+            if bwd == 0 || bwd > 16 {
+                return None;
             }
             // Fill (run) value = the quantized code that dequantizes to ≈ -addend
             // so an omitted detail coefficient contributes ~0. `bias =
@@ -1562,13 +1558,62 @@ mod tests {
             let (codes, mult, off) = forward_quantize(&coeffs, bw, 0);
             // Mirror wv_dequant, then the inverse transform (the decode side).
             let scale = mult * 2f32.powi(-(bw as i32));
-            let recon: Vec<f32> = codes.iter().map(|&c| c as f32 * scale + off).collect();
+            let recon: Vec<f32> = codes.iter().map(|&c| (c as f32 + 0.5) * scale + off).collect();
             let out = wv_inverse(&recon, 8);
             for i in 0..8 {
                 let d = (out[i] - samples[i]).abs();
                 assert!(d < 2e-3, "case {ci} dof {i}: codec drift {d:.3e}");
             }
         }
+    }
+
+    /// Gate: `wv_entropy_unpack` and `wv_entropy_advance` give, byte for byte, what the exe's `FUN_009FF120`
+    /// gives on the same input (`gate_data/prop_behaviours/wavelet_entropy_G.tsv`: bit widths 3, 5, 8, 10,
+    /// 11, 13 and 16, 0 or 1 preserved coefficients, bitmaps with no, some and mostly fill codes; notes
+    /// `prop_behaviours/gates/wavelet_entropy_gate.py`).
+    #[test]
+    fn entropy_unpack_matches_the_exe_byte_for_byte() {
+        let table = include_str!("../gate_data/prop_behaviours/wavelet_entropy_G.tsv");
+        let unhex = |s: &str| -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() };
+        let mut rows = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 7, "{line}");
+            let (bw, fill, preserved, budget): (u32, u32, usize, usize) = (c[0].parse().unwrap(), c[1].parse().unwrap(), c[2].parse().unwrap(), c[3].parse().unwrap());
+            let (input, want, advance) = (unhex(c[4]), unhex(c[5]), c[6].parse::<usize>().unwrap());
+            let (got, is_fill) = wv_entropy_unpack(&input, 0, bw, fill, preserved, budget);
+            assert_eq!(&want[..got.len()], &got[..], "bw {bw} preserved {preserved}: {line}");
+            assert!(want[got.len()..].iter().all(|&b| b == 0), "bw {bw}: the exe wrote bytes past the unpacked stream: {line}");
+            let present = is_fill[preserved..].iter().filter(|&&f| !f).count();
+            assert_eq!(wv_entropy_advance(8, bw, preserved, present), advance, "bw {bw} preserved {preserved}: advance");
+            rows += 1;
+        }
+        assert_eq!(rows, 63);
+    }
+
+    /// Gate: `wv_dequant` gives, bit for bit, what the exe's `FUN_009fdd50` gives on the same stream
+    /// (`gate_data/prop_behaviours/wavelet_dequant_G.tsv`, 24 rows over bit widths 3, 5, 8, 11, 13 and
+    /// 16 and 0 or 2 preserved coefficients, produced by executing the exe's bytes in the N10 emulator:
+    /// notes `prop_behaviours/gates/wavelet_dequant_gate.py`). The code is offset by the double 0.5
+    /// at `0xBEA940` before the scale.
+    #[test]
+    fn dequant_matches_the_exe_bit_for_bit() {
+        let table = include_str!("../gate_data/prop_behaviours/wavelet_dequant_G.tsv");
+        let mut rows = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 7, "{line}");
+            let (bw, preserved, n): (u32, usize, usize) = (c[0].parse().unwrap(), c[1].parse().unwrap(), c[2].parse().unwrap());
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+            let (mult, off) = (f32::from_bits(hex(c[3])), f32::from_bits(hex(c[4])));
+            let stream: Vec<u8> = (0..c[5].len() / 2).map(|i| u8::from_str_radix(&c[5][2 * i..2 * i + 2], 16).unwrap()).collect();
+            let want: Vec<u32> = c[6].split(' ').map(hex).collect();
+            let got = wv_dequant(&stream, bw, preserved, mult, off, n);
+            let got: Vec<u32> = got.iter().map(|f| f.to_bits()).collect();
+            assert_eq!(got, want, "bw {bw} preserved {preserved}: {line}");
+            rows += 1;
+        }
+        assert_eq!(rows, 24);
     }
 
     /// The all-present bitstream packer must invert the decoder's entropy stage: pack codes → the
@@ -1590,11 +1635,11 @@ mod tests {
             blob.extend_from_slice(&[0u8; 4]);
             let budget = wv_bit_budget(block_size, bw, 0);
             let (stream, _is_fill) = wv_entropy_unpack(&blob, 0, bw, 0, 0, budget);
-            // Decode with mult=1, off=0 so the recovered float IS code · 2^-bw.
+            // Decode with mult=1, off=0 so the recovered float IS (code + 0.5) · 2^-bw.
             let out = wv_dequant(&stream, bw, 0, 1.0, 0.0, block_size);
             let scale = 2f32.powi(-(bw as i32));
             for i in 0..block_size {
-                let want = codes[i] as f32 * scale;
+                let want = (codes[i] as f32 + 0.5) * scale;
                 let d = (out[i] - want).abs();
                 assert!(
                     d < 1e-6,
