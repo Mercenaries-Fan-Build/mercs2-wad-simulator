@@ -18,8 +18,9 @@
 //! All arithmetic is scalar `f32` in the listing's operation order. The two x87 spots are evaluated in
 //! `f64` and rounded where the code stores a float: the CRT `floor` behind `FUN_00407840`, and
 //! `FUN_004800A0`'s `fsqrt` / `fmul` (`FUN_00401740`). The ripple sum's x87 steps (`fsqrt`, the speed·age
-//! product and difference) are taken in `f32`: equal to the executable at x87 precision control 24 (the
-//! render thread's FCW `0x007F`), and 1 of 844 / 2 of 257 nonzero sums differ at PC 53/64 in the captures
+//! product and difference) are taken at the calling thread's precision ([`X87Pc`]): in `f32` at 24 bits
+//! (the Direct3D thread, FCW `0x007F`) and in `f64` at 53 bits (the main thread, FCW `0x027F`); 1 of 844
+//! and 2 of 257 nonzero sums of the captures' lists differ between the two
 //! (ripple spec [`reads2_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/reads2/reads2_spec.md) §1).
 
 use std::sync::OnceLock;
@@ -247,6 +248,22 @@ pub struct Waterline<'a> {
     pub time: f32,
     /// The ripple list at `0xD6AF14`, which only the flag-0 query reads.
     pub ripples: &'a Ripples,
+    /// The x87 precision control of the thread that makes the query ([`Ripples::sum`] reads it).
+    pub pc: X87Pc,
+}
+
+/// The x87 precision control word's precision field of the thread that runs a caller. The thread that
+/// submits to Direct3D (the Pimp worker, which runs the render jobs) has FCW `0x007F`: 24 bits. Every other
+/// thread, the main thread among them, has FCW `0x027F`: 53 bits (thread contexts of the five captures,
+/// [`A_fpctx.txt`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance/gates/A_fpctx.txt)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum X87Pc {
+    /// FCW `0x007F`: the render driver's two flag-0 queries (`0x466F35`, `0x467837`).
+    Bits24,
+    /// FCW `0x027F`: the main thread. HumanPhysics (`FUN_004284A0`) runs there: its step is the Pimp job
+    /// `0x9826FA52` (handler `0x429540`), which `FUN_00429A90` enqueues on the ring `0xFF4650`, and only
+    /// the main thread (cpu 0) drains that ring.
+    Bits53,
 }
 
 /// One element of the ripple list (0x2C bytes, `FUN_0084AC20(0x2C, 1)`): a one-period sine ring
@@ -287,15 +304,28 @@ impl Ripples {
     /// 0x1FFF]` over the elements with `|d| < π`, `d = √(dx² + dz²) − speed·age`, `age = time − t0`. The
     /// index has no `−0x800` (a sine, where the wave records take a cosine), and the weight is not clamped:
     /// an element older than its life and not yet expired adds with a negative weight.
-    pub fn sum(&self, x: f32, z: f32, time: f32) -> f32 {
+    ///
+    /// `d` is x87 arithmetic (`FUN_00401740`'s `fsqrt`, `fmul` by the age, `fsubp`), each step rounded at
+    /// the thread's precision `pc`: in `f32` at 24 bits; at 53 bits in `f64`, with the `|d| < π` test on
+    /// the unrounded `f64` (`fcomi`) and on the stored float (`comiss`).
+    pub fn sum(&self, x: f32, z: f32, time: f32, pc: X87Pc) -> f32 {
         let mut s = 0.0f32;
         for e in &self.list {
             let dz = e.z - z;
             let dx = e.x - x;
             let r2 = dz * dz + dx * dx;
             let age = time - e.t0;
-            let d = r2.sqrt() - e.speed * age;
-            if C_PI > d && d > C_NEG_PI {
+            let (d, below_pi) = match pc {
+                X87Pc::Bits24 => {
+                    let d = r2.sqrt() - e.speed * age;
+                    (d, C_PI > d)
+                }
+                X87Pc::Bits53 => {
+                    let wide = f64::from(r2).sqrt() - f64::from(e.speed) * f64::from(age);
+                    (wide as f32, f64::from(C_PI) > wide)
+                }
+            };
+            if below_pi && d > C_NEG_PI {
                 let w = (C_ONE - age / e.life) * e.amplitude;
                 // Divides by `[0xD69BA4]`, a `.data` 2π.
                 let index = cvttss2si((C_8192 / TWO_PI) * d + C_HALF);
@@ -410,7 +440,7 @@ impl Waterline<'_> {
                 h -= wave;
             }
             if flag == 0 {
-                h = self.ripples.sum(p[0], p[2], self.time) + h;
+                h = self.ripples.sum(p[0], p[2], self.time, self.pc) + h;
             }
         }
         if p[1] > h {
