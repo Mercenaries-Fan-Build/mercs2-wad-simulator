@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use mercs2_water::waterline::{Ripple, Ripples};
 use mercs2_water::{WaveTable, Waterline, Watermap};
 use sha2::{Digest, Sha256};
 
@@ -129,7 +130,8 @@ pub fn query_table(name: &str) -> QueryTable {
 pub fn check_queries(table: &QueryTable, map: &Watermap, label: &str) {
     let waves = WaveTable::build();
     assert_eq!(waves.offset.to_bits(), table.offset, "{label}: [0xD6AF10]");
-    let line = Waterline { watermap: Some(map), waves: &waves, waves_on: true, time: f32::from_bits(table.time) };
+    let ripples = Ripples::default();
+    let line = Waterline { watermap: Some(map), waves: &waves, waves_on: true, time: f32::from_bits(table.time), ripples: &ripples };
 
     assert!(table.points.len() >= 1500, "{label}: {} points", table.points.len());
     let mut bad = Vec::new();
@@ -156,4 +158,49 @@ pub fn check_queries(table: &QueryTable, map: &Watermap, label: &str) {
         assert!(k.iter().all(|c| *c > 0), "{label}: the sample misses a kind of answer: {kinds:?}");
     }
     assert!(bad.is_empty(), "{label}: {} of {} answers differ:\n{}", bad.len(), 2 * table.points.len(), bad[..bad.len().min(12)].join("\n"));
+}
+
+/// One `ripples_<capture>.txt`, written by
+/// [`gate_flag0.py --table`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/water_surface/reads2/gate_flag0.py)
+/// from the executable's bytes run on a capture (x87 PC 24): the list at `0xD6AF14` in order, then what
+/// `FUN_00481CA0` (sum), `FUN_00481B30` (add) and `FUN_00481C40` (expire) answered.
+pub struct RippleTable {
+    pub time: u32,
+    pub list: Ripples,
+    /// x, z, the sum's float bits.
+    pub sums: Vec<[u32; 3]>,
+    /// pos (3), t0, amp_scale, speed, life, then the seven fields the executable wrote (+0x04..+0x1C).
+    pub adds: Vec<[u32; 14]>,
+    /// The time, and the indices (into `list`) of the elements kept, in order.
+    pub expires: Vec<(u32, Vec<usize>)>,
+}
+
+pub fn ripple_table(name: &str) -> RippleTable {
+    let mut t = RippleTable { time: 0, list: Ripples::default(), sums: Vec::new(), adds: Vec::new(), expires: Vec::new() };
+    let mut time = None;
+    for (key, f) in rows(name) {
+        match key.as_str() {
+            "time" => time = Some(hex(&f[0])),
+            "ripple" => {
+                let v: Vec<f32> = f.iter().map(|w| f32::from_bits(hex(w))).collect();
+                t.list.list.push(Ripple { x: v[0], y: v[1], z: v[2], t0: v[3], amplitude: v[4], speed: v[5], life: v[6] });
+            }
+            "sum" => t.sums.push([hex(&f[0]), hex(&f[1]), hex(&f[2])]),
+            "add" => {
+                let mut a = [0u32; 14];
+                for (slot, w) in a.iter_mut().zip(&f) {
+                    *slot = hex(w);
+                }
+                assert_eq!(f.len(), 14, "{name}: an add row has {} fields", f.len());
+                t.adds.push(a);
+            }
+            "expire" => {
+                let kept = if f[1] == "-" { Vec::new() } else { f[1..].iter().map(|s| dec(s)).collect() };
+                t.expires.push((hex(&f[0]), kept));
+            }
+            other => panic!("{name}: unknown keyword {other:?}"),
+        }
+    }
+    t.time = time.unwrap_or_else(|| panic!("{name}: no time line"));
+    t
 }
