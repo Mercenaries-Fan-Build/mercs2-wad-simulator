@@ -1,4 +1,4 @@
-//! `Face` engine binding namespace — luaL_Reg table VA 0x00b9a88c, 6 cfuncs.
+//! `Animation` engine binding namespace — luaL_Reg table VA 0x00b9a88c, 6 cfuncs (registry row 22).
 //!
 //! `REQUIRED` is the full cfunc surface this namespace must eventually back with
 //! real bodies (source: the live Surface-B trace `mods/lua_trace_asi/reference/binding_map.json`;
@@ -6,7 +6,7 @@
 //! this list; a name leaves the "stubs remaining" tally only when [`install`] gives it a real body.
 //!
 //! To back this namespace: add real bindings inside [`install`] via `b.real(..)` (or
-//! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Face")`. Nothing else in
+//! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Animation")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
 use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult};
@@ -15,24 +15,25 @@ use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
-pub const NAMESPACE: &str = "Face";
+pub const NAMESPACE: &str = "Animation";
 /// The Lua global table this namespace installs as.
-pub const GLOBAL: &str = "Face";
+pub const GLOBAL: &str = "Animation";
 /// luaL_Reg table VA in the unpacked SecuROM image (`mercs2_unpacked.exe`, base 0x00400000).
 pub const TABLE_VA: u32 = 0x00b9a88c;
 
 pub const REQUIRED: &[Required] = &[
-    Required { name: "BindFaceAnimSet", corpus_calls: 0 },
-    Required { name: "UnbindFaceAnimSet", corpus_calls: 0 },
+    Required { name: "BindFaceAnimSet", corpus_calls: 3 },
+    Required { name: "UnbindFaceAnimSet", corpus_calls: 2 },
     Required { name: "PlayFaceAnim", corpus_calls: 0 },
-    Required { name: "PlayFacialExpression", corpus_calls: 0 },
+    Required { name: "PlayFacialExpression", corpus_calls: 5 },
     Required { name: "GetTranslationForStanceAndAction", corpus_calls: 0 },
-    Required { name: "SetUseBriefingLOD", corpus_calls: 0 },
+    Required { name: "SetUseBriefingLOD", corpus_calls: 4 },
 ];
 
 /// Facial animation driver. The engine doesn't drive face anim in the reimpl, so every cfunc is a
-/// faithful no-op (`GetTranslationForStanceAndAction` returns nil — no translation). None of these are
-/// called by the game Lua corpus.
+/// faithful no-op (`GetTranslationForStanceAndAction` returns nil — no translation). The scripts
+/// call it as `Animation.*` from the briefings (`mrxbriefing`, `mrxstarter`) and the hijack scenes
+/// (`mrxactionhijack`).
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
@@ -50,7 +51,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Stance/action translation table → nil until the anim DB is wired (faithful getter); briefing-LOD
     // toggle → recorded Face command.
     b.real("GetTranslationForStanceAndAction", lua.create_function(|_, _: MultiValue| Ok(Option::<i64>::None))?)?;
-    super::record_all(&mut b, lua, host, "Face", &["SetUseBriefingLOD"])?;
+    super::record_all(&mut b, lua, host, "Animation", &["SetUseBriefingLOD"])?;
 
     b.install_global(GLOBAL)
 }
