@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use mercs2_engine::asset::AssetSource;
 use mercs2_engine::game_world::HumanAnimData;
-use mercs2_formats::anim_select::{LookupKey, EQUIPMENT_BARE};
+use mercs2_formats::anim_select::{EquipmentWords, HeldItems, LookupKey};
 
 /// One table row, by column name.
 struct Row {
@@ -282,15 +282,18 @@ fn g5_every_upright_slot_resolves_to_the_captured_clip() {
         let at = format!("line {} ({} {} slot {})", r.line, r.s("key"), r.s("name"), r.s("slot"));
         let h = held.get(r.s("key")).unwrap_or_else(|| panic!("{at}: no equipment row"));
         let identity = anim.identity_of_key(r.hex("template")).unwrap_or_else(|e| panic!("{at}: {e}"));
-        let primary = h.hex("primary_item");
-        let key = LookupKey {
-            character: identity.character,
-            gender: identity.gender,
-            primary_equipment_class: if primary == 0 { EQUIPMENT_BARE } else { h.hex("primary_class") },
-            primary_equipment_name: if primary == 0 { 0 } else { h.hex("primary_name") },
-            in_use_equipment_class: if h.hex("in_use_item") == 0 { 0 } else { h.hex("in_use_class") },
-            in_use_equipment_name: if h.hex("in_use_item") == 0 { 0 } else { h.hex("in_use_name") },
+        let (primary, in_use) = (h.hex("primary_item"), h.hex("in_use_item"));
+        let held = (h.s("has_inventory") == "1").then_some(HeldItems { primary, in_use });
+        let equipment = |item: u32| {
+            if item == primary {
+                Some(EquipmentWords { class: h.hex("primary_class"), name: h.hex("primary_name") })
+            } else if item == in_use {
+                Some(EquipmentWords { class: h.hex("in_use_class"), name: h.hex("in_use_name") })
+            } else {
+                None
+            }
         };
+        let key = LookupKey::of_human(Some(identity), held, equipment).unwrap_or_else(|e| panic!("{at}: {e}"));
         let (handle, clip) = (r.hex("handle"), r.hex("clip"));
         let row = match anim.row(handle, &key) {
             Ok(row) => row,
