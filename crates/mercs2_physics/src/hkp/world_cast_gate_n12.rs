@@ -23,10 +23,17 @@
 //!
 //! The port replays each row: it must ask for the same (node, cast) in the same order given the same
 //! returned values, and nothing more. Mutations of the port the rows were checked to reject: the
-//! `+0xDC` term dropped (236 rows fail), the stop made `hf <= t` (162 rows fail). Ties between the
-//! axes' next crossings going to the lower axis instead of the higher fail no row (no row ties).
+//! `+0xDC` term dropped (236 rows fail), the stop made `hf <= t` (162 rows fail). No captured row ties
+//! two axes' next crossings; `sweep_TIE.tsv` / `walk_TIE.tsv` (`gate_tie.py`) are a synthetic sweep
+//! whose rows do, and ties sent to the lower axis instead of the higher fail them.
 
 use super::broadphase::{ctor_ray_bias, Broadphase, Endpoint};
+use super::narrowphase::GroupFilter;
+use super::raycast::{CastRay, RayInput, RayOutput, RayTrace, ShapeRayFilter, NO_KEY};
+use super::raycast_gate_n11::Reader;
+use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape};
+use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
+use mercs2_formats::mopp::MoppInfo;
 
 fn hex(s: &str) -> u32 {
     u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("hex {s:?}: {e}"))
@@ -184,4 +191,255 @@ fn the_ray_walk_visits_what_the_executable_visits_ng() {
 fn the_ray_walk_visits_what_the_executable_visits_mm() {
     let matters = gate(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"), include_str!("gate_data/n12_world_raycast/walk_MM.tsv"), "MM", 1600);
     assert_eq!(matters, 14, "MM: cached rows whose visits the cache changes");
+}
+
+/// G2's tie rows (`gate_tie.py`, seed 1203): a synthetic sweep whose X and Y share offset and scale, with
+/// pairs of boxes entered on X and on Y at the same endpoint value, walked by diagonal rays, so that the
+/// two axes' next crossings are the same float and the higher axis (Y) is crossed first: 400 rows.
+#[test]
+fn the_ray_walk_breaks_axis_ties_as_the_executable() {
+    gate(include_str!("gate_data/n12_world_raycast/sweep_TIE.tsv"), include_str!("gate_data/n12_world_raycast/walk_TIE.tsv"), "TIE", 400);
+}
+
+// ---- G4a: the shape castRay (vtable +0x20) of the convex leaves, the wrappers and the collection filters ----
+//
+// `shape_cast.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_shape_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_shape_cast.py),
+// which executes each shape's castRay from the exe's bytes on shapes it writes into the emulator's memory
+// (synthetic hulls, boxes, capsules, translate and transform wrappers, lists with disabled children and
+// layered child infos, MOPP programs over a synthetic WpMeshShape16, and the plane equations of twelve hulls
+// of the capture `20261021_chris-jacobs-mid-mission`), with the exe's two collection filters: the layer mask
+// (`0x724E80`) and the world's group filter (`0x6AF200`; the capture's layer table and synthetic ones). The
+// `shape_cast_neg_*.bin` tables hold, for one changed exe instruction each, the rows whose answer changes.
+
+/// The output before a row's call (the generator's `NB`, `EXTRA_BEFORE`, `KEYS_BEFORE`).
+const G4_NORMAL_BEFORE: [u32; 4] = [0x7FA0_0010, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0013];
+const G4_EXTRA_BEFORE: u32 = 0x7FA0_0099;
+const G4_KEYS_BEFORE: [u32; 8] = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888];
+
+/// A shape of the table as the port holds it.
+enum G4Shape {
+    Convex(Convex),
+    List(ListShape),
+    Mopp(MoppBvTreeShape),
+}
+
+impl G4Shape {
+    fn cast(&self, input: &RayInput, out: &mut RayOutput, trace: &mut RayTrace) -> Result<bool, String> {
+        match self {
+            G4Shape::Convex(c) => c.cast_ray_traced(input, out, Some(trace)),
+            G4Shape::List(l) => l.cast_ray_traced(input, out, Some(trace)),
+            G4Shape::Mopp(m) => m.cast_ray_traced(input, out, Some(trace)),
+        }
+    }
+}
+
+/// hit, normal, hitFraction, extraInfo, shapeKeys, shapeKeyIndex, convex leaf calls, triangle calls.
+type G4Answer = (bool, [u32; 4], u32, u32, [u32; 8], u8, u32, u32);
+
+fn g4_answer(r: &mut Reader) -> G4Answer {
+    (r.u8() != 0, r.u32s(), r.u32(), r.u32(), r.u32s(), r.u8(), r.u32(), r.u32())
+}
+
+struct G4Row {
+    category: String,
+    shape: usize,
+    from: [u32; 4],
+    to: [u32; 4],
+    filter_info: u32,
+    filter: u8,
+    table: usize,
+    hit_fraction: u32,
+    index: u8,
+    want: G4Answer,
+}
+
+struct G4 {
+    tables: Vec<GroupFilter>,
+    shapes: Vec<G4Shape>,
+    rows: Vec<G4Row>,
+}
+
+fn g4_table() -> G4 {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/shape_cast.bin"));
+    let n = r.header(b"N12S");
+    let tables = (0..r.u32()).map(|_| GroupFilter { layer_table: r.u32s() }).collect();
+    let meshes: Vec<MeshShape> = (0..r.u32())
+        .map(|_| {
+            let radius = r.f32();
+            let subparts = (0..r.u32())
+                .map(|_| {
+                    let origin = [r.f32(), r.f32(), r.f32(), r.f32()];
+                    let scale = [r.f32(), r.f32(), r.f32(), r.f32()];
+                    let triangles = (0..r.u32()).map(|_| MeshTriangle { indices: [r.u16(), r.u16(), r.u16()], extrusion: r.u16() }).collect();
+                    MeshSubpart { origin, scale, triangles, aabb_vertices: Vec::new() }
+                })
+                .collect();
+            let pool = (0..r.u32()).map(|_| [r.u16(), r.u16(), r.u16()]).collect();
+            MeshShape { disable_welding: 0, radius, subparts, pool }
+        })
+        .collect();
+    let programs: Vec<MoppBvTreeShape> = (0..r.u32())
+        .map(|_| {
+            let len = r.u32() as usize;
+            let code = r.bytes(len).to_vec();
+            let mesh = meshes[r.u8() as usize].clone();
+            let o = [r.f32(), r.f32(), r.f32(), r.f32()];
+            MoppBvTreeShape { code, info: MoppInfo { offset: [o[0], o[1], o[2]], ints_per_unit: o[3] }, mesh }
+        })
+        .collect();
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let mut shapes: Vec<G4Shape> = Vec::new();
+    let convex = |shapes: &[G4Shape], i: usize| match &shapes[i] {
+        G4Shape::Convex(c) => c.clone(),
+        _ => panic!("shape {i} is not convex"),
+    };
+    for _ in 0..r.u32() {
+        let s = match r.u8() {
+            1 => {
+                let radius = r.f32();
+                let plane_equations = (0..r.u32()).map(|_| v4(r.u32s())).collect();
+                G4Shape::Convex(Convex::Vertices(ConvexVerticesShape { radius, aabb_half_extents: [0.0; 4], aabb_center: [0.0; 4], rotated_vertices: Vec::new(), num_vertices: 0, plane_equations }))
+            }
+            2 => G4Shape::Convex(Convex::Box(BoxShape { radius: r.f32(), half_extents: v4(r.u32s()) })),
+            3 => G4Shape::Convex(Convex::Capsule(CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) })),
+            4 => {
+                let child = convex(&shapes, r.u32() as usize);
+                G4Shape::Convex(Convex::Translate(Box::new(ConvexTranslateShape::new(child, v4(r.u32s())))))
+            }
+            5 => {
+                let child = convex(&shapes, r.u32() as usize);
+                let m: [u32; 16] = r.u32s();
+                G4Shape::Convex(Convex::Transform(Box::new(ConvexTransformShape::new(child, m.map(f32::from_bits)))))
+            }
+            6 => {
+                let children = (0..r.u32())
+                    .map(|_| {
+                        let (i, info) = (r.u32() as usize, r.u32());
+                        let shape = match &shapes[i] {
+                            G4Shape::Convex(c) => ChildShape::Convex(c.clone()),
+                            G4Shape::Mopp(m) => ChildShape::Mopp(m.clone()),
+                            G4Shape::List(_) => panic!("a list child {i} is a list"),
+                        };
+                        ListChild { shape, collision_filter_info: info }
+                    })
+                    .collect();
+                G4Shape::List(ListShape { children, enabled_children: r.u32s() })
+            }
+            7 => G4Shape::Mopp(programs[r.u32() as usize].clone()),
+            k => panic!("shape kind {k}"),
+        };
+        shapes.push(s);
+    }
+    let cats: Vec<String> = (0..r.u32()).map(|_| r.name()).collect();
+    let rows = (0..n)
+        .map(|_| {
+            let category = cats[r.u8() as usize].clone();
+            let shape = r.u32() as usize;
+            let (from, to) = (r.u32s(), r.u32s());
+            let (filter_info, filter, table) = (r.u32(), r.u8(), r.u8() as usize);
+            let (hit_fraction, index) = (r.u32(), r.u8());
+            G4Row { category, shape, from, to, filter_info, filter, table, hit_fraction, index, want: g4_answer(&mut r) }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in shape_cast.bin", r.0.len());
+    G4 { tables, shapes, rows }
+}
+
+/// The port's castRay on one row: the answer, or the port's error.
+fn g4_cast(t: &G4, row: &G4Row) -> Result<G4Answer, String> {
+    let filter = match row.filter {
+        0 => None,
+        1 => Some(ShapeRayFilter::LayerMask),
+        2 => Some(ShapeRayFilter::Group(&t.tables[row.table])),
+        f => panic!("filter kind {f}"),
+    };
+    let input = RayInput { from: row.from.map(f32::from_bits), to: row.to.map(f32::from_bits), filter_info: row.filter_info, filter };
+    let mut keys = G4_KEYS_BEFORE;
+    if row.index == 0 {
+        keys[0] = NO_KEY;
+    }
+    let mut out = RayOutput {
+        normal: G4_NORMAL_BEFORE.map(f32::from_bits),
+        hit_fraction: f32::from_bits(row.hit_fraction),
+        extra_info: G4_EXTRA_BEFORE,
+        shape_keys: keys,
+        shape_key_index: i32::from(row.index),
+    };
+    let mut trace = RayTrace::default();
+    let hit = t.shapes[row.shape].cast(&input, &mut out, &mut trace)?;
+    Ok((hit, out.normal.map(f32::to_bits), out.hit_fraction.to_bits(), out.extra_info, out.shape_keys, out.shape_key_index as u8, trace.convex as u32, trace.triangles as u32))
+}
+
+/// The category of the one row whose hull has no planes: the exe misses (`js` at `0x8BB859`), the port
+/// refuses the cast (main's rule: a hull built from data always has planes).
+const G4_NO_PLANES: &str = "hull_noplane_free";
+
+/// G4a: every row's answer (hit, normal, fraction, extraInfo, keys, index) and leaf call counts equal the
+/// exe's; the row on a hull without planes is the port's error.
+#[test]
+fn the_shape_cast_rays_equal_the_executable() {
+    let t = g4_table();
+    let mut bad = Vec::new();
+    let (mut hits, mut cats, mut bad_cats) = (0usize, std::collections::BTreeMap::<&str, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
+    for (i, row) in t.rows.iter().enumerate() {
+        *cats.entry(row.category.as_str()).or_default() += 1;
+        let differs = match g4_cast(&t, row) {
+            Ok(got) if row.category != G4_NO_PLANES => {
+                hits += usize::from(got.0);
+                (got != row.want).then(|| format!("row {i} ({}): port {got:08X?} exe {:08X?}", row.category, row.want))
+            }
+            Ok(got) => Some(format!("row {i} ({}): a hull without planes answered {got:?}", row.category)),
+            Err(e) if row.category == G4_NO_PLANES => {
+                assert!(!row.want.0, "the exe misses a hull without planes");
+                assert!(e.contains("0x8BB7F0") && e.contains("no plane equations"), "{e}");
+                None
+            }
+            Err(e) => Some(format!("row {i} ({}): {e}", row.category)),
+        };
+        if let Some(why) = differs {
+            *bad_cats.entry(row.category.as_str()).or_default() += 1;
+            bad.push(why);
+        }
+    }
+    println!("[n12-shape] {} rows, {hits} hits, {} differ; categories {cats:?}", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe, by category {bad_cats:?}:\n{}", bad.len(), t.rows.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+    assert_eq!(cats.get(G4_NO_PLANES), Some(&1));
+}
+
+/// Each negative table: the rows whose answer changes when one exe instruction is changed; the port must
+/// answer otherwise than the mutated exe on every one.
+#[test]
+fn the_shape_cast_rays_fail_each_negative_control() {
+    let t = g4_table();
+    for (table, name) in [
+        (&include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_hull_strict.bin")[..], "hull_strict"),
+        (include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_box_inside.bin"), "box_inside"),
+        (include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_list_filter_ignored.bin"), "list_filter_ignored"),
+        (include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_vm_filter_ignored.bin"), "vm_filter_ignored"),
+        (include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_capsule_cyl_le.bin"), "capsule_cyl_le"),
+        (include_bytes!("gate_data/n12_world_raycast/shape_cast_neg_transform_no_rotate.bin"), "transform_no_rotate"),
+    ] {
+        let mut r = Reader(table);
+        let n = r.header(b"N12N");
+        assert_eq!(r.name(), name);
+        assert!(n > 0, "{name}: no row");
+        for _ in 0..n {
+            let i = r.u32() as usize;
+            let mutated = g4_answer(&mut r);
+            let got = g4_cast(&t, &t.rows[i]).unwrap_or_else(|e| panic!("{name}: row {i}: {e}"));
+            assert_ne!(got, mutated, "{name}: row {i} ({}) answers as the mutated exe", t.rows[i].category);
+        }
+        assert!(r.0.is_empty());
+        println!("[n12-shape] negative {name}: {n} rows");
+    }
+}
+
+/// A ray at a hull without plane equations is an error naming the function (main's rule), not a miss.
+#[test]
+fn a_hull_without_planes_is_refused() {
+    let hull = Convex::Vertices(ConvexVerticesShape { radius: 0.05, aabb_half_extents: [1.0; 4], aabb_center: [0.0; 4], rotated_vertices: Vec::new(), num_vertices: 0, plane_equations: Vec::new() });
+    let input = RayInput { from: [0.0, 0.0, 5.0, 0.0], to: [0.0, 0.0, -5.0, 0.0], filter_info: 0, filter: None };
+    let e = hull.cast_ray_traced(&input, &mut RayOutput::new(), None).expect_err("a hull without planes");
+    assert!(e.contains("0x8BB7F0") && e.contains("no plane equations"), "{e}");
 }
