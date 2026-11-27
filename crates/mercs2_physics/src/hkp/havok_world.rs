@@ -36,7 +36,7 @@
 
 use super::aabb::Aabb32;
 use super::activation::{collapse_motion_state, final_energy_test, set_time_words};
-use super::broadphase::{finish_deferred, remove_duplicates, Broadphase, BroadphaseHandle, FloatAabb};
+use super::broadphase::{finish_deferred, remove_duplicates, AabbCache, Broadphase, BroadphaseHandle, FloatAabb};
 use super::contact::ContactPoint;
 use super::entities::{Entities, OwnerCall};
 use super::entity::{stamp_world_select_flags, RigidBody};
@@ -46,7 +46,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
-use super::raycast::{body_box_cast, object_cast_filter, object_ray, ObjectRayHit};
+use super::raycast::{body_box_cast, object_cast_filter, object_ray, world_cast_ray, Collidable, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -1852,6 +1852,31 @@ impl HavokWorld {
     /// 1.0 on a miss ([`body_box_cast`]).
     pub fn body_ray(&self, body: usize, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
         body_box_cast(&self.narrowphase.body(body).shape, &motion_transform(self.motion(body)), from, to)
+    }
+
+    /// The world ray cast over this world's broadphase (`+0x54`): `hkpWorldRayCaster::castRay`
+    /// `0x6B2890` with the game's layer-mask filter and the per-handle cast `0x6B26D0`
+    /// ([`world_cast_ray`]; the notes page's §4 and §16.6), each handle's collidable as [`Self::collidable`]
+    /// gives it.
+    pub fn cast_ray(&self, input: &WorldRayCastInput, cache: Option<&AabbCache>, collector: &mut dyn WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+        world_cast_ray(&self.broadphase, input, cache, collector, &mut |h| Ok(self.collidable(h)))
+    }
+
+    /// What `0x6B26D0` reads of a handle's collidable (`handle + (i8)handle[+5]`): an entity's
+    /// collidable (its root shape, collisionFilterInfo and motion state's transform, entity `+0xE0`) or a
+    /// caching shape phantom's (its shape, `+0x2C` filterInfo and motion state `+0xA0`). The key
+    /// `[collidable+4]` is `0xFFFFFFFF` on every collidable of both captures (the notes page's §16.6).
+    pub fn collidable(&self, h: BroadphaseHandle) -> Collidable<'_> {
+        match h {
+            BroadphaseHandle::Entity(e) => {
+                let b = self.narrowphase.body(e);
+                Collidable { shape: Some(&b.shape), key: NO_KEY, motion: motion_transform(self.motion(e)), filter_info: b.collision_filter_info }
+            }
+            BroadphaseHandle::Phantom(p) => {
+                let ph = &self.phantoms[p];
+                Collidable { shape: Some(&ph.shape), key: NO_KEY, motion: ph.motion.transform(), filter_info: ph.collision_filter_info }
+            }
+        }
     }
 }
 
