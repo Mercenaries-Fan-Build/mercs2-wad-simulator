@@ -73,7 +73,8 @@ pub struct AtmosphereBase {
     pub haze_force: f32,
     /// `BloomAmount`, `BloomMultiplier`, `BloomThreshold`, `BloomBlurRadius`, `BloomTargetLuminance`,
     /// `BloomContastMultiplier`, `BloomContastLimit`, `BloomAdaptiveLuminanceScale`,
-    /// `BloomAdaptiveLuminancePercent`.
+    /// `BloomAdaptiveLuminancePercent`, `BloomAdaptiveLuminanceMin`, `...Max`, `...MinKeyScale`,
+    /// `...MaxKeyScale`.
     pub bloom: BloomParams,
     /// `WindDirection_X/Y`, as authored (retail normalises the blended pair).
     pub wind_direction: [f32; 2],
@@ -143,6 +144,10 @@ impl AtmosphereBase {
                 contrast_limit: f("BloomContastLimit")?,
                 adaptive_luminance_scale: f("BloomAdaptiveLuminanceScale")?,
                 adaptive_luminance_percent: f("BloomAdaptiveLuminancePercent")?,
+                adaptive_luminance_min: f("BloomAdaptiveLuminanceMin")?,
+                adaptive_luminance_max: f("BloomAdaptiveLuminanceMax")?,
+                min_key_scale: f("BloomAdaptiveLuminanceMinKeyScale")?,
+                max_key_scale: f("BloomAdaptiveLuminanceMaxKeyScale")?,
             },
             wind_direction: [f("WindDirection_X")?, f("WindDirection_Y")?],
             wind_force: f("WindForce")?,
@@ -290,7 +295,8 @@ mod tests {
             "AtmosphereForce", "HazeLimit", "HazeForce", "BloomAmount", "BloomMultiplier", "BloomThreshold",
             "BloomBlurRadius", "BloomTargetLuminance", "BloomContastMultiplier", "BloomContastLimit",
             "BloomAdaptiveLuminanceScale", "BloomAdaptiveLuminancePercent", "WindDirection_X", "WindDirection_Y",
-            "WindForce",
+            "WindForce", "BloomAdaptiveLuminanceMin", "BloomAdaptiveLuminanceMax", "BloomAdaptiveLuminanceMinKeyScale",
+            "BloomAdaptiveLuminanceMaxKeyScale",
         ] {
             f(&mut v, name);
         }
@@ -316,6 +322,10 @@ mod tests {
         assert_eq!(r.bloom.amount, 30.0);
         assert_eq!(r.wind_direction, [39.0, 40.0]);
         assert_eq!(r.wind_force, 41.0);
+        assert_eq!(
+            (r.bloom.adaptive_luminance_min, r.bloom.adaptive_luminance_max, r.bloom.min_key_scale, r.bloom.max_key_scale),
+            (42.0, 43.0, 44.0, 45.0)
+        );
     }
 
     #[test]
