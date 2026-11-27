@@ -20,18 +20,29 @@ A library crate with three parts:
   A module's parameterless `Init()` is auto-invoked by the loader, **deferred**: all modules load first,
   then the queued `Init`s run in load order (running them eagerly fires a module's `Init` while a
   dependency is still half-loaded).
-* **The binding surface.** 37 engine namespaces — one `src/bindings/<ns>.rs` per `luaL_Reg` table —
-  covering **1092 required cfuncs**. Each file declares `NAMESPACE`, `GLOBAL`, `TABLE_VA`, the full
+* **The binding surface.** 39 engine namespaces — one `src/bindings/<ns>.rs` per `luaL_Reg` table —
+  covering **1094 required cfuncs**. Each file declares `NAMESPACE`, `GLOBAL`, `TABLE_VA`, the full
   `REQUIRED` cfunc list (with per-name corpus call counts), and an `install()` that wires this build's
   bodies. `install_all` returns per-namespace `NsCoverage`, from which `coverage_json` writes the
   machine-readable `binding_coverage.json`. Current baseline (asserted by the `coverage_report` test):
-  **1092 required / 1060 real / 32 stub / 0 missing**, i.e. 32 "stubs remaining".
+  **1094 required / 1060 real / 34 stub / 0 missing**, i.e. 34 "stubs remaining".
+* **The engine's own Lua.** Each row of retail's namespace registry can carry a Lua chunk the engine
+  runs after registering the row's table; `BOOTSTRAP_GLUE` (`src/lib.rs`) holds them as the image
+  does. They define the names the shipped scripts use bare: `StringToGuid`, `GetGuidByName`, the
+  `Controller` button ids, the `Marker` table (aliases of `Gui._Marker*`), the `VO.PRIORITY_*` values.
+* **No stand-ins unless asked for.** A global nothing defines reads nil, as in retail.
+  `ScriptHost::enable_autostub` is the opt-in tracer that answers every unknown capitalised global with
+  a logging stub table; the corpus tests and `mercs2_autoplay` use it, the game and the front end do not.
+  `mercs2_probe lua-globals` lists the capitalised globals the shipped level scripts read that nothing
+  defines.
 
 The crate is **asset-agnostic** — it knows nothing about Mercenaries. The bindings never call the
 engine directly: the engine implements the `EngineHost` trait and hands it in via
 `ScriptHost::register_engine`, so the dependency points *into* this crate — the same shape as the
 original `Sys.*` C-binding table calling into the native engine. The game's `Mrx*` / mission / contract
-modules are *game* Lua and arrive from the decompiled corpus through `import`, not from here.
+modules are *game* Lua and arrive through `import`, not from here: from the game's WADs as shipped
+bytecode (`ScriptHost::with_module_source`, which `mercs2_game` and the front end use) or from the
+decompiled corpus as source (`ScriptHost::new`, which `mercs2_autoplay` and the corpus tests use).
 
 ## Where it comes from
 
@@ -112,7 +123,7 @@ cargo test -p mercs2_script coverage_report      # rewrites binding_coverage.jso
 cargo test -p mercs2_script --test game_hooks    # rewrites hook_coverage.json
 ```
 
-`tests/binding_smoke.rs` asserts every one of the 1092 `Required` cfuncs resolves to a callable Lua
+`tests/binding_smoke.rs` asserts every one of the 1094 `Required` cfuncs resolves to a callable Lua
 function after `register_engine`; `tests/game_hooks.rs` runs real corpus hook patterns against the
 bindings backed by a `HarnessHost` (which uses `mercs2_ai` so the `Ai.*` hooks hit the real action ring).
 
