@@ -2099,6 +2099,47 @@ impl StreamingWorld {
         self.havok_models[&model].clone().map_err(|e| format!("model 0x{model:08X}: {e}"))
     }
 
+    /// The placed entity `key`'s physics on, as its owner's activation puts it in the Havok world: a
+    /// terrain tile's `PHY2` as a terrain owner's fixed bodies (the captured cell `0x1EC16A00` is
+    /// terrainmesh `0x80EA11C2` at its tile's position), read with the tile's asset; a prop's under
+    /// the owner its physics components give it ([`Self::havok_insert_prop`]). A vehicle's and a
+    /// character's bodies are not put in here ([`Self::spawn_visual`]).
+    fn physics_on(&mut self, key: u32) -> Result<(), String> {
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        if let Some(tm) = o.terrain_mesh {
+            let m = self
+                .havok_models
+                .get(&tm)
+                .cloned()
+                .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
+                .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
+            return self.havok_insert(prop_key(key), key, tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat);
+        }
+        match (o.model, o.archetype) {
+            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat),
+            _ => Ok(()),
+        }
+    }
+
+    /// What a presented step's activations would have put in the Havok world by now, for a headless
+    /// run ([`Self::step_headless`]): [`Self::physics_on`] for every entity whose visual is wanted
+    /// ([`Self::wants_visual`]), whose assets the archive carries and whose bodies are not in yet; a
+    /// terrain tile's Havok model is read here, as the asset thread reads it with the tile. It only
+    /// puts bodies in, never takes them out. The deltas are drained with [`Self::take_havok_ops`].
+    pub fn physics_headless(&mut self) -> Result<(), String> {
+        let keys: Vec<u32> = self.catalog.iter().map(|o| o.key).filter(|&k| self.wants_visual(k) && self.assets_present(k) && !self.havok_held.contains(&prop_key(k))).collect();
+        for k in keys {
+            if let Some(tm) = self.catalog.get(k).and_then(|o| o.terrain_mesh) {
+                if !self.havok_models.contains_key(&tm) {
+                    let m = wad::extract_container_typed(&mut self.wad, tm, TERRAINMESH_TYPE_HASH).and_then(|c| crate::havok::UnitModel::from_container(&c));
+                    self.havok_models.insert(tm, m.map(|h| h.map(std::rc::Rc::new)));
+                }
+            }
+            self.physics_on(k)?;
+        }
+        Ok(())
+    }
+
     /// Give `e`, an instance of `model`, the render state its render object is created with
     /// ([`activation_render_state`]). The opening boat's render object (`0x1EBACB00` in
     /// `20261103_new-game-first-mission-start`) holds its table at `+0x2A0`: its break pieces' nodes
@@ -2756,16 +2797,7 @@ impl StreamingWorld {
             if let Some(di) = pos_to_cell(o.pos).and_then(|c| self.lowres_draw_by_cell.get(&c)) {
                 scene.set_draw_hidden(self.scope, self.terrain_hash, *di, true);
             }
-            // The tile's `PHY2` is the terrain cell's Havok body (the captured cell `0x1EC16A00` is
-            // terrainmesh `0x80EA11C2` at its tile's position), a terrain owner's.
-            let m = self
-                .havok_models
-                .get(&tm)
-                .cloned()
-                .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
-                .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
-            self.havok_insert(prop_key(key), key, tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat)?;
-            return Ok(());
+            return self.physics_on(key);
         }
         let model = o.model.expect("sync_visual spawns only an entity with a model");
         let q = Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]);
@@ -2815,7 +2847,7 @@ impl StreamingWorld {
                 return Ok(());
             }
             (crate::spawn::Archetype::Character, false) => {}
-            (crate::spawn::Archetype::Prop, _) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat)?,
+            (crate::spawn::Archetype::Prop, _) => self.physics_on(key)?,
         }
         self.insert_collision(key, model, p, q);
         // Play the first discovered clip if this model has any; else stay static.
