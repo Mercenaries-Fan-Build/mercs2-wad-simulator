@@ -113,7 +113,6 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     let worldentity_atmospheres = templates.atmospheres.clone();
     let data = game_world::load_streaming_world_data(
         path,
-        mercs2_core::streaming::StreamingConfig::default(),
         templates,
         &render::LoadProgress::new(8),
     )
