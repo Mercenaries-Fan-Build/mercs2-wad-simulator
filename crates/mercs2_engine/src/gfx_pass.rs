@@ -30,6 +30,15 @@ pub trait GfxImages {
     fn image(&mut self, file_name: &str) -> Result<TextureData, String>;
 }
 
+/// The images of a frame that draws no Flash movie: asked for one, it says so.
+pub struct NoImages;
+
+impl GfxImages for NoImages {
+    fn image(&mut self, file_name: &str) -> Result<TextureData, String> {
+        Err(format!("a movie asked for the image {file_name} in a frame prepared with no Flash movie"))
+    }
+}
+
 /// External images from the WADs a front end mounts, found by scanning their blocks: `shell.wad`'s
 /// aliases make its ASET rows point at the wrong entry for these.
 pub struct WadImages {
