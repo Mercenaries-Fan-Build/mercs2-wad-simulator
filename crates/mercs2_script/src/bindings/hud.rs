@@ -44,20 +44,43 @@ pub type Cbs = Rc<RefCell<HudCallbacks>>;
 /// bus. Errors propagate so a broken handler is visible rather than swallowed.
 pub fn pump_hud_callbacks(lua: &Lua, host: &SharedHost, dt: f32) -> LuaResult<()> {
     let Some(cbs) = lua.app_data_ref::<Cbs>().map(|c| c.clone()) else { return Ok(()) };
-    let fires = {
-        let mut g = host.borrow_mut();
-        match g.hud() {
-            Some(tree) => {
-                tree.tick_movies();
-                tree.tick_animations(dt);
-                // Animations first: a completed animation commonly *starts* the movie, and dispatching
-                // in this order lets that happen a tick sooner.
-                let mut f = tree.take_anim_completions();
-                f.extend(tree.take_movie_end_fires());
-                f
+    let widget_error = |e: mercs2_ui::WidgetError| mercs2_luac::rt::Error::RuntimeError(format!("widget tick: {e}"));
+    // The manager's tick `0x006190B0`: the update pass visits the update list one widget at a time, and
+    // the script callbacks a widget's tick makes run between one widget and the next; then the activations
+    // queued since the last tick are taken. The host has one clock, so the frame clock and the simulation
+    // clock are the same `dt` and the game is never paused.
+    let has_tree = host.borrow_mut().hud().map(|t| t.update_pass_begin(mercs2_ui::Clock { frame_dt: dt, sim_dt: dt, paused: false })).is_some();
+    while has_tree {
+        let calls = match host.borrow_mut().hud() {
+            Some(tree) => tree.update_pass_next().map_err(widget_error)?,
+            None => None,
+        };
+        let Some(calls) = calls else { break };
+        for call in calls {
+            match call {
+                mercs2_ui::WidgetCall::Complete(id) => {
+                    let entry = cbs.borrow_mut().fns.remove(&id);
+                    if let Some((f, ctx)) = entry {
+                        f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.AnimationComplete")?;
+                    }
+                }
+                mercs2_ui::WidgetCall::Update(id, dt) => {
+                    let entry = cbs.borrow().fns.get(&id).cloned();
+                    if let Some((f, mut args)) = entry {
+                        args.push(Value::Number(dt));
+                        f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate")?;
+                    }
+                }
             }
-            None => Vec::new(),
         }
+    }
+    let fires = match host.borrow_mut().hud() {
+        Some(tree) => {
+            tree.update_pass_end();
+            tree.tick_movies();
+            tree.take_movie_end_fires()
+        }
+        None => Vec::new(),
     };
     for id in fires {
         let entry = cbs.borrow().fns.get(&id).cloned();
@@ -85,20 +108,6 @@ pub fn fire_flash(lua: &Lua, id: u32, param: Option<String>) -> LuaResult<()> {
     Ok(())
 }
 
-/// Run every awake widget's update callback as `fCallback(unpack(tData), nDeltaTime)`.
-pub fn pump_widget_updates(lua: &Lua, host: &SharedHost, dt: f32) -> LuaResult<()> {
-    let Some(cbs) = lua.app_data_ref::<Cbs>().map(|c| c.clone()) else { return Ok(()) };
-    let updates = host.borrow().hud_ref().map(|t| t.update_callbacks()).unwrap_or_default();
-    for id in updates {
-        let entry = cbs.borrow().fns.get(&id).cloned();
-        if let Some((f, mut args)) = entry {
-            args.push(Value::Number(dt));
-            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate")?;
-        }
-    }
-    Ok(())
-}
-
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 /// Registry row 12 (`0x00DFD508`) names this table **`_GuiInternal`**. It is NOT `Hud`: `Hud` is a
 /// Lua global the game's own resident script assigns (`mrxguiinterface.lua:13`, `_G.Hud = HudInterface`),
@@ -108,6 +117,21 @@ pub const NAMESPACE: &str = "_GuiInternal";
 pub const GLOBAL: &str = "_GuiInternal";
 /// luaL_Reg table VA in the unpacked SecuROM image (`mercs2_unpacked.exe`, base 0x00400000).
 pub const TABLE_VA: u32 = 0x00b99ff8;
+
+/// `[0x00BAC8BC]`, the scale the colour binders put on a `0..255` channel.
+const ONE_OVER_255: f32 = f32::from_bits(0x3B80_8081);
+/// `[0x00BEAB18]`, π/180: the scale the rotation binders put on degrees.
+const DEGREES_TO_RADIANS: f32 = f32::from_bits(0x3C8E_F34D);
+/// `[0x00BEAB1C]`, 180/π: the scale `GetImageRotation` puts on the stored radians.
+const RADIANS_TO_DEGREES: f32 = f32::from_bits(0x4265_2EEE);
+/// `[0x00BEA9C0]`, the scale `GetWidgetColor` puts on the stored channel.
+const TIMES_255: f32 = f32::from_bits(0x437F_0000);
+
+/// A widget id argument as a slot index. An absent or negative id names no slot, so the binder answers as
+/// it does for an unknown id (`0x005B5874`: nothing).
+fn slot(id: Option<i64>) -> u64 {
+    id.and_then(|v| u64::try_from(v).ok()).unwrap_or(u64::MAX)
+}
 
 pub const REQUIRED: &[Required] = &[
     Required { name: "CreateWidget", corpus_calls: 2 },
@@ -392,7 +416,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         ($name:literal, |$wd:ident| $body:expr, $default:expr) => {{
             let hh = host.clone();
             b.real($name, lua.create_function(move |_, wid: Option<i64>| {
-                Ok(hh.borrow().hud_ref().and_then(|t| t.get(wid.unwrap_or(0) as u64)).map(|$wd| $body).unwrap_or($default))
+                Ok(hh.borrow().hud_ref().and_then(|t| t.get(slot(wid))).map(|$wd| $body).unwrap_or($default))
             })?)?;
         }};
     }
@@ -408,7 +432,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for name in ["DeleteWidget", "MinimapDelete"] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, wid: Option<i64>| {
-            if let Some(t) = hh.borrow_mut().hud() { t.delete(wid.unwrap_or(0) as u64); }
+            if let Some(t) = hh.borrow_mut().hud() { t.delete(slot(wid)); }
             Ok(())
         })?)?;
     }
@@ -445,9 +469,33 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let hh = host.clone();
-    b.real("SetWidgetColor", lua.create_function(move |_, (wid, r, g, bl, a): (Option<i64>, f32, f32, f32, Option<f32>)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { w.color = [r, g, bl, a.unwrap_or(255.0)]; } }
-        Ok(())
+    // `0x005B5560`: an absent channel is −255 (`[0x00BEB2E4]`); every channel is multiplied by 1/255
+    // (`[0x00BAC8BC]`); vtable `+0x48` runs only when at least one channel was given, with the
+    // propagate flag (`0x0059F6D0`, true when absent).
+    b.real("SetWidgetColor", lua.create_function(move |_, (wid, r, g, bl, a, propagate): (Option<i64>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<bool>)| {
+        if r.is_none() && g.is_none() && bl.is_none() && a.is_none() {
+            return Ok(());
+        }
+        let channel = |v: Option<f32>| v.unwrap_or(-255.0) * ONE_OVER_255;
+        let rgba = [channel(r), channel(g), channel(bl), channel(a)];
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        if t.get(slot(wid)).is_none() {
+            return Ok(());
+        }
+        t.set_color(slot(wid), rgba, propagate.unwrap_or(true))
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetColor: {e}")))
+    })?)?;
+    // `0x005B5B50` → `0x00618DD0`; the id is read raw and the manager checks it.
+    let hh = host.clone();
+    b.real("ActivateWidget", lua.create_function(move |_, (wid, on): (Option<i64>, Option<bool>)| {
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(()) };
+        if t.get(slot(wid)).is_none() {
+            return Ok(());
+        }
+        t.activate(slot(wid), on.unwrap_or(false))
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("ActivateWidget: {e}")))
     })?)?;
     // The flag goes down the widget's subtree (`WidgetTree::set_visible`).
     let hh = host.clone();
@@ -463,14 +511,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `Widget:SetAnchoring` passes both axes (`mrxguibase.lua:808`). `0x005B5E70`: below −0.5 is
     // left/top, above 0.5 right/bottom, anything else centre; a missing axis keeps its value.
     let hh = host.clone();
-    b.real("SetWidgetAnchoring", lua.create_function(move |_, (wid, h, v): (i64, Option<f64>, Option<f64>)| {
-        let side = |n: f64| if n < -0.5 { -1 } else if n > 0.5 { 1 } else { 0 };
+    b.real("SetWidgetAnchoring", lua.create_function(move |_, (wid, h, v): (i64, Option<f32>, Option<f32>)| {
+        // Horizontal: below −0.5 → 0 (left), above 0.5 → 1 (right), else 2 (centre); vertical: 3, 4, 2.
+        let side = |n: f32, low: u32, high: u32| if n < -0.5 { low } else if n > 0.5 { high } else { 2 };
+        let (h, v) = (h.map(|n| side(n, 0, 1)), v.map(|n| side(n, 3, 4)));
         let mut host = hh.borrow_mut();
         let Some(t) = host.hud() else { return Ok(()) };
         if t.get(wid as u64).is_none() {
             return Ok(());
         }
-        t.set_anchoring(wid as u64, h.map(side), v.map(side))
+        t.set_anchoring(wid as u64, h, v)
             .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetAnchoring: {e}")))
     })?)?;
     // `0x005B6D70`: the rescale core on the widget (vtbl `+0x5C`).
@@ -478,7 +528,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("CorrectWidgetForResolution", lua.create_function(move |_, wid: Option<i64>| {
         let mut host = hh.borrow_mut();
         let Some(t) = host.hud() else { return Ok(()) };
-        let wid = wid.unwrap_or(0) as u64;
+        let wid = slot(wid);
         if t.get(wid).is_none() {
             return Ok(());
         }
@@ -514,25 +564,25 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for (name, front) in [("PushWidgetToFront", true), ("PushWidgetToBack", false)] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, wid: Option<i64>| {
-            if let Some(t) = hh.borrow_mut().hud() { if front { t.push_to_front(wid.unwrap_or(0) as u64) } else { t.push_to_back(wid.unwrap_or(0) as u64) } }
+            if let Some(t) = hh.borrow_mut().hud() { if front { t.push_to_front(slot(wid)) } else { t.push_to_back(slot(wid)) } }
             Ok(())
         })?)?;
     }
     for name in ["AddWidgetChild", "SetWidgetChild"] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, (parent, child): (Option<i64>, i64)| {
-            if let Some(t) = hh.borrow_mut().hud() { t.add_child(parent.unwrap_or(0) as u64, child as u64); }
+            if let Some(t) = hh.borrow_mut().hud() { t.add_child(slot(parent), child as u64); }
             Ok(())
         })?)?;
     }
     let hh = host.clone();
     b.real("RemoveWidgetChild", lua.create_function(move |_, (parent, child): (Option<i64>, i64)| {
-        if let Some(t) = hh.borrow_mut().hud() { t.remove_child(parent.unwrap_or(0) as u64, child as u64); }
+        if let Some(t) = hh.borrow_mut().hud() { t.remove_child(slot(parent), child as u64); }
         Ok(())
     })?)?;
     let hh = host.clone();
     b.real("RemoveAllWidgetChildren", lua.create_function(move |_, parent: Option<i64>| {
-        if let Some(t) = hh.borrow_mut().hud() { t.remove_all_children(parent.unwrap_or(0) as u64); }
+        if let Some(t) = hh.borrow_mut().hud() { t.remove_all_children(slot(parent)); }
         Ok(())
     })?)?;
 
@@ -544,7 +594,23 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wset!("SetImageTexture", Option<String>, |w, v| {
         if let Some(i) = w.image.as_mut() { i.texture = v.unwrap_or_default(); }
     });
-    wset!("SetImageRotation", f32, |w, v| { if let Some(i) = w.image.as_mut() { i.rotation = v; } });
+    // `0x005B7210`: an image or sprite widget and a number (degrees, stored as radians at `+0x150`); anything
+    // else raises. An unknown id answers nothing.
+    let hh = host.clone();
+    b.real("SetImageRotation", lua.create_function(move |_, (wid, degrees): (Option<i64>, Option<f32>)| {
+        let mut host = hh.borrow_mut();
+        let Some(w) = host.hud().and_then(|t| t.get_mut(slot(wid))) else { return Ok(()) };
+        let (Some(degrees), true) = (degrees, w.image.is_some() || w.sprite.is_some()) else {
+            return Err(mercs2_luac::rt::Error::RuntimeError("SetImageRotation: needs an image or sprite widget and a number (0x005B7210)".into()));
+        };
+        let radians = degrees * DEGREES_TO_RADIANS;
+        match (w.image.as_mut(), w.sprite.as_mut()) {
+            (Some(i), _) => i.rotation = radians,
+            (_, Some(s)) => s.rotation = radians,
+            _ => unreachable!("checked above"),
+        }
+        Ok(())
+    })?)?;
     wset!("SetImageTiling", bool, |w, v| { if let Some(i) = w.image.as_mut() { i.tiling = v; } });
     let hh = host.clone();
     b.real("SetImageTextureCoordinates", lua.create_function(move |_, (wid, u0, v0, u1, v1): (i64, f32, f32, f32, f32)| {
@@ -580,12 +646,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wset!("SetSpriteFrame", i64, |w, v| { if let Some(s) = w.sprite.as_mut() { s.frame = v as u32; } });
     let hh = host.clone();
     b.real("SetSpriteTextureSize", lua.create_function(move |_, (wid, x, y): (Option<i64>, f32, f32)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(s) = w.sprite.as_mut() { s.texture_size = [x, y]; } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(s) = w.sprite.as_mut() { s.texture_size = [x, y]; } } }
         Ok(())
     })?)?;
     let hh = host.clone();
     b.real("SetSpriteFrameSize", lua.create_function(move |_, (wid, x, y): (Option<i64>, f32, f32)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(s) = w.sprite.as_mut() { s.frame_size = [x, y]; } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(s) = w.sprite.as_mut() { s.frame_size = [x, y]; } } }
         Ok(())
     })?)?;
 
@@ -617,12 +683,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // is stringified to `""` and the queue stalls at its first entry, taking with it every fade, every
     // menu transition, and the cinematic fade-in that starts the intro movie.
     //
-    // The UV / rotation / elapsed tail (args 13-19) is accepted and not yet modelled: the widget tree
-    // has no rotation-animation channel. Those are inert rather than dropped-and-forgotten, and the
-    // geometry + colour + completion contract — everything the scripts actually observe — is real.
+    // Binder `0x005B60F0`: the point (x1, y1) and the colour are required (`lua_error` without them); (x2, y2)
+    // absent is the two-point form (the far corner is read as 0 and the size is kept); the colour is scaled
+    // by 1/255, so the −4096 the game passes for "leave it" is a negative channel. The UV and rotation
+    // arguments (13-18) are read only for image and sprite widgets and set up an interpolation of those
+    // (`0x0061D440`), which has no model here, so a value there is a hard error; `nElapsedTime` (19) is read
+    // by the binder and what it does to the start state is not determined, so a value there is too.
     let hh = host.clone();
     let cbs_interp = cbs.clone();
-    #[allow(clippy::type_complexity)]
     b.real("InterpolateWidget", lua.create_function(move |_, args: MultiValue| {
         let a: Vec<Value> = args.into_vec();
         let num = |i: usize| -> Option<f32> {
@@ -631,35 +699,65 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
                 _ => None,
             }
         };
-        let Some(wid) = num(0).map(|v| v as u64) else { return Ok(()) };
+        let err = |m: &str| mercs2_luac::rt::Error::RuntimeError(format!("InterpolateWidget: {m}"));
+        let id = slot(num(0).map(|v| v as i64));
+        let mut g = hh.borrow_mut();
+        let Some(tree) = g.hud() else { return Ok(()) };
+        let Some(kind) = tree.get(id).map(|w| w.kind) else { return Ok(()) };
         let duration = num(1).unwrap_or(0.0);
-        let to_location = [num(2), num(3), num(4), num(5)];
-        // Channels the caller did not mean to touch arrive as the -4096 sentinel.
-        let to_color = [
-            num(6).unwrap_or(mercs2_ui::COLOR_UNCHANGED),
-            num(7).unwrap_or(mercs2_ui::COLOR_UNCHANGED),
-            num(8).unwrap_or(mercs2_ui::COLOR_UNCHANGED),
-            num(9).unwrap_or(mercs2_ui::COLOR_UNCHANGED),
-        ];
+        let (Some(x1), Some(y1)) = (num(2), num(3)) else { return Err(err("the target point (x1, y1) is required (0x005B60F0)")) };
+        let (target, keep_size) = match (num(4), num(5)) {
+            (Some(x2), Some(y2)) => ([x1, y1, x2, y2], false),
+            _ => ([x1, y1, 0.0, 0.0], true),
+        };
+        let (Some(r), Some(gr), Some(bl), Some(al)) = (num(6), num(7), num(8), num(9)) else {
+            return Err(err("the target colour (r, g, b, a) is required (0x005B60F0)"));
+        };
+        let color = [r, gr, bl, al].map(|c| c * ONE_OVER_255);
+        // Image widgets: the texture coordinates (13-16, all four or the current ones) and the rotation
+        // (17 with the direction 18, both or none: degrees × π/180, direction 0 when absent).
+        let image_target = match kind {
+            WidgetKind::Image => {
+                let w = tree.get(id).and_then(|w| w.image.as_ref()).expect("an image widget holds image data");
+                let uv = match (num(12), num(13), num(14), num(15)) {
+                    (Some(u1), Some(v1), Some(u2), Some(v2)) => [u1, v1, u2, v2],
+                    _ => w.tex_coords,
+                };
+                let (rotation, direction) = match (num(16), num(17)) {
+                    (Some(deg), Some(dir)) => (deg * DEGREES_TO_RADIANS, dir),
+                    _ => (w.rotation, 0.0),
+                };
+                Some((uv, rotation, direction))
+            }
+            WidgetKind::Sprite => {
+                if (12..=17).any(|i| !matches!(a.get(i), None | Some(Value::Nil))) {
+                    return Err(err("a UV or rotation target on a sprite widget is read by the binder (0x005B60F0) and set up by the sprite class, which is not ported"));
+                }
+                None
+            }
+            _ => None,
+        };
+        if !matches!(a.get(18), None | Some(Value::Nil)) {
+            return Err(err("nElapsedTime (0x005B6423) is read by the binder; its effect on the start state is not determined"));
+        }
         let f = match a.get(10) {
             Some(Value::Function(f)) => Some(f.clone()),
             _ => None,
         };
         let ctx = super::unpack_ctx(a.get(11).cloned());
-
-        let id = {
-            let mut g = hh.borrow_mut();
-            match g.hud() {
-                Some(tree) => {
-                    let id = f.is_some().then(|| tree.mint_callback());
-                    tree.interpolate(wid, duration, to_location, to_color, id);
-                    id
-                }
-                None => None,
-            }
-        };
-        if let (Some(id), Some(f)) = (id, f) {
-            cbs_interp.borrow_mut().fns.insert(id, (f, ctx));
+        let old = tree.get(id).and_then(|w| w.complete_callback);
+        let new = f.is_some().then(|| tree.mint_callback());
+        tree.interpolate(id, duration, target, color, keep_size, new);
+        if let (Some((uv, rotation, direction)), Some(image)) = (image_target, tree.get_mut(id).and_then(|w| w.image.as_mut())) {
+            image.interpolate(duration, uv, rotation, direction);
+        }
+        let mut retained = cbs_interp.borrow_mut();
+        if let Some(old) = old {
+            // A callback still waiting is released without being called (`0x006277B0`).
+            retained.fns.remove(&old);
+        }
+        if let (Some(new), Some(f)) = (new, f) {
+            retained.fns.insert(new, (f, ctx));
         }
         Ok(())
     })?)?;
@@ -675,11 +773,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         let id = match (&f, hh.borrow_mut().hud()) {
             (Some(_), Some(tree)) => {
                 let id = tree.mint_callback();
-                tree.set_movie_end_callback(wid.unwrap_or(0) as u64, Some(id)).then_some(id)
+                tree.set_movie_end_callback(slot(wid), Some(id)).then_some(id)
             }
             // A nil callback clears the registration; a host with no widget tree is a no-op.
             (None, Some(tree)) => {
-                tree.set_movie_end_callback(wid.unwrap_or(0) as u64, None);
+                tree.set_movie_end_callback(slot(wid), None);
                 None
             }
             _ => None,
@@ -698,12 +796,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("SetWidgetUpdateCallback", lua.create_function(move |_, (wid, f, ctx): (Option<i64>, Option<Function>, Option<Value>)| {
         let mut g = hh.borrow_mut();
         let Some(tree) = g.hud() else { return Ok(()) };
+        let Some(old) = tree.get(slot(wid)).map(|w| w.update_callback) else { return Ok(()) };
         let id = f.as_ref().map(|_| tree.mint_callback());
-        if let Some(w) = tree.get_mut(wid.unwrap_or(0) as u64) {
-            w.update_callback = id;
+        tree.set_update_callback(slot(wid), id);
+        let mut retained = cbs_update.borrow_mut();
+        if let Some(old) = old {
+            retained.fns.remove(&old);
         }
         if let (Some(id), Some(f)) = (id, f) {
-            cbs_update.borrow_mut().fns.insert(id, (f, super::unpack_ctx(ctx)));
+            retained.fns.insert(id, (f, super::unpack_ctx(ctx)));
         }
         Ok(())
     })?)?;
@@ -819,12 +920,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wset!("SetMinimapOwner", Guid, |w, v| { if let Some(m) = w.minimap.as_mut() { m.owner = v.raw(); } });
     let hh = host.clone();
     b.real("MinimapSetPlayerLocation", lua.create_function(move |_, (wid, x, y): (Option<i64>, f32, f32)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(m) = w.minimap.as_mut() { m.player_location = [x, y]; } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.player_location = [x, y]; } } }
         Ok(())
     })?)?;
     let hh = host.clone();
     b.real("MinimapSetFocusLocation", lua.create_function(move |_, (wid, x, y): (Option<i64>, f32, f32)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(m) = w.minimap.as_mut() { m.focus_location = [x, y]; } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.focus_location = [x, y]; } } }
         Ok(())
     })?)?;
     // `_GuiInternal.MinimapAddObjective(uId, sName, nX, nY, nZ, nR, nG, nB, uGuid, nWidth, nHeight,
@@ -840,13 +941,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     #[allow(clippy::type_complexity)]
     b.real("MinimapAddObjective", lua.create_function(move |_, (wid, name, x, y, z, _r, _g, _b, _guid, _rest): (Option<i64>, String, f32, f32, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Guid, MultiValue)| {
         let key = mercs2_formats::hash::pandemic_hash_m2(&name) as u64;
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(m) = w.minimap.as_mut() { m.objectives.insert(key, [x, y, z.unwrap_or(0.0)]); } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.objectives.insert(key, [x, y, z.unwrap_or(0.0)]); } } }
         Ok(())
     })?)?;
     let hh = host.clone();
     b.real("MinimapRemoveObjective", lua.create_function(move |_, (wid, name): (Option<i64>, String)| {
         let key = mercs2_formats::hash::pandemic_hash_m2(&name) as u64;
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid.unwrap_or(0) as u64) { if let Some(m) = w.minimap.as_mut() { m.objectives.remove(&key); } } }
+        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.objectives.remove(&key); } } }
         Ok(())
     })?)?;
 
@@ -855,7 +956,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wget!("GetWidgetHighlightable", |w| w.highlightable, false);
     wget!("GetWidgetIgnoresPause", |w| w.ignores_pause, false);
     wget!("GetWidgetSleep", |w| w.sleep, false);
-    wget!("GetWidgetAnchoring", |w| (w.anchoring[0] as i64, w.anchoring[1] as i64), (0i64, 0i64));
+    // `0x005B5FE0`: each axis is tested against 1 and 2 (1 → 1.0, 2 → 0.0, else −1.0), the vertical one
+    // too, though the vertical anchor is stored as 3 top / 4 bottom / 2 centre: a bottom or top anchor
+    // reads back as −1.0.
+    wget!("GetWidgetAnchoring", |w| {
+        let axis = |v: u32| match v { 1 => 1.0f32, 2 => 0.0, _ => -1.0 };
+        (axis(w.h_anchor), axis(w.v_anchor))
+    }, (0.0f32, 0.0f32));
     // Four returns, not two — see the `SetWidgetLocation` note above.
     wget!("GetWidgetLocation",
         |w| (w.location[0], w.location[1], w.location[2], w.location[3]),
@@ -863,8 +970,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wget!("GetWidgetCorrectedLocation",
         |w| (w.corrected_location[0], w.corrected_location[1], w.corrected_location[2], w.corrected_location[3]),
         (0.0f32, 0.0f32, 0.0f32, 0.0f32));
-    wget!("GetWidgetColor", |w| (w.color[0], w.color[1], w.color[2], w.color[3]), (255.0f32, 255.0f32, 255.0f32, 255.0f32));
-    wget!("GetImageRotation", |w| w.image.as_ref().map(|i| i.rotation).unwrap_or(0.0), 0.0f32);
+    wget!("GetWidgetColor", |w| (w.color[0] * TIMES_255, w.color[1] * TIMES_255, w.color[2] * TIMES_255, w.color[3] * TIMES_255), (255.0f32, 255.0f32, 255.0f32, 255.0f32));
+    // `0x005B7300`: the rotation in degrees (× `[0x00BEAB1C]`), 360 taken off while it is above 360.
+    wget!("GetImageRotation", |w| {
+        let radians = w.image.as_ref().map(|i| i.rotation).or(w.sprite.as_ref().map(|s| s.rotation)).unwrap_or(0.0);
+        let mut degrees = radians * RADIANS_TO_DEGREES;
+        while 360.0 < degrees {
+            degrees -= 360.0;
+        }
+        degrees
+    }, 0.0f32);
     wget!("GetImageTextureCoordinates", |w| { let c = w.image.as_ref().map(|i| i.tex_coords).unwrap_or([0.0, 0.0, 1.0, 1.0]); (c[0], c[1], c[2], c[3]) }, (0.0f32, 0.0f32, 1.0f32, 1.0f32));
     wget!("GetTextText", |w| w.text.as_ref().map(|x| x.text.clone()).unwrap_or_default(), String::new());
     wget!("GetTextWrapping", |w| w.text.as_ref().map(|x| x.wrapping).unwrap_or(false), false);
@@ -897,6 +1012,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetWidgetCorrectedLocation", "SetWidgetColor", "SetWidgetVisible", "SetWidgetIgnoresPause",
         "SetWidgetSleep", "SetWidgetHighlightable", "SetWidgetAnchoring", "SetWidgetViewport",
         "SetWidgetFullscreen", "CorrectWidgetForResolution", "PushWidgetToFront", "PushWidgetToBack", "AddWidgetChild", "SetWidgetChild",
+        "ActivateWidget", "InterpolateWidget",
         "RemoveWidgetChild", "RemoveAllWidgetChildren", "SetImageTexture", "SetImageRotation",
         "SetImageTiling", "SetImageTextureCoordinates", "SetTextText", "SetTextFont", "SetTextWrapping",
         "SetTextJustification", "SetTextScale", "SetSpriteTexture", "SetSpriteFrame", "SetSpriteTextureSize",
