@@ -13,7 +13,7 @@
 //! (save browser) / Quit, and the chosen save drives the world boot in-loop. The boot itself is
 //! [`world::Mercs2Game`] handed to `mercs2_engine::app::run` — the full third-person world (player
 //! avatar + TPS/free camera, terrain, heightmap, clips, c3 cells, placements, PMC interior +
-//! furniture, props, lights/FX, watermap, resident audio, hero spawn; `world::LOAD_PHASES` is the
+//! furniture, props, lights/FX, watermap, hero spawn; `world::LOAD_PHASES` is the
 //! loading bar's single source of truth).
 //!
 //! A positional `.profile` path boots that save directly with no menu; the save is parsed to header +
