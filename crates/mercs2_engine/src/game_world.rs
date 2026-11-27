@@ -1170,15 +1170,17 @@ impl StreamingWorldData {
     /// the opaque `StreamingWorldData` and cannot read its crate-private fields, so this method does the
     /// same boot glue `FreeFlyGame::setup` does inline (upload terrain, take ownership of the streamer)
     /// and returns the pieces the caller must wire into its own `Scene`/`World`. `scope` is the one the
-    /// caller's scene keeps that `World`'s entities under.
+    /// caller's scene keeps that `World`'s entities under. `group_counter` is the system-group counter
+    /// of the Havok world the streamer's builds are for (`crate::havok::HavokGame::system_groups`).
     pub fn into_streaming_world(
         self,
         guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+        group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> (LoadedModel, StreamingWorld) {
         let StreamingWorldData { wad, terrain, manager, templates, lowres_draw_by_cell, static_block_layers: _, trees } = self;
         let terrain_hash = terrain.hash;
-        let mut sw = StreamingWorld::new(wad, manager, templates, lowres_draw_by_cell, terrain_hash, guids, scope);
+        let mut sw = StreamingWorld::new(wad, manager, templates, lowres_draw_by_cell, terrain_hash, guids, group_counter, scope);
         sw.trees = trees;
         (terrain, sw)
     }
@@ -1993,9 +1995,10 @@ pub struct StreamingWorld {
     havok_ops: Vec<HavokOp>,
     /// The units whose fixed bodies are in the Havok world.
     havok_held: std::collections::HashSet<u64>,
-    /// The world's system-group counter (`[[0x117504C]+0x39C]`, `FUN_0041AF50`). Its value at world
-    /// creation is not read; it starts at 0, so the first group is 1.
-    group_counter: u16,
+    /// The world's system-group counter (`[[0x117504C]+0x39C]`, `FUN_0041AF50`), the Havok manager's
+    /// (`crate::havok::HavokGame::system_groups`), shared. Its value at world creation is not read; it
+    /// starts at 0, so the first group is 1.
+    group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
     /// Each unit's 17 system-group slots once taken: a unit that wakes again copies them, as an owner
     /// that holds slots does (`owner+0x16`, `FUN_0041AF50`). That a hibernated owner keeps them is
     /// INFERRED.
@@ -2023,6 +2026,7 @@ impl StreamingWorld {
         lowres_draw_by_cell: std::collections::HashMap<usize, usize>,
         terrain_hash: u32,
         guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+        group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> Self {
         {
@@ -2073,7 +2077,7 @@ impl StreamingWorld {
             havok_models: std::collections::HashMap::new(),
             havok_ops: Vec::new(),
             havok_held: std::collections::HashSet::new(),
-            group_counter: 0,
+            group_counter,
             unit_groups: std::collections::HashMap::new(),
             havok_interim_models: std::collections::HashSet::new(),
             havok_units: 0,
@@ -2233,7 +2237,8 @@ impl StreamingWorld {
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
         let matrix = crate::havok::entity_matrix(pos, quat);
-        match crate::havok::fixed_unit(&model, owner, matrix, enable, crate::havok::groups(held, &mut self.group_counter)).map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
+        let built = crate::havok::fixed_unit(&model, owner, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
+        match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
             crate::havok::FixedUnit::Bodies { bodies, groups } => {
                 self.unit_groups.insert(unit, groups);
                 self.havok_units += 1;
@@ -2277,7 +2282,8 @@ impl StreamingWorld {
                 let enable = model.enable_bits(&model.intact);
                 let held = self.unit_groups.get(&unit).copied();
                 let matrix = crate::havok::entity_matrix(pos, quat);
-                match crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter)).map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
+                let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
+                match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
                     crate::havok::PropUnit::Built(build) => {
                         self.unit_groups.insert(unit, build.groups);
                         self.havok_props += 1;
@@ -3040,7 +3046,9 @@ impl StreamingWorld {
         let held = self.unit_groups.get(&unit).copied();
         let mut slots = None;
         let built = {
-            let groups = crate::havok::groups(held, &mut self.group_counter);
+            let counter = self.group_counter.clone();
+            let mut counter = counter.borrow_mut();
+            let groups = crate::havok::groups(held, &mut counter);
             crate::havok::boat(physics, &m, crate::havok::entity_matrix(pos, quat), enable, groups, &mut slots)
         };
         if let Some(s) = slots {
@@ -3312,8 +3320,10 @@ where
                 gm.request_layer(mercs2_core::LayerOp::Load, mercs2_formats::hash::pandemic_hash_m2(l), true);
             }
         }
-        // Take ownership of the streaming state into the reusable executor.
-        let mut stream = StreamingWorld::new(data.wad, data.manager, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, ctx.scope);
+        // Take ownership of the streaming state into the reusable executor. The free-fly boot has no
+        // Havok world; the system-group counter is the one its streamer's builds draw from.
+        let groups = std::rc::Rc::new(std::cell::RefCell::new(0));
+        let mut stream = StreamingWorld::new(data.wad, data.manager, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, groups, ctx.scope);
         stream.trees = data.trees;
         self.stream = Some(stream);
     }
