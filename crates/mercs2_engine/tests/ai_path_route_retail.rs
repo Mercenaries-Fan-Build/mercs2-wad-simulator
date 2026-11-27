@@ -108,7 +108,7 @@ fn authored_path_routes_match_the_live_agents() {
         // says how far the nearest route is.
         let mut closest: Option<(f32, u32, &str, usize)> = None;
         for &(_layer, key, asset, at) in &paths {
-            let c = assets.resolve(TYPE_HASH_PATH, asset).unwrap_or_else(|| panic!("path asset 0x{asset:08X} of 0x{key:08X}"));
+            let c = assets.resolve(TYPE_HASH_PATH, asset).unwrap_or_else(|e| panic!("path asset 0x{asset:08X} of 0x{key:08X}: {e}")).unwrap_or_else(|| panic!("path asset 0x{asset:08X} of 0x{key:08X}"));
             let body = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").unwrap_or_else(|| panic!("0x{asset:08X}: no data chunk"));
             let points = mercs2_formats::path::points(&body).unwrap_or_else(|e| panic!("0x{asset:08X}: {e}"));
             for (how, route) in candidate_routes(&points, &at, clr) {
