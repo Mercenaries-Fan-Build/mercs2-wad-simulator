@@ -110,6 +110,7 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
         .ok_or_else(|| BootError::Wad(format!("path is not UTF-8: {}", vz_wad.display())))?;
     let mut assets = asset::AssetSource::discover(path, &[]).map_err(BootError::Wad)?;
     let templates = worldutil::TemplateRecords::load(&mut assets).map_err(BootError::Wad)?;
+    let worldentity_atmospheres = templates.atmospheres.clone();
     let data = game_world::load_streaming_world_data(
         path,
         mercs2_core::streaming::StreamingConfig::default(),
@@ -123,11 +124,15 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     let scope = mercs2_engine::scene::WorldScope::new();
     let stream = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), scope).1));
     host.borrow_mut().attach_stream(stream.clone());
+    // The atmosphere regions the opening mission's `ChangeLineRegionSetting` names.
+    let (_, layers_static) = worldutil::find_terrain_blocks(assets.base_mut()).map_err(BootError::Wad)?;
+    let atmosphere = mercs2_engine::atmosphere_regions::AtmosphereRegionData::load(&layers_static, &mut assets, &worldentity_atmospheres).map_err(BootError::Wad)?;
+    host.borrow().atmosphere_regions().borrow_mut().load(atmosphere).map_err(BootError::Wad)?;
 
     let sh = script_host::resident_script_host(host.clone()).ok_or(BootError::ScriptHost)?;
     let trace = Tracer::install(&sh, trace_out).map_err(BootError::Trace)?;
     host.borrow_mut().set_boot_context(hero.as_str());
-    script_host::run_boot_flow(&sh, &host, hero.as_str(), &mut || {
+    script_host::run_boot_flow(&sh, &host, hero.as_str(), script_host::CORPUS_VZ_MASTER_SCRIPT, &mut || {
         let viewer = host.borrow().hero_position();
         let mut stream = stream.borrow_mut();
         match viewer {
