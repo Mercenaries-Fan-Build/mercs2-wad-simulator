@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap};
 use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::{Entity, World};
 use mercs2_physics::hkp::body::{
-    build_bodies, create_physics, d3dx_matrix_rotation_quaternion, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
+    build_bodies, create_physics, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
     ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM,
 };
 use mercs2_physics::hkp::broadphase::BroadphaseHandle;
@@ -388,21 +388,11 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
     if let Some(reason) = interim_unsupported(&model.physics, &record, &enable)? {
         return Ok(PropUnit::Interim(reason));
     }
-    let nodes = &model.physics.records.nodes;
-    let mut first = None;
-    for root in model.physics.records.roots() {
-        if enable.test(nodes, root)? {
-            first = Some(root);
-            break;
-        }
+    let (mut built, slots) = build_bodies(&model.physics, &build_args(&record, matrix, enable)?, groups)?;
+    if first_link_sets_motion_type(&built, row.mass) {
+        return Ok(PropUnit::Interim(format!("node {}: the _PropPhysics Mass is 0 on the first link's body, which moves, for which CreatePhysics calls FUN_0041D490 (hkpRigidBody::setMotionType(7), 0x8D50D0), which is not ported", built[0].node)));
     }
-    if let Some(root) = first {
-        let mass = model.physics.records.masses[nodes[root].mass.expect("a root carries a mass record")].mass;
-        if row.mass == 0.0 && mass > 0.0 {
-            return Ok(PropUnit::Interim(format!("node {root}: the _PropPhysics Mass is 0 on a body that moves, for which CreatePhysics calls FUN_0041D490 (hkpRigidBody::setMotionType(7), 0x8D50D0), which is not ported")));
-        }
-    }
-    let (mut built, slots) = create_physics(&model.physics, &build_args(&record, matrix, enable)?, groups, row.mass)?;
+    first_link_mass(&model.physics, &mut built, row.mass)?;
     if let Some(reason) = interim_transform_shape(&built) {
         return Ok(PropUnit::Interim(reason));
     }
@@ -2814,6 +2804,47 @@ mod retail {
         0x07B9_82D6, 0x0B76_A8FC, 0x0D4F_A498, 0x181A_318F, 0x186E_E929, 0x2664_B8A5, 0x374A_A73F, 0x4274_0E1B, 0x4985_FF3E, 0x540D_1A15, 0x54BC_61A2,
         0x6266_1F6C, 0x6599_888D, 0x7655_C427, 0x8F6B_0AFC, 0x945C_0657, 0xBDA6_3F13, 0xC16D_6907, 0xE988_7E92, 0xF5CE_DCD6, 0xF668_FF7A, 0xFFB1_CE7A,
     ];
+
+    /// CreatePhysics's mass-0 refusal follows the first LINK's body: a base-layer dynamic prop whose first
+    /// enabled root builds a fixed body and a later root a moving one, with a _PropPhysics Mass of 0, is
+    /// built as it is (the first link is the fixed body); with that later root's hash made one of body
+    /// construction's front hashes (`0x41AAD8`), its moving body is the first link and the unit is refused
+    /// naming its node.
+    #[test]
+    fn the_mass_zero_refusal_follows_the_first_link() {
+        let mut w = open_vz_wad();
+        let props = area_props(&mut w, Vec3::ZERO, f32::INFINITY);
+        let mut found = None;
+        for (key, model, u, physics, _, _) in &props {
+            let Some(row) = physics.prop else { continue };
+            let record = prop_record(&row).unwrap_or_else(|e| panic!("{e}"));
+            let mut counter = 0;
+            let (built, _) = build_bodies(&u.physics, &build_args(&record, IDENTITY_MATRIX, u.enable_bits(&u.intact)).unwrap_or_else(|e| panic!("{e}")), groups(None, &mut counter)).unwrap_or_else(|e| panic!("prop 0x{key:08X} model 0x{model:08X}: {e}"));
+            let nodes = &u.physics.records.nodes;
+            let enabled: Vec<usize> = u.physics.records.roots().into_iter().filter(|&r| u.enable_bits(&u.intact).test(nodes, r).unwrap_or_else(|e| panic!("{e}"))).collect();
+            if built.len() < 2 || built.len() != enabled.len() || !built[0].body.is_fixed() {
+                continue;
+            }
+            if let Some(j) = (1..built.len()).find(|&j| !built[j].body.is_fixed()) {
+                found = Some((*key, *model, u.physics.clone(), u.intact.clone(), *physics, row, enabled[j], built[j].node));
+                break;
+            }
+        }
+        let (key, model, physics, intact, entity, row, root, node) = found.expect("a base-layer dynamic prop whose first link is fixed and a later one moves");
+        println!("[mass-zero] prop 0x{key:08X} model 0x{model:08X}: root {root} (node {node}) builds the later moving body");
+        let massless = crate::worldutil::EntityPhysics { prop: Some(mercs2_formats::physics_components::PropPhysics { mass: 0.0, ..row }), ..entity };
+        let unit = UnitModel { physics, intact };
+        let mut counter = 0;
+        let as_is = prop_unit(&unit, key, &massless, IDENTITY_MATRIX, unit.enable_bits(&unit.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!matches!(&as_is, PropUnit::Interim(r) if r.contains("Mass is 0")), "the first link is the fixed body: no mass-0 refusal");
+        let mut front = UnitModel { physics: unit.physics.clone(), intact: unit.intact.clone() };
+        front.physics.records.nodes[root].hash = 0x255E_AB53;
+        let mut counter = 0;
+        match prop_unit(&front, key, &massless, IDENTITY_MATRIX, front.enable_bits(&front.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) {
+            PropUnit::Interim(r) => assert!(r.starts_with(&format!("node {node}: the _PropPhysics Mass is 0 on the first link's body")), "{r}"),
+            PropUnit::Built(_) => panic!("the moving body is the first link with Mass 0: refused"),
+        }
+    }
 
     /// How many bodies `model` builds under `record`, intact and at the identity, and whether they come
     /// out of [`build_bodies`] (in the owner's link order) in another order than their roots'.
