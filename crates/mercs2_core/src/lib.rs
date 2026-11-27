@@ -70,6 +70,10 @@ pub use physics_query::{PhysicsQuery, RayHit};
 /// `random.rs`): [`Lcg`](random::Lcg), and the seed the game-wide instance starts from.
 pub mod random;
 
+/// The engine's per-1/60 s retention smoother `FUN_00714D90` and its vector form `FUN_0070EE10` (see
+/// `retention.rs`), which the vehicle, the on-foot controller and the cameras all ease through.
+pub mod retention;
+
 /// The `LocomotionQuery` seam (see `locomotion_query.rs`): [`PhysicsQuery`] plus the two world probes
 /// on-foot movement needs — ground height under the feet and the water column overhead. Keeps
 /// `mercs2_player`'s character controller off `mercs2_physics`/`mercs2_water`/the engine heightmap.
