@@ -1350,6 +1350,7 @@ mod rig {
 
         /// [`Self::unit`] for a terrain owner's unit ([`HavokGame::insert_terrain_unit`]): its bodies
         /// enter the cell table.
+        #[cfg(feature = "retail")]
         pub fn terrain(&mut self, unit: u64, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Vec<usize> {
             self.game.insert_terrain_unit(&mut self.world, unit, bodies, at).unwrap_or_else(|e| panic!("{e}"));
             self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
