@@ -552,6 +552,40 @@ mod tests {
             assert!(audio.borrow().banks.pending().is_empty());
         }
 
+        /// `Sound.GetAudioDir` returns the exe's `.\Data\Audios`, and the boot's three
+        /// `Sound.OpenStreamFile(GetAudioDir() .. "\" .. file, alias)` calls open the install's `.pws`
+        /// files in the stream table (`mrxsoundbanks.lua:89-108`, `0x035F0000`); the same call again
+        /// makes no second entry, `CloseStreamFile` by alias frees one.
+        #[test]
+        fn the_boots_stream_files_open_from_the_game_folder() {
+            use mercs2_script::EngineHost;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut host = crate::script_host::GameScriptHost::new("vz");
+            host.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(AssetSource::discover(&path, &[]).expect("mount the stack"))));
+            let dir = host.sound_audio_dir();
+            assert_eq!(dir, ".\\Data\\Audios");
+            let audio = host.audio();
+            for (file, alias) in [("vo_stream.english.pws", "vo_stream.pws"), ("music.pws", "music.pws"), ("ambience.pws", "ambience.pws")] {
+                host.sound_open_stream_file(&format!("{dir}\\{file}"), alias);
+            }
+            assert_eq!(audio.borrow().open_stream_count(), 3);
+            host.sound_open_stream_file(&format!("{dir}\\music.pws"), "music.pws");
+            assert_eq!(audio.borrow().open_stream_count(), 3, "the same path and alias is the same entry");
+            host.sound_close_stream_file("music.pws");
+            assert_eq!(audio.borrow().open_stream_count(), 2);
+        }
+
+        /// A stream file the install does not hold stops the game, naming the file and the alias.
+        #[test]
+        #[should_panic(expected = "vo_stream.french.pws\" (alias \"vo_stream.pws\")")]
+        fn a_missing_stream_file_stops_the_game() {
+            use mercs2_script::EngineHost;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut host = crate::script_host::GameScriptHost::new("vz");
+            host.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(AssetSource::discover(&path, &[]).expect("mount the stack"))));
+            host.sound_open_stream_file(".\\Data\\Audios\\vo_stream.french.pws", "vo_stream.pws");
+        }
+
         /// Integration: the banks the game's own boot Lua asks for, served as the game serves them, and
         /// how every cue of the catalog they make resolves.
         ///
@@ -566,9 +600,9 @@ mod tests {
         ///
         /// A soundbank request brings the soundbank and the sounddb of its name (`0x00602768`–`0x006027A1`),
         /// a wavebank request the wavebank. Every catalog cue then resolves through sounddb → soundbank cue
-        /// → every track's sounds → group → wavebank, or stops at a wave that streams from a `.pws`
-        /// (`Streamed`, the refusal `FUN_00837830`'s stream open replaces) or a wavebank no request made
-        /// resident; any other `ResolveError`, `SoundbankNotResident` among them, is a fault.
+        /// → every track's sounds → group → wavebank (a wave that streams from a `.pws` resolves to its
+        /// record, the stream opening when the wave is made, `FUN_00837830`), or stops at a wavebank no
+        /// request made resident; any other `ResolveError`, `SoundbankNotResident` among them, is a fault.
         ///
         /// The same catalog over the same wavebanks with no soundbank resolves nothing, every cue stopping at
         /// `SoundbankNotResident`: the soundbank is the resolver's first hop. That engine is fed the tables
@@ -581,7 +615,8 @@ mod tests {
         /// localized `vo_*`), catalog cues 807 → 12,881, fully resolved 605 → 632. The census baseline
         /// (`mercs2_probe audio-census` over the boot trace plus `veh_boatracing`, 12,891 cues) differs
         /// by `veh_boatracing`'s 10 cues, every one of which resolves (its 642 started-or-refused-at-start
-        /// = 632 + 10); its `Streamed` (12,196) and wavebank-not-resident (53, same banks) are these.
+        /// = 632 + 10); its 12,196 streamed cues, which resolved nothing while a streamed wave was
+        /// refused, resolve now, and its wavebank-not-resident (53, same banks) are these.
         #[test]
         fn the_boots_bank_requests_resolve_every_catalog_cue() {
             use crate::audio::banks::BankKind;
@@ -633,12 +668,11 @@ mod tests {
             }
             let routed_twice = per_table.values().filter(|&&n| n > 1).count();
 
-            let (mut ok, mut streamed, mut elsewhere) = (0usize, 0usize, 0usize);
+            let (mut ok, mut elsewhere) = (0usize, 0usize);
             let mut not_resident: BTreeMap<u32, usize> = BTreeMap::new();
             for c in &eng.sounddb.cues {
                 match eng.resolve_cue(c) {
                     Ok(_) => ok += 1,
-                    Err(ResolveError::Streamed { .. }) => streamed += 1,
                     Err(ResolveError::WavebankNotResident(h)) => {
                         elsewhere += 1;
                         *not_resident.entry(h).or_default() += 1;
@@ -654,7 +688,7 @@ mod tests {
                 .count();
             println!(
                 "[audio] {} requests resident: {wavebanks} wavebank, {soundbanks} soundbank (+ sounddb); {} catalog cues \
-                 ({} routed by more than one sounddb): {ok} resolve, {streamed} streamed, {elsewhere} wavebank not resident \
+                 ({} routed by more than one sounddb): {ok} resolve, {elsewhere} wavebank not resident \
                  {not_resident:08X?}; without soundbanks {first_hop} of {} stop at the first hop",
                 loaded.len(),
                 eng.sounddb.cues.len(),
@@ -664,12 +698,18 @@ mod tests {
             assert_eq!((loaded.len(), wavebanks, soundbanks), (51, 13, 38), "the resident set");
             assert_eq!(eng.sounddb.cues.len(), 12_881, "catalog cues");
             assert_eq!(routed_twice, 0, "no guid is routed by two sounddbs, so the catalog is the same in any load order");
-            assert_eq!(ok + streamed + elsewhere, 12_881);
-            assert_eq!((ok, streamed, elsewhere), (632, 12_196, 53));
+            assert_eq!(ok + elsewhere, 12_881);
+            // 12,196 cues stopped at a streamed wave before; 17 of them also reach a wavebank no
+            // request made resident, which the streamed refusal had hidden.
+            assert_eq!((ok, elsewhere), (632 + 12_196 - 17, 53 + 17));
             assert_eq!(
                 not_resident.into_iter().collect::<Vec<_>>(),
-                vec![(0x0843_A8DC, 40), (0x0CA0_3B08, 1), (0x1401_9539, 3), (0x3605_1D83, 1), (0x7B2B_2189, 2), (0x7FFB_6913, 1), (0xF79F_B29F, 5)],
-                "the wavebanks no boot request makes resident"
+                vec![
+                    (0x080A_C2C2, 1), (0x0843_A8DC, 40), (0x0CA0_3B08, 2), (0x1401_9539, 4), (0x2957_13DE, 1), (0x2EE3_C270, 1),
+                    (0x3605_1D83, 2), (0x3823_72DB, 1), (0x3D22_5030, 1), (0x4EA3_50E8, 1), (0x7B2B_2189, 3), (0x7FFB_6913, 2),
+                    (0x8403_E5D4, 1), (0x86A1_F7D8, 1), (0x98E0_2613, 1), (0xA7D2_69D1, 1), (0xCAB2_A2AD, 1), (0xF79F_B29F, 6),
+                ],
+                "the wavebanks no boot request makes resident (the 17 cues added are ones a streamed wave used to stop first)"
             );
             assert_eq!(bare.sounddb.cues.len(), 12_881);
             assert_eq!(first_hop, 12_881, "without soundbanks every cue stops at the first hop");
