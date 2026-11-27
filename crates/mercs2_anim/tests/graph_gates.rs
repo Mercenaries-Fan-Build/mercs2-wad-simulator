@@ -416,14 +416,14 @@ fn add_track_equals_the_exe() {
 }
 
 /// `a1a_lookup_key_constructed.tsv`: the key builder `0x743B20` past its table fetch. A cell the exe
-/// leaves as the sentinel is unset (0) in `LookupKey`; a found `Equipment` record with a zero word
-/// writes a zero in the exe and is refused here.
+/// leaves as the sentinel is unset in `LookupKey`; a cell it writes is that value, a zero from an
+/// `Equipment` record's zero class or name included.
 #[test]
 fn the_lookup_key_builder_equals_the_exe() {
     use mercs2_formats::anim_select::{AnimIdentity, EquipmentWords, HeldItems, LookupKey, NONE_SENTINEL};
     let rows = table("a1a_lookup_key_constructed.tsv");
     assert_eq!(rows.len(), 103);
-    let (mut built, mut refused) = (0, 0);
+    let mut written_zero = 0;
     for (n, r) in rows.iter().enumerate() {
         let (primary, in_use) = (hex(&r["primary"]), hex(&r["in_use"]));
         let equipment = |item: u32| -> Option<EquipmentWords> {
@@ -437,33 +437,21 @@ fn the_lookup_key_builder_equals_the_exe() {
         };
         let identity = (r["id"] == "1").then(|| AnimIdentity { gender: hex(&r["gender"]), character: hex(&r["character"]) });
         let held = (r["inv"] == "1").then_some(HeldItems { primary, in_use });
-        let got = LookupKey::of_human(identity, held, equipment);
-        let zero_word = |on: &str, item: u32, c: &str, nm: &str| on == "1" && item != 0 && (hex(&r[c]) == 0 || hex(&r[nm]) == 0);
-        let inv = r["inv"] == "1";
-        if inv && (zero_word(&r["eq_p"], primary, "p_class", "p_name") || zero_word(&r["eq_u"], in_use, "u_class", "u_name")) {
-            assert!(got.is_err(), "row {n}: {r:?}");
-            refused += 1;
-            continue;
-        }
-        let key = got.unwrap_or_else(|e| panic!("row {n}: {e}"));
+        let key = LookupKey::of_human(identity, held, equipment);
         let cell = |c: &str| match hex(&r[c]) {
-            NONE_SENTINEL => 0,
-            v => v,
+            NONE_SENTINEL => None,
+            v => Some(v),
         };
-        let want = [cell("k1"), cell("k2"), cell("k3"), cell("k4"), cell("k5"), cell("k6")];
-        let have = [
-            key.gender,
-            key.character,
-            key.primary_equipment_class,
-            key.primary_equipment_name,
-            key.in_use_equipment_class,
-            key.in_use_equipment_name,
-        ];
+        // Gender and CharacterName are written only when non-zero (0x743C16..0x743C2C): 0 is their unset.
+        let identity_word = |c: &str| cell(c).unwrap_or(0);
+        assert_eq!((key.gender, key.character), (identity_word("k1"), identity_word("k2")), "row {n}: {r:?}");
+        let have = [key.primary_equipment_class, key.primary_equipment_name, key.in_use_equipment_class, key.in_use_equipment_name];
+        let want = [cell("k3"), cell("k4"), cell("k5"), cell("k6")];
         assert_eq!(have, want, "row {n}: {r:?}");
         assert_eq!(hex(&r["k0"]), NONE_SENTINEL, "row {n}: the Handle cell is never written");
-        built += 1;
+        written_zero += want.iter().filter(|c| **c == Some(0)).count();
     }
-    assert_eq!((built, refused), (100, 3));
+    assert!(written_zero >= 3, "the table writes a zero class or name through the key builder");
 }
 
 #[test]
