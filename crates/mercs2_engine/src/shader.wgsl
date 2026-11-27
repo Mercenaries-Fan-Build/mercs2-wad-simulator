@@ -91,6 +91,13 @@ fn vertex_haze(wpos: vec3<f32>) -> Haze {
     return haze(wpos, cam.cam_pos.xyz, frame.atmosphere_data, frame.global_light[0].xyz, frame.global_light[1].xyz);
 }
 
+// The sun's light vector in the pixel stage: −dirLightDir, globalLightData row 0 negated (row 0 is
+// −(L+0x20), so this is the derive's sun direction). PgDiffSpecNormFP `dp3 r1.x, r2, -c9` (line 121) and
+// its half vector `mad r1.xzw, r1, r2.w, -c9` (line 140); PgBillboardTreeFP `dp3 r0.w, r1, -c9` (line 48).
+fn sun_vector() -> vec3<f32> {
+    return -frame.global_light[0].xyz;
+}
+
 // The pixel stage's last step in every lit world shader: `clamp(col · Lex + Lin, 1e-5, 30000)`. A blended
 // material draws with no in-scatter: the draw re-uploads ScatteringTermMultiplier with y = 0 when the
 // material's blend bits (`+0xA0 & 0x0E`) are set (`0x8558D6`–`0x855947`); the port's blended materials are
@@ -322,7 +329,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
         blend,
     ));
     let sun_i = cam.sun.w;
-    let sun_dir = normalize(vec3<f32>(0.4, 0.7, -0.5));
+    let sun_dir = sun_vector();
     var shadow = 1.0;
     if (sun_i > 0.0) {
         shadow = max(shadow_factor(in.wpos), shadowp.params.x);
@@ -418,10 +425,10 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // View vector (world space) for Blinn-Phong.
     let V = normalize(cam.cam_pos.xyz - in.wpos);
 
-    // Fixed world-space key light (upper-front-right) + ambient fill — the sun term. Every retail pixel
+    // The sun's light vector (`sun_vector`) + ambient fill — the sun term. Every retail pixel
     // shader applies dirLightColor unconditionally; a vertex COLOR scales the result (`*AmbOcc*`) or the
     // ambient, and never stands in for the sun. Dynamic point lights (below) add to it.
-    let sun_dir = normalize(vec3<f32>(0.4, 0.7, -0.5));
+    let sun_dir = sun_vector();
     // Sun intensity (`sun.w`) and ambient (`cam_pos.w`) are SCENE-controlled: the exterior sets a
     // bright sun; the INTERIOR sets sun = 0 (no sun indoors) and a higher ambient fill, so the room is
     // lit only by baked vertex colour + the interior point lights, not a phantom outdoor sun.
