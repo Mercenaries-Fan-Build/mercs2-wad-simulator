@@ -1,0 +1,5 @@
+# file | function address | rows | command
+tri_getaabb.txt | 0x8AAC10 | 326 | python3 -I gate_tables_n8.py <mercs2_unpacked.exe> <out dir>
+hit_record.txt | 0x928264..0x9285F1 | 162 | python3 -I gate_tables_n8.py <mercs2_unpacked.exe> <out dir>
+mesh_next_key.txt | 0x7255B0 | 128 | python3 -I gate_tables_n8.py <mercs2_unpacked.exe> <out dir>
+mesh_num_child_shapes.txt | 0x725590 | 14 | python3 -I gate_tables_n8.py <mercs2_unpacked.exe> <out dir>
