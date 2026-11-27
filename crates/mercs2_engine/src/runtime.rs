@@ -28,6 +28,14 @@ pub struct GameRuntime {
     /// The decal mechanism (decaltable + bounded instance pool). `tick` ages the pool and GCs expired
     /// decals; idle until decals are spawned. The render seam draws `decal.iter_live()`.
     pub decal: crate::decal::DecalWorld,
+    /// The Havok world (`mercs2_physics::hkp::HavokWorld`): its clock, gravity and solver info, its
+    /// broadphase, its islands, and the bodies of what is awake, which the streamer's
+    /// [`crate::game_world::HavokOp`]s bring in and take out ([`Self::apply_havok_ops`]) and the
+    /// boats' own. Stepped once each fixed step by [`crate::havok::step`].
+    pub havok: mercs2_physics::hkp::HavokWorld,
+    /// The game's side of [`Self::havok`]: the add queue, the links and the units' and boats' bodies
+    /// ([`crate::havok::HavokGame`]).
+    pub havok_game: crate::havok::HavokGame,
     /// The population mechanism (PgSysPopulation spawners + density + death). Ticked via
     /// [`tick_population`](Self::tick_population) (it needs the camera anchor for the death gate), which
     /// realizes each unit its spawners choose by the unit template's archetype.
@@ -105,6 +113,8 @@ impl GameRuntime {
             ai: crate::ai::AiWorld::new(),
             water: crate::water_sim::WaterWorld::new(),
             decal: crate::decal::DecalWorld::new(),
+            havok: mercs2_physics::hkp::HavokWorld::default(),
+            havok_game: crate::havok::HavokGame::default(),
             population: crate::population::PopulationWorld::new(),
             next_pop_handle: 0x2000_0000,
             pop_spawned_total: 0,
@@ -164,6 +174,11 @@ impl GameRuntime {
     /// passes that open the recovered layer-4 order.
     pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, dt: f32) {
         self.gameplay.tick(world, player, dt);
+        // Boats float on this runtime's water and query the ground through the Havok world's terrain
+        // cells; their bodies and the awake units' are the Havok world's.
+        // The water clock the waterline queries read, then the physics step, in the master tick's
+        // order (`crate::havok::frame`).
+        crate::havok::frame(&mut self.havok, &mut self.havok_game, world, &mut self.water, |water| crate::riding::Waters { water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
         // The decal pool + the render impacts are now fed by a real producer (was dead bookkeeping).
         let impacts = self.gameplay.take_impacts();
@@ -174,6 +189,22 @@ impl GameRuntime {
         self.ai.tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
+    }
+
+    /// Apply one drain of the streamer's Havok deltas, in order, to the Havok world
+    /// ([`crate::havok::HavokGame`]): an insert's bodies queued for the add queue's flush (the next
+    /// step's, or the enqueue's own when the queue is full), a removal's bodies taken off the queue
+    /// or out of the world at once. A unit put in twice or taken out without being in is an error.
+    pub fn apply_havok_ops(&mut self, ops: Vec<crate::game_world::HavokOp>) -> Result<(), String> {
+        for op in ops {
+            match op {
+                crate::game_world::HavokOp::Insert(unit, owner, bodies, at) if owner == crate::havok::TERRAIN_OWNER => self.havok_game.insert_terrain_unit(&mut self.havok, unit, bodies, at)?,
+                crate::game_world::HavokOp::Insert(unit, _, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, bodies, at)?,
+                crate::game_world::HavokOp::InsertOwner(unit, build, at) => self.havok_game.insert_owner(&mut self.havok, unit, build, at)?,
+                crate::game_world::HavokOp::Remove(unit) => self.havok_game.remove_unit(&mut self.havok, unit)?,
+            }
+        }
+        Ok(())
     }
 
     /// Register a hit produced outside the ECS combat tick — the local hero firing their weapon (the
