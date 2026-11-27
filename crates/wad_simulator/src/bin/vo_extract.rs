@@ -387,7 +387,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut b = vec![0u8; *size as usize];
                     pws.seek(SeekFrom::Start(*offset as u64))?;
                     pws.read_exact(&mut b)?;
-                    if ch >= 2 { wave::decode_ima_stereo(&b) } else { wave::decode_ima_mono(&b) }
+                    if ch >= 2 { wave::decode_ima_stereo(&b)? } else { wave::decode_ima_mono(&b)? }
                 }
             };
             if pcm.is_empty() {
