@@ -196,9 +196,9 @@ struct SceneData {
 const LOAD_PHASES: &[&str] = &[
     "terrain", "heightmap", "vertices", "player", "clips", "population units", "cells", "placements", "interior", "props",
     "interior props", "lights + fx", "watermap", "hero spawn",
-    // The streaming-world build (`load_streaming_world_data`) steps these five itself — the K2
-    // executor's block index + Layer-2 catalog, and the trees, produced on this same load thread.
-    "stream blocks", "stream terrain", "stream index", "stream catalog", "stream foliage",
+    // The streaming-world build (`load_streaming_world_data`) steps these four itself — the K2
+    // executor's Layer-2 catalog and the trees, produced on this same load thread.
+    "stream blocks", "stream terrain", "stream catalog", "stream foliage",
 ];
 pub(crate) const LOAD_STAGES: u32 = LOAD_PHASES.len() as u32;
 
@@ -569,16 +569,10 @@ pub(crate) fn load_world_data(
     };
     progress.step("hero spawn");
 
-    // Streaming world (K2 unification): build the block index and template records on THIS load
-    // thread (it is `Send`). `setup` uploads its terrain and drives the executor, which loads the layers
-    // the boot scripts request (`vz_base`, the static list, the save's layers). Budgets/radii mirror the
-    // free-fly boot (`FreeFlyGame::spawn_loader`) so both boots stream alike. Its four
-    // `progress.step`s are the last four `LOAD_PHASES` ("stream …") — the bar stays honest.
-    let stream_cfg = mercs2_core::streaming::StreamingConfig {
-        block_unload_margin: 200.0,
-        block_budget: 2,
-        ..mercs2_core::streaming::StreamingConfig::default()
-    };
+    // Streaming world (K2 unification): build the template records on THIS load thread (it is
+    // `Send`). `setup` uploads its terrain and drives the executor, which loads the layers the boot
+    // scripts request (`vz_base`, the static list, the save's layers). Its four `progress.step`s are
+    // the last four `LOAD_PHASES` ("stream …") — the bar stays honest.
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
     let (player_physics, player_controller) = templates.hero_records(hero_template)?;
     println!(
@@ -587,7 +581,7 @@ pub(crate) fn load_world_data(
         player_physics.upright_sprint_speed, player_physics.crouch_walk_speed, player_physics.max_air_speed
     );
     let atmosphere = mercs2_engine::atmosphere_regions::AtmosphereRegionData::load(&ls, &mut assets, &templates.atmospheres)?;
-    let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, stream_cfg, templates, progress)?;
+    let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
     let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards, population_models };
