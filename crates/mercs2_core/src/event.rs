@@ -2,14 +2,14 @@
 //!
 //! # How this maps to the exe (behavior gated, implementation free)
 //!
-//! The original engine routes GUI, networking, and AI through **one** shared event bus. The
+//! The original engine routes GUI and networking through **one** shared event bus. The
 //! decompiled bodies are the oracle:
 //!
 //! - `ToggleHud @8255e488` (GUI) and `NetEventCallback @825d3ce8` (Net) both marshal through the
 //!   same four-call **quartet**: allocate an event frame (`FUN_8241d458`) → reserve N 8-byte arg
 //!   slots (`FUN_82878c50`, frame cap **2048** slots) → build-and-dispatch under a 32-bit event
-//!   hash + name label (`FUN_82420690`) → finalize (`FUN_8256eb28`). AI's `DirectAction` dispatches
-//!   the same way. Evidence: [`docs/mercs2-pdb-analysis/gui-hud.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/gui-hud.md) §"ToggleHud is a textbook bus
+//!   hash + name label (`FUN_82420690`) → finalize (`FUN_8256eb28`). The AI's `DirectAction` queue is a
+//!   different exe structure (the 1024-slot message ring `FUN_00423D10`, `mercs2_ai::bus`). Evidence: [`docs/mercs2-pdb-analysis/gui-hud.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/gui-hud.md) §"ToggleHud is a textbook bus
 //!   call", [`docs/mercs2-pdb-analysis/networking.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/networking.md) §NetEventCallback,
 //!   `docs/modernization/pangea_engine_alignment.md` §"Keystone B".
 //! - An event is identified by a **32-bit name hash** (the engine hashes the event name; the
@@ -23,7 +23,7 @@
 //!
 //! ## What is verified vs. a design choice
 //! - **Verified** (from the decompiled bodies): 32-bit name-hash identity; 4 typed arg kinds;
-//!   argc ≤ 7; the per-frame slot cap of 2048; the bus being shared by GUI / Net / AI.
+//!   argc ≤ 7; the per-frame slot cap of 2048; the bus being shared by GUI / Net.
 //! - **Design choice** (not byte-verified — the exe's router `FUN_82420690` collapses to
 //!   unrecovered stubs, so the on-the-wire format is unknown): the in-memory [`Event`] layout, the
 //!   subscription/handler model, the immediate-vs-queued split, and treating the exe's single
