@@ -12,7 +12,7 @@ NOT yet, needed for parity) belong in the code maps' confirm-live lists, not her
   are registered yet. They come from the `SphereRegion`/`CircleRegion`/`LineRegion` +
   `PopulationDensity` COMPs (descriptors `FUN_00641e10`/`FUN_004d60e0`), whose field-schema parsers
   live in `mercs2_formats` (out of scope here). When that parser exists, feed the rects +
-  priorities into `mgr.add_region(...)` in `worldutil::build_streaming_catalog`. Not a fidelity gap
+  priorities into `mgr.add_region(...)` in `worldutil::register_population_regions`. Not a fidelity gap
   today: without a population system there is nothing to cache in/out.
 
 - **Full `PopulationSystem`** `[faithful-blocker: no]` — the ambient spawner families
