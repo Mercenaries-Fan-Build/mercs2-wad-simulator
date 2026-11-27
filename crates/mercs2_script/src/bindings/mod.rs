@@ -30,7 +30,7 @@
 //! that look like handles but are not: the **widget id** (`bindings::hud`) and the **event handle**
 //! (`bindings::event`), each argued in place from the corpus.
 //!
-//! The engine's Lua binding surface is **1092 cfuncs across 37 engine namespaces** (seeded from the live
+//! The engine's Lua binding surface is **1094 cfuncs across 39 engine namespaces** (seeded from the live
 //! Surface-B trace `mods/lua_trace_asi/reference/binding_map.json`; the human index is
 //! [`docs/reverse_engineer/scripting_host_binding_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scripting_host_binding_code_map.md) §3). Program rule: **no stubbed Lua
 //! streams** — every one of those bindings the game's Lua calls eventually needs a real body. This
@@ -71,8 +71,10 @@ mod bloom;
 mod camera;
 mod camera_fx;
 mod debug;
+mod disguise;
+mod faction_zone;
 pub(crate) mod event;
-mod face;
+mod animation;
 mod fade;
 mod fire;
 mod graphics;
@@ -359,7 +361,7 @@ pub struct NamespaceMeta {
 
 /// Every engine namespace's static declaration, in the same order [`install_all`] wires them.
 ///
-/// **Drift note:** this is a second listing of the 36 modules that [`install_all`]'s inner macro
+/// **Drift note:** this is a second listing of the 39 modules that [`install_all`]'s inner macro
 /// walks. When a new namespace is added under [`bindings/`](self), it must be added to BOTH — the
 /// `binding_coverage_matches_static_metadata` unit test below enforces that.
 pub const NAMESPACES: &[NamespaceMeta] = &[
@@ -416,6 +418,18 @@ pub const NAMESPACES: &[NamespaceMeta] = &[
         global: report::GLOBAL,
         table_va: report::TABLE_VA,
         required: report::REQUIRED,
+    },
+    NamespaceMeta {
+        namespace: disguise::NAMESPACE,
+        global: disguise::GLOBAL,
+        table_va: disguise::TABLE_VA,
+        required: disguise::REQUIRED,
+    },
+    NamespaceMeta {
+        namespace: faction_zone::NAMESPACE,
+        global: faction_zone::GLOBAL,
+        table_va: faction_zone::TABLE_VA,
+        required: faction_zone::REQUIRED,
     },
     NamespaceMeta {
         namespace: player::NAMESPACE,
@@ -550,10 +564,10 @@ pub const NAMESPACES: &[NamespaceMeta] = &[
         required: sys_module::REQUIRED,
     },
     NamespaceMeta {
-        namespace: face::NAMESPACE,
-        global: face::GLOBAL,
-        table_va: face::TABLE_VA,
-        required: face::REQUIRED,
+        namespace: animation::NAMESPACE,
+        global: animation::GLOBAL,
+        table_va: animation::TABLE_VA,
+        required: animation::REQUIRED,
     },
     NamespaceMeta {
         namespace: airstrike::NAMESPACE,
@@ -656,6 +670,8 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
     ns!(sys);
     ns!(sound);
     ns!(report);
+    ns!(disguise);
+    ns!(faction_zone);
     ns!(player);
     ns!(pg);
     ns!(object_state);
@@ -678,7 +694,7 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
     ns!(fire);
     ns!(camera_fx);
     ns!(sys_module);
-    ns!(face);
+    ns!(animation);
     ns!(airstrike);
     ns!(ai);
     ns!(socket);
