@@ -100,13 +100,7 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets()).unwrap_or_else(|e| panic!("{e}"));
     let (chris, _) = templates.hero_records("Chris").unwrap_or_else(|e| panic!("{e}"));
-    let data = mercs2_engine::game_world::load_streaming_world_data(
-        &path,
-        mercs2_core::streaming::StreamingConfig::default(),
-        templates,
-        &mercs2_engine::render::LoadProgress::new(8),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     let guids = host.borrow().guids();
     let sw = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
