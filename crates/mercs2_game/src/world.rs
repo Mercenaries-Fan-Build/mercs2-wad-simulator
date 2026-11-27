@@ -1109,6 +1109,8 @@ pub struct Mercs2Game {
     play_clock: Option<std::time::Instant>,
     hmap: Option<HeightMap>,
     watermap: Option<mercs2_engine::water_sim::Watermap>,
+    /// The water time the water node draws with, set each frame from the sim's water clock.
+    water_clock: mercs2_engine::water::WaterClock,
     fire_cooldown: f32,
     weapon_entity: Option<Entity>,
     weapon_hand_bone: usize,
@@ -1264,6 +1266,7 @@ impl Mercs2Game {
             play_clock: None,
             hmap: None,
             watermap: None,
+            water_clock: mercs2_engine::water::WaterClock::default(),
             fire_cooldown: 0.0,
             weapon_entity: None,
             weapon_hand_bone: 0,
@@ -2302,20 +2305,24 @@ impl Mercs2Game {
         }
 
 
-        // Translucent water surface (render-graph node).
+        // The water surface (render-graph node).
         if let Some(wm) = &self.watermap {
-            let (wpos, widx) = wm.surface_mesh();
+            let detail = mercs2_engine::water::water_detail(&self.wadpath).unwrap_or_else(|e| panic!("[water] {e}"));
             let node = mercs2_engine::water::WaterNode::new(
                 scene.device(),
+                scene.queue(),
                 scene.surface_format(),
-                &wpos,
-                &widx,
-                mercs2_engine::water::WaterStyle::default(),
-            );
-            if let Some(node) = node {
-                println!("[world] water surface: {} quads", widx.len() / 6);
-                scene.add_render_node(Box::new(node));
-            }
+                wm,
+                mercs2_engine::water::WaterInputs {
+                    detail,
+                    clock: self.water_clock.clone(),
+                    atmosphere: scene.frame_atmosphere_buffer().clone(),
+                    style: mercs2_engine::water::WaterStyle::default(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("[water] {e}"));
+            println!("[world] water surface: 128 x 128 projected grid, WaterDetail {detail}");
+            scene.add_render_node(Box::new(node));
         }
         println!("[world] collision: {} world-space triangles (buildings + interior shells)", self.collision_tris.len());
         fx
@@ -3134,6 +3141,7 @@ impl Mercs2Game {
 
     /// [`mercs2_engine::app::Game::render_prep`].
     fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        self.water_clock.set(self.runtime.water.waterline().time);
         // The engine's loading screen fades out over the first of play, until its movie says `close`
         // (the app destroys the widget on its next tick, `0x006097F6`).
         if let Some((_, loading)) = self.loading_flash.as_mut() {
