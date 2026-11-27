@@ -34,7 +34,7 @@
 //! | [`manifold`] | the convex-vs-triangle manifold: refresh `FUN_00916360`, add `FUN_00918580`, reduction `FUN_00917A40`, match, removes |
 //! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310` |
 //! | [`aabb`] | the post-integrate AABB update `FUN_008EF520` with the swept transforms `FUN_008CFDA0`: the entity's bounding-volume record and the child records |
-//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
+//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
 //! | [`sort`] | the Hoare quicksort the exe has several times (`FUN_008F21A0`, `FUN_00928B00`, `FUN_009369E0`, `FUN_008F8360`, `FUN_0092F040`, `0x93FBF0`) |
 //! | [`dispatch`] | the collision dispatcher's discrete agent3 table (`+0xEB0`) and agent3 records, as captured |
 //! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290` |
@@ -101,6 +101,8 @@ pub mod ufloat8;
 #[cfg(test)]
 mod winch_narrowphase_gate;
 pub mod world;
+#[cfg(test)]
+mod world_cast_gate_n12;
 #[cfg(test)]
 mod world_scenes;
 pub mod x87;
