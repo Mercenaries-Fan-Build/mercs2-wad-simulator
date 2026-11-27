@@ -85,12 +85,19 @@ impl Channel {
     }
 
     fn nibble(&mut self, n: u32) -> i16 {
-        let step = STEP[self.index as usize];
-        let diff = (((n & 7) as i32 * step) >> 2) + (step >> 3);
-        self.sample = if n & 8 != 0 { (self.sample - diff).max(-0x8000) } else { (self.sample + diff).min(0x7FFF) };
-        self.index = (self.index + INDEX[n as usize]).clamp(0, 0x58);
+        (self.sample, self.index) = step_nibble(self.sample, self.index, n);
         self.sample as i16
     }
+}
+
+/// One nibble `n` applied to a channel at `sample` and step index `index` (`0 ..= 88`): the new sample
+/// and index, as `0x0083F017`..`0x0083F069` compute them. The one copy of the arithmetic: the block
+/// decoders and an encoder that must choose nibbles against what the exe will decode both call it.
+pub fn step_nibble(sample: i32, index: i32, n: u32) -> (i32, i32) {
+    let step = STEP[index as usize];
+    let diff = (((n & 7) as i32 * step) >> 2) + (step >> 3);
+    let sample = if n & 8 != 0 { (sample - diff).max(-0x8000) } else { (sample + diff).min(0x7FFF) };
+    (sample, (index + INDEX[n as usize]).clamp(0, 0x58))
 }
 
 /// `FUN_0083EFD0`: one mono block's [`BLOCK_FRAMES`] samples. `block` names it in an error.
