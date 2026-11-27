@@ -297,7 +297,11 @@ fn main() {
         ("wardrobe", 0x8AAA90D1),
         ("Mattias(player)", 0xA3C1FABC),
     ] {
-        if let Some((m, _, _)) = mercs2_engine::game_world::load_model_by_hash_state(&mut w, hash, 0x01) {
+        let loaded = mercs2_engine::game_world::load_model_by_hash_state(&mut w, hash, 0x01);
+        if let Err(e) = &loaded {
+            println!("[{name} 0x{hash:08X}] {e}");
+        }
+        if let Ok((m, _, _)) = loaded {
             let n = m.verts.len().max(1) as f32;
             let mut cmn = [1.0f32; 3];
             let mut cmx = [0.0f32; 3];
