@@ -2753,7 +2753,7 @@ mod retail {
     fn every_placed_model_builds_or_is_refused_by_the_interim_check() {
         let mut w = open_vz_wad();
         let path = vz_wad_path();
-        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&path, &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::open(&path, &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let mut catalog = crate::worldutil::PlacedCatalog::default();
         for b in 0..=crate::worldutil::MAX_PLACEMENT_BLOCK {
             let dec = crate::wad::decompress_block_index(&mut w, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
