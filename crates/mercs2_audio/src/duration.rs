@@ -70,8 +70,8 @@ pub fn wave_length_s(rec: &WaveRecord) -> Option<f64> {
     }
     let rate = f64::from(rec.sample_rate);
     Some(match rec.data {
-        WaveData::Embedded(_) => f64::from(rec.frames) / rate,
-        WaveData::Streamed { .. } => f64::from(rec.frames) / (rate * f64::from(rec.channels) * 2.0),
+        WaveData::Embedded(_) => f64::from(rec.length) / rate,
+        WaveData::Streamed { .. } => f64::from(rec.length) / (rate * f64::from(rec.channels) * 2.0),
     })
 }
 
@@ -158,7 +158,7 @@ mod tests {
             channels: 1,
             format: 2,
             sample_rate: 1000,
-            frames,
+            length: frames,
             data: WaveData::Embedded(vec![0; frames as usize * 2]),
         }
     }
@@ -240,7 +240,7 @@ mod tests {
             channels: 2,
             format: 4,
             sample_rate: 44100,
-            frames: 4 * 44100,
+            length: 4 * 44100,
             data: WaveData::Streamed { offset: 0, size: 1, word_1c: 0 },
         };
         assert_eq!(wave_length_s(&r), Some(1.0));
