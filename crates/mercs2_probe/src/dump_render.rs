@@ -128,7 +128,8 @@ pub fn foliage_list(wadpath: &str) -> Result<(), String> {
         let wad = assets.base_mut();
         let m = mercs2_engine::model::Model::load(wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
         let (_, _, draws, _) = m.flatten();
-        let hashes: std::collections::BTreeSet<u32> = draws.iter().flat_map(|d| [d.diffuse, d.normal]).flatten().collect();
+        let hashes: std::collections::BTreeSet<u32> =
+            draws.iter().flat_map(mercs2_engine::render::material_textures).flatten().collect();
         for h in hashes {
             if let Err(e) = mercs2_engine::wad::extract_texture_hires(wad, h) {
                 println!("0x{:08X} model 0x{model:08X}: texture 0x{h:08X}: {e}", s.template);
@@ -314,6 +315,162 @@ pub fn dump_entity(capture: &str, key: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The sorted draw packets of the last frame (`FUN_00855420`): the packet array `[0x116A77C]`
+/// (stride `0x58`), the first packet's index `u16 [0x116A780]`, each packet's successor
+/// `u16 [0x1154704 + 8·index + 2]` (`0xFFFF` ends the frame), and the frame's material table
+/// `[0xFF46F4]`, which a packet indexes with its `u16 +0x3C`.
+const PACKETS: u32 = 0x0116_A77C;
+const PACKET_HEAD: u32 = 0x0116_A780;
+const PACKET_LINKS: u32 = 0x0115_4704;
+const PACKET_STRIDE: u32 = 0x58;
+const PACKET_CAP: usize = 0x2000;
+const FRAME_MATERIALS: u32 = 0x00FF_46F4;
+
+/// `dump-object`: the model render object of the entity `key` (`RuntimeSceneObject +0x34`, class
+/// `0xBAB0F0`): its world matrix (`+0x40`), runtime model (`+0x1E0`), node-enable table (`+0x2A0`,
+/// one byte per HIER node, `+0x284` of them), each view's `view_state` (`+0x352 + 0x24·view`), its
+/// materials (`+0x27C`, `+0x280` of them: runtime flags `+0xA0`, name `+0x64`, slot 0 texture `+0xAC`),
+/// and every packet of the last frame that draws one of those materials: its place in the draw order,
+/// phase (`+0x46`), class (`+0x44`), sub-key (`+0x48`), stencil byte (`+0x30`) and its words `+0x10`
+/// and `+0x20`.
+/// With `nodes`, each node's matrix (`+0x2B8`, stride `0x40`).
+pub fn dump_object(capture: &str, key: u32, nodes: bool) -> Result<(), String> {
+    let cap = Capture::open(std::path::Path::new(capture))?;
+    let mem = cap.mem()?;
+    let runtime = mem.container_named("RuntimeSceneObject")?;
+    let record = mem.records(&runtime)?.into_iter().find(|r| r.key == key).ok_or_else(|| format!("0x{key:08X} has no RuntimeSceneObject record"))?;
+    let obj = mem.u32(record.va + 0x34)?;
+    if obj == 0 {
+        return Err(format!("0x{key:08X} has no render object"));
+    }
+    println!("[dump-object] 0x{key:08X}: render object 0x{obj:08X} class 0x{:08X} flags 0x{:04X} 0x{:04X}", mem.u32(obj)?, mem.u16(obj + 0x10)?, mem.u16(obj + 0x12)?);
+    for row in 0..4 {
+        println!("  world row {row}: {:?}", floats::<4>(&mem, obj + 0x40 + 0x10 * row)?);
+    }
+    let count = mem.u32(obj + 0x284)?;
+    println!("  model 0x{:08X}, {count} nodes", mem.u32(obj + 0x1E0)?);
+    let enable = mem.read(mem.u32(obj + 0x2A0)?, count as usize)?;
+    let off: Vec<usize> = enable.iter().enumerate().filter(|(_, b)| **b == 0).map(|(i, _)| i).collect();
+    println!("  node enable: {} of {count} on; off: {off:?}", count as usize - off.len());
+    let view = mem.u16(mem.u32(VIEW)? + 0x2B92)?;
+    for v in 0..4u32 {
+        println!("  view {v}{}: view_state 0x{:04X} rung {}", if u32::from(view) == v { " (current)" } else { "" }, mem.u16(obj + 0x352 + 0x24 * v)?, mem.u8(obj + 0x354 + 0x24 * v)?);
+    }
+    let (table, n) = (mem.u32(obj + 0x27C)?, mem.u32(obj + 0x280)?);
+    let mut materials = Vec::new();
+    for i in 0..n {
+        let m = mem.u32(table + 4 * i)?;
+        println!("  material {i} 0x{m:08X}: runtime flags 0x{:04X} name 0x{:08X} slot0 0x{:08X}", mem.u16(m + 0xA0)?, mem.u32(m + 0x64)?, mem.u32(m + 0xAC)?);
+        materials.push(m);
+    }
+    if nodes {
+        let base = mem.u32(obj + 0x2B8)?;
+        for i in 0..count {
+            let m = floats::<16>(&mem, base + 0x40 * i)?;
+            println!("  node {i:3}: {:?} {:?} {:?} {:?}", &m[..4], &m[4..8], &m[8..12], &m[12..]);
+        }
+    }
+    let (packets, frame_materials) = (mem.u32(PACKETS)?, mem.u32(FRAME_MATERIALS)?);
+    let mut at = mem.u16(PACKET_HEAD)?;
+    let (mut order, mut drawn) = (0usize, 0usize);
+    while at != 0xFFFF {
+        if order == PACKET_CAP {
+            return Err(format!("the packet list does not end within {PACKET_CAP} packets"));
+        }
+        let p = packets + u32::from(at) * PACKET_STRIDE;
+        let material = mem.u32(frame_materials + 4 * u32::from(mem.u16(p + 0x3C)?))?;
+        if let Some(i) = materials.iter().position(|&m| m == material) {
+            println!(
+                "  packet {order:4} (slot {at:4}): material {i} phase {} class {} sub-key {} stencil {} +0x10 {} +0x20 {}",
+                mem.u16(p + 0x46)?,
+                mem.u8(p + 0x44)?,
+                mem.u8(p + 0x48)?,
+                mem.u8(p + 0x30)?,
+                mem.u32(p + 0x10)?,
+                mem.u32(p + 0x20)?,
+            );
+            drawn += 1;
+        }
+        order += 1;
+        at = mem.u16(PACKET_LINKS + 8 * u32::from(at) + 2)?;
+    }
+    println!("  {drawn} of the frame's {order} packets draw its materials");
+    Ok(())
+}
+
+/// The length in dwords, opcode included, of each command the packet interpreter `FUN_00856760` runs
+/// (its jump table `0x856AD0`, opcodes 0..=0x1A, each case's `add ebp, n`). Opcode 0 ends the list.
+/// Among them: 6 `SetRenderTarget(0, a)` + `SetDepthStencilSurface(b)` (`FUN_00748F50`, device vtable
+/// `+0x94`; `FUN_00748E70`, `+0x9C`), 7 `SetRenderTarget(a, b)`, 8 the viewport, 0xC `StretchRect` of
+/// the current render target into the texture `[0x17D3A94]` (`FUN_0074ABE0`), 0xD `StretchRect` of
+/// `[0x17D398C]` into `a` (`FUN_0074ACB0`).
+const COMMAND_LEN: [u32; 0x1B] = [1, 3, 4, 4, 3, 3, 3, 3, 7, 3, 1, 1, 1, 2, 2, 3, 5, 5, 3, 2, 3, 2, 3, 4, 2, 1, 1];
+
+/// The commands of the list at `va` (`FUN_00856760`'s walk), each with its argument words, reading
+/// dwords with `read`.
+fn command_list(read: impl Fn(u32) -> Result<u32, String>, va: u32) -> Result<Vec<(u32, Vec<u32>)>, String> {
+    let mut out = Vec::new();
+    let mut at = va;
+    loop {
+        let op = read(at)?;
+        let len = *COMMAND_LEN.get(op as usize).ok_or_else(|| format!("command list 0x{va:08X}: opcode 0x{op:X} at 0x{at:08X} is past the interpreter's table"))?;
+        if op == 0 {
+            return Ok(out);
+        }
+        let args = (1..len).map(|i| read(at + 4 * i)).collect::<Result<Vec<_>, _>>()?;
+        out.push((op, args));
+        at += 4 * len;
+        if out.len() > 256 {
+            return Err(format!("command list 0x{va:08X} does not end within 256 commands"));
+        }
+    }
+}
+
+/// `dump-packets`: the last frame's sorted packets counted by phase, class, sub-key and stencil byte,
+/// and, with `mask`, each packet whose material's runtime flags (`+0xA0`) have a bit of it (every
+/// packet for mask 0), with its sort word C (`+0x34`) and command list (`+0x2C`).
+pub fn dump_packets(capture: &str, mask: Option<u16>) -> Result<(), String> {
+    let cap = Capture::open(std::path::Path::new(capture))?;
+    let mem = cap.mem()?;
+    let (packets, frame_materials) = (mem.u32(PACKETS)?, mem.u32(FRAME_MATERIALS)?);
+    let mut at = mem.u16(PACKET_HEAD)?;
+    let mut order = 0usize;
+    let mut census: std::collections::BTreeMap<(u16, u8, u8, u8), usize> = Default::default();
+    while at != 0xFFFF {
+        if order == PACKET_CAP {
+            return Err(format!("the packet list does not end within {PACKET_CAP} packets"));
+        }
+        let p = packets + u32::from(at) * PACKET_STRIDE;
+        let (phase, class, sub_key, stencil) = (mem.u16(p + 0x46)?, mem.u8(p + 0x44)?, mem.u8(p + 0x48)?, mem.u8(p + 0x30)?);
+        *census.entry((phase, class, sub_key, stencil)).or_default() += 1;
+        if let Some(mask) = mask {
+            let material = mem.u32(frame_materials + 4 * u32::from(mem.u16(p + 0x3C)?))?;
+            let flags = mem.u16(material + 0xA0)?;
+            if mask == 0 || flags & mask != 0 {
+                let commands = mem.u32(p + 0x2C)?;
+                let ops = if commands == 0 { Vec::new() } else { command_list(|va| mem.u32(va), commands)? };
+                let ops: Vec<String> = ops
+                    .iter()
+                    .map(|(op, args)| format!("{op:X}({})", args.iter().map(|a| format!("{a:X}")).collect::<Vec<_>>().join(",")))
+                    .collect();
+                println!(
+                    "packet {order:4}: material 0x{material:08X} flags 0x{flags:04X} name 0x{:08X} phase {phase} class {class} sub-key {sub_key} stencil {stencil} C {} commands 0x{commands:08X} [{}]",
+                    mem.u32(material + 0x64)?,
+                    mem.u32(p + 0x34)?,
+                    ops.join(" "),
+                );
+            }
+        }
+        order += 1;
+        at = mem.u16(PACKET_LINKS + 8 * u32::from(at) + 2)?;
+    }
+    println!("[dump-packets] {order} packets");
+    for ((phase, class, sub_key, stencil), n) in census {
+        println!("phase {phase:3} class {class:2} sub-key {sub_key} stencil {stencil}: {n}");
+    }
+    Ok(())
+}
+
 pub fn dump_render(capture: &str) -> Result<(), String> {
     let cap = Capture::open(std::path::Path::new(capture))?;
     let mem = cap.mem()?;
@@ -321,4 +478,37 @@ pub fn dump_render(capture: &str) -> Result<(), String> {
     print_camera(&mem)?;
     print_wind(&mem)?;
     print_batches(&mem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_list;
+
+    /// Read dwords of `words`, laid out from address 0x1000.
+    fn reader(words: &[u32]) -> impl Fn(u32) -> Result<u32, String> + '_ {
+        move |va| words.get(((va - 0x1000) / 4) as usize).copied().ok_or_else(|| format!("0x{va:08X} past the list"))
+    }
+
+    /// The new-game capture's phase-30 state list (`0x20331D4C`): RT + depth, viewport, a 3-word
+    /// command, a 2-word command, end.
+    #[test]
+    fn a_state_list_decodes_by_the_interpreters_lengths() {
+        let words = [6, 0x4418_D7A0, 0x4CD2_02C0, 8, 0, 0, 0x640, 0x384, 0, 0x3F80_0000, 9, 0, 0, 0xE, 2, 0];
+        let ops = command_list(reader(&words), 0x1000).unwrap();
+        let codes: Vec<u32> = ops.iter().map(|(op, _)| *op).collect();
+        assert_eq!(codes, [6, 8, 9, 0xE]);
+        assert_eq!(ops[0].1, [0x4418_D7A0, 0x4CD2_02C0]);
+        assert_eq!(ops[1].1.len(), 6);
+        assert_eq!(ops[3].1, [2]);
+    }
+
+    /// Zero-argument commands (0xC) and a list that runs past its memory are told apart: the second
+    /// is an error, not a short list.
+    #[test]
+    fn a_list_without_its_end_is_an_error() {
+        let ops = command_list(reader(&[0xC, 0xD, 0x4419_5CE0, 0]), 0x1000).unwrap();
+        assert_eq!(ops, [(0xC, vec![]), (0xD, vec![0x4419_5CE0])]);
+        assert!(command_list(reader(&[6, 1]), 0x1000).is_err());
+        assert!(command_list(reader(&[0x1B]), 0x1000).is_err(), "an opcode past the table");
+    }
 }
