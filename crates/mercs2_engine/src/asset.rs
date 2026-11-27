@@ -271,6 +271,17 @@ impl AssetSource {
         self.schemas.as_ref().expect("set above").inflate(&c).map(Some)
     }
 
+    /// A script module's LuaQ chunk, by the module's name in any case: the script the highest-ranked
+    /// mounted archive holds under that name, so a patch archive's copy is the one that runs.
+    pub fn script_bytecode(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        let hash = mercs2_formats::hash::pandemic_hash_m2(&name.to_ascii_lowercase());
+        let container = self
+            .resolve(mercs2_formats::types::TYPE_HASH_SCRIPT, hash)
+            .ok_or_else(|| format!("no script {name} (0x{hash:08X}) in the mounted WADs"))?;
+        let layout = mercs2_formats::scripts_block::parse_container(&container).map_err(|e| format!("script {name}: {e}"))?;
+        Ok(container[layout.luaq_off..layout.csum_off].to_vec())
+    }
+
     /// Residency + registry counters (resident blocks, registered chunks, first-wins shadowed, evicted).
     pub fn registry_stats(&self) -> RegistryStats {
         self.registry.stats()
