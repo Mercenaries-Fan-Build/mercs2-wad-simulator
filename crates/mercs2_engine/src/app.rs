@@ -553,6 +553,14 @@ fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEven
     scene.set_pixel_samplers(
         crate::render::pixel_samplers(std::path::Path::new(&cfg.vz_wad)).unwrap_or_else(|e| panic!("[app] {e}")),
     );
+    // The tone map's grain texture, the shipped `global_noise` (`0x46BEAF`).
+    let grain = crate::wad::open(&cfg.vz_wad)
+        .and_then(|mut w| crate::wad::extract_texture_hires(&mut w, crate::post::grain_map_hash()))
+        .and_then(|td| scene.set_grain_map(&td));
+    if let Err(e) = grain {
+        eprintln!("[app] global_noise: {e}");
+        std::process::exit(1);
+    }
 
     let progress = Arc::new(LoadProgress::new(cfg.load_stages));
     // A menu boot defers the loader until the player picks a save (`StartLoad`); a direct boot starts it
