@@ -398,10 +398,16 @@ impl BoneControllerRuntime {
         self.flags & bits == bits
     }
 
-    /// OR `bits` into the flags byte, as the builder and the code that sets `0x01`, `0x02` and `0x80`
-    /// do (the exe only ever sets bits here).
+    /// OR `bits` into the flags byte, as the builder and the code that sets `0x01`, `0x02`, `0x04` and
+    /// `0x80` do.
     pub fn or_flags(&mut self, bits: u8) {
         self.flags |= bits;
+    }
+
+    /// Clear `bits` of the flags byte: `FUN_006945C0` clears `0x04` on every record at every exit
+    /// (`0x6947C6`, `0x694A8D`, `0x694AAF`, `0x694ACD`) and writes `0x01` and `0x02` (`0x694A38`).
+    pub fn clear_flags(&mut self, bits: u8) {
+        self.flags &= !bits;
     }
 
     /// The [`KNOWN_NOT_YET_PORTED`] classes this entity carries, in builder order.
@@ -588,14 +594,19 @@ mod tests {
         assert_eq!(rt.controllers().len(), 1);
     }
 
-    /// The flags byte only gains bits.
+    /// The flags byte gains bits through `or_flags` and loses only the bits `clear_flags` names.
     #[test]
-    fn flags_accumulate() {
+    fn flags_accumulate_and_clear() {
         let mut rt = BoneControllerRuntime::build(1, &spotlight_records()).unwrap();
         rt.or_flags(runtime_flags::FLAG_0X08);
         rt.or_flags(runtime_flags::FLAG_0X20);
         assert_eq!(rt.flags(), 0x28);
         assert!(rt.has_flags(0x20) && !rt.has_flags(0x10));
+        rt.or_flags(0x04);
+        rt.clear_flags(0x04);
+        assert_eq!(rt.flags(), 0x28);
+        rt.clear_flags(0x28);
+        assert_eq!(rt.flags(), 0);
     }
 
     /// Every class the builder reads is built or on the not-yet-ported list, exactly once, and a class
