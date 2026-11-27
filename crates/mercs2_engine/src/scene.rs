@@ -331,6 +331,34 @@ struct GeomTarget {
     blend: wgpu::BlendState,
     depth_write: bool,
     cull: Option<wgpu::Face>,
+    pass: GeomPass,
+}
+
+/// The fading colour packet's blend: blend mode 1 of `0x858456`–`0x8584A0`, BLENDOP ADD, SRCBLEND
+/// SRCALPHA, DESTBLEND INVSRCALPHA, applied to alpha as well (no separate alpha blend is set).
+const FADE_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+/// Which packet of a draw a geometry pipeline records. A row of a fading object (an instance-alpha
+/// record below 1) draws twice, sorted together after the opaque classes (`0x472DA7`–`0x472DF0`, the
+/// two sort ids of `0x472BA8`): first with colour writes off and Z write on (sub-key 1), then with
+/// colour writes on, Z write on and SRCALPHA/INVSRCALPHA blending (class 8, sub-key 0); `ZFUNC` stays
+/// the default LESSEQUAL (`0x752E50`) through both.
+#[derive(Clone, Copy, PartialEq)]
+enum GeomPass {
+    Normal,
+    FadeDepth,
+    FadeColour,
 }
 
 /// What a geometry pipeline's vertex stage reads.
@@ -361,7 +389,9 @@ fn geom_pipeline(
     kind: GeomKind,
     target: GeomTarget,
 ) -> wgpu::RenderPipeline {
-    let GeomTarget { format, blend, depth_write, cull } = target;
+    let GeomTarget { format, blend, depth_write, cull, pass } = target;
+    let write_mask = if pass == GeomPass::FadeDepth { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
+    let depth_compare = if pass == GeomPass::Normal { wgpu::CompareFunction::Less } else { wgpu::CompareFunction::LessEqual };
     let vbuf_layout = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -396,7 +426,7 @@ fn geom_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(if kind == GeomKind::Billboard { "fs_billboard" } else { "fs_main" }),
-            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask })],
             compilation_options: Default::default(),
         }),
         // A model's outward faces are counter-clockwise on screen under this view (`look_at_lh` ·
@@ -412,7 +442,7 @@ fn geom_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(depth_write),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(depth_compare),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -518,6 +548,10 @@ pub struct Scene {
     pub gpu: GpuInfo,
     /// A requested read-back of the next presented frame ([`Scene::request_capture`]).
     capture: Capture,
+    /// The target every frame draws into instead of the window's surface ([`Scene::draw_offscreen`]).
+    offscreen: Option<wgpu::Texture>,
+    /// What this frame's geometry passes submitted ([`Scene::frame_stats`]).
+    stats: std::cell::Cell<FrameStats>,
     pub size: winit::dpi::PhysicalSize<u32>,
     pipeline: wgpu::RenderPipeline,
     /// Transparent (alpha-blend, no depth-write) variant of `pipeline`, used when `model_alpha < 1`.
@@ -600,12 +634,25 @@ pub struct Scene {
     /// instances of the same model can sit at different rungs and different damage states — which is
     /// exactly what `hidden_draws` could never express.
     entity_state: HashMap<(WorldScope, Entity), crate::render_state::RenderState>,
+    /// The distance-LOD fields of each model loaded with its whole chain ([`Scene::set_model_lod`]).
+    model_lods: HashMap<(WorldScope, u32), crate::model::LodModel>,
+    /// Each LOD-selected entity's fade range and view-1 fade copy ([`Scene::set_entity_fade`]).
+    entity_fade: HashMap<(WorldScope, Entity), FadeState>,
+    /// This frame's selection of each LOD-selected entity in the gameplay view.
+    entity_lod: HashMap<(WorldScope, Entity), EntityLod>,
+    /// The two packets of a fading row, into the surface format and into the HDR target.
+    fade_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    world_fade_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     start: std::time::Instant,
     /// Explicit view matrix + (near, far) supplied per frame by a caller-driven camera
     /// (the fly / third-person camera). `None` = default close orbit around the origin (`--ecs`).
     view_cam: Option<(glam::Mat4, f32, f32)>,
     /// The image centre's move in clip units ([`set_view_shift`](Self::set_view_shift)).
     view_shift: glam::Vec2,
+    /// The view's horizontal field of view, degrees ([`set_view_horizontal_fov`](Self::set_view_horizontal_fov)).
+    view_hfov: Option<f32>,
+    /// The game camera's per-view record ([`set_view_record`](Self::set_view_record)).
+    view_record: Option<crate::projection::ViewRecord>,
     /// Terrain is not drawn: the base mesh's model, in its world ([`set_terrain_hidden`](Self::set_terrain_hidden)).
     terrain_hidden: Option<(WorldScope, u32)>,
     /// Distance-fog params (color, density, start). `None` = fog + sky pass disabled, so the
@@ -665,6 +712,8 @@ pub struct Scene {
     gfx: Option<crate::gfx_pass::GfxPass>,
     gfx_stencil: Option<([u32; 2], wgpu::TextureView)>,
     movie_pass: Option<crate::movie_pass::MoviePass>,
+    /// The prepared layers the next world frame draws over the world ([`Scene::stage_front_layers`]).
+    front_layers: Vec<FrontLayer>,
     /// Billboard particle / FX runtime (registry §7). Drawn AFTER the opaque forward pass.
     /// Empty by default (zero cost) until an effect is started via `fx_start*`.
     particles: crate::particles::ParticleSystem,
@@ -694,6 +743,41 @@ pub enum SurfaceError {
     Validation,
 }
 
+/// An object's fade range `ro+0x1B0/+0x1B4`, the wake radius the steady-state writer rebuilds it
+/// from, and its view-1 fade copy `ro+0x28` with the changed flag `ro+0x16` bit 1.
+#[derive(Clone, Copy, Debug)]
+struct FadeState {
+    start: f32,
+    range: f32,
+    wake: f32,
+    copy: f32,
+    changed: bool,
+}
+
+/// An object's selection in the gameplay view this frame: the per-view block, its record alphas, and
+/// whether the colour driver draws it (`B+0x352 ≠ 0`, `0x472A76`; fade ≥ 1e−4, `0x472AC5`).
+#[derive(Clone, Copy, Debug)]
+struct EntityLod {
+    lod: crate::render_state::ViewLod,
+    alphas: crate::render_state::RecordAlphas,
+    colour: bool,
+}
+
+/// `[0xB977F8]` 1e−4: the colour and shadow drivers' fade floor.
+const FADE_FLOOR: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xBEAA74]` 0.9999: the steady-state writer's and the TINY slot rule's fade threshold.
+const FADE_FULL: f32 = f32::from_bits(0x3F7F_F972);
+/// `[0xB97EEC]` 0.01: a record alpha below this draws nothing (`0x472C9C`).
+const RECORD_ALPHA_FLOOR: f32 = f32::from_bits(0x3C23_D70A);
+
+/// What a world frame's colour pass submitted: its draw calls (models, ground cover and billboards)
+/// and their triangles, instances counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub draws: u32,
+    pub triangles: u64,
+}
+
 /// What a frame draws into.
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
@@ -715,6 +799,9 @@ impl Scene {
     /// capture still needs its frame, so that one frame draws offscreen.
     fn acquire(&mut self) -> Result<FrameTarget, SurfaceError> {
         use wgpu::CurrentSurfaceTexture as Current;
+        if let Some(texture) = &self.offscreen {
+            return Ok(FrameTarget::Offscreen(texture.clone()));
+        }
         let skipped = match self.surface.get_current_texture() {
             Current::Success(texture) | Current::Suboptimal(texture) => return Ok(FrameTarget::Surface(texture)),
             Current::Occluded if matches!(self.capture, Capture::Pending) => {
@@ -1064,8 +1151,17 @@ impl Scene {
         // flag from MTRL; negligible perf cost at this scale.)
         let build_geom_pipeline = |format: wgpu::TextureFormat, transparent: bool| {
             let blend = if transparent { wgpu::BlendState::ALPHA_BLENDING } else { wgpu::BlendState::REPLACE };
-            geom_pipeline(&device, &layout, &shader, GeomKind::Model, GeomTarget { format, blend, depth_write: !transparent, cull: None })
+            geom_pipeline(&device, &layout, &shader, GeomKind::Model, GeomTarget { format, blend, depth_write: !transparent, cull: None, pass: GeomPass::Normal })
         };
+        // The two packets of a fading row ([`GeomPass`]).
+        let build_fade_pipelines = |format: wgpu::TextureFormat| {
+            let target = |blend, pass| GeomTarget { format, blend, depth_write: true, cull: None, pass };
+            (
+                geom_pipeline(&device, &layout, &shader, GeomKind::Model, target(wgpu::BlendState::REPLACE, GeomPass::FadeDepth)),
+                geom_pipeline(&device, &layout, &shader, GeomKind::Model, target(FADE_BLEND, GeomPass::FadeColour)),
+            )
+        };
+        let fade_pipelines = build_fade_pipelines(config.format);
         let pipeline = build_geom_pipeline(config.format, false);
         let pipeline_t = build_geom_pipeline(config.format, true);
         let depth_view = make_depth(&device, &config);
@@ -1306,14 +1402,15 @@ impl Scene {
         // direct forward present, so nothing regresses. When present, build HDR-format geometry + sky
         // pipelines that render into the HDR target.
         let post = crate::post::Post::new(&device, config.format, config.width, config.height);
-        let (world_pipeline, world_pipeline_t, sky_pipeline_hdr) = if post.is_some() {
+        let (world_pipeline, world_pipeline_t, sky_pipeline_hdr, world_fade_pipelines) = if post.is_some() {
             (
                 Some(build_geom_pipeline(crate::post::HDR_FORMAT, false)),
                 Some(build_geom_pipeline(crate::post::HDR_FORMAT, true)),
                 Some(build_sky_pipeline(crate::post::HDR_FORMAT)),
+                Some(build_fade_pipelines(crate::post::HDR_FORMAT)),
             )
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
 
         // Loading-screen pass: the same fullscreen-triangle trick as the sky, drawn alone (no
@@ -1404,8 +1501,11 @@ impl Scene {
             surface_usages,
             gpu,
             capture: Capture::Idle,
+            offscreen: None,
+            stats: std::cell::Cell::new(FrameStats::default()),
             gfx: None,
             gfx_stencil: None,
+            front_layers: Vec::new(),
             movie_pass: None,
             size,
             pipeline,
@@ -1445,10 +1545,17 @@ impl Scene {
             models: HashMap::new(),
             hidden_draws: HashMap::new(),
             entity_state: HashMap::new(),
+            model_lods: HashMap::new(),
+            entity_fade: HashMap::new(),
+            entity_lod: HashMap::new(),
+            fade_pipelines,
+            world_fade_pipelines,
             entities: HashMap::new(),
             start: std::time::Instant::now(),
             view_cam: None,
             view_shift: glam::Vec2::ZERO,
+            view_hfov: None,
+            view_record: None,
             terrain_hidden: None,
             fog: None,
             sun_intensity: 0.9, // exterior default (matches the previous hardcoded key light)
@@ -1581,8 +1688,15 @@ impl Scene {
         Ok(())
     }
 
-    /// Draw the prepared layers on black, back to front, with nothing else on screen.
-    pub fn render_front_end(&mut self, layers: &[FrontLayer]) -> Result<(), SurfaceError> {
+    /// Have the next world frame ([`Self::render`]) draw the prepared layers over the world, back to
+    /// front, under the staged 2D UI: the game's own screens (its fades, its HUD, a cinematic) while
+    /// the world is up. They are drawn once; a frame that stages none draws none.
+    pub fn stage_front_layers(&mut self, layers: &[FrontLayer]) {
+        self.front_layers = layers.to_vec();
+    }
+
+    /// The Flash pass's stencil target at the surface's size.
+    fn ensure_gfx_stencil(&mut self) {
         let size = [self.config.width, self.config.height];
         if self.gfx_stencil.as_ref().is_none_or(|(at, _)| *at != size) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1597,41 +1711,52 @@ impl Scene {
             });
             self.gfx_stencil = Some((size, texture.create_view(&wgpu::TextureViewDescriptor::default())));
         }
-        let output = self.acquire()?;
-        let view = output.texture().create_view(&wgpu::TextureViewDescriptor {
+    }
+
+    /// Record the prepared `layers`, back to front, onto `target` (the frame's texture): on black
+    /// when `clear`, else over what the frame already holds. [`Self::ensure_gfx_stencil`] comes first.
+    fn record_front_layers(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, layers: &[FrontLayer], clear: bool) {
+        // The Flash and movie pipelines target the surface's format without its sRGB encoding.
+        let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.config.format.remove_srgb_suffix()),
             ..Default::default()
         });
-        let ui_count = self.ui.prepare(&self.device, &self.queue, self.config.width, self.config.height);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flash frame") });
-        {
-            let stencil = &self.gfx_stencil.as_ref().expect("made above").1;
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("flash pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: stencil,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                        stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            for layer in layers {
-                match *layer {
-                    FrontLayer::Flash(i) => self.gfx.as_ref().expect("prepare_front_end makes the Flash pass").record_frame(&mut pass, i),
-                    FrontLayer::Movie(i) => self.movie_pass.as_ref().expect("prepare_front_end makes the movie pass").record(&mut pass, i),
-                }
+        let stencil = &self.gfx_stencil.as_ref().expect("ensure_gfx_stencil comes first").1;
+        let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("flash pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: stencil,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        for layer in layers {
+            match *layer {
+                FrontLayer::Flash(i) => self.gfx.as_ref().expect("prepare_front_end makes the Flash pass").record_frame(&mut pass, i),
+                FrontLayer::Movie(i) => self.movie_pass.as_ref().expect("prepare_front_end makes the movie pass").record(&mut pass, i),
             }
         }
+    }
+
+    /// Draw the prepared layers on black, back to front, with nothing else on screen.
+    pub fn render_front_end(&mut self, layers: &[FrontLayer]) -> Result<(), SurfaceError> {
+        self.ensure_gfx_stencil();
+        let output = self.acquire()?;
+        let ui_count = self.ui.prepare(&self.device, &self.queue, self.config.width, self.config.height);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flash frame") });
+        self.record_front_layers(&mut encoder, output.texture(), layers, true);
         if ui_count > 0 {
             // The overlay's pipeline targets the surface's own format.
             let surface_view = output.texture().create_view(&wgpu::TextureViewDescriptor::default());
@@ -1746,6 +1871,31 @@ impl Scene {
     pub fn set_view(&mut self, view: glam::Mat4, near: f32, far: f32) {
         self.view_cam = Some((view, near, far));
         self.view_shift = glam::Vec2::ZERO;
+        self.view_hfov = None;
+        self.view_record = None;
+    }
+
+    /// Set this frame's view from the game's camera: `view` and the per-view record the projection
+    /// is built from as `FUN_00858F30` builds it ([`crate::projection::build`]) for the full-screen
+    /// gameplay slot of the frame's target.
+    pub fn set_view_record(&mut self, view: glam::Mat4, record: crate::projection::ViewRecord) {
+        self.set_view(view, record.near, record.far);
+        self.view_record = Some(record);
+    }
+
+    /// The projection the game's camera gets this frame, `None` before [`Self::set_view_record`].
+    pub fn view_projection(&self) -> Option<crate::projection::Projection> {
+        let vp = crate::projection::Viewport::full_screen(self.config.width, self.config.height);
+        self.view_record.as_ref().map(|r| crate::projection::build(&vp, Some(r)))
+    }
+
+    /// Give this frame's view a horizontal field of view of `degrees`, the vertical following from the
+    /// aspect ratio; without it the view's vertical field is 45°. Follows [`set_view`](Self::set_view),
+    /// which clears it. Retail's camera FOV is horizontal: in the PMC capture `23fe7f38` the viewport's
+    /// projection (`+0xB30`) has `m00` = −1.92018 = −cot(55°/2) and `m11` = 2.56, their ratio the
+    /// capture's 4:3 aspect.
+    pub fn set_view_horizontal_fov(&mut self, degrees: f32) {
+        self.view_hfov = Some(degrees);
     }
 
     /// Move this frame's image centre by `shift` in clip units, so what the camera looks at lands at the
@@ -1966,6 +2116,8 @@ impl Scene {
         textures: &TexMap,
         skin: &mesh::SkinData,
     ) {
+        // New geometry under the hash: its LOD fields, if it has any, come with it (`set_model_lod`).
+        self.model_lods.remove(&(scope, hash));
         self.load_model_inner((scope, hash), verts, indices, draws, textures, skin, false);
     }
 
@@ -1989,6 +2141,9 @@ impl Scene {
         self.models.retain(|(s, _), _| *s != scope);
         self.entities.retain(|(s, _), _| *s != scope);
         self.entity_state.retain(|(s, _), _| *s != scope);
+        self.model_lods.retain(|(s, _), _| *s != scope);
+        self.entity_fade.retain(|(s, _), _| *s != scope);
+        self.entity_lod.retain(|(s, _), _| *s != scope);
         self.hidden_draws.retain(|(s, _), _| *s != scope);
         self.terrain_views.retain(|(s, _), _| *s != scope);
         self.scrub_packs.retain(|(s, _), _| *s != scope);
@@ -2204,7 +2359,7 @@ impl Scene {
             std::iter::once(self.config.format).chain(self.post.as_ref().map(|_| crate::post::HDR_FORMAT)).collect();
         for format in formats {
             if !self.blend_pipelines.contains_key(&(format, key)) {
-                let target = GeomTarget { format, blend, depth_write: false, cull: key.1 };
+                let target = GeomTarget { format, blend, depth_write: false, cull: key.1, pass: GeomPass::Normal };
                 let p = geom_pipeline(&self.device, &self.geom_layout, &self.geom_shader, GeomKind::Model, target);
                 self.blend_pipelines.insert((format, key), p);
             }
@@ -2280,7 +2435,7 @@ impl Scene {
                     },
                 },
             };
-            let target = GeomTarget { format, blend: state, depth_write: blend.is_none(), cull };
+            let target = GeomTarget { format, blend: state, depth_write: blend.is_none(), cull, pass: GeomPass::Normal };
             let p = geom_pipeline(&self.device, &self.geom_layout, &self.geom_shader, GeomKind::Scrub, target);
             self.scrub_pipelines.insert((format, key), p);
         }
@@ -2306,7 +2461,7 @@ impl Scene {
                     operation: wgpu::BlendOperation::Add,
                 },
             };
-            let target = GeomTarget { format, blend, depth_write: true, cull: None };
+            let target = GeomTarget { format, blend, depth_write: true, cull: None, pass: GeomPass::Normal };
             let p = geom_pipeline(&self.device, &self.geom_layout, &self.geom_shader, GeomKind::Billboard, target);
             self.tree_pipelines.insert(format, p);
         }
@@ -2346,6 +2501,7 @@ impl Scene {
             pass.set_vertex_buffer(1, t.instances.slice(..));
             pass.set_index_buffer(model.ibuf.as_ref().expect("a billboard has indices").slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, 0..t.count);
+            self.count_draw(dc.index_count / 3, t.count);
         }
     }
 
@@ -2423,7 +2579,54 @@ impl Scene {
             pass.set_vertex_buffer(1, instances.slice(..));
             pass.set_index_buffer(model.ibuf.as_ref().expect("a pack has indices").slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(m.indices.clone(), 0, d.range.first_instance..d.range.first_instance + d.range.instance_count);
+            self.count_draw((m.indices.end - m.indices.start) / 3, d.range.instance_count);
         }
+    }
+
+    /// The selector `0x477240`, the fade `0x477490` and the colour driver's fade copy for every entity of
+    /// a LOD model in `items`, the first `in_view` of which the colour pass draws: the box metric of the
+    /// model's posed box through the entity's world matrix and `view`, the rung and view state for the
+    /// slot's `k`, the fade on the entity's range (every model-class object has `ro+0x10` bit 7, the
+    /// smooth fade), the three record alphas with `ro+0x19C` = 1 (the base ctor's; no writer is
+    /// modelled). The steady-state writer (`FUN_00466A00`, `0x466AC7`–`0x466B03`) rebuilds the range from
+    /// the wake radius the frame after the copy changed and passed 0.9999.
+    fn select_lods(&mut self, scope: WorldScope, items: &[DrawItem], in_view: usize, view: glam::Mat4, k: f32) {
+        use crate::render_state as rs;
+        self.entity_lod.clear();
+        let view_rows = view.to_cols_array();
+        for (i, (e, entity_model, model_hash, _)) in items.iter().enumerate() {
+            let Some(lod) = self.model_lods.get(&(scope, *model_hash)) else { continue };
+            let fit = self.models.get(&(scope, *model_hash)).map(|m| m.fit).unwrap_or_else(|| panic!("model 0x{model_hash:08X} has LOD fields but is not loaded"));
+            let world = (*entity_model * fit).to_cols_array();
+            let metric = rs::metric_box(&world, &view_rows, lod.posed_box.0, lod.posed_box.1);
+            let sel = rs::select(metric, k, lod.rung_count, lod.min_lod, lod.unit, lod.spread);
+            let f = self
+                .entity_fade
+                .get_mut(&(scope, *e))
+                .unwrap_or_else(|| panic!("an entity of LOD model 0x{model_hash:08X} has no fade range (Scene::set_entity_fade)"));
+            if f.changed && f.copy > FADE_FULL {
+                (f.start, f.range) = rs::fade_range(f.wake, lod.radius);
+            }
+            f.changed = false;
+            let fade = rs::fade(metric, f.start, f.range, true);
+            // 0x472A93–0x472AB9: the colour driver copies the fade of an object it reached.
+            if i < in_view && sel.view_state != 0 {
+                f.changed = f.copy.to_bits() != fade.to_bits();
+                f.copy = fade;
+            }
+            let alphas = rs::record_alphas(sel.frac, lod.sharpness, 1.0, fade);
+            let colour = i < in_view && sel.view_state != 0 && fade >= FADE_FLOOR;
+            let state = self.entity_state.entry((scope, *e)).or_default();
+            state.view_state = sel.view_state as u8;
+            state.lod = sel.rung as u8;
+            self.entity_lod.insert((scope, *e), EntityLod { lod: sel, alphas, colour });
+        }
+    }
+
+    /// Add one draw call of `triangles` triangles × `instances` to this frame's [`FrameStats`].
+    fn count_draw(&self, triangles: u32, instances: u32) {
+        let s = self.stats.get();
+        self.stats.set(FrameStats { draws: s.draws + 1, triangles: s.triangles + u64::from(triangles) * u64::from(instances) });
     }
 
     /// A drawn thing's camera uniform (192 B, the shader's `Camera`): mvp(16) + model(16) + cam_pos(4)
@@ -2441,6 +2644,9 @@ impl Scene {
         }
         uni[43] = self.sun_intensity; // fog_misc.w = sun intensity (0 indoors)
         uni[44] = self.model_alpha; // overlay.x = model opacity (1 = opaque)
+        // overlay.yzw = the instance-alpha records' alphas (shared, finer, coarser), 1 for a draw that
+        // has none (`crate::render_state::record_alphas`).
+        uni[45..48].copy_from_slice(&[1.0, 1.0, 1.0]);
         uni
     }
 
@@ -2482,6 +2688,36 @@ impl Scene {
         self.entity_state.remove(&(scope, e));
     }
 
+    /// Give world `scope`'s model `hash`, loaded with its whole LOD chain, its distance-LOD fields:
+    /// from now on every entity of it gets its rung and `view_state` each frame of the gameplay view
+    /// from its metric (render distance §B). Each such entity needs its fade range
+    /// ([`Self::set_entity_fade`]).
+    pub fn set_model_lod(&mut self, scope: WorldScope, hash: u32, lod: crate::model::LodModel) {
+        self.model_lods.insert((scope, hash), lod);
+    }
+
+    /// Whether world `scope`'s model `hash` has distance-LOD fields.
+    pub fn has_model_lod(&self, scope: WorldScope, hash: u32) -> bool {
+        self.model_lods.contains_key(&(scope, hash))
+    }
+
+    /// An entity of a LOD model realised (`0x669854`–`0x66989A`): its wake radius `wake` (`f32(u16
+    /// RuntimeSceneObject+0x22) · [0x179C7E8]`) and `first`, what `FUN_00665DC0` gives
+    /// ([`crate::render_state::realisation_radius`]); the fade range is `first` less the model's radius
+    /// ([`crate::render_state::fade_range`]). Its view-1 fade copy starts at 0, as the ctor leaves
+    /// `ro+0x24..+0x2C`.
+    pub fn set_entity_fade(&mut self, scope: WorldScope, e: Entity, model: u32, wake: f32, first: f32) -> Result<(), String> {
+        let lod = self.model_lods.get(&(scope, model)).ok_or_else(|| format!("model 0x{model:08X} has no LOD fields"))?;
+        let (start, range) = crate::render_state::fade_range(first, lod.radius);
+        self.entity_fade.insert((scope, e), FadeState { start, range, wake, copy: 0.0, changed: false });
+        Ok(())
+    }
+
+    /// An entity's view-1 fade copy `ro+0x28`, as the colour driver last wrote it (`0x472AB9`).
+    pub fn entity_fade_copy(&self, scope: WorldScope, e: Entity) -> Option<f32> {
+        self.entity_fade.get(&(scope, e)).map(|f| f.copy)
+    }
+
     /// The `SkinPalette` an instance of a loaded model starts at: its rest palette, one entry per bone
     /// the verts reference (identity for an unrigged model). A rigged prop or vehicle no clip drives
     /// keeps it — retail holds such a node at its `+16` reference pose, which an identity palette (the
@@ -2499,6 +2735,7 @@ impl Scene {
     /// and bind groups drop with the removed `ModelGpu`.
     pub fn unload_model(&mut self, scope: WorldScope, hash: u32) {
         self.models.remove(&(scope, hash));
+        self.model_lods.remove(&(scope, hash));
     }
 
     /// Drop a despawned entity's per-entity GPU resources (its MVP uniform + bone palette buffer).
@@ -2507,6 +2744,8 @@ impl Scene {
     pub fn forget_entity(&mut self, scope: WorldScope, e: Entity) {
         self.entities.remove(&(scope, e));
         self.entity_state.remove(&(scope, e));
+        self.entity_fade.remove(&(scope, e));
+        self.entity_lod.remove(&(scope, e));
     }
 
     /// Create per-entity GPU resources (MVP + bone palette) sized to the model, once.
@@ -2547,6 +2786,10 @@ impl Scene {
     /// Read back the next presented frame: everything drawn, overlays included. Collect it with
     /// [`Scene::take_capture`] after that frame. Fails when this surface cannot be a copy source.
     pub fn request_capture(&mut self) -> Result<(), String> {
+        if self.offscreen.is_some() {
+            self.capture = Capture::Pending;
+            return Ok(());
+        }
         if !self.surface_usages.contains(wgpu::TextureUsages::COPY_SRC) {
             return Err(format!(
                 "this surface cannot be read back: its usages are {:?}, without COPY_SRC",
@@ -2652,16 +2895,55 @@ impl Scene {
     }
 
     pub fn resize(&mut self, new: winit::dpi::PhysicalSize<u32>) {
+        // An offscreen scene keeps the size it was given; the hidden window's size is not it.
+        if self.offscreen.is_some() {
+            return;
+        }
         if new.width > 0 && new.height > 0 {
             self.size = new;
             self.config.width = new.width;
             self.config.height = new.height;
             self.surface.configure(&self.device, &self.config);
-            self.depth_view = make_depth(&self.device, &self.config);
-            if let Some(post) = &mut self.post {
-                post.resize(&self.device, new.width, new.height);
-            }
+            self.resize_targets();
         }
+    }
+
+    /// The depth and post targets at the configured size.
+    fn resize_targets(&mut self) {
+        self.depth_view = make_depth(&self.device, &self.config);
+        if let Some(post) = &mut self.post {
+            post.resize(&self.device, self.config.width, self.config.height);
+        }
+    }
+
+    /// Draw every frame from now on into an offscreen texture of `size` pixels, in the surface's
+    /// format, instead of the window's surface: the same passes, nothing presented. A diagnostic for
+    /// looking at frames without a visible window ([`crate::app::GameConfig::offscreen`]).
+    pub fn draw_offscreen(&mut self, size: [u32; 2]) {
+        self.config.width = size[0];
+        self.config.height = size[1];
+        self.size = winit::dpi::PhysicalSize::new(size[0], size[1]);
+        self.offscreen = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen frame"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &self.config.view_formats,
+        }));
+        self.resize_targets();
+    }
+
+    /// Wait until the GPU has finished every frame submitted so far.
+    pub fn wait_idle(&self) -> Result<(), String> {
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map(|_| ()).map_err(|e| format!("waiting for the GPU failed: {e}"))
+    }
+
+    /// What the last world frame's geometry passes submitted.
+    pub fn frame_stats(&self) -> FrameStats {
+        self.stats.get()
     }
 
     /// Record the entity draws into an already-begun render pass: every opaque draw with the given
@@ -2682,6 +2964,9 @@ impl Scene {
         // Group 3 = the per-frame dynamic light array (uploaded before the pass). Set once for all draws.
         pass.set_pipeline(pipeline);
         pass.set_bind_group(3, &self.lights_bind, &[]);
+        // The opaque rows of fading objects (an instance-alpha record below 1), drawn as depth and
+        // colour packet pairs after everything else ([`GeomPass`]), object by object.
+        let mut fading: Vec<(&'a ModelGpu, &'a EntityGpu, Vec<(&'a DrawCall, u32)>)> = Vec::new();
         for blended in [false, true] {
             for (e, _m, model_hash, _p) in items {
                 let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
@@ -2689,6 +2974,13 @@ impl Scene {
                 if blended && !mg.draw_calls.iter().any(|dc| dc.blend.is_some()) {
                     continue;
                 }
+                // The colour driver draws an object of the gameplay view only with a view state and a
+                // fade of at least 1e−4 (`0x472A76`, `0x472AC5`).
+                let lod = self.entity_lod.get(&(scope, *e));
+                if lod.is_some_and(|l| !l.colour) {
+                    continue;
+                }
+                let mut fading_rows = Vec::new();
                 pass.set_bind_group(0, &eg.mvp_bind, &[]);
                 pass.set_bind_group(2, &eg.bone_bind, &[]);
                 pass.set_vertex_buffer(0, mg.vbuf.slice(..));
@@ -2709,6 +3001,23 @@ impl Scene {
                         if rs.is_some_and(|rs| !rs.segment_visible(dc.lod_mask, dc.node)) {
                             continue;
                         }
+                        // The row's record (`0x477860`): an alpha of 0 is record index 0 and an alpha
+                        // below 0.01 draws nothing (`0x472C74`–`0x472CA4`); the instance index names
+                        // the record whose alpha the shader reads.
+                        let (record, alpha) = match lod {
+                            Some(l) => {
+                                let r = crate::render_state::row_record(&l.lod, dc.lod_mask);
+                                (r, l.alphas.array()[r as usize])
+                            }
+                            None => (crate::render_state::RECORD_SHARED, 1.0),
+                        };
+                        if !(alpha >= RECORD_ALPHA_FLOOR) {
+                            continue;
+                        }
+                        if !blended && alpha < 1.0 {
+                            fading_rows.push((dc, record));
+                            continue;
+                        }
                         if let Some(key) = dc.blend {
                             let Some(p) = self.blend_pipelines.get(&(format, key)) else {
                                 panic!("model 0x{model_hash:08X}: no blended pipeline for {key:?} into {format:?}")
@@ -2716,20 +3025,51 @@ impl Scene {
                             pass.set_pipeline(p);
                         }
                         pass.set_bind_group(1, &mg.tex_binds[dc.bind], &[]);
-                        pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, 0..1);
+                        pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, record..record + 1);
+                        self.count_draw(dc.index_count / 3, 1);
                     }
                     if mg.draw_calls.is_empty() && !blended {
                         pass.set_bind_group(1, &mg.tex_binds[0], &[]);
                         pass.draw_indexed(0..mg.nindices, 0, 0..1);
+                        self.count_draw(mg.nindices / 3, 1);
                     }
                 } else if !blended {
                     pass.set_bind_group(1, &mg.tex_binds[0], &[]);
                     pass.draw(0..mg.nverts, 0..1);
+                    self.count_draw(mg.nverts / 3, 1);
+                }
+                if !fading_rows.is_empty() {
+                    fading.push((mg, eg, fading_rows));
                 }
             }
             self.draw_scrub(pass, format, blended);
             if !blended {
                 self.draw_trees(pass, scope, format);
+            }
+        }
+        if fading.is_empty() {
+            return;
+        }
+        let (depth, colour) = if format == crate::post::HDR_FORMAT {
+            self.world_fade_pipelines.as_ref().unwrap_or_else(|| panic!("fading rows into the HDR target with no HDR pipelines"))
+        } else if format == self.config.format {
+            &self.fade_pipelines
+        } else {
+            panic!("fading rows into {format:?}, which has no fading pipelines")
+        };
+        for (mg, eg, rows) in &fading {
+            pass.set_bind_group(0, &eg.mvp_bind, &[]);
+            pass.set_bind_group(2, &eg.bone_bind, &[]);
+            pass.set_vertex_buffer(0, mg.vbuf.slice(..));
+            let ib = mg.ibuf.as_ref().expect("a model with draw calls has indices");
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            for p in [depth, colour] {
+                pass.set_pipeline(p);
+                for (dc, record) in rows {
+                    pass.set_bind_group(1, &mg.tex_binds[dc.bind], &[]);
+                    pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, *record..*record + 1);
+                    self.count_draw(dc.index_count / 3, 1);
+                }
             }
         }
     }
@@ -3074,6 +3414,7 @@ impl Scene {
     ) -> Result<Option<Result<CapturedFrame, String>>, SurfaceError> {
         let t = self.start.elapsed().as_secs_f32();
         if still.is_none() {
+            self.stats.set(FrameStats::default());
             // Advance the particle sim by the real inter-frame dt (clamped so a stall doesn't teleport
             // particles), then reap finished emitters. No-op when no effect is active.
             let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
@@ -3085,15 +3426,19 @@ impl Scene {
             self.particles.update(scope, dt);
         }
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let (cam, shift) = match still {
-            Some(c) => (Some(c), glam::Vec2::ZERO),
-            None => (self.view_cam, self.view_shift),
+        let (cam, shift, hfov) = match still {
+            Some(c) => (Some(c), glam::Vec2::ZERO, None),
+            None => (self.view_cam, self.view_shift, self.view_hfov),
         };
         let (raw_vp, view) = if let Some((view, near, far)) = cam {
             // Caller-driven fly / third-person camera: explicit view, projection from aspect.
             // Vertical FOV tuned to the retail over-the-shoulder framing (60° and 55° both read too
             // wide-angle vs vanilla). 45° gives the tighter, more zoomed retail look.
-            let mut proj = glam::Mat4::perspective_lh(45f32.to_radians(), aspect, near, far);
+            let fovy = match hfov {
+                Some(h) => 2.0 * ((h.to_radians() * 0.5).tan() / aspect).atan(),
+                None => 45f32.to_radians(),
+            };
+            let mut proj = glam::Mat4::perspective_lh(fovy, aspect, near, far);
             proj.z_axis.x = shift.x;
             proj.z_axis.y = shift.y;
             (proj * view, view)
@@ -3115,7 +3460,16 @@ impl Scene {
         // horizontally MIRRORED. cull_mode is None everywhere, so the winding this flips is a no-op; if
         // backface culling is enabled later, flip front_face to compensate. (Movement strafe and look are
         // likewise built in the LH frame and match through `camera::screen_right` and `camera::turn_right`.)
-        let view_proj = crate::camera::clip_mirror() * raw_vp;
+        // The game camera's record projection carries the mirror itself (`_11 = −0 − 1/sx`,
+        // `FUN_00858F30`).
+        let record = match still {
+            None => self.view_projection(),
+            Some(_) => None,
+        };
+        let view_proj = match &record {
+            Some(p) => p.matrix() * view,
+            None => crate::camera::clip_mirror() * raw_vp,
+        };
 
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
         let mut items: Vec<DrawItem> = Vec::new();
@@ -3142,6 +3496,10 @@ impl Scene {
         let in_view = seen.len();
         seen.extend(unseen);
         let items = seen;
+        // The gameplay view's distance LOD and fade for every entity of a LOD model.
+        if let Some(p) = &record {
+            self.select_lods(scope, &items, in_view, view, p.lod_k);
+        }
 
         // Phase 1: ensure per-entity resources and upload their MVP + palette.
         for (i, (e, entity_model, model_hash, palette)) in items.iter().enumerate() {
@@ -3150,7 +3508,10 @@ impl Scene {
             self.ensure_entity((scope, *e), bone_count);
             let model = *entity_model * fit; // model -> world (fit=identity in the streaming/world path)
             // Entity transform placed in fitted world space, + handedness flip.
-            let uni = self.camera_uniform(view_proj * model, model, cam_world);
+            let mut uni = self.camera_uniform(view_proj * model, model, cam_world);
+            if let Some(l) = self.entity_lod.get(&(scope, *e)) {
+                uni[45..48].copy_from_slice(&l.alphas.array());
+            }
             let eg = self.entities.get_mut(&(scope, *e)).expect("ensure_entity made it");
             // Out of view only the shadow pass reads this entity, and it reads the model matrix alone.
             if i < in_view || eg.written_model != Some(model) {
@@ -3171,7 +3532,15 @@ impl Scene {
 
         self.prepare_scrub(scope, view, view_proj, cam_world, &planes);
         if self.trees.iter().any(|t| t.scope == scope) {
-            let uniform = self.camera_uniform(view_proj, glam::Mat4::IDENTITY, cam_world);
+            let mut uniform = self.camera_uniform(view_proj, glam::Mat4::IDENTITY, cam_world);
+            // The billboards' far plane `c1` in `overlay`: the live far plane, the bias `[0x1175C44]`
+            // 0.0 as all five captures hold it (its config key `0xF25D0404` is not named).
+            let far = match (&record, cam) {
+                (Some(p), _) => p.far,
+                (None, Some((_, _, far))) => far,
+                (None, None) => 100.0,
+            };
+            uniform[44..48].copy_from_slice(&crate::projection::billboard_far_plane(&view.inverse().to_cols_array(), far, 0.0));
             self.queue.write_buffer(&self.tree_camera, 0, bytemuck::cast_slice(&uniform));
         }
 
@@ -3370,6 +3739,14 @@ impl Scene {
             None => self.ui.prepare(&self.device, &self.queue, self.config.width, self.config.height),
             Some(_) => 0,
         };
+        // The layers staged for this frame, which a still frame neither draws nor uses up.
+        let front_layers = match still {
+            None => std::mem::take(&mut self.front_layers),
+            Some(_) => Vec::new(),
+        };
+        if !front_layers.is_empty() {
+            self.ensure_gfx_stencil();
+        }
 
         use crate::render_graph::PassId;
         for &node in crate::render_graph::SCENE_ORDER {
@@ -3380,6 +3757,10 @@ impl Scene {
                 // --- engine composite tail ---
                 PassId::TransparentFx => self.record_transparent_fx(&mut encoder, &view_tex),
                 PassId::Ui => {
+                    // The game's own screens over the world, then the engine's 2D overlay over them.
+                    if !front_layers.is_empty() {
+                        self.record_front_layers(&mut encoder, output.texture(), &front_layers, false);
+                    }
                     if ui_count > 0 {
                         self.record_ui(&mut encoder, &view_tex, ui_count);
                     }
