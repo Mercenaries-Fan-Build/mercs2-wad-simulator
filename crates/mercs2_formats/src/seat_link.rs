@@ -55,6 +55,10 @@ pub struct SeatFlags {
     pub cargo: bool,
     /// `bCanPlayerUse`.
     pub player_usable: bool,
+    /// `bIsRiderVulnerable` (bit 8 of the record's first word): a human rider keeps its physics, its
+    /// phantom in the Havok world, while seated (`test dword [record], 0x100` at `0x53A592`,
+    /// `0x535103`, `0x540FCE`, `0x66A383`).
+    pub rider_vulnerable: bool,
 }
 
 /// A fixed-size record's fields, `(field-name hash, value)` in schema order.
@@ -85,6 +89,7 @@ pub fn template_seat_flags(we: &WorldEntity) -> Result<BTreeMap<u32, SeatFlags>,
                 gunner: bit("bIsGunnerSeat")?,
                 cargo: bit("bIsCargoSeat")?,
                 player_usable: bit("bCanPlayerUse")?,
+                rider_vulnerable: bit("bIsRiderVulnerable")?,
             };
             for &k in &r.keys {
                 if out.insert(k, flags).is_some() {
