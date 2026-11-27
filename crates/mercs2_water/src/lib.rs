@@ -53,7 +53,7 @@ pub use swim::{update_swim_state, Swimmer};
 pub use mercs2_core::{SwimConfig, SwimState};
 pub use waterline::{Ripple, Ripples, WaveRecord, WaveTable, Waterline, X87Pc};
 pub use watermap::{
-    Watermap, WaterSample, WatermapError, CELL_SIZE_M, GRID_DIM, HEIGHT_MIN_M, OPEN_WATER_SURFACE_M,
+    StaticMaps, Watermap, WaterSample, WatermapError, CELL_SIZE_M, GRID_DIM, HEIGHT_MIN_M, OPEN_WATER_SURFACE_M,
     WATERMAP_HASH,
 };
 pub use zone::{AiWaterZone, AI_WATER_ZONE_HASH, AI_WATER_ZONE_STRIDE};
