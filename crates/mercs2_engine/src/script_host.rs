@@ -1193,6 +1193,9 @@ impl EngineHost for GameScriptHost {
     fn sound_stop_all(&mut self) {
         self.audio.borrow_mut().stop_and_flush_all_sounds();
     }
+    fn sound_lock_listener(&mut self, lock: bool) {
+        self.audio.borrow_mut().lock_listener_position(lock);
+    }
     fn sound_set_master_volume(&mut self, vol: f32) {
         self.audio.borrow_mut().set_master_volume(vol, 0.0);
     }
