@@ -24,7 +24,7 @@
 //! [`Mixr::outfits`] is a port of the exe's outfit enumeration — the outer loop at `0x006A1BEC` and
 //! the recursive `FUN_00460710` — which builds, per profile, the list of part bitmasks the spawn-time
 //! selector chooses from. Which entry a given spawn shows is decided by that selector
-//! (`FUN_004609A0`, SecuROM-virtualized); it is not modelled here.
+//! (`FUN_004609A0`, SecuROM-virtualized), [`OutfitSelector`] here.
 
 use crate::orchestrator::{default_state_index, HierNode, StateMachine};
 use crate::ucfx::{parse_ucfx_tree, UcfxNode};
@@ -240,6 +240,61 @@ impl Mixr {
                 .ok_or_else(|| format!("part {p} node 0x{node:08X}'s switch has no visible state"))?;
         }
         Ok(chosen)
+    }
+}
+
+/// A kit model's spawn-time outfit selector: the mixer's per-slot outfit lists and cursors (mixer
+/// `+0x24`, `+0x28` counts, `+0x2C` cursors) and the PC selector `FUN_004609A0` over them, which the
+/// ModelName listener's complete calls once per activation of a human wearing the model
+/// (`FUN_004CFED0`, call `0x4D03E1`: ecx = model resource `+0xC8`, edi = `ModelMixerProfile`).
+///
+/// Slot `1 + i` holds [`Mixr::outfits`]`(i)`; slot 0 is never filled (the builder's loop
+/// `0x6A1C03..0x6A1CA4` passes `slot = profile + 1`). Run on the mid-mission capture's OC Soldier kit
+/// mixer by the notes emulator (`npc_actors/gates/g3_selector_emu.py`), the selector returns the
+/// profile slot's mask at its cursor and advances the cursor, wrapping to 0 after the last entry; a
+/// profile the kit does not list selects slot 0, and an empty slot 0 gives every part (`0xFFFFFFFF`)
+/// without moving a cursor. A listed profile whose slot is empty falls back to slot 0 the same way
+/// (the Xbox selector `FUN_82291AA8`; no PC kit read has such a profile).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutfitSelector {
+    lists: Vec<Vec<u32>>,
+    cursors: Vec<usize>,
+}
+
+impl OutfitSelector {
+    /// A selector over the per-slot outfit lists `lists` (slot 0 first, each in its stored order),
+    /// every cursor at 0. The stored order is not [`Mixr::outfits`]' order: the loader interleaves
+    /// and shuffles each list with the game LCG (`FUN_004603A0`).
+    pub fn from_lists(lists: Vec<Vec<u32>>) -> OutfitSelector {
+        OutfitSelector { cursors: vec![0; lists.len()], lists }
+    }
+
+    /// The per-slot outfit lists, slot 0 first.
+    pub fn lists(&self) -> &[Vec<u32>] {
+        &self.lists
+    }
+
+    /// Slot `slot`'s cursor.
+    pub fn cursor(&self, slot: usize) -> usize {
+        self.cursors[slot]
+    }
+
+    /// Set slot `slot`'s cursor (a selector restored to a captured mixer's state).
+    pub fn set_cursor(&mut self, slot: usize, cursor: usize) {
+        self.cursors[slot] = cursor;
+    }
+
+    /// The part mask the next activation of a human with `ModelMixerProfile` `profile` shows, and
+    /// the cursor advance it makes.
+    pub fn select(&mut self, mixr: &Mixr, profile: u32) -> u32 {
+        let slot = mixr.profile_index(profile).map_or(0, |i| i + 1);
+        let slot = if self.lists[slot].is_empty() { 0 } else { slot };
+        if self.lists[slot].is_empty() {
+            return u32::MAX;
+        }
+        let mask = self.lists[slot][self.cursors[slot]];
+        self.cursors[slot] = (self.cursors[slot] + 1) % self.lists[slot].len();
+        mask
     }
 }
 
