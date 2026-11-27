@@ -1105,7 +1105,7 @@ mod tests {
         let block = |k: usize| [0, 1, 2].map(|c| [0, 1, 2, 3].map(|l| v[4 * k + l][c]));
         let he = (b - a) * 0.5;
         let c = (a + b) * 0.5;
-        ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8 }
+        ConvexVerticesShape { radius: RADIUS, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8, plane_equations: Vec::new() }
     }
 
     /// The captured boat's filter infos: body `0x00B70000`, the whole-hull child `0x00B7001C` (layer
