@@ -2516,7 +2516,8 @@ mod tests {
         // `STATE_WAITFORGAME`. Real/stub totals were never the signal here; whether a callback can fire
         // is. ~205 verbs still route to `script_cmds` with no drain — that remains open.
         // 1060 → 1059: `Atmosphere.SetSky` is a stub, the shared `return 0` no-op in every retail build.
-        const EXPECTED_REAL: usize = 1059;
+        // 1059 → 1063: `_SYS._IMPORT`, `_INHERIT`, `_DYNAMIC_IMPORT` and `_MODULEINDEX` are the loader's.
+        const EXPECTED_REAL: usize = 1063;
         // 28 → 32 on 2026-07-26 with the `Movie` namespace. Note these four are the one place in this
         // crate where `stub` does NOT mean "retail also does nothing": `Movie.{Start,Stop,Pause,Resume}`
         // have real retail bodies (`0x005C6510`/`0x005C6480`/`0x005C64B0`/`0x005C64E0`, none of them the
@@ -2525,7 +2526,8 @@ mod tests {
         // 32 → 34 with `Disguise.Init` and `FactionZone.Init`: retail bodies (`0x005E0B50`,
         // `0x005E0C80`) that take a callback no system here calls yet. Debt, as the `Movie` four are.
         // 34 → 35 with `Atmosphere.SetSky`, which retail also does nothing for.
-        const EXPECTED_STUB: usize = 35;
+        // 35 → 31: four `_SYS` hooks are real; `_DYNAMIC_REMOVE` stays debt (no release modelled).
+        const EXPECTED_STUB: usize = 31;
 
         let host = Rc::new(RefCell::new(RecordingHost::default()));
         let h = ScriptHost::bare().unwrap();
