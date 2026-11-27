@@ -40,6 +40,7 @@
 //!   zone value is carried raw.
 //! - Motion-blur — the code map notes it is **ABSENT on PC**; nothing here fabricates it.
 
+pub mod grid;
 pub mod swim;
 pub mod waterline;
 pub mod watermap;
