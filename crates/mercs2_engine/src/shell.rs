@@ -149,11 +149,8 @@ impl Shell {
         let mut flash = FlashStage::open(wads, "english")?;
         let options = crate::options::Options::load(data_file, flash.strings())?;
         let scripts = flash.images().take_scripts();
-        let script = ScriptHost::with_module_source(move |name| {
-            let hash = pandemic_hash_m2(&name.to_ascii_lowercase());
-            scripts.get(&hash).cloned().ok_or_else(|| format!("no script {name} (0x{hash:08X}) in the shell's WADs"))
-        })
-        .map_err(|e| format!("shell script host: {e}"))?;
+        let script = ScriptHost::with_module_source(move |hash| Ok(scripts.get(&hash).cloned()))
+            .map_err(|e| format!("shell script host: {e}"))?;
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
@@ -163,7 +160,9 @@ impl Shell {
         let shared: SharedHost = host.clone();
         script.register_engine(shared).map_err(|e| format!("shell bindings: {e:?}"))?;
         script.exec(GLUE, "@shell_glue").map_err(|e| format!("shell glue: {e:?}"))?;
-        script.exec("import(\"ShellBootstrap\")", "@shell_boot").map_err(|e| format!("ShellBootstrap: {e:?}"))?;
+        // The engine queues `shellbootstrap` itself (pc-v10 `0x4C05E0`–`0x4C05EC`); the first script
+        // update runs it and its DEPS closure.
+        script.queue_script("shellbootstrap").map_err(|e| format!("ShellBootstrap: {e:?}"))?;
         let audio = host.borrow().audio();
         if !audio.borrow_mut().attach_output_device() {
             println!("[shell] no audio output device: the front end runs silent");
@@ -320,7 +319,7 @@ impl Shell {
         }
         self.serve_banks()?;
         // `FUN_005A1890`: the queued `dynamic_import`s are answered before the event pump.
-        self.script.drain_dynamic_imports().map_err(|e| format!("dynamic_import drain: {e:?}"))?;
+        self.script.pump_scripts().map_err(|e| format!("script update: {e:?}"))?;
         self.script.pump_events(dt).map_err(|e| format!("event pump: {e:?}"))?;
         self.script.pump_callbacks(&shared, dt).map_err(|e| format!("callback pump: {e:?}"))?;
         self.script.exec("MrxGuiBase.Run()", "@shell_run").map_err(|e| format!("MrxGuiBase.Run: {e:?}"))?;
