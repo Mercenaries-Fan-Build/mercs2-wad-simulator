@@ -883,8 +883,9 @@ pub struct Scene {
     last_frame: std::time::Instant,
     /// The last inter-frame dt, which the post chain's adaptive-luminance step clamps itself.
     frame_dt: f32,
-    /// The options brightness slider as a fraction (`view+0x2BD8`), which the tone map's `imageParams.z`
-    /// blends in. 0.5 is the new-game capture's value.
+    /// The brightness slider as a fraction (`view+0x2BD8`), which the tone map's `imageParams.z` blends
+    /// in. The exe stores `slider * 0.01` from the `videoBrightness` callback (`0x60E145`) and the
+    /// profile's byte `+0xC7` (`0x6367FD`); the port has neither, so this holds the new-game capture's 0.5.
     brightness: f32,
     /// Registered render nodes (reflection / water / decals / sky-as-pass), each plugged
     /// into a canonical [`crate::render_graph::PassId`] slot. EMPTY by default → the `SCENE_ORDER`
@@ -2167,12 +2168,6 @@ impl Scene {
     pub fn set_sun(&mut self, intensity: f32, ambient: f32) {
         self.sun_intensity = intensity;
         self.ambient = ambient;
-    }
-
-    /// The options brightness slider, 0..100 (`videoBrightness`, `0x60E145` stores `value * 0.01` at
-    /// `view+0x2BD8`).
-    pub fn set_brightness(&mut self, slider: i32) {
-        self.brightness = slider as f32 * 0.01;
     }
 
     /// The tone map's grain texture, `global_noise` (`s2` of `PgToneMappingFP`), uploaded raw. An error
