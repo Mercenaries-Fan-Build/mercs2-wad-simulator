@@ -11,20 +11,6 @@
 //! built in, so a console wavebank holding them fails to convert, naming
 //! the codec. The PS3 package is the input whose audio converts.
 
-/// Standard IMA ADPCM index adjustment table.
-const IMA_INDEX_TABLE: [i32; 16] = [
-    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8,
-];
-
-/// Standard IMA ADPCM step table (89 entries, index 0..=88).
-const IMA_STEP_TABLE: [i32; 89] = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
-    449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
-    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-
 /// One channel of a PC `.pws` block: a predictor, a step index and a reserved byte, then the nibbles.
 const PWS_MONO_BLOCK: usize = 36;
 /// Frames a PC `.pws` block holds.
@@ -77,57 +63,20 @@ impl std::fmt::Display for AudioError {
 }
 impl std::error::Error for AudioError {}
 
-fn clamp_i16(v: i32) -> i32 {
-    v.clamp(-32768, 32767)
-}
-
-/// Decode one IMA nibble → (new_predictor, new_step_index).
-fn decode_nibble(nibble: u8, mut predictor: i32, mut step_index: i32) -> (i32, i32) {
-    let step = IMA_STEP_TABLE[step_index as usize];
-    let mut diff = step >> 3;
-    if nibble & 1 != 0 {
-        diff += step >> 2;
-    }
-    if nibble & 2 != 0 {
-        diff += step >> 1;
-    }
-    if nibble & 4 != 0 {
-        diff += step;
-    }
-    if nibble & 8 != 0 {
-        predictor -= diff;
-    } else {
-        predictor += diff;
-    }
-    predictor = clamp_i16(predictor);
-    step_index += IMA_INDEX_TABLE[nibble as usize];
-    step_index = step_index.clamp(0, 88);
-    (predictor, step_index)
-}
-
-/// Encode one PCM16 sample → (nibble, new_predictor, new_step_index).
+/// Encode one PCM16 sample → (nibble, new_predictor, new_step_index). The nibble is the one of the eight
+/// magnitudes (with the sign of the difference) whose result under the exe's decoder
+/// ([`crate::ima::step_nibble`]) lies nearest the sample; the first of equals wins.
 fn encode_sample(sample: i32, predictor: i32, step_index: i32) -> (u8, i32, i32) {
-    let step = IMA_STEP_TABLE[step_index as usize];
-    let mut diff = sample - predictor;
-    let mut nibble: u8 = 0;
-    if diff < 0 {
-        nibble = 8;
-        diff = -diff;
+    let sign = if sample < predictor { 8 } else { 0 };
+    let mut best = (u32::MAX, 0u8, predictor, step_index);
+    for magnitude in 0..8u32 {
+        let (p, s) = crate::ima::step_nibble(predictor, step_index, sign | magnitude);
+        let error = (sample - p).unsigned_abs();
+        if error < best.0 {
+            best = (error, (sign | magnitude) as u8, p, s);
+        }
     }
-    if diff >= step {
-        nibble |= 4;
-        diff -= step;
-    }
-    if diff >= (step >> 1) {
-        nibble |= 2;
-        diff -= step >> 1;
-    }
-    if diff >= (step >> 2) {
-        nibble |= 1;
-    }
-    // Reconstruct predictor exactly as the decoder would.
-    let (new_predictor, new_step_index) = decode_nibble(nibble, predictor, step_index);
-    (nibble, new_predictor, new_step_index)
+    (best.1, best.2, best.3)
 }
 
 /// One channel's nibbles for a block, each low nibble first: the 63 frames after the header sample at
@@ -1102,7 +1051,7 @@ mod tests {
             out.push(predictor);
             for n in 0..PWS_BLOCK_FRAMES - 1 {
                 let nibble = (data[n / 2] >> (4 * (n % 2))) & 0x0F;
-                (predictor, step) = decode_nibble(nibble, predictor, step);
+                (predictor, step) = crate::ima::step_nibble(predictor, step, u32::from(nibble));
                 out.push(predictor);
             }
         }
@@ -1122,6 +1071,43 @@ mod tests {
             let mae: f32 = tone(0.05, frames).iter().zip(&back).map(|(a, b)| (i32::from(*a) - b).abs() as f32).sum::<f32>() / frames as f32;
             // The first block ramps up from step 0; the signal spans 24,000.
             assert!(mae < 900.0, "{frames} frames: mean error {mae}");
+        }
+    }
+
+    /// The exe's block decoders (`FUN_0083EFD0` / `FUN_0083F110`) and the test's own walk of the nibbles
+    /// give the same samples: the encoder's nibbles are chosen against that arithmetic.
+    #[test]
+    fn a_clip_decodes_through_the_exes_block_decoders_to_the_samples_the_encoder_tracked() {
+        let mono: Vec<i16> = (0..700).map(|i| ((i as f32 * 0.07).sin() * 9000.0) as i16).collect();
+        let clip = encode_pws_clip(&mono, 1).unwrap();
+        let decoded = crate::ima::decode_mono(&clip).unwrap();
+        let walked: Vec<i16> = decode_channel(&clip, 1, 0).into_iter().map(|s| s as i16).collect();
+        assert_eq!(decoded, walked);
+
+        let stereo: Vec<i16> =
+            (0..700).flat_map(|i| [((i as f32 * 0.07).sin() * 9000.0) as i16, ((i as f32 * 0.02).cos() * 4000.0) as i16]).collect();
+        let clip = encode_pws_clip(&stereo, 2).unwrap();
+        let decoded = crate::ima::decode_stereo(&clip).unwrap();
+        let (l, r) = (decode_channel(&clip, 2, 0), decode_channel(&clip, 2, 1));
+        let walked: Vec<i16> = l.iter().zip(&r).flat_map(|(l, r)| [*l as i16, *r as i16]).collect();
+        assert_eq!(decoded, walked);
+    }
+
+    /// Of the eight magnitudes at the sign of the difference, the chosen nibble's result under the exe's
+    /// arithmetic is nearest the sample, over every step index and a spread of predictors and samples.
+    #[test]
+    fn the_chosen_nibble_is_the_nearest_the_exes_decoder_can_reach() {
+        for index in 0..89 {
+            for predictor in [-32768, -9000, -1, 0, 1, 700, 32767] {
+                for sample in [-32768, -20000, -300, 0, 5, 3000, 32767] {
+                    let (nibble, p, s) = encode_sample(sample, predictor, index);
+                    assert_eq!((p, s), crate::ima::step_nibble(predictor, index, u32::from(nibble)));
+                    let sign = if sample < predictor { 8 } else { 0 };
+                    assert_eq!(u32::from(nibble) & 8, sign);
+                    let best = (0..8).map(|m| (sample - crate::ima::step_nibble(predictor, index, sign | m).0).abs()).min().unwrap();
+                    assert_eq!((sample - p).abs(), best, "sample {sample} predictor {predictor} index {index}");
+                }
+            }
         }
     }
 
@@ -1322,8 +1308,8 @@ mod tests {
 
     #[test]
     fn step_table_has_89_entries() {
-        assert_eq!(IMA_STEP_TABLE.len(), 89);
-        assert_eq!(IMA_STEP_TABLE[88], 32767);
+        assert_eq!(crate::ima::STEP.len(), 89);
+        assert_eq!(crate::ima::STEP[88], 32767);
     }
 
     const RETAIL_FIXTURE: &[u8] =
