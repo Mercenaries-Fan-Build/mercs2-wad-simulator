@@ -198,7 +198,8 @@ impl MovieStage {
     pub fn draws(&mut self, tree: &WidgetTree) -> Vec<(i32, MovieDraw<'_>)> {
         let mut out = Vec::new();
         for (id, p) in self.playing.iter_mut() {
-            let w = tree.get(*id).expect("advance closes the movie of a widget that went");
+            assert!(tree.get(*id).is_some(), "advance closes the movie of a widget that went");
+            let Some(rank) = tree.draw_rank(*id) else { continue };
             if p.rgba.is_empty() || !tree.shown(*id) {
                 continue;
             }
@@ -212,7 +213,7 @@ impl MovieStage {
             let [x1, y1, x2, y2] = p.rect;
             let (x, y) = (x1.trunc(), y1.trunc());
             let rect = [x - 0.5, y - 0.5, x - 0.5 + (x2 - x1).trunc(), y - 0.5 + (y2 - y1).trunc()];
-            out.push((w.z, MovieDraw { widget: *id, rect, size: p.size, rgba: &p.rgba, fresh: std::mem::take(&mut p.fresh) }));
+            out.push((rank, MovieDraw { widget: *id, rect, size: p.size, rgba: &p.rgba, fresh: std::mem::take(&mut p.fresh) }));
         }
         out
     }
