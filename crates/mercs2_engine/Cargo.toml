@@ -100,5 +100,29 @@ name = "rotor_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "atmosphere_regions_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "rider_animation_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "speed_boat_render_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "camera_car_preset_retail"
+required-features = ["retail"]
+
+[[test]]
+name = "human_physics_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "gate_invariant_probe"
+required-features = ["retail"]
+
+[[test]]
+name = "n12_distance_retail"
 required-features = ["retail"]
