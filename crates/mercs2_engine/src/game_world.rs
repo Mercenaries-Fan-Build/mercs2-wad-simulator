@@ -3189,7 +3189,6 @@ where
             title: "Mercenaries 2 — streaming world (free-fly)".into(),
             size: (1280.0, 720.0),
             grab_cursor: true,
-            fog: ([0.55, 0.62, 0.70], 0.00016, 60.0),
             sun: None,
             atmosphere: Some(mercs2_formats::atmosphere::Atmosphere::default()),
             vz_wad: self.wadpath.clone(),
