@@ -39,17 +39,9 @@ impl Marks {
     }
 }
 
-/// `path` asset: `u16 2, u16 1, u32 n, n × vec3`.
+/// `path` asset points (`mercs2_formats::path`).
 fn path_points(body: &[u8]) -> Result<Vec<Vec3>, String> {
-    let f = |at: usize| f32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
-    if body.len() < 8 {
-        return Err(format!("a path of {} bytes", body.len()));
-    }
-    let n = u32::from_le_bytes([body[4], body[5], body[6], body[7]]) as usize;
-    if body.len() < 8 + n * 12 {
-        return Err(format!("a path of {n} points in {} bytes", body.len()));
-    }
-    Ok((0..n).map(|i| Vec3::new(f(8 + i * 12), f(12 + i * 12), f(16 + i * 12))).collect())
+    Ok(mercs2_formats::path::points(body)?.into_iter().map(Vec3::from).collect())
 }
 
 /// `lineregion` asset: `u16 2, u16 n, u32 0, n × (x, z)`.
