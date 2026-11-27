@@ -149,7 +149,7 @@ const RIGHTING_OVER: f32 = 0.25;
 fn table_sin(angle: f32) -> f32 {
     let x = add(mul(angle, div(8192.0, std::f32::consts::TAU)), 0.5);
     let i = if (-2_147_483_648.0..2_147_483_648.0).contains(&x) { x as i32 as u32 } else { 0x8000_0000 };
-    mercs2_water::waterline::sine(i)
+    mercs2_core::sine::sine(i)
 }
 
 /// One of the four flotation springs (actor `+0x16C`, 0x34 bytes each): a corner of the hull's box.
