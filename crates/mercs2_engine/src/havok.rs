@@ -841,10 +841,21 @@ pub struct Link {
 ///
 /// A phantom's link (the human's, made in the actor's virtual `FUN_00426590`) is the same class with
 /// its `+0x34` the phantom; phantoms have no entity listener, so only its owner is read.
+///
+/// **The owner's list** (`owner + 0x4C` data, `+0x50` count, `+0x54` capacity; one link inline at
+/// capacity 0): a new link goes in through the owner's slot `+0xA8` `0x430C90(link, front)` →
+/// `0x41EF40`, at the end, or at the front for a body whose root carries one of body construction's
+/// three front hashes (`0x41AAD8`), which [`build_bodies`] has already put in that order; `0x426590`
+/// (the human's phantom) and `0x43D800` pass 0. A link leaves through the slot `+0xAC` `0x430CD0` →
+/// `0x41EED0` (moved body `0x41A580`): the last link takes its place. After each, `0x430D00` numbers
+/// the links (`link + 0x54`). Every link of the five captures has its index there, and every multi-link
+/// owner's list is its bodies in root order.
 #[derive(Default)]
 pub struct Links {
     by_body: HashMap<usize, Link>,
     by_phantom: HashMap<usize, Link>,
+    /// Each owner's list, by the owner's guid ([`LinkOwner::guid`]).
+    by_owner: HashMap<u32, Vec<BroadphaseHandle>>,
     /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`).
     may_sleep: HashMap<usize, bool>,
 }
@@ -865,19 +876,54 @@ impl Links {
         }
     }
 
-    /// Put `link` on the phantom `phantom` (`FUN_00426590`: property `0x2001` of the phantom). A
-    /// phantom that already has one is an error.
+    /// Put `link` on the phantom `phantom` (`FUN_00426590`: property `0x2001` of the phantom), at the
+    /// end of its owner's list. A phantom that already has one is an error.
     pub fn insert_phantom(&mut self, phantom: usize, link: Link) -> Result<(), String> {
         if self.by_phantom.contains_key(&phantom) {
             return Err(format!("phantom {phantom} is given a second game link"));
         }
+        self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Phantom(phantom));
         self.by_phantom.insert(phantom, link);
         Ok(())
     }
 
-    /// Take the link off the phantom `phantom`; a phantom without one is an error.
+    /// Take the link off the phantom `phantom` and out of its owner's list; a phantom without one is an
+    /// error.
     pub fn remove_phantom(&mut self, phantom: usize) -> Result<Link, String> {
-        self.by_phantom.remove(&phantom).ok_or_else(|| format!("phantom {phantom} has no game link to take off"))
+        let link = self.by_phantom.remove(&phantom).ok_or_else(|| format!("phantom {phantom} has no game link to take off"))?;
+        self.leave_owner(link.owner.guid, BroadphaseHandle::Phantom(phantom));
+        Ok(link)
+    }
+
+    /// The links of the owner whose guid is `guid`, in its list's order (`owner + 0x4C`), by the body
+    /// or phantom each is on; empty for an owner without any.
+    pub fn owner_links(&self, guid: u32) -> &[BroadphaseHandle] {
+        self.by_owner.get(&guid).map_or(&[], Vec::as_slice)
+    }
+
+    /// Put `link` on `body`, at the end of its owner's list.
+    fn insert_body(&mut self, body: usize, link: Link) {
+        self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Entity(body));
+        if self.by_body.insert(body, link).is_some() {
+            panic!("entity {body} is given a second game link");
+        }
+    }
+
+    /// Take the link off `body` and out of its owner's list.
+    fn remove_body(&mut self, body: usize) -> Option<Link> {
+        let link = self.by_body.remove(&body)?;
+        self.leave_owner(link.owner.guid, BroadphaseHandle::Entity(body));
+        Some(link)
+    }
+
+    /// `0x41EED0`: `handle`'s link out of the list of owner `guid`, the last link into its place.
+    fn leave_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
+        let list = self.by_owner.get_mut(&guid).unwrap_or_else(|| panic!("owner 0x{guid:08X} has no link list to take {handle:?} out of"));
+        let k = list.iter().position(|&h| h == handle).unwrap_or_else(|| panic!("owner 0x{guid:08X}'s link list does not hold {handle:?}"));
+        list.swap_remove(k);
+        if list.is_empty() {
+            self.by_owner.remove(&guid);
+        }
     }
 
     /// The link on `body`, which every body the game adds carries.
@@ -916,7 +962,8 @@ impl EntityListener for Links {
 
 /// One streamed unit's bodies in the world.
 struct Unit {
-    /// The bodies in the order body construction built them.
+    /// The bodies in the order body construction built them, which is their owner's list's order
+    /// ([`build_bodies`], [`Links::owner_links`]).
     bodies: Vec<usize>,
     /// The unit's one body that is not fixed, and that body's place in the unit's entity's frame
     /// when it was built (translation, rotation): the entity follows the body rigidly.
@@ -1014,7 +1061,7 @@ impl HavokGame {
                 let inverse = at.1.inverse();
                 follows = Some((e, inverse * (p - at.0), inverse * q));
             }
-            self.links.by_body.insert(e, Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false });
+            self.links.insert_body(e, Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false });
             handles.push(e);
         }
         self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false });
@@ -1114,7 +1161,7 @@ impl HavokGame {
         }
         for e in u.bodies {
             self.physics_off(world, e);
-            if let Some(link) = self.links.by_body.remove(&e) {
+            if let Some(link) = self.links.remove_body(e) {
                 for action in link.actions {
                     self.buoyancy.remove(&action);
                     self.gravity.remove(&action);
@@ -1206,7 +1253,7 @@ impl HavokGame {
             let owner = link_owner(guid, BOAT_OWNER)?;
             let body = ecs.remove_one::<WorldBody>(e).expect("the query found the entity's body");
             let havok = BoatHavok::new(world, body);
-            self.links.by_body.insert(havok.body, Link { owner, actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
+            self.links.insert_body(havok.body, Link { owner, actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
             self.boats.insert(e, (havok.body, havok.action));
             ecs.insert_one(e, havok).expect("the query found the entity");
         }
@@ -1219,7 +1266,7 @@ impl HavokGame {
                 Some(false) => self.physics_off(world, body),
                 None => {
                     self.physics_off(world, body);
-                    self.links.by_body.remove(&body);
+                    self.links.remove_body(body);
                     self.boats.remove(&e);
                     world.release_action(action);
                     world.release_entity(body);
@@ -1632,6 +1679,30 @@ mod tests {
         assert!(r.game.links.remove_phantom(0).is_err() && r.game.links.get_handle(BroadphaseHandle::Phantom(0)).is_none());
         let refused = r.game.insert_terrain_unit(&mut r.world, 9, rig_owner(9, STATIC_OWNER), vec![fixed_block(Vec3::ZERO, Vec3::ONE)], ORIGIN).unwrap_err();
         assert!(refused.contains("kind 6"), "{refused}");
+    }
+
+    /// The owner's link list (`owner + 0x4C`): a unit's bodies in their order, then the links put on
+    /// later at the end (`0x430C90` with front 0); a link taken off leaves the last link in its place
+    /// (`0x41EED0`); an owner whose links are all gone has none.
+    #[test]
+    fn an_owners_links_keep_the_exes_list_order() {
+        let mut r = Rig::default();
+        let owner = rig_owner(0x55, STATIC_OWNER);
+        let bodies = r.unit(0x55, (0..3).map(|k| fixed_block(Vec3::new(3.0 * k as f32, 0.0, 0.0), Vec3::new(3.0 * k as f32 + 1.0, 1.0, 1.0))).collect(), ORIGIN);
+        let link = Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false };
+        for p in 0..3 {
+            r.game.links.insert_phantom(p, link.clone()).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let e = |i: usize| BroadphaseHandle::Entity(bodies[i]);
+        let ph = BroadphaseHandle::Phantom;
+        assert_eq!(r.game.links.owner_links(0x55), [e(0), e(1), e(2), ph(0), ph(1), ph(2)]);
+        r.game.links.remove_phantom(0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_links(0x55), [e(0), e(1), e(2), ph(2), ph(1)]);
+        r.game.remove_unit(&mut r.world, 0x55).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_links(0x55), [ph(1), ph(2)]);
+        r.game.links.remove_phantom(1).unwrap_or_else(|e| panic!("{e}"));
+        r.game.links.remove_phantom(2).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.links.owner_links(0x55).is_empty());
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
@@ -2744,6 +2815,16 @@ mod retail {
         0x6266_1F6C, 0x6599_888D, 0x7655_C427, 0x8F6B_0AFC, 0x945C_0657, 0xBDA6_3F13, 0xC16D_6907, 0xE988_7E92, 0xF5CE_DCD6, 0xF668_FF7A, 0xFFB1_CE7A,
     ];
 
+    /// How many bodies `model` builds under `record`, intact and at the identity, and whether they come
+    /// out of [`build_bodies`] (in the owner's link order) in another order than their roots'.
+    fn links_reordered(model: &UnitModel, record: &ClassRecord) -> Result<(usize, bool), String> {
+        let mut counter = 0;
+        let (built, _) = build_bodies(&model.physics, &build_args(record, IDENTITY_MATRIX, model.enable_bits(&model.intact))?, groups(None, &mut counter))?;
+        let roots = model.physics.records.roots();
+        let at = |n: usize| roots.iter().position(|&r| r == n);
+        Ok((built.len(), built.windows(2).any(|w| at(w[0].node) > at(w[1].node))))
+    }
+
     /// Every model a placement block of the archive (blocks `0..=MAX_PLACEMENT_BLOCK`: `layers_static`,
     /// the `vz_state_*` and mission layers) places as a Prop or a terrain tile decodes and either builds
     /// its fixed bodies or is refused by the interim check: none is an error that would stop the
@@ -2803,12 +2884,20 @@ mod retail {
         let mut prop_errors = Vec::new();
         let mut moving_kinds: std::collections::BTreeMap<(&str, u8, u32), std::collections::BTreeSet<u32>> = Default::default();
         let mut cache: std::collections::HashMap<(u32, String), Result<String, String>> = Default::default();
+        let (mut links_moved, mut multi_link): (std::collections::BTreeSet<(u32, &str)>, std::collections::BTreeSet<(u32, &str)>) = Default::default();
         for (key, model, physics) in &prop_entities {
             let Ok(Some(u)) = &models[&(*model, "dynamic prop")] else { unreachable!("only models with a PHY2 are listed") };
             let outcome = cache.entry((*model, format!("{physics:?}"))).or_insert_with(|| {
                 let mut counter = 0;
                 Ok(match prop_unit(u, *key, physics, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter))? {
                     PropUnit::Built(b) => {
+                        let (n, moved) = links_reordered(u, &prop_record(&physics.prop.expect("a built dynamic prop has its _PropPhysics row"))?)?;
+                        if n > 1 {
+                            multi_link.insert((*model, "dynamic prop"));
+                        }
+                        if moved {
+                            links_moved.insert((*model, "dynamic prop"));
+                        }
                         for body in &b.bodies {
                             moving_kinds.entry(("root", body.shape.shape_type(), body.collision_filter_info & 31)).or_default().insert(*model);
                             if let RootShape::List(l) = &body.shape {
@@ -2905,6 +2994,13 @@ mod retail {
                             continue;
                         }
                         Ok(FixedUnit::Bodies { bodies, .. }) => {
+                            let (n, moved) = links_reordered(u, class_record(owner).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}"));
+                            if n > 1 {
+                                multi_link.insert((*hash, *kind));
+                            }
+                            if moved {
+                                links_moved.insert((*hash, *kind));
+                            }
                             for b in &bodies {
                                 kinds.entry(("root", b.shape.shape_type(), b.collision_filter_info & 31)).or_default().insert(*hash);
                                 if let RootShape::List(l) = &b.shape {
@@ -2926,6 +3022,11 @@ mod retail {
         for (o, (n, i)) in &outcomes {
             println!("[census-all] {n} models, {i} placed instances: {o}");
         }
+        let moved_instances: usize = links_moved.iter().map(|k| placed[k]).sum();
+        let multi_instances: usize = multi_link.iter().map(|k| placed[k]).sum();
+        println!("[census-links] {} built models ({multi_instances} placed instances) build two or more bodies; the front rule (0x41AAD8) puts the links of {} of them ({moved_instances} placed instances) in another order than their roots': {links_moved:?}", multi_link.len(), links_moved.len());
+        // The five captures agree: each multi-link owner's list is its roots in order (463 owners).
+        assert_eq!((multi_link.len(), multi_instances, links_moved.len()), (297, 5657, 0), "built models with several bodies, their placed instances, those the front rule reorders");
         assert!(errors.is_empty(), "{} models stop the streamer:\n{}", errors.len(), errors.join("\n"));
         // Every kind a built fixed body holds is one the boats' interim check tests against.
         let sides = world_fixed_sides();
