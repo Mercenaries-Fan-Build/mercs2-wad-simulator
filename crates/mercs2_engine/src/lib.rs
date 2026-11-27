@@ -39,13 +39,16 @@
 //!
 //! Simulation / game seam
 //! - [`camera`] — mode-based camera rig (`CameraMode` → `CameraPreset`) + boom-collision math.
-//! - [`player`] — `PlayerController`: third-person locomotion, collide-and-slide, ground snap, clip FSM.
+//! - [`player`] — `PlayerController`: the hero's on-foot physics actor (gait, ramps, jump, facing).
+//! - [`onfoot`] — the on-foot mapper `FUN_0069C100`: the input record into the actor's and the camera's records.
+//! - [`human_camera`] — the human (on-foot) camera `FUN_0071DC40`: pitch parameter, stick and mouse look, pull-in.
 //! - [`input`] — data-driven action/binding layer read from the retail `Mercs2.ini`; KB/mouse/gamepad.
 //! - [`script_host`] / [`spawn`] / [`runtime`] / [`gameplay`] — the Lua host + simulation cluster (below).
 //! - [`diag`] — headless, render-agnostic diagnostics/exports consumed by `mercs2_probe`.
 //! - [`facecast`] — who speaks each FaceFX anim set, from the shipped briefing tables.
 pub mod app;
 pub mod asset;
+pub mod atmosphere_regions;
 pub mod camera;
 pub mod controls;
 pub mod destruction;
@@ -58,12 +61,15 @@ pub mod fx_sim;
 // `spawn` are the ECS-driven fleet tick + spawn resolver it drives. The game supplies scripts (WADs) +
 // policy (namespace/hero/economy/faction seed) via the constructor/setters.
 pub mod gameplay;
+pub mod havok;
+pub mod riding;
 pub mod runtime;
 pub mod script_host;
 pub mod spawn;
 pub mod game_world;
 pub mod flash;
 pub mod gfx_pass;
+pub mod human_camera;
 pub mod ini;
 pub mod input;
 pub mod keys;
@@ -77,11 +83,13 @@ pub use mercs2_mesh as mesh;
 pub mod model;
 pub mod movie;
 pub mod movie_pass;
+pub mod onfoot;
 pub mod options;
 pub mod particles;
 pub mod paths;
 pub mod pose;
 pub mod post;
+pub mod projection;
 pub mod registry;
 pub mod render;
 pub mod render_graph;
