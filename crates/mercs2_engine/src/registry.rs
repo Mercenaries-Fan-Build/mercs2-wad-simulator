@@ -202,7 +202,9 @@ impl AssetRegistry {
     ///
     /// Resident → return the registered chunk. Not resident → find the owning block via the ASET
     /// table, walking the overlay stack in REVERSE so a patch WAD's row wins (retail's last-opened
-    /// rule), make it resident, and look up again. Genuinely absent → `None` (retail: null sentinel).
+    /// rule), make it resident, and look up again. Genuinely absent → `Ok(None)` (retail: null
+    /// sentinel). A block an ASET row names that does not decompress is an error naming the archive
+    /// and the block, never a reason to try a lower archive.
     ///
     /// Two passes over the stack: first considering only ASET rows whose `type_id` matches the
     /// wanted `type_hash`, then any row for the hash. A hash can own rows of several types
@@ -214,26 +216,29 @@ impl AssetRegistry {
         wads: &mut [Wad],
         type_hash: u32,
         name_hash: u32,
-    ) -> Option<ChunkRef> {
+    ) -> Result<Option<ChunkRef>, String> {
         if let Some(c) = self.lookup(type_hash, name_hash) {
-            return Some(c);
+            return Ok(Some(c));
         }
         let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash);
         for want in [type_id, None] {
             for src in (0..wads.len()).rev() {
                 let Some(block) = aset_block(&wads[src], name_hash, want) else { continue };
-                if self.make_resident(wads, src, block).is_err() {
-                    continue;
-                }
+                self.make_resident(wads, src, block).map_err(|e| {
+                    format!(
+                        "0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}",
+                        wad::wad_path(&wads[src])
+                    )
+                })?;
                 if let Some(c) = self.lookup(type_hash, name_hash) {
-                    return Some(c);
+                    return Ok(Some(c));
                 }
             }
             if type_id.is_none() {
                 break; // the typed pass was already the untyped pass
             }
         }
-        None
+        Ok(None)
     }
 
     /// Resolve a **singleton** asset class by `type_hash` alone, streaming its block in on demand.
@@ -246,27 +251,29 @@ impl AssetRegistry {
     /// exactly as retail's block-streaming does), and take the one row of the wanted type.
     ///
     /// Walks the WAD stack in REVERSE, so an overlay's copy wins — the same last-opened rule as
-    /// [`resolve`](Self::resolve). Returns `(name_hash, ChunkRef)`; `None` if no open archive has one.
+    /// [`resolve`](Self::resolve). Returns `(name_hash, ChunkRef)`; `Ok(None)` if no open archive has
+    /// one; an error, naming the archive and block, for a block that does not decompress.
     pub fn resolve_singleton(
         &mut self,
         wads: &mut [Wad],
         type_hash: u32,
-    ) -> Option<(u32, ChunkRef)> {
+    ) -> Result<Option<(u32, ChunkRef)>, String> {
         if let Some(hit) = self.lookup_singleton(type_hash) {
-            return Some(hit);
+            return Ok(Some(hit));
         }
-        let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash)?;
+        let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash)
+            .ok_or_else(|| format!("singleton 0x{type_hash:08X}: no ASET type_id is known for this type hash"))?;
         for src in (0..wads.len()).rev() {
             for block in wad::aset_blocks_for_type_id(&wads[src], type_id) {
-                if self.make_resident(wads, src, block).is_err() {
-                    continue;
-                }
+                self.make_resident(wads, src, block).map_err(|e| {
+                    format!("singleton 0x{type_hash:08X}: block {block} of {}: {e}", wad::wad_path(&wads[src]))
+                })?;
                 if let Some(hit) = self.lookup_singleton(type_hash) {
-                    return Some(hit);
+                    return Ok(Some(hit));
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     /// Evict oldest blocks until under the cap, never evicting `protect`.
