@@ -419,7 +419,7 @@ pub fn layer_frames(wadpath: &str, capture: &Path) -> Result<(), String> {
             if l.hard_point != 0 {
                 let model = catalog.get(*parent).and_then(|o| o.model).ok_or_else(|| format!("parent 0x{parent:08X}: a hard point and no model"))?;
                 if !nodes.contains_key(&model) {
-                    let c = assets.resolve(TYPE_HASH_MODEL, model).ok_or_else(|| format!("model 0x{model:08X}: in no open wad"))?;
+                    let c = assets.resolve(TYPE_HASH_MODEL, model)?.ok_or_else(|| format!("model 0x{model:08X}: in no open wad"))?;
                     nodes.insert(model, node_worlds(&c));
                 }
             }
