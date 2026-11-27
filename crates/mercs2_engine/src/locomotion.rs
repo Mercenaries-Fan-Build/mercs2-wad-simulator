@@ -19,13 +19,25 @@ use mercs2_core::physics_query::{ClosestPoint, PhysicsQuery, RayHit};
 
 use crate::worldutil::HeightMap;
 
-/// `HumanPhysics::Activate` (`FUN_004255C0`) and the activation virtual `FUN_00426590` for the human
-/// entity `entity`, whose GUID is `guid` and whose template's `_HumanPhysics` record is `physics`,
-/// standing at `position` (its feet): the actor
+/// Where a human is when its physics actor is made or changes seat: on foot, or in a seat whose
+/// template's `SeatParameters` flags are the `Option` (`None` for a seat template without the
+/// record).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Riding {
+    OnFoot,
+    Seated(Option<mercs2_formats::seat_link::SeatFlags>),
+}
+
+/// `HumanPhysics::Activate` (`FUN_004255C0`) and the human actor's creation `FUN_0066A2C0` for the
+/// human entity `entity`, whose GUID is `guid` and whose template's `_HumanPhysics` record is
+/// `physics`, standing at `position` (its feet): the actor
 /// ([`mercs2_physics::hkp::character::HumanPhysicsActor::activate`], its two system groups drawn from
-/// the Havok manager's counter), its phantom into `world` with its link
-/// ([`crate::havok::HavokGame::insert_human`]), and the actor as the entity's component. The same for
-/// every human, hero or NPC. An entity that has an actor already, or that is not in `ecs`, is an error.
+/// the Havok manager's counter), its link and its physics ([`crate::havok::HavokGame::insert_human`]),
+/// and the actor as the entity's component. The physics goes on unless the human rides a seat
+/// (`0x66A343`..`0x66A390`: its RiderLink record) whose `SeatParameters` record lacks
+/// `bIsRiderVulnerable`; a seat template without the record leaves it on (`0x66A381`). A rider's
+/// actor is seated (`+0x224` = 1 at `0x66A3A8`). The same for every human, hero or NPC. An entity
+/// that has an actor already, or that is not in `ecs`, is an error.
 pub fn activate_human(
     ecs: &mut mercs2_core::World,
     game: &mut crate::havok::HavokGame,
@@ -34,6 +46,7 @@ pub fn activate_human(
     guid: u32,
     physics: &mercs2_formats::human_physics::HumanPhysics,
     position: Vec3,
+    riding: Riding,
 ) -> Result<(), String> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     if !ecs.contains(entity) {
@@ -42,9 +55,99 @@ pub fn activate_human(
     if ecs.get::<&HumanPhysicsActor>(entity).is_ok() {
         return Err(format!("human 0x{guid:08X} is activated twice"));
     }
-    let actor = HumanPhysicsActor::activate(world, physics, position, &mut game.system_groups().borrow_mut());
-    game.insert_human(world, guid, &actor)?;
+    let mut actor = HumanPhysicsActor::activate(world, physics, position, &mut game.system_groups().borrow_mut());
+    let physics_on = match riding {
+        Riding::OnFoot | Riding::Seated(None) => true,
+        Riding::Seated(Some(seat)) => seat.rider_vulnerable,
+    };
+    game.insert_human(world, guid, &actor, physics_on)?;
+    actor.seated = matches!(riding, Riding::Seated(_));
     ecs.insert_one(entity, actor).map_err(|e| format!("human 0x{guid:08X}: {e}"))
+}
+
+/// A human's seat changes from `from` to `to` (each [`Riding`]): the seat entry `FUN_0053A478`, the
+/// seat exit `FUN_00534BE0` and the seat-to-seat move `FUN_00540B28` as they treat the rider's
+/// physics actor, for an entity that has one (each first finds the rider's PhysicsActor of kind 1 and
+/// does nothing without it). Each reads the seat's `SeatParameters` record, which must exist (a seat
+/// template without it is an error, where the exe reads through a null record).
+///
+/// - Entry (`0x53A592`..`0x53A5C8`): the physics goes off when the seat lacks
+///   `bIsRiderVulnerable`; the actor is seated (the RiderLink add `FUN_00534A50`, `0x534BAD`).
+/// - Exit (`0x534FDD`..`0x535113`): the actor is no longer seated, then the physics goes on when the
+///   seat lacks `bIsRiderVulnerable`. The exe keeps `+0x224` set when the rider's RTHuman record
+///   (container `0x17BF9C8`) has bit `0x200` and not bit `0x400` of its word `+0x3C`; the port holds
+///   no RTHuman flags, and that bit's writer is not read, so the exit always clears it.
+/// - Seat to seat (`0x540FC6`..`0x54107B`): when the two seats' `bIsRiderVulnerable` differ, the
+///   physics goes on for a vulnerable new seat and off otherwise.
+pub fn change_seat(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    entity: mercs2_core::Entity,
+    from: Riding,
+    to: Riding,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    let Ok(mut actor) = ecs.get::<&mut HumanPhysicsActor>(entity) else { return Ok(()) };
+    let vulnerable = |seat: Option<mercs2_formats::seat_link::SeatFlags>, at: &str| {
+        seat.map(|s| s.rider_vulnerable).ok_or_else(|| format!("{at}: the seat's template has no SeatParameters record"))
+    };
+    let p = actor.phantom();
+    match (from, to) {
+        (Riding::OnFoot, Riding::OnFoot) => {}
+        (Riding::OnFoot, Riding::Seated(seat)) => {
+            if !vulnerable(seat, "0x53A592")? {
+                game.phantom_physics_off(world, p)?;
+            }
+            actor.seated = true;
+        }
+        (Riding::Seated(seat), Riding::OnFoot) => {
+            actor.seated = false;
+            if !vulnerable(seat, "0x535103")? {
+                game.phantom_physics_on(world, p)?;
+            }
+        }
+        (Riding::Seated(old), Riding::Seated(new)) => {
+            let (was, is) = (vulnerable(old, "0x540FCC")?, vulnerable(new, "0x540FCC")?);
+            if was != is {
+                if is {
+                    game.phantom_physics_on(world, p)?;
+                } else {
+                    game.phantom_physics_off(world, p)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The destruction of `entity`'s human physics actor ([`crate::havok::HavokGame::remove_human`]):
+/// its phantom out of the world, its link and its references gone. An entity without an actor is an
+/// error.
+pub fn remove_human(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    entity: mercs2_core::Entity,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    let actor = ecs.remove_one::<HumanPhysicsActor>(entity).map_err(|e| format!("human entity {entity:?} has no physics actor to remove: {e}"))?;
+    game.remove_human(world, actor)
+}
+
+/// Every human on foot has its proxy put at its entity's position (`Transform` translation, its
+/// feet) through the proxy's setPosition ([`crate::havok::HavokGame::move_human`]). The exe moves an
+/// on-foot human's proxy in its character pass (`FUN_00429A90`), which a seated human skips
+/// (`FUN_00428C70` returns through `FUN_004287E0` when `+0x224` is set); the port's on-foot move is
+/// `mercs2_player`'s controller, whose result is the entity's position.
+pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGame, world: &mut mercs2_physics::hkp::HavokWorld) {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    for (actor, t) in ecs.query::<(&HumanPhysicsActor, &mercs2_core::Transform)>().iter() {
+        if actor.seated {
+            continue;
+        }
+        game.move_human(world, actor, t.translation);
+    }
 }
 
 /// The streamed scene, as the character controller needs to see it.
