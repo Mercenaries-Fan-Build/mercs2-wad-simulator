@@ -2828,6 +2828,9 @@ impl Mercs2Game {
         } else {
             mercs2_engine::app::CameraProjection::Record(record)
         };
+        // The audio listener is the rendered camera's world matrix (`FUN_00608AA0` reads the camera
+        // owner's): the inverse of the view, D3D row-major.
+        self.audio.borrow_mut().update_listener(Some(&view.inverse().to_cols_array()), dt);
         mercs2_engine::app::Camera { view, pos, projection }
     }
 
@@ -3015,11 +3018,12 @@ impl Mercs2Game {
         }
         {
             let mut host = self.script_host.borrow_mut();
-            // Sound emitters follow their objects before the audio tick inside `runtime.tick`, as
-            // `PgSoundPlayer::Update` runs `FUN_006034B0` before the Pal update `FUN_0082EE60`.
-            host.update_sound_emitters(ctx.time.fixed_dt);
             self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), ctx.time.fixed_dt);
+            // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
+            // (`0x004C9C0A`): the emitters follow their objects (`FUN_006034B0`), then the audio tick.
+            host.update_sound_emitters(ctx.time.fixed_dt);
         }
+        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
         // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
