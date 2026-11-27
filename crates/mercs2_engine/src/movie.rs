@@ -2,8 +2,9 @@
 //!
 //! Retail (`0x00709790` → `0x0070A230`, once per rendered frame) decodes a frame when Bink's own
 //! clock says it is due, copies it to an `A8R8G8B8` texture, and draws it stretched over the widget's
-//! corrected rect as it stood when `Play` was called (`0x00621AB0`), 1.25 times larger for a 1024-wide
-//! movie (`0x0070A41A`). A finished movie closes unless it loops, when it starts over.
+//! corrected rect as it stood when `Play` was called (`0x00621AB0`; see [`MovieStage::draws`] for the
+//! 1.25 its quad carries for a 1024-wide movie). A finished movie closes unless it loops, when it
+//! starts over.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -114,6 +115,11 @@ impl MovieStage {
         MovieStage { dir, playing: BTreeMap::new(), updates: 0, unskippable: first_run, refusal_logged: false }
     }
 
+    /// Whether a movie is open: playing or paused.
+    pub fn any_open(&self) -> bool {
+        !self.playing.is_empty()
+    }
+
     /// Skip every movie (`FUN_00709740`), unless this is a first run or the latest one started under
     /// 30 updates ago. A skipped movie stops and its widget's end callback fires, as when it ends.
     /// Called every frame a skip button is held, so with no movie playing it does nothing, and a
@@ -197,10 +203,16 @@ impl MovieStage {
             if p.rgba.is_empty() || !tree.shown(*id) {
                 continue;
             }
-            let scale = if p.size[0] == 1024 { 1.25 } else { 1.0 };
+            // `0x00621AB0` records the rect as integers (x, y, width, height) and `0x0070A3D0` draws
+            // the quad from (x − 0.5, y − 0.5), `width × s` by `height × s` with the whole texture on
+            // it, `s` = 1.25 for a 1024-wide movie and 1 otherwise (`0x0070A41A`, `[0x00B9C5D8]`).
+            // 1.25 is 1280/1024, and a 1024-wide movie drawn a quarter larger than a full-screen rect
+            // would lose a fifth of its picture off the right and bottom, so `s` is read as undoing a
+            // frame that fills four fifths of retail's texture (INFERRED; the texture's size is not
+            // read). The frame is the whole texture here, so it goes on the rect as it is.
             let [x1, y1, x2, y2] = p.rect;
             let (x, y) = (x1.trunc(), y1.trunc());
-            let rect = [x - 0.5, y - 0.5, x - 0.5 + (x2 - x1).trunc() * scale, y - 0.5 + (y2 - y1).trunc() * scale];
+            let rect = [x - 0.5, y - 0.5, x - 0.5 + (x2 - x1).trunc(), y - 0.5 + (y2 - y1).trunc()];
             out.push((w.z, MovieDraw { widget: *id, rect, size: p.size, rgba: &p.rgba, fresh: std::mem::take(&mut p.fresh) }));
         }
         out
