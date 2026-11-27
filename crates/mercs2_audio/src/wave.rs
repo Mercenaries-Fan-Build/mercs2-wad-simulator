@@ -80,122 +80,16 @@ pub const CODEC_XMA: u8 = 0x01;
 /// Codec `0x05` — Xbox ADPCM; not decodable on the PC path.
 pub const CODEC_XBOX_ADPCM: u8 = 0x05;
 
-// --- IMA ADPCM tables (identical to the retail-verified tool decoder) --------------------------------
+// --- IMA ADPCM: the exe's `.pws` block decoders, one copy for the workspace -------------------------
 
-const INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
-const STEP_TABLE: [i32; 89] = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
-    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
-    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
-    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-
-/// Mono IMA block: 4-byte header (predictor + step index) + 32 nibble bytes.
-pub const MONO_BLOCK_SIZE: usize = 36;
-/// Stereo IMA block: 8-byte dual header + 64 interleaved nibble bytes.
-pub const STEREO_BLOCK_SIZE: usize = 72;
-/// Frames a block holds: the header sample and 63 nibbles. The 64th nibble is padding, 0 in all
-/// 1,053,712 blocks of 600 `vo_stream` clips read, and a retail `+0x10` runs at 64 frames a block, a
-/// 56,692-block `music` clip's being 16 bytes short of it.
-pub const BLOCK_FRAMES: usize = 64;
-
-#[inline]
-fn clamp_step_index(step_index: i32) -> i32 {
-    step_index.clamp(0, STEP_TABLE.len() as i32 - 1)
-}
-
-#[inline]
-fn decode_nibble(nibble: u8, predictor: i32, step_index: i32) -> (i32, i32) {
-    let step = STEP_TABLE[clamp_step_index(step_index) as usize];
-    let mut diff = step >> 3;
-    if nibble & 1 != 0 {
-        diff += step >> 2;
-    }
-    if nibble & 2 != 0 {
-        diff += step >> 1;
-    }
-    if nibble & 4 != 0 {
-        diff += step;
-    }
-    if nibble & 8 != 0 {
-        diff = -diff;
-    }
-    let predictor_i = (predictor + diff).clamp(-32768, 32767);
-    let new_step = clamp_step_index(step_index + INDEX_TABLE[(nibble & 0x0F) as usize]);
-    (predictor_i, new_step)
-}
-
-/// Decode a mono IMA ADPCM blob to signed-16 PCM (36-byte blocks, step index clamped like the engine).
-pub fn decode_ima_mono(data: &[u8]) -> Vec<i16> {
-    let mut samples = Vec::new();
-    let mut offset = 0usize;
-    while offset + MONO_BLOCK_SIZE <= data.len() {
-        let predictor = i16::from_le_bytes([data[offset], data[offset + 1]]);
-        let mut step_index = clamp_step_index(i32::from(data[offset + 2]));
-        let mut predictor_i = i32::from(predictor);
-        samples.push(predictor);
-        for byte_idx in 0..32 {
-            let b = data[offset + 4 + byte_idx];
-            for nibble in [b & 0x0F, b >> 4] {
-                let (p, s) = decode_nibble(nibble, predictor_i, step_index);
-                predictor_i = p;
-                step_index = s;
-                samples.push(predictor_i as i16);
-            }
-        }
-        // The 64th nibble is padding ([`BLOCK_FRAMES`]).
-        samples.pop();
-        offset += MONO_BLOCK_SIZE;
-    }
-    samples
-}
-
-/// Decode a stereo IMA ADPCM blob; returns interleaved L/R signed-16 PCM (72-byte MS-IMA blocks).
-pub fn decode_ima_stereo(data: &[u8]) -> Vec<i16> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    while offset + STEREO_BLOCK_SIZE <= data.len() {
-        let l_pred = i32::from(i16::from_le_bytes([data[offset], data[offset + 1]]));
-        let mut l_step = clamp_step_index(i32::from(data[offset + 2]));
-        let r_pred = i32::from(i16::from_le_bytes([data[offset + 4], data[offset + 5]]));
-        let mut r_step = clamp_step_index(i32::from(data[offset + 6]));
-        let mut l_pred_i = l_pred;
-        let mut r_pred_i = r_pred;
-        // The block header samples come first (L then R, interleaved).
-        out.push(l_pred as i16);
-        out.push(r_pred as i16);
-        // Pending decoded samples are buffered per-channel then interleaved, since MS-IMA emits 8
-        // L-samples then 8 R-samples per 8-byte group.
-        let mut lbuf = Vec::with_capacity(64);
-        let mut rbuf = Vec::with_capacity(64);
-        for group in 0..8 {
-            let base = offset + 8 + group * 8;
-            for i in 0..4 {
-                let lb = data[base + i];
-                for nibble in [lb & 0x0F, lb >> 4] {
-                    let (p, s) = decode_nibble(nibble, l_pred_i, l_step);
-                    l_pred_i = p;
-                    l_step = s;
-                    lbuf.push(l_pred_i as i16);
-                }
-                let rb = data[base + 4 + i];
-                for nibble in [rb & 0x0F, rb >> 4] {
-                    let (p, s) = decode_nibble(nibble, r_pred_i, r_step);
-                    r_pred_i = p;
-                    r_step = s;
-                    rbuf.push(r_pred_i as i16);
-                }
-            }
-        }
-        for (l, r) in lbuf.into_iter().zip(rbuf.into_iter()).take(BLOCK_FRAMES - 1) {
-            out.push(l);
-            out.push(r);
-        }
-        offset += STEREO_BLOCK_SIZE;
-    }
-    out
-}
+/// `FUN_0083EFD0` (mono) / `FUN_0083F110` (stereo) over whole blocks, and their block sizes
+/// ([`mercs2_formats::ima`]). A block holds [`BLOCK_FRAMES`] frames: the header sample and 63 nibbles.
+/// The 64th nibble is padding, 0 in all 1,053,712 blocks of 600 `vo_stream` clips read, and a retail
+/// `+0x10` runs at 64 frames a block, a 56,692-block `music` clip's being 16 bytes short of it.
+pub use mercs2_formats::ima::{
+    decode_mono as decode_ima_mono, decode_stereo as decode_ima_stereo, ImaError, BLOCK_FRAMES, MONO_BLOCK_SIZE,
+    STEREO_BLOCK_SIZE,
+};
 
 /// A decoded, resident clip: interleaved int16 samples plus the rate/channels the mixer needs to bind
 /// it as a [`PcmSource`](crate::mixer::PcmSource) at the correct pitch.
@@ -666,7 +560,7 @@ mod tests {
     #[test]
     fn ima_mono_block_decodes_to_its_64_samples() {
         let blk = mono_block(1000);
-        let s = decode_ima_mono(&blk);
+        let s = decode_ima_mono(&blk).unwrap();
         // The header sample and 63 nibble samples; the 64th nibble is padding.
         assert_eq!(s.len(), BLOCK_FRAMES);
         assert_eq!(s[0], 1000, "first sample is the block predictor");
