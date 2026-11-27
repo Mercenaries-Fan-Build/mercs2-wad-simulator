@@ -33,11 +33,14 @@ fn same_ignoring_line_endings(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
-/// The only files any patch is allowed to touch.
-const PATCHED: [&str; 3] = ["luaconf.h", "ldump.c", "lundump.c"];
+/// The only files any patch is allowed to touch: 01–03, then the six of 04.
+const PATCHED: [&str; 9] = [
+    "luaconf.h", "ldump.c", "lundump.c",
+    "lobject.h", "lstate.h", "ltable.c", "lfunc.c", "lstring.c", "lstate.c",
+];
 
 #[test]
-fn vendor_is_upstream_plus_exactly_the_three_patched_files() {
+fn vendor_is_upstream_plus_exactly_the_patched_files() {
     let upstream = upstream_dir();
     let vendor = vendor_dir();
 
