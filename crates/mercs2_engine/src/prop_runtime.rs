@@ -10,10 +10,12 @@
 //! [`prop_behaviours/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/prop_behaviours/README.md)
 //! §2.3.
 
-use mercs2_anim::bone_controllers::{door_message, BoneController, BoneControllerRuntime, DoorMessage};
+use mercs2_anim::bone_controllers::{door_message, BoneController, BoneControllerRuntime, DoorController, DoorMessage};
+use mercs2_formats::anim::QsTransform;
 use mercs2_formats::bone_controllers::{AnimationResponseRecord, EntityRecords, MESSAGE_DEFAULT};
 
-use crate::pose::{clip_layer, pose_layers, PoseLayer, Posed};
+use crate::mesh::BoneRig;
+use crate::pose::{clip_layer, mat_to_qs, pose_layers, PoseLayer, Posed};
 use crate::scene::ModelAnim;
 
 /// `AnimationResponse` `+0x10` (`Loop`) on every record of the five retail captures' layers: the clip
@@ -136,10 +138,22 @@ impl PropRuntime {
         Ok(pose_layers(&ma.rig, &self.layers(ma)?))
     }
 
-    /// Each controller's pose layer. The animation controller's is one clip layer per control, in
-    /// record order (equal priority: the later record's bones win, INFERRED).
+    /// Each controller's pose layer. A Door's is the one bone its node names (priority 1); the
+    /// animation controller's is one clip layer per control, in record order (equal priority: the later
+    /// record's bones win, INFERRED).
+    ///
+    /// A door whose node is not a bone of the rig writes nothing: `0x683670` looks the node up in the
+    /// skeleton (`FUN_008242B0`) and returns at once when it is absent (PROVEN, the decompile's first
+    /// branch).
     pub fn layers(&self, ma: &ModelAnim) -> Result<Vec<PoseLayer>, String> {
         let mut layers = Vec::new();
+        for c in self.controllers.controllers() {
+            if let BoneController::Door(d) = c {
+                if let Some(bone) = ma.rig.iter().position(|b| b.name_hash == d.node) {
+                    layers.push(PoseLayer { priority: DoorController::PRIORITY, locals: vec![(bone, door_local(d, &ma.rig[bone]))] });
+                }
+            }
+        }
         for c in &self.clips {
             let ca = ma.clips.get(&c.clip).ok_or_else(|| format!("clip 0x{:08X} is not loaded for its model", c.clip))?;
             let sample = ca.clip.sample_local(c.time);
@@ -147,6 +161,17 @@ impl PropRuntime {
         }
         Ok(layers)
     }
+}
+
+/// The local `hkQsTransform` the Door `d` leaves at `bone` ([`DoorController::pose`]), from the bone's
+/// reference local: the rig's bind local (the skeleton's reference pose, `0x878340`).
+fn door_local(d: &DoorController, bone: &BoneRig) -> QsTransform {
+    let r = mat_to_qs(&bone.local_bind);
+    let reference = [
+        r.translation[0], r.translation[1], r.translation[2], 0.0, r.rotation[0], r.rotation[1], r.rotation[2], r.rotation[3], r.scale[0], r.scale[1], r.scale[2], 0.0,
+    ];
+    let w = d.pose(&reference);
+    QsTransform { translation: [w[0], w[1], w[2]], rotation: [w[4], w[5], w[6], w[7]], scale: [w[8], w[9], w[10]] }
 }
 
 fn check_response(entity: u32, r: &AnimationResponseRecord) -> Result<(), String> {
