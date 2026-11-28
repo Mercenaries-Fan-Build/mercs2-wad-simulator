@@ -460,22 +460,30 @@ pub fn scene_object_quat(q: [f32; 4]) -> [i16; 4] {
     q.map(|v| cvtt(v * k) as i16)
 }
 
-/// The quantiser's input for an entity with a render node (`0x515FD2..0x516010`): the SceneObject
-/// position plus its i16 quaternion applied to the node's model-space centre. `0x434F80` scales the
-/// i16s by `1/32000`; `0x435030` normalises (x87 sqrt, modelled in double); `0x824D90` runs
-/// D3DXQuaternionNormalize (RSQRTSS plus one Newton step — the CPU's RSQRTSS table is not
-/// reproduced, the correctly rounded reciprocal square root stands in), D3DXMatrixRotationQuaternion
-/// (x87) and D3DXVec3TransformNormal (`(y·M1 + x·M0) + z·M2`); the sum is f32.
-pub fn node_input(pos: [f32; 3], q: [i16; 4], centre: [f32; 3]) -> [f32; 3] {
+/// The SceneObject's quaternion as the row's reader gives it back (`0x434F10` → `0x434F80`): each
+/// i16 × `[0xBEAD80]` (`1/32000`, f32), then `0x435030`: below `[0xB977F8]` (1e-4) for the f32 sum
+/// `((x² + y²) + z²) + w²` the identity, else each component × `1 / sqrt(sum)` (`0x401740`, `fld1`,
+/// `fdivp`, `fmuls`; x87, modelled in double) stored as f32.
+pub fn scene_object_rotation(q: [i16; 4]) -> [f32; 4] {
     let k = f32::from_bits(0x3803_126F);
     let q0 = q.map(|v| f32::from(v) * k);
     let s = ((q0[0] * q0[0] + q0[1] * q0[1]) + q0[2] * q0[2]) + q0[3] * q0[3];
-    let q1 = if s < f32::from_bits(0x38D1_B717) {
+    if s < f32::from_bits(0x38D1_B717) {
         [0.0, 0.0, 0.0, 1.0]
     } else {
         let inv = 1.0f64 / f64::from(s).sqrt();
         q0.map(|v| (f64::from(v) * inv) as f32)
-    };
+    }
+}
+
+/// The quantiser's input for an entity with a render node (`0x515FD2..0x516010`): the SceneObject
+/// position plus its i16 quaternion applied to the node's model-space centre. The quaternion as the
+/// row's reader gives it back ([`scene_object_rotation`]); `0x824D90` runs
+/// D3DXQuaternionNormalize (RSQRTSS plus one Newton step — the CPU's RSQRTSS table is not
+/// reproduced, the correctly rounded reciprocal square root stands in), D3DXMatrixRotationQuaternion
+/// (x87) and D3DXVec3TransformNormal (`(y·M1 + x·M0) + z·M2`); the sum is f32.
+pub fn node_input(pos: [f32; 3], q: [i16; 4], centre: [f32; 3]) -> [f32; 3] {
+    let q1 = scene_object_rotation(q);
     let m = crate::d3dx::matrix_rotation_quaternion(crate::d3dx::quaternion_normalize(q1));
     let t = |j: usize| (centre[1] * m[1][j] + centre[0] * m[0][j]) + centre[2] * m[2][j];
     [pos[0] + t(0), pos[1] + t(1), pos[2] + t(2)]
@@ -719,5 +727,25 @@ mod tests {
         assert_eq!(g.entry(9).unwrap().state, 1, "a move keeps the state");
         assert_eq!(g.remove(9), Some(1));
         assert!(!g.contains(9));
+    }
+
+    /// The row's reader `0x434F80` executed from the exe's bytes (`gate_row_rotation.py` in the notes
+    /// page `character_proxy/gates/`, x87 at PC 53, 4,721 rows: quantised unit quaternions, single-axis
+    /// rotations, both sides of the 1e-4 threshold, zero, the i16 extremes, random i16s): every
+    /// quaternion word of [`scene_object_rotation`] is the exe's.
+    #[test]
+    fn the_row_rotation_is_the_executables() {
+        let text = include_str!("../gate_data/scene_object/row_rotation.tsv");
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let mut n = 0;
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let q: Vec<i16> = f[1].split(',').map(|s| hex(s) as u16 as i16).collect();
+            let want: Vec<u32> = f[2].split(',').map(hex).collect();
+            let got = scene_object_rotation([q[0], q[1], q[2], q[3]]).map(f32::to_bits);
+            assert_eq!(got.as_slice(), want.as_slice(), "{line}");
+            n += 1;
+        }
+        assert_eq!(n, 4721);
     }
 }
