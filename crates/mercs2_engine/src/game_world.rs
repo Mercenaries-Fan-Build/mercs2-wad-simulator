@@ -2042,6 +2042,12 @@ impl StreamingWorld {
         self.grid.viewers()
     }
 
+    /// The `ControllerPlayer` record of `template` (`0x5857E0` on the pool `0x17BCEF8` finds an object's), if the
+    /// template carries one.
+    pub fn template_controller_player(&self, template: u32) -> Option<&mercs2_formats::human_physics::ControllerPlayer> {
+        self.templates.player_controllers.get(&template)
+    }
+
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
     pub fn entity_of_key(&self, key: u32) -> Option<mercs2_core::Entity> {
         self.prop_ents.get(&key).copied()
