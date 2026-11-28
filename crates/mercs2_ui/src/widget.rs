@@ -656,11 +656,23 @@ impl Slots {
         id as u64
     }
 
+    /// The binders' lookup (`0x005B6F2B`, `0x005B6C0B`, ...) accepts an id up to and including the
+    /// capacity `[mgr+0x4C]`; the id equal to the capacity reads one slot past the array `[mgr+0x44]`,
+    /// which retail does silently (retail-defect catalog #2). The port stops there.
+    fn check_past_end(&self, id: u64) {
+        assert!(
+            id != self.cells.len() as u64,
+            "widget id {id} equals the slot capacity: the exe's id check (jg [mgr+0x4C], e.g. 0x005B6C1E) lets it through and reads past the slot array (retail-defect catalog #2)"
+        );
+    }
+
     fn get(&self, id: &u64) -> Option<&Widget> {
+        self.check_past_end(*id);
         self.cells.get(usize::try_from(*id).ok()?)?.as_ref()
     }
 
     fn get_mut(&mut self, id: &u64) -> Option<&mut Widget> {
+        self.check_past_end(*id);
         self.cells.get_mut(usize::try_from(*id).ok()?)?.as_mut()
     }
 
@@ -1998,6 +2010,13 @@ mod tests {
         // Horizontal: the centre 30 sits (30 - 50) * 2 + 100 = 60 in the new parent, 80 wide: (20, 100).
         // Vertical: centred on the new parent's 150, 120 high: (90, 210).
         assert_eq!(t.get(c).unwrap().location, [20.0, 90.0, 100.0, 210.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "retail-defect catalog #2")]
+    fn an_id_equal_to_the_capacity_stops_the_port() {
+        let t = placed();
+        let _ = t.get(0x80);
     }
 
     /// `0x00627C00`: the `+0xD1` flag goes down the whole child subtree and nothing is recomputed.
