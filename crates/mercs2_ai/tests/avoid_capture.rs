@@ -190,3 +190,20 @@ fn the_avoidance_stage_equals_the_executable() {
     assert_eq!(agents.len(), 14, "agents");
     assert!(calls.iter().all(|&n| n > 0), "a call kind the gate needs is missing: {calls:?}");
 }
+
+/// The agent ctor's block writes (x360 `FUN_822BDAD0`): `+0x34` −1.0, `+0x38` 0, `+0x3C` 10.0, the side bits of `+0x40`
+/// cleared, `+0x44 & 0xDC` (x360 `& 0x3B`, bits mirrored); the points and the other bits stay as they were.
+#[test]
+fn the_ctor_reset_writes_its_subset_of_the_block() {
+    let m = f(0x7FC0_1234);
+    for flags in 0..=255u8 {
+        let mut b = AvoidBlock { dir: [m; 3], target: [m; 3], side_point: [m; 3], prev_side_point: [m; 3], hold: m, turn: m, age: m, word40: 0xFFFF_FFFF, flags };
+        b.reset();
+        assert_eq!((b.hold, b.turn, b.age), (-1.0, 0.0, 10.0));
+        assert_eq!(b.word40, 0xFFFF_FFF8);
+        assert_eq!(b.flags, flags & 0xDC);
+        for p in [b.dir, b.target, b.side_point, b.prev_side_point] {
+            assert_eq!(bits3(p), [0x7FC0_1234; 3]);
+        }
+    }
+}
