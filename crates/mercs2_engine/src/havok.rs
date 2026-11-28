@@ -2190,27 +2190,32 @@ mod tests {
 
         let mut ai = crate::ai::AiWorld::new();
         for (record, dead) in [(None, false), (Some(0), false), (Some(-3), false), (Some(1), true)] {
-            ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, record, dead).unwrap_or_else(|e| panic!("{e}"));
+            ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, record, dead, None).unwrap_or_else(|e| panic!("{e}"));
         }
         assert!(ai.records.is_empty() && r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(a).is_err(), "the gates leave the entity alone");
         assert_eq!(state(&r, pa), (0x0063_0015, vec![fl, hb]));
 
         // Past the gates: the state record (state 1, phase 1, the capture's 0x101), the marker, and the group.
-        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, Some(1), false).unwrap_or_else(|e| panic!("{e}"));
+        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, Some(1), false, None).unwrap_or_else(|e| panic!("{e}"));
         let rec = ai.state_record(0x4004_B451).expect("a state record");
         assert_eq!((rec.flags & 0xFFF, rec.agent), (0x101, None));
         assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(a).is_ok());
         assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(b).is_err());
         assert_eq!(state(&r, pa), (0x0000_0015, vec![fl, hb]));
-        // An entity with no actor defers (state 0, pending 1, phase 3); a seated human is an error.
+        // An entity with no actor defers (state 0, pending 1, phase 3).
         let bare = r.ecs.spawn(());
-        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, bare, 0x4004_B460, Some(1), false).unwrap_or_else(|e| panic!("{e}"));
+        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, bare, 0x4004_B460, Some(1), false, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(ai.state_record(0x4004_B460).unwrap().flags & 0xFFF, 0x310);
-        r.ecs.get::<&mut HumanPhysicsActor>(b).unwrap().seated = true;
-        let seated = ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, b, 0x4004_B452, Some(1), false).unwrap_err();
-        assert!(seated.starts_with("FUN_822FACE8"), "{seated}");
-        r.ecs.get::<&mut HumanPhysicsActor>(b).unwrap().seated = false;
         assert!(ai.state_record(0x4004_B452).is_none());
+        // FUN_822FACE8's B for a rider: with the Vehicle label, its vehicle's actor needs links (the
+        // floor unit 5 has its one; 0x8000_1234 has none); without the label, B holds.
+        let readiness = |r: &Rig, vehicle, vehicle_label| {
+            crate::locomotion::ai_agent_readiness(&r.ecs, &r.game, Some(b), 0x4004_B452, Some(crate::locomotion::SeatedIn { vehicle, vehicle_label }))
+        };
+        assert_eq!(readiness(&r, 0x8000_1234, true), crate::ai::AgentReadiness::NotReady);
+        assert_eq!(readiness(&r, 0x8000_1234, false), crate::ai::AgentReadiness::Ready);
+        assert_eq!(readiness(&r, 5, true), crate::ai::AgentReadiness::Ready);
+        assert_eq!(crate::locomotion::ai_agent_readiness(&r.ecs, &r.game, Some(bare), 0x4004_B460, None), crate::ai::AgentReadiness::NotReady);
 
         for e in [a, b] {
             ai_listener_physics_groups(&mut r.ecs, &mut r.game, &mut r.world, &ai, e).unwrap_or_else(|e| panic!("{e}"));
@@ -2222,6 +2227,45 @@ mod tests {
         }
         assert_eq!((state(&r, pa), state(&r, pb)), ((0x0070_0015, vec![fl]), (0x0070_0015, vec![fl])));
         assert_eq!(r.world.phantom(pa).references(), 4);
+    }
+
+    /// The activation window's drain (`crate::locomotion::apply_human_ops`): an activation makes the
+    /// actor and runs the Ai complete; a labelled rider whose vehicle has no links stays pending until
+    /// the sweep (`crate::locomotion::retry_pending_agents`) finds the vehicle with its links; a removal
+    /// takes the phantom out and despawns the entity; a body op is refused.
+    #[test]
+    fn the_human_drain_activates_defers_and_removes() {
+        use crate::locomotion::{apply_human_ops, retry_pending_agents, Riding, SeatedIn};
+        let mut r = Rig::default();
+        let mut ai = crate::ai::AiWorld::new();
+        let (a, b) = (r.ecs.spawn(()), r.ecs.spawn(()));
+        let op = |entity, guid| crate::game_world::HavokOp::ActivateHuman { entity, guid, physics: mattias(), position: Vec3::ZERO, ai_record: Some(1) };
+        let seat = |guid: u32| Ok(if guid == 0x4004_B452 { Some(SeatedIn { vehicle: 5, vehicle_label: true }) } else { None });
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(a, 0x4004_B451), op(b, 0x4004_B452)], &mut |_| Ok(Riding::Seated(None)), &seat)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((n.activated, n.seated_with_ai, n.pending, n.removed), (2, 2, 1, 0));
+        assert_eq!(ai.state_record(0x4004_B451).unwrap().flags & 0xFFF, 0x101);
+        assert_eq!(ai.state_record(0x4004_B452).unwrap().flags & 0xFFF, 0x310);
+        assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(b).is_ok());
+
+        let entity_of = |guid| match guid {
+            0x4004_B451 => Some(a),
+            0x4004_B452 => Some(b),
+            _ => None,
+        };
+        retry_pending_agents(&r.ecs, &r.game, &mut ai, &entity_of, &seat).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ai.state_record(0x4004_B452).unwrap().flags & 0xFFF, 0x310, "vehicle 5 has no links yet");
+        r.unit(5, vec![fixed_block(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 0.2, 5.0))], ORIGIN);
+        retry_pending_agents(&r.ecs, &r.game, &mut ai, &entity_of, &seat).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ai.state_record(0x4004_B452).unwrap().flags & 0xFFF, 0x101, "the sweep runs the deferred request");
+
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![crate::game_world::HavokOp::RemoveHuman { entity: a }], &mut |_| Ok(Riding::OnFoot), &seat)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(n.removed, 1);
+        assert!(!r.ecs.contains(a));
+        assert!(r.game.links.owner_links(0x4004_B451).is_empty());
+        let refused = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![crate::game_world::HavokOp::Remove(9)], &mut |_| Ok(Riding::OnFoot), &seat);
+        assert!(refused.unwrap_err().contains("body op reached the human drain"));
     }
 
     /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
