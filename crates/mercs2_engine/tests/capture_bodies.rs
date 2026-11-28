@@ -305,6 +305,90 @@ fn the_new_game_census_of_the_havok_world_and_the_soup() {
     assert_eq!(layers, [(0, 34), (1, 14), (3, 31), (13, 4)].into_iter().collect());
 }
 
+// ---- the camera's rays through the port's world at a capture's viewer ----
+
+#[path = "n12_distance/mod.rs"]
+mod tables;
+
+use mercs2_core::glam::Vec3;
+use mercs2_engine::camera::{collision_cast, CameraCasts, CameraRayHit, CastFrame, CastGlobals, FollowedActor, HavokCameraCasts, Occluder};
+
+/// The port's world rays and the exe's followed-actor answers (the headless run holds no followed boat or
+/// hero), each world ray's answer kept.
+struct PortRays<'a> {
+    world: HavokCameraCasts<'a>,
+    row: &'a tables::Row,
+    followed: usize,
+    hits: Vec<Option<CameraRayHit>>,
+}
+
+impl CameraCasts for PortRays<'_> {
+    fn world(&mut self, aabb: (Vec3, Vec3), from: Vec3, to: Vec3) -> Result<Option<CameraRayHit>, String> {
+        let hit = self.world.world(aabb, from, to)?;
+        self.hits.push(hit);
+        Ok(hit)
+    }
+
+    fn followed(&mut self, _from: Vec3, _to: Vec3) -> Result<Option<f32>, String> {
+        let j = self.followed;
+        self.followed += 1;
+        Ok((self.row.i(&format!("aal{j}")) == 1).then(|| self.row.f(&format!("afrac{j}"))))
+    }
+}
+
+/// G3c through the port's world: capture `capture`'s camera (`gate_data/camera_collision/capture_rays.tsv`,
+/// `FUN_007112E0` executed whole on the capture with its real casts) cast through the port's Havok world at
+/// the capture's viewer, run `name` ([`run`], every body flushed in), with the exe's mask, ignore list and
+/// AABB cache: each of the nine rays hits or misses as the exe's did, at the same point, and the clear
+/// distance, flag, out and occluder are the exe's. Returns the number of bodies in the port's broadphase.
+fn camera_rays_through_the_port(name: &str, capture: &str) -> usize {
+    let CaptureRun { ops, .. } = run(name);
+    let audio = Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default()));
+    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())));
+    rt.apply_havok_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
+    rt.havok_game.flush(&mut rt.havok);
+    let bodies = rt.havok.broadphase().nodes().iter().skip(1).filter(|n| n.handle.is_some()).count();
+    let rows = tables::rows("../camera_collision/capture_rays.tsv");
+    let r = rows.iter().find(|r| r.s("capture") == capture).unwrap_or_else(|| panic!("capture_rays.tsv has no row {capture}"));
+    let v = |x: &str, y: &str, z: &str| Vec3::new(r.f(x), r.f(y), r.f(z));
+    let frame = CastFrame { eye: v("ex", "ey", "ez"), focus: v("fx", "fy", "fz"), rotation: [r.f("qx"), r.f("qy"), r.f("qz"), r.f("qw")], near_diagonal: r.f("w"), near_height: r.f("h") };
+    let keys: Vec<u32> = r.s("keys").split(',').map(|k| u32::from_str_radix(k, 16).unwrap_or_else(|e| panic!("{capture}: key {k}: {e}"))).collect();
+    let mask = u32::from_str_radix(r.s("masks"), 16).unwrap_or_else(|e| panic!("{capture}: {e}"));
+    let actor = FollowedActor { kind: if r.i("human") == 1 { 1 } else { 0 }, box_min: v("bnx", "bny", "bnz"), box_max: v("bxx", "bxy", "bxz") };
+    let mut occluder = Occluder { cached: r.i("cflag") == 1, point: v("cx", "cy", "cz") };
+    let world = HavokCameraCasts::new(&mut rt.havok, &rt.havok_game, mask, &keys, &[]);
+    let mut casts = PortRays { world, row: r, followed: 0, hits: Vec::new() };
+    let got = collision_cast(&frame, &mut occluder, Some(&actor), &CastGlobals::CAPTURED, &mut casts).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let bits = |p: Vec3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+    for (i, hit) in casts.hits.iter().enumerate() {
+        let exe = r.i(&format!("al{i}")) == 1;
+        assert_eq!(hit.is_some(), exe, "{name}: ray {i} hits in the port: {hit:?}, in the exe: {exe}");
+        if let Some(h) = hit {
+            assert_eq!(bits(h.point), bits(v(&format!("p{i}x"), &format!("p{i}y"), &format!("p{i}z"))), "{name}: ray {i}'s point");
+        }
+    }
+    assert_eq!(casts.hits.len(), 9, "{name}: rays");
+    assert_eq!(got.clear.to_bits(), r.bits("ret"), "{name}: clear");
+    assert_eq!(got.inside, r.i("hit") == 1, "{name}: hit");
+    assert_eq!(got.out.to_bits(), r.bits("out"), "{name}: out");
+    assert_eq!((occluder.cached, bits(occluder.point)), (r.i("oflag") == 1, bits(v("ox", "oy", "oz"))), "{name}: occluder");
+    bodies
+}
+
+/// The new game: the boat camera's nine rays through the port's world.
+#[test]
+fn the_new_game_camera_rays_through_the_port() {
+    let bodies = camera_rays_through_the_port("new_game", "20261103_new-game-first-mission-start");
+    println!("[camera-capture] new game: {bodies} bodies in the port's broadphase");
+}
+
+/// The clean load at the PMC headquarters: the on-foot camera's nine rays through the port's world.
+#[test]
+fn the_clean_load_camera_rays_through_the_port() {
+    let bodies = camera_rays_through_the_port("clean_load", "20261021_clean-load-chris-jacobs-7-percent");
+    println!("[camera-capture] clean load: {bodies} bodies in the port's broadphase");
+}
+
 /// The clean load at the PMC headquarters: 54 entities in both worlds and 5 terrain owners only in the
 /// Havok world; 61 Havok bodies.
 #[test]
