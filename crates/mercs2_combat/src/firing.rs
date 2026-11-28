@@ -16,7 +16,7 @@ use mercs2_core::PhysicsQuery;
 
 use mercs2_core::random::Lcg;
 
-use crate::components::{HomingState, RuntimeProjectile, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame};
+use crate::components::{HomingState, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame};
 use mercs2_core::Human;
 use crate::events::WEAPON_EVENT;
 use crate::impact::Impact;
@@ -140,14 +140,13 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
     }
 }
 
-/// A deferred projectile spawn produced by the firing pass (applied after the weapon query is dropped).
-struct SpawnProjectile(RuntimeProjectile);
-
 /// Advance every [`RuntimeWeapon`] one fixed step: cool down the fire timer, run reloads, and — when
 /// the trigger is down, the cooldown has elapsed, and the magazine is non-empty — fire. Hitscan shots
-/// raycast through `physics` and damage the struck entity; projectile weapons (`muzzle_velocity > 0`)
-/// spawn a [`RuntimeProjectile`]. Homing launchers only launch when their lock FSM is `Locked` (the
-/// missile spawn is [`crate::homing::launch_missile`]).
+/// raycast through `physics` and damage the struck entity. A projectile weapon (`muzzle_velocity > 0`)
+/// is an error: its stand-in [`crate::stats::WeaponStats`] names no template, so there is no
+/// ProjectilePhysics to build a [`crate::components::RuntimeProjectile`] from, and the round spawn
+/// `FUN_00531850` is not ported. Homing launchers only launch when their lock FSM is `Locked`
+/// ([`crate::homing::launch_missile`], an error).
 ///
 /// Emits `WeaponEvent` per shot. Returns the number of shots fired this tick (for tests/telemetry).
 /// Legacy entry point that **discards** the impact FX channel; call [`weapon_firing_system_impacts`]
@@ -157,7 +156,7 @@ pub fn weapon_firing_system(
     dt: f32,
     bus: &mut EventBus,
     physics: Option<&dyn PhysicsQuery>,
-) -> u32 {
+) -> Result<u32, String> {
     let mut sink = Vec::new();
     weapon_firing_system_impacts(world, dt, bus, physics, &mut sink)
 }
@@ -171,8 +170,7 @@ pub fn weapon_firing_system_impacts(
     bus: &mut EventBus,
     physics: Option<&dyn PhysicsQuery>,
     impacts: &mut Vec<Impact>,
-) -> u32 {
-    let mut spawns: Vec<SpawnProjectile> = Vec::new();
+) -> Result<u32, String> {
     let mut hitscans: Vec<(Entity, Vec3, Vec3, f32, crate::damage::DamageKey)> = Vec::new();
     let mut launches: Vec<Entity> = Vec::new(); // homing weapons that fired this tick
     let mut shots_fired = 0u32;
@@ -237,17 +235,10 @@ pub fn weapon_firing_system_impacts(
         for p in 0..pellets {
             let dir = spread_dir(w.aim_dir, w.stats.scatter_min, p, pellets);
             if w.stats.muzzle_velocity > 0.0 {
-                // Projectile weapon.
-                spawns.push(SpawnProjectile(RuntimeProjectile {
-                    owner: w.owner,
-                    pos: w.muzzle,
-                    vel: dir * w.stats.muzzle_velocity,
-                    gravity: w.stats.projectile_gravity,
-                    life: w.stats.projectile_lifetime,
-                    damage: w.stats.damage,
-                    damage_key: w.stats.damage_key,
-                    explosive: w.stats.explosive,
-                }));
+                return Err(format!(
+                    "weapon {we:?}: a projectile round from a stand-in WeaponStats has no template (no ProjectilePhysics \
+                     GravityScale or ControllerVelocity); the round spawn FUN_00531850 is not ported"
+                ));
             } else {
                 // Hitscan.
                 hitscans.push((w.owner, w.muzzle, dir, w.stats.damage, w.stats.damage_key));
@@ -263,9 +254,6 @@ pub fn weapon_firing_system_impacts(
     }
 
     // --- apply deferred effects ---
-    for SpawnProjectile(p) in spawns {
-        world.spawn((p,));
-    }
     for (owner, origin, dir, damage, key) in hitscans {
         if let Some(pq) = physics {
             if let Some(hit) = pq.raycast(origin, dir, HITSCAN_MAX_RANGE) {
@@ -281,10 +269,10 @@ pub fn weapon_firing_system_impacts(
     }
     // Homing launches (spawns the guided missile via the homing module).
     for we in launches {
-        crate::homing::launch_missile(world, bus, we);
+        crate::homing::launch_missile(world, bus, we)?;
     }
 
-    shots_fired
+    Ok(shots_fired)
 }
 
 /// Begin a reload: latch the state and seed the timer. The rounds move on [`finish_reload`].
@@ -484,16 +472,33 @@ mod tests {
         let we = world.spawn((w,));
 
         // First tick fires once (cooldown was 0); a small dt shouldn't allow a second within 0.5s.
-        let n = weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, None);
+        let n = weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, None).unwrap();
         assert_eq!(n, 1);
         assert_eq!(world.get::<&RuntimeWeapon>(we).unwrap().clip_ammo, 29);
         // Immediately again: cooldown not elapsed → no shot.
-        let n2 = weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, None);
+        let n2 = weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, None).unwrap();
         assert_eq!(n2, 0);
         // After 0.5s total the cooldown elapses → fires again.
-        let n3 = weapon_firing_system(&mut world, 0.5, &mut bus, None);
+        let n3 = weapon_firing_system(&mut world, 0.5, &mut bus, None).unwrap();
         assert_eq!(n3, 1);
         assert_eq!(world.get::<&RuntimeWeapon>(we).unwrap().clip_ammo, 28);
+    }
+
+    /// A projectile round from a stand-in WeaponStats has no template to build a RuntimeProjectile from:
+    /// the shot is refused naming the round spawn, and no round appears.
+    #[test]
+    fn a_projectile_round_without_a_template_is_refused() {
+        let mut world = World::new();
+        let mut bus = EventBus::new();
+        let shooter = world.spawn(());
+        let mut stats = WeaponStats::default();
+        stats.muzzle_velocity = 42.5;
+        let mut w = RuntimeWeapon::new(shooter, stats);
+        w.trigger_down = true;
+        world.spawn((w,));
+        let err = weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, None).unwrap_err();
+        assert!(err.contains("FUN_00531850"), "{err}");
+        assert_eq!(world.query::<&crate::components::RuntimeProjectile>().iter().count(), 0);
     }
 
     #[test]
@@ -510,14 +515,14 @@ mod tests {
         let we = world.spawn((w,));
 
         // Fire until empty.
-        weapon_firing_system(&mut world, 1.0, &mut bus, None);
-        weapon_firing_system(&mut world, 1.0, &mut bus, None);
+        weapon_firing_system(&mut world, 1.0, &mut bus, None).unwrap();
+        weapon_firing_system(&mut world, 1.0, &mut bus, None).unwrap();
         assert_eq!(world.get::<&RuntimeWeapon>(we).unwrap().clip_ammo, 0);
         // Next tick with empty clip begins a reload.
-        weapon_firing_system(&mut world, 1.0, &mut bus, None);
+        weapon_firing_system(&mut world, 1.0, &mut bus, None).unwrap();
         assert!(world.get::<&RuntimeWeapon>(we).unwrap().reloading);
         // Advance past the reload; magazine refills from reserve.
-        weapon_firing_system(&mut world, RELOAD_TIME + 0.01, &mut bus, None);
+        weapon_firing_system(&mut world, RELOAD_TIME + 0.01, &mut bus, None).unwrap();
         let w2 = world.get::<&RuntimeWeapon>(we).unwrap();
         assert!(!w2.reloading);
         assert_eq!(w2.clip_ammo, 2);
@@ -539,7 +544,7 @@ mod tests {
         world.spawn((w,));
 
         let phys = HitStub { victim, dist: 10.0 };
-        weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, Some(&phys));
+        weapon_firing_system(&mut world, 1.0 / 60.0, &mut bus, Some(&phys)).unwrap();
         assert_eq!(world.get::<&Health>(victim).unwrap().cur, 75.0);
     }
 
@@ -558,7 +563,7 @@ mod tests {
 
         let phys = HitStub { victim, dist: 10.0 };
         let mut impacts = Vec::new();
-        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &mut impacts);
+        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &mut impacts).unwrap();
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Blood);
         // HitStub reports the strike at origin + dir*dist along +Z.
@@ -585,7 +590,7 @@ mod tests {
 
         let phys = HitStub { victim: car, dist: 10.0 };
         let mut impacts = Vec::new();
-        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &mut impacts);
+        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &mut impacts).unwrap();
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Bullet, "a vehicle does not bleed");
         // It still takes the damage — being a non-human changes the FX, not the damage path.
@@ -618,7 +623,7 @@ mod tests {
         world.spawn((w,));
 
         let mut impacts = Vec::new();
-        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&WorldWall), &mut impacts);
+        weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&WorldWall), &mut impacts).unwrap();
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Bullet);
     }
