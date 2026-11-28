@@ -43,7 +43,7 @@ use mercs2_physics::hkp::penetrations::BoxQuery;
 use mercs2_physics::hkp::raycast::{GameRay, GameRayHit};
 use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
-    ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM,
+    ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM, OWNER_LAYER_RECORDS,
 };
 use mercs2_physics::hkp::broadphase::BroadphaseHandle;
 use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyWater, LinkOwner, SplashRecord, SunkRecord, WorldTarget};
@@ -116,17 +116,17 @@ pub struct ClassRecord {
 /// unset: dynamic props' `+0x08` is 18 or 13 by template, unset; the rope's quality 4 comes from a
 /// setter that is not determined, unset.
 ///
-/// The dynamic prop's row and the static owner's are not from the captures: their build slots
-/// `0x43CCD0` ([`prop_record`]) and `0x435E30` ([`static_record`]) are read, and the rows here are the
-/// dynamic prop's first layer record and the static owner's record for an entity without a
-/// `_BuildingPhysics` row.
+/// The dynamic prop's row, the static owner's and the boat's are not from the captures: their build
+/// slots `0x43CCD0` ([`prop_record`]), `0x435E30` ([`static_record`]) and `0x435530`
+/// ([`BOAT_LAYER_RECORD`]) are read, and the rows here are the dynamic prop's first layer record, the
+/// static owner's record for an entity without a `_BuildingPhysics` row, and the boat's record.
 ///
 /// The kinds are the slot `+0xE0` functions of the image: boat `0x68EAE0` (10), static `0x424260` (6),
 /// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
 /// rope/hook `0x722A30` (9); every captured owner of these classes answers the same (the owner census of
 /// the five captures).
 pub const CLASS_RECORDS: [ClassRecord; 7] = [
-    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: [Some(29), None, Some(8), None, Some(28), None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: false, kind: 10 },
+    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: BOAT_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: false, kind: 10 },
     ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6 },
     ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE },
     ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 2 },
@@ -149,13 +149,16 @@ pub fn link_owner(guid: u32, owner_vtable: u32) -> Result<LinkOwner, String> {
 const RECORD_MINUS_ONE: &str = "FUN_00417A10 sets to -1 (what construction does with a layer of -1 is not read)";
 
 /// The layer record the static owner's build slot `0x435E30` (owner vtable `0xBA9368` `+0x120`) passes
-/// CreatePhysics: the record `FUN_00417A10` writes for index 3 (`mov ecx, 3` at `0x435EAE`; its jump
-/// table `0x417B08` sends index 3 through the SecuROM gadget `0x588A09`, `[0x245AF4C]` + `[0x441831]`
-/// = `0x0ADD549E` + `0xF56425FF`, to `0x417A9D`: 4, 7, 3, 6, 2, 5, 19, −1, the same bytes in the image
-/// and in the mid-mission and flying-winch captures). A slot of −1 is `None`. The mid-mission
-/// capture's body of the fence `0x000FEDB5` (`_global_fencechainlong`, `0x1EB5FA00`) carries filter
-/// info `0xF9A10006`: layer 6 from `+0x0C`.
-pub const STATIC_LAYER_RECORD: [Option<i32>; 8] = [Some(4), Some(7), Some(3), Some(6), Some(2), Some(5), Some(19), None];
+/// CreatePhysics: the record `FUN_00417A10` writes for index 3 (`mov ecx, 3` at `0x435EAE`;
+/// [`OWNER_LAYER_RECORDS`]): 4, 7, 3, 6, 2, 5, 19, −1. The mid-mission capture's body of the fence
+/// `0x000FEDB5` (`_global_fencechainlong`, `0x1EB5FA00`) carries filter info `0xF9A10006`: layer 6 from
+/// `+0x0C`.
+pub const STATIC_LAYER_RECORD: [Option<i32>; 8] = OWNER_LAYER_RECORDS[3];
+
+/// The layer record the boat owner's build slot `0x435530` (owner vtable `0xBA9200` `+0x120`) passes
+/// CreatePhysics: the record `FUN_00417A10` writes for index 4 (`mov ecx, 4` at `0x4355A1`;
+/// [`OWNER_LAYER_RECORDS`]): 29, 29, 8, 9, 28, 28, 11, 11. Its quality is 3 (`push 0x3` at `0x4355F2`).
+pub const BOAT_LAYER_RECORD: [Option<i32>; 8] = OWNER_LAYER_RECORDS[4];
 
 /// The quality the static owner's build slot passes CreatePhysics (`push 0x3` at `0x435F02`). A fixed
 /// body's cinfo takes quality 1 whatever is passed (`0x4186EA`); the mid-mission capture's moving
@@ -186,11 +189,9 @@ pub fn static_record(building: Option<&mercs2_formats::physics_components::Build
 
 /// The two layer records the dynamic prop's build slot `0x43CCD0` passes CreatePhysics: the record
 /// `FUN_00417A10` writes for index 1 (`0x417A3E`: 14, 17, 13, 16, 12, 15, 19, −1) and, when the owner's
-/// `+0x132` is set (`0x43CD87`), for index 2 (`0x417A76`: 14, 17, 18 and five −1). The function's jump
-/// table `0x417B08` sends indices 1 and 2 through SecuROM gadgets (`0x5889F7`, `0x5889E6`) that
-/// resolve to those two blocks with the values both captures hold. A slot of −1 is `None`.
-pub const PROP_LAYER_RECORDS: [[Option<i32>; 8]; 2] =
-    [[Some(14), Some(17), Some(13), Some(16), Some(12), Some(15), Some(19), None], [Some(14), Some(17), Some(18), None, None, None, None, None]];
+/// `+0x132` is set (`0x43CD87`), for index 2 (`0x417A76`: 14, 17, 18 and five −1)
+/// ([`OWNER_LAYER_RECORDS`]).
+pub const PROP_LAYER_RECORDS: [[Option<i32>; 8]; 2] = [OWNER_LAYER_RECORDS[1], OWNER_LAYER_RECORDS[2]];
 
 /// The quality the dynamic prop's build slot passes CreatePhysics (`push 0x3` at `0x43CDE3`).
 const PROP_QUALITY: i32 = 3;
