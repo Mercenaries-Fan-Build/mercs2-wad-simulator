@@ -273,7 +273,7 @@ mod tests {
             world.spawn((w,));
             let mut bus = EventBus::new();
             let mut impacts = Vec::new();
-            weapon_firing_system_impacts(world, 1.0 / 60.0, &mut bus, Some(&HitStub(target)), &mut impacts);
+            weapon_firing_system_impacts(world, 1.0 / 60.0, &mut bus, Some(&HitStub(target)), &mut impacts).unwrap();
             assert_eq!(impacts.len(), 1);
             impacts[0].kind
         }
@@ -315,7 +315,7 @@ mod tests {
 
         let z0 = world.get::<&Transform>(car).unwrap().translation.z;
         for _ in 0..240 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &crate::gameplay::test_frame(), 1.0 / 60.0);
         }
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
         assert!((z1 - z0).abs() > 1.0, "throttled vehicle should drive; dz = {}", z1 - z0);
