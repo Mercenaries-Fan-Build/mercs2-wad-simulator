@@ -85,6 +85,7 @@ fn node_of(key: &str, init: &[Vec<String>]) -> CivLandMovement {
         orientation: [f32::from_bits(fp("54")), f32::from_bits(fp("58")), f32::from_bits(fp("5C")), f32::from_bits(fp("60"))],
         started: fp("64") != 0,
         enabled: fp("65") != 0,
+        leg_bones: [[0; 3]; 2],
     };
     let g = |off: &str| f32::from_bits(field(off));
     let mut srt = GlobalSrt::new(0);
@@ -111,6 +112,7 @@ fn node_of(key: &str, init: &[Vec<String>]) -> CivLandMovement {
         lean_target: g("334"),
         lean_hold: g("338"),
         initial_heading: g("33C"),
+        bound: field("340") & 0xFF != 0,
     }
 }
 
