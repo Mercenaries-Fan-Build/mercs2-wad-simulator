@@ -6,13 +6,13 @@ Weapons and combat for the Mercenaries 2 reimplementation: `wpn_*` gun stats, th
 
 A leaf simulation crate holding the whole per-frame combat pipeline as ECS components plus systems over a `hecs::World`:
 
-* `WeaponSystem` — the per-frame driver. One `tick` sequences the combat passes in the exe's order: **homing lock FSM → firing → guided flight → projectiles → explosions**.
-* Firing: fire-rate cooldown, `iClipSize` magazine / reload gating, `iBulletsPerShot`, hitscan-vs-projectile dispatch.
-* Homing: the lock-on FSM (acquire / hold / lose), missile launch, and guided flight (cross-product steering + gravity bias + detonation timer).
-* Projectiles: gravity → movement → swept raycast, direct hits, lifetime expiry, explosive fuzes.
+* `WeaponSystem` — the per-frame driver. One `tick` runs the rounds in flight first (`FUN_005329E0` at the head of `FUN_0051CFF0`), then **homing lock FSM → firing → guided flight → explosions**.
+* Firing: fire-rate cooldown, `iClipSize` magazine / reload gating, `iBulletsPerShot`, the hitscan stand-in; a projectile round from a stand-in `WeaponStats` is an error (no template; the round spawn `FUN_00531850` is not ported).
+* Homing: the lock-on FSM (acquire / hold / lose); the guided launch `FUN_0052D120` is an error (its spawn path and speed are unread); the guided flight is the code map's reading of `FUN_0052E1F0`, which the asm does not support (a stand-in).
+* Rounds in flight: the RuntimeProjectile record (`0xA0`), the container `0x017BED48` (`ProjectileTable`), the schedule `FUN_005329E0`, the step `FUN_005310C0` with the integrator `FUN_0052F450`, the bounds test `FUN_00530340`, and the frame's world-ray requests (`RayJobs`). A round whose ray result is pending is an error until the hit resolve `FUN_005305E0` is ported.
 * Damage: radius falloff, the `DamageKey` taxonomy, and `DamageMsg` / `DestroyMsg` posts into the destruction state machine.
 * Impacts: an output channel of resolved-hit records (bullet hole / blood splatter / explosion mark) for the decal and particle consumers to spawn FX from.
-* `wpn_*` stat loading and the engine-side bodies for the `Weapon` / `Airstrike` / inventory Lua cfuncs.
+* `wpn_*` stat loading and the engine-side bodies for the `Weapon` / inventory Lua cfuncs.
 
 Hit tests go through `mercs2_core::PhysicsQuery`; events go on the `mercs2_core` event bus. It depends only on `mercs2_core` + `mercs2_formats` — no leaf→leaf edge.
 
@@ -22,11 +22,10 @@ Derived from [`docs/reverse_engineer/weapons_combat_code_map.md`](https://github
 
 | Reimpl | Exe |
 | --- | --- |
-| `WeaponSystem::update` — layer-4 gameplay-system tick order | `FUN_0051cff0` |
+| `WeaponSystem::tick` — layer-4 gameplay-system tick order | `FUN_0051cff0` |
 | `homing::homing_lock_system` — lock FSM (states 1/2/3) | `FUN_0052dce0` |
-| `homing::launch_missile` | `FUN_0052d120` |
-| `homing::homing_flight_system` — guided-flight integration | `FUN_0052e1f0` |
-| `projectile::projectile_system` | Xbox `Update::Gravity` → `Movement` → `Raycast` |
+| `projectile::schedule` (G10) / `projectile::step` (G15) / `projectile::integrate` (G9) / `projectile::bounds` (G14) | `FUN_005329E0` / `FUN_005310C0` / `FUN_0052F450` / `FUN_00530340` |
+| `projectile::ProjectileTable` (G13) | container `0x017BED48`, probe `FUN_0064A090`, insert `FUN_0064A600`; remove and grow from the PS3 twins |
 
 Weapon stats live in the resident `worldentity` templates ("Carbine" `0x80007212` and its ammo "Carbine Bullet" `0x8000AF92`, …), not in Lua and not in the `wpn_*` blocks. `stats::WeaponTemplates::read` reads every `WeaponProjectileBase`, `WeaponScatter`, `WeaponBarrel`, `Equipment`, `ProjectilePhysics`, `ControllerVelocity` and `DamageKey` record by template key and schema field name; `stats::round_interval` is the exe's per-round interval from `RateOfFire`.
 
@@ -41,30 +40,26 @@ Library crate. Equip a weapon, drive the system, drain the frame's impact FX rec
 ```rust
 use glam::Vec3;
 use hecs::World;
-use mercs2_combat::{RuntimeWeapon, WeaponStats, WeaponSystem};
+use mercs2_combat::{GameplayFrame, RuntimeWeapon, WeaponStats, WeaponSystem};
 use mercs2_core::event::EventBus;
-use mercs2_core::{Health, Transform};
+use mercs2_core::hibernation::MAX_VIEWERS;
 
 let mut world = World::new();
 let mut bus = EventBus::new();
 
 let shooter = world.spawn(());
-let _target = world.spawn((
-    Transform::from_translation(Vec3::new(5.0, 0.0, 40.0)),
-    Health::new(100.0),
-));
-
-// A lock-on launcher; WeaponStats::default() gives the recovered exe schema defaults.
-let mut w = RuntimeWeapon::new(shooter, WeaponStats::rocket_launcher());
-w.aim_dir = Vec3::new(5.0, 0.0, 40.0).normalize();
+// WeaponStats::default() gives the recovered exe schema defaults (a hitscan stand-in).
+let mut w = RuntimeWeapon::new(shooter, WeaponStats::default());
+w.aim_dir = Vec3::Z;
 w.trigger_down = true;
 world.spawn((w,));
 
+// What the tick reads from the rest of the game: the Havok world's gravity, the hibernation viewers.
+let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS] };
 let mut sys = WeaponSystem::default();
 for _ in 0..600 {
-    // `physics` is the PhysicsQuery seam; None ⇒ hitscans miss, projectiles fly to lifetime,
-    // explosions still damage by ECS overlap.
-    sys.tick(&mut world, 1.0 / 60.0, &mut bus, None);
+    // `physics` is the PhysicsQuery seam of the hitscan stand-in and the explosion pass.
+    sys.tick(&mut world, 1.0 / 60.0, &mut bus, None, &frame)?;
     for impact in sys.take_impacts() {
         // feed the decal / particle consumers (impact.kind, impact.point, impact.normal)
         let _ = impact;
@@ -83,26 +78,24 @@ let carbine = t.projectile_base[&0x8000_7212];
 let bullet = t.projectile_physics[&carbine.ammo_template];
 ```
 
-`WeaponSystem::update(world, dt, bus, physics)` is the stateless entry point for callers that do not consume the impact channel.
-
 ## Modules
 
 | Module | Owns |
 | --- | --- |
-| `components` | The live ECS instances: `RuntimeWeapon`, `RuntimeProjectile`, `RuntimeHomingWeapon`, `RuntimeExplosion`, `HomingState`, `RuntimeInventory`. (`Health` is `mercs2_core::Health`.) |
+| `components` | The live ECS instances: `RuntimeWeapon`, `RuntimeProjectile` (the exe's `0xA0` record and its `PF_*` flags), `RuntimeOwnerGuid`, `RuntimeHomingWeapon`, `RuntimeExplosion`, `HomingState`, `RuntimeInventory`. (`Health` is `mercs2_core::Health`.) |
 | `stats` | The weapon and ammo template records (`WeaponTemplates`, `WeaponProjectileBase`, `WeaponScatter`, `WeaponBarrel`, `EquipmentRecord`, `ProjectilePhysics`, `ControllerVelocity`), `round_interval`, and the stat structs the firing / projectile / homing / damage passes read (`WeaponStats`, `ExplosiveStats`, `HomingStats`, `FireType`). |
-| `firing` | Trigger → shot: rate-of-fire, magazine/reload, hitscan vs projectile spawn; defers homing launches. |
-| `homing` | The lock-on FSM, missile launch, and guided-flight integration. |
-| `projectile` | Projectile integration (gravity/movement/raycast) and the explosion aging pass. |
+| `firing` | Trigger → shot: rate-of-fire, magazine/reload, the hitscan stand-in; defers homing launches. |
+| `homing` | The lock-on FSM, the guided launch (an error) and the guided-flight stand-in. |
+| `projectile` | Rounds in flight (record container, schedule, step, integrator, bounds, the frame's ray requests, `GameplayFrame`) and the explosion aging pass. |
 | `damage` | The confirm-live damage/explosion applier: `DamageKey`, `ExplosionSize`, `apply_hit`, `radius_falloff`, `detonate_explosion`. |
 | `impact` | The `Impact`/`ImpactKind` output channel for decal + particle consumers. |
 | `events` | The verified combat event name-hashes posted on the event bus. |
-| `lua_surface` | Engine-side bodies for the `Weapon.*`, `Human.Inventory.*`, `Object.SetInfiniteAmmo` and `Airstrike.*` cfuncs. |
+| `lua_surface` | Engine-side bodies for the `Weapon.*` and `Object.SetInfiniteAmmo` cfuncs (`Airstrike.*` ordnance has no body: the binding records the request). |
 
 ## Notes / gotchas
 
 * **`damage` is the recovered sibling-engine algorithm, WildStar's numbers.** The falloff curve, mitigation, two-tier split, and stagger *shape* are recovered (and Mercs2-confirmed by the Xenon prototype's scope names); the *constants* marked `// CONFIRM-LIVE:` are WildStar's, awaiting a Mercs2 live capture. The taxonomy and emitted messages are Mercs2-exact.
-* Passing `physics: None` is legal and degrades predictably (hitscans miss; projectiles fly to lifetime; explosions still damage by ECS overlap) — it is how the crate ran before the physics system landed.
+* Passing `physics: None` is legal: hitscans miss and explosions still damage by ECS overlap. Rounds in flight do not use `PhysicsQuery`; their rays are requests for the world ray.
 * Explosion `Impact` normals are a fixed world-up (`+Y`, canonical game space) FX convention, not a measured surface; degenerate `RayHit` normals fall back to the negated travel direction.
 * The Lua *bindings* live in `mercs2_script`; this crate only supplies the bodies they call, because a leaf sim crate may not depend on the script host.
 * `Health` is `mercs2_core::Health`, the shared `RuntimeHealth {cur,max}` analog damage and destruction both read; this crate defines no health type of its own.
