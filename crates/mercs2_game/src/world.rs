@@ -3159,7 +3159,10 @@ impl Mercs2Game {
                 Some(sw) => sw.borrow().hibernation_viewers(),
                 None => [None; mercs2_core::hibernation::MAX_VIEWERS],
             };
-            self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), viewers, ctx.time.fixed_dt);
+            let links = host.physical_links();
+            let links = links.borrow();
+            let frame = self.runtime.frame(viewers, &links);
+            self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), &frame, ctx.time.fixed_dt);
             // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
             // (`0x004C9C0A`): the emitters follow their objects (`FUN_006034B0`), then the audio tick.
             host.update_sound_emitters(ctx.time.fixed_dt);
