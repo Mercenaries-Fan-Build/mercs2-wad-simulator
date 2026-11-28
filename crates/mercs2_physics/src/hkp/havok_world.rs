@@ -45,6 +45,7 @@ use super::integrate::integrate_single_object;
 use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
+use super::penetrations::{box_query, BoxQuery, BoxQueryAnswer};
 use super::phantom::CachingShapePhantom;
 use super::body::IDENTITY_TRANSFORM;
 use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
@@ -2042,6 +2043,19 @@ impl HavokWorld {
     /// `owner_of` answers it (`None`: no link).
     pub fn game_ray(&self, ray: &GameRay, owner_of: &dyn Fn(BroadphaseHandle) -> Option<u32>) -> Result<Option<GameRayHit<BroadphaseHandle>>, String> {
         game_ray(&self.broadphase, ray, &mut |h| Ok(self.collidable(h)), owner_of)
+    }
+
+    /// The game's box query `0x404630` over this world ([`box_query`]; the notes page's §16.10): this
+    /// broadphase (`+0x54`), this collision input's tolerance (`+0x6C`), each handle's collidable as
+    /// [`Self::collidable`] gives it and each one's owner as `owner_of` answers it (`None`: userData 0).
+    /// A nonzero mask's rewrite of the group filter stays in the filter the narrowphase reads, as the
+    /// exe leaves it in the world's filter (`0x403EC0` restores nothing); it is written back before an
+    /// error is returned as well, since the exe rewrites before it queries.
+    pub fn box_query<O: PartialEq>(&mut self, q: &BoxQuery, owner_of: &dyn Fn(BroadphaseHandle) -> Option<O>) -> Result<BoxQueryAnswer<BroadphaseHandle, O>, String> {
+        let mut filter = self.narrowphase.filter.clone();
+        let answer = box_query(&self.broadphase, &mut filter, self.narrowphase.input.tolerance, q, &mut |h| Ok(self.collidable(h)), owner_of);
+        self.narrowphase.filter = filter;
+        answer
     }
 
     /// What `0x6B26D0` reads of a handle's collidable (`handle + (i8)handle[+5]`): an entity's
