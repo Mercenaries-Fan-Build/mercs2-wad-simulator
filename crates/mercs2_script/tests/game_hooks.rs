@@ -401,6 +401,19 @@ fn activate_widget_absent_argument_activates_nothing() {
     assert!(h.borrow().hud.get(id as u64).unwrap().deactivating, "an explicit nil reads as false");
 }
 
+/// `_GuiInternal.SetWidgetUseNewRescale` (`0x005B6EE0` → `0x00627C00`) writes `+0xD1` down the child
+/// subtree; the boot chunk at `0x00BB65C8` sets `_GuiInternal.nVersion = 2`.
+#[test]
+fn set_widget_use_new_rescale_marks_the_subtree() {
+    let (sh, h) = setup();
+    let version: i64 = sh.eval("return _GuiInternal.nVersion").unwrap();
+    assert_eq!(version, 2);
+    let (parent, child): (i64, i64) = sh.eval("local p = _GuiInternal.CreateWidget(); local c = _GuiInternal.CreateWidget(); _GuiInternal.AddWidgetChild(p, c); return p, c").unwrap();
+    sh.exec(&format!("_GuiInternal.SetWidgetUseNewRescale({parent}, true)"), "@rescale").unwrap();
+    assert!(h.borrow().hud.get(parent as u64).unwrap().use_new_rescale);
+    assert!(h.borrow().hud.get(child as u64).unwrap().use_new_rescale);
+}
+
 // --- Object life/labels/health (collectable.lua: Object.IsAlive/Kill/HasLabel; enemyblippable) ---
 fn h_object_isalive_player() {
     let (sh, _h) = setup();
