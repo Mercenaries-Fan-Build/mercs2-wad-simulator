@@ -2088,8 +2088,8 @@ mod tests {
     }
 
     /// The Ai listener's complete `0x66B710`. An entity with no Ai record, a word 0 ≤ 0, or a dead
-    /// latch is left alone; past the gates the first unported step `0x58F090` is a hard error that
-    /// changes nothing. Its physics step gives the human's phantom the AI manager's group, layer kept
+    /// latch is left alone; past the gates the human gets its state record (`0x58F090`), the
+    /// CheatInfiniteAmmo marker (`0x66B771`) and its physics step. That step gives the human's phantom the AI manager's group, layer kept
     /// (the 45 NPCs of the mid-mission capture: 0x00000015 for group 0), and re-filters it:
     ///
     /// - two NPCs standing together keep each other and the floor under group 0;
@@ -2117,11 +2117,27 @@ mod tests {
 
         let mut ai = crate::ai::AiWorld::new();
         for (record, dead) in [(None, false), (Some(0), false), (Some(-3), false), (Some(1), true)] {
-            ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &ai, a, 0x4004_B451, record, dead).unwrap_or_else(|e| panic!("{e}"));
+            ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, record, dead).unwrap_or_else(|e| panic!("{e}"));
         }
-        let unported = ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &ai, a, 0x4004_B451, Some(1), false).unwrap_err();
-        assert!(unported.starts_with("0x66B758"), "{unported}");
+        assert!(ai.records.is_empty() && r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(a).is_err(), "the gates leave the entity alone");
         assert_eq!(state(&r, pa), (0x0063_0015, vec![fl, hb]));
+
+        // Past the gates: the state record (state 1, phase 1, the capture's 0x101), the marker, and the group.
+        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, Some(1), false).unwrap_or_else(|e| panic!("{e}"));
+        let rec = ai.state_record(0x4004_B451).expect("a state record");
+        assert_eq!((rec.flags & 0xFFF, rec.agent), (0x101, None));
+        assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(a).is_ok());
+        assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(b).is_err());
+        assert_eq!(state(&r, pa), (0x0000_0015, vec![fl, hb]));
+        // An entity with no actor defers (state 0, pending 1, phase 3); a seated human is an error.
+        let bare = r.ecs.spawn(());
+        ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, bare, 0x4004_B460, Some(1), false).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ai.state_record(0x4004_B460).unwrap().flags & 0xFFF, 0x310);
+        r.ecs.get::<&mut HumanPhysicsActor>(b).unwrap().seated = true;
+        let seated = ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, b, 0x4004_B452, Some(1), false).unwrap_err();
+        assert!(seated.starts_with("FUN_822FACE8"), "{seated}");
+        r.ecs.get::<&mut HumanPhysicsActor>(b).unwrap().seated = false;
+        assert!(ai.state_record(0x4004_B452).is_none());
 
         for e in [a, b] {
             ai_listener_physics_groups(&mut r.ecs, &mut r.game, &mut r.world, &ai, e).unwrap_or_else(|e| panic!("{e}"));
