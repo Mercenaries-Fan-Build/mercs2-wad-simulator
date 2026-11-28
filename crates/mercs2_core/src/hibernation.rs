@@ -321,6 +321,12 @@ impl HibernationGrid {
         self.viewers = viewers;
     }
 
+    /// This frame's viewers: the table at `0x0179C800` (positions, stride 12) with its active bytes at
+    /// `0x0179C830`, which `FUN_005170F0` and `FUN_00517150` read.
+    pub fn viewers(&self) -> [Option<Viewer>; MAX_VIEWERS] {
+        self.viewers
+    }
+
     /// The minimum Chebyshev distance from a cell's box to any current or last-frame viewer
     /// (`FUN_00735580` / `FUN_00735480`); `f32::MAX` with none.
     fn cell_distance(&self, cell: i32) -> f32 {
@@ -377,6 +383,19 @@ fn cvtt_f64(v: f64) -> i32 {
     } else {
         v as i32
     }
+}
+
+/// `FUN_00517150` (position in `eax`, radius in `xmm3`): whether an active viewer is closer than `r` to
+/// `p`: `r·r > ((vz − pz)² + (vx − px)²) + (vy − py)²` (`comiss; ja`, so a NaN is not closer), over the
+/// four entries in table order.
+pub fn any_viewer_within(viewers: &[Option<Viewer>; MAX_VIEWERS], p: [f32; 3], r: f32) -> bool {
+    viewers.iter().flatten().any(|v| {
+        let dx = v.position[0] - p[0];
+        let dz = v.position[2] - p[2];
+        let dy = v.position[1] - p[1];
+        let d = (dz * dz + dx * dx) + dy * dy;
+        r * r > d
+    })
 }
 
 /// One entry's new state byte from its current one (`FUN_00735640` `0x735793..0x735BBE`), for an entry
