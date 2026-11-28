@@ -383,12 +383,14 @@ no controllers/IK; controllers, blending, IK, ragdoll are later gated phases.
    decompress+dequant+wavelet+interp **246/246 coeffs ≤1e-3**; 64-track oracle clip
    **64/64 rotations**. Fixtures:
    [`tools/wad_simulator/crates/mercs2_formats/tests/fixtures/wavelet_capture_2p567s/`](../../crates/mercs2_formats/tests/fixtures/wavelet_capture_2p567s/);
-   gates: `tests/wavelet_{decompress,recompose}.rs`. Four decode bugs were fixed (frame/
-   frac is TIME not frame units; entropy-advance counts PRESENT not all codes; dequant
-   `+0.5`/dc-sign hack removed; mult/addend arrays were swapped). See §2.3 and
+   gate: `tests/anim_sample_retail.rs` (the live capture's pose and the exe's `sampleTracks`
+   on the mid-mission capture's wavelet, interleaved and delta animations, word for word).
+   Decode bugs fixed: frame/frac is TIME not frame units; entropy-advance counts PRESENT not
+   all codes; the dc-sign hack removed (the `+0.5` dequant offset is the double at
+   `0xBEA940`); mult/addend arrays were swapped; the sampler blends DOFs before recomposing.
+   See §2.3 and
    [`docs/modernization/wavelet_decode_verification.md`](wavelet_decode_verification.md).
-   *Still UNVERIFIED:* the `blockSize≠8` and `preserved>0` decode paths (no fixture
-   exercises them); delta-compressed clips (see #3 below).
+   A wavelet block size other than 8 is a decode error (no shipped clip has one).
 
 3. **[MED] Delta-compressed clips.** `delta.py` is header-only (emits identity TRS). If
    any shipped human/vehicle clip is delta-compressed (not wavelet/interleaved), Phase B
