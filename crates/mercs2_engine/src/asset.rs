@@ -658,6 +658,69 @@ mod tests {
             host.sound_open_stream_file(".\\Data\\Audios\\vo_stream.french.pws", "vo_stream.pws");
         }
 
+        /// The music system the boot Lua builds equals the one in the new-game capture
+        /// (`20261103_new-game-first-mission-start.dmp`, `M = [soundsys+0x48]` = `0x205D5C40`): the
+        /// region names (`+0xD894`, count `+0xD8C4`) and, per region, every state's name hash, `p1`..`p6`,
+        /// and transitions `{to, a, c, b}` (`tests/music_regions/new_game.tsv`, bits as stored). The
+        /// table's `cue_count` and threshold columns come from calls that pick the region by
+        /// `SetFactionMusic` and are not compared here.
+        #[test]
+        fn the_boot_lua_builds_the_captures_music_regions() {
+            use crate::script_host::{level_script_host, GameScriptHost};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let host = std::rc::Rc::new(std::cell::RefCell::new(GameScriptHost::new("vz")));
+            let sh = level_script_host(host.clone(), AssetSource::discover(&path, &[]).expect("mount the stack"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            sh.exec("import(\"MrxSoundBanks\")\nimport(\"MrxSoundBootstrap\")", "@sound_bootstrap")
+                .unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
+            let audio = host.borrow().audio();
+            let eng = audio.borrow();
+
+            let table = include_str!("../tests/music_regions/new_game.tsv");
+            let mut lines = table.lines();
+            let names: Vec<u32> = lines
+                .next()
+                .and_then(|l| l.strip_prefix("# names "))
+                .expect("names line")
+                .split(',')
+                .map(|h| u32::from_str_radix(h, 16).expect("hash"))
+                .collect();
+            assert_eq!(eng.music.region_names(), &names[..], "the regions AddFactionMusic added, in order");
+
+            let mut compared = 0;
+            for line in lines.filter(|l| !l.starts_with('#')) {
+                let f: Vec<&str> = line.split('\t').collect();
+                let (region, index): (usize, usize) = (f[0].parse().unwrap(), f[1].parse().unwrap());
+                let state = &eng.music.regions()[region].states()[index];
+                let bits = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+                let at = format!("region {region} state {index}");
+                assert_eq!(state.name_hash, u32::from_str_radix(f[2], 16).unwrap(), "{at}: name hash");
+                let p = state.params;
+                assert_eq!(p.p1.to_bits(), bits(f[3]).to_bits(), "{at}: p1");
+                assert_eq!(p.p2, f[4].parse::<i32>().unwrap(), "{at}: p2");
+                assert_eq!(p.p3.to_bits(), bits(f[5]).to_bits(), "{at}: p3");
+                assert_eq!(p.p4.to_bits(), bits(f[6]).to_bits(), "{at}: p4");
+                assert_eq!(p.p6.to_bits(), bits(f[7]).to_bits(), "{at}: p6");
+                assert_eq!(p.p5, f[8].parse::<u8>().unwrap(), "{at}: p5");
+                let want: Vec<(usize, u32, i32, i32)> = if f[9] == "-" {
+                    Vec::new()
+                } else {
+                    f[9].split(',')
+                        .map(|t| {
+                            let t: Vec<&str> = t.split(':').collect();
+                            (t[0].parse().unwrap(), u32::from_str_radix(t[1], 16).unwrap(), t[2].parse().unwrap(), t[3].parse().unwrap())
+                        })
+                        .collect()
+                };
+                let got: Vec<(usize, u32, i32, i32)> = state.transitions.iter().map(|t| (t.to, t.a.to_bits(), t.c, t.b)).collect();
+                assert_eq!(got, want, "{at}: transitions {{to, a, c, b}}");
+                compared += 1;
+            }
+            let held: usize = eng.music.regions().iter().map(|r| r.states().len()).sum();
+            assert_eq!(held, compared, "the port holds no state the capture lacks");
+            assert!(compared > 100, "the table has {compared} states");
+        }
+
         /// Integration: the banks the game's own boot Lua asks for, served as the game serves them, and
         /// how every cue of the catalog they make resolves.
         ///
