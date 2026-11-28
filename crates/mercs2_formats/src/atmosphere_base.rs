@@ -105,26 +105,38 @@ impl GradientTable {
     /// Later gradients overwrite shared entries. An entry past 255 or below 0 is an error: the exe
     /// would write outside the 1024 bytes.
     pub fn build(stops: &[GradientStops; GRADIENTS]) -> Result<GradientTable, String> {
-        let mut table = [0u8; GRADIENT_TABLE_BYTES];
+        let mut table = GradientTable::default();
         for (n, s) in stops.iter().enumerate() {
-            if s.index1 >= s.index2 {
-                continue;
-            }
-            if s.index1 < 0 || s.index2 > 255 {
-                return Err(format!("Gradient{n}: entries {}..={} lie outside the 256-entry table", s.index1, s.index2));
-            }
-            let (a, b) = (unpack(s.color1), unpack(s.color2));
-            let inv = 1.0f32 / (s.index2 - s.index1) as f32;
-            let step: [f32; 4] = std::array::from_fn(|j| (b[j] - a[j]) * inv);
-            let mut cur = a;
-            for i in s.index1..=s.index2 {
-                for j in 0..4 {
-                    table[4 * i as usize + j] = ((cur[j] * 255.0) as i32 & 0xFF) as u8;
-                    cur[j] += step[j];
-                }
+            table
+                .fill(s.index1, s.index2, unpack(s.color1), unpack(s.color2))
+                .map_err(|e| format!("Gradient{n}: {e}"))?;
+        }
+        Ok(table)
+    }
+
+    /// `FUN_004A4660`: the ramp of one gradient written into this table, the loop `build` runs per
+    /// gradient and `Graphics.Monochrome.SetGradient` (`0x005B2450`) runs on its arguments as given.
+    /// `index1 >= index2` (signed) writes nothing; otherwise entries `index1..=index2` get each byte
+    /// `trunc(channel · 255)`, the channel starting at `color1` and gaining `(color2 − color1) ·
+    /// (1 / (index2 − index1))` per entry, all float32. An entry past 255 or below 0 is an error: the
+    /// exe would write outside the 1024 bytes.
+    pub fn fill(&mut self, index1: i32, index2: i32, color1: [f32; 4], color2: [f32; 4]) -> Result<(), String> {
+        if index1 >= index2 {
+            return Ok(());
+        }
+        if index1 < 0 || index2 > 255 {
+            return Err(format!("entries {index1}..={index2} lie outside the 256-entry table"));
+        }
+        let inv = 1.0f32 / (index2 - index1) as f32;
+        let step: [f32; 4] = std::array::from_fn(|j| (color2[j] - color1[j]) * inv);
+        let mut cur = color1;
+        for i in index1..=index2 {
+            for j in 0..4 {
+                self.0[4 * i as usize + j] = ((cur[j] * 255.0) as i32 & 0xFF) as u8;
+                cur[j] += step[j];
             }
         }
-        Ok(GradientTable(table))
+        Ok(())
     }
 }
 
