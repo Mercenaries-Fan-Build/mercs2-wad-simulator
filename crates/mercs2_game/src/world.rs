@@ -1834,7 +1834,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     // the frame's dt; `FUN_004C09C0` calls it once a tick whatever the state. The
                     // activation queue's stall breaker counts grid passes, so a pass per frame is what
                     // its limits are in.
+                    let (guids, runtime) = (self.guids.clone(), &mut self.runtime);
                     let mut service = || {
+                        mercs2_engine::locomotion::humans_take_row_writes(&world.borrow(), &mut guids.borrow_mut(), &mut runtime.havok_game, &mut runtime.havok);
                         let viewer = host.borrow().hero_position();
                         adopt_possessed(&host.borrow(), &stream);
                         let mut stream = stream.borrow_mut();
@@ -3095,6 +3097,8 @@ impl Mercs2Game {
         if let Some((class, records)) = self.pending_controls.take() {
             self.runtime.gameplay.post_controls(class, &records).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         }
+        // The physics listener's pushes of this frame's SetTransforms, before the Havok step.
+        mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         {
             let mut host = self.script_host.borrow_mut();
             // The interior boot has no streaming world and so no hibernation grid: no viewer is set.
