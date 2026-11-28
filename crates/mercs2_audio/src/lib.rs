@@ -124,7 +124,7 @@ mod tests {
     use mercs2_core::glam::Vec3;
     use mercs2_formats::hash::pandemic_hash_m2 as m2;
 
-    /// Build a small synthetic sounddb: a direct-index cue plus a hashed cue.
+    /// Build a small synthetic sounddb: a cue with a small guid plus a hashed cue.
     fn sample_db() -> SoundDb {
         let cues = vec![
             CueEntry {
@@ -187,8 +187,9 @@ mod tests {
 
         // FindCue on the in-memory sample DB.
         let db = sample_db();
-        assert_eq!(db.find_cue(0).expect("cue index 0").guid, 0x0000_0001); // direct index (< 0x401)
-        let hashed = db.find_cue_by_name("sfx_explosion").expect("hashed cue resolves"); // id >= 0x401
+        assert_eq!(db.find_cue(0x0000_0001).expect("guid 1").guid, 0x0000_0001);
+        assert!(db.find_cue(0).is_none(), "an id is not a table index");
+        let hashed = db.find_cue_by_name("sfx_explosion").expect("hashed cue resolves");
         assert_eq!(hashed.cue_index, 3);
 
         // A non-0x1D buffer is rejected.
