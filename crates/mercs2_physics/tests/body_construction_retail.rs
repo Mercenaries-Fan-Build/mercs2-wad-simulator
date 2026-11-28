@@ -22,7 +22,7 @@
 
 mod construction;
 
-use construction::{args, bits, first_mission_boat, first_mission_terrain, groups, model, open_wad, UNSET};
+use construction::{args, bits, first_mission_boat, first_mission_terrain, groups, model, open_wad, record_args, UNSET};
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::ucfx::{extract_chunk_body, walk_decompressed_block};
 use mercs2_physics::hkp::body::{build_bodies, create_physics, BodyList, BodyShape, BuiltBody, ModelPhysics, SystemGroups};
@@ -223,14 +223,15 @@ fn the_first_mission_terrain_cell_is_built_as_the_capture_holds_it() {
 }
 
 /// The fixed static `0x1D2A8400` of capture `20261021_chris-jacobs-flying-winch`: owner `0x1E1DCA40`
-/// (vtable `0xBA9368`, one link), bitset word 0 = 0xFFFFF807, groups 0x1E37, 0x1E38, the statics' record (4,
-/// 7, 3, –, 2, 5, 19, –); one root (K 2) whose body is a bare hull, layer 3. (A static owner with a layer-19
-/// body, such as `0x1DF2FD20` of model `0x6C2E7291`, stops at the not-ported attachment `0x41B670`.)
+/// (vtable `0xBA9368`, one link), bitset word 0 = 0xFFFFF807, groups 0x1E37, 0x1E38, the statics' record
+/// (their build slot `0x435E30`'s, index 3) and quality 3 (`0x435F02`), which a fixed body's cinfo makes 1;
+/// one root (K 2) whose body is a bare hull, layer 3. (A static owner with a layer-19 body, such as
+/// `0x1DF2FD20` of model `0x6C2E7291`, stops at the not-ported attachment `0x41B670`.)
 #[test]
 fn a_flying_winch_static_is_built_as_the_capture_holds_it() {
     let (mut f, arch) = open_wad();
     let m = model(&mut f, &arch, 0x1CFD_CEC5);
-    let a = args([4, 7, 3, UNSET, 2, 5, 19, UNSET], 1, bits(&[0xFFFF_F807]));
+    let a = record_args(3, 3, bits(&[0xFFFF_F807]));
     let (bodies, _) = build_bodies(&m, &a, SystemGroups::Owner(groups(0x1E37, 0x1E38))).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(bodies.len(), 1);
     let b = &bodies[0];
@@ -255,13 +256,14 @@ fn a_flying_winch_static_is_built_as_the_capture_holds_it() {
 }
 
 /// The dynamic prop `0x1D2A1000` (owner `0x1C852260`, vtable `0xBA9C28`): bitset word 0 = 0xFFFFF883,
-/// groups 0x1FB9, 0x1FBA, the props' record (14, –, 18, –, 12, –, –, –), quality 3, mass 200 (`+0x19C` =
-/// 0.005); a sphere motion on a bare hull. Its friction 1.0 and maxLinearVelocity 57.41 are later setters'.
+/// groups 0x1FB9, 0x1FBA, the props' second record (their build slot `0x43CCD0`'s index 2, which puts the
+/// body on layer 18 from `+0x08`), quality 3, mass 200 (`+0x19C` = 0.005); a sphere motion on a bare hull.
+/// Its friction 1.0 and maxLinearVelocity 57.41 are later setters'.
 #[test]
 fn a_flying_winch_prop_is_built_as_the_capture_holds_it() {
     let (mut f, arch) = open_wad();
     let m = model(&mut f, &arch, 0x6EC1_7D1D);
-    let a = args([14, UNSET, 18, UNSET, 12, UNSET, UNSET, UNSET], 3, bits(&[0xFFFF_F883]));
+    let a = record_args(2, 3, bits(&[0xFFFF_F883]));
     let (bodies, _) = create_physics(&m, &a, SystemGroups::Owner(groups(0x1FB9, 0x1FBA)), 200.0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(bodies.len(), 1);
     let b = &bodies[0];
@@ -287,12 +289,13 @@ fn a_flying_winch_prop_is_built_as_the_capture_holds_it() {
 }
 
 /// The boat-class vehicle `0x1DF9D000` (owner `0x1CBAE780`, vtable `0xBA9200`): bitset word 0 = 0xC1FFFFE7
-/// (child 0's node disabled: layer 24), groups 0x20BB, 0x20BC, the boat's record, quality 3, mass 8000.
+/// (child 0's node disabled: layer 24), groups 0x20BB, 0x20BC, the boat's record (its build slot
+/// `0x435530`'s, index 4), quality 3, mass 8000.
 #[test]
 fn a_flying_winch_boat_is_built_as_the_capture_holds_it() {
     let (mut f, arch) = open_wad();
     let m = model(&mut f, &arch, 0xFB89_A3B1);
-    let a = args([29, UNSET, 8, UNSET, 28, UNSET, UNSET, UNSET], 3, bits(&[0xC1FF_FFE7]));
+    let a = record_args(4, 3, bits(&[0xC1FF_FFE7]));
     let (mut bodies, _) = create_physics(&m, &a, SystemGroups::Owner(groups(0x20BB, 0x20BC)), 8000.0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(bodies.len(), 1);
     let b = &mut bodies[0];
