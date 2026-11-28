@@ -4164,9 +4164,9 @@ mod tests {
 
             // Reset() bails early unless `Pg.GetAllLandingZones(1)` comes back non-empty (`:330-332`).
             sh.load_module("MrxTransit").expect("MrxTransit loads");
-            sh.exec(r#"MrxTransit.Reset()"#, "@transit").expect("MrxTransit.Reset runs");
+            sh.exec(r#"_MODULES.mrxtransit.Reset()"#, "@transit").expect("MrxTransit.Reset runs");
             assert!(
-                sh.eval::<bool>("return MrxTransit.IsSystemInitialized()").unwrap(),
+                sh.eval::<bool>("return _MODULES.mrxtransit.IsSystemInitialized()").unwrap(),
                 "Reset must have built _tLandingZones (it returns early on an empty zone list)"
             );
 
@@ -4174,7 +4174,7 @@ mod tests {
             // iteration key of the list the binding returned.
             let zones: Vec<u32> = sh
                 .eval(
-                    "local t = MrxTransit.SaveSingleton()\n\
+                    "local t = _MODULES.mrxtransit.SaveSingleton()\n\
                      local out = {}\n\
                      for k, v in pairs(t) do if type(k) == 'number' then out[#out+1] = k end end\n\
                      table.sort(out)\n\
@@ -4220,7 +4220,7 @@ mod tests {
             sh.load_module("MrxBunkerBuster").expect("MrxBunkerBuster loads");
             let (own_is_nil, inherited): (bool, bool) = sh
                 .eval(
-                    "local o = MrxBunkerBuster:Create()\n\
+                    "local o = _MODULES.mrxbunkerbuster:Create()\n\
                      return rawget(o, 'uDeliveryVehicle') == nil,\n\
                      o.uDeliveryVehicle == Pg.GetGuidByName('Support Vehicle (Mig27)')",
                 )
@@ -4663,7 +4663,7 @@ mod tests {
 
             // A destroyed layout loads again from scratch: a fresh env, its body run again.
             assert!(sh.eval::<bool>("return _MODULES.mrxguipdalayout == nil").unwrap(), "the destroyed layout's env left _MODULES");
-            sh.exec("MrxGuiBase.LoadGUIFile('MrxGuiPdaLayout', function(m) mPdaAgain = m end)", "@reload").unwrap();
+            sh.exec("_MODULES.mrxguibase.LoadGUIFile('MrxGuiPdaLayout', function(m) mPdaAgain = m end)", "@reload").unwrap();
             for _ in 0..2 {
                 sh.pump_scripts().unwrap();
             }
@@ -4843,7 +4843,7 @@ mod tests {
             // `{"Pmc_Entry1", "Pmc_Entry2"}` (a hub save) or `VzaCon001_Start1` (a new game).
             let marker: Option<String> = sh
                 .exec(
-                    "__resume_marker = MrxPlayer and MrxPlayer._tSpawnLocations and MrxPlayer._tSpawnLocations[1]",
+                    "__resume_marker = _MODULES.mrxplayer and _MODULES.mrxplayer._tSpawnLocations and _MODULES.mrxplayer._tSpawnLocations[1]",
                     "@probe",
                 )
                 .ok()
@@ -4865,8 +4865,9 @@ mod tests {
             let zones: Option<i64> = sh
                 .exec(
                     "__zone_count = 0\n\
-                     if MrxTransit and type(MrxTransit._tLandingZones) == \"table\" then\n\
-                     for _ in pairs(MrxTransit._tLandingZones) do __zone_count = __zone_count + 1 end\n\
+                     local t = _MODULES.mrxtransit\n\
+                     if t and type(t._tLandingZones) == \"table\" then\n\
+                     for _ in pairs(t._tLandingZones) do __zone_count = __zone_count + 1 end\n\
                      end",
                     "@probe",
                 )
@@ -4886,8 +4887,9 @@ mod tests {
             let restored: Option<i64> = sh
                 .exec(
                     "__restored = 0\n\
-                     if MrxTransit and type(MrxTransit._tLandingZones) == \"table\" then\n\
-                     for _, z in pairs(MrxTransit._tLandingZones) do\n\
+                     local t = _MODULES.mrxtransit\n\
+                     if t and type(t._tLandingZones) == \"table\" then\n\
+                     for _, z in pairs(t._tLandingZones) do\n\
                      if z.bEnabled ~= nil then __restored = __restored + 1 end\n\
                      end end",
                     "@probe",
@@ -5143,7 +5145,7 @@ mod tests {
                 host.borrow_mut().set_boot_context("mattias");
                 boot(&sh, &host, &sw, "mattias");
                 sh.exec(
-                    "__test_marker = MrxPlayer and MrxPlayer._tSpawnLocations and MrxPlayer._tSpawnLocations[1]",
+                    "__test_marker = _MODULES.mrxplayer and _MODULES.mrxplayer._tSpawnLocations and _MODULES.mrxplayer._tSpawnLocations[1]",
                     "@probe",
                 )
                 .expect("the spawn-marker probe runs");
