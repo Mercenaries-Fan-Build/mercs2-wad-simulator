@@ -218,7 +218,8 @@ impl RayJobs {
 /// `+0x1C` when it is not 0, alone when the flag `+0x29` is 0. With the flag set the guid is expanded by
 /// `0x0062E540` (PS3 `FUN_001BC448` → `FUN_001BC298`): itself, then each object attached under it in
 /// RuntimePhysicalLink `0x00DF9110` that has a PhysicsActor `0x017BF888` row, at most 64. The port has no
-/// RuntimePhysicalLink relation: that is an error.
+/// PhysicsActor container (a game link is not the same set: G17 finds 400 low-res terrain objects, vtable
+/// `0x00BA99B8`, with a row and no link in the new-game capture): that is an error.
 fn ignore_list(r: &RayRequest) -> Result<Vec<u32>, String> {
     if r.ignore == 0 {
         return Ok(Vec::new());
@@ -227,7 +228,7 @@ fn ignore_list(r: &RayRequest) -> Result<Vec<u32>, String> {
         return Ok(vec![r.ignore]);
     }
     Err(format!(
-        "0x0062E540: the objects attached under 0x{:08X} in RuntimePhysicalLink 0x00DF9110 that have a PhysicsActor 0x017BF888 row; the port holds no RuntimePhysicalLink relation",
+        "0x0062E540: the objects attached under 0x{:08X} in RuntimePhysicalLink 0x00DF9110 that have a PhysicsActor 0x017BF888 row; the port holds no PhysicsActor container",
         r.ignore
     ))
 }
@@ -1086,15 +1087,15 @@ mod tests {
         assert_eq!(jobs.submit(request(3.0, 0, 0)), 0x0008_0001);
     }
 
-    /// A request whose guid is expanded (flag 1) needs RuntimePhysicalLink, which the port does not hold:
-    /// the flush refuses it and keeps the queue.
+    /// A request whose guid is expanded (flag 1) needs the PhysicsActor filter, which the port does not
+    /// hold: the flush refuses it and keeps the queue.
     #[test]
     fn flush_refuses_an_expanded_ignore_list() {
         let mut jobs = RayJobs::default();
         jobs.submit(request(1.0, 0x4000_0001, 1));
         let world = Recorded { asked: Default::default() };
         let err = jobs.flush(&world).unwrap_err();
-        assert!(err.contains("0x0062E540") && err.contains("0x00DF9110"), "{err}");
+        assert!(err.contains("0x0062E540") && err.contains("0x017BF888"), "{err}");
         assert!(world.asked.borrow().is_empty());
         assert_eq!((jobs.requests().len(), jobs.generation()), (1, 0));
     }
