@@ -270,6 +270,35 @@ pub fn seated_humans_follow_rows(
     Ok(())
 }
 
+/// The physics listener on the SceneObject container (`0x434EA0`, vtable `0xBA91EC`, registered at
+/// `0x432CE7`): for each SetTransform the container's set `0x63D9C0` hands it
+/// ([`mercs2_core::GuidMap::take_transform_writes`]: Lua `Object.SetPosition` `0x5CCE00`, `SetYaw`
+/// `0x5CD6A0`, `SetTransformToObject` `0x5CD1F0`, the seat code's commits `0x539820`..`0x53C05C`,
+/// activation complete `0x4F8171`, …), the key's PhysicsActor (`0x432740`: `0x5857E0` on
+/// `[0x245D6B8]`; none, nothing) takes the row as its reader gives it back (`0x434F10` → `0x434F80`,
+/// [`mercs2_core::hibernation::scene_object_rotation`]) through its SetTransform
+/// ([`crate::havok::HavokGame::transform_human`], slot `+0x84` `0x430540(transform, −1)`, which has no
+/// physics-on test): a human's phantom follows every SetTransform of its key, seated or on foot,
+/// except its own actor's commit ([`mercs2_core::GuidMap::set_transform_skipping_physics`]).
+///
+/// Departure: the exe pushes inside each write (`0x63D9C0` calls `0x434EA0` synchronously); the port
+/// pushes here, at the drain, in write order, so the phantom takes the same sequence of setTransforms
+/// before the next Havok step. `0x432740` answers the ragdoll's actor while the ragdoll's `+0x130` is
+/// set; the port has no ragdoll actor.
+pub fn humans_take_row_writes(
+    ecs: &mercs2_core::World,
+    guids: &mut mercs2_core::GuidMap,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+) {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    for w in guids.take_transform_writes() {
+        let Some(e) = guids.entity_of(w.key) else { continue };
+        let Ok(actor) = ecs.get::<&HumanPhysicsActor>(e) else { continue };
+        game.transform_human(world, &actor, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat));
+    }
+}
+
 /// The streamed scene, as the character controller needs to see it.
 pub struct SceneLocomotion<'a> {
     /// The streamed collision world — walls/props/buildings, and the interior floor probe. This no longer
