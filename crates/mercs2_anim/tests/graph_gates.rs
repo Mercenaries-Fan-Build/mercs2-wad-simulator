@@ -79,7 +79,7 @@ fn the_sampler_advance_equals_the_exe() {
     for (n, r) in rows.iter().enumerate() {
         let rate = f(&r["rate"]);
         let mut s = Sampler {
-            clip: Some(SamplerClip { hash: 0, duration: f(&r["dur"]), events: events_of(&sets, &r["events"]) }),
+            clip: Some(SamplerClip { hash: 0, duration: f(&r["dur"]), root_speed: 0.0, events: events_of(&sets, &r["events"]) }),
             time: f(&r["t"]),
             rate,
             inv_rate: 1.0 / rate,
