@@ -267,6 +267,16 @@ pub struct HumanPhysicsActor {
     /// writes 0 (`0x4257B2`); a rider's creation (`0x66A3A8`) and a seat entry (`0x534BAD`) write 1, a
     /// seat exit (`0x534FF3`) 0.
     pub seated: bool,
+    /// `+0x160`, `+0x164`, `+0x168`: the heading vector. Activation stores 0.0 to each (`xorps xmm0, xmm0`
+    /// at `0x4255DA`; `movss` stores at `0x425639`, `0x425641`, `0x425649`). Its only per-frame writer is
+    /// `FUN_0042A2F0` (stores `0x42A648`, `0x42A658`, `0x42A6ED`, `0x42A6FD`), called from `FUN_00428C70`
+    /// at `0x428D8A`; the field holds the activation value until that is ported.
+    pub heading: Vec3,
+    /// `+0x3EC`, `+0x3F0`, `+0x3F4`: the surface velocity, stored 0.0 each by activation (`movss` at
+    /// `0x4258CC`, `0x4258D4`, `0x4258DC`, xmm0 zeroed at `0x4255DA`). The civilian stance node reads x and
+    /// z (`0x7396CC`). The field holds the activation value until its writer is ported (open: no writer
+    /// has been identified).
+    pub surface_velocity: Vec3,
 }
 
 /// hkpCapsuleShape's constructor `0x8A9D00(vertexA, vertexB, radius)`: radius `+0x10`, the two
@@ -349,7 +359,7 @@ impl HumanPhysicsActor {
             max_linear_velocity: CONTEXT_20,
             gain: ONE,
         };
-        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false }
+        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO }
     }
 
     /// `+0x2B4`: the phantom (the proxy's `+0x30`).
@@ -381,6 +391,16 @@ impl HumanPhysicsActor {
     pub fn linear_velocity(&self) -> Vec3 {
         let [x, y, z, _] = self.proxy.velocity;
         Vec3::new(x, y, z)
+    }
+
+    /// The heading vector `+0x160..+0x168`.
+    pub fn heading(&self) -> Vec3 {
+        self.heading
+    }
+
+    /// The surface velocity `+0x3EC..+0x3F4`.
+    pub fn surface_velocity(&self) -> Vec3 {
+        self.surface_velocity
     }
 
     /// The actor's slot `0x4244D0`: the proxy's characterMass (`+0x70`).
