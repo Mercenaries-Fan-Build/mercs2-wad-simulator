@@ -17,6 +17,7 @@
 use mercs2_core::d3dx::{matrix_rotation_quaternion, matrix_to_quaternion, quaternion_normalize, vec3_transform_normal};
 use mercs2_core::glam::Vec3;
 use mercs2_core::sine::{axis_angle, sine};
+use mercs2_core::x86::{cvttsd2si, cvttss2si};
 use mercs2_core::{BoxPenetrations, WorldBox};
 
 use crate::nav::Avoidance;
@@ -135,24 +136,6 @@ const SWEEP_STEP: f32 = f32::from_bits(0x3F20_D97C);
 const SWEEP_MIN: f32 = f32::from_bits(0x3D80_ADFD);
 const SWEEP_LIMIT: f32 = f32::from_bits(0x4034_F4AB);
 
-/// x86 `cvttss2si`: truncation toward zero; NaN or out of range gives `i32::MIN`.
-fn cvtt(v: f32) -> i32 {
-    if v.is_nan() || v >= 2147483648.0 || v < -2147483648.0 {
-        i32::MIN
-    } else {
-        v as i32
-    }
-}
-
-/// x86 `cvttsd2si` (`_ftol2_sse` `0x9EE780` on an SSE2 CPU, `[0x19F9000]` = 1 in the captures).
-fn cvtt64(v: f64) -> i32 {
-    if v.is_nan() || v >= 2147483648.0 || v < -2147483648.0 {
-        i32::MIN
-    } else {
-        v as i32
-    }
-}
-
 /// `0x401740`: `fld dword; fsqrt` at 53 bits.
 fn sqrt53(s: f32) -> f64 {
     f64::from(s).sqrt()
@@ -224,7 +207,7 @@ fn quat_yaw(q: [f32; 4]) -> f32 {
 
 /// The table entry of a heading as `0x823C90`, `0x55D1F0`, `0x55D310` compute it: `cvttss2si((8192 / 2π)·h + 0.5)`.
 fn heading_index(h: f32) -> i32 {
-    cvtt((TABLE / TWO_PI) * h + 0.5)
+    cvttss2si((TABLE / TWO_PI) * h + 0.5)
 }
 
 /// `(sine(i), cosine(i))` of a table index: `sine[i]` and `−0 − sine[i − 0x800]`.
@@ -397,7 +380,7 @@ impl AvoidBlock {
     fn turn_toward(&mut self, v: &[f32; 3], angle: f32) -> bool {
         let n = normalize(*v);
         let d = (self.dir[2] * v[2] + self.dir[1] * v[1]) + self.dir[0] * v[0];
-        let i = cvtt((TABLE / TWO_PI) * angle + 0.5).wrapping_sub(0x800);
+        let i = cvttss2si((TABLE / TWO_PI) * angle + 0.5).wrapping_sub(0x800);
         let c = NEG0 - sine(i as u32);
         if d > c {
             self.dir = n;
@@ -689,7 +672,8 @@ impl AvoidBlock {
         }
         let h = at + yaw;
         let x = (f64::from(h) - floor64((h + PI) * INV_TWO_PI) * f64::from(TWO_PI)) * (f64::from(TABLE) / f64::from(TWO_PI)) + 0.5;
-        let (si, co) = sin_cos(cvtt64(x));
+        // `_ftol2_sse` `0x9EE780` takes its `cvttsd2si` path: `[0x19F9000]` = 1 in the captures.
+        let (si, co) = sin_cos(cvttsd2si(x));
         let p = point_along(agent.pos, si, co, len);
         self.take_point(agent, p);
         *side_out = if 0.0 > at { 1 } else { 2 };
