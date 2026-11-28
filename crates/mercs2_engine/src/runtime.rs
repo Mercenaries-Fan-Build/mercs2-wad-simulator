@@ -131,8 +131,19 @@ impl GameRuntime {
     ///
     /// `player` is the script host's [`mercs2_player::PlayerWorld`], passed through to the roster
     /// passes that open the recovered layer-4 order.
-    pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, dt: f32) {
-        self.gameplay.tick(world, player, dt);
+    ///
+    /// `viewers` are the hibernation grid's viewers of this frame (the table `0x0179C800`), which the
+    /// weapon tick's rounds measure their hibernation distance against.
+    pub fn tick(
+        &mut self,
+        world: &mut World,
+        player: &mut mercs2_player::PlayerWorld,
+        viewers: [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS],
+        dt: f32,
+    ) {
+        let g = self.havok.world.gravity;
+        let frame = crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers };
+        self.gameplay.tick(world, player, &frame, dt);
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
         // The water clock the waterline queries read, then the physics step, in the master tick's
@@ -318,7 +329,7 @@ mod tests {
             AiFaction(2),
         ));
 
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), [None; mercs2_core::hibernation::MAX_VIEWERS], 1.0 / 60.0);
         assert_eq!(
             world.get::<&PerceptionRecord>(watched).unwrap().hostile_aware, 1,
             "AI perception must run through the runtime tick"
@@ -335,7 +346,7 @@ mod tests {
         assert_eq!(rt.decal.pool.live_count(), 1);
 
         let mut world = World::new();
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0); // decal.update runs inside tick
+        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), [None; mercs2_core::hibernation::MAX_VIEWERS], 1.0 / 60.0); // decal.update runs inside tick
         assert_eq!(rt.decal.pool.live_count(), 1, "a fresh decal survives a short tick");
     }
 
