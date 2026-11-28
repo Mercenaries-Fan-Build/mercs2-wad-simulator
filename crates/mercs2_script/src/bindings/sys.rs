@@ -225,8 +225,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `FUN_005E4F70` pushes a number, 1 or 0, and `ShellBootstrap.StartPrecache` compares it with `0`.
     // 1 skips the shader precache screen, which warms retail's D3D cache and has nothing to warm here.
     b.real("LTIGetPrecacheBypass", lua.create_function(|_, ()| Ok(1.0f32))?)?;
-    // `FUN_005E5F80` reads a global no plain code clears; the retail boot plays them.
-    b.real("PlayIntroMovies", lua.create_function(|_, ()| Ok(true))?)?;
+    // `FUN_005E5F80` answers the byte `[0xCFE3A9]`, the startup config's `PlayIntroMovies`.
+    let h = host.clone();
+    b.real("PlayIntroMovies", lua.create_function(move |_, ()| Ok(h.borrow().play_intro_movies()))?)?;
     b.real("GetAssetRequestMax", lua.create_function(|_, ()| Ok(0i64))?)?;
     // Shell / flow getters — nothing to auto-load or skip. `FinishedShell` is the host's flag.
     let h = host.clone();
