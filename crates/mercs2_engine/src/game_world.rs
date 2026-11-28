@@ -2117,6 +2117,15 @@ impl StreamingWorld {
         Ok(HavokOp::ActivateHuman { entity, guid, physics, position, ai_record: self.templates.ai_words.get(&template).copied() })
     }
 
+    /// The `Anchor` record the agent constructor reads for `guid` (`FUN_822D7310`; own else template,
+    /// `FUN_823DAF68`): the record of the template its SceneObject row names, `None` without a row or a
+    /// record. STAND-IN: a placed entity's own `Anchor` record is not held (the placed own records carry
+    /// the bone-controller classes only), so a placed entity with one reads its template's.
+    pub fn anchor_record(&self, guid: u32) -> Option<crate::ai::AnchorRecord> {
+        let template = self.guids.borrow().scene(guid)?.template;
+        self.templates.anchors.get(&template).copied()
+    }
+
     /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
     /// is built: what a unit's moving body places (`crate::havok::HavokGame::unit_transforms`).
     pub fn entity_of_unit(&self, unit: u64) -> Option<mercs2_core::Entity> {
