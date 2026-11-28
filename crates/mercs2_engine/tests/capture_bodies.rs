@@ -205,6 +205,55 @@ fn the_clean_load_holds_the_captures_fixed_bodies() {
     assert_eq!(capture.values().sum::<usize>(), 12);
 }
 
+/// The fixed bodies of the owners of `keys` (owner key, layer) at capture `name`'s viewer: the
+/// capture's and the port's must be the same multiset (none missing), and every port body of a key
+/// must be on the layer (`collisionFilterInfo & 31`) paired with it, the layer the capture's bodies of
+/// that owner carry (`+0x2C`). Returns the number of bodies.
+fn owners_match(name: &str, keys: &[(u32, u32)]) -> usize {
+    let r = run(name);
+    let want: BTreeMap<u32, u32> = keys.iter().copied().collect();
+    let capture: BTreeMap<Fixed, usize> = capture_fixed(&r.table).into_iter().filter(|(k, _)| want.contains_key(&k.0)).collect();
+    let port: BTreeMap<Fixed, usize> = port_fixed(&r.ops).into_iter().filter(|(k, _)| want.contains_key(&k.0)).collect();
+    let diff = differences(&capture, &port);
+    assert!(diff.is_empty(), "{name}: {} differences:\n{}", diff.len(), diff.join("\n"));
+    let mut layers = Vec::new();
+    for op in &r.ops {
+        if let HavokOp::Insert(_, owner, bodies, _) = op {
+            if let Some(&layer) = want.get(&owner.guid) {
+                layers.extend(bodies.iter().filter(|b| b.collision_filter_info & 31 != layer).map(|b| format!("0x{:08X}: filter info 0x{:08X}, the capture's layer {layer}", owner.guid, b.collision_filter_info)));
+            }
+        }
+    }
+    assert!(layers.is_empty(), "{name}: bodies on another layer:\n{}", layers.join("\n"));
+    assert_eq!(capture.keys().map(|k| k.0).collect::<std::collections::BTreeSet<u32>>().len(), keys.len(), "{name}: the capture holds bodies of every key");
+    capture.values().sum()
+}
+
+/// The mid-mission capture's 13 fences (`_global_fencechainlong` 0xDF6ACBC3 and 0x2963C180), whose
+/// shapes the layer selector puts on the static owner's layer record slot `+0x0C` (6, `0x417A9D`):
+/// each body is the port's, on layer 6 as in the capture (filter infos `0xF9A10006` at `0x1EB5FA00`,
+/// key `0x000FEDB5`, and the like for the other twelve).
+#[test]
+fn the_mid_mission_fences_are_on_the_static_records_slot_0x0c() {
+    let keys = [0x000F_EDB5, 0x000F_EDB7, 0x000F_EDB8, 0x000F_EDB9, 0x000F_EDBA, 0x000F_EDBB, 0x000F_EDBC, 0x000F_EDBD, 0x000F_EDBF, 0x000F_EDC0, 0x000F_EDC1, 0x000F_EDC3, 0x000F_EDC4];
+    let keys: Vec<(u32, u32)> = keys.into_iter().map(|k| (k, 6)).collect();
+    assert_eq!(owners_match("mid_mission", &keys), 13);
+}
+
+/// The static owners whose `_BuildingPhysics` row has `UseTerrainLayer` = 1 (the freeway bridge
+/// `_maracaibo_freewaytrenchbridge01_overpass_autobridge` and the ramp `_mar_global_freewayelevatedlongramp`
+/// in mid-mission, the cratered road `_commercial_roadstraight10_crater02` and the bridge pole
+/// `_pmcoutpost_bridgepole` in flying-winch): their build slot `0x435E30` sets the record's `+0x08`..
+/// `+0x14` to 1, and each body is on layer 1, as in the captures (`0x1E56302C` = `0xE5BD0001`, ...).
+/// Beside them, the billboard `_global_billboard_bridge01`, which has no such row, stays on layer 3.
+#[test]
+fn the_terrain_layer_buildings_are_on_layer_1() {
+    let mid = [(0x0010_31FC, 1), (0x0010_31FE, 1), (0x0012_1DF6, 1), (0x0010_31FD, 1), (0x0012_1E96, 1), (0x0010_320B, 1), (0x0010_320D, 1), (0x0010_320C, 1), (0x0011_1233, 3), (0x0011_1236, 3)];
+    assert_eq!(owners_match("mid_mission", &mid), 10);
+    let winch = [(0x0013_1468, 1), (0x0013_1453, 1), (0x000A_73B2, 1)];
+    assert_eq!(owners_match("flying_winch", &winch), 3);
+}
+
 // ---- the two collision worlds of the running port, side by side ----
 //
 // The running game keeps two: the Havok world (`GameRuntime::havok`, which the streamer's `HavokOp`s fill
