@@ -510,6 +510,9 @@ pub struct SamplerClip {
     /// Asset `+0x4C`: the clip's root speed (`0x7457C0` multiplies it by the rate).
     pub root_speed: f32,
     pub events: Vec<ClipEvent>,
+    /// The binding's per-track bone name hashes (asset `+0x18`, one per transform track of the animation object at `+0x1C`):
+    /// what `0x745900` matches the skeleton's bone hashes against.
+    pub track_bones: Vec<u32>,
 }
 
 /// Sampler flag `+0x40` bit 2: the last Advance wrapped (loop) or reached the end (once).
@@ -539,6 +542,20 @@ pub struct Sampler {
     pub owner: u32,
     /// `+0x48`: the AnimationLookup Handle the clip was resolved for.
     pub handle: u32,
+    /// `+0x3C`: the skeleton's bone name hashes seen by the first evaluation (the exe keeps the evaluation context pointer; `None` before it).
+    pub bones: Option<Vec<u32>>,
+    /// `+0x2C`: `0x745900`'s map, one `u16` per skeleton bone: the index of the clip track that drives it, [`NO_TRACK`] when none does.
+    pub track_map: Vec<u16>,
+}
+
+/// `0x745900`'s entry for a bone no track of the clip drives (`or eax, 0xFFFFFFFF`, stored as a `u16`).
+pub const NO_TRACK: u16 = 0xFFFF;
+
+/// The skeleton a sampler evaluates against (the evaluation context `0x745200` takes in `[ebp+0xC]`): its bone name hashes (`[ctx+0x10]`)
+/// and its reference pose (`[skeleton+0x14]`), one entry per bone (`[skeleton+0x10]`).
+pub struct SamplerReference<'a> {
+    pub bone_hashes: &'a [u32],
+    pub pose: &'a [BonePose],
 }
 
 /// What `FUN_00743CD0` leaves for one AnimationLookup handle: the clip hash and the playback-rate range of the
@@ -588,7 +605,68 @@ impl Sampler {
     /// The sampler's inline constructor (`0x738A88..0x738AD8`, repeated per sampler in the owner's constructor): no asset,
     /// time 0, rate 1.0 (`[0xB9B664]`), flags 3, no owner, no handle.
     pub fn new() -> Sampler {
-        Sampler { clip: None, time: 0.0, rate: 1.0, inv_rate: 1.0, flags: 0x03, owner: 0, handle: 0 }
+        Sampler { clip: None, time: 0.0, rate: 1.0, inv_rate: 1.0, flags: 0x03, owner: 0, handle: 0, bones: None, track_map: Vec::new() }
+    }
+
+    /// `0x745900`: the track map against the skeleton's bone hashes. Each bone takes the first clip track whose bone hash equals its own,
+    /// [`NO_TRACK`] when there is none. Without a clip the exe reads the asset through a null pointer: an error.
+    fn build_track_map(&mut self) -> Result<(), String> {
+        let clip = self.clip.as_ref().ok_or("sampler without a clip: the track map reads the asset's track hashes")?;
+        let bones = self.bones.as_ref().ok_or("track map built before the first evaluation")?;
+        self.track_map = bones.iter().map(|b| clip.track_bones.iter().position(|t| t == b).map_or(NO_TRACK, |i| i as u16)).collect();
+        Ok(())
+    }
+
+    /// `0x745200` (slot 2) `Evaluate`: the sampler's output pose, one record per bone of `reference`.
+    ///
+    /// Without a clip (`[this+0x28]` or the asset's animation object at `+0x1C` is null) every bone is the rest record: translation 0,
+    /// rotation (0, 0, 0, 1), scale 1 in all four lanes (`0x7454E1..0x745546`). Otherwise the first evaluation keeps the skeleton's bone
+    /// hashes and builds the track map; `sample_tracks(time)` is Havok `sampleTracks` of the animation at the sampler's time
+    /// (`[this+0x30]`), one transform per clip track; each bone then takes its mapped track's transform (`0x41F2C0` copies the twelve words),
+    /// and a bone without a track follows the mode in the low two bits of `+0x40` (`0x745370..0x74541F`): 1 zeroes all twelve lanes, 2 takes the
+    /// rest record, 3 the reference pose's bone. Mode 0 leaves the pooled buffer as it was, which has no content to port: an error.
+    ///
+    /// The map is built once; [`Sampler::bind`] rebuilds it when the clip changes after that (`SetAsset 0x745860` calls `0x745900` when
+    /// `+0x3C` is set).
+    pub fn evaluate<F>(&mut self, reference: &SamplerReference, sample_tracks: F) -> Result<PoseRef, String>
+    where
+        F: FnOnce(f32) -> Result<Vec<BonePose>, String>,
+    {
+        let n = reference.bone_hashes.len();
+        if reference.pose.len() != n {
+            return Err(format!("reference pose of {} bones for {n} bone hashes", reference.pose.len()));
+        }
+        let rest = BonePose { translation: [0.0; 4], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 4] };
+        if self.clip.is_none() {
+            return Ok(Rc::new(vec![rest; n]));
+        }
+        if self.bones.is_none() {
+            self.bones = Some(reference.bone_hashes.to_vec());
+            self.build_track_map()?;
+        }
+        let clip = self.clip.as_ref().expect("checked above");
+        let tracks = sample_tracks(self.time)?;
+        if tracks.len() != clip.track_bones.len() {
+            return Err(format!("clip 0x{:08X}: sampleTracks returned {} transforms for {} tracks", clip.hash, tracks.len(), clip.track_bones.len()));
+        }
+        if self.track_map.len() != n {
+            return Err(format!("track map of {} bones for a skeleton of {n}", self.track_map.len()));
+        }
+        let mode = self.flags & 3;
+        let mut out = Vec::with_capacity(n);
+        for (b, &m) in self.track_map.iter().enumerate() {
+            out.push(if m != NO_TRACK {
+                tracks[m as usize]
+            } else {
+                match mode {
+                    1 => BonePose::ZERO,
+                    2 => rest,
+                    3 => reference.pose[b],
+                    _ => return Err(format!("bone {b} has no track and the sampler's mode is 0: the exe leaves the pooled buffer's old content")),
+                }
+            });
+        }
+        Ok(Rc::new(out))
     }
 
     /// `0x744050` (`eax` = `handle`, `ecx` = `guid`): bind the sampler to the clip a lookup resolved. The wrapped bit
@@ -605,6 +683,9 @@ impl Sampler {
         if handle != 0 {
             let (asset, rate) = resolve_asset(guid, lookup, find);
             self.clip = asset.map(|a| a.clip);
+            if self.bones.is_some() && self.clip.is_some() {
+                self.build_track_map().expect("the clip and the skeleton are both set here");
+            }
             self.set_rate(rate);
         }
         matches!(&self.clip, Some(c) if c.hash != NO_CLIP)
