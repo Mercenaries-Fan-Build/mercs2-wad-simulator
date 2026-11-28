@@ -163,6 +163,8 @@ enum Operation {
     RemovePhantom { phantom: usize },
     /// 0x11: the AABB set `FUN_008FA060`'s (`0x8FA08A`), with its copy of the box.
     SetPhantomAabb { phantom: usize, aabb: FloatAabb },
+    /// 0x13: updateCollisionFilterOnPhantom `0x8D9DA0`'s (`0x8D9DC4`), with its mode byte (`+8`).
+    UpdateFilterOnPhantom { phantom: usize, update_shape_collection_filter: bool },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -392,7 +394,7 @@ impl HavokWorld {
                 }
             }
             Operation::AddAction { action } => self.actions[*action].references += 1,
-            Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } => self.phantoms[*phantom].references += 1,
+            Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => self.phantoms[*phantom].references += 1,
             Operation::MergeIslands { a, b } => {
                 self.entities.bodies[*a].references += 1;
                 self.entities.bodies[*b].references += 1;
@@ -504,6 +506,14 @@ impl HavokWorld {
                 Operation::SetPhantomAabb { phantom, aabb } => {
                     if self.phantoms[phantom].in_world {
                         self.set_phantom_aabb(phantom, &aabb, l);
+                    }
+                    self.release_phantom(phantom);
+                }
+                // Case 0x13 (`0x8F90B0`): the filter update again, for a phantom still in this world
+                // (`0x8F90B8` compares its `+8` with the world), with the record's mode byte `+8`.
+                Operation::UpdateFilterOnPhantom { phantom, update_shape_collection_filter } => {
+                    if self.phantoms[phantom].in_world {
+                        self.update_collision_filter_on_phantom(phantom, update_shape_collection_filter, l);
                     }
                     self.release_phantom(phantom);
                 }
@@ -1528,6 +1538,110 @@ impl HavokWorld {
             self.add_pairs(&new, l);
         }
         self.unlock(l);
+    }
+
+    /// The store the game's setLayerAndGroup `FUN_0041ECC0` makes for a phantom's single shape: the
+    /// collidable's filter info `+0x1C`, phantom `+0x2C`. Nothing else changes; the world re-filters
+    /// the phantom only through [`Self::update_collision_filter_on_phantom`].
+    pub fn set_phantom_filter_info(&mut self, p: usize, filter_info: u32) {
+        self.phantoms[p].collision_filter_info = filter_info;
+    }
+
+    /// updateCollisionFilterOnPhantom `0x8D9DA0(phantom, updateShapeCollectionFilter)`. The PC entry is
+    /// split at `0x8D9DA9`, and its body resumes readable at `0x8D9DAF`. The x360 twin `FUN_82626698`
+    /// (monitor labels LtUpdateFilterOnPhantom / Stbroadphase / StUpdateOverlaps / StcollectionFilter)
+    /// reads whole.
+    ///
+    /// - With `+0x84` set, it queues operation 0x13 with the mode (`0x8D9DC4`). The x360 twin tests
+    ///   `+0x84` alone; the PC test sits inside the split.
+    /// - Otherwise it runs with `+0x84` = 1 (`0x8D9DE1`):
+    ///   1. The broadphase re-query `+0x44` ([`Broadphase::requery`]) of the phantom's handle.
+    ///   2. For each pair whose other side is not the phantom itself, `0x8D6010` (x360 `FUN_82621950`,
+    ///      [`Self::update_phantom_overlap`]).
+    ///   3. With the mode set, the phantom's slot 11 `0x8E7B50`
+    ///      ([`Self::update_phantom_shape_collection_filter`]).
+    ///   4. The unlock.
+    ///
+    /// A phantom in no world is a hard error: the exe reads its world `+8` and goes through null.
+    pub fn update_collision_filter_on_phantom(&mut self, p: usize, update_shape_collection_filter: bool, l: &mut dyn EntityListener) {
+        if !self.phantoms[p].in_world {
+            panic!("0x8D9DA0: phantom {p} is in no world; the exe reads through its null world pointer");
+        }
+        if self.lock_count != 0 {
+            self.queue(Operation::UpdateFilterOnPhantom { phantom: p, update_shape_collection_filter });
+            return;
+        }
+        self.lock_count = 1;
+        let me = BroadphaseHandle::Phantom(p);
+        for (_, other) in self.broadphase.requery(me) {
+            if other != me {
+                self.update_phantom_overlap(p, other);
+            }
+        }
+        if update_shape_collection_filter {
+            self.update_phantom_shape_collection_filter(p);
+        }
+        self.unlock(l);
+    }
+
+    /// `0x8D6010(phantom, collidable, filter)`, read from its x360 twin `FUN_82621950`, for the
+    /// collidable `other` that the phantom's node overlaps.
+    ///
+    /// It asks the phantom's slot 8 whether `other` is cached, then the world filter's collidable test
+    /// (`filter + 8`, slot `+4`) with the phantom's collidable first. In the port that is
+    /// [`GroupFilter::is_collision_enabled`] with `other`'s filter info first and the phantom's second,
+    /// the order [`Self::add_pairs`] passes.
+    ///
+    /// - Enabled: a collidable not yet cached is added (slot 7). When `other` is a phantom (collidable
+    ///   type byte `+0x18` = 2) that does not hold this one, it adds this one.
+    /// - Disabled: a cached collidable is removed (slot 9). When `other` is a phantom that holds this
+    ///   one, it removes this one.
+    fn update_phantom_overlap(&mut self, p: usize, other: BroadphaseHandle) {
+        let me = BroadphaseHandle::Phantom(p);
+        let had = self.phantoms[p].is_overlapping_collidable_added(other);
+        if self.narrowphase.filter.is_collision_enabled(self.filter_info(other), self.filter_info(me)) {
+            if !had {
+                let t = self.shape_type(other);
+                self.phantoms[p].add_overlapping_collidable(other, t);
+            }
+            if let BroadphaseHandle::Phantom(q) = other {
+                if !self.phantoms[q].is_overlapping_collidable_added(me) {
+                    let t = self.shape_type(me);
+                    self.phantoms[q].add_overlapping_collidable(me, t);
+                }
+            }
+        } else {
+            if had {
+                self.phantoms[p].remove_overlapping_collidable(other);
+            }
+            if let BroadphaseHandle::Phantom(q) = other {
+                if self.phantoms[q].is_overlapping_collidable_added(me) {
+                    self.phantoms[q].remove_overlapping_collidable(me);
+                }
+            }
+        }
+    }
+
+    /// The caching phantom's slot 11 updateShapeCollectionFilter `0x8E7B50`. It takes a copy of the
+    /// world's collision input (`[world + 0x6C]`, 0x50 bytes) and a constraint owner. Then, for each
+    /// cached agent in order, it calls the agent's slot `+0x20` with (phantom collidable, other
+    /// collidable, input, owner). By agent2 type:
+    ///
+    /// - #29 (vtable `0xB5875C`) and #38 (`0xB57724`): slot `+0x20` is `0x8C1FA0`, `ret 0x10`.
+    /// - #19 (`0xB57254`, capsule against the game's list): slot `+0x20` is `0x8AE720`. It calls
+    ///   `0x90BB20(agent + 0x10, …)`, the 1n track walk `0x90B6D0` with the per-entry update
+    ///   `0x90BA10` over the agent's child agents. The port's #19 agent holds no 1n track and no child
+    ///   agent: the port runs none of the agent's own collision calls, the only things that make child
+    ///   agents. So there is no child to re-filter.
+    ///
+    /// Any other agent2 type is a hard error naming its slot to read.
+    fn update_phantom_shape_collection_filter(&self, p: usize) {
+        for d in self.phantoms[p].collision_details() {
+            match d.agent2_type {
+                19 | 29 | 38 => {}
+                t => panic!("0x8E7B50: phantom {p} caches an agent of agent2 type {t}, whose slot +0x20 (updateShapeCollectionFilter) is not read"),
+            }
+        }
     }
 
     // ---- the step ------------------------------------------------------------------------------
