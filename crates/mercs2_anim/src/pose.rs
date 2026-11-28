@@ -470,6 +470,49 @@ fn qs_set_mul_inverse_mul(p: &BonePose, m: &BonePose) -> BonePose {
     }
 }
 
+/// `0x440B50(parent, model)`: `parent⁻¹ * model` in scalar SSE `f32` (the read-back of `0x744560` turns each model
+/// record whose local record is stale back into local space with it). The same transform as `0x879E60`'s x87 inverse
+/// compose, with its own sums: the parent's inverse translation is `-(2 a)` with `a = (w² - ½) t + w (q·t) q +
+/// w (t × q)` (`q·t` summed z, y, x; fourth lane `w (q·t)`), the result's translation `2 b + that` with `b` the same
+/// rotation of `model.t` by `conj(q)`; rotation `0x423F80(conj(q), model.q)`; scale `model.s / parent.s` per lane
+/// (`1 / s` first), fourth lane `model.s.w * 0`.
+pub fn qs_set_mul_inverse_mul_sse(p: &BonePose, m: &BonePose) -> BonePose {
+    let [q0, q1, q2, w] = p.rotation;
+    let t = p.translation;
+    let k = w * w - 0.5;
+    let mut a = [t[0] * k, t[1] * k, t[2] * k, t[3] * k];
+    let d = (q2 * t[2] + q1 * t[1]) + q0 * t[0];
+    a[0] = q0 * d + a[0];
+    a[1] = q1 * d + a[1];
+    a[2] = q2 * d + a[2];
+    a[3] = w * d + a[3];
+    let c = [t[1] * q2 - t[2] * q1, q0 * t[2] - t[0] * q2, t[0] * q1 - q0 * t[1]];
+    a[0] = c[0] * w + a[0];
+    a[1] = c[1] * w + a[1];
+    a[2] = c[2] * w + a[2];
+    a[3] = w * 0.0 + a[3];
+    let n = [-0.0 - (a[0] * 2.0), -0.0 - (a[1] * 2.0), -0.0 - (a[2] * 2.0), -0.0 - (a[3] * 2.0)];
+    let inv_s = [1.0 / p.scale[0], 1.0 / p.scale[1], 1.0 / p.scale[2]];
+    let qc = [-0.0 - q0, -0.0 - q1, -0.0 - q2, w];
+    let v = m.translation;
+    let mut b = [v[0] * k, v[1] * k, v[2] * k, v[3] * k];
+    let d2 = (v[2] * qc[2] + v[1] * qc[1]) + v[0] * qc[0];
+    b[0] = qc[0] * d2 + b[0];
+    b[1] = qc[1] * d2 + b[1];
+    b[2] = qc[2] * d2 + b[2];
+    b[3] = w * d2 + b[3];
+    let e = [v[2] * qc[1] - v[1] * qc[2], v[0] * qc[2] - v[2] * qc[0], v[1] * qc[0] - v[0] * qc[1]];
+    b[0] = w * e[0] + b[0];
+    b[1] = w * e[1] + b[1];
+    b[2] = w * e[2] + b[2];
+    b[3] = w * 0.0 + b[3];
+    BonePose {
+        translation: [b[0] * 2.0 + n[0], b[1] * 2.0 + n[1], b[2] * 2.0 + n[2], b[3] * 2.0 + n[3]],
+        rotation: quat_set_mul(qc, m.rotation),
+        scale: [m.scale[0] * inv_s[0], m.scale[1] * inv_s[1], m.scale[2] * inv_s[2], m.scale[3] * 0.0],
+    }
+}
+
 /// `[0xB11B90]` / `[0xB11B88]` / `[0xB11B80]`: the doubles of the floats 0.99999, -0.99999 and -0.999.
 const SHORTEST_SAME: f64 = 0.999_989_986_419_677_7;
 const SHORTEST_OPPOSITE: f64 = -0.999_989_986_419_677_7;
