@@ -57,11 +57,18 @@ pub struct BloomState {
     pub target_luminance: f32,
     pub adaptive_luminance_percent: f32,
     pub adaptive_luminance_scale: f32,
+    /// `Graphics.Contrast.SetLimit` (`0x005B23B0`, stores to `0x017BAEC4`, next to the bloom words
+    /// `0x017BAEA8..0x017BAEC0`). Zero until set, like the exe's `.bss`.
+    pub contrast_limit: f32,
+    /// `Graphics.Contrast.SetMultiplier` (`0x005B2400`, stores to `0x017BAEC8`).
+    pub contrast_multiplier: f32,
 }
 
 impl Default for BloomState {
     fn default() -> Self {
         BloomState {
+            contrast_limit: 0.0,
+            contrast_multiplier: 0.0,
             blur_radius: 1.0,
             threshold: 1.0,
             multiplier: 1.0,
@@ -98,6 +105,17 @@ pub struct FadeState {
     pub camera_fade: [f32; 4],
 }
 
+/// The 1024-byte monochrome ramp (256 entries of 4 bytes) `Graphics.Monochrome.SetGradient` writes
+/// (`0x005B2450` through `FUN_004A4660` into `0x017BAAA8`, which `.bss` holds zero until written).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonochromeState(pub [u8; 1024]);
+
+impl Default for MonochromeState {
+    fn default() -> Self {
+        MonochromeState([0; 1024])
+    }
+}
+
 /// The aggregate render/post-FX parameter state the presentation namespaces drive.
 #[derive(Clone, Debug, Default)]
 pub struct RenderSettings {
@@ -105,6 +123,7 @@ pub struct RenderSettings {
     pub bloom: BloomState,
     pub graphics: GraphicsState,
     pub fade: FadeState,
+    pub monochrome: MonochromeState,
 }
 
 impl RenderSettings {
