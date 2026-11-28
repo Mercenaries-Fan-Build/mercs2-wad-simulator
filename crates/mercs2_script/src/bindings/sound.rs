@@ -17,7 +17,7 @@ use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::attribution::LuaFnExt;
 use super::{Installed, NsBuilder, Required};
-use crate::{Guid, SharedHost};
+use crate::{Guid, MusicStateArgs, SharedHost};
 
 /// The bank-operation callbacks the scripts registered: the last id minted, and each id's function
 /// and context.
@@ -204,17 +204,36 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("TransitionMusic", lua.create_function(move |_, state: String| Ok(h.borrow_mut().sound_transition_music(&state)))?)?;
     let h = host.clone();
-    b.real("AddMusicState", lua.create_function(move |_, name: String| { h.borrow_mut().sound_add_music_state(&name); Ok(()) })?)?;
+    // `Sound.AddMusicState(name, p1, p2, p3, p4, p5[, p6])` (`0x005E1FA0`): p1/p3/p4 read as floats
+    // (`0x0059F780`), p2/p5 as integers truncated toward zero (`0x0059F820`, `cvttss2si`; p5 keeps its
+    // low byte). A missing or non-numeric argument among the first five is an argument error
+    // (`0x005E209B`); a missing 7th is 0.0 (`0x005E20C1`).
+    b.real("AddMusicState", lua.create_function(move |_, (name, p1, p2, p3, p4, p5, p6): (String, f32, i32, f32, f32, i32, Option<f32>)| {
+        let args = MusicStateArgs { p1, p2, p3, p4, p5: p5 as u8, p6: p6.unwrap_or(0.0) };
+        h.borrow_mut().sound_add_music_state(&name, args).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
     let h = host.clone();
-    b.real("AddMusicTransition", lua.create_function(move |_, (from, to): (String, String)| { h.borrow_mut().sound_add_music_transition(&from, &to); Ok(()) })?)?;
+    // `Sound.AddMusicTransition(from, to, a, b, c)` (`0x005E2110`): a float, b and c integers.
+    b.real("AddMusicTransition", lua.create_function(move |_, (from, to, a, b, c): (String, String, f32, i32, i32)| {
+        h.borrow_mut().sound_add_music_transition(&from, &to, a, b, c).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
+    let h = host.clone();
+    // `Sound.AddFactionMusic(name)` (`0x005E1800`).
+    b.real("AddFactionMusic", lua.create_function(move |_, name: String| {
+        h.borrow_mut().sound_add_faction_music(&name).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
     let h = host.clone();
     b.real("SetDynamicMusic", lua.create_function(move |_, on: bool| { h.borrow_mut().sound_set_dynamic_music(on); Ok(()) })?)?;
     let h = host.clone();
     b.real("IsDynamicMusic", lua.create_function(move |_, ()| Ok(h.borrow().sound_is_dynamic_music()))?)?;
     let h = host.clone();
-    b.real("BindMusicCue", lua.create_function(move |_, (state, cue): (String, String)| { h.borrow_mut().sound_bind_music_cue(&state, &cue); Ok(()) })?)?;
+    // `Sound.BindMusicCue(cue, state)` (`0x005E14A0`): the cue first, then the state.
+    b.real("BindMusicCue", lua.create_function(move |_, (cue, state): (String, String)| {
+        h.borrow_mut().sound_bind_music_cue(&cue, &state).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
     let h = host.clone();
-    b.real("ClearMusicCues", lua.create_function(move |_, ()| { h.borrow_mut().sound_clear_music_cues(); Ok(()) })?)?;
+    // `Sound.ClearMusicCues(state)` (`0x005E1580`).
+    b.real("ClearMusicCues", lua.create_function(move |_, state: String| { h.borrow_mut().sound_clear_music_cues(&state); Ok(()) })?)?;
     let h = host.clone();
     b.real("LockActionLevelMusic", lua.create_function(move |_, lock: Option<bool>| { h.borrow_mut().sound_lock_action_level_music(lock.unwrap_or(true)); Ok(()) })?)?;
 
@@ -336,7 +355,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // the config the music FSM/DSP applies). EAX hardware reverb has no portable analog, but the preset
     // params are real state. ---
     for name in [
-        "SetTimerUpdateMusic", "AddFactionMusic", "SetFactionMusic",
+        "SetTimerUpdateMusic", "SetFactionMusic",
         "LockFactionMusic", "SetActionLevelsMusic", "SetHostilityDecayRateMusic", "SetSourceMusic",
         "SetSourceEnterMusic", "SetSourceExitMusic", "SetSourceMusicTransition",
         "ClearSourceMusicTransitions", "AddSourceMusicEntryState", "ClearSourceMusicEntryStates",
