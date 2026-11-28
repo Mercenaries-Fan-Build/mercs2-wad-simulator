@@ -104,7 +104,7 @@ section below), not a blind live capture.
 
 ## Lua surface
 
-- **Airstrike flight / delivery model** `[faithful-blocker: no]` — `Airstrike.Flyby` spawns the airplane
-  + ordnance instances and drops on the flight path; the full `RuntimeAirstrikeAirplane` (0xb0)
-  approach/turn/egress path (ecs-01) is a later refinement. `SpawnOrdnance`/`ConeSpawn` (the projectile
-  spawns) are faithful.
+- **Airstrike ordnance** — not ported. `Airstrike.SpawnOrdnance` (`0x005AC550`), `ConeSpawn`
+  (`0x005ACA50`), `Flyby` (`0x005AD650`) and `SpawnDirectedObject` (`0x005AD860`) have no body in this
+  crate; `mercs2_script`'s binding records the request only. The `RuntimeAirstrikeAirplane` (0xb0) flight
+  is not ported either.
