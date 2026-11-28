@@ -160,8 +160,10 @@ pub struct RuntimePhysicalLinks {
 }
 
 impl RuntimePhysicalLinks {
-    pub fn new() -> RuntimePhysicalLinks {
-        RuntimePhysicalLinks::default()
+    /// The empty relation, before its first grow (`+0x1C` = 0).
+    pub const fn new() -> RuntimePhysicalLinks {
+        const NO_INDEX: KeyIndex = KeyIndex { keys: Vec::new(), slots: Vec::new() };
+        RuntimePhysicalLinks { capacity: 0, owners: NO_INDEX, attached: NO_INDEX, sub_keys: Vec::new(), records: Vec::new() }
     }
 
     /// `+0x18`: the row count.
