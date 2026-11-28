@@ -416,6 +416,35 @@ impl BoneTable {
         Ok(BoneTable { hashes, values, missing })
     }
 
+    /// The value a missing hash takes in a skeleton's table: `+0x24` = `0xFFFFFFFF` in the mid-mission capture's civilian
+    /// skeleton `0x1EB535F8`.
+    pub const SKELETON_MISSING: u32 = 0xFFFF_FFFF;
+
+    /// A skeleton's table: each bone hash maps to its bone index, a missing hash to [`Self::SKELETON_MISSING`]. The
+    /// capture's civilian skeleton (60 bones in 128 slots) holds exactly that: every hash at the first free slot of its
+    /// probe from `hash % slots`, its value the bone's index. Its builder is behind a SecuROM thunk (`0x470BC0`), so the
+    /// slot count is the capture's ratio (the power of two at or above twice the bone count); the probe `FUN_008242B0`
+    /// answers the same for any slot count above the bone count. A hash twice in one skeleton, or a zero hash, is an
+    /// error: the probe could not tell them apart.
+    pub fn of_skeleton(hashes: &[u32]) -> Result<BoneTable, String> {
+        let slots = (2 * hashes.len()).next_power_of_two().max(1);
+        let mut keys = vec![0u32; slots];
+        let mut values = vec![0u32; slots];
+        for (bone, &h) in hashes.iter().enumerate() {
+            if h == 0 {
+                return Err(format!("skeleton bone {bone} has the hash 0, which the probe never finds"));
+            }
+            let start = h as usize % slots;
+            let slot = (0..slots).map(|i| (start + i) % slots).find(|&s| keys[s] == 0 || keys[s] == h).expect("more slots than bones");
+            if keys[slot] == h {
+                return Err(format!("skeleton bone {bone}: the hash 0x{h:08X} is also bone {}", values[slot]));
+            }
+            keys[slot] = h;
+            values[slot] = bone as u32;
+        }
+        BoneTable::new(keys, values, Self::SKELETON_MISSING)
+    }
+
     /// The value the node inits take for `hash` (`0x744475..0x744490`): the slot's value, or `+0x24` when the probe misses.
     pub fn lookup(&self, hash: u32) -> u32 {
         match mercs2_formats::shader_registry::pool_find(hash, &self.hashes) {
@@ -857,5 +886,52 @@ impl ClipEventQueue {
 impl Default for ClipEventQueue {
     fn default() -> Self {
         ClipEventQueue::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bone table of the civilian skeleton `0x1EB535F8` in `20261021_chris-jacobs-mid-mission.dmp` (shared by
+    /// `0x4004B451` and `0x4004B452`): the 128 hash slots at `+0x20` (`0x1E2B9E00`) and the 128 values at `+0x1C`
+    /// (`0x1E2D2800`).
+    const CAPTURE_HASHES: [u32; 128] = [
+        0xFA900D00, 0, 0, 0, 0x07628784, 0x1CE73684, 0xFAEFB386, 0x248E1087, 0x705C4508, 0x2164EF09, 0, 0, 0, 0x1226F58D, 0xF450ED0D, 0, 0, 0,
+        0x76853D12, 0xD34F7713, 0, 0, 0, 0, 0x02C94E18, 0x23F6F598, 0x67F90B9A, 0x3120671B, 0x24C5009C, 0x27ECDD1B, 0, 0, 0, 0, 0x901F6D22,
+        0xBEFC09A2, 0x5CCB4A24, 0xCA0061A5, 0x328C1F25, 0, 0xBA8CA3A8, 0x76CDB1A9, 0, 0, 0, 0xEB6F1B2D, 0, 0, 0, 0xE1BB4731, 0, 0, 0, 0x24928DB5,
+        0, 0, 0, 0, 0, 0xA6221FBB, 0, 0x163F93BD, 0x7F5D343E, 0x94E1E33E, 0x0CC71F3F, 0, 0xA76C9842, 0, 0xC2299AC4, 0x97234644, 0x5FB3BEC6,
+        0x8DEFBC44, 0, 0, 0xA3A5094A, 0, 0, 0x2CCBCECD, 0, 0xA6EFDD4F, 0x31DB4F50, 0xCBC1EB51, 0x94380B52, 0, 0, 0, 0, 0, 0x5CA49BD8, 0x20F635D9, 0,
+        0xC187105B, 0x0163705C, 0xB6E4575B, 0x54C6C05E, 0, 0, 0, 0, 0xB2C9CE63, 0x8C243564, 0x81B632E3, 0, 0, 0, 0xA6269CE9, 0, 0, 0, 0x4C7733ED, 0,
+        0x03719EEF, 0xB63A7F6F, 0, 0, 0xFA761573, 0, 0, 0, 0x49FB1AF7, 0, 0, 0, 0, 0, 0, 0x05EA68FE, 0x66A26CFF,
+    ];
+    const CAPTURE_VALUES: [u32; 128] = [
+        0x37, 0, 0, 0, 0x1D, 0x1E, 0x02, 0x36, 0x11, 0x1C, 0, 0, 0, 0x06, 0x2C, 0, 0, 0, 0x04, 0x2B, 0, 0, 0, 0, 0x25, 0x29, 0x22, 0x0A, 0x03, 0x31,
+        0, 0, 0, 0, 0x07, 0x14, 0x35, 0x21, 0x2A, 0, 0x27, 0x34, 0, 0, 0, 0x16, 0, 0, 0, 0x2D, 0, 0, 0, 0x38, 0, 0, 0, 0, 0, 0x18, 0, 0x39, 0x1B,
+        0x20, 0x24, 0, 0x05, 0, 0x08, 0x0B, 0x2E, 0x30, 0, 0, 0x12, 0, 0, 0x26, 0, 0x0F, 0x01, 0, 0x3A, 0, 0, 0, 0, 0, 0x0C, 0x28, 0, 0x10, 0x09,
+        0x1F, 0x33, 0, 0, 0, 0, 0x13, 0x19, 0x2F, 0, 0, 0, 0x1A, 0, 0, 0, 0x0E, 0, 0x15, 0x3B, 0, 0, 0x17, 0, 0, 0, 0x23, 0, 0, 0, 0, 0, 0, 0x32,
+        0x0D,
+    ];
+
+    /// The skeleton's bones in index order, rebuilt into a table, give the capture's 128 slots exactly, and the missing value.
+    #[test]
+    fn a_skeleton_table_equals_the_capture() {
+        let mut bones = vec![0u32; 60];
+        for (&h, &v) in CAPTURE_HASHES.iter().zip(&CAPTURE_VALUES) {
+            if h != 0 {
+                bones[v as usize] = h;
+            }
+        }
+        assert!(bones.iter().all(|&h| h != 0), "the capture's values are the bone indices 0..59");
+        let t = BoneTable::of_skeleton(&bones).unwrap();
+        assert_eq!(t.hashes, CAPTURE_HASHES.to_vec());
+        assert_eq!(t.values, CAPTURE_VALUES.to_vec());
+        assert_eq!(t.lookup(GlobalSrt::BONE_HASH), 0);
+        assert_eq!(t.lookup(0x1234_5678), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn a_skeleton_with_a_repeated_hash_is_refused() {
+        assert!(BoneTable::of_skeleton(&[5, 9, 5]).unwrap_err().contains("also bone 0"));
     }
 }
