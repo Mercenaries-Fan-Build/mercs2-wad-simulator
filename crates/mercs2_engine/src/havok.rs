@@ -1268,7 +1268,8 @@ impl HavokGame {
     ///   ([`HavokWorld::set_phantom_transform`]), whose pair changes reach the links.
     ///
     /// The link solve (`0x4FC470`, body `0x4FC47C`..`0x4FCC8F`) calls it for each link child whose
-    /// actor's physics is on ([`crate::locomotion::seated_humans_follow_rows`]).
+    /// actor's physics is on ([`crate::locomotion::seated_humans_follow_rows`]); the physics listener
+    /// `0x434EA0` for each SetTransform of the actor's key ([`crate::locomotion::humans_take_row_writes`]).
     pub fn transform_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, pos: [f32; 3], quat: [f32; 4]) {
         use mercs2_core::d3dx;
         let r = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(quat));
@@ -2314,6 +2315,59 @@ mod tests {
         seated_humans_follow_rows(&r.ecs, &guids, &mut r.game, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.world.phantom(q).motion.transform().map(f32::to_bits), before);
         assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), want);
+    }
+
+    /// The physics listener (`0x434EA0` → `0x434F80` → `0x430540` → `0x41DE30` → `0x8E7800`) on a
+    /// human on foot: a SetTransform of its key with the mid-mission seated hero's row (position words
+    /// `0x4512D6A7`, `0xC207B3F6`, `0x44BA9E42`, i16 quaternion (−458, −12884, 1312, 29258)) gives its
+    /// phantom that record's motion state but word 9, which the i16s read back give as `0xBBE03DFC`;
+    /// the writes are taken in order (the second, 0.005 m on, is within 0.01 of the first and moves
+    /// nothing; the third, 0.02 m on, moves it); the actor's own commit, a key without an entity and
+    /// an entity without an actor are not pushed; the drain empties the queue.
+    #[test]
+    fn a_humans_phantom_takes_every_set_transform_of_its_key() {
+        use crate::locomotion::{activate_human, humans_take_row_writes, Riding};
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let mut r = Rig::default();
+        let e = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        let p = r.ecs.get::<&HumanPhysicsActor>(e).expect("activated").phantom();
+        let pos = [0x4512_D6A7u32, 0xC207_B3F6, 0x44BA_9E42].map(f32::from_bits);
+        let i16s: [i16; 4] = [-458, -12884, 1312, 29258];
+        // A float quaternion each of whose components truncates to its i16.
+        let quat = i16s.map(|v| (f32::from(v) + 0.5 * f32::from(v.signum())) / 32000.0);
+        assert_eq!(mercs2_core::hibernation::scene_object_quat(quat), i16s);
+        let mut want: [u32; 16] = [
+            0x3F2C_2323, 0x3DB1_2813, 0x3F3C_2FE6, 0, 0xBD81_F29B, 0x3F7F_08CF, 0xBD72_7102, 0, 0xBF3C_C9BC, 0xBBE0_3E04, 0x3F2C_E4A0, 0, 0x4512_D6A7, 0xC207_B3F6,
+            0x44BA_9E42, 0x3F80_0000,
+        ];
+        want[9] = 0xBBE0_3DFC;
+        let mut guids = mercs2_core::GuidMap::new();
+        guids.bind(0x4000_5398, e);
+        guids.set_scene(0x4000_5398, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+        assert!(guids.set_transform(0x4000_5398, pos, quat));
+        assert!(guids.set_transform(0x4000_5398, [pos[0] + 0.005, pos[1], pos[2]], quat));
+        humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), want);
+        assert!(guids.take_transform_writes().is_empty(), "the drain takes every write");
+        assert!(guids.set_transform(0x4000_5398, [pos[0] + 0.02, pos[1], pos[2]], quat));
+        humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        assert_eq!(r.world.phantom(p).motion.translation, [pos[0] + 0.02, pos[1], pos[2], 1.0]);
+        // The actor's own commit is not heard.
+        assert!(guids.set_transform_skipping_physics(0x4000_5398, [0.0; 3], quat));
+        humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        assert_eq!(r.world.phantom(p).motion.translation, [pos[0] + 0.02, pos[1], pos[2], 1.0]);
+        // A key without an entity, and an entity without an actor, take nothing.
+        let other = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+        guids.bind(0x0000_0007, other);
+        for key in [0x0000_0007, 0x0000_0008] {
+            guids.set_scene(key, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            assert!(guids.set_transform(key, pos, quat));
+        }
+        let before = r.world.phantom(p).motion.transform().map(f32::to_bits);
+        humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        assert_eq!(r.world.phantom(p).motion.transform().map(f32::to_bits), before);
+        assert!(guids.take_transform_writes().is_empty());
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
