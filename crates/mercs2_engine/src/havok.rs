@@ -1627,21 +1627,55 @@ fn cell_box(world: &HavokWorld, e: usize) -> Aabb {
     world.narrowphase.body(e).shape.get_aabb(&motion_transform(world.motion(e)), 0.0)
 }
 
-/// One physics step of the frame, of the game's `dt`, on the water of `around`:
+/// `f32 [0xB929D8]`: a frame shorter than this takes no physics substep (`comiss` at `0x403701`).
+const SUBSTEP_MIN_FRAME: f32 = f32::from_bits(0x3A83_126F);
+/// `f32 [0xBEAA70]`: 59.99999, the substeps a second (`mulss` at `0x403766`).
+const SUBSTEPS_PER_SECOND: f32 = f32::from_bits(0x426F_FFFF);
+/// `f32 [0xD2D838]`: 0.99, added before the floor (`addss` at `0x40376E`). A `.data` word: 0.99 in the
+/// image and in all five captures.
+const SUBSTEP_ROUND: f32 = f32::from_bits(0x3F7D_70A4);
+/// `u8 [0xD02172]`: when 0 a frame is one substep (`0x403759`, `0x403885`). 1 in the image and in all
+/// five captures; its writer is not read.
+const SUBSTEP_COUNT_ENABLED: bool = true;
+/// The most substeps a frame takes (`0x403872`).
+const MAX_SUBSTEPS: i32 = 3;
+
+/// The physics substeps of a frame of `t` seconds (`FUN_004036F0`, `0x4036F0`–`0x4037B6`): none when
+/// `t` is under 0.001; else `floor(f32(f32(t · 59.99999) + 0.99))` (`FUN_00407840` → MSVCR80 `floor`
+/// `0xA73A62` on the `double`, then `0x9EE780` to an int), raised to 1 (`0x40378B`) and lowered to 3.
+/// So 60 fps is one substep, 30 fps two, 20 fps and slower three. Engine-wide: every Havok body,
+/// action and pre-step of the frame runs once per substep.
+pub fn substeps(t: f32) -> u32 {
+    // `jbe` takes the counting path for t ≥ 0.001 and for a NaN.
+    if t < SUBSTEP_MIN_FRAME {
+        return 0;
+    }
+    if !SUBSTEP_COUNT_ENABLED {
+        return 1;
+    }
+    let floored = f64::from(t * SUBSTEPS_PER_SECOND + SUBSTEP_ROUND).floor();
+    // The x86 float-to-int conversion: NaN and values outside i32 give 0x80000000.
+    let n = if floored.is_nan() || floored >= 2_147_483_648.0 || floored < -2_147_483_648.0 { i32::MIN } else { floored as i32 };
+    n.clamp(1, MAX_SUBSTEPS) as u32
+}
+
+/// The frame's physics, of the game's frame time `dt`, on the water of `around`:
 ///
 /// 1. the boats against the world ([`HavokGame::sync_boats`]);
 /// 2. the wake the boat's command handler asks for (`mercs2_vehicle::boat_wake_system`: the handler
 ///    runs in the game layer's pump, before this step);
 /// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
 /// 4. the add queue's flush (`0x403694`: the frame function flushes before its job loop);
-/// 5. each boat's pre-step (`FUN_00446BD0`) on `around`'s water and the ground query through the
-///    terrain cells of the world ([`HavokGame::ground`], `crate::riding::BoatAround`), and each boat
-///    action's "may sleep" answer taken for the links ([`Links`]);
-/// 6. the world's step with the links as its listeners; each action the world applies is a buoyancy
-///    action (`mercs2_physics::hkp::buoyancy`, on `around`'s two waterline queries; what it sends
-///    the game goes to its link's fraction and to [`HavokGame::buoyancy_events`]) or a boat's, and any
-///    other is an error;
-/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
+/// 5. [`substeps`]`(dt)` substeps of `dt / n` (`divss` at `0x4037B2`), each (`0x4037F1`–`0x40398F`):
+///    the walker `FUN_00416AD0` (from `FUN_00413F90`), which runs each action's slot 9 with the
+///    substep time and (substep index == 0) — each boat's pre-step (`FUN_00446BD0`) on `around`'s
+///    water and the ground query through the terrain cells of the world ([`HavokGame::ground`],
+///    `crate::riding::BoatAround`) — and each boat action's "may sleep" answer taken for the links
+///    ([`Links`]); then the world's step by the substep time with the links as its listeners; each
+///    action the world applies is a buoyancy action (`mercs2_physics::hkp::buoyancy`, on `around`'s
+///    two waterline queries; what it sends the game goes to its link's fraction and to
+///    [`HavokGame::buoyancy_events`]) or a boat's, and any other is an error;
+/// 6. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
@@ -1649,7 +1683,18 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     mercs2_vehicle::boat_wake_system(ecs, world);
     mercs2_vehicle::boat_place_system(ecs, world);
     game.flush(world);
-    mercs2_vehicle::boat_pre_step_system(ecs, &crate::riding::BoatAround { water: around, terrain: game, world }, world, dt)?;
+    let n = substeps(dt);
+    let sub = dt / n as f32;
+    for index in 0..n {
+        substep(world, game, ecs, around, sub, index == 0)?;
+    }
+    mercs2_vehicle::boat_transform_system(ecs, world);
+    Ok(())
+}
+
+/// One substep of [`step`]: the walker's pre-steps, then the world's step by `dt`.
+fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
+    mercs2_vehicle::boat_pre_step_system(ecs, &crate::riding::BoatAround { water: around, terrain: &*game, world }, world, dt, first)?;
     let HavokGame { links, buoyancy, gravity, buoyancy_events, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
@@ -1699,11 +1744,10 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
             }
         }
     });
-    if let Some(e) = failed {
-        return Err(e);
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
-    mercs2_vehicle::boat_transform_system(ecs, world);
-    Ok(())
 }
 
 /// One frame's water clock and physics step in the game's order. The master tick `FUN_004C9740(T)`
@@ -1905,6 +1949,36 @@ mod tests {
     }
 
     const ORIGIN: (Vec3, Quat) = (Vec3::ZERO, Quat::IDENTITY);
+
+    /// The substep counts `FUN_004036F0` gives a frame (`0x4036F0`–`0x4037B6`, the f32 arithmetic of its
+    /// `mulss` / `addss` with the image's 59.99999 and 0.99): none under 0.001 s, one at 60 fps, two at
+    /// 30, three at 20 and for any longer frame; 0.0168 s is past the second substep's threshold
+    /// (1.01 / 59.99999).
+    #[test]
+    fn a_frame_takes_the_exes_substep_count() {
+        for (t, n) in [(0.0, 0), (0.0009, 0), (0.001, 1), (1.0 / 60.0, 1), (0.0168, 1), (0.0169, 2), (1.0 / 30.0, 2), (0.05, 3), (0.1, 3), (2.0, 3)] {
+            assert_eq!(substeps(t), n, "T = {t}");
+        }
+        assert_eq!(substeps(f32::NAN), 1, "a NaN frame takes the counting path and is raised to 1");
+    }
+
+    /// A 30 fps frame is two substeps of 1/60: a falling cube ends exactly where two 60 fps frames put
+    /// it.
+    #[test]
+    fn a_30_fps_frame_is_two_60_fps_substeps() {
+        let falling = |frames: &[f32]| {
+            let mut r = Rig::default();
+            let e = r.unit(1, vec![cube(Vec3::new(0.0, 10.0, 0.0), Vec3::new(0.0, -1.0, 0.0))], ORIGIN)[0];
+            for &t in frames {
+                step(&mut r.world, &mut r.game, &mut r.ecs, &Dry, t).unwrap_or_else(|e| panic!("{e}"));
+            }
+            let (at, turn) = r.world.motion(e).transform();
+            (at.to_array().map(f32::to_bits), turn.to_array().map(f32::to_bits), r.world.world.current_psi_time.to_bits())
+        };
+        let one = falling(&[1.0 / 30.0]);
+        assert_eq!(one, falling(&[1.0 / 60.0, 1.0 / 60.0]));
+        assert_ne!(one.0, falling(&[1.0 / 60.0]).0, "the cube moves");
+    }
 
     /// The flush (`0x413E90`): six queued bodies are added one at a time, each asleep in an island of
     /// its own and with the next uid, in the queue's order; seven are added as one batch, asleep in
