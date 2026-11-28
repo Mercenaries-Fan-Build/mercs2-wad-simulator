@@ -33,6 +33,16 @@ pub struct SceneRow {
     pub state: u8,
 }
 
+/// One SetTransform (`0x6658B0`) of a live row, as the SceneObject container's set `0x63D9C0` hands
+/// it to the physics listener `0x434EA0`: the key and the row as stored, its quaternion as i16s
+/// ([`crate::hibernation::scene_object_quat`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransformWrite {
+    pub key: u32,
+    pub pos: [f32; 3],
+    pub quat: [i16; 4],
+}
+
 /// A layer record ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §1).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerRecord {
@@ -78,6 +88,8 @@ pub struct GuidMap {
     landing_zones: HashMap<u32, (u32, u32)>,
     /// Rows a SetTransform changed whose grid re-cell is pending.
     moved: Vec<u32>,
+    /// Every SetTransform the physics listener `0x434EA0` hears, in write order, until drained.
+    writes: Vec<TransformWrite>,
 }
 
 impl Default for GuidMap {
@@ -101,6 +113,7 @@ impl GuidMap {
             unloading_static_layers: false,
             landing_zones: HashMap::new(),
             moved: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
@@ -242,9 +255,21 @@ impl GuidMap {
     }
 
     /// SetTransform (`0x6658B0`) on a live row: write the transform and queue the grid re-cell its
-    /// change listener runs (`0x518140`), which the streaming executor performs at its next step.
-    /// False without a row.
+    /// change listener runs (`0x518140`), which the streaming executor performs at its next step,
+    /// and the physics listener's push (`0x434EA0`), which [`take_transform_writes`](Self::take_transform_writes)
+    /// drains. False without a row.
     pub fn set_transform(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        if !self.set_transform_skipping_physics(key, pos, quat) {
+            return false;
+        }
+        self.writes.push(TransformWrite { key, pos, quat: crate::hibernation::scene_object_quat(quat) });
+        true
+    }
+
+    /// SetTransform as a physics actor commits its own row: the physics listener skips the key the
+    /// actor is committing (`0x434EAF`, against `[0x19C6158]`, which the write-back sets around its
+    /// write, `0x432CD0`), so only the row and its grid re-cell change. False without a row.
+    pub fn set_transform_skipping_physics(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
         let Some(r) = self.scene.get_mut(&key) else { return false };
         r.pos = pos;
         r.quat = quat;
@@ -257,6 +282,12 @@ impl GuidMap {
     /// Drain the keys [`set_transform`](Self::set_transform) moved, in first-move order.
     pub fn take_moved(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.moved)
+    }
+
+    /// Drain the SetTransforms the physics listener hears, in write order. Every driver that ticks
+    /// the world drains them once a frame.
+    pub fn take_transform_writes(&mut self) -> Vec<TransformWrite> {
+        std::mem::take(&mut self.writes)
     }
 
     /// Set `key`'s activation state (it must have a row).
@@ -412,6 +443,32 @@ mod tests {
         gm.set_transform(0x4000_0002, [0.0; 3], q);
         gm.remove(0x4000_0002);
         assert!(gm.take_moved().is_empty());
+    }
+
+    /// The physics listener hears every SetTransform of a live row, in write order, with the
+    /// quaternion as the row stores it (each component × 32000 truncated, `0x665921..0x665990`); a
+    /// write without a row, and an actor's own commit, are not heard; the actor's commit still
+    /// re-cells.
+    #[test]
+    fn the_physics_listener_hears_every_set_transform() {
+        let mut gm = GuidMap::new();
+        gm.set_scene(7, row(0));
+        let q = [0.0, 0.707, 0.0, 0.707];
+        assert!(gm.set_transform(7, [1.0, 2.0, 3.0], q));
+        assert!(gm.set_transform(7, [4.0, 5.0, 6.0], [0.0, 0.0, 0.0, 1.0]));
+        assert!(!gm.set_transform(8, [0.0; 3], q), "no row");
+        assert!(gm.set_transform_skipping_physics(7, [9.0, 9.0, 9.0], q));
+        assert_eq!(gm.scene(7).unwrap().pos, [9.0, 9.0, 9.0]);
+        assert_eq!(
+            gm.take_transform_writes(),
+            vec![
+                TransformWrite { key: 7, pos: [1.0, 2.0, 3.0], quat: [0, 22624, 0, 22624] },
+                TransformWrite { key: 7, pos: [4.0, 5.0, 6.0], quat: [0, 0, 0, 32000] },
+            ]
+        );
+        assert!(gm.take_transform_writes().is_empty());
+        assert_eq!(gm.take_moved(), vec![7]);
+        assert!(!gm.set_transform_skipping_physics(8, [0.0; 3], q), "no row");
     }
 
     /// Runtime keys are in the 0x40000000 class and never repeat; an entity link is per key.
