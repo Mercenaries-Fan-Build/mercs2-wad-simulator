@@ -166,9 +166,9 @@ pub struct GameScriptHost {
     object_labels: HashMap<u64, std::collections::HashSet<String>>,
     /// The `ObjectFilter.*` handle registry (label boolean-expr + include/exclude sets).
     object_filters: mercs2_core::ObjectFilterRegistry,
-    /// The object attachment graph: child GUID → parent GUID (`Object.Attach`/`Detach`). `GetParent`/
-    /// `IsAttached`/`GetAttachedObjects` read it.
-    attachments: HashMap<u64, u64>,
+    /// The RuntimePhysicalLink relation `0x00DF9110`: `Object.Attach`/`Detach` write it, `IsAttached`/
+    /// `GetAttachedObjects` and the ray ignore-list expander read it.
+    links: Rc<RefCell<mercs2_core::RuntimePhysicalLinks>>,
     /// The retained-mode HUD widget tree the `_GuiInternal.*` Lua drives (`crate::widgets::WidgetTree`).
     hud: crate::widgets::WidgetTree,
     /// The option pages' record (`crate::options`), once the front end attaches it.
@@ -588,7 +588,7 @@ impl GameScriptHost {
             settings: SysSettings::default(),
             object_labels: HashMap::new(),
             object_filters: mercs2_core::ObjectFilterRegistry::new(),
-            attachments: HashMap::new(),
+            links: Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())),
             hud: crate::widgets::WidgetTree::new(),
             options: None,
             display_effects: Vec::new(),
@@ -678,6 +678,11 @@ impl GameScriptHost {
     /// The world's entity-key registry, for the streaming executor and the frame loop to share.
     pub fn guids(&self) -> Rc<RefCell<GuidMap>> {
         self.guids.clone()
+    }
+
+    /// The RuntimePhysicalLink relation `0x00DF9110`, for its other writers and the gameplay frame.
+    pub fn physical_links(&self) -> Rc<RefCell<mercs2_core::RuntimePhysicalLinks>> {
+        self.links.clone()
     }
 
     /// The atmosphere regions the scripts drive, for the frame loop to load, tick and draw. Empty
@@ -1952,21 +1957,62 @@ impl EngineHost for GameScriptHost {
         self.airstrikes.push((kind.to_string(), pos));
     }
 
-    // ===== Object attachment graph (Attach/Detach ↔ GetParent/IsAttached/GetAttachedObjects). =====
-    fn object_attach(&mut self, child: u64, parent: u64) {
-        self.attachments.insert(child, parent);
+    // ===== RuntimePhysicalLink 0x00DF9110 (Attach/Detach/IsAttached/GetAttachedObjects); GetParent. =====
+    fn object_attach(&mut self, parent: u64, hardpoint: u32, child: u64) -> Result<Option<u64>, String> {
+        let (Ok(owner), Ok(mut attached)) = (u32::try_from(parent), u32::try_from(child)) else {
+            return Err(format!("Object.Attach: guid 0x{parent:X} / 0x{child:X} is not a u32 key"));
+        };
+        // `0x005D1176`-`0x005D11A9`: a parent that is not positive, a 0 child, or a hardpoint `0x006886A0`
+        // does not find push nil (`0x004B2A50`). STAND-IN: the port has no per-hardpoint rig, so every
+        // hardpoint is taken as found.
+        if (owner as i32) <= 0 || attached == 0 {
+            return Ok(None);
+        }
+        if (attached as i32) < 0 {
+            // `0x005D11AF`: a template child is instanced by `0x006746D0` at the hardpoint's world transform
+            // (`0x008244D0`); below 1 → nil. STAND-IN: the hardpoint transform is the parent's position and
+            // yaw (as `Object.GetHardpointPosition`'s). The instancer's two trailing 0 arguments are taken as
+            // no replication request (INFERRED).
+            let pos = self.position_of(parent).ok_or_else(|| format!("Object.Attach: parent 0x{owner:08X} has no position"))?;
+            let yaw = self.object_get_yaw(parent);
+            let stream = self.stream.clone().ok_or("Object.Attach: a template child needs the streaming world")?;
+            let key = stream
+                .try_borrow_mut()
+                .map_err(|_| "Object.Attach while the streaming world is borrowed".to_string())?
+                .spawn(attached, pos, yaw, false, self.net.enabled)?;
+            match key {
+                Some(k) if (k as i32) >= 1 => attached = k,
+                _ => return Ok(None),
+            }
+        }
+        // `0x005D121A`: FUN_00649180(&0xDF9110, parent, child, sub-key = child, {hardpoint, child, identity}).
+        self.links.borrow_mut().insert(owner, attached, attached, mercs2_core::LinkRecord::attached_at(hardpoint, attached));
+        Ok(Some(u64::from(attached)))
     }
-    fn object_detach(&mut self, child: u64) {
-        self.attachments.remove(&child);
+    fn object_detach(&mut self, parent: u64, child: u64) -> Result<Option<bool>, String> {
+        let (Ok(owner), Ok(attached)) = (u32::try_from(parent), u32::try_from(child)) else {
+            return Err(format!("Object.Detach: guid 0x{parent:X} / 0x{child:X} is not a u32 key"));
+        };
+        let mut links = self.links.borrow_mut();
+        // `0x005D1310`: the child's owner (0 for none) against the parent; a mismatch pushes nil (`0x004B2A50`).
+        if links.owner_of(attached).unwrap_or(0) != owner {
+            return Ok(None);
+        }
+        links.remove(owner, attached)?;
+        Ok(Some(true))
     }
     fn object_parent(&self, guid: u64) -> u64 {
-        self.attachments.get(&guid).copied().unwrap_or(0)
+        // `0x006654B6`-`0x00665589`: the SceneObject row's `+0x14`, written by the instancer `0x00673070`.
+        u32::try_from(guid).ok().and_then(|k| self.guids.borrow().scene(k).map(|r| u64::from(r.template))).unwrap_or(0)
     }
-    fn object_is_attached(&self, guid: u64) -> bool {
-        self.attachments.contains_key(&guid)
+    fn object_is_attached(&self, a: u64, b: u64) -> bool {
+        let (Ok(a), Ok(b)) = (u32::try_from(a), u32::try_from(b)) else { return false };
+        let links = self.links.borrow();
+        links.owner_of(b) == Some(a) || links.owner_of(a) == Some(b)
     }
     fn object_attached_objects(&self, guid: u64) -> Vec<u64> {
-        self.attachments.iter().filter(|(_, &p)| p == guid).map(|(&c, _)| c).collect()
+        let Ok(owner) = u32::try_from(guid) else { return Vec::new() };
+        self.links.borrow().attached_under(owner).into_iter().map(u64::from).collect()
     }
 
     // ===== VO / dialogue → the real `crate::audio::VoManager` (via the shared AudioEngine). =====
@@ -3330,26 +3376,52 @@ mod tests {
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
 
-        // Retail argument order: (parent, hardpoint, child) — as shipped `mrxactionhijack.lua:414` calls it.
-        sh.exec(r#"Object.Attach(__guid(10), "hp_gun", __guid(500)); Object.Attach(__guid(10), "hp_gun", __guid(501))"#, "@a").unwrap();
-        // Handles cross the boundary as lightuserdata now (see `mercs2_script::guid`), so read them
-        // as `Guid` rather than `i64` — and assert the Lua-visible type, since that is what the
-        // shipped `type(u) == "userdata"` gates test.
-        let parent: mercs2_script::Guid = sh.eval("return Object.GetParent(__guid(500))").unwrap();
-        assert_eq!(parent.raw(), 10, "GetParent reads the attachment graph");
-        let kind: String = sh.eval("return type(Object.GetParent(__guid(500)))").unwrap();
-        assert_eq!(kind, "userdata");
+        // Retail argument order (0x5D1060): (parent, hardpoint, child) — as shipped `mrxactionhijack.lua:414`
+        // calls it — and the 2-argument form without a hardpoint. It answers true and the attached guid.
+        let (ok, g): (bool, mercs2_script::Guid) = sh.eval(r#"return Object.Attach(__guid(10), "hp_gun", __guid(500))"#).unwrap();
+        assert!(ok);
+        assert_eq!(g.raw(), 500);
+        sh.exec("Object.Attach(__guid(10), __guid(501))", "@a").unwrap();
+        let hp = host.borrow().physical_links().borrow().record(10, 500).unwrap().hardpoint;
+        assert_eq!(hp, pandemic_hash_m2("hp_gun"), "the hardpoint is the hash of its name (0x59FB00 → 0x824270)");
+        assert_eq!(host.borrow().physical_links().borrow().record(10, 501).unwrap().hardpoint, 0);
 
-        let attached: bool = sh.eval("return Object.IsAttached(__guid(500))").unwrap();
-        assert!(attached);
+        // IsAttached (0x5D13C0) takes the pair, either way round.
+        assert!(sh.eval::<bool>("return Object.IsAttached(__guid(10), __guid(500))").unwrap());
+        assert!(sh.eval::<bool>("return Object.IsAttached(__guid(500), __guid(10))").unwrap());
+        assert!(!sh.eval::<bool>("return Object.IsAttached(__guid(500), __guid(501))").unwrap());
+        assert!(!sh.eval::<bool>("return Object.IsAttached(__guid(500))").unwrap());
         let mut kids: Vec<mercs2_script::Guid> =
             sh.eval("return Object.GetAttachedObjects(__guid(10))").unwrap();
         kids.sort();
         assert_eq!(kids.iter().map(|g| g.raw()).collect::<Vec<_>>(), vec![500, 501], "both children");
 
-        sh.exec("Object.Detach(__guid(500))", "@a").unwrap();
-        assert_eq!(host.borrow().object_parent(500), 0, "Detach clears the parent");
-        assert!(!host.borrow().object_is_attached(500));
+        // Detach (0x5D1280) is (parent, child), as shipped `barbell.lua:2` and the hijack scripts call it:
+        // a parent that is not the owner answers nil and leaves the row; no child answers false.
+        assert!(sh.eval::<Option<bool>>("return Object.Detach(__guid(11), __guid(500))").unwrap().is_none());
+        assert_eq!(sh.eval::<Option<bool>>("return Object.Detach(__guid(10))").unwrap(), Some(false));
+        assert!(host.borrow().object_is_attached(10, 500));
+        assert_eq!(sh.eval::<Option<bool>>("return Object.Detach(__guid(10), __guid(500))").unwrap(), Some(true));
+        assert!(!host.borrow().object_is_attached(10, 500));
+        assert_eq!(host.borrow().object_attached_objects(10), vec![501]);
+    }
+
+    /// `Object.GetParent` (0x5CBC50 → 0x6654B0) reads the SceneObject row's `+0x14`: the template the
+    /// object was placed or spawned from (shipped `mrxplayer.lua:639` names it `uCharacterTemplate`), not an
+    /// attachment parent.
+    #[test]
+    fn game_lua_object_get_parent_is_the_template() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        host.borrow().guids().borrow_mut().set_scene(500, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_4385, state: 2 });
+        sh.exec(r#"Object.Attach(__guid(10), "hp_gun", __guid(500))"#, "@a").unwrap();
+        let parent: mercs2_script::Guid = sh.eval("return Object.GetParent(__guid(500))").unwrap();
+        assert_eq!(parent.raw(), 0x8000_4385);
+        let kind: String = sh.eval("return type(Object.GetParent(__guid(500)))").unwrap();
+        assert_eq!(kind, "userdata");
+        assert!(sh.eval::<Option<mercs2_script::Guid>>("return Object.GetParent(__guid(10))").unwrap().is_none(), "no row → nil");
     }
 
     /// `VO.*` drives the real `crate::audio::VoManager`: a cue plays a line (active), Cancel stops it,
