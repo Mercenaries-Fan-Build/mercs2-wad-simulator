@@ -259,6 +259,39 @@ fn the_capture_cameras_cast_what_the_executable_casts() {
     }
 }
 
+/// G5: the water timers `FUN_00714B80` (its water query injected) and the record blend of `FUN_007140B0`
+/// (`0x714105`–`0x7141C7`) executed from the exe's bytes (`gate_water.py`): the port asks for the water at
+/// the same point and leaves the same timers and params, bit for bit (any NaN for a NaN).
+#[test]
+fn the_water_timers_and_the_blend_equal_the_executables_on_every_row() {
+    use mercs2_engine::camera::CameraCollision;
+    let table = rows("water_table.tsv");
+    assert_eq!(table.len(), 1200);
+    let mut kinds = [0usize; 3];
+    for r in &table {
+        let eye = v(r, "ex", "ey", "ez");
+        let mut s = CameraCollision { under_water: r.f("under"), above_water: r.f("above"), ..CameraCollision::default() };
+        let asked = std::cell::Cell::new(None);
+        let found = r.i("found") == 1;
+        let h = r.f("h");
+        s.time_water(eye, &|p| {
+            asked.set(Some(p));
+            (found, found.then_some(h))
+        }, r.f("dt"))
+        .unwrap_or_else(|e| panic!("line {}: {e}", r.line));
+        let p = asked.get().expect("the water was asked for");
+        assert_eq!(p.map(f32::to_bits), [eye.x.to_bits(), (eye.y - 100.0).to_bits(), eye.z.to_bits()], "line {}: the water query's point", r.line);
+        assert!(same(s.under_water, r.bits("under_out")) && same(s.above_water, r.bits("above_out")), "line {}: timers {:08X} {:08X}", r.line, s.under_water.to_bits(), s.above_water.to_bits());
+        let params = [r.f("p0"), r.f("p1"), r.f("p2"), r.f("p3"), r.f("p4")];
+        let got = mercs2_engine::projection::water_blend(params, s.under_water, s.above_water);
+        for (k, g) in got.iter().enumerate() {
+            assert!(same(*g, r.bits(&format!("r{k}"))), "line {}: param {k} {:08X} / {:08X}", r.line, g.to_bits(), r.bits(&format!("r{k}")));
+        }
+        kinds[if !found { 0 } else if s.under_water > 0.0 { 1 } else { 2 }] += 1;
+    }
+    assert!(kinds.iter().all(|&k| k > 0), "a branch is missing: {kinds:?}");
+}
+
 #[test]
 fn the_pull_and_the_near_equal_the_executables_on_every_row() {
     let table = rows("tail_table.tsv");
