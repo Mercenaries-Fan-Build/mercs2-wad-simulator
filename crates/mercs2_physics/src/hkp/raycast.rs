@@ -1261,10 +1261,10 @@ pub struct GameRay<'a> {
 
 /// The game's ray result record (`0x2C` bytes, `0x414530`) as far as it is the cast's: the hit normal
 /// (`+0x00`), point (`+0x0C`), the fraction along the caller's own segment (`+0x1C`), the root collidable
-/// (whose owner is `+0x20` and whose `0x2001` link is `+0x18`), and the surface (`+0x24`: two u16). The
-/// record's `+0x28` u16 is the surface's byte 4 (`0x536C05`: 0) and an unwritten byte of `0x414530`'s
-/// stack; it is not kept. Also the hit's raw shape keys and its fraction on the clipped segment, which
-/// the game collector holds (`+0x30`, `+0x20`).
+/// (whose owner is `+0x20` and whose `0x2001` link is `+0x18`), the surface (`+0x24`: two u16) and the
+/// surface's byte 4 (`+0x28`). The record's `+0x29` is the surface's byte 5, which neither `0x536BE0` nor
+/// `0x414530` writes (a byte of `0x414530`'s stack); it is not kept. Also the hit's raw shape keys and its
+/// fraction on the clipped segment, which the game collector holds (`+0x30`, `+0x20`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GameRayHit<H> {
     pub normal: [f32; 3],
@@ -1272,9 +1272,16 @@ pub struct GameRayHit<H> {
     pub fraction: f32,
     pub root: H,
     pub surface: [u16; 2],
+    /// `+0x28`: the surface's byte 4, the DL argument of `0x40E240` (`0x536C05` on a keyed hit,
+    /// `0x536CDA` writes 0 on a hit without keys); `0x414530` passes 0 (`0x4145DD`).
+    pub surface_flag: u8,
     pub shape_keys: [u32; KEY_SLOTS],
     pub hit_fraction: f32,
 }
+
+/// The DL argument `0x414530` gives the surface `0x40E240` (`xor dl, dl` at `0x4145DD`): the record's
+/// byte `+0x28` on a keyed hit.
+const RECORD_SURFACE_FLAG: u8 = 0;
 
 /// The game's ray collector (vtable `0xBA8B34`) as `0x4157C0`'s callers build it, `addRayHit`
 /// `0x412D70`: Havok's closest hit ([`ClosestRayHit`], `0x8BF450`) behind the game's tests.
@@ -1470,6 +1477,7 @@ pub fn game_ray_with<'s, H: Copy + Eq + Hash + Ord + Debug>(
         fraction,
         root,
         surface: ray_surface(shape, &hit.shape_keys)?,
+        surface_flag: RECORD_SURFACE_FLAG,
         shape_keys: hit.shape_keys,
         hit_fraction: hit.hit_fraction,
     }))
