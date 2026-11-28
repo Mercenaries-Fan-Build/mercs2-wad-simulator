@@ -7,6 +7,8 @@
 //!   `0x457800` reads by guid (`0x457C8F`).
 //! - `PhysicsPropertyGravityScaler` (container `0x17BC0E8`): the one float the common owner setup
 //!   `0x431760` reads by guid (`0x4318C4`).
+//! - [`BuildingPhysics`] (`_BuildingPhysics`, container `0x17BC408`): the row the static owner's build
+//!   slot `0x435E30` reads by guid (`0x435ECA`).
 //! - [`OWNER_COMPONENTS`]: the component classes whose presence gives an entity its owner class.
 //!
 //! Each of these lookups is `FUN_005857E0`, which falls back to the entity's template
@@ -30,6 +32,8 @@ pub const GRAVITY_SCALER: &str = "PhysicsPropertyGravityScaler";
 /// setup `0x431760` reads it by guid (`0x43184E`) and, on a byte other than 0, sets `+0x5A` on every
 /// link of the owner.
 pub const DEFAULT_ACTIVATOR: &str = "PhysicsDefaultActivator";
+/// The `_BuildingPhysics` component class.
+pub const BUILDING_PHYSICS: &str = "_BuildingPhysics";
 
 /// The data classes of the physics components whose Activate builds an owner (the component method
 /// vtables from `0xBCC79C`, spec §3.8; each owner constructor reads the row of the class named with a
@@ -58,6 +62,16 @@ pub struct PropPhysics {
     pub has_real_physics: u32,
     pub fake_to_human_mass_ratio: f32,
     pub fake_to_real_mass_ratio: f32,
+}
+
+/// One `_BuildingPhysics` row (8 bytes, in stream order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildingPhysics {
+    /// `DisableCollisionAtFallingSpeed` (`+0x00`).
+    pub disable_collision_at_falling_speed: f32,
+    /// `UseTerrainLayer` (`+0x04`, an enum word): the static owner's build slot `0x435E30` sets the
+    /// layer record's slots `+0x08`..`+0x14` to 1 when it is 1 (`0x435ED3`–`0x435EE4`).
+    pub use_terrain_layer: u32,
 }
 
 /// One `Buoyancy` row: five floats in stream order.
@@ -111,6 +125,10 @@ fn prop_physics(f: &Named) -> Result<PropPhysics, String> {
 
 fn buoyancy(f: &Named) -> Result<Buoyancy, String> {
     Ok(Buoyancy { buoyancy: f.num("Buoyancy")?, drag: f.num("Drag")?, leak_begin_time: f.num("LeakBeginTime")?, leak_rate: f.num("LeakRate")?, titanic_effect: f.num("TitanicEffect")? })
+}
+
+fn building_physics(f: &Named) -> Result<BuildingPhysics, String> {
+    Ok(BuildingPhysics { disable_collision_at_falling_speed: f.num("DisableCollisionAtFallingSpeed")?, use_terrain_layer: f.word("UseTerrainLayer")? })
 }
 
 fn gravity_scale(f: &Named) -> Result<f32, String> {
@@ -192,6 +210,16 @@ pub fn placed_buoyancy(block: &[u8]) -> Result<HashMap<u32, Buoyancy>, String> {
 /// Every template's `Buoyancy` row.
 pub fn template_buoyancy(we: &WorldEntity) -> Result<BTreeMap<u32, Buoyancy>, String> {
     templates(we, BUOYANCY, buoyancy)
+}
+
+/// Every placed entity's own `_BuildingPhysics` row of a block.
+pub fn placed_building_physics(block: &[u8]) -> Result<HashMap<u32, BuildingPhysics>, String> {
+    placed(block, BUILDING_PHYSICS, building_physics)
+}
+
+/// Every template's `_BuildingPhysics` row.
+pub fn template_building_physics(we: &WorldEntity) -> Result<BTreeMap<u32, BuildingPhysics>, String> {
+    templates(we, BUILDING_PHYSICS, building_physics)
 }
 
 /// Every placed entity's own `PhysicsDefaultActivator` byte of a block.
