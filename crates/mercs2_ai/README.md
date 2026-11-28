@@ -86,6 +86,7 @@ assert_eq!(world.get::<&PerceptionRecord>(victim).unwrap().hostile_aware, 1);
 | `relation` | `RelationMatrix` / `RELATION_MIN` / `RELATION_MAX` — the directed `[-100,100]` attitude matrix. |
 | `perception` | `update_perception` — recomputes every `PerceptionRecord` from observers + relations. |
 | `components` | The `Ai*` / `Perception` / `Stimulus` / `Target` / `Squad` / `PerceptionRecord` structs, their class hashes and recovered defaults, plus `AiFaction` and `dist_sq`. |
+| `avoidance` | `AvoidBlock` / `AvoidAgent` / `AvoidanceWorld` / `AgentAvoidance` — the agent's `+0x918` block and the stage `FUN_0055D860` the steer runs its move through (PC bytes, gated bit-exact by `tests/avoid_capture.rs`); the ledge test, the probe and the box silhouette (SecuROM VM bodies on PC) come through `AvoidanceWorld`. |
 
 Crate root re-exports all of the above and adds `AiWorld` (bus + relations + `tick`).
 
