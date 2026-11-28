@@ -362,8 +362,9 @@ pub struct TemplateRecords {
     pub boats: std::collections::BTreeMap<u32, mercs2_formats::boat_physics::BoatPhysics>,
     /// The physics components a template carries ([`EntityPhysics`]), for the templates with any.
     pub physics: std::collections::BTreeMap<u32, EntityPhysics>,
-    /// `CameraCarPresetLink`: a vehicle template's car-camera preset per seat name, in record order.
-    pub camera_presets: std::collections::BTreeMap<u32, Vec<(u32, mercs2_formats::camera_car_preset::CameraCarPreset)>>,
+    /// `CameraCarPresetLink`: a vehicle template's car-camera preset per seat name, in record order
+    /// (`None` for a link whose `PresetTemplate` gives no record).
+    pub camera_presets: std::collections::BTreeMap<u32, Vec<(u32, Option<mercs2_formats::camera_car_preset::CameraCarPreset>)>>,
     /// `_HumanPhysics`: a character template's locomotion and capsule record.
     pub humans: std::collections::BTreeMap<u32, mercs2_formats::human_physics::HumanPhysics>,
     /// `ControllerPlayer`: a hero template's player-controller record.
