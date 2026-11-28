@@ -25,13 +25,15 @@
 //! | [`relation`] | [`RelationMatrix`] — the *directed* attitude matrix, clamped [`RELATION_MIN`]`..=`[`RELATION_MAX`] (`-100..=100`); unset pairs read `0`. |
 //! | [`perception`] | [`update_perception`] — recomputes every [`PerceptionRecord`] from observer positions, sight range and the relation matrix. Records are derived and reset each pass. |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
-//! | [`state_record`] | the manager's per-GUID state records and the request for the full agent (`0x58F090`). |
+//! | [`state_record`] | the manager's per-GUID state records, the request for the full agent (`0x58F090`) and the sweep that rebuilds the agent list. |
+//! | [`agent`] | [`Agent`], the full agent the state-1 transition builds (x360 `FUN_822D8580`), with its anchor block. |
 //! | [`components`] | [`AiBehavior`] / [`AiSkill`] / [`Perception`] / [`Stimulus`] / [`Target`] / [`Squad`] / [`PerceptionRecord`] with their m2 class hashes and recovered defaults, plus the [`AiFaction`] key the perception pass needs. |
 //!
 //! [`AiWorld`] bundles the two world-global pieces (bus + relations). `mercs2_engine` re-exports this
 //! crate as `mercs2_engine::ai`, holds an `AiWorld` on its runtime, ticks it each fixed step, and
 //! forwards the `Ai.*` bindings into it from the script host.
 
+pub mod agent;
 pub mod avoidance;
 pub mod bus;
 pub mod components;
@@ -40,7 +42,8 @@ pub mod perception;
 pub mod relation;
 pub mod state_record;
 
-pub use state_record::{AgentHandle, AgentReadiness, StateRecord};
+pub use agent::{Agent, AgentInputs, AnchorRecord, RiderSeat, SeatController};
+pub use state_record::{AgentBuild, AgentHandle, AgentReadiness, StateRecord};
 pub use bus::{goal_action_hash, AiAction, AiActionBus, RING_CAP};
 pub use components::{
     AiBehavior, AiFaction, AiSkill, Perception, PerceptionRecord, Squad, Stimulus, Target,
@@ -75,6 +78,10 @@ pub struct AiWorld {
     pub physics_group: u16,
     /// The manager's per-GUID state records (`+0x24C8`, [`state_record`]).
     pub records: Vec<StateRecord>,
+    /// The full agents the state-1 transitions built ([`agent`]), indexed by [`AgentHandle`].
+    pub agents: Vec<Agent>,
+    /// The manager's agent list (`+0x10`, PC `0x014A6A20`), as the last sweep rebuilt it.
+    pub agent_list: Vec<AgentHandle>,
     /// x360 `DAT_82DE698F`: the AI-state requests do nothing when it is set (`FUN_822F8998`). INFERRED to be
     /// `[0xDFBD77]` on PC, which reads 0 in all five captures. The port is the host, so it stays false.
     pub networked_client: bool,
