@@ -1080,7 +1080,8 @@ pub trait EngineHost {
     }
 
     // ===== Object: the depth surface (identity / transform / physics / hibernation state). =====
-    /// `Object.GetParent(guid)` (0 = no parent → nil).
+    /// `Object.GetParent(guid)` (`0x005CBC50` → `0x006654B0`): the template the object was placed or
+    /// spawned from, its SceneObject `0x017C02D8` row's `+0x14` (0 → nil).
     fn object_parent(&self, guid: u64) -> u64 {
         let _ = guid;
         0
@@ -1166,9 +1167,9 @@ pub trait EngineHost {
         let d = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     }
-    /// `Object.IsAttached(guid)`.
-    fn object_is_attached(&self, guid: u64) -> bool {
-        let _ = guid;
+    /// `Object.IsAttached(a, b)` (`0x005D13C0`): one of the two is the RuntimePhysicalLink owner of the other.
+    fn object_is_attached(&self, a: u64, b: u64) -> bool {
+        let _ = (a, b);
         false
     }
     /// `Object.GetAttachedObjects(guid)`.
@@ -1176,13 +1177,18 @@ pub trait EngineHost {
         let _ = guid;
         Vec::new()
     }
-    /// `Object.Attach(parent, hardpoint, child)` — parent `child` under `parent` in the attachment graph.
-    fn object_attach(&mut self, child: u64, parent: u64) {
-        let _ = (child, parent);
+    /// `Object.Attach(parent, [hardpoint], child)` (`0x005D1060`): `child` under `parent` at the hardpoint
+    /// `pandemic_hash_m2(name)` (0 for none). A template child is instanced first. The attached guid, or
+    /// `None` where the binding pushes nil.
+    fn object_attach(&mut self, parent: u64, hardpoint: u32, child: u64) -> Result<Option<u64>, String> {
+        let _ = (parent, hardpoint, child);
+        Err("Object.Attach: this host holds no RuntimePhysicalLink relation".to_string())
     }
-    /// `Object.Detach(child)` — remove `child` from its parent.
-    fn object_detach(&mut self, child: u64) {
-        let _ = child;
+    /// `Object.Detach(parent, child)` (`0x005D1280`): `Some(true)` when the row came off, `Some(false)` for a
+    /// missing or 0 child, `None` (nil) when `parent` is not the child's owner.
+    fn object_detach(&mut self, parent: u64, child: u64) -> Result<Option<bool>, String> {
+        let _ = (parent, child);
+        Err("Object.Detach: this host holds no RuntimePhysicalLink relation".to_string())
     }
     /// `Object.IsTemplate(guid)`.
     fn object_is_template(&self, guid: u64) -> bool {
