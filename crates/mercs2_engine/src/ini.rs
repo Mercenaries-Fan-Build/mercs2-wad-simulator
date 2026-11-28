@@ -12,6 +12,17 @@ pub fn path(vz_wad: &str) -> Result<PathBuf, String> {
     Ok(install.join("Mercs2.ini"))
 }
 
+/// A `[Render]` detail level as `FUN_00753280` keeps it (`WaterDetail`, `SkyDetail`,
+/// `ModelDetailLevel`, `ParticleDetailLevel`): the dword's low byte when below 3, else 2.
+pub fn detail_level(value: i64) -> u8 {
+    let byte = value as u8;
+    if byte < 3 {
+        byte
+    } else {
+        2
+    }
+}
+
 /// An integer key, or `None` when the file or the key is not there (where `GetPrivateProfileIntA`
 /// hands back its caller's default).
 pub fn int(vz_wad: &str, section: &str, key: &str) -> Result<Option<i64>, String> {
@@ -21,9 +32,24 @@ pub fn int(vz_wad: &str, section: &str, key: &str) -> Result<Option<i64>, String
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", ini.display())),
     };
-    Ok(find(&String::from_utf8_lossy(&text), section, key)
-        .map(|value| value.parse::<i64>().map_err(|e| format!("{} [{section}] {key} {value:?}: {e}", ini.display())))
-        .transpose()?)
+    Ok(find(&String::from_utf8_lossy(&text), section, key).map(profile_int))
+}
+
+/// What `GetPrivateProfileIntA` returns for a key that is there: an optional `-`, then the decimal
+/// digit prefix of the value, as the dword retail's readers receive (a negative wraps), here read
+/// back as the signed value the readers' `jge`/`jle` compares see. A value with no digits is 0, not
+/// the default. The digit-prefix rule is the OS's (INFERRED); every reader's own processing of the
+/// dword is the exe's (`docs/reverse_engineer/options_config/README.md` §4).
+pub fn profile_int(value: &str) -> i64 {
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let mut n: u32 = 0;
+    for c in digits.chars().take_while(char::is_ascii_digit) {
+        n = n.wrapping_mul(10).wrapping_add(c as u32 - '0' as u32);
+    }
+    (if negative { n.wrapping_neg() } else { n }) as i32 as i64
 }
 
 /// A string key, or `None` when the file or the key is not there (`GetPrivateProfileStringA`'s
@@ -37,7 +63,9 @@ pub fn string(vz_wad: &str, section: &str, key: &str) -> Result<Option<String>, 
     }
 }
 
-fn find<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+/// The value of `[section] key` in `text` (names matched ignoring case), the one parser every reader of
+/// `Mercs2.ini` goes through.
+pub fn find<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
     let mut current = "";
     for line in text.lines() {
         let line = line.trim();
@@ -118,6 +146,22 @@ pub fn back_buffer(vz_wad: &str) -> Result<[u32; 2], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_present_value_is_its_digit_prefix_as_a_dword() {
+        assert_eq!(profile_int("19"), 19);
+        assert_eq!(profile_int("19abc"), 19);
+        assert_eq!(profile_int("abc"), 0);
+        assert_eq!(profile_int(""), 0);
+        assert_eq!(profile_int("-1"), -1);
+        assert_eq!(profile_int("4294967295"), -1);
+    }
+
+    #[test]
+    fn a_detail_level_keeps_the_low_byte_below_three_else_two() {
+        // `0x753617`: `cmp bl,2; mov eax,2; ja; movzx eax,bl`.
+        assert_eq!([0, 1, 2, 3, 255, 256, 257, -1].map(detail_level), [0, 1, 2, 2, 2, 0, 1, 2]);
+    }
 
     #[test]
     fn keys_are_found_by_section_ignoring_case() {
