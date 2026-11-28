@@ -65,6 +65,72 @@ pub fn activate_human(
     ecs.insert_one(entity, actor).map_err(|e| format!("human 0x{guid:08X}: {e}"))
 }
 
+/// The Ai listener's complete `FUN_0066B710` (listener idx21, vtable `0xBCCBC8`, minted at `0x66FBE6`
+/// from `m2("Ai")`) for the entity `entity` of GUID `guid`. In the exe's listener order it runs after
+/// the `_HumanPhysics` complete (idx16, [`activate_human`]). The caller passes two things:
+///
+/// - `ai_record`: the entity's Ai record word 0, read own-else-template (container `0x17BD1C8`,
+///   `FUN_005857E0`), or `None` when there is no record.
+/// - `dead`: the SceneObject record's (`0x17C02D8`) byte `+0x1A` bit 0, the dead latch; `false` when
+///   there is no record.
+///
+/// In the exe's order (raw listing `0x66B710`–`0x66B84A`):
+///
+/// 1. No record, or word 0 ≤ 0, does nothing (`0x66B727`–`0x66B730`). A dead latch does nothing
+///    either (`0x66B746`).
+/// 2. `0x58F090(guid)` (`0x66B758`). It is VM; the x360 twin `FUN_822F8998` sets the AI manager's
+///    per-GUID state record to mode 1. The port has no home for it: a hard error.
+/// 3. The CheatInfiniteAmmo add `0x649180(0xDF9B10, guid, 0, 0, &1)` (`0x66B771`). The port has no
+///    home for that component: a hard error.
+/// 4. The group `u16 [[0x1175E54] + 0x11408]` (`0x66B776`–`0x66B77C`), the AI manager's
+///    [`AiWorld::physics_group`](crate::ai::AiWorld::physics_group). For an entity with a
+///    PhysicsActor of kind 1 (a [`HumanPhysicsActor`](mercs2_physics::hkp::character::HumanPhysicsActor)),
+///    the walk of its one link's keys calls setLayerAndGroup with layer −1 and that group
+///    ([`crate::havok::HavokGame::set_human_layer_and_group`], `0x66B80C`–`0x66B81F`). An entity with
+///    no actor stops here (`0x66B791`).
+pub fn ai_listener_complete(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    ai: &crate::ai::AiWorld,
+    entity: mercs2_core::Entity,
+    guid: u32,
+    ai_record: Option<i32>,
+    dead: bool,
+) -> Result<(), String> {
+    if !ai_record.is_some_and(|w| w > 0) || dead {
+        return Ok(());
+    }
+    ai_manager_state(guid)?;
+    cheat_infinite_ammo_add(guid)?;
+    ai_listener_physics_groups(ecs, game, world, ai, entity)
+}
+
+/// Step 2 of [`ai_listener_complete`]: `0x58F090(guid)` at `0x66B758`, unported.
+fn ai_manager_state(guid: u32) -> Result<(), String> {
+    Err(format!("0x66B758: the Ai listener's call 0x58F090 (x360 FUN_822F8998, the AI manager's per-GUID state record) for 0x{guid:08X} has no port home"))
+}
+
+/// Step 3 of [`ai_listener_complete`]: the CheatInfiniteAmmo add at `0x66B771`, unported.
+fn cheat_infinite_ammo_add(guid: u32) -> Result<(), String> {
+    Err(format!("0x66B771: the Ai listener's CheatInfiniteAmmo add (container 0xDF9B10) for 0x{guid:08X} has no port home"))
+}
+
+/// Step 4 of [`ai_listener_complete`]: the group, then setLayerAndGroup(−1, group) on the one link
+/// of the entity's human actor, if it has one.
+pub(crate) fn ai_listener_physics_groups(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    ai: &crate::ai::AiWorld,
+    entity: mercs2_core::Entity,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    let group = ai.physics_group;
+    let Ok(actor) = ecs.get::<&HumanPhysicsActor>(entity) else { return Ok(()) };
+    game.set_human_layer_and_group(world, &actor, None, Some(group))
+}
+
 /// A human's seat changes from `from` to `to` (each [`Riding`]): the seat entry `FUN_0053A478`, the
 /// seat exit `FUN_00534BE0` and the seat-to-seat move `FUN_00540B28` as they treat the rider's
 /// physics actor, for an entity that has one (each first finds the rider's PhysicsActor of kind 1 and
