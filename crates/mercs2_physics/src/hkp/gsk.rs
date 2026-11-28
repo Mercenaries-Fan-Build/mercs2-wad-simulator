@@ -142,8 +142,9 @@ struct Gsk {
     max_a: i32,
     /// `+0x00C` maxB.
     max_b: i32,
-    /// `+0x010` selects the clamp exit `0x9138DC` instead of the penetration fallback; `0x913970`
-    /// writes 0 (`0x9139B8`) and nothing in the core writes it.
+    /// `+0x010` selects the clamp exit `0x9138DC` instead of the penetration fallback (read only at
+    /// `0x913795`); `0x913970` writes 0 (`0x9139B8`), the convex agent's getPenetrations `0x8CE990`
+    /// writes 1 (`0x8CEA3F`), and nothing in the core writes it.
     clamp: i32,
     /// `+0x014` "simplex changed".
     chg: i32,
@@ -176,9 +177,10 @@ fn sqrt(x: f32) -> f64 {
 }
 
 impl Gsk {
-    /// `0x91398B`..`0x9139ED`: dims and max dims from the cache, `+0x10` = `+0x14` = 0, then A's ids
-    /// through shapeA's vtable `+0x34` into A and B's (the ids after A's) through shapeB's into Braw.
-    fn load(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, cache: &GskCache) -> Gsk {
+    /// `0x91398B`..`0x9139ED`: dims and max dims from the cache, `+0x10` = `clamp` (0 there), `+0x14` =
+    /// 0, then A's ids through shapeA's vtable `+0x34` into A and B's (the ids after A's) through shapeB's
+    /// into Braw; `0x8CEA13`..`0x8CEA87` the same with `+0x10` = 1.
+    fn load(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, cache: &GskCache, clamp: i32) -> Gsk {
         let (dim_a, dim_b) = (usize::from(cache.dim_a), usize::from(cache.dim_b));
         if dim_a == 0 || dim_b == 0 || dim_a + dim_b > 4 {
             panic!("0x913970: cache dims ({dim_a}, {dim_b}) are not a simplex of the cache's four ids");
@@ -188,7 +190,7 @@ impl Gsk {
             dim_b: dim_b as i32,
             max_a: i32::from(cache.max_dims & 0xF),
             max_b: i32::from(cache.max_dims >> 4),
-            clamp: 0,
+            clamp,
             chg: 0,
             v: Verts { v: [[0.0; 4]; 16], init: [false; 16] },
             n: None,
@@ -224,8 +226,9 @@ impl Gsk {
     }
 
     /// `FUN_00912130` (thiscall, `ret 0x10`): the closest points of the simplex in `self` (A in A
-    /// space, B raw in B space), with `t` = aTb. Answers `out` = (n.xyz unit, A space; d = n·(A0 − B0)).
-    fn run(&mut self, shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, t: &Transform) -> Vec4 {
+    /// space, B raw in B space), with `t` = aTb. Answers `out` = (n.xyz unit, A space; d = n·(A0 − B0))
+    /// with EAX 0, or `None` for the clamp exit's EAX 4, which leaves `out` unwritten ([`Self::terminate`]).
+    fn run(&mut self, shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, t: &Transform) -> Option<Vec4> {
         // 0x912141..0x912269: B into A space, i = dimB − 1 down to 0.
         for i in (0..self.dim_b as usize).rev() {
             let r = self.v.get(BRAW + i);
@@ -279,7 +282,7 @@ impl Gsk {
             if !odd && self.dim_a != self.max_a && self.blk != 8 && self.try_a(shape_a, el) {
                 continue;
             }
-            return self.finish();
+            return Some(self.finish());
         }
     }
 
@@ -622,14 +625,21 @@ impl Gsk {
         true
     }
 
-    /// TERMINATE `0x913795`: the penetration fallback, then FINISH. The clamp exit `0x9138DC` (taken
-    /// when `+0x10` ≠ 0) is not reachable from `0x913970`, which writes `+0x10` = 0.
-    fn terminate(&mut self, shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, t: &Transform) -> Vec4 {
+    /// TERMINATE `0x913795`, reached from the three exits of the outer loop (`0x9129CC`, `0x9129F7`,
+    /// `0x912A06`): with `+0x10` = 0 the penetration fallback, then FINISH (EAX 0). With `+0x10` ≠ 0 the
+    /// clamp exit `0x9138DC` instead: when dimA + dimB is above 4 (signed, `jle` at `0x9138E6`), dimA
+    /// above dimB (signed) gives (dimA, dimB) = (3, 1), else (1, 3); then EAX 4, with neither the fallback
+    /// nor FINISH, so `out` and n are not written (`None`). ECX there is &dimB from `lea ecx, [esi + 4]`
+    /// at `0x912959`, which every path to the three exits passes and none rewrites.
+    fn terminate(&mut self, shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, t: &Transform) -> Option<Vec4> {
         if self.clamp != 0 {
-            panic!("0x913795: GSK +0x10 = {} selects the clamp exit 0x9138DC, which 0x913970 never takes", self.clamp);
+            if self.dim_a.wrapping_add(self.dim_b) > 4 {
+                (self.dim_a, self.dim_b) = if self.dim_a > self.dim_b { (3, 1) } else { (1, 3) };
+            }
+            return None;
         }
         self.penetration(shape_a, shape_b, t);
-        self.finish()
+        Some(self.finish())
     }
 
     /// FINISH `0x9137BC`: n normalised (s = 0 when |n|² is ordered-equal to 0), out = (n.xyz,
@@ -1220,8 +1230,8 @@ fn segment_segment(p0: &Vec4, d1: &Vec4, q0: &Vec4, d2: &Vec4) -> (i32, [f32; 9]
 /// on A's segment + f32(rB − d)·n, taken to world by `world_from_a`, w = +0 (the `fldz` of
 /// `0x913A8B`, stored by `0x913BE0` on every path).
 pub fn get_closest_point(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a_t_b: &Transform, world_from_a: &Transform, tolerance: f32, cache: &mut GskCache, sep: &mut Vec4, point: &mut Vec4) -> i32 {
-    let mut g = Gsk::load(shape_a, shape_b, cache);
-    let out = g.run(shape_a, shape_b, a_t_b);
+    let mut g = Gsk::load(shape_a, shape_b, cache, 0);
+    let out = g.run(shape_a, shape_b, a_t_b).unwrap_or_else(|| panic!("0x913970 writes GSK +0x10 = 0 (0x9139B8), yet the core took the clamp exit 0x9138DC"));
     if g.chg != 0 {
         g.write_back(cache);
     }
@@ -1253,6 +1263,14 @@ pub fn get_closest_point(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a
     let p = [st(nx * s + ld(base[0])), st(ny * s + ld(base[1])), st(s * nz + ld(base[2])), 0.0];
     *point = transform_position(world_from_a, &p);
     0
+}
+
+/// The core `FUN_00912130` as the convex agent's getPenetrations `0x8CE990` runs it: its own GSK object
+/// loaded from `cache` with `+0x10` = 1 (`0x8CEA13`..`0x8CEA87`), run with `a_t_b` (`0x8CEA9C`). `None`
+/// is the clamp exit's EAX 4 ([`Gsk::terminate`]); otherwise EAX 0 and the core's `out` (n.xyz, d). The
+/// cache is not written back (`0x8CE990` calls no `0x90FE80`).
+pub fn clamped_core(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a_t_b: &Transform, cache: &GskCache) -> Option<Vec4> {
+    Gsk::load(shape_a, shape_b, cache, 1).run(shape_a, shape_b, a_t_b)
 }
 
 #[cfg(test)]
@@ -1413,8 +1431,8 @@ mod tests {
         let entry_cache = cache_of(winch::CACHE_BYTES);
         assert_eq!(entry_cache, GskCache { vertex_ids: [0x56, 2, 0, 1], dim_a: 1, dim_b: 3, max_dims: 0xFF, flags: 0 });
 
-        let mut g = Gsk::load(&hull, &tri, &entry_cache);
-        let out = g.run(&hull, &tri, &atb);
+        let mut g = Gsk::load(&hull, &tri, &entry_cache, 0);
+        let out = g.run(&hull, &tri, &atb).expect("+0x10 = 0: no clamp exit");
         assert_eq!(words(&out), vec![0xbdef8b79, 0x3f6d46a8, 0x3eb6a453, 0x3d75e7c8], "core n(A) and d");
         assert_eq!((g.dim_a, g.dim_b, g.chg), (1, 3, 0));
 
@@ -1436,7 +1454,7 @@ mod tests {
         let (hull, tri) = (winch_hull(), winch_triangle());
         let check = |ids: [u16; 4], dims: (u8, u8), want: [u16; 4]| {
             let mut cache = GskCache { vertex_ids: ids, dim_a: dims.0, dim_b: dims.1, max_dims: 0xFF, flags: 0 };
-            Gsk::load(&hull, &tri, &cache).write_back(&mut cache);
+            Gsk::load(&hull, &tri, &cache, 0).write_back(&mut cache);
             assert_eq!((cache.vertex_ids, cache.dim_a, cache.dim_b), (want, dims.0, dims.1), "{ids:?} {dims:?}");
         };
         check([0x56, 0, 1, 2], (1, 3), [0x56, 2, 0, 1]);
@@ -1551,8 +1569,8 @@ mod tests {
         let t0 = bits16(winch::T0);
         for (i, c) in LISTING_CASES.iter().enumerate() {
             let atb = bits16(c.atb);
-            let mut g = Gsk::load(&hull, &tri, &cache_of(c.cache));
-            assert_eq!(words(&g.run(&hull, &tri, &atb)), c.out.to_vec(), "case {i}: core out");
+            let mut g = Gsk::load(&hull, &tri, &cache_of(c.cache), 0);
+            assert_eq!(g.run(&hull, &tri, &atb).map(|o| words(&o)), Some(c.out.to_vec()), "case {i}: core out");
             let mut cache = cache_of(c.cache);
             let untouched = f32::from_bits(0xAAAA_AAAA);
             let (mut sep, mut point) = ([untouched; 4], [untouched; 4]);
@@ -1624,8 +1642,8 @@ mod tests {
                 continue;
             };
             let atb = bits16(g.atb);
-            let mut gsk = Gsk::load(&hull, &tri, &cache_of(g.cache));
-            assert_eq!(words(&gsk.run(&hull, &tri, &atb)), g.out.to_vec(), "case {i}: core out");
+            let mut gsk = Gsk::load(&hull, &tri, &cache_of(g.cache), 0);
+            assert_eq!(gsk.run(&hull, &tri, &atb).map(|o| words(&o)), Some(g.out.to_vec()), "case {i}: core out");
             let mut cache = cache_of(g.cache);
             let untouched = f32::from_bits(0xAAAA_AAAA);
             let (mut sep, mut point) = ([untouched; 4], [untouched; 4]);
@@ -1634,6 +1652,42 @@ mod tests {
             assert_eq!(words(&sep), g.sep.to_vec(), "case {i}: sep");
             assert_eq!(words(&point), g.point.to_vec(), "case {i}: point");
             assert_eq!(cache_bytes(&cache), g.cache_out.to_vec(), "case {i}: cache");
+        }
+    }
+
+    /// `+0x10` = 1 (`0x8CE990`'s object, [`clamped_core`]) changes only TERMINATE: every
+    /// [`LISTING_CASES`] run that leaves through FINISH answers the same out with EAX 0, and every
+    /// [`DEEP_CASES`] wrapper run, whose core went through TERMINATE into the penetration fallback, takes
+    /// the clamp exit instead (EAX 4, no out). The clamp exit's dims: a (1, 3) or (3, 1) simplex stays,
+    /// and the (2, 2) one does too (dimA + dimB = 4 is not above 4).
+    #[test]
+    fn the_clamp_exit_replaces_terminate_and_only_terminate() {
+        let (hull, tri) = (winch_hull(), winch_triangle());
+        for (i, c) in LISTING_CASES.iter().enumerate() {
+            assert_eq!(clamped_core(&hull, &tri, &bits16(c.atb), &cache_of(c.cache)).map(|o| words(&o)), Some(c.out.to_vec()), "listing case {i}");
+        }
+        let mut reached = 0;
+        for (i, c) in DEEP_CASES.iter().enumerate() {
+            let Some(g) = &c.gsk else { continue };
+            let mut gsk = Gsk::load(&hull, &tri, &cache_of(g.cache), 1);
+            assert_eq!(gsk.run(&hull, &tri, &bits16(g.atb)), None, "deep case {i}: the clamp exit");
+            assert!(gsk.dim_a + gsk.dim_b <= 4, "deep case {i}: dims ({}, {})", gsk.dim_a, gsk.dim_b);
+            reached += 1;
+        }
+        assert_eq!(reached, 3);
+    }
+
+    /// The clamp exit's rewrite of a simplex over four vertices (`0x9138E3`..`0x91390C`): dimA above dimB
+    /// gives (3, 1), else (1, 3); at four or fewer the dims stay.
+    #[test]
+    fn the_clamp_exit_cuts_a_five_vertex_simplex() {
+        let (hull, tri) = (winch_hull(), winch_triangle());
+        let atb = bits16(winch::ATB);
+        for ((a, b), want) in [((3, 2), (3, 1)), ((2, 3), (1, 3)), ((4, 1), (3, 1)), ((1, 4), (1, 3)), ((2, 2), (2, 2)), ((1, 3), (1, 3))] {
+            let mut g = Gsk::load(&hull, &tri, &cache_of(winch::CACHE_BYTES), 1);
+            (g.dim_a, g.dim_b) = (a, b);
+            assert_eq!(g.terminate(&hull, &tri, &atb), None);
+            assert_eq!((g.dim_a, g.dim_b), want, "({a}, {b})");
         }
     }
 }
