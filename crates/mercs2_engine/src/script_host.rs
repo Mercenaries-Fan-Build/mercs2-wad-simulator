@@ -1690,15 +1690,16 @@ impl EngineHost for GameScriptHost {
     fn camera_fov(&self) -> f32 { self.camera_fx.fov }
     fn camera_set_position(&mut self, pos: [f32; 3]) { self.camera_fx.position = pos; }
     fn camera_set_lookat(&mut self, target: [f32; 3]) { self.camera_fx.lookat = target; }
-    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) {
+    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) -> bool {
         use crate::camera_shake::id;
         let hash = pandemic_hash_m2(shake);
         // `0x5AF2D0`: the key is the target for the three Constantly ids; the position is the target's.
         let key = if matches!(hash, id::CONSTANT | id::CONSTANT_RANDOM | id::STOP) { u32::try_from(self.resolve_guid(target)).expect("a guid's key is 32 bits") } else { 0 };
-        // `0x665AF0`: the target's transform record (guid map lookup). Whether `0x5AF2D0` checks its result is not
-        // read, so a target without one is an error.
-        let pos = self.position_of(target).unwrap_or_else(|| panic!("Camera.Shake: target 0x{target:X} has no transform record (0x665AF0)"));
+        // `0x665AF0` looks the target's transform record up; `0x5AF2D0` tests its result (`0x5AF3E5`) and, with none,
+        // posts nothing and returns false to Lua (`0x4B86E0`).
+        let Some(pos) = self.position_of(target) else { return false };
         self.post_camera(crate::camera_shake::CameraPost { record: crate::vehicle::controls::CameraRecord { h0: 0, h1: 0, id: hash, value: amplitude }, f2: time, pos, key });
+        true
     }
     fn camera_set_blending(&mut self, on: bool) { self.camera_fx.blending = on; }
     fn camera_follow(&mut self, guid: u64) { self.camera_fx.follow_guid = guid; }
@@ -3483,6 +3484,12 @@ mod tests {
         assert_eq!(posts.len(), 1);
         assert_eq!((posts[0].record.id, posts[0].record.value, posts[0].f2, posts[0].key), (crate::camera_shake::id::MEDIUM, 0.5, 0.0, 0));
         assert_eq!(posts[0].pos, [4.0, 5.0, 6.0]);
+        // A target without a transform record posts nothing and the command returns false (`0x5AF3E5`).
+        let posted: bool = sh.eval("return Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0x78), 0.5, 0)").unwrap();
+        assert!(!posted);
+        assert!(host.borrow_mut().take_camera_posts().is_empty());
+        let posted: bool = sh.eval("return Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0x77), 0.5, 0)").unwrap();
+        assert!(posted);
     }
 
     /// `Human.Inventory.*` drives a REAL per-character weapon loadout: set/get/equip/drop round-trips through
