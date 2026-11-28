@@ -254,6 +254,56 @@ fn embedded_end(file: &WavebankFile) -> usize {
     })
 }
 
+/// `FindCue` (`FUN_00835a70`) over every sounddb of `vz.wad` and `English.wad`: each table, alone and
+/// as part of the catalog, finds every one of its guids and no id is a table index. The size of each
+/// table decides binary search or hash index (`0x00835AE3`); the census of both is printed.
+#[test]
+fn every_retail_cue_is_found_by_its_guid() {
+    let mut tables: Vec<&Table> = of_type(retail_tables(), TYPE_HASH_SOUNDDB).collect();
+    let english = english_tables();
+    tables.extend(of_type(&english, TYPE_HASH_SOUNDDB));
+    let mut catalog = SoundDb::default();
+    let (mut searched, mut indexed, mut cues) = (0, 0, 0);
+    for t in &tables {
+        let db = SoundDb::parse(&t.body).expect("sounddb");
+        if db.cues.len() > mercs2_audio::sounddb::FINDCUE_BINARY_MAX {
+            indexed += 1;
+            println!("hash-indexed table 0x{:08X}: {} cues", t.name_hash, db.cues.len());
+        } else {
+            searched += 1;
+        }
+        for c in &db.cues {
+            assert_eq!(db.find_cue(c.guid), Some(c), "table 0x{:08X}: guid 0x{:08X}", t.name_hash, c.guid);
+        }
+        cues += db.cues.len();
+        catalog.merge(&db);
+    }
+    println!("{searched} binary-searched tables, {indexed} hash-indexed, {cues} cues");
+    assert_eq!((searched, indexed, cues), (144, 1, 14_834));
+    // The one hash-indexed table is the one the capture's live index was read from
+    // (`tests/data/findcue_hash_index_bb5309d2.tsv`, gated in `sounddb.rs`): its guids are the rows' keys.
+    let big = tables.iter().find(|t| t.name_hash == 0xBB53_09D2).expect("sounddb 0xBB5309D2");
+    let big = SoundDb::parse(&big.body).expect("sounddb");
+    let mut rows: Vec<(usize, u32)> = include_str!("data/findcue_hash_index_bb5309d2.tsv")
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f[2].parse().unwrap(), u32::from_str_radix(f[1].trim_start_matches("0x"), 16).unwrap())
+        })
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), big.cues.iter().map(|c| c.guid).collect::<Vec<_>>());
+    assert_eq!(catalog.cues.len(), cues, "every table is linked whole");
+    for c in &catalog.cues {
+        let found = catalog.find_cue(c.guid).expect("the catalog routes every table's guid");
+        assert_eq!(found.guid, c.guid);
+    }
+    for id in [0u32, 1, 0x400, 0x401] {
+        assert!(catalog.find_cue(id).is_none(), "id {id} is not a guid in any table");
+    }
+}
+
 #[test]
 fn ui_pda_open_group_and_cue_values_match_the_presets() {
     let tables = retail_tables();
