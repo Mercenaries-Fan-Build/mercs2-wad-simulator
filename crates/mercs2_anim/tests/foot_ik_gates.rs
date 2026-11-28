@@ -1,6 +1,7 @@
 //! Gate A3: `mercs2_anim::ik` (the foot IK solver `0x9EFD00`, its ground probe `0x9EF870`, the two-joint solver `0x886240`,
-//! the constructor `0x9EF650`, the input record `0x9EF840`) and `mercs2_anim::pose`'s `hkaPose` (`0x8783B0`, `0x879E60`) and
-//! quaternion routines (`0x87C1C0`, `0x886040`, `0x88D960`) against the exe's bytes run in the notes emulator
+//! the constructor `0x9EF650`, the input record `0x9EF840`) and `mercs2_anim::pose`'s `hkaPose` (`0x8783B0`, `0x879E60`),
+//! quaternion routines (`0x87C1C0`, `0x886040`, `0x88D960`) and SSE inverse compose (`0x440B50`) against the exe's bytes run in
+//! the notes emulator
 //! ([`a3_foot_ik_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/a3_foot_ik_emu.py))
 //! on the live Foot Placement solvers of the mid-mission capture.
 //!
@@ -15,7 +16,9 @@
 
 use mercs2_anim::graph::BonePose;
 use mercs2_anim::ik::{FootIkInput, FootIkSetup, FootPlacementIkSolver, FootRayCast};
-use mercs2_anim::pose::{quat_perpendicular, quat_shortest_rotation, quat_shortest_rotation_damped, HkaPose};
+use mercs2_anim::pose::{
+    qs_set_mul_inverse_mul_sse, quat_perpendicular, quat_shortest_rotation, quat_shortest_rotation_damped, HkaPose,
+};
 use std::collections::{HashMap, VecDeque};
 
 fn hex(s: &str) -> u32 {
@@ -305,6 +308,19 @@ fn hka_pose_access_matches_the_exe() {
     }
     assert_eq!(cases, skels.len() * 3, "access cases");
     assert_eq!(skels.len(), 4, "skeletons in the table");
+}
+
+#[test]
+fn sse_inverse_compose_matches_the_exe() {
+    let all = rows();
+    let mut n = 0;
+    for r in all.iter().filter(|r| r[0] == "inv") {
+        let io = words(&r[3]);
+        let got = qs_set_mul_inverse_mul_sse(&record(&io[0..12]), &record(&io[12..24]));
+        assert_eq!(record_words(&got), words(&r[4]), "0x440B50 seq {} frame,bone {}", r[1], r[2]);
+        n += 1;
+    }
+    assert_eq!(n, 110 * 3, "0x440B50 cases");
 }
 
 #[test]
