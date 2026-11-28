@@ -155,6 +155,11 @@ impl GameRuntime {
         crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }
     }
 
+    /// The game's box query over [`Self::havok`] ([`crate::havok::WorldBoxes`], `0x404630`).
+    pub fn world_boxes(&mut self) -> crate::havok::WorldBoxes<'_> {
+        crate::havok::WorldBoxes { world: &mut self.havok, game: &self.havok_game }
+    }
+
     /// Apply one drain of the streamer's Havok deltas, in order, to the Havok world
     /// ([`crate::havok::HavokGame`]): an insert's bodies queued for the add queue's flush (the next
     /// step's, or the enqueue's own when the queue is full), a removal's bodies taken off the queue
