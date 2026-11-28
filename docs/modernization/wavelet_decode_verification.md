@@ -27,43 +27,48 @@ Break-pointed and dumped a matched `(raw clip bytes → coefficients → pose)` 
 
 Capture is the 2.5673-second clip. Fixtures live at
 [`tools/wad_simulator/crates/mercs2_formats/tests/fixtures/wavelet_capture_2p567s/`](../../crates/mercs2_formats/tests/fixtures/wavelet_capture_2p567s/)
-(`meta.json` + `clip_data` / `coeffs_in` / `pose_out` / `header` / `mask` `.hex`).
-`meta.json` records the runtime state (numPoses=78, DOFcount=246, blockSize=8, …).
+(`meta.json` + `pose_out.hex`). `meta.json` records the runtime state (numPoses=78,
+DOFcount=246, blockSize=8, …) and the `vz.wad` clip it is (0x16ADA7C0, found by its data
+buffer's CRC-32).
 
-## Validation results (real numbers)
+## Validation
 
-| Stage | Gate | Result |
-|-------|------|--------|
-| Stage 2 — `StRecomposeW` | `tests/wavelet_recompose.rs` | **660/660** pose floats ≤ 1e-4 |
-| Stage 1 — decompress + dequant + wavelet + interp | `tests/wavelet_decompress.rs` | **246/246** coeffs ≤ 1e-3 |
-| 64-track oracle clip | rotations | **64/64** |
-| Whole crate | `cargo test -p mercs2_formats` | 168/168 |
+| Gate | Oracle | Result |
+|------|--------|--------|
+| `tests/anim_sample_retail.rs` `live_capture_pose_matches_bit_for_bit` | the live capture's pose | 600/600 words equal |
+| `tests/anim_sample_retail.rs` (wavelet, interleaved, delta) | the exe's `sampleTracks` run in the notes emulator on the mid-mission capture's animations ([`wavelet_sample_gate.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/prop_behaviours/gates/wavelet_sample_gate.py)) | 199,440/199,440 words equal |
 
 ## The four decode bugs (all fixed in `mercs2_formats/src/anim.rs`)
 
 1. **frame/frac split treated `framepos` as frame units — it is TIME in seconds.**
-   `g = (numPoses-1) · time / duration; frame = ROUND(g)`. (Ghidra mistyped the duration
+   `g = f32((time / duration) · (numPoses-1))`, frame = `g` truncated toward zero, clamped
+   (unsigned) to `numPoses-2` with frac 1 (`FUN_009f0ee0`). (Ghidra mistyped the duration
    f32 as an int.)
 2. **`wv_entropy_advance` used `bw·n`, not `bw·present`.** `present` = count of
    stream-read / non-fill codes only; using the full `n` drifts the per-DOF quant pointer.
    The re-port makes `wv_entropy_unpack` return `(codes, fill_bitmap)` so advance counts
    only present codes.
-3. **`wv_dequant` had a spurious `+0.5` rounding bias and a `dc_mode` sign-flip hack.**
-   Live `_DAT_00bea940 = 0.0`. Correct: `code·(2^(-bw)·mult) + off`, no hack.
+3. **`wv_dequant` had a `dc_mode` sign-flip hack.** The `+0.5` is real: `0xBEA940` is the
+   double 0.5 (`fld qword` at `0x9FDF14`, `0x9FDF97`, `0x9FE0C7`), so a code dequantises as
+   `(code + 0.5)·(2^(-bw)·mult) + off` (`FUN_009fdd50`, gated bit for bit).
 4. **`mult` / `addend` arrays were swapped.** On-disk `scale_idx` (QFMT+12) = the
    multiplier (runtime obj+0x38); `offset_idx` (QFMT+8) = the additive offset (obj+0x34).
    The swap took the oracle clip from 19/64 → 64/64.
 
-W-sentinel quats reconstruct via `sqrt(1 - x² - y² - z²)` with `_DAT_00b6b6b8 = 2.0`.
-`StRecomposeW` leaves the translation-w lane (component 3) untouched in the non-identity
-path (prior `StStaticW` value).
+W-sentinel quats reconstruct via `sqrt(f32(1 - s))`, `s = f32((x² + y²) + z²)` (0 when
+`s > 1`), when the stored W is `±2.0` (`_DAT_00b6b6b8`). `StRecomposeW` leaves the
+translation-w lane (component 3) untouched in the non-identity path (prior `StStaticW` value).
 
-## What is NOT yet verified
+The sampler blends each dynamic DOF between two frames and recomposes once; the run-fill code
+truncates toward zero; the inverse wavelet accumulates column by column with f32 partial sums
+(addresses and formulas: `mercs2_formats::anim`).
 
-- **`blockSize ≠ 8`** and **`preserved > 0`** decode paths — no fixture exercises them.
-- **Delta-compressed clips** — the decoder is header-only (see
-  `skinning_animation_spec.md` §5 open item #3). Census the animation `type` byte across
-  all animgroup Havok slices before assuming everything is wavelet.
+## Coverage
+
+- Every wavelet clip of the shipped `vz.wad` has block size 8; a clip with another block size is
+  a decode error (the exe's lifting passes for larger blocks are not ported).
+- Delta-compressed clips (56 in `vz.wad`) are decoded by `decode_delta` and gated with the
+  wavelet ones.
 
 ## Relationship to the "warped hands" that persisted after this fix
 
