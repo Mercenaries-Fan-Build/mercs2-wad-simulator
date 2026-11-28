@@ -23,10 +23,10 @@
 //! entry with contact points (`n5/gate.md` §1); its tests check the spec's stated properties.
 
 use super::contact::ContactPoint;
-use super::gsk::{clamped_core, get_closest_point, GskCache};
-use super::input::{CollisionInput, ContactMgr, OutputPoint, ProcessOutput, QualityInfo, OUTPUT_CAPACITY};
+use super::gsk::{self, clamped_core, get_closest_point, GskCache};
+use super::input::{AgentConfig, CollisionInput, ContactMgr, OutputPoint, ProcessOutput, QualityInfo, OUTPUT_CAPACITY};
 use super::manifold::{add_point, match_point, refresh, remove_all, Added, Manifold, VertexBuffer};
-use super::shape::{a_inverse_times_b, transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
+use super::shape::{a_inverse_times_b, rotate, transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
 use super::x87::{ld, st};
 
 /// Cache `+0x0B` bit 0x10: the weld forced the full path (set at `0x92A3A5`; cleared at `0x92A2C3`
@@ -315,6 +315,172 @@ pub fn get_penetrations(shape_a: &dyn ConvexShape, shape_b: ShapeB, world_from_a
     match clamped_core(shape_a, b, &a_t_b, &cache) {
         None => true,
         Some(out) => st((ld(out[3]) - ld(shape_a.radius())) - ld(b.radius())) < 0.0,
+    }
+}
+
+/// The hkpCdPoint a linear cast hands its cast collector (`0x8CF700`'s event at its frame `+0x40`): the
+/// contact position (w +0 from the pair's getClosestPoints) and the normal, whose w lane holds the hit
+/// fraction along the cast's path. Its cdBodyA (`+0x20`) and cdBodyB (`+0x24`) are the cast's own two
+/// bodies on every call (`0x8CF7A1`, `0x8CF7A9`; the iterations' moved copy of A is never stored there).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CastPoint {
+    pub position: Vec4,
+    pub normal: Vec4,
+}
+
+/// The cast collector `0x8CF700` reports to (`[ebp + 0x14]`): its earlyOut `+0x04`, read where the cast
+/// tests a fraction against it (`0x8CF8A1`, `0x8CFADD`), and its vtable `+0x04` addCdPoint.
+pub trait CastCollector {
+    fn early_out(&self) -> f32;
+    fn add_cd_point(&mut self, point: &CastPoint) -> Result<(), String>;
+}
+
+/// What `0x8CF700` reads of its `hkpLinearCastCollisionInput` (`[ebp + 0x10]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearCastInput {
+    /// `+0x04` tolerance (the world caster's startPointTolerance, `0x416810` caster `+0x24`).
+    pub tolerance: f32,
+    /// `+0x50` the path (`to − from`, w lane included in the moved translation's w).
+    pub path: Vec4,
+    /// `+0x60` maxExtraPenetration.
+    pub max_extra_penetration: f32,
+    /// `+0x64` the cached path length, added to the copy's tolerance (`0x8CF723`..`0x8CF73F`).
+    pub cached_path_length: f32,
+    /// `[+0x68]` the agent config.
+    pub config: AgentConfig,
+}
+
+/// A pair's getClosestPoints as `0x8CF700` calls it through the dispatcher (`[dispatcher + 0x9A8 + 0x14·t]`,
+/// `0x8CF770`; the same function on every iteration, `0x8CFA06`): A's transform (the cast's, or the
+/// iteration's moved copy) and the input copy's tolerance in, the one point it gave its fresh closest-point
+/// collector (vtable `0xB57E58`, hasHit `+0x08` cleared) out.
+pub type ClosestPointsFn<'a> = dyn FnMut(&Transform, f32) -> Result<Option<CastPoint>, String> + 'a;
+
+/// The convex agent's getClosestPoints, agent2 #29's `0x8CEB30(cdBodyA, cdBodyB, input, collector)`, as
+/// the one point it adds (it calls the collector's addCdPoint once or not at all):
+/// - aTb = `FUN_008933D0`(A's transform, B's) (`0x8CEB8B`) and a fresh cache from [`create_triangle`] when
+///   B is shape type 4, else [`create_generic`] (`0x8CEB90`..`0x8CEBC1`), not kept;
+/// - the GSK with `+0x10` = 0 and `0x90FF70` ([`gsk::closest_points`]): out = (n, d) and the point p, both
+///   in A space;
+/// - dist = f32((d − rA) − rB) (`0x8CECA0`..`0x8CECAD`, one store); none unless the input's tolerance is
+///   above dist (`fcomp; test ah, 0x41; jne`, so not on equal or unordered);
+/// - q = −rA: P = f32(n·q + p) (`0x8CECC9`..`0x8CED1A`), then Q = f32(n·(−dist) + P) (`0x8CED1E`..`0x8CED4A`),
+///   taken into B space as the rows of aTb applied to D = f32(Q − aTb.t) (`0x8CED4E`..`0x8CEE12`, w +0),
+///   then to the world by B's transform (`0x8CEE16`..`0x8CEE89`, [`transform_position`]'s grouping);
+/// - the normal is A's rotation of n (`FUN_0088EB30`, `0x8CEC9B`, [`rotate`]) with w = dist.
+pub fn get_closest_points(shape_a: &dyn ConvexShape, shape_b: ShapeB, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32) -> Option<CastPoint> {
+    let a_t_b = a_inverse_times_b(world_from_a, world_from_b);
+    let cache = match shape_b {
+        ShapeB::Triangle(tri) => create_triangle(shape_a, tri, &a_t_b),
+        ShapeB::Convex(b) => create_generic(shape_a, b, &a_t_b),
+    };
+    let b = shape_b.shape();
+    let (out, p) = gsk::closest_points(shape_a, b, &a_t_b, &cache);
+    let rn = rotate(world_from_a, &[out[0], out[1], out[2]]);
+    let dist = st((ld(out[3]) - ld(shape_a.radius())) - ld(b.radius()));
+    if !(tolerance > dist) {
+        return None;
+    }
+    let q = ld(st(-ld(shape_a.radius())));
+    let pa = [0, 1, 2].map(|k| st(ld(out[k]) * q + ld(p[k])));
+    let m = ld(st(-ld(dist)));
+    let qa = [0, 1, 2].map(|k| st(ld(out[k]) * m + ld(pa[k])));
+    let d = [0, 1, 2].map(|k| ld(st(ld(qa[k]) - ld(a_t_b[12 + k]))));
+    let t = a_t_b.map(ld);
+    let local = [
+        st((t[0] * d[0] + t[1] * d[1]) + t[2] * d[2]),
+        st((t[4] * d[0] + t[5] * d[1]) + t[6] * d[2]),
+        st((t[8] * d[0] + t[9] * d[1]) + t[10] * d[2]),
+        0.0,
+    ];
+    Some(CastPoint { position: transform_position(world_from_b, &local), normal: [rn[0], rn[1], rn[2], dist] })
+}
+
+/// `hkpIterativeLinearCastAgent::staticLinearCast` `0x8CF700(cdBodyA, cdBodyB, input, castCollector,
+/// startCollector)`, the linearCast of every convex pair (agent2 #29, #30 and the others of
+/// `dispatch.rs` that name it). Its prologue's `sub esp, 0x1D4` is stolen into the SecuROM VM
+/// (`0x8CF706` → slot `[0x24552CC]`, which the mid-mission capture resolves to `0x582773`:
+/// `sub esp, 0x1D4; jmp 0x8CF70C`). Every caller on the world caster's route passes startCollector NULL
+/// (`0x8BF1B0` pushes 0), so its call (`0x8CF806`..`0x8CF819`, when the input's tolerance is above the
+/// first distance) is not here.
+///
+/// With tol2 = f32(tolerance + cachedPathLength) (the input copy, `0x8CF738`) and `closest` the pair's
+/// getClosestPoints on A's transform:
+/// 1. the first point (n, dist); none → return (`0x8CF794`). pp = f32((n.y·path.y + n.x·path.x) +
+///    n.z·path.z) and end = f32(dist + pp); return when end > 0 (`0x8CF865`) or when pp + mep ≥ 0
+///    (`[0xBEA968]` = 0.0, `0x8CF87D`; unordered goes on).
+/// 2. dist ≤ the config's early-out (`0x8CF88F`; unordered takes 3): when dist > 0, return unless
+///    f32((dist − end)·earlyOut) ≥ dist (`0x8CF8B9`); then the point with fraction 0 (`0x8CF8CD`, `0x8CF8E8`).
+/// 3. t = f32(dist / (dist − end)) (`0x8CF8F6`..`0x8CF915`); with A's transform copied (`FUN_008ADD80`) and
+///    counter = maxIterations − 1 (none left: the first point as it is, its fraction the distance,
+///    `0x8CFB06`), each iteration moves the copy's translation to f32(t·path + A.t) (four lanes), takes
+///    the point there (none → return, `0x8CFA15`) with fraction t, then: pp2 = f32((n.x·path.x + n.y·path.y)
+///    + n.z·path.z); return when pp2 ≥ 0 (`0x8CFA96`); q = −pp2, r = f32(q·t); return when r + d2 > q
+///    (`0x8CFAC6`); t = f32(t + d2/q); return when earlyOut < t (`0x8CFAE7`); the point when the early-out
+///    ≥ d2 (`0x8CFB28`); the next iteration, or the point when the counter runs out (`0x8CFB13`).
+pub fn linear_cast(input: &LinearCastInput, world_from_a: &Transform, closest: &mut ClosestPointsFn, collector: &mut dyn CastCollector) -> Result<(), String> {
+    let tol2 = st(ld(input.tolerance) + ld(input.cached_path_length));
+    let Some(first) = closest(world_from_a, tol2)? else {
+        return Ok(());
+    };
+    let path = input.path.map(ld);
+    let n = first.normal.map(ld);
+    let dist = n[3];
+    let pp = ld(st((n[1] * path[1] + n[0] * path[0]) + n[2] * path[2]));
+    let end = ld(st(pp + dist));
+    if end > 0.0 {
+        return Ok(());
+    }
+    if pp + ld(input.max_extra_penetration) >= 0.0 {
+        return Ok(());
+    }
+    let early = ld(input.config.linear_cast_early_out_distance);
+    if early >= dist {
+        if dist > 0.0 && st((dist - end) * ld(collector.early_out())) < first.normal[3] {
+            return Ok(());
+        }
+        let mut p = first;
+        p.normal[3] = 0.0;
+        return collector.add_cd_point(&p);
+    }
+    let mut t = st(dist / (dist - end));
+    let mut event = first;
+    let mut counter = input.config.linear_cast_max_iterations.wrapping_sub(1);
+    if counter < 0 {
+        return collector.add_cd_point(&event);
+    }
+    let mut moved = *world_from_a;
+    loop {
+        let tt = ld(t);
+        for k in 0..4 {
+            moved[12 + k] = st(tt * path[k] + ld(world_from_a[12 + k]));
+        }
+        let Some(c) = closest(&moved, tol2)? else {
+            return Ok(());
+        };
+        event = CastPoint { position: c.position, normal: [c.normal[0], c.normal[1], c.normal[2], t] };
+        let n2 = c.normal.map(ld);
+        let d2 = n2[3];
+        let pp2 = st((n2[0] * path[0] + n2[1] * path[1]) + n2[2] * path[2]);
+        if pp2 >= 0.0 {
+            return Ok(());
+        }
+        let q = ld(st(-ld(pp2)));
+        let r = ld(st(q * tt));
+        if r + d2 > q {
+            return Ok(());
+        }
+        t = st(tt + d2 / q);
+        if collector.early_out() < t {
+            return Ok(());
+        }
+        if early >= d2 {
+            return collector.add_cd_point(&event);
+        }
+        counter = counter.wrapping_sub(1);
+        if counter < 0 {
+            return collector.add_cd_point(&event);
+        }
     }
 }
 
