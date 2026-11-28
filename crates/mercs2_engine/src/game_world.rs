@@ -2104,7 +2104,7 @@ impl StreamingWorld {
                 .cloned()
                 .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
                 .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
-            return self.havok_insert(prop_key(key), key, tm, m, crate::havok::TERRAIN_OWNER, o.pos, o.quat);
+            return self.havok_insert(prop_key(key), key, tm, m, *crate::havok::class_record(crate::havok::TERRAIN_OWNER)?, o.pos, o.quat);
         }
         match (o.model, o.archetype) {
             (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat),
@@ -2165,16 +2165,16 @@ impl StreamingWorld {
     }
 
     /// Put the fixed bodies of unit `unit`, an instance of model `hash` (`model`, `None` without a
-    /// `PHY2`: no bodies) of the placed entity `guid` whose owner class is `owner` at `pos`, `quat`,
-    /// into the Havok world: an [`HavokOp::Insert`] whose links point at that owner, or nothing when
-    /// the interim check refuses the model (reported once).
-    fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, owner: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
-        let link = crate::havok::link_owner(guid, owner)?;
+    /// `PHY2`: no bodies) of the placed entity `guid` whose owner's build slot passes the class record
+    /// `record` at `pos`, `quat`, into the Havok world: an [`HavokOp::Insert`] whose links point at
+    /// that owner, or nothing when the interim check refuses the model (reported once).
+    fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, record: crate::havok::ClassRecord, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let link = crate::havok::link_owner(guid, record.owner_vtable)?;
         let Some(model) = model else { return Ok(()) };
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
         let matrix = crate::havok::entity_matrix(pos, quat);
-        let built = crate::havok::fixed_unit(&model, owner, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
+        let built = crate::havok::fixed_unit(&model, &record, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
         match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
             crate::havok::FixedUnit::Bodies { bodies, groups } => {
                 self.unit_groups.insert(unit, groups);
@@ -2207,7 +2207,7 @@ impl StreamingWorld {
         let model = self.havok_model(hash)?;
         let unit = prop_key(key);
         match crate::havok::placed_owner(physics) {
-            crate::havok::PlacedOwner::Static => self.havok_insert(unit, key, hash, model, crate::havok::STATIC_OWNER, pos, quat),
+            crate::havok::PlacedOwner::Static => self.havok_insert(unit, key, hash, model, crate::havok::static_record(physics.building.as_ref())?, pos, quat),
             crate::havok::PlacedOwner::Out(reason) => {
                 if model.is_some() {
                     self.havok_refused(hash, &reason);
