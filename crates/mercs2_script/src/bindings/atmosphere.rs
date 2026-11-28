@@ -1,13 +1,13 @@
-//! `Atmosphere` engine binding namespace — luaL_Reg table VA 0x00b9a578, 37 cfuncs.
+//! `Graphics.Atmosphere` engine binding namespace — rows at 0x00b9a578, 37 cfuncs.
+//!
+//! Retail has no global `Atmosphere`: `{"Atmosphere", 0xFFFFFFFF}` opens the sub-table at
+//! `0x00B9A570` inside the `Graphics` luaL_Reg (`0x00B9A4D0`), so the shipped Lua calls
+//! `Graphics.Atmosphere.*`.
 //!
 //! `REQUIRED` is the full cfunc surface this namespace must eventually back with
 //! real bodies (source: the live Surface-B trace `mods/lua_trace_asi/reference/binding_map.json`;
 //! `corpus_calls` = call sites observed in `docs/mercs2-luacd`). The exe is the oracle — do not trim
 //! this list; a name leaves the "stubs remaining" tally only when [`install`] gives it a real body.
-//!
-//! To back this namespace: add real bindings inside [`install`] via `b.real(..)` (or
-//! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Atmosphere")`. Nothing else in
-//! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
 use mercs2_luac::rt::{Lua, Result as LuaResult};
 
@@ -15,9 +15,9 @@ use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
-pub const NAMESPACE: &str = "Atmosphere";
-/// The Lua global table this namespace installs as.
-pub const GLOBAL: &str = "Atmosphere";
+pub const NAMESPACE: &str = "Graphics.Atmosphere";
+/// The path the table is reached by in Lua.
+pub const GLOBAL: &str = "Graphics.Atmosphere";
 /// luaL_Reg table VA in the unpacked SecuROM image (`mercs2_unpacked.exe`, base 0x00400000).
 pub const TABLE_VA: u32 = 0x00b9a578;
 
@@ -73,9 +73,9 @@ pub const REQUIRED: &[Required] = &[
 ///   in flight, so the game proceeds).
 /// - `GetValue(key)` feeds bloom-parameter arithmetic → `0.0` (a neutral numeric the callers accept).
 ///
-/// The game addresses this whole surface as `Graphics.Atmosphere.*` (every observed call site); this
-/// table installs as the `Atmosphere` global and is *also* mirrored onto the `Graphics` global below so
-/// those lookups resolve. `Graphics` installs earlier in `install_all`, so its table already exists.
+/// The game addresses this whole surface as `Graphics.Atmosphere.*` (every observed call site); the
+/// table is installed there and nowhere else, as retail does. `Graphics` installs earlier in
+/// `install_all`, so its table already exists.
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
@@ -178,20 +178,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // UNBACKED residue: the rest of the preset/region/interpolation engine (Change/GetLineRegion*/
     // Restore/GetCurrentSetting/SetAtmosphere) + multi-face ambient cube + wind/
     // particle-rate emitters — need the sky-transition + particle subsystems. Honest no-ops.
-    super::record_all(&mut b, lua, host, "Atmosphere", &[
+    super::record_all(&mut b, lua, host, "Graphics.Atmosphere", &[
         "SetAmbientCube", "SetAtmosphere", "SetWindDirection", "SetParticlesPerSecond", "Change",
         "GetLineRegionSetting", "GetLineRegion", "Restore", "GetCurrentSetting",
     ])?;
 
-    let installed = b.install_global(GLOBAL)?;
-
-    // Mirror onto `Graphics.Atmosphere`, the name every call site actually uses.
-    if let (Ok(gfx), Ok(atmo)) = (
-        lua.globals().get::<mercs2_luac::rt::Table>("Graphics"),
-        lua.globals().get::<mercs2_luac::rt::Table>(GLOBAL),
-    ) {
-        let _ = gfx.set("Atmosphere", atmo);
-    }
-
-    Ok(installed)
+    b.install_child("Graphics", "Atmosphere")
 }
