@@ -79,12 +79,6 @@ pub fn near_plane(d: f32, v: f32) -> f32 {
     }
 }
 
-/// [`near_plane`] with nothing between the camera and what it follows: no pull-in (v = 0) and a
-/// clearance of at least √2 m, which gives 1.0, the near plane of every camera in the five captures.
-pub fn unobstructed_near() -> f32 {
-    near_plane(f32::INFINITY, 0.0)
-}
-
 /// `[Render] ViewDistance` of the install's `Mercs2.ini`, 100 when absent: the dword `[0xDFC348]`
 /// that `0x7537FA` stores from the INI read with the default `push 0x64`.
 pub fn view_distance(vz_wad: &str) -> Result<i32, String> {
