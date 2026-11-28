@@ -425,9 +425,11 @@ pub trait EngineHost {
         let _ = target;
     }
     /// `Camera.Shake(camera, shake, target, amplitude, time)` (`0x5AF2D0`): posts the camera message of the
-    /// named shake at `target`'s position, the target as its key.
-    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) {
+    /// named shake at `target`'s position, the target as its key. Returns whether it posted: the command returns
+    /// that boolean to Lua (`0x4B86E0`), and a target without a transform record posts nothing (`0x5AF3E5`).
+    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) -> bool {
         let _ = (shake, target, amplitude, time);
+        false
     }
     /// `Blend`/`StopBlending` — whether a camera blend is in progress.
     fn camera_set_blending(&mut self, on: bool) {
