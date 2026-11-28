@@ -306,32 +306,53 @@ fn build_args(record: &ClassRecord, matrix: Matrix, enable: EnableBits) -> Resul
 
 /// What a unit's model gives the Havok world.
 pub enum FixedUnit {
-    /// Its fixed bodies (a body without a shape has no collidable and is not among them) and the
-    /// instance's system-group slots.
+    /// Its bodies (a body without a shape has no collidable and is not among them) and the instance's
+    /// system-group slots.
     Bodies { bodies: Vec<WorldBody>, groups: [u16; GROUP_SLOTS] },
     /// The port cannot build or collide its bodies yet ([`interim_unsupported`]): the reason.
     Interim(String),
 }
 
-/// The fixed bodies of one awake instance of `model` whose owner's build slot passes the class record
+/// `f32 [0xDFDB5C]`: −1.0 in the image and in the mid-mission capture, the mass the static owner's
+/// build slot `0x435E30` passes CreatePhysics (`fld [0xDFDB5C]` at `0x435EE8`). Below 0, CreatePhysics'
+/// mass step leaves the first link's body as built (`0x431021`–`0x431066`).
+const STATIC_MASS: f32 = -1.0;
+
+/// The bodies of one awake instance of `model` whose owner's build slot passes the class record
 /// `record` ([`static_record`] for a static owner, the terrain owner's of [`CLASS_RECORDS`]), at
-/// `matrix`, with the node-enable bitset `enable`: [`build_bodies`] with the record's layer record and
-/// quality, the instance's 17 system-group slots `groups` (`FUN_0041AF50`), each body with a shape in
-/// the world's form ([`BuiltBody::into_world_body`]). A model
-/// [`interim_unsupported`] refuses before the build, or whose built bodies hold an `hkpTransformShape`
-/// ([`interim_transform_shape`]), is not in the world. A fixed body's pairs with the boats are the
-/// boats' to answer for ([`interim_unsupported_boat`]).
+/// `matrix`, with the node-enable bitset `enable`, with the instance's 17 system-group slots `groups`
+/// (`FUN_0041AF50`), each body with a shape in the world's form ([`BuiltBody::into_world_body`]):
+///
+/// - a static owner's: its build slot `0x435E30` calls CreatePhysics ([`create_physics`]) with the
+///   record's layer record and quality and the mass [`STATIC_MASS`]; a root whose mass record's mass
+///   is above 0 builds a body that moves, under that quality;
+/// - a terrain owner's: its slot `0x441EB0` builds them with `FUN_0041B0D0` ([`build_bodies`]).
+///
+/// A model [`interim_unsupported`] refuses before the build, or whose built bodies hold an
+/// `hkpTransformShape` ([`interim_transform_shape`]), is not in the world; nor is one that builds more
+/// than one body that moves, or a body that moves and could meet another in a pair the port does not
+/// collide ([`interim_unsupported_prop`]). A fixed body's pairs with the boats are the boats' to answer
+/// for ([`interim_unsupported_boat`]).
 pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<FixedUnit, String> {
     if let Some(reason) = interim_unsupported(&model.physics, record, &enable)? {
         return Ok(FixedUnit::Interim(reason));
     }
-    let (built, slots) = build_bodies(&model.physics, &build_args(record, matrix, enable)?, groups)?;
+    let args = build_args(record, matrix, enable)?;
+    let (built, slots) = if record.owner_vtable == TERRAIN_OWNER { build_bodies(&model.physics, &args, groups)? } else { create_physics(&model.physics, &args, groups, STATIC_MASS)? };
     if let Some(reason) = interim_transform_shape(&built) {
+        return Ok(FixedUnit::Interim(reason));
+    }
+    if let Some(reason) = interim_shapeless_first_link(&built) {
         return Ok(FixedUnit::Interim(reason));
     }
     let mut out = Vec::new();
     for b in built {
         out.extend(b.into_world_body()?);
+    }
+    for b in out.iter().filter(|b| !b.body.is_fixed()) {
+        if let Some(why) = interim_unsupported_prop(b).first() {
+            return Ok(FixedUnit::Interim(format!("a body that moves could meet another in a pair the port does not collide: {why}")));
+        }
     }
     Ok(FixedUnit::Bodies { bodies: out, groups: slots })
 }
@@ -427,10 +448,10 @@ pub enum PropUnit {
 ///   of that scale on every link whose body is neither fixed nor keyframed (`0x4318C4`–`0x431A37`,
 ///   [`GravityScalerAction`]), after the buoyancy action on the link's list.
 ///
-/// The interim refusals of [`interim_unsupported`] and [`interim_transform_shape`] apply, and two of
-/// its own: a unit with more than one body that moves (which of them places the unit's entity is not
-/// read), and a body that could meet another in a pair whose agent is not ported
-/// ([`interim_unsupported_prop`]).
+/// The interim refusals of [`interim_unsupported`], [`interim_transform_shape`] and
+/// [`interim_shapeless_first_link`] apply, and one of its own: a body that could meet another in a pair
+/// whose agent is not ported ([`interim_unsupported_prop`]). The first link's body places the unit's
+/// entity ([`HavokGame::insert_unit`]).
 pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<PropUnit, String> {
     let row = physics.prop.ok_or_else(|| format!("entity 0x{guid:08X} is built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)"))?;
     let record = prop_record(&row)?;
@@ -445,9 +466,8 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
     if let Some(reason) = interim_transform_shape(&built) {
         return Ok(PropUnit::Interim(reason));
     }
-    let moving = built.iter().filter(|b| !b.body.is_fixed()).count();
-    if moving > 1 {
-        return Ok(PropUnit::Interim(format!("the model builds {moving} bodies that move: which of them places the unit's entity is not read")));
+    if let Some(reason) = interim_shapeless_first_link(&built) {
+        return Ok(PropUnit::Interim(reason));
     }
     let mut bodies = Vec::new();
     for b in &mut built {
@@ -589,6 +609,15 @@ fn unported_pairs(c: &WorldBody, against: &[Side]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// **INTERIM, with [`interim_unsupported`].** A first link whose body has no shape while another body
+/// moves: the entity sync places the entity by the first link's body ([`HavokGame::insert_unit`]),
+/// and the port keeps no body without a collidable.
+fn interim_shapeless_first_link(built: &[BuiltBody]) -> Option<String> {
+    let first = built.first()?;
+    (first.shape.is_none() && built.iter().any(|b| !b.body.is_fixed()))
+        .then(|| format!("node {}: the first link's body has no shape and another body moves; the port keeps no body without a collidable, and the first link's body places the entity (0x42FE80)", first.node))
+}
+
 /// **INTERIM, with [`interim_unsupported`].** An `hkpTransformShape` (type 28) anywhere in a built body:
 /// only the merged-model path `FUN_00417DD0` (owner `+0x15` set) builds one around a MOPP, and its
 /// agent2 agents (#25/#26 through the bridge `0x8D20E0`) are not ported.
@@ -604,11 +633,10 @@ pub fn interim_transform_shape(built: &[BuiltBody]) -> Option<String> {
 /// own shape and those of its subtree down to the next node with a mass record, as `FUN_00418000`
 /// gathers them):
 ///
-/// - a root whose mass record's mass is above 0 is a dynamic body. Under a class the streamer gives
-///   fixed bodies ([`FIXED_OWNERS`]) it is refused: the static class's build slot `0x435E30` and the
-///   terrain class's `0x441EB0` are not read, so what they do for a body that moves is not known (the
-///   flying-winch capture holds one static owner with two moving bodies, guid `0x000B3882`). The
-///   dynamic prop class ([`prop_unit`]) takes it;
+/// - a root whose mass record's mass is above 0 is a dynamic body. Under the terrain class it is
+///   refused: its build slot `0x441EB0` is not read, so what it does for a body that moves is not
+///   known. The static class's build slot `0x435E30` builds it through CreatePhysics ([`fixed_unit`]),
+///   and the dynamic prop class takes it ([`prop_unit`]);
 /// - a shape whose layer the selector takes from a slot of the class's layer record that the captures
 ///   do not establish (left unset in [`CLASS_RECORDS`]);
 /// - a shape on layer 19: the attachment `0x41B670` (SecuROM-moved) is not ported (body construction
@@ -626,9 +654,9 @@ pub fn interim_unsupported(model: &ModelPhysics, record: &ClassRecord, enable: &
             continue;
         }
         let mass = model.records.masses[nodes[root].mass.expect("a root carries a mass record")].mass;
-        if mass > 0.0 && FIXED_OWNERS.contains(&record.owner_vtable) {
+        if mass > 0.0 && record.owner_vtable == TERRAIN_OWNER {
             return Ok(Some(format!(
-                "node {root} (0x{:08X}, mass {mass}): a dynamic body under the {} class (vtable 0x{:08X}), whose build slot (owner vtable +0x120) is not read for a body that moves",
+                "node {root} (0x{:08X}, mass {mass}): a dynamic body under the {} class (vtable 0x{:08X}), whose build slot 0x441EB0 is not read for a body that moves",
                 nodes[root].hash, record.name, record.owner_vtable
             )));
         }
@@ -1088,8 +1116,9 @@ struct Unit {
     /// The bodies in the order body construction built them, which is their owner's list's order
     /// ([`build_bodies`], [`Links::owner_links`]).
     bodies: Vec<usize>,
-    /// The unit's one body that is not fixed, and that body's place in the unit's entity's frame
-    /// when it was built (translation, rotation): the entity follows the body rigidly.
+    /// The first link's body when it is not fixed, and that body's place in the unit's entity's frame
+    /// when it was built (translation, rotation): the entity follows the body rigidly
+    /// ([`HavokGame::insert_unit`]).
     follows: Option<(usize, Vec3, Quat)>,
     /// A terrain owner's unit: its bodies are cells of [`HavokGame::cells`].
     terrain: bool,
@@ -1311,9 +1340,16 @@ impl HavokGame {
     /// owner's physics goes on ([`Self::physics_on`] in the bodies' order). `at` is the unit's
     /// entity's translation and rotation, which the bodies were built at. A unit's link carries no
     /// action and `+0x5A` = 0 (0 on every prop body of the two captures; its writer `0x4318AF` sets it
-    /// on a component test that is not read). A unit that is in the world already is an error, and so
-    /// is one with several bodies that are not fixed: which of them places the unit's entity is not
-    /// read.
+    /// on a component test that is not read). A unit that is in the world already is an error.
+    ///
+    /// The first link's body places the unit's entity: the owners' entity sync `FUN_0042FE80` (vtable
+    /// `+0x114` of the static, dynamic prop and boat owners alike) takes `links[0]` (`+0xF4`,
+    /// `FUN_0042C040`), skips it when its `+0x59` is 1 (0 from the link ctor `0x41C5AC`), and writes the
+    /// entity transform through `+0x110` (`0x432CD0`) only when it differs from the entity's
+    /// (`FUN_00435240`); a fixed first body never changes it. `bodies` are in link order, `bodies[0]`
+    /// the first link's. Which code runs the sync each frame is not found (the one `+0x114` dispatch
+    /// read is the tail jump of `0x42F8C0`, vtable `+0xC8`): that the entity follows every step is
+    /// INFERRED.
     pub fn insert_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
         for e in self.create_unit(world, unit, owner, bodies, at)? {
             self.physics_on(world, e);
@@ -1327,14 +1363,10 @@ impl HavokGame {
         if self.units.contains_key(&unit) {
             return Err(format!("unit 0x{unit:X} is put in the Havok world twice"));
         }
-        let moving = bodies.iter().filter(|b| !b.body.is_fixed()).count();
-        if moving > 1 {
-            return Err(format!("unit 0x{unit:X} has {moving} bodies that are not fixed: which of them places the unit's entity is not read"));
-        }
         let mut handles = Vec::with_capacity(bodies.len());
         let mut follows = None;
-        for b in bodies {
-            let moves = !b.body.is_fixed();
+        for (k, b) in bodies.into_iter().enumerate() {
+            let moves = k == 0 && !b.body.is_fixed();
             let e = world.create_entity(b.body, b.shape, b.collision_filter_info, b.quality_type);
             if moves {
                 let (p, q) = world.motion(e).transform();
@@ -1566,7 +1598,7 @@ impl HavokGame {
         Ok(())
     }
 
-    /// Where each unit with a body that is not fixed and is in the world stands: the unit, and the
+    /// Where each unit whose first link's body is not fixed and is in the world stands: the unit, and the
     /// translation and rotation of its entity that put the body where the world has it (the body's
     /// place in the entity's frame is the one it was built with). In the units' order.
     pub fn unit_transforms(&self, world: &HavokWorld) -> Vec<(u64, Vec3, Quat)> {
@@ -2564,12 +2596,13 @@ mod tests {
         assert!(r.world.entities.bodies.get(scaled).is_none());
     }
 
-    /// A unit's entity follows its one moving body rigidly ([`HavokGame::unit_transforms`]): the
-    /// body's place in the entity's frame is the one it was built with. A unit of fixed bodies and a
-    /// unit that waits in the queue place nothing, and a unit with two moving bodies is refused. No
-    /// retail gate: the rule is the port's bookkeeping, not the game's.
+    /// A unit's entity follows its first link's body rigidly when that body moves
+    /// ([`HavokGame::unit_transforms`], the entity sync `0x42FE80`): the body's place in the entity's
+    /// frame is the one it was built with. A unit of fixed bodies and a unit that waits in the queue
+    /// place nothing; of two moving bodies the first places the entity; a fixed first body places
+    /// nothing whatever the second does.
     #[test]
-    fn a_units_entity_follows_its_moving_body() {
+    fn a_units_entity_follows_its_first_links_body() {
         let mut r = Rig::default();
         let entity = (Vec3::new(10.0, 20.0, -5.0), Quat::from_axis_angle(Vec3::new(0.2, 1.0, 0.1).normalize(), 0.9));
         let (offset, turn) = (Vec3::new(0.0, 1.5, 0.25), Quat::from_rotation_x(0.3));
@@ -2588,8 +2621,17 @@ mod tests {
         let (bp, bq) = r.world.motion(e).transform();
         assert!(close((p + q * offset, q * turn), (bp, bq)), "the body {bp:?} {bq:?} against the entity {p:?} {q:?}");
         assert!(p.y < entity.0.y - 1.0 && p.x > entity.0.x + 0.3, "the entity fell and drifted with its body: {p:?}");
-        let two = vec![cube(Vec3::ZERO, Vec3::ZERO), cube(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO)];
-        assert!(r.game.insert_unit(&mut r.world, 9, rig_owner(9, STATIC_OWNER), two, ORIGIN).unwrap_err().contains("2 bodies that are not fixed"));
+        let two = vec![cube(Vec3::new(40.0, 0.0, 0.0), Vec3::ZERO), cube(Vec3::new(43.0, 0.0, 0.0), Vec3::ZERO)];
+        let first = r.unit(9, two, ORIGIN)[0];
+        let behind = vec![fixed_block(Vec3::new(75.0, -1.0, -5.0), Vec3::new(85.0, 0.0, 5.0)), cube(Vec3::new(80.0, 3.0, 0.0), Vec3::ZERO)];
+        r.unit(10, behind, ORIGIN);
+        r.game.flush(&mut r.world);
+        r.step(&Dry);
+        let placed = r.game.unit_transforms(&r.world);
+        assert_eq!(placed.iter().map(|t| t.0).collect::<Vec<_>>(), [7, 9], "units 7 and 9 have a moving first body; unit 10's first body is fixed");
+        let (_, p, q) = placed[1];
+        let (bp, bq) = r.world.motion(first).transform();
+        assert!(close((p + q * Vec3::new(40.0, 0.0, 0.0), q), (bp, bq)), "unit 9's entity {p:?} {q:?} follows its first body {bp:?} {bq:?}");
     }
 
     /// An entity matrix turns a body the way the entity's quaternion turns its model: the cinfo's
@@ -3709,7 +3751,12 @@ mod retail {
                             }
                         }
                         let moving = b.bodies.iter().filter(|x| !x.body.is_fixed()).count();
-                        format!("built: {} with a body that moves, wake on add {}", if moving == 1 { "one" } else { "none" }, b.wake_on_add)
+                        let moves = match moving {
+                            0 => "none with a body that moves".to_string(),
+                            1 => "one with a body that moves".to_string(),
+                            n => format!("{n} bodies that move, the first link's places the entity"),
+                        };
+                        format!("built: {moves}, wake on add {}", b.wake_on_add)
                     }
                     PropUnit::Interim(r) => r.split_once(": ").map_or(r.clone(), |(head, c)| if head.starts_with("node ") { c.to_string() } else { r.clone() }),
                 })
@@ -3828,9 +3875,13 @@ mod retail {
         let multi_instances: usize = multi_link.iter().map(|k| placed[k]).sum();
         println!("[census-links] {} built models ({multi_instances} placed instances) build two or more bodies; the front rule (0x41AAD8) puts the links of {} of them ({moved_instances} placed instances) in another order than their roots': {links_moved:?}", multi_link.len(), links_moved.len());
         // The five captures agree: each multi-link owner's list is its roots in order (463 owners).
-        // 301 models: four of them (0x69D31E85, 0x7ACB426D, 0xD08BF094, 0xD54893D3; 121 placed
-        // instances) build since the static record's slot +0x0C (6, 0x417A9D) is read.
-        assert_eq!((multi_link.len(), multi_instances, links_moved.len()), (301, 5778, 0), "built models with several bodies, their placed instances, those the front rule reorders");
+        // 315 models: four of them (0x69D31E85, 0x7ACB426D, 0xD08BF094, 0xD54893D3; 121 placed
+        // instances) build since the static record's slot +0x0C (6, 0x417A9D) is read; nine static
+        // models with a body that moves (0x0077334E, 0x1A74D3EE, 0x1F746ABF, 0x274DBD01, 0x4594D8DA,
+        // 0x6B3A45A6, 0x78C1A4E0, 0xC6E266D0, 0xFA821B70; 28) since the static build slot 0x435E30
+        // is read; five dynamic props with two to four bodies that move (117) since the first link's
+        // body places the entity (0x42FE80).
+        assert_eq!((multi_link.len(), multi_instances, links_moved.len()), (315, 5923, 0), "built models with several bodies, their placed instances, those the front rule reorders");
         assert!(errors.is_empty(), "{} models stop the streamer:\n{}", errors.len(), errors.join("\n"));
         // Every kind a built fixed body holds is one the boats' interim check tests against.
         let sides = world_fixed_sides();
