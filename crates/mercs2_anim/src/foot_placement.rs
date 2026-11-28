@@ -5,7 +5,9 @@
 //! This module is the node's own state; which entities get the placement bit is [`crate::foot_select`]. The
 //! arithmetic is the exe's scalar `f32` SSE, gated through the civilian node (`tests/civ_gates.rs`, `tests/civ_init_gates.rs`).
 
-use crate::graph::BoneTable;
+use std::rc::Rc;
+
+use crate::graph::{BoneTable, PoseRef};
 
 /// `[0xDFDCA4]`: the lower clamp of the smoothed pelvis offset.
 const OFFSET_MIN: f32 = -0.5;
@@ -101,5 +103,59 @@ impl FootPlacement {
         self.position = entity.position;
         self.orientation = entity.orientation;
         self.stamp = if self.stamp > entity.stamp { self.stamp + 1 } else { entity.stamp + 1 };
+    }
+
+    /// Evaluate `0x744560`. Input 0 is evaluated first (`0x74457B`); with the enabled byte clear (`0x74459A`) the
+    /// output is input 0's pose and the started byte is cleared (`0x7445A8`). With it set, input 1 is evaluated
+    /// (`0x7445B5`) and the leg solver `0x9EFD00` runs per leg on a pose built by the hkaPose helpers
+    /// (`0x8793F0`, `0x879E60`, `0x8783B0`); those are not ported, so that path is an error.
+    pub fn evaluate<F>(&mut self, input0: &PoseRef, input1: F) -> Result<PoseRef, String>
+    where
+        F: FnOnce() -> Result<PoseRef, String>,
+    {
+        if !self.enabled {
+            self.started = false;
+            return Ok(Rc::clone(input0));
+        }
+        input1()?;
+        Err(format!(
+            "Foot Placement Evaluate 0x744560 for entity {:#010X} with the enabled byte set: leg solver 0x9EFD00 and the pose helpers 0x8793F0/0x879E60/0x8783B0 are not ported",
+            self.entity
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::BonePose;
+
+    fn pose() -> PoseRef {
+        Rc::new(vec![BonePose::ZERO; 3])
+    }
+
+    #[test]
+    fn disabled_passes_input_zero_and_clears_started() {
+        let mut node = FootPlacement::constructed();
+        node.started = true;
+        let input = pose();
+        let out = node.evaluate(&input, || Err("input 1 must not be evaluated".to_string())).unwrap();
+        assert!(Rc::ptr_eq(&out, &input));
+        assert!(!node.started);
+    }
+
+    #[test]
+    fn enabled_evaluates_input_one_then_names_the_solver() {
+        let mut node = FootPlacement::constructed();
+        node.enabled = true;
+        let mut evaluated = false;
+        let err = node
+            .evaluate(&pose(), || {
+                evaluated = true;
+                Ok(pose())
+            })
+            .unwrap_err();
+        assert!(evaluated);
+        assert!(err.contains("0x9EFD00"), "{err}");
     }
 }
