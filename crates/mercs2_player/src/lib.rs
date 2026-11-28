@@ -144,6 +144,17 @@ pub struct PlayerWorld {
     /// This is the **only** `Player` verb that still queues an intent rather than mutating state — and
     /// unlike the 24 verbs it replaces, it has a public accessor and a real consumer.
     camera_teleports: Vec<u64>,
+    /// The GUI input-capture handler the input manager holds (`[mgr+0x194]` on the Xbox 360 twin
+    /// `FUN_8243AD38`), installed by `GuiSetDialogBoxMode` / `GuiSetSupportMenuMode`.
+    input_capture: Option<InputCapture>,
+}
+
+/// The 0x14-byte handler object `FUN_8243AD38` allocates (vtable `0x820ECAA0`): `+0xC` the button mask the
+/// handler turns into GUI `ControllerInput` events, `+0x10` the flag byte (0 dialog box, 1 support menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputCapture {
+    pub mask: u32,
+    pub flag: bool,
 }
 
 /// The literal `Player.GetPlayerStart` (`FUN_005DEC60`, 43 bytes) pushes:
@@ -160,6 +171,25 @@ impl PlayerWorld {
     /// the join's `Player.BindToLocal`. The boot starts from an unjoined record instead.
     pub fn single_player(key: u64) -> Self {
         PlayerWorld { roster: PlayerRoster::single_player(key), ..PlayerWorld::new() }
+    }
+
+    // ===== GUI input capture =====
+
+    /// The thunk `0x006A2220` (v10) behind `GuiSetDialogBoxMode` / `GuiSetSupportMenuMode`, as its Xbox 360
+    /// twin `FUN_8243AD38` runs it: a handler already installed is removed, and when `on` is false or one
+    /// was installed nothing new is installed; otherwise a handler with `mask` and `flag` is installed. So a
+    /// second `true` removes the handler.
+    pub fn set_input_capture(&mut self, on: bool, mask: u32, flag: bool) {
+        if !on || self.input_capture.is_some() {
+            self.input_capture = None;
+        } else {
+            self.input_capture = Some(InputCapture { mask, flag });
+        }
+    }
+
+    /// The installed input-capture handler, if any.
+    pub fn input_capture(&self) -> Option<InputCapture> {
+        self.input_capture
     }
 
     // ===== Disguise gate (§7) =====
