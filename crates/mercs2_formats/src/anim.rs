@@ -1936,22 +1936,17 @@ mod tests {
     /// `tests/fixtures/wavelet_live_oracle.md`'s param_4 output buffer.
     ///
     /// The capture's `param_2 = 1.496` is a TIME in seconds; FUN_009f0ee0 maps it
-    /// to `g = (numPoses-1)*time/duration = 100*1.496/3.3366 = 44.83` → frame 45,
-    /// frac ≈ -0.166 (verified against the 2.5673 s live capture, whose
-    /// StDecompressW input is reproduced to 246/246 in `wavelet_decompress.rs`).
+    /// to `g = (numPoses-1)*time/duration = 100*1.496/3.3366 = 44.83`.
     ///
-    /// Runs only when the clip fixture is present (dumped out-of-band from
-    /// vz.wad); otherwise it no-ops so CI without the retail WAD stays green.
+    /// The clip fixture `tests/fixtures/oracle_clip.bin` is required: a missing
+    /// fixture fails the test.
     #[test]
     fn wavelet_gate_oracle_clip_frame_1_496() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/oracle_clip.bin"
         );
-        let Ok(buf) = std::fs::read(path) else {
-            eprintln!("skip: {path} not present (dump from vz.wad block 3362)");
-            return;
-        };
+        let buf = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e} (the clip of vz.wad block 3362)"));
         let clip = parse_anim(&buf).expect("parse oracle clip");
         assert_eq!(clip.anim_type, AnimType::Wavelet);
         assert!(clip.decoded);
@@ -2010,11 +2005,8 @@ mod tests {
             "oracle-clip rotations: {}/{} tracks within 3e-3; mismatched tracks: {:?}",
             ok, clip.num_tracks, mism
         );
-        // Time-based sampling (frame 45) + the corrected mult/addend, entropy
-        // advance (present-count), and 0.0 dequant bias reproduce every rotation
-        // track of the captured oracle. (The 2.5673 s live capture validates the
-        // decoder even more tightly: stage-1 246/246 in wavelet_decompress.rs,
-        // stage-2 660/660 in wavelet_recompose.rs.)
+        // Every rotation track of the captured oracle within 3e-3. (The 2.5673 s
+        // live capture is matched bit for bit in tests/anim_sample_retail.rs.)
         assert_eq!(
             ok, clip.num_tracks,
             "all rotation tracks must match (see stderr)"
