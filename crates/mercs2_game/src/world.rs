@@ -1102,6 +1102,9 @@ pub struct Mercs2Game {
     /// The five camera owners (`[0x11761B0] + 0x20 + i·0x620`); owner 0's record is the gameplay
     /// view's.
     camera_owners: [mercs2_engine::projection::CameraOwner; mercs2_engine::script_host::CAMERA_OWNERS],
+    /// The gameplay camera's shake block (`cam + 0x80`); a camera switch hands it on (`0x70A530`), so one block
+    /// stands for whichever camera class is active.
+    camera_shake: mercs2_engine::camera_shake::Shake,
     /// `[Render] ViewDistance`, read at boot.
     view_distance: i32,
     /// `--offscreen`, a diagnostic: the frames are drawn offscreen with the window hidden
@@ -1265,6 +1268,7 @@ impl Mercs2Game {
             world_shots_armed: false,
             shot_view: None,
             camera_owners: Default::default(),
+            camera_shake: Default::default(),
             view_distance,
             offscreen,
             world_clock: std::time::Instant::now(),
@@ -2855,6 +2859,34 @@ impl Mercs2Game {
             }
         };
 
+        // The gameplay camera's shake pass (`FUN_0070C250`, last in every camera class's update): the camera
+        // message ring is drained first (`0x70F330`), each message reaching the camera that follows its `h0`
+        // (the hero, or the vehicle it rides), then the block moves the record the view is built from. The
+        // port's free-fly camera has no record.
+        if self.mode != CamMode::Free {
+            let (posts, rng, followed, seated) = {
+                let mut host = self.script_host.borrow_mut();
+                let seat = host.hero_seat().map(|(v, _)| v);
+                let followed = seat.or_else(|| host.local_character());
+                (host.take_camera_posts(), host.game_rng(), followed, seat.is_some())
+            };
+            let followed = followed.map_or(0, |g| u32::try_from(g).expect("a camera's followed object has a 32-bit key"));
+            let eye = view.inverse().w_axis;
+            let cam = mercs2_engine::camera_shake::HandlerCamera {
+                eye: [eye.x, eye.y, eye.z],
+                quat: mercs2_engine::camera::view_rotation(&view),
+                // `vt + 0x2C`: the car class 8, the human class 6; only the binoculars' 4 answers a recoil.
+                class_type: if seated { 8 } else { 6 },
+            };
+            let mut rng = rng.borrow_mut();
+            for post in posts.iter().filter(|p| mercs2_engine::camera_shake::post_reaches(p.record.h0, followed)) {
+                // `[0xCFE8E7]` (the setting of key `0x3489AC75`, not ported) is 1 in all five captures.
+                self.camera_shake
+                    .handle(post, &cam, true, &|h0| Err(format!("ControllerPlayer (pool 0x17BCEF8) of 0x{h0:08X} is not ported")), &mut rng)
+                    .unwrap_or_else(|e| panic!("[camera] shake message 0x{:08X}: {e}", post.record.id));
+            }
+            view = mercs2_engine::camera_shake::shaken_view(&mut self.camera_shake, &view, dt, &mut rng);
+        }
         // Interior debug orbit (`--interior-orbit`): replace the view with an auto-orbit each frame.
         if self.interior_orbit {
             const ANCHOR: Vec3 = Vec3::new(3779.8, 454.7, -3879.6);
