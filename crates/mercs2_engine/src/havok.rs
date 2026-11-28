@@ -925,6 +925,15 @@ impl Links {
         self.by_owner.get(&guid).map_or(&[], Vec::as_slice)
     }
 
+    /// Link `+0x54` of the link on `handle`: its index in its owner's list, as `0x430D00` numbers the
+    /// list (`link + 0x54` = i for each i below the count `+0x50`). An object without a link, or a link
+    /// its owner's list does not hold, is an error.
+    pub fn link_index(&self, handle: BroadphaseHandle) -> Result<u32, String> {
+        let link = self.get_handle(handle).ok_or_else(|| format!("{handle:?} has no game link to number"))?;
+        let i = self.owner_links(link.owner.guid).iter().position(|&h| h == handle).ok_or_else(|| format!("owner 0x{:08X}'s link list does not hold {handle:?}", link.owner.guid))?;
+        u32::try_from(i).map_err(|_| format!("owner 0x{:08X}'s link index {i} is past u32", link.owner.guid))
+    }
+
     /// Put `link` on `body`, at the end of its owner's list.
     fn insert_body(&mut self, body: usize, link: Link) {
         self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Entity(body));
@@ -995,14 +1004,17 @@ pub struct WorldRays<'a> {
 impl WorldRayQuery for WorldRays<'_> {
     fn cast_ray(&self, ray: &WorldRay) -> Result<Option<WorldRayHit>, String> {
         let r = GameRay { from: ray.from.to_array(), to: ray.to.to_array(), layer_mask: ray.layer_mask, ignore: ray.ignore, any_hit: ray.any_hit, cache: None };
-        Ok(self.game.game_ray(self.world, &r)?.map(|(h, owner)| WorldRayHit {
+        let Some((h, owner)) = self.game.game_ray(self.world, &r)? else { return Ok(None) };
+        Ok(Some(WorldRayHit {
             point: Vec3::from(h.point),
             normal: Vec3::from(h.normal),
             fraction: h.fraction,
             owner_guid: owner.guid,
             owner_kind: owner.type_id,
             owner_flag_15: owner.flag_15,
+            link_index: self.game.links.link_index(h.root)?,
             surface: h.surface,
+            surface_flag: h.surface_flag,
             shape_keys: h.shape_keys,
         }))
     }
@@ -1905,8 +1917,12 @@ mod tests {
         assert_eq!(r.game.links.owner_links(0x55), [e(0), e(1), e(2), ph(0), ph(1), ph(2)]);
         r.game.links.remove_phantom(0).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.game.links.owner_links(0x55), [e(0), e(1), e(2), ph(2), ph(1)]);
+        let index = |h: BroadphaseHandle| r.game.links.link_index(h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!([e(0), e(1), e(2), ph(2), ph(1)].map(index), [0, 1, 2, 3, 4], "0x430D00 numbers the list after the removal");
+        assert!(r.game.links.link_index(ph(0)).unwrap_err().contains("no game link"));
         r.game.remove_unit(&mut r.world, 0x55).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.game.links.owner_links(0x55), [ph(1), ph(2)]);
+        assert_eq!(r.game.links.link_index(ph(2)), Ok(1));
         r.game.links.remove_phantom(1).unwrap_or_else(|e| panic!("{e}"));
         r.game.links.remove_phantom(2).unwrap_or_else(|e| panic!("{e}"));
         assert!(r.game.links.owner_links(0x55).is_empty());
