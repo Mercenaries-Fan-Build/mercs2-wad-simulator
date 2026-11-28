@@ -79,13 +79,15 @@ fn the_sampler_advance_equals_the_exe() {
     for (n, r) in rows.iter().enumerate() {
         let rate = f(&r["rate"]);
         let mut s = Sampler {
-            clip: Some(SamplerClip { hash: 0, duration: f(&r["dur"]), root_speed: 0.0, events: events_of(&sets, &r["events"]) }),
+            clip: Some(SamplerClip { hash: 0, duration: f(&r["dur"]), root_speed: 0.0, events: events_of(&sets, &r["events"]), track_bones: Vec::new() }),
             time: f(&r["t"]),
             rate,
             inv_rate: 1.0 / rate,
             flags: 0,
             owner: 0,
             handle: 0,
+            bones: None,
+            track_map: Vec::new(),
         };
         let mut q = ClipEventQueue::new();
         q.mask = u8::from_str_radix(&r["mask"], 16).unwrap();
