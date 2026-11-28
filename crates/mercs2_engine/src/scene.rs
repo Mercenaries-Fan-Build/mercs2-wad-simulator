@@ -131,6 +131,13 @@ fn select_cascade(vps: &[glam::Mat4; SHADOW_CASCADES], wpos: glam::Vec3) -> Opti
     None
 }
 
+/// The light class a draw's pixel shader is indexed with (0 base, 1 `_pl` point, 2 `_sl` spot, 3 `_pl_sl`):
+/// the draw context's class (`[ctx + 0x2A0]`), forced to 0 while `DAT_00dfc345` is 0 (`0x855630`:
+/// `cmp byte [0xDFC345], 0; jne; xor ecx, ecx`).
+pub fn draw_light_class(gate: bool, context_class: u32) -> u32 {
+    if gate { context_class } else { 0 }
+}
+
 /// One dynamic SPOT light — the `_sl` / `_pl_sl` per-pixel light class (`LightObject` type field ≠
 /// point). Complements [`crate::render::GpuLight`] (the omni point set) without changing that shared
 /// 32 B point record: spot lights carry the extra cone axis + angles the `_sl` shader path needs, and
@@ -138,7 +145,7 @@ fn select_cascade(vps: &[glam::Mat4; SHADOW_CASCADES], wpos: glam::Vec3) -> Opti
 ///
 /// Harvested from `LightObject` COMPs the same way point lights are (`FUN_006622e0`, stride 0x34 =
 /// int type + rgb + 9 floats — intensity/range/atten/**cone angles**). The exe selects the `_sl`
-/// shader permutation for these via the `DAT_00dfc345` ShaderLevel gate (see [`Scene::set_shader_level`]).
+/// light class for these through the `DAT_00dfc345` ShaderLevel gate (see [`Scene::set_shader_level_gate`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SpotLightGpu {
@@ -733,10 +740,10 @@ pub struct Scene {
     /// empty by default (point/omni lights only). See [`Scene::set_spot_lights`].
     spot_lights: Vec<SpotLightGpu>,
     spot_buf: wgpu::Buffer,
-    /// ShaderLevel gate (the `DAT_00dfc345` analog): 0 = base (no per-pixel dynamic lights), 1 = `_pl`
-    /// (point), 2 = `_sl` (spot), 3 = `_pl_sl` (both). Written into the light uniform's `count.y`; the
-    /// shader selects which per-pixel light class to evaluate. Default 3 (full).
-    shader_level: u32,
+    /// `DAT_00dfc345` ([`crate::options::shader_level_gate`]). Off: the pixel stage is the `shader3Low.bin`
+    /// form (one hard shadow tap, flat averaged ambient) and the draw's light class is 0, so no point or
+    /// spot light reaches a pixel. Written into the light uniform's `count.y`.
+    shader_level_gate: bool,
     /// Per-frame light tweens (`Rt{Light,Color,Alpha}Animation` analog); applied in `render` before the
     /// light set is uploaded (the `FUN_00675e50` master-update analog). Empty by default (static lights).
     light_anims: Vec<LightAnim>,
@@ -1743,7 +1750,7 @@ impl Scene {
             lights: Vec::new(),
             spot_lights: Vec::new(),
             spot_buf,
-            shader_level: 3, // full: `_pl_sl` (point + spot per-pixel). See set_shader_level.
+            shader_level_gate: true, // `Mercs2.ini` ShaderLevel defaults to 1 (`0x7537ee`). See set_shader_level_gate.
             light_anims: Vec::new(),
             shadow_view,
             cascade_vp_buf,
@@ -2285,18 +2292,18 @@ impl Scene {
 
     /// Set the per-pixel SPOT light set (`_sl` / `_pl_sl` class). Empty by default (point lights only).
     /// Uploaded (capped to [`MAX_SPOT`]) into the group-3 spot uniform each frame; the shader evaluates
-    /// them when the ShaderLevel gate ([`Scene::set_shader_level`]) admits the spot class (level ≥ 2).
+    /// them when the ShaderLevel gate ([`Scene::set_shader_level_gate`]) is on.
     pub fn set_spot_lights(&mut self, spots: Vec<SpotLightGpu>) {
         self.spot_lights = spots;
     }
 
-    /// Set the ShaderLevel gate (the `DAT_00dfc345` analog) selecting the per-pixel light-class shader
-    /// permutation: **0** = base (sun/ambient/baked only — no per-pixel dynamic lights), **1** = `_pl`
-    /// (point), **2** = `_sl` (spot), **3** = `_pl_sl` (point + spot). Clamped to 0..=3. Default 3.
-    /// Faithful to the exe, which registers the matching `.sho` permutation at load under this gate
-    /// (`FUN_0085ac90`, rendering-shaders.md §Lighting); we realize it as a runtime branch.
-    pub fn set_shader_level(&mut self, level: u32) {
-        self.shader_level = level.min(3);
+    /// Set the ShaderLevel gate (`DAT_00dfc345`, [`crate::options::shader_level_gate`]). The exe's draw
+    /// picks its pixel shader at `[0x197BA40 + 4·(material + 0x182 + class)]` with `class` = the draw
+    /// context's `[+0x2A0]` forced to 0 when the byte is 0 (`0x855630`–`0x8556A6`), and the byte also
+    /// selects the `shader3Low.bin` store. The port has no per-draw light class: with the gate on every
+    /// point and spot light in range reaches every pixel (a stand-in for `[+0x2A0]`).
+    pub fn set_shader_level_gate(&mut self, on: bool) {
+        self.shader_level_gate = on;
     }
 
     /// Set the runtime light tweens (`Rt{Light,Color,Alpha}Animation` analog). Applied each frame in
@@ -4033,8 +4040,10 @@ impl Scene {
             // vec4 count (4 f32) then MAX_LIGHTS * (pos_radius[4] + color_intensity[4]).
             let mut buf = vec![0f32; 4 + MAX_LIGHTS * 8];
             buf[0] = f32::from_bits(n as u32); // count.x, read as u32 in the shader
-            // count.y = ShaderLevel gate (DAT_00dfc345 analog: 0 base / 1 _pl / 2 _sl / 3 _pl_sl).
-            buf[1] = f32::from_bits(self.shader_level);
+            // count.y = the light class the pixel shaders are indexed with (0 base, 1 `_pl`, 2 `_sl`, 3 both).
+            // The port's draws all carry class 3 (point and spot), then the gate rule applies.
+            buf[1] = f32::from_bits(draw_light_class(self.shader_level_gate, 3));
+            buf[2] = f32::from_bits(self.shader_level_gate as u32); // count.z = DAT_00dfc345 itself
             for (slot, &li) in order.iter().take(n).enumerate() {
                 let l = &lit_lights[li];
                 let base = 4 + slot * 8;
@@ -4789,16 +4798,21 @@ mod tests {
         assert_eq!(lights[1], 7.0); // untouched
     }
 
-    /// The ShaderLevel gate maps to the light-class permutation the shader branches on: point on for
-    /// `_pl`(1)/`_pl_sl`(3), spot on for `_sl`(2)/`_pl_sl`(3), neither at base(0).
+    /// The pixel-shader index rule at `0x855630`–`0x8556A6`: the draw's light class is `[ctx+0x2A0]` unless
+    /// `DAT_00dfc345` is 0, which forces class 0. The byte is `ShaderLevel != 0` (`0x753838`), so ShaderLevel
+    /// 0 is the only value that drops the point (class bit 0) and spot (bit 1) lights; 1, 2 and 3 pass
+    /// every class through.
     #[test]
-    fn shader_level_gate_selects_light_class() {
-        let point_on = |lvl: u32| lvl == 1 || lvl == 3;
-        let spot_on = |lvl: u32| lvl == 2 || lvl == 3;
-        assert!(!point_on(0) && !spot_on(0)); // base
-        assert!(point_on(1) && !spot_on(1)); // _pl
-        assert!(!point_on(2) && spot_on(2)); // _sl
-        assert!(point_on(3) && spot_on(3)); // _pl_sl
+    fn shader_level_gate_follows_the_exe_index_rule() {
+        for level in 0i64..=3 {
+            let gate = level != 0;
+            for class in 0u32..=3 {
+                let got = draw_light_class(gate, class);
+                assert_eq!(got, if level == 0 { 0 } else { class }, "ShaderLevel {level}, class {class}");
+            }
+        }
+        assert_eq!(draw_light_class(false, 3) & 3, 0, "no point or spot light at ShaderLevel 0");
+        assert_eq!(draw_light_class(true, 3), 3);
     }
 
     /// The projected-decal quad lies in the surface plane (perpendicular to the normal), is centred at
