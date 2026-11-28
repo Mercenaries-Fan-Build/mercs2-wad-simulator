@@ -3288,8 +3288,8 @@ pub async fn run_game_world(
     // GAME hook: once the streaming world's base geometry has loaded, the engine hands the game the
     // live World / Scene / Wad so the GAME can spawn its own entities (player, PMC interior, …). The
     // engine is asset-agnostic and knows nothing about that — game specifics live in `mercs2_game`.
-    populate: impl FnMut(&mut mercs2_core::World, (&mut crate::scene::Scene, crate::scene::WorldScope), &mut crate::wad::Wad) + 'static,
-) {
+    populate: impl FnMut(&mut mercs2_core::World, (&mut crate::scene::Scene, crate::scene::WorldScope), &mut crate::wad::Wad) -> Result<(), String> + 'static,
+) -> Result<(), String> {
     match spawn {
         Some(s) => eprintln!("[boot] spawn = ({:.1}, {:.1}, {:.1})  <- from --spawn (PMC interior via mercs2_game)", s[0], s[1], s[2]),
         None => eprintln!("[boot] spawn = DEFAULT exterior bird's-eye (NO --spawn received)"),
@@ -3349,7 +3349,7 @@ impl<P> FreeFlyGame<P> {
 
 impl<P> crate::app::Game for FreeFlyGame<P>
 where
-    P: FnMut(&mut mercs2_core::World, (&mut crate::scene::Scene, crate::scene::WorldScope), &mut crate::wad::Wad) + 'static,
+    P: FnMut(&mut mercs2_core::World, (&mut crate::scene::Scene, crate::scene::WorldScope), &mut crate::wad::Wad) -> Result<(), String> + 'static,
 {
     type LoadData = StreamingWorldData;
 
@@ -3412,7 +3412,10 @@ where
         // GAME population hook: hand the game the live World/Scene/Wad so it can spawn its own entities.
         {
             let mut w = ctx.world.borrow_mut();
-            (self.populate)(&mut w, (ctx.scene, ctx.scope), &mut data.wad);
+            if let Err(e) = (self.populate)(&mut w, (ctx.scene, ctx.scope), &mut data.wad) {
+                eprintln!("[boot] world population failed: {e}");
+                std::process::exit(1);
+            }
         }
         // This boot runs no level script, so it makes the layer requests the script would: the level's
         // base layer (`Sys.RequiredAsset("vz_base", "layer")`, `levelbootstrap.lua:14`), the static
