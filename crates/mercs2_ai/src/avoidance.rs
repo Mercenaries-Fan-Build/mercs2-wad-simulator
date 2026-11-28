@@ -23,16 +23,19 @@ use crate::nav::Avoidance;
 
 /// `+0x44` bit 2: the stage runs (`0x55D860` returns at once when it is clear).
 pub const AVOID_ENABLED: u8 = 0x04;
-/// `+0x44` bit 1: a detour is held (set by `0x55D090` and `0x55D0F0`).
+/// `+0x44` bit 1: set by `0x55D090` and `0x55D0F0`, cleared by `0x55CDD0` when its sweep passes 0.9π and with
+/// `0xDC` by `0x55D860`; while set the stage scales the move by 0.6 and runs the side step.
 pub const AVOID_DETOUR: u8 = 0x02;
-/// `+0x44` bit 4: the held target `+0x10` is a point (set by `0x55D0F0`, cleared by `0x55D090`).
+/// `+0x44` bit 4: set by `0x55D0F0` (with `+0x10` a point) and `0x55CDD0`, cleared by `0x55D090` (with `+0x10` a
+/// direction) and by `0x55D860` when the box finds nothing with bit 1 set, no turn taken and `+0x38` not above 0.
 pub const AVOID_TARGET_POINT: u8 = 0x10;
-/// `+0x44` bit 5: the ledge stop (set by `0x55C450` when the ledge test drops below −2.0, and with bit 4 by the
-/// sweep `0x55CDD0` when it gives up): the move is zeroed while `+0x34` runs.
+/// `+0x44` bit 5: set by `0x55C450` when the ledge test answers below −2.0 and by `0x55CDD0` when its sweep passes
+/// 0.9π; `0x55D860` clears it when `+0x34` is negative and zeroes the move while it stays set.
 pub const AVOID_STOP: u8 = 0x20;
-/// `+0x44` bit 3: the detour holds the move (`0x55D860` scales the move by 0 while it is set).
+/// `+0x44` bit 3: no function of the stage sets it; while it is set `0x55D860` returns at once without bit 1, and
+/// with bit 1 scales the move by 0 (unless the held point test at `0x55D943` sends it back first).
 pub const AVOID_HOLD: u8 = 0x08;
-/// `+0x44` bit 0: the side point is placed (set by `0x55D310`, cleared by `0x55D1F0`).
+/// `+0x44` bit 0: set by `0x55D310`, cleared by `0x55D1F0` when its probe misses and with `0xDC` by `0x55D860`.
 pub const AVOID_SIDE_PLACED: u8 = 0x01;
 
 /// The layer mask of the box `0x55C450` queries (`mov [esp+0x40], 0x6228651E` at `0x55C970`).
@@ -56,7 +59,8 @@ pub struct AvoidAgent {
     /// `+0x388`: a unit vector (near +Y on every human of the mid-mission capture); `0x55C450` lifts the move to
     /// be perpendicular to it and hands it to the silhouette.
     pub normal: [f32; 3],
-    /// `+0x508`: the frame time the turn timer counts down by.
+    /// `+0x508`: subtracted from `+0x38` (`0x55DA9B`); times 2π it is the turn angle `0x55D5E0` gets (`0x55DA74`).
+    /// 0 on every human of the mid-mission capture.
     pub dt: f32,
 }
 
@@ -71,11 +75,13 @@ pub struct AvoidBlock {
     pub side_point: [f32; 3],
     /// `+0x28`: the side point before the last step of `0x55D310`.
     pub prev_side_point: [f32; 3],
-    /// `+0x34`: the hold timer (−1, 0.2, 0.3, 1.5 or 3.0 when written here; counted elsewhere).
+    /// `+0x34` (the name is the port's): −1, 0.2, 0.3, 1.5 or 3.0 when written here; no function of the stage
+    /// counts it.
     pub hold: f32,
     /// `+0x38`: the turn budget `0x55D860` counts down by the frame time.
     pub turn: f32,
-    /// `+0x3C`: written 0 by `0x55D090` / `0x55D0F0`, read against 2.0 by `0x55C450`; counted elsewhere.
+    /// `+0x3C` (the name is the port's): written 0 by `0x55D090` / `0x55D0F0`, read against 2.0 by `0x55C450`;
+    /// no function of the stage counts it.
     pub age: f32,
     /// `+0x40`: bits 0..2 are the side (read sign-extended, `shl 0x1D; sar 0x1D`); the other bits are kept.
     pub word40: u32,
