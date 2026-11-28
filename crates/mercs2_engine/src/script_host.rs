@@ -1062,12 +1062,13 @@ impl GameScriptHost {
     /// covers all of it in two slots, aspect 1.0 until a script sets a screen ratio. Slot 0 is the global
     /// GUI's and slot 1 the one player's (`0x0085A740` count 1 fills slot 1; the new-game capture holds
     /// `[view+0x2B90] == 2`, primary slot `[view+0x2B92] == 0`, and the rect `(0, 0, 1600, 900)` in slots 0
-    /// and 1). `Player.GetViewportId` answers 1 for the local player, so its widgets sit on slot 1.
+    /// and 1; `[view+0x2BC4] == 1`). `Player.GetViewportId` answers 1 for the local player, so its widgets
+    /// sit on slot 1.
     /// Called with the ini's back buffer ([`crate::ini::back_buffer`]) before any widget script runs, and
     /// again when the render target's size differs; see [`mercs2_ui::WidgetTree::set_viewports`].
     pub fn set_display(&mut self, size: [u32; 2]) -> Result<(), mercs2_ui::WidgetError> {
         let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 };
-        self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0 })
+        self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 })
     }
 
     pub fn widgets_ref(&self) -> &crate::widgets::WidgetTree {
