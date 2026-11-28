@@ -6,7 +6,7 @@
 //! not the distance to one vertex — a large floor/wall triangle a player stands in the middle of is kept
 //! (the "fell through the floor after moving" fix). It complements [`crate::StaticCollision`] (the
 //! `PhysicsQuery` seam for the vehicle/combat/anim systems); this module is the lightweight direct-tri API
-//! the on-foot player controller + camera boom use.
+//! the on-foot player controller uses.
 //!
 //! The player is a vertical CAPSULE (a core segment from `feet+radius` to `feet+height-radius`, swept by
 //! `radius`). Movement is **collide-and-slide**: attempt the move, then depenetrate the capsule out of
@@ -16,9 +16,6 @@
 //! work: a step shorter than the capsule radius is cleared by the bottom sphere with no special case,
 //! and taller steps within `step` are climbed/descended by the ground probe. This mirrors how the retail
 //! engine used Havok capsule-vs-geometry (`MatchCapsuleToPose`) rather than a heightmap.
-//!
-//! The camera boom uses the same slice via `raycast` (a thick spherecast margin), matching the exe's
-//! `CameraCollisionCastRay` (a radius² probe that keeps the camera out of geometry).
 
 use mercs2_core::glam::Vec3;
 
