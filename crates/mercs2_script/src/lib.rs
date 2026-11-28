@@ -1645,6 +1645,12 @@ pub trait EngineHost {
         false
     }
 
+    /// `Sys.PlayIntroMovies()` (`0x5E5F80`): the byte `[0xCFE3A9]`, the startup config's
+    /// `PlayIntroMovies` key.
+    fn play_intro_movies(&self) -> bool {
+        true
+    }
+
     /// `Sys.RequiredAsset(sName, sType, iPriority, b)` (`0x5E51F0` → `0x4C28F0`): append the request
     /// to the game state's list, which its processor (`0x4C29C0`) serves one priority level at a
     /// time, highest first. A host without that list refuses it.
