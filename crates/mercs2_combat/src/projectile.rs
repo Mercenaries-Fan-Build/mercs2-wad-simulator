@@ -14,7 +14,7 @@ use hecs::{Entity, World};
 
 use mercs2_core::event::EventBus;
 use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
-use mercs2_core::PhysicsQuery;
+use mercs2_core::{PhysicsQuery, WorldRay, WorldRayHit, WorldRayQuery};
 
 use crate::components::{
     RuntimeExplosion, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_DYING, PF_EVERY_FRAME, PF_FLIGHT_NOISE,
@@ -148,7 +148,9 @@ pub fn bounds(rec: &mut RuntimeProjectile, viewers: &[Option<Viewer>; MAX_VIEWER
 
 /// One world-ray request as `FUN_00409560` builds it: `+0x00` from, `+0x0C` to, `+0x18` layer mask,
 /// `+0x1C` the guid to ignore, `+0x29` the ignore flag (1 = the guid is expanded to the shooter's linked
-/// set, 0 = that guid alone), and the job tag `FUN_00409640` stores at slot `+0x7C`.
+/// set, 0 = that guid alone), and the job tag `FUN_00409640` stores at slot `+0x7C`. `FUN_00409560`
+/// writes 0 to the second guid `+0x20`, its flag `+0x2A` and the any-hit byte `+0x28`, so those are not
+/// carried.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayRequest {
     pub from: [f32; 3],
@@ -159,14 +161,15 @@ pub struct RayRequest {
     pub tag: u32,
 }
 
-/// The world-ray job queue of the job system `[0x01175034]`: the requests submitted this generation.
-/// A handle is `(generation << 16) | (slot + 1)` (`FUN_00409640`, generation word `[sys+0x5C860]`); the
-/// slot is the request's index in submission order (INFERRED: the slot allocator `thunk_FUN_0291A000`
-/// is not read).
+/// The world-ray job queue of the job system `[0x01175034]`: the requests submitted this generation and
+/// the results of the last flushed one. A handle is `(generation << 16) | (slot + 1)` (`FUN_00409640`,
+/// generation word `[sys+0x5C860]`); the slot is the request's index in submission order (INFERRED: the
+/// slot allocator `thunk_FUN_0291A000` is not read).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RayJobs {
     generation: u16,
     requests: Vec<RayRequest>,
+    results: Vec<Option<WorldRayHit>>,
 }
 
 impl RayJobs {
@@ -180,6 +183,53 @@ impl RayJobs {
     pub fn requests(&self) -> &[RayRequest] {
         &self.requests
     }
+
+    /// The generation requests are submitted under now.
+    pub fn generation(&self) -> u16 {
+        self.generation
+    }
+
+    /// The last flushed generation's results, by slot: the hit, or `None` for a ray that hit nothing.
+    pub fn results(&self) -> &[Option<WorldRayHit>] {
+        &self.results
+    }
+
+    /// The flush `0x00408AD0` (at `0x004C9BCC`, after the weapon tick) and the worker `0x004093E0` it runs
+    /// for each request, in slot order: the request's ignore list ([`ignore_list`]), then the game's world
+    /// ray `0x004157C0` from `+0x00` to `+0x0C` with the mask `+0x18` and the any-hit byte `+0x28`, which
+    /// `FUN_00409560` writes 0. The results replace the last generation's, the requests are emptied and the
+    /// generation advances. The builder shares one list between equal consecutive requests (`0x0040B210`:
+    /// `+0x1C`, `+0x20`, `+0x29`, `+0x2A` equal), which gives every request the list it would build itself.
+    pub fn flush(&mut self, rays: &dyn WorldRayQuery) -> Result<(), String> {
+        let mut results = Vec::with_capacity(self.requests.len());
+        for (slot, r) in self.requests.iter().enumerate() {
+            let ignore = ignore_list(r)?;
+            let ray = WorldRay { from: Vec3::from(r.from), to: Vec3::from(r.to), layer_mask: r.mask, ignore: &ignore, any_hit: false };
+            results.push(rays.cast_ray(&ray).map_err(|e| format!("0x004093E0: ray slot {slot} of generation {}: {e}", self.generation))?);
+        }
+        self.results = results;
+        self.requests.clear();
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+}
+
+/// A request's ignore list as the builder `0x0040AA80` (pc-v11 `0x024E6480`) fills it: empty, then the guid
+/// `+0x1C` when it is not 0, alone when the flag `+0x29` is 0. With the flag set the guid is expanded by
+/// `0x0062E540` (PS3 `FUN_001BC448` → `FUN_001BC298`): itself, then each object attached under it in
+/// RuntimePhysicalLink `0x00DF9110` that has a PhysicsActor `0x017BF888` row, at most 64. The port has no
+/// RuntimePhysicalLink relation: that is an error.
+fn ignore_list(r: &RayRequest) -> Result<Vec<u32>, String> {
+    if r.ignore == 0 {
+        return Ok(Vec::new());
+    }
+    if r.ignore_flag == 0 {
+        return Ok(vec![r.ignore]);
+    }
+    Err(format!(
+        "0x0062E540: the objects attached under 0x{:08X} in RuntimePhysicalLink 0x00DF9110 that have a PhysicsActor 0x017BF888 row; the port holds no RuntimePhysicalLink relation",
+        r.ignore
+    ))
 }
 
 /// `0x017BED48` record slots hold a guid or this.
@@ -934,7 +984,7 @@ mod tests {
                 hibernation: 0.0,
                 flags,
             };
-            let mut jobs = RayJobs { generation: 7, requests: Vec::new() };
+            let mut jobs = RayJobs { generation: 7, requests: Vec::new(), results: Vec::new() };
             jobs.requests.extend(std::iter::repeat(RayRequest { from: [0.0; 3], to: [0.0; 3], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 }).take(4));
             let own = (owner != 0).then_some(RuntimeOwnerGuid(owner));
             step(&mut rec, own, hexf(c[2], line), &world, BULLET_MASK, &mut jobs).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -980,6 +1030,73 @@ mod tests {
         assert_eq!(rec.ray, 1, "generation 0, slot 0");
         step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs).unwrap();
         assert_eq!(rec.ignore, 0x4000_0001, "+0x78 is set once");
+    }
+
+    /// A world that records every ray it is asked and hits on the second one.
+    struct Recorded {
+        asked: std::cell::RefCell<Vec<(Vec3, Vec3, u32, Vec<u32>, bool)>>,
+    }
+
+    impl WorldRayQuery for Recorded {
+        fn cast_ray(&self, ray: &WorldRay) -> Result<Option<WorldRayHit>, String> {
+            let mut asked = self.asked.borrow_mut();
+            asked.push((ray.from, ray.to, ray.layer_mask, ray.ignore.to_vec(), ray.any_hit));
+            Ok((asked.len() == 2).then_some(WorldRayHit {
+                point: ray.to,
+                normal: Vec3::Y,
+                fraction: 0.5,
+                owner_guid: 0x4000_0007,
+                owner_kind: 1,
+                owner_flag_15: false,
+                link_index: 0,
+                surface: [3, 4],
+                surface_flag: 0,
+                shape_keys: [0; 8],
+            }))
+        }
+    }
+
+    fn request(from: f32, ignore: u32, ignore_flag: u8) -> RayRequest {
+        RayRequest { from: [from, 0.0, 0.0], to: [from, -1.0, 0.0], mask: BULLET_MASK, ignore, ignore_flag, tag: 0 }
+    }
+
+    /// The flush casts each request in slot order with its mask, no any-hit and the guid alone for flag 0
+    /// (none for guid 0), keeps the results by slot, empties the queue and advances the generation, so the
+    /// next submission's handle carries the new generation.
+    #[test]
+    fn flush_casts_every_request_in_slot_order() {
+        let mut jobs = RayJobs { generation: 7, requests: Vec::new(), results: Vec::new() };
+        assert_eq!(jobs.submit(request(1.0, 0x4000_0001, 0)), 0x0007_0001);
+        assert_eq!(jobs.submit(request(2.0, 0, 0)), 0x0007_0002);
+        let world = Recorded { asked: Default::default() };
+        jobs.flush(&world).unwrap();
+        let asked = world.asked.borrow();
+        assert_eq!(
+            *asked,
+            [
+                (Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0), BULLET_MASK, vec![0x4000_0001], false),
+                (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, -1.0, 0.0), BULLET_MASK, vec![], false),
+            ]
+        );
+        assert_eq!(jobs.results().len(), 2);
+        assert_eq!(jobs.results()[0], None);
+        assert_eq!(jobs.results()[1].map(|h| h.owner_guid), Some(0x4000_0007));
+        assert!(jobs.requests().is_empty());
+        assert_eq!(jobs.generation(), 8);
+        assert_eq!(jobs.submit(request(3.0, 0, 0)), 0x0008_0001);
+    }
+
+    /// A request whose guid is expanded (flag 1) needs RuntimePhysicalLink, which the port does not hold:
+    /// the flush refuses it and keeps the queue.
+    #[test]
+    fn flush_refuses_an_expanded_ignore_list() {
+        let mut jobs = RayJobs::default();
+        jobs.submit(request(1.0, 0x4000_0001, 1));
+        let world = Recorded { asked: Default::default() };
+        let err = jobs.flush(&world).unwrap_err();
+        assert!(err.contains("0x0062E540") && err.contains("0x00DF9110"), "{err}");
+        assert!(world.asked.borrow().is_empty());
+        assert_eq!((jobs.requests().len(), jobs.generation()), (1, 0));
     }
 
     /// A round whose ray is pending reaches the hit resolve, which is not ported: the pass refuses it.
