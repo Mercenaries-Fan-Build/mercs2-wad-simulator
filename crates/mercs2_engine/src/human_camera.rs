@@ -18,15 +18,17 @@
 //! * **The field of view** `+0x5E8` eases (0.75) to `0.95975 × Fov` (`× CrouchFov` with Crouch held):
 //!   a horizontal angle at 4:3 that the projection builder `FUN_00858F30` scales by the screen's aspect
 //!   snapped to 4:3 or 16:9 ([`crate::projection::build`]).
-//! * **The collision pull-in** (`FUN_00713A40`, [`crate::camera::pull_in`]): from the hero plus 1.5 m
-//!   (1.1 crouched) toward the eye, the pulled distance eases in with 0.875, out with 0.95, and snaps out
-//!   while the cast's flag is set.
+//! * **The collision** (`FUN_00713A40`, [`crate::camera::CameraCollision::collide`]): the nine rays of
+//!   `FUN_007112E0` with the human class's mask [`crate::camera::MASK_HUMAN`] from the hero plus 1.5 m
+//!   (1.1 crouched) toward the eye, and the hero's own depth; the pulled distance eases in with 0.875,
+//!   out with 0.95, and snaps out while the cast's flag is set; the near plane follows.
 //!
 //! Not modelled, for the reads they rest on are not done: the soft target and aim assist
 //! (`FUN_0071C670`, `FUN_0071D5B0`, `FUN_0071D0A0`; without a target `+0x760` stays 1.0), the scripted
 //! look-at mode (`A+0x2F4`), the other control-point rows (their actor states are not named), the
-//! shake, the per-weapon `HumanCameraModifier` (the camera's default record is used: rows 0 and Fov
-//! 1.0 / CrouchFov 0.75), and the collision cast's shape (`FUN_007112E0`): a single ray stands in.
+//! shake, and the per-weapon `HumanCameraModifier` (the camera's default record is used: rows 0 and Fov
+//! 1.0 / CrouchFov 0.75). The quaternion the cast reads is the port's view's ([`crate::camera::view_rotation`]),
+//! not D3DXMatrixRotationX · RotationY (`0x71E2B8`–`0x71E2EA`).
 
 use mercs2_core::glam::{Mat4, Vec3};
 use mercs2_core::retention::{smooth, smooth_vec3};
@@ -91,8 +93,6 @@ const FULL_TILT: f32 = 0.9604;
 /// The collision focus heights (`0xB9C650`, `0xDFDDBC`).
 const FOCUS_HEIGHT: f32 = 1.5;
 const FOCUS_HEIGHT_CROUCHED: f32 = 1.1;
-/// The stand-in cast stops this far short of the wall (the radius the other cameras' boom uses).
-const CAST_RADIUS: f32 = 0.35;
 
 /// The six control points: eye A, B, C and look A, B, C (`+0x718`…`+0x75C`), in the yaw frame.
 type Points = [Vec3; 6];
@@ -254,6 +254,8 @@ pub struct HumanView {
     pub forward: Vec3,
     /// `+0x5E8`, radians: the horizontal field of view at 4:3.
     pub fov: f32,
+    /// `+0x5E0`: the near plane the collision wrote.
+    pub near: f32,
 }
 
 impl HumanView {
@@ -294,8 +296,8 @@ pub struct HumanCamera {
     blocks: [StickBlock; 4],
     points: Option<Points>,
     fov: f32,
-    /// `+0x4D8`: the collision pull distance.
-    pull: f32,
+    /// `+0x4D0..+0x4E8`: the collision's state.
+    pub collision: crate::camera::CameraCollision,
     /// `+0x7D4`: the eye height tracker.
     eye_y: Option<f32>,
 }
@@ -313,7 +315,7 @@ impl HumanCamera {
             blocks: [StickBlock::default(); 4],
             points: None,
             fov: BASE_FOV,
-            pull: 0.0,
+            collision: crate::camera::CameraCollision::default(),
             eye_y: None,
         };
         cam.t = cam.parameter_of_pitch(down);
@@ -396,9 +398,10 @@ impl HumanCamera {
         (self.blocks[crouch].step(ex, k, dt), self.blocks[crouch + 1].step(ey, k, dt))
     }
 
-    /// The update `FUN_0071DC40` for a frame of `dt` seconds around `target`, pulled in against
-    /// `collision`. The look input is consumed.
-    pub fn update(&mut self, target: &HumanCameraTarget, collision: &[[Vec3; 3]], dt: f32) -> HumanView {
+    /// The update `FUN_0071DC40` for a frame of `dt` seconds around `target`, then its collision through
+    /// `casts` with the hero's depth `actor` (the base update's `FUN_00713A40`). The look input is
+    /// consumed.
+    pub fn update(&mut self, target: &HumanCameraTarget, casts: &mut dyn crate::camera::CameraCasts, actor: Option<&crate::camera::FollowedActor>, dt: f32) -> Result<HumanView, String> {
         // `FUN_0071ADF0`: the control points and the field of view.
         let goal = if self.crouch_held {
             let drop = if target.crouched_posture { CROUCHED_DROP } else { CROUCH_DROP };
@@ -436,14 +439,12 @@ impl HumanCamera {
         self.eye_y = Some(y);
         eye.y = y;
 
-        // `FUN_00713A40`: the pull-in toward the focus.
+        // `FUN_00713A40`: the focus `0x824D90(P, q, (0, h, 0))`, which for the upright hero is P + (0, h, 0),
+        // then the collision.
         let focus = target.position + Vec3::Y * if target.crouched_capsule { FOCUS_HEIGHT_CROUCHED } else { FOCUS_HEIGHT };
-        // The cast is the single stand-in ray of the module doc; its hit takes the place of the cast's flag.
-        let (len, n) = crate::camera::toward_focus(eye, focus);
-        let hit = if collision.is_empty() || n == Vec3::ZERO { None } else { crate::physics::broadphase::raycast(collision, focus, -n, len) };
-        let free = hit.map_or(len, |h| (h - CAST_RADIUS).max(0.0));
-        (self.pull, eye) = crate::camera::pull_in(free, len, self.pull, hit.is_some(), n, eye, dt);
-        HumanView { eye, forward, fov: self.fov }
+        let rotation = crate::camera::view_rotation(&Mat4::look_to_lh(eye, forward, Vec3::Y));
+        let collided = self.collision.collide(eye, focus, rotation, actor, casts, dt)?;
+        Ok(HumanView { eye: collided.eye, forward, fov: self.fov, near: collided.near })
     }
 }
 
@@ -456,6 +457,38 @@ mod tests {
 
     fn at(position: Vec3) -> HumanCameraTarget {
         HumanCameraTarget { position, crouched_capsule: false, crouched_posture: false }
+    }
+
+    /// Nothing in the world.
+    struct Open;
+
+    impl crate::camera::CameraCasts for Open {
+        fn world(&mut self, _aabb: (Vec3, Vec3), _from: Vec3, _to: Vec3) -> Result<Option<crate::camera::CameraRayHit>, String> {
+            Ok(None)
+        }
+        fn followed(&mut self, _from: Vec3, _to: Vec3) -> Result<Option<f32>, String> {
+            Ok(None)
+        }
+    }
+
+    /// A fixed wall across the plane z = −1, a terrain owner's (never remembered).
+    struct Wall;
+
+    impl crate::camera::CameraCasts for Wall {
+        fn world(&mut self, _aabb: (Vec3, Vec3), from: Vec3, to: Vec3) -> Result<Option<crate::camera::CameraRayHit>, String> {
+            let t = (-1.0 - from.z) / (to.z - from.z);
+            Ok((0.0..=1.0).contains(&t).then(|| crate::camera::CameraRayHit {
+                point: from + (to - from) * t,
+                link: Some(crate::camera::RayLink { mass: Some(0.0), owner_kind: Some(0xD) }),
+            }))
+        }
+        fn followed(&mut self, _from: Vec3, _to: Vec3) -> Result<Option<f32>, String> {
+            Ok(None)
+        }
+    }
+
+    fn open(cam: &mut HumanCamera, position: Vec3) -> HumanView {
+        cam.update(&at(position), &mut Open, None, STEP).expect("nothing to cast against")
     }
 
     fn send(cam: &mut HumanCamera, id: u32, value: f32) {
@@ -478,10 +511,12 @@ mod tests {
         let mut cam = HumanCamera::new(0.006_125_2, 0.0);
         cam.t = 0.505_270_9;
         let hero = Vec3::new(3794.042_7, 450.809_66, -3911.032_2);
-        let view = cam.update(&at(hero), &[], STEP);
+        let view = open(&mut cam, hero);
         let want = Vec3::new(3794.029_5, 452.843_84, -3913.193_8);
         assert!((view.eye - want).length() < 1e-3, "{:?}", view.eye);
         assert!(((-view.forward.y).asin() - 0.130_705).abs() < 1e-4, "{:?}", view.forward);
+        // Nothing between the camera and the hero: the near plane of the captures' cameras.
+        assert_eq!(view.near, 1.0);
     }
 
     /// A new camera starts at the pitch it was handed.
@@ -497,7 +532,7 @@ mod tests {
         let mut cam = HumanCamera::new(0.0, 0.12);
         send(&mut cam, look::MOUSE_X, 10.0);
         send(&mut cam, look::YAW, 1.0);
-        cam.update(&at(Vec3::ZERO), &[], STEP);
+        open(&mut cam, Vec3::ZERO);
         let want = -(10.0 * (STEP * MOUSE_FRAMES) as f64 * MOUSE_RADIANS) as f32;
         assert!((cam.yaw - want).abs() < 1e-6, "{} vs {want}", cam.yaw);
         assert_eq!(cam.blocks[0].s, 0.0, "the stick blocks did not tick");
@@ -512,7 +547,7 @@ mod tests {
         let mut rate = 0.0;
         for frame in 0..600 {
             send(&mut cam, look::YAW, 1.0);
-            cam.update(&at(Vec3::ZERO), &[], STEP);
+            open(&mut cam, Vec3::ZERO);
             let right = ((last - cam.yaw) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             if frame == 20 {
                 assert!(right / STEP < 1.0, "a third of a second in it is still rising: {}", right / STEP);
@@ -527,11 +562,11 @@ mod tests {
     #[test]
     fn crouch_held_lowers_and_narrows() {
         let mut cam = HumanCamera::new(0.0, 0.12);
-        let stand = cam.update(&at(Vec3::ZERO), &[], STEP);
+        let stand = open(&mut cam, Vec3::ZERO);
         send(&mut cam, message::CROUCH_HELD, 1.0);
         let mut view = stand;
         for _ in 0..120 {
-            view = cam.update(&at(Vec3::ZERO), &[], STEP);
+            view = open(&mut cam, Vec3::ZERO);
         }
         assert!(view.eye.y < stand.eye.y - 0.3, "{} vs {}", view.eye.y, stand.eye.y);
         assert!((view.fov - BASE_FOV * 0.75).abs() < 1e-4);
@@ -539,21 +574,19 @@ mod tests {
         assert!(!cam.crouch_held);
     }
 
-    /// A wall between the focus and the eye pulls the eye in over a few frames, never past the focus.
+    /// A wall between the focus and the eye pulls the eye in over a few frames to the wall (the cast keeps
+    /// no radius), never past the focus, and the pull brings the near plane in.
     #[test]
     fn a_wall_pulls_the_eye_in() {
         let mut cam = HumanCamera::new(0.0, 0.12);
-        let free = cam.update(&at(Vec3::ZERO), &[], STEP);
-        let wall = vec![
-            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0)],
-            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0), Vec3::new(-5.0, 5.0, -1.0)],
-        ];
-        let first = cam.update(&at(Vec3::ZERO), &wall, STEP);
+        let free = open(&mut cam, Vec3::ZERO);
+        let first = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP).unwrap();
         assert!(first.eye.z > free.eye.z && first.eye.z < -1.0, "eases in: {}", first.eye.z);
         let mut view = first;
         for _ in 0..120 {
-            view = cam.update(&at(Vec3::ZERO), &wall, STEP);
+            view = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP).unwrap();
         }
-        assert!(view.eye.z > -1.0 && view.eye.z < 0.0, "in front of the wall: {}", view.eye.z);
+        assert!((view.eye.z + 1.0).abs() < 1e-4 && view.eye.z < 0.0, "at the wall: {}", view.eye.z);
+        assert!(view.near < free.near, "near {} against {} unobstructed", view.near, free.near);
     }
 }
