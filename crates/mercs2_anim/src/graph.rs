@@ -397,6 +397,34 @@ impl Blend {
     }
 }
 
+/// The skeleton's bone-hash table the node inits read (`+0x14` slot count, `+0x20` slot hashes, `+0x1C` the value of
+/// each slot, `+0x24` the value of a hash that is not in the table), probed with `FUN_008242B0`
+/// ([`mercs2_formats::shader_registry::pool_find`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoneTable {
+    hashes: Vec<u32>,
+    values: Vec<u32>,
+    missing: u32,
+}
+
+impl BoneTable {
+    /// An error when the two slot arrays differ in length.
+    pub fn new(hashes: Vec<u32>, values: Vec<u32>, missing: u32) -> Result<BoneTable, String> {
+        if hashes.len() != values.len() {
+            return Err(format!("bone table of {} hashes and {} values", hashes.len(), values.len()));
+        }
+        Ok(BoneTable { hashes, values, missing })
+    }
+
+    /// The value the node inits take for `hash` (`0x744475..0x744490`): the slot's value, or `+0x24` when the probe misses.
+    pub fn lookup(&self, hash: u32) -> u32 {
+        match mercs2_formats::shader_registry::pool_find(hash, &self.hashes) {
+            Some(slot) => self.values[slot],
+            None => self.missing,
+        }
+    }
+}
+
 /// The GlobalSRT Fixup node (`0xBD33A8`): sets one bone of its input pose, the skeleton's `GlobalSRT`
 /// bone, to a root transform made of a yaw about Y and a lean about Z (`0x744120`).
 #[derive(Clone, Debug, PartialEq)]
@@ -419,6 +447,14 @@ impl GlobalSrt {
     /// `0x744460` for the resolved bone: yaw, lean and offset 0, the saved transform identity.
     pub fn new(bone: usize) -> GlobalSrt {
         GlobalSrt { bone, yaw: 0.0, lean: 0.0, y_offset: 0.0, saved_translation: [0.0; 3], saved_rotation: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    /// The hash of the bone `0x744460` looks up (`[0x245D88C]`, loaded at `0x51DC88`): `pandemic_hash_m2("GlobalSRT")`.
+    pub const BONE_HASH: u32 = 0xCBC1_EB51;
+
+    /// `0x744460`: the node's bone is the skeleton's `GlobalSRT` entry; yaw, lean and offset 0.
+    pub fn init(bones: &BoneTable) -> GlobalSrt {
+        GlobalSrt::new(bones.lookup(Self::BONE_HASH) as usize)
     }
 
     /// `0x88D400`: the quaternion of `angle` about `axis`, `(axis.xyz * sin(angle/2), cos(angle/2))`.
@@ -505,7 +541,75 @@ pub struct Sampler {
     pub handle: u32,
 }
 
+/// What `FUN_00743CD0` leaves for one AnimationLookup handle: the clip hash and the playback-rate range of the
+/// picked row. With no row it holds the "no clip" hash and `-1.0` (`[0xDFDB5C]`) for both ends (`0x743CE5..0x743CF0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipLookup {
+    pub clip: u32,
+    pub min: f32,
+    pub max: f32,
+}
+
+impl ClipLookup {
+    pub const NONE: ClipLookup = ClipLookup { clip: NO_CLIP, min: -1.0, max: -1.0 };
+}
+
+/// An animation asset as `FUN_00874150` returns it: the type word (`+0x14`; `2` and `4` are clips) and the clip it carries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimAsset {
+    pub kind: u16,
+    pub clip: SamplerClip,
+}
+
+impl AnimAsset {
+    /// `0x743DD7..0x743DE5`: the type words the sampler binding accepts.
+    fn is_clip(&self) -> bool {
+        self.kind == 2 || self.kind == 4
+    }
+}
+
+/// `0x743D80`: the asset for a lookup result and the rate to play it at. The asset named by `lookup.clip` is
+/// taken when it exists and is a clip, with the rate of [`binding_rate`]; otherwise the "no clip" asset
+/// (`0x9D886544`) is fetched and the rate stays 1.0 (`0x743E20..0x743E54`). `find` is `FUN_00874150`.
+pub fn resolve_asset<F>(guid: u32, lookup: &ClipLookup, mut find: F) -> (Option<AnimAsset>, f32)
+where
+    F: FnMut(u32) -> Option<AnimAsset>,
+{
+    match find(lookup.clip) {
+        Some(a) if a.is_clip() => {
+            let rate = binding_rate(guid, lookup.clip, lookup.min, lookup.max);
+            (Some(a), rate)
+        }
+        _ => (find(NO_CLIP), 1.0),
+    }
+}
+
 impl Sampler {
+    /// The sampler's inline constructor (`0x738A88..0x738AD8`, repeated per sampler in the owner's constructor): no asset,
+    /// time 0, rate 1.0 (`[0xB9B664]`), flags 3, no owner, no handle.
+    pub fn new() -> Sampler {
+        Sampler { clip: None, time: 0.0, rate: 1.0, inv_rate: 1.0, flags: 0x03, owner: 0, handle: 0 }
+    }
+
+    /// `0x744050` (`eax` = `handle`, `ecx` = `guid`): bind the sampler to the clip a lookup resolved. The wrapped bit
+    /// clears and the owner and handle are stored; with a non-zero handle the asset of [`resolve_asset`] is set
+    /// (`SetAsset 0x745860`) and the rate set (`SetRate 0x745640`). Returns whether the sampler then holds a clip
+    /// other than the "no clip" one.
+    pub fn bind<F>(&mut self, guid: u32, handle: u32, lookup: &ClipLookup, find: F) -> bool
+    where
+        F: FnMut(u32) -> Option<AnimAsset>,
+    {
+        self.flags &= !SAMPLER_WRAPPED;
+        self.owner = guid;
+        self.handle = handle;
+        if handle != 0 {
+            let (asset, rate) = resolve_asset(guid, lookup, find);
+            self.clip = asset.map(|a| a.clip);
+            self.set_rate(rate);
+        }
+        matches!(&self.clip, Some(c) if c.hash != NO_CLIP)
+    }
+
     /// `0x745640`: set the rate and its reciprocal.
     pub fn set_rate(&mut self, rate: f32) {
         self.rate = rate;
