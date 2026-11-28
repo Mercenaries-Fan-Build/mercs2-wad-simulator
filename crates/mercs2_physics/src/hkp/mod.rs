@@ -29,19 +29,20 @@
 //! | [`integrate`] | the single-object integrator `FUN_008EC5B0`, the accumulator build `FUN_008EDCF0` and the solver-path integrator `FUN_008EE2D0` |
 //! | [`shape`] | the list, `hkpConvexVerticesShape`, box, sphere, capsule, convex translate and convex transform, MOPP bv-tree, `WpMeshShape16` and `hkpTriangleShape` with their supports, conversions and getAabb, and the transforms |
 //! | [`input`] | the collision input, the collision-quality table and quality info, the process output and the contact manager calls |
-//! | [`gsk`] | the GSK closest point `FUN_00913970` / `FUN_00912130` with its classifiers, penetration entry and cache write-back |
+//! | [`gsk`] | the GSK closest point `FUN_00913970` / `FUN_00912130` with its classifiers, penetration entry, clamp exit and cache write-back |
 //! | [`epa`] | the penetration-depth subtree `FUN_00941E10` |
 //! | [`manifold`] | the convex-vs-triangle manifold: refresh `FUN_00916360`, add `FUN_00918580`, reduction `FUN_00917A40`, match, removes |
-//! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310` |
+//! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310`; agent2 #29's getPenetrations `0x8CE990` |
 //! | [`aabb`] | the post-integrate AABB update `FUN_008EF520` with the swept transforms `FUN_008CFDA0`: the entity's bounding-volume record and the child records |
-//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`, getExtents `0x92F690`, the float add `0x92FD00` and update `0x9317A0`; the typed broadphase handle; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
+//! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`, the AABB cache `0x9361A0` and querySingleAabb `0x930780`, getExtents `0x92F690`, the float add `0x92FD00` and update `0x9317A0`; the typed broadphase handle; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
 //! | [`phantom`] | `hkpCachingShapePhantom` (vtable `0xB5988C`): its constructor `0x8E7D60`, calcAabb `0x8E78F0`, setPosition `0x8E7860` and the overlap add / remove / test `0x8E7BD0` / `0x8E7AA0` / `0x8E7A50` with its cached agents' agent2 types |
 //! | [`sort`] | the Hoare quicksort the exe has several times (`FUN_008F21A0`, `FUN_00928B00`, `FUN_009369E0`, `FUN_008F8360`, `FUN_0092F040`, `0x93FBF0`) |
 //! | [`dispatch`] | the collision dispatcher's discrete agent3 table (`+0xEB0`) and agent3 records, and its agent2 table (`+0x1A0`) and records (`+0x9A0`), as captured |
-//! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290` |
+//! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290`; the list's and the bv-tree's agent2 getPenetrations `0x8AC970` / `0x8C79E0` |
 //! | [`body`] | the bodies a model's `PHY2` records give: `FUN_0041B0D0` and CreatePhysics' mass step, with the shape tree, the filter infos, the cinfo `FUN_00418320` and the ctor `FUN_008D5570` |
 //! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
 //! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
+//! | [`penetrations`] | the world's penetration query `0x8DBA60` with the all-pairs collector `0x8A90D0` and the agents' getPenetrations dispatch, and the game's box query `0x404630` / `0x403EC0` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, `hkpTriangleShape` `0x8ABD80` and the convex leaves and wrappers; castRayWithCollector (vtable `+0x10`) of the same shapes; the world caster `0x6B2890` / `0x6B26D0` with the layer-mask filter and the closest-hit collector `0x8BF450`; the game's clip `0x414090`; the followed-object cast `0x41C960` and the body box cast `0x41CCF0` |
 //! | [`character`] | the game's `hkpCharacterProxy` (`CharacterController`) and the human physics actor (`HumanPhysicsActor`, `FUN_004255C0`) |
 //! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
@@ -83,6 +84,7 @@ mod n9_islands_gate;
 pub mod narrowphase;
 #[cfg(test)]
 mod narrowphase_scenes;
+pub mod penetrations;
 pub mod phantom;
 pub mod raycast;
 #[cfg(test)]
