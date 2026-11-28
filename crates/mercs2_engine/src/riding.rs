@@ -121,6 +121,17 @@ pub fn riding_of(
     Ok(crate::locomotion::Riding::Seated(seat.flags))
 }
 
+/// What the readiness check `FUN_822FACE8` reads of `rider`'s seat
+/// ([`crate::locomotion::ai_agent_readiness`]): `None` on foot, else the vehicle its seat is in (the
+/// port's seat map holds the vehicle where the exe's RiderLink holds a seat object whose SeatLink names
+/// the vehicle) and whether the rider carries the label [`crate::locomotion::VEHICLE_LABEL`]. A seat
+/// in an object that is not an entity key is an error.
+pub fn seated_in(host: &crate::script_host::GameScriptHost, rider: u32) -> Result<Option<crate::locomotion::SeatedIn>, String> {
+    let Some((vehicle, _)) = host.seat_of(u64::from(rider)) else { return Ok(None) };
+    let vehicle = u32::try_from(vehicle).map_err(|_| format!("0x{rider:08X} is seated in 0x{vehicle:X}, which is not an entity key"))?;
+    Ok(Some(crate::locomotion::SeatedIn { vehicle, vehicle_label: host.has_label_hash(u64::from(rider), crate::locomotion::VEHICLE_LABEL) }))
+}
+
 /// The seat changes the script host's bindings made (`GameScriptHost::take_seat_changes`), applied
 /// in their order to the riders' physics actors ([`crate::locomotion::change_seat`]), each side's
 /// seat read by [`riding_of`] from `templates`. A rider without a physics actor is left as the exe
