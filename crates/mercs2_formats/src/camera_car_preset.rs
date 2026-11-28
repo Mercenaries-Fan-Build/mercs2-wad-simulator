@@ -129,13 +129,40 @@ pub fn camera_car_presets(we: &WorldEntity) -> Result<BTreeMap<u32, CameraCarPre
     Ok(out)
 }
 
+/// The car camera `FUN_006A59D0` builds when no link of the rider's seat gives a preset and the rider
+/// has a `ControllerCar` (`0x6A6401`–`0x6A6822`: the constructor `0x715D20` called with constants, no
+/// record): chase 7.5 (`[0xD2D87C]`), top distance −1 (`[0xDFDB5C]`), focus (0, 1.25 `[0xB9C5D8]`, 1.0),
+/// reset time 0.5 after the /12 the record path applies (`[0xBBB99C]`, so 6.0 here), rest pitch −0.25
+/// (`[0xBEAC14]`), spring 2.0 / 1.0, in-vehicle eye (0, 1.5, 0.1) and pitch 0.1 both ways, FOV 55
+/// (`[0xBEB5AC]`) → 65 (`[0xBEB5B0]`) at 150 km/h (`[0xBCDB94]`). The two `.data` words hold the same
+/// values in all five captures.
+pub const DEFAULT_CAR_CAMERA: CameraCarPreset = CameraCarPreset {
+    stick_length: 7.5,
+    stick_length_at_max_fov_speed: -1.0,
+    focus_offset: [0.0, 1.25, 1.0],
+    yaw_reset_time: 6.0,
+    default_pitch: -0.25,
+    spring_strength: 2.0,
+    spring_dampening: 1.0,
+    first_person_offset: [0.0, 1.5, f32::from_bits(0x3DCC_CCCD)],
+    first_person_pitch: f32::from_bits(0x3DCC_CCCD),
+    first_person_reverse_offset: [0.0, 1.5, f32::from_bits(0x3DCC_CCCD)],
+    first_person_reverse_pitch: f32::from_bits(0x3DCC_CCCD),
+    default_fov: 55.0,
+    max_fov: 65.0,
+    fov_max_speed: 150.0,
+};
+
 /// Every template's `CameraCarPresetLink` records, by template key, as `(SeatName, the preset)` in
-/// record order: the preset is the `CameraCarPreset` record of the link's `PresetTemplate`. A link
-/// whose `PresetTemplate` carries no `CameraCarPreset`, or a template linking one seat twice, is an
-/// error.
-pub fn template_camera_car_presets(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<(u32, CameraCarPreset)>>, String> {
+/// record order, as `FUN_006A59D0` resolves them (`0x6A5D2E`–`0x6A63FB`): the preset is the
+/// `CameraCarPreset` record of the link's `PresetTemplate` (`0x6A6276`). On a miss the container's
+/// alias `0x6654B0` is tried, which answers 0 for a template key (bit 31 set), so such a link gives
+/// `None` and the scan goes on to the seat's next link (`0x6A63E3`). A `PresetTemplate` that is an
+/// instance key without a record is an error: its alias (the instance's `Transform` parent) is not
+/// held here. A seat may be linked more than once; the first link that gives a preset is the one.
+pub fn template_camera_car_presets(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<(u32, Option<CameraCarPreset>)>>, String> {
     let presets = camera_car_presets(we)?;
-    let mut out: BTreeMap<u32, Vec<(u32, CameraCarPreset)>> = BTreeMap::new();
+    let mut out: BTreeMap<u32, Vec<(u32, Option<CameraCarPreset>)>> = BTreeMap::new();
     for c in we.groups_of(LINK_CLASS) {
         for r in &c.records {
             let Payload::Fixed(b) = &r.payload else {
@@ -144,15 +171,15 @@ pub fn template_camera_car_presets(we: &WorldEntity) -> Result<BTreeMap<u32, Vec
             let f = Named { class: LINK_CLASS, keys: &r.keys, values: c.schema.read_payload(b) };
             let seat = f.word("SeatName")?;
             let template = f.word("PresetTemplate")?;
-            let preset = *presets.get(&template).ok_or_else(|| {
-                format!("{LINK_CLASS}: keys {:08X?}: PresetTemplate 0x{template:08X} carries no {CLASS}", r.keys)
-            })?;
+            let preset = presets.get(&template).copied();
+            if preset.is_none() && (template as i32) > 0 {
+                return Err(format!(
+                    "{LINK_CLASS}: keys {:08X?}: PresetTemplate 0x{template:08X} is an instance key without a {CLASS}; its alias 0x6654B0 (the instance's Transform parent) is not held here",
+                    r.keys
+                ));
+            }
             for &k in &r.keys {
-                let links = out.entry(k).or_default();
-                if links.iter().any(|(s, _)| *s == seat) {
-                    return Err(format!("{LINK_CLASS}: template 0x{k:08X} links seat 0x{seat:08X} twice"));
-                }
-                links.push((seat, preset));
+                out.entry(k).or_default().push((seat, preset));
             }
         }
     }
