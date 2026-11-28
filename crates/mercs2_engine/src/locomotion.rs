@@ -232,6 +232,31 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
     }
 }
 
+/// The human actor's write-back of its SceneObject row (`0x432CD0`, a slot of the PhysicsActor
+/// vtables `0xBA8EA0`..`0xBAA2E8`): `[0x19C6158]` ← the actor's key (`+0x10`, `0x432D1C`..`0x432D24`),
+/// SetTransform `0x6658B0` of the key with the actor's transform (`0x432D29`), `[0x19C6158]` ← 0
+/// (`0x432D32`). The physics listener skips that key (`0x434EAF`), so only the row and its grid
+/// re-cell change ([`mercs2_core::GuidMap::set_transform_skipping_physics`]). Here every human on
+/// foot commits its entity's `Transform`, the result of the port's on-foot move (`mercs2_player`'s
+/// controller). A seated human's row is the link solve's ([`crate::riding::seat_riders`]). An on-foot
+/// human without an entity key or a SceneObject row is an error.
+///
+/// Departure: the exe commits in the actor's POST, after the character step; the port commits
+/// once a frame after the `mercs2_player` move, before the Havok step.
+pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::GuidMap) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    for (e, actor, t) in ecs.query::<(mercs2_core::Entity, &HumanPhysicsActor, &mercs2_core::Transform)>().iter() {
+        if actor.seated {
+            continue;
+        }
+        let key = guids.key_of(e).ok_or_else(|| format!("0x432CD0: on-foot human {e:?} has no entity key"))?;
+        if !guids.set_transform_skipping_physics(key, t.translation.to_array(), t.rotation.to_array()) {
+            return Err(format!("0x432CD0: on-foot human 0x{key:08X} has no SceneObject row"));
+        }
+    }
+    Ok(())
+}
+
 /// The link solve's push of each seated human's transform into its actor (`0x4FC470`, body
 /// `0x4FC47C`..`0x4FCC8F`). A seated rider is a link child of its vehicle (both captured seated
 /// heroes' keys are in the child map `0xDF9160`); the solve runs when its root's SceneObject row
