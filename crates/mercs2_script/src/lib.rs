@@ -1463,6 +1463,12 @@ pub trait EngineHost {
     fn atmosphere_set_immediate(&mut self, on: bool) -> Result<(), String> {
         Err(format!("EnableImmediatelyChangeMode({on}): this host has no atmosphere regions"))
     }
+
+    /// `Graphics.SetBoundaryEffect(v)`: the live look's grain scale and ramp table. A host without
+    /// atmosphere regions refuses it.
+    fn atmosphere_set_boundary_effect(&mut self, v: f32) -> Result<(), String> {
+        Err(format!("SetBoundaryEffect({v}): this host has no atmosphere regions"))
+    }
 }
 
 /// The layer operation a `Pg.*Layer` request type names. Only the three bindings call this, with
