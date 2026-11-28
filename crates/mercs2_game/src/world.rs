@@ -3375,7 +3375,10 @@ impl Mercs2Game {
         let host = self.script_host.borrow();
         let guids = self.guids.borrow();
         let rt = &mut self.runtime;
-        mercs2_engine::locomotion::apply_human_ops(
+        let rng = host.game_rng();
+        let mut rng = rng.borrow_mut();
+        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, &templates, &host, guid);
+        let counts = mercs2_engine::locomotion::apply_human_ops(
             &mut world.borrow_mut(),
             &mut rt.havok_game,
             &mut rt.havok,
@@ -3383,8 +3386,10 @@ impl Mercs2Game {
             ops,
             &mut |guid| mercs2_engine::riding::riding_of(&guids, templates.template_seats(), host.seat_of(u64::from(guid))),
             &|guid| mercs2_engine::riding::seated_in(&host, guid),
+            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of },
         )
-        .unwrap_or_else(|e| panic!("[npc] {e}"))
+        .unwrap_or_else(|e| panic!("[npc] {e}"));
+        counts
     }
 
     /// `FUN_822FAB50`'s retry of the pending full-agent requests
@@ -3393,7 +3398,15 @@ impl Mercs2Game {
         let host = self.script_host.borrow();
         let guids = self.guids.borrow();
         let rt = &mut self.runtime;
-        mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid))
+        let stream = host.stream();
+        let rng = host.game_rng();
+        let mut rng = rng.borrow_mut();
+        let inputs_of = |ecs: &mercs2_core::World, guid| {
+            let s = stream.as_ref().ok_or_else(|| format!("the agent of 0x{guid:08X} is built with no streaming world attached"))?;
+            mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), &host, guid)
+        };
+        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of };
+        mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid), &mut agents)
             .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
 
