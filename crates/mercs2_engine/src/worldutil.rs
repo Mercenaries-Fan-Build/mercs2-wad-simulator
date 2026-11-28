@@ -493,6 +493,9 @@ impl TemplateRecords {
         for (k, v) in pc::template_default_activator(we)? {
             physics.entry(k).or_default().default_activate = Some(v);
         }
+        for (k, v) in pc::template_building_physics(we)? {
+            physics.entry(k).or_default().building = Some(v);
+        }
         Ok(TemplateRecords {
             keys: classes.keys().copied().collect(),
             names,
@@ -547,6 +550,8 @@ pub struct EntityPhysics {
     pub gravity_scale: Option<f32>,
     /// `PhysicsDefaultActivator`.
     pub default_activate: Option<u8>,
+    /// `_BuildingPhysics`.
+    pub building: Option<mercs2_formats::physics_components::BuildingPhysics>,
 }
 
 impl EntityPhysics {
@@ -560,6 +565,7 @@ impl EntityPhysics {
             buoyancy: self.buoyancy.or(t.buoyancy),
             gravity_scale: self.gravity_scale.or(t.gravity_scale),
             default_activate: self.default_activate.or(t.default_activate),
+            building: self.building.or(t.building),
         }
     }
 
@@ -772,6 +778,7 @@ impl PlacedCatalog {
         use mercs2_formats::physics_components as pc;
         let own_owner = mercs2_formats::placement::component_keys_of(block, &pc::OWNER_COMPONENTS)?;
         let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
+        let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let own_health = mercs2_formats::health::placed_health(block)?;
         let ents = placed_entities(block)?;
@@ -786,6 +793,7 @@ impl PlacedCatalog {
                 buoyancy: own_buoyancy.get(&e.key).copied(),
                 gravity_scale: own_gravity.get(&e.key).copied(),
                 default_activate: own_activator.get(&e.key).copied(),
+                building: own_building.get(&e.key).copied(),
             };
             let own_hibernation = own_hib.get(&e.key).copied();
             // A `Model` of 0 is no model: the ModelName activation requests nothing for it (`0x669633`).
