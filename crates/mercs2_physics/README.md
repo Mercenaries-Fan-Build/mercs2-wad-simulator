@@ -313,8 +313,7 @@ inertia (2), box inertia (4) and fixed (7) in an island, constraints between two
 (SecuROM VM code at `0x6B2050`, not read). Each is a hard error where the port would reach it.
 
 The `broadphase` module is a separate, lighter-weight API: free functions over a raw `&[[Vec3; 3]]` with no
-owning world object, used by the engine's on-foot player controller (`mercs2_engine::player`) and the
-camera boom (`mercs2_engine::camera`). Its broad phase culls by each triangle's **bounding box**, not by
+owning world object, used by the engine's on-foot player controller (`mercs2_engine::player`). Its broad phase culls by each triangle's **bounding box**, not by
 distance to one vertex — that vertex-distance cull was the "fell through the floor after moving" bug
 when a player stood in the middle of a large floor triangle.
 
@@ -379,7 +378,7 @@ use mercs2_physics::broadphase;
 let tris: Vec<[Vec3; 3]> = vec![/* world-space collision triangles */];
 let feet = broadphase::move_character(&tris, Vec3::ZERO, Vec3::X * 0.1, 0.4, 1.8, 0.5, true);
 let ground = broadphase::ground_below(&tris, feet, 0.4, 4.0);          // landing probe
-let boom = broadphase::raycast(&tris, feet, Vec3::Z, 5.0);             // camera boom
+let ahead = broadphase::raycast(&tris, feet, Vec3::Z, 5.0);            // nearest hit along +Z
 ```
 
 ## Modules
