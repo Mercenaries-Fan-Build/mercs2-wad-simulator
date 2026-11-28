@@ -2371,12 +2371,13 @@ mod tests {
     }
 
     /// The on-foot actor's write-back (`0x432CD0`, [`crate::locomotion::humans_commit_rows`]) in the
-    /// frame's order: the move (the entity's `Transform`), the proxy's follow, the write-back, then
-    /// Lua, then the physics listener's drain. After each frame an on-foot human's SceneObject row is
-    /// its `Transform` bit for bit, and the commit is not heard. Lua `Object.SetYaw` (`0x5CD6A0`) and
-    /// `Object.SetPosition` (`0x5CCE00`) build their SetTransform on that row, so the phantom takes
-    /// the moved position and the turned rotation, as a lone SetTransform of that transform gives it.
-    /// Without the write-back the row is the spawn's, and the same SetYaw puts the phantom back there.
+    /// frame's order: the move (the entity's `Transform`), the proxy's follow, the write-back, the
+    /// physics listener's drain before the step, then Lua and the drain after it. After each frame an
+    /// on-foot human's SceneObject row is its `Transform` bit for bit, and the commit is not heard.
+    /// Lua `Object.SetYaw` (`0x5CD6A0`) and `Object.SetPosition` (`0x5CCE00`) build their SetTransform
+    /// on that row, so by the frame's end, before the next move, the phantom has the moved position
+    /// and the turned rotation, as a lone SetTransform of that transform gives it. Without the
+    /// write-back the row is the spawn's, and the same SetYaw puts the phantom back there.
     #[test]
     fn an_on_foot_humans_row_is_its_transform_after_each_frame() {
         use crate::locomotion::{activate_human, follow_humans, humans_commit_rows, humans_take_row_writes, Riding};
@@ -2397,8 +2398,8 @@ mod tests {
         guids.borrow_mut().bind(KEY, e);
         activate_human(&mut ecs.borrow_mut(), &mut game, &mut world, e, KEY, &mattias(), spawn, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
         let p = ecs.borrow().get::<&HumanPhysicsActor>(e).expect("activated").phantom();
-        // One frame: the controller's result `to`, the follow, the write-back when `commit`, `lua`,
-        // the drain.
+        // One frame: the controller's result `to`, the follow, the write-back when `commit`, the drain
+        // before the step, `lua`, the drain after the scripts.
         let mut frame = |to: (Vec3, Quat), commit: bool, lua: &str| {
             {
                 let w = ecs.borrow();
@@ -2410,10 +2411,12 @@ mod tests {
                 humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
                 assert!(guids.borrow_mut().take_transform_writes().is_empty(), "the actor's commit is not heard");
             }
+            humans_take_row_writes(&ecs.borrow(), &mut guids.borrow_mut(), &mut game, &mut world);
             if !lua.is_empty() {
                 sh.exec(lua, "@frame").unwrap_or_else(|e| panic!("{e}"));
             }
             humans_take_row_writes(&ecs.borrow(), &mut guids.borrow_mut(), &mut game, &mut world);
+            assert!(guids.borrow_mut().take_transform_writes().is_empty(), "the frame ends with the queue drained");
             let t = *ecs.borrow().get::<&mercs2_core::Transform>(e).expect("spawned with one");
             let row = *guids.borrow().scene(KEY).expect("the hero's row");
             let same = row.pos.map(f32::to_bits) == t.translation.to_array().map(f32::to_bits) && row.quat.map(f32::to_bits) == t.rotation.to_array().map(f32::to_bits);
