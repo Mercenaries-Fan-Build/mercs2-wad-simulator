@@ -140,6 +140,9 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     let display = mercs2_engine::ini::back_buffer(path).map_err(BootError::Wad)?;
     host.borrow_mut().set_display(display).map_err(|e| BootError::Wad(e.to_string()))?;
     script_host::run_boot_flow(&sh, &host, hero.as_str(), script_host::CORPUS_VZ_MASTER_SCRIPT, &mut || {
+        // The physics listener's SetTransforms (`0x434EA0`): this boot builds no Havok world, so no
+        // key has a physics actor for `0x432740` to find, and each write pushes nothing.
+        host.borrow().guids().borrow_mut().take_transform_writes();
         let viewer = host.borrow().hero_position();
         let mut stream = stream.borrow_mut();
         match viewer {
