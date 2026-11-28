@@ -108,6 +108,20 @@ pub const RECORD_START: RecordParams = [
     0.0,
 ];
 
+/// The record's five params `+0x4C..+0x5C` as `FUN_007140B0` writes them (`0x714105`–`0x7141C7`): the
+/// camera's own `params` (`cam+0x5EC..+0x5FC`) moved toward (−0, 1000, 1000, 5000, 1) (`[0xBEAA2C]`,
+/// `[0xDFDDC8]` twice, `[0xBEAB30]`, `[0xB9B664]`) by `k = 1 − min(max(under, above), 1)`, the camera's
+/// water timers `+0x508` / `+0x50C` (`comiss` order: a NaN `under` takes `above`, a NaN max takes 1):
+/// `((target − p)·k) + p` per param. So for the first second after the eye crosses the band around the
+/// water surface the params move toward the targets.
+pub fn water_blend(params: [f32; 5], under: f32, above: f32) -> [f32; 5] {
+    const TARGETS: [f32; 5] = [NEG_ZERO, 1000.0, 1000.0, 5000.0, ONE];
+    let m = if under > above { under } else { above };
+    let m = if ONE > m { m } else { ONE };
+    let k = ONE - m;
+    std::array::from_fn(|i| ((TARGETS[i] - params[i]) * k) + params[i])
+}
+
 /// One of a camera owner's three blend channels (`0x160` bytes): the override record `C+0x00`, the
 /// blend's start `C+0x70`, its output `C+0xE0`, elapsed `C+0x150`, duration `C+0x154` and the override
 /// flag `C+0x158`.
