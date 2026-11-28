@@ -224,6 +224,21 @@ pub struct Options {
     controls: crate::controls::Controls,
 }
 
+/// `ShaderLevel` as the exe keeps it: the whole dword tested for non-zero (`0x753842`).
+fn shader_level_byte(read: i64) -> u8 {
+    (read as u32 != 0) as u8
+}
+
+/// `DAT_00dfc345` for the world's renderer: [`Record::shader_level`] (the committed `ShaderLevel`,
+/// default 1 at `0x7537EE`) cleared when the device lacks capability bit 0x40 (`0x74CBD5`, "high detail
+/// shaders unavailable on this card"; `high_shaders` is [`Device::high_shaders`]). The world has no
+/// [`Options`] (the front end owns it), so this reads the same key through the same cast. Off draws every
+/// pixel shader from `shader3Low.bin` and forces the draw's light class to 0 (`0x855630`).
+pub fn shader_level_gate(vz_wad: &str, high_shaders: bool) -> Result<bool, String> {
+    let read = crate::ini::int(vz_wad, "Render", "ShaderLevel")?.unwrap_or(1);
+    Ok(high_shaders && shader_level_byte(read) != 0)
+}
+
 impl Options {
     /// The committed record from the install's `Mercs2.ini`, a missing key taking the default
     /// retail's reader passes `GetPrivateProfileIntA` (`FUN_00753280`, `FUN_00753324`..), and the
@@ -239,7 +254,7 @@ impl Options {
         // Stored as a signed char (`0x753A8B`..`0x753BA3`).
         let volume = |key: &str| -> Result<i32, String> { Ok(int("Audio", key, DEFAULT_VOLUME as i64)? as i8 as i32) };
         // The whole dword tested for non-zero (`0x753842`).
-        let shader_level = (int("Render", "ShaderLevel", 1)? as u32 != 0) as u8;
+        let shader_level = shader_level_byte(int("Render", "ShaderLevel", 1)?);
         let committed = Record {
             defaults: int("Render", "Defaults", 0)?.clamp(0, 3) as i32,
             adapter: int("Render", "D3DAdapter", 0)? as i32,
