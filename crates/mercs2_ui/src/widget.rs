@@ -1277,7 +1277,10 @@ impl WidgetTree {
         let sy = ((f64::from(new[3]) - f64::from(new[1])) / (f64::from(old[3]) - f64::from(old[1]))) as f32;
         let width = ((f64::from(loc[2]) - f64::from(loc[0])) * f64::from(sx)) as f32;
         let height = ((f64::from(loc[3]) - f64::from(loc[1])) * f64::from(sy)) as f32;
-        let mut out = loc;
+        // 0x00628460 writes the four rect slots on its stack only through the anchor cases: an anchor
+        // outside the handled range leaves its two slots as stack garbage and the routine carries on.
+        // The port uses 0 for those slots (retail defect catalog #24).
+        let mut out = [0.0f32; 4];
         match h_anchor {
             0 => {
                 out[0] = (loc[0] - old[0]) * sx + new[0];
@@ -1294,9 +1297,7 @@ impl WidgetTree {
                 out[0] = c - width * 0.5;
                 out[2] = width * 0.5 + c;
             }
-            _ => {
-                return Err(WidgetError::Unported { widget: handle, kind, what: "a horizontal anchor outside 0..2 leaves the rect slots of 0x00628460 unwritten" });
-            }
+            _ => {}
         }
         match v_anchor {
             3 => {
@@ -1313,9 +1314,7 @@ impl WidgetTree {
                 out[1] = c - height * 0.5;
                 out[3] = height * 0.5 + c;
             }
-            _ => {
-                return Err(WidgetError::Unported { widget: handle, kind, what: "a vertical anchor outside 2..4 leaves the rect slots of 0x00628460 unwritten" });
-            }
+            _ => {}
         }
         self.set_rect(handle, out, false)?;
         for c in self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.children.clone() {
@@ -2010,6 +2009,25 @@ mod tests {
         // Horizontal: the centre 30 sits (30 - 50) * 2 + 100 = 60 in the new parent, 80 wide: (20, 100).
         // Vertical: centred on the new parent's 150, 120 high: (90, 210).
         assert_eq!(t.get(c).unwrap().location, [20.0, 90.0, 100.0, 210.0]);
+    }
+
+    /// An anchor outside the handled range leaves its two stack slots unwritten in `0x00628460`; the port
+    /// uses 0 (catalog #24), and the other axis is computed as usual.
+    #[test]
+    fn an_anchor_outside_the_range_leaves_zero_slots() {
+        let mut t = placed();
+        let (p, c) = (t.create(WidgetKind::Container), t.create(WidgetKind::Container));
+        t.add_child(p, c);
+        t.get_mut(c).unwrap().location = [10.0, 10.0, 50.0, 50.0];
+        t.get_mut(c).unwrap().h_anchor = 9;
+        t.get_mut(c).unwrap().v_anchor = 3;
+        t.rescale_relative(c, [0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 200.0, 300.0]).unwrap();
+        assert_eq!(t.get(c).unwrap().location, [0.0, 30.0, 0.0, 150.0]);
+        t.get_mut(c).unwrap().location = [10.0, 10.0, 50.0, 50.0];
+        t.get_mut(c).unwrap().h_anchor = 0;
+        t.get_mut(c).unwrap().v_anchor = 9;
+        t.rescale_relative(c, [0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 200.0, 300.0]).unwrap();
+        assert_eq!(t.get(c).unwrap().location, [20.0, 0.0, 100.0, 0.0]);
     }
 
     #[test]
