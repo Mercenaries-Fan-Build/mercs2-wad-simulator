@@ -2037,6 +2037,11 @@ impl StreamingWorld {
         &self.templates.seats
     }
 
+    /// The hibernation grid's viewers of the last step (the table `0x0179C800` / `0x0179C830`).
+    pub fn hibernation_viewers(&self) -> [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS] {
+        self.grid.viewers()
+    }
+
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
     pub fn entity_of_key(&self, key: u32) -> Option<mercs2_core::Entity> {
         self.prop_ents.get(&key).copied()
