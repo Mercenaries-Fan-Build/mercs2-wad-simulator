@@ -1374,7 +1374,7 @@ fn g6_cast(t: &G6, bp: &Broadphase<usize>, row: &G6Row) -> Result<G6Answer, Stri
         let ray = GameRay { from: row.from, to: row.to, layer_mask: row.mask, ignore: &row.ignore, any_hit: row.any_hit, cache: cache.as_ref() };
         (game_ray(bp, &ray, &mut collidable, &owner_of)?, None)
     };
-    let record = hit.map(|h| (h.normal.map(f32::to_bits), h.point.map(f32::to_bits), h.fraction.to_bits(), u32::from(h.surface[0]) | u32::from(h.surface[1]) << 16, 0u8, h.root as u32));
+    let record = hit.map(|h| (h.normal.map(f32::to_bits), h.point.map(f32::to_bits), h.fraction.to_bits(), u32::from(h.surface[0]) | u32::from(h.surface[1]) << 16, h.surface_flag, h.root as u32));
     Ok(G6Answer { record, collector })
 }
 
