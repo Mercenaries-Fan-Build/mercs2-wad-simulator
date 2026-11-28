@@ -10,8 +10,8 @@
 //!    [`ClipPicker`] composes its two join halves into the forward `(character, StateKey) → clip`
 //!    resolver. No hardcoded `CLIP_IDLE/WALK/RUN`.
 //! 2. **Runtime** ([`controller`]): the [`HumanAnimationSet`] + [`AnimController`] ECS components and
-//!    [`animation_system`] — per-entity clip state, fixed-tick time advance, crossfade blend
-//!    (`hkaSkeletonUtils::blendPoses`), foot-lock/speed-scale — writing the `SkinPalette`.
+//!    [`animation_system`] — per-entity clip state, fixed-tick time advance, foot-lock/speed-scale —
+//!    writing the `SkinPalette`.
 //! 3. **IK** ([`ik`]): the exe's foot-placement solver [`FootPlacementIkSolver`] (`0x9EFD00`) and two-joint leg
 //!    solver (`0x886240`) on the exe's `hkaPose` ([`HkaPose`]); the ground probe goes through [`FootRayCast`].
 //!
@@ -41,9 +41,9 @@
 //! `mercs2_physics::ragdoll`; this crate contributes the physics-free glue ([`body_seeds`] /
 //! [`write_back_model_pose`]) that snaps bodies onto the posed skeleton and reads the sim back into
 //! the skin — no leaf→leaf edge. [`facefx`] solves a FaceFX actor's face graph under an anim's
-//! curves into its face bones' local transforms (`FUN_00686ce0`). Other known faithfulness gaps: the per-transition crossfade
-//! table (`AnimationTransition 0xAB8FE34B` — the controller uses a fixed [`ANIM_BLEND_SEC`] instead),
-//! the walk↔run locomotion blend space, and foot-IK surface-normal orientation + pelvis drop. All are
+//! curves into its face bones' local transforms (`FUN_00686ce0`). Other known faithfulness gaps: the
+//! animation graphs that blend a human's pose (the controller switches clips without one), the
+//! walk↔run locomotion blend space, and foot-IK surface-normal orientation + pelvis drop. All are
 //! tracked in `DEFERRED.md`.
 
 pub mod bone_controllers;
@@ -60,7 +60,7 @@ pub mod select;
 
 pub use controller::{
     animation_system, sample_controller_palette, AnimAssets, AnimController, HumanAnimationSet,
-    SampledPose, ANIM_BLEND_SEC,
+    SampledPose,
 };
 pub use ik::{FootIkInput, FootIkOutput, FootIkSetup, FootPlacementIkSolver, FootRayCast};
 pub use pose::{BoneRig, HkaPose};
