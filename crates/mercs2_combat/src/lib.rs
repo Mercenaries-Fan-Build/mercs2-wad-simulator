@@ -66,7 +66,7 @@ pub mod ragdoll;
 pub mod stats;
 
 pub use components::{
-    CarriedBy, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy, RuntimeExplosion,
+    CarriedBy, CheatInfiniteAmmo, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy, RuntimeExplosion,
     RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile, RuntimeWeapon, WeaponVisibility,
 };
 pub use projectile::GameplayFrame;
@@ -223,6 +223,26 @@ mod tests {
         assert!(*damaged.borrow() >= 1, "a DamageMsg was posted");
         let hp = world.get::<&Health>(target).unwrap().cur;
         assert!(hp < 50.0, "the blast dealt heavy damage (hp {hp} < 50)");
+    }
+
+    /// The owner's `CheatInfiniteAmmo` marker (container `0xDF9B10`, read at `0x51A2D1` through the weapon's
+    /// owner) skips the clip decrement of its weapons; an owner without it pays one round per shot.
+    #[test]
+    fn a_marked_owner_does_not_spend_clip_rounds() {
+        let mut world = World::new();
+        let mut bus = EventBus::new();
+        let marked = world.spawn((CheatInfiniteAmmo,));
+        let plain = world.spawn(());
+        let mut spawn_weapon = |owner| {
+            let mut w = RuntimeWeapon::new(owner, WeaponStats::default());
+            w.trigger_down = true;
+            world.spawn((w,))
+        };
+        let (wm, wp) = (spawn_weapon(marked), spawn_weapon(plain));
+        let (clip_m, clip_p) = (world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo);
+        WeaponSystem::default().tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame()).unwrap();
+        assert_eq!(world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, clip_m);
+        assert_eq!(world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo, clip_p - 1);
     }
 
     /// The tick captures the impact channel: a blast flows through the explosion pass and lands one
