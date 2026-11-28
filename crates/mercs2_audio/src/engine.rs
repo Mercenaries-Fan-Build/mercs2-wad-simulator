@@ -37,7 +37,7 @@ use crate::multitrack::{Automation, MultiTrackCue};
 use crate::playback::{
     clamp01, Block, Instance, InstanceParams, InstanceWave, ListState, RunState, TrackPlayback,
 };
-use crate::music::MusicStateMachine;
+use crate::music::{MusicError, MusicStateMachine, MusicStateParams};
 use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
 use crate::soundbank::{CueBody, GroupForm, Soundbank, SoundbankError};
@@ -1272,17 +1272,25 @@ impl AudioEngine {
 
     // ---- Sound.* : music -------------------------------------------------------------------------
 
-    /// `Sound.AddMusicState(name, p2..p6)` (`FUN_005fb460 → FUN_00600d30`).
-    pub fn add_music_state(&mut self, name: &str, params: [f32; 5]) {
-        self.music.add_music_state(name, params);
+    /// `Sound.AddFactionMusic(name)` (`0x005E1800`).
+    pub fn add_faction_music(&mut self, name: &str) -> Result<(), MusicError> {
+        self.music.add_faction_music(name)
     }
-    /// `Sound.AddMusicTransition(from, to)` (`FUN_005fb4b0 → FUN_00600df0`).
-    pub fn add_music_transition(&mut self, from: &str, to: &str) {
-        self.music.add_music_transition(from, to);
+    /// `Sound.AddMusicState(name, p1..p5[, p6])` (`0x005E1FA0` → `0x00600D30`).
+    pub fn add_music_state(&mut self, name: &str, params: MusicStateParams) -> Result<(), MusicError> {
+        self.music.add_music_state(name, params)
     }
-    /// `Sound.BindMusicCue(state, index, cue)` (`FUN_00600eb0`).
-    pub fn bind_music_cue(&mut self, state: &str, index: usize, cue: u32) {
-        self.music.bind_music_cue(state, index, cue);
+    /// `Sound.AddMusicTransition(from, to, a, b, c)` (`0x005E2110` → `0x00600DF0`).
+    pub fn add_music_transition(&mut self, from: &str, to: &str, a: f32, b: i32, c: i32) -> Result<(), MusicError> {
+        self.music.add_music_transition(from, to, a, b, c)
+    }
+    /// `Sound.BindMusicCue(cue, state)` (`0x005E14A0` → `0x00600EB0`).
+    pub fn bind_music_cue(&mut self, cue: &str, state: &str) -> Result<(), MusicError> {
+        self.music.bind_music_cue(cue, state)
+    }
+    /// `Sound.ClearMusicCues(state)` (`0x005E1580` → `0x00600F00`).
+    pub fn clear_music_cues(&mut self, state: &str) {
+        self.music.clear_music_cues(state);
     }
     /// `Sound.TransitionMusic(state)` (`FUN_005e1600` → `FUN_0082d7a0`): start a crossfade.
     pub fn transition_music(&mut self, state: &str) -> bool {
