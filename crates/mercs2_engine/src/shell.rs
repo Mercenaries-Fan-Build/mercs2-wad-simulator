@@ -153,6 +153,7 @@ impl Shell {
             .map_err(|e| format!("shell script host: {e}"))?;
         script.set_script_blocks(blocks).map_err(|e| format!("shell script blocks: {e:?}"))?;
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        host.borrow_mut().set_play_intro_movies(crate::startup_config::StartupConfig::for_wad(data_file, None)?.play_intro_movies());
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
         // Before any script runs: the intros start as `ShellBootstrap` loads.
@@ -451,9 +452,10 @@ pub struct FrontEnd<'a> {
 }
 
 /// Whether this is the game's first run: `[Render] FirstRun` of the install's `Mercs2.ini` (beside the
-/// `data` folder that holds `vz_wad`), which retail reads once at `0x00753331` with default 1.
+/// `data` folder that holds `vz_wad`), which retail reads once at `0x00753331` with default 1 into the
+/// option record ([`crate::options::Record::first_run_done`]).
 pub fn first_run(vz_wad: &str) -> Result<bool, String> {
-    Ok(crate::ini::int(vz_wad, "Render", "FirstRun")?.unwrap_or(1) != 0)
+    Ok(!crate::options::Record::load(vz_wad)?.first_run_done)
 }
 
 /// The install's `data\Movies` beside `vz_wad`.
