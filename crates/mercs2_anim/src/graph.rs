@@ -457,16 +457,6 @@ impl GlobalSrt {
         GlobalSrt::new(bones.lookup(Self::BONE_HASH) as usize)
     }
 
-    /// `0x88D400`: the quaternion of `angle` about `axis`, `(axis.xyz * sin(angle/2), cos(angle/2))`.
-    /// The half angle is stored as a float; sine and cosine are the CRT's, taken as the double
-    /// functions rounded to a float.
-    fn axis_angle(axis: [f32; 4], angle: f32) -> [f32; 4] {
-        let half = (f64::from(angle) * 0.5) as f32;
-        let s = f64::from(half).sin() as f32;
-        let c = f64::from(half).cos() as f32;
-        [axis[0] * s, axis[1] * s, axis[2] * s, c]
-    }
-
     /// `0x744120`: records the bone's current translation and rotation, then replaces the bone with
     /// translation `(0, y_offset, 0, 0)`, rotation `yaw-about-Y * lean-about-Z` (the Hamilton product in
     /// the exe's SSE order) and unit scale. Returns the input pose with that one bone changed.
@@ -474,8 +464,8 @@ impl GlobalSrt {
         let bone = *input.get(self.bone).ok_or_else(|| format!("GlobalSRT bone {} of a {}-bone pose", self.bone, input.len()))?;
         self.saved_translation = [bone.translation[0], bone.translation[1], bone.translation[2]];
         self.saved_rotation = bone.rotation;
-        let a = Self::axis_angle([0.0, 1.0, 0.0, 0.0], self.yaw);
-        let b = Self::axis_angle([0.0, 0.0, 1.0, 0.0], self.lean);
+        let a = crate::pose::quat_axis_angle([0.0, 1.0, 0.0, 0.0], self.yaw);
+        let b = crate::pose::quat_axis_angle([0.0, 0.0, 1.0, 0.0], self.lean);
         let c0 = a[1] * b[2] - a[2] * b[1];
         let c1 = a[2] * b[0] - b[2] * a[0];
         let c2 = b[1] * a[0] - a[1] * b[0];
