@@ -414,6 +414,39 @@ fn set_widget_use_new_rescale_marks_the_subtree() {
     assert!(h.borrow().hud.get(child as u64).unwrap().use_new_rescale);
 }
 
+/// `GuiSetDialogBoxMode` (`0x0060F110`) / `GuiSetSupportMenuMode` (`0x0060EF90`): a userdata handle naming a
+/// joined player and nil or a boolean reaches the install thunk and answers true; the handler it installs
+/// carries the function's mask and flag, and a second `true` removes it (Xbox 360 twin `FUN_8243AD38`). A
+/// missing argument, a non-boolean, a non-handle or an unknown player answers false and touches nothing.
+#[test]
+fn gui_mode_cfunctions_install_the_input_capture_handler() {
+    use mercs2_player::InputCapture;
+    let (sh, h) = setup();
+    let ok: bool = sh.eval("return GuiSetDialogBoxMode(Player.GetLocalPlayer(), true)").unwrap();
+    assert!(ok);
+    assert_eq!(h.borrow().player.input_capture(), Some(InputCapture { mask: 0x101ffe, flag: false }));
+    let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), true)").unwrap();
+    assert!(ok);
+    assert_eq!(h.borrow().player.input_capture(), None, "a handler already installed is removed");
+    let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), true)").unwrap();
+    assert!(ok);
+    assert_eq!(h.borrow().player.input_capture(), Some(InputCapture { mask: 0x7ffffe, flag: true }));
+    let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), nil)").unwrap();
+    assert!(ok);
+    assert_eq!(h.borrow().player.input_capture(), None);
+    for call in [
+        "GuiSetDialogBoxMode(Player.GetLocalPlayer())",
+        "GuiSetDialogBoxMode(Player.GetLocalPlayer(), 1)",
+        "GuiSetDialogBoxMode(nil, true)",
+        "GuiSetDialogBoxMode(5, true)",
+        "GuiSetDialogBoxMode(Player.GetLocalPlayer(), \"x\")",
+    ] {
+        let ok: bool = sh.eval(&format!("return {call}")).unwrap();
+        assert!(!ok, "{call}");
+        assert_eq!(h.borrow().player.input_capture(), None, "{call}");
+    }
+}
+
 /// `_GuiInternal.SetWidgetFullscreen` (`0x005B6BC0`): the first letter lower-cased picks the mode (f 1, l 2,
 /// o 0, p 3), a boolean sets 1 or 0 unless the mode's non-zero state already agrees, an unknown id or an
 /// argument that is neither answers one nil.
