@@ -232,12 +232,14 @@ mod tests {
     #[test]
     fn music_fsm_crossfades_on_transition() {
         let mut m = MusicStateMachine::new();
-        // params[3] (the p5 slot) is the crossfade length in seconds.
-        m.add_music_state("explore", [30.0, 0.0, 0.0, 2.0, 0.0]);
-        m.add_music_state("action", [0.0, 3.0, 0.0, 2.0, 0.0]);
-        m.add_music_transition("explore", "action");
-        m.bind_music_cue("explore", 0, 0x1111);
-        m.bind_music_cue("action", 0, 0x2222);
+        // The deck crossfade is 0.5 s whatever the state's parameters are (`FUN_0082DD7C`).
+        let params = |p1: f32, p2: i32| music::MusicStateParams { p1, p2, ..Default::default() };
+        m.add_music_state("explore", params(30.0, 0)).unwrap();
+        m.add_music_state("action", params(0.0, 3)).unwrap();
+        m.add_music_transition("explore", "action", 1.0, 0, 0).unwrap();
+        m.bind_music_cue("mu_explore", "explore").unwrap();
+        m.bind_music_cue("mu_action", "action").unwrap();
+        let (explore_cue, action_cue) = (m2("mu_explore"), m2("mu_action"));
 
         // Establish "explore" as the live deck (instant, no prior deck).
         assert!(m.transition("explore"));
@@ -245,15 +247,11 @@ mod tests {
             m.tick(1.0);
         }
         assert_eq!(m.active_deck().state, DeckState::Playing);
-        assert_eq!(m.active_deck().cue, 0x1111);
+        assert_eq!(m.active_deck().cue, explore_cue);
 
         // Transition to "action": both decks must be crossfading, old down / new up.
-        assert!(m.transition_declared(
-            mercs2_formats::hash::pandemic_hash_m2("explore"),
-            mercs2_formats::hash::pandemic_hash_m2("action"),
-        ));
         assert!(m.transition("action"));
-        m.tick(1.0); // half of the 2.0s fade
+        m.tick(0.25); // half of the 0.5s fade
         assert!(m.is_crossfading(), "mid-transition both decks are live");
         let old = m.active_deck().gain;
         let new = m.inactive_deck().gain;
@@ -262,9 +260,9 @@ mod tests {
         assert!((old + new - 1.0).abs() < 1e-3, "constant-sum crossfade");
 
         // Finish the fade: new cue becomes the sole active deck.
-        m.tick(1.0);
+        m.tick(0.25);
         assert!(!m.is_crossfading());
-        assert_eq!(m.active_deck().cue, 0x2222);
+        assert_eq!(m.active_deck().cue, action_cue);
         assert_eq!(m.active_deck().gain, 1.0);
         assert_eq!(m.inactive_deck().gain, 0.0);
     }
