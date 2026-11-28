@@ -5,17 +5,14 @@
 //!   evaluate lock geometry (angle/distance), advance the per-weapon lock timer, and emit
 //!   `HomingLockStart` (acquire, state 2) / `HomingLockUpdate` (hold, state 3) / `HomingLockClear`
 //!   (lost, state 1) — the exact `local_44 ∈ {1,2,3}` selector.
-//! - **Launch** `FUN_0052d120` → [`launch_missile`]: on the shot (fired by [`crate::firing`] when
-//!   `Locked`), emit `HomingLaunched` + `HomingLockClear` (lock consumed) and spawn a
-//!   [`RuntimeHomingWeapon`] at the muzzle toward the locked target.
-//! - **Guided flight** `FUN_0052e1f0` → [`homing_flight_system`]: per missile, **cross-product
-//!   steering** of the velocity toward the target + a **gravity bias** + a **detonation/arm timer**,
-//!   then advance position and test impact. Detonates on proximity to the target, on the arm timer, or
-//!   on a swept-segment impact.
-//!
-//! The steering tunables (`DAT_00b92874` turn/normalize, `DAT_00b9b664` gravity) and the authored
-//! `LockOn*` / `TurnSpeed` fields feed these; the guidance math decompiles in the clear on PC (the
-//! "VMX128" correction, §4.4) — this is a port, not a stand-in.
+//! - **Launch** `FUN_0052d120` → [`launch_missile`]: an error. The guided missile's spawn path and its
+//!   speed are unread (see the function).
+//! - **Guided flight** `FUN_0052e1f0` → [`homing_flight_system`]: per missile, steering of the
+//!   velocity toward the target + a detonation/arm timer, then advance position and test impact. This
+//!   body is the code map's reading of `FUN_0052e1f0` (cross-product velocity steering), which the asm
+//!   does not support: `0x0052E2B8`–`0x0052E35F` builds a basis from the round's quaternion
+//!   (`s = 2/|q|²`, `DAT_00b92874` = 2.0, `DAT_00b9b664` = 1.0), with no velocity operand and no gravity.
+//!   It is a stand-in until the guided step is read (Part 9).
 
 use glam::Vec3;
 use hecs::{Entity, World};
@@ -25,7 +22,7 @@ use mercs2_core::{PhysicsQuery, Transform};
 
 use crate::components::{HomingState, RuntimeExplosion, RuntimeHomingWeapon, RuntimeWeapon};
 use mercs2_core::Health;
-use crate::events::{HOMING_LAUNCHED, HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
+use crate::events::{HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
 
 /// Emit a homing lock event (`Start`/`Update`/`Clear`) carrying the weapon + target handles — the
 /// `FUN_0052f0d0(pcVar6, weaponGuid, targetGuid, …)` emit (code map §4.2).
@@ -131,46 +128,21 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
     }
 }
 
-/// Launch a guided missile from a homing [`RuntimeWeapon`] that is `Locked` — the `FUN_0052d120` path.
-/// Emits `HomingLaunched` + `HomingLockClear` (the lock is consumed), clears the weapon's lock state,
-/// and spawns a [`RuntimeHomingWeapon`] at the muzzle heading toward the locked target. No-op if the
-/// weapon isn't locked or lacks homing stats. Called from [`crate::firing::weapon_firing_system`].
-pub fn launch_missile(world: &mut World, bus: &mut EventBus, weapon: Entity) {
-    let Some((owner, muzzle, aim, target, hstats, exp, key)) = ({
-        let Ok(w) = world.get::<&RuntimeWeapon>(weapon) else { return };
-        let (Some(h), HomingState::Locked { target }) = (w.stats.homing, w.lock) else { return };
-        let exp = w.stats.explosive.unwrap_or_default();
-        Some((w.owner, w.muzzle, w.aim_dir.normalize_or_zero(), target, h, exp, w.stats.damage_key))
-    }) else {
-        return;
-    };
-
-    // Emit launch + consume the lock.
-    emit_lock(bus, HOMING_LAUNCHED, weapon, Some(target));
-    emit_lock(bus, HOMING_LOCK_CLEAR, weapon, Some(target));
-    if let Ok(mut w) = world.get::<&mut RuntimeWeapon>(weapon) {
-        w.lock = HomingState::None;
-    }
-
-    // Initial velocity along the aim (a real muzzle speed for a rocket; the guidance takes over).
-    let speed = 45.0; // `// CONFIRM-LIVE:` initial rocket speed; the guidance dominates the path.
-    world.spawn((RuntimeHomingWeapon {
-        owner,
-        target,
-        pos: muzzle,
-        vel: aim * speed,
-        turn_speed: hstats.turn_speed,
-        gravity: hstats.turn_speed * 0.0 + 3.0, // gravity bias (`DAT_00b9b664`); modest downward pull
-        detonation_distance: hstats.detonation_distance,
-        arm_timer: 8.0, // max flight before self-detonate (`piVar1[0x12]`)
-        explosive: exp,
-        damage_key: key,
-    },));
+/// Launch a guided missile from a homing [`RuntimeWeapon`] that is `Locked` — the `FUN_0052d120` path:
+/// an error, because what the exe launches is unread. `FUN_0052D120` inserts a record into pool
+/// `0x017BF710` through `FUN_0064A600` and writes no speed; the missile's spawn path is not found, and
+/// its speed is INFERRED to be a RuntimeProjectile `+0x84` from ControllerVelocity (`FUN_0052CB50` walks
+/// the RuntimeProjectile container `0x017BED48`). Called from [`crate::firing::weapon_firing_system`].
+pub fn launch_missile(_world: &mut World, _bus: &mut EventBus, weapon: Entity) -> Result<(), String> {
+    Err(format!(
+        "weapon {weapon:?}: the guided launch FUN_0052D120 is not ported (its spawn path, the pool 0x017BF710 insert \
+         via FUN_0064A600, and the missile's speed, INFERRED RuntimeProjectile +0x84 from ControllerVelocity, are unread)"
+    ))
 }
 
-/// Advance every guided [`RuntimeHomingWeapon`] one fixed step — the **`FUN_0052e1f0` port**:
-/// cross-product steering of the velocity toward the (refreshed) target + a gravity bias + the
-/// detonation/arm timer, then move and test impact. Detonates (spawns a [`RuntimeExplosion`]) on
+/// Advance every guided [`RuntimeHomingWeapon`] one fixed step — the code map's reading of
+/// `FUN_0052e1f0`, a stand-in (module doc): cross-product steering of the velocity toward the
+/// (refreshed) target + the detonation/arm timer, then move and test impact. Detonates (spawns a [`RuntimeExplosion`]) on
 /// proximity to the target, on the arm timer reaching zero, or on a swept-segment impact.
 ///
 /// Returns the number of missiles that detonated this tick.
@@ -216,9 +188,6 @@ pub fn homing_flight_system(
                 }
             }
         }
-        // Gravity bias (`DAT_00b9b664`): pull the missile down a touch.
-        vel.y -= m.gravity * dt;
-
         // Detonation / arm timer.
         let new_timer = m.arm_timer - dt;
         let mut detonate_at: Option<Vec3> = None;
@@ -285,20 +254,6 @@ pub fn homing_flight_system(
 mod tests {
     use super::*;
     use crate::stats::WeaponStats;
-    use mercs2_core::physics_query::{ClosestPoint, RayHit};
-
-    struct NoPhysics;
-    impl PhysicsQuery for NoPhysics {
-        fn raycast(&self, _o: Vec3, _d: Vec3, _m: f32) -> Option<RayHit> {
-            None
-        }
-        fn closest_point(&self, _p: Vec3, _m: f32) -> Option<ClosestPoint> {
-            None
-        }
-        fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-            pos + delta
-        }
-    }
 
     #[test]
     fn lock_fsm_acquires_after_lock_on_time() {
@@ -321,48 +276,18 @@ mod tests {
         assert!(matches!(world.get::<&RuntimeWeapon>(we).unwrap().lock, HomingState::Locked { .. }));
     }
 
+    /// The guided launch is refused with the unread items named, not a missile on an invented speed.
     #[test]
-    fn missile_steers_to_moving_target_and_detonates() {
+    fn launch_is_refused_until_the_guided_spawn_is_read() {
         let mut world = World::new();
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
-        // Target off to the side so the missile must steer, not just fly straight.
         let target = world.spawn((Transform::from_translation(Vec3::new(20.0, 0.0, 40.0)), Health::new(100.0)));
-
-        // Directly spawn a locked launch (bypass the lock timer for this test).
-        let mut stats = WeaponStats::rocket_launcher();
-        stats.homing.as_mut().unwrap().detonation_distance = 3.0;
-        let mut w = RuntimeWeapon::new(shooter, stats);
-        w.aim_dir = Vec3::Z;
+        let mut w = RuntimeWeapon::new(shooter, WeaponStats::rocket_launcher());
         w.lock = HomingState::Locked { target };
         let we = world.spawn((w,));
-        launch_missile(&mut world, &mut bus, we);
-
-        // Fly the missile; move the target slightly each tick to prove it tracks.
-        let mut detonated = 0u32;
-        for i in 0..600 {
-            // Drift the target.
-            if let Ok(mut tf) = world.get::<&mut Transform>(target) {
-                tf.translation.x += 0.02;
-            }
-            detonated += homing_flight_system(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics));
-            // Also run the explosion so the target takes damage.
-            crate::projectile::explosion_system(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics));
-            if detonated > 0 {
-                break;
-            }
-            let _ = i;
-        }
-        assert_eq!(detonated, 1, "missile detonated on proximity");
-        // The blast is now deferred + distance-staggered (recovered WSExplosion::Update): a victim a
-        // few metres from the centre is applied `dist/30` s later, not on the detonation tick. Pump the
-        // explosion system past that stagger window so the staggered damage lands.
-        for _ in 0..16 {
-            crate::projectile::explosion_system(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics));
-        }
-        assert!(
-            world.get::<&Health>(target).unwrap().cur < 100.0,
-            "target took blast damage"
-        );
+        let err = launch_missile(&mut world, &mut bus, we).unwrap_err();
+        assert!(err.contains("FUN_0052D120") && err.contains("0x017BF710"), "{err}");
+        assert_eq!(world.query::<&RuntimeHomingWeapon>().iter().count(), 0, "no missile spawned");
     }
 }
