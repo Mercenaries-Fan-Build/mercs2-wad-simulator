@@ -38,7 +38,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use mercs2_core::glam::{Quat, Vec3};
-use mercs2_core::{Entity, World, WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_core::{BoxOwner, BoxPenetrations, Entity, World, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_physics::hkp::penetrations::BoxQuery;
 use mercs2_physics::hkp::raycast::{GameRay, GameRayHit};
 use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
@@ -1020,6 +1021,28 @@ impl WorldRayQuery for WorldRays<'_> {
     }
 }
 
+/// The game's box query over the runtime's Havok world and its game side, as the consumers ask it through
+/// [`WorldBoxQuery`] (`0x404630`; `mercs2_physics::hkp::penetrations::box_query` through
+/// [`HavokWorld::box_query`]). Each struck object's owner is its `0x2001` link's (`+0x40`), which is the
+/// object's userData the exe reads (`[collidable + (i8)[collidable + 0x10] + 0xC]`: the link's owner on every
+/// linked handle of the mid-mission and new-game captures, 0 on every unlinked one); an object without a link
+/// owns nothing and is skipped, as the exe skips userData 0.
+pub struct WorldBoxes<'a> {
+    pub world: &'a mut HavokWorld,
+    pub game: &'a HavokGame,
+}
+
+impl WorldBoxQuery for WorldBoxes<'_> {
+    fn box_penetrations(&mut self, q: &WorldBox) -> Result<BoxPenetrations, String> {
+        let m = q.matrix;
+        let query = BoxQuery { size: q.size.to_array(), matrix: std::array::from_fn(|i| m[i / 4][i % 4]), layer_mask: q.layer_mask };
+        let owner_of = |h: BroadphaseHandle| self.game.links.get_handle(h).map(|l| BoxOwner { guid: l.owner.guid, kind: l.owner.type_id });
+        let a = self.world.box_query(&query, &owner_of)?;
+        let pairs = u32::try_from(a.pairs.len()).map_err(|_| format!("0x403EC0: {} pairs past the u32 it returns", a.pairs.len()))?;
+        Ok(BoxPenetrations { owners: a.owners, pairs })
+    }
+}
+
 /// One streamed unit's bodies in the world.
 struct Unit {
     /// The bodies in the order body construction built them, which is their owner's list's order
@@ -1928,6 +1951,40 @@ mod tests {
         assert_eq!(hit.surface, [0xFFFF, 0xFFFF], "a convex root's hit holds no key");
         assert_eq!(rays.cast_ray(&WorldRay { ignore: &[0x0007_46D6], ..down }), Ok(None));
         assert_eq!(rays.cast_ray(&WorldRay { layer_mask: 0x2230_0518, ..down }), Ok(None));
+    }
+
+    /// The game's box query through [`WorldBoxes`]: a box across the top of a terrain owner's slab (a
+    /// translated box, layer 1) names the owner once, with the raw pair count; a box above the slab, or a
+    /// mask without layer 1, names none; the mask's rewrite of the world's filter stays (word 23 = (old & 1)
+    /// | mask); a slab that is a bare box reaches box vs box `0x8B1BA0`, which is an error, not a miss.
+    #[test]
+    fn the_box_query_names_the_struck_bodys_owner() {
+        use mercs2_physics::hkp::shape::{BoxShape, Convex, ConvexTranslateShape};
+        let material = mercs2_physics::hkp::Material { response_type: mercs2_physics::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+        let fixed = || mercs2_physics::hkp::RigidBody::new(mercs2_physics::hkp::Motion::new_fixed([0.0, -0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 0xFFFF_FFFF, 0xFFFF);
+        let slab_box = Convex::Box(BoxShape::new([5.0, 0.5, 5.0, 0.0], 0.0));
+        let at = |y: f32| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.5, y, 0.5, 1.0]];
+        let query = WorldBox { size: Vec3::new(1.0, 1.0, 1.0), matrix: at(0.0), layer_mask: 0x6228_651E };
+
+        let mut r = Rig::default();
+        let translated = Convex::Translate(Box::new(ConvexTranslateShape::new(slab_box.clone(), [0.0, 0.0, 0.0, 0.0])));
+        let slab = WorldBody { body: fixed(), shape: RootShape::Convex(translated), collision_filter_info: 1, quality_type: 1 };
+        r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        r.game.flush(&mut r.world);
+        let old23 = r.world.narrowphase.filter.layer_table[23];
+        let mut boxes = WorldBoxes { world: &mut r.world, game: &r.game };
+        let hit = boxes.box_penetrations(&query).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(hit, BoxPenetrations { owners: vec![BoxOwner { guid: 0x0007_46D6, kind: TERRAIN_TYPE }], pairs: 1 });
+        assert_eq!(boxes.box_penetrations(&WorldBox { matrix: at(3.0), ..query }), Ok(BoxPenetrations { owners: Vec::new(), pairs: 0 }));
+        assert_eq!(boxes.box_penetrations(&WorldBox { layer_mask: 0x6228_651C, ..query }), Ok(BoxPenetrations { owners: Vec::new(), pairs: 0 }));
+        assert_eq!(r.world.narrowphase.filter.layer_table[23], (old23 & 1) | 0x6228_651C, "the last query's rewrite stays in the world's filter");
+
+        let mut r = Rig::default();
+        let slab = WorldBody { body: fixed(), shape: RootShape::Convex(slab_box), collision_filter_info: 1, quality_type: 1 };
+        r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        r.game.flush(&mut r.world);
+        let refused = WorldBoxes { world: &mut r.world, game: &r.game }.box_penetrations(&query).unwrap_err();
+        assert!(refused.contains("0x8B1BA0"), "{refused}");
     }
 
     /// The owner's link list (`owner + 0x4C`): a unit's bodies in their order, then the links put on
