@@ -1,7 +1,7 @@
 # mercs2_anim
 
 The human animation runtime for the Mercenaries 2 reimplementation — data-driven clip selection,
-per-entity playback with crossfade, and two-bone foot-placement IK.
+per-entity playback with crossfade, and the exe's foot-placement IK.
 
 ## What it is
 
@@ -20,8 +20,9 @@ A library crate. It sits on top of the already-solved wavelet/Havok clip **decod
 * **Pose math** — `hkQsTransform` sample/compose/blend (`sampleAndCombine`,
   `transformLocalPoseToModelPose`, `hkaSkeletonUtils::blendPoses`), plus the in-place (foot-lock)
   variant that strips baked root locomotion so the entity `Transform` carries the ground motion.
-* **IK** — `FootPlacementIk`, an analytic two-bone (law-of-cosines) leg solver that plants the ankle
-  onto ground obtained through `mercs2_core::PhysicsQuery`.
+* **IK** — `FootPlacementIkSolver`, the exe's per-leg foot-placement solver (`0x9EFD00`) with its ground
+  probe (`0x9EF870`) and two-joint leg solver (`0x886240`), on the exe's `hkaPose` (`pose::HkaPose`); the
+  ground comes through the `FootRayCast` trait.
 
 Asset access is behind the `AnimAssets` trait (rig / clip duration / sampled pose), so the crate
 drives entities without depending on the renderer or the loader. Its only dependencies are
@@ -42,9 +43,9 @@ The exe is the oracle:
   the forward direction the engine uses.
 * The pose math is the Havok Animation 5.5 pipeline the retail engine runs, ported verbatim from the
   proven `mercs2_engine::pose` so this crate never depends on the renderer.
-* The IK corpus anchor is `hkaFootPlacementIkSolver` ctor `FUN_009ef650` (`animation_code_map.md`).
-  The per-frame VMX solve body is vtable-dispatched (confirm-live), so the numeric solve here is the
-  standard analytic two-bone IK that solver reduces to.
+* The IK is the exe's `hkaFootPlacementIkSolver` (ctor `FUN_009ef650`, solve `FUN_009efd00`), x87 at
+  53-bit precision in the exe's order of operations, gated bit for bit by `tests/foot_ik_gates.rs`
+  against the bytes run in the notes emulator on the mid-mission capture's live solvers.
 * The three merc `CharacterName` keys are `pandemic_hash_m2(name)`: mattias `0x030E6C38`,
   chris `0xD64BB122`, jennifer `0xF3144C8E`.
 
@@ -99,8 +100,8 @@ only by the `retail` feature, it reads the `vz.wad` named by the repo-root `.mer
 | --- | --- |
 | `select` | `ClipPicker`, `StateKey`, `ResolvedClip` — the forward `(character, state) → clip` resolver over the parsed ActionTable/AnimationLookup/ASTO. |
 | `controller` | `HumanAnimationSet` + `AnimController` components, `AnimAssets`/`SampledPose` asset seam, and the fixed-tick `animation_system`. |
-| `pose` | `BoneRig` and the `hkQsTransform` math: `bind_qs`, `model_poses`, `skin_palette`, `havok_palette*`, `qs_blend`, `clip_root_speed`, `flatten`. |
-| `ik` | `solve_two_bone`, `FootPlacementIk`, `LegChain`, `IkResult` — foot placement against a `PhysicsQuery` ground raycast. |
+| `pose` | `BoneRig` and the `hkQsTransform` math: `bind_qs`, `model_poses`, `skin_palette`, `havok_palette*`, `qs_blend`, `clip_root_speed`, `flatten`; the exe's `HkaPose` (`0x8793F0`, `0x8783B0`, `0x879E60`) and quaternion routines (`0x423F80`, `0x423EB0`, `0x88D400`, `0x88EC30`, `0x87C1C0`, `0x886040`, `0x88D960`). |
+| `ik` | `FootPlacementIkSolver` (`0x9EF650`, `0x9EFD00`, `0x9EF870`), `FootIkSetup`, `FootIkInput` (`0x9EF840`), `FootIkOutput`, `FootRayCast`, `solve_two_joints` (`0x886240`). |
 
 The clip-decode and selection primitives the crate is built on are re-exported for downstream users:
 `AnimClip`, `QsTransform` (from `mercs2_formats::anim`) and `AnimSelector`
@@ -120,8 +121,6 @@ The clip-decode and selection primitives the crate is built on are re-exported f
 * `foot_lock` (default `true`) strips the root bone's animated translation back to its bind local, so
   striding clips play in place and the entity `Transform` moves the character. Set it `false` for
   authored root motion.
-* `FootPlacementIk` plants the ankle *position* only. Surface-normal foot orientation and the
-  pelvis-drop pass are not implemented.
 * Only `Stance=Upright (0x12C07B18)` and `Action=Fidget (0x0C0A7FA6)` are named constants; the rest of
   the state vocabulary is still raw hashes. Resolution matches by hash, so this is a readability gap,
   not a correctness one.
