@@ -554,6 +554,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     // `0x005B6E10` takes a boolean and raises without one.
     wset!("SetWidgetUseResolutionCorrection", bool, |w, v| { w.use_resolution_correction = v; });
+    // `0x005B6EE0` takes a boolean, as the resolution-correction setter does, and `0x00627C00` writes it
+    // down the whole child subtree; nothing is recomputed.
+    let hh = host.clone();
+    b.real("SetWidgetUseNewRescale", lua.create_function(move |_, (wid, on): (i64, bool)| {
+        if let Some(t) = hh.borrow_mut().hud() { t.set_use_new_rescale(wid as u64, on); }
+        Ok(())
+    })?)?;
     wset!("SetWidgetViewport", i64, |w, v| { w.viewport = v as i32; });
     let hh = host.clone();
     b.real("SetWidgetFullscreen", lua.create_function(move |_, (wid, mode): (i64, Value)| {
@@ -1036,7 +1043,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetSpriteFrameSize", "SetMovieFile", "PlayMovie", "PauseMovie", "StopMovie", "SetFlashSwfFile",
         "SetFlashPlaySpeed", "PlayFlash", "PauseFlash", "RestartFlash", "SetFlashCallback",
         "CallFlashScriptFunction", "SendFlashInput", "SendFlashLeftAnalogInput", "SendFlashRightAnalogInput",
-        "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "MinimapSetRotation",
+        "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
         "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective",
     ];
@@ -1051,7 +1058,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // newer engine that handles widget-tree recursion (child visibility etc.) natively, so `MrxGuiBase`
     // skips its Lua child-walk fallbacks (the final PC build sets it).
     if let Ok(hud) = lua.globals().get::<mercs2_luac::rt::Table>(GLOBAL) {
-        let _ = hud.set("nVersion", 1i64);
+        let _ = hud.set("nVersion", 2i64);
         let _ = lua.globals().set("_GuiInternal", hud);
     }
     Ok(installed)
