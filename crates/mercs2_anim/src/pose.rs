@@ -65,8 +65,10 @@ fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// `hkQsTransform::setMul` — `out = a * b` (a = parent, b = child/local):
-/// rotation = a.rot * b.rot; translation = a.t + a.rot·(a.scale ⊙ b.t); scale = a.scale ⊙ b.scale.
+/// The renderer's parent-child compose, `out = a * b` (a = parent, b = child/local), f32 throughout:
+/// rotation = a.rot * b.rot; translation = a.t + a.rot·(a.scale ⊙ b.t), the child translation scaled by the
+/// parent scale; scale = a.scale ⊙ b.scale. No exe function computing this has been found: the exe's hkaPose
+/// compose (`0x8783B0`, [`HkaPose::calculate_bone_model_space`]) does not scale the child translation.
 fn qs_mul(a: &QsTransform, b: &QsTransform) -> QsTransform {
     let rotation = quat_mul(a.rotation, b.rotation);
     let st = [
