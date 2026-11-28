@@ -181,27 +181,6 @@ pub fn havok_palette_in_place(
     skin_palette(rig, &model_poses(rig, &local))
 }
 
-/// Crossfade variant of [`havok_palette_in_place`]: sampleAndCombine BOTH clip samples into per-bone
-/// locals, blend per bone (`hkaSkeletonUtils::blendPoses` math, `w` = weight of sample B), strip root
-/// locomotion, then compose. Used during clip switches.
-#[allow(clippy::too_many_arguments)]
-pub fn havok_palette_blend_in_place(
-    rig: &[BoneRig],
-    sample_a: &[QsTransform],
-    track_to_hier_a: &[Option<usize>],
-    num_transform_tracks_a: usize,
-    sample_b: &[QsTransform],
-    track_to_hier_b: &[Option<usize>],
-    num_transform_tracks_b: usize,
-    w: f32,
-) -> Vec<[[f32; 4]; 4]> {
-    let la = havok_locals(rig, sample_a, track_to_hier_a, num_transform_tracks_a);
-    let lb = havok_locals(rig, sample_b, track_to_hier_b, num_transform_tracks_b);
-    let mut local: Vec<QsTransform> = la.iter().zip(&lb).map(|(a, b)| qs_blend(a, b, w)).collect();
-    strip_root(rig, &mut local);
-    skin_palette(rig, &model_poses(rig, &local))
-}
-
 /// Root bones keep their BIND local translation (foot-lock / in-place).
 fn strip_root(rig: &[BoneRig], local: &mut [QsTransform]) {
     for b in 0..rig.len() {
