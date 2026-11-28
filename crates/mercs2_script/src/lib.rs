@@ -2306,7 +2306,7 @@ impl ScriptHost {
         // load-bearing. The importer is the resource the env's `[1]` names (`0x5AE580` → `0x59C820`,
         // which keeps its edge to the module and adds the module's reference); an env without one is
         // an error (retail dereferences NULL, v1.1 AV `0x59C81A`). The dispatcher binds into the
-        // globals.
+        // importer's env.
         let dimp = loader.clone();
         sys.set(
             "_DYNAMIC_IMPORT",
