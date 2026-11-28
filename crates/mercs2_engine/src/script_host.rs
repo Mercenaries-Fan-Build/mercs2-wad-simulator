@@ -3571,6 +3571,34 @@ mod tests {
         assert!((1..256).all(|i| entry(i)[1] >= entry(i - 1)[1] || i == 128), "the green ramp rises");
     }
 
+    /// The exe's setters read their numbers with `lua_isnumber`: a missing or non-number argument
+    /// stores nothing and returns one nil (`0x005B2368`, `0x005B23CA`, `0x005B2478`, `0x005B2B48`); a
+    /// numeric string is a number.
+    #[test]
+    fn bad_setter_arguments_return_nil_and_change_nothing() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        let counts: bool = sh
+            .eval(
+                r#"return select('#', Graphics.Bloom.SetThreshold("x")) == 1
+                  and select('#', Graphics.Bloom.SetThreshold()) == 1
+                  and select('#', Graphics.Contrast.SetLimit({})) == 1
+                  and select('#', Graphics.Monochrome.SetGradient(0, 128, 0, 0, 0, 0, 0, 0.65, 0.35)) == 1
+                  and select('#', Graphics.SetBoundaryEffect(nil)) == 1
+                  and select('#', Graphics.Bloom.SetThreshold(0.5)) == 0"#,
+            )
+            .unwrap();
+        assert!(counts);
+        let h = host.borrow();
+        assert_eq!(h.render.bloom.threshold, 0.5, "only the numeric call stored");
+        assert_eq!(h.render.bloom.contrast_limit, 0.0);
+        assert_eq!(h.render.monochrome.0, [0u8; 1024]);
+        drop(h);
+        sh.exec(r#"Graphics.Contrast.SetLimit("0.25")"#, "@str").unwrap();
+        assert_eq!(host.borrow().render.bloom.contrast_limit, 0.25, "a numeric string is a number");
+    }
+
     /// The presentation namespaces drive the real `mercs2_core::RenderSettings`: the atmosphere generic
     /// value/color store + bloom/graphics/fade params round-trip through Lua (were no-op stubs).
     #[test]
