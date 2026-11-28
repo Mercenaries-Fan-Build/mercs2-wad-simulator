@@ -2889,8 +2889,11 @@ mod tests {
         // 37 → 39 and 1092 → 1094: the `Disguise` and `FactionZone` tables (registry rows 28 and 29,
         // VAs 0x00B98F94 and 0x00B98FA4, one `Init` each) were missing from this crate, and row 22's
         // table was installed as `Face` where the registry and the scripts name it `Animation`.
-        const EXPECTED_NAMESPACES: usize = 39;
-        const EXPECTED_REQUIRED: usize = 1094;
+        // 39 → 41 and 1094 → 1097: `Graphics.Contrast` (2 cfuncs, rows at 0x00B9A710) and
+        // `Graphics.Monochrome` (1 cfunc, row at 0x00B9A730), sub-tables of the `Graphics` luaL_Reg
+        // that this crate did not install; `SetDefaultAtmosphere` calls all three.
+        const EXPECTED_NAMESPACES: usize = 41;
+        const EXPECTED_REQUIRED: usize = 1097;
         // Binding-surface burn-down. ALL 1094 Required cfuncs are installed & callable
         // (tests/binding_smoke.rs enforces that). The split is the HONEST progress metric:
         //   real  = BACKED — wired to a real engine mechanism (`mercs2_ai`/`faction`/`population`/
@@ -2940,7 +2943,9 @@ mod tests {
         // 1060 → 1059: `Atmosphere.SetSky` is a stub, the shared `return 0` no-op in every retail build.
         // 1059 → 1064: `_SYS._IMPORT`, `_INHERIT`, `_DYNAMIC_IMPORT`, `_DYNAMIC_REMOVE` and
         // `_MODULEINDEX` are the loader's.
-        const EXPECTED_REAL: usize = 1064;
+        // 1064 → 1067: `Graphics.Contrast.{SetLimit,SetMultiplier}` and
+        // `Graphics.Monochrome.SetGradient`.
+        const EXPECTED_REAL: usize = 1067;
         // 28 → 32 on 2026-07-26 with the `Movie` namespace. Note these four are the one place in this
         // crate where `stub` does NOT mean "retail also does nothing": `Movie.{Start,Stop,Pause,Resume}`
         // have real retail bodies (`0x005C6510`/`0x005C6480`/`0x005C64B0`/`0x005C64E0`, none of them the
