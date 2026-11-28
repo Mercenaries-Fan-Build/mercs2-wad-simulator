@@ -1353,11 +1353,28 @@ impl EngineHost for GameScriptHost {
     fn sound_transition_music(&mut self, state: &str) -> bool {
         self.audio.borrow_mut().transition_music(state)
     }
-    fn sound_add_music_state(&mut self, name: &str) {
-        self.audio.borrow_mut().add_music_state(name, [0.0; 5]);
+    fn sound_add_faction_music(&mut self, name: &str) -> Result<(), String> {
+        self.audio.borrow_mut().add_faction_music(name).map_err(|e| e.to_string())
     }
-    fn sound_add_music_transition(&mut self, from: &str, to: &str) {
-        self.audio.borrow_mut().add_music_transition(from, to);
+    fn sound_add_music_state(&mut self, name: &str, args: mercs2_script::MusicStateArgs) -> Result<(), String> {
+        let params = mercs2_audio::music::MusicStateParams {
+            p1: args.p1,
+            p2: args.p2,
+            p3: args.p3,
+            p4: args.p4,
+            p5: args.p5,
+            p6: args.p6,
+        };
+        self.audio.borrow_mut().add_music_state(name, params).map_err(|e| e.to_string())
+    }
+    fn sound_add_music_transition(&mut self, from: &str, to: &str, a: f32, b: i32, c: i32) -> Result<(), String> {
+        self.audio.borrow_mut().add_music_transition(from, to, a, b, c).map_err(|e| e.to_string())
+    }
+    fn sound_bind_music_cue(&mut self, cue: &str, state: &str) -> Result<(), String> {
+        self.audio.borrow_mut().bind_music_cue(cue, state).map_err(|e| e.to_string())
+    }
+    fn sound_clear_music_cues(&mut self, state: &str) {
+        self.audio.borrow_mut().clear_music_cues(state);
     }
     fn sound_set_dynamic_music(&mut self, on: bool) {
         self.audio.borrow_mut().set_dynamic_music(on);
@@ -2806,8 +2823,30 @@ mod tests {
         assert!(dyn_on, "SetDynamicMusic/IsDynamicMusic must round-trip through the real AudioEngine");
         assert!(host.borrow().audio.borrow().is_dynamic_music());
 
-        // Music FSM: registering a state then a self-transition drives the real dual-deck FSM.
-        sh.exec(r#"Sound.AddMusicState("combat")"#, "@ms").unwrap();
+        // The music tables take the arguments `mrxmusic.lua:_InitializeFreeplay` passes: states and
+        // transitions land in the region `AddFactionMusic` made current, the cue binds to the state.
+        sh.exec(
+            r#"Sound.AddFactionMusic("freeplay_city")
+               Sound.AddMusicState("explore", 30, 0, 0, 15, 0)
+               Sound.AddMusicState("pause", 0, -1, 0.25, 0, 2, 0.5)
+               Sound.AddMusicTransition("explore", "pause", 1, 3, 0)
+               Sound.BindMusicCue("mu_nomission_city_explore_01", "explore")"#,
+            "@ms",
+        )
+        .unwrap();
+        {
+            let h = host.borrow();
+            let audio = h.audio.borrow();
+            let explore = audio.music.state("explore").expect("explore is declared");
+            assert_eq!(explore.params.p1, 30.0);
+            assert_eq!(explore.params.p4, 15.0);
+            assert_eq!(explore.cues, vec![mercs2_formats::hash::pandemic_hash_m2("mu_nomission_city_explore_01")]);
+            assert_eq!(explore.transitions.len(), 1);
+            let pause = audio.music.state("pause").expect("pause is declared").params;
+            assert_eq!((pause.p2, pause.p3, pause.p5, pause.p6), (-1, 0.25, 2, 0.5));
+        }
+        // An argument the exe reads as a number and that is not one is an argument error.
+        assert!(sh.exec(r#"Sound.AddMusicState("bad")"#, "@ms").is_err());
 
         // CueSound with no bank loaded → nil (faithful); the forwarding is exercised regardless.
         // `Sound.CueSound(uEmitter, sCue)` — the emitter is arg 1 (118 shipped call sites); a cue-only
@@ -3659,12 +3698,12 @@ mod tests {
         // A generic script_cmd (Ai spawner control), a net_event, and a sound_cmd.
         sh.exec("Ai.SetRoadSpawning(true)", "@r").unwrap();
         sh.exec(r#"Net.SendEvent_Fanfare("victory", 3)"#, "@r").unwrap();
-        sh.exec(r#"Sound.AddFactionMusic(42, "china_theme")"#, "@r").unwrap();
+        sh.exec(r#"Sound.SetFactionMusic("china_theme")"#, "@r").unwrap();
 
         let h = host.borrow();
         assert!(h.script_cmds.iter().any(|(v, _)| v == "Ai.SetRoadSpawning"), "Ai.SetRoadSpawning recorded");
         assert!(h.net_events.iter().any(|(v, a)| v == "SendEvent_Fanfare" && a == &["victory", "3"]), "net event recorded with args");
-        assert!(h.sound_cmds.iter().any(|(v, a)| v == "AddFactionMusic" && a == &["42", "china_theme"]), "sound cmd recorded with args");
+        assert!(h.sound_cmds.iter().any(|(v, a)| v == "SetFactionMusic" && a == &["china_theme"]), "sound cmd recorded with args");
     }
 
     /// `Pg.LoadLayer` makes the request on the registry and tracks its callback; the pump's tracker
