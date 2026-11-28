@@ -43,10 +43,16 @@ pub struct RuntimeWeapon {
     pub aim_dir: Vec3,
     /// Equipped as the character's primary (vs secondary) — backs `Weapon.IsPrimary` (code map §7).
     pub primary: bool,
-    /// Infinite-ammo toggle — backs `Object.SetInfiniteAmmo` (code map §7). When set, firing consumes
-    /// no clip/reserve rounds.
-    pub infinite_ammo: bool,
 }
+
+/// Presence marker on a character: container `0x00DF9B10` (`CheatInfiniteAmmo`, 1-byte element, every
+/// writer stores 1). It is keyed by the weapon's OWNER, not the weapon: the fire path tests presence on
+/// `[weapon+0x18]` (`0x51A2D1`, `0x51AF0B`, `0x51DD4B`, `0x51E237`, `0x51F580`, `0x51F60D`, `0x52D8D5`,
+/// `0x585878`) and a present owner skips the clip decrement (`0x51A2DC`–`0x51A2F4`). Added by
+/// `Object.SetInfiniteAmmo`, by the possession path `FUN_006A4060`, and, with no cheat gate, by the Ai
+/// listener's complete `FUN_0066B710` for every Ai human (`0x66B771`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheatInfiniteAmmo;
 
 impl RuntimeWeapon {
     /// A freshly-equipped weapon: full clip, full reserve, ready to fire.
@@ -65,7 +71,6 @@ impl RuntimeWeapon {
             muzzle: Vec3::ZERO,
             aim_dir: Vec3::Z, // +Z north, canonical game space
             primary: true,
-            infinite_ammo: false,
             stats,
         }
     }
