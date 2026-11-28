@@ -8,11 +8,10 @@
 //!
 //! # What is decoded-faithful vs. confirm-live (the exe is the oracle)
 //! - **Faithful ports** (read first-hand in the code map): the weapon-system tick order
-//!   (`FUN_0051cff0`, [`WeaponSystem::update`]); the **homing/lock-on FSM** — lock `FUN_0052dce0`
-//!   ([`homing::homing_lock_system`]), launch `FUN_0052d120` ([`homing::launch_missile`]), and the
-//!   **guided-flight integration** `FUN_0052e1f0` — cross-product steering + gravity + detonation timer
-//!   ([`homing::homing_flight_system`]); the projectile lifecycle (velocity + gravity + swept raycast,
-//!   [`projectile::projectile_system`]); the firing pipeline (`RateOfFire`/`iClipSize`/reload,
+//!   (`FUN_0051cff0`, [`WeaponSystem::tick`]); the **homing/lock-on FSM** — lock `FUN_0052dce0`
+//!   ([`homing::homing_lock_system`]); the rounds in flight — schedule `FUN_005329E0`, step
+//!   `FUN_005310C0`, integrator `FUN_0052F450` ([`projectile::projectile_pass`]); the firing pipeline
+//!   (`RateOfFire`/`iClipSize`/reload,
 //!   [`firing::weapon_firing_system`]); the weapon and ammo template records
 //!   ([`stats::WeaponTemplates`]); the `Weapon`/`Airstrike` Lua-cfunc bodies ([`lua_surface`]).
 //! - **Recovered sibling-engine solver** ([`damage`]): the exe's own
@@ -36,7 +35,8 @@
 //!   [`HomingStats`], [`FireType`]).
 //! - [`firing`] — trigger → shot: rate-of-fire, magazine/reload, hitscan-vs-projectile dispatch.
 //! - [`homing`] — the lock-on FSM, missile launch, and guided-flight integration.
-//! - [`projectile`] — projectile integration (gravity → movement → swept raycast) + the explosion pass.
+//! - [`projectile`] — rounds in flight (schedule, step, integrator, bounds, the round container, the
+//!   frame's ray requests) + the explosion pass.
 //! - [`damage`] — the confirm-live damage/explosion applier ([`DamageKey`], [`ExplosionSize`]).
 //! - [`impact`] — the [`Impact`]/[`ImpactKind`] output channel feeding the decal + particle consumers.
 //! - [`events`] — the verified combat event name-hashes posted on the bus.
@@ -67,8 +67,9 @@ pub mod stats;
 
 pub use components::{
     CarriedBy, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy, RuntimeExplosion,
-    RuntimeHomingWeapon, RuntimeInventory, RuntimeProjectile, RuntimeWeapon, WeaponVisibility,
+    RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile, RuntimeWeapon, WeaponVisibility,
 };
+pub use projectile::GameplayFrame;
 pub use damage::{
     Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, NodeHealth, PendingBlastVictim,
 };
@@ -85,42 +86,37 @@ pub use stats::{
 /// explosions**. Runs at the fixed sim rate; gate it on world-present/not-paused at the call site (the
 /// exe's `PTR_DAT_01175cdc[0x62]` gate, §1) — a paused world simply doesn't call this.
 ///
-/// Almost all state lives in the ECS components; the one piece of frame-local system state is the
-/// **impact-output buffer** — the [`Impact`] records produced by resolved hits this frame, drained by
-/// the game layer to feed the decal/particle consumers. Construct with [`WeaponSystem::default`], call
-/// [`WeaponSystem::tick`] once per fixed step, then [`WeaponSystem::take_impacts`] to hand the frame's
-/// impacts to the consumers.
+/// The system state across frames: the **impact-output buffer** — the [`Impact`] records produced by
+/// resolved hits this frame, drained by the game layer to feed the decal/particle consumers — and the
+/// projectile pass's [`projectile::FlightState`] (the RuntimeProjectile container, the frame parity, the
+/// frame's ray requests). Construct with [`WeaponSystem::default`], call [`WeaponSystem::tick`] once per
+/// fixed step, then [`WeaponSystem::take_impacts`] to hand the frame's impacts to the consumers.
 #[derive(Default)]
 pub struct WeaponSystem {
     /// Impacts accumulated since the last drain (drain-then-clear, like the event bus's post-then-drain
     /// cadence). Filled by [`WeaponSystem::tick`]; emptied by [`WeaponSystem::take_impacts`].
     impacts: Vec<impact::Impact>,
+    /// The projectile pass's state.
+    pub flight: projectile::FlightState,
 }
 
 impl WeaponSystem {
-    /// Advance the whole weapon system one fixed step `dt`, **discarding impact FX records** — the
-    /// legacy stateless entry point (kept for callers that don't consume the impact channel). `physics`
-    /// is the [`PhysicsQuery`] seam for hitscan/projectile/explosion line tests (pass `None` before the
-    /// physics system lands — hitscans then simply miss, projectiles fly to lifetime, explosions still
-    /// damage by ECS overlap).
-    ///
-    /// To capture the impact channel, construct a [`WeaponSystem`] and call [`WeaponSystem::tick`].
-    pub fn update(world: &mut World, dt: f32, bus: &mut EventBus, physics: Option<&dyn PhysicsQuery>) {
-        let mut sink = Vec::new();
-        Self::run(world, dt, bus, physics, &mut sink);
-    }
-
     /// Advance the whole weapon system one fixed step `dt`, **accumulating** the [`Impact`] records for
     /// every resolved hit (hitscan strikes, projectile direct hits, explosion detonations) into
-    /// `self.impacts`. Drain them with [`WeaponSystem::take_impacts`] after the tick.
+    /// `self.impacts`. Drain them with [`WeaponSystem::take_impacts`] after the tick. `physics` is the
+    /// [`PhysicsQuery`] seam for the hitscan stand-in and the explosion pass; `frame` is what the round
+    /// pass reads from the rest of the game.
     pub fn tick(
         &mut self,
         world: &mut World,
         dt: f32,
         bus: &mut EventBus,
         physics: Option<&dyn PhysicsQuery>,
-    ) {
-        Self::run(world, dt, bus, physics, &mut self.impacts);
+        frame: &projectile::GameplayFrame,
+    ) -> Result<(), String> {
+        // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037).
+        projectile::projectile_pass(world, dt, frame, &mut self.flight)?;
+        Self::run(world, dt, bus, physics, &mut self.impacts)
     }
 
     /// Drain and return this frame's accumulated impacts (drain-then-clear); the buffer is left empty
@@ -134,26 +130,25 @@ impl WeaponSystem {
         &self.impacts
     }
 
-    /// The shared sequencer body: runs the combat passes in the exe's order and appends every resolved
-    /// hit's [`Impact`] to `impacts`.
+    /// The passes after the round pass: lock FSM, firing, guided flight, explosions; appends every
+    /// resolved hit's [`Impact`] to `impacts`.
     fn run(
         world: &mut World,
         dt: f32,
         bus: &mut EventBus,
         physics: Option<&dyn PhysicsQuery>,
         impacts: &mut Vec<impact::Impact>,
-    ) {
+    ) -> Result<(), String> {
         // §4 homing sub-update (lock FSM) runs first (exe: FUN_0052e730 before the pooled passes).
         homing::homing_lock_system(world, dt, bus);
-        // Pooled RuntimeWeapon leaf: trigger → shot / reload / rate-of-fire (may launch homing missiles).
-        firing::weapon_firing_system_impacts(world, dt, bus, physics, impacts);
-        // Guided-missile flight integration (FUN_0052e1f0) — detonations spawn RuntimeExplosions whose
-        // impacts are emitted by the explosion pass below.
+        // Pooled RuntimeWeapon leaf: trigger → shot / reload / rate-of-fire (a homing launch is an error).
+        firing::weapon_firing_system_impacts(world, dt, bus, physics, impacts)?;
+        // Guided-missile flight (the code map's reading of FUN_0052e1f0, a stand-in) — detonations spawn
+        // RuntimeExplosions whose impacts are emitted by the explosion pass below.
         homing::homing_flight_system(world, dt, bus, physics);
-        // Generic projectile flight (velocity + gravity + swept raycast).
-        projectile::projectile_system_impacts(world, dt, bus, physics, impacts);
         // Live blasts apply their radial damage, emit an explosion impact, and age out.
         projectile::explosion_system_impacts(world, dt, bus, physics, impacts);
+        Ok(())
     }
 }
 
@@ -177,13 +172,16 @@ mod tests {
         }
     }
 
-    /// End-to-end integration: a locked rocket launcher fires through the full `WeaponSystem` tick, and
-    /// the guided missile reaches and damages the target — exercising lock → launch → flight →
-    /// detonation → explosion damage in one driver. Asserts the target takes heavy blast damage (the
-    /// exact lethality depends on the confirm-live falloff curve, so we assert a substantial hit, not a
-    /// one-shot kill).
+    fn frame() -> GameplayFrame {
+        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS] }
+    }
+
+    /// The full `WeaponSystem` tick drives the lock FSM to a lock on the target, and the locked shot is
+    /// refused with the guided launch's error (FUN_0052D120 is not ported), not a missile on an invented
+    /// speed. A blast placed at the target (an input that does not launch) then deals heavy damage and
+    /// posts a DamageMsg through the same tick.
     #[test]
-    fn full_system_lock_fire_and_damage() {
+    fn full_system_locks_refuses_the_launch_and_a_blast_damages() {
         let mut world = World::new();
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
@@ -191,71 +189,55 @@ mod tests {
             Transform::from_translation(Vec3::new(5.0, 0.0, 40.0)),
             Health::new(100.0),
         ));
-        // Watch for the launch + damage events that prove the full chain fired.
-        let launched = std::rc::Rc::new(std::cell::RefCell::new(0u32));
-        let l = launched.clone();
-        bus.on(events::HOMING_LAUNCHED, move |_| *l.borrow_mut() += 1);
         let damaged = std::rc::Rc::new(std::cell::RefCell::new(0u32));
         let d = damaged.clone();
         bus.on(events::DAMAGE_MSG, move |_| *d.borrow_mut() += 1);
 
         let mut stats = WeaponStats::rocket_launcher();
         stats.homing.as_mut().unwrap().lock_on_time = 0.05;
-        stats.homing.as_mut().unwrap().detonation_distance = 3.0;
         let mut w = RuntimeWeapon::new(shooter, stats);
         w.aim_dir = Vec3::new(5.0, 0.0, 40.0).normalize();
         w.trigger_down = true;
-        world.spawn((w,));
+        let we = world.spawn((w,));
 
         let phys = NoPhysics;
-        let start_hp = 100.0;
-        let mut ticks = 0;
-        while ticks < 600 && world.get::<&Health>(target).map(|h| h.cur == start_hp).unwrap_or(false) {
-            WeaponSystem::update(&mut world, 1.0 / 60.0, &mut bus, Some(&phys));
-            ticks += 1;
+        let mut sys = WeaponSystem::default();
+        let mut refused = None;
+        for _ in 0..60 {
+            if let Err(e) = sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame()) {
+                refused = Some(e);
+                break;
+            }
         }
-        assert_eq!(*launched.borrow(), 1, "exactly one missile was launched");
-        assert!(*damaged.borrow() >= 1, "a DamageMsg was posted on detonation");
+        let err = refused.expect("the locked shot reaches the guided launch");
+        assert!(err.contains("FUN_0052D120"), "{err}");
+        assert_eq!(world.get::<&RuntimeWeapon>(we).unwrap().lock.target(), Some(target), "locked on the target");
+
+        let blast = WeaponStats::rocket_launcher().explosive.unwrap();
+        world.spawn((RuntimeExplosion::new(Some(shooter), Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
+        world.get::<&mut RuntimeWeapon>(we).unwrap().trigger_down = false;
+        for _ in 0..16 {
+            sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame()).unwrap();
+        }
+        bus.dispatch_all();
+        assert!(*damaged.borrow() >= 1, "a DamageMsg was posted");
         let hp = world.get::<&Health>(target).unwrap().cur;
-        assert!(
-            hp < start_hp * 0.5,
-            "rocket locked, launched, tracked, and dealt heavy blast damage (hp {hp} < 50)"
-        );
+        assert!(hp < 50.0, "the blast dealt heavy damage (hp {hp} < 50)");
     }
 
-    /// The stateful `tick` path captures the impact channel: a homing missile detonation flows through
-    /// the explosion pass and lands one `Explosion` impact, drainable via `take_impacts`.
+    /// The tick captures the impact channel: a blast flows through the explosion pass and lands one
+    /// `Explosion` impact, drained by `take_impacts`, which leaves the buffer empty.
     #[test]
     fn tick_collects_and_drains_explosion_impact() {
         use crate::impact::ImpactKind;
         let mut world = World::new();
         let mut bus = EventBus::new();
-        let shooter = world.spawn(());
-        let _target = world.spawn((
-            Transform::from_translation(Vec3::new(5.0, 0.0, 40.0)),
-            Health::new(100.0),
-        ));
-        let mut stats = WeaponStats::rocket_launcher();
-        stats.homing.as_mut().unwrap().lock_on_time = 0.05;
-        stats.homing.as_mut().unwrap().detonation_distance = 3.0;
-        let mut w = RuntimeWeapon::new(shooter, stats);
-        w.aim_dir = Vec3::new(5.0, 0.0, 40.0).normalize();
-        w.trigger_down = true;
-        world.spawn((w,));
-
-        let phys = NoPhysics;
+        let blast = WeaponStats::rocket_launcher().explosive.unwrap();
+        world.spawn((RuntimeExplosion::new(None, Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
         let mut sys = WeaponSystem::default();
-        let mut saw_explosion = false;
-        for _ in 0..600 {
-            sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys));
-            let drained = sys.take_impacts();
-            // take_impacts drains: the buffer is empty right after.
-            assert!(sys.impacts().is_empty());
-            if drained.iter().any(|i| i.kind == ImpactKind::Explosion) {
-                saw_explosion = true;
-                break;
-            }
-        }
-        assert!(saw_explosion, "the missile detonation produced a drainable Explosion impact");
+        sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame()).unwrap();
+        let drained = sys.take_impacts();
+        assert!(sys.impacts().is_empty());
+        assert_eq!(drained.iter().filter(|i| i.kind == ImpactKind::Explosion).count(), 1);
     }
 }
