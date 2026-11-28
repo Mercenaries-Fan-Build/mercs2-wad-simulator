@@ -254,6 +254,87 @@ fn the_terrain_layer_buildings_are_on_layer_1() {
     assert_eq!(owners_match("flying_winch", &winch), 3);
 }
 
+/// The mid-mission capture's two gates `_ocoutpost_wallgate` (model 0x1F746ABF, keys 0x000F9A63 and
+/// 0x000F9A64): each owner holds a fixed body (`0x1D2AEA00`, `0x1E427A00`) and a body that moves (motion
+/// type 4, `+0x2A` quality 3: `0x1E344800`, `0x1E726600`), both on layer 3. The static build slot
+/// `0x435E30` builds both through CreatePhysics at quality 3: each port owner has one fixed body at the
+/// capture's translation bits and one moving body of quality 3, both on layer 3.
+///
+/// The capture's moving bodies are not at their build pose: the template carries a `PoweredGate`
+/// (`10.0` travel), and each door stands 6.999996 m and 6.999992 m above its fixed body (no f32 sum of
+/// the build's 7.0, whose bits would be `0xC1D5D70A` and `0xC1D7FFC6`) with its motion's rotation0 and
+/// rotation1 apart in the last bits (`0x1E344940`, `0x1E344950`): it has been driven and integrated since
+/// it was built. The port's door is compared by the construction instead: at its build pose, which
+/// shares the capture door's x and z bits.
+#[test]
+fn the_mid_mission_gates_build_their_moving_bodies_under_the_static_owner() {
+    let r = run("mid_mission");
+    for key in [0x000F_9A63u32, 0x000F_9A64] {
+        let rows: Vec<&Row> = r.table.rows.iter().filter(|x| x.typ == 1 && x.owner_vt == STATIC_OWNER && x.key == key).collect();
+        let bodies: Vec<&mercs2_engine::physics::hkp::body::WorldBody> = r
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                HavokOp::Insert(_, owner, bodies, _) if owner.guid == key => Some(bodies.iter()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!((rows.len(), bodies.len()), (2, 2), "0x{key:08X}: two capture bodies and two port bodies");
+        let bits = |b: &mercs2_engine::physics::hkp::body::WorldBody| b.body.motion.translation.map(f32::to_bits);
+        let fixed: Vec<_> = bodies.iter().filter(|b| b.body.is_fixed()).collect();
+        let moving: Vec<_> = bodies.iter().filter(|b| !b.body.is_fixed()).collect();
+        assert_eq!((fixed.len(), moving.len()), (1, 1), "0x{key:08X}: one fixed body and one that moves");
+        let at = bits(fixed[0]);
+        let fixed_row = rows.iter().find(|x| x.pos == [at[0], at[1], at[2]]).unwrap_or_else(|| panic!("0x{key:08X}: the port's fixed body at {at:08X?} is no capture body"));
+        let door = rows.iter().find(|x| x.node != fixed_row.node).expect("the capture's other body");
+        let m = bits(moving[0]);
+        assert_eq!((m[0], m[2]), (door.pos[0], door.pos[2]), "0x{key:08X}: the door's x and z bits");
+        assert_eq!((moving[0].quality_type, moving[0].collision_filter_info & 31, fixed[0].collision_filter_info & 31), (3, 3, 3), "0x{key:08X}: the door's quality, its layer and the fixed body's");
+    }
+}
+
+/// The first link's body places the entity (the owners' entity sync `0x42FE80` takes `links[0]`,
+/// `FUN_0042C040`). The mid-mission capture's two `Emplaced Recoiless Rifle (OC)` props (model
+/// 0xDF3B2FD1, keys 0x00122502 and 0x0013C2C4) each hold a fixed base and a gun that moves (motion type 7
+/// at `0x1DB23200` / `0x1E237C00`, 4 at `0x1E183600` / `0x1E38F400`), and each owner's `links[0]` is the
+/// base's link (owner `+0x4C` → `0x20019798` = [`0x1D22EC80`, `0x1D09E5F0`], `0x1E5FBBD0` =
+/// [`0x1E5F4AD0`, `0x1D09EBA0`]): the gun never places the entity. The port's first body of each owner
+/// is the fixed base, at the capture base's translation bits, and the gun is the second, at the capture
+/// gun's x and z bits; no unit of the two follows a body once it is in the world.
+#[test]
+fn the_mid_mission_rifles_first_link_is_the_fixed_base() {
+    let CaptureRun { table, ops, .. } = run("mid_mission");
+    let mut rt = mercs2_engine::runtime::GameRuntime::new(
+        Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default())),
+        Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())),
+        Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())),
+    );
+    let mut units = Vec::new();
+    for key in [0x0012_2502u32, 0x0013_C2C4] {
+        let (unit, build) = ops
+            .iter()
+            .find_map(|op| match op {
+                HavokOp::InsertOwner(unit, build, _) if build.owner.guid == key => Some((*unit, build)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("0x{key:08X}: the port builds no dynamic prop owner"));
+        let rows: Vec<&Row> = table.rows.iter().filter(|x| x.typ == 1 && x.key == key).collect();
+        assert_eq!((rows.len(), build.bodies.len()), (2, 2), "0x{key:08X}: two bodies on each side");
+        let bits = |i: usize| build.bodies[i].body.motion.translation.map(f32::to_bits);
+        let (base, gun) = (bits(0), bits(1));
+        assert!(build.bodies[0].body.is_fixed() && !build.bodies[1].body.is_fixed(), "0x{key:08X}: the first body is the fixed base, the second the gun");
+        let base_row = rows.iter().find(|x| x.pos == [base[0], base[1], base[2]]).unwrap_or_else(|| panic!("0x{key:08X}: the port's base at {base:08X?} is no capture body"));
+        let gun_row = rows.iter().find(|x| x.node != base_row.node).expect("the capture's other body");
+        assert_eq!((gun[0], gun[2]), (gun_row.pos[0], gun_row.pos[2]), "0x{key:08X}: the gun's x and z bits");
+        units.push(unit);
+    }
+    rt.apply_havok_ops(ops).unwrap_or_else(|e| panic!("{e}"));
+    rt.havok_game.flush(&mut rt.havok);
+    let following: Vec<u64> = rt.havok_game.unit_transforms(&rt.havok).into_iter().map(|t| t.0).filter(|u| units.contains(u)).collect();
+    assert!(following.is_empty(), "the rifles' units follow a body: {following:X?}");
+}
+
 // ---- the two collision worlds of the running port, side by side ----
 //
 // The running game keeps two: the Havok world (`GameRuntime::havok`, which the streamer's `HavokOp`s fill
