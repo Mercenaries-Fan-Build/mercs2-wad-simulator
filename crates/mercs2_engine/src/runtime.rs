@@ -184,6 +184,12 @@ impl GameRuntime {
                 crate::game_world::HavokOp::Insert(unit, owner, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, owner, bodies, at)?,
                 crate::game_world::HavokOp::InsertOwner(unit, build, at) => self.havok_game.insert_owner(&mut self.havok, unit, build, at)?,
                 crate::game_world::HavokOp::Remove(unit) => self.havok_game.remove_unit(&mut self.havok, unit)?,
+                crate::game_world::HavokOp::ActivateHuman { guid, .. } => {
+                    return Err(format!("human 0x{guid:08X}: an activation reached the body drain; human ops are drained with take_human_ops"));
+                }
+                crate::game_world::HavokOp::RemoveHuman { entity } => {
+                    return Err(format!("human entity {entity:?}: a removal reached the body drain; human ops are drained with take_human_ops"));
+                }
             }
         }
         Ok(())
@@ -238,6 +244,10 @@ impl GameRuntime {
             (population.take_requests(), population.take_retired())
         };
         for e in retired {
+            // A human's physics actor leaves the Havok world first (`crate::locomotion::remove_human`).
+            if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
+                crate::locomotion::remove_human(world, &mut self.havok_game, &mut self.havok, e).unwrap_or_else(|err| panic!("[pop] retire {e:?}: {err}"));
+            }
             let _ = world.despawn(e);
         }
         if !requests.is_empty() {
