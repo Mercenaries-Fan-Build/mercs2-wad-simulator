@@ -26,18 +26,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
     let h = host.clone();
-    b.real("SetGradient", lua.create_function(
-        move |_, (i1, i2, r1, g1, b1, a1, r2, g2, b2, a2): (f32, f32, f32, f32, f32, f32, f32, f32, f32, f32)| {
-            if let Some(rs) = h.borrow_mut().render_state() {
-                let mut table = GradientTable(rs.monochrome.0);
-                table
-                    .fill(i1 as i32, i2 as i32, [r1, g1, b1, a1], [r2, g2, b2, a2])
-                    .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Graphics.Monochrome.SetGradient: {e}")))?;
-                rs.monochrome.0 = table.0;
-            }
-            Ok(())
-        },
-    )?)?;
+    // Any of the ten numbers missing or no number: nothing written, one nil returned
+    // (`0x005B2478`, `0x005B24D4`). An entry outside 0..=255 makes `FUN_004A4660` write past the 1024
+    // bytes, so the port stops there.
+    b.real("SetGradient", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let Some([i1, i2, r1, g1, b1, a1, r2, g2, b2, a2]) = super::number_args::<10>(lua, &args) else {
+            return Ok(super::nil_unless(false));
+        };
+        if let Some(rs) = h.borrow_mut().render_state() {
+            let mut table = GradientTable(rs.monochrome.0);
+            table
+                .fill(i1 as i32, i2 as i32, [r1, g1, b1, a1], [r2, g2, b2, a2])
+                .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Graphics.Monochrome.SetGradient (FUN_004A4660 writes outside its table): {e}")))?;
+            rs.monochrome.0 = table.0;
+        }
+        Ok(super::nil_unless(true))
+    })?)?;
 
     b.install_child("Graphics", "Monochrome")
 }
