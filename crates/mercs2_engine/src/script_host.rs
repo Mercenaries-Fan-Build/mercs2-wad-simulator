@@ -4544,8 +4544,9 @@ mod tests {
             // append index, the length of the draw list, and every widget's row (type, viewport, mode,
             // anchors, all ten flags, colour bits, parent or not, on the draw list or not). Slots 6..28
             // are the GUI layouts the loader finishes in a different order than the port (the MrxPmc
-            // dummy widget takes slot 25 in the capture; the port's loader runs a module's Init at its
-            // first import), so those 23 rows are compared as a set; every other slot is compared
+            // dummy widget takes slot 25 in the capture; the port's loader runs a module's Init from its
+            // queue once the module's DEPS allow, in an order the capture does not share), so those 23
+            // rows are compared as a set; every other slot is compared
             // one to one. The update list is not compared: 12 text widgets, 14 image widgets, 6 base
             // widgets and the movies hold update references the text layout, the image transience and
             // the movie playback take, which the port does not model yet.
