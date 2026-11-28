@@ -46,7 +46,8 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::phantom::CachingShapePhantom;
-use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::body::IDENTITY_TRANSFORM;
+use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Transform, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -1994,6 +1995,38 @@ impl HavokWorld {
     /// 1.0 on a miss ([`body_box_cast`]).
     pub fn body_ray(&self, body: usize, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
         body_box_cast(&self.narrowphase.body(body).shape, &motion_transform(self.motion(body)), from, to)
+    }
+
+    /// `FUN_00431370(object, &box, in_world)`: the union of the boxes `0x41E6A0(link, key 0xEEEEFFFF,
+    /// in_world)` gives over the object's `links` in list order, (min x, y, z, max x, y, z); all zeros for an
+    /// object without links. Each link's box is its root shape's getAabb (vtable `+0x1C`) with tolerance 0
+    /// under the identity `[0xBF65A0]` (`in_world` false) or under `0x893010` of the link's `0x41DC50`
+    /// matrix (the body's transform, or a phantom's motion state). The first box is copied; each later one
+    /// is ignored when it lies inside the union (`0x40B220`: every new min ≥ the union's and every union
+    /// max ≥ the new one, ordered), else min = (new > union) ? union : new, max = (union > new) ? union : new.
+    pub fn object_box(&self, links: &[BroadphaseHandle], in_world: bool) -> [f32; 6] {
+        let mut union: Option<[f32; 6]> = None;
+        for &h in links {
+            let (shape, t) = match h {
+                BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
+                BroadphaseHandle::Phantom(p) => (&self.phantoms[p].shape, phantom_link_transform(&self.phantoms[p].motion.transform())),
+            };
+            let t = if in_world { transform_matrix(&t) } else { IDENTITY_TRANSFORM };
+            let a = shape.get_aabb(&t, 0.0);
+            let new = [a.min[0], a.min[1], a.min[2], a.max[0], a.max[1], a.max[2]];
+            union = Some(match union {
+                None => new,
+                Some(u) => {
+                    let inside = (0..3).all(|k| new[k] >= u[k]) && (3..6).all(|k| u[k] >= new[k]);
+                    if inside {
+                        u
+                    } else {
+                        std::array::from_fn(|k| if k < 3 { if new[k] > u[k] { u[k] } else { new[k] } } else if u[k] > new[k] { u[k] } else { new[k] })
+                    }
+                }
+            });
+        }
+        union.unwrap_or([0.0; 6])
     }
 
     /// The world ray cast over this world's broadphase (`+0x54`): `hkpWorldRayCaster::castRay`
