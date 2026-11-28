@@ -294,6 +294,9 @@ pub fn apply_human_ops(
                     }
                 }
             }
+            // A human the population retired in this step after the streamer queued its removal is gone
+            // already ([`crate::runtime::GameRuntime::tick_population`] removed its actor).
+            HavokOp::RemoveHuman { entity } if !ecs.contains(entity) => {}
             HavokOp::RemoveHuman { entity } => {
                 remove_human(ecs, game, world, entity)?;
                 ecs.despawn(entity).map_err(|e| format!("human entity {entity:?}: {e}"))?;
