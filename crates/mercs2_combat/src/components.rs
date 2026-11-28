@@ -318,28 +318,77 @@ impl HomingState {
     }
 }
 
-/// `RuntimeProjectile` (hash `0x9d2ab1a6`, exe stride `0xa0`; registrar `FUN_0063dda0`). A generic
-/// ballistic projectile in flight — the per-tick system integrates velocity + gravity and raycasts the
-/// swept segment for impact (`Update::Gravity`/`Update::Movement`/`Update::Raycast`, code map §3).
-#[derive(Clone, Debug)]
+/// `RuntimeProjectile` (hash `0x9d2ab1a6`, container `0x017BED48`, stride `0xA0`; registrar
+/// `FUN_0063dda0`; init `FUN_0052FB80`): a round in flight, stepped by `FUN_005329E0` / `FUN_005310C0`
+/// ([`crate::projectile`]). The fields are the exe record's, at its offsets.
+///
+/// Offsets the port does not hold as fields: `+0x00` the RuntimeFlightNoise handle (container
+/// `0x017BEDE8`) and `+0x10` the RuntimeFakeProjectile handle (`0x017BED98`, the tracer), which are
+/// records of their own keyed by the round's guid; `+0x20` RuntimeSceneObject and `+0x30` SceneObject
+/// handles (the entity's transform); `+0x7C` the shooter's association (read by the hit consumer
+/// `FUN_00525CE0`); `+0x8C`–`+0x98` four guids present with flag `0x40`. The round's damage
+/// (ProjectilePhysics `0x017BCB88`), its DamageKey (`0x017BDF38`) and what it spawns on death
+/// (SpawnOnDeath `0x00DF7888` → Explosive) are components of the round's entity, as the exe keeps them
+/// in their own containers.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeProjectile {
-    /// The shooter, for damage attribution.
-    pub owner: Entity,
-    /// World-space position.
-    pub pos: Vec3,
-    /// World-space velocity (m/s).
-    pub vel: Vec3,
-    /// Gravity acceleration (+down, m/s²).
-    pub gravity: f32,
-    /// Seconds of life left; at `<= 0` the projectile self-detonates/despawns.
-    pub life: f32,
-    /// Damage this projectile deals on a direct hit.
-    pub damage: f32,
-    /// Damage taxonomy key.
-    pub damage_key: crate::damage::DamageKey,
-    /// If `Some`, on impact/expiry spawn a `RuntimeExplosion` with these params (explosive round).
-    pub explosive: Option<crate::stats::ExplosiveStats>,
+    /// `+0x40`–`+0x5C`: position, frame counter, orientation.
+    pub pose: WeaponFrame,
+    /// `+0x60`: the pending world-ray job handle, `(generation << 16) | (slot + 1)` (`FUN_00409640`);
+    /// 0 = none.
+    pub ray: u32,
+    /// `+0x64`: metres flown.
+    pub travelled: f32,
+    /// `+0x68`: seconds accumulated since the last step.
+    pub dt_acc: f32,
+    /// `+0x6C`: the pull-back the next step starts its ray behind the round by.
+    pub pull_back: f32,
+    /// `+0x70`: the guid the next ray ignores after a pass-through (0 = none).
+    pub penetrated: u32,
+    /// `+0x74`: a guid from the spawn parameters (`params[4]`, `FUN_00531CC0`), the shooter fallback.
+    pub weapon: u32,
+    /// `+0x78`: the shooter guid the ray ignores, set lazily from RuntimeOwnerGuid (`0x005312ED`).
+    pub ignore: u32,
+    /// `+0x80`: ProjectilePhysics GravityScale.
+    pub gravity_scale: f32,
+    /// `+0x84`: speed, metres a second.
+    pub speed: f32,
+    /// `+0x88`: HibernationControl Distance as a float (`FUN_00531BE0`); above 0 adds the viewer test of
+    /// `FUN_00530340`.
+    pub hibernation: f32,
+    /// `+0x9C`: the `PF_*` flags.
+    pub flags: u32,
 }
+
+/// `RuntimeProjectile+0x9C` bit `0x1`: the frame parity the round was set up on (`0xCFC0F7`).
+pub const PF_PARITY: u32 = 0x1;
+/// Bit `0x2`: out of the world / to be destroyed.
+pub const PF_OUT: u32 = 0x2;
+/// Bit `0x4`: the round has hit water.
+pub const PF_WATER: u32 = 0x4;
+/// Bit `0x8`: the round has a tracer (RuntimeFakeProjectile).
+pub const PF_TRACER: u32 = 0x8;
+/// Bit `0x10`: the schedule skips the round.
+pub const PF_SKIP: u32 = 0x10;
+/// Bit `0x20`: the round has a RuntimeFlightNoise record.
+pub const PF_FLIGHT_NOISE: u32 = 0x20;
+/// Bit `0x100`: launched.
+pub const PF_LAUNCHED: u32 = 0x100;
+/// Bit `0x200`: dying (set by the kill handler `FUN_005234F0`).
+pub const PF_DYING: u32 = 0x200;
+/// Bit `0x400`: registered in the container (`FUN_00531BE0`).
+pub const PF_REGISTERED: u32 = 0x400;
+/// Bit `0x800`: stepped and checked every frame.
+pub const PF_EVERY_FRAME: u32 = 0x800;
+/// Bit `0x1000`: hero-fired.
+pub const PF_HERO: u32 = 0x1000;
+/// Bit `0x2000`: half-rate (check and step on alternate frames) unless `PF_EVERY_FRAME`.
+pub const PF_HALF_RATE: u32 = 0x2000;
+
+/// `RuntimeOwnerGuid` (container `0x017BF158`): the shooter of a round, keyed by the round's guid
+/// (`FUN_00531CC0` writes `params[2]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeOwnerGuid(pub u32);
 
 /// `RuntimeHomingWeapon` (hash `0xc09adb1b`, exe stride `0x54`; registrar `FUN_00645e30`, launch
 /// `FUN_0052d120`). A guided missile in flight. The guided-flight system integrates it with
@@ -357,8 +406,6 @@ pub struct RuntimeHomingWeapon {
     pub vel: Vec3,
     /// Steering rate — how fast the velocity rotates toward the target (`TurnSpeed`, `DAT_00b92874`).
     pub turn_speed: f32,
-    /// Gravity bias applied each tick (`DAT_00b9b664`), pulling the missile down.
-    pub gravity: f32,
     /// Detonation proximity: within this distance of the target, detonate now.
     pub detonation_distance: f32,
     /// Arm/detonation timer (`piVar1[0x12]`), counts down by dt; at `<= 0` the missile detonates.
