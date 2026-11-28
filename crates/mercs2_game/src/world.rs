@@ -3112,7 +3112,12 @@ impl Mercs2Game {
         }
         {
             let mut host = self.script_host.borrow_mut();
-            self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), ctx.time.fixed_dt);
+            // The interior boot has no streaming world and so no hibernation grid: no viewer is set.
+            let viewers = match &self.stream {
+                Some(sw) => sw.borrow().hibernation_viewers(),
+                None => [None; mercs2_core::hibernation::MAX_VIEWERS],
+            };
+            self.runtime.tick(&mut ctx.world.borrow_mut(), host.player_mut(), viewers, ctx.time.fixed_dt);
             // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
             // (`0x004C9C0A`): the emitters follow their objects (`FUN_006034B0`), then the audio tick.
             host.update_sound_emitters(ctx.time.fixed_dt);
