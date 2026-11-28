@@ -676,3 +676,59 @@ fn phantoms_cache_their_overlaps_through_the_pair_dispatch() {
     w.release_phantom(q);
     assert!(w.phantoms.get(q).is_none());
 }
+
+/// updateCollisionFilterOnPhantom `0x8D9DA0`. A phantom whose filter info changed is re-filtered
+/// against the collidables its node overlaps (`0x8D6010`, x360 `FUN_82621950`), and the other
+/// phantom's side follows. Each step is checked against the captured layer table:
+///
+/// - Layer 25 (row `0x28E00B03`) drops the layer-3 ground and keeps the layer-21 phantom.
+/// - Layer 28 (row `0x108124FF`) takes the ground back and drops the phantom on both sides.
+/// - The other phantom's system group drops it again, whatever the layers.
+/// - Layer 21, group 0 takes everything back, in re-query order.
+/// - Under the world lock the update is queued (operation 0x13) and runs at the unlock.
+///
+/// No exe gate: the captures hold no update's before and after.
+#[test]
+fn a_phantoms_new_filter_info_refilters_its_overlaps() {
+    use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use super::phantom::CachingShapePhantom;
+    use super::shape::CapsuleShape;
+    let filter = GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE };
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), filter, Broadphase::opening_level());
+    let ground = w.create_entity(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF), RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], HALF))), 0x000B_0003, 1);
+    assert!(w.add_entity(ground, DO_NOT_ACTIVATE, &mut NoListener));
+    let capsule = || RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+    let at = |x: f32, y: f32, z: f32| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 0.0];
+    let p = w.create_phantom(CachingShapePhantom::new(capsule(), &at(0.0, 0.3, 0.0), 0x0063_0015));
+    assert!(w.add_phantom(p, &mut NoListener));
+    let q = w.create_phantom(CachingShapePhantom::new(capsule(), &at(0.2, 0.3, 0.1), 0x0064_0015));
+    assert!(w.add_phantom(q, &mut NoListener));
+    let (g, ph, qh) = (BroadphaseHandle::Entity(ground), BroadphaseHandle::Phantom(p), BroadphaseHandle::Phantom(q));
+    let cached = |w: &HavokWorld, x: usize| w.phantom(x).collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>();
+    assert_eq!((cached(&w, p), cached(&w, q)), (vec![g, qh], vec![g, ph]));
+
+    w.set_phantom_filter_info(p, 0x0000_0019);
+    assert_eq!((w.is_locked(), w.broadphase().requery(ph)), (false, vec![(ph, g), (ph, qh)]));
+    w.update_collision_filter_on_phantom(p, true, &mut NoListener);
+    assert_eq!((cached(&w, p), cached(&w, q)), (vec![qh], vec![g, ph]));
+
+    w.set_phantom_filter_info(p, 0x0000_001C);
+    w.update_collision_filter_on_phantom(p, true, &mut NoListener);
+    assert_eq!((cached(&w, p), cached(&w, q)), (vec![g], vec![g]));
+
+    w.set_phantom_filter_info(p, 0x0064_0015);
+    w.update_collision_filter_on_phantom(p, true, &mut NoListener);
+    assert_eq!((cached(&w, p), cached(&w, q)), (vec![g], vec![g]));
+
+    w.set_phantom_filter_info(p, 0x0000_0015);
+    w.update_collision_filter_on_phantom(p, true, &mut NoListener);
+    assert_eq!((cached(&w, p), cached(&w, q)), (vec![g, qh], vec![g, ph]));
+
+    let step = w.step_begin(STEP, &mut NoListener);
+    w.apply_actions(&step, &mut |_, _, _| {});
+    w.set_phantom_filter_info(p, 0x0000_0019);
+    w.update_collision_filter_on_phantom(p, false, &mut NoListener);
+    assert_eq!((w.pending_operations(), w.phantom(p).references(), cached(&w, p)), (1, 3, vec![g, qh]));
+    w.step_finish(&mut NoListener);
+    assert_eq!((w.pending_operations(), w.phantom(p).references(), cached(&w, p)), (0, 2, vec![qh]));
+}
