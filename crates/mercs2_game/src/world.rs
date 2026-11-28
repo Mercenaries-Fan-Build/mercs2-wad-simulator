@@ -1105,6 +1105,10 @@ pub struct Mercs2Game {
     /// The gameplay camera's shake block (`cam + 0x80`); a camera switch hands it on (`0x70A530`), so one block
     /// stands for whichever camera class is active.
     camera_shake: mercs2_engine::camera_shake::Shake,
+    /// The byte `[0xCFE8E7]`: initially 1 in the exe's `.data`; its only writer is `0x4C34C5` inside the startup
+    /// config reader `FUN_004C2C20`, which stores the config key `EnableCameraShake` (hash `0x3489AC75`) when the
+    /// config names it. The port reads no such config, so it holds the initial value.
+    camera_shake_enabled: bool,
     /// `[Render] ViewDistance`, read at boot.
     view_distance: i32,
     /// `--offscreen`, a diagnostic: the frames are drawn offscreen with the window hidden
@@ -1269,6 +1273,7 @@ impl Mercs2Game {
             shot_view: None,
             camera_owners: Default::default(),
             camera_shake: Default::default(),
+            camera_shake_enabled: true,
             view_distance,
             offscreen,
             world_clock: std::time::Instant::now(),
@@ -2879,10 +2884,18 @@ impl Mercs2Game {
                 class_type: if seated { 8 } else { 6 },
             };
             let mut rng = rng.borrow_mut();
+            let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
+            let guids = self.guids.clone();
+            // `[ControllerPlayer(h0) + 4]` (`0x5857E0` on the pool `0x17BCEF8`): `DamageJitterModifier` of the
+            // record the object's template carries (INFERRED that an instance holds its template's value; none
+            // for a template without the component, as the lookup returns null there).
+            let controller_player = |h0: u32| -> Result<Option<f32>, String> {
+                let template = guids.borrow().scene(h0).map(|r| r.template).ok_or_else(|| format!("object 0x{h0:08X} has no SceneObject row to find its ControllerPlayer by"))?;
+                Ok(stream.borrow().template_controller_player(template).map(|c| c.damage_jitter_modifier))
+            };
             for post in posts.iter().filter(|p| mercs2_engine::camera_shake::post_reaches(p.record.h0, followed)) {
-                // `[0xCFE8E7]` (the setting of key `0x3489AC75`, not ported) is 1 in all five captures.
                 self.camera_shake
-                    .handle(post, &cam, true, &|h0| Err(format!("ControllerPlayer (pool 0x17BCEF8) of 0x{h0:08X} is not ported")), &mut rng)
+                    .handle(post, &cam, self.camera_shake_enabled, &controller_player, &mut rng)
                     .unwrap_or_else(|e| panic!("[camera] shake message 0x{:08X}: {e}", post.record.id));
             }
             view = mercs2_engine::camera_shake::shaken_view(&mut self.camera_shake, &view, dt, &mut rng);
