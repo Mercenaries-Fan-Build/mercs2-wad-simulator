@@ -78,12 +78,6 @@ pub fn grain_map_hash() -> u32 {
     pandemic_hash_m2("global_noise")
 }
 
-/// `filterParams.z`, the grain scale (`P+0x30`). Only `Graphics.SetBoundaryEffect` (`0x5B2B20`) writes it,
-/// together with a rewrite of the ramp table (`P+0x39`, from `0xE8AE78`). The port's binding keeps the
-/// strength in `render_state.graphics.boundary_effect` and nothing reads it here, so the scale is the
-/// new-game capture's 0 (`0x20389900+8`).
-pub const GRAIN_SCALE: f32 = 0.0;
-
 /// Entries of the monochrome lookup (`MonochromeLookup_%d`, 256 x 1, `D3DFMT_A8R8G8B8`).
 const MONO_ENTRIES: u32 = 256;
 
@@ -95,8 +89,9 @@ pub fn image_params(b: &BloomParams, brightness: f32) -> [f32; 4] {
 }
 
 /// `filterParams` (c1): `(P+0x28, P+0x2C, P+0x30)`; the fourth lane is not read by the `_3l` program.
-pub fn filter_params(b: &BloomParams) -> [f32; 4] {
-    [b.contrast_limit, b.contrast_multiplier, GRAIN_SCALE, 0.0]
+/// `grain_scale` is `P+0x30` ([`Atmosphere::grain_scale`]).
+pub fn filter_params(b: &BloomParams, grain_scale: f32) -> [f32; 4] {
+    [b.contrast_limit, b.contrast_multiplier, grain_scale, 0.0]
 }
 
 /// Uniform block shared by all post fragment programs (see post.wgsl `PostU`). 32 bytes.
@@ -488,7 +483,7 @@ impl Post {
         };
         let none = [0.0; 4];
         write(U_NONE, none, none);
-        write(U_TONE, image_params(b, brightness), filter_params(b));
+        write(U_TONE, image_params(b, brightness), filter_params(b, atmo.grain_scale));
         if self.mono_uploaded.get() != Some(atmo.monochrome) {
             queue.write_texture(
                 self.mono.0.as_image_copy(),
@@ -710,7 +705,7 @@ mod tests {
             ..BloomParams::default()
         };
         let c0 = image_params(&b, f32::from_bits(0x3f00_0000));
-        let c1 = filter_params(&b);
+        let c1 = filter_params(&b, Atmosphere::default().grain_scale);
         assert_eq!(c0[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), [0x3e80_0000, 0x3eb3_3333, 0x3f80_0000]);
         assert_eq!(c1[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), [0x3e19_5a79, 0x3fff_b117, 0]);
         // The slider's ends: 0 -> 0.5, 100 -> 1.5.
