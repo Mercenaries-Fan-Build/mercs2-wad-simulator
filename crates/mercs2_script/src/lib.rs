@@ -1313,6 +1313,11 @@ pub trait EngineHost {
     fn net_host_name(&self) -> String {
         String::new()
     }
+    /// `Net.DLCGetMountPoint` — the folder the running DLC level's own files are opened from. A host that
+    /// runs no DLC level has none: the call is an error, not an empty string.
+    fn net_dlc_mount_point(&self) -> Result<String, String> {
+        Err("this host runs no DLC level".to_string())
+    }
 
     // ===== Object state machine + node emitters (`ObjectState.*`). =====
     /// `ObjectState.SetState(guid, state)` — set the object's state-machine state.
