@@ -86,13 +86,11 @@ pub struct GraphicsState {
     pub gamma: f32,
     pub shadow_base_distance: f32,
     pub screen_ratio: f32,
-    /// `SetBoundaryEffect` — the out-of-bounds screen effect strength (0 = off).
-    pub boundary_effect: f32,
 }
 
 impl Default for GraphicsState {
     fn default() -> Self {
-        GraphicsState { gamma: 1.0, shadow_base_distance: 0.0, screen_ratio: 16.0 / 9.0, boundary_effect: 0.0 }
+        GraphicsState { gamma: 1.0, shadow_base_distance: 0.0, screen_ratio: 16.0 / 9.0 }
     }
 }
 
