@@ -4067,7 +4067,7 @@ mod terrain_texture_tests {
             let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
                 .unwrap_or_else(|e| panic!("{e}"));
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-            let mut sw = data.into_streaming_world(guids, crate::scene::WorldScope::new()).1;
+            let mut sw = data.into_streaming_world(guids, std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             assert!(sw.settled(), "a world with nothing queued and no asset thread is settled");
 
             // A thread that never answers: the job sits in `pending`, as one a slow thread has not finished.
@@ -4097,7 +4097,7 @@ mod terrain_texture_tests {
                 .unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(data.static_block_layers().len(), 173, "the layers_static block carries 173 layers");
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-            let mut sw = data.into_streaming_world(guids.clone(), crate::scene::WorldScope::new()).1;
+            let mut sw = data.into_streaming_world(guids.clone(), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
 
             let requested = pandemic_hash_m2("vz_amazon_base");
             assert_eq!(requested, 0x0D15_77C0);
