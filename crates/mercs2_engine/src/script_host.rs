@@ -3443,6 +3443,46 @@ mod tests {
         assert_eq!(at("_GuiInternal.SetWidgetLocation(w, '0', '0', nil, 1)"), (0.0, 0.0, 368.0, 1.0));
     }
 
+    /// Retail registers `Atmosphere`, `Bloom`, `Contrast` and `Monochrome` only as children of the
+    /// `Graphics` table (marker rows inside the `luaL_Reg` at `0x00B9A4D0`), never as globals. The
+    /// shipped `SetDefaultAtmosphere` (`mrxbootstrap.lua`, run for every level but vz) calls all
+    /// four through `Graphics`; it runs here as shipped and its calls land on the render state.
+    #[test]
+    fn set_default_atmosphere_runs_through_the_graphics_children() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+
+        for global in ["Atmosphere", "Bloom", "Contrast", "Monochrome"] {
+            let present: bool = sh.eval(&format!("return {global} ~= nil")).unwrap();
+            assert!(!present, "{global} is not a global in retail");
+        }
+
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mercs2_script/corpus/mercs2-luacd/src/resident/mrxbootstrap.lua"),
+        )
+        .expect("the shipped mrxbootstrap.lua");
+        let start = src.find("function SetDefaultAtmosphere()").expect("SetDefaultAtmosphere");
+        let end = start + src[start..].find("\nfunction ").expect("a function after SetDefaultAtmosphere");
+        sh.exec(&format!("{}\nSetDefaultAtmosphere()", &src[start..end]), "@setdefaultatmosphere").unwrap();
+
+        let h = host.borrow();
+        let bloom = &h.render.bloom;
+        assert_eq!((bloom.blur_radius, bloom.threshold, bloom.multiplier), (0.5, 0.775, 0.0));
+        assert_eq!((bloom.contrast_limit, bloom.contrast_multiplier), (0.1, 1.5));
+        assert_eq!(h.render.atmosphere.time, 0.3);
+        assert!(!h.render.atmosphere.active, "Begin ... End closes the edit block");
+
+        // Gradients (0,128: black to 0,.65,.35,0) then (128,255: that to white), as bytes.
+        let t = &h.render.monochrome.0;
+        let entry = |i: usize| [t[4 * i], t[4 * i + 1], t[4 * i + 2], t[4 * i + 3]];
+        assert_eq!(entry(0), [0, 0, 0, 0]);
+        assert_eq!(entry(128), [0, 165, 89, 0], "the second gradient starts at entry 128 and overwrites it");
+        assert!((254..=255).contains(&entry(255)[0]), "the ramp ends at white: {:?}", entry(255));
+        assert!((1..256).all(|i| entry(i)[1] >= entry(i - 1)[1] || i == 128), "the green ramp rises");
+    }
+
     /// The presentation namespaces drive the real `mercs2_core::RenderSettings`: the atmosphere generic
     /// value/color store + bloom/graphics/fade params round-trip through Lua (were no-op stubs).
     #[test]
@@ -3453,14 +3493,14 @@ mod tests {
         install_guid_helper(&sh);
 
         // Atmosphere generic value store (the dominant real usage).
-        let v: f32 = sh.eval(r#"Atmosphere.SetValue("fog_density", 0.35); return Atmosphere.GetValue("fog_density")"#).unwrap();
+        let v: f32 = sh.eval(r#"Graphics.Atmosphere.SetValue("fog_density", 0.35); return Graphics.Atmosphere.GetValue("fog_density")"#).unwrap();
         assert_eq!(v, 0.35);
-        sh.exec("Atmosphere.Begin(); Atmosphere.SetLightIntensity(2.5)", "@atm").unwrap();
+        sh.exec("Graphics.Atmosphere.Begin(); Graphics.Atmosphere.SetLightIntensity(2.5)", "@atm").unwrap();
         assert!(host.borrow().render.atmosphere.active);
         assert_eq!(host.borrow().render.atmosphere.value("light_intensity"), 2.5);
 
         // Bloom + graphics + fade land on the state.
-        sh.exec("Bloom.SetThreshold(0.8); Graphics.SetGamma(1.2); Fade.CameraFade(0,0,0,1)", "@fx").unwrap();
+        sh.exec("Graphics.Bloom.SetThreshold(0.8); Graphics.SetGamma(1.2); Fade.CameraFade(0,0,0,1)", "@fx").unwrap();
         assert_eq!(host.borrow().render.bloom.threshold, 0.8);
         assert_eq!(host.borrow().render.graphics.gamma, 1.2);
         assert_eq!(host.borrow().render.fade.camera_fade, [0.0, 0.0, 0.0, 1.0]);
