@@ -99,36 +99,64 @@ pub fn ai_listener_complete(
     guid: u32,
     ai_record: Option<i32>,
     dead: bool,
+    seat: Option<SeatedIn>,
 ) -> Result<(), String> {
     if !ai_record.is_some_and(|w| w > 0) || dead {
         return Ok(());
     }
-    let readiness = ai_agent_readiness(ecs, entity, guid)?;
+    let readiness = ai_agent_readiness(ecs, game, Some(entity), guid, seat);
     ai.request_full_agent(guid, readiness)?;
     ecs.insert_one(entity, crate::combat::CheatInfiniteAmmo)
         .map_err(|e| format!("0x66B771: CheatInfiniteAmmo add for 0x{guid:08X}: {e}"))?;
     ai_listener_physics_groups(ecs, game, world, ai, entity)
 }
 
-/// `FUN_822FACE8` (x360; the check behind the deferral of a request for the full agent), for the entity.
-/// - The entity's human PhysicsActor must exist with links (`FUN_82184598` returns the actor, `+0x50` is
-///   its link count, 1 for all 46 captured humans): PROVEN on x360, and the port's actor has its one link.
-///   Without an actor the check fails and the request stays pending.
-/// - When the entity has the component of x360 container `0x836540fc`, the entity it links to must have
-///   such an actor too (label `0x2B8D1FDF` on the entity). The port holds none of those: INFERRED that
-///   the component is the seat link, so a seated human is an error.
-fn ai_agent_readiness(
+/// The hash of the label `FUN_822FACE8` looks for on a rider: `pandemic_hash_m2("Vehicle")`.
+pub const VEHICLE_LABEL: u32 = 0x2B8D_1FDF;
+
+/// What [`ai_agent_readiness`] reads of a rider: the vehicle its seat is in, and whether the rider
+/// carries the label [`VEHICLE_LABEL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatedIn {
+    pub vehicle: u32,
+    pub vehicle_label: bool,
+}
+
+/// `FUN_822FACE8` (x360; the check behind the deferral of a request for the full agent, PROVEN from
+/// its disassembly `0x822FACE8`..`0x822FAE58`) for the human of GUID `guid` and entity `entity`. Ready
+/// is A and B:
+///
+/// - A: the entity's PhysicsActor (`FUN_82184598`) exists and its link count (`+0x50`, the owner's
+///   list count, [`crate::havok::Links::owner_links`]) is above 0. Here the actor is the entity's
+///   [`HumanPhysicsActor`](mercs2_physics::hkp::character::HumanPhysicsActor) with its phantom's link.
+/// - B: the getter `FUN_8217DA80` (index 2 at container `+0x50` by the key, then the record's index-1
+///   key `[+0x44][[+0x64][slot]]`) on container `0x836540FC` (RiderLink, stride 12: the PC seat entry
+///   reads RiderLink's index 2 `0xDF8458` for the rider's seat at `0x53A55C`) gives the rider's seat;
+///   the same getter on `0x83653DF8` (SeatLink, stride 8) gives the seat's vehicle. With both, the walk
+///   of the rider's Label records (container `0x83653C4C`) stops at the first [`VEHICLE_LABEL`] and B
+///   is then the vehicle's actor existing with links. Otherwise B holds.
+///
+/// The port's seat is its vehicle and seat code (no seat object), so `seat` carries the vehicle
+/// directly. A vehicle's actor with links is its owner's link list in the Havok world. Cars have no
+/// Havok body (their drive models stand in for `_CarPhysicsV2`), so a labelled rider of a car is not
+/// ready and its request stays pending; boats have theirs.
+pub fn ai_agent_readiness(
     ecs: &mercs2_core::World,
-    entity: mercs2_core::Entity,
+    game: &crate::havok::HavokGame,
+    entity: Option<mercs2_core::Entity>,
     guid: u32,
-) -> Result<crate::ai::AgentReadiness, String> {
+    seat: Option<SeatedIn>,
+) -> crate::ai::AgentReadiness {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
-    match ecs.get::<&HumanPhysicsActor>(entity) {
-        Err(_) => Ok(crate::ai::AgentReadiness::NotReady),
-        Ok(actor) if actor.seated => Err(format!(
-            "FUN_822FACE8: the linked-entity check (x360 containers 0x836540fc / 0x83653df8, label 0x2B8D1FDF) for the seated human 0x{guid:08X} is not ported"
-        )),
-        Ok(_) => Ok(crate::ai::AgentReadiness::Ready),
+    let a = entity.is_some_and(|e| ecs.get::<&HumanPhysicsActor>(e).is_ok()) && !game.links.owner_links(guid).is_empty();
+    let b = match seat {
+        Some(SeatedIn { vehicle, vehicle_label: true }) => !game.links.owner_links(vehicle).is_empty(),
+        _ => true,
+    };
+    if a && b {
+        crate::ai::AgentReadiness::Ready
+    } else {
+        crate::ai::AgentReadiness::NotReady
     }
 }
 
@@ -215,6 +243,87 @@ pub fn remove_human(
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     let actor = ecs.remove_one::<HumanPhysicsActor>(entity).map_err(|e| format!("human entity {entity:?} has no physics actor to remove: {e}"))?;
     game.remove_human(world, actor)
+}
+
+/// What one drain of human ops did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HumanOpCounts {
+    /// Humans activated.
+    pub activated: usize,
+    /// Of those, the ones activated in a seat with an Ai record whose word 0 is above 0.
+    pub seated_with_ai: usize,
+    /// Of those with such a record, the ones whose full-agent request stays pending.
+    pub pending: usize,
+    /// Humans removed.
+    pub removed: usize,
+}
+
+/// One drain of the human ops ([`crate::game_world::StreamingWorld::take_human_ops`]), in order, in the
+/// activation window (`FUN_004F8460` at `0x4C998F`, after the population update `0x4C9970`). An
+/// activation runs the completes in the exe's listener order: `_HumanPhysics` (idx16,
+/// [`activate_human`]) then `Ai` (idx21, [`ai_listener_complete`]), with the human's seat read when the
+/// drain runs: `riding_of(guid)` for the actor, `seated_in(guid)` for the readiness. STAND-IN: the
+/// dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows; a human
+/// in its activation is passed as not dead. A removal
+/// takes the human's actor out of the Havok world ([`remove_human`]) and despawns the entity. A body op
+/// here is an error: body ops are drained with the streamer's Havok deltas.
+pub fn apply_human_ops(
+    ecs: &mut mercs2_core::World,
+    game: &mut crate::havok::HavokGame,
+    world: &mut mercs2_physics::hkp::HavokWorld,
+    ai: &mut crate::ai::AiWorld,
+    ops: Vec<crate::game_world::HavokOp>,
+    riding_of: &mut dyn FnMut(u32) -> Result<Riding, String>,
+    seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
+) -> Result<HumanOpCounts, String> {
+    use crate::game_world::HavokOp;
+    let mut n = HumanOpCounts::default();
+    for op in ops {
+        match op {
+            HavokOp::ActivateHuman { entity, guid, physics, position, ai_record } => {
+                let riding = riding_of(guid)?;
+                activate_human(ecs, game, world, entity, guid, &physics, position, riding)?;
+                ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?)?;
+                n.activated += 1;
+                if ai_record.is_some_and(|w| w > 0) {
+                    if matches!(riding, Riding::Seated(_)) {
+                        n.seated_with_ai += 1;
+                    }
+                    if ai.state_record(guid).is_some_and(|r| r.phase() == crate::ai::state_record::PHASE_PENDING) {
+                        n.pending += 1;
+                    }
+                }
+            }
+            HavokOp::RemoveHuman { entity } => {
+                remove_human(ecs, game, world, entity)?;
+                ecs.despawn(entity).map_err(|e| format!("human entity {entity:?}: {e}"))?;
+                n.removed += 1;
+            }
+            HavokOp::Insert(unit, ..) | HavokOp::InsertOwner(unit, ..) | HavokOp::Remove(unit) => {
+                return Err(format!("unit 0x{unit:X}: a body op reached the human drain; body ops are drained with take_havok_ops"));
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// `FUN_822FAB50`, the AI manager's retry of the pending full-agent requests
+/// ([`AiWorld::retry_pending`](crate::ai::AiWorld::retry_pending)), each with [`ai_agent_readiness`] of
+/// its GUID's entity (`entity_of`, `None` for a GUID with none, which is not ready) and seat
+/// (`seated_in`).
+/// Its place in the frame is INFERRED: on x360 the AI manager's update `FUN_822F8010` calls it after
+/// `FUN_822FA410` and before `FUN_822F7158`, reached through `FUN_822F7E28` from the master frame
+/// `FUN_8221E340` early (after `FUN_8227A8C0` and `FUN_8220C598`, before `FUN_8245C740` and the player and
+/// vehicle passes); none of those has a PC twin, so the port runs it once a step after the human-op
+/// drain.
+pub fn retry_pending_agents(
+    ecs: &mercs2_core::World,
+    game: &crate::havok::HavokGame,
+    ai: &mut crate::ai::AiWorld,
+    entity_of: &dyn Fn(u32) -> Option<mercs2_core::Entity>,
+    seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
+) -> Result<(), String> {
+    ai.retry_pending(|guid| Ok(ai_agent_readiness(ecs, game, entity_of(guid), guid, seated_in(guid)?)))
 }
 
 /// Every human on foot has its proxy put at its entity's position (`Transform` translation, its
