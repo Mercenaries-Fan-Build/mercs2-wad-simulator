@@ -111,6 +111,7 @@ pub mod movie_pass;
 pub mod widget_pass;
 pub mod onfoot;
 pub mod options;
+pub mod startup_config;
 pub mod particles;
 pub mod paths;
 pub mod pose;
