@@ -141,16 +141,15 @@ impl AiWorld {
     }
 
     /// `FUN_822F6C48`: update the record of the GUID, or append one. A full table (`+0x3CC8 >= 0x200`)
-    /// drops the insert in the exe; here it is an error.
+    /// drops the insert without a word (`0x822F6C8C`..`0x822F6C94` branches to the return).
     fn store_record(&mut self, rec: StateRecord) -> Result<(), String> {
         if let Some(slot) = self.records.iter_mut().find(|r| r.guid == rec.guid) {
             *slot = rec;
             return Ok(());
         }
-        if self.records.len() >= RECORD_CAP {
-            return Err(format!("FUN_822F6C48: the AI manager's record table is full ({RECORD_CAP}); record 0x{:08X} dropped by the exe", rec.guid));
+        if self.records.len() < RECORD_CAP {
+            self.records.push(rec);
         }
-        self.records.push(rec);
         Ok(())
     }
 }
@@ -247,11 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn a_full_table_is_an_error() {
+    fn a_full_table_drops_the_insert() {
         let mut ai = AiWorld::new();
         for g in 0..RECORD_CAP as u32 {
             ai.request_full_agent(g + 1, AgentReadiness::Ready).unwrap();
         }
-        assert!(ai.request_full_agent(0xFFFF, AgentReadiness::Ready).unwrap_err().contains("table is full"));
+        ai.request_full_agent(0xFFFF, AgentReadiness::Ready).unwrap();
+        assert_eq!(ai.records.len(), RECORD_CAP);
+        assert!(ai.state_record(0xFFFF).is_none());
     }
 }
