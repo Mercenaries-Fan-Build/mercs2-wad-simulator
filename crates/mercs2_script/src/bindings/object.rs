@@ -9,10 +9,18 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Object")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use super::{Installed, NsBuilder, Required};
 use crate::{Guid, SharedHost};
+
+/// An object argument as `FUN_0059FF50` reads one: a guid (light userdata), else none.
+fn object_arg(v: Option<&Value>) -> Option<u64> {
+    match v {
+        Some(v @ Value::LightUserData(_)) => Some(Guid::from_value(v).raw()),
+        _ => None,
+    }
+}
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Object";
@@ -261,7 +269,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // --- attachment (real getters) ---
     let h = host.clone();
-    b.real("IsAttached", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_is_attached(guid.raw())))?)?;
+    // `0x005D13C0`: two objects; a missing one answers false.
+    b.real("IsAttached", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        Ok(match (object_arg(a.first()), object_arg(a.get(1))) {
+            (Some(x), Some(y)) if x != 0 && y != 0 => h.borrow().object_is_attached(x, y),
+            _ => false,
+        })
+    })?)?;
     let h = host.clone();
     b.real("GetAttachedObjects", lua.create_function(move |lua, guid: Guid| {
         let t = lua.create_table()?;
@@ -312,16 +327,36 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         lua.create_function(|_, _: MultiValue| Ok(()))?,
     )?;
     let h = host.clone();
-    // Retail order (cfunc 0x5D1060): argument 1 is the parent (link owner +0x44), 3 the attached child
-    // (+0x60); argument 2 names the parent's hardpoint the child is placed at — not modelled here.
-    b.real("Attach", lua.create_function(move |_, (parent, _hardpoint, child): (Guid, Option<String>, Guid)| {
-        h.borrow_mut().object_attach(child.raw(), parent.raw());
-        Ok(())
+    // `0x005D1060`: the parent (link owner +0x44), then a hardpoint name when argument 2 is a string
+    // (`0x0059FB00` hashes it with `0x00824270`), then the child (+0x60). Pushes true and the attached guid,
+    // or nil.
+    b.real("Attach", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        let Some(parent) = object_arg(a.first()) else { return Ok((None, None)) };
+        let (hardpoint, at) = match a.get(1) {
+            Some(Value::String(s)) => {
+                let name = String::from_utf8(s.as_bytes()).map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Object.Attach: hardpoint name: {e}")))?;
+                (mercs2_formats::hash::pandemic_hash_m2(&name), 2)
+            }
+            _ => (0, 1),
+        };
+        let Some(child) = object_arg(a.get(at)) else { return Ok((None, None)) };
+        let attached = h.borrow_mut().object_attach(parent, hardpoint, child).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        Ok(match attached {
+            Some(g) => (Some(true), Some(Guid(g))),
+            None => (None, None),
+        })
     })?)?;
     let h = host.clone();
-    b.real("Detach", lua.create_function(move |_, child: Guid| {
-        h.borrow_mut().object_detach(child.raw());
-        Ok(())
+    // `0x005D1280`: (parent, child). A missing or 0 child answers false; a parent that is not the child's
+    // owner, nil; else the row comes off and it answers true.
+    b.real("Detach", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        let Some(parent) = object_arg(a.first()) else { return Ok(None) };
+        match object_arg(a.get(1)) {
+            Some(child) if child != 0 => h.borrow_mut().object_detach(parent, child).map_err(mercs2_luac::rt::Error::RuntimeError),
+            _ => Ok(Some(false)),
+        }
     })?)?;
     // DisablePhysics records the physics-disabled state on the host (mrxutil teleport disables it).
     let h = host.clone();
