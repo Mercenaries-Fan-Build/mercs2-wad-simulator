@@ -399,6 +399,12 @@ enum Cause {
     /// ([`mercs2_core::hibernation::evaluate`] of the captured row) where a cold start (the same row
     /// from state 0) leaves it asleep.
     Hysteresis,
+    /// Awake in the port and built, and every port body of the key that is not a capture body moves (not
+    /// fixed), as many as the capture's unmatched bodies: the capture's moving bodies have been driven and
+    /// integrated since they were built, the port's are at their build pose
+    /// (`the_mid_mission_gates_build_their_moving_bodies_under_the_static_owner` compares them by the
+    /// construction).
+    Moved,
 }
 
 /// The cause of key `key`'s difference at run `r`, or `None` when no cause applies. A dead key is dead
@@ -434,11 +440,11 @@ fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key:
     let (matrix, enable, mut counter) = (havok::entity_matrix(o.pos, o.quat), model.enable_bits(&model.intact), 0u16);
     let groups = havok::groups(None, &mut counter);
     let refusal = match (o.terrain_mesh, havok::placed_owner(&o.physics)) {
-        (Some(_), _) => match havok::fixed_unit(&model, havok::TERRAIN_OWNER, matrix, enable, groups) {
+        (Some(_), _) => match havok::fixed_unit(&model, havok::class_record(havok::TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), matrix, enable, groups) {
             Ok(FixedUnit::Interim(why)) => Some(why),
             _ => None,
         },
-        (None, PlacedOwner::Static) => match havok::fixed_unit(&model, STATIC_OWNER, matrix, enable, groups) {
+        (None, PlacedOwner::Static) => match havok::fixed_unit(&model, &havok::static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("0x{key:08X}: {e}")), matrix, enable, groups) {
             Ok(FixedUnit::Interim(why)) => Some(why),
             _ => None,
         },
@@ -452,7 +458,8 @@ fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key:
 }
 
 /// Capture `name`'s differences by cause: (keys, capture bodies, port bodies) per cause. Panics on a port
-/// body that is not a capture body unless its key is dead, and on a difference no cause explains.
+/// body that is not a capture body unless its key is dead or its bodies moved ([`Cause::Moved`]), and on
+/// a difference no cause explains.
 fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
     let r = run(name);
     let rows = key_rows(name);
@@ -467,17 +474,33 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
             by_key.entry(k.0).or_default().0 += n - p;
         }
     }
+    let mut unmatched_port: BTreeMap<u32, Vec<Fixed>> = BTreeMap::new();
     for (k, &p) in &port {
         let n = capture.get(k).copied().unwrap_or(0);
         if p > n {
             by_key.entry(k.0).or_default().1 += p - n;
+            unmatched_port.entry(k.0).or_default().push(*k);
         }
     }
+    // The port's bodies that move (not fixed), as their (owner, translation) keys.
+    let moving: std::collections::BTreeSet<Fixed> = r
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            HavokOp::Insert(_, owner, bodies, _) => Some(bodies.iter().filter(|b| !b.body.is_fixed()).map(move |b| {
+                let t = b.body.motion.translation;
+                (owner.guid, owner.type_id, owner.flag_15, [t[0].to_bits(), t[1].to_bits(), t[2].to_bits()])
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut out: BTreeMap<Cause, (usize, usize, usize)> = BTreeMap::new();
     let mut unexplained = Vec::new();
     for (&key, &(c, p)) in &by_key {
-        match cause(&r, &rows, &mut wad, key) {
-            Some(cause) if p == 0 || cause == Cause::Dead => {
+        let moved = || (c == p && unmatched_port.get(&key).is_some_and(|b| b.iter().all(|k| moving.contains(k)))).then_some(Cause::Moved);
+        match cause(&r, &rows, &mut wad, key).or_else(moved) {
+            Some(cause) if p == 0 || cause == Cause::Dead || cause == Cause::Moved => {
                 let e = out.entry(cause).or_default();
                 (e.0, e.1, e.2) = (e.0 + 1, e.1 + c, e.2 + p);
             }
@@ -491,21 +514,16 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
     out
 }
 
-/// The refusal of a moving body under the static owner, whose build slot `+0x120` is not read.
-fn moving_under_static(node: &str) -> Cause {
-    Cause::Refused(format!("{node}: a dynamic body under the static/building class (vtable 0x00BA9368), whose build slot (owner vtable +0x120) is not read for a body that moves"))
-}
-
-/// The mid-mission capture: 38 runtime spawns (152 bodies), 5 dead keys (2 capture bodies, 12 port
-/// bodies), the layer selector's slot `+0x0C` (13 keys), the build slot `+0x120` (2 keys, 4 bodies) and
-/// 13 rows the capture's history keeps awake.
+/// The mid-mission capture: 38 runtime spawns (152 bodies), 7 dead keys (2 capture bodies, 14 port
+/// bodies; among them the fences 0x000FEDBE and 0x000FEDC2, built on the static record's slot `+0x0C`
+/// like the 13 live ones), the two gates 0x000F9A63 and 0x000F9A64 whose doors the capture has driven
+/// (one body each) and 13 rows the capture's history keeps awake.
 #[test]
 fn the_mid_mission_differences_have_named_causes() {
     let want: BTreeMap<Cause, (usize, usize, usize)> = [
         (Cause::RuntimeSpawn, (38, 152, 0)),
-        (Cause::Dead, (5, 2, 12)),
-        (moving_under_static("node 2 (0xF59F79C6, mass 32917.766)"), (2, 4, 0)),
-        (Cause::Refused("node 2: the layer selector reads the static/building class's layer record slot +0x0C, which the captures do not establish".into()), (13, 13, 0)),
+        (Cause::Dead, (7, 2, 14)),
+        (Cause::Moved, (2, 2, 2)),
         (Cause::Hysteresis, (13, 13, 0)),
     ]
     .into_iter()
@@ -514,14 +532,14 @@ fn the_mid_mission_differences_have_named_causes() {
 }
 
 /// The flying-winch capture: 74 runtime spawns (295 bodies), layer 19's attachment `0x41B670` (38 keys,
-/// 152 bodies, its nodes 5 and 6), the build slot `+0x120` (1 key, 2 bodies) and 21 rows the capture's
-/// history keeps awake (46 bodies).
+/// 152 bodies, its nodes 5 and 6), one owner whose first link's body has no shape (1 key, 2 bodies) and
+/// 21 rows the capture's history keeps awake (46 bodies).
 #[test]
 fn the_flying_winch_differences_have_named_causes() {
     let attachment = |node: &str| Cause::Refused(format!("{node}: layer 19 takes the attachment 0x41B670 (SecuROM-moved), which is not ported"));
     let want: BTreeMap<Cause, (usize, usize, usize)> = [
         (Cause::RuntimeSpawn, (74, 295, 0)),
-        (moving_under_static("node 1 (0x17A1EDE3, mass 4744.11)"), (1, 2, 0)),
+        (Cause::Refused("node 0: the first link's body has no shape and another body moves; the port keeps no body without a collidable, and the first link's body places the entity (0x42FE80)".into()), (1, 2, 0)),
         (attachment("node 5"), (20, 80, 0)),
         (attachment("node 6"), (18, 72, 0)),
         (Cause::Hysteresis, (21, 46, 0)),
