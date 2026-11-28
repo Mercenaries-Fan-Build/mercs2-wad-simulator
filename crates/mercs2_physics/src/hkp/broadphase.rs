@@ -70,6 +70,11 @@ const WALK_EXHAUSTED: f32 = 2.0;
 const WALK_INSIDE_AT_START: u8 = 0x77;
 const WALK_ENTERED: u8 = 0x70;
 const WALK_SENTINEL: u8 = 0x88;
+/// The AABB walk's per-node byte (`0x933BE0`): bits 0–2 the swept box's overlap per axis (`1 << axis`),
+/// `7` inside on all three; the sentinel node 0's byte is set to `8` after the start's scan
+/// (`0x9344F3`), so a toggle of it reads above 8 on the trailing edge.
+const AABB_WALK_INSIDE: u8 = 7;
+const AABB_WALK_SENTINEL: u8 = 8;
 
 /// The constructor's `+0xDC` (`0x9348BF`..`0x9349BD`, x87): with its own temporaries offset 0
 /// (`+0x50`) and scale 1.0 (`+0x60`), 0x17 halvings of [10, 11] where mid = F((hi + lo)·0.5), the
@@ -886,6 +891,206 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
                 for b in bits.iter_mut() {
                     *b = (*b & 0x0F) | ((*b & 0x0F) << 4);
                 }
+            }
+        }
+    }
+
+    /// Slot `+0x64` `0x933BE0(castInput, collector)`, the AABB walk of `hkpWorldLinearCaster` (`0x416810`):
+    /// every node a box of half extents `half` swept from centre `from` to centre `to` overlaps, in the
+    /// order the sweep reaches them, handed to `per_handle(handle)` (the collector's slot `+4` with cast
+    /// index 0, `0x8BF1B0` in the game), which returns the collector's earlyOut. The notes repo's
+    /// [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
+    /// §16.11.
+    ///
+    /// - The start box (`0x933BF0`..`0x933C45`, x87): min = F(from − half), max = F(from + half); their
+    ///   values lo and hi per axis are [`Self::batch_value`] with the low offset `+0x40` for BOTH
+    ///   (`0x933C4D`, `0x933DAA`; `+0x50` is not read), without the `& 0xFFFE` / `| 1` of
+    ///   [`Self::box_overlap`].
+    /// - Per axis (`0x933F87`..`0x934107`): when lo is below the middle endpoint's value the walk goes up
+    ///   from endpoint 1, every endpoint at or below lo toggling its node's bit, then every min endpoint
+    ///   (even value) at or below hi; else down from the endpoint before the last, every endpoint above
+    ///   hi, then every max endpoint (odd) above lo. PLo is the first endpoint above lo, PHi the first
+    ///   above hi.
+    /// - Every node whose byte is 7, in ascending node order, is handed over (`0x934150`..`0x93425E`);
+    ///   the earlyOut hf starts at 1.0 and keeps the returned value unless that is above it (`fcom; test
+    ///   ah, 0x41; je`); then node 0's byte is 8.
+    /// - Per axis (`0x9342BE`..`0x934440`): a = F(F(to − from)·scale). The axis goes up when 0 < a (zero
+    ///   and NaN go down, unlike [`Self::cast_ray`]): the trailing edge is the box's min from PLo, the
+    ///   leading edge its max from PHi; going down, the trailing edge is the max from PHi − 1, the
+    ///   leading edge the min from PLo − 1. b = F((off + trailing)·scale), c = F((off + to)·scale), both
+    ///   unrounded before the product; when b·2⁻²³ > |a| or c·2⁻²³ > |a| the axis has no direction (1/a =
+    ///   0, both offsets −2.0), else 1/a = F(1/a), the trailing offset F(F(b − `+0xDC`)·(1/a)) and the
+    ///   leading one the same of F((leading + off)·scale).
+    /// - Crossings (`0x93446A`..`0x934543`): F(value·(1/a) − offset) per edge and axis; each edge's next
+    ///   axis is the least crossing, a tie going to the higher axis (`0x936980`).
+    /// - The loop (`0x9345C4`..`0x9347A9`) takes the trailing edge when its crossing is at or below the
+    ///   leading edge's (or unordered), else the leading edge; it ends when hf is below that crossing
+    ///   (`fcompp; test ah, 5; jnp`). Each endpoint of equal value at the crossing toggles its node's bit
+    ///   when its parity differs from the edge's (`((value & 1) ^ flag) << axis`, the trailing edge's flag
+    ///   0 going up and 1 down, the leading edge's the reverse). On the leading edge a node whose byte is
+    ///   then 7 or more is handed over, the sentinel node ending that axis (crossing 2.0); on the
+    ///   trailing edge a byte above 8 (the sentinel) ends the axis.
+    ///
+    /// The castInput's AABB cache (`+0x30`) is NULL on every route the port takes (`0x414BD0` pushes 0 at
+    /// `0x414E48`, so `0x415390` passes ESI = 0 at `0x415367`), so the walk runs on the sweep's arrays. The
+    /// exe also skips a handle whose bit 0 is set (a marker), which no node is here ([`Self::new`]). A
+    /// cursor that would leave an endpoint array, and a walk that cannot end (hf NaN with every axis at
+    /// the sentinel), are errors.
+    pub fn cast_aabb(&self, from: Vec4, to: Vec4, half: Vec4, per_handle: &mut dyn FnMut(H) -> f32) -> Result<(), String> {
+        let axes = &self.axes;
+        let box_min = [X, Y, Z].map(|a| st(ld(from[a]) - ld(half[a])));
+        let box_max = [X, Y, Z].map(|a| st(ld(from[a]) + ld(half[a])));
+        let lo = [X, Y, Z].map(|a| Self::batch_value(box_min[a], self.offset_low[a], self.scale[a]));
+        let hi = [X, Y, Z].map(|a| Self::batch_value(box_max[a], self.offset_low[a], self.scale[a]));
+        let mut flags = vec![0u8; self.nodes.len()];
+        let mut p_lo = [0usize; 3];
+        let mut p_hi = [0usize; 3];
+        for a in [X, Y, Z] {
+            let e = &axes[a];
+            let n = e.len();
+            let bit = 1u8 << a;
+            let at = |i: usize| e.get(i).map(|p| (p.value, usize::from(p.node))).ok_or_else(|| format!("hkp3AxisSweep 0x933F87: the start's walk on axis {a} leaves its {n} endpoints"));
+            if lo[a] < e[n >> 1].value {
+                let mut i = 1;
+                while at(i)?.0 <= lo[a] {
+                    flags[at(i)?.1] ^= bit;
+                    i += 1;
+                }
+                p_lo[a] = i;
+                while at(i)?.0 <= hi[a] {
+                    if at(i)?.0 & 1 == 0 {
+                        flags[at(i)?.1] ^= bit;
+                    }
+                    i += 1;
+                }
+                p_hi[a] = i;
+            } else {
+                let mut i = n - 2;
+                while at(i)?.0 > hi[a] {
+                    flags[at(i)?.1] ^= bit;
+                    i = i.checked_sub(1).ok_or_else(|| format!("hkp3AxisSweep 0x934063: the start's walk on axis {a} leaves its endpoints below 0"))?;
+                }
+                p_hi[a] = i + 1;
+                while at(i)?.0 > lo[a] {
+                    if at(i)?.0 & 1 == 1 {
+                        flags[at(i)?.1] ^= bit;
+                    }
+                    i = i.checked_sub(1).ok_or_else(|| format!("hkp3AxisSweep 0x9340D0: the start's walk on axis {a} leaves its endpoints below 0"))?;
+                }
+                p_lo[a] = i + 1;
+            }
+        }
+        let keep = |f: f32, hf: f32| if f > hf { hf } else { f };
+        let mut hf = 1.0f32;
+        for n in 0..flags.len() {
+            if flags[n] == AABB_WALK_INSIDE {
+                hf = keep(per_handle(self.handle_of(n as u16)), hf);
+            }
+        }
+        flags[0] = AABB_WALK_SENTINEL;
+        let mut inv = [0.0f32; 3];
+        let mut off_trail = [0.0f32; 3];
+        let mut off_lead = [0.0f32; 3];
+        let mut up = [true; 3];
+        let mut cur_trail = [0usize; 3];
+        let mut cur_lead = [0usize; 3];
+        for a in [X, Y, Z] {
+            let d = st(ld(to[a]) - ld(from[a]));
+            let q = st(ld(d) * ld(self.scale[a]));
+            let mag = st(ld(q).abs());
+            up[a] = 0.0 < q;
+            let (trailing, leading) = if up[a] { (box_min[a], box_max[a]) } else { (box_max[a], box_min[a]) };
+            if up[a] {
+                cur_trail[a] = p_lo[a];
+                cur_lead[a] = p_hi[a];
+            } else {
+                cur_trail[a] = p_hi[a].checked_sub(1).ok_or("hkp3AxisSweep 0x934356: PHi is endpoint 0")?;
+                cur_lead[a] = p_lo[a].checked_sub(1).ok_or("hkp3AxisSweep 0x934356: PLo is endpoint 0")?;
+            }
+            let b = st((ld(self.offset_low[a]) + ld(trailing)) * ld(self.scale[a]));
+            let c = st((ld(self.offset_low[a]) + ld(to[a])) * ld(self.scale[a]));
+            if ld(b) * WALK_FLAT > ld(mag) || ld(c) * WALK_FLAT > ld(mag) {
+                inv[a] = 0.0;
+                off_trail[a] = WALK_FLAT_OFFSET;
+                off_lead[a] = WALK_FLAT_OFFSET;
+            } else {
+                inv[a] = st(1.0 / ld(q));
+                off_trail[a] = st(ld(st(ld(b) - ld(self.ray_bias))) * ld(inv[a]));
+                let l = st((ld(leading) + ld(self.offset_low[a])) * ld(self.scale[a]));
+                off_lead[a] = st(ld(st(ld(l) - ld(self.ray_bias))) * ld(inv[a]));
+            }
+        }
+        let value = |a: usize, i: usize| axes[a].get(i).copied().ok_or_else(|| format!("hkp3AxisSweep 0x934600: the walk on axis {a} leaves its {} endpoints", axes[a].len()));
+        let crossing = |a: usize, v: u16, off: &[f32; 3]| st(f64::from(v) * ld(inv[a]) - ld(off[a]));
+        let argmin = |t: &[f32; 3]| {
+            if !(t[1] > t[0]) {
+                if !(t[2] > t[1]) { Z } else { Y }
+            } else if !(t[2] > t[0]) {
+                Z
+            } else {
+                X
+            }
+        };
+        let mut t_trail = [0.0f32; 3];
+        let mut t_lead = [0.0f32; 3];
+        for a in [X, Y, Z] {
+            t_trail[a] = crossing(a, value(a, cur_trail[a])?.value, &off_trail);
+            t_lead[a] = crossing(a, value(a, cur_lead[a])?.value, &off_lead);
+        }
+        let mut ax_trail = argmin(&t_trail);
+        let mut ax_lead = argmin(&t_lead);
+        let step = |a: usize, i: usize, up: bool| if up { i.checked_add(1) } else { i.checked_sub(1) }.ok_or_else(|| format!("hkp3AxisSweep 0x934671: the walk on axis {a} leaves its endpoints below 0"));
+        loop {
+            let trailing = !(t_trail[ax_trail] > t_lead[ax_lead]);
+            let t = if trailing { t_trail[ax_trail] } else { t_lead[ax_lead] };
+            if hf < t {
+                return Ok(());
+            }
+            if t_trail.iter().chain(t_lead.iter()).all(|&x| x == WALK_EXHAUSTED) && !(hf < WALK_EXHAUSTED) {
+                return Err(format!("hkp3AxisSweep 0x9345C4: every axis is at the sentinel and the earlyOut {hf} is not below it, so the walk does not end"));
+            }
+            if trailing {
+                let a = ax_trail;
+                let flag = u8::from(!up[a]);
+                let mut ended = false;
+                loop {
+                    let ep = value(a, cur_trail[a])?;
+                    let n = usize::from(ep.node);
+                    flags[n] ^= ((ep.value as u8 & 1) ^ flag) << a;
+                    if flags[n] > AABB_WALK_SENTINEL {
+                        ended = true;
+                        break;
+                    }
+                    cur_trail[a] = step(a, cur_trail[a], up[a])?;
+                    if value(a, cur_trail[a])?.value != ep.value {
+                        break;
+                    }
+                }
+                t_trail[a] = if ended { WALK_EXHAUSTED } else { crossing(a, value(a, cur_trail[a])?.value, &off_trail) };
+                ax_trail = argmin(&t_trail);
+            } else {
+                let a = ax_lead;
+                let flag = u8::from(up[a]);
+                let mut ended = false;
+                loop {
+                    let ep = value(a, cur_lead[a])?;
+                    let n = usize::from(ep.node);
+                    let toggle = ((ep.value as u8 & 1) ^ flag) << a;
+                    flags[n] ^= toggle;
+                    if flags[n] >= AABB_WALK_INSIDE && toggle != 0 {
+                        if n == 0 {
+                            ended = true;
+                            break;
+                        }
+                        hf = keep(per_handle(self.handle_of(ep.node)), hf);
+                    }
+                    cur_lead[a] = step(a, cur_lead[a], up[a])?;
+                    if value(a, cur_lead[a])?.value != ep.value {
+                        break;
+                    }
+                }
+                t_lead[a] = if ended { WALK_EXHAUSTED } else { crossing(a, value(a, cur_lead[a])?.value, &off_lead) };
+                ax_lead = argmin(&t_lead);
             }
         }
     }
