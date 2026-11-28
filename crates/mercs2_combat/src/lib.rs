@@ -172,8 +172,10 @@ mod tests {
         }
     }
 
-    fn frame() -> GameplayFrame {
-        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS] }
+    static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
+
+    fn frame() -> GameplayFrame<'static> {
+        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS }
     }
 
     /// The full `WeaponSystem` tick drives the lock FSM to a lock on the target, and the locked shot is
