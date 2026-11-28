@@ -22,20 +22,21 @@
 //!   `hkQuaternion` xyzw. Compose as `parent * (T * R * S)` in Havok convention.
 //!
 //! ## Supported animation types
-//! - `hkaInterleavedUncompressedAnimation` — fully decoded. `m_transforms` is a
-//!   flat `hkQsTransform[numFrames * numTracks]` laid out frame-major
-//!   (`frame f, track t → transforms[f * numTracks + t]`). Sampling is exact:
-//!   per-track linear-interp of T/S and slerp of R between the two bracketing
-//!   frames. **This is the faithful, verified path.**
+//! - `hkaInterleavedUncompressedAnimation` — `m_transforms` is a flat
+//!   `hkQsTransform[numFrames * numTracks]` laid out frame-major
+//!   (`frame f, track t → transforms[f * numTracks + t]`), sampled as the exe's
+//!   `0x9F1830` does (a blend of two frames and a normalise, [`blend_interleaved`]).
 //! - `hkaWaveletSkeletalAnimation` — decoded by a transcription of the retail
 //!   `LtSampleWave` call tree ([`decode_wavelet`]).
 //! - `hkaDeltaCompressedSkeletalAnimation` — decoded by a transcription of the
-//!   retail `LtSampleDelta` call tree ([`decode_delta`]); every one of the 56
-//!   retail delta clips decodes to unit rotations. Not yet compared against a
-//!   live capture of the sampler, as the wavelet path was.
+//!   retail `LtSampleDelta` call tree ([`decode_delta`]).
 //! - `hkaSplineCompressedAnimation` — header only; no retail clip uses it. For
 //!   such a clip [`AnimClip::sample_local`] returns the neutral pose and
 //!   [`AnimClip::decoded`] is `false`.
+//!
+//! [`AnimClip::sample_local`] equals the exe's `sampleTracks` bit for bit on the
+//! wavelet, interleaved and delta animations of the mid-mission capture
+//! (`tests/anim_sample_retail.rs`).
 //!
 //! Layout facts are cross-checked against the golden fixture
 //! `tests/fixtures/anim_ks750_le.bin` and against the BE→LE converter's class
@@ -112,7 +113,7 @@ impl QsTransform {
 pub enum AnimType {
     /// `hkaInterleavedUncompressedAnimation` — decoded exactly.
     Interleaved,
-    /// `hkaWaveletSkeletalAnimation` — header decoded, frames not (proprietary).
+    /// `hkaWaveletSkeletalAnimation` — decoded ([`decode_wavelet`]).
     Wavelet,
     /// `hkaDeltaCompressedSkeletalAnimation` — decoded ([`decode_delta`]).
     Delta,
@@ -136,17 +137,81 @@ pub struct AnimClip {
     /// `hkaAnimationBinding::m_transformTrackToBoneIndices`: animation track
     /// index → skeleton bone index. Empty if there is no binding (identity map).
     pub track_to_bone: Vec<i16>,
-    /// `true` if per-frame transforms were actually decoded (interleaved only).
-    /// `false` for the compressed classes — [`Self::sample_local`] then returns
-    /// the neutral pose. Check this before trusting sampled motion.
+    /// `true` when the clip's samples are decoded (interleaved, wavelet, delta).
+    /// `false` for a spline clip — [`Self::sample_local`] then returns the
+    /// neutral pose. Check this before trusting sampled motion.
     pub decoded: bool,
-    /// Frame-major key transforms `[frame][track]`, present only when
-    /// [`Self::decoded`]. Length `num_frames * num_tracks` in flat order.
+    /// Interleaved clips: the key transforms, frame-major `[frame][track]`
+    /// (`num_frames * num_tracks`). Empty for the other classes.
     frames: Vec<QsTransform>,
+    /// Wavelet and delta clips: the per-DOF values the exe's sampler blends
+    /// before StRecomposeW. `None` for the other classes.
+    dofs: Option<DofClip>,
+}
+
+// The sampling arithmetic below reproduces the exe's x87 code at the game threads' precision
+// control (FCW 0x027F, 53-bit significand: every thread but the display driver's in the
+// mid-mission capture): an x87 product or sum there rounds as an f64 operation does, and a
+// `fstp dword` is the cast to f32.
+
+/// The x87 `fistp` with the rounding control set to truncate (`fnstcw`, `or 0xC00`, `fldcw`):
+/// the value rounded toward zero as a 64-bit integer; a NaN or a value out of range stores the
+/// integer indefinite `0x8000_0000_0000_0000`.
+fn fistp_truncate(x: f64) -> i64 {
+    if x.is_nan() || !(-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&x) {
+        i64::MIN
+    } else {
+        x.trunc() as i64
+    }
+}
+
+/// FUN_009f0ee0, the frame and the fraction of `time`: `g = f32((time / duration) * (numPoses - 1))`,
+/// frame = `g` truncated (the low dword of the `fistp qword`). A frame above `numPoses - 2`
+/// (unsigned: a negative frame too) becomes `numPoses - 2` with fraction 1.0; otherwise the
+/// fraction is `f32(g - frame)`. Time is not clamped: a time in (-1, 0) frames extrapolates
+/// from frame 0.
+fn frame_and_frac(time: f32, duration: f32, num_poses: u32) -> (u32, f32) {
+    let last = num_poses.wrapping_sub(1);
+    let g = ((f64::from(time) / f64::from(duration)) * f64::from(last)) as f32;
+    let frame = fistp_truncate(f64::from(g)) as u32;
+    let max = last.wrapping_sub(1);
+    if frame > max {
+        (max, 1.0)
+    } else {
+        (frame, (f64::from(g) - f64::from(frame)) as f32)
+    }
+}
+
+/// FUN_00423eb0, the quaternion normalise the interleaved blend ends with (SSE, single
+/// precision): `s = ((x² + y²) + z²) + w²`; `s == 0` scales by zero, otherwise by
+/// `f32(1 / sqrt(s))` (x87 `fsqrt` at FUN_00401740, then `fdivr`).
+fn normalize_sse(q: [f32; 4]) -> [f32; 4] {
+    let s = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    let inv = if s == 0.0 { 0.0 } else { (1.0 / f64::from(s).sqrt()) as f32 };
+    q.map(|c| c * inv)
+}
+
+/// FUN_009f1570, one track of the interleaved blend of frames `a` and `b` at `frac`, with
+/// `w = f32(1 - frac)`: translation and scale `f32(a·w + b·frac)`; the rotation dot product
+/// `f32(((ax·bx + ay·by) + az·bz) + aw·bw)` negates `frac` when below zero, each rotation lane is
+/// `f32(a·w + f32(b·frac))`, then [`normalize_sse`].
+fn blend_interleaved(a: &QsTransform, b: &QsTransform, frac: f32) -> QsTransform {
+    let w = f64::from((1.0 - f64::from(frac)) as f32);
+    let f = f64::from(frac);
+    let lin = |x: f32, y: f32| (f64::from(x) * w + f64::from(y) * f) as f32;
+    let (ra, rb) = (a.rotation.map(f64::from), b.rotation.map(f64::from));
+    let dot = (((ra[0] * rb[0] + ra[1] * rb[1]) + ra[2] * rb[2]) + ra[3] * rb[3]) as f32;
+    let fw = f64::from(if dot < 0.0 { -frac } else { frac });
+    let rot = [0, 1, 2, 3].map(|k| (ra[k] * w + f64::from((rb[k] * fw) as f32)) as f32);
+    QsTransform {
+        translation: [0, 1, 2].map(|k| lin(a.translation[k], b.translation[k])),
+        rotation: normalize_sse(rot),
+        scale: [0, 1, 2].map(|k| lin(a.scale[k], b.scale[k])),
+    }
 }
 
 impl AnimClip {
-    /// Frame `f`, track `t` (both in range) → its stored transform.
+    /// Frame `f`, track `t` (both in range) of an interleaved clip → its stored transform.
     #[inline]
     fn frame(&self, f: usize, t: usize) -> QsTransform {
         self.frames[f * self.num_tracks + t]
@@ -158,98 +223,33 @@ impl AnimClip {
         vec![QsTransform::IDENTITY; self.num_tracks]
     }
 
-    /// Local per-track pose at `time` seconds, linearly interpolated between the
-    /// two bracketing key frames (translation/scale lerp, rotation slerp).
-    /// Returns exactly [`Self::num_tracks`] transforms.
+    /// Local per-track pose at `time` seconds, as the exe's `sampleTracks`
+    /// (animation vtable `+0xC`) computes it, bit for bit. Returns exactly
+    /// [`Self::num_tracks`] transforms.
     ///
-    /// Time is clamped to `[0, duration]`. For a non-decoded (compressed) clip
-    /// this returns the neutral pose — see [`Self::decoded`].
+    /// * Wavelet (`0x9F5E40`) and delta (`0x9F2EE0`): [`frame_and_frac`], every
+    ///   dynamic DOF blended between the two frames, then StRecomposeW once
+    ///   ([`DofClip::sample`]).
+    /// * Interleaved (`0x9F1830`): at or past the duration the last frame;
+    ///   otherwise [`frame_and_frac`] and [`blend_interleaved`] of the two frames.
+    ///
+    /// For a spline clip this returns the neutral pose — see [`Self::decoded`].
     pub fn sample_local(&self, time: f32) -> Vec<QsTransform> {
         if !self.decoded || self.num_frames == 0 || self.num_tracks == 0 {
             return self.neutral_pose();
         }
-        if self.num_frames == 1 {
-            return (0..self.num_tracks).map(|t| self.frame(0, t)).collect();
+        if let Some(d) = &self.dofs {
+            return d.sample(time, self.duration, self.num_frames as u32, self.num_tracks);
         }
-        // Uniform time-line: frame i sits at t = i * duration / (num_frames-1).
+        // 0x9F186A: `fcomp` of the duration with the time; at or past the duration (ordered) the
+        // last frame's transforms are copied.
         let last = self.num_frames - 1;
-        let t = time.clamp(0.0, self.duration);
-        let step = if self.duration > 0.0 {
-            self.duration / last as f32
-        } else {
-            0.0
-        };
-        let (f0, frac) = if step > 0.0 {
-            let g = t / step;
-            let f0 = (g.floor() as usize).min(last);
-            (f0, g - f0 as f32)
-        } else {
-            (0usize, 0.0)
-        };
-        let f1 = (f0 + 1).min(last);
-        (0..self.num_tracks)
-            .map(|tr| lerp_qs(self.frame(f0, tr), self.frame(f1, tr), frac))
-            .collect()
-    }
-}
-
-/// Linear/slerp interpolation of two `hkQsTransform`s (`a` at frac 0, `b` at 1).
-fn lerp_qs(a: QsTransform, b: QsTransform, frac: f32) -> QsTransform {
-    let f = frac.clamp(0.0, 1.0);
-    let lerp3 = |x: [f32; 3], y: [f32; 3]| {
-        [
-            x[0] + (y[0] - x[0]) * f,
-            x[1] + (y[1] - x[1]) * f,
-            x[2] + (y[2] - x[2]) * f,
-        ]
-    };
-    QsTransform {
-        translation: lerp3(a.translation, b.translation),
-        rotation: slerp(a.rotation, b.rotation, f),
-        scale: lerp3(a.scale, b.scale),
-    }
-}
-
-/// Spherical-linear interpolation of two `(x,y,z,w)` unit quaternions, taking
-/// the shorter arc. Falls back to normalized-lerp for nearly-parallel inputs.
-fn slerp(a: [f32; 4], mut b: [f32; 4], t: f32) -> [f32; 4] {
-    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    if dot < 0.0 {
-        for c in b.iter_mut() {
-            *c = -*c;
+        if self.duration <= time {
+            return (0..self.num_tracks).map(|t| self.frame(last, t)).collect();
         }
-        dot = -dot;
-    }
-    // Near-parallel: normalized linear interpolation avoids a divide-by-~0.
-    if dot > 0.9995 {
-        let mut q = [
-            a[0] + (b[0] - a[0]) * t,
-            a[1] + (b[1] - a[1]) * t,
-            a[2] + (b[2] - a[2]) * t,
-            a[3] + (b[3] - a[3]) * t,
-        ];
-        normalize4(&mut q);
-        return q;
-    }
-    let theta0 = dot.clamp(-1.0, 1.0).acos();
-    let theta = theta0 * t;
-    let sin0 = theta0.sin();
-    let s0 = ((1.0 - t) * theta0).sin() / sin0;
-    let s1 = theta.sin() / sin0;
-    [
-        a[0] * s0 + b[0] * s1,
-        a[1] * s0 + b[1] * s1,
-        a[2] * s0 + b[2] * s1,
-        a[3] * s0 + b[3] * s1,
-    ]
-}
-
-fn normalize4(q: &mut [f32; 4]) {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n > 0.0 {
-        for c in q.iter_mut() {
-            *c /= n;
-        }
+        let (f, frac) = frame_and_frac(time, self.duration, self.num_frames as u32);
+        let f = f as usize;
+        (0..self.num_tracks).map(|t| blend_interleaved(&self.frame(f, t), &self.frame(f + 1, t), frac)).collect()
     }
 }
 
@@ -547,26 +547,28 @@ fn wv_dequant(
     out
 }
 
-/// FUN_009fe5b0 (decomp line ~920311): inverse-wavelet reconstruction of one
-/// `block_size`-sample DOF from its wavelet coefficients. For `block_size == 8`
-/// this is a single 8×8 basis multiply ([`INV_WAVELET_8`]); the decomp's
-/// `if (8 < param_2)` predict/update/deinterleave lifting passes (FUN_009fe250
-/// / FUN_009fe180 / FUN_009fe4b0) extend it to larger blocks — retail Mercs2
-/// clips are all blockSize 8, so only the base multiply is implemented here.
-fn wv_inverse(coeffs: &[f32], block_size: usize) -> Vec<f32> {
-    if block_size == 8 {
-        let mut out = [0.0f32; 8];
-        for (i, oi) in out.iter_mut().enumerate() {
-            let mut s = 0.0f32;
-            for j in 0..8 {
-                s += INV_WAVELET_8[i][j] * coeffs[j];
-            }
-            *oi = s;
-        }
-        return out.to_vec();
+/// FUN_009fe5b0: inverse-wavelet reconstruction of one 8-sample block of a DOF
+/// from its wavelet coefficients `c`, in the exe's order (0x9FE8CB..0x9FED60):
+/// each output starts as `f32(c0 + M[i][1]·c1)` and then accumulates the
+/// columns 2..7 one at a time, `f32(acc + M[i][j]·c_j)` (the product and the sum
+/// in x87 precision, the partial sum stored as f32). `M` is [`INV_WAVELET_8`]
+/// (the tables the function copies from `0xB6B8F0..0xB6B9EC`). The exe's
+/// lifting passes for a block size above 8 (FUN_009fe250 / FUN_009fe180 /
+/// FUN_009fe4b0 at 0x9FED65) are not ported: such a block size is an error.
+fn wv_inverse(c: &[f32], block_size: usize) -> Result<Vec<f32>, String> {
+    if block_size != 8 {
+        return Err(format!("wavelet block size {block_size}: only 8 is ported (FUN_009fe5b0 lifts larger blocks)"));
     }
-    // blockSize != 8 lifting passes not implemented (no such retail clip).
-    coeffs[..block_size.min(coeffs.len())].to_vec()
+    let mut acc = [0.0f32; 8];
+    for (i, a) in acc.iter_mut().enumerate() {
+        *a = (f64::from(c[0]) + f64::from(c[1]) * f64::from(INV_WAVELET_8[i][1])) as f32;
+    }
+    for j in 2..8 {
+        for (i, a) in acc.iter_mut().enumerate() {
+            *a = (f64::from(c[j]) * f64::from(INV_WAVELET_8[i][j]) + f64::from(*a)) as f32;
+        }
+    }
+    Ok(acc.to_vec())
 }
 
 // ============================ FORWARD (ENCODER) ============================
@@ -933,21 +935,23 @@ pub fn encode_static_mask(
     m
 }
 
-/// StRecomposeW (FUN_009fb870, decomp line ~918497) reconstructs the quaternion
-/// W from the `±2` sentinel: when the stored W has magnitude `_DAT_00b6b6b8`
-/// (= 2.0, read live from the exe), the real W is `±sqrt(1 - x² - y² - z²)` with
-/// the sign taken from the sentinel. (This is the `if (ABS(fVar1) == 2.0)`
-/// branch in the decomp.)
+/// StRecomposeW (FUN_009fb870, 0x9FB9AF..0x9FBA64) reconstructs the quaternion
+/// W from the `±2` sentinel: when the stored W has magnitude 2.0 (the f32 at
+/// `0xB6B6B8`), `s = f32((x² + y²) + z²)` (x87 precision), W is
+/// `sqrt(f32(1 - s))` (0 when `s > 1`; the sqrt import at `[0xB053AC]`, stored
+/// as f32), negated when the sentinel is not above zero.
 fn wv_quat_w_sentinel(qx: f32, qy: f32, qz: f32, qw: f32) -> f32 {
-    if qw.abs() == 2.0 {
-        let w = (1.0 - qx * qx - qy * qy - qz * qz).max(0.0).sqrt();
-        if qw <= 0.0 {
-            -w
-        } else {
-            w
-        }
+    if qw.abs() != 2.0 {
+        return qw;
+    }
+    let (x, y, z) = (f64::from(qx), f64::from(qy), f64::from(qz));
+    let s = ((x * x + y * y) + z * z) as f32;
+    let r = if s > 1.0 { 0.0 } else { (1.0 - f64::from(s)) as f32 };
+    let w = f64::from(r).sqrt() as f32;
+    if qw <= 0.0 {
+        -w
     } else {
-        qw
+        w
     }
 }
 
@@ -985,12 +989,78 @@ fn find_wavelet_struct(blob: &[u8]) -> Option<usize> {
     None
 }
 
-/// Reconstructed wavelet clip: per-frame per-track `hkQsTransform`s
-/// (frame-major, `[frame][track]`).
+/// A decoded wavelet clip: its header facts and its per-DOF values.
 struct WaveletDecoded {
     duration: f32,
     n_tt: usize,
-    frames: Vec<Vec<QsTransform>>,
+    n_poses: usize,
+    dofs: DofClip,
+}
+
+/// A wavelet or delta clip in the form the exe's sampler reads it: the tracks'
+/// static masks, the static DOF floats, and every dynamic DOF's decoded value
+/// for every frame of every block (`blocks · block_size` values per DOF, a
+/// block's frames contiguous, as the block buffer the sampler blends from).
+#[derive(Debug, Clone)]
+struct DofClip {
+    masks: Vec<u16>,
+    statics: Vec<f32>,
+    block_size: usize,
+    values: Vec<Vec<f32>>,
+}
+
+impl DofClip {
+    /// The track masks and the static floats StRecomposeW reads for the clip's
+    /// `n_tt` transform tracks; an error when the static array runs past `blob`.
+    fn new(blob: &[u8], masks: Vec<u16>, n_tt: usize, sd_base: usize, block_size: usize, values: Vec<Vec<f32>>) -> Result<DofClip, String> {
+        let n_static: usize = masks
+            .iter()
+            .take(n_tt)
+            .map(|&m| {
+                let (low, u) = (m as u32, (m as u32) >> 6);
+                let mut n = 0;
+                if low & 3 != 2 {
+                    n += POS_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+                }
+                if (low >> 2) & 3 != 2 {
+                    n += ROT_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+                }
+                if (low >> 4) & 3 != 2 {
+                    n += SCALE_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+                }
+                n
+            })
+            .sum();
+        let bytes = blob.get(sd_base..sd_base + 4 * n_static).ok_or_else(|| format!("{n_static} static DOF floats at 0x{sd_base:X} run past the packfile"))?;
+        let statics = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        Ok(DofClip { masks, statics, block_size, values })
+    }
+
+    /// LtSampleWave (FUN_009f5e40) / LtSampleDelta (FUN_009f2ee0): the frame and
+    /// fraction ([`frame_and_frac`]), `w = f32(1 - frac)`, each dynamic DOF blended
+    /// between frames `f` and `f + 1`, then StRecomposeW once on the blend.
+    /// Inside a block (0x9F6071 / 0x9F31BF) the blend is `f32(x1·frac + x0·w)`;
+    /// when `f` is a block's last frame (0x9F6136 / 0x9F326F) it is first
+    /// `f32(x0·w)`, then, from the next block, `f32(x1·frac + that)`.
+    fn sample(&self, time: f32, duration: f32, n_poses: u32, n_tt: usize) -> Vec<QsTransform> {
+        let (f, frac) = frame_and_frac(time, duration, n_poses);
+        let f = f as usize;
+        let (fr, w) = (f64::from(frac), f64::from((1.0 - f64::from(frac)) as f32));
+        let last_of_block = f % self.block_size + 1 == self.block_size;
+        let blend: Vec<f32> = self
+            .values
+            .iter()
+            .map(|v| {
+                let (x0, x1) = (f64::from(v[f]), f64::from(v[f + 1]));
+                if last_of_block {
+                    (x1 * fr + f64::from((x0 * w) as f32)) as f32
+                } else {
+                    (x1 * fr + x0 * w) as f32
+                }
+            })
+            .collect();
+        recompose(&self.masks, n_tt, &self.statics, &blend)
+    }
 }
 
 /// StRecomposeW (FUN_009fb870) mask-selector layout. The mask u16 has 2-bit
@@ -1010,30 +1080,23 @@ const ROT_SUBS: [(u32, usize); 4] = [(0x40, 3), (0x20, 4), (0x10, 5), (8, 6)];
 const SCALE_SUBS: [(u32, usize); 3] = [(0x200, 7), (0x100, 8), (0x80, 9)];
 
 /// Decode a `hkaWaveletSkeletalAnimation` — the LtSampleWave (FUN_009f5e40)
-/// call-tree, transcribed from the retail decomp. Reconstructs every pose into
-/// a frame-major `hkQsTransform` array; [`AnimClip::sample_local`] then does the
-/// engine's linear (T/S) / slerp (R) interpolation between bracketing frames.
-///
-/// (The engine interpolates the *coefficient* buffer between two frames and
-/// recomposes once — FUN_009f5e40 lines ~914563-914675, `local_54 = 1-frac`,
-/// `local_60 = frac`. Recomposing every frame and interpolating the resulting
-/// transforms is equivalent for translation/scale and near-equivalent for the
-/// rotation; keeping the per-frame form lets wavelet clips share the tested
-/// interleaved sampler.)
-fn decode_wavelet(blob: &[u8]) -> Option<WaveletDecoded> {
-    let so = find_wavelet_struct(blob)?;
+/// call tree: every block of every dynamic DOF decompressed (FUN_009f5b90 ->
+/// FUN_009f54f0), kept per DOF for [`DofClip::sample`], which blends two
+/// frames and recomposes once, as the exe does.
+fn decode_wavelet(blob: &[u8]) -> Result<WaveletDecoded, String> {
+    let so = find_wavelet_struct(blob).ok_or("wavelet animation: no wavelet object header found")?;
     let dur = f32_le(blob, so + W_OFF_DURATION);
     let n_tt = u32_le(blob, so + W_OFF_NUM_TT) as usize;
     let n_ft = u32_le(blob, so + W_OFF_NUM_FT) as usize;
     let n_poses = u32_le(blob, so + W_OFF_NUM_POSES) as usize;
     let block_size = u32_le(blob, so + W_OFF_BLOCK_SIZE) as usize;
     if dur <= 0.0 || n_tt == 0 || n_poses == 0 || block_size == 0 {
-        return None;
+        return Err(format!("wavelet animation: duration {dur}, {n_tt} tracks, {n_poses} poses, block size {block_size}"));
     }
 
     // QuantizationFormat.
     let qf = so + W_OFF_QFMT;
-    let preserved = *blob.get(qf + QFMT_PRESERVED)? as usize;
+    let preserved = *blob.get(qf + QFMT_PRESERVED).ok_or("wavelet animation: header truncated")? as usize;
     let num_d = u32_le(blob, qf + QFMT_NUM_D) as usize;
     let offset_idx = u32_le(blob, qf + QFMT_OFFSET_IDX) as usize;
     let scale_idx = u32_le(blob, qf + QFMT_SCALE_IDX) as usize;
@@ -1079,52 +1142,21 @@ fn decode_wavelet(blob: &[u8]) -> Option<WaveletDecoded> {
 
     // Block index (byte offset of each block's quant data).
     let n_blocks = (n_poses + block_size - 1) / block_size;
-    let block_off: Vec<usize> = if bi_size >= n_blocks {
-        (0..n_blocks)
-            .map(|i| u32_le(blob, db + bi_idx + i * 4) as usize)
-            .collect()
-    } else {
-        vec![0; n_blocks]
-    };
+    if bi_size < n_blocks {
+        return Err(format!("wavelet animation: {n_poses} poses in blocks of {block_size} need {n_blocks} block offsets; the index holds {bi_size}"));
+    }
+    let block_off: Vec<usize> = (0..n_blocks).map(|i| u32_le(blob, db + bi_idx + i * 4) as usize).collect();
     let qd_base = db + qd_idx;
 
-    // Dynamic-DOF index → (track, component), in StRecomposeW consumption order.
-    let mut dof_map: Vec<(usize, usize)> = Vec::with_capacity(num_d);
-    for (ti, &m) in masks.iter().enumerate() {
-        let low = m as u32;
-        let u = (m as u32) >> 6;
-        if low & 3 != 2 {
-            for (bit, comp) in POS_SUBS {
-                if u & bit != 0 {
-                    dof_map.push((ti, comp));
-                }
-            }
-        }
-        if (low >> 2) & 3 != 2 {
-            for (bit, comp) in ROT_SUBS {
-                if u & bit != 0 {
-                    dof_map.push((ti, comp));
-                }
-            }
-        }
-        if (low >> 4) & 3 != 2 {
-            for (bit, comp) in SCALE_SUBS {
-                if u & bit != 0 {
-                    dof_map.push((ti, comp));
-                }
-            }
-        }
-    }
-    if dof_map.len() != num_d {
-        return None;
+    if dynamic_dof_count(&masks) != num_d {
+        return Err(format!("wavelet animation: the static masks select {} dynamic DOFs; numD is {num_d}", dynamic_dof_count(&masks)));
     }
 
     // Decompress every block → per-DOF `block_size` reconstructed frame values.
     // FUN_009f54f0 loop (line ~913955): entropy-unpack → dequant → inverse
     // wavelet per DOF, advancing the quant pointer by FUN_009ff120's return.
-    let mut per_dof_frames: Vec<Vec<f32>> = vec![Vec::with_capacity(n_poses); num_d];
-    for (blk, &boff) in block_off.iter().enumerate() {
-        let poses_here = block_size.min(n_poses - blk * block_size);
+    let mut values: Vec<Vec<f32>> = vec![Vec::with_capacity(block_off.len() * block_size); num_d];
+    for &boff in &block_off {
         let mut p = qd_base + boff;
         for d in 0..num_d {
             let bwd = bw[d];
@@ -1132,118 +1164,68 @@ fn decode_wavelet(blob: &[u8]) -> Option<WaveletDecoded> {
             // `entropy_unpack_matches_the_exe_byte_for_byte`); 0 and above 16 occur in no shipped clip and
             // have no decode, so the clip does not decode.
             if bwd == 0 || bwd > 16 {
-                return None;
+                return Err(format!("wavelet animation: DOF {d} has bit width {bwd}"));
             }
-            // Fill (run) value = the quantized code that dequantizes to ≈ -addend
-            // so an omitted detail coefficient contributes ~0. `bias =
-            // ROUND(-addend·2^bw / mult)` clamped away from 2^bw (FUN_009f54f0
-            // lines ~913966-913971).
-            let ival = 1i64 << bwd;
-            let bias_unclamped = if mult[d] != 0.0 {
-                (-addend[d] * ival as f32 / mult[d]).round() as i64
-            } else {
-                0
-            };
-            let bias = (if bias_unclamped == ival {
-                ival - 1
-            } else {
-                bias_unclamped
-            }) as u32;
+            // The run-fill code (0x9F55BF..0x9F5617): `-offset · 2^bw / mult` in x87
+            // precision, truncated toward zero (`fistp qword` under `fldcw` with
+            // rounding control 0xC00), the low dword kept; `2^bw` itself becomes
+            // `2^bw - 1`.
+            let ival = 1u32 << bwd;
+            let q = (-f64::from(addend[d]) * f64::from(ival)) / f64::from(mult[d]);
+            let mut fill = fistp_truncate(q) as u32;
+            if fill == ival {
+                fill -= 1;
+            }
 
             let budget = wv_bit_budget(block_size, bwd, preserved);
-            let (stream, is_fill) = wv_entropy_unpack(blob, p, bwd, bias, preserved, budget);
+            let (stream, is_fill) = wv_entropy_unpack(blob, p, bwd, fill, preserved, budget);
             let present = is_fill[preserved..].iter().filter(|&&f| !f).count();
             let coeffs = wv_dequant(&stream, bwd, preserved, mult[d], addend[d], block_size);
-            let frames = wv_inverse(&coeffs, block_size);
-            for f in frames.into_iter().take(poses_here) {
-                per_dof_frames[d].push(f);
-            }
+            values[d].extend(wv_inverse(&coeffs, block_size)?);
             p += wv_entropy_advance(block_size, bwd, preserved, present);
         }
     }
 
-    Some(WaveletDecoded {
-        duration: dur,
-        n_tt,
-        frames: recompose_frames(blob, &masks, n_tt, db + sd_idx, &per_dof_frames, n_poses),
-    })
+    Ok(WaveletDecoded { duration: dur, n_tt, n_poses, dofs: DofClip::new(blob, masks, n_tt, db + sd_idx, block_size, values)? })
 }
 
 /// StRecomposeW (FUN_009fb870), shared by the wavelet and delta samplers: one `hkQsTransform` per
-/// (frame, track) from the tracks' static masks, the static-DOF floats at `sd_base` and each
-/// dynamic DOF's per-frame values (`per_dof_frames`, in DOF order).
-fn recompose_frames(
-    blob: &[u8],
-    masks: &[u16],
-    n_tt: usize,
-    sd_base: usize,
-    per_dof_frames: &[Vec<f32>],
-    n_poses: usize,
-) -> Vec<Vec<QsTransform>> {
-    let next_static = |sc: &mut usize| -> f32 {
-        let v = f32_le(blob, sd_base + *sc * 4);
-        *sc += 1;
-        v
-    };
-    let mut out: Vec<Vec<QsTransform>> = Vec::with_capacity(n_poses);
-    for f in 0..n_poses {
-        // Static-DOF cursor resets per frame (static values shared across frames);
-        // dynamic values are this frame's decoded coefficients, in DOF order.
-        let mut sc = 0usize;
-        let mut dc = 0usize;
-        let mut track = Vec::with_capacity(n_tt);
-        for &m in masks.iter().take(n_tt) {
-            let low = m as u32;
-            let u = (m as u32) >> 6;
-            let mut v = [0.0f32; 10]; // tx,ty,tz, qx,qy,qz,qw, sx,sy,sz
-            let take = |dynamic: bool, sc: &mut usize, dc: &mut usize| -> f32 {
-                if dynamic {
-                    let x = *per_dof_frames[*dc].get(f).unwrap_or(&0.0);
-                    *dc += 1;
-                    x
-                } else {
-                    next_static(sc)
-                }
-            };
-            // position
-            if low & 3 == 2 {
-                v[0] = 0.0;
-                v[1] = 0.0;
-                v[2] = 0.0;
-            } else {
-                for (bit, comp) in POS_SUBS {
-                    v[comp] = take(u & bit != 0, &mut sc, &mut dc);
-                }
-            }
-            // rotation
-            if (low >> 2) & 3 == 2 {
-                v[3] = 0.0;
-                v[4] = 0.0;
-                v[5] = 0.0;
-                v[6] = 1.0;
-            } else {
-                for (bit, comp) in ROT_SUBS {
-                    v[comp] = take(u & bit != 0, &mut sc, &mut dc);
-                }
-                v[6] = wv_quat_w_sentinel(v[3], v[4], v[5], v[6]);
-            }
-            // scale
-            if (low >> 4) & 3 == 2 {
-                v[7] = 1.0;
-                v[8] = 1.0;
-                v[9] = 1.0;
-            } else {
-                for (bit, comp) in SCALE_SUBS {
-                    v[comp] = take(u & bit != 0, &mut sc, &mut dc);
-                }
-            }
-            track.push(QsTransform {
-                translation: [v[0], v[1], v[2]],
-                rotation: [v[3], v[4], v[5], v[6]],
-                scale: [v[7], v[8], v[9]],
-            });
+/// track from the tracks' static masks, the static DOF floats in order (`statics`) and the
+/// dynamic DOFs' values for this sample (`dynamic`, in DOF order). An identity group writes
+/// translation 0, rotation (0, 0, 0, 1), scale 1; a rotation's W goes through
+/// [`wv_quat_w_sentinel`].
+fn recompose(masks: &[u16], n_tt: usize, statics: &[f32], dynamic: &[f32]) -> Vec<QsTransform> {
+    let (mut sc, mut dc) = (0usize, 0usize);
+    let mut take = |is_dynamic: bool| -> f32 {
+        if is_dynamic {
+            dc += 1;
+            dynamic[dc - 1]
+        } else {
+            sc += 1;
+            statics[sc - 1]
         }
-        out.push(track);
+    };
+    let mut out = Vec::with_capacity(n_tt);
+    for &m in masks.iter().take(n_tt) {
+        let (low, u) = (m as u32, (m as u32) >> 6);
+        let mut v = [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]; // tx,ty,tz, qx,qy,qz,qw, sx,sy,sz
+        if low & 3 != 2 {
+            for (bit, comp) in POS_SUBS {
+                v[comp] = take(u & bit != 0);
+            }
+        }
+        if (low >> 2) & 3 != 2 {
+            for (bit, comp) in ROT_SUBS {
+                v[comp] = take(u & bit != 0);
+            }
+            v[6] = wv_quat_w_sentinel(v[3], v[4], v[5], v[6]);
+        }
+        if (low >> 4) & 3 != 2 {
+            for (bit, comp) in SCALE_SUBS {
+                v[comp] = take(u & bit != 0);
+            }
+        }
+        out.push(QsTransform { translation: [v[0], v[1], v[2]], rotation: [v[3], v[4], v[5], v[6]], scale: [v[7], v[8], v[9]] });
     }
     out
 }
@@ -1288,16 +1270,17 @@ const D_OFF_LAST_BLOCK_SIZE: usize = 0x5C;
 const D_OFF_DATA_SIZE: usize = 0x64;
 const DELTA_STRUCT_SIZE: usize = 0x70;
 
-/// Decode a `hkaDeltaCompressedSkeletalAnimation` at object offset `obj` of `blob`, frame by frame —
-/// the LtSampleDelta call tree (FUN_009f2ee0 → FUN_009f26b0 per block → FUN_009f2090 per DOF):
+/// Decode a `hkaDeltaCompressedSkeletalAnimation` at object offset `obj` of `blob` into its per-DOF
+/// values — the LtSampleDelta call tree (FUN_009f2ee0 → FUN_009f26b0 per block → FUN_009f2090 per DOF):
 ///
 /// * the quantized data is `numPoses / blockSize` blocks of `totalBlockSize` bytes (the last
 ///   `lastBlockSize`); in a block, each dynamic DOF in order holds `preserved` raw f32s then
 ///   `count - preserved` codes of its bit width, LSB first, padded to a byte (FUN_009fd810);
-/// * a code dequantizes as `code · 2^-bw · scale[k] + offset[k]` (FUN_009fdd50; its bias
-///   `_DAT_00bea940` is 0.0 in the pc-v10 image);
-/// * the block's values are a running sum, the first absolute (FUN_009fdbb0);
-/// * StRecomposeW ([`recompose_frames`]) builds each frame's transforms, as for wavelet clips.
+/// * the chunk dequantizes through FUN_009fdd50 ([`wv_dequant`]: `(code + 0.5) · 2^-bw · scale[k]
+///   + offset[k]`), called at 0x9F2110;
+/// * the block's values are a running sum, the first absolute (FUN_009fdbb0, called at 0x9F2117);
+/// * [`DofClip::sample`] blends two frames and StRecomposeW ([`recompose`]) builds the transforms,
+///   as for wavelet clips (LtSampleDelta 0x9F31BF / 0x9F326F, 0x9FB870 at 0x9F34C6).
 ///
 /// Every block's DOF chunks must add up to its stored size, and the masks' dynamic DOFs to `numD`;
 /// a clip that does not is an error saying which.
@@ -1334,7 +1317,7 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
     let addend: Vec<f32> = (0..num_d).map(|k| f32_le(blob, db + offset_idx + k * 4)).collect();
     let bw: Vec<u32> = (0..num_d).map(|k| blob[db + bw_idx + k] as u32).collect();
     let n_blocks = n_poses.div_ceil(block_size);
-    let mut per_dof: Vec<Vec<f32>> = vec![Vec::with_capacity(n_poses); num_d];
+    let mut values: Vec<Vec<f32>> = vec![Vec::with_capacity(n_blocks * block_size); num_d];
     for b in 0..n_blocks {
         let count = block_size.min(n_poses - b * block_size);
         let start = db + quant_idx + b * total_block;
@@ -1344,37 +1327,49 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
             if bw[k] > 32 || preserved > count {
                 return Err(format!("block {b} DOF {k}: bit width {} with {preserved} preserved of {count}", bw[k]));
             }
-            let len = (((count - preserved) * bw[k] as usize + 7) >> 3) + 4 * preserved;
+            let len = wv_bit_budget(count, bw[k], preserved);
             let chunk = blob.get(p..p + len).ok_or_else(|| format!("block {b} DOF {k} runs past the packfile"))?;
-            let scale = mult[k] * 2f32.powi(-(bw[k] as i32));
-            let mut acc: u64 = 0;
-            let mut nbits = 0u32;
-            let mut bp = 4 * preserved;
+            // FUN_009f2090: the dequantiser FUN_009fdd50 (the 0.5 offset of the double at
+            // 0xBEA940 included) on the DOF's chunk, then the running sum FUN_009fdbb0.
             let mut sum = 0.0f32;
-            for j in 0..count {
-                let v = if j < preserved {
-                    f32_le(chunk, j * 4)
-                } else {
-                    while nbits < bw[k] && bp < chunk.len() {
-                        acc |= (chunk[bp] as u64) << nbits;
-                        bp += 1;
-                        nbits += 8;
-                    }
-                    let code = (acc & ((1u64 << bw[k]) - 1)) as u32;
-                    acc >>= bw[k];
-                    nbits = nbits.saturating_sub(bw[k]);
-                    code as f32 * scale + addend[k]
-                };
+            for (j, v) in wv_dequant(chunk, bw[k], preserved, mult[k], addend[k], count).into_iter().enumerate() {
                 sum = if j == 0 { v } else { v + sum };
-                per_dof[k].push(sum);
+                values[k].push(sum);
             }
+            // a partial last block: the sampler reads a slot past `count` only for a one-pose
+            // clip, and then with fraction 0 (FUN_009f0ee0 gives g = 0)
+            values[k].resize((b + 1) * block_size, 0.0);
             p += len;
         }
         if p - start != want {
             return Err(format!("block {b}: the DOF chunks take {} bytes; the block holds {want}", p - start));
         }
     }
-    Ok(WaveletDecoded { duration, n_tt, frames: recompose_frames(blob, &masks, n_tt, db + sd_idx, &per_dof, n_poses) })
+    Ok(WaveletDecoded { duration, n_tt, n_poses, dofs: DofClip::new(blob, masks, n_tt, db + sd_idx, block_size, values)? })
+}
+
+/// The bytes an animation's `sampleTracks` reads: the wavelet object's data buffer (`+0x58` pointer,
+/// `+0x5C` byte count), the delta object's (`+0x60`, `+0x64`), or the interleaved object's transforms
+/// (`+0x24` pointer, `+0x28` count of 48-byte `hkQsTransform`s). The serialized buffer follows the
+/// wavelet (0x60-byte) and delta (0x70-byte) objects.
+pub fn sample_data(packfile: &[u8]) -> Result<&[u8], String> {
+    let start = find_sub(packfile, &HAVOK_MAGIC).unwrap_or(0);
+    let pk = &packfile[start..];
+    let raw = parse_packfile_raw(pk)?;
+    for (src, cname) in &raw.vfixups {
+        let obj = raw.obj_abs(*src);
+        let (off, len) = match cname.as_str() {
+            "hkaWaveletSkeletalAnimation" => (obj + WAVELET_STRUCT_SIZE, u32_le(pk, obj + 0x5C) as usize),
+            "hkaDeltaCompressedSkeletalAnimation" => (obj + DELTA_STRUCT_SIZE, u32_le(pk, obj + D_OFF_DATA_SIZE) as usize),
+            "hkaInterleavedSkeletalAnimation" => {
+                let base = raw.resolve_ptr(*src, OFF_INTERLEAVED_TRANSFORMS_PTR).ok_or("interleaved animation: m_transforms pointer not relocated")?;
+                (base, i32_le(pk, obj + OFF_INTERLEAVED_TRANSFORMS_SIZE).max(0) as usize * QS_TRANSFORM_SIZE)
+            }
+            _ => continue,
+        };
+        return pk.get(off..off + len).ok_or_else(|| format!("{cname}: {len}-byte data buffer at 0x{off:X} runs past the packfile"));
+    }
+    Err("no wavelet, delta or interleaved animation object in the packfile".into())
 }
 
 /// Decode a Havok animation packfile into a sampleable [`AnimClip`].
@@ -1434,6 +1429,10 @@ pub fn parse_anim(packfile: &[u8]) -> Result<AnimClip, String> {
                 return Err("interleaved animation: zero transform tracks".into());
             }
             let num_frames = total / num_tracks;
+            // 0x9F1570 blends frame f with frame f + 1 for every time before the duration
+            if num_frames < 2 {
+                return Err(format!("interleaved animation: {num_frames} frames; the sampler blends two"));
+            }
             let mut frames = Vec::with_capacity(total);
             for i in 0..(num_frames * num_tracks) {
                 frames.push(QsTransform::read(pk, base + i * QS_TRANSFORM_SIZE));
@@ -1446,53 +1445,34 @@ pub fn parse_anim(packfile: &[u8]) -> Result<AnimClip, String> {
                 track_to_bone,
                 decoded: true,
                 frames,
+                dofs: None,
             })
         }
         AnimType::Wavelet => {
-            // Faithful transcription of the retail LtSampleWave call-tree
-            // (FUN_009f5e40 …). Reconstructs every pose into frame-major
-            // hkQsTransforms; sample_local then interpolates.
-            if let Some(w) = decode_wavelet(pk) {
-                let num_frames = w.frames.len();
-                let num_tracks = w.n_tt;
-                let mut frames = Vec::with_capacity(num_frames * num_tracks);
-                for frame in &w.frames {
-                    frames.extend_from_slice(frame);
-                }
-                return Ok(AnimClip {
-                    anim_type,
-                    duration: w.duration,
-                    num_tracks,
-                    num_frames,
-                    track_to_bone,
-                    decoded: true,
-                    frames,
-                });
-            }
-            // Fall through to header-only if the struct could not be located.
-            let num_frames = i32_le(pk, obj + OFF_WAVELET_NUM_POSES).max(0) as usize;
+            let w = decode_wavelet(&pk[obj..])?;
             Ok(AnimClip {
                 anim_type,
-                duration,
-                num_tracks,
-                num_frames,
+                duration: w.duration,
+                num_tracks: w.n_tt,
+                num_frames: w.n_poses,
                 track_to_bone,
-                decoded: false,
+                decoded: true,
                 frames: Vec::new(),
+                dofs: Some(w.dofs),
             })
         }
         AnimType::Delta => {
             let n_ft = i32_le(pk, obj + W_OFF_NUM_FT).max(0) as usize;
             let d = decode_delta(pk, obj, duration, num_tracks, n_ft).map_err(|e| format!("delta animation: {e}"))?;
-            let num_frames = d.frames.len();
             Ok(AnimClip {
                 anim_type,
                 duration: d.duration,
                 num_tracks: d.n_tt,
-                num_frames,
+                num_frames: d.n_poses,
                 track_to_bone,
                 decoded: true,
-                frames: d.frames.into_iter().flatten().collect(),
+                frames: Vec::new(),
+                dofs: Some(d.dofs),
             })
         }
         AnimType::Spline => {
@@ -1507,6 +1487,7 @@ pub fn parse_anim(packfile: &[u8]) -> Result<AnimClip, String> {
                 track_to_bone,
                 decoded: false,
                 frames: Vec::new(),
+                dofs: None,
             })
         }
     }
@@ -1529,7 +1510,7 @@ mod tests {
         ];
         for (bi, samples) in blocks.iter().enumerate() {
             let coeffs = forward_wavelet_8(samples);
-            let recovered = wv_inverse(&coeffs, 8);
+            let recovered = wv_inverse(&coeffs, 8).unwrap();
             for i in 0..8 {
                 let d = (recovered[i] - samples[i]).abs();
                 assert!(
@@ -1559,7 +1540,7 @@ mod tests {
             // Mirror wv_dequant, then the inverse transform (the decode side).
             let scale = mult * 2f32.powi(-(bw as i32));
             let recon: Vec<f32> = codes.iter().map(|&c| (c as f32 + 0.5) * scale + off).collect();
-            let out = wv_inverse(&recon, 8);
+            let out = wv_inverse(&recon, 8).unwrap();
             for i in 0..8 {
                 let d = (out[i] - samples[i]).abs();
                 assert!(d < 2e-3, "case {ci} dof {i}: codec drift {d:.3e}");
@@ -1673,7 +1654,7 @@ mod tests {
             let budget = wv_bit_budget(8, bw, 0);
             let (stream, _) = wv_entropy_unpack(&blob, 0, bw, 0, 0, budget);
             let recon = wv_dequant(&stream, bw, 0, mult, off, 8);
-            let out = wv_inverse(&recon, 8);
+            let out = wv_inverse(&recon, 8).unwrap();
             for i in 0..8 {
                 let d = (out[i] - samples[i]).abs();
                 assert!(d < 2e-3, "case {ci} dof {i}: end-to-end codec drift {d:.3e}");
@@ -1750,7 +1731,7 @@ mod tests {
             b.extend_from_slice(&[0u8; 4]); // standalone-block padding for the decoder's word over-read
             let (stream, _) = wv_entropy_unpack(&b, 0, bw, 0, 0, budget);
             let coeffs = wv_dequant(&stream, bw, 0, mult, off, bs);
-            recovered.extend_from_slice(&wv_inverse(&coeffs, bs));
+            recovered.extend_from_slice(&wv_inverse(&coeffs, bs).unwrap());
         }
         for i in 0..frames.len() {
             let d = (recovered[i] - frames[i]).abs();
@@ -1783,11 +1764,13 @@ mod tests {
         let encoded = encode_wavelet_struct(&frames, 0.66);
         let decoded = decode_wavelet(&encoded).expect("decode the Rust-encoded clip");
         assert_eq!(decoded.n_tt, n_tt);
-        assert_eq!(decoded.frames.len(), n_poses);
+        assert_eq!(decoded.n_poses, n_poses);
         for f in 0..n_poses {
+            // the sampler at pose f's own time (fraction 0)
+            let pose = decoded.dofs.sample(0.66 * f as f32 / (n_poses - 1) as f32, 0.66, n_poses as u32, n_tt);
             for t in 0..n_tt {
                 let a = &frames[f][t];
-                let b = &decoded.frames[f][t];
+                let b = &pose[t];
                 for k in 0..3 {
                     assert!(
                         (a.translation[k] - b.translation[k]).abs() < 5e-3,
@@ -1925,10 +1908,10 @@ mod tests {
             clip.duration
         );
 
-        // Every reconstructed value is finite (no decode-pointer overrun / NaN).
+        // Every reconstructed value is finite (no decode-pointer overrun / NaN), at every pose's time.
         for f in 0..clip.num_frames {
-            for tr in 0..clip.num_tracks {
-                let q = clip.frame(f, tr);
+            let pose = clip.sample_local(clip.duration * f as f32 / (clip.num_frames - 1) as f32);
+            for (tr, q) in pose.iter().enumerate() {
                 for c in q
                     .translation
                     .iter()
@@ -1945,20 +1928,6 @@ mod tests {
         assert_eq!(pose.len(), clip.num_tracks);
         let mid = clip.sample_local(clip.duration * 0.5);
         assert_eq!(mid.len(), clip.num_tracks);
-    }
-
-    /// Sample the clip at an absolute *frame-position* (frame index + fraction),
-    /// bypassing the seconds↔frame conversion. The live capture fed
-    /// `param_2 = 1.496` straight into StRecomposeW's interp (→ frame 1, frac
-    /// 0.496), so the gate is expressed in frame-position, not seconds.
-    fn sample_at_framepos(clip: &AnimClip, fp: f32) -> Vec<QsTransform> {
-        let last = clip.num_frames.saturating_sub(1);
-        let f0 = (fp.floor() as usize).min(last);
-        let f1 = (f0 + 1).min(last);
-        let frac = (fp - f0 as f32).clamp(0.0, 1.0);
-        (0..clip.num_tracks)
-            .map(|t| lerp_qs(clip.frame(f0, t), clip.frame(f1, t), frac))
-            .collect()
     }
 
     /// GATE (project lead): decode the exact vz.wad clip captured live
@@ -1994,10 +1963,8 @@ mod tests {
             clip.duration
         );
 
-        // FUN_009f0ee0: time 1.496 s → g on the [0, numPoses-1] frame timeline.
-        let time = 1.496f32;
-        let g = (clip.num_frames as f32 - 1.0) * (time / clip.duration);
-        let pose = sample_at_framepos(&clip, g);
+        // FUN_009f0ee0 maps time 1.496 s onto the [0, numPoses-1] frame timeline.
+        let pose = clip.sample_local(1.496);
 
         // track 0 — identity.
         let t0 = pose[0];
@@ -2131,6 +2098,7 @@ mod tests {
             track_to_bone: Vec::new(),
             decoded: true,
             frames,
+            dofs: None,
         }
     }
 }
