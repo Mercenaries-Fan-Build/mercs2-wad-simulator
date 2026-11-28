@@ -1695,7 +1695,9 @@ impl EngineHost for GameScriptHost {
         let hash = pandemic_hash_m2(shake);
         // `0x5AF2D0`: the key is the target for the three Constantly ids; the position is the target's.
         let key = if matches!(hash, id::CONSTANT | id::CONSTANT_RANDOM | id::STOP) { u32::try_from(self.resolve_guid(target)).expect("a guid's key is 32 bits") } else { 0 };
-        let pos = self.position_of(target).unwrap_or([0.0; 3]);
+        // `0x665AF0`: the target's transform record (guid map lookup). Whether `0x5AF2D0` checks its result is not
+        // read, so a target without one is an error.
+        let pos = self.position_of(target).unwrap_or_else(|| panic!("Camera.Shake: target 0x{target:X} has no transform record (0x665AF0)"));
         self.post_camera(crate::camera_shake::CameraPost { record: crate::vehicle::controls::CameraRecord { h0: 0, h1: 0, id: hash, value: amplitude }, f2: time, pos, key });
     }
     fn camera_set_blending(&mut self, on: bool) { self.camera_fx.blending = on; }
@@ -3468,9 +3470,10 @@ mod tests {
         // CameraFx cinematic controller: pose Set↔Get + follow/shake land on the host.
         let yaw: f32 = sh.eval("Camera.SetYaw(1.25); return Camera.GetYaw()").unwrap();
         assert_eq!(yaw, 1.25);
+        host.borrow().guids().borrow_mut().set_scene(0x77, mercs2_core::SceneRow { pos: [4.0, 5.0, 6.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
         // `Camera.Shake(uCamera, sShake, uTarget, nAmp, nTime)` — the single-float form never existed.
         sh.exec(
-            "Camera.SetPosition(1,2,3); Camera.Follow(__guid(0x77)); Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0), 0.5, 0)",
+            "Camera.SetPosition(1,2,3); Camera.Follow(__guid(0x77)); Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0x77), 0.5, 0)",
             "@cam",
         )
         .unwrap();
@@ -3479,6 +3482,7 @@ mod tests {
         let posts = host.borrow_mut().take_camera_posts();
         assert_eq!(posts.len(), 1);
         assert_eq!((posts[0].record.id, posts[0].record.value, posts[0].f2, posts[0].key), (crate::camera_shake::id::MEDIUM, 0.5, 0.0, 0));
+        assert_eq!(posts[0].pos, [4.0, 5.0, 6.0]);
     }
 
     /// `Human.Inventory.*` drives a REAL per-character weapon loadout: set/get/equip/drop round-trips through
