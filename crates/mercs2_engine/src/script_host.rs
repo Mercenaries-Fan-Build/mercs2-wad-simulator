@@ -4134,6 +4134,9 @@ mod tests {
             // The size the retail captures were taken at (`Mercs2.ini` `[Render]` 1600x900).
             host.borrow_mut().set_display([1600, 900]).unwrap();
             run_boot_flow(sh, host, character, master, &mut || {
+                // The physics listener's SetTransforms (`0x434EA0`): no Havok world here, so no key
+                // has a physics actor for `0x432740` to find, and each write pushes nothing.
+                host.borrow().guids().borrow_mut().take_transform_writes();
                 let viewer = host.borrow().hero_position();
                 let mut sw = sw.borrow_mut();
                 match viewer {
