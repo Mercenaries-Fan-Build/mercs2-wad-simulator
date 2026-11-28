@@ -424,9 +424,10 @@ pub trait EngineHost {
     fn camera_set_lookat(&mut self, target: [f32; 3]) {
         let _ = target;
     }
-    /// `Shake(intensity)` — set the camera-shake intensity.
-    fn camera_shake(&mut self, intensity: f32) {
-        let _ = intensity;
+    /// `Camera.Shake(camera, shake, target, amplitude, time)` (`0x5AF2D0`): posts the camera message of the
+    /// named shake at `target`'s position, the target as its key.
+    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) {
+        let _ = (shake, target, amplitude, time);
     }
     /// `Blend`/`StopBlending` — whether a camera blend is in progress.
     fn camera_set_blending(&mut self, on: bool) {
