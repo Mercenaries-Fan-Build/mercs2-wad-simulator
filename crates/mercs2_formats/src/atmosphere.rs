@@ -121,6 +121,16 @@ impl Default for GradientTable {
 const GRADIENT_BYTE_SCALE: f32 = f32::from_bits(0x3B80_8081);
 
 impl GradientTable {
+    /// The identity ramp the exe keeps at `0xE8AE78`: entry `i` is `(i, i, i, 255)`. The new-game
+    /// capture holds all 256 entries so; the exe file's bytes there are zero.
+    pub fn identity() -> GradientTable {
+        let mut t = [0u8; GRADIENT_TABLE_BYTES];
+        for i in 0..256 {
+            t[4 * i..4 * i + 4].copy_from_slice(&[i as u8, i as u8, i as u8, 255]);
+        }
+        GradientTable(t)
+    }
+
     /// `FUN_004A45E0`: every byte `b` of `from` and `a` of `to` becomes
     /// `trunc(clamp((a/255 - b/255) * t + b/255, 0, 1) * 255)`, in float32 with the exe's operation order.
     pub fn lerp(from: &GradientTable, to: &GradientTable, t: f32) -> GradientTable {
@@ -168,6 +178,10 @@ pub struct Atmosphere {
     pub bloom: BloomParams,
     /// The record's `Gradient0..4` ramps (`FUN_004ED1B0`); all zero until a record applies.
     pub monochrome: GradientTable,
+    /// `P+0x30`, the tone map's grain scale (`filterParams.z`). No record carries it: only
+    /// `Graphics.SetBoundaryEffect` (`0x005B2B20`) writes it, and the blend leaves it alone. The
+    /// post object holds 0 until then (new-game capture `0x20389900+8`).
+    pub grain_scale: f32,
 }
 
 impl Default for Atmosphere {
@@ -200,6 +214,7 @@ impl Default for Atmosphere {
             scatter: ScatterParams::default(),
             bloom: BloomParams::default(),
             monochrome: GradientTable::default(),
+            grain_scale: 0.0,
         }
     }
 }
@@ -304,17 +319,6 @@ impl Atmosphere {
         }
         true
     }
-}
-
-/// ACES filmic tone-map (Narkowicz fit), per channel. Maps HDR (0..∞) → LDR (0..1).
-pub fn tonemap_aces(x: f32) -> f32 {
-    let (a, b, c, d, e) = (2.51, 0.03, 2.43, 0.59, 0.14);
-    ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
-}
-
-/// Reinhard tone-map, per channel: `x / (1 + x)`.
-pub fn tonemap_reinhard(x: f32) -> f32 {
-    x / (1.0 + x)
 }
 
 /// Split a comma-separated argument list, respecting double-quoted strings, trimming whitespace.
@@ -461,24 +465,5 @@ mod tests {
         assert!(!a.apply_line("function OnActivate(guid)"));
         assert!(a.apply_line("  Graphics.Atmosphere.SetValue(\"fBloomAmount\", 1.25)"));
         assert_eq!(a.bloom.amount, 1.25);
-    }
-
-    #[test]
-    fn tonemaps_are_monotonic_and_bounded() {
-        let mut prev_a = -1.0;
-        let mut prev_r = -1.0;
-        for i in 0..200 {
-            let x = i as f32 * 0.1;
-            let a = tonemap_aces(x);
-            let r = tonemap_reinhard(x);
-            assert!((0.0..=1.0).contains(&a));
-            assert!((0.0..=1.0).contains(&r));
-            assert!(a >= prev_a - 1e-6, "ACES not monotonic");
-            assert!(r >= prev_r - 1e-6, "Reinhard not monotonic");
-            prev_a = a;
-            prev_r = r;
-        }
-        assert!(tonemap_aces(0.0).abs() < 1e-6);
-        assert!(tonemap_reinhard(0.0).abs() < 1e-6);
     }
 }
