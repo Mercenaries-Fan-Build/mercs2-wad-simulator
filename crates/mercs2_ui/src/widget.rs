@@ -565,12 +565,14 @@ pub struct ViewportSlot {
 
 /// What the HUD reads from the render-view object `[0x00DFC2F8]` (`0x017CFAF0`): the slots, the slot
 /// the screen-size check reads (`[view+0x2B92]`), and the aspect `[view+0x2BD0]` (display aspect over
-/// content aspect, 1.0 unless a script sets a screen ratio).
+/// content aspect, 1.0 unless a script sets a screen ratio), and `[view+0x2BC4]`, which `0x00618030` copies
+/// into the manager's state block every frame (1 in the new-game capture).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewportTable {
     pub slots: Vec<ViewportSlot>,
     pub primary: u16,
     pub aspect: f32,
+    pub layout: u32,
 }
 
 /// The parameter bag `0x00609F78` queues for the scripts when the primary slot's size differs from the
@@ -597,10 +599,6 @@ pub enum WidgetError {
     NoViewports,
     /// The widget's viewport index `+0x1C` names a slot the host's table does not have.
     ViewportOutOfRange { widget: u64, index: i32, slots: usize },
-    /// The table names a different number of viewports than the one the tree holds. The exe answers
-    /// with the `+0x5C` loop over the widget list (`0x00609F52`, in `0x00609EC0`), which needs the
-    /// activation list.
-    ViewportCountChanged { from: usize, to: usize },
     /// The table's primary slot index is not one of its slots.
     PrimaryViewportMissing { primary: u16, slots: usize },
     /// The widget's class overrides the operation with code this tree does not carry.
@@ -614,9 +612,6 @@ impl std::fmt::Display for WidgetError {
             WidgetError::NoViewports => write!(f, "a widget was placed before the host gave the tree its viewport table"),
             WidgetError::ViewportOutOfRange { widget, index, slots } => {
                 write!(f, "widget {widget} is on viewport {index}, the host's table has {slots} slots")
-            }
-            WidgetError::ViewportCountChanged { from, to } => {
-                write!(f, "the viewport count changed from {from} to {to}: the +0x5C loop of 0x00609F52 is not ported")
             }
             WidgetError::PrimaryViewportMissing { primary, slots } => {
                 write!(f, "the table's primary viewport {primary} is not one of its {slots} slots")
@@ -735,6 +730,13 @@ pub struct WidgetTree {
     screen_size: Option<[f32; 2]>,
     /// The parameter bags `0x00609F78` queued, awaiting the scripts.
     screen_events: Vec<ScreenEvent>,
+    /// `[[mgr+0x60]+0]`: the viewport count the manager last saw (the state block is zero until the
+    /// first look: the capture's block holds 2, 1600.0, 900.0, 1).
+    viewport_count: usize,
+    /// `[mgr+8]`: the `[view+0x2BC4]` value the manager last ran the `+0x5C` loop for.
+    layout_seen: u32,
+    /// The empty parameter bags `0x00609EC0` queued on a viewport-count change, awaiting the scripts.
+    viewport_count_bags: u32,
 }
 
 impl WidgetTree {
@@ -816,21 +818,25 @@ impl WidgetTree {
     /// in its parent's rect; one without, in the 640×480 virtual screen mapped onto the whole screen.
     /// Give the tree the viewport table the HUD reads (`[0x00DFC2F8]`). Required before any trigger runs.
     ///
-    /// The first table is the manager's initial state. A later one is what `SetResolution` `0x007490E0`
-    /// leaves in the view followed by `0x00609F78`: the primary slot's right and bottom edges are
-    /// compared with the size the manager stored and, when either differs, a [`ScreenEvent`] is queued
-    /// and the size stored. No widget is recomputed (the exe's `+0x5C` loops run on a viewport-count
-    /// change, `0x00609F52`, which this returns as an error, and on a change of `[view+0x2BC4]`,
-    /// `0x00609922`, which the table does not carry).
+    /// The manager's per-frame look at the view, in the order of the exe. When the slot count differs from
+    /// the one the state block holds (zero before the first look) it is stored, an empty parameter bag is
+    /// queued and vtable `+0x5C` runs on every widget of the draw list (`0x00609F52`, in `0x00609EC0`). The
+    /// primary slot's right and bottom edges are then compared with the size the manager stored (the
+    /// check `SetResolution` `0x007490E0` runs through `0x00609F78`) and, when either differs, a
+    /// [`ScreenEvent`] is queued and the size stored; no widget is recomputed for it. Last, `[view+0x2BC4]`
+    /// is compared with the value the manager kept at `[mgr+8]`; a difference stores it and runs `+0x5C`
+    /// on the draw list again (`0x00609922`).
     pub fn set_viewports(&mut self, table: ViewportTable) -> Result<(), WidgetError> {
         let primary = *table
             .slots
             .get(table.primary as usize)
             .ok_or(WidgetError::PrimaryViewportMissing { primary: table.primary, slots: table.slots.len() })?;
-        if let Some(old) = &self.viewports {
-            if old.slots.len() != table.slots.len() {
-                return Err(WidgetError::ViewportCountChanged { from: old.slots.len(), to: table.slots.len() });
-            }
+        let count_changed = self.viewport_count != table.slots.len();
+        let layout_changed = self.layout_seen != table.layout;
+        self.viewport_count = table.slots.len();
+        self.layout_seen = table.layout;
+        if count_changed {
+            self.viewport_count_bags += 1;
         }
         let size = [primary.right as f32, primary.bottom as f32];
         if let Some(stored) = self.screen_size {
@@ -847,7 +853,19 @@ impl WidgetTree {
         }
         self.screen_size = Some(size);
         self.viewports = Some(table);
+        for changed in [count_changed, layout_changed] {
+            if changed {
+                for handle in self.active.clone() {
+                    self.rescale_widget(handle)?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Drain the empty parameter bags `0x00609EC0` queued on viewport-count changes: how many there were.
+    pub fn take_viewport_count_bags(&mut self) -> u32 {
+        std::mem::take(&mut self.viewport_count_bags)
     }
 
     /// Drain the screen-size events `0x00609F78` queued, in order.
@@ -1795,12 +1813,12 @@ mod tests {
     }
 
     fn table(w: i32, h: i32) -> ViewportTable {
-        ViewportTable { slots: vec![ViewportSlot { left: 0, top: 0, right: w, bottom: h }], primary: 0, aspect: 1.0 }
+        ViewportTable { slots: vec![ViewportSlot { left: 0, top: 0, right: w, bottom: h }], primary: 0, aspect: 1.0, layout: 0 }
     }
 
     /// A display-size change after the first table does what `0x00609F78` does and no more: one
     /// [`ScreenEvent`] with the six fields, the stored size replaced, and no widget's rect touched. The
-    /// same size queues nothing; a different viewport count is the `+0x5C` loop's case and fails.
+    /// same size queues nothing.
     #[test]
     fn a_size_change_queues_the_event_and_recomputes_nothing() {
         let mut t = placed();
@@ -1818,12 +1836,41 @@ mod tests {
         assert_eq!(t.get(w).unwrap().corrected_location, before, "no widget is recomputed");
         t.correct_for_resolution(w).unwrap();
         near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 960.0, 720.0]);
-        let mut two = table(1280, 720);
-        two.slots.push(two.slots[0]);
-        assert_eq!(t.set_viewports(two), Err(WidgetError::ViewportCountChanged { from: 1, to: 2 }));
         let mut bad = table(1280, 720);
         bad.primary = 4;
         assert_eq!(t.set_viewports(bad), Err(WidgetError::PrimaryViewportMissing { primary: 4, slots: 1 }));
+    }
+
+    /// `0x00609F52` and `0x00609922`: a change of the viewport count queues one empty bag and runs `+0x5C`
+    /// on every widget of the draw list; so does a change of the view's `+0x2BC4` value; the same table
+    /// again does neither. The state block starts at zero, so the first look at a table with one slot is a
+    /// count change.
+    #[test]
+    fn a_count_or_layout_change_recomputes_the_draw_list() {
+        let mut t = placed();
+        assert_eq!(t.take_viewport_count_bags(), 1);
+        let w = t.create(WidgetKind::Image);
+        t.get_mut(w).unwrap().location = [0.0, 0.0, 640.0, 480.0];
+        t.activate(w, true).unwrap();
+        t.update_pass_end();
+        assert_eq!(t.active_list(), &[w]);
+        t.get_mut(w).unwrap().corrected_location = [0.0; 4];
+        t.set_viewports(table(1600, 900)).unwrap();
+        assert_eq!(t.take_viewport_count_bags(), 0);
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4], "an equal table recomputes nothing");
+        let mut two = table(1600, 900);
+        two.slots.push(two.slots[0]);
+        t.set_viewports(two.clone()).unwrap();
+        assert_eq!(t.take_viewport_count_bags(), 1);
+        near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 1200.0, 900.0]);
+        t.get_mut(w).unwrap().corrected_location = [0.0; 4];
+        two.layout = 1;
+        t.set_viewports(two.clone()).unwrap();
+        assert_eq!(t.take_viewport_count_bags(), 0, "a layout change queues no bag");
+        near(t.get(w).unwrap().corrected_location, [0.0, 0.0, 1200.0, 900.0]);
+        t.get_mut(w).unwrap().corrected_location = [0.0; 4];
+        t.set_viewports(two).unwrap();
+        assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
     }
 
     fn placed() -> WidgetTree {
