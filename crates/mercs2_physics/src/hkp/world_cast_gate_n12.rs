@@ -223,6 +223,118 @@ fn the_ray_walk_breaks_axis_ties_as_the_executable() {
     gate(include_str!("gate_data/n12_world_raycast/sweep_TIE.tsv"), include_str!("gate_data/n12_world_raycast/walk_TIE.tsv"), "TIE", 400);
 }
 
+// ---- G9: the AABB walk castAabb 0x933BE0 (sweep slot +0x64) ----
+//
+// `aabb_walk_{NG,MM}.tsv` are made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_aabb_walk.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_aabb_walk.py),
+// which executes `0x933BE0` from the exe's bytes on the capture's sweep (the same `sweep_{NG,MM}.tsv` G2
+// walks) with the collector's slot `+4` hooked: one row per call, the castInput {from, to, halfExtents,
+// no cache} and every node the walk handed to the collector in order with the earlyOut the generator's
+// script returned (a running value from 1.0 that drops at random visits, and at others a value above
+// it the walk must not keep).
+//
+// Mutations of the port the MM rows reject: the box max quantised with the high offset `+0x50`
+// (23 of 1,800 rows fail), the leading edge's offset taken from the trailing edge (416 rows fail).
+// No row has an earlyOut equal to a crossing, or a trailing and a leading crossing that tie, so
+// `hf <= t` and a tie sent to the leading edge pass them; an axis with a zero path has no direction
+// on every row, so sending it up instead of down passes them too.
+
+/// G9's row counts (seed 1901 MM, 1902 NG).
+const G9_MM_ROWS: usize = 1800;
+const G9_NG_ROWS: usize = 1800;
+
+/// One G9 row: category, from, to, halfExtents, and the exe's (node, returned earlyOut) in order.
+struct AabbRow {
+    cat: String,
+    from: [f32; 4],
+    to: [f32; 4],
+    half: [f32; 4],
+    visits: Vec<(usize, u32)>,
+}
+
+fn aabb_rows(text: &str) -> Vec<AabbRow> {
+    let v4 = |s: &str| -> [f32; 4] {
+        let w: Vec<u32> = s.split(' ').map(hex).collect();
+        assert_eq!(w.len(), 4, "{s:?}: four words");
+        [0, 1, 2, 3].map(|k| f32::from_bits(w[k]))
+    };
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|line| {
+            let t: Vec<&str> = line.split('\t').collect();
+            assert_eq!(t.len(), 5, "G9 row {line:?}: five fields");
+            let visits = if t[4] == "-" {
+                Vec::new()
+            } else {
+                t[4].split(' ')
+                    .map(|v| {
+                        let (n, eo) = v.split_once(':').expect("node:earlyOut");
+                        (n.parse().expect("node"), hex(eo))
+                    })
+                    .collect()
+            };
+            AabbRow { cat: t[0].to_string(), from: v4(t[1]), to: v4(t[2]), half: v4(t[3]), visits }
+        })
+        .collect()
+}
+
+/// The port's AABB walk on one row, the exe's earlyOuts replayed: the first difference, or none.
+fn aabb_replay(bp: &Broadphase<usize>, r: &AabbRow) -> Option<String> {
+    let mut k = 0usize;
+    let mut first: Option<String> = None;
+    let res = bp.cast_aabb(r.from, r.to, r.half, &mut |h| {
+        let ret = match r.visits.get(k) {
+            Some(&(n, v)) if n == h => v,
+            Some(&(n, _)) => {
+                first.get_or_insert_with(|| format!("visit {k}: port node {h}, exe node {n}"));
+                0x3F80_0000
+            }
+            None => {
+                first.get_or_insert_with(|| format!("visit {k}: port node {h} past the exe's {} visits", r.visits.len()));
+                0x3F80_0000
+            }
+        };
+        k += 1;
+        f32::from_bits(ret)
+    });
+    if let Err(e) = res {
+        return Some(first.unwrap_or(e));
+    }
+    if first.is_none() && k != r.visits.len() {
+        first = Some(format!("port stopped after {k} visits, exe made {}", r.visits.len()));
+    }
+    first
+}
+
+fn aabb_gate(sweep_text: &str, rows_text: &str, name: &str, expect_rows: usize) {
+    let (bp, _) = sweep(sweep_text);
+    let rows = aabb_rows(rows_text);
+    assert_eq!(rows.len(), expect_rows, "{name}: rows");
+    let mut bad = Vec::new();
+    let mut visits = 0usize;
+    for (i, r) in rows.iter().enumerate() {
+        visits += r.visits.len();
+        if let Some(why) = aabb_replay(&bp, r) {
+            bad.push(format!("row {i} ({}): {why}", r.cat));
+        }
+    }
+    println!("[n12-aabb-walk] {name}: {} rows, {visits} visits, {} differ", rows.len(), bad.len());
+    assert!(visits > 0, "{name}: no row visits a node");
+    assert!(bad.is_empty(), "{name}: {} of {} rows differ from 0x933BE0:\n{}", bad.len(), rows.len(), bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// G9 on the mid-mission capture's sweep (1,066 nodes).
+#[test]
+fn the_aabb_walk_visits_what_the_executable_visits_mm() {
+    aabb_gate(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"), include_str!("gate_data/n12_world_raycast/aabb_walk_MM.tsv"), "MM", G9_MM_ROWS);
+}
+
+/// G9 on the new-game capture's sweep (91 nodes).
+#[test]
+fn the_aabb_walk_visits_what_the_executable_visits_ng() {
+    aabb_gate(include_str!("gate_data/n12_world_raycast/sweep_NG.tsv"), include_str!("gate_data/n12_world_raycast/aabb_walk_NG.tsv"), "NG", G9_NG_ROWS);
+}
+
 // ---- G4a: the shape castRay (vtable +0x20) of the convex leaves, the wrappers and the collection filters ----
 //
 // `shape_cast.bin` is made by the notes repo's
