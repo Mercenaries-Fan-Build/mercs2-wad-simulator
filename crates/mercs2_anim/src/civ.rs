@@ -1,0 +1,386 @@
+//! The civilian stance-locomotion node `CivLandMovement` (`0xBD2ED0`, `0x344` bytes): the graph
+//! `S0..S3 -> Blend "LooseMovementNodes" -> GlobalSRT Fixup -> Foot Placement -> Result` and the node's own
+//! per-frame logic (`blend_graph.md` §1 of the NPC-actors notes,
+//! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/blend_graph.md>).
+//!
+//! Ported from the exe's bytes: constructor `0x738A60`, Update `0x739630`, lean `0x7392E0`, speed band `0x739C00`,
+//! enter-move `0x739C40`, move update `0x739D50`, leave-move `0x73A000`, leave-idle `0x73A080`. Gated by
+//! `tests/civ_gates.rs` against `0x739630` run in the notes emulator over the four live civilians of the
+//! mid-mission capture (`gates/a1b_civ_update_emu.py`).
+//!
+//! Arithmetic is the exe's: scalar `f32` SSE in its order of operations; the CRT calls are `floor`
+//! (`0x407840`, via `0xA73A62`), `sqrt` (`0x401740`: `fld; fsqrt`), `fabs` (`0x401750`) and
+//! `__libm_sse2_atan2` (`0xA74B6C`); the x87 parts run at 53-bit precision (control word `0x027F`), evaluated
+//! in `f64`. The sampler Advance, the fades and the Blend update are [`crate::graph`]'s.
+
+use crate::foot_placement::{EntityTransform, FootPlacement};
+use crate::graph::{Blend, ClipEventQueue, GlobalSrt, Sampler, ADVANCE_EVENTS, ADVANCE_LOOP};
+
+const NEG_ZERO: f32 = -0.0;
+const PI: f32 = f32::from_bits(0x4049_0FDB);
+/// `[0x17D40B8]`: `1 / 2π` as a float.
+const INV_TWO_PI: f32 = f32::from_bits(0x3E22_F983);
+/// `[0xDFCB90]`: `2π` as a float.
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// `[0xBA9050]`: the squared-speed threshold of the mode switch.
+const MOVING_SPEED_SQ: f32 = f32::from_bits(0x3C23_D70B);
+/// `[0xB977F8]`.
+const EPSILON: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xDFC128] * [0xBEB2C0]`: the heading's turn limit, radians per second (`0.0174533 * 720`).
+const TURN_LIMIT: f32 = f32::from_bits(0x3C8E_FA35) * f32::from_bits(0x4434_0000);
+/// `[0xBEAC00]`: the fade rate of the stance tracks.
+const FADE_RATE: f32 = f32::from_bits(0x4055_5555);
+/// `[0xB9B688]`: the fade time of a band change, seconds.
+const BAND_FADE: f32 = f32::from_bits(0x3E99_999A);
+/// `[0xBEAAB8]`: the root bone's Y offset.
+const ROOT_OFFSET: f32 = -0.06;
+const LEAN_MIN_SPEED: f32 = 1.5;
+const LEAN_MIN_RATE: f32 = f32::from_bits(0x3DCC_CCCD);
+const LEAN_HOLD: f32 = 0.25;
+const LEAN_APPROACH_STILL: f32 = 2.0;
+const LEAN_APPROACH_TURN: f32 = 4.0;
+const LEAN_MAX: f32 = f32::from_bits(0x3D56_7750);
+const DIR_MIN_SQ: f32 = 0.01;
+/// The event `0x73A0C0` posts to the human state machine when the node leaves the stationary mode.
+pub const EVENT_LEAVE_IDLE: u32 = 0xAADA_50DB;
+
+/// `__libm_sse2_atan2(y, x)` of the exe's `cvtss2sd` / `cvtps2pd` operands, rounded to a float.
+fn atan2(y: f32, x: f32) -> f32 {
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+
+/// The exe's guarded form: 0 when both arguments compare equal to zero (the `ucomiss` pairs at
+/// `0x739660`, `0x739750`, `0x73936E`), else `atan2`.
+fn atan2_zero_guard(y: f32, x: f32) -> f32 {
+    if x == 0.0 && y == 0.0 {
+        0.0
+    } else {
+        atan2(y, x)
+    }
+}
+
+/// `x - floor((x + π) * (1/2π)) * 2π`: the x87 tail `fmul [2π]; fsubr x` at 53 bits, stored as a float.
+fn wrap(x: f32) -> f32 {
+    let t = (x + PI) * INV_TWO_PI;
+    (f64::from(x) - f64::from(t).floor() * f64::from(TWO_PI)) as f32
+}
+
+/// `0x739C00`: 0 below the first threshold, 1 below the second, else 2.
+fn speed_band(thresholds: [f32; 2], speed: f32) -> i32 {
+    if thresholds[0] > speed {
+        0
+    } else if thresholds[1] > speed {
+        1
+    } else {
+        2
+    }
+}
+
+/// What the node reads from the engine each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CivFrame {
+    /// The entity's RTHuman record `+0` and `+8` (`0x739641`).
+    pub facing: [f32; 2],
+    /// The physics actor's vtable `+0x4C` vector (`0x7396E8`).
+    pub actor_velocity: [f32; 3],
+    /// The actor's `+0x3EC` words.
+    pub surface_velocity: [f32; 3],
+    /// The actor's heading words `+0x160`, `+0x164`, `+0x168`.
+    pub heading: [f32; 3],
+    /// The entity holds the foot-placement bit this frame (the `BoneControllerRuntime` record's flags byte `& 4`).
+    pub foot_selected: bool,
+    /// `FUN_00665AF0` of the entity.
+    pub transform: EntityTransform,
+}
+
+/// One post to the human state machine (`FUN_00423D10`): `{guid, event, argument}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateEvent {
+    pub guid: u32,
+    pub event: u32,
+    pub argument: u32,
+}
+
+/// The node: the four samplers `S0` run, `S1` jog, `S2` walk, `S3` idle, the blend over them (tracks `T0..T3`
+/// in slots 0..3), the root fixup, the foot placement, and the node's own fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CivLandMovement {
+    /// `+0x2C`: the entity guid.
+    pub guid: u32,
+    /// `+0x30`: 0 moving, 2 stationary.
+    pub mode: i32,
+    /// `+0x34`: the speed band of the moving mode.
+    pub band: i32,
+    /// `+0x38 +0x88 +0xD8 +0x128`.
+    pub samplers: [Sampler; 4],
+    /// `+0x178`.
+    pub blend: Blend,
+    /// `+0x1FC`.
+    pub global_srt: GlobalSrt,
+    /// `+0x25C`.
+    pub foot: FootPlacement,
+    /// `+0x2FC`: the heading the node turns toward the move direction.
+    pub heading: f32,
+    /// `+0x300`: the move velocity.
+    pub velocity: [f32; 3],
+    /// `+0x30C`: the previous move direction.
+    pub direction: [f32; 3],
+    /// `+0x318`: the move heading relative to the facing.
+    pub relative_heading: f32,
+    /// `+0x31C`.
+    pub move_heading: f32,
+    /// `+0x320`, `+0x324`: the walk / jog and jog / run speed thresholds.
+    pub thresholds: [f32; 2],
+    /// `+0x328`: the phase shared by the three moving clips.
+    pub phase: f32,
+    /// `+0x32C`: the lean angle written to the root fixup.
+    pub lean: f32,
+    /// `+0x330`: the eased lean state in `[-1, 1]`.
+    pub lean_state: f32,
+    /// `+0x334`: the turn direction the hold timer counts.
+    pub lean_target: f32,
+    /// `+0x338`: how long the turn has held.
+    pub lean_hold: f32,
+    /// `+0x33C`.
+    pub initial_heading: f32,
+}
+
+impl CivLandMovement {
+    /// The track of a speed band (`0x739C99`, `0x739DC3`): band 0 walks on `T2`, band 1 jogs on `T1`, band 2
+    /// runs on `T0`.
+    fn band_slot(band: i32) -> Option<usize> {
+        match band {
+            0 => Some(2),
+            1 => Some(1),
+            2 => Some(0),
+            _ => None,
+        }
+    }
+
+    /// `0x739C00` through the node's thresholds.
+    pub fn speed_band(&self, speed: f32) -> i32 {
+        speed_band(self.thresholds, speed)
+    }
+
+    /// `0x739630`: the node's per-frame update. Events posted to the state machine are appended to `events`.
+    pub fn update(&mut self, dt: f32, frame: &CivFrame, queue: &mut ClipEventQueue, events: &mut Vec<StateEvent>) -> Result<(), String> {
+        // facing angle F from the RTHuman record (0x739641..0x739698)
+        let fy = NEG_ZERO - frame.facing[0];
+        let facing = NEG_ZERO - atan2_zero_guard(fy, frame.facing[1]);
+
+        // the actor's displacement since the surface moved (0x7396C4..0x739721)
+        let dx = frame.actor_velocity[0] - frame.surface_velocity[0];
+        let dz = frame.actor_velocity[2] - frame.surface_velocity[2];
+        let d2 = dz * dz + dx * dx;
+        let mut vdir = [frame.heading[0], 0.0, frame.heading[2]];
+
+        // the heading the node turns toward (0x73972D..0x739785): the displacement's heading, or the facing
+        let target = if EPSILON > d2 { facing } else { NEG_ZERO - atan2_zero_guard(NEG_ZERO - dx, dz) };
+        let diff = target - self.heading;
+        let w = wrap(diff);
+        let hi = TURN_LIMIT * dt;
+        let lo = NEG_ZERO - hi;
+        let step = if lo > w {
+            lo
+        } else if w > hi {
+            hi
+        } else {
+            w
+        };
+        self.heading = wrap(self.heading + step);
+
+        // the move direction (0x739881..0x739943)
+        let v2 = vdir[0] * vdir[0] + vdir[2] * vdir[2];
+        if DIR_MIN_SQ > v2 {
+            vdir = [self.direction[0], 0.0, self.direction[2]];
+        }
+        let speed = (f64::from(d2).sqrt()) as f32;
+        let len = (f64::from(vdir[2] * vdir[2] + vdir[0] * vdir[0]).sqrt()) as f32;
+        let velocity = if len == 0.0 {
+            [0.0, 0.0, 0.0]
+        } else {
+            let inv = 1.0 / len;
+            [inv * vdir[0] * speed, inv * 0.0 * speed, vdir[2] * inv * speed]
+        };
+        self.lean_update(speed, &vdir, dt);
+        self.global_srt.lean = self.lean;
+
+        // the mode (0x73998D..0x739B10)
+        let new_mode;
+        let speed_sq = velocity[2] * velocity[2] + velocity[0] * velocity[0];
+        if speed_sq > MOVING_SPEED_SQ {
+            self.move_heading = NEG_ZERO - atan2_zero_guard(NEG_ZERO - velocity[0], velocity[2]);
+            self.relative_heading = wrap(self.move_heading - facing);
+            self.velocity = velocity;
+            new_mode = 0;
+        } else {
+            new_mode = 2;
+            if self.mode != 2 {
+                self.move_heading = NEG_ZERO - atan2_zero_guard(NEG_ZERO - self.velocity[0], self.velocity[2]);
+            }
+            self.relative_heading = wrap(self.move_heading - facing);
+        }
+        if self.mode != new_mode {
+            match self.mode {
+                0 => self.leave_move(),
+                2 => self.leave_idle(events),
+                _ => {}
+            }
+            self.mode = new_mode;
+            if new_mode == 0 {
+                self.enter_move()?;
+            } else {
+                self.blend.slots_mut()[3].start_fade_in(FADE_RATE);
+            }
+        }
+        self.direction = [vdir[0], 0.0, vdir[2]];
+        match self.mode {
+            0 => self.move_update(dt, queue)?,
+            2 => self.samplers[3].advance(dt, ADVANCE_LOOP | ADVANCE_EVENTS, self.guid, queue)?,
+            _ => {}
+        }
+        self.global_srt.y_offset = ROOT_OFFSET;
+
+        // Result.Update: the inner graph, children first (0x739BDC..0x739BF2)
+        self.blend.update(dt);
+        self.foot.update(dt, frame.foot_selected, &frame.transform);
+        Ok(())
+    }
+
+    /// `0x7392E0`: the lean angle from the move direction's turn rate, with a 0.25 s hold before it eases in.
+    fn lean_update(&mut self, speed: f32, vdir: &[f32; 3], dt: f32) {
+        let mut turning = false;
+        let mut target = 0.0f32;
+        let mut tail = true;
+        if speed >= LEAN_MIN_SPEED {
+            let a = atan2_zero_guard(NEG_ZERO - vdir[0], vdir[2]);
+            let b = atan2_zero_guard(NEG_ZERO - self.direction[0], self.direction[2]);
+            let delta = (NEG_ZERO - a) - (NEG_ZERO - b);
+            let rate = if dt > 0.0 {
+                let t = (delta + PI) * INV_TWO_PI;
+                ((f64::from(delta) - f64::from(t).floor() * f64::from(TWO_PI)) / f64::from(dt)) as f32
+            } else {
+                0.0
+            };
+            if rate.abs() >= LEAN_MIN_RATE {
+                turning = true;
+                let sign = if 0.0 > rate { -1.0f32 } else { 1.0f32 };
+                let wanted = NEG_ZERO - sign;
+                if LEAN_HOLD > self.lean_hold {
+                    if self.lean_hold == 0.0 {
+                        self.lean_target = wanted;
+                    }
+                    if wanted != self.lean_target {
+                        self.lean_hold = 0.0;
+                    } else {
+                        self.lean_hold += dt;
+                    }
+                }
+                if self.lean_hold >= LEAN_HOLD && wanted != 0.0 {
+                    target = wanted;
+                }
+            }
+        }
+        if target == 0.0 {
+            // 0x7394A9: nothing to ease toward
+            if self.lean == 0.0 {
+                if !turning {
+                    self.lean_hold = 0.0;
+                }
+                tail = false;
+            }
+        }
+        if !tail {
+            return;
+        }
+        let approach = if target == 0.0 { LEAN_APPROACH_STILL } else { LEAN_APPROACH_TURN };
+        let s = self.lean_state;
+        let step = approach * dt;
+        let next = if target > s {
+            let s2 = s + step;
+            if s2 > target {
+                target
+            } else {
+                s2
+            }
+        } else if s > target {
+            let s2 = s - step;
+            if target > s2 {
+                target
+            } else {
+                s2
+            }
+        } else {
+            s
+        };
+        self.lean_state = next;
+        let mag = next.abs();
+        let sign = if 0.0 > next { -1.0f32 } else { 1.0f32 };
+        self.lean = (((mag * -2.0 + 3.0) * sign) * mag) * mag * LEAN_MAX;
+    }
+
+    /// `0x73A000`: T0, T1 and T2 fade out.
+    fn leave_move(&mut self) {
+        for slot in 0..3 {
+            self.blend.slots_mut()[slot].start_fade_out(FADE_RATE);
+        }
+    }
+
+    /// `0x73A080`: T3 fades out and the human state machine is told.
+    fn leave_idle(&mut self, events: &mut Vec<StateEvent>) {
+        self.blend.slots_mut()[3].start_fade_out(FADE_RATE);
+        events.push(StateEvent { guid: self.guid, event: EVENT_LEAVE_IDLE, argument: 0 });
+    }
+
+    /// `0x739C40`: the band of the planar speed fades in and the three moving clips take the shared phase.
+    fn enter_move(&mut self) -> Result<(), String> {
+        let sq = self.velocity[0] * self.velocity[0] + self.velocity[2] * self.velocity[2];
+        let speed = f64::from(sq).sqrt() as f32;
+        self.band = self.speed_band(speed);
+        if let Some(slot) = Self::band_slot(self.band) {
+            self.blend.slots_mut()[slot].start_fade_in(FADE_RATE);
+        }
+        self.sync_phase(self.phase)
+    }
+
+
+    /// `0x739D50`: change band with 0.3 s fades, advance the band's clip at `speed / root speed`, and
+    /// phase-lock the three moving clips to it.
+    fn move_update(&mut self, dt: f32, queue: &mut ClipEventQueue) -> Result<(), String> {
+        let v = self.velocity;
+        let speed = f64::from(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32;
+        let band = self.speed_band(speed);
+        if band != self.band {
+            if let Some(slot) = Self::band_slot(self.band) {
+                self.blend.slots_mut()[slot].fade_out(BAND_FADE);
+            }
+            self.band = band;
+            if let Some(slot) = Self::band_slot(band) {
+                self.blend.slots_mut()[slot].fade_in(BAND_FADE);
+            }
+        }
+        let mut phase = 0.0f32;
+        if let Some(slot) = Self::band_slot(self.band) {
+            // the sampler of the band: band 0 -> S2, band 1 -> S1, band 2 -> S0
+            let default_root = [1.0f32, 2.5, 5.0][self.band as usize];
+            let rs = self.samplers[slot].root_speed()?;
+            let root = if !(f64::from(EPSILON) > rs) { rs as f32 } else { default_root };
+            let step = speed / root * dt;
+            self.samplers[slot].advance(step, ADVANCE_LOOP | ADVANCE_EVENTS, self.guid, queue)?;
+            let dur = self.samplers[slot].clip.as_ref().ok_or("civ band sampler has no clip")?.duration;
+            phase = (self.samplers[slot].local_time() / f64::from(dur)) as f32;
+        }
+        self.sync_phase(phase)?;
+        self.phase = phase;
+        Ok(())
+    }
+
+    /// `0x739CCC..0x739D4A` and `0x739F6A..0x739FE2`: `S0..S2` set to `duration * phase`.
+    fn sync_phase(&mut self, phase: f32) -> Result<(), String> {
+        for i in 0..3 {
+            let dur = self.samplers[i].clip.as_ref().ok_or_else(|| format!("civ sampler S{i} has no clip"))?.duration;
+            self.samplers[i].set_local_time(dur * phase)?;
+        }
+        Ok(())
+    }
+}
