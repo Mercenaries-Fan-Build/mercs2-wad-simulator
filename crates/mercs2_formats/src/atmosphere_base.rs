@@ -17,7 +17,7 @@
 //! [`crate::atmosphere::Atmosphere`]. The other carried fields (`SunEmissiveColor`, wind) have none
 //! there.
 
-use crate::atmosphere::{Atmosphere, BloomParams, GradientTable, GRADIENT_TABLE_BYTES};
+use crate::atmosphere::{Atmosphere, BloomParams, GradientTable};
 use crate::hash::pandemic_hash_m2;
 use crate::schema::FieldValue;
 
@@ -403,6 +403,19 @@ mod tests {
         assert_eq!(entry(12), [0; 4]);
         stops[0] = GradientStops { index1: 250, index2: 256, color1: 0, color2: 0 };
         assert!(GradientTable::build(&stops).unwrap_err().contains("Gradient0"));
+    }
+
+    /// `fill` is one gradient of `build` on float colours, and the identity ramp is `(i, i, i, 255)`.
+    #[test]
+    fn fill_is_one_build_gradient_and_the_identity_ramp_is_grey() {
+        let mut stops = [GradientStops { index1: 0, index2: 0, color1: 0, color2: 0 }; GRADIENTS];
+        stops[0] = GradientStops { index1: 10, index2: 99, color1: 0x4030_2010, color2: 0xC0B0_A090 };
+        let mut t = GradientTable::default();
+        t.fill(10, 99, unpack(0x4030_2010), unpack(0xC0B0_A090)).unwrap();
+        assert_eq!(t, GradientTable::build(&stops).unwrap());
+        assert!(t.fill(0, 256, [0.0; 4], [0.0; 4]).is_err());
+        let id = GradientTable::identity();
+        assert!((0..256).all(|i| id.0[4 * i..4 * i + 4] == [i as u8, i as u8, i as u8, 255]));
     }
 
     /// A later gradient overwrites the entry a segment end shares with the next segment's start.
