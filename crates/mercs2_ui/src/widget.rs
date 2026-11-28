@@ -1231,16 +1231,83 @@ impl WidgetTree {
     fn shift_rect(&mut self, handle: u64, delta: [f32; 4], full: bool) -> Result<(), WidgetError> {
         let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
         let d = if full { delta } else { [delta[0], delta[1], delta[0], delta[1]] };
-        let rect: [f32; 4] = std::array::from_fn(|i| w.location[i] + d[i]);
+        let old = w.location;
+        let rect: [f32; 4] = std::array::from_fn(|i| old[i] + d[i]);
         self.set_rect(handle, rect, false)?;
+        let new = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.location;
         for c in self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.children.clone() {
             let child = self.widgets.get(&c).ok_or(WidgetError::NoSuchWidget(c))?;
             if child.use_resolution_correction {
                 if child.use_new_rescale {
-                    return Err(WidgetError::Unported { widget: c, kind: child.kind, what: "a parent's interpolation moves a child with +0xD1 set through its vtable +0x78 (0x00627430)" });
+                    self.rescale_relative(c, old, new)?;
+                } else {
+                    self.shift_rect(c, delta, full)?;
                 }
-                self.shift_rect(c, delta, full)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Vtable `+0x78`, `0x00628460` (the base class's): the widget's rect follows its parent's change from
+    /// `old` to `new`. Each axis scales by the new parent extent over the old; the size is the widget's
+    /// own size times that scale; the horizontal anchor `+0x6C` keeps the left edge (0), the right edge
+    /// measured from 640 (1) or the centre (2) at the scaled position, the vertical anchor `+0x70` the top
+    /// edge (3), the bottom edge measured from 480 (4) or sits at the new parent's centre (2). The result
+    /// goes through SetRect without recursion, then every child of the widget follows the same way with the
+    /// widget's old rect and the computed one. The Text and Minimap classes have their own SetRect, as
+    /// in [`Self::set_rect`].
+    fn rescale_relative(&mut self, handle: u64, old: [f32; 4], new: [f32; 4]) -> Result<(), WidgetError> {
+        let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let loc = w.location;
+        let (h_anchor, v_anchor, kind) = (w.h_anchor, w.v_anchor, w.kind);
+        // The x87 divides in extended precision and rounds once on the store.
+        let sx = ((f64::from(new[2]) - f64::from(new[0])) / (f64::from(old[2]) - f64::from(old[0]))) as f32;
+        let sy = ((f64::from(new[3]) - f64::from(new[1])) / (f64::from(old[3]) - f64::from(old[1]))) as f32;
+        let width = ((f64::from(loc[2]) - f64::from(loc[0])) * f64::from(sx)) as f32;
+        let height = ((f64::from(loc[3]) - f64::from(loc[1])) * f64::from(sy)) as f32;
+        let mut out = loc;
+        match h_anchor {
+            0 => {
+                out[0] = (loc[0] - old[0]) * sx + new[0];
+                out[2] = out[0] + width;
+            }
+            1 => {
+                let r = 640.0 - (((640.0 - loc[2]) - (640.0 - old[2])) * sx + (640.0 - new[2]));
+                out[0] = r - width;
+                out[2] = r;
+            }
+            2 => {
+                let mid = (f64::from(loc[2] - loc[0]) * 0.5 + f64::from(loc[0])) as f32;
+                let c = (mid - (old[0] + old[2]) * 0.5) * sx + (new[2] + new[0]) * 0.5;
+                out[0] = c - width * 0.5;
+                out[2] = width * 0.5 + c;
+            }
+            _ => {
+                return Err(WidgetError::Unported { widget: handle, kind, what: "a horizontal anchor outside 0..2 leaves the rect slots of 0x00628460 unwritten" });
+            }
+        }
+        match v_anchor {
+            3 => {
+                out[1] = (loc[1] - old[1]) * sy + new[1];
+                out[3] = out[1] + height;
+            }
+            4 => {
+                let b = 480.0 - (((480.0 - loc[3]) - (480.0 - old[3])) * sy + (480.0 - new[3]));
+                out[1] = b - height;
+                out[3] = b;
+            }
+            2 => {
+                let c = (new[3] + new[1]) * 0.5;
+                out[1] = c - height * 0.5;
+                out[3] = height * 0.5 + c;
+            }
+            _ => {
+                return Err(WidgetError::Unported { widget: handle, kind, what: "a vertical anchor outside 2..4 leaves the rect slots of 0x00628460 unwritten" });
+            }
+        }
+        self.set_rect(handle, out, false)?;
+        for c in self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.children.clone() {
+            self.rescale_relative(c, loc, out)?;
         }
         Ok(())
     }
@@ -1898,6 +1965,39 @@ mod tests {
         t.get_mut(w).unwrap().corrected_location = [0.0; 4];
         t.set_viewports(two).unwrap();
         assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
+    }
+
+    /// `0x00628460` by hand: the parent goes from (0, 0, 100, 100) to (0, 0, 200, 300), so x scales by 2 and
+    /// y by 3. A child at (10, 10, 50, 50) is 80 by 120 afterwards. Left/top keeps its distance from the
+    /// parent's corner scaled: (20, 30, 100, 150). Right/bottom keeps it from 640 / 480: the far edges are
+    /// 640 - ((590 - 540) * 2 + 440) = 100 and 480 - ((430 - 380) * 3 + 180) = 150, the same rect. Centre
+    /// puts the horizontal centre at (30 - 50) * 2 + 100 = 60 and the vertical one at the new parent's 150.
+    /// A grandchild follows the child's old and new rects.
+    #[test]
+    fn a_new_rescale_child_follows_its_parents_change() {
+        let mut t = placed();
+        let (p, c, g) = (t.create(WidgetKind::Container), t.create(WidgetKind::Container), t.create(WidgetKind::Container));
+        t.add_child(p, c);
+        t.add_child(c, g);
+        t.get_mut(c).unwrap().location = [10.0, 10.0, 50.0, 50.0];
+        t.get_mut(g).unwrap().location = [20.0, 20.0, 30.0, 30.0];
+        t.rescale_relative(c, [0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 200.0, 300.0]).unwrap();
+        assert_eq!(t.get(c).unwrap().location, [20.0, 30.0, 100.0, 150.0]);
+        // The grandchild goes from the child's old rect (10, 10, 50, 50) to (20, 30, 100, 150): x scale 2,
+        // y scale 3; its 10 by 10 becomes 20 by 30 at ((20 - 10) * 2 + 20, (20 - 10) * 3 + 30).
+        assert_eq!(t.get(g).unwrap().location, [40.0, 60.0, 60.0, 90.0]);
+        t.get_mut(c).unwrap().location = [10.0, 10.0, 50.0, 50.0];
+        t.get_mut(c).unwrap().h_anchor = 1;
+        t.get_mut(c).unwrap().v_anchor = 4;
+        t.rescale_relative(c, [0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 200.0, 300.0]).unwrap();
+        assert_eq!(t.get(c).unwrap().location, [20.0, 30.0, 100.0, 150.0]);
+        t.get_mut(c).unwrap().location = [10.0, 10.0, 50.0, 50.0];
+        t.get_mut(c).unwrap().h_anchor = 2;
+        t.get_mut(c).unwrap().v_anchor = 2;
+        t.rescale_relative(c, [0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 200.0, 300.0]).unwrap();
+        // Horizontal: the centre 30 sits (30 - 50) * 2 + 100 = 60 in the new parent, 80 wide: (20, 100).
+        // Vertical: centred on the new parent's 150, 120 high: (90, 210).
+        assert_eq!(t.get(c).unwrap().location, [20.0, 90.0, 100.0, 210.0]);
     }
 
     /// `0x00627C00`: the `+0xD1` flag goes down the whole child subtree and nothing is recomputed.
