@@ -905,6 +905,32 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     /// - `FUN_00935130`: per axis {0, node 0}, then each kept node's min and max endpoint in that order,
     ///   the 2n quick-sorted by value (`FUN_009369E0`, [`hoare_quicksort`]), then {0xFFFC, node 0}.
     pub fn aabb_cache(&self, min: Vec4, max: Vec4) -> AabbCache {
+        let overlap = self.box_overlap(min, max);
+        let listed: Vec<usize> = (1..self.nodes.len()).filter(|&n| overlap(n)).collect();
+        let axes = [X, Y, Z].map(|a| {
+            let (fmin, fmax) = FIELDS[a];
+            let mut e = vec![Endpoint { value: 0, node: 0 }];
+            for &n in &listed {
+                let node = &self.nodes[n];
+                e.push(self.axes[a][usize::from(node.index[fmin])]);
+                e.push(self.axes[a][usize::from(node.index[fmax])]);
+            }
+            if e.len() - 1 > 1 {
+                let k = e.len() - 1;
+                hoare_quicksort(&mut e[1..], &|a: &Endpoint, b: &Endpoint| a.value < b.value, 0, k as i32 - 1);
+            }
+            e.push(Endpoint { value: CACHE_SENTINEL_MAX, node: 0 });
+            e
+        });
+        AabbCache { axes }
+    }
+
+    /// The node test the cache's builder `0x9361A0` and the box query `0x930780` both run on a box: the
+    /// values lo = [`Self::batch_value`](min, `+0x40`) & 0xFFFE and hi = [`Self::batch_value`](max,
+    /// `+0x50`) | 1; the X toggles from endpoint 1 (every endpoint below lo, then every min endpoint, an
+    /// even value, below hi); the Y and Z lower bounds `0x92F750` of lo and hi; then node n passes when its
+    /// X bit is set and it passes [`yz_overlap`] against {the two lo bounds, the two hi bounds less one}.
+    fn box_overlap(&self, min: Vec4, max: Vec4) -> impl Fn(usize) -> bool + '_ {
         let lo = [X, Y, Z].map(|a| u32::from(Self::batch_value(min[a], self.offset_low[a], self.scale[a]) & 0xFFFE));
         let hi = [X, Y, Z].map(|a| u32::from(Self::batch_value(max[a], self.offset_high[a], self.scale[a]) | 1));
         let mut kept = vec![false; self.nodes.len()];
@@ -927,28 +953,25 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         };
         let box_min = lower_bound(Y, lo[Y]) | lower_bound(Z, lo[Z]) << 16;
         let box_max = (lower_bound(Y, hi[Y]) - 1) | (lower_bound(Z, hi[Z]) - 1) << 16;
-        let listed: Vec<usize> = (1..self.nodes.len())
-            .filter(|&n| {
-                let node = &self.nodes[n];
-                kept[n] && (node.max_dword().wrapping_sub(box_min) | box_max.wrapping_sub(node.min_dword())) & PACKED_SIGN_BITS == 0
-            })
-            .collect();
-        let axes = [X, Y, Z].map(|a| {
-            let (fmin, fmax) = FIELDS[a];
-            let mut e = vec![Endpoint { value: 0, node: 0 }];
-            for &n in &listed {
-                let node = &self.nodes[n];
-                e.push(self.axes[a][usize::from(node.index[fmin])]);
-                e.push(self.axes[a][usize::from(node.index[fmax])]);
-            }
-            if e.len() - 1 > 1 {
-                let k = e.len() - 1;
-                hoare_quicksort(&mut e[1..], &|a: &Endpoint, b: &Endpoint| a.value < b.value, 0, k as i32 - 1);
-            }
-            e.push(Endpoint { value: CACHE_SENTINEL_MAX, node: 0 });
-            e
-        });
-        AabbCache { axes }
+        move |n: usize| {
+            let node = &self.nodes[n];
+            kept[n] && (node.max_dword().wrapping_sub(box_min) | box_max.wrapping_sub(node.min_dword())) & PACKED_SIGN_BITS == 0
+        }
+    }
+
+    /// Slot `+0x40` `0x930780(aabb, out)`, querySingleAabb: the handles of the nodes whose box overlaps
+    /// `aabb`, by the same test as [`Self::aabb_cache`]'s ([`Self::box_overlap`],
+    /// `0x930811`..`0x930C47`), appended in ascending node index (the bit words in order, each word's bits
+    /// from bit 0, `0x930C60`..`0x930DFF`), unsorted. The exe also skips a handle whose bit 0 is set (a
+    /// marker, `test bl, 1`), which no node is here ([`Self::new`] refuses markers). Its report walks the
+    /// sentinel node 0's bit too, which the X toggles set when hi passes the end sentinel's 0xFFFC; node 0's
+    /// handle word `+0xC` is not written by the constructor, so a box that reports it is an error.
+    pub fn query_aabb(&self, min: Vec4, max: Vec4) -> Result<Vec<H>, String> {
+        let overlap = self.box_overlap(min, max);
+        if overlap(0) {
+            return Err("hkp3AxisSweep 0x930780: the box reports the sentinel node 0, whose handle word +0xC the constructor leaves unwritten".to_string());
+        }
+        Ok((1..self.nodes.len()).filter(|&n| overlap(n)).map(|n| self.handle_of(n as u16)).collect())
     }
 
     /// Slot `+0x18` `FUN_00935790(handles, aabbs, newPairs)`, the batch add (nothing when `aabbs` is
