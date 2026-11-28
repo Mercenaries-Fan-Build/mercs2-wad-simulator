@@ -1376,6 +1376,48 @@ impl EngineHost for GameScriptHost {
     fn sound_clear_music_cues(&mut self, state: &str) {
         self.audio.borrow_mut().clear_music_cues(state);
     }
+    fn sound_set_faction_music(&mut self, name: &str) {
+        self.audio.borrow_mut().music.set_faction_music(name);
+    }
+    fn sound_activate_faction_region_music(&mut self) {
+        self.audio.borrow_mut().music.activate_faction_region();
+    }
+    fn sound_set_root_faction_region_music(&mut self, name: &str) {
+        self.audio.borrow_mut().music.set_root_faction_region(name);
+    }
+    fn sound_lock_faction_music(&mut self, lock: bool) {
+        self.audio.borrow_mut().music.lock_faction_music(lock);
+    }
+    fn sound_is_faction_locked_music(&self) -> bool {
+        self.audio.borrow().music.is_faction_locked()
+    }
+    fn sound_is_action_level_locked_music(&self) -> bool {
+        self.audio.borrow().music.is_action_level_locked()
+    }
+    fn sound_lock_action_level_music(&mut self, lock: bool) {
+        self.audio.borrow_mut().music.lock_action_level_music(lock);
+    }
+    fn sound_set_action_levels_music(&mut self, levels: [f32; 4]) {
+        self.audio.borrow_mut().music.set_action_levels(levels);
+    }
+    fn sound_set_hostility_decay_rate_music(&mut self, rate: f32) {
+        self.audio.borrow_mut().music.set_hostility_decay_rate(rate);
+    }
+    fn sound_set_action_thresholds_music(&mut self, state: &str, t0: f32, t1: f32) {
+        self.audio.borrow_mut().music.set_action_thresholds(state, t0, t1);
+    }
+    fn sound_set_hijack_music(&mut self, success: &str, resume: &str) {
+        self.audio.borrow_mut().music.set_hijack_music(success, resume);
+    }
+    fn sound_set_source_music(&mut self, state: &str) {
+        self.audio.borrow_mut().music.set_source_music(state);
+    }
+    fn sound_add_source_music_entry_state(&mut self, state: &str) -> Result<(), String> {
+        self.audio.borrow_mut().music.add_source_music_entry_state(state).map_err(|e| e.to_string())
+    }
+    fn sound_clear_source_music_entry_states(&mut self) {
+        self.audio.borrow_mut().music.clear_source_music_entry_states();
+    }
     fn sound_set_dynamic_music(&mut self, on: bool) {
         self.audio.borrow_mut().set_dynamic_music(on);
     }
@@ -3698,12 +3740,12 @@ mod tests {
         // A generic script_cmd (Ai spawner control), a net_event, and a sound_cmd.
         sh.exec("Ai.SetRoadSpawning(true)", "@r").unwrap();
         sh.exec(r#"Net.SendEvent_Fanfare("victory", 3)"#, "@r").unwrap();
-        sh.exec(r#"Sound.SetFactionMusic("china_theme")"#, "@r").unwrap();
+        sh.exec(r#"Sound.SetSourceEnterMusic("china_theme")"#, "@r").unwrap();
 
         let h = host.borrow();
         assert!(h.script_cmds.iter().any(|(v, _)| v == "Ai.SetRoadSpawning"), "Ai.SetRoadSpawning recorded");
         assert!(h.net_events.iter().any(|(v, a)| v == "SendEvent_Fanfare" && a == &["victory", "3"]), "net event recorded with args");
-        assert!(h.sound_cmds.iter().any(|(v, a)| v == "SetFactionMusic" && a == &["china_theme"]), "sound cmd recorded with args");
+        assert!(h.sound_cmds.iter().any(|(v, a)| v == "SetSourceEnterMusic" && a == &["china_theme"]), "sound cmd recorded with args");
     }
 
     /// `Pg.LoadLayer` makes the request on the registry and tracks its callback; the pump's tracker
