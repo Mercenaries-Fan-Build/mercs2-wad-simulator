@@ -58,6 +58,10 @@ name = "anim_container_roundtrip"
 required-features = ["retail"]
 
 [[test]]
+name = "anim_sample_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "char_lowering"
 required-features = ["retail"]
 
