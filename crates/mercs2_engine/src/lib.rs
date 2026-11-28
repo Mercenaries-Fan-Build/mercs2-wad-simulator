@@ -38,7 +38,7 @@
 //! - [`ui`] — 2D overlay pass: screen-space quads + monospace text (`ui.wgsl`).
 //!
 //! Simulation / game seam
-//! - [`camera`] — mode-based camera rig (`CameraMode` → `CameraPreset`) + boom-collision math.
+//! - [`camera`] — mode-based camera rig (`CameraMode` → `CameraPreset`) + the camera collision `FUN_00713A40`.
 //! - [`player`] — `PlayerController`: the hero's on-foot physics actor (gait, ramps, jump, facing).
 //! - [`onfoot`] — the on-foot mapper `FUN_0069C100`: the input record into the actor's and the camera's records.
 //! - [`human_camera`] — the human (on-foot) camera `FUN_0071DC40`: pitch parameter, stick and mouse look, pull-in.
