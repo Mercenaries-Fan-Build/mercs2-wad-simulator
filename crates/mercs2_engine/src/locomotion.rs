@@ -78,10 +78,12 @@ pub fn activate_human(
 ///
 /// 1. No record, or word 0 ≤ 0, does nothing (`0x66B727`–`0x66B730`). A dead latch does nothing
 ///    either (`0x66B746`).
-/// 2. `0x58F090(guid)` (`0x66B758`). It is VM; the x360 twin `FUN_822F8998` sets the AI manager's
-///    per-GUID state record to mode 1. The port has no home for it: a hard error.
-/// 3. The CheatInfiniteAmmo add `0x649180(0xDF9B10, guid, 0, 0, &1)` (`0x66B771`). The port has no
-///    home for that component: a hard error.
+/// 2. `0x58F090(guid)` (`0x66B758`). It is VM; the x360 twin `FUN_822F8998` requests the full agent in
+///    the AI manager's per-GUID state record
+///    ([`AiWorld::request_full_agent`](crate::ai::AiWorld::request_full_agent)). The agent object is not
+///    built (stand-in at the one place the transition constructs it).
+/// 3. The CheatInfiniteAmmo add `0x649180(0xDF9B10, guid, 0, 0, &1)` (`0x66B771`): the
+///    [`CheatInfiniteAmmo`](crate::combat::CheatInfiniteAmmo) marker on the entity. It has no cheat gate.
 /// 4. The group `u16 [[0x1175E54] + 0x11408]` (`0x66B776`–`0x66B77C`), the AI manager's
 ///    [`AiWorld::physics_group`](crate::ai::AiWorld::physics_group). For an entity with a
 ///    PhysicsActor of kind 1 (a [`HumanPhysicsActor`](mercs2_physics::hkp::character::HumanPhysicsActor)),
@@ -92,7 +94,7 @@ pub fn ai_listener_complete(
     ecs: &mut mercs2_core::World,
     game: &mut crate::havok::HavokGame,
     world: &mut mercs2_physics::hkp::HavokWorld,
-    ai: &crate::ai::AiWorld,
+    ai: &mut crate::ai::AiWorld,
     entity: mercs2_core::Entity,
     guid: u32,
     ai_record: Option<i32>,
@@ -101,19 +103,33 @@ pub fn ai_listener_complete(
     if !ai_record.is_some_and(|w| w > 0) || dead {
         return Ok(());
     }
-    ai_manager_state(guid)?;
-    cheat_infinite_ammo_add(guid)?;
+    let readiness = ai_agent_readiness(ecs, entity, guid)?;
+    ai.request_full_agent(guid, readiness)?;
+    ecs.insert_one(entity, crate::combat::CheatInfiniteAmmo)
+        .map_err(|e| format!("0x66B771: CheatInfiniteAmmo add for 0x{guid:08X}: {e}"))?;
     ai_listener_physics_groups(ecs, game, world, ai, entity)
 }
 
-/// Step 2 of [`ai_listener_complete`]: `0x58F090(guid)` at `0x66B758`, unported.
-fn ai_manager_state(guid: u32) -> Result<(), String> {
-    Err(format!("0x66B758: the Ai listener's call 0x58F090 (x360 FUN_822F8998, the AI manager's per-GUID state record) for 0x{guid:08X} has no port home"))
-}
-
-/// Step 3 of [`ai_listener_complete`]: the CheatInfiniteAmmo add at `0x66B771`, unported.
-fn cheat_infinite_ammo_add(guid: u32) -> Result<(), String> {
-    Err(format!("0x66B771: the Ai listener's CheatInfiniteAmmo add (container 0xDF9B10) for 0x{guid:08X} has no port home"))
+/// `FUN_822FACE8` (x360; the check behind the deferral of a request for the full agent), for the entity.
+/// - The entity's human PhysicsActor must exist with links (`FUN_82184598` returns the actor, `+0x50` is
+///   its link count, 1 for all 46 captured humans): PROVEN on x360, and the port's actor has its one link.
+///   Without an actor the check fails and the request stays pending.
+/// - When the entity has the component of x360 container `0x836540fc`, the entity it links to must have
+///   such an actor too (label `0x2B8D1FDF` on the entity). The port holds none of those: INFERRED that
+///   the component is the seat link, so a seated human is an error.
+fn ai_agent_readiness(
+    ecs: &mercs2_core::World,
+    entity: mercs2_core::Entity,
+    guid: u32,
+) -> Result<crate::ai::AgentReadiness, String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    match ecs.get::<&HumanPhysicsActor>(entity) {
+        Err(_) => Ok(crate::ai::AgentReadiness::NotReady),
+        Ok(actor) if actor.seated => Err(format!(
+            "FUN_822FACE8: the linked-entity check (x360 containers 0x836540fc / 0x83653df8, label 0x2B8D1FDF) for the seated human 0x{guid:08X} is not ported"
+        )),
+        Ok(_) => Ok(crate::ai::AgentReadiness::Ready),
+    }
 }
 
 /// Step 4 of [`ai_listener_complete`]: the group, then setLayerAndGroup(−1, group) on the one link
