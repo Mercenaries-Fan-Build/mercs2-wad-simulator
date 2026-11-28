@@ -270,18 +270,18 @@ fn class_fields(class: &str) -> Result<&'static [&'static str], String> {
 
 /// The `_CarPhysicsV2` fields no code of the PC executable reads. The constructor `FUN_00449460`
 /// and the gearbox copy `FUN_0044fc10` give each field's place in the car actor; none of these has
-/// a reader among the car actor's functions (`0x437000`–`0x451000`). `torqueFactorAtMaxRPM` is
-/// never read by name: its slot is filled from `TorqueFactorAtMinRPM` (`0x6594F8`).
-pub const UNREAD: [&str; 9] = [
+/// a reader among the car actor's functions (`0x437000`–`0x451000`). The retail records are the
+/// worldentity payloads (the native reader `FUN_00638F80`), so `torqueFactorAtMaxRPM` holds its
+/// authored value at `+0xF0`, which the gearbox copy reads (`0x44FC34`); `UseIkarugaShape` (`+0x174`)
+/// is read by the car's build slot (`0x436EA2`).
+pub const UNREAD: [&str; 7] = [
     "GearTorqueMultiReverse",
     "GearTorqueMulti1",
     "GearTorqueMulti2",
     "GearTorqueMulti3",
     "GearTorqueMulti4",
     "GearTorqueMulti5",
-    "torqueFactorAtMaxRPM",
     "SteerMaxVisualAngle",
-    "UseIkarugaShape",
 ];
 
 /// The name of each of a class's schema fields, in schema order. An error for a field whose hash
