@@ -58,6 +58,11 @@ pub use components::{RtHuman, RT_HUMAN_FLAGS_3E_LIVE};
 pub mod guidmap;
 pub use guidmap::{GuidMap, LayerOp, LayerRecord, SceneRow, TransformWrite, RUNTIME_KEY_BASE};
 
+/// The `RuntimePhysicalLink` relation `0x00DF9110` (see `physical_link.rs`): owner → attached rows in the
+/// exe's bucket order, written by `Object.Attach`, read by the attachment bindings and the ray expander.
+pub mod physical_link;
+pub use physical_link::{LinkRecord, RuntimePhysicalLinks};
+
 pub mod activation;
 pub mod d3dx;
 pub mod hibernation;
