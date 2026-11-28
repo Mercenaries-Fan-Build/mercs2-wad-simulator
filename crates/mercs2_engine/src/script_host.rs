@@ -2073,6 +2073,11 @@ impl EngineHost for GameScriptHost {
     fn net_host_name(&self) -> String {
         self.net.host_name.clone()
     }
+    /// PS3 `0x005370B8` returns the installed DLC's folder, `<root>/DLC/<dir>` (`PgSysNetDownloadableContent
+    /// +0xFA3D0`, read by `0x000BD630`); PC's is the level's folder under the game folder.
+    fn net_dlc_mount_point(&self) -> Result<String, String> {
+        Ok(mercs2_formats::dlc_mount::mount_point(&self.level))
+    }
 
     // ===== Object state machine + emitters. =====
     fn object_sm_set_state(&mut self, guid: u64, state: &str) {
@@ -3218,6 +3223,18 @@ mod tests {
         sh.register_engine(host.clone()).unwrap();
         let r: Option<bool> = sh.eval("return Sys.StartSingleplayer(1, 2)").unwrap();
         assert_eq!(r, Some(true), "numbers are names too");
+    }
+
+    /// `Net.DLCGetMountPoint` (PS3 `0x005370B8`) answers the folder the level's own files open from, the
+    /// one `mercs2_formats::dlc_mount` installs a level's streams into.
+    #[test]
+    fn dlc_mount_point_is_the_running_levels_folder() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("dlc01")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host).unwrap();
+        let r: String = sh.eval("return Net.DLCGetMountPoint()").unwrap();
+        assert_eq!(r, mercs2_formats::dlc_mount::mount_point("dlc01"));
+        assert_eq!(r, "DLC\\dlc01");
     }
 
     /// `ObjectFilter.*` is WIRED to the real `mercs2_core` filter registry + object label store: the
