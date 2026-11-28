@@ -93,16 +93,6 @@ fn build_sky_dome(device: &wgpu::Device, n: u32) -> (wgpu::Buffer, wgpu::Buffer,
 /// per-fragment shader picks the SMALLEST cascade that contains the point (see `shader.wgsl`).
 const CASCADE_SPLIT_FACTORS: [f32; SHADOW_CASCADES] = [1.0, 2.5, 6.0, 15.0];
 
-/// Model hash of the merged low-res base terrain (`game_world::load_streaming_world`). Its diffuse is
-/// the `vz_lrterrain` composite OVERVIEW atlas — a pre-shaded, display-referred (already-lit) far-LOD
-/// ground map, not a linear surface albedo. Measured stored luma is only ~0.13–0.18 (sRGB-encoded);
-/// decoding it through the sRGB→linear hardware path (as we do for every other diffuse) collapses the
-/// albedo to ~0.014 linear, so re-lighting it renders the ground near-BLACK (only distance fog lifts
-/// the far terrain to grey). We therefore upload THIS atlas as LINEAR (`Bc1RgbaUnorm`), reading the
-/// authored ~0.17 value directly so the base terrain shows as a dim-but-visible lit ground. Keep in
-/// sync with the terrain hash in `game_world`.
-const BASE_TERRAIN_MODEL_HASH: u32 = 0x7E44_A100;
-
 /// Pure cascade-split helper: the four nested half-extents for a base extent. Exposed for unit tests
 /// (the split math is CPU-deterministic; the GPU projection is not testable headless).
 fn cascade_half_extents(base: f32) -> [f32; SHADOW_CASCADES] {
@@ -2441,11 +2431,9 @@ impl Scene {
         if self.models.contains_key(&(scope, hash)) {
             return;
         }
-        // Decode each texture to a view (normal + specular maps linear, diffuse sRGB). The base
-        // terrain's overview atlas is the exception: it is a pre-shaded, display-referred far-LOD map
-        // (~0.17 authored luma) that must NOT go through sRGB→linear, or its albedo collapses to ~0.014
-        // and the ground renders near-black — so force its diffuse LINEAR. See BASE_TERRAIN_MODEL_HASH.
-        let terrain_atlas = hash == BASE_TERRAIN_MODEL_HASH;
+        // Every texture uploads as its raw bytes (`Unorm`): the exe's samplers leave `SRGBTEXTURE`
+        // (sampler state 11) at its default 0 (state table at `0xB975C8`; no call site sets it), so the
+        // shaders read the stored values, diffuse included.
         // What each draw binds, by its pixel shader's samplers (`render::material_slots`). A terrain
         // ground draw's stages are not a model material's: it binds its global map and layers in the
         // diffuse, normal and specular slots.
@@ -2467,25 +2455,12 @@ impl Scene {
                 crate::render::material_slots(d, samplers).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}"))
             })
             .collect();
-        // Normal and specular maps decode linear; diffuse and emissive maps sRGB. So does terrain's
-        // shared detail map, whose texels are signed about 0.5 (`PgTerrainMeshFP*`); its layers are
-        // albedo.
-        let linear: HashSet<u32> = draws
-            .iter()
-            .zip(&slots)
-            .flat_map(|(d, s)| match &d.ground {
-                Some(g) => [g.detail, None],
-                None => [s.normal, Some(s.slot1).filter(|_| s.slot1_role == crate::render::Slot1Role::Specular).flatten()],
-            })
-            .flatten()
-            .collect();
         // Cells share their layers, detail map and overlay textures, and hold them for the scene's life.
         // A cell's global map is its own.
         let own: HashSet<u32> = draws.iter().filter_map(|d| Some(d.ground.as_ref()?.global)).collect();
         let mut views: HashMap<u32, wgpu::TextureView> = HashMap::new();
         for (h, td) in textures {
-            let srgb = !terrain_atlas && !linear.contains(h);
-            if let Some(v) = make_bc_view(&self.device, &self.queue, td, srgb) {
+            if let Some(v) = make_bc_view(&self.device, &self.queue, td, false) {
                 if terrain_blend && !own.contains(h) {
                     self.terrain_views.insert((scope, *h), v);
                 } else {
