@@ -873,10 +873,6 @@ enum CamMode {
     ThirdPerson,
 }
 
-/// The level the config names by default (`LevelName vz`, `FUN_004C2C20`): its WAD's name, and the name
-/// its master script ships under. `Sys.SetLevelName` replaces it for the session ([`Mercs2Game::pick_level`]).
-const DEFAULT_LEVEL: &str = "vz";
-
 /// Row-major identity matrix for static-entity skin palettes.
 const GAME_IDENTITY: [[f32; 4]; 4] =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -1076,6 +1072,9 @@ pub struct Mercs2Game {
     wadpath: String,
     /// The level the session plays: `wadpath` is its WAD (`pick_level`).
     level: String,
+    /// `FUN_004C2C20`'s record (baked blob, `multiplayer.ini`): `camera_shake_enabled`, `cheat_flags`,
+    /// `play_intro_movies` and every other key at its store address.
+    pub startup: mercs2_engine::startup_config::StartupConfig,
     start_tps: bool,
     load_cells: bool,
     load_placements: bool,
@@ -1399,7 +1398,12 @@ impl Mercs2Game {
         // Persistent mission-Lua host. The live World is attached in `setup` (it's owned by the engine
         // loop, not available at construction) so `Object.*` resolve real entities; the host's entity-key
         // registry is shared with the streaming world. Seed the economy from the save now.
-        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(DEFAULT_LEVEL)));
+        // The level the startup config names (`LevelName`, `FUN_004C2C20`): its WAD's name, and the name
+        // its master script ships under. `Sys.SetLevelName` replaces it for the session ([`Mercs2Game::pick_level`]).
+        let startup = mercs2_engine::startup_config::StartupConfig::for_wad(&wadpath, None).unwrap_or_else(|e| panic!("[startup config] {e}"));
+        let default_level = startup.level_name();
+        let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(&default_level)));
+        script_host.borrow_mut().set_play_intro_movies(startup.play_intro_movies());
         let guids = script_host.borrow().guids();
         script_host.borrow_mut().set_cash(stockpile.cash);
         // The level's scripts are the ones its WAD stack ships, a patch archive's copy first.
@@ -1449,7 +1453,8 @@ impl Mercs2Game {
             unported_listeners: std::collections::BTreeSet::new(),
             unported_in_controllers: std::collections::BTreeSet::new(),
             wadpath,
-            level: DEFAULT_LEVEL.to_string(),
+            level: default_level,
+            startup,
             start_tps,
             load_cells,
             load_placements,
