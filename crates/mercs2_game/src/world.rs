@@ -1057,6 +1057,9 @@ pub struct Mercs2Game {
     pad_held: u32,
     /// The vehicle and seat the hero rides and the car camera built from that seat's preset.
     car_camera: Option<(u64, String, mercs2_engine::vehicle::camera::CarCamera)>,
+    /// A vehicle camera's collision state (`FUN_00713A40`) and the guid it follows; a new one when the
+    /// followed object changes.
+    vehicle_collision: Option<(u32, mercs2_engine::camera::CameraCollision)>,
     /// The on-foot state's mapper (`FUN_0069C100`) and the human camera it feeds (`FUN_0071DC40`),
     /// built when the hero goes on foot.
     onfoot: mercs2_engine::onfoot::OnFootMapper,
@@ -1248,6 +1251,7 @@ impl Mercs2Game {
             seated_anim: None,
             pad_held: 0,
             car_camera: None,
+            vehicle_collision: None,
             onfoot: mercs2_engine::onfoot::OnFootMapper::default(),
             human_camera: None,
             time_for_aim_state: 0.0,
@@ -2504,6 +2508,17 @@ impl Mercs2Game {
         // one: the car camera's (`0x717DF6`) and the human camera's; a camera that is not read keeps
         // the base ctor's.
         let mut camera_fov = None;
+        // The near plane the camera's collision writes (`cam+0x5E0`); a camera that runs none keeps the
+        // base ctor's.
+        let mut camera_near = None;
+        // `FUN_007106B0` reads render slot 1's near corners as the render last built them: the last
+        // frame's projection and view.
+        let near_corners = match (ctx.scene.view_projection(), self.shot_view) {
+            (Some(p), Some((last, _, _))) => Some(
+                mercs2_engine::projection::view_frustum(&p, &last.inverse().to_cols_array()).unwrap_or_else(|e| panic!("[camera] the last view's frustum: {e}")).frustum.corners,
+            ),
+            _ => None,
+        };
         let mut view = match self.mode {
             CamMode::Free => {
                 // Arrow-key + gamepad look, accumulated then applied once (clamped) — the engine's
@@ -2615,6 +2630,9 @@ impl Mercs2Game {
                     }
                     let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
                     let hero = u32::try_from(hero.expect("a seated hero has a character")).expect("a character's key is 32 bits");
+                    // Every human on foot has its proxy and phantom where its entity moved to, before the
+                    // camera's rays (the character pass `0x4C989C` runs before the camera's `0x4C998A`).
+                    mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
                     // The ridden vehicle's mapper (`FUN_006AB040` picks it by the seat's controller):
                     // a control seat's rider posts the vehicle's commands; every seat's rider posts
                     // the look records (`FUN_00697790`).
@@ -2689,7 +2707,22 @@ impl Mercs2Game {
                             (self.tp_yaw, self.tp_pitch) = (car_view.yaw, car_view.pitch);
                             // `0x717DF6`: fov = [0xDFBE68] (π/180, `0x3C8EFA35`) · lerp(DefaultFov, MaxFov, …).
                             camera_fov = Some(car_view.fov * f32::from_bits(0x3C8E_FA35));
-                            mercs2_engine::camera::car_view(&car_view, self.runtime.gameplay.physics().tris())
+                            // The car class's collision (`FUN_00713A40`, mask `0x2230051A`) following the
+                            // vehicle, its rider ignored with it; a boat's focus is on its body
+                            // (`FUN_00713650`), a car's the stand-in of `car_pose`.
+                            let followed = v.handle;
+                            if self.vehicle_collision.as_ref().is_none_or(|(g, _)| *g != followed) {
+                                self.vehicle_collision = Some((followed, mercs2_engine::camera::CameraCollision::default()));
+                            }
+                            let (_, state) = self.vehicle_collision.as_mut().expect("set above");
+                            if let Some(c) = &near_corners {
+                                state.grow_near_rectangle(&c[..4]);
+                            }
+                            let pose = mercs2_engine::camera::car_pose(&car_view);
+                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut self.runtime.havok, &self.runtime.havok_game, mercs2_engine::camera::MASK_VEHICLE, &[followed, hero], &pose, v.class == VehicleClass::Boat, dt)
+                                .unwrap_or_else(|e| panic!("[camera] vehicle 0x{followed:08X}: {e}"));
+                            camera_near = Some(near);
+                            m
                         }
                         // The tank and helicopter cameras (`0xBD21A8`, `0xBD20B0`), and what a
                         // passenger's or a gunner's seat rides, are not read: their stand-in presets
@@ -2702,14 +2735,30 @@ impl Mercs2Game {
                             if input_on {
                                 stick_look(&mut self.tp_yaw, &mut self.tp_pitch, inp, look, (gp_yaw, gp_pitch));
                             }
-                            let preset = match other.map(|(_, v, _, _)| v.class) {
-                                Some(VehicleClass::Tank) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraTank")),
-                                Some(VehicleClass::Helicopter) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraHelicopter")),
-                                Some(_) => mercs2_engine::camera::CameraMode::for_ridden(Some("CameraCarPreset")),
-                                None => mercs2_engine::camera::CameraMode::for_ridden(None),
+                            // The stand-in presets run the real collision with their class's mask: the tank's
+                            // and the car's `0x2230051A`, the helicopter's `0x2234651A` (its vtable `0xBD20B0`
+                            // holds `0x69F260`; which class a helicopter seat rides is not read), the human's
+                            // when no vehicle is built; the vehicle followed with its rider.
+                            use mercs2_engine::camera::{MASK_HUMAN, MASK_VEHICLE};
+                            let (mode, mask, ignore) = match other.map(|(_, v, _, _)| (v.class, v.handle)) {
+                                Some((VehicleClass::Tank, h)) => ("CameraTank", MASK_VEHICLE, vec![h, hero]),
+                                Some((VehicleClass::Helicopter, h)) => ("CameraHelicopter", MASK_HUMAN, vec![h, hero]),
+                                Some((_, h)) => ("CameraCarPreset", MASK_VEHICLE, vec![h, hero]),
+                                None => ("", MASK_HUMAN, vec![hero]),
+                            };
+                            let preset = mercs2_engine::camera::CameraMode::for_ridden((!mode.is_empty()).then_some(mode)).preset();
+                            if self.vehicle_collision.as_ref().is_none_or(|(g, _)| *g != ignore[0]) {
+                                self.vehicle_collision = Some((ignore[0], mercs2_engine::camera::CameraCollision::default()));
                             }
-                            .preset();
-                            mercs2_engine::camera::view_with_preset(&preset, self.player.pos, self.tp_yaw, self.tp_pitch, self.runtime.gameplay.physics().tris())
+                            let (_, state) = self.vehicle_collision.as_mut().expect("set above");
+                            if let Some(c) = &near_corners {
+                                state.grow_near_rectangle(&c[..4]);
+                            }
+                            let pose = mercs2_engine::camera::preset_pose(&preset, self.player.pos, self.tp_yaw, self.tp_pitch);
+                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut self.runtime.havok, &self.runtime.havok_game, mask, &ignore, &pose, false, dt)
+                                .unwrap_or_else(|e| panic!("[camera] preset camera following 0x{:08X}: {e}", ignore[0]));
+                            camera_near = Some(near);
+                            m
                         }
                     }
                 } else {
@@ -2750,6 +2799,9 @@ impl Mercs2Game {
                         water: self.watermap.as_ref(),
                     };
                     self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
+                    // Every human on foot has its proxy and phantom where its entity moved to: the
+                    // character pass (`0x4C989C`) runs before the camera's (`0x4C998A`).
+                    mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
                     // The human camera (`FUN_0071DC40`) after the hero moved, through its message
                     // handler's records.
                     let camera = self.human_camera.as_mut().expect("built above");
@@ -2761,8 +2813,20 @@ impl Mercs2Game {
                         crouched_capsule: self.player.crouched,
                         crouched_posture: self.onfoot.crouched,
                     };
-                    let human_view = camera.update(&target, self.runtime.gameplay.physics().tris(), dt);
+                    // Its collision: the human class's mask, following the hero (`cam+0x20`), whose
+                    // phantom's link is its actor's list.
+                    let hero = self.script_host.borrow().local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).expect("the hero on foot has a character");
+                    if let Some(c) = &near_corners {
+                        camera.collision.grow_near_rectangle(&c[..4]);
+                    }
+                    let rt = &mut self.runtime;
+                    let links = rt.havok_game.links.owner_links(hero);
+                    let actor = mercs2_engine::camera::followed_of(&rt.havok, &rt.havok_game, links).unwrap_or_else(|e| panic!("[camera] the hero 0x{hero:08X}: {e}"));
+                    let ignore = [hero];
+                    let mut casts = mercs2_engine::camera::HavokCameraCasts::new(&mut rt.havok, &rt.havok_game, mercs2_engine::camera::MASK_HUMAN, &ignore, links);
+                    let human_view = camera.update(&target, &mut casts, actor.as_ref(), dt).unwrap_or_else(|e| panic!("[camera] the human camera following 0x{hero:08X}: {e}"));
                     camera_fov = Some(human_view.fov);
+                    camera_near = Some(human_view.near);
                     // A vehicle's stand-in camera starts from where this one looks.
                     (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
                     // Player weapon fire — STAND-IN (raycast + invented range/interval; the real path is the
@@ -2800,13 +2864,14 @@ impl Mercs2Game {
         }
 
         let pos = if self.mode == CamMode::Free { self.free_cam.pos } else { self.player.pos };
-        // Every human on foot has its proxy and phantom where its entity moved to.
-        mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        // The free-fly camera moves no human: the humans' proxies follow their entities all the same.
+        if self.mode == CamMode::Free {
+            mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        }
         // The camera owners (`FUN_0070AE10`), every frame: the scripts' near/far calls, then the
-        // gameplay owner's tick on its camera's record. The camera's near is what `0x713A40` writes
-        // with nothing between the camera and what it follows (v = 0, d ≥ √2): the camera collision
-        // that gives it d and v is not ported. Its far is the base ctor's sentinel, which no camera
-        // class writes; `FUN_007140B0` turns it into the ViewDistance far.
+        // gameplay owner's tick on its camera's record. The camera's near is what `0x713A40` wrote,
+        // the base ctor's 0.2 for a camera that runs no collision. Its far is the base ctor's sentinel,
+        // which no camera class writes; `FUN_007140B0` turns it into the ViewDistance far.
         for call in self.script_host.borrow_mut().take_near_far() {
             let owner = &mut self.camera_owners[call.viewport];
             match call.what {
@@ -2815,7 +2880,7 @@ impl Mercs2Game {
             }
         }
         let mut camera = mercs2_engine::projection::RECORD_START;
-        camera[mercs2_engine::projection::NEAR] = mercs2_engine::projection::unobstructed_near();
+        camera[mercs2_engine::projection::NEAR] = camera_near.unwrap_or(mercs2_engine::projection::NEAR_START);
         camera[mercs2_engine::projection::FOV] = camera_fov.unwrap_or(mercs2_engine::projection::FOV_START);
         let record = self.camera_owners[0].tick(&camera, self.view_distance, dt);
         // The free-fly and orbit cameras are the port's own tools, with no camera record.
