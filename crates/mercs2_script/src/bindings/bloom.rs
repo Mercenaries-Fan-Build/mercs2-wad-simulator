@@ -39,9 +39,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     macro_rules! bset {
         ($name:literal, |$bl:ident, $v:ident| $body:block) => {{
             let h = host.clone();
-            b.real($name, lua.create_function(move |_, $v: f32| {
-                if let Some(rs) = h.borrow_mut().render_state() { let $bl = &mut rs.bloom; $body }
-                Ok(())
+            // A first argument that is no number stores nothing and returns nil, as `0x005B23B0`'s
+            // sibling setters do.
+            b.real($name, lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+                let n = super::number_args::<1>(lua, &args);
+                if let (Some([$v]), Some(rs)) = (n, h.borrow_mut().render_state()) { let $bl = &mut rs.bloom; $body }
+                Ok(super::nil_unless(n.is_some()))
             })?)?;
         }};
     }
