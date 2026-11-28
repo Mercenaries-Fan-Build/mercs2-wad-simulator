@@ -1972,3 +1972,208 @@ fn the_box_query_filter_rewrite_keeps_its_mask() {
     assert_eq!(f, before, "a zero mask leaves the filter");
     assert_eq!(object_cast_filter(&GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE });
 }
+
+// ---- G10a: the iterative linear cast 0x8CF700 and the convex getClosestPoints 0x8CEB30 ----
+//
+// `linear_cast.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_linear_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_linear_cast.py)
+// on the capture `20261021_chris-jacobs-mid-mission` (seed 2001, 2000 rows): 0x8CF700 called directly on a box or
+// capsule A and a hull, box, capsule, convex-translate, convex-transform or triangle B, with the captured world
+// dispatcher, startCollector NULL and a stub cast collector (earlyOut from the row; its addCdPoint records the
+// point). Each row holds the pair's getClosestPoints VA as the dispatcher names it, the exit 0x8CF700 took and the
+// points it added. `linear_cast_neg_*.bin` hold, for one changed exe instruction each, the rows whose points change.
+
+use super::convex_agent::{get_closest_points, linear_cast, CastCollector, CastPoint, LinearCastInput, ShapeB};
+use super::input::AgentConfig;
+use super::shape::TriangleShape;
+
+/// agent2 #29's getClosestPoints, the one the port answers; every other VA of the table is unported.
+const G10_CONVEX_CLOSEST: u32 = 0x8CEB30;
+const G10_TAGS: [&str; 12] = ["away", "count", "end", "eoc", "hit", "imm", "imm0", "mep", "nofirst", "noloop", "reach", "x"];
+
+enum G10Shape {
+    Convex(Convex),
+    Triangle(TriangleShape),
+}
+
+fn g10_shape(r: &mut Reader) -> G10Shape {
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let convex = |s: G10Shape| match s {
+        G10Shape::Convex(c) => c,
+        G10Shape::Triangle(_) => panic!("a triangle under a convex wrapper"),
+    };
+    match r.u8() {
+        1 => {
+            let (radius, he, c) = (r.f32(), v4(r.u32s()), v4(r.u32s()));
+            let verts: Vec<[f32; 3]> = (0..r.u32()).map(|_| r.u32s::<3>().map(f32::from_bits)).collect();
+            let rotated_vertices = verts
+                .chunks(4)
+                .map(|c| {
+                    let lane = |k: usize, ax: usize| c[k.min(c.len() - 1)][ax];
+                    [0, 1, 2].map(|ax| [lane(0, ax), lane(1, ax), lane(2, ax), lane(3, ax)])
+                })
+                .collect();
+            G10Shape::Convex(Convex::Vertices(ConvexVerticesShape { radius, aabb_half_extents: he, aabb_center: c, rotated_vertices, num_vertices: verts.len() as i32, plane_equations: Vec::new() }))
+        }
+        2 => G10Shape::Convex(Convex::Box(BoxShape { radius: r.f32(), half_extents: v4(r.u32s()) })),
+        3 => G10Shape::Convex(Convex::Capsule(CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) })),
+        4 => {
+            let t = v4(r.u32s());
+            G10Shape::Convex(Convex::Translate(Box::new(ConvexTranslateShape::new(convex(g10_shape(r)), t))))
+        }
+        5 => {
+            let l = r.u32s::<16>().map(f32::from_bits);
+            G10Shape::Convex(Convex::Transform(Box::new(ConvexTransformShape::new(convex(g10_shape(r)), l))))
+        }
+        8 => {
+            let (radius, welding_info, welding_type, is_extruded) = (r.f32(), r.u16(), r.u8(), r.u8() != 0);
+            let vertices = [v4(r.u32s()), v4(r.u32s()), v4(r.u32s())];
+            G10Shape::Triangle(TriangleShape { radius, welding_info, welding_type, is_extruded, vertices, extrusion: v4(r.u32s()) })
+        }
+        k => panic!("G10 shape kind {k}"),
+    }
+}
+
+struct G10Row {
+    category: u8,
+    a: Convex,
+    b: G10Shape,
+    ta: [f32; 16],
+    tb: [f32; 16],
+    input: LinearCastInput,
+    early_out: f32,
+    closest: u32,
+    tag: &'static str,
+    points: Vec<[u32; 8]>,
+}
+
+fn g10_points(r: &mut Reader) -> Vec<[u32; 8]> {
+    (0..r.u8()).map(|_| r.u32s::<8>()).collect()
+}
+
+fn g10_table() -> Vec<G10Row> {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/linear_cast.bin"));
+    let n = r.header(b"N12L");
+    let rows = (0..n)
+        .map(|_| {
+            let category = r.u8();
+            let a = match g10_shape(&mut r) {
+                G10Shape::Convex(c) => c,
+                G10Shape::Triangle(_) => panic!("a triangle as A"),
+            };
+            let b = g10_shape(&mut r);
+            let (ta, tb) = (r.u32s::<16>().map(f32::from_bits), r.u32s::<16>().map(f32::from_bits));
+            let tolerance = r.f32();
+            let path = r.u32s::<4>().map(f32::from_bits);
+            let (max_extra_penetration, cached_path_length, eo, iterations) = (r.f32(), r.f32(), r.f32(), r.u32() as i32);
+            let config = AgentConfig { linear_cast_early_out_distance: eo, linear_cast_max_iterations: iterations };
+            let (early_out, closest) = (r.f32(), r.u32());
+            let tag = G10_TAGS[usize::from(r.u8())];
+            let points = g10_points(&mut r);
+            G10Row { category, a, b, ta, tb, input: LinearCastInput { tolerance, path, max_extra_penetration, cached_path_length, config }, early_out, closest, tag, points }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in linear_cast.bin", r.0.len());
+    rows
+}
+
+/// The stub cast collector of the generator: a fixed earlyOut, every point recorded.
+struct G10Collector {
+    early_out: f32,
+    points: Vec<[u32; 8]>,
+}
+
+impl CastCollector for G10Collector {
+    fn early_out(&self) -> f32 {
+        self.early_out
+    }
+    fn add_cd_point(&mut self, p: &CastPoint) -> Result<(), String> {
+        let mut w = [0u32; 8];
+        for k in 0..4 {
+            w[k] = p.position[k].to_bits();
+            w[4 + k] = p.normal[k].to_bits();
+        }
+        self.points.push(w);
+        Ok(())
+    }
+}
+
+/// The port's points for one row: [`linear_cast`] with the convex getClosestPoints for agent2 #29's VA and an
+/// error for any other pair's (unported).
+fn g10_cast(row: &G10Row) -> Result<Vec<[u32; 8]>, String> {
+    let shape_b = match &row.b {
+        G10Shape::Convex(c) => ShapeB::Convex(c),
+        G10Shape::Triangle(t) => ShapeB::Triangle(t),
+    };
+    let mut closest = |ta: &[f32; 16], tol: f32| -> Result<Option<CastPoint>, String> {
+        if row.closest != G10_CONVEX_CLOSEST {
+            return Err(format!("getClosestPoints 0x{:X} is not ported", row.closest));
+        }
+        Ok(get_closest_points(&row.a, shape_b, ta, &row.tb, tol))
+    };
+    let mut c = G10Collector { early_out: row.early_out, points: Vec::new() };
+    linear_cast(&row.input, &row.ta, &mut closest, &mut c)?;
+    Ok(c.points)
+}
+
+/// G10a: on every row whose pair is agent2 #29 the port's linear cast adds the exe's points (position, normal and
+/// the fraction in w, bit for bit), or none where the exe adds none; the other pairs' rows (box-box `0x8B1860`, the
+/// capsule pairs the dispatcher sends elsewhere) are exactly the rows the port refuses. Every exit of 0x8CF700 is
+/// among the rows.
+#[test]
+fn the_linear_cast_equals_the_executable() {
+    let rows = g10_table();
+    let (mut bad, mut refused, mut points) = (Vec::new(), 0usize, 0usize);
+    let mut tags = std::collections::BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        *tags.entry(row.tag).or_insert(0usize) += 1;
+        match g10_cast(row) {
+            Ok(got) if row.closest == G10_CONVEX_CLOSEST => {
+                points += got.len();
+                if got != row.points {
+                    bad.push(format!("row {i} (category {}, exit {}): port {got:08X?}\n  exe {:08X?}", row.category, row.tag, row.points));
+                }
+            }
+            Ok(got) => bad.push(format!("row {i}: getClosestPoints 0x{:X} is unported, yet the port answered {got:08X?}", row.closest)),
+            Err(e) if row.closest != G10_CONVEX_CLOSEST => {
+                assert!(e.contains("not ported"), "row {i}: {e}");
+                refused += 1;
+            }
+            Err(e) => bad.push(format!("row {i}: {e}")),
+        }
+    }
+    println!("[n12-linear] {} rows, {points} points, {refused} on unported pairs, exits {tags:?}, {} differ", rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    for t in G10_TAGS {
+        assert!(tags.get(t).copied().unwrap_or(0) > 0, "no row leaves 0x8CF700 by exit {t}");
+    }
+    assert!(refused > 0 && points > 0, "the gate needs rows on unported pairs and rows with points");
+}
+
+/// G10a's negative controls: for each changed exe instruction, the port differs from the changed exe on every row
+/// whose points it changes.
+#[test]
+fn the_linear_cast_fails_each_negative_control() {
+    let rows = g10_table();
+    for (table, name) in [
+        (&include_bytes!("gate_data/n12_world_raycast/linear_cast_neg_no_path_tolerance.bin")[..], "no_path_tolerance"),
+        (include_bytes!("gate_data/n12_world_raycast/linear_cast_neg_dimb_segment.bin"), "dimb_segment"),
+    ] {
+        let mut r = Reader(table);
+        let n = r.header(b"N12M");
+        assert_eq!(r.name(), name);
+        assert!(n > 0, "{name}: no row changes");
+        for _ in 0..n {
+            let i = r.u32() as usize;
+            let mutated = g10_points(&mut r);
+            if rows[i].closest != G10_CONVEX_CLOSEST {
+                assert!(g10_cast(&rows[i]).is_err(), "{name}: row {i} is on an unported pair");
+                continue;
+            }
+            let got = g10_cast(&rows[i]).unwrap_or_else(|e| panic!("{name} row {i}: {e}"));
+            assert_ne!(got, mutated, "{name}: row {i} answers as the changed exe");
+            assert_eq!(got, rows[i].points, "{name}: row {i}");
+        }
+        assert!(r.0.is_empty(), "{name}: bytes left");
+    }
+}
