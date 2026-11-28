@@ -2511,6 +2511,9 @@ impl Mercs2Game {
         // The near plane the camera's collision writes (`cam+0x5E0`); a camera that runs none keeps the
         // base ctor's.
         let mut camera_near = None;
+        // The camera's water timers (`cam+0x508` / `+0x50C`, its vtable `+0x4C`), which `FUN_007140B0`
+        // blends the record's params by.
+        let mut camera_water = None;
         // `FUN_007106B0` reads render slot 1's near corners as the render last built them: the last
         // frame's projection and view.
         let near_corners = match (ctx.scene.view_projection(), self.shot_view) {
@@ -2680,12 +2683,13 @@ impl Mercs2Game {
                             if self.car_camera.as_ref().is_none_or(|(at, k, _)| *at != vehicle || *k != kind) {
                                 // `FUN_006A59D0`: the first of the seat's links that gives a preset; with
                                 // none, a rider with a ControllerCar gets the car camera of constants
-                                // (`0x6A6401`–`0x6A6822`). What it builds for another controller
-                                // (`0x6A6830` on) is not read.
+                                // (`0x6A6401`–`0x6A6822`). For another controller it tries the
+                                // ControllerTank camera (`0x6A6830`, not ported) and then branches not
+                                // read past `0x6A6B35`.
                                 let preset = match (w.get::<&mercs2_engine::vehicle::CameraPresets>(e).ok().and_then(|p| p.of_seat(seat).copied()), controller) {
                                     (Some(p), _) => p,
                                     (None, "ControllerCar") => mercs2_formats::camera_car_preset::DEFAULT_CAR_CAMERA,
-                                    (None, _) => panic!("[camera] vehicle 0x{:08X}: no CameraCarPreset for seat 0x{seat:08X} and a {controller} rider: FUN_006A59D0 past 0x6A6830 is not read", v.handle),
+                                    (None, _) => panic!("[camera] vehicle 0x{:08X}: no CameraCarPreset for seat 0x{seat:08X} and a {controller} rider: FUN_006A59D0 from 0x6A6830 (ControllerTank, then past 0x6A6B35) is not ported", v.handle),
                                 };
                                 self.car_camera = Some((vehicle, kind.clone(), mercs2_engine::vehicle::camera::CarCamera::new(preset, hero)));
                             }
@@ -2723,9 +2727,14 @@ impl Mercs2Game {
                                 state.grow_near_rectangle(&c[..4]);
                             }
                             let pose = mercs2_engine::camera::car_pose(&car_view);
-                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut self.runtime.havok, &self.runtime.havok_game, mercs2_engine::camera::MASK_VEHICLE, &[followed, hero], &pose, v.class == VehicleClass::Boat, dt)
+                            let rt = &mut self.runtime;
+                            let ignore = [followed, hero];
+                            let follows = mercs2_engine::camera::Followed { mask: mercs2_engine::camera::MASK_VEHICLE, ignore: &ignore, body: v.class == VehicleClass::Boat };
+                            let water = rt.water.waterline();
+                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut rt.havok, &rt.havok_game, follows, &pose, &|p| water.query_480440(p, 0), dt)
                                 .unwrap_or_else(|e| panic!("[camera] vehicle 0x{followed:08X}: {e}"));
                             camera_near = Some(near);
+                            camera_water = Some((state.under_water, state.above_water));
                             m
                         }
                         // The tank and helicopter cameras (`0xBD21A8`, `0xBD20B0`), and what a
@@ -2759,9 +2768,13 @@ impl Mercs2Game {
                                 state.grow_near_rectangle(&c[..4]);
                             }
                             let pose = mercs2_engine::camera::preset_pose(&preset, self.player.pos, self.tp_yaw, self.tp_pitch);
-                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut self.runtime.havok, &self.runtime.havok_game, mask, &ignore, &pose, false, dt)
+                            let rt = &mut self.runtime;
+                            let water = rt.water.waterline();
+                            let follows = mercs2_engine::camera::Followed { mask, ignore: &ignore, body: false };
+                            let (m, near) = mercs2_engine::camera::collide_pose(state, &mut rt.havok, &rt.havok_game, follows, &pose, &|p| water.query_480440(p, 0), dt)
                                 .unwrap_or_else(|e| panic!("[camera] preset camera following 0x{:08X}: {e}", ignore[0]));
                             camera_near = Some(near);
+                            camera_water = Some((state.under_water, state.above_water));
                             m
                         }
                     }
@@ -2829,8 +2842,11 @@ impl Mercs2Game {
                     let ignore = [hero];
                     let mut casts = mercs2_engine::camera::HavokCameraCasts::new(&mut rt.havok, &rt.havok_game, mercs2_engine::camera::MASK_HUMAN, &ignore, links);
                     let human_view = camera.update(&target, &mut casts, actor.as_ref(), dt).unwrap_or_else(|e| panic!("[camera] the human camera following 0x{hero:08X}: {e}"));
+                    let water = rt.water.waterline();
+                    camera.collision.time_water(human_view.eye, &|p| water.query_480440(p, 0), dt).unwrap_or_else(|e| panic!("[camera] the human camera's water timers: {e}"));
                     camera_fov = Some(human_view.fov);
                     camera_near = Some(human_view.near);
+                    camera_water = Some((camera.collision.under_water, camera.collision.above_water));
                     // A vehicle's stand-in camera starts from where this one looks.
                     (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
                     // Player weapon fire — STAND-IN (raycast + invented range/interval; the real path is the
@@ -2885,6 +2901,12 @@ impl Mercs2Game {
         }
         let mut camera = mercs2_engine::projection::RECORD_START;
         camera[mercs2_engine::projection::NEAR] = camera_near.unwrap_or(mercs2_engine::projection::NEAR_START);
+        // `FUN_007140B0`: the params from the camera's own (the base ctor's) by its water timers; a camera
+        // that keeps none (the port's free-fly and orbit tools) keeps the reset's (0, 1000), which leave
+        // them as they are.
+        let (under, above) = camera_water.unwrap_or((0.0, 1000.0));
+        let own: [f32; 5] = std::array::from_fn(|i| camera[3 + i]);
+        camera[3..8].copy_from_slice(&mercs2_engine::projection::water_blend(own, under, above));
         camera[mercs2_engine::projection::FOV] = camera_fov.unwrap_or(mercs2_engine::projection::FOV_START);
         let record = self.camera_owners[0].tick(&camera, self.view_distance, dt);
         // The free-fly and orbit cameras are the port's own tools, with no camera record.
