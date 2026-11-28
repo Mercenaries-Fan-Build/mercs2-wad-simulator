@@ -11,6 +11,7 @@
 //!   * `transformLocalPoseToModelPose`: `model[b] = model[parent] * local[b]` via `hkQsTransform::setMul`.
 //!   * skin: `skinMatrix[b] = InvBind[b] · model[b]`.
 
+use crate::graph::BonePose;
 use mercs2_formats::anim::QsTransform;
 use mercs2_formats::skeleton::mat4_mul;
 
@@ -298,6 +299,435 @@ pub fn flatten(palette: &[[[f32; 4]; 4]]) -> Vec<f32> {
         }
     }
     out
+}
+
+// ---- The exe's hkaPose and the quaternion / transform routines it and the IK solvers call ----
+//
+// Every routine below is the exe's, in its order of operations. The x87 ones run at 53-bit precision (the main
+// thread's control word 0x027F): a load widens an f32 to f64, every register operation rounds to f64, and a value
+// is rounded to f32 exactly where the exe stores it with `fstp dword` ([`st`]). The SSE ones (0x423F80, 0x423EB0's
+// sums and products) are scalar f32. Gated by `tests/foot_ik_gates.rs` against the bytes run in the notes emulator.
+
+/// An x87 load of an f32 (`fld dword`).
+#[inline]
+pub(crate) fn ld(x: f32) -> f64 {
+    f64::from(x)
+}
+
+/// An x87 store to an f32 (`fstp dword`): the 53-bit register value rounded to nearest even.
+#[inline]
+pub(crate) fn st(x: f64) -> f32 {
+    x as f32
+}
+
+/// `[0xBEA940]`: the double 0.5.
+pub(crate) const HALF: f64 = 0.5;
+
+/// `0x423F80`: the quaternion product `a * b` (x y z w), scalar SSE in the exe's order (the renderer's `quat_mul`
+/// above sums the same terms in another order).
+pub fn quat_set_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let cx = b[2] * a[1] - b[1] * a[2];
+    let cy = b[0] * a[2] - a[0] * b[2];
+    let cz = a[0] * b[1] - b[0] * a[1];
+    let x = a[0] * b[3] + (b[0] * a[3] + cx);
+    let y = a[1] * b[3] + (b[1] * a[3] + cy);
+    let z = a[2] * b[3] + (b[2] * a[3] + cz);
+    let w = b[3] * a[3] - ((a[2] * b[2] + a[1] * b[1]) + a[0] * b[0]);
+    [x, y, z, w]
+}
+
+/// `0x423EB0`: the quaternion scaled to unit length. The squared length is an SSE sum; when it is exactly zero the
+/// factor is 0 (`ucomiss; lahf; test ah, 0x44; jnp`), else the factor is `1 / 0x401740(n)` (`fld; fsqrt`, then
+/// `fld1; fdivrp; fstp dword`).
+pub fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
+    let n = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    let f = if n == 0.0 { 0.0 } else { st(1.0 / ld(n).sqrt()) };
+    [q[0] * f, q[1] * f, q[2] * f, q[3] * f]
+}
+
+/// `0x88D400`: the quaternion of `angle` about `axis`, `(axis.xyz * sin(angle/2), cos(angle/2))`. The half angle
+/// (`fmul [0xBEA940]`) is stored as a float; sine and cosine are the CRT's (`_CIsin` / `_CIcos` through
+/// `0x9EE83E` / `0x9EE838`), each stored as a float at once, taken as the double functions rounded to a float.
+pub fn quat_axis_angle(axis: [f32; 4], angle: f32) -> [f32; 4] {
+    let half = st(ld(angle) * HALF);
+    let s = st(ld(half).sin());
+    let c = st(ld(half).cos());
+    [st(ld(axis[0]) * ld(s)), st(ld(axis[1]) * ld(s)), st(ld(axis[2]) * ld(s)), c]
+}
+
+/// The x87 rotation block every hkQsTransform routine of the exe inlines (`0x88EC30`, `0x8783B0`, `0x879E60`,
+/// `0x886240`, `0x9EFD00`): `2 * ((w² - ½) v + (q·v) q + w (q × v))` over all four lanes (the fourth takes
+/// `q.w (q·v)` and `w * 0`), with every partial sum stored as a float where the exe stores it.
+pub(crate) fn rotate(q: [f32; 4], v: [f32; 4]) -> [f32; 4] {
+    let w = ld(q[3]);
+    let k = ld(st(w * w - HALF));
+    let mut a = [st(ld(v[0]) * k), st(ld(v[1]) * k), st(ld(v[2]) * k), st(ld(v[3]) * k)];
+    let d = ld(st((ld(v[1]) * ld(q[1]) + ld(v[0]) * ld(q[0])) + ld(q[2]) * ld(v[2])));
+    for i in 0..4 {
+        a[i] = st(ld(q[i]) * d + ld(a[i]));
+    }
+    let c = [
+        st(ld(q[1]) * ld(v[2]) - ld(q[2]) * ld(v[1])),
+        st(ld(q[2]) * ld(v[0]) - ld(q[0]) * ld(v[2])),
+        st(ld(q[0]) * ld(v[1]) - ld(q[1]) * ld(v[0])),
+    ];
+    for i in 0..3 {
+        a[i] = st(ld(c[i]) * w + ld(a[i]));
+    }
+    a[3] = st(w * 0.0 + ld(a[3]));
+    [st(ld(a[0]) + ld(a[0])), st(ld(a[1]) + ld(a[1])), st(ld(a[2]) + ld(a[2])), st(ld(a[3]) + ld(a[3]))]
+}
+
+/// The rotation block by the conjugate as the transform inverses inline it (`0x879F59..0x87A09B`, `0x9EFD10..0x9EFE1A`):
+/// [`rotate`] with the cross product reversed (`v × q`) but the dot terms on `q` itself, so the first three lanes equal
+/// `rotate(conj(q), v)` while the fourth takes `+w (q·v)`.
+fn rotate_inverse(q: [f32; 4], v: [f32; 4]) -> [f32; 4] {
+    let w = ld(q[3]);
+    let k = ld(st(w * w - HALF));
+    let mut a = [st(ld(v[0]) * k), st(ld(v[1]) * k), st(ld(v[2]) * k), st(ld(v[3]) * k)];
+    let d = ld(st((ld(v[1]) * ld(q[1]) + ld(v[0]) * ld(q[0])) + ld(q[2]) * ld(v[2])));
+    for i in 0..4 {
+        a[i] = st(ld(q[i]) * d + ld(a[i]));
+    }
+    let c = [
+        st(ld(v[1]) * ld(q[2]) - ld(q[1]) * ld(v[2])),
+        st(ld(v[2]) * ld(q[0]) - ld(v[0]) * ld(q[2])),
+        st(ld(v[0]) * ld(q[1]) - ld(v[1]) * ld(q[0])),
+    ];
+    for i in 0..3 {
+        a[i] = st(ld(c[i]) * w + ld(a[i]));
+    }
+    a[3] = st(w * 0.0 + ld(a[3]));
+    [st(ld(a[0]) + ld(a[0])), st(ld(a[1]) + ld(a[1])), st(ld(a[2]) + ld(a[2])), st(ld(a[3]) + ld(a[3]))]
+}
+
+/// The conjugate `(-x, -y, -z, w)`.
+pub(crate) fn conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// The four-lane sum `a + b`, each lane an x87 `fld; fadd; fstp dword`.
+fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [st(ld(a[0]) + ld(b[0])), st(ld(a[1]) + ld(b[1])), st(ld(a[2]) + ld(b[2])), st(ld(a[3]) + ld(b[3]))]
+}
+
+/// `0x88EC30`: the transform applied to a position, `t.translation + rotate(t.rotation, t.scale * v)` (the product
+/// with the scale is stored as a float first).
+pub fn qs_transform_position(t: &BonePose, v: [f32; 4]) -> [f32; 4] {
+    let s = [
+        st(ld(v[0]) * ld(t.scale[0])),
+        st(ld(t.scale[1]) * ld(v[1])),
+        st(ld(t.scale[2]) * ld(v[2])),
+        st(ld(t.scale[3]) * ld(v[3])),
+    ];
+    add4(t.translation, rotate(t.rotation, s))
+}
+
+/// The model-space compose of `0x8783B0` (`0x878466..0x878612`): `parent * local`, translation
+/// `parent.t + rotate(parent.q, local.t)` (the local translation is not scaled), rotation `0x423F80(parent.q,
+/// local.q)`, scale the lane products.
+fn qs_set_mul(p: &BonePose, l: &BonePose) -> BonePose {
+    BonePose {
+        translation: add4(rotate(p.rotation, l.translation), p.translation),
+        rotation: quat_set_mul(p.rotation, l.rotation),
+        scale: [
+            st(ld(p.scale[0]) * ld(l.scale[0])),
+            st(ld(l.scale[1]) * ld(p.scale[1])),
+            st(ld(l.scale[2]) * ld(p.scale[2])),
+            st(ld(l.scale[3]) * ld(p.scale[3])),
+        ],
+    }
+}
+
+/// The transform inverse both `0x879E60` (`0x879F59..0x87A11E`) and `0x9EFD00` (`0x9EFD10..0x9EFEFE`) inline:
+/// translation `-rotate_inverse(q, t)`, rotation `conj(q)`, scale `1 / s` per lane (`fld1; fdivr`) with a zero fourth
+/// lane.
+pub(crate) fn qs_inverse(p: &BonePose) -> BonePose {
+    let r = rotate_inverse(p.rotation, p.translation);
+    BonePose {
+        translation: [-r[0], -r[1], -r[2], -r[3]],
+        rotation: conj(p.rotation),
+        scale: [st(1.0 / ld(p.scale[0])), st(1.0 / ld(p.scale[1])), st(1.0 / ld(p.scale[2])), 0.0],
+    }
+}
+
+/// The inverse compose of `0x879E60` (`0x879F59..0x87A2EF`): `parent⁻¹ * model` with [`qs_inverse`]: translation
+/// `rotate(conj(q), model.t) + inverse.t`, rotation `0x423F80(conj(q), model.q)`, scale `model.s * inverse.s`
+/// (fourth lane `model.s.w * 0`).
+fn qs_set_mul_inverse_mul(p: &BonePose, m: &BonePose) -> BonePose {
+    let inv = qs_inverse(p);
+    BonePose {
+        translation: add4(rotate(inv.rotation, m.translation), inv.translation),
+        rotation: quat_set_mul(inv.rotation, m.rotation),
+        scale: [
+            st(ld(m.scale[0]) * ld(inv.scale[0])),
+            st(ld(m.scale[1]) * ld(inv.scale[1])),
+            st(ld(m.scale[2]) * ld(inv.scale[2])),
+            st(ld(m.scale[3]) * 0.0),
+        ],
+    }
+}
+
+/// `[0xB11B90]` / `[0xB11B88]` / `[0xB11B80]`: the doubles of the floats 0.99999, -0.99999 and -0.999.
+const SHORTEST_SAME: f64 = 0.999_989_986_419_677_7;
+const SHORTEST_OPPOSITE: f64 = -0.999_989_986_419_677_7;
+const SHORTEST_NEAR_OPPOSITE: f64 = -0.999_000_012_874_603_3;
+/// `[0xB12060]` / `[0xB12068]`: the doubles of the floats 0.999999 and -0.999999.
+const DAMPED_SAME: f64 = 0.999_998_986_721_038_8;
+const DAMPED_OPPOSITE: f64 = -0.999_998_986_721_038_8;
+
+/// The x87 cross product `a × b` of `0x87C1C0` / `0x886040`, each lane stored as a float.
+fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 3] {
+    [
+        st(ld(b[2]) * ld(a[1]) - ld(a[2]) * ld(b[1])),
+        st(ld(a[2]) * ld(b[0]) - ld(b[2]) * ld(a[0])),
+        st(ld(a[0]) * ld(b[1]) - ld(b[0]) * ld(a[1])),
+    ]
+}
+
+/// The x87 dot product of the first three lanes, `(a0 b0 + a1 b1) + a2 b2`, stored as a float.
+fn dot3(a: [f32; 4], b: [f32; 4]) -> f32 {
+    st((ld(a[0]) * ld(b[0]) + ld(a[1]) * ld(b[1])) + ld(a[2]) * ld(b[2]))
+}
+
+/// `1 / sqrt(n)` stored as a float, 0 when `n` compares equal to 0 (`fucom; test ah, 0x44; jnp`): the
+/// normalisation tail of `0x88D960`, `0x886040` and `0x886240`. The root is `_CIsqrt` (`0x9EE730`), the exact
+/// square root, stored as a float before the division.
+pub(crate) fn inv_length(n: f32) -> f32 {
+    if n == 0.0 {
+        0.0
+    } else {
+        st(1.0 / ld(st(ld(n).sqrt())))
+    }
+}
+
+/// `0x88D960`: a unit quaternion rotating by π about an axis perpendicular to `v` (`w` = 0). The axis puts `v`'s
+/// component `k` into lane `j` and `-v[j]` into lane `k`, where `j` and `k` are picked from the magnitudes
+/// (`fabs`, each stored as a float).
+pub fn quat_perpendicular(v: [f32; 4]) -> [f32; 4] {
+    let ax = v[0].abs();
+    let ay = v[1].abs();
+    let az = v[2].abs();
+    // 0x88D9AB: `ax > ay` (`fcomp; test ah, 0x41; jne` not taken) keeps ay as the minimum with i = 1, j = 0.
+    let (min, i, j) = if ax > ay { (ay, 1usize, 0usize) } else { (ax, 0usize, 1usize) };
+    // 0x88D9C9: `min > az` makes k the minimum's index, else k = 2.
+    let k = if min > az { i } else { 2usize };
+    let mut c = [0.0f32; 3];
+    c[j] = v[k];
+    c[k] = -v[j];
+    let n = st((ld(c[0]) * ld(c[0]) + ld(c[1]) * ld(c[1])) + ld(c[2]) * ld(c[2]));
+    let f = inv_length(n);
+    [st(ld(f) * ld(c[0])), st(ld(f) * ld(c[1])), st(ld(f) * ld(c[2])), 0.0]
+}
+
+/// `0x87C1C0`: the shortest rotation taking direction `from` to direction `to` (unit vectors). Identity when their
+/// dot is above 0.99999, [`quat_perpendicular`] of `from` when it is below -0.99999; between -0.99999 and -0.999 the
+/// axis length is corrected (`0x87C2B1..0x87C32D`).
+pub fn quat_shortest_rotation(from: [f32; 4], to: [f32; 4]) -> [f32; 4] {
+    let d = dot3(from, to);
+    let dd = ld(d);
+    if dd > SHORTEST_SAME {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    if dd < SHORTEST_OPPOSITE {
+        return quat_perpendicular(from);
+    }
+    let r = st(ld(st((dd + 1.0) * HALF)).sqrt());
+    let c = cross(from, to);
+    let mut s = st(HALF / ld(r));
+    if dd < SHORTEST_NEAR_OPPOSITE {
+        let u = st(ld(st(ld(r) * ld(r) - dd)).sqrt());
+        let v = st((ld(u) + ld(u)) * ld(r));
+        let cd = [ld(c[0]), ld(c[1]), ld(c[2])];
+        let m = st(ld(st((cd[1] * cd[1] + cd[0] * cd[0]) + cd[2] * cd[2])).sqrt());
+        s = st(ld(v) / ld(m) * ld(s));
+    }
+    [st(ld(c[0]) * ld(s)), st(ld(c[1]) * ld(s)), st(ld(c[2]) * ld(s)), r]
+}
+
+/// `0x886040`: the shortest rotation from `from` to `to` damped by `gain`: the half-angle cosine is taken from
+/// `gain * dot + (1 - gain)`; [`quat_perpendicular`] of `from` when that leaves no rotation axis (the cosine term
+/// `≤ 0`, or the dot below -0.999999), identity when the dot is above 0.999999; the result is normalised.
+pub fn quat_shortest_rotation_damped(gain: f32, from: [f32; 4], to: [f32; 4]) -> [f32; 4] {
+    let d = dot3(from, to);
+    let dd = ld(d);
+    let t = ld(gain);
+    let g = st(t * dd + (1.0 - t));
+    let h = st((1.0 + ld(g)) * HALF);
+    // 0x88609B: `fcom` of h against 0; `test ah, 0x41; jnp` is taken for h < 0 and h == 0.
+    if ld(h) <= 0.0 {
+        return quat_perpendicular(from);
+    }
+    if dd < DAMPED_OPPOSITE {
+        return quat_perpendicular(from);
+    }
+    if dd > DAMPED_SAME {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let r = st(ld(h).sqrt());
+    let c = cross(from, to);
+    let s = ld(st(t * HALF / ld(r)));
+    let c = [st(ld(c[0]) * s), st(ld(c[1]) * s), st(ld(c[2]) * s)];
+    let (c0, c1, c2, rr) = (ld(c[0]), ld(c[1]), ld(c[2]), ld(r));
+    let n = st(((c0 * c0 + c1 * c1) + c2 * c2) + rr * rr);
+    let f = ld(inv_length(n));
+    [st(f * c0), st(f * c1), st(f * c2), st(f * rr)]
+}
+
+/// The exe's `hkaPose` (`0x8793F0`): the skeleton's parent indices (skeleton `+4`), the local-space records
+/// (`+4`), the model-space records (`+0x10`), one flags word per bone (`+0x1C`) and the two sync bytes (`+0x28`,
+/// `+0x29`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HkaPose {
+    pub parents: Vec<i16>,
+    pub local: Vec<BonePose>,
+    pub model: Vec<BonePose>,
+    pub flags: Vec<u32>,
+    /// `+0x28`: every model-space record is current.
+    pub model_in_sync: bool,
+    /// `+0x29`: every local-space record is current.
+    pub local_in_sync: bool,
+}
+
+impl HkaPose {
+    /// Flag bit 0: the bone's local record is stale (its model record is the truth).
+    pub const LOCAL_DIRTY: u32 = 1;
+    /// Flag bit 1: the bone's model record is stale (its local record is the truth).
+    pub const MODEL_DIRTY: u32 = 2;
+    /// Flag bit 2: `0x879E60`'s mark for the bones whose local record follows a changed ancestor.
+    const PROPAGATE: u32 = 4;
+    /// Flag bit 3: `0x8783B0`'s mark for the chain of bones it composes.
+    const CHAIN: u32 = 8;
+
+    /// `0x8793F0` with space 1 (local), which calls `0x8781C0`: the local records copied, every flags word
+    /// [`HkaPose::MODEL_DIRTY`], `+0x29` = 1 and `+0x28` = 0. The model array is allocated but not written by the exe;
+    /// it holds zero records here, and no routine reads a model record before composing it.
+    pub fn from_local(parents: Vec<i16>, local: &[BonePose]) -> Result<HkaPose, String> {
+        if parents.len() != local.len() {
+            return Err(format!("hkaPose: {} parent indices for {} local records", parents.len(), local.len()));
+        }
+        for (b, &p) in parents.iter().enumerate() {
+            if p != -1 && (p < 0 || p as usize >= b) {
+                return Err(format!("hkaPose: bone {b} has parent {p}; the exe's walks need -1 or a lower index"));
+            }
+        }
+        let n = local.len();
+        Ok(HkaPose {
+            parents,
+            local: local.to_vec(),
+            model: vec![BonePose::ZERO; n],
+            flags: vec![Self::MODEL_DIRTY; n],
+            model_in_sync: false,
+            local_in_sync: true,
+        })
+    }
+
+    fn check(&self, bone: usize) -> Result<(), String> {
+        if bone >= self.flags.len() {
+            return Err(format!("hkaPose: bone {bone} of a {}-bone pose", self.flags.len()));
+        }
+        Ok(())
+    }
+
+    /// The model record as the exe's callers read it inline: `0x8783B0` when the bone's [`HkaPose::MODEL_DIRTY`]
+    /// bit is set, else the stored record (`0x9F0068`, `0x8862BB`).
+    pub fn bone_model(&mut self, bone: usize) -> Result<BonePose, String> {
+        self.check(bone)?;
+        if self.flags[bone] & Self::MODEL_DIRTY != 0 {
+            self.calculate_bone_model_space(bone)?;
+        }
+        Ok(self.model[bone])
+    }
+
+    /// `0x8783B0`: brings the bone's model record up to date. It walks up the parents while their model record is
+    /// stale, marking each with flag bit 3; a root reached that way takes its local record (`0x41F2C0`) and loses
+    /// [`HkaPose::MODEL_DIRTY`]. Then every marked bone from there down to `bone` is composed from its parent's model
+    /// record and its own local record, and loses bits 1 and 3.
+    pub fn calculate_bone_model_space(&mut self, bone: usize) -> Result<&BonePose, String> {
+        self.check(bone)?;
+        let mut x = bone;
+        if self.flags[x] & Self::MODEL_DIRTY != 0 {
+            loop {
+                let p = self.parents[x];
+                if p == -1 {
+                    self.model[x] = self.local[x];
+                    self.flags[x] &= !Self::MODEL_DIRTY;
+                    break;
+                }
+                self.flags[x] |= Self::CHAIN;
+                x = p as usize;
+                if self.flags[x] & Self::MODEL_DIRTY == 0 {
+                    break;
+                }
+            }
+        }
+        for i in x + 1..=bone {
+            if self.flags[i] & Self::CHAIN != 0 {
+                let p = self.parents[i] as usize;
+                self.model[i] = qs_set_mul(&self.model[p], &self.local[i]);
+                self.flags[i] &= !(Self::MODEL_DIRTY | Self::CHAIN);
+            }
+        }
+        Ok(&self.model[bone])
+    }
+
+    /// `0x879E60(bone, propagate)`: the bone's model record for writing.
+    ///
+    /// Without `propagate` (`0x879E7E`), every direct child's model record is brought up to date and the child is
+    /// flagged [`HkaPose::LOCAL_DIRTY`] only (it keeps its model-space place when the bone moves). With it
+    /// (`0x879ED1`), every bone after `bone` whose parent is marked gets, when its local record is stale, the local
+    /// record `parent⁻¹ * model` (`0x879F59`), loses [`HkaPose::LOCAL_DIRTY`] and is marked; then every marked bone
+    /// becomes [`HkaPose::MODEL_DIRTY`] (it follows the bone in model space). Either way the bone's own model record
+    /// is brought up to date, its flags word becomes exactly [`HkaPose::LOCAL_DIRTY`] and `+0x29` = 0; the
+    /// propagating walk also clears `+0x28` for each bone it marks.
+    pub fn access_bone_model_space(&mut self, bone: usize, propagate: bool) -> Result<&mut BonePose, String> {
+        self.check(bone)?;
+        let n = self.flags.len();
+        if !propagate {
+            for i in bone + 1..n {
+                if self.parents[i] as isize == bone as isize {
+                    if self.flags[i] & Self::MODEL_DIRTY != 0 {
+                        self.calculate_bone_model_space(i)?;
+                    }
+                    self.flags[i] = Self::LOCAL_DIRTY;
+                    self.local_in_sync = false;
+                }
+            }
+        } else {
+            self.flags[bone] |= Self::PROPAGATE;
+            for c in bone + 1..n {
+                let p = self.parents[c];
+                if p == -1 {
+                    // 0x879F12 tests the flags word at index -1 (the word before the array): not a pose value.
+                    return Err(format!("hkaPose 0x879E60: root bone {c} after bone {bone} in a propagating access"));
+                }
+                let p = p as usize;
+                if self.flags[p] & Self::PROPAGATE == 0 {
+                    continue;
+                }
+                if self.flags[c] & Self::LOCAL_DIRTY != 0 {
+                    if self.flags[p] & Self::MODEL_DIRTY != 0 {
+                        self.calculate_bone_model_space(p)?;
+                    }
+                    self.local[c] = qs_set_mul_inverse_mul(&self.model[p], &self.model[c]);
+                    self.flags[c] &= !Self::LOCAL_DIRTY;
+                }
+                self.flags[c] |= Self::PROPAGATE;
+                self.model_in_sync = false;
+            }
+            for c in bone + 1..n {
+                if self.flags[c] & Self::PROPAGATE != 0 {
+                    self.flags[c] = (self.flags[c] & !Self::PROPAGATE) | Self::MODEL_DIRTY;
+                }
+            }
+        }
+        if self.flags[bone] & Self::MODEL_DIRTY != 0 {
+            self.calculate_bone_model_space(bone)?;
+        }
+        self.flags[bone] = Self::LOCAL_DIRTY;
+        self.local_in_sync = false;
+        Ok(&mut self.model[bone])
+    }
 }
 
 #[cfg(test)]
