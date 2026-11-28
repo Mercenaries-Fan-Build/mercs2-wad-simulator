@@ -32,6 +32,7 @@
 //! crate as `mercs2_engine::ai`, holds an `AiWorld` on its runtime, ticks it each fixed step, and
 //! forwards the `Ai.*` bindings into it from the script host.
 
+pub mod avoidance;
 pub mod bus;
 pub mod components;
 pub mod nav;
