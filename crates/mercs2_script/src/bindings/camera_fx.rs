@@ -79,8 +79,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // absent amplitude or time is 0.0 (the number reader's default at `0x5AF3B2`: INFERRED for which
     // argument it serves; `StopShakeCameraConstantly` is called without them).
     b.real("Shake", lua.create_function(move |_, (_camera, shake, target, amplitude, time): (Guid, String, Guid, Option<f32>, Option<f32>)| {
-        h.borrow_mut().camera_shake(&shake, target.raw(), amplitude.unwrap_or(0.0), time.unwrap_or(0.0));
-        Ok(())
+        Ok(h.borrow_mut().camera_shake(&shake, target.raw(), amplitude.unwrap_or(0.0), time.unwrap_or(0.0)))
     })?)?;
     let h = host.clone();
     b.real("Blend", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().camera_set_blending(true); Ok(()) })?)?;
