@@ -2247,6 +2247,17 @@ mod tests {
         assert_eq!(ai.state_record(0x4004_B451).unwrap().flags & 0xFFF, 0x101);
         assert_eq!(ai.state_record(0x4004_B452).unwrap().flags & 0xFFF, 0x310);
         assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(b).is_ok());
+        // A rider of a seat without bIsRiderVulnerable has its phantom out of the world and its link
+        // all the same (the new-game hero: one link, phantom out): A holds.
+        let c = r.ecs.spawn(());
+        let shut = mercs2_formats::seat_link::SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(c, 0x4004_B453)], &mut |_| Ok(Riding::Seated(Some(shut))), &seat)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((n.activated, n.pending), (1, 0));
+        let pc = r.ecs.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(c).unwrap().phantom();
+        assert!(!r.world.phantom(pc).in_world());
+        assert_eq!(r.game.links.owner_links(0x4004_B453).len(), 1);
+        assert_eq!(ai.state_record(0x4004_B453).unwrap().flags & 0xFFF, 0x101);
 
         let entity_of = |guid| match guid {
             0x4004_B451 => Some(a),
