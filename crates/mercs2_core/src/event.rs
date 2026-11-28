@@ -103,8 +103,7 @@ impl Event {
     }
 
     /// Append an argument, enforcing the ≤7 wire cap. Returns `Err(TooManyArgs)` on the 8th arg,
-    /// leaving the event unchanged — the strict counterpart to the builder's lenient
-    /// [`EmitBuilder::arg`] (which clamps).
+    /// leaving the event unchanged.
     pub fn try_push(&mut self, arg: EventArg) -> Result<&mut Self, EventError> {
         if self.args.len() >= MAX_EVENT_ARGS {
             return Err(EventError::TooManyArgs);
@@ -200,7 +199,7 @@ impl EventBus {
         EmitBuilder {
             bus: self,
             event: Event::new(name_hash),
-            overflowed: false,
+            error: None,
         }
     }
 
@@ -248,44 +247,50 @@ impl EventBus {
 /// Fluent builder returned by [`EventBus::emit_hashed`]. Push args with [`arg`](Self::arg), then
 /// [`send`](Self::send) (immediate) or [`queue`](Self::queue) (deferred).
 ///
-/// [`arg`](Self::arg) is **lenient**: an argument past the ≤7 cap is dropped and flagged on
-/// [`overflowed`](Self::overflowed), so a fluent chain never panics or errors mid-build. Use
-/// [`Event::try_push`] directly when you want a hard `Err` on overflow instead.
+/// An argument past the ≤7 cap (the 3-bit argc of the wire header) is an error: the chain keeps
+/// building, and [`build`](Self::build) / [`send`](Self::send) / [`queue`](Self::queue) return
+/// `Err(EventError::TooManyArgs)` without dispatching or queueing anything.
 pub struct EmitBuilder<'a> {
     bus: &'a mut EventBus,
     event: Event,
-    overflowed: bool,
+    error: Option<EventError>,
 }
 
 impl<'a> EmitBuilder<'a> {
-    /// Append an argument, clamping at [`MAX_EVENT_ARGS`]. A dropped arg sets [`overflowed`](Self::overflowed).
+    /// Append an argument. The 8th argument records [`EventError::TooManyArgs`].
     pub fn arg(mut self, arg: EventArg) -> Self {
-        if self.event.try_push(arg).is_err() {
-            self.overflowed = true;
+        if let Err(e) = self.event.try_push(arg) {
+            self.error = Some(e);
         }
         self
     }
 
-    /// Whether any argument was dropped for exceeding the ≤7 cap.
-    pub fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-
     /// Finish building without dispatching, yielding the [`Event`].
-    pub fn build(self) -> Event {
-        self.event
+    pub fn build(self) -> Result<Event, EventError> {
+        match self.error {
+            Some(e) => Err(e),
+            None => Ok(self.event),
+        }
     }
 
     /// Dispatch the built event immediately (synchronous) via [`EventBus::emit`].
-    pub fn send(self) {
-        let EmitBuilder { bus, event, .. } = self;
+    pub fn send(self) -> Result<(), EventError> {
+        let EmitBuilder { bus, event, error } = self;
+        if let Some(e) = error {
+            return Err(e);
+        }
         bus.emit(event);
+        Ok(())
     }
 
     /// Enqueue the built event for deferred delivery via [`EventBus::queue`].
-    pub fn queue(self) {
-        let EmitBuilder { bus, event, .. } = self;
-        bus.queue(event)
+    pub fn queue(self) -> Result<(), EventError> {
+        let EmitBuilder { bus, event, error } = self;
+        if let Some(e) = error {
+            return Err(e);
+        }
+        bus.queue(event);
+        Ok(())
     }
 }
 
@@ -313,7 +318,8 @@ mod tests {
         bus.emit_hashed(TOGGLE_HUD)
             .arg(EventArg::Int(1))
             .arg(EventArg::Handle(0xABCD))
-            .send();
+            .send()
+            .unwrap();
 
         // Typed args round-trip intact.
         assert_eq!(
@@ -335,7 +341,8 @@ mod tests {
             .arg(EventArg::Int(-7))
             .arg(EventArg::Float(1.5))
             .arg(EventArg::Handle(42))
-            .send();
+            .send()
+            .unwrap();
 
         assert_eq!(
             *got.borrow(),
@@ -386,20 +393,27 @@ mod tests {
         assert_eq!(ev.try_push(EventArg::Int(99)), Err(EventError::TooManyArgs));
         assert_eq!(ev.args_len(), MAX_EVENT_ARGS);
 
-        // Lenient path: the builder clamps and flags overflow rather than erroring.
+        // The builder reports the 8th argument as an error and delivers nothing.
         let mut bus = EventBus::new();
-        let b = bus
-            .emit_hashed(NET_EVENT)
-            .arg(EventArg::Int(0))
-            .arg(EventArg::Int(1))
-            .arg(EventArg::Int(2))
-            .arg(EventArg::Int(3))
-            .arg(EventArg::Int(4))
-            .arg(EventArg::Int(5))
-            .arg(EventArg::Int(6))
-            .arg(EventArg::Int(7)); // 8th — dropped
-        assert!(b.overflowed());
-        assert_eq!(b.build().args_len(), MAX_EVENT_ARGS);
+        let seen = Rc::new(RefCell::new(0));
+        let s = seen.clone();
+        bus.on(NET_EVENT, move |_| *s.borrow_mut() += 1);
+        fn eight(bus: &mut EventBus) -> EmitBuilder<'_> {
+            bus.emit_hashed(NET_EVENT)
+                .arg(EventArg::Int(0))
+                .arg(EventArg::Int(1))
+                .arg(EventArg::Int(2))
+                .arg(EventArg::Int(3))
+                .arg(EventArg::Int(4))
+                .arg(EventArg::Int(5))
+                .arg(EventArg::Int(6))
+                .arg(EventArg::Int(7))
+        }
+        assert_eq!(eight(&mut bus).build(), Err(EventError::TooManyArgs));
+        assert_eq!(eight(&mut bus).send(), Err(EventError::TooManyArgs));
+        assert_eq!(eight(&mut bus).queue(), Err(EventError::TooManyArgs));
+        assert_eq!(bus.queued_len(), 0);
+        assert_eq!(*seen.borrow(), 0);
     }
 
     #[test]
@@ -415,7 +429,7 @@ mod tests {
 
         // Queued events do not fire until dispatch_all.
         for n in 0..5 {
-            bus.emit_hashed(NET_EVENT).arg(EventArg::Int(n)).queue();
+            bus.emit_hashed(NET_EVENT).arg(EventArg::Int(n)).queue().unwrap();
         }
         assert!(log.borrow().is_empty());
         assert_eq!(bus.queued_len(), 5);
@@ -466,13 +480,13 @@ mod tests {
         let rounds = Rc::new(RefCell::new(Vec::new()));
         let sink = rounds.clone();
         let mut bus = EventBus::new();
-        bus.emit_hashed(NET_EVENT).arg(EventArg::Int(1)).queue();
+        bus.emit_hashed(NET_EVENT).arg(EventArg::Int(1)).queue().unwrap();
         // (handler can't hold &mut bus, so re-queue is modeled by the driver below)
 
         let n1 = bus.dispatch_all();
         sink.borrow_mut().push(n1);
         // Simulate a follow-up produced after the first drain.
-        bus.emit_hashed(NET_EVENT).arg(EventArg::Int(2)).queue();
+        bus.emit_hashed(NET_EVENT).arg(EventArg::Int(2)).queue().unwrap();
         let n2 = bus.dispatch_all();
         sink.borrow_mut().push(n2);
 
@@ -498,7 +512,7 @@ mod tests {
         let mut sched = Schedule::new();
         sched.add_system("events", move |_w: &mut World, _t: &Time| {
             let mut b = bus_p.borrow_mut();
-            b.emit_hashed(NET_EVENT).arg(EventArg::Int(0)).queue();
+            b.emit_hashed(NET_EVENT).arg(EventArg::Int(0)).queue().unwrap();
             b.dispatch_all();
             *ticks_p.borrow_mut() += 1;
         });
