@@ -23,11 +23,11 @@ use crate::script_host::GameScriptHost;
 /// `MrxGuiBase.Run` works through, which hands it to the widget holding the control focus.
 const GLUE: &str = r#"
 function __shell_input(sKey, nButton)
-  local tList = MrxGuiBase.GetEventListTable()
+  local tList = _MODULES.mrxguibase.GetEventListTable()
   tList[#tList + 1] = {EventType = "ControllerInput", [sKey] = nButton}
 end
 function __shell_character()
-  return MrxGuiShellBootstrap.GetSelectedCharacter()
+  return _MODULES.mrxguishellbootstrap.GetSelectedCharacter()
 end
 "#;
 
@@ -324,7 +324,7 @@ impl Shell {
         self.script.pump_scripts().map_err(|e| format!("script update: {e:?}"))?;
         self.script.pump_events(dt).map_err(|e| format!("event pump: {e:?}"))?;
         self.script.pump_callbacks(&shared, dt).map_err(|e| format!("callback pump: {e:?}"))?;
-        self.script.exec("MrxGuiBase.Run()", "@shell_run").map_err(|e| format!("MrxGuiBase.Run: {e:?}"))?;
+        self.script.exec("_MODULES.mrxguibase.Run()", "@shell_run").map_err(|e| format!("MrxGuiBase.Run: {e:?}"))?;
         self.flash.advance(&self.host, &self.script, dt, pointer)?;
         // `FUN_004C9740`, every frame: button 1, 20 or 6 held skips the movies (`FUN_00709740`).
         if SKIP_BUTTONS.iter().any(|b| self.held.contains(b)) {
