@@ -132,25 +132,16 @@ impl GameRuntime {
     /// `player` is the script host's [`mercs2_player::PlayerWorld`], passed through to the roster
     /// passes that open the recovered layer-4 order.
     ///
-    /// `viewers` are the hibernation grid's viewers of this frame (the table `0x0179C800`), which the
-    /// weapon tick's rounds measure their hibernation distance against.
-    pub fn tick(
-        &mut self,
-        world: &mut World,
-        player: &mut mercs2_player::PlayerWorld,
-        viewers: [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS],
-        dt: f32,
-    ) {
-        let g = self.havok.world.gravity;
-        let frame = crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers };
-        self.gameplay.tick(world, player, &frame, dt);
+    /// `frame` is what the weapon tick reads from the rest of the game ([`Self::frame`]).
+    pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, dt: f32) {
+        self.gameplay.tick(world, player, frame, dt);
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
         // The water clock the waterline queries read, then the physics step, in the master tick's
         // order (`crate::havok::frame`).
         crate::havok::frame(&mut self.havok, &mut self.havok_game, world, &mut self.water, |water| crate::riding::Waters { water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
-        self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }, frame).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
         // The decal pool + the render impacts are now fed by a real producer (was dead bookkeeping).
         let impacts = self.gameplay.take_impacts();
@@ -161,6 +152,17 @@ impl GameRuntime {
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
+    }
+
+    /// The frame [`Self::tick`] takes: this runtime's Havok gravity, the hibernation grid's `viewers` (the
+    /// table `0x0179C800`) and the RuntimePhysicalLink relation `links`.
+    pub fn frame<'a>(
+        &self,
+        viewers: [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS],
+        links: &'a mercs2_core::RuntimePhysicalLinks,
+    ) -> crate::combat::GameplayFrame<'a> {
+        let g = self.havok.world.gravity;
+        crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers, links }
     }
 
     /// The game's world ray over [`Self::havok`] ([`crate::havok::WorldRays`], `0x4157C0`).
@@ -341,7 +343,9 @@ mod tests {
             AiFaction(2),
         ));
 
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), [None; mercs2_core::hibernation::MAX_VIEWERS], 1.0 / 60.0);
+        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
+        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0);
         assert_eq!(
             world.get::<&PerceptionRecord>(watched).unwrap().hostile_aware, 1,
             "AI perception must run through the runtime tick"
@@ -358,7 +362,9 @@ mod tests {
         assert_eq!(rt.decal.pool.live_count(), 1);
 
         let mut world = World::new();
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), [None; mercs2_core::hibernation::MAX_VIEWERS], 1.0 / 60.0); // decal.update runs inside tick
+        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
+        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0); // decal.update runs inside tick
         assert_eq!(rt.decal.pool.live_count(), 1, "a fresh decal survives a short tick");
     }
 
