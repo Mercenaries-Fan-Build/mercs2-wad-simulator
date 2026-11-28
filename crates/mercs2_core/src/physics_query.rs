@@ -91,7 +91,8 @@ pub struct WorldRay<'a> {
 
 /// The game's ray record (`0x414530`, `0x2C` bytes) of a hit: the point, the normal, the fraction along the
 /// caller's own segment, the struck body's owner (its link's `+0x40`: guid, owner kind and merge flag), the
-/// surface (`+0x24`: two u16) and the raw shape keys the collector holds.
+/// struck link's place in its owner's list (link `+0x54`), the surface (`+0x24`: two u16) with its byte 4
+/// (`+0x28`), and the raw shape keys the collector holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldRayHit {
     pub point: Vec3,
@@ -100,7 +101,14 @@ pub struct WorldRayHit {
     pub owner_guid: u32,
     pub owner_kind: i32,
     pub owner_flag_15: bool,
+    /// Link `+0x54` of the struck body's `0x2001` link (record `+0x18`): its index in its owner's list
+    /// (`owner + 0x4C`), which `0x430D00` writes after every insert and removal. The bullet consumer
+    /// `0x5305E0` reads it at `0x530A97`.
+    pub link_index: u32,
     pub surface: [u16; 2],
+    /// Record `+0x28`: the surface's byte 4 (`0x40E240`'s DL argument; `0x414530` passes 0). The record's
+    /// `+0x29` is a byte nobody writes and is not carried.
+    pub surface_flag: u8,
     pub shape_keys: [u32; 8],
 }
 
