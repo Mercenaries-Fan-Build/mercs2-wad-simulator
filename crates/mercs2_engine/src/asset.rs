@@ -661,9 +661,9 @@ mod tests {
         /// The music system the boot Lua builds equals the one in the new-game capture
         /// (`20261103_new-game-first-mission-start.dmp`, `M = [soundsys+0x48]` = `0x205D5C40`): the
         /// region names (`+0xD894`, count `+0xD8C4`) and, per region, every state's name hash, `p1`..`p6`,
-        /// and transitions `{to, a, c, b}` (`tests/music_regions/new_game.tsv`, bits as stored). The
-        /// table's `cue_count` and threshold columns come from calls that pick the region by
-        /// `SetFactionMusic` and are not compared here.
+        /// and transitions `{to, a, c, b}`, bound cue count and the two action thresholds
+        /// (`tests/music_regions/new_game.tsv`, bits as stored). The capture's current region (1) and
+        /// faction lock come from `EnterContractMusic` at mission start, after this boot.
         #[test]
         fn the_boot_lua_builds_the_captures_music_regions() {
             use crate::script_host::{level_script_host, GameScriptHost};
@@ -688,6 +688,7 @@ mod tests {
             assert_eq!(eng.music.region_names(), &names[..], "the regions AddFactionMusic added, in order");
 
             let mut compared = 0;
+            let mut cue_differences: Vec<(usize, usize, usize, usize)> = Vec::new();
             for line in lines.filter(|l| !l.starts_with('#')) {
                 let f: Vec<&str> = line.split('\t').collect();
                 let (region, index): (usize, usize) = (f[0].parse().unwrap(), f[1].parse().unwrap());
@@ -714,8 +715,18 @@ mod tests {
                 };
                 let got: Vec<(usize, u32, i32, i32)> = state.transitions.iter().map(|t| (t.to, t.a.to_bits(), t.c, t.b)).collect();
                 assert_eq!(got, want, "{at}: transitions {{to, a, c, b}}");
+                let captured_cues = f[10].parse::<usize>().unwrap();
+                if state.cues.len() != captured_cues {
+                    cue_differences.push((region, index, state.cues.len(), captured_cues));
+                }
+                assert_eq!(state.action_thresholds[0].to_bits(), bits(f[11]).to_bits(), "{at}: threshold 0");
+                assert_eq!(state.action_thresholds[1].to_bits(), bits(f[12]).to_bits(), "{at}: threshold 1");
                 compared += 1;
             }
+            // The one cue the capture holds beyond the boot: region 1 (its current region) state
+            // `misc1` (0xB0CF7626), the special-music slot `MrxMusic.PlaySpecialMusic` binds a cue to
+            // at mission start (`_SetMiscMusicIndex` moves the index 0 -> 1).
+            assert_eq!(cue_differences, vec![(1, 10, 0, 1)], "(region, state, port cues, captured cues)");
             let held: usize = eng.music.regions().iter().map(|r| r.states().len()).sum();
             assert_eq!(held, compared, "the port holds no state the capture lacks");
             assert!(compared > 100, "the table has {compared} states");
