@@ -235,7 +235,52 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `Sound.ClearMusicCues(state)` (`0x005E1580`).
     b.real("ClearMusicCues", lua.create_function(move |_, state: String| { h.borrow_mut().sound_clear_music_cues(&state); Ok(()) })?)?;
     let h = host.clone();
-    b.real("LockActionLevelMusic", lua.create_function(move |_, lock: Option<bool>| { h.borrow_mut().sound_lock_action_level_music(lock.unwrap_or(true)); Ok(()) })?)?;
+    // `Sound.LockActionLevelMusic(lock)` (`0x005E1B00`): the boolean argument is required.
+    b.real("LockActionLevelMusic", lua.create_function(move |_, lock: bool| { h.borrow_mut().sound_lock_action_level_music(lock); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.SetFactionMusic(name)` (`0x005E1880`).
+    b.real("SetFactionMusic", lua.create_function(move |_, name: String| { h.borrow_mut().sound_set_faction_music(&name); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.ActivateFactionRegionMusic()` (`0x005E1CC0`).
+    b.real("ActivateFactionRegionMusic", lua.create_function(move |_, ()| { h.borrow_mut().sound_activate_faction_region_music(); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.SetRootFactionRegionMusic(name)` (`0x005E1C40`).
+    b.real("SetRootFactionRegionMusic", lua.create_function(move |_, name: String| { h.borrow_mut().sound_set_root_faction_region_music(&name); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.LockFactionMusic(lock)` (`0x005E18F0`): the boolean argument is required.
+    b.real("LockFactionMusic", lua.create_function(move |_, lock: bool| { h.borrow_mut().sound_lock_faction_music(lock); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.SetActionLevelsMusic(l1, l2, l3, l4)` (`0x005E19C0`): four floats, all required.
+    b.real("SetActionLevelsMusic", lua.create_function(move |_, (l1, l2, l3, l4): (f32, f32, f32, f32)| {
+        h.borrow_mut().sound_set_action_levels_music([l1, l2, l3, l4]);
+        Ok(())
+    })?)?;
+    let h = host.clone();
+    // `Sound.SetHostilityDecayRateMusic(rate)` (`0x005E1BD0`).
+    b.real("SetHostilityDecayRateMusic", lua.create_function(move |_, rate: f32| { h.borrow_mut().sound_set_hostility_decay_rate_music(rate); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.SetActionThresholdsMusic(state, t0, t1)` (`0x005E1E10`).
+    b.real("SetActionThresholdsMusic", lua.create_function(move |_, (state, t0, t1): (String, f32, f32)| {
+        h.borrow_mut().sound_set_action_thresholds_music(&state, t0, t1);
+        Ok(())
+    })?)?;
+    let h = host.clone();
+    // `Sound.SetHijackMusic(success, resume)` (`0x005E1ED0`).
+    b.real("SetHijackMusic", lua.create_function(move |_, (success, resume): (String, String)| {
+        h.borrow_mut().sound_set_hijack_music(&success, &resume);
+        Ok(())
+    })?)?;
+    let h = host.clone();
+    // `Sound.SetSourceMusic(state)` (`0x005E1CF0`).
+    b.real("SetSourceMusic", lua.create_function(move |_, state: String| { h.borrow_mut().sound_set_source_music(&state); Ok(()) })?)?;
+    let h = host.clone();
+    // `Sound.AddSourceMusicEntryState(state)` (`0x005E1D60`).
+    b.real("AddSourceMusicEntryState", lua.create_function(move |_, state: String| {
+        h.borrow_mut().sound_add_source_music_entry_state(&state).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
+    let h = host.clone();
+    // `Sound.ClearSourceMusicEntryStates()` (`0x005E1DF0`).
+    b.real("ClearSourceMusicEntryStates", lua.create_function(move |_, ()| { h.borrow_mut().sound_clear_source_music_entry_states(); Ok(()) })?)?;
 
     // `Sound.LockListenerPosition(bLock)` (`FUN_005E1430`, `mrxsound.lua` Enter/ExitScopeView): while set,
     // the listener keeps its pose (`FUN_00608AA0` skips the camera at `0x00608ACE`).
@@ -281,9 +326,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
 
     // --- faithful-default GETTERS (game reads the return; no host state modelled yet) ---
-    // `is-locked` music queries → never locked in a fresh session.
-    b.real("IsFactionLockedMusic", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
-    b.real("IsActionLevelLockedMusic", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
+    // `Sound.IsFactionLockedMusic()` (`0x005E1960`) and `Sound.IsActionLevelLockedMusic()`
+    // (`0x005E1B70`) return the lock bytes of the music system.
+    let h = host.clone();
+    b.real("IsFactionLockedMusic", lua.create_function(move |_, _: MultiValue| Ok(h.borrow().sound_is_faction_locked_music()))?)?;
+    let h = host.clone();
+    b.real("IsActionLevelLockedMusic", lua.create_function(move |_, _: MultiValue| Ok(h.borrow().sound_is_action_level_locked_music()))?)?;
     // cue length lookup → 0 duration (no bank metadata loaded).
     b.real("GetMaxDuration", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
     // category volume/pitch reads → neutral (unity gain / unity pitch).
@@ -355,12 +403,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // the config the music FSM/DSP applies). EAX hardware reverb has no portable analog, but the preset
     // params are real state. ---
     for name in [
-        "SetTimerUpdateMusic", "SetFactionMusic",
-        "LockFactionMusic", "SetActionLevelsMusic", "SetHostilityDecayRateMusic", "SetSourceMusic",
+        "SetTimerUpdateMusic",
         "SetSourceEnterMusic", "SetSourceExitMusic", "SetSourceMusicTransition",
-        "ClearSourceMusicTransitions", "AddSourceMusicEntryState", "ClearSourceMusicEntryStates",
-        "SetActionThresholdsMusic", "SetRootFactionRegionMusic", "SetHijackMusic",
-        "ActivateFactionRegionMusic", "AddMusicSourcePlaylist", "ClearMusicSourcePlaylist",
+        "ClearSourceMusicTransitions", "AddMusicSourcePlaylist", "ClearMusicSourcePlaylist",
         "RemoveMusicSourcePlaylist", "AddCueToMusicSourcePlaylist", "SetStreamBlockDumping",
         "SilenceAmbience", "SetMessageFiltering", "DefineReverbPreset", "SetReverbPreset", "SetReverb",
         "SetLowPassFilterSettings", "SetLowPassFilter", "SetSurvivalMode", "SetVehicleEngineBoost",
