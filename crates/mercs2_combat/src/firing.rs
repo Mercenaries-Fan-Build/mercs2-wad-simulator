@@ -40,14 +40,10 @@ const C_TWO: f32 = 2.0;
 const C_ONE: f32 = 1.0;
 /// `0x00BEAA2C`: the listings negate with `-0.0 - x`.
 const C_NEG_ZERO: f32 = -0.0;
-/// `0x00DFDCA4`.
-const C_NEG_HALF: f32 = -0.5;
 /// `0x00BEAB18`: the degrees-to-radians factor of the cone (`0x3C8EF34D`, not the exact `π/180`).
 const C_CONE_DEG: f32 = f32::from_bits(0x3C8E_F34D);
 /// `0x00DF5790`: 2π.
 const C_TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
-/// `0x00CF28F4`: the next axis of `FUN_008231D0`'s largest-diagonal branch.
-const QUAT_NEXT: [usize; 3] = [1, 2, 0];
 
 /// `FUN_0051A5C0` (`edi` = the RuntimeWeaponProjectile), every fire tick: the scatter decays by
 /// `(ScatterPerShot / interval) · (held ? 0.5 : 2.0) · dt` when the interval is above `1e-4`, then is
@@ -107,59 +103,13 @@ fn rot_z(a: f32) -> Mat {
     [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 }
 
-/// `D3DXMatrixMultiply` (`0x0096BC94`, d3dx9): `a · b`. Every element the cone builds has at most one
-/// non-zero product, so the sum's order cannot change a result.
-fn mat_mul(a: &Mat, b: &Mat) -> Mat {
-    let mut r = [0.0f32; 16];
-    for i in 0..4 {
-        for j in 0..4 {
-            r[i * 4 + j] = ((a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j]) + a[i * 4 + 2] * b[8 + j]) + a[i * 4 + 3] * b[12 + j];
-        }
-    }
-    r
-}
-
-/// `FUN_00822310(tilt, theta)`: `(RotX(tilt) · RotY(0)) · RotZ(theta)`, then row 3 from `0x01176700`
-/// (four zeros in the image).
+/// `FUN_00822310(tilt, theta)`: `(RotX(tilt) · RotY(0)) · RotZ(theta)` through `D3DXMatrixMultiply`
+/// (`0x0096BC94`), then row 3 from `0x01176700` (four zeros in the image).
 fn cone_matrix(tilt: f32, theta: f32) -> Mat {
-    let mut m = mat_mul(&mat_mul(&rot_x(tilt), &rot_y_zero()), &rot_z(theta));
+    use mercs2_core::d3dx::matrix_multiply;
+    let mut m = matrix_multiply(&matrix_multiply(&rot_x(tilt), &rot_y_zero()), &rot_z(theta));
     m[12..16].copy_from_slice(&[0.0; 4]);
     m
-}
-
-/// `FUN_008231D0`: the quaternion (x, y, z, w) of a rotation matrix, in the listing's operation order.
-fn mat_to_quat(m: &Mat) -> [f32; 4] {
-    let mut q = [0.0f32; 4];
-    let t = m[0] + m[5];
-    let t = t + m[10];
-    if t > 0.0 {
-        let s = (t + C_ONE).sqrt();
-        q[3] = s * C_HALF;
-        let f = C_HALF / s;
-        q[0] = C_NEG_ZERO - (m[9] - m[6]) * f;
-        q[1] = C_NEG_ZERO - (m[2] - m[8]) * f;
-        q[2] = C_NEG_ZERO - (m[4] - m[1]) * f;
-    } else {
-        let mut i = 0;
-        if m[5] > m[0] {
-            i = 1;
-        }
-        if m[10] > m[5 * i] {
-            i = 2;
-        }
-        let j = QUAT_NEXT[i];
-        let k = QUAT_NEXT[j];
-        let x = m[5 * i] + C_ONE;
-        let x = x - m[5 * j];
-        let x = x - m[5 * k];
-        let s = x.sqrt();
-        q[i] = s * C_NEG_HALF;
-        let f = C_HALF / s;
-        q[3] = (m[j + 4 * k] - m[k + 4 * j]) * f;
-        q[j] = C_NEG_ZERO - (m[i + 4 * j] + m[j + 4 * i]) * f;
-        q[k] = C_NEG_ZERO - (m[i + 4 * k] + m[k + 4 * i]) * f;
-    }
-    q
 }
 
 /// `FUN_0051E2B0(muzzle, out)` (`edi` = the RuntimeWeaponProjectile), once per round: two draws of the
@@ -176,7 +126,7 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
     let theta = u_b * C_TWO_PI;
     let p = ((u_a as f64).powf((center_bias + C_ONE) as f64)) as f32;
     let tilt = p * k;
-    let [cx, cy, cz, cw] = mat_to_quat(&cone_matrix(tilt, theta));
+    let [cx, cy, cz, cw] = mercs2_core::d3dx::matrix_to_quaternion(&cone_matrix(tilt, theta));
     let [mx, my, mz, mw] = muzzle.quat;
     out.pos = muzzle.pos;
     out.stamp = out.stamp.wrapping_add(2);
