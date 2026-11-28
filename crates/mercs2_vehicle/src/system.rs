@@ -86,12 +86,12 @@ pub fn boat_place_system(world: &mut World, physics: &mut mercs2_physics::hkp::H
 /// Each boat's pre-step (`FUN_00446BD0`, which the game runs before the Havok world's step) on the
 /// water and terrain of `around`, for the boats whose body is in the world `physics`.
 ///
-/// The game's walker `FUN_00416AD0` hands the pre-step the byte (substep index == 0)
-/// (`0x416AD7`–`0x416B0C`); a physics step here is a frame's only substep, so the byte is set.
-pub fn boat_pre_step_system(world: &mut World, around: &dyn crate::boat::BoatWorld, physics: &mercs2_physics::hkp::HavokWorld, dt: f32) -> Result<(), String> {
+/// The game's walker `FUN_00416AD0` runs it once per physics substep with the substep time `dt` and
+/// the byte `full` = (substep index == 0) (`0x416AD7`–`0x416B0C`).
+pub fn boat_pre_step_system(world: &mut World, around: &dyn crate::boat::BoatWorld, physics: &mercs2_physics::hkp::HavokWorld, dt: f32, full: bool) -> Result<(), String> {
     for (ctrl, boat, havok) in world.query::<(&VehicleControls, &mut crate::boat::Boat, &crate::boat_havok::BoatHavok)>().without::<&crate::components::Dormant>().iter() {
         if physics.entities.bodies[havok.body].in_world() {
-            boat.pre_step(physics.motion(havok.body), &boat_input(ctrl), around, dt, true)?;
+            boat.pre_step(physics.motion(havok.body), &boat_input(ctrl), around, dt, full)?;
         }
     }
     Ok(())
