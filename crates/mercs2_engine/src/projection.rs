@@ -362,17 +362,6 @@ pub struct Frustum {
     pub world_normals: [[f32; 3]; 6],
 }
 
-/// `FUN_00401630` (edi = v, esi = out): `(x² + y²) + z²`, its `f32` square root (x87 `fsqrt`, stored), then
-/// `x · (1/len)` per lane in the listing's operand orders; a zero sum gives the zero vector.
-fn normalize_401630(v: [f32; 3]) -> [f32; 3] {
-    let s = (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
-    if s == 0.0 {
-        return [0.0; 3];
-    }
-    let i = ONE / s.sqrt();
-    [v[0] * i, i * v[1], i * v[2]]
-}
-
 /// `FUN_00856ED0(this, M, p0, p1, p2, p3)` for `this` = near, far: the side normals are
 /// `normalize(p_i × p_(i+1))`, the corners `p_i · (dist · (1/p_i.z))` through `D3DXVec3TransformCoord`
 /// by `m` (the camera-to-world), the planes through `D3DXVec3TransformNormal`. An error is a corner
@@ -382,7 +371,7 @@ pub fn frustum(near: f32, far: f32, p: &[[f32; 3]; 4], m: &[f32; 16]) -> Result<
     let cross = |a: [f32; 3], b: [f32; 3]| [b[2] * a[1] - b[1] * a[2], b[0] * a[2] - b[2] * a[0], b[1] * a[0] - b[0] * a[1]];
     let mut view_normals = [[0.0f32; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
     for i in 0..4 {
-        view_normals[i] = normalize_401630(cross(p[i], p[(i + 1) % 4]));
+        view_normals[i] = mercs2_core::d3dx::normalize(cross(p[i], p[(i + 1) % 4]));
     }
     let r = p.map(|q| ONE / q[2]);
     let mut corners = [[0.0f32; 3]; 8];
