@@ -94,6 +94,19 @@ pub struct SpawnArgs {
     pub collision_source: u64,
 }
 
+/// The numeric arguments of `Sound.AddMusicState(name, p1, p2, p3, p4, p5[, p6])` as `0x005E1FA0`
+/// reads them: `p1`, `p3`, `p4` and `p6` as floats, `p2` as an integer, `p5` as one byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MusicStateArgs {
+    pub p1: f32,
+    pub p2: i32,
+    pub p3: f32,
+    pub p4: f32,
+    pub p5: u8,
+    /// The optional 7th argument; 0.0 when the call has none (`0x005E20C1`).
+    pub p6: f32,
+}
+
 /// Locating the decompiled game-script corpus (see `corpus.rs`) — the behavioural spec the replay
 /// suites and `examples/mission_lab.rs` run against. It is vendored inside this crate; [`corpus::root`]
 /// returns `Option` (`None` only when the vendored tree is absent) and callers degrade with
@@ -807,13 +820,20 @@ pub trait EngineHost {
         let _ = state;
         false
     }
-    /// `Sound.AddMusicState`.
-    fn sound_add_music_state(&mut self, name: &str) {
+    /// `Sound.AddFactionMusic(name)` (`0x005E1800`): a table of the music system being full is an `Err`.
+    fn sound_add_faction_music(&mut self, name: &str) -> Result<(), String> {
         let _ = name;
+        Ok(())
     }
-    /// `Sound.AddMusicTransition`.
-    fn sound_add_music_transition(&mut self, from: &str, to: &str) {
-        let _ = (from, to);
+    /// `Sound.AddMusicState(name, p1..p5[, p6])` (`0x005E1FA0`).
+    fn sound_add_music_state(&mut self, name: &str, args: MusicStateArgs) -> Result<(), String> {
+        let _ = (name, args);
+        Ok(())
+    }
+    /// `Sound.AddMusicTransition(from, to, a, b, c)` (`0x005E2110`).
+    fn sound_add_music_transition(&mut self, from: &str, to: &str, a: f32, b: i32, c: i32) -> Result<(), String> {
+        let _ = (from, to, a, b, c);
+        Ok(())
     }
     /// `Sound.SetDynamicMusic`.
     fn sound_set_dynamic_music(&mut self, on: bool) {
@@ -823,12 +843,15 @@ pub trait EngineHost {
     fn sound_is_dynamic_music(&self) -> bool {
         false
     }
-    /// `Sound.BindMusicCue`.
-    fn sound_bind_music_cue(&mut self, state: &str, cue: &str) {
-        let _ = (state, cue);
+    /// `Sound.BindMusicCue(cue, state)` (`0x005E14A0`).
+    fn sound_bind_music_cue(&mut self, cue: &str, state: &str) -> Result<(), String> {
+        let _ = (cue, state);
+        Ok(())
     }
-    /// `Sound.ClearMusicCues`.
-    fn sound_clear_music_cues(&mut self) {}
+    /// `Sound.ClearMusicCues(state)` (`0x005E1580`).
+    fn sound_clear_music_cues(&mut self, state: &str) {
+        let _ = state;
+    }
     /// `Sound.CueAmbience` → voice id.
     fn sound_cue_ambience(&mut self, cue: &str) -> u64 {
         let _ = cue;
