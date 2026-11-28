@@ -655,3 +655,126 @@ pub fn apply_pose(record: &mut ShakeRecord, pose: &ShakePose) {
     record.quat = [x, y, z, w];
     record.counter = record.counter.wrapping_add(1);
 }
+
+/// The ring of camera messages (`0x11C2B68`) holds at most this many records; `0x4BDC60` drops a record posted
+/// to a full ring (`0x4BDC82`).
+pub const RING_CAP: usize = 100;
+
+/// A camera message as `0x4BDC60` records it (0x24 bytes): the first 0x10 bytes are the look record
+/// ([`CameraRecord`]: `h0`, `h1`, `id`, `f1`), then `f2` (+0x10), the position (+0x14) and the key (+0x20).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPost {
+    pub record: crate::vehicle::controls::CameraRecord,
+    pub f2: f32,
+    pub pos: [f32; 3],
+    pub key: u32,
+}
+
+/// The shake ids the base handler `0x713E7E` answers (`pandemic_hash_m2` of the name equals the id).
+pub mod id {
+    /// `ShakeCameraMedium`.
+    pub const MEDIUM: u32 = 0x206D_784D;
+    /// `ShakeCameraHard`.
+    pub const HARD: u32 = 0xB873_D37F;
+    /// `ShakeCameraMediumRandom`.
+    pub const MEDIUM_RANDOM: u32 = 0xCF06_7508;
+    /// `ShakeCameraHardRandom`.
+    pub const HARD_RANDOM: u32 = 0x381F_F87E;
+    /// `ShakeCameraConstantly`.
+    pub const CONSTANT: u32 = 0x59D3_6EFD;
+    /// `ShakeCameraConstantlyRandom`.
+    pub const CONSTANT_RANDOM: u32 = 0xDD4D_4018;
+    /// `StopShakeCameraConstantly`.
+    pub const STOP: u32 = 0xE140_E01D;
+    /// Posted by the weapon fire path (`0x51EB4C`); a camera of type 4 (binoculars) answers it with a recoil.
+    pub const RECOIL: u32 = 0xD2E2_00D7;
+    /// Posted by the hit on a character (`0x530EF2`): a kick scaled by the victim's `ControllerPlayer`.
+    pub const HIT: u32 = 0xEC12_EB61;
+    /// The same in group B (no PC poster found).
+    pub const HIT_RANDOM: u32 = 0xDB4B_1D8C;
+}
+
+/// What the base handler reads of its camera: the eye record (`cam + 0x24`, quaternion at `+0x10`) and the
+/// class type (`vt + 0x2C`: car 8, helicopter 7, human 6, binoculars 4, tank 10, ragdoll 11, script 13).
+#[derive(Clone, Copy, Debug)]
+pub struct HandlerCamera {
+    pub eye: [f32; 3],
+    pub quat: [f32; 4],
+    pub class_type: u32,
+}
+
+/// The pump's filter (`0x70F330`): a record reaches a camera when its `h0` is 0 or names the object the camera
+/// follows (`cam + 0x20`). The camera's `+0x1C`, the filter's other candidate, is not read.
+pub fn post_reaches(h0: u32, followed: u32) -> bool {
+    h0 == 0 || h0 == followed
+}
+
+/// `[0xB9854C]`: the hit kick's gain.
+const HIT_GAIN: f32 = B_NOISE;
+
+impl Shake {
+    /// The base handler's shake ids (`0x713E7E`–`0x71409C`, past the forwarder `0x54B351`): `enabled` is the
+    /// byte `[0xCFE8E7]` (the setting of key `0x3489AC75`, 1 in all five captures); with it clear no id is
+    /// handled. `controller_player(h0)` is `[ControllerPlayer(h0) + 4]` (`0x5857E0` on the pool `0x17BCEF8`),
+    /// `None` for an object without one; an error when the caller cannot answer.
+    pub fn handle(
+        &mut self,
+        post: &CameraPost,
+        cam: &HandlerCamera,
+        enabled: bool,
+        controller_player: &dyn Fn(u32) -> Result<Option<f32>, String>,
+        rng: &mut Lcg,
+    ) -> Result<(), String> {
+        if !enabled {
+            return Ok(());
+        }
+        let (f1, f2, pos, key) = (post.record.value, post.f2, post.pos, post.key);
+        let timed = |s: &mut Shake, offsets: bool, group_b: bool| {
+            s.kick(pos, cam.eye, cam.quat, f1, offsets, group_b);
+            s.add(0, cam.eye, pos, ONE, f1, false, group_b);
+        };
+        match post.record.id {
+            id::MEDIUM => timed(self, false, false),
+            id::HARD => timed(self, true, false),
+            id::MEDIUM_RANDOM => timed(self, false, true),
+            id::HARD_RANDOM => timed(self, true, true),
+            id::CONSTANT => self.add(key, cam.eye, pos, f2, f1, true, false),
+            id::CONSTANT_RANDOM => self.add(key, cam.eye, pos, f2, f1, true, true),
+            id::STOP => self.remove(key),
+            id::RECOIL => {
+                if cam.class_type == 4 {
+                    self.recoil(f1, rng);
+                }
+            }
+            id::HIT | id::HIT_RANDOM => {
+                let scaled = match controller_player(post.record.h0)? {
+                    Some(k) => k * f1,
+                    None => f1,
+                };
+                self.kick(pos, cam.eye, cam.quat, scaled * HIT_GAIN, true, post.record.id == id::HIT_RANDOM);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The view the camera record makes: the record's quaternion's rotation (`D3DXMatrixRotationQuaternion`) as the
+/// camera-to-world basis (rows right, up, forward), the position as its translation, inverted.
+pub fn view_from_record(rec: &ShakeRecord) -> mercs2_core::glam::Mat4 {
+    let m = mercs2_core::d3dx::matrix_rotation_quaternion(rec.quat);
+    let c2w = [
+        m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, rec.pos[0], rec.pos[1], rec.pos[2], 1.0,
+    ];
+    mercs2_core::glam::Mat4::from_cols_array(&c2w).inverse()
+}
+
+/// `view` after the camera's shake pass (`FUN_0070C250` on the record `cam + 0x44`, which the view is built from):
+/// the record is the collided eye and `view`'s rotation ([`crate::camera::view_rotation`]); the block moves it and
+/// the view is rebuilt from it. The record's change counter has no reader in the port.
+pub fn shaken_view(shake: &mut Shake, view: &mercs2_core::glam::Mat4, dt: f32, rng: &mut Lcg) -> mercs2_core::glam::Mat4 {
+    let eye = view.inverse().w_axis;
+    let mut rec = ShakeRecord { pos: [eye.x, eye.y, eye.z], counter: 0, quat: crate::camera::view_rotation(view) };
+    shake.update(dt, &mut rec, rng);
+    view_from_record(&rec)
+}
