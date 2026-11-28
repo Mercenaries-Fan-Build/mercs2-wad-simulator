@@ -1586,9 +1586,8 @@ if not Math.randi then Math.randi = math.randi end
 ///
 /// - `_SYS._MODULEINDEX` (`0x5AEB90`), the `__index` of every module env: each base of the env's
 ///   inherit list `[2]` in order (a non-raw read, so each base's own chain), the first non-nil wins,
-///   then the globals. Retail reads the globals raw (`0x5AEC9A`); this read is not raw, so the
-///   bring-up auto-stub layer ([`AUTOSTUB_LUA`]) still answers a module's read of an engine table this
-///   build lacks.
+///   then the globals, read raw (`0x5AEC9A`): the bring-up auto-stub layer ([`AUTOSTUB_LUA`]) sits on
+///   the globals' metatable and does not answer a module's read of an engine table this build lacks.
 /// - `_SYS._GETFENV(level)` (`0x5AE160`): the env of the function `level` levels above its caller.
 ///   Retail differs from `getfenv` where this does not follow it: a level with no frame gives nil
 ///   (here an error), and an env's `__fenv` field replaces the env.
@@ -1606,7 +1605,7 @@ function _SYS._MODULEINDEX(t, key)
       base = rawget(bases, i)
     end
   end
-  return _G[key]
+  return rawget(_G, key)
 end
 _G._MODULES = {}; _MODULESMETATABLE = { __index = _SYS._MODULEINDEX };
 function _G.import(module) return _SYS._IMPORT(getfenv(2), module); end;
@@ -1788,6 +1787,8 @@ pub const DYNAMIC_IMPORT_SLOTS: usize = 128;
 /// resident but not ready queues it (`0x823063A0`), for the next walk.
 struct DynamicImport {
     name: String,
+    /// The importer's env: the dispatcher binds the module into it (`_SYS._IMPORT(importerEnv, module)`).
+    importer: Table,
     callback: Option<mercs2_luac::rt::Function>,
     args: Option<Table>,
 }
@@ -2077,7 +2078,7 @@ impl Loader {
     /// `0x5A2BC0`: walk the queue, then the dispatcher (`0x5A1FA0`).
     fn pump(&self, lua: &Lua) -> LuaResult<()> {
         self.queue.walk(&|h| self.deps(h), &mut |stage, h| self.run_stage(lua, stage, h))?;
-        self.dispatch_dynamic(lua)
+        self.dispatch_dynamic()
     }
 
     /// The resource named by an importer env's `[1]` (`rawgeti(env, 1)`), `None` when `env` is no
@@ -2118,10 +2119,11 @@ impl Loader {
     }
 
     /// `_SYS._DYNAMIC_REMOVE`'s release (x360 `0x82306198`): the importer's edge to `target` counts
-    /// down, its slot emptied at 0 (where retail also clears every key of the importer env that names
-    /// the target, `0x8230BBF8`; this host binds modules as globals, so nothing is cleared), then one
-    /// reference of the target is released ([`Self::release`]). No edge: nothing.
-    fn remove_edge(&self, lua: &Lua, importer: u32, target: u32) -> LuaResult<()> {
+    /// down, its slot emptied at 0 where every string key of the importer env whose pandemic hash is
+    /// the target's is set to nil (`0x8230BBF8`; PC `0x5A37E0`), then one reference of the target is
+    /// released ([`Self::release`]). No edge: nothing.
+    fn remove_edge(&self, lua: &Lua, importer_env: &Table, importer: u32, target: u32) -> LuaResult<()> {
+        let mut clear = false;
         {
             let mut edges = self.edges.borrow_mut();
             let Some(slot) = edges.get_mut(&importer).and_then(|s| s.iter_mut().find(|e| e.is_some_and(|(t, _)| t == target))) else {
@@ -2131,25 +2133,41 @@ impl Loader {
             *n -= 1;
             if *n == 0 {
                 *slot = None;
+                clear = true;
+            }
+        }
+        if clear {
+            let mut keys = Vec::new();
+            for pair in importer_env.pairs::<Value, Value>() {
+                if let (Value::String(k), _) = pair? {
+                    if pandemic_hash_m2(&k.to_string_lossy()) == target {
+                        keys.push(k);
+                    }
+                }
+            }
+            for k in keys {
+                importer_env.raw_set(k, Value::Nil)?;
             }
         }
         self.release(lua, target)
     }
 
     /// `_SYS._DYNAMIC_IMPORT`: queue `name` in the first free slot; false when all 128 are taken.
-    fn request_dynamic(&self, name: String, callback: Option<mercs2_luac::rt::Function>, args: Option<Table>) -> bool {
+    fn request_dynamic(&self, importer: Table, name: String, callback: Option<mercs2_luac::rt::Function>, args: Option<Table>) -> bool {
         let mut slots = self.dynamic.borrow_mut();
         let Some(slot) = slots.iter_mut().find(|s| s.is_none()) else { return false };
-        *slot = Some(DynamicImport { name, callback, args });
+        *slot = Some(DynamicImport { name, importer, callback, args });
         true
     }
 
     /// The dispatcher (`0x8230A838`), slot by slot in index order, reading each slot as it gets there:
     /// a request a callback makes lands in the first free slot and is seen by this loop only if that
     /// slot lies ahead.
-    fn dispatch_dynamic(&self, lua: &Lua) -> LuaResult<()> {
+    fn dispatch_dynamic(&self) -> LuaResult<()> {
         for index in 0..DYNAMIC_IMPORT_SLOTS {
-            let Some((name, hash)) = self.dynamic.borrow()[index].as_ref().map(|r| (r.name.clone(), pandemic_hash_m2(&r.name))) else {
+            let Some((name, hash, importer)) =
+                self.dynamic.borrow()[index].as_ref().map(|r| (r.name.clone(), pandemic_hash_m2(&r.name), r.importer.clone()))
+            else {
                 continue;
             };
             let module = if !self.exists(hash)? {
@@ -2157,7 +2175,7 @@ impl Loader {
                 println!("[script] dynamic_import({name}): no script resource in any mounted archive; its callback receives nil");
                 None
             } else if self.queue.state(hash) == 5 {
-                self.bind(lua, &name, hash)?;
+                self.bind(&importer, &name, hash)?;
                 self.resources.borrow()[&hash].env.clone()
             } else {
                 // Resident, not ready: queued for the next walk.
@@ -2198,23 +2216,24 @@ impl Loader {
         self.resources.borrow().get(&hash).and_then(|r| r.env.clone())
     }
 
-    /// `_SYS._IMPORT`'s store: the module's env under `name`, or nil when its env was never built.
-    /// Bound as a global of the VM.
-    fn bind(&self, lua: &Lua, name: &str, hash: u32) -> LuaResult<()> {
+    /// `_SYS._IMPORT`'s store (`0x5AE2D0`): `rawset(importer, name, <module env>)`, nil when the
+    /// module's env was never built.
+    fn bind(&self, importer: &Table, name: &str, hash: u32) -> LuaResult<()> {
         match self.env(hash) {
-            Some(env) => lua.globals().set(name, env),
-            None => lua.globals().set(name, mercs2_luac::rt::Value::Nil),
+            Some(env) => importer.raw_set(name, env),
+            None => importer.raw_set(name, mercs2_luac::rt::Value::Nil),
         }
     }
 
-    /// `_SYS._IMPORT` (`0x5AE2D0`): bind `name`'s module; nothing runs and nothing is returned. A name
-    /// with no script resource is an error (retail reads `[NULL+0x40]` and crashes, `0x5AE372`).
-    fn import(&self, lua: &Lua, name: &str) -> LuaResult<()> {
+    /// `_SYS._IMPORT` (`0x5AE2D0`): bind `name`'s module into the importer's env; nothing runs and
+    /// nothing is returned. A name with no script resource is an error (retail reads `[NULL+0x40]` and
+    /// crashes, `0x5AE372`).
+    fn import(&self, importer: &Table, name: &str) -> LuaResult<()> {
         let hash = pandemic_hash_m2(name);
         if !self.exists(hash)? {
             return Err(rt_err(format!("import(\"{name}\"): no script resource in any mounted archive")));
         }
-        self.bind(lua, name, hash)
+        self.bind(importer, name, hash)
     }
 
     /// `_SYS._INHERIT` (`0x5AE3B0`): append the base's env to the caller env's inherit list `[2]`
@@ -2275,7 +2294,7 @@ impl ScriptHost {
         // The `_SYS` hooks the engine's bootstrap chunk wraps ([`MODULE_BOOTSTRAP`]).
         let sys = lua.create_table()?;
         let imp = loader.clone();
-        sys.set("_IMPORT", lua.create_function(move |lua, (_env, name): (Table, String)| imp.import(lua, &name))?)?;
+        sys.set("_IMPORT", lua.create_function(move |_, (env, name): (Table, String)| imp.import(&env, &name))?)?;
         let inh = loader.clone();
         sys.set("_INHERIT", lua.create_function(move |_, (env, name): (Table, String)| inh.inherit(&env, &name))?)?;
 
@@ -2300,7 +2319,8 @@ impl ScriptHost {
                 let target = pandemic_hash_m2(&name);
                 dimp.exists(target)?;
                 dimp.add_edge(importer, target)?;
-                Ok(dimp.request_dynamic(name, cb, args))
+                let Value::Table(importer_env) = env else { unreachable!("importer_of names a module only for a table") };
+                Ok(dimp.request_dynamic(importer_env, name, cb, args))
             })?,
         )?;
 
@@ -2327,7 +2347,8 @@ impl ScriptHost {
                 if !drem.resources.borrow().contains_key(&importer) || !drem.refs.borrow().contains_key(&target) {
                     return Ok(());
                 }
-                drem.remove_edge(lua, importer, target)
+                let Value::Table(importer_env) = env else { unreachable!("importer_of names a module only for a table") };
+                drem.remove_edge(lua, &importer_env, importer, target)
             })?,
         )?;
         lua.globals().set("_SYS", sys)?;
@@ -2448,9 +2469,9 @@ impl ScriptHost {
     }
 
     /// A tool's way to have a module: queue `name` and walk the queue (no `dynamic_import`
-    /// dispatch) until it is ready, bind its env as the global `name` and return it. A walk that
-    /// leaves it short of ready with
-    /// nothing advancing is an error, as is a name no source holds.
+    /// dispatch) until it is ready and return its env (`_MODULES[name]`). Nothing is bound: the engine
+    /// reaches a module by name through its env, as `0x5A0CC0` does. A walk that leaves it short of
+    /// ready with nothing advancing is an error, as is a name no source holds.
     pub fn load_module(&self, name: &str) -> LuaResult<Table> {
         let hash = pandemic_hash_m2(name);
         self.loader.queue(hash)?;
@@ -2461,7 +2482,6 @@ impl ScriptHost {
                 return Err(rt_err(format!("load_module(\"{name}\"): the queue stopped advancing at state {}", self.loader.queue.state(hash))));
             }
         }
-        self.lua.globals().set(name, self.loader.env(hash).expect("a ready script has its env"))?;
         Ok(self.loader.env(hash).expect("a ready script has its env"))
     }
 
@@ -3119,6 +3139,29 @@ mod tests {
         assert_eq!(m.get::<i64>("nGot").unwrap(), 42);
     }
 
+    /// `_SYS._IMPORT(env, name)` binds into the caller's env (`rawset(env, name, module)`), not the
+    /// globals, and a module's read of a name only another module imported finds nothing:
+    /// `_MODULEINDEX` ends in a raw read of the globals (`0x5AEC9A`), which the auto-stub layer on
+    /// the globals' metatable does not answer.
+    #[test]
+    fn import_binds_into_the_importer_and_the_globals_are_read_raw() {
+        let h = ScriptHost::with_module_source(bytecode_source(&[
+            ("Dep", "function Get() return 41 end"),
+            ("User", "import('Dep')"),
+            ("Other", "function Look() return Dep, Missing end"),
+        ]))
+        .unwrap();
+        h.enable_autostub(Rc::new(RefCell::new(std::collections::BTreeSet::new()))).unwrap();
+        let user = h.load_module("User").unwrap();
+        let other = h.load_module("Other").unwrap();
+        let dep = h.eval::<Table>("return _MODULES.dep").unwrap();
+        assert_eq!(user.raw_get::<Table>("Dep").unwrap(), dep);
+        assert!(h.eval::<bool>("return rawget(_G, 'Dep') == nil").unwrap(), "no global binding");
+        let look: mercs2_luac::rt::Function = other.get("Look").unwrap();
+        let (a, b): (Value, Value) = look.call(()).unwrap();
+        assert!(matches!((a, b), (Value::Nil, Value::Nil)), "Other never imported Dep; the stub layer does not answer a raw read");
+    }
+
     /// A module no source holds is an error naming it.
     #[test]
     fn module_source_reports_a_missing_module() {
@@ -3172,32 +3215,34 @@ mod tests {
             h.pump_scripts().unwrap();
         };
 
-        h.exec("Asker.Ask('Solo')", "@t").unwrap();
+        h.exec("_MODULES.asker.Ask('Solo')", "@t").unwrap();
         pump();
         let solo = h.eval::<Table>("return _MODULES.solo").unwrap();
         assert_eq!((h.script_state("Solo"), h.script_refs("Solo")), (5, 1));
-        h.exec("Asker.Remove('Nowhere') Asker.Remove('Holder')", "@t").unwrap();
+        assert!(h.eval::<bool>("return rawget(_MODULES.asker, 'Solo') == _MODULES.solo and rawget(_G, 'Solo') == nil").unwrap(), "the dispatcher binds into the importer's env");
+        h.exec("_MODULES.asker.Remove('Nowhere') _MODULES.asker.Remove('Holder')", "@t").unwrap();
         assert_eq!(h.script_refs("Holder"), 1, "a remove with no edge releases nothing");
-        h.exec("Asker.Remove('Solo')", "@t").unwrap();
+        h.exec("_MODULES.asker.Remove('Solo')", "@t").unwrap();
         assert_eq!((h.script_state("Solo"), h.script_refs("Solo"), h.script_released("Solo")), (3, 0, true));
         assert_eq!(solo.get::<i64>("nDeinit").unwrap(), 1);
+        assert!(h.eval::<bool>("return rawget(_MODULES.asker, 'Solo') == nil").unwrap(), "the edge at 0 clears the importer's key (`0x8230BBF8`)");
         assert!(h.script_held("Solo"), "its block is held: not destroyed");
-        h.exec("Asker.Ask('Solo')", "@t").unwrap();
+        h.exec("_MODULES.asker.Ask('Solo')", "@t").unwrap();
         pump();
         assert_eq!(h.script_state("Solo"), 5);
         let again = h.eval::<Table>("return _MODULES.solo").unwrap();
         assert_eq!(again, solo, "the env survived the Deinit");
         assert_eq!((solo.get::<i64>("nInit").unwrap(), h.eval::<i64>("return nSoloBodies").unwrap()), (2, 1), "Init again, the body once");
 
-        h.exec("Asker.Ask('Layout')", "@t").unwrap();
+        h.exec("_MODULES.asker.Ask('Layout')", "@t").unwrap();
         pump();
         let layout = h.eval::<Table>("return _MODULES.layout").unwrap();
         assert_eq!((h.script_state("Layout"), h.script_state("Child"), h.script_refs("Child")), (5, 5, 1));
-        h.exec("Asker.Remove('Layout')", "@t").unwrap();
+        h.exec("_MODULES.asker.Remove('Layout')", "@t").unwrap();
         assert_eq!(h.eval::<i64>("return nLayoutDeinits").unwrap(), 1);
         assert!(!h.script_held("Layout") && h.eval::<bool>("return _MODULES.layout == nil").unwrap(), "the layout's block holds no reference: destroyed");
         assert_eq!((h.script_state("Child"), h.script_refs("Child"), h.script_released("Child")), (3, 0, true), "its DEPS child released");
-        h.exec("Asker.Ask('Layout')", "@t").unwrap();
+        h.exec("_MODULES.asker.Ask('Layout')", "@t").unwrap();
         pump();
         let fresh = h.eval::<Table>("return _MODULES.layout").unwrap();
         assert!(fresh != layout, "a fresh env");
@@ -3223,7 +3268,7 @@ mod tests {
     fn dynamic_import_answers_once_a_walk_has_run_the_module() {
         let h = late_host();
         h.exec(
-            "tGot = nil\nbQueued = Asker.Ask('Late', function(a, b, m) tGot = {a, b, m.nLoaded} end, {'x', 'y'})",
+            "tGot = nil\nbQueued = _MODULES.asker.Ask('Late', function(a, b, m) tGot = {a, b, m.nLoaded} end, {'x', 'y'})",
             "@t",
         )
         .unwrap();
@@ -3242,7 +3287,7 @@ mod tests {
     #[test]
     fn the_129th_pending_dynamic_import_is_refused() {
         let h = late_host();
-        h.exec("tAnswers = {}\nfor i = 1, 129 do tAnswers[i] = Asker.Ask('Late') end", "@t").unwrap();
+        h.exec("tAnswers = {}\nfor i = 1, 129 do tAnswers[i] = _MODULES.asker.Ask('Late') end", "@t").unwrap();
         assert!(h.eval::<bool>("return tAnswers[128]").unwrap());
         assert!(!h.eval::<bool>("return tAnswers[129]").unwrap(), "no slot left");
         assert_eq!(h.dynamic_imports_pending(), DYNAMIC_IMPORT_SLOTS);
@@ -3256,7 +3301,7 @@ mod tests {
     #[test]
     fn a_dynamic_import_that_cannot_load_calls_back_with_nil() {
         let h = late_host();
-        h.exec("bCalled = false\nAsker.Ask('Nowhere', function(m) bCalled = true; mGot = m end)", "@t").unwrap();
+        h.exec("bCalled = false\n_MODULES.asker.Ask('Nowhere', function(m) bCalled = true; mGot = m end)", "@t").unwrap();
         h.pump_scripts().unwrap();
         assert!(h.eval::<bool>("return bCalled and mGot == nil").unwrap());
     }
@@ -3269,7 +3314,7 @@ mod tests {
         let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ("Other", "nOther = 2"), ASKER])).unwrap();
         h.load_module("Asker").unwrap();
         h.exec(
-            "nSeen = 0\nAsker.Ask('Late', function() Asker.Ask('Other', function() nSeen = nSeen + 1 end); Asker.Ask('Late', function() nSeen = nSeen + 10 end) end)",
+            "nSeen = 0\nlocal A = _MODULES.asker\nA.Ask('Late', function() A.Ask('Other', function() nSeen = nSeen + 1 end); A.Ask('Late', function() nSeen = nSeen + 10 end) end)",
             "@t",
         )
         .unwrap();
