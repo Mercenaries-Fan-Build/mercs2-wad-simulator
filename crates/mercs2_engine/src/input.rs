@@ -145,8 +145,8 @@ impl Default for Bindings {
             keys,
             pads: default_pad_map(),
             invert_y: false,
-            mouse_rad_per_px: sensitivity_to_rad(9.0),
-            mouse_scale: sensitivity_to_scale(9.0),
+            mouse_rad_per_px: sensitivity_to_rad(10.0),
+            mouse_scale: sensitivity_to_scale(10.0),
             joy_invert: false,
         }
     }
@@ -164,38 +164,31 @@ impl Bindings {
             eprintln!("[input] Mercs2.ini not found at {} — using retail defaults", path.display());
             return Bindings::default();
         };
-        let sections = parse_ini(&text);
         let mut keys: HashMap<Action, Vec<Bind>> = HashMap::new();
         for sect in ["Actions1", "Actions2"] {
-            if let Some(map) = sections.get(sect) {
-                for a in Action::ALL {
-                    if let Some(v) = map.get(a.ini_name()) {
-                        if let Some(b) = parse_bind(v) {
-                            keys.entry(a).or_default().push(b);
-                        }
-                    }
+            for a in Action::ALL {
+                if let Some(b) = crate::ini::find(&text, sect, a.ini_name()).and_then(parse_bind) {
+                    keys.entry(a).or_default().push(b);
                 }
             }
         }
         // Gamepad: honour the pad's section (DInput indices == gilrs' normalised Xbox layout); else
         // fall back to the standard layout so a pad always works.
         let mut pads: HashMap<Action, Vec<GpBind>> = HashMap::new();
-        if let Some(map) = sections.get(pad) {
-            for a in Action::ALL {
-                if let Some(v) = map.get(a.ini_name()) {
-                    if let Some(b) = parse_gp_bind(v) {
-                        pads.entry(a).or_default().push(b);
-                    }
-                }
+        for a in Action::ALL {
+            if let Some(b) = crate::ini::find(&text, pad, a.ini_name()).and_then(parse_gp_bind) {
+                pads.entry(a).or_default().push(b);
             }
         }
         if pads.is_empty() {
             pads = default_pad_map();
         }
-        let mouse = sections.get("Mouse");
-        let invert_y = mouse.and_then(|m| m.get("InvertY")).map(|v| v.trim() != "0").unwrap_or(false);
-        let sens = mouse.and_then(|m| m.get("Sensitivity")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(9.0);
-        let joy_invert = sections.get("Joystick").and_then(|m| m.get("Invert")).is_some_and(|v| v.trim() != "0");
+        // `FUN_004FD740`: `InvertY` default 0; `Sensitivity` default 10, kept in 1..20. `[Joystick] Invert`
+        // (`FUN_00753280`): default 0. Each is `GetPrivateProfileIntA`'s dword.
+        let int = |section: &str, key: &str, default: i64| crate::ini::find(&text, section, key).map_or(default, crate::ini::profile_int);
+        let invert_y = int("Mouse", "InvertY", 0) != 0;
+        let sens = int("Mouse", "Sensitivity", 10).clamp(1, 20) as f32;
+        let joy_invert = int("Joystick", "Invert", 0) != 0;
         if keys.is_empty() {
             eprintln!("[input] Mercs2.ini had no [Actions*] binds — using retail defaults");
             return Bindings::default();
@@ -493,23 +486,8 @@ impl Input<'_> {
 //   Parsing
 // ---------------------------------------------------------------------------
 
-/// Parse an ini into `section -> {key -> value}`.
-fn parse_ini(text: &str) -> HashMap<String, HashMap<String, String>> {
-    let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut cur = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            cur = name.to_string();
-        } else if let Some((k, v)) = line.split_once('=') {
-            sections.entry(cur.clone()).or_default().insert(k.trim().to_string(), v.trim().to_string());
-        }
-    }
-    sections
-}
-
-/// `[Mouse] Sensitivity` (1–20, default 9) → radians of look per pixel. 9 maps to the engine's prior
-/// hardcoded 0.0008 rad/px so default feel is unchanged.
+/// `[Mouse] Sensitivity` (1–20, default 10) → radians of look per pixel (the stand-in look path in
+/// `mercs2_game`'s `world.rs`; the exe's own use is [`sensitivity_to_scale`]). 9 maps to 0.0008 rad/px.
 fn sensitivity_to_rad(s: f32) -> f32 {
     0.0008 * (s.clamp(1.0, 20.0) / 9.0)
 }
@@ -607,4 +585,44 @@ pub fn find_mercs2_ini() -> Option<std::path::PathBuf> {
     let vz = crate::wad::resolve_vz_wad(None)?;
     let p = std::path::Path::new(&vz).parent()?.parent()?.join("Mercs2.ini");
     p.exists().then_some(p)
+}
+
+#[cfg(test)]
+mod ini_tests {
+    use super::*;
+
+    fn load(text: &str) -> Bindings {
+        let dir = std::env::temp_dir().join(format!("mercs2_input_ini_{}_{:p}", std::process::id(), text));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.join("Mercs2.ini");
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+        let b = Bindings::load(&path, Bindings::XBOX_360_SECTION);
+        std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        b
+    }
+
+    const KEYS: &str = "[Actions1]\nForward=W\n";
+
+    /// `FUN_004FD740` (`0x4FD7DF`): `[Mouse] Sensitivity` default 10, kept in 1..20, x 0.02; `InvertY`
+    /// default 0.
+    #[test]
+    fn mouse_values_follow_the_exe_reader() {
+        let b = load(&format!("{KEYS}[Mouse]\nInvertY=1\nSensitivity=19\n"));
+        assert!(b.invert_y);
+        assert_eq!(b.mouse_scale, 19.0 * 0.02);
+        assert_eq!(load(&format!("{KEYS}[Mouse]\nSensitivity=99\n")).mouse_scale, 20.0 * 0.02);
+        assert_eq!(load(&format!("{KEYS}[Mouse]\nSensitivity=-4\n")).mouse_scale, 1.0 * 0.02);
+        assert_eq!(load(&format!("{KEYS}[Mouse]\nSensitivity=abc\n")).mouse_scale, 1.0 * 0.02);
+        let none = load(&format!("{KEYS}[Mouse]\n"));
+        assert_eq!(none.mouse_scale, 10.0 * 0.02);
+        assert!(!none.invert_y);
+    }
+
+    /// `[Joystick] Invert` (`0x753893`): default 0, any non-zero dword is set.
+    #[test]
+    fn joystick_invert_is_a_nonzero_test() {
+        assert!(load(&format!("{KEYS}[Joystick]\nInvert=2\n")).joy_invert);
+        assert!(!load(&format!("{KEYS}[Joystick]\nInvert=0\n")).joy_invert);
+        assert!(!load(&format!("{KEYS}")).joy_invert);
+    }
 }
