@@ -14,7 +14,7 @@ use std::path::Path;
 use mercs2_formats::ffcs::{load_ffcs_archive, FfcsArchive};
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::ucfx::{extract_chunk_body, walk_decompressed_block};
-use mercs2_physics::hkp::body::{build_bodies, create_physics, BuildArgs, BuiltBody, EnableBits, ModelPhysics, SystemGroups, GROUP_SLOTS, IDENTITY_MATRIX};
+use mercs2_physics::hkp::body::{build_bodies, create_physics, BuildArgs, BuiltBody, EnableBits, ModelPhysics, SystemGroups, GROUP_SLOTS, IDENTITY_MATRIX, OWNER_LAYER_RECORDS};
 
 /// A layer-record slot the spec's per-class table does not establish.
 pub const UNSET: i32 = 0x7F;
@@ -61,6 +61,12 @@ pub fn args(layer_record: [i32; 8], quality: i32, enable: EnableBits) -> BuildAr
     BuildArgs { matrix: IDENTITY_MATRIX, layer_record, quality, extra_shape: None, subsystem_bits: 0, owner_merges: false, enable, quality_promotion: false, layer_global: LAYER_GLOBAL, stabilized: false }
 }
 
+/// [`args`] with the layer record `FUN_00417A10` writes for `index` (`OWNER_LAYER_RECORDS`), the
+/// record the owner's build slot passes.
+pub fn record_args(index: usize, quality: i32, enable: EnableBits) -> BuildArgs {
+    BuildArgs { layer_record: OWNER_LAYER_RECORDS[index], ..args([UNSET; 8], quality, enable) }
+}
+
 /// The owner's two system groups as its 17 slots.
 pub fn groups(a: u16, b: u16) -> [u16; GROUP_SLOTS] {
     let mut s = [0u16; GROUP_SLOTS];
@@ -73,13 +79,13 @@ pub fn groups(a: u16, b: u16) -> [u16; GROUP_SLOTS] {
 /// `20261103_new-game-first-mission-start` as CreatePhysics builds it: owner `0x1F0AD280` (vtable `0xBA9200`)
 /// with bitset `0x211571C8`→`+0x30` (words 0xFFFFFC1F, 0xFFFFFF87, then all ones: K3 enabled, K5–K9 not),
 /// groups from a counter that held 182 (`[[0x117504C]+0x39C]` is 184 at capture, the two the boat took; the
-/// owner's `+0x16` and the model object `0x1EBA32C0`'s `+0x04` hold 183, 184), the boat's layer record (29
-/// at `+0x00`, 8 at `+0x08`, 28 at `+0x10`), quality 3, mass 8000 (body `+0x19C` = 1/8000). Returns the model,
-/// the bodies, the slots and the counter after.
+/// owner's `+0x16` and the model object `0x1EBA32C0`'s `+0x04` hold 183, 184), the boat's layer record
+/// (its build slot `0x435530`'s, index 4), quality 3, mass 8000 (body `+0x19C` = 1/8000). Returns the
+/// model, the bodies, the slots and the counter after.
 pub fn first_mission_boat(f: &mut std::fs::File, arch: &FfcsArchive) -> (ModelPhysics, Vec<BuiltBody>, [u16; GROUP_SLOTS], u16) {
     let m = model(f, arch, 0xB1EB_099F);
     let mut counter = 182u16;
-    let a = args([29, UNSET, 8, UNSET, 28, UNSET, UNSET, UNSET], 3, bits(&[0xFFFF_FC1F, 0xFFFF_FF87]));
+    let a = record_args(4, 3, bits(&[0xFFFF_FC1F, 0xFFFF_FF87]));
     let (bodies, slots) = create_physics(&m, &a, SystemGroups::Allocate { counter: &mut counter }, 8000.0).unwrap_or_else(|e| panic!("{e}"));
     (m, bodies, slots, counter)
 }
