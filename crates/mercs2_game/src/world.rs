@@ -2875,6 +2875,8 @@ impl Mercs2Game {
         if self.mode == CamMode::Free {
             mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         }
+        // Their actors' write-back of their rows (`0x432CD0`).
+        mercs2_engine::locomotion::humans_commit_rows(&ctx.world.borrow(), &mut self.guids.borrow_mut()).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The camera owners (`FUN_0070AE10`), every frame: the scripts' near/far calls, then the
         // gameplay owner's tick on its camera's record. The camera's near is what `0x713A40` wrote,
         // the base ctor's 0.2 for a camera that runs no collision. Its far is the base ctor's sentinel,
