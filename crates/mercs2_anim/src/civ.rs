@@ -3,7 +3,7 @@
 //! per-frame logic (`blend_graph.md` §1 of the NPC-actors notes,
 //! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/blend_graph.md>).
 //!
-//! Ported from the exe's bytes: constructor `0x738A60`, Update `0x739630`, lean `0x7392E0`, speed band `0x739C00`,
+//! Ported from the exe's bytes: constructor `0x738A60`, Init `0x738E00` (`tests/civ_init_gates.rs`), Update `0x739630`, lean `0x7392E0`, speed band `0x739C00`,
 //! enter-move `0x739C40`, move update `0x739D50`, leave-move `0x73A000`, leave-idle `0x73A080`. Gated by
 //! `tests/civ_gates.rs` against `0x739630` run in the notes emulator over the four live civilians of the
 //! mid-mission capture (`gates/a1b_civ_update_emu.py`).
@@ -14,7 +14,9 @@
 //! in `f64`. The sampler Advance, the fades and the Blend update are [`crate::graph`]'s.
 
 use crate::foot_placement::{EntityTransform, FootPlacement};
-use crate::graph::{Blend, ClipEventQueue, GlobalSrt, Sampler, ADVANCE_EVENTS, ADVANCE_LOOP};
+use crate::graph::{
+    AnimAsset, Blend, BoneTable, ClipEventQueue, ClipLookup, GlobalSrt, Sampler, ADVANCE_EVENTS, ADVANCE_LOOP, TRACK_FADING_IN,
+};
 
 const NEG_ZERO: f32 = -0.0;
 const PI: f32 = f32::from_bits(0x4049_0FDB);
@@ -143,9 +145,125 @@ pub struct CivLandMovement {
     pub lean_hold: f32,
     /// `+0x33C`.
     pub initial_heading: f32,
+    /// `+0x340`: every sampler binding of Init found a clip other than the "no clip" one.
+    pub bound: bool,
+}
+
+/// The facts Init `0x738E00` reads from the engine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CivInit<'a> {
+    /// The entity guid (`+0x2C`; the owner of the samplers and the key of the foot placement).
+    pub guid: u32,
+    /// The skeleton's bone table (`GlobalSRT` and the leg chains).
+    pub bones: &'a BoneTable,
+    /// The four AnimationLookup handles the dispatcher passes (`0x689C83`): run, jog, walk and idle.
+    pub handles: [u32; 4],
+    /// `0x743CD0` for each handle, in that order (the picks draw the game's LCG in turn).
+    pub lookups: [ClipLookup; 4],
+    /// The entity's `_HumanPhysics` record (`0x5857E0` on `0x17BC228`) `+0x20`, `+0x24`, `+0x28`: the upright walk, jog and run speeds.
+    pub speeds: [f32; 3],
+    /// `FUN_00665AF0` of the entity.
+    pub transform: EntityTransform,
+}
+
+/// `0x739030..0x7390FE` and `0x7390B1..0x739105`: the two vectors the orientation quaternion `q` gives,
+/// `(y*(w*s) + x*(z*s), y*(z*s) - x*(w*s), (w*(w*s) + z*(z*s)) - 1)` with `s = 2 / |q|^2`, in the exe's order.
+fn orientation_axis(q: [f32; 4]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let n = ((x * x + y * y) + z * z) + w * w;
+    let s = 2.0f32 / n;
+    let zs = z * s;
+    let ws = w * s;
+    [y * ws + x * zs, y * zs - x * ws, (w * ws + z * zs) - 1.0]
+}
+
+/// `0x823BC0`: the heading of the orientation, `atan2(x*(z*s) + y*(w*s), (z*(z*s) + w*(w*s)) - 1)`, 0 when both are zero
+/// (`[0x1176710]` and `[0x1176714]` hold zero in the exe's data).
+fn orientation_heading(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    let n = ((x * x + y * y) + z * z) + w * w;
+    let s = 2.0f32 / n;
+    let zs = z * s;
+    let ws = w * s;
+    let p = x * zs + y * ws;
+    let c = (z * zs + w * ws) - 1.0;
+    atan2_zero_guard(p, c)
 }
 
 impl CivLandMovement {
+    /// The constructor `0x738A60(owner)` on zeroed node memory: four samplers, a four-track blend with every track
+    /// allocated at weight 1.0 (`0x7385A0`), the root fixup and the foot placement in their constructed state.
+    pub fn new(owner: u32) -> Result<CivLandMovement, String> {
+        let mut blend = Blend::new(4, owner);
+        for _ in 0..4 {
+            blend.add_track(1.0)?;
+        }
+        Ok(CivLandMovement {
+            guid: 0,
+            mode: 0,
+            band: 0,
+            samplers: [Sampler::new(), Sampler::new(), Sampler::new(), Sampler::new()],
+            blend,
+            global_srt: GlobalSrt::new(0),
+            foot: FootPlacement::constructed(),
+            heading: 0.0,
+            velocity: [0.0; 3],
+            direction: [0.0; 3],
+            relative_heading: 0.0,
+            move_heading: 0.0,
+            thresholds: [0.0; 2],
+            phase: 0.0,
+            lean: 0.0,
+            lean_state: 0.0,
+            lean_target: 0.0,
+            lean_hold: 0.0,
+            initial_heading: 0.0,
+            bound: false,
+        })
+    }
+
+    /// `0x738E00`: bind the four samplers, resolve the root and leg bones, put the node in the stationary mode with the
+    /// orientation's axes and heading, set the speed thresholds from the entity's walk, jog and run speeds, and fade the
+    /// moving tracks out and the idle track in. `find` is `FUN_00874150`, the resource find.
+    pub fn init<F>(&mut self, input: &CivInit, mut find: F)
+    where
+        F: FnMut(u32) -> Option<AnimAsset>,
+    {
+        self.guid = input.guid;
+        self.heading = 0.0;
+        self.phase = 0.0;
+        self.lean = 0.0;
+        self.lean_state = 0.0;
+        self.lean_target = 0.0;
+        self.lean_hold = 0.0;
+        self.bound = true;
+        for i in 0..4 {
+            let ok = self.samplers[i].bind(input.guid, input.handles[i], &input.lookups[i], &mut find);
+            self.bound &= ok;
+        }
+        self.global_srt = GlobalSrt::init(input.bones);
+        self.foot.init(input.bones, input.guid);
+        for slot in 0..3 {
+            let t = &mut self.blend.slots_mut()[slot];
+            t.flags &= !TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+        }
+        let q = input.transform.orientation;
+        self.mode = 2;
+        self.velocity = orientation_axis(q);
+        self.direction = orientation_axis(q);
+        let heading = orientation_heading(q);
+        self.move_heading = heading;
+        self.initial_heading = heading;
+        self.relative_heading = 0.0;
+        let [walk, jog, run] = input.speeds;
+        self.thresholds = [(walk + jog) * 0.5, (run + jog) * 0.5];
+        self.leave_move();
+        self.blend.slots_mut()[3].start_fade_in(FADE_RATE);
+    }
+
     /// The track of a speed band (`0x739C99`, `0x739DC3`): band 0 walks on `T2`, band 1 jogs on `T1`, band 2
     /// runs on `T0`.
     fn band_slot(band: i32) -> Option<usize> {
