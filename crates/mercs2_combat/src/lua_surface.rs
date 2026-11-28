@@ -28,7 +28,7 @@
 
 use hecs::{Entity, World};
 
-use crate::components::RuntimeWeapon;
+use crate::components::{CheatInfiniteAmmo, RuntimeWeapon};
 
 // ---------------------------------------------------------------------------
 // Weapon.*  (RuntimeWeapon pool read/write — §2.2/§2.3)
@@ -77,14 +77,19 @@ pub fn weapon_is_primary(world: &World, weapon: Entity) -> bool {
     world.get::<&RuntimeWeapon>(weapon).map(|w| w.primary).unwrap_or(false)
 }
 
-/// `Object.SetInfiniteAmmo(uChar, bEnable)` — the native infinite-ammo toggle (code map §7). Sets the
-/// flag on the character's equipped `RuntimeWeapon`.
-pub fn object_set_infinite_ammo(world: &mut World, weapon: Entity, enable: bool) -> bool {
-    if let Ok(mut w) = world.get::<&mut RuntimeWeapon>(weapon) {
-        w.infinite_ammo = enable;
-        true
+/// `Object.SetInfiniteAmmo(uChar, bEnable)` — the native infinite-ammo toggle (code map §7). The plain-bool
+/// path `0x5CE88F`: true adds the `CheatInfiniteAmmo` marker to the character (container `0xDF9B10`,
+/// payload 1, `0x649180`), false erases it (vtable `+0x64`). Returns false when the character is not in
+/// the world.
+pub fn object_set_infinite_ammo(world: &mut World, character: Entity, enable: bool) -> bool {
+    if !world.contains(character) {
+        return false;
+    }
+    if enable {
+        world.insert_one(character, CheatInfiniteAmmo).is_ok()
     } else {
-        false
+        let _ = world.remove_one::<CheatInfiniteAmmo>(character);
+        true
     }
 }
 
@@ -118,8 +123,20 @@ mod tests {
         assert_eq!(weapon_get_clip_ammo(&world, we), Some(30));
         assert!(weapon_set_reserve_ammo(&mut world, we, 5));
         assert_eq!(weapon_get_reserve_ammo(&world, we), Some(5));
-        assert!(object_set_infinite_ammo(&mut world, we, true));
-        assert!(world.get::<&RuntimeWeapon>(we).unwrap().infinite_ammo);
+    }
+
+    /// The marker is on the character (the fire path keys it on the weapon's owner, `0x51A2D1`), so a
+    /// weapon added later is covered, and false erases it.
+    #[test]
+    fn infinite_ammo_is_a_marker_on_the_character() {
+        let mut world = World::new();
+        let ch = world.spawn(());
+        assert!(object_set_infinite_ammo(&mut world, ch, true));
+        assert!(world.get::<&CheatInfiniteAmmo>(ch).is_ok());
+        assert!(object_set_infinite_ammo(&mut world, ch, false));
+        assert!(world.get::<&CheatInfiniteAmmo>(ch).is_err());
+        world.despawn(ch).unwrap();
+        assert!(!object_set_infinite_ammo(&mut world, ch, true));
     }
 
     // `set_all_weapons_equips_slot_zero` lived here and is gone with the functions it covered. Its
