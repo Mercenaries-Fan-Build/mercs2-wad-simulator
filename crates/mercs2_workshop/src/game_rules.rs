@@ -300,6 +300,17 @@ setmetatable(_G, {__index = function(_, k)
     return p
   end
 end})
+-- A module reads the globals raw (`_SYS._MODULEINDEX`, `0x5AEC9A`), so the stand-ins answer at the
+-- module's own read.
+local module_index = _SYS._MODULEINDEX
+_MODULESMETATABLE.__index = function(t, k)
+  local v = module_index(t, k)
+  if v == nil and type(k) == "string" and string.match(k, "^%u") then
+    v = new_proxy(k)
+    rawset(_G, k, v)
+  end
+  return v
+end
 
 import = function(sName)
   if __REAL[string.lower(sName)] then
