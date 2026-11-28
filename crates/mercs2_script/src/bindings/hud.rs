@@ -563,25 +563,40 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     wset!("SetWidgetViewport", i64, |w, v| { w.viewport = v as i32; });
     let hh = host.clone();
-    b.real("SetWidgetFullscreen", lua.create_function(move |_, (wid, mode): (i64, Value)| {
+    // `0x005B6BC0`: an absent or unknown id answers one nil. A boolean (the reader `0x0059F6D0` also takes
+    // nil, as false) goes to `set_fullscreen_flag`. Otherwise the argument must be a string or a number
+    // (reader `0x0059FA40`; anything else answers one nil, `0x004B2A50`), and the first letter lower-cased
+    // picks the mode: f (1), l (2), o (0), p (3); any other letter, or a number, does nothing.
+    b.real("SetWidgetFullscreen", lua.create_function(move |_, args: MultiValue| {
         use mercs2_ui::Fullscreen;
-        let mode = match &mode {
-            Value::Nil | Value::Boolean(false) => Fullscreen::Off,
-            Value::Boolean(true) => Fullscreen::On,
-            Value::String(s) => match s.to_string_lossy().to_ascii_lowercase().as_str() {
-                "pan and scan" => Fullscreen::PanAndScan,
-                "letterbox" => Fullscreen::Letterbox,
-                other => return Err(mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: no mode {other:?}"))),
-            },
-            other => return Err(mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: a {} is not a mode", other.type_name()))),
+        let nil = || Ok(MultiValue::from_vec(vec![Value::Nil]));
+        let id = match (args.len() > 0).then(|| args.get(0)) {
+            Some(Value::Number(n)) if n >= 0.0 => n as u64,
+            _ => return nil(),
         };
         let mut host = hh.borrow_mut();
-        let Some(t) = host.hud() else { return Ok(()) };
-        if t.get(wid as u64).is_none() {
-            return Ok(());
+        let Some(t) = host.hud() else { return Ok(MultiValue::new()) };
+        if t.get(id).is_none() {
+            return nil();
         }
-        t.set_fullscreen(wid as u64, mode)
-            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: {e}")))
+        let done = match (args.len() > 1).then(|| args.get(1)) {
+            Some(Value::Boolean(on)) => t.set_fullscreen_flag(id, on),
+            Some(Value::Nil) => t.set_fullscreen_flag(id, false),
+            Some(Value::String(s)) => {
+                let mode = match s.to_string_lossy().bytes().next().map(|c| c.to_ascii_lowercase()) {
+                    Some(b'f') => Fullscreen::On,
+                    Some(b'l') => Fullscreen::Letterbox,
+                    Some(b'o') => Fullscreen::Off,
+                    Some(b'p') => Fullscreen::PanAndScan,
+                    _ => return Ok(MultiValue::new()),
+                };
+                t.set_fullscreen(id, mode)
+            }
+            Some(Value::Number(_)) => return Ok(MultiValue::new()),
+            _ => return nil(),
+        };
+        done.map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("SetWidgetFullscreen: {e}")))?;
+        Ok(MultiValue::new())
     })?)?;
 
     // --- tree / z-order ---
@@ -646,23 +661,32 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wset!("SetTextText", String, |w, v| { if let Some(x) = w.text.as_mut() { x.text = v; } });
     wset!("SetTextFont", String, |w, v| { if let Some(x) = w.text.as_mut() { x.font = v; } });
     wset!("SetTextWrapping", bool, |w, v| { if let Some(x) = w.text.as_mut() { x.wrapping = v; } });
-    // Justification arrives as a STRING from the layout data — `TextWidget:SetJustification`
-    // (MrxGuiBase) names its parameter `sJustification`, and the Hungarian `s` is the engine telling
-    // us the type. Typing it `i64` hard-errored on every text widget in a layout file. Accept either:
-    // a number passes straight through, a name maps to its slot.
-    wset!("SetTextJustification", mercs2_luac::rt::Value, |w, v| {
-        if let Some(x) = w.text.as_mut() {
-            x.justification = match &v {
-                mercs2_luac::rt::Value::Number(n) => *n as u8,
-                mercs2_luac::rt::Value::String(s) => match s.to_string_lossy().to_ascii_lowercase().as_str() {
-                    "center" | "centre" | "middle" => 1,
-                    "right" => 2,
-                    _ => 0, // "left" and anything unrecognised
-                },
-                _ => 0,
-            };
+    // `0x005B83E0`: an absent or unknown id answers one nil; so does a widget that is not a Text one
+    // (`[widget+0x10] == 2`) and an argument that is neither a string nor a number (reader `0x0059FA40`).
+    // The first letter lower-cased picks the value stored at `+0x150`: l 0, r 1, c 2; any other letter, or
+    // a number, stores nothing.
+    let hh = host.clone();
+    b.real("SetTextJustification", lua.create_function(move |_, args: MultiValue| {
+        let nil = || Ok(MultiValue::from_vec(vec![Value::Nil]));
+        let id = match (args.len() > 0).then(|| args.get(0)) {
+            Some(Value::Number(n)) if n >= 0.0 => n as u64,
+            _ => return nil(),
+        };
+        let mut host = hh.borrow_mut();
+        let Some(t) = host.hud() else { return Ok(MultiValue::new()) };
+        let Some(text) = t.get_mut(id).and_then(|w| w.text.as_mut()) else { return nil() };
+        match (args.len() > 1).then(|| args.get(1)) {
+            Some(Value::String(s)) => match s.to_string_lossy().bytes().next().map(|c| c.to_ascii_lowercase()) {
+                Some(b'l') => text.justification = 0,
+                Some(b'r') => text.justification = 1,
+                Some(b'c') => text.justification = 2,
+                _ => {}
+            },
+            Some(Value::Number(_)) => {}
+            _ => return nil(),
         }
-    });
+        Ok(MultiValue::new())
+    })?)?;
     wset!("SetTextScale", f32, |w, v| { if let Some(x) = w.text.as_mut() { x.scale = v; } });
 
     // --- sprite widget ---
@@ -1007,7 +1031,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     wget!("GetImageTextureCoordinates", |w| { let c = w.image.as_ref().map(|i| i.tex_coords).unwrap_or([0.0, 0.0, 1.0, 1.0]); (c[0], c[1], c[2], c[3]) }, (0.0f32, 0.0f32, 1.0f32, 1.0f32));
     wget!("GetTextText", |w| w.text.as_ref().map(|x| x.text.clone()).unwrap_or_default(), String::new());
     wget!("GetTextWrapping", |w| w.text.as_ref().map(|x| x.wrapping).unwrap_or(false), false);
-    wget!("GetTextJustification", |w| w.text.as_ref().map(|x| x.justification as i64).unwrap_or(0), 0i64);
+    // `0x005B84F0`: one nil for an absent id, an unknown id or a widget that is not a Text one; else `+0x150`.
+    let hh = host.clone();
+    b.real("GetTextJustification", lua.create_function(move |_, wid: Option<i64>| {
+        let host = hh.borrow();
+        let value = host.hud_ref().and_then(|t| t.get(slot(wid))).and_then(|w| w.text.as_ref()).map(|x| Value::Number(f32::from(x.justification)));
+        Ok(MultiValue::from_vec(vec![value.unwrap_or(Value::Nil)]))
+    })?)?;
     wget!("GetTextScale", |w| w.text.as_ref().map(|x| x.scale).unwrap_or(1.0), 1.0f32);
     // Text metrics: a rough monospace estimate off the real string + scale (renderer refines later).
     wget!("GetTextWidth", |w| w.text.as_ref().map(|x| x.text.chars().count() as f32 * 8.0 * x.scale).unwrap_or(0.0), 0.0f32);
