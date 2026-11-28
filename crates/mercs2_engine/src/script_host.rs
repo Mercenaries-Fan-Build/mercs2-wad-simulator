@@ -964,6 +964,17 @@ impl GameScriptHost {
         self.position_of(at)
     }
 
+    /// The vehicle `rider` sits in and the seat's code, when the scripts seated it.
+    pub fn seat_of(&self, rider: u64) -> Option<(u64, &str)> {
+        self.seats.get(&rider).map(|(vehicle, seat)| (*vehicle, seat.as_str()))
+    }
+
+    /// Whether `guid` carries a label whose name hashes to `hash` (`pandemic_hash_m2`): the exe's Label
+    /// records hold the hash.
+    pub fn has_label_hash(&self, guid: u64, hash: u32) -> bool {
+        self.object_labels.get(&guid).is_some_and(|s| s.iter().any(|l| pandemic_hash_m2(l) == hash))
+    }
+
     /// The vehicle the hero sits in and the seat's code (`"d"` drives), when the scripts seated it.
     pub fn hero_seat(&self) -> Option<(u64, &str)> {
         let hero = self.local_character()?;
