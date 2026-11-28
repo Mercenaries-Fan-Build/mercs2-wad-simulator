@@ -35,11 +35,12 @@
     "local_3c_wavelet_ptr": "0x21f21e6c (data_base+124)"
   },
   "files": {
-    "clip_data.hex": "12288 bytes from data_base 0x21f21df0 (raw wavelet input; spills into next clip object near end, this clip fully contained)",
-    "coeffs_in.hex": "1024 bytes from 0x21916e10; first 246 floats = StRecomposeW input (dequantized+interpolated coeffs)",
-    "pose_out.hex": "3072 bytes from 0x219143e0; VALID region 2896 bytes (~60 hkQsTransforms), tail overlaps mask",
-    "mask.hex": "512 bytes from param_6 0x21914f30 (DOF/reference block)",
-    "header.hex": "16 bytes from 0x3c0e658"
+    "pose_out.hex": "3072 bytes from 0x219143e0; VALID region 2896 bytes (~60 hkQsTransforms), tail overlaps mask"
   },
-  "validation_plan": "raw(clip_data) --decompress+dequant+interp--> coeffs_in --StRecomposeW(header,mask)--> pose_out. Each arrow independently checkable against these fixtures."
+  "vz_wad_clip": {
+    "name_hash": "0x16ADA7C0",
+    "data_buffer_bytes": 10965,
+    "data_buffer_crc32_init0": "0xEC27CF43"
+  },
+  "gate": "tests/anim_sample_retail.rs live_capture_pose_matches_bit_for_bit: the vz.wad clip sampled at param_2 equals pose_out word for word (60 tracks x 10 lanes)"
 }
