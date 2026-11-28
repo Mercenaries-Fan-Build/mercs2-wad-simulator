@@ -399,13 +399,19 @@ enum Cause {
     /// ([`mercs2_core::hibernation::evaluate`] of the captured row) where a cold start (the same row
     /// from state 0) leaves it asleep.
     Hysteresis,
-    /// Awake in the port and built, and every port body of the key that is not a capture body moves (not
-    /// fixed), as many as the capture's unmatched bodies: the capture's moving bodies have been driven and
-    /// integrated since they were built, the port's are at their build pose
-    /// (`the_mid_mission_gates_build_their_moving_bodies_under_the_static_owner` compares them by the
-    /// construction).
+    /// One of [`MOVED`]'s keys: awake in the port and built, every port body of the key that is not a
+    /// capture body moves (not fixed), as many as the capture's unmatched bodies. The capture's moving
+    /// bodies have been driven and integrated since they were built, the port's are at their build pose.
     Moved,
 }
+
+/// The keys whose moving bodies are compared by their construction instead of the capture's pose, each
+/// with the test that compares them: (capture, key, test).
+const MOVED: [(&str, u32, &str); 2] = [
+    // `_ocoutpost_wallgate`, its door driven by the template's `PoweredGate`.
+    ("mid_mission", 0x000F_9A63, "the_mid_mission_gates_build_their_moving_bodies_under_the_static_owner"),
+    ("mid_mission", 0x000F_9A64, "the_mid_mission_gates_build_their_moving_bodies_under_the_static_owner"),
+];
 
 /// The cause of key `key`'s difference at run `r`, or `None` when no cause applies. A dead key is dead
 /// whatever the port did; a key asleep in the port can only be hysteresis, and one awake in it only a
@@ -498,7 +504,8 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
     let mut out: BTreeMap<Cause, (usize, usize, usize)> = BTreeMap::new();
     let mut unexplained = Vec::new();
     for (&key, &(c, p)) in &by_key {
-        let moved = || (c == p && unmatched_port.get(&key).is_some_and(|b| b.iter().all(|k| moving.contains(k)))).then_some(Cause::Moved);
+        let listed = MOVED.iter().any(|&(n, k, _)| n == name && k == key);
+        let moved = || (listed && c == p && unmatched_port.get(&key).is_some_and(|b| b.iter().all(|k| moving.contains(k)))).then_some(Cause::Moved);
         match cause(&r, &rows, &mut wad, key).or_else(moved) {
             Some(cause) if p == 0 || cause == Cause::Dead || cause == Cause::Moved => {
                 let e = out.entry(cause).or_default();
