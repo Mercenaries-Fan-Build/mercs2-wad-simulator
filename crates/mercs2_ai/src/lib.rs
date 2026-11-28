@@ -59,6 +59,16 @@ pub struct AiWorld {
     pub bus: AiActionBus,
     /// The `[-100,100]` directed attitude matrix behind `Ai.SetRelation`/`GetRelation`.
     pub relations: RelationMatrix,
+    /// The AI manager's (`[0x1175E54]`) u16 `+0x11408`: the system group the Ai listener's complete
+    /// `FUN_0066B710` gives every link of an Ai human (`0x66B776`–`0x66B77C`). It is 0 in all five
+    /// captures (manager `0x014A6A10`, the word at `0x014B7E18`).
+    ///
+    /// Its only store is `0x5902F3`, in the manager's slot +0xC `0x5902B0` (x360 `FUN_822F9C40`). That
+    /// slot takes the next value of the counter `[[0x117504C] + 0x39C]` the human activation
+    /// `0x4255C0` draws from, which is never 0. What runs that slot is not read.
+    ///
+    /// Stand-in: the port holds the captured 0 and does not port the draw.
+    pub physics_group: u16,
 }
 
 impl AiWorld {
