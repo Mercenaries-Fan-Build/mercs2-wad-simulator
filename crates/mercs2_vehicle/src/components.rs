@@ -331,14 +331,17 @@ impl Seats {
 }
 
 /// A vehicle's car-camera presets, `(seat NAME, preset)` in its template's `CameraCarPresetLink`
-/// record order: the rider of a seat rides the car camera its seat's preset builds.
+/// record order, `None` for a link whose `PresetTemplate` gives no record
+/// ([`mercs2_formats::camera_car_preset::template_camera_car_presets`]): the rider of a seat rides the
+/// car camera its seat's preset builds.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CameraPresets(pub Vec<(u32, mercs2_formats::camera_car_preset::CameraCarPreset)>);
+pub struct CameraPresets(pub Vec<(u32, Option<mercs2_formats::camera_car_preset::CameraCarPreset>)>);
 
 impl CameraPresets {
-    /// The preset of the seat named `seat` (a `SeatLink` `NAME`).
+    /// The preset of the seat named `seat` (a `SeatLink` `NAME`): the first of its links that gives
+    /// one (`FUN_006A59D0`'s scan, `0x6A63E3`).
     pub fn of_seat(&self, seat: u32) -> Option<&mercs2_formats::camera_car_preset::CameraCarPreset> {
-        self.0.iter().find(|(s, _)| *s == seat).map(|(_, p)| p)
+        self.0.iter().filter(|(s, _)| *s == seat).find_map(|(_, p)| p.as_ref())
     }
 }
 
