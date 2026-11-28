@@ -214,7 +214,7 @@ fn main() {
             });
         }
         game.apply_boot(None);
-        pollster::block_on(mercs2_engine::app::run(game));
+        exit_on_failure(pollster::block_on(mercs2_engine::app::run(game)));
         return;
     }
 
@@ -270,7 +270,7 @@ fn main() {
             });
             game.set_shell(shell, shot);
         }
-        pollster::block_on(mercs2_engine::app::run(game));
+        exit_on_failure(pollster::block_on(mercs2_engine::app::run(game)));
         return;
     }
 
@@ -389,12 +389,12 @@ fn main() {
             spawn[0], spawn[1], spawn[2], layers.len()
         );
         let sp = stockpile.clone();
-        pollster::block_on(mercs2_engine::game_world::run_game_world(
+        exit_on_failure(pollster::block_on(mercs2_engine::game_world::run_game_world(
             wadpath,
             Some(PMC_INTERIOR_SPAWN),
             layers,
             move |world, scene, wad| populate_pmc_interior(world, scene, wad, recruits, &sp),
-        ));
+        )));
     } else {
         println!("[mercs2_game] full world: TPS + PMC interior + c3 cells + placements + props");
         let orbit = args.iter().any(|a| a == "--interior-orbit");
@@ -413,7 +413,7 @@ fn main() {
         // script host. Without this the master script would see no save and take its new-game branch —
         // booting the opening contract instead of resuming the profile that was just parsed.
         game.apply_boot(Some(profile_path.clone()));
-        pollster::block_on(mercs2_engine::app::run(game));
+        exit_on_failure(pollster::block_on(mercs2_engine::app::run(game)));
     }
 }
 
@@ -438,31 +438,36 @@ fn populate_pmc_interior(
     wad: &mut mercs2_engine::wad::Wad,
     recruits: pmc::RecruitUnlocks,
     stockpile: &pmc::Stockpile,
-) {
+) -> Result<(), String> {
     use mercs2_core::glam::{Quat, Vec3};
     use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
 
-    match pmc::load_pmc_interior(wad, recruits, stockpile) {
-        Ok(pieces) => {
-            let n = pieces.len();
-            for (m, pos, quat) in pieces {
-                if !scene.has_model(scope, m.hash) {
-                    scene.load_model(scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
-                }
-                let rest = scene.model_rest_palette(scope, m.hash);
-                world.spawn((
-                    Transform {
-                        translation: Vec3::new(pos[0], pos[1], pos[2]),
-                        rotation: Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]),
-                        scale: Vec3::ONE,
-                    },
-                    ModelRef { model: m.hash },
-                    AnimState::default(),
-                    SkinPalette { mats: rest },
-                ));
-            }
-            println!("[game] PMC interior: {n} pieces placed");
+    let pieces = pmc::load_pmc_interior(wad, recruits, stockpile).map_err(|e| format!("PMC interior load failed: {e}"))?;
+    let n = pieces.len();
+    for (m, pos, quat) in pieces {
+        if !scene.has_model(scope, m.hash) {
+            scene.load_model(scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
         }
-        Err(e) => println!("[game] PMC interior load failed: {e}"),
+        let rest = scene.model_rest_palette(scope, m.hash);
+        world.spawn((
+            Transform {
+                translation: Vec3::new(pos[0], pos[1], pos[2]),
+                rotation: Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]),
+                scale: Vec3::ONE,
+            },
+            ModelRef { model: m.hash },
+            AnimState::default(),
+            SkinPalette { mats: rest },
+        ));
+    }
+    println!("[game] PMC interior: {n} pieces placed");
+    Ok(())
+}
+
+/// Ends the process with status 1 when the engine loop ended on a failure.
+fn exit_on_failure(run: Result<(), String>) {
+    if let Err(e) = run {
+        eprintln!("mercs2_game: {e}");
+        std::process::exit(1);
     }
 }
