@@ -113,11 +113,13 @@ pub struct ClassRecord {
 /// selector read maps to one layer, and the quality is the captured bodies' `+0x2A` before the
 /// rigid-body ctor's fixed rule. **The code that supplies them (the callers of CreatePhysics' second-
 /// vtable slot) is not determined** (§7 item 1). The exceptions the captures show are left out as
-/// unset: statics' `+0x08` is 3 with 3 bodies at 1, kept as 3; dynamic props' `+0x08` is 18 or 13 by
-/// template, unset; the rope's quality 4 comes from a setter that is not determined, unset.
+/// unset: dynamic props' `+0x08` is 18 or 13 by template, unset; the rope's quality 4 comes from a
+/// setter that is not determined, unset.
 ///
-/// The dynamic prop's row is not from the captures: its build slot `0x43CCD0` is read
-/// ([`prop_record`]), and the row here is the first of its two layer records.
+/// The dynamic prop's row and the static owner's are not from the captures: their build slots
+/// `0x43CCD0` ([`prop_record`]) and `0x435E30` ([`static_record`]) are read, and the rows here are the
+/// dynamic prop's first layer record and the static owner's record for an entity without a
+/// `_BuildingPhysics` row.
 ///
 /// The kinds are the slot `+0xE0` functions of the image: boat `0x68EAE0` (10), static `0x424260` (6),
 /// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
@@ -125,8 +127,8 @@ pub struct ClassRecord {
 /// the five captures).
 pub const CLASS_RECORDS: [ClassRecord; 7] = [
     ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: [Some(29), None, Some(8), None, Some(28), None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: false, kind: 10 },
-    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: [Some(4), Some(7), Some(3), None, Some(2), Some(5), Some(19), None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: 6 },
-    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: PROP_RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE },
+    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6 },
+    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE },
     ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 2 },
     ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4 },
     ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE },
@@ -142,8 +144,45 @@ pub fn link_owner(guid: u32, owner_vtable: u32) -> Result<LinkOwner, String> {
     Ok(LinkOwner { guid, type_id: class_record(owner_vtable)?.kind, flag_15: false })
 }
 
-/// Why a slot of a [`PROP_LAYER_RECORDS`] record is unset.
-const PROP_RECORD_MINUS_ONE: &str = "FUN_00417A10 sets to -1 (what construction does with a layer of -1 is not read)";
+/// Why a slot of a layer record `FUN_00417A10` writes ([`PROP_LAYER_RECORDS`], [`STATIC_LAYER_RECORD`])
+/// is unset.
+const RECORD_MINUS_ONE: &str = "FUN_00417A10 sets to -1 (what construction does with a layer of -1 is not read)";
+
+/// The layer record the static owner's build slot `0x435E30` (owner vtable `0xBA9368` `+0x120`) passes
+/// CreatePhysics: the record `FUN_00417A10` writes for index 3 (`mov ecx, 3` at `0x435EAE`; its jump
+/// table `0x417B08` sends index 3 through the SecuROM gadget `0x588A09`, `[0x245AF4C]` + `[0x441831]`
+/// = `0x0ADD549E` + `0xF56425FF`, to `0x417A9D`: 4, 7, 3, 6, 2, 5, 19, −1, the same bytes in the image
+/// and in the mid-mission and flying-winch captures). A slot of −1 is `None`. The mid-mission
+/// capture's body of the fence `0x000FEDB5` (`_global_fencechainlong`, `0x1EB5FA00`) carries filter
+/// info `0xF9A10006`: layer 6 from `+0x0C`.
+pub const STATIC_LAYER_RECORD: [Option<i32>; 8] = [Some(4), Some(7), Some(3), Some(6), Some(2), Some(5), Some(19), None];
+
+/// The quality the static owner's build slot passes CreatePhysics (`push 0x3` at `0x435F02`). A fixed
+/// body's cinfo takes quality 1 whatever is passed (`0x4186EA`); the mid-mission capture's moving
+/// body of the gate `0x000F9A63` (`0x1E344800`) carries `+0x2A` = 3.
+const STATIC_QUALITY: i32 = 3;
+
+/// The layer `0x435E30` writes to the record's slots `+0x08`, `+0x0C`, `+0x10` and `+0x14`
+/// (`0x435ED8`–`0x435EE4`, EBX = 1) for an owner whose `_BuildingPhysics` row has `UseTerrainLayer`
+/// = 1.
+const TERRAIN_LAYER: i32 = 1;
+
+/// The class record the static owner's build slot `0x435E30` passes CreatePhysics for an entity whose
+/// `_BuildingPhysics` row is `building`: [`STATIC_LAYER_RECORD`] and [`STATIC_QUALITY`], and, when the
+/// row's lookup (`FUN_005857E0` on the container `0x17BC408` with the owner's guid `[owner + 0x10]`,
+/// `0x435EC2`–`0x435ECA`) finds a row whose `UseTerrainLayer` (`+0x04`) is 1 (`cmp [eax + 4], ebx` at
+/// `0x435ED3`), slots `+0x08`..`+0x14` set to [`TERRAIN_LAYER`].
+pub fn static_record(building: Option<&mercs2_formats::physics_components::BuildingPhysics>) -> Result<ClassRecord, String> {
+    let base = *class_record(STATIC_OWNER)?;
+    Ok(match building {
+        Some(row) if row.use_terrain_layer == 1 => {
+            let mut layer_record = base.layer_record;
+            layer_record[2..6].fill(Some(TERRAIN_LAYER));
+            ClassRecord { layer_record, ..base }
+        }
+        _ => base,
+    })
+}
 
 /// The two layer records the dynamic prop's build slot `0x43CCD0` passes CreatePhysics: the record
 /// `FUN_00417A10` writes for index 1 (`0x417A3E`: 14, 17, 13, 16, 12, 15, 19, −1) and, when the owner's
@@ -273,15 +312,15 @@ pub enum FixedUnit {
     Interim(String),
 }
 
-/// The fixed bodies of one awake instance of `model` whose owner is of class `owner_vtable`, at
-/// `matrix`, with the node-enable bitset `enable`: [`build_bodies`] with the class's layer record and
+/// The fixed bodies of one awake instance of `model` whose owner's build slot passes the class record
+/// `record` ([`static_record`] for a static owner, the terrain owner's of [`CLASS_RECORDS`]), at
+/// `matrix`, with the node-enable bitset `enable`: [`build_bodies`] with the record's layer record and
 /// quality, the instance's 17 system-group slots `groups` (`FUN_0041AF50`), each body with a shape in
 /// the world's form ([`BuiltBody::into_world_body`]). A model
 /// [`interim_unsupported`] refuses before the build, or whose built bodies hold an `hkpTransformShape`
 /// ([`interim_transform_shape`]), is not in the world. A fixed body's pairs with the boats are the
 /// boats' to answer for ([`interim_unsupported_boat`]).
-pub fn fixed_unit(model: &UnitModel, owner_vtable: u32, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<FixedUnit, String> {
-    let record = class_record(owner_vtable)?;
+pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<FixedUnit, String> {
     if let Some(reason) = interim_unsupported(&model.physics, record, &enable)? {
         return Ok(FixedUnit::Interim(reason));
     }
@@ -2632,7 +2671,7 @@ mod retail {
 
     /// A tile's fixed bodies as the streamer builds them: a terrain owner's at the tile's transform.
     fn tile_bodies(model: &UnitModel, tile: &mercs2_formats::placement::TerrainTile, counter: &mut u16) -> (Vec<WorldBody>, [u16; GROUP_SLOTS]) {
-        match fixed_unit(model, TERRAIN_OWNER, entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
+        match fixed_unit(model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
             FixedUnit::Bodies { bodies, groups } => (bodies, groups),
             FixedUnit::Interim(r) => panic!("terrainmesh 0x{:08X} is refused by the interim check: {r}", tile.terrainmesh_hash),
         }
@@ -2794,7 +2833,7 @@ mod retail {
         let mut reasons: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
         let mut instances: std::collections::BTreeMap<String, usize> = Default::default();
         for (hash, kind, owner, m, pos, quat) in &units {
-            match fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            match fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 FixedUnit::Bodies { .. } => built += 1,
                 FixedUnit::Interim(r) => {
                     // The reason without its node, so models group by cause.
@@ -2815,8 +2854,9 @@ mod retail {
     /// The radius of the opening area around the captured boat.
     const OPENING_RADIUS: f32 = 300.0;
 
-    /// One unit of the streamed world: its model hash, kind, owner class, model, place and turn.
-    type AreaUnit = (u32, &'static str, u32, UnitModel, [f32; 3], [f32; 4]);
+    /// One unit of the streamed world: its model hash, kind, the class record its owner's build slot
+    /// passes, model, place and turn.
+    type AreaUnit = (u32, &'static str, ClassRecord, UnitModel, [f32; 3], [f32; 4]);
 
     /// The units with a `PHY2` the streamer gives the Havok world around the opening boat, from the base
     /// layer (`layers_static`) within [`OPENING_RADIUS`] of it.
@@ -2836,11 +2876,11 @@ mod retail {
                 continue;
             }
             if let Some(tm) = o.terrain_mesh {
-                units.push((tm, "terrain tile", TERRAIN_OWNER, tile_model(w, tm), o.pos, o.quat));
+                units.push((tm, "terrain tile", *class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), tile_model(w, tm), o.pos, o.quat));
             } else if let (Some(model), crate::spawn::Archetype::Prop, PlacedOwner::Static) = (o.model, o.archetype, placed_owner(&o.physics)) {
                 let c = crate::wad::extract_container(w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
                 if let Some(m) = UnitModel::from_container(&c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
-                    units.push((model, "prop", STATIC_OWNER, m, o.pos, o.quat));
+                    units.push((model, "prop", static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("{e}")), m, o.pos, o.quat));
                 }
             }
         }
@@ -2891,9 +2931,9 @@ mod retail {
     fn fixed_area(w: &mut crate::wad::Wad, at: Vec3, radius: f32, counter: &mut u16) -> Rig {
         let mut r = Rig::default();
         for (i, (hash, kind, owner, m, pos, quat)) in area_units(w, at, radius).iter().enumerate() {
-            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 let at = (Vec3::from(*pos), Quat::from_array(*quat));
-                if *owner == TERRAIN_OWNER {
+                if owner.owner_vtable == TERRAIN_OWNER {
                     r.terrain(i as u64, bodies, at);
                 } else {
                     r.unit(i as u64, bodies, at);
@@ -3286,8 +3326,8 @@ mod retail {
         let mut counter = 0;
         let mut best: Option<(f32, u64, usize, u32, &str)> = None;
         for (i, (hash, kind, owner, m, pos, quat)) in units.iter().enumerate() {
-            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, *owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
-            if *owner != TERRAIN_OWNER {
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+            if owner.owner_vtable != TERRAIN_OWNER {
                 for (j, b) in bodies.iter().enumerate() {
                     let a = b.shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
                     let c = Vec3::new((a.min[0] + a.max[0]) * 0.5, 0.0, (a.min[2] + a.max[2]) * 0.5);
@@ -3299,7 +3339,7 @@ mod retail {
                 }
             }
             let at = (Vec3::from(*pos), Quat::from_array(*quat));
-            if *owner == TERRAIN_OWNER {
+            if owner.owner_vtable == TERRAIN_OWNER {
                 r.terrain(i as u64, bodies, at);
             } else {
                 r.unit(i as u64, bodies, at);
@@ -3601,7 +3641,7 @@ mod retail {
                 Ok(None) => format!("{kind}: no PHY2"),
                 Ok(Some(u)) => {
                     let mut counter = 0;
-                    match fixed_unit(u, owner, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter)) {
+                    match fixed_unit(u, class_record(owner).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter)) {
                         Err(e) => {
                             errors.push(format!("{kind} 0x{hash:08X}: {e}"));
                             continue;
@@ -3639,7 +3679,9 @@ mod retail {
         let multi_instances: usize = multi_link.iter().map(|k| placed[k]).sum();
         println!("[census-links] {} built models ({multi_instances} placed instances) build two or more bodies; the front rule (0x41AAD8) puts the links of {} of them ({moved_instances} placed instances) in another order than their roots': {links_moved:?}", multi_link.len(), links_moved.len());
         // The five captures agree: each multi-link owner's list is its roots in order (463 owners).
-        assert_eq!((multi_link.len(), multi_instances, links_moved.len()), (297, 5657, 0), "built models with several bodies, their placed instances, those the front rule reorders");
+        // 301 models: four of them (0x69D31E85, 0x7ACB426D, 0xD08BF094, 0xD54893D3; 121 placed
+        // instances) build since the static record's slot +0x0C (6, 0x417A9D) is read.
+        assert_eq!((multi_link.len(), multi_instances, links_moved.len()), (301, 5778, 0), "built models with several bodies, their placed instances, those the front rule reorders");
         assert!(errors.is_empty(), "{} models stop the streamer:\n{}", errors.len(), errors.join("\n"));
         // Every kind a built fixed body holds is one the boats' interim check tests against.
         let sides = world_fixed_sides();
