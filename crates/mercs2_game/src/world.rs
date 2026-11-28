@@ -968,10 +968,7 @@ enum Settling {
         scene: SceneData,
         stream: Rc<RefCell<StreamingWorld>>,
         interior_only: bool,
-        rounds: usize,
         frames: usize,
-        /// When the last round ran: the scripts' clock advances by the wall's.
-        clock: std::time::Instant,
         /// Since when the boot has had nothing to do, if it has nothing to do.
         idle_since: Option<std::time::Instant>,
     },
@@ -1083,7 +1080,7 @@ pub struct Mercs2Game {
     /// and shared with the script host for `Pg.Spawn`. `None` before load, and on the static
     /// `--interior` boot (which streams nothing after the boot).
     stream: Option<Rc<RefCell<StreamingWorld>>>,
-    /// What `setup` left for `settle` to carry on, a slice a frame; `None` before the load and once
+    /// What `setup` left for `settle` to carry on, a round a frame; `None` before the load and once
     /// play has begun.
     settling: Option<Settling>,
     /// The Bink player of the scripts' movie widgets (a cinematic), from `setup` on.
@@ -1802,7 +1799,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         self.movies = Some(mercs2_engine::movie::MovieStage::new(movies_dir, self.script_host.borrow_mut().widgets(), first_run));
         // The atmosphere regions the scripts' `ChangeLineRegionSetting` names, loaded before they run.
         self.script_host.borrow().atmosphere_regions().borrow_mut().load(atmosphere).unwrap_or_else(|e| panic!("[atmo] {e}"));
-        // The scripts' boot starts here and `settle` carries it on, a slice a frame.
+        // The scripts' boot starts here and `settle` carries it on, a round a frame.
         self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
         // The display the widgets are placed on is the configured one, from before any widget script.
         let display = mercs2_engine::ini::back_buffer(&self.wadpath).unwrap_or_else(|e| panic!("[display] {e}"));
@@ -1813,9 +1810,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
             scene: scene_data,
             stream,
             interior_only,
-            rounds: 0,
             frames: 0,
-            clock: std::time::Instant::now(),
             idle_since: None,
         });
     }
@@ -1827,46 +1822,38 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let spent = || since.elapsed() >= SETTLE_SLICE;
         match self.settling.take() {
             None => Settle::Done,
-            Some(Settling::Boot { mut flow, scene: scene_data, stream, interior_only, mut rounds, frames, mut clock, mut idle_since }) => {
+            Some(Settling::Boot { mut flow, scene: scene_data, stream, interior_only, frames, mut idle_since }) => {
                 let frames = frames + 1;
                 // Between pumps the world performs the scripts' layer requests and, once the hero
                 // exists, steps around it, so what the scripts wait on (the opening boat) activates.
                 let settled = {
                     let (host, world) = (self.script_host.clone(), ctx.world.clone());
                     let scene = &mut *ctx.scene;
-                    // The grid advances once a frame, as in retail (`FUN_004F8460`): its activation
-                    // queue's stall breaker counts passes, so rounds beyond the first of this frame
-                    // answer requests only.
-                    let mut grid_pass = true;
+                    // One round is one frame, as in retail: the frame update `FUN_004C9740` steps the
+                    // hibernation grid (`FUN_004F8460`) once and pumps the scripts once (`0x4C99A9`) with
+                    // the frame's dt; `FUN_004C09C0` calls it once a tick whatever the state. The
+                    // activation queue's stall breaker counts grid passes, so a pass per frame is what
+                    // its limits are in.
                     let mut service = || {
                         let viewer = host.borrow().hero_position();
                         adopt_possessed(&host.borrow(), &stream);
                         let mut stream = stream.borrow_mut();
-                        let first_round = std::mem::take(&mut grid_pass);
                         match viewer {
-                            Some(v) if !interior_only && first_round => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
-                            Some(_) if !interior_only => stream.step_requests(&mut *scene, &mut world.borrow_mut(), &|_| false),
+                            Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
                             Some(v) => stream.step_headless(v, &|_| false),
                             None => stream.apply_layer_ops(&|_| false),
                         }
                         .unwrap_or_else(|e| panic!("[stream] {e}"));
                         stream.settled()
                     };
-                    loop {
-                        // The scripts' clock is the wall's, as in play: their timers (the fade's
-                        // 1.1 s, the first objective's delays) take the time they name however many
-                        // rounds the streaming needs.
-                        let now = std::time::Instant::now();
-                        let dt = (now - clock).as_secs_f32().min(mercs2_engine::script_host::BootFlow::ROUND_DT);
-                        clock = now;
-                        rounds += 1;
-                        let idle = flow.round(&self.script, &self.script_host, dt, &mut service);
-                        // The scripts dismiss the loading screen when the load is over
-                        // (`Gui.OnGlobalExit` in `MrxState._GlobalExit`, `mrxstate.lua:121`); what
-                        // they do next is play.
-                        if self.script_host.borrow().loading_screen() == Some(false) {
-                            break true;
-                        }
+                    let now = std::time::Instant::now();
+                    let idle = flow.round(&self.script, &self.script_host, ctx.dt, &mut service);
+                    // The scripts dismiss the loading screen when the load is over
+                    // (`Gui.OnGlobalExit` in `MrxState._GlobalExit`, `mrxstate.lua:121`); what
+                    // they do next is play.
+                    if self.script_host.borrow().loading_screen() == Some(false) {
+                        true
+                    } else {
                         // A movie the scripts wait on (the opening cinematic) is something to do.
                         let idle = idle && !self.movies.as_ref().is_some_and(|m| m.any_open());
                         match (idle, idle_since) {
@@ -1881,9 +1868,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                             ),
                             (true, Some(_)) => {}
                         }
-                        if spent() {
-                            break false;
-                        }
+                        false
                     }
                 };
                 // The atmosphere regions are tested during the load as in play, in the immediate mode
@@ -1897,7 +1882,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     }
                 }
                 if !settled {
-                    self.settling = Some(Settling::Boot { flow, scene: scene_data, stream, interior_only, rounds, frames, clock, idle_since });
+                    self.settling = Some(Settling::Boot { flow, scene: scene_data, stream, interior_only, frames, idle_since });
                     // A movie the scripts play during the load (the opening cinematic) is the frame.
                     let layers = self.movie_frame(ctx, false);
                     if layers.is_empty() {
@@ -1912,7 +1897,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     return Settle::Drawn;
                 }
                 flow.finish();
-                println!("[world] boot flow: {rounds} rounds over {frames} frames");
+                println!("[world] boot flow: {frames} frames");
                 // The realization is a frame's work by itself: the pre-warm starts next frame.
                 let fx = self.realize(ctx, scene_data, stream, interior_only);
                 self.settling = Some(Settling::Prewarm { fx, steps: 0, frames: 0 });
