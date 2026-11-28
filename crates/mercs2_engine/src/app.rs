@@ -467,11 +467,38 @@ where
 /// loader + loading screen, and once the world is realized runs the fixed-step frame spine, calling the
 /// game's hooks. This is the one home for the window/cursor/mouse/`LayerStack`/`Time`/render machinery
 /// that `run_game_world` and `run_scene_world_loading` each used to duplicate.
-pub async fn run<G: Game + 'static>(game: G) {
+///
+/// A world load that fails (or a loader thread that dies) ends the loop with `Err` naming the cause; the
+/// caller turns it into a non-zero exit.
+pub async fn run<G: Game + 'static>(game: G) -> Result<(), String> {
     let cfg = game.config();
     let event_loop = event_loop(cfg.offscreen);
-    let mut app = LoopApp::new(move |event_loop: &ActiveEventLoop| open(game, cfg, event_loop));
+    let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let failed = failure.clone();
+    let mut app = LoopApp::new(move |event_loop: &ActiveEventLoop| open(game, cfg, event_loop, failed));
     event_loop.run_app(&mut app).expect("event loop run");
+    let failure = failure.borrow_mut().take();
+    failure.map_or(Ok(()), Err)
+}
+
+/// What the loader thread's channel holds.
+#[derive(Debug, PartialEq)]
+enum LoaderPoll<T> {
+    /// No answer yet (or no loader spawned).
+    Pending,
+    Data(T),
+    /// The loader answered with an error, or its thread ended without answering.
+    Failed(String),
+}
+
+/// Polls the loader's channel once.
+fn poll_loader<T>(rx: Option<&Receiver<Result<T, String>>>) -> LoaderPoll<T> {
+    match rx.map(|rx| rx.try_recv()) {
+        None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => LoaderPoll::Pending,
+        Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => LoaderPoll::Failed("loader thread died".to_string()),
+        Some(Ok(Err(e))) => LoaderPoll::Failed(format!("load failed: {e}")),
+        Some(Ok(Ok(data))) => LoaderPoll::Data(data),
+    }
 }
 
 /// The event loop. An offscreen run's app is an accessory on macOS (no Dock icon, no menu bar) and
@@ -490,7 +517,12 @@ fn event_loop(offscreen: bool) -> EventLoop<()> {
 
 /// [`run`]'s start, on the running loop: opens the window, stands the scene and the loader up, and
 /// returns the frame handler.
-fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &ActiveEventLoop) {
+fn open<G: Game + 'static>(
+    mut game: G,
+    cfg: GameConfig,
+    event_loop: &ActiveEventLoop,
+    failure: Rc<RefCell<Option<String>>>,
+) -> impl FnMut(Event<()>, &ActiveEventLoop) {
     /// Grabs and hides the cursor. Returns whether the grab is `CursorGrabMode::Locked`
     /// ([`MouseMotion::grabbed`]).
     fn grab_cursor(window: &Window) -> bool {
@@ -715,19 +747,15 @@ fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEven
                         let loaded = if settling {
                             None
                         } else {
-                            match rx.as_ref().map(|rx| rx.try_recv()) {
-                                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => None,
-                                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                                    eprintln!("[app] loader thread died");
+                            match poll_loader(rx.as_ref()) {
+                                LoaderPoll::Pending => None,
+                                LoaderPoll::Failed(why) => {
+                                    eprintln!("[app] {why}");
+                                    *failure.borrow_mut() = Some(why);
                                     elwt.exit();
                                     return;
                                 }
-                                Some(Ok(Err(e))) => {
-                                    eprintln!("[app] load failed: {e}");
-                                    elwt.exit();
-                                    return;
-                                }
-                                Some(Ok(Ok(data))) => Some(data),
+                                LoaderPoll::Data(data) => Some(data),
                             }
                         };
                         if loaded.is_some() || settling {
@@ -846,9 +874,24 @@ fn open<G: Game + 'static>(mut game: G, cfg: GameConfig, event_loop: &ActiveEven
 
 #[cfg(test)]
 mod tests {
-    use super::{MouseMotion, MouseSource};
+    use super::{poll_loader, LoaderPoll, MouseMotion, MouseSource};
 
     const CENTRE: (f64, f64) = (640.0, 360.0);
+
+    /// A loader that answers with an error, or ends without answering, is a failure the run reports;
+    /// an unanswered one is pending, and data passes through.
+    #[test]
+    fn a_failed_world_load_is_reported_as_a_failure() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        assert_eq!(poll_loader(Some(&rx)), LoaderPoll::Pending);
+        assert_eq!(poll_loader::<u32>(None), LoaderPoll::Pending);
+        tx.send(Err("CameraCarPresetLink: no preset".to_string())).unwrap();
+        assert_eq!(poll_loader(Some(&rx)), LoaderPoll::Failed("load failed: CameraCarPresetLink: no preset".to_string()));
+        tx.send(Ok(7)).unwrap();
+        assert_eq!(poll_loader(Some(&rx)), LoaderPoll::Data(7));
+        drop(tx);
+        assert_eq!(poll_loader(Some(&rx)), LoaderPoll::Failed("loader thread died".to_string()));
+    }
 
     /// Raw deltas until raw is the source.
     fn latch_raw(m: &mut MouseMotion) {
