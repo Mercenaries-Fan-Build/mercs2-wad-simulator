@@ -1389,7 +1389,11 @@ impl AudioEngine {
                     TYPE_HASH_SOUNDBANK => {
                         self.soundbanks.remove(&hash);
                     }
-                    _ => self.sounddb.cues.retain(|c| c.bank_hash != hash),
+                    _ => {
+                        if !self.sounddb.remove_table(hash) {
+                            return Err(format!("bank {name}: its sounddb 0x{hash:08X} is not in the catalog"));
+                        }
+                    }
                 }
             }
             self.banks.complete_unload(&name);
