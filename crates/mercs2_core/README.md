@@ -80,7 +80,7 @@ assert_eq!(layers.active(), LAYER_GAME);
 let mut bus = EventBus::new();
 let toggle_hud = 0x1B2C_8599u32;              // caller hashes the name (pandemic_hash_m2)
 bus.on(toggle_hud, |e: &Event| { let _ = &e.args; });
-bus.emit_hashed(toggle_hud).arg(EventArg::Int(1)).queue();
+bus.emit_hashed(toggle_hud).arg(EventArg::Int(1)).queue().unwrap();
 let _dispatched = bus.dispatch_all();
 
 // 4. The population region cache: regions in, RegionCacheDiff out. No I/O, no GPU.
@@ -134,8 +134,8 @@ instead of a `Schedule` calls `Time::advance_frame(real_dt)` and loops that many
   auto-scheduler would reorder work away from the oracle.
 * **The region cache throttles only the additive direction.** `cache_in_budget` caps cache-ins per
   update; cache-outs are never throttled.
-* **The deferred event queue has no bound** (none is known in the exe). `EmitBuilder::arg` past the
-  7-arg cap drops the arg and sets `overflowed()` (use `Event::try_push` when you want a hard `Err`).
+* **The deferred event queue has no bound** (none is known in the exe). An 8th `EmitBuilder::arg`
+  makes `build` / `send` / `queue` return `Err(EventError::TooManyArgs)` and delivers nothing.
 * `DEFERRED.md` lists the non-blocking gaps deliberately left open (region-catalog wiring, the full
   population spawner, the 8-vs-64 kept-ring discrepancy). Each
   is tagged with whether it is a faithfulness blocker.
