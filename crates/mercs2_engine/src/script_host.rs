@@ -311,6 +311,9 @@ pub struct GameScriptHost {
     /// `[0x1175A72]`, what `Sys.FinishedShell` answers: set once the front end has handed over to
     /// the world ([`BootFlow::start`]).
     finished_shell: bool,
+    /// `[0xCFE3A9]`, what `Sys.PlayIntroMovies` answers (`FUN_005E5F80`): the startup config's
+    /// `PlayIntroMovies` ([`GameScriptHost::set_play_intro_movies`]).
+    play_intro_movies: bool,
     /// The save the boot is resuming, in the shape `xQ!L.LoadSingleton(tSaveData)` reads — `None` for a
     /// NEW GAME. This is the single input that picks the master script's boot branch, so it is also what
     /// decides the hero's start position. See [`BootSaveState`] and [`run_boot_flow`].
@@ -1277,6 +1280,7 @@ impl GameScriptHost {
             required_assets: Vec::new(),
             required_level: None,
             finished_shell: false,
+            play_intro_movies: true,
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
             boot_save_state: None,
@@ -2632,6 +2636,12 @@ impl GameScriptHost {
     pub fn set_display(&mut self, size: [u32; 2]) -> Result<(), mercs2_ui::WidgetError> {
         let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 };
         self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 })
+    }
+
+    /// The byte `[0xCFE3A9]` that `Sys.PlayIntroMovies` answers: the startup config's `PlayIntroMovies`
+    /// (`FUN_004C2C20`); the baked blob sets 1.
+    pub fn set_play_intro_movies(&mut self, on: bool) {
+        self.play_intro_movies = on;
     }
 
     pub fn widgets_ref(&self) -> &crate::widgets::WidgetTree {
@@ -4694,6 +4704,9 @@ impl EngineHost for GameScriptHost {
     }
     fn finished_shell(&self) -> bool {
         self.finished_shell
+    }
+    fn play_intro_movies(&self) -> bool {
+        self.play_intro_movies
     }
     fn required_asset(&mut self, name: &str, kind: &str, priority: i64) -> Result<(), String> {
         log_binding("Sys", "RequiredAsset", &[name.to_string(), kind.to_string(), priority.to_string()]);
