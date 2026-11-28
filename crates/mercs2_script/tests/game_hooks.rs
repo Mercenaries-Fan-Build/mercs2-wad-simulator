@@ -414,6 +414,57 @@ fn set_widget_use_new_rescale_marks_the_subtree() {
     assert!(h.borrow().hud.get(child as u64).unwrap().use_new_rescale);
 }
 
+/// `_GuiInternal.SetWidgetFullscreen` (`0x005B6BC0`): the first letter lower-cased picks the mode (f 1, l 2,
+/// o 0, p 3), a boolean sets 1 or 0 unless the mode's non-zero state already agrees, an unknown id or an
+/// argument that is neither answers one nil.
+#[test]
+fn set_widget_fullscreen_reads_the_first_letter() {
+    use mercs2_ui::Fullscreen;
+    let (sh, h) = setup();
+    let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: 1600, bottom: 900 };
+    h.borrow_mut().hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 }).unwrap();
+    let id: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
+    for (arg, want) in [
+        ("\"Pan and scan\"", Fullscreen::PanAndScan),
+        ("\"letterbox\"", Fullscreen::Letterbox),
+        ("true", Fullscreen::Letterbox),
+        ("\"Full\"", Fullscreen::On),
+        ("false", Fullscreen::Off),
+        ("true", Fullscreen::On),
+        ("\"Xyz\"", Fullscreen::On),
+        ("7", Fullscreen::On),
+        ("\"Off\"", Fullscreen::Off),
+    ] {
+        sh.exec(&format!("_GuiInternal.SetWidgetFullscreen({id}, {arg})"), "@fullscreen").unwrap();
+        assert_eq!(h.borrow().hud.get(id as u64).unwrap().fullscreen, want, "after {arg}");
+    }
+    let r: mercs2_luac::rt::MultiValue = sh.eval("return _GuiInternal.SetWidgetFullscreen(99999, true)").unwrap();
+    assert_eq!(r.len(), 1, "an unknown id answers one nil");
+    let r: mercs2_luac::rt::MultiValue = sh.eval(&format!("return _GuiInternal.SetWidgetFullscreen({id}, {{}})")).unwrap();
+    assert_eq!(r.len(), 1, "a table is neither a boolean nor a string");
+}
+
+/// `_GuiInternal.SetTextJustification` (`0x005B83E0`) stores l 0, r 1, c 2 from the lower-cased first
+/// letter; a widget that is not Text, or an unknown id, answers nil, as does `GetTextJustification`
+/// (`0x005B84F0`).
+#[test]
+fn text_justification_is_l0_r1_c2() {
+    let (sh, _h) = setup();
+    let id: i64 = sh.eval("return _GuiInternal.CreateTextWidget()").unwrap();
+    for (arg, want) in [("\"Right\"", 1), ("\"CENTER\"", 2), ("\"left\"", 0), ("\"x\"", 0), ("\"c\"", 2), ("5", 2)] {
+        sh.exec(&format!("_GuiInternal.SetTextJustification({id}, {arg})"), "@justify").unwrap();
+        let got: i64 = sh.eval(&format!("return _GuiInternal.GetTextJustification({id})")).unwrap();
+        assert_eq!(got, want, "after {arg}");
+    }
+    let plain: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
+    let r: mercs2_luac::rt::MultiValue = sh.eval(&format!("return _GuiInternal.SetTextJustification({plain}, 'r')")).unwrap();
+    assert_eq!(r.len(), 1, "a Container is not a Text widget");
+    let r: mercs2_luac::rt::MultiValue = sh.eval(&format!("return _GuiInternal.GetTextJustification({plain})")).unwrap();
+    assert_eq!(r.len(), 1);
+    let nothing: bool = sh.eval("return _GuiInternal.GetTextJustification(99999) == nil").unwrap();
+    assert!(nothing);
+}
+
 // --- Object life/labels/health (collectable.lua: Object.IsAlive/Kill/HasLabel; enemyblippable) ---
 fn h_object_isalive_player() {
     let (sh, _h) = setup();
