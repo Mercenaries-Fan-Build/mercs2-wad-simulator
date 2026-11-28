@@ -550,19 +550,37 @@ fn distance_401740(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// One camera's collision state: the pull `+0x4D8`, the near rectangle's running sizes `+0x4D0` /
-/// `+0x4D4` and the remembered occluder `+0x4DC..+0x4E8`, with the values the reset (vtable `+4`,
-/// `0x70FC40`–`0x70FD1E`) gives them.
+/// `+0x4D4` and the remembered occluder `+0x4DC..+0x4E8`, and the water timers `+0x508` (under) / `+0x50C`
+/// (above) its vtable `+0x4C` keeps, with the values the reset (vtable `+4`, `0x70FC40`–`0x70FD1E`) gives
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraCollision {
     pub pull: f32,
     pub near_diagonal: f32,
     pub near_height: f32,
     pub occluder: Occluder,
+    pub under_water: f32,
+    pub above_water: f32,
 }
+
+/// `f32 [0xDFDDC8]` = 1000: the above-water timer with no water under the eye (and after the reset).
+const NO_WATER: f32 = 1000.0;
+/// `[0xB92870]` = 100: how far under the eye the water is asked for; `[0xB98748]` = 0.05 and
+/// `[0xBBB99C]` = 0.5: the band around the surface in which both timers are 0.
+const WATER_DEPTH: f32 = 100.0;
+const WATER_ABOVE: f32 = f32::from_bits(0x3D4C_CCCD);
+const WATER_UNDER: f32 = HALF;
 
 impl Default for CameraCollision {
     fn default() -> Self {
-        CameraCollision { pull: 0.0, near_diagonal: NEAR_SIZE_RESET, near_height: NEAR_SIZE_RESET, occluder: Occluder { cached: false, point: Vec3::ZERO } }
+        CameraCollision {
+            pull: 0.0,
+            near_diagonal: NEAR_SIZE_RESET,
+            near_height: NEAR_SIZE_RESET,
+            occluder: Occluder { cached: false, point: Vec3::ZERO },
+            under_water: 0.0,
+            above_water: NO_WATER,
+        }
     }
 }
 
@@ -600,6 +618,27 @@ impl CameraCollision {
         let (pull, eye) = pull_in(cast.clear, len, self.pull, cast.inside, n, eye, dt);
         self.pull = pull;
         Ok(Collided { eye, near: crate::projection::near_plane(cast.out, pull) })
+    }
+
+    /// `FUN_00714B80` (every class's vtable `+0x4C`, after the collision): the water under the eye,
+    /// `water` answering `FUN_00480440((eye.x, eye.y − 100, eye.z), &h, 0)` (found, height). No water:
+    /// under 0, above 1000. Else with the eye above `h + 0.05`: under 0, above += dt; below `h − 0.5`:
+    /// under += dt, above 0; between (or a NaN): both 0. SSE floats, the listing's compares.
+    pub fn time_water(&mut self, eye: Vec3, water: &dyn Fn([f32; 3]) -> (bool, Option<f32>), dt: f32) -> Result<(), String> {
+        let (found, h) = water([eye.x, eye.y - WATER_DEPTH, eye.z]);
+        if !found {
+            (self.under_water, self.above_water) = (0.0, NO_WATER);
+            return Ok(());
+        }
+        let h = h.ok_or("0x714BE3: the water query found water and gave no height")?;
+        if eye.y > h + WATER_ABOVE {
+            (self.under_water, self.above_water) = (0.0, dt + self.above_water);
+        } else if h - WATER_UNDER > eye.y {
+            (self.under_water, self.above_water) = (self.under_water + dt, 0.0);
+        } else {
+            (self.under_water, self.above_water) = (0.0, 0.0);
+        }
+        Ok(())
     }
 }
 
@@ -736,17 +775,35 @@ pub struct Pose {
     pub forward: Vec3,
 }
 
-/// `FUN_00713A40` on `pose` in the runtime's Havok world: the class's `mask`, the ignore list `ignore`
-/// (`FUN_007107D0`: the followed object's guid first), the followed actor its guid's links make
-/// ([`followed_of`]), and the focus `pose.focus` or, with `body`, [`body_focus`] on those links. The view
-/// matrix from the collided eye along the class's direction, and the near plane.
-pub fn collide_pose(state: &mut CameraCollision, havok: &mut crate::physics::hkp::HavokWorld, game: &crate::havok::HavokGame, mask: u32, ignore: &[u32], pose: &Pose, body: bool, dt: f32) -> Result<(Mat4, f32), String> {
+/// What a camera class's collision follows: its `mask`, its ignore list `ignore` (`FUN_007107D0`: the
+/// followed object's guid first) and whether its focus is on the followed body (`body`, [`body_focus`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Followed<'a> {
+    pub mask: u32,
+    pub ignore: &'a [u32],
+    pub body: bool,
+}
+
+/// `FUN_00713A40` on `pose` in the runtime's Havok world as `followed` says, the followed actor its guid's
+/// links make ([`followed_of`]) and the focus `pose.focus` or [`body_focus`]; then the water timers
+/// ([`CameraCollision::time_water`], `water` the waterline query). The view matrix from the collided eye
+/// along the class's direction, and the near plane.
+pub fn collide_pose(
+    state: &mut CameraCollision,
+    havok: &mut crate::physics::hkp::HavokWorld,
+    game: &crate::havok::HavokGame,
+    followed: Followed<'_>,
+    pose: &Pose,
+    water: &dyn Fn([f32; 3]) -> (bool, Option<f32>),
+    dt: f32,
+) -> Result<(Mat4, f32), String> {
     let rotation = view_rotation(&Mat4::look_to_lh(pose.eye, pose.forward, Vec3::Y));
-    let links = ignore.first().map_or(&[][..], |&g| game.links.owner_links(g));
+    let links = followed.ignore.first().map_or(&[][..], |&g| game.links.owner_links(g));
     let actor = followed_of(havok, game, links)?;
-    let focus = if body { body_focus(havok, links, pose.eye, rotation)? } else { pose.focus };
-    let mut casts = HavokCameraCasts::new(havok, game, mask, ignore, links);
+    let focus = if followed.body { body_focus(havok, links, pose.eye, rotation)? } else { pose.focus };
+    let mut casts = HavokCameraCasts::new(havok, game, followed.mask, followed.ignore, links);
     let c = state.collide(pose.eye, focus, rotation, actor.as_ref(), &mut casts, dt)?;
+    state.time_water(c.eye, water, dt)?;
     Ok((Mat4::look_to_lh(c.eye, pose.forward, Vec3::Y), c.near))
 }
 
