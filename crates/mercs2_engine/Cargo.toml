@@ -146,3 +146,7 @@ required-features = ["retail"]
 [[test]]
 name = "prop_pose_retail"
 required-features = ["retail"]
+
+[[test]]
+name = "sampler_retail"
+required-features = ["retail"]
