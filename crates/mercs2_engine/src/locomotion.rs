@@ -238,8 +238,15 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
 /// (`0x432D32`). The physics listener skips that key (`0x434EAF`), so only the row and its grid
 /// re-cell change ([`mercs2_core::GuidMap::set_transform_skipping_physics`]). Here every human on
 /// foot commits its entity's `Transform`, the result of the port's on-foot move (`mercs2_player`'s
-/// controller). A seated human's row is the link solve's ([`crate::riding::seat_riders`]). An on-foot
-/// human without an entity key or a SceneObject row is an error.
+/// controller). A seated human's row is the link solve's ([`crate::riding::seat_riders`]).
+///
+/// A key without a row gets one: SetTransform starts from the default record (`0x6658C0`..`0x6658D4`:
+/// template 0, `+0x18` = `0x0FFF`, so activation state 0 and in no grid block; `+0x1B` = `0x40`), copies
+/// the old row over it only when the key has one (`0x64A090`, `0x6658E0`..`0x66591C`), and the
+/// container's set-or-overwrite `0x64A600` (`0x63D9D2`) inserts it. The set then calls each listener's
+/// add slot `+4` (`0x63DA10`..`0x63DA1D`) where an overwrite calls `+8` (`0x63DA38`..`0x63DA45`); the
+/// port runs no add listener for that row (stand-in: the listeners' add bodies are not ported). An
+/// on-foot human whose entity has no key is an error: the exe's actor always holds its key (`+0x10`).
 ///
 /// Departure: the exe commits in the actor's POST, after the character step; the port commits
 /// once a frame after the `mercs2_player` move, before the Havok step.
@@ -250,8 +257,9 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
             continue;
         }
         let key = guids.key_of(e).ok_or_else(|| format!("0x432CD0: on-foot human {e:?} has no entity key"))?;
-        if !guids.set_transform_skipping_physics(key, t.translation.to_array(), t.rotation.to_array()) {
-            return Err(format!("0x432CD0: on-foot human 0x{key:08X} has no SceneObject row"));
+        let (pos, quat) = (t.translation.to_array(), t.rotation.to_array());
+        if !guids.set_transform_skipping_physics(key, pos, quat) {
+            guids.set_scene(key, mercs2_core::SceneRow { pos, quat, template: 0, state: 0 });
         }
     }
     Ok(())
