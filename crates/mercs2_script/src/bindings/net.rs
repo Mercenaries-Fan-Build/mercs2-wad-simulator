@@ -158,6 +158,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("GetHostName", lua.create_function(move |_, ()| Ok(h.borrow().net_host_name()))?)?;
 
+    // Registered by the console builds only (PS3 `0x005370B8`); the DLC levels' sound bootstraps call it
+    // (`dlctest01_soundbootstrap.lua:188`).
+    let h = host.clone();
+    b.extra(
+        "DLCGetMountPoint",
+        lua.create_function(move |_, ()| h.borrow().net_dlc_mount_point().map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Net.DLCGetMountPoint: {e}"))))?,
+    )?;
+
     // Session control → the real NetState.
     let h = host.clone();
     b.real("StartServer", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().net_session_start("server", None); Ok(()) })?)?;
