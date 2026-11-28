@@ -64,8 +64,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(h.borrow().render_state_ref().map(|rs| rs.graphics.screen_ratio).unwrap_or(16.0 / 9.0))
     })?)?;
     let h = host.clone();
-    b.real("SetBoundaryEffect", lua.create_function(move |_, v: f32| {
-        h.borrow_mut().atmosphere_set_boundary_effect(v).map_err(mercs2_luac::rt::Error::RuntimeError)
+    // A first argument that is no number does nothing and returns nil (`0x005B2B48..0x005B2B68`).
+    b.real("SetBoundaryEffect", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let Some([v]) = super::number_args::<1>(lua, &args) else {
+            return Ok(super::nil_unless(false));
+        };
+        h.borrow_mut().atmosphere_set_boundary_effect(v).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        Ok(super::nil_unless(true))
     })?)?;
 
     // Screenshot capture, frame-sync, shader reload, tiny-geometry debug viz → recorded Graphics
