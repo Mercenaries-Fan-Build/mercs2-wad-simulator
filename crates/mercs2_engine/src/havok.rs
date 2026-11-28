@@ -2448,6 +2448,20 @@ mod tests {
         let (same, row, motion) = frame((Vec3::new(22.0, 3.0, 6.0), other), true, "Object.SetPosition(__hero, 30, 4, 9)");
         assert!(same && row.quat == other.to_array(), "{row:?}");
         assert_eq!(motion, lone(Vec3::new(30.0, 4.0, 9.0), other), "SetPosition keeps the hero's rotation");
+        // A key without a row gets one from SetTransform's default record (`0x6658C0`): template 0,
+        // activation state 0.
+        let (k2, at) = (0x4000_5399, Vec3::new(1.0, 2.0, 3.0));
+        let b = ecs.borrow_mut().spawn((mercs2_core::Transform::from_translation(at),));
+        guids.borrow_mut().bind(k2, b);
+        activate_human(&mut ecs.borrow_mut(), &mut game, &mut world, b, k2, &mattias(), at, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(guids.borrow().scene(k2).copied(), Some(mercs2_core::SceneRow { pos: at.to_array(), quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 0 }));
+        assert!(guids.borrow_mut().take_transform_writes().is_empty(), "the insert is not heard either");
+        // An on-foot human whose entity has no key is an error.
+        let c = ecs.borrow_mut().spawn((mercs2_core::Transform::from_translation(at),));
+        activate_human(&mut ecs.borrow_mut(), &mut game, &mut world, c, 0x4000_539A, &mattias(), at, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        let err = humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_err();
+        assert!(err.contains("no entity key"), "{err}");
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
