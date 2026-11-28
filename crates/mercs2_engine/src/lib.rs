@@ -40,6 +40,7 @@
 //! Simulation / game seam
 //! - [`camera`] — mode-based camera rig (`CameraMode` → `CameraPreset`) + the camera collision `FUN_00713A40`.
 //! - [`player`] — `PlayerController`: the hero's on-foot physics actor (gait, ramps, jump, facing).
+//! - [`camera_shake`] — the camera owner's shake block `0x70C250` (entries, oscillators, pose offset).
 //! - [`onfoot`] — the on-foot mapper `FUN_0069C100`: the input record into the actor's and the camera's records.
 //! - [`human_camera`] — the human (on-foot) camera `FUN_0071DC40`: pitch parameter, stick and mouse look, pull-in.
 //! - [`input`] — data-driven action/binding layer read from the retail `Mercs2.ini`; KB/mouse/gamepad.
@@ -50,6 +51,7 @@ pub mod app;
 pub mod asset;
 pub mod atmosphere_regions;
 pub mod camera;
+pub mod camera_shake;
 pub mod controls;
 pub mod destruction;
 pub mod diag;
