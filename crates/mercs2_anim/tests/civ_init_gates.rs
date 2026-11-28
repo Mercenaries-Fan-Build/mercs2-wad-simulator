@@ -72,7 +72,7 @@ fn scenario(all: &[Vec<String>], name: &str) -> Scenario {
             let evs: Vec<ClipEvent> =
                 events.iter().filter(|e| hex(&e[3]) == hash).map(|e| ClipEvent { time: f(&e[5]), a: hex(&e[6]), b: hex(&e[7]) }).collect();
             assert_eq!(evs.len(), r[7].parse::<usize>().unwrap(), "{name}: events of asset {hash:08X}");
-            (hash, AnimAsset { kind: u16::from_str_radix(&r[4], 16).unwrap(), clip: SamplerClip { hash, duration: f(&r[5]), root_speed: f(&r[6]), events: evs } })
+            (hash, AnimAsset { kind: u16::from_str_radix(&r[4], 16).unwrap(), clip: SamplerClip { hash, duration: f(&r[5]), root_speed: f(&r[6]), events: evs, track_bones: Vec::new() } })
         })
         .collect();
     let q = inp("quat")[0];
