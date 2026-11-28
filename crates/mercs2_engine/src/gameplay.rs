@@ -143,8 +143,9 @@ impl GameplaySystems {
     /// the fleet components yet.
     ///
     /// `player` is threaded in rather than owned here because the **script host** owns the player
-    /// concern — Lua is its primary driver, and this tick only reads/advances it.
-    pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, dt: f32) {
+    /// concern — Lua is its primary driver, and this tick only reads/advances it. `frame` is what the
+    /// weapon tick reads from the rest of the game (the Havok world's gravity, the hibernation viewers).
+    pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, dt: f32) {
         let phys: &dyn PhysicsQuery = &self.physics;
         // Player roster passes A and B — `FUN_0062E810` (@0x004C9861) and `FUN_0062E7B0` (@0x004C9900),
         // both opening `mov eax,[0x00DF9BA8]` (the `Players` live count) and iterating by dense index
@@ -166,7 +167,7 @@ impl GameplaySystems {
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining.
-        self.weapons.tick(world, dt, &mut self.bus, Some(phys));
+        self.weapons.tick(world, dt, &mut self.bus, Some(phys), frame).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Death ragdolls: the weapon/damage pass above lowers `Health` and (on a lethal blast, in
         // `detonate_explosion`) flags the victim with `combat::Ragdoll` carrying its blast-seed velocity.
         // The faithful **constrained multi-body** ragdoll is snapped onto the victim's posed skeleton and
@@ -312,6 +313,14 @@ pub mod death_ragdoll {
     }
 }
 
+/// A frame for tests that tick the bundle: the hkpWorld default gravity (`mercs2_physics::hkp::HavokWorld`)
+/// and no hibernation viewer.
+#[cfg(test)]
+pub(crate) fn test_frame() -> crate::combat::GameplayFrame {
+    let g = mercs2_physics::hkp::HavokWorld::default().world.gravity;
+    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,11 +376,11 @@ mod tests {
             Destructible::default(),
         ));
 
-        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), 1.0 / 60.0);
         assert!(world.get::<&Destructible>(e).unwrap().draws(0), "healthy: geometry draws");
 
         world.get::<&mut Health>(e).unwrap().cur = 0.0;
-        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), 1.0 / 60.0);
         assert!(
             !world.get::<&Destructible>(e).unwrap().draws(0),
             "destroyed: the governed subtree must be hidden, driven by tick alone"
@@ -424,7 +433,7 @@ mod tests {
 
         let z0 = world.get::<&Transform>(car).unwrap().translation.z;
         for _ in 0..240 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), 1.0 / 60.0);
         }
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
         assert!(
@@ -443,7 +452,7 @@ mod tests {
         gp.set_collision(vec![[Vec3::ZERO, Vec3::X, Vec3::Z]]);
         let mut world = World::new();
         for _ in 0..8 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), 1.0 / 60.0);
         }
         // The shared audio engine advanced (dynamic-music toggle is observable through the same Rc).
         audio.borrow_mut().set_dynamic_music(true);
