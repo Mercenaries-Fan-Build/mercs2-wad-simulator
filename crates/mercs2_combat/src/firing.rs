@@ -175,6 +175,8 @@ pub fn weapon_firing_system_impacts(
     let mut launches: Vec<Entity> = Vec::new(); // homing weapons that fired this tick
     let mut shots_fired = 0u32;
 
+    let infinite_owners: Vec<Entity> =
+        world.query::<(Entity, &crate::components::CheatInfiniteAmmo)>().iter().map(|(e, _)| e).collect();
     for (we, w) in world.query::<(Entity, &mut RuntimeWeapon)>().iter() {
         // --- reload in progress ---
         if w.reloading {
@@ -219,7 +221,7 @@ pub fn weapon_firing_system_impacts(
         if w.stats.homing.is_some() {
             if matches!(w.lock, HomingState::Locked { .. }) {
                 launches.push(we);
-                if !w.infinite_ammo {
+                if !infinite_owners.contains(&w.owner) {
                     w.clip_ammo -= 1;
                 }
                 w.fire_cooldown = w.stats.fire_interval();
@@ -244,7 +246,7 @@ pub fn weapon_firing_system_impacts(
                 hitscans.push((w.owner, w.muzzle, dir, w.stats.damage, w.stats.damage_key));
             }
         }
-        if !w.infinite_ammo {
+        if !infinite_owners.contains(&w.owner) {
             w.clip_ammo -= 1;
         }
         w.fire_cooldown = w.stats.fire_interval();
