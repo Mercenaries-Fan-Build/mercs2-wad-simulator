@@ -154,7 +154,7 @@ Consolidated from [`docs/mercs2-luacd/`](https://github.com/Mercenaries-Fan-Buil
 | `Debug` | Printf/Print | ✅ |
 | `Sys` | **RequestGameState**, RequestAutosave, GetLevelName, StartWithResources, GuidToString, SetAssetRequestMax | 🟡 GetLevelName/GetMasterScriptName/StartWithResources only |
 | `Pg` | GetGuidByName, Spawn, FastCollect\*, Load/UnloadAsset, SaveGame/LoadGame, Contract\*, AddContextAction | 🟡 GetGuidByName/Spawn only |
-| `Object` | GetHealth, IsAlive, Get/SetPosition/Yaw, HasLabel, Kill, FadeOut, ApplyImpulse, SetInfiniteAmmo, SetHibernationDistance, OpenGate | 🟡 SetName/SetPosition/SetYaw/GetPosition/GetYaw real; Attach/DisablePhysics ⭕ |
+| `Object` | GetHealth, IsAlive, Get/SetPosition/Yaw, HasLabel, Kill, FadeOut, ApplyImpulse, SetInfiniteAmmo, SetHibernationDistance, OpenGate | 🟡 SetName/SetPosition/SetYaw/GetPosition/GetYaw real; Attach/Detach/IsAttached/GetAttachedObjects real on `mercs2_core::RuntimePhysicalLinks` (`0x00DF9110`, G16-gated walk order; Attach's hardpoint lookup `0x006886A0` and the template child's hardpoint transform are stand-ins; the container's listeners `0x004FD4C0` (wake through `0x004F8DA0`) and `0x005182C0`/`0x005181E0` (hibernation-grid block) and the template-instance writer `0x00673070` are not ported); GetParent = SceneObject `+0x14` template; DisablePhysics ⭕ |
 | `Event` | Create/CreatePersistent/Delete/Post + ~18 event types (GameStateChange, ObjectProximity/Death/InSeat, Boundary, Timer…) | ⭕ constants + handle counter, **no event loop** |
 | `Ai` | Goal, Role, Deploy, Set/GetRelation, SetPriorityTarget, LivingWorld | ⭕ Enable only |
 | `Vehicle` | GetDriver/GetRiders, Enter/Exit, SetParts, OpenDoor, GetSeatParams | ⭕ EnableTurret only |
