@@ -671,8 +671,7 @@ mod tests {
             let host = std::rc::Rc::new(std::cell::RefCell::new(GameScriptHost::new("vz")));
             let sh = level_script_host(host.clone(), AssetSource::discover(&path, &[]).expect("mount the stack"))
                 .unwrap_or_else(|e| panic!("{e}"));
-            sh.exec("import(\"MrxSoundBanks\")\nimport(\"MrxSoundBootstrap\")", "@sound_bootstrap")
-                .unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
+            sh.load_module("MrxSoundBootstrap").unwrap_or_else(|e| panic!("MrxSoundBootstrap.Init: {e:?}"));
             let audio = host.borrow().audio();
             let eng = audio.borrow();
 
