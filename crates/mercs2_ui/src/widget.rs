@@ -134,7 +134,7 @@ pub struct TextData {
     pub text: String,
     pub font: String,
     pub wrapping: bool,
-    /// 0 = left, 1 = center, 2 = right (`SetTextJustification`).
+    /// `+0x150`, as `SetTextJustification` (`0x005B83E0`) writes it: 0 = left, 1 = right, 2 = centre.
     pub justification: u8,
     pub scale: f32,
 }
@@ -999,10 +999,27 @@ impl WidgetTree {
         self.rescale_widget(handle)
     }
 
-    /// `SetWidgetFullscreen` (`0x005B6BC0`): the mode is stored and vtable `+0x5C` runs (`0x005B6C82`,
-    /// `0x005B6CEF`, `0x005B6D0D`, `0x005B6D36`).
+    /// `SetWidgetFullscreen` (`0x005B6BC0`) with a mode letter (`0x005B6CE6`, `0x005B6D05`, `0x005B6D1F`,
+    /// `0x005B6D26`): a mode the widget already has does nothing; otherwise it is stored and vtable `+0x5C`
+    /// runs.
     pub fn set_fullscreen(&mut self, handle: u64, mode: Fullscreen) -> Result<(), WidgetError> {
-        self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.fullscreen = mode;
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        if w.fullscreen == mode {
+            return Ok(());
+        }
+        w.fullscreen = mode;
+        self.rescale_widget(handle)
+    }
+
+    /// `SetWidgetFullscreen` (`0x005B6BC0`) with a boolean (`0x005B6C68..0x005B6C8D`): when the widget's
+    /// mode being non-zero already agrees with `on` nothing happens (a widget in mode 2 or 3 stays there
+    /// for `true`); otherwise the mode becomes 1 or 0 and vtable `+0x5C` runs.
+    pub fn set_fullscreen_flag(&mut self, handle: u64, on: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        if (w.fullscreen != Fullscreen::Off) == on {
+            return Ok(());
+        }
+        w.fullscreen = if on { Fullscreen::On } else { Fullscreen::Off };
         self.rescale_widget(handle)
     }
 
