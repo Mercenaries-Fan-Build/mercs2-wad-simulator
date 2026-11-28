@@ -779,7 +779,7 @@ mod tests {
             let audio = host.borrow().audio();
             assert_eq!(audio.borrow().banks.pending().len(), 51, "LoadBanks submits 51 requests");
             pump_resident(&sh, &host, crate::script_host::BootFlow::ROUND_DT);
-            let outstanding: f64 = sh.eval("return MrxSoundBanks._nOutstandingAssets").expect("Lua's outstanding count");
+            let outstanding: f64 = sh.eval("return _MODULES.mrxsoundbanks._nOutstandingAssets").expect("Lua's outstanding count");
             assert_eq!(outstanding, 0.0, "every request's callback ran");
 
             let eng = audio.borrow();
