@@ -1149,6 +1149,36 @@ impl HavokGame {
         actor.set_position(world, position, &mut self.links);
     }
 
+    /// setLayerAndGroup `FUN_0041ECC0(key, layer, group)` on a human's one link (slot `+0xF4`
+    /// `0x42C040`) at key (0, 0, 0). `None` keeps the old value, where the exe passes −1. Every human of
+    /// the mid-mission capture has one link, whose `+0x34` is its phantom and whose `+0x3C` is 0.
+    ///
+    /// - **The shape path.** The link's collidable shape is the phantom's capsule (type 6). The table
+    ///   `[[[0x117504C] + 0x23C] + 0x74] + 0x110 + 4·type`, bit 10, marks a shape collection, and it is
+    ///   set for type 10 alone in the mid-mission capture. So the capsule takes the single-shape path:
+    ///   the new filter info is stored into collidable `+0x1C`, which is phantom `+0x2C`.
+    /// - **The arithmetic.** The PC computes it through `thunk_FUN_024EDE30` (VM). This is the x360
+    ///   twin `FUN_82170AD0`'s: `(group << 16) | (old & 0x7FE0) | layer`, with a kept layer
+    ///   `old & 0x1F` and a kept group `old >> 16`. Bit 15 of the old word is dropped.
+    /// - **The re-filter.** When the phantom is in a world (`+8`), updateCollisionFilterOnPhantom
+    ///   `0x8D9DA0(phantom, 1)` (`0x41EE2B`, [`HavokWorld::update_collision_filter_on_phantom`]).
+    ///
+    /// A phantom without a link is an error.
+    pub fn set_human_layer_and_group(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, layer: Option<u32>, group: Option<u16>) -> Result<(), String> {
+        let p = actor.phantom();
+        if !self.links.by_phantom.contains_key(&p) {
+            return Err(format!("0x41ECC0: phantom {p} has no game link"));
+        }
+        let old = world.phantom(p).collision_filter_info;
+        let layer = layer.unwrap_or(old & 0x1F);
+        let group = group.map(u32::from).unwrap_or(old >> 16);
+        world.set_phantom_filter_info(p, (group << 16) | (old & 0x7FE0) | layer);
+        if world.phantom(p).in_world() {
+            world.update_collision_filter_on_phantom(p, true, &mut self.links);
+        }
+        Ok(())
+    }
+
     /// Whether the owner's physics is on for the link on phantom `p` ([`Self::phantom_physics_on`]):
     /// for a human, its actor's `+0x130`, which `0x4301A0` sets (`0x4301B8`) and `0x430280` clears
     /// (`0x430295`), with its one link's `+0x64`. A phantom without a link is an error.
@@ -1998,6 +2028,54 @@ mod tests {
         let missing = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, gone, 7, &mattias(), Vec3::ZERO, crate::locomotion::Riding::OnFoot).unwrap_err();
         assert!(missing.contains("not in the world"), "{missing}");
         assert_eq!(r.world.world_phantoms(), [p], "a refused activation makes no phantom");
+    }
+
+    /// The Ai listener's complete `0x66B710`. An entity with no Ai record, a word 0 ≤ 0, or a dead
+    /// latch is left alone; past the gates the first unported step `0x58F090` is a hard error that
+    /// changes nothing. Its physics step gives the human's phantom the AI manager's group, layer kept
+    /// (the 45 NPCs of the mid-mission capture: 0x00000015 for group 0), and re-filters it:
+    ///
+    /// - two NPCs standing together keep each other and the floor under group 0;
+    /// - they drop each other under one shared nonzero group, which `FUN_006AF040` rejects;
+    /// - they keep the floor (group 0) throughout.
+    #[test]
+    fn the_ai_listener_gives_a_human_the_ai_managers_group() {
+        use crate::locomotion::{activate_human, ai_listener_complete, ai_listener_physics_groups, Riding};
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let mut r = Rig::default();
+        let floor = r.unit(5, vec![fixed_block(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 0.2, 5.0))], ORIGIN)[0];
+        r.game.flush(&mut r.world);
+        *r.game.system_groups().borrow_mut() = 0x62;
+        let (a, b) = (r.ecs.spawn(()), r.ecs.spawn(()));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, a, 0x4004_B451, &mattias(), Vec3::ZERO, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        activate_human(&mut r.ecs, &mut r.game, &mut r.world, b, 0x4004_B452, &mattias(), Vec3::new(0.3, 0.0, 0.0), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        let phantom = |r: &Rig, e| r.ecs.get::<&HumanPhysicsActor>(e).expect("an actor").phantom();
+        let (pa, pb) = (phantom(&r, a), phantom(&r, b));
+        let state = |r: &Rig, p: usize| {
+            let ph = r.world.phantom(p);
+            (ph.collision_filter_info, ph.collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>())
+        };
+        let (fl, ha, hb) = (BroadphaseHandle::Entity(floor), BroadphaseHandle::Phantom(pa), BroadphaseHandle::Phantom(pb));
+        assert_eq!((state(&r, pa), state(&r, pb)), ((0x0063_0015, vec![fl, hb]), (0x0065_0015, vec![fl, ha])));
+
+        let mut ai = crate::ai::AiWorld::new();
+        for (record, dead) in [(None, false), (Some(0), false), (Some(-3), false), (Some(1), true)] {
+            ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &ai, a, 0x4004_B451, record, dead).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let unported = ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &ai, a, 0x4004_B451, Some(1), false).unwrap_err();
+        assert!(unported.starts_with("0x66B758"), "{unported}");
+        assert_eq!(state(&r, pa), (0x0063_0015, vec![fl, hb]));
+
+        for e in [a, b] {
+            ai_listener_physics_groups(&mut r.ecs, &mut r.game, &mut r.world, &ai, e).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!((state(&r, pa), state(&r, pb)), ((0x0000_0015, vec![fl, hb]), (0x0000_0015, vec![fl, ha])));
+        ai.physics_group = 0x70;
+        for e in [a, b] {
+            ai_listener_physics_groups(&mut r.ecs, &mut r.game, &mut r.world, &ai, e).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!((state(&r, pa), state(&r, pb)), ((0x0070_0015, vec![fl]), (0x0070_0015, vec![fl])));
+        assert_eq!(r.world.phantom(pa).references(), 4);
     }
 
     /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
