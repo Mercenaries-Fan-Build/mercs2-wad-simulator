@@ -15,6 +15,9 @@
 //! (translation xyz, rotation xyzw, scale xyz) of every track must equal the exe's word. Each clip's data buffer is
 //! first checked against the capture's by CRC-32, so a modded archive cannot stand in for the shipped clip.
 //!
+//! A third test holds the port to a pose the running game itself produced (the live x32dbg capture
+//! `tests/fixtures/wavelet_capture_2p567s/`).
+//!
 //! Game-gated: built by the `retail` feature, reads the `vz.wad` named by the repo-root `.mercs2-local.toml`, and
 //! fails if it is absent.
 
@@ -169,6 +172,28 @@ fn gate(name: &str, clips_expected: usize, times: usize) {
 #[test]
 fn wavelet_and_interleaved_samples_match_the_exe_bit_for_bit() {
     gate("wavelet_sample_mid_mission.tsv", 22, 8);
+}
+
+/// The live x32dbg capture `tests/fixtures/wavelet_capture_2p567s/` (`meta.json`): LtSampleWave `0x9F5E40` of the
+/// running game on clip 0x16ADA7C0 (60 tracks, 78 poses, 2.5673 s) at time `0x3FC148A7`, its output pose read after
+/// the StRecomposeW call (`0x9F6396`). The clip is found in `vz.wad` by its hash and its data buffer's CRC-32.
+#[test]
+fn live_capture_pose_matches_bit_for_bit() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wavelet_capture_2p567s");
+    let text = std::fs::read_to_string(dir.join("pose_out.hex")).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let pose: Vec<u8> = digits.chunks(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect();
+    let all = archive_clips();
+    let c = Clip { hash: 0x16AD_A7C0, tracks: Vec::new(), num_tracks: 60, num_poses: 78, duration: 0x4024_6E52, data_len: 10965, data_crc: 0xEC27_CF43, samples: Vec::new() };
+    let (hash, _, pk) = all.iter().find(|(h, _, _)| *h == c.hash).unwrap_or_else(|| panic!("clip 0x{:08X} is not in vz.wad", c.hash));
+    let data = sample_data(pk).unwrap_or_else(|e| panic!("clip 0x{hash:08X}: {e}"));
+    assert_eq!((data.len(), crc32_mercs2(data)), (c.data_len, c.data_crc), "clip 0x{hash:08X}: data buffer");
+    let clip = parse_anim(pk).unwrap_or_else(|e| panic!("clip 0x{hash:08X}: {e}"));
+    assert_eq!((clip.num_tracks, clip.num_frames, clip.duration.to_bits()), (c.num_tracks, c.num_poses, c.duration), "header");
+    let want: Vec<u32> = (0..c.num_tracks)
+        .flat_map(|t| [0, 4, 8, 16, 20, 24, 28, 32, 36, 40].map(|o| u32::from_le_bytes(pose[48 * t + o..48 * t + o + 4].try_into().unwrap())))
+        .collect();
+    assert_eq!(lanes(&clip, f32::from_bits(0x3FC1_48A7)), want);
 }
 
 #[test]
