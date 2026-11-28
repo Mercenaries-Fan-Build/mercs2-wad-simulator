@@ -32,9 +32,10 @@ const SIM: u32 = 128;
 /// The phase-12 quad's corner texture coordinates (`0xDFDB5C` = −1.0 and `0xB92874` = 2.0).
 const QUAD_UV: [f32; 2] = [-1.0, 2.0];
 
-/// `[Render] WaterDetail` of `Mercs2.ini` (`0xDFC357`, default 2, clamped to 0..2: `FUN_00753280`).
+/// `[Render] WaterDetail` of `Mercs2.ini` (`0xDFC357`, default 2, low byte kept below 3, else 2:
+/// `FUN_00753280`).
 pub fn water_detail(vz_wad: &str) -> Result<u8, String> {
-    Ok(crate::ini::int(vz_wad, "Render", "WaterDetail")?.unwrap_or(2).clamp(0, 2) as u8)
+    Ok(crate::ini::detail_level(crate::ini::int(vz_wad, "Render", "WaterDetail")?.unwrap_or(2)))
 }
 
 /// The water object's time `[[0xD6AF80] + 0xCA0]`, shared between the game (which advances it with the sim,
