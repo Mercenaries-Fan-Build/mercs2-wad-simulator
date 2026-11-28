@@ -66,6 +66,9 @@ pub struct Record {
     pub motion_blur: bool,
     /// `+0x45` `[Network] FriendlyFire`.
     pub friendly_fire: bool,
+    /// `+0x44` `[Render] FirstRun`, stored as `value == 0` (`0x753331`): set once the first run has
+    /// been left (the options save writes `FirstRun` 0).
+    pub first_run_done: bool,
 }
 
 /// What the audio page's Defaults sets every volume to (`audioDefaults`, `FUN_005C37E0`), and the
@@ -244,6 +247,33 @@ impl Options {
     /// retail's reader passes `GetPrivateProfileIntA` (`FUN_00753280`, `FUN_00753324`..), and the
     /// controls. `strings` is the front end's string table.
     pub fn load(vz_wad: &str, strings: std::rc::Rc<std::collections::HashMap<u32, String>>) -> Result<Options, String> {
+        let committed = Record::load(vz_wad)?;
+        Ok(Options {
+            vz_wad: vz_wad.to_string(),
+            committed,
+            live: committed,
+            undo: committed,
+            advanced_entered: false,
+            advanced_accepted: false,
+            modes: Vec::new(),
+            in_use: Mode::NONE,
+            current: Mode::NONE,
+            preferred_refresh: committed.refresh,
+            device: None,
+            controls: crate::controls::Controls::load(vz_wad, strings)?,
+        })
+    }
+
+    pub fn committed(&self) -> &Record {
+        &self.committed
+    }
+}
+
+impl Record {
+    /// The committed record from the install's `Mercs2.ini`, a missing key taking the default
+    /// retail's reader passes `GetPrivateProfileIntA` (`FUN_00753280`, `FUN_00753324`..): the one read
+    /// of those keys.
+    pub fn load(vz_wad: &str) -> Result<Record, String> {
         let int = |section: &str, key: &str, default: i64| -> Result<i64, String> { Ok(crate::ini::int(vz_wad, section, key)?.unwrap_or(default)) };
         let flag = |section: &str, key: &str, default: i64| -> Result<bool, String> { Ok(int(section, key, default)? != 0) };
         // The low byte, kept when below 3 and 2 otherwise (`0x753617`..`0x753675`, `0x753749`..`0x7537A7`).
@@ -290,27 +320,14 @@ impl Options {
             particle_detail: level("ParticleDetailLevel", 1)?,
             motion_blur: flag("Render", "MotionBlur", 1)?,
             friendly_fire: flag("Network", "FriendlyFire", 1)?,
+            // `0x753331`: `FirstRun` default 1, stored `== 0`.
+            first_run_done: int("Render", "FirstRun", 1)? as u32 == 0,
         };
-        Ok(Options {
-            vz_wad: vz_wad.to_string(),
-            committed,
-            live: committed,
-            undo: committed,
-            advanced_entered: false,
-            advanced_accepted: false,
-            modes: Vec::new(),
-            in_use: Mode::NONE,
-            current: Mode::NONE,
-            preferred_refresh: committed.refresh,
-            device: None,
-            controls: crate::controls::Controls::load(vz_wad, strings)?,
-        })
+        Ok(committed)
     }
+}
 
-    pub fn committed(&self) -> &Record {
-        &self.committed
-    }
-
+impl Options {
     /// Whether a key down now answers a rebind (`FUN_004FA570`).
     pub fn capturing_key(&self) -> bool {
         self.controls.capturing()
@@ -900,6 +917,7 @@ pub(crate) mod tests {
             particle_detail: 2,
             motion_blur: false,
             friendly_fire: false,
+            first_run_done: false,
         }
     }
 
