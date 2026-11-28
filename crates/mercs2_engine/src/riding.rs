@@ -111,6 +111,16 @@ pub fn riding_of(
     seat: Option<(u64, &str)>,
 ) -> Result<crate::locomotion::Riding, String> {
     let Some((vehicle, kind)) = seat else { return Ok(crate::locomotion::Riding::OnFoot) };
+    Ok(crate::locomotion::Riding::Seated(seat_in(guids, templates, vehicle, kind)?.1.flags))
+}
+
+/// The vehicle's entity key and the seat of type `kind` of its template ([`riding_of`]'s lookup).
+fn seat_in<'a>(
+    guids: &GuidMap,
+    templates: &'a std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    vehicle: u64,
+    kind: &str,
+) -> Result<(u32, &'a mercs2_formats::seat_link::Seat), String> {
     let key = u32::try_from(vehicle).map_err(|_| format!("seat in 0x{vehicle:X}: not an entity key"))?;
     let template = guids.scene(key).ok_or_else(|| format!("a rider's seat is in 0x{key:08X}, which has no SceneObject row"))?.template;
     let seats = templates
@@ -118,7 +128,33 @@ pub fn riding_of(
         .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no SeatLink"))?;
     let seat = mercs2_formats::seat_link::seat_of_type(seats, kind)
         .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no seat of type {kind:?}"))?;
-    Ok(crate::locomotion::Riding::Seated(seat.flags))
+    Ok((key, seat))
+}
+
+/// What the agent constructor's `FUN_822BB608` reads of a rider's seat: the vehicle (`inner + 0x39C`) and the
+/// controller its seat carries, tested in the exe's order `ControllerCar`, `ControllerTank`,
+/// `ControllerHelicopter`, `ControllerBoat` on the seat object (here the seat template's
+/// [`mercs2_formats::seat_link::Seat::controller`]). `None` on foot.
+///
+/// STAND-IN: a seat with none of the four is kind 7 in the exe when a `ControllerWeapon` record of the seat
+/// has word 1 equal to word 0 of a `Turret` record of the vehicle, else kind 6; the port holds neither
+/// record, and gives [`SeatController::Other`](crate::ai::SeatController::Other) (kind 6) for both.
+pub fn seat_controller(
+    guids: &GuidMap,
+    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    seat: Option<(u64, &str)>,
+) -> Result<Option<(u32, crate::ai::SeatController)>, String> {
+    use crate::ai::SeatController;
+    let Some((vehicle, kind)) = seat else { return Ok(None) };
+    let (key, seat) = seat_in(guids, templates, vehicle, kind)?;
+    let controller = match seat.controller {
+        Some("ControllerCar") => SeatController::Car,
+        Some("ControllerTank") => SeatController::Tank,
+        Some("ControllerHelicopter") => SeatController::Helicopter,
+        Some("ControllerBoat") => SeatController::Boat,
+        _ => SeatController::Other,
+    };
+    Ok(Some((key, controller)))
 }
 
 /// What the readiness check `FUN_822FACE8` reads of `rider`'s seat
