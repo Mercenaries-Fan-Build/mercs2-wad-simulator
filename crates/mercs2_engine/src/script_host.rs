@@ -2240,6 +2240,10 @@ impl EngineHost for GameScriptHost {
         println!("[atmo] EnableImmediatelyChangeMode({on})");
         Ok(())
     }
+    fn atmosphere_set_boundary_effect(&mut self, v: f32) -> Result<(), String> {
+        self.atmosphere.borrow_mut().set_boundary_effect(v);
+        Ok(())
+    }
 }
 
 /// Build a **loop-resident** `ScriptHost` bound to `host` — the persistent mission-Lua VM the game loop
