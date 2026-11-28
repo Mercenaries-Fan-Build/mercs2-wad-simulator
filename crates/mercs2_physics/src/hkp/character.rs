@@ -274,8 +274,10 @@ pub struct HumanPhysicsActor {
     pub heading: Vec3,
     /// `+0x3EC`, `+0x3F0`, `+0x3F4`: the surface velocity, stored 0.0 each by activation (`movss` at
     /// `0x4258CC`, `0x4258D4`, `0x4258DC`, xmm0 zeroed at `0x4255DA`). The civilian stance node reads x and
-    /// z (`0x7396CC`). The field holds the activation value until its writer is ported (open: no writer
-    /// has been identified).
+    /// z (`0x7396CC`). Its per-frame writer is PRE's checkSupport wrapper `FUN_00428380`: the
+    /// hkpSurfaceInfo velocity checkSupport `0x9500F0` returns (`0x42846D`, `0x42847B`, `0x428489`), beside
+    /// the supported bytes `+0x3E8`/`+0x3E9` and the normal `+0x404`..`+0x40C`; the field holds the
+    /// activation value until that is ported.
     pub surface_velocity: Vec3,
 }
 
