@@ -166,6 +166,7 @@ fn main() {
     // shortcut into Activated().
     let boot = format!(
         r#"
+        local MrxTask = _MODULES.mrxtask
         oTask = MrxTask.Create(MrxTask)
         oTask:Configure({{ sName = "MyContract", sModuleName = "{lesson}" }})
         oTask:Activate()
