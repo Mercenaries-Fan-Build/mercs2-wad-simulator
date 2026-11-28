@@ -24,7 +24,7 @@
 //! See `docs/modernization/model_render_gate_spec.md` §2b.
 
 use crate::wad::{self, Wad};
-use mercs2_formats::ucfx::parse_block_entry_table;
+use mercs2_formats::ucfx::block_chunk_spans;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -136,40 +136,36 @@ impl AssetRegistry {
 
     /// Register every chunk of an already-decompressed block. Split out from [`Self::make_resident`]
     /// so the first-wins and eviction rules are unit-testable without a real archive.
+    ///
+    /// A block whose entry table holds fewer entries than its count, or whose chunk sizes run past
+    /// the block's end, is an error naming the block and the chunk; nothing of it is registered
+    /// (spans are sequential, so one bad size desynchronises every following offset).
     pub fn register_block_bytes(
         &mut self,
         src: usize,
         block: u16,
         bytes: Arc<Vec<u8>>,
-    ) -> ResidentReport {
+    ) -> Result<ResidentReport, String> {
         if self.resident.contains_key(&(src, block)) {
-            return ResidentReport { already_resident: true, ..Default::default() };
+            return Ok(ResidentReport { already_resident: true, ..Default::default() });
         }
-        let (count, entries) = parse_block_entry_table(&bytes);
-        let mut off = 4 + count as usize * 16;
+        let spans = block_chunk_spans(&bytes).map_err(|e| format!("block {block} of wad {src}: {e}"))?;
         let (mut registered, mut shadowed) = (0usize, 0usize);
-        for e in &entries {
-            let end = match off.checked_add(e.chunk_size as usize) {
-                Some(end) if end <= bytes.len() => end,
-                // A truncated/oversized entry means the rest of the table can't be trusted either:
-                // spans are sequential, so one bad size desynchronises every following offset.
-                _ => break,
-            };
+        for (e, span) in &spans {
             match self.chunks.entry((e.type_hash, e.name_hash)) {
                 Entry::Vacant(v) => {
-                    v.insert(ChunkRef { src, block, start: off, end });
+                    v.insert(ChunkRef { src, block, start: span.start, end: span.end });
                     registered += 1;
                 }
                 // FIRST-WINS: retail `FUN_004cc130` returns the occupied cell and creates nothing.
                 Entry::Occupied(_) => shadowed += 1,
             }
-            off = end;
         }
         self.resident.insert((src, block), bytes);
         self.order.push_back((src, block));
         self.shadowed_total += shadowed;
         let evicted = self.enforce_cap((src, block));
-        ResidentReport { already_resident: false, registered, shadowed, evicted }
+        Ok(ResidentReport { already_resident: false, registered, shadowed, evicted })
     }
 
     /// Decompress `block` from `wads[src]` and register its chunks. No-op if already resident.
@@ -184,7 +180,7 @@ impl AssetRegistry {
         }
         let w = wads.get_mut(src).ok_or_else(|| format!("no wad at src {src}"))?;
         let dec = wad::decompress_block_index(w, block)?;
-        Ok(self.register_block_bytes(src, block, Arc::new(dec)))
+        self.register_block_bytes(src, block, Arc::new(dec))
     }
 
     /// Drop a block's residency and every chunk it owns. Retail has no such path — it leaks registry
@@ -335,7 +331,7 @@ mod tests {
     #[test]
     fn registers_every_chunk_and_slices_it_back() {
         let mut r = AssetRegistry::default();
-        let rep = r.register_block_bytes(0, 7, block(&[(0xAA, MODEL, b"mesh"), (0xBB, TEX, b"pixels")]));
+        let rep = r.register_block_bytes(0, 7, block(&[(0xAA, MODEL, b"mesh"), (0xBB, TEX, b"pixels")])).unwrap();
         assert_eq!((rep.registered, rep.shadowed), (2, 0));
 
         let m = r.lookup(MODEL, 0xAA).expect("model registered");
@@ -358,7 +354,8 @@ mod tests {
             0,
             3185,
             block(&[(0xAA, MODEL, b"mesh"), (0x3A03_2A6F, WATERMAP, b"watr-body")]),
-        );
+        )
+        .unwrap();
 
         // The old name-keyed path, with the type hash pressed into service as a name: nothing.
         assert_eq!(r.lookup(WATERMAP, WATERMAP), None);
@@ -374,8 +371,8 @@ mod tests {
     fn insert_is_first_wins_not_last_wins() {
         // Retail FUN_004cc130: an occupied slot returns the existing cell and creates nothing.
         let mut r = AssetRegistry::default();
-        r.register_block_bytes(0, 1, block(&[(0xAA, TEX, b"first")]));
-        let rep = r.register_block_bytes(0, 2, block(&[(0xAA, TEX, b"second")]));
+        r.register_block_bytes(0, 1, block(&[(0xAA, TEX, b"first")])).unwrap();
+        let rep = r.register_block_bytes(0, 2, block(&[(0xAA, TEX, b"second")])).unwrap();
 
         assert_eq!((rep.registered, rep.shadowed), (0, 1));
         let c = r.lookup(TEX, 0xAA).unwrap();
@@ -388,11 +385,11 @@ mod tests {
     fn eviction_unregisters_the_evicted_blocks_chunks() {
         // Retail leaks these entries and faults on the stale handle (AV 0x47AA5C). We return None.
         let mut r = AssetRegistry::with_capacity(2);
-        r.register_block_bytes(0, 1, block(&[(0x01, MODEL, b"a")]));
-        r.register_block_bytes(0, 2, block(&[(0x02, MODEL, b"b")]));
+        r.register_block_bytes(0, 1, block(&[(0x01, MODEL, b"a")])).unwrap();
+        r.register_block_bytes(0, 2, block(&[(0x02, MODEL, b"b")])).unwrap();
         assert!(r.lookup(MODEL, 0x01).is_some());
 
-        let rep = r.register_block_bytes(0, 3, block(&[(0x03, MODEL, b"c")]));
+        let rep = r.register_block_bytes(0, 3, block(&[(0x03, MODEL, b"c")])).unwrap();
         assert_eq!(rep.evicted, 1);
         assert!(!r.is_resident(0, 1), "oldest block evicted");
         assert_eq!(r.lookup(MODEL, 0x01), None, "its chunks unregistered with it");
@@ -403,16 +400,16 @@ mod tests {
     #[test]
     fn re_registering_a_resident_block_is_a_no_op() {
         let mut r = AssetRegistry::default();
-        r.register_block_bytes(0, 1, block(&[(0xAA, MODEL, b"x")]));
-        let rep = r.register_block_bytes(0, 1, block(&[(0xAA, MODEL, b"x")]));
+        r.register_block_bytes(0, 1, block(&[(0xAA, MODEL, b"x")])).unwrap();
+        let rep = r.register_block_bytes(0, 1, block(&[(0xAA, MODEL, b"x")])).unwrap();
         assert!(rep.already_resident);
         assert_eq!(rep.registered, 0);
         assert_eq!(r.stats().resident_blocks, 1);
     }
 
     #[test]
-    fn a_truncated_entry_stops_the_walk_instead_of_desyncing() {
-        // Spans are sequential: one bad size makes every following offset wrong. Stop, don't guess.
+    fn a_truncated_entry_is_an_error_naming_the_chunk() {
+        // Spans are sequential: one bad size makes every following offset wrong. Nothing registers.
         let mut b = Vec::new();
         b.extend_from_slice(&2u32.to_le_bytes());
         for (name, size) in [(0xAAu32, 4u32), (0xBB, 0xFFFF_FFFF)] {
@@ -423,10 +420,20 @@ mod tests {
         }
         b.extend_from_slice(b"good");
         let mut r = AssetRegistry::default();
-        let rep = r.register_block_bytes(0, 1, Arc::new(b));
-        assert_eq!(rep.registered, 1);
-        assert!(r.lookup(MODEL, 0xAA).is_some());
-        assert_eq!(r.lookup(MODEL, 0xBB), None);
+        let err = r.register_block_bytes(0, 1, Arc::new(b)).unwrap_err();
+        assert!(err.contains("block 1 of wad 0") && err.contains("chunk 0x000000BB"), "{err}");
+        assert_eq!(r.lookup(MODEL, 0xAA), None, "a block that fails registers none of its chunks");
+        assert!(!r.is_resident(0, 1));
+    }
+
+    #[test]
+    fn an_entry_table_shorter_than_its_count_is_an_error() {
+        let mut b = Vec::new();
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 16]);
+        let mut r = AssetRegistry::default();
+        let err = r.register_block_bytes(0, 9, Arc::new(b)).unwrap_err();
+        assert!(err.contains("block 9 of wad 0") && err.contains("claims 3, holds 1"), "{err}");
     }
 
     #[test]
