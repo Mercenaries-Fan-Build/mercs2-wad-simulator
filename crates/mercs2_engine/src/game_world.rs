@@ -1479,6 +1479,22 @@ pub enum HavokOp {
     /// (`crate::havok::HavokGame::insert_owner`).
     InsertOwner(u64, crate::havok::UnitBuild, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
     Remove(u64),
+    /// A human's activation: the `_HumanPhysics` complete (`0x66A2C0` -> `HumanPhysics::Activate`
+    /// `0x4255C0`, [`crate::locomotion::activate_human`]) and then the Ai complete (`0x66B710`,
+    /// [`crate::locomotion::ai_listener_complete`]) with `ai_record` the Ai record's word 0 (`None`
+    /// without a record). Human ops are drained by [`StreamingWorld::take_human_ops`] in the exe's
+    /// activation window (`0x4C9970`..`0x4C998F`), not with the body ops. The seat is read at the drain,
+    /// as the complete reads the rider's RiderLink record when it runs (`0x66A343`).
+    ActivateHuman {
+        entity: mercs2_core::Entity,
+        guid: u32,
+        physics: mercs2_formats::human_physics::HumanPhysics,
+        position: mercs2_core::glam::Vec3,
+        ai_record: Option<i32>,
+    },
+    /// A human's destruction: its physics actor out of the Havok world, then the entity despawned
+    /// ([`crate::locomotion::remove_human`]).
+    RemoveHuman { entity: mercs2_core::Entity },
 }
 
 /// A mesh's **local-space** collision triangles (raw vertex positions, per index triple). Degenerate
@@ -1904,6 +1920,9 @@ pub struct StreamingWorld {
     havok_models: std::collections::HashMap<u32, Result<Option<std::rc::Rc<crate::havok::UnitModel>>, String>>,
     /// The Havok deltas of this step, drained by [`take_havok_ops`](Self::take_havok_ops).
     havok_ops: Vec<HavokOp>,
+    /// The human activations and removals of this step, drained by
+    /// [`take_human_ops`](Self::take_human_ops).
+    human_ops: Vec<HavokOp>,
     /// The units whose fixed bodies are in the Havok world.
     havok_held: std::collections::HashSet<u64>,
     /// The world's system-group counter (`[[0x117504C]+0x39C]`, `FUN_0041AF50`), the Havok manager's
@@ -1989,6 +2008,7 @@ impl StreamingWorld {
             coll_no_authored: 0,
             havok_models: std::collections::HashMap::new(),
             havok_ops: Vec::new(),
+            human_ops: Vec::new(),
             havok_held: std::collections::HashSet::new(),
             group_counter,
             unit_groups: std::collections::HashMap::new(),
@@ -2079,6 +2099,22 @@ impl StreamingWorld {
     /// world (`crate::runtime::GameRuntime::apply_havok_ops`).
     pub fn take_havok_ops(&mut self) -> Vec<HavokOp> {
         std::mem::take(&mut self.havok_ops)
+    }
+
+    /// Drain this step's human activations and removals ([`HavokOp::ActivateHuman`],
+    /// [`HavokOp::RemoveHuman`]), in order, in the exe's activation window (`0x4C9970`..`0x4C998F`,
+    /// after the population update and the Havok step).
+    pub fn take_human_ops(&mut self) -> Vec<HavokOp> {
+        std::mem::take(&mut self.human_ops)
+    }
+
+    /// The activation ([`HavokOp::ActivateHuman`]) of the human entity `entity` of GUID `guid` standing
+    /// at `position`, from the template its SceneObject row names: that template's `_HumanPhysics`
+    /// record and its `Ai` word 0. A GUID without a row, or a template without the record, is an error.
+    pub fn human_activation(&self, entity: mercs2_core::Entity, guid: u32, position: mercs2_core::glam::Vec3) -> Result<HavokOp, String> {
+        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
+        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        Ok(HavokOp::ActivateHuman { entity, guid, physics, position, ai_record: self.templates.ai_words.get(&template).copied() })
     }
 
     /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
@@ -2961,6 +2997,9 @@ impl StreamingWorld {
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
+                // The activation's completes run in the activation window ([`Self::take_human_ops`]).
+                let op = self.human_activation(e, key, t.translation)?;
+                self.human_ops.push(op);
                 return Ok(());
             }
             (crate::spawn::Archetype::Vehicle(class), runtime) => {
@@ -3211,7 +3250,15 @@ impl StreamingWorld {
         if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
         }
-        let _ = world.despawn(e);
+        // A human's physics actor leaves the Havok world before its entity goes, in the drain. A human
+        // whose activation has not been drained yet leaves the queue unactivated (INFERRED: the exe's
+        // queue removal on a deactivation before the drain is not read).
+        if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
+            self.human_ops.push(HavokOp::RemoveHuman { entity: e });
+        } else {
+            self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
+            let _ = world.despawn(e);
+        }
         scene.forget_entity(self.scope, e);
         match self.catalog.get(key).copied() {
             Some(o) if o.terrain_mesh.is_some() => {
