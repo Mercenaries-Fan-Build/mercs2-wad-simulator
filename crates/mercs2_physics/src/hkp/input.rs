@@ -165,6 +165,24 @@ impl CollisionInput {
     }
 }
 
+/// The agent config the world's collision input points at (`+0x6C`; `hkpCollisionAgentConfig`), read by
+/// the iterative linear cast `0x8CF700` through its cast input `+0x68`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgentConfig {
+    /// `+0x00` the iterative linear cast's early-out distance (`0x8CF886`, `0x8CFAEC`).
+    pub linear_cast_early_out_distance: f32,
+    /// `+0x04` the iterative linear cast's iteration count (`0x8CF95E`).
+    pub linear_cast_max_iterations: i32,
+}
+
+impl AgentConfig {
+    /// The config `0x1FFDFFB0` that the collision input `0x20017E80` points at in all five captures:
+    /// `+0x00` = `0x3C23D70A` (0.01), `+0x04` = 20.
+    pub fn opening_level() -> AgentConfig {
+        AgentConfig { linear_cast_early_out_distance: f32::from_bits(0x3C23_D70A), linear_cast_max_iterations: 20 }
+    }
+}
+
 /// One output point (`hkpProcessCollisionOutput` `+0x10` on, stride 0x30): the 32-byte
 /// `hkContactPoint` and at `+0x20` the u32 contact point id (zero-extended u16; 0xFFFF for none).
 #[derive(Clone, Copy, Debug, PartialEq)]
