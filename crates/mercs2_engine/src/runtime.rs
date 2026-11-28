@@ -149,6 +149,8 @@ impl GameRuntime {
         // The water clock the waterline queries read, then the physics step, in the master tick's
         // order (`crate::havok::frame`).
         crate::havok::frame(&mut self.havok, &mut self.havok_game, world, &mut self.water, |water| crate::riding::Waters { water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
+        // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
+        self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
         // The decal pool + the render impacts are now fed by a real producer (was dead bookkeeping).
         let impacts = self.gameplay.take_impacts();
