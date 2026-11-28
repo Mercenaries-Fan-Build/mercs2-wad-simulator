@@ -3268,6 +3268,8 @@ impl Mercs2Game {
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
         mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        // The physics listener's pushes of the scripts' SetTransforms, before the next move.
+        mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         self.apply_seat_changes(ctx.world);
     }
 
