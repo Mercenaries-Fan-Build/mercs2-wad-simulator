@@ -28,6 +28,21 @@ pub const MAX_TRANSITIONS: usize = 15;
 /// Bound cues in a state record (`+0xF8 .. +0x104` at 4 bytes each; the count is at `+0x104`).
 pub const MAX_CUES: usize = 3;
 
+/// Entry states of the source-music block (`0x005E1DC7`: the count at `+0xD3F0` stops at 4).
+pub const MAX_SOURCE_ENTRY_STATES: usize = 4;
+
+/// State hash a fresh music system holds as the hijack-success state (`0x005F9645`, `+0xD91C`).
+pub const DEFAULT_HIJACK_SUCCESS_STATE: u32 = 0x397F_AE15;
+/// State hash a fresh music system holds as the hijack-resume state (`0x005F964F`, `+0xD920`).
+pub const DEFAULT_HIJACK_RESUME_STATE: u32 = 0x8BE8_A301;
+/// The source-music state a fresh music system holds (`0x005F938E`, `+0xD3D8`).
+pub const DEFAULT_SOURCE_MUSIC_STATE: u32 = 0xB91F_07F6;
+/// The one entry state a fresh source-music block holds (`0x005F93E5` at `+0xD3DC`, count 1 from
+/// `0x005F93A2`).
+pub const DEFAULT_SOURCE_ENTRY_STATE: u32 = 0x4FF9_F863;
+/// The hostility decay rate global `0x00D0BE1C` as the image and the new-game capture hold it.
+pub const DEFAULT_HOSTILITY_DECAY_RATE: f32 = 1.0;
+
 /// The deck crossfade length: `FUN_0082DD7C` is the only writer of a deck's `T` and writes 0.5.
 pub const CROSSFADE_SECONDS: f32 = 0.5;
 
@@ -43,6 +58,9 @@ pub enum MusicError {
     TransitionTableFull,
     /// A 4th `BindMusicCue` to one state (`0x00600EB0`).
     CueListFull,
+    /// A 5th `AddSourceMusicEntryState` (`0x005E1DC7` compares the count with 4 and returns without
+    /// storing, so the exe drops the state silently).
+    SourceEntryStatesFull,
 }
 
 impl std::fmt::Display for MusicError {
@@ -52,6 +70,13 @@ impl std::fmt::Display for MusicError {
             MusicError::StateTableFull => ("state table of a region", MAX_STATES, "0x00600D30"),
             MusicError::TransitionTableFull => ("transition list of a state", MAX_TRANSITIONS, "0x00600DF0"),
             MusicError::CueListFull => ("cue list of a state", MAX_CUES, "0x00600EB0"),
+            MusicError::SourceEntryStatesFull => {
+                return write!(
+                    f,
+                    "the source-music entry list holds {MAX_SOURCE_ENTRY_STATES} states and the exe drops the next one without a word (0x005E1DC7); this state would be the {}th",
+                    MAX_SOURCE_ENTRY_STATES + 1
+                );
+            }
         };
         write!(
             f,
@@ -109,12 +134,20 @@ pub struct MusicState {
     pub action_thresholds: [f32; 2],
 }
 
+/// The address of a state record: the region table it sits in and its index there. A region's
+/// `+0x1164` holds such an address, and `0x00601350` copies it to another region unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateRef {
+    pub region: usize,
+    pub state: usize,
+}
+
 /// One region table: the state records of one faction or freeplay area.
 #[derive(Clone, Debug, Default)]
 pub struct MusicRegion {
     states: Vec<MusicState>,
     /// Region `+0x1164`: the state the machine is in, set by `0x006012D0` after every `AddMusicState`.
-    current_state: Option<usize>,
+    current_state: Option<StateRef>,
     /// Region `+0x115C`: the requested state hash.
     requested: u32,
 }
@@ -130,9 +163,10 @@ impl MusicRegion {
         &self.states
     }
 
-    /// The state the region is in (`+0x1164`), `None` while no state has been added.
-    pub fn current_state(&self) -> Option<&MusicState> {
-        self.current_state.map(|i| &self.states[i])
+    /// The state the region is in (`+0x1164`), `None` while no state has been added. The record may
+    /// sit in another region's table: [`MusicStateMachine::set_faction_music`] carries it over.
+    pub fn current_state(&self) -> Option<StateRef> {
+        self.current_state
     }
 
     /// The requested state hash (`+0x115C`).
@@ -192,6 +226,25 @@ pub struct MusicStateMachine {
     fading: bool,
     /// Dynamic-music enable (Lua `Sound.SetDynamicMusic`); transitions are honored only when true.
     dynamic: bool,
+    /// `+0xD910`, `Sound.LockFactionMusic`: while set, `0x006001A0` changes nothing.
+    faction_locked: bool,
+    /// `+0xD911`, `Sound.LockActionLevelMusic`.
+    action_level_locked: bool,
+    /// `+0xD914`, `Sound.SetRootFactionRegionMusic`.
+    root_region: u32,
+    /// `+0xD918`: the region hash `Sound.ActivateFactionRegionMusic` selects.
+    active_region: u32,
+    /// `+0xD91C` / `+0xD920`, `Sound.SetHijackMusic(success, resume)`.
+    hijack_states: [u32; 2],
+    /// `+0xD8CC..+0xD8E8`, `Sound.SetActionLevelsMusic(l1, l2, l3, l4)` in argument order. The exe
+    /// also stores each value truncated to an integer (`cvttss2si`) at `+0xD8DC..+0xD8E8`.
+    action_levels: [f32; 4],
+    /// `+0xD3D8`, `Sound.SetSourceMusic`.
+    source_music: u32,
+    /// `+0xD3DC..+0xD3EC` with the count at `+0xD3F0`, `Sound.AddSourceMusicEntryState`.
+    source_entry_states: Vec<u32>,
+    /// The global `0x00D0BE1C`, `Sound.SetHostilityDecayRateMusic`.
+    hostility_decay_rate: f32,
 }
 
 impl Default for MusicStateMachine {
@@ -207,6 +260,15 @@ impl Default for MusicStateMachine {
             fade_len: 0.0,
             fading: false,
             dynamic: false,
+            faction_locked: false,
+            action_level_locked: false,
+            root_region: 0,
+            active_region: 0,
+            hijack_states: [DEFAULT_HIJACK_SUCCESS_STATE, DEFAULT_HIJACK_RESUME_STATE],
+            action_levels: [0.0; 4],
+            source_music: DEFAULT_SOURCE_MUSIC_STATE,
+            source_entry_states: vec![DEFAULT_SOURCE_ENTRY_STATE],
+            hostility_decay_rate: DEFAULT_HOSTILITY_DECAY_RATE,
         }
     }
 }
@@ -254,6 +316,7 @@ impl MusicStateMachine {
     /// and clears the region's timers.
     pub fn add_music_state(&mut self, name: &str, params: MusicStateParams) -> Result<(), MusicError> {
         let hash = pandemic_hash_m2(name);
+        let current = self.current_region;
         let region = self.region_mut();
         if region.states.len() >= MAX_STATES {
             return Err(MusicError::StateTableFull);
@@ -265,7 +328,8 @@ impl MusicStateMachine {
             params,
             action_thresholds: [0.0; 2],
         });
-        region.current_state = region.state_index(hash);
+        let index = region.state_index(hash).expect("the state was just pushed");
+        region.current_state = Some(StateRef { region: current, state: index });
         region.requested = hash;
         Ok(())
     }
@@ -310,6 +374,134 @@ impl MusicStateMachine {
         for s in self.region_mut().states.iter_mut().filter(|s| s.name_hash == hash) {
             s.cues.clear();
         }
+    }
+
+    /// Index of the current region (`+0xD8C8`).
+    pub fn current_region_index(&self) -> usize {
+        self.current_region
+    }
+
+    /// `Sound.SetFactionMusic(name)` (`0x005E1880` → `0x006001A0`): make the region of that name
+    /// current. With `LockFactionMusic` set, nothing changes (`0x0041E9F6` compares `+0xD910` and
+    /// `0x006001A7` returns on non-zero; the SecuROM island in front of it only re-enters there,
+    /// `mercs2_probe splice-emulate`). A name no `AddFactionMusic` registered keeps the current
+    /// region. `0x00601350` then copies the old current region's state block into the (new) current
+    /// region: the state address, the requested state hash.
+    pub fn set_faction_music(&mut self, name: &str) {
+        self.select_region(pandemic_hash_m2(name));
+    }
+
+    /// `Sound.ActivateFactionRegionMusic()` (`0x005E1CC0`): `0x006001A0` on the hash `+0xD918` holds
+    /// (set by `SetRootFactionRegionMusic`).
+    pub fn activate_faction_region(&mut self) {
+        self.select_region(self.active_region);
+    }
+
+    fn select_region(&mut self, hash: u32) {
+        if self.faction_locked {
+            return;
+        }
+        let old = self.current_region;
+        if let Some(index) = self.region_names.iter().position(|&n| n == hash) {
+            self.current_region = index;
+        }
+        let (current_state, requested) = (self.regions[old].current_state, self.regions[old].requested);
+        let target = self.region_mut();
+        target.current_state = current_state;
+        target.requested = requested;
+    }
+
+    /// `Sound.LockFactionMusic(lock)` (`0x005E18F0`, byte `+0xD910`).
+    pub fn lock_faction_music(&mut self, lock: bool) {
+        self.faction_locked = lock;
+    }
+
+    /// `Sound.IsFactionLockedMusic()` (`0x005E1960`).
+    pub fn is_faction_locked(&self) -> bool {
+        self.faction_locked
+    }
+
+    /// `Sound.LockActionLevelMusic(lock)` (`0x005E1B00`, byte `+0xD911`).
+    pub fn lock_action_level_music(&mut self, lock: bool) {
+        self.action_level_locked = lock;
+    }
+
+    /// `Sound.IsActionLevelLockedMusic()` (`0x005E1B70`).
+    pub fn is_action_level_locked(&self) -> bool {
+        self.action_level_locked
+    }
+
+    /// `Sound.SetActionLevelsMusic(l1, l2, l3, l4)` (`0x005E19C0`).
+    pub fn set_action_levels(&mut self, levels: [f32; 4]) {
+        self.action_levels = levels;
+    }
+
+    pub fn action_levels(&self) -> [f32; 4] {
+        self.action_levels
+    }
+
+    /// `Sound.SetHostilityDecayRateMusic(rate)` (`0x005E1BD0`, the global `0x00D0BE1C`).
+    pub fn set_hostility_decay_rate(&mut self, rate: f32) {
+        self.hostility_decay_rate = rate;
+    }
+
+    pub fn hostility_decay_rate(&self) -> f32 {
+        self.hostility_decay_rate
+    }
+
+    /// `Sound.SetRootFactionRegionMusic(name)` (`0x005E1C40`): writes the hash to both `+0xD914`
+    /// and `+0xD918`.
+    pub fn set_root_faction_region(&mut self, name: &str) {
+        let hash = pandemic_hash_m2(name);
+        self.root_region = hash;
+        self.active_region = hash;
+    }
+
+    /// `Sound.SetActionThresholdsMusic(state, t0, t1)` (`0x005E1E10` → `0x005FB4F0` → `0x00600F30`):
+    /// the two thresholds of the first state of that name in the current region (`+0x120`, `+0x124`);
+    /// a name no state carries changes nothing.
+    pub fn set_action_thresholds(&mut self, state: &str, t0: f32, t1: f32) {
+        let hash = pandemic_hash_m2(state);
+        let region = self.region_mut();
+        if let Some(index) = region.state_index(hash) {
+            region.states[index].action_thresholds = [t0, t1];
+        }
+    }
+
+    /// `Sound.SetHijackMusic(success, resume)` (`0x005E1ED0`, `+0xD91C` / `+0xD920`).
+    pub fn set_hijack_music(&mut self, success: &str, resume: &str) {
+        self.hijack_states = [pandemic_hash_m2(success), pandemic_hash_m2(resume)];
+    }
+
+    pub fn hijack_states(&self) -> [u32; 2] {
+        self.hijack_states
+    }
+
+    /// `Sound.SetSourceMusic(state)` (`0x005E1CF0`, `+0xD3D8`).
+    pub fn set_source_music(&mut self, state: &str) {
+        self.source_music = pandemic_hash_m2(state);
+    }
+
+    pub fn source_music(&self) -> u32 {
+        self.source_music
+    }
+
+    /// `Sound.AddSourceMusicEntryState(state)` (`0x005E1D60`).
+    pub fn add_source_music_entry_state(&mut self, state: &str) -> Result<(), MusicError> {
+        if self.source_entry_states.len() >= MAX_SOURCE_ENTRY_STATES {
+            return Err(MusicError::SourceEntryStatesFull);
+        }
+        self.source_entry_states.push(pandemic_hash_m2(state));
+        Ok(())
+    }
+
+    /// `Sound.ClearSourceMusicEntryStates()` (`0x005E1DF0`).
+    pub fn clear_source_music_entry_states(&mut self) {
+        self.source_entry_states.clear();
+    }
+
+    pub fn source_entry_states(&self) -> &[u32] {
+        &self.source_entry_states
     }
 
     /// `Sound.SetDynamicMusic(bEnable)`.
@@ -434,7 +626,7 @@ mod tests {
         let region = m.region();
         assert_eq!(region.states().len(), 2);
         assert_eq!(region.requested(), pandemic_hash_m2("explore"));
-        assert_eq!(region.current_state().unwrap().name_hash, pandemic_hash_m2("explore"));
+        assert_eq!(region.current_state(), Some(StateRef { region: 0, state: 1 }));
         let none = m.state("none").unwrap();
         assert_eq!((none.params.p1, none.params.p4, none.params.p6), (15.0, 2.5, 0.0));
         let explore = m.state("explore").unwrap().params;
@@ -483,6 +675,65 @@ mod tests {
         assert_eq!(m.state("misc1").unwrap().cues, vec![pandemic_hash_m2("mu_a"), pandemic_hash_m2("mu_b")]);
         m.clear_music_cues("misc1");
         assert!(m.state("misc1").unwrap().cues.is_empty());
+    }
+
+    /// `0x006001A0`: a registered name selects its region and carries the old region's state block
+    /// over; an unknown name keeps the region; a lock freezes everything.
+    #[test]
+    fn set_faction_music_selects_and_carries_state() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("pmc").unwrap();
+        m.add_faction_music("china").unwrap();
+        m.add_music_state("calm", params()).unwrap();
+        assert_eq!(m.current_region_index(), 1);
+        m.set_faction_music("nowhere");
+        assert_eq!(m.current_region_index(), 1);
+        // The old region's state address and request move into the selected one.
+        m.set_faction_music("pmc");
+        assert_eq!(m.current_region_index(), 0);
+        assert_eq!(m.region().current_state(), Some(StateRef { region: 1, state: 0 }));
+        assert_eq!(m.region().requested(), pandemic_hash_m2("calm"));
+        m.lock_faction_music(true);
+        m.set_faction_music("china");
+        assert_eq!(m.current_region_index(), 0);
+        assert!(m.is_faction_locked());
+    }
+
+    /// `0x005E1C40` writes both hashes, `0x005E1CC0` selects the second one.
+    #[test]
+    fn the_root_region_is_activated_by_its_hash() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("pmc").unwrap();
+        m.add_faction_music("china").unwrap();
+        m.set_root_faction_region("pmc");
+        m.activate_faction_region();
+        assert_eq!(m.current_region_index(), 0);
+    }
+
+    /// `0x00600F30` writes the thresholds of the first state of that name in the current region.
+    #[test]
+    fn thresholds_land_on_the_named_state() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("pmc").unwrap();
+        m.add_music_state("none", params()).unwrap();
+        m.set_action_thresholds("none", 2.0, 0.5);
+        m.set_action_thresholds("nowhere", 9.0, 9.0);
+        assert_eq!(m.state("none").unwrap().action_thresholds, [2.0, 0.5]);
+    }
+
+    /// Defaults of `0x005F9580` / `0x005F9360` and the 4-entry bound of `0x005E1DC7`.
+    #[test]
+    fn source_music_block_defaults_and_bound() {
+        let mut m = MusicStateMachine::new();
+        assert_eq!(m.source_music(), 0xB91F_07F6);
+        assert_eq!(m.source_entry_states(), &[0x4FF9_F863]);
+        assert_eq!(m.hijack_states(), [0x397F_AE15, 0x8BE8_A301]);
+        assert_eq!(m.hostility_decay_rate(), 1.0);
+        m.clear_source_music_entry_states();
+        for i in 0..MAX_SOURCE_ENTRY_STATES {
+            m.add_source_music_entry_state(&format!("s{i}")).unwrap();
+        }
+        assert_eq!(m.add_source_music_entry_state("one_more"), Err(MusicError::SourceEntryStatesFull));
     }
 
     /// The exe writes past its tables; the port refuses with the table named.
