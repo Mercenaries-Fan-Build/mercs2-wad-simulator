@@ -249,7 +249,11 @@ impl AnimClip {
         }
         let (f, frac) = frame_and_frac(time, self.duration, self.num_frames as u32);
         let f = f as usize;
-        (0..self.num_tracks).map(|t| blend_interleaved(&self.frame(f, t), &self.frame(f + 1, t), frac)).collect()
+        // A one-frame clip: the exe blends frame 0 with the words past the array (frame 1),
+        // weighted by frac 0 (g = 0), so any finite value gives frame 0 normalised; zeros
+        // stand in for them (a retail overread, catalogued in the notes).
+        let next = |t: usize| if f + 1 < self.num_frames { self.frame(f + 1, t) } else { QsTransform { translation: [0.0; 3], rotation: [0.0; 4], scale: [0.0; 3] } };
+        (0..self.num_tracks).map(|t| blend_interleaved(&self.frame(f, t), &next(t), frac)).collect()
     }
 }
 
@@ -323,8 +327,7 @@ fn read_binding_track_to_bone(pk: &[u8], raw: &RawPackfile, src: usize) -> Vec<i
 // The 8×8 inverse-wavelet basis matrix and the scalar constants below were read
 // LIVE from the running retail exe (x32dbg) at the .rdata addresses the decomp
 // references (base 0x400000, decomp layout 1:1) — they are not present in the
-// decomp text. Numeric gate: the live LtSampleWave capture in
-// `tests/fixtures/wavelet_live_oracle.md`.
+// decomp text. Numeric gate: `tests/anim_sample_retail.rs`.
 //
 // HK550 32-bit ON-DISK layout offsets (from the serialized wavelet struct
 // start). These are the on-disk `hkaWaveletSkeletalAnimation` fields; the
@@ -552,12 +555,21 @@ fn wv_dequant(
 /// each output starts as `f32(c0 + M[i][1]·c1)` and then accumulates the
 /// columns 2..7 one at a time, `f32(acc + M[i][j]·c_j)` (the product and the sum
 /// in x87 precision, the partial sum stored as f32). `M` is [`INV_WAVELET_8`]
-/// (the tables the function copies from `0xB6B8F0..0xB6B9EC`). The exe's
-/// lifting passes for a block size above 8 (FUN_009fe250 / FUN_009fe180 /
-/// FUN_009fe4b0 at 0x9FED65) are not ported: such a block size is an error.
+/// (the tables the function copies from `0xB6B8F0..0xB6B9EC`).
+///
+/// Other block sizes: the 8-wide multiply runs for every size, so a block below 8
+/// (or one the doubling loop at 0x9FED65 does not land on exactly) writes past
+/// its DOF's slots and, for the last DOF, past the block buffer: an error. A
+/// power of two above 8 runs the exe's lifting passes (FUN_009fe250 /
+/// FUN_009fe180 / FUN_009fe4b0, from 0x9FED65), which are not ported: an error
+/// that says so. No shipped clip has a block size other than 8.
 fn wv_inverse(c: &[f32], block_size: usize) -> Result<Vec<f32>, String> {
     if block_size != 8 {
-        return Err(format!("wavelet block size {block_size}: only 8 is ported (FUN_009fe5b0 lifts larger blocks)"));
+        return Err(if block_size > 8 && block_size.is_power_of_two() {
+            format!("wavelet block size {block_size}: the lifting passes of FUN_009fe5b0 (0x9FED65) are not ported")
+        } else {
+            format!("wavelet block size {block_size}: FUN_009fe5b0's 8-wide inverse writes past the block buffer")
+        });
     }
     let mut acc = [0.0f32; 8];
     for (i, a) in acc.iter_mut().enumerate() {
@@ -955,40 +967,6 @@ fn wv_quat_w_sentinel(qx: f32, qy: f32, qz: f32, qw: f32) -> f32 {
     }
 }
 
-/// Locate the wavelet animation struct by scanning for type=3 + plausible
-/// duration. Faithful port of `_find_wavelet_struct`.
-fn find_wavelet_struct(blob: &[u8]) -> Option<usize> {
-    if blob.len() < WAVELET_STRUCT_SIZE {
-        return None;
-    }
-    let limit = (blob.len() - WAVELET_STRUCT_SIZE).min(4096);
-    let mut off = 0usize;
-    while off < limit {
-        let t = u32_le(blob, off + W_OFF_ANIM_TYPE);
-        if t != 3 {
-            off += 4;
-            continue;
-        }
-        let d = f32_le(blob, off + W_OFF_DURATION);
-        if !(d.is_finite() && (0.001..=600.0).contains(&d)) {
-            off += 4;
-            continue;
-        }
-        let ntt = u32_le(blob, off + W_OFF_NUM_TT);
-        if !(1..=500).contains(&ntt) {
-            off += 4;
-            continue;
-        }
-        let bs = u32_le(blob, off + W_OFF_BLOCK_SIZE);
-        if !matches!(bs, 2 | 4 | 8 | 16 | 32 | 64) {
-            off += 4;
-            continue;
-        }
-        return Some(off);
-    }
-    None
-}
-
 /// A decoded wavelet clip: its header facts and its per-DOF values.
 struct WaveletDecoded {
     duration: f32,
@@ -1083,15 +1061,29 @@ const SCALE_SUBS: [(u32, usize); 3] = [(0x200, 7), (0x100, 8), (0x80, 9)];
 /// call tree: every block of every dynamic DOF decompressed (FUN_009f5b90 ->
 /// FUN_009f54f0), kept per DOF for [`DofClip::sample`], which blends two
 /// frames and recomposes once, as the exe does.
+///
+/// `blob` starts at the animation object, which the exe reads as it is: any
+/// duration (0 gives an infinite or NaN `g` in [`frame_and_frac`]) and any track
+/// count are sampled. Errors are the cases where the exe faults or reads past
+/// its buffers (`docs/fixpack/retail_defects_found_by_port.md` in the notes).
 fn decode_wavelet(blob: &[u8]) -> Result<WaveletDecoded, String> {
-    let so = find_wavelet_struct(blob).ok_or("wavelet animation: no wavelet object header found")?;
+    let so = 0;
+    if blob.len() < WAVELET_STRUCT_SIZE {
+        return Err(format!("wavelet animation: {} bytes, the object is {WAVELET_STRUCT_SIZE}", blob.len()));
+    }
     let dur = f32_le(blob, so + W_OFF_DURATION);
     let n_tt = u32_le(blob, so + W_OFF_NUM_TT) as usize;
     let n_ft = u32_le(blob, so + W_OFF_NUM_FT) as usize;
     let n_poses = u32_le(blob, so + W_OFF_NUM_POSES) as usize;
     let block_size = u32_le(blob, so + W_OFF_BLOCK_SIZE) as usize;
-    if dur <= 0.0 || n_tt == 0 || n_poses == 0 || block_size == 0 {
-        return Err(format!("wavelet animation: duration {dur}, {n_tt} tracks, {n_poses} poses, block size {block_size}"));
+    // block size 0: `div edi` at 0x9F5C06 (the block of a frame) divides by zero
+    if block_size == 0 {
+        return Err("wavelet animation: block size 0 (0x9F5C06 divides by it)".into());
+    }
+    // no poses: FUN_009f0ee0's clamp becomes 0xFFFFFFFE, so a positive time selects a block
+    // far past the block index and the data buffer
+    if n_poses == 0 {
+        return Err("wavelet animation: 0 poses (0x9F0EE0 clamps to frame 0xFFFFFFFE; the block read runs past the data)".into());
     }
 
     // QuantizationFormat.
@@ -1140,16 +1132,28 @@ fn decode_wavelet(blob: &[u8]) -> Result<WaveletDecoded, String> {
         .map(|i| *blob.get(db + bw_idx + i).unwrap_or(&0) as u32)
         .collect();
 
-    // Block index (byte offset of each block's quant data).
+    // Block index (byte offset of each block's quant data). FUN_009f5b90 reads
+    // entry `frame / blockSize` (0x9F5C14) without checking it against the
+    // index's stored size (+0x4C): an index shorter than the block count reads
+    // the next section's bytes as offsets, inside the data buffer, as here.
     let n_blocks = (n_poses + block_size - 1) / block_size;
-    if bi_size < n_blocks {
-        return Err(format!("wavelet animation: {n_poses} poses in blocks of {block_size} need {n_blocks} block offsets; the index holds {bi_size}"));
-    }
-    let block_off: Vec<usize> = (0..n_blocks).map(|i| u32_le(blob, db + bi_idx + i * 4) as usize).collect();
+    let data_end = db + u32_le(blob, so + 0x5C) as usize;
+    let block_off: Vec<usize> = (0..n_blocks)
+        .map(|i| {
+            let o = db + bi_idx + i * 4;
+            if o + 4 > data_end.min(blob.len()) {
+                return Err(format!("wavelet animation: block {i}'s offset at data +0x{:X} is past the data buffer ({bi_size} entries stored)", bi_idx + i * 4));
+            }
+            Ok(u32_le(blob, o) as usize)
+        })
+        .collect::<Result<_, String>>()?;
     let qd_base = db + qd_idx;
 
-    if dynamic_dof_count(&masks) != num_d {
-        return Err(format!("wavelet animation: the static masks select {} dynamic DOFs; numD is {num_d}", dynamic_dof_count(&masks)));
+    // StRecomposeW (0x9FB870) takes as many dynamic values as the masks select; more
+    // than the numD the sampler decoded reads past the blend buffer. Fewer leave the
+    // rest unread.
+    if dynamic_dof_count(&masks, n_tt) > num_d {
+        return Err(format!("wavelet animation: the static masks select {} dynamic DOFs; numD is {num_d} (StRecomposeW reads past the blend buffer)", dynamic_dof_count(&masks, n_tt)));
     }
 
     // Decompress every block → per-DOF `block_size` reconstructed frame values.
@@ -1161,10 +1165,15 @@ fn decode_wavelet(blob: &[u8]) -> Result<WaveletDecoded, String> {
         for d in 0..num_d {
             let bwd = bw[d];
             // Widths 1 to 16 are the exe's three paths (8, 16, other: gated by
-            // `entropy_unpack_matches_the_exe_byte_for_byte`); 0 and above 16 occur in no shipped clip and
-            // have no decode, so the clip does not decode.
-            if bwd == 0 || bwd > 16 {
-                return Err(format!("wavelet animation: DOF {d} has bit width {bwd}"));
+            // `entropy_unpack_matches_the_exe_byte_for_byte`). Width 0 faults: FUN_009ff120
+            // divides by it (`div dword [ebp]` at 0x9FF145). Above 16 the exe's general
+            // paths keep a 16-bit mask and byte-wide bit counters (0x9FF188, 0x9FF2BD); that
+            // behaviour is not ported. No shipped clip has either.
+            if bwd == 0 {
+                return Err(format!("wavelet animation: DOF {d} has bit width 0 (FUN_009ff120 divides by it at 0x9FF145)"));
+            }
+            if bwd > 16 {
+                return Err(format!("wavelet animation: DOF {d} has bit width {bwd}: FUN_009ff120 / FUN_009fdd50 above 16 bits are not ported"));
             }
             // The run-fill code (0x9F55BF..0x9F5617): `-offset · 2^bw / mult` in x87
             // precision, truncated toward zero (`fistp qword` under `fldcw` with
@@ -1230,11 +1239,14 @@ fn recompose(masks: &[u16], n_tt: usize, statics: &[f32], dynamic: &[f32]) -> Ve
     out
 }
 
-/// The number of dynamic DOFs StRecomposeW reads for `masks`: every selector bit set in a group
-/// that is not the identity (type 2).
-fn dynamic_dof_count(masks: &[u16]) -> usize {
-    masks
+/// The number of dynamic DOFs StRecomposeW reads for `masks` (`n_tt` transform tracks, then the
+/// float tracks): every selector bit set in a transform group that is not the identity (type 2),
+/// and every float track whose mask is 0 (0x9FBB17).
+fn dynamic_dof_count(masks: &[u16], n_tt: usize) -> usize {
+    let floats = masks.iter().skip(n_tt).filter(|&&m| m == 0).count();
+    floats + masks
         .iter()
+        .take(n_tt)
         .map(|&m| {
             let (low, u) = (m as u32, (m as u32) >> 6);
             let mut n = 0;
@@ -1249,7 +1261,7 @@ fn dynamic_dof_count(masks: &[u16]) -> usize {
             }
             n
         })
-        .sum()
+        .sum::<usize>()
 }
 
 // `hkaDeltaCompressedSkeletalAnimation`, offsets from the object (pc-v10: vtable 0x00b6ab8c, sampler
@@ -1262,11 +1274,9 @@ const D_OFF_OFFSET_IDX: usize = 0x34;
 const D_OFF_SCALE_IDX: usize = 0x38;
 const D_OFF_BW_IDX: usize = 0x3C;
 const D_OFF_QUANT_IDX: usize = 0x40;
-const D_OFF_QUANT_SIZE: usize = 0x44;
 const D_OFF_STATIC_MASK_IDX: usize = 0x48;
 const D_OFF_STATIC_DOFS_IDX: usize = 0x50;
 const D_OFF_TOTAL_BLOCK_SIZE: usize = 0x58;
-const D_OFF_LAST_BLOCK_SIZE: usize = 0x5C;
 const D_OFF_DATA_SIZE: usize = 0x64;
 const DELTA_STRUCT_SIZE: usize = 0x70;
 
@@ -1282,8 +1292,8 @@ const DELTA_STRUCT_SIZE: usize = 0x70;
 /// * [`DofClip::sample`] blends two frames and StRecomposeW ([`recompose`]) builds the transforms,
 ///   as for wavelet clips (LtSampleDelta 0x9F31BF / 0x9F326F, 0x9FB870 at 0x9F34C6).
 ///
-/// Every block's DOF chunks must add up to its stored size, and the masks' dynamic DOFs to `numD`;
-/// a clip that does not is an error saying which.
+/// Block `b` starts at `b · totalBlockSize` whatever its DOF chunks add up to, as in the exe. Errors
+/// are the cases where the exe faults or reads past its buffers.
 fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize) -> Result<WaveletDecoded, String> {
     let rd = |o: usize| -> Result<u32, String> {
         blob.get(obj + o..obj + o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| format!("delta header past the packfile at +0x{o:X}"))
@@ -1293,16 +1303,16 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
     let preserved = *blob.get(obj + D_OFF_PRESERVED).ok_or("delta header truncated")? as usize;
     let num_d = rd(D_OFF_NUM_D)? as usize;
     let (offset_idx, scale_idx, bw_idx) = (rd(D_OFF_OFFSET_IDX)? as usize, rd(D_OFF_SCALE_IDX)? as usize, rd(D_OFF_BW_IDX)? as usize);
-    let (quant_idx, quant_size) = (rd(D_OFF_QUANT_IDX)? as usize, rd(D_OFF_QUANT_SIZE)? as usize);
+    let quant_idx = rd(D_OFF_QUANT_IDX)? as usize;
     let (sm_idx, sd_idx) = (rd(D_OFF_STATIC_MASK_IDX)? as usize, rd(D_OFF_STATIC_DOFS_IDX)? as usize);
-    let (total_block, last_block) = (rd(D_OFF_TOTAL_BLOCK_SIZE)? as usize, rd(D_OFF_LAST_BLOCK_SIZE)? as usize);
+    let total_block = rd(D_OFF_TOTAL_BLOCK_SIZE)? as usize;
     let data_size = rd(D_OFF_DATA_SIZE)? as usize;
     if n_poses == 0 || block_size == 0 {
-        return Err(format!("delta clip with {n_poses} poses and block size {block_size}"));
+        return Err(format!("delta clip with {n_poses} poses and block size {block_size} (FUN_009f0ee0 / the block division fault on it)"));
     }
     let db = obj + DELTA_STRUCT_SIZE;
-    if db + data_size > blob.len() || quant_idx + quant_size > data_size {
-        return Err(format!("delta data ({data_size} B, quantized {quant_idx}+{quant_size}) runs past the packfile"));
+    if db + data_size > blob.len() {
+        return Err(format!("delta data ({data_size} B) runs past the packfile"));
     }
     let masks: Vec<u16> = (0..n_tt + n_ft)
         .map(|i| {
@@ -1310,8 +1320,8 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
             u16::from_le_bytes([blob[o], blob[o + 1]])
         })
         .collect();
-    if dynamic_dof_count(&masks) != num_d {
-        return Err(format!("the static masks select {} dynamic DOFs; numD is {num_d}", dynamic_dof_count(&masks)));
+    if dynamic_dof_count(&masks, n_tt) > num_d {
+        return Err(format!("the static masks select {} dynamic DOFs; numD is {num_d} (StRecomposeW reads past the blend buffer)", dynamic_dof_count(&masks, n_tt)));
     }
     let mult: Vec<f32> = (0..num_d).map(|k| f32_le(blob, db + scale_idx + k * 4)).collect();
     let addend: Vec<f32> = (0..num_d).map(|k| f32_le(blob, db + offset_idx + k * 4)).collect();
@@ -1320,9 +1330,7 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
     let mut values: Vec<Vec<f32>> = vec![Vec::with_capacity(n_blocks * block_size); num_d];
     for b in 0..n_blocks {
         let count = block_size.min(n_poses - b * block_size);
-        let start = db + quant_idx + b * total_block;
-        let want = if b + 1 == n_blocks { last_block } else { total_block };
-        let mut p = start;
+        let mut p = db + quant_idx + b * total_block;
         for k in 0..num_d {
             if bw[k] > 32 || preserved > count {
                 return Err(format!("block {b} DOF {k}: bit width {} with {preserved} preserved of {count}", bw[k]));
@@ -1340,9 +1348,6 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
             // clip, and then with fraction 0 (FUN_009f0ee0 gives g = 0)
             values[k].resize((b + 1) * block_size, 0.0);
             p += len;
-        }
-        if p - start != want {
-            return Err(format!("block {b}: the DOF chunks take {} bytes; the block holds {want}", p - start));
         }
     }
     Ok(WaveletDecoded { duration, n_tt, n_poses, dofs: DofClip::new(blob, masks, n_tt, db + sd_idx, block_size, values)? })
@@ -1425,13 +1430,20 @@ pub fn parse_anim(packfile: &[u8]) -> Result<AnimClip, String> {
             let base = raw
                 .resolve_ptr(src, OFF_INTERLEAVED_TRANSFORMS_PTR)
                 .ok_or("interleaved animation: m_transforms pointer not relocated")?;
-            if num_tracks == 0 {
-                return Err("interleaved animation: zero transform tracks".into());
-            }
-            let num_frames = total / num_tracks;
-            // 0x9F1570 blends frame f with frame f + 1 for every time before the duration
-            if num_frames < 2 {
-                return Err(format!("interleaved animation: {num_frames} frames; the sampler blends two"));
+            // FUN_009f0f80: frames = transforms / tracks, or with no transform track floats /
+            // float tracks (`idiv` at 0x9F0F94: no track of either kind divides by zero)
+            let num_frames = if num_tracks != 0 {
+                total / num_tracks
+            } else {
+                let n_ft = i32_le(pk, obj + W_OFF_NUM_FT).max(0) as usize;
+                if n_ft == 0 {
+                    return Err("interleaved animation: no transform or float track (0x9F0F94 divides by zero)".into());
+                }
+                i32_le(pk, obj + 0x30).max(0) as usize / n_ft
+            };
+            // no frame: 0x9F1830 copies frame -1 at or past the duration (a read before the array)
+            if num_frames == 0 {
+                return Err("interleaved animation: 0 frames (0x9F1830 reads frame -1)".into());
             }
             let mut frames = Vec::with_capacity(total);
             for i in 0..(num_frames * num_tracks) {
@@ -1928,108 +1940,6 @@ mod tests {
         assert_eq!(pose.len(), clip.num_tracks);
         let mid = clip.sample_local(clip.duration * 0.5);
         assert_eq!(mid.len(), clip.num_tracks);
-    }
-
-    /// GATE (project lead): decode the exact vz.wad clip captured live
-    /// (name-hash 0x24F8C8E6, vz.wad block 3362 — duration 3.3366 s, 101 poses,
-    /// 64 transform tracks, blockSize 8, 322 dynamic DOF) and reproduce
-    /// `tests/fixtures/wavelet_live_oracle.md`'s param_4 output buffer.
-    ///
-    /// The capture's `param_2 = 1.496` is a TIME in seconds; FUN_009f0ee0 maps it
-    /// to `g = (numPoses-1)*time/duration = 100*1.496/3.3366 = 44.83`.
-    ///
-    /// The clip fixture `tests/fixtures/oracle_clip.bin` is required: a missing
-    /// fixture fails the test.
-    #[test]
-    fn wavelet_gate_oracle_clip_frame_1_496() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/oracle_clip.bin"
-        );
-        let buf = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e} (the clip of vz.wad block 3362)"));
-        let clip = parse_anim(&buf).expect("parse oracle clip");
-        assert_eq!(clip.anim_type, AnimType::Wavelet);
-        assert!(clip.decoded);
-        assert_eq!(clip.num_frames, 101);
-        assert_eq!(clip.num_tracks, 64, "64 mask entries (61 xform + 3 float)");
-        assert!(
-            (clip.duration - 3.3366).abs() < 1e-3,
-            "dur = {}",
-            clip.duration
-        );
-
-        // FUN_009f0ee0 maps time 1.496 s onto the [0, numPoses-1] frame timeline.
-        let pose = clip.sample_local(1.496);
-
-        // track 0 — identity.
-        let t0 = pose[0];
-        assert!(
-            t0.translation.iter().all(|c| c.abs() < 1e-3),
-            "t0 T {:?}",
-            t0.translation
-        );
-        assert!(
-            (t0.rotation[3] - 1.0).abs() < 1e-3 && t0.rotation[..3].iter().all(|c| c.abs() < 1e-3),
-            "t0 R {:?}",
-            t0.rotation
-        );
-        assert!(
-            t0.scale.iter().all(|s| (s - 1.0).abs() < 1e-3),
-            "t0 S {:?}",
-            t0.scale
-        );
-
-        // Full-buffer check: compare the rotation quaternion of every track to the
-        // captured oracle output buffer and report the exact match count. The
-        // oracle was captured at frame 45 (time-based); a per-track slerp of the
-        // two bracketing decoded frames reproduces the rotations.
-        let ob = oracle_output_buffer();
-        let mut ok = 0usize;
-        let mut mism: Vec<usize> = Vec::new();
-        for t in 0..clip.num_tracks {
-            let o = t * 48;
-            let orr = [
-                f32_le(&ob, o + 16),
-                f32_le(&ob, o + 20),
-                f32_le(&ob, o + 24),
-                f32_le(&ob, o + 28),
-            ];
-            let close = (0..4).all(|i| (pose[t].rotation[i] - orr[i]).abs() < 3e-3);
-            if close {
-                ok += 1;
-            } else {
-                mism.push(t);
-            }
-        }
-        eprintln!(
-            "oracle-clip rotations: {}/{} tracks within 3e-3; mismatched tracks: {:?}",
-            ok, clip.num_tracks, mism
-        );
-        // Every rotation track of the captured oracle within 3e-3. (The 2.5673 s
-        // live capture is matched bit for bit in tests/anim_sample_retail.rs.)
-        assert_eq!(
-            ok, clip.num_tracks,
-            "all rotation tracks must match (see stderr)"
-        );
-    }
-
-    /// The captured `param_4` output buffer (64 × 48-byte hkQsTransform, 3072 B)
-    /// from `wavelet_live_oracle.md`, as raw little-endian bytes.
-    fn oracle_output_buffer() -> Vec<u8> {
-        let md = include_str!("../tests/fixtures/wavelet_live_oracle.md");
-        let start = md
-            .find("Full raw output buffer")
-            .expect("oracle buffer header");
-        let after = &md[start..];
-        let b = after.find("```").expect("open fence") + 3;
-        let e = after[b..].find("```").expect("close fence");
-        let hex: String = after[b..b + e]
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .collect();
-        (0..hex.len() / 2)
-            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
-            .collect()
     }
 
     /// Synthetic interleaved clip: verifies the *decode + sample* path end to
