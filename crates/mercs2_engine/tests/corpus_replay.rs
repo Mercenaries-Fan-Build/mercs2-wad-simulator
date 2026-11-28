@@ -88,14 +88,14 @@ fn mrxpmc_economy_clamps_and_lands_on_the_profile() {
 
     // `AddCashQty` clamps the per-delta amount to ±1e9 AND the running total to [0, 1e9] — two
     // separate clamps, and a single-clamp implementation passes only one half of this.
-    sh.exec("MrxPmc.AddCashQty(2000000000, false, \"replay\", true)", "@replay").unwrap();
+    sh.exec("_MODULES.mrxpmc.AddCashQty(2000000000, false, \"replay\", true)", "@replay").unwrap();
     assert_eq!(
         host.borrow().player().profile.cash,
         1_000_000_000,
         "the per-delta clamp caps the add at 1e9"
     );
 
-    sh.exec("MrxPmc.AddCashQty(-2000000000, false, \"replay\", true)", "@replay").unwrap();
+    sh.exec("_MODULES.mrxpmc.AddCashQty(-2000000000, false, \"replay\", true)", "@replay").unwrap();
     assert_eq!(host.borrow().player().profile.cash, 0, "the total clamps at zero, not negative");
 
     // ...and the cap is Lua-side only. `Player.SetCash` is the path `mrxpmc.lua:474,538` itself uses to
@@ -129,12 +129,12 @@ fn mrxpmc_fuel_capacity_is_lua_side_until_the_save_syncs_it() {
     let Some((sh, host)) = replay_host() else { return };
     sh.load_module("MrxPmc").unwrap();
 
-    let too_small: bool = sh.eval("return MrxPmc.SetFuelCapacity(100)").unwrap();
+    let too_small: bool = sh.eval("return _MODULES.mrxpmc.SetFuelCapacity(100)").unwrap();
     assert!(!too_small, "below the 300 floor is rejected, and says so");
 
-    let ok: bool = sh.eval("return MrxPmc.SetFuelCapacity(5000)").unwrap();
+    let ok: bool = sh.eval("return _MODULES.mrxpmc.SetFuelCapacity(5000)").unwrap();
     assert!(ok);
-    let live: i64 = sh.eval("return MrxPmc.GetFuelCapacity()").unwrap();
+    let live: i64 = sh.eval("return _MODULES.mrxpmc.GetFuelCapacity()").unwrap();
     assert_eq!(live, 5000, "the live value is MrxPmc's own");
     assert_eq!(
         host.borrow().player().profile.fuel_capacity,
@@ -143,12 +143,12 @@ fn mrxpmc_fuel_capacity_is_lua_side_until_the_save_syncs_it() {
     );
 
     // The cheat flag bypasses the range check entirely.
-    let cheat: bool = sh.eval("return MrxPmc.SetFuelCapacity(1, true)").unwrap();
+    let cheat: bool = sh.eval("return _MODULES.mrxpmc.SetFuelCapacity(1, true)").unwrap();
     assert!(cheat, "bCheat bypasses the validator");
 
     // The save-time sync is the one path that writes the profile field.
-    sh.exec("MrxPmc.SetFuelCapacity(4200)", "@replay").unwrap();
-    sh.exec("Player.SetFuelCapacity(MrxPmc.GetFuelCapacity())", "@replay").unwrap();
+    sh.exec("_MODULES.mrxpmc.SetFuelCapacity(4200)", "@replay").unwrap();
+    sh.exec("Player.SetFuelCapacity(_MODULES.mrxpmc.GetFuelCapacity())", "@replay").unwrap();
     assert_eq!(host.borrow().player().profile.fuel_capacity, 4200, "SaveSingleton's sync");
 
     // ...and writing it does not arm the autosave: `SetFuelCapacity` is another of the five setters
