@@ -1698,7 +1698,7 @@ fn car_cards(ui: &mut egui::Ui, p: &Panel, car: &Car, fleet: &Fleet) {
                     field_row(ui, fleet, f, "Clutch delay", "ClutchDelayTime", "s");
                 });
             }
-            unread(ui, &drivingdata::UNREAD[..7]);
+            unread(ui, &drivingdata::UNREAD[..6]);
         }
         System::Steering => {
             let rate_mode = f.num("SteeringInertia").is_ok_and(|k| k < 0.0);
@@ -1722,7 +1722,7 @@ fn car_cards(ui: &mut egui::Ui, p: &Panel, car: &Car, fleet: &Fleet) {
                     }
                 }
             });
-            unread(ui, &drivingdata::UNREAD[7..8]);
+            unread(ui, &drivingdata::UNREAD[6..7]);
         }
         System::Coupling | System::Hull | System::Flight | System::Yaw | System::Attitude | System::Flyby => {}
     }
