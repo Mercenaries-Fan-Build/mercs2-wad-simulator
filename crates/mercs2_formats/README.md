@@ -48,9 +48,10 @@ provenance the source itself records:
   effect loader `0x492AF0`. The wavelet animation decode is a port of
   `FUN_009f5b90 → FUN_009f54f0 → FUN_009ff120/FUN_009fdd50/FUN_009fe5b0` plus `StRecomposeW`
   (`FUN_009fb870`).
-* **Live x32dbg captures.** The wavelet decoder is gated by two integration tests
-  (`tests/wavelet_decompress.rs`, `tests/wavelet_recompose.rs`) that replay a captured frame from
-  `tests/fixtures/wavelet_capture_2p567s/` and must reproduce the engine's own coefficients.
+* **The exe's `sampleTracks`.** `tests/anim_sample_retail.rs` holds `anim::AnimClip::sample_local`
+  to the exe word for word: the wavelet, interleaved and delta animations of the mid-mission capture
+  run in the notes emulator (`gate_data/anim_sample/`), and the pose of a live x32dbg capture of the
+  running game (`tests/fixtures/wavelet_capture_2p567s/`).
 * **Format docs in this repo**, cited per-module: `docs/format_reference.md`,
   `docs/ucfx_tag_registry.md`, `docs/fxdict_format.md`, `docs/placement_data_format.md`,
   `docs/schm_type_codes.md`, `docs/type_hash_registry.md`, `docs/coordinate_systems.md`,
