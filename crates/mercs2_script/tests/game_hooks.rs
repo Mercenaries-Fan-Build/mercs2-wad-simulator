@@ -390,7 +390,7 @@ fn player_viewport_id_is_the_retail_answer() {
 fn activate_widget_absent_argument_activates_nothing() {
     let (sh, h) = setup();
     let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: 1600, bottom: 900 };
-    h.borrow_mut().hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0 }).unwrap();
+    h.borrow_mut().hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 }).unwrap();
     let id: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
     let r: mercs2_luac::rt::MultiValue = sh.eval(&format!("return _GuiInternal.ActivateWidget({id})")).unwrap();
     assert_eq!(r.len(), 1, "an absent boolean answers one nil");
