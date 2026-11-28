@@ -309,10 +309,12 @@ impl AtmosphereRegions {
             }
         }
         if self.interpolating {
+            let grain_scale = self.live.grain_scale;
             if self.elapsed < self.duration {
                 if self.duration > 0.0 {
                     let t = if self.immediate { 1.0 } else { self.blend_t() };
                     self.live = lerp(self.from.as_ref().expect("a change fills the blend start"), &self.to, t);
+                    self.live.grain_scale = grain_scale;
                 }
             } else {
                 self.interpolating = false;
@@ -325,10 +327,30 @@ impl AtmosphereRegions {
                 self.from = Some(self.to.clone());
                 self.live = self.to.clone();
                 self.live.monochrome = end;
+                self.live.grain_scale = grain_scale;
                 println!("[atmo] blend into 0x{:08X}/0x{:08X} complete", self.current.0, self.current.1);
             }
             self.elapsed += dt;
         }
+    }
+
+    /// `Graphics.SetBoundaryEffect(v)` (`0x005B2B20`): the grain scale `P+0x30` becomes `v`, and the
+    /// ramp table `P+0x39` becomes the current look's ramp faded toward the identity ramp by
+    /// `clamp(v · 2, 0, 1)` (`FUN_004A45E0` with `from` the look's ramp, `to` the identity ramp
+    /// at `0xE8AE78`, the factor `[0xB92874]` = 2.0). The current look's ramp is the blend's at its
+    /// elapsed time while one runs (`FUN_004EC0A0`), else the blend target's.
+    pub fn set_boundary_effect(&mut self, v: f32) {
+        let current = if self.interpolating {
+            GradientTable::lerp(
+                &self.from.as_ref().expect("a change fills the blend start").monochrome,
+                &self.to.monochrome,
+                self.blend_t(),
+            )
+        } else {
+            self.to.monochrome
+        };
+        self.live.grain_scale = v;
+        self.live.monochrome = GradientTable::lerp(&current, &GradientTable::identity(), (v * 2.0).clamp(0.0, 1.0));
     }
 
     fn blend_t(&self) -> f32 {
@@ -434,6 +456,8 @@ pub fn lerp(a: &Atmosphere, b: &Atmosphere, t: f32) -> Atmosphere {
         },
         // `FUN_004A45E0` on the two records' ramp tables, `FUN_004EB2C0`'s `P+0x39`.
         monochrome: GradientTable::lerp(&a.monochrome, &b.monochrome, t),
+        // Not blended: only `SetBoundaryEffect` writes it.
+        grain_scale: a.grain_scale,
     }
 }
 
@@ -888,5 +912,55 @@ mod tests {
         assert!(e.unwrap_err().contains("no region"));
         let e = m.load(AtmosphereRegionData { regions: vec![square(1, 0.0, 0.0, 1.0)], settings: vec![record(1, "night", 1.0, 1.0)], global: None });
         assert!(e.unwrap_err().contains("no default"));
+    }
+
+    /// A record whose ramp runs entries 0..=255 from `(0,0,0,0)` to `(1,0,0,0)`: red rises, the rest stay 0.
+    fn red_ramp(key: u32, name: &str, secs: f32) -> AtmosphereBase {
+        use mercs2_formats::atmosphere_base::{GradientStops, GRADIENTS};
+        let mut stops = [GradientStops { index1: 0, index2: 0, color1: 0, color2: 0 }; GRADIENTS];
+        stops[0] = GradientStops { index1: 0, index2: 255, color1: 0, color2: 0x0000_00FF };
+        AtmosphereBase { monochrome: GradientTable::build(&stops).unwrap(), ..record(key, name, 1.0, secs) }
+    }
+
+    /// `SetBoundaryEffect(v)` sets the grain scale to `v` and fades the look's ramp toward the identity
+    /// ramp by `clamp(2v, 0, 1)` (`0x005B2B20`): `v = 0.25` is half way, `0.5` and over the identity
+    /// ramp; a blend keeps the grain scale.
+    #[test]
+    fn the_boundary_effect_sets_the_grain_and_fades_the_ramp() {
+        let mut m = AtmosphereRegions::empty();
+        m.set_immediate(true);
+        m.load(AtmosphereRegionData {
+            regions: vec![square(1, 0.0, 0.0, 10.0)],
+            settings: vec![red_ramp(1, "default", 2.0), red_ramp(1, "night", 2.0)],
+            global: None,
+        })
+        .unwrap();
+        m.tick([5.0, 5.0], 0.0);
+        let entry = |m: &AtmosphereRegions, i: usize| -> [i32; 4] { std::array::from_fn(|j| i32::from(m.live().monochrome.0[4 * i + j])) };
+        let near = |a: [i32; 4], b: [i32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1);
+        assert_eq!(m.live().grain_scale, 0.0);
+        assert!(near(entry(&m, 200), [200, 0, 0, 0]), "the record's ramp: {:?}", entry(&m, 200));
+
+        m.set_boundary_effect(0.25);
+        assert_eq!(m.live().grain_scale, 0.25);
+        assert!(near(entry(&m, 200), [200, 100, 100, 127]), "half way to (i, i, i, 255): {:?}", entry(&m, 200));
+        m.set_boundary_effect(0.5);
+        assert!(near(entry(&m, 200), [200, 200, 200, 255]), "the identity ramp: {:?}", entry(&m, 200));
+        m.set_boundary_effect(3.0);
+        assert!(near(entry(&m, 200), [200, 200, 200, 255]), "clamped: {:?}", entry(&m, 200));
+        assert_eq!(m.live().grain_scale, 3.0);
+        m.set_boundary_effect(0.0);
+        assert!(near(entry(&m, 200), [200, 0, 0, 0]), "no effect: the record's ramp again: {:?}", entry(&m, 200));
+
+        // A running blend: the grain scale stays, the ramp is the blend's until the next call.
+        m.set_boundary_effect(0.25);
+        m.set_immediate(false);
+        assert_eq!(m.change_region_setting(1, pandemic_hash_m2("night")), SettingChange::Stored { applied_now: true });
+        m.tick([5.0, 5.0], 1.0);
+        m.tick([5.0, 5.0], 0.0);
+        assert!(m.is_interpolating());
+        assert_eq!(m.live().grain_scale, 0.25, "the blend does not write it");
+        m.set_boundary_effect(0.5);
+        assert!(near(entry(&m, 200), [200, 200, 200, 255]));
     }
 }
