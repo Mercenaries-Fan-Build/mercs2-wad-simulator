@@ -2674,15 +2674,19 @@ impl Mercs2Game {
                     match ridden {
                         // A car's or a boat's driver rides the car camera (`FUN_00716E30`) of the
                         // seat's preset.
-                        Some((e, v, node, Some("ControllerCar" | "ControllerBoat"))) => {
+                        Some((e, v, node, Some(controller @ ("ControllerCar" | "ControllerBoat")))) => {
                             let w = ctx.world.borrow();
                             let seat = node.unwrap_or_else(|| panic!("[camera] vehicle 0x{:08X} has no seat of type {kind:?}", v.handle)).seat.name;
                             if self.car_camera.as_ref().is_none_or(|(at, k, _)| *at != vehicle || *k != kind) {
-                                let preset = w
-                                    .get::<&mercs2_engine::vehicle::CameraPresets>(e)
-                                    .ok()
-                                    .and_then(|p| p.of_seat(seat).copied())
-                                    .unwrap_or_else(|| panic!("[camera] vehicle 0x{:08X} names no CameraCarPreset for seat 0x{seat:08X}", v.handle));
+                                // `FUN_006A59D0`: the first of the seat's links that gives a preset; with
+                                // none, a rider with a ControllerCar gets the car camera of constants
+                                // (`0x6A6401`–`0x6A6822`). What it builds for another controller
+                                // (`0x6A6830` on) is not read.
+                                let preset = match (w.get::<&mercs2_engine::vehicle::CameraPresets>(e).ok().and_then(|p| p.of_seat(seat).copied()), controller) {
+                                    (Some(p), _) => p,
+                                    (None, "ControllerCar") => mercs2_formats::camera_car_preset::DEFAULT_CAR_CAMERA,
+                                    (None, _) => panic!("[camera] vehicle 0x{:08X}: no CameraCarPreset for seat 0x{seat:08X} and a {controller} rider: FUN_006A59D0 past 0x6A6830 is not read", v.handle),
+                                };
                                 self.car_camera = Some((vehicle, kind.clone(), mercs2_engine::vehicle::camera::CarCamera::new(preset, hero)));
                             }
                             let xf = *w.get::<&Transform>(e).unwrap_or_else(|_| panic!("[camera] vehicle 0x{:08X} has no Transform", v.handle));
