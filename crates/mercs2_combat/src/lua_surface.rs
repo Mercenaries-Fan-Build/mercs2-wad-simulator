@@ -14,8 +14,7 @@
 //!                       mercs2_combat::lua_surface::weapon_set_reserve_ammo(world, weapon, n)
 //! ```
 //!
-//! These are the **real bodies** (no stubs): they read/write the `RuntimeWeapon` pool (§2.2/§2.3) and
-//! spawn ordnance through the projectile/explosion path — exactly what the native cfuncs do. The
+//! These are the **real bodies** (no stubs): they read/write the `RuntimeWeapon` pool (§2.2/§2.3). The
 //! `mercs2_script` side supplies a thin `EngineHost`-style trait method per cfunc that forwards here;
 //! that trait method is the only seam, and it is named for its cfunc.
 //!
@@ -23,17 +22,13 @@
 //! - **`Weapon.*`**: `GetClipAmmo`, `SetClipAmmo`, `GetReserveAmmo`, `SetReserveAmmo`, `IsDesignator`,
 //!   `IsPrimary`.
 //! - **`Object.SetInfiniteAmmo`**. (`Human.Inventory.*` moved to [`crate::inventory`].)
-//! - **`Airstrike.*`**: `SpawnOrdnance`, `ConeSpawn`, `Flyby`, `SpawnDirectedObject` (the ordnance
-//!   spawns; the mission scripts `mrxstrategicmissile`/`mrxfuelairbomb`/`mrxsatclusterbomb` drive
-//!   these). *Correction from the brief:* `Munitions` is a pickup entity script, not a namespace — the
-//!   ordnance cfuncs are under `Airstrike.*` (code map §7).
+//!
+//! The `Airstrike.*` ordnance cfuncs (`SpawnOrdnance`, `ConeSpawn`, `Flyby`, `SpawnDirectedObject`) have
+//! no body here: `mercs2_script`'s binding records the request only.
 
-use glam::Vec3;
 use hecs::{Entity, World};
 
-use crate::components::{RuntimeProjectile, RuntimeWeapon};
-use crate::damage::DamageKey;
-use crate::stats::ExplosiveStats;
+use crate::components::RuntimeWeapon;
 
 // ---------------------------------------------------------------------------
 // Weapon.*  (RuntimeWeapon pool read/write — §2.2/§2.3)
@@ -102,126 +97,10 @@ pub fn object_set_infinite_ammo(world: &mut World, weapon: Entity, enable: bool)
 // relation as an edge component. See `inventory_equipment_code_map.md` §10 for why each of those was
 // not a stylistic choice.
 
-// ---------------------------------------------------------------------------
-// Airstrike.*  (ordnance spawns → projectile/explosion path)
-// ---------------------------------------------------------------------------
-
-/// `Airstrike.SpawnOrdnance(name, x,y,z, vx,vy,vz, "distance", dist, owner, cb, data)` — spawn one
-/// falling ordnance as a [`RuntimeProjectile`] with an explosive warhead. The binding layer resolves
-/// `name` → `(ExplosiveStats, DamageKey, damage)`; here we take them directly. `arm_distance` sets the
-/// projectile lifetime so it detonates near the aim point (converted from the exe's `"distance"` fuze).
-/// Returns the spawned ordnance entity.
-#[allow(clippy::too_many_arguments)]
-pub fn airstrike_spawn_ordnance(
-    world: &mut World,
-    owner: Entity,
-    pos: Vec3,
-    vel: Vec3,
-    explosive: ExplosiveStats,
-    key: DamageKey,
-    direct_damage: f32,
-    arm_distance: f32,
-) -> Entity {
-    // Convert the arm distance to a lifetime along the current speed (fuze), guarding zero speed.
-    let speed = vel.length().max(1.0);
-    let life = (arm_distance / speed).clamp(0.05, 30.0);
-    world.spawn((RuntimeProjectile {
-        owner,
-        pos,
-        vel,
-        gravity: 9.81, // ordnance falls under gravity
-        life,
-        damage: direct_damage,
-        damage_key: key,
-        explosive: Some(explosive),
-    },))
-}
-
-/// `Airstrike.ConeSpawn(...)` — spawn `count` ordnance in a downward cone about `dir`, spread by
-/// `spread_deg`. Cluster-bomb / fuel-air pattern (`mrxsatclusterbomb`/`mrxfuelairbomb`). Returns the
-/// spawned entities.
-#[allow(clippy::too_many_arguments)]
-pub fn airstrike_cone_spawn(
-    world: &mut World,
-    owner: Entity,
-    origin: Vec3,
-    dir: Vec3,
-    speed: f32,
-    spread_deg: f32,
-    count: u32,
-    explosive: ExplosiveStats,
-    key: DamageKey,
-    direct_damage: f32,
-) -> Vec<Entity> {
-    let dir = dir.normalize_or_zero();
-    // Build a basis around `dir` to fan the cone.
-    let up = if dir.dot(Vec3::Y).abs() > 0.99 { Vec3::X } else { Vec3::Y };
-    let right = dir.cross(up).normalize_or_zero();
-    let fwd = right.cross(dir).normalize_or_zero();
-    let mut out = Vec::with_capacity(count as usize);
-    for i in 0..count.max(1) {
-        // Deterministic golden-angle spiral inside the cone.
-        let t = if count <= 1 { 0.0 } else { i as f32 / (count as f32 - 1.0) };
-        let ang = spread_deg.to_radians() * t;
-        let phi = i as f32 * 2.399_963; // golden angle (rad)
-        let offset = (right * phi.cos() + fwd * phi.sin()) * ang.tan();
-        let v = (dir + offset).normalize_or_zero() * speed;
-        out.push(airstrike_spawn_ordnance(world, owner, origin, v, explosive, key, direct_damage, speed));
-    }
-    out
-}
-
-/// `Airstrike.Flyby(...)` — a strafing/bombing run: drop `count` ordnance evenly along the segment
-/// `from → to` (the plane's flight path), each falling straight down. Models the delivery drop; the
-/// full `RuntimeAirstrikeAirplane` approach/egress is deferred (`DEFERRED.md`). Returns the spawned
-/// ordnance entities.
-#[allow(clippy::too_many_arguments)]
-pub fn airstrike_flyby(
-    world: &mut World,
-    owner: Entity,
-    from: Vec3,
-    to: Vec3,
-    drop_speed: f32,
-    count: u32,
-    explosive: ExplosiveStats,
-    key: DamageKey,
-    direct_damage: f32,
-) -> Vec<Entity> {
-    let mut out = Vec::with_capacity(count as usize);
-    let n = count.max(1);
-    for i in 0..n {
-        let t = if n == 1 { 0.5 } else { i as f32 / (n as f32 - 1.0) };
-        let drop = from.lerp(to, t);
-        let vel = Vec3::new(0.0, -drop_speed, 0.0); // straight down
-        out.push(airstrike_spawn_ordnance(world, owner, drop, vel, explosive, key, direct_damage, drop_speed * 20.0));
-    }
-    out
-}
-
-/// `Airstrike.SpawnDirectedObject(...)` — spawn one directed projectile toward an aim point (a guided
-/// strategic missile's terminal segment, `mrxstrategicmissile`). Thin alias over
-/// [`airstrike_spawn_ordnance`] with the velocity aimed at `target`.
-#[allow(clippy::too_many_arguments)]
-pub fn airstrike_spawn_directed_object(
-    world: &mut World,
-    owner: Entity,
-    from: Vec3,
-    target: Vec3,
-    speed: f32,
-    explosive: ExplosiveStats,
-    key: DamageKey,
-    direct_damage: f32,
-) -> Entity {
-    let dir = (target - from).normalize_or_zero();
-    let dist = (target - from).length();
-    airstrike_spawn_ordnance(world, owner, from, dir * speed, explosive, key, direct_damage, dist)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::stats::WeaponStats;
-    use mercs2_core::event::EventBus;
 
     #[test]
     fn weapon_ammo_get_set_clamps() {
@@ -247,30 +126,4 @@ mod tests {
     // premise — that a loadout equips "slot zero" of a flat list — is exactly the model
     // `inventory_equipment_code_map.md` §10 rejects. The replacement coverage is in `crate::inventory`,
     // where the loadout fills the primary *and* secondary slots simultaneously.
-
-    #[test]
-    fn airstrike_cone_spawns_ordnance() {
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        let ords = airstrike_cone_spawn(
-            &mut world,
-            owner,
-            Vec3::new(0.0, 100.0, 0.0),
-            Vec3::new(0.0, -1.0, 0.0),
-            50.0,
-            15.0,
-            6,
-            ExplosiveStats::default(),
-            DamageKey::ExplosionLarge,
-            0.0,
-        );
-        assert_eq!(ords.len(), 6);
-        // Each is a live projectile.
-        for e in &ords {
-            assert!(world.get::<&RuntimeProjectile>(*e).is_ok());
-        }
-        // Run them a moment; nothing panics and they integrate.
-        crate::projectile::projectile_system(&mut world, 1.0 / 60.0, &mut bus, None);
-    }
 }
