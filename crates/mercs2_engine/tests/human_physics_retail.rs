@@ -153,6 +153,33 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     assert!(!ecs.get::<&HumanPhysicsActor>(rider).expect("activated").seated);
 }
 
+/// The camera's hit shake scales its kick by `[ControllerPlayer + 4]` (`0x5857E0` on the pool `0x17BCEF8`; the
+/// camera handler's hit ids). The record is 12 bytes and the schema's `DamageJitterModifier` is the word at +4.
+/// Read from the base archive `vz.wad` alone: its 42 templates carry 0.6 or 1.0.
+#[test]
+fn the_controller_players_word_at_4_is_the_damage_jitter_modifier() {
+    use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut base = AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let we = base.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap_or_else(|e| panic!("{e}")).expect("worldentity 0x50075B3B");
+    let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"));
+    let jitter = mercs2_formats::hash::pandemic_hash_m2("DamageJitterModifier");
+    let mut groups = 0;
+    for c in we.groups_of(mercs2_formats::human_physics::CONTROLLER_CLASS) {
+        groups += 1;
+        assert_eq!(c.schema.payload_stride, 12);
+        let f = c.schema.fields.iter().find(|f| f.name_hash == jitter).expect("DamageJitterModifier");
+        assert_eq!(f.byte_offset, 4);
+    }
+    assert!(groups > 0);
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut base).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(templates.player_controllers.len(), 42);
+    let values: std::collections::BTreeSet<u32> = templates.player_controllers.values().map(|c| c.damage_jitter_modifier.to_bits()).collect();
+    assert_eq!(values.into_iter().collect::<Vec<_>>(), [0x3F19_999A, 0x3F80_0000]);
+}
+
 /// A name no template carries is an error, not a default.
 #[test]
 fn an_unknown_hero_has_no_records() {
