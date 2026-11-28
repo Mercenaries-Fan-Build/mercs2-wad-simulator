@@ -972,6 +972,16 @@ impl WidgetTree {
         Ok(())
     }
 
+    /// `SetWidgetUseNewRescale` (`0x005B6EE0` → `0x00627C00`): the flag `+0xD1` is written on the widget and,
+    /// recursively, on every widget of its child list `+0xF0`, in list order. Nothing is recomputed.
+    pub fn set_use_new_rescale(&mut self, handle: u64, on: bool) {
+        let Some(w) = self.widgets.get_mut(&handle) else { return };
+        w.use_new_rescale = on;
+        for child in w.children.clone() {
+            self.set_use_new_rescale(child, on);
+        }
+    }
+
     /// `SetWidgetAnchoring` (`0x005B5E70`) after it has bucketed its numbers: when either axis was given,
     /// both are stored (an absent axis keeps its value) and the rescale core runs (`0x005B5FBE`). Values
     /// in the exe's encodings, [`Widget::h_anchor`] and [`Widget::v_anchor`].
@@ -1871,6 +1881,20 @@ mod tests {
         t.get_mut(w).unwrap().corrected_location = [0.0; 4];
         t.set_viewports(two).unwrap();
         assert_eq!(t.get(w).unwrap().corrected_location, [0.0; 4]);
+    }
+
+    /// `0x00627C00`: the `+0xD1` flag goes down the whole child subtree and nothing is recomputed.
+    #[test]
+    fn use_new_rescale_goes_down_the_subtree() {
+        let mut t = placed();
+        let (a, b, c, other) = (t.create(WidgetKind::Container), t.create(WidgetKind::Container), t.create(WidgetKind::Image), t.create(WidgetKind::Image));
+        t.add_child(a, b);
+        t.add_child(b, c);
+        t.set_use_new_rescale(a, true);
+        assert!([a, b, c].iter().all(|h| t.get(*h).unwrap().use_new_rescale));
+        assert!(!t.get(other).unwrap().use_new_rescale);
+        t.set_use_new_rescale(b, false);
+        assert!(t.get(a).unwrap().use_new_rescale && !t.get(b).unwrap().use_new_rescale && !t.get(c).unwrap().use_new_rescale);
     }
 
     fn placed() -> WidgetTree {
