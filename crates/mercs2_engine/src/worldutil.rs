@@ -383,6 +383,9 @@ pub struct TemplateRecords {
     pub controller_classes: std::collections::BTreeMap<u32, u32>,
     /// `HumanAnimationSet`: a human template's animation identity, `{Gender, CharacterName}`.
     pub animation_sets: std::collections::BTreeMap<u32, mercs2_formats::anim_select::AnimIdentity>,
+    /// `Ai` word 0 (an `i32`, the first of the record's 12 words): the template's value the Ai
+    /// listener's complete (`0x66B710`) reads when the entity has no record of its own.
+    pub ai_words: std::collections::BTreeMap<u32, i32>,
 }
 
 impl TemplateRecords {
@@ -427,6 +430,7 @@ impl TemplateRecords {
         let mut names = Vec::new();
         let mut net_category = BTreeMap::new();
         let mut factions = BTreeMap::new();
+        let mut ai_words = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
         let mut classes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for c in &we.components {
@@ -455,7 +459,8 @@ impl TemplateRecords {
                             };
                             terrain_fade.insert(k, fade).is_some()
                         }
-                        ("Name" | "NetCategoryInfo" | "Association" | "TerrainFade", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
+                        ("Ai", Payload::Fixed(b)) if b.len() == 48 => ai_words.insert(k, i32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
+                        ("Name" | "NetCategoryInfo" | "Association" | "TerrainFade" | "Ai", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
                         _ => false,
                     };
                     if dup {
@@ -528,6 +533,7 @@ impl TemplateRecords {
                 })
                 .collect(),
             animation_sets: mercs2_formats::anim_select::human_animation_sets(we)?,
+            ai_words,
         })
     }
 }
