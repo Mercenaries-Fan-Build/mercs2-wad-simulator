@@ -83,6 +83,10 @@ pub struct CaptureRun {
     pub table: Table,
     pub world: StreamingWorld,
     pub ops: Vec<HavokOp>,
+    /// The run's entity-key registry: its rows' activation states.
+    pub guids: Rc<RefCell<mercs2_core::GuidMap>>,
+    /// The retail `vz.wad` the run read.
+    pub wad_path: String,
 }
 
 /// The most headless steps a run takes to settle.
@@ -104,7 +108,7 @@ pub fn run(name: &str) -> CaptureRun {
         guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, l, !statics.contains(&l));
     }
     // No Havok world: the system-group counter is the one the streamer's builds draw from.
-    let (_, mut world) = data.into_streaming_world(guids, Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let (_, mut world) = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     let viewer = table.viewer.map(f32::from_bits);
     let mut settled = false;
     for _ in 0..MAX_STEPS {
@@ -117,7 +121,7 @@ pub fn run(name: &str) -> CaptureRun {
     assert!(settled, "{name}: the streaming world did not settle in {MAX_STEPS} steps");
     world.physics_headless().unwrap_or_else(|e| panic!("{name}: {e}"));
     let ops = world.take_havok_ops();
-    CaptureRun { table, world, ops }
+    CaptureRun { table, world, ops, guids, wad_path: path }
 }
 
 /// A fixed body: its owner's guid (`+0x10`), kind (vtable `+0xE0`) and merge flag (`+0x15`), and the
@@ -333,6 +337,198 @@ fn the_mid_mission_rifles_first_link_is_the_fixed_base() {
     rt.havok_game.flush(&mut rt.havok);
     let following: Vec<u64> = rt.havok_game.unit_transforms(&rt.havok).into_iter().map(|t| t.0).filter(|u| units.contains(u)).collect();
     assert!(following.is_empty(), "the rifles' units follow a body: {following:X?}");
+}
+
+// ---- the mid-mission and flying-winch captures, by cause ----
+//
+// At these two viewers the port does not hold every capture body. The gate: every fixed body the port
+// holds is a capture body, bit for bit, unless its key is dead in the capture; every capture body the
+// port lacks falls into a named cause, read from the capture's own rows (`<name>_rows.tsv`,
+// [`gate_capture_rows.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/character_proxy/gates/gate_capture_rows.py):
+// the hibernation-grid row of each body key, `mercs2_probe dump-hibernation --rows`, and each RuntimeHealth
+// record's cur, `mercs2_probe dump-pool RuntimeHealth`) or from the port's own build of the key's model. An
+// unclassified difference fails.
+
+/// One capture's per-key rows: grid entries by key, RuntimeHealth cur by key.
+struct KeyRows {
+    grid: BTreeMap<u32, mercs2_core::hibernation::GridEntry>,
+    health: BTreeMap<u32, f32>,
+}
+
+/// The table `gate_data/capture_bodies/<name>_rows.tsv`.
+fn key_rows(name: &str) -> KeyRows {
+    use mercs2_core::hibernation::{GridEntry, Quantized};
+    let path = format!("{}/gate_data/capture_bodies/{name}_rows.tsv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (mut grid, mut health) = (BTreeMap::new(), BTreeMap::new());
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let n = |i: usize| -> i64 { f[i].parse().unwrap_or_else(|e| panic!("{path}: {line}: {e}")) };
+        match f[0] {
+            "grid" => {
+                let key = hex(f[1]);
+                let e = GridEntry {
+                    key,
+                    q: Quantized { cell: n(9) as i32, bx: n(10) as u8, bz: n(11) as u8, ylo: n(12) as u8, yhi: n(13) as u8 },
+                    r14: n(3) as u16,
+                    rings: [n(4) as u8, n(5) as u8, n(6) as u8],
+                    base: n(7) as u16,
+                    is_static: n(8) != 0,
+                    state: hex(f[2]) as u8,
+                };
+                assert!(grid.insert(key, e).is_none(), "{path}: two grid rows of 0x{key:08X}");
+            }
+            "health" => assert!(health.insert(hex(f[1]), f32::from_bits(hex(f[2]))).is_none(), "{path}: two health rows of {}", f[1]),
+            other => panic!("{path}: unknown row {other:?}"),
+        }
+    }
+    KeyRows { grid, health }
+}
+
+/// Why the port does not hold a capture body, or holds one the capture does not.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    /// A runtime key (`0x4xxxxxxx`) the port's catalog does not hold: a script or population spawn, and
+    /// the harness runs no Lua.
+    RuntimeSpawn,
+    /// RuntimeHealth cur 0 in the capture.
+    Dead,
+    /// Awake in the port, whose build of the key's model refuses it: the reason.
+    Refused(String),
+    /// Awake in the capture, asleep in the port: the capture's grid state keeps the row awake
+    /// ([`mercs2_core::hibernation::evaluate`] of the captured row) where a cold start (the same row
+    /// from state 0) leaves it asleep.
+    Hysteresis,
+}
+
+/// The cause of key `key`'s difference at run `r`, or `None` when no cause applies. A dead key is dead
+/// whatever the port did; a key asleep in the port can only be hysteresis, and one awake in it only a
+/// refusal.
+fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key: u32) -> Option<Cause> {
+    use mercs2_core::hibernation::{evaluate, HibernationScale, Viewer, MAX_VIEWERS};
+    use mercs2_engine::havok::{self, FixedUnit, PlacedOwner, PropUnit};
+    if rows.health.get(&key) == Some(&0.0) {
+        return Some(Cause::Dead);
+    }
+    let Some(o) = r.world.placed(key) else {
+        return (key & 0xF000_0000 == mercs2_core::RUNTIME_KEY_BASE).then_some(Cause::RuntimeSpawn);
+    };
+    match r.guids.borrow().state(key) {
+        Some(0) => {
+            let row = rows.grid.get(&key)?;
+            let mut viewers = [None; MAX_VIEWERS];
+            viewers[0] = Some(Viewer { position: r.table.viewer.map(f32::from_bits), local: true });
+            let scale = HibernationScale::single_player();
+            let cold = evaluate(&mercs2_core::hibernation::GridEntry { state: 0, ..*row }, &viewers, &scale);
+            let held = evaluate(row, &viewers, &scale);
+            return (row.state & 0x0F != 0 && held & 0x0F != 0 && cold & 0x0F == 0).then_some(Cause::Hysteresis);
+        }
+        Some(2) => {}
+        _ => return None,
+    }
+    let container = match o.terrain_mesh {
+        Some(tm) => mercs2_engine::wad::extract_container_typed(wad, tm, mercs2_engine::worldutil::TERRAINMESH_TYPE_HASH),
+        None => mercs2_engine::wad::extract_container(wad, o.model?),
+    };
+    let model = havok::UnitModel::from_container(&container.unwrap_or_else(|e| panic!("0x{key:08X}: {e}"))).unwrap_or_else(|e| panic!("0x{key:08X}: {e}"))?;
+    let (matrix, enable, mut counter) = (havok::entity_matrix(o.pos, o.quat), model.enable_bits(&model.intact), 0u16);
+    let groups = havok::groups(None, &mut counter);
+    let refusal = match (o.terrain_mesh, havok::placed_owner(&o.physics)) {
+        (Some(_), _) => match havok::fixed_unit(&model, havok::TERRAIN_OWNER, matrix, enable, groups) {
+            Ok(FixedUnit::Interim(why)) => Some(why),
+            _ => None,
+        },
+        (None, PlacedOwner::Static) => match havok::fixed_unit(&model, STATIC_OWNER, matrix, enable, groups) {
+            Ok(FixedUnit::Interim(why)) => Some(why),
+            _ => None,
+        },
+        (None, PlacedOwner::Out(why)) => Some(why),
+        (None, PlacedOwner::Prop) => match havok::prop_unit(&model, key, &o.physics, matrix, enable, groups) {
+            Ok(PropUnit::Interim(why)) => Some(why),
+            _ => None,
+        },
+    };
+    refusal.map(Cause::Refused)
+}
+
+/// Capture `name`'s differences by cause: (keys, capture bodies, port bodies) per cause. Panics on a port
+/// body that is not a capture body unless its key is dead, and on a difference no cause explains.
+fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
+    let r = run(name);
+    let rows = key_rows(name);
+    let mut wad = mercs2_engine::wad::open(&r.wad_path).unwrap_or_else(|e| panic!("{e}"));
+    let capture = capture_fixed(&r.table);
+    let port = port_fixed(&r.ops);
+    // Per key: its capture bodies and port bodies that are not matched one for one.
+    let mut by_key: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (k, &n) in &capture {
+        let p = port.get(k).copied().unwrap_or(0);
+        if p < n {
+            by_key.entry(k.0).or_default().0 += n - p;
+        }
+    }
+    for (k, &p) in &port {
+        let n = capture.get(k).copied().unwrap_or(0);
+        if p > n {
+            by_key.entry(k.0).or_default().1 += p - n;
+        }
+    }
+    let mut out: BTreeMap<Cause, (usize, usize, usize)> = BTreeMap::new();
+    let mut unexplained = Vec::new();
+    for (&key, &(c, p)) in &by_key {
+        match cause(&r, &rows, &mut wad, key) {
+            Some(cause) if p == 0 || cause == Cause::Dead => {
+                let e = out.entry(cause).or_default();
+                (e.0, e.1, e.2) = (e.0 + 1, e.1 + c, e.2 + p);
+            }
+            other => unexplained.push(format!("0x{key:08X}: capture {c}, port {p}, cause {other:?}")),
+        }
+    }
+    for (cause, (k, c, p)) in &out {
+        println!("{name}: {cause:?}: {k} keys, capture {c} bodies, port {p}");
+    }
+    assert!(unexplained.is_empty(), "{name}: {} differences without a cause:\n{}", unexplained.len(), unexplained.join("\n"));
+    out
+}
+
+/// The refusal of a moving body under the static owner, whose build slot `+0x120` is not read.
+fn moving_under_static(node: &str) -> Cause {
+    Cause::Refused(format!("{node}: a dynamic body under the static/building class (vtable 0x00BA9368), whose build slot (owner vtable +0x120) is not read for a body that moves"))
+}
+
+/// The mid-mission capture: 38 runtime spawns (152 bodies), 5 dead keys (2 capture bodies, 12 port
+/// bodies), the layer selector's slot `+0x0C` (13 keys), the build slot `+0x120` (2 keys, 4 bodies) and
+/// 13 rows the capture's history keeps awake.
+#[test]
+fn the_mid_mission_differences_have_named_causes() {
+    let want: BTreeMap<Cause, (usize, usize, usize)> = [
+        (Cause::RuntimeSpawn, (38, 152, 0)),
+        (Cause::Dead, (5, 2, 12)),
+        (moving_under_static("node 2 (0xF59F79C6, mass 32917.766)"), (2, 4, 0)),
+        (Cause::Refused("node 2: the layer selector reads the static/building class's layer record slot +0x0C, which the captures do not establish".into()), (13, 13, 0)),
+        (Cause::Hysteresis, (13, 13, 0)),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(differences_by_cause("mid_mission"), want);
+}
+
+/// The flying-winch capture: 74 runtime spawns (295 bodies), layer 19's attachment `0x41B670` (38 keys,
+/// 152 bodies, its nodes 5 and 6), the build slot `+0x120` (1 key, 2 bodies) and 21 rows the capture's
+/// history keeps awake (46 bodies).
+#[test]
+fn the_flying_winch_differences_have_named_causes() {
+    let attachment = |node: &str| Cause::Refused(format!("{node}: layer 19 takes the attachment 0x41B670 (SecuROM-moved), which is not ported"));
+    let want: BTreeMap<Cause, (usize, usize, usize)> = [
+        (Cause::RuntimeSpawn, (74, 295, 0)),
+        (moving_under_static("node 1 (0x17A1EDE3, mass 4744.11)"), (1, 2, 0)),
+        (attachment("node 5"), (20, 80, 0)),
+        (attachment("node 6"), (18, 72, 0)),
+        (Cause::Hysteresis, (21, 46, 0)),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(differences_by_cause("flying_winch"), want);
 }
 
 // ---- the two collision worlds of the running port, side by side ----
