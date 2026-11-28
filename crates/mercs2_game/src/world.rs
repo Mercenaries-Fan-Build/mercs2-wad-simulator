@@ -1734,6 +1734,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
         if let Some((intensity, ambient)) = atmosphere_for(self.spawn_interior) {
             scene.set_sun(intensity, ambient);
         }
+        // `Mercs2.ini` ShaderLevel: the gate the exe's pixel-shader choice reads (`DAT_00dfc345`). Every device
+        // the port runs on has the high-detail capability (`Device::high_shaders`).
+        scene.set_shader_level_gate(mercs2_engine::options::shader_level_gate(&self.wadpath, true).unwrap_or_else(|e| panic!("[shader level] {e}")));
         // ---- Ambient population: load the authored spawner definitions ----
         // Feed the `layers_static` `PopulationSimpleSpawner` COMPs into the runtime's population manager
         // (the realize path — `tick_population` → resolver — is already wired in `fixed_update`). Before
