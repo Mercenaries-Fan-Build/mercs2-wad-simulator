@@ -1,20 +1,25 @@
-//! Projectile lifecycle — the `RuntimeProjectile` per-tick integration (code map §3 / §9 step 3).
+//! Rounds in flight: the RuntimeProjectile schedule `FUN_005329E0` (called at the head of the weapon
+//! tick `FUN_0051CFF0`, `0x0051D037`), its step `FUN_005310C0`, the integrator `FUN_0052F450`, the
+//! bounds test `FUN_00530340` and the container `0x017BED48` the schedule walks; then the explosion
+//! pass.
 //!
-//! Faithful to the Xbox sub-phase order `Update::Gravity` → `Update::Movement` → `Update::Raycast`
-//! (code map §3): each tick applies gravity, moves by velocity, then raycasts the **swept segment**
-//! for impact. On a direct hit the projectile applies its damage (and, if explosive, detonates a
-//! [`crate::components::RuntimeExplosion`]); on lifetime expiry it despawns (an explosive projectile
-//! detonates in place — a grenade/warhead fuze). The generic non-homing leaf's exact impact predicate
-//! is confirm-live (SecuROM ring fetch, §3); the velocity+gravity+raycast structure is faithful.
+//! A step submits its swept segment as a world-ray request (`FUN_00409560`, mask `0x223F6FDA`); the
+//! exe casts the frame's requests after the weapon tick (flush `0x00408AD0` at `0x004C9BCC`) and the
+//! round reads the result on its next check frame (`FUN_00530FA0` → `FUN_005305E0`).
+//! Notes: `docs/reverse_engineer/weapons_damage/evidence/notes_projectile.md` §1 and
+//! `weapons_damage/frame_order_4c9740.md` in the notes repository.
 
 use glam::Vec3;
 use hecs::{Entity, World};
 
 use mercs2_core::event::EventBus;
+use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
 use mercs2_core::PhysicsQuery;
 
-use crate::components::{RuntimeExplosion, RuntimeProjectile, WeaponFrame};
-use mercs2_core::Human;
+use crate::components::{
+    RuntimeExplosion, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_DYING, PF_EVERY_FRAME, PF_FLIGHT_NOISE,
+    PF_HALF_RATE, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP, PF_TRACER,
+};
 use crate::impact::Impact;
 
 /// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
@@ -26,13 +31,24 @@ const TWO: f32 = 2.0;
 /// `[0x00B9B664]`.
 const ONE: f32 = 1.0;
 
-/// What [`integrate`] reads from the world: the Havok world's gravity (`[[[0x0117504C]+0x23C]+0x10]`) and
-/// the world box (min `0x0179C7BC`, max `0x0179C7C8`).
+/// `[0x00BB903C]` = `0x45800000`: the world's half extent. `0x00516607` loads it into all three inputs
+/// of `FUN_005168B0`, which writes the world box `0x0179C7BC`–`0x0179C7D0` as ±that value rounded up to
+/// a multiple of 256 (4096 already is).
+pub const WORLD_EXTENT: f32 = f32::from_bits(0x4580_0000);
+/// The world box minimum, `0x0179C7BC`.
+pub const BOX_MIN: [f32; 3] = [-WORLD_EXTENT; 3];
+/// The world box maximum, `0x0179C7C8`.
+pub const BOX_MAX: [f32; 3] = [WORLD_EXTENT; 3];
+
+/// The layer mask a round's ray passes (`0x00531320`).
+pub const BULLET_MASK: u32 = 0x223F_6FDA;
+/// The mask when `[[0x01176018]+0xCD]` is set (`0x00531327`): layer 20 dropped.
+pub const BULLET_MASK_CD: u32 = 0x222F_6FDA;
+
+/// What [`integrate`] reads from the world: the Havok world's gravity (`[[[0x0117504C]+0x23C]+0x10]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlightWorld {
     pub gravity: [f32; 3],
-    pub box_min: [f32; 3],
-    pub box_max: [f32; 3],
 }
 
 /// What [`integrate`] hands back: the distance flown (the sum of speed·h over the sub-steps, `xmm0`) and
@@ -43,19 +59,33 @@ pub struct Flown {
     pub out_of_world: bool,
 }
 
+/// The forward axis of a quaternion as the exe writes it: `s = 2 / (((x² + y²) + z²) + w²)`,
+/// `(y·(w·s) + x·(z·s), y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`.
+fn forward(q: [f32; 4]) -> [f32; 3] {
+    let [qx, qy, qz, qw] = q;
+    let s = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
+    let (zs, ws) = (qz * s, qw * s);
+    [qy * ws + qx * zs, qy * zs - qx * ws, (qw * ws + qz * zs) - ONE]
+}
+
+/// The world-box test of `FUN_0052F450` and `FUN_00530340`: `max >= p` then `p >= min` on each axis
+/// (`comiss`, so a NaN is outside).
+fn inside_box(p: [f32; 3]) -> bool {
+    (0..3).all(|i| BOX_MAX[i] >= p[i]) && (0..3).all(|i| p[i] >= BOX_MIN[i])
+}
+
 /// `FUN_0052F450(rec, dt, pose)`: the projectile pose moved through `dt` in sub-steps `h = min(remaining,
 /// 0.08)`, each adding `speed·h` to the distance flown.
 ///
 /// - GravityScale 0 (`ucomiss`, so a NaN takes the other branch): the position moves along the
-///   quaternion's forward axis, `s = 2 / (((x² + y²) + z²) + w²)`, `fwd = (y·(w·s) + x·(z·s),
-///   y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`, `p += fwd·(speed·h)` (`0x0052F7CF`–`0x0052F896`).
+///   quaternion's [`forward`] axis, `p += fwd·(speed·h)` (`0x0052F7CF`–`0x0052F896`).
 /// - Otherwise the velocity `v = (gravity·GravityScale)·h + fwd·speed` bends the heading: the target
 ///   `p + v·h` and the frame [`mercs2_core::d3dx::look_at`]`(v, up, target)` give the new position and,
 ///   through `FUN_008231D0`, the new quaternion; the frame counter goes `max(c, 1) + 1`
 ///   (`0x0052F89B`–`0x0052FAB4`).
-/// - A sub-step ending outside the world box (`comiss`, so a NaN is outside) returns at once without
-///   writing the pose; otherwise the pose takes the position and quaternion and its counter becomes
-///   `max(counter, c) + 1`, where `c` starts at `max(counter, 1) + 1` (`0x0052FAB7`–`0x0052FB51`).
+/// - A sub-step ending outside the world box returns at once without writing the pose; otherwise the
+///   pose takes the position and quaternion and its counter becomes `max(counter, c) + 1`, where `c`
+///   starts at `max(counter, 1) + 1` (`0x0052FAB7`–`0x0052FB51`).
 ///
 /// A record with FlightNoise (flag `0x20`) takes `0x0052F553`–`0x0052F791`, which is not ported: an
 /// error at its first sub-step. A `dt` that is not above 0 flies nothing.
@@ -75,10 +105,7 @@ pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, po
         if flight_noise {
             return Err("FUN_0052F450 0x0052F553-0x0052F791: the FlightNoise orientation is not ported".to_string());
         }
-        let [qx, qy, qz, qw] = q;
-        let s = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
-        let (zs, ws) = (qz * s, qw * s);
-        let fwd = [qy * ws + qx * zs, qy * zs - qx * ws, (qw * ws + qz * zs) - ONE];
+        let fwd = forward(q);
         let next = if gravity_scale == 0.0 {
             [fwd[0] * step + p[0], fwd[1] * step + p[1], fwd[2] * step + p[2]]
         } else {
@@ -89,8 +116,7 @@ pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, po
             c = c.max(1).wrapping_add(1);
             [m[12], m[13], m[14]]
         };
-        let inside = (0..3).all(|i| world.box_max[i] >= next[i] && next[i] >= world.box_min[i]);
-        if !inside {
+        if !inside_box(next) {
             return Ok(Flown { distance: flown, out_of_world: true });
         }
         p = next;
@@ -104,119 +130,372 @@ pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, po
     }
 }
 
-/// One resolved projectile outcome, applied after the (immutable) integration query is dropped.
-enum Outcome {
-    /// Direct hit on `victim` (if any) at `point`; despawn the projectile. `normal` is the physics
-    /// contact normal (may be degenerate → the impact channel falls back to reverse-travel); `dir` is
-    /// the projectile's unit travel direction at impact (the reverse-travel fallback source).
-    Hit {
-        proj: Entity,
-        victim: Option<Entity>,
-        point: Vec3,
-        normal: Vec3,
-        dir: Vec3,
-    },
-    /// Lifetime expired at `point`; despawn (detonate in place if explosive).
-    Expired { proj: Entity, point: Vec3 },
+/// `FUN_00530340` (`esi` = the record): whether the round is still in play. The record's own pose (the
+/// second pose of `FUN_005300E0`, the record's even with a tracer) must be inside the world box, and,
+/// when its HibernationControl distance `+0x88` is above 0 (`comiss; jbe`, so a NaN skips it), some
+/// active viewer must be within that distance (`FUN_00517150`,
+/// [`mercs2_core::hibernation::any_viewer_within`]). Flag `0x2` becomes "not in play"
+/// (`0x005303DF`–`0x005303F1`); the result is "in play".
+pub fn bounds(rec: &mut RuntimeProjectile, viewers: &[Option<Viewer>; MAX_VIEWERS]) -> bool {
+    let p = rec.pose.pos;
+    let mut inside = inside_box(p);
+    if inside && rec.hibernation > 0.0 {
+        inside = any_viewer_within(viewers, p, rec.hibernation);
+    }
+    rec.flags = (rec.flags & !PF_OUT) | if inside { 0 } else { PF_OUT };
+    inside
 }
 
-/// Advance every [`RuntimeProjectile`] one fixed step. Returns the number despawned this tick
-/// (impact + expiry) for tests/telemetry. This is the legacy entry point that **discards** the impact
-/// FX channel; call [`projectile_system_impacts`] to capture it.
-pub fn projectile_system(
-    world: &mut World,
-    dt: f32,
-    bus: &mut EventBus,
-    physics: Option<&dyn PhysicsQuery>,
-) -> u32 {
-    let mut sink = Vec::new();
-    projectile_system_impacts(world, dt, bus, physics, &mut sink)
+/// One world-ray request as `FUN_00409560` builds it: `+0x00` from, `+0x0C` to, `+0x18` layer mask,
+/// `+0x1C` the guid to ignore, `+0x29` the ignore flag (1 = the guid is expanded to the shooter's linked
+/// set, 0 = that guid alone), and the job tag `FUN_00409640` stores at slot `+0x7C`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayRequest {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub mask: u32,
+    pub ignore: u32,
+    pub ignore_flag: u8,
+    pub tag: u32,
 }
 
-/// Advance every [`RuntimeProjectile`] one fixed step, appending a bullet/blood [`Impact`] for each
-/// **non-explosive** direct hit to `impacts` (explosive rounds emit their impact through the
-/// [`RuntimeExplosion`] they spawn, handled by [`explosion_system_impacts`]). Returns the number
-/// despawned this tick.
-pub fn projectile_system_impacts(
-    world: &mut World,
-    dt: f32,
-    bus: &mut EventBus,
-    physics: Option<&dyn PhysicsQuery>,
-    impacts: &mut Vec<Impact>,
-) -> u32 {
-    let mut outcomes: Vec<Outcome> = Vec::new();
+/// The world-ray job queue of the job system `[0x01175034]`: the requests submitted this generation.
+/// A handle is `(generation << 16) | (slot + 1)` (`FUN_00409640`, generation word `[sys+0x5C860]`); the
+/// slot is the request's index in submission order (INFERRED: the slot allocator `thunk_FUN_0291A000`
+/// is not read).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RayJobs {
+    generation: u16,
+    requests: Vec<RayRequest>,
+}
 
-    for (pe, p) in world.query::<(Entity, &mut RuntimeProjectile)>().iter() {
-        // Update::Gravity — +Y up, so gravity subtracts from vy.
-        p.vel.y -= p.gravity * dt;
-        // Update::Movement — integrate.
-        let from = p.pos;
-        let to = p.pos + p.vel * dt;
-        // Update::Raycast — sweep the segment for an impact.
-        let seg = to - from;
-        let len = seg.length();
-        let mut impacted = false;
-        if len > 1e-6 {
-            if let Some(pq) = physics {
-                let dir = seg / len;
-                if let Some(hit) = pq.raycast(from, dir, len) {
-                    outcomes.push(Outcome::Hit {
-                        proj: pe,
-                        victim: hit.entity,
-                        point: hit.point,
-                        normal: hit.normal,
-                        dir,
-                    });
-                    impacted = true;
-                }
+impl RayJobs {
+    /// Queue `request` (`FUN_00409640`) and return its handle.
+    pub fn submit(&mut self, request: RayRequest) -> u32 {
+        self.requests.push(request);
+        (u32::from(self.generation) << 16) | self.requests.len() as u32
+    }
+
+    /// This generation's requests, in submission order.
+    pub fn requests(&self) -> &[RayRequest] {
+        &self.requests
+    }
+}
+
+/// `0x017BED48` record slots hold a guid or this.
+const EMPTY: u32 = u32::MAX;
+/// `[desc+0x2C]` = `0x9E3779B9`: the slot hash multiplier (`FUN_0064A090`).
+const SLOT_HASH: u32 = 0x9E37_79B9;
+/// `[desc+0x40]`: the container's first capacity.
+const FIRST_CAPACITY: u32 = 512;
+/// `[desc+0x28]` = 128: the capacity a grow adds (INFERRED: the PC grow `0x0064A1D0` is VM; the PS3
+/// twin `FUN_0031F428` adds the field in the same place).
+const GROW_BY: u32 = 128;
+/// `[0x00BEB510]` = 0.8 (double): an insert grows the table when the count reaches `(int)(cap · 0.8)`.
+const LOAD: f64 = 0.8;
+
+/// The RuntimeProjectile container `0x017BED48`: an open-addressing table of guids. A guid's home slot
+/// is `(0x9E3779B9 · guid) mod capacity`, probed forward one slot at a time with wrap to the guid or an
+/// empty slot (`FUN_0064A090`); the schedule walks the slots in ascending order. The records stay on
+/// their entities; the table orders the walk and maps guid → entity.
+///
+/// Insert (`FUN_0064A600`): a guid already in the table keeps its slot; otherwise, when the count equals
+/// `(int)(capacity · 0.8)`, the table grows by 128 first. Remove and grow are VM on PC; their rules are
+/// the PS3 twins' (`FUN_0031FDF8`: empty the slot, then take out and re-insert each following entry up
+/// to the first empty slot, in chain order; `FUN_0031F428`: re-insert the old slots in ascending order).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileTable {
+    slots: Vec<u32>,
+    entities: Vec<Option<Entity>>,
+    count: u32,
+}
+
+impl Default for ProjectileTable {
+    fn default() -> Self {
+        ProjectileTable { slots: vec![EMPTY; FIRST_CAPACITY as usize], entities: vec![None; FIRST_CAPACITY as usize], count: 0 }
+    }
+}
+
+impl ProjectileTable {
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// `FUN_0064A090`: the slot holding `guid`, or the empty slot its probe stops at.
+    fn probe(&self, guid: u32) -> usize {
+        let cap = self.slots.len();
+        let mut s = (SLOT_HASH.wrapping_mul(guid) % cap as u32) as usize;
+        while self.slots[s] != guid && self.slots[s] != EMPTY {
+            s = if s + 1 == cap { 0 } else { s + 1 };
+        }
+        s
+    }
+
+    /// `FUN_0064A600`: put `guid` → `entity` in the table.
+    pub fn insert(&mut self, guid: u32, entity: Entity) {
+        let mut s = self.probe(guid);
+        if self.slots[s] != guid {
+            if self.count as i64 == (self.slots.len() as f64 * LOAD) as i64 {
+                self.grow(self.slots.len() + GROW_BY as usize);
+                s = self.probe(guid);
+            }
+            self.slots[s] = guid;
+            self.count += 1;
+        }
+        self.entities[s] = Some(entity);
+    }
+
+    /// The table's remove (PS3 `FUN_0031FDF8`): a guid not in the table is left alone.
+    pub fn remove(&mut self, guid: u32) {
+        let cap = self.slots.len();
+        let s = self.probe(guid);
+        if self.slots[s] != guid {
+            return;
+        }
+        self.slots[s] = EMPTY;
+        self.entities[s] = None;
+        self.count -= 1;
+        let mut i = if s + 1 == cap { 0 } else { s + 1 };
+        while self.slots[i] != EMPTY {
+            let (g, e) = (self.slots[i], self.entities[i]);
+            self.slots[i] = EMPTY;
+            self.entities[i] = None;
+            let j = self.probe(g);
+            self.slots[j] = g;
+            self.entities[j] = e;
+            i = if i + 1 == cap { 0 } else { i + 1 };
+        }
+    }
+
+    /// The table's grow (PS3 `FUN_0031F428`): the old slots re-inserted in ascending order.
+    fn grow(&mut self, cap: usize) {
+        let old = std::mem::replace(&mut self.slots, vec![EMPTY; cap]);
+        let old_e = std::mem::replace(&mut self.entities, vec![None; cap]);
+        for (g, e) in old.into_iter().zip(old_e) {
+            if g != EMPTY {
+                let j = self.probe(g);
+                self.slots[j] = g;
+                self.entities[j] = e;
             }
         }
-        if impacted {
-            continue;
-        }
-        p.pos = to;
-        // Lifetime.
-        p.life -= dt;
-        if p.life <= 0.0 {
-            outcomes.push(Outcome::Expired { proj: pe, point: p.pos });
-        }
     }
 
-    let mut despawned = 0u32;
-    for outcome in outcomes {
-        let (proj, victim, point, hit_facing) = match outcome {
-            Outcome::Hit { proj, victim, point, normal, dir } => (proj, victim, point, Some((normal, dir))),
-            Outcome::Expired { proj, point } => (proj, None, point, None),
-        };
-        // Read the projectile's payload before despawning it.
-        let payload = world.get::<&RuntimeProjectile>(proj).ok().map(|p| {
-            (
-                p.owner,
-                p.damage,
-                p.damage_key,
-                p.explosive,
-            )
-        });
-        let Some((owner, damage, key, explosive)) = payload else {
-            continue;
-        };
-        // Direct hit damage.
-        if let Some(v) = victim {
-            crate::damage::apply_hit(world, bus, v, Some(owner), damage, key);
-        }
-        // Explosive round: spawn a blast at the impact/expiry point (its Explosion impact is emitted by
-        // the explosion pass). A non-explosive direct hit emits a bullet/blood impact here.
-        if let Some(exp) = explosive {
-            world.spawn((RuntimeExplosion::new(Some(owner), point, exp, key),));
-        } else if let Some((normal, dir)) = hit_facing {
-            // A person hit sprays blood; a world/prop/vehicle hit leaves a bullet hole.
-            let is_character = victim.map(|v| world.get::<&Human>(v).is_ok()).unwrap_or(false);
-            impacts.push(Impact::from_hit(point, normal, dir, is_character));
-        }
-        let _ = world.despawn(proj);
-        despawned += 1;
+    /// The first occupied slot at or after `from` (`FUN_00407610` and the walk's advance
+    /// `0x00532B98`–`0x00532BCD`).
+    fn next_from(&self, from: usize) -> Option<usize> {
+        (from..self.slots.len()).find(|&s| self.slots[s] != EMPTY)
     }
-    despawned
+
+    /// Slot `s`'s guid and entity, if occupied.
+    pub fn slot(&self, s: usize) -> Option<(u32, Entity)> {
+        match (self.slots.get(s), self.entities.get(s)) {
+            (Some(&g), Some(&Some(e))) if g != EMPTY => Some((g, e)),
+            _ => None,
+        }
+    }
+}
+
+/// The four callees of the schedule, so a gate can record them: the check `FUN_00530FA0` (true = the
+/// round is finished), the bounds test `FUN_00530340`, the step `FUN_005310C0` and the destroy
+/// `0x00532910`.
+pub trait FlightCalls {
+    fn check(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<bool, String>;
+    fn bounds(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
+    fn step(&mut self, world: &mut World, entity: Entity, guid: u32, dt: f32) -> Result<(), String>;
+    fn destroy(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
+}
+
+fn record(world: &World, e: Entity, guid: u32) -> Result<RuntimeProjectile, String> {
+    world.get::<&RuntimeProjectile>(e).map(|r| *r).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))
+}
+
+fn set_record(world: &mut World, e: Entity, guid: u32, f: impl FnOnce(&mut RuntimeProjectile)) -> Result<(), String> {
+    let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
+    f(&mut r);
+    Ok(())
+}
+
+/// `FUN_005329E0(dt)`: one frame of every round in `table`, in ascending slot order. `parity` is the
+/// byte `0x00CFBC1B`, toggled first (`bl = (byte == 0)`). Per record (flags read once, `0x00532A9C`):
+///
+/// - skipped unless `!(f & 0x10) && (f & 0x100) && (f & 0x400)`; else `+0x68 += dt`;
+/// - `A = (f & 0x800) || !(f & 0x2000)`, `D = (f & 2) || (f & 0x200)`, `p = f & 1`;
+///   check iff `(p != bl || A) && !D`, step iff `(p == bl || A) && !D`;
+/// - `dt <= 0` (`comiss`; a NaN takes the step path): bounds, then destroy if not finished and flag 2;
+/// - otherwise, not finished: step with `+0x68` then `+0x68 = 0` when stepping, then destroy if flag 2.
+///
+/// A destroy takes the round out of `table` at once (PS3 twin `FUN_004418C8`), and the walk goes on
+/// from the next slot. Returns the count `[0x01175DF4]` of rounds that were processed and kept.
+pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8, dt: f32, calls: &mut impl FlightCalls) -> Result<u32, String> {
+    let bl = u8::from(*parity == 0);
+    *parity = bl;
+    let mut count = 0u32;
+    let mut at = 0usize;
+    while let Some(s) = table.next_from(at) {
+        at = s + 1;
+        let (guid, e) = table.slot(s).expect("next_from returns an occupied slot");
+        let f = record(world, e, guid)?.flags;
+        if f & PF_SKIP != 0 || f & PF_LAUNCHED == 0 || f & PF_REGISTERED == 0 {
+            continue;
+        }
+        set_record(world, e, guid, |r| r.dt_acc = dt + r.dt_acc)?;
+        let every = f & PF_EVERY_FRAME != 0 || f & PF_HALF_RATE == 0;
+        let dead = f & PF_OUT != 0 || f & PF_DYING != 0;
+        let p = (f & PF_PARITY) as u8;
+        let do_check = (p != bl || every) && !dead;
+        let do_step = (p == bl || every) && !dead;
+        let finished = if do_check { calls.check(world, e, guid)? } else { false };
+        if !(0.0 < dt || dt.is_nan()) {
+            calls.bounds(world, e, guid)?;
+        } else if !finished && do_step {
+            let acc = record(world, e, guid)?.dt_acc;
+            calls.step(world, e, guid, acc)?;
+            set_record(world, e, guid, |r| r.dt_acc = 0.0)?;
+        }
+        if !finished && record(world, e, guid)?.flags & PF_OUT != 0 {
+            calls.destroy(world, e, guid)?;
+            table.remove(guid);
+            continue;
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// `FUN_005310C0(guid, dt)` (`eax` = the record): one step of a round, submitting its next ray.
+///
+/// 1. The start pose: the record's (`FUN_0052FE70`, VM; its readable twin `FUN_005300E0` copies the pose
+///    and sets the copy's counter to `max(copy's, record's) + 1`, the copy being uninitialised stack in
+///    `FUN_005310C0`: the port takes the record's counter + 1, INFERRED). A tracer (flag 8, a
+///    RuntimeFakeProjectile pose) is an error: not ported.
+/// 2. `from` = the start position, pulled back along [`forward`] by `+0x6C` when that is above 0
+///    (`comiss; jbe`), then `+0x6C = 0` (`0x005310E6`–`0x005311CC`).
+/// 3. [`integrate`] the pose through `dt` (flag 2 when it leaves the world box); the record takes the
+///    new position and orientation and its counter becomes `max(record's, pose's) + 1` (`FUN_0052FFF0`).
+/// 4. `+0x64 += distance`.
+/// 5. The ignore guid: `+0x70` with flag 0 after a pass-through, else `+0x78` with flag 1, `+0x78`
+///    first set from the round's RuntimeOwnerGuid when that is non-zero, else from `+0x74`
+///    (`0x005312E7`–`0x00531308`).
+/// 6. A ray request from `from` to the new position with `mask` (`FUN_00409560`, tag 0); `+0x60` = the
+///    handle, `+0x70 = 0`.
+pub fn step(
+    rec: &mut RuntimeProjectile,
+    owner: Option<RuntimeOwnerGuid>,
+    dt: f32,
+    world: &FlightWorld,
+    mask: u32,
+    jobs: &mut RayJobs,
+) -> Result<(), String> {
+    if rec.flags & PF_TRACER != 0 {
+        return Err("FUN_005310C0: a round with a tracer (flag 8, RuntimeFakeProjectile, FUN_0052FE70 / FUN_0052FFF0) is not ported".to_string());
+    }
+    let mut p1 = WeaponFrame { stamp: rec.pose.stamp.wrapping_add(1), ..rec.pose };
+    let mut from = p1.pos;
+    if rec.pull_back > 0.0 {
+        let fwd = forward(p1.quat);
+        let d = rec.pull_back;
+        from = [p1.pos[0] - fwd[0] * d, p1.pos[1] - fwd[1] * d, p1.pos[2] - fwd[2] * d];
+        rec.pull_back = 0.0;
+    }
+    let flown = integrate(rec.gravity_scale, rec.speed, rec.flags & PF_FLIGHT_NOISE != 0, dt, &mut p1, world)?;
+    if flown.out_of_world {
+        rec.flags |= PF_OUT;
+    }
+    rec.pose.pos = p1.pos;
+    rec.pose.quat = p1.quat;
+    rec.pose.stamp = rec.pose.stamp.max(p1.stamp).wrapping_add(1);
+    rec.travelled = rec.travelled + flown.distance;
+    let (ignore, ignore_flag) = if rec.penetrated != 0 {
+        (rec.penetrated, 0)
+    } else {
+        if rec.ignore == 0 {
+            rec.ignore = match owner {
+                Some(RuntimeOwnerGuid(g)) if g != 0 => g,
+                _ => rec.weapon,
+            };
+        }
+        (rec.ignore, 1)
+    };
+    rec.ray = jobs.submit(RayRequest { from, to: p1.pos, mask, ignore, ignore_flag, tag: 0 });
+    rec.penetrated = 0;
+    Ok(())
+}
+
+/// What the weapon tick reads from the rest of the game each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameplayFrame {
+    /// The Havok world's gravity, `[[[0x0117504C]+0x23C]+0x10]`.
+    pub gravity: [f32; 3],
+    /// The hibernation viewers, the table at `0x0179C800` with its active bytes at `0x0179C830`.
+    pub viewers: [Option<Viewer>; MAX_VIEWERS],
+}
+
+/// The projectile pass's own state across frames.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlightState {
+    /// The RuntimeProjectile container `0x017BED48`.
+    pub table: ProjectileTable,
+    /// The parity byte `0x00CFBC1B`.
+    pub parity: u8,
+    /// The world-ray requests of this frame.
+    pub jobs: RayJobs,
+    /// `[[0x01176018]+0xCD]`, which selects [`BULLET_MASK_CD`]. `FUN_00630B20` zeroes it; its one writer,
+    /// `FUN_004C2C20`, takes it from config key `0xAD831DC7`, which no key of the shipped `Mercs2.ini`
+    /// hashes to (INFERRED: a development setting, 0 in the shipped game; 0 in the mid-mission capture).
+    pub mask_flag_cd: bool,
+}
+
+/// The schedule's callees as the game runs them.
+struct Flight<'a> {
+    frame: &'a GameplayFrame,
+    jobs: &'a mut RayJobs,
+    mask: u32,
+}
+
+impl FlightCalls for Flight<'_> {
+    /// `FUN_00530FA0`: no pending ray handle → not finished; a pending one needs the hit resolve
+    /// `FUN_005305E0`, which is not ported.
+    fn check(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<bool, String> {
+        if record(world, e, guid)?.ray == 0 {
+            return Ok(false);
+        }
+        Err(format!("projectile 0x{guid:08X}: its ray result needs FUN_00530FA0 / FUN_005305E0, which is not ported"))
+    }
+
+    fn bounds(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<(), String> {
+        let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
+        bounds(&mut r, &self.frame.viewers);
+        Ok(())
+    }
+
+    fn step(&mut self, world: &mut World, e: Entity, guid: u32, dt: f32) -> Result<(), String> {
+        let owner = world.get::<&RuntimeOwnerGuid>(e).ok().map(|o| *o);
+        let flight = FlightWorld { gravity: self.frame.gravity };
+        let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
+        step(&mut r, owner, dt, &flight, self.mask, self.jobs)
+    }
+
+    /// `0x00532910` (VM; PS3 twin `FUN_004418C8`): the round leaves the container and its entity goes.
+    /// The exe queues the despawn (`FUN_003CD338`); its consumer is not read, and the destroy triggers no
+    /// SpawnOnDeath in the twin's body.
+    fn destroy(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<(), String> {
+        world.despawn(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} is already gone"))
+    }
+}
+
+/// One frame of every round: [`schedule`] with the game's callees. Returns `[0x01175DF4]`.
+pub fn projectile_pass(world: &mut World, dt: f32, frame: &GameplayFrame, state: &mut FlightState) -> Result<u32, String> {
+    let mask = if state.mask_flag_cd { BULLET_MASK_CD } else { BULLET_MASK };
+    let mut calls = Flight { frame, jobs: &mut state.jobs, mask };
+    schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
 }
 
 /// Advance every [`RuntimeExplosion`]: apply its radial damage once (on its first tick) via the
@@ -307,9 +586,9 @@ pub fn explosion_system_impacts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mercs2_core::{Health, Human};
-    use crate::damage::DamageKey;
+    use mercs2_core::Health;
     use crate::stats::ExplosiveStats;
+    use crate::damage::DamageKey;
     use mercs2_core::physics_query::{ClosestPoint, RayHit};
     use mercs2_core::Transform;
 
@@ -323,15 +602,21 @@ mod tests {
 
     /// Gate G9: [`integrate`] against `FUN_0052F450` executed from the exe's bytes on MM's cached
     /// RuntimeProjectile `0x20BC9130` (generator `weapons_damage/gates/gen_g9_integrator.py` in the notes
-    /// repo), over GravityScale × speed × dt × pose, the world gravity and box the capture's (the `#` line):
-    /// the pose after, the distance flown and the out-of-world flag, bit for bit.
+    /// repo), over GravityScale × speed × dt × pose, the world gravity and box the capture's (the `#` line;
+    /// the box equals [`BOX_MIN`] / [`BOX_MAX`]): the pose after, the distance flown and the out-of-world
+    /// flag, bit for bit.
     #[test]
     fn integrate_matches_fun_0052f450() {
         let table = include_str!("../gate_data/weapons/g9_integrator.tsv");
         let world_line = table.lines().next().expect("the # world line");
         let w: Vec<f32> = world_line.split_whitespace().filter(|t| t.starts_with("0x")).map(|t| hexf(t, world_line)).collect();
         assert_eq!(w.len(), 9, "{world_line}");
-        let world = FlightWorld { gravity: [w[0], w[1], w[2]], box_min: [w[3], w[4], w[5]], box_max: [w[6], w[7], w[8]] };
+        assert_eq!(
+            [w[3], w[4], w[5], w[6], w[7], w[8]].map(f32::to_bits),
+            [BOX_MIN[0], BOX_MIN[1], BOX_MIN[2], BOX_MAX[0], BOX_MAX[1], BOX_MAX[2]].map(f32::to_bits),
+            "the capture's world box is the constant one"
+        );
+        let world = FlightWorld { gravity: [w[0], w[1], w[2]] };
         let (mut rows, mut outside, mut bent) = (0, 0, 0);
         for line in table.lines().skip(2) {
             let c: Vec<&str> = line.split('\t').collect();
@@ -360,7 +645,7 @@ mod tests {
     /// flight; a dt of 0 flies nothing and never reaches it.
     #[test]
     fn integrate_refuses_flight_noise() {
-        let world = FlightWorld { gravity: [0.0, -9.0, 0.0], box_min: [-4096.0; 3], box_max: [4096.0; 3] };
+        let world = FlightWorld { gravity: [0.0, -9.0, 0.0] };
         let mut pose = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] };
         assert!(integrate(0.0, 42.5, true, 1.0 / 60.0, &mut pose, &world).is_err());
         assert_eq!(integrate(0.0, 42.5, true, 0.0, &mut pose, &world), Ok(Flown { distance: 0.0, out_of_world: false }));
@@ -379,169 +664,365 @@ mod tests {
         }
     }
 
-    #[test]
-    fn projectile_falls_under_gravity_and_expires() {
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        let pe = world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::ZERO,
-            vel: Vec3::new(0.0, 0.0, 20.0),
-            gravity: 10.0,
-            life: 0.05,
-            damage: 5.0,
-            damage_key: DamageKey::BulletLarge,
-            explosive: None,
-        },));
-        // One 1/60 tick: gravity pulls vy negative, position advances +Z.
-        projectile_system(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics));
-        let p = world.get::<&RuntimeProjectile>(pe).unwrap();
-        assert!(p.vel.y < 0.0, "gravity applied");
-        assert!(p.pos.z > 0.0, "moved forward");
-        drop(p);
-        // Run past its short life → despawn.
-        let n = projectile_system(&mut world, 0.05, &mut bus, Some(&NoPhysics));
-        assert_eq!(n, 1);
-        assert!(world.get::<&RuntimeProjectile>(pe).is_err());
+    fn entity_ids(world: &mut World, n: usize) -> Vec<Entity> {
+        (0..n).map(|_| world.spawn(())).collect()
     }
 
+    /// Gate G13: the RuntimeProjectile container of the mid-mission capture (generator
+    /// `weapons_damage/gates/gen_g13_container.py`): inserting its 37 guids puts each in the slot the
+    /// capture holds it in, at the capture's capacity and count.
     #[test]
-    fn explosive_projectile_detonates_on_expiry() {
+    fn table_places_the_capture_guids_in_their_slots() {
+        let table = include_str!("../gate_data/weapons/g13_container.tsv");
+        let head: Vec<&str> = table.lines().next().expect("# line").split_whitespace().collect();
+        assert_eq!(head, ["#", "capacity", "512", "count", "37", "multiplier", "0x9E3779B9"]);
+        let rows: Vec<(usize, u32)> = table
+            .lines()
+            .skip(2)
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                (c[0].parse().unwrap_or_else(|e| panic!("{l}: {e}")), hex(c[1], l))
+            })
+            .collect();
         let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        // A victim sitting where the projectile expires.
-        let victim = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 1.0)), Health::new(100.0)));
-        world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::new(0.0, 0.0, 1.0),
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            life: 0.01,
-            damage: 0.0,
-            damage_key: DamageKey::Explosion,
-            explosive: Some(ExplosiveStats { radius: 5.0, max_force: 10.0, damage: 60.0, min_force_falloff: 0.0 }),
-        },));
-        // Expire the projectile → spawns a RuntimeExplosion.
-        projectile_system(&mut world, 0.02, &mut bus, Some(&NoPhysics));
-        // Run the explosion system → damages the nearby victim (centre → full damage).
-        let applied = explosion_system(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics));
-        assert_eq!(applied, 1);
-        assert!(world.get::<&Health>(victim).unwrap().cur < 100.0);
+        let es = entity_ids(&mut world, rows.len());
+        let mut t = ProjectileTable::default();
+        for (&(_, g), &e) in rows.iter().zip(&es) {
+            t.insert(g, e);
+        }
+        assert_eq!((t.capacity(), t.len()), (512, 37));
+        for (&(s, g), &e) in rows.iter().zip(&es) {
+            assert_eq!(t.slot(s), Some((g, e)), "slot {s}");
+        }
     }
 
-    /// A physics stub that reports a hit at a fixed distance ahead with an optional victim.
-    struct HitAhead {
-        victim: Option<Entity>,
-        dist: f32,
+    /// The remove rule of the PS3 twin `FUN_0031FDF8`: emptying a slot re-inserts the entries after it up
+    /// to the first empty slot, so an entry displaced by a collision moves back towards its home.
+    #[test]
+    fn table_remove_reinserts_the_trailing_cluster() {
+        let mut world = World::new();
+        let es = entity_ids(&mut world, 3);
+        // Three guids with the same home slot: `home(g) = (0x9E3779B9 · g) mod 512`; `g` and `g + 512`
+        // and `g + 1024` share it because 512 divides `0x9E3779B9 · 512`.
+        let (a, b, c) = (0x4000_0001u32, 0x4000_0201u32, 0x4000_0401u32);
+        let home = (SLOT_HASH.wrapping_mul(a) % 512) as usize;
+        let mut t = ProjectileTable::default();
+        t.insert(a, es[0]);
+        t.insert(b, es[1]);
+        t.insert(c, es[2]);
+        let at = |k: usize| (home + k) % 512;
+        assert_eq!([t.slot(at(0)), t.slot(at(1)), t.slot(at(2))], [Some((a, es[0])), Some((b, es[1])), Some((c, es[2]))]);
+        t.remove(a);
+        assert_eq!([t.slot(at(0)), t.slot(at(1)), t.slot(at(2))], [Some((b, es[1])), Some((c, es[2])), None]);
+        assert_eq!(t.len(), 2);
+        t.remove(0x4000_0601);
+        assert_eq!(t.len(), 2, "a guid not in the table changes nothing");
     }
-    impl PhysicsQuery for HitAhead {
-        fn raycast(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<RayHit> {
-            if self.dist <= max {
-                Some(RayHit {
-                    point: origin + dir * self.dist,
-                    normal: -dir,
-                    distance: self.dist,
-                    entity: self.victim,
-                })
+
+    /// The grow rule of `FUN_0064A600` (count == (int)(capacity · 0.8), `[0x00BEB510]`) with the PS3 twin's
+    /// increment and ascending re-insert: the 410th distinct guid grows the table to 640 first, and every
+    /// guid is still found.
+    #[test]
+    fn table_grows_at_four_fifths() {
+        let mut world = World::new();
+        let es = entity_ids(&mut world, 410);
+        let mut t = ProjectileTable::default();
+        for (k, &e) in es.iter().enumerate().take(409) {
+            t.insert(0x4000_0000 + k as u32, e);
+        }
+        assert_eq!((t.capacity(), t.len()), (512, 409));
+        t.insert(0x4000_0000 + 409, es[409]);
+        assert_eq!((t.capacity(), t.len()), (640, 410));
+        for (k, &e) in es.iter().enumerate() {
+            let g = 0x4000_0000 + k as u32;
+            assert_eq!(t.slot(t.probe(g)), Some((g, e)));
+        }
+    }
+
+    /// Gate G14: [`bounds`] and [`mercs2_core::hibernation::any_viewer_within`] against `FUN_00530340` /
+    /// `FUN_00517150` executed from the exe's bytes on MM's record `0x20BC9130` (generator
+    /// `weapons_damage/gates/gen_g14_bounds.py`): position × distance × viewer set × flag 2, the result and
+    /// the flags after, bit for bit.
+    #[test]
+    fn bounds_matches_fun_00530340() {
+        let table = include_str!("../gate_data/weapons/g14_bounds.tsv");
+        let mut sets: Vec<[Option<Viewer>; MAX_VIEWERS]> = Vec::new();
+        for line in table.lines().filter(|l| l.starts_with("# set")) {
+            let w: Vec<&str> = line.split_whitespace().skip(3).collect();
+            assert_eq!(w.len(), MAX_VIEWERS, "{line}");
+            let mut vs = [None; MAX_VIEWERS];
+            for (j, t) in w.iter().enumerate() {
+                let c: Vec<&str> = t.split(',').collect();
+                if c[0] == "1" {
+                    vs[j] = Some(Viewer { position: [hexf(c[1], line), hexf(c[2], line), hexf(c[3], line)], local: true });
+                }
+            }
+            sets.push(vs);
+        }
+        assert_eq!(sets.len(), 4);
+        let (mut rows, mut inside) = (0, 0);
+        for line in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 8, "{line}");
+            let set: usize = c[0].parse().unwrap();
+            let mut rec = RuntimeProjectile {
+                pose: WeaponFrame { pos: [hexf(c[1], line), hexf(c[2], line), hexf(c[3], line)], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] },
+                ray: 0,
+                travelled: 0.0,
+                dt_acc: 0.0,
+                pull_back: 0.0,
+                penetrated: 0,
+                weapon: 0,
+                ignore: 0,
+                gravity_scale: 0.0,
+                speed: 0.0,
+                hibernation: hexf(c[4], line),
+                flags: hex(c[5], line),
+            };
+            let got = bounds(&mut rec, &sets[set]);
+            assert_eq!(got, c[6] == "1", "{line}: in play");
+            assert_eq!(rec.flags, hex(c[7], line), "{line}: flags");
+            rows += 1;
+            inside += usize::from(got);
+        }
+        assert_eq!((rows, inside), (504, 184), "G14 rows, rows in play");
+    }
+
+    /// The schedule's callees as the G10 generator hooks them: each logs and acts by the record's index.
+    struct Hooks {
+        run: usize,
+        index: std::collections::HashMap<u32, usize>,
+        log: Vec<(u32, char, Option<u32>)>,
+    }
+
+    impl Hooks {
+        fn i(&self, guid: u32) -> usize {
+            self.index[&guid]
+        }
+    }
+
+    impl FlightCalls for Hooks {
+        fn check(&mut self, _world: &mut World, _e: Entity, guid: u32) -> Result<bool, String> {
+            self.log.push((guid, 'C', None));
+            Ok((self.i(guid) + self.run) % 3 == 0)
+        }
+        fn bounds(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<(), String> {
+            let mut r = world.get::<&mut RuntimeProjectile>(e).unwrap();
+            self.log.push((guid, 'B', None));
+            if (self.i(guid) + self.run) % 5 == 0 {
+                r.flags |= PF_OUT;
             } else {
-                None
+                r.flags &= !PF_OUT;
+            }
+            Ok(())
+        }
+        fn step(&mut self, world: &mut World, e: Entity, guid: u32, dt: f32) -> Result<(), String> {
+            self.log.push((guid, 'S', Some(dt.to_bits())));
+            if (self.i(guid) + self.run) % 4 == 0 {
+                world.get::<&mut RuntimeProjectile>(e).unwrap().flags |= PF_OUT;
+            }
+            Ok(())
+        }
+        fn destroy(&mut self, _world: &mut World, _e: Entity, guid: u32) -> Result<(), String> {
+            self.log.push((guid, 'D', None));
+            Ok(())
+        }
+    }
+
+    /// Gate G10: [`schedule`] against `FUN_005329E0` executed from the exe's bytes on MM's container
+    /// (generator `weapons_damage/gates/gen_g10_schedule.py`), its four callees hooked by the same rules on
+    /// both sides: per dt × parity, which callees each record gets in what order, the step's dt, `+0x68`
+    /// and the flags after, the parity byte after and the processed count, bit for bit. The walk runs over
+    /// a [`ProjectileTable`] built from the capture's guids, so the order is the table's.
+    #[test]
+    fn schedule_matches_fun_005329e0() {
+        let table = include_str!("../gate_data/weapons/g10_schedule.tsv");
+        let mut runs: Vec<(Vec<&str>, Vec<Vec<&str>>)> = Vec::new();
+        for line in table.lines().skip(1) {
+            if line.starts_with('#') {
+                runs.push((line.split_whitespace().collect(), Vec::new()));
+            } else {
+                runs.last_mut().expect("a # line first").1.push(line.split('\t').collect());
             }
         }
-        fn closest_point(&self, _p: Vec3, _m: f32) -> Option<ClosestPoint> {
-            None
+        assert_eq!(runs.len(), 8);
+        let mut called = 0;
+        for (r, (head, rows)) in runs.iter().enumerate() {
+            let line = head.join(" ");
+            assert_eq!(rows.len(), 37, "{line}");
+            let dt = hexf(head[4], &line);
+            let mut parity: u8 = head[6].parse().unwrap();
+            let mut world = World::new();
+            let mut t = ProjectileTable::default();
+            let mut hooks = Hooks { run: r, index: Default::default(), log: Vec::new() };
+            let mut ents = Vec::new();
+            for c in rows {
+                let guid = hex(c[1], &line);
+                let i: usize = c[2].parse().unwrap();
+                let rec = RuntimeProjectile {
+                    pose: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] },
+                    ray: 0,
+                    travelled: 0.0,
+                    dt_acc: hexf(c[4], &line),
+                    pull_back: 0.0,
+                    penetrated: 0,
+                    weapon: 0,
+                    ignore: 0,
+                    gravity_scale: 0.0,
+                    speed: 0.0,
+                    hibernation: 0.0,
+                    flags: hex(c[3], &line),
+                };
+                let e = world.spawn((rec,));
+                t.insert(guid, e);
+                hooks.index.insert(guid, i);
+                ents.push(e);
+            }
+            let count = schedule(&mut world, &mut t, &mut parity, dt, &mut hooks).unwrap();
+            assert_eq!((u32::from(parity), count), (head[8].parse().unwrap(), head[10].parse().unwrap()), "{line}");
+            let order: Vec<u32> = rows.iter().filter(|c| c[5] != "-").map(|c| hex(c[1], &line)).collect();
+            let mut seen: Vec<u32> = hooks.log.iter().map(|l| l.0).collect();
+            seen.dedup();
+            assert_eq!(seen, order, "{line}: the walk order");
+            for (c, &e) in rows.iter().zip(&ents) {
+                let guid = hex(c[1], &line);
+                let calls: Vec<String> = hooks.log.iter().filter(|l| l.0 == guid).map(|l| l.1.to_string()).collect();
+                let calls = if calls.is_empty() { "-".to_string() } else { calls.join(",") };
+                assert_eq!(calls, c[5], "{line}: 0x{guid:08X} calls");
+                let step_dt = hooks.log.iter().find(|l| l.0 == guid && l.1 == 'S').map(|l| format!("0x{:08X}", l.2.unwrap()));
+                assert_eq!(step_dt.as_deref().unwrap_or("-"), c[6], "{line}: 0x{guid:08X} step dt");
+                let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
+                assert_eq!((rec.dt_acc.to_bits(), rec.flags), (hex(c[7], &line), hex(c[8], &line)), "{line}: 0x{guid:08X} after");
+                called += usize::from(c[5] != "-");
+            }
         }
-        fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-            pos + delta
-        }
+        assert_eq!(called, 28, "G10 records that got a call");
     }
 
+    /// Gate G15: [`step`] against `FUN_005310C0` executed from the exe's bytes on MM's record `0x20BC9130`
+    /// (generator `weapons_damage/gates/gen_g15_step.py`; the VM pose fetch `FUN_0052FE70` hooked with the
+    /// port's rule): GravityScale × speed × dt × pull-back × penetrated × ignore × position × counter; the
+    /// record after and the ray request, bit for bit (the flag argument's low byte).
     #[test]
-    fn non_explosive_projectile_hit_emits_bullet_or_blood() {
-        use crate::impact::ImpactKind;
-        // World hit (no victim) → Bullet.
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::ZERO,
-            vel: Vec3::new(0.0, 0.0, 30.0),
-            gravity: 0.0,
-            life: 5.0,
-            damage: 10.0,
-            damage_key: DamageKey::BulletLarge,
-            explosive: None,
-        },));
-        let mut impacts = Vec::new();
-        projectile_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&HitAhead { victim: None, dist: 0.1 }), &mut impacts);
-        assert_eq!(impacts.len(), 1);
-        assert_eq!(impacts[0].kind, ImpactKind::Bullet);
-
-        // Person hit (`Human` victim) → Blood.
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        let victim = world.spawn((Human, Health::new(100.0)));
-        world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::ZERO,
-            vel: Vec3::new(0.0, 0.0, 30.0),
-            gravity: 0.0,
-            life: 5.0,
-            damage: 10.0,
-            damage_key: DamageKey::BulletLarge,
-            explosive: None,
-        },));
-        let mut impacts = Vec::new();
-        projectile_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&HitAhead { victim: Some(victim), dist: 0.1 }), &mut impacts);
-        assert_eq!(impacts.len(), 1);
-        assert_eq!(impacts[0].kind, ImpactKind::Blood);
-
-        // Health-bearing non-human (a vehicle) → Bullet: the predicate is `Human`, not `Health`.
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        let car = world.spawn((Health::new(600.0),));
-        world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::ZERO,
-            vel: Vec3::new(0.0, 0.0, 30.0),
-            gravity: 0.0,
-            life: 5.0,
-            damage: 10.0,
-            damage_key: DamageKey::BulletLarge,
-            explosive: None,
-        },));
-        let mut impacts = Vec::new();
-        projectile_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&HitAhead { victim: Some(car), dist: 0.1 }), &mut impacts);
-        assert_eq!(impacts.len(), 1);
-        assert_eq!(impacts[0].kind, ImpactKind::Bullet, "a vehicle does not bleed");
+    fn step_matches_fun_005310c0() {
+        let table = include_str!("../gate_data/weapons/g15_step.tsv");
+        let head_line = table.lines().next().expect("# line");
+        let h: Vec<&str> = head_line.split_whitespace().collect();
+        let gravity = [hexf(h[2], head_line), hexf(h[3], head_line), hexf(h[4], head_line)];
+        let owner = hex(h[6], head_line);
+        let weapon = hex(h[8], head_line);
+        assert_eq!(h[10], "0", "the mask byte of the capture");
+        let travelled = hexf(h[12], head_line);
+        let flags = hex(h[14], head_line);
+        let quat = [hexf(h[16], head_line), hexf(h[17], head_line), hexf(h[18], head_line), hexf(h[19], head_line)];
+        let world = FlightWorld { gravity };
+        let mut rows = 0;
+        for line in table.lines().skip(2) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 35, "{line}");
+            let mut rec = RuntimeProjectile {
+                pose: WeaponFrame { pos: [hexf(c[6], line), hexf(c[7], line), hexf(c[8], line)], stamp: c[9].parse().unwrap(), quat },
+                ray: 0,
+                travelled,
+                dt_acc: 0.0,
+                pull_back: hexf(c[3], line),
+                penetrated: hex(c[4], line),
+                weapon,
+                ignore: hex(c[5], line),
+                gravity_scale: hexf(c[0], line),
+                speed: hexf(c[1], line),
+                hibernation: 0.0,
+                flags,
+            };
+            let mut jobs = RayJobs { generation: 7, requests: Vec::new() };
+            jobs.requests.extend(std::iter::repeat(RayRequest { from: [0.0; 3], to: [0.0; 3], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 }).take(4));
+            let own = (owner != 0).then_some(RuntimeOwnerGuid(owner));
+            step(&mut rec, own, hexf(c[2], line), &world, BULLET_MASK, &mut jobs).unwrap_or_else(|e| panic!("{line}: {e}"));
+            let got: Vec<u32> = rec.pose.pos.iter().map(|v| v.to_bits()).chain([rec.pose.stamp]).chain(rec.pose.quat.iter().map(|v| v.to_bits())).collect();
+            let want: Vec<u32> = (10..18).map(|i| if i == 13 { c[i].parse().unwrap() } else { hex(c[i], line) }).collect();
+            assert_eq!(got, want, "{line}: the pose");
+            assert_eq!(
+                [rec.travelled.to_bits(), rec.pull_back.to_bits(), rec.penetrated, rec.ignore, rec.ray, rec.flags],
+                [18, 19, 20, 21, 22, 23].map(|i| hex(c[i], line)),
+                "{line}: the record"
+            );
+            let q = jobs.requests.last().unwrap();
+            let got: Vec<u32> = q.from.iter().chain(q.to.iter()).map(|v| v.to_bits()).chain([q.tag, q.mask, q.ignore, u32::from(q.ignore_flag)]).collect();
+            let want: Vec<u32> = (24..34).map(|i| if i == 33 { hex(c[i], line) & 0xFF } else { hex(c[i], line) }).collect();
+            assert_eq!(got, want, "{line}: the request");
+            rows += 1;
+        }
+        assert_eq!(rows, 512, "G15 rows");
     }
 
+    /// The step takes the shooter from RuntimeOwnerGuid when it has one (`0x005312FF`), and keeps `+0x78`
+    /// once set.
     #[test]
-    fn explosive_projectile_emits_explosion_not_bullet() {
+    fn step_takes_the_shooter_from_runtime_owner_guid() {
+        let mut rec = RuntimeProjectile {
+            pose: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] },
+            ray: 0,
+            travelled: 0.0,
+            dt_acc: 0.0,
+            pull_back: 0.0,
+            penetrated: 0,
+            weapon: 0x4000_0002,
+            ignore: 0,
+            gravity_scale: 0.0,
+            speed: 42.5,
+            hibernation: 0.0,
+            flags: PF_LAUNCHED | PF_REGISTERED,
+        };
+        let world = FlightWorld { gravity: [0.0, -9.0, 0.0] };
+        let mut jobs = RayJobs::default();
+        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0001)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs).unwrap();
+        assert_eq!((rec.ignore, jobs.requests()[0].ignore, jobs.requests()[0].ignore_flag), (0x4000_0001, 0x4000_0001, 1));
+        assert_eq!(rec.ray, 1, "generation 0, slot 0");
+        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs).unwrap();
+        assert_eq!(rec.ignore, 0x4000_0001, "+0x78 is set once");
+    }
+
+    /// A round whose ray is pending reaches the hit resolve, which is not ported: the pass refuses it.
+    #[test]
+    fn a_pending_ray_is_refused_until_the_hit_resolve_is_ported() {
+        let mut world = World::new();
+        let rec = RuntimeProjectile {
+            pose: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] },
+            ray: 0x0007_0001,
+            travelled: 0.0,
+            dt_acc: 0.0,
+            pull_back: 0.0,
+            penetrated: 0,
+            weapon: 0,
+            ignore: 0,
+            gravity_scale: 0.0,
+            speed: 42.5,
+            hibernation: 0.0,
+            flags: PF_LAUNCHED | PF_REGISTERED | PF_EVERY_FRAME,
+        };
+        let e = world.spawn((rec,));
+        let mut state = FlightState::default();
+        state.table.insert(0x4000_0001, e);
+        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS] };
+        let err = projectile_pass(&mut world, 1.0 / 60.0, &frame, &mut state).unwrap_err();
+        assert!(err.contains("FUN_005305E0"), "{err}");
+    }
+
+    /// A blast placed on a victim damages it through the explosion pass and emits one Explosion impact
+    /// facing world-up.
+    #[test]
+    fn explosion_damages_and_emits_one_explosion_impact() {
         use crate::impact::ImpactKind;
         let mut world = World::new();
         let mut bus = EventBus::new();
         let owner = world.spawn(());
-        world.spawn((RuntimeProjectile {
-            owner,
-            pos: Vec3::ZERO,
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            life: 0.01,
-            damage: 0.0,
-            damage_key: DamageKey::Explosion,
-            explosive: Some(ExplosiveStats { radius: 5.0, max_force: 10.0, damage: 60.0, min_force_falloff: 0.0 }),
-        },));
+        let victim = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 1.0)), Health::new(100.0)));
+        let stats = ExplosiveStats { radius: 5.0, max_force: 10.0, damage: 60.0, min_force_falloff: 0.0 };
+        world.spawn((RuntimeExplosion::new(Some(owner), Vec3::new(0.0, 0.0, 1.0), stats, DamageKey::Explosion),));
         let mut impacts = Vec::new();
-        // Expiry spawns a RuntimeExplosion; the projectile pass itself emits NO impact for explosives.
-        projectile_system_impacts(&mut world, 0.02, &mut bus, Some(&NoPhysics), &mut impacts);
-        assert!(impacts.is_empty(), "explosive round defers its impact to the explosion pass");
-        // The explosion pass emits exactly one Explosion impact (facing world-up).
-        explosion_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &mut impacts);
+        let applied = explosion_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &mut impacts);
+        assert_eq!(applied, 1);
+        assert!(world.get::<&Health>(victim).unwrap().cur < 100.0);
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Explosion);
         assert_eq!(impacts[0].normal, Vec3::Y);
