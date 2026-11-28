@@ -84,7 +84,10 @@ pub fn live_grid(mem: &Mem) -> Result<LiveGrid, String> {
     Ok(LiveGrid { scale, viewers, rows })
 }
 
-pub fn dump_hibernation(capture: &str) -> Result<(), String> {
+/// The viewers and a summary; with `rows`, every row too, one per line, tab-separated: `row`, key,
+/// state byte, r14, the three rings, base, static (0/1), then the quantized position (cell, bx, bz,
+/// ylo, yhi).
+pub fn dump_hibernation(capture: &str, rows: bool) -> Result<(), String> {
     let cap = Capture::open(std::path::Path::new(capture))?;
     let mem = cap.mem()?;
     let g = live_grid(&mem)?;
@@ -96,6 +99,15 @@ pub fn dump_hibernation(capture: &str) -> Result<(), String> {
     }
     let awake = g.rows.iter().filter(|r| r.state & 0x0F != 0).count();
     println!("awake (mask set): {awake}");
+    if rows {
+        for r in &g.rows {
+            let q = &r.q;
+            println!(
+                "row\t0x{:08X}\t0x{:02X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                r.key, r.state, r.r14, r.rings[0], r.rings[1], r.rings[2], r.base, u8::from(r.is_static), q.cell, q.bx, q.bz, q.ylo, q.yhi
+            );
+        }
+    }
     Ok(())
 }
 
