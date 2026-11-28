@@ -105,7 +105,7 @@ engine owns the window, loop and render; you supply the config, the loader, and 
 |---|---|
 | `app` | The application shell: winit event loop, `Game` trait, `GameConfig`, `Ctx`, fixed step, loading screen; the look's mouse motion, taken once a frame (`Ctx::mouse_delta`) from raw device deltas, or from the cursor's offsets from the window centre until ten raw deltas have arrived or for good once one is an absolute coordinate, the cursor's position at a grab never counting as motion. |
 | `asset` | `AssetSource` — base WAD + ordered overlay/patch stack, resolved last-wins. |
-| `camera` | Mode-based camera rig (`CameraMode` → `CameraPreset`), the car camera's view (`car_view`) + boom-collision math. |
+| `camera` | Mode-based camera rig (`CameraMode` → `CameraPreset`), the car camera's pose (`car_pose`) and the camera collision `FUN_00713A40` / `FUN_007112E0` (`CameraCollision`, `collision_cast`) through the game's world ray, gated in `tests/camera_collision.rs`. |
 | `diag` | Headless, render-agnostic diagnostic/export subcommands consumed by `mercs2_probe`. |
 | `game_world` | `run_game_world` + `StreamingWorld`: the streaming executor and its render-coupled WAD loaders. |
 | `gameplay` | `GameplaySystems` — the fleet subsystems (physics/vehicle/combat/audio) wired into the fixed tick; the three vehicle control rings (`post_controls`) and their pump before the drive step. |
@@ -169,7 +169,7 @@ engine owns the window, loop and render; you supply the config, the loader, and 
   the captures' word for word, and the ground query and the shape rays through them equal the exe's
   on every row of `gate_data/n11_raycast/`. A dynamic body under the static owner, a prop whose `Mass` of 0 calls
   `hkpRigidBody::setMotionType`, and a unit with several moving bodies are kept out by the interim
-  checks. The hero's ground and capsule, the camera boom, wheel rays and bullets query the
+  checks. The cameras cast the game's world ray and the followed-object cast into this world. The hero's ground and capsule, wheel rays and bullets query the
   `StaticCollision` triangles; cars, tanks and helicopters keep their own drive models; parked
   (dormant) vehicles have static collision and no body in the world. A model the interim check
   refuses is reported once on stderr (`[havok] model 0x…`) and counted in the streamer's collision
