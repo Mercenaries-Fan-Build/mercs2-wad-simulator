@@ -207,9 +207,9 @@ impl GameplaySystems {
 
     /// Cast this frame's world-ray requests of the rounds in flight through `rays` (the flush `0x00408AD0`
     /// at `0x004C9BCC`, [`crate::combat::projectile::RayJobs::flush`]); the rounds read the results on
-    /// their next check frame.
-    pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery) -> Result<(), String> {
-        self.weapons.flight.jobs.flush(rays)
+    /// their next check frame. The ignore lists expand through the frame's RuntimePhysicalLink relation.
+    pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery, frame: &crate::combat::GameplayFrame) -> Result<(), String> {
+        self.weapons.flight.jobs.flush(rays, frame.links)
     }
 }
 
@@ -321,11 +321,12 @@ pub mod death_ragdoll {
 }
 
 /// A frame for tests that tick the bundle: the hkpWorld default gravity (`mercs2_physics::hkp::HavokWorld`)
-/// and no hibernation viewer.
+/// no hibernation viewer and no RuntimePhysicalLink row.
 #[cfg(test)]
-pub(crate) fn test_frame() -> crate::combat::GameplayFrame {
+pub(crate) fn test_frame() -> crate::combat::GameplayFrame<'static> {
+    static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
     let g = mercs2_physics::hkp::HavokWorld::default().world.gravity;
-    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS] }
+    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS }
 }
 
 #[cfg(test)]
