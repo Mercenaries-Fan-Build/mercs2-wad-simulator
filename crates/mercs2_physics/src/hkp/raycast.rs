@@ -1496,17 +1496,67 @@ const BODY_BOX_RADIUS: f32 = f32::from_bits(0x3D4C_CCCD);
 /// `0x41CA52`/`0x41CA5C`: bit 23 ORed into every layer word, word 23 all ones, then word 23's bit 24 and
 /// word 24's bit 23 cleared. The followed-object cast does this to the world's filter before each cast.
 pub fn object_cast_filter(filter: &GroupFilter) -> GroupFilter {
-    const LAYER_23: u32 = 1 << 23;
     let mut t = filter.layer_table;
-    for (c, word) in t.iter_mut().enumerate() {
-        if (1u32 << c) & LAYER_23 != 0 {
-            *word |= u32::MAX;
-        }
-        *word |= LAYER_23;
-    }
+    enable_layer_23(&mut t, u32::MAX);
     t[23] &= 0xFEFF_FFFF;
     t[24] &= 0xFF7F_FFFF;
     GroupFilter { layer_table: t }
+}
+
+/// Layer 23's bit (`0x800000`), the layer of the casts' and the box query's own collidables.
+const LAYER_23: u32 = 1 << 23;
+
+/// `0x6AF250` (ESI = `layers`, EDX = the filter; the layer table `+0x34`): for each word i from 0 to 31,
+/// `layers` ORed into it when bit i is layer 23's, then bit 23 ORed in when bit i of `layers` is set.
+fn enable_layer_23(t: &mut [u32; 32], layers: u32) {
+    for (i, word) in t.iter_mut().enumerate() {
+        let bit = 1u32 << i;
+        if bit & LAYER_23 != 0 {
+            *word |= layers;
+        }
+        if layers & bit != 0 {
+            *word |= LAYER_23;
+        }
+    }
+}
+
+/// `0x6AF290` (ESI = `a`, EDI = `b`, EDX = the filter): for each word i from 0 to 31, ~`b` ANDed into it
+/// when bit i of `a` is set, then ~`a` when bit i of `b` is.
+fn disable_layers(t: &mut [u32; 32], a: u32, b: u32) {
+    for (i, word) in t.iter_mut().enumerate() {
+        let bit = 1u32 << i;
+        if a & bit != 0 {
+            *word &= !b;
+        }
+        if b & bit != 0 {
+            *word &= !a;
+        }
+    }
+}
+
+/// `[0x245FAE8]`: the word the box query ORs into its mask for `0x6AF290`'s clears (`0x45FBFE`..); 1 in
+/// the captures `20261021_chris-jacobs-mid-mission`, `-floor` and `-mattias`, where `0x403EC0`'s slot is
+/// resolved (0 in the clean-load and new-game captures, which still enter the slot's VM stub), and the
+/// x360 twin `FUN_82153540` passes ~(mask | 1).
+const BOX_QUERY_KEPT_LAYERS: u32 = 1;
+
+/// The filterInfo the box query's collidable takes when its mask is nonzero: layer 23. INFERRED: the PC
+/// store is the SecuROM VM step `0x45FBAC` (EBX = the collidable, token slot `0x2455E97`, which no
+/// capture resolves); the x360 twin `FUN_82153540` stores 0x17 to `+0x1C` at that point.
+pub const BOX_QUERY_FILTER_INFO: u32 = 0x17;
+
+/// The box query `0x403EC0`'s rewrite of the world's group filter for a nonzero `mask`
+/// (`0x45FB93`..`0x45FC1F`): `0x6AF250` with ESI = mask ([`enable_layer_23`]), then `0x6AF290` with
+/// ESI = layer 23 and EDI = ~(mask | `[0x245FAE8]`) ([`disable_layers`]). It stays in the filter: the exe
+/// restores nothing after the query (the epilogue `0x45FD95` only pops; the x360 twin neither), so each
+/// query leaves the table as its own mask made it, word 23 = (old & 1) | mask. A zero mask leaves the
+/// filter alone.
+pub fn box_query_filter(filter: &mut GroupFilter, mask: u32) {
+    if mask == 0 {
+        return;
+    }
+    enable_layer_23(&mut filter.layer_table, mask);
+    disable_layers(&mut filter.layer_table, LAYER_23, !(mask | BOX_QUERY_KEPT_LAYERS));
 }
 
 /// `0x892FA0`: an hkTransform as the D3DX matrix the game casts with: rows c0, c1, c2 with w +0, and the
