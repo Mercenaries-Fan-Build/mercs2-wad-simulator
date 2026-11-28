@@ -1,14 +1,13 @@
 //! Per-entity animation runtime — the ECS components + the fixed-tick system.
 //!
 //! `HumanAnimationSet` names WHAT should play (the character + its current gameplay [`StateKey`]);
-//! `AnimController` is the playback state machine (current/target clip, time, crossfade, speed).
+//! `AnimController` is the playback state (current clip, time, speed).
 //! [`animation_system`] runs each fixed tick: resolve the state to a clip via the data-driven
-//! [`ClipPicker`], drive a crossfade on clip changes, advance time, sample+blend the pose, and write
-//! the [`SkinPalette`] the render system consumes.
+//! [`ClipPicker`], switch to it, advance time, sample the pose, and write the [`SkinPalette`] the
+//! render system consumes. A human whose graph is not driven here (no picker, no clip) keeps the rest
+//! palette its entity was made with.
 
-use crate::pose::{
-    havok_palette, havok_palette_blend_in_place, havok_palette_in_place, BoneRig,
-};
+use crate::pose::{havok_palette, havok_palette_in_place, BoneRig};
 use crate::select::{ClipPicker, StateKey};
 use mercs2_core::{Entity, ModelRef, SkinPalette, World};
 use mercs2_formats::anim::QsTransform;
@@ -24,8 +23,6 @@ pub struct HumanAnimationSet {
     pub character: u32,
     /// Current gameplay state (Stance/Action/AimState/ActionDirection/…) driving selection.
     pub state: StateKey,
-    /// Crossfade duration (seconds) applied when the resolved clip changes.
-    pub crossfade: f32,
     /// Gameplay speed multiplier (locomotion speed-scale): 1.0 = authored rate.
     pub speed: f32,
     /// Foot-lock: strip baked root locomotion so the clip plays in place and the entity `Transform`
@@ -39,7 +36,6 @@ impl Default for HumanAnimationSet {
             gender: 0,
             character: 0,
             state: StateKey::idle(),
-            crossfade: ANIM_BLEND_SEC,
             speed: 1.0,
             foot_lock: true,
         }
@@ -52,12 +48,8 @@ impl HumanAnimationSet {
     }
 }
 
-/// Default crossfade seconds between handles when the transition graph (`0xAB8FE34B`) has no
-/// specific `TransitionDuration` — the fixed approximation the engine falls back to.
-pub const ANIM_BLEND_SEC: f32 = 0.2;
-
-/// Playback state for one entity's animation: current + previous (fading-out) clip, their playback
-/// times, and the crossfade weight. Advanced by [`AnimController::advance`] on the fixed tick.
+/// Playback state for one entity's animation: its clip and the clip's playback time. Advanced by
+/// [`AnimController::advance`] on the fixed tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimController {
     /// Currently-playing (target) clip name-hash.
@@ -69,81 +61,39 @@ pub struct AnimController {
     pub time_scale: f32,
     /// Whether `clip` loops (from the ActionTable `Looping` flag).
     pub looping: bool,
-    /// The clip that was playing before the last switch (fading out while `blend < 1`).
-    pub prev_clip: u32,
-    /// Playback time within `prev_clip`.
-    pub prev_time: f32,
-    /// Crossfade weight of `clip` vs `prev_clip`, 0..1. 1.0 = no fade active.
-    pub blend: f32,
-    /// Per-second increase of `blend` (`1/crossfade_seconds`).
-    pub blend_rate: f32,
     pub playing: bool,
 }
 
 impl Default for AnimController {
     fn default() -> Self {
-        AnimController {
-            clip: 0,
-            time: 0.0,
-            time_scale: 1.0,
-            looping: true,
-            prev_clip: 0,
-            prev_time: 0.0,
-            blend: 1.0,
-            blend_rate: 0.0,
-            playing: false,
-        }
+        AnimController { clip: 0, time: 0.0, time_scale: 1.0, looping: true, playing: false }
     }
 }
 
 impl AnimController {
-    /// A controller already playing `clip` from t=0 (no fade).
+    /// A controller already playing `clip` from t=0.
     pub fn playing(clip: u32) -> Self {
         AnimController { clip, playing: true, ..Self::default() }
     }
 
-    /// Switch the target clip, starting a crossfade over `crossfade` seconds (0 = instant). No-op if
-    /// `new_clip` is already the target. The outgoing clip becomes `prev_clip` and fades out.
-    pub fn set_clip(&mut self, new_clip: u32, crossfade: f32) {
+    /// Switch to `new_clip` from t=0. No-op if `new_clip` is already playing.
+    pub fn set_clip(&mut self, new_clip: u32) {
         if new_clip == self.clip && self.playing {
             return;
         }
-        self.prev_clip = self.clip;
-        self.prev_time = self.time;
         self.clip = new_clip;
         self.time = 0.0;
         self.playing = true;
-        if crossfade > 1e-4 && self.prev_clip != 0 {
-            self.blend = 0.0;
-            self.blend_rate = 1.0 / crossfade;
-        } else {
-            self.blend = 1.0;
-            self.blend_rate = 0.0;
-            self.prev_clip = 0;
-        }
     }
 
-    /// Advance playback by `dt` seconds. `speed` is the gameplay speed-scale, `dur`/`prev_dur` the
-    /// clip durations (0 = unknown → no wrap). Wraps looping clips, clamps one-shots, and advances
-    /// the crossfade, dropping `prev_clip` when the fade completes.
-    pub fn advance(&mut self, dt: f32, speed: f32, dur: f32, prev_dur: f32) {
+    /// Advance playback by `dt` seconds. `speed` is the gameplay speed-scale, `dur` the clip duration
+    /// (0 = unknown → no wrap). Wraps looping clips, clamps one-shots.
+    pub fn advance(&mut self, dt: f32, speed: f32, dur: f32) {
         if !self.playing {
             return;
         }
         let step = dt * speed * self.time_scale;
         self.time = advance_time(self.time, step, dur, self.looping);
-        if self.blend < 1.0 {
-            self.prev_time = advance_time(self.prev_time, step, prev_dur, true);
-            self.blend = (self.blend + self.blend_rate * dt).min(1.0);
-            if self.blend >= 1.0 {
-                self.prev_clip = 0;
-            }
-        }
-    }
-
-    /// True while a crossfade from `prev_clip` is in progress.
-    pub fn fading(&self) -> bool {
-        self.blend < 1.0 && self.prev_clip != 0
     }
 }
 
@@ -186,9 +136,8 @@ pub trait AnimAssets {
     fn sample(&self, model: u32, clip: u32, time: f32) -> Option<SampledPose>;
 }
 
-/// Sample a controller's pose into a skinning palette, crossfading `prev_clip`→`clip` while a fade is
-/// active. Returns `None` if the current clip can't be sampled. Honors `foot_lock` (in-place) vs raw
-/// root motion.
+/// Sample a controller's pose into a skinning palette. Returns `None` if the clip can't be sampled.
+/// Honors `foot_lock` (in-place) vs raw root motion.
 pub fn sample_controller_palette(
     rig: &[BoneRig],
     ctrl: &AnimController,
@@ -197,21 +146,6 @@ pub fn sample_controller_palette(
     foot_lock: bool,
 ) -> Option<Vec<[[f32; 4]; 4]>> {
     let cur = assets.sample(model, ctrl.clip, ctrl.time)?;
-    if ctrl.fading() {
-        if let Some(prev) = assets.sample(model, ctrl.prev_clip, ctrl.prev_time) {
-            // Blend weight = weight of the CURRENT clip (sample B); it grows 0→1.
-            return Some(havok_palette_blend_in_place(
-                rig,
-                &prev.locals,
-                &prev.track_to_hier,
-                prev.num_transform_tracks,
-                &cur.locals,
-                &cur.track_to_hier,
-                cur.num_transform_tracks,
-                ctrl.blend,
-            ));
-        }
-    }
     Some(if foot_lock {
         havok_palette_in_place(rig, &cur.locals, &cur.track_to_hier, cur.num_transform_tracks)
     } else {
@@ -222,13 +156,18 @@ pub fn sample_controller_palette(
 /// The fixed-tick animation system. For every entity carrying `(ModelRef, HumanAnimationSet,
 /// AnimController)` it:
 ///   1. resolves the entity's `state` to a clip via the data-driven `picker` (skipped if `None`),
-///      driving a crossfade through `AnimController::set_clip` when the clip changes;
-///   2. advances playback time + the crossfade on the fixed `dt`;
-///   3. samples + blends the pose and writes/updates the entity's [`SkinPalette`].
+///      switching to it through `AnimController::set_clip` when the clip changes;
+///   2. advances playback time on the fixed `dt`;
+///   3. samples the pose and writes/updates the entity's [`SkinPalette`].
 ///
 /// This is the single entry point the engine loop calls each tick (`schedule.add_system`). `picker`
 /// is `&ClipPicker` (read-only) so precompute the merc characters in its constructor; entities whose
 /// character wasn't precomputed keep their current clip (no lazy mutation on the hot path).
+///
+/// STAND-IN: the exe drives a human's pose through its animation graph (the civilian graph
+/// `CivLandMovement`, the soldier graphs), which nothing here runs; with no picker an NPC's controller
+/// holds no clip, so nothing is sampled and the entity keeps its rest palette. This is the one place
+/// that choice is made.
 pub fn animation_system(
     world: &mut World,
     picker: Option<&ClipPicker>,
@@ -242,11 +181,11 @@ pub fn animation_system(
         .query::<(Entity, &ModelRef, &mut HumanAnimationSet, &mut AnimController)>()
         .iter()
     {
-        // 1. Selection → crossfade.
+        // 1. Selection.
         if let Some(p) = picker {
             if let Some(res) = p.resolve_indexed(set.character, set.state) {
                 if res.clip != ctrl.clip || !ctrl.playing {
-                    ctrl.set_clip(res.clip, set.crossfade);
+                    ctrl.set_clip(res.clip);
                     ctrl.looping = res.looping;
                     ctrl.time_scale = clamp_time_scale(res.min_time_scale, res.max_time_scale);
                 }
@@ -255,14 +194,9 @@ pub fn animation_system(
 
         // 2. Advance.
         let dur = assets.clip_duration(model.model, ctrl.clip).unwrap_or(0.0);
-        let prev_dur = if ctrl.prev_clip != 0 {
-            assets.clip_duration(model.model, ctrl.prev_clip).unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        ctrl.advance(dt, set.speed, dur, prev_dur);
+        ctrl.advance(dt, set.speed, dur);
 
-        // 3. Sample + blend → palette.
+        // 3. Sample → palette.
         if let Some(rig) = assets.rig(model.model) {
             if let Some(mats) = sample_controller_palette(rig, ctrl, model.model, assets, set.foot_lock) {
                 palettes.push((entity, mats));
@@ -289,30 +223,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_clip_starts_crossfade_and_advances_to_completion() {
+    fn set_clip_switches_from_the_start() {
         let mut c = AnimController::playing(0xAAAA);
-        assert!(!c.fading());
-        c.set_clip(0xBBBB, 0.2); // 0.2 s crossfade
-        assert_eq!(c.clip, 0xBBBB);
-        assert_eq!(c.prev_clip, 0xAAAA);
-        assert!(c.fading());
-        assert_eq!(c.blend, 0.0);
-        // ~0.2 s of ticks at 1/60 s completes the fade (a couple extra for float headroom).
-        for _ in 0..14 {
-            c.advance(1.0 / 60.0, 1.0, 1.0, 1.0);
-        }
-        assert!(!c.fading(), "fade completes after ~0.2 s");
-        assert_eq!(c.prev_clip, 0, "prev clip dropped when fade completes");
-        assert!((c.blend - 1.0).abs() < 1e-6);
+        c.time = 0.5;
+        c.set_clip(0xBBBB);
+        assert_eq!((c.clip, c.time, c.playing), (0xBBBB, 0.0, true));
     }
 
     #[test]
     fn set_clip_same_target_is_noop() {
         let mut c = AnimController::playing(0xAAAA);
         c.time = 0.5;
-        c.set_clip(0xAAAA, 0.2);
+        c.set_clip(0xAAAA);
         assert_eq!(c.time, 0.5, "re-selecting the playing clip must not restart it");
-        assert!(!c.fading());
     }
 
     /// A mock asset store: one bone rig, and every clip samples to the neutral (identity) pose.
@@ -372,14 +295,14 @@ mod tests {
     fn looping_time_wraps_oneshot_clamps() {
         let mut c = AnimController::playing(0xAAAA);
         c.looping = true;
-        c.advance(0.75, 1.0, 1.0, 0.0); // dur 1.0
+        c.advance(0.75, 1.0, 1.0); // dur 1.0
         assert!((c.time - 0.75).abs() < 1e-6);
-        c.advance(0.5, 1.0, 1.0, 0.0);
+        c.advance(0.5, 1.0, 1.0);
         assert!((c.time - 0.25).abs() < 1e-5, "wrapped past 1.0");
 
         let mut o = AnimController::playing(0xCCCC);
         o.looping = false;
-        o.advance(2.0, 1.0, 1.0, 0.0);
+        o.advance(2.0, 1.0, 1.0);
         assert!((o.time - 1.0).abs() < 1e-6, "one-shot clamps at duration");
     }
 }
