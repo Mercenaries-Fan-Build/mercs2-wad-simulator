@@ -299,8 +299,9 @@ impl EngineHost for HarnessHost {
         self.cues.push((emitter, cue.to_string()));
         self.next_voice
     }
-    fn sound_add_music_state(&mut self, name: &str) {
+    fn sound_add_music_state(&mut self, name: &str, _args: mercs2_script::MusicStateArgs) -> Result<(), String> {
         self.music_states.insert(name.to_string());
+        Ok(())
     }
     fn sound_transition_music(&mut self, state: &str) -> bool {
         self.current_music = state.to_string();
@@ -600,9 +601,9 @@ fn h_sound_cuesound() {
 }
 fn h_sound_music_transition() {
     let (sh, _h) = setup();
-    // mrxmusic pattern: Sound.AddMusicState("combat"); Sound.TransitionMusic("combat")
+    // mrxmusic.lua:_InitializeFreeplay pattern: Sound.AddMusicState("action", 0, 1, 0, 10, 0); Sound.TransitionMusic("action")
     let ok: bool = sh
-        .eval(r#"Sound.AddMusicState("combat"); return Sound.TransitionMusic("combat")"#)
+        .eval(r#"Sound.AddMusicState("action", 0, 1, 0, 10, 0); return Sound.TransitionMusic("action")"#)
         .unwrap();
     assert!(ok);
 }
