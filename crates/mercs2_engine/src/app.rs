@@ -566,8 +566,8 @@ fn open<G: Game + 'static>(
         scene.draw_offscreen(size);
         println!("[app] offscreen: {}x{}, window hidden, input not grabbed", size[0], size[1]);
     }
-    // `[Render] SkyDetail`, read as the ini reader does (`FUN_00753280`: default 2, clamped to 0..2).
-    let sky_detail = crate::ini::int(&cfg.vz_wad, "Render", "SkyDetail").and_then(|v| scene.set_sky_detail(v.unwrap_or(2).clamp(0, 2) as u8));
+    // `[Render] SkyDetail`, read as the ini reader does (`FUN_00753280`: default 2, low byte kept below 3, else 2).
+    let sky_detail = crate::ini::int(&cfg.vz_wad, "Render", "SkyDetail").and_then(|v| scene.set_sky_detail(crate::ini::detail_level(v.unwrap_or(2))));
     if let Err(e) = sky_detail {
         eprintln!("[app] {e}");
         std::process::exit(1);
