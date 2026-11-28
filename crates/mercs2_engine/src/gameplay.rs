@@ -204,6 +204,13 @@ impl GameplaySystems {
     pub fn take_impacts(&mut self) -> Vec<crate::combat::Impact> {
         self.weapons.take_impacts()
     }
+
+    /// Cast this frame's world-ray requests of the rounds in flight through `rays` (the flush `0x00408AD0`
+    /// at `0x004C9BCC`, [`crate::combat::projectile::RayJobs::flush`]); the rounds read the results on
+    /// their next check frame.
+    pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery) -> Result<(), String> {
+        self.weapons.flight.jobs.flush(rays)
+    }
 }
 
 /// The **death → constrained multi-body ragdoll** seam: snap the recovered
