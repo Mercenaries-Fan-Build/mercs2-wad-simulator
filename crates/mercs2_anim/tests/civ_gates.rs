@@ -66,13 +66,15 @@ fn node_of(key: &str, init: &[Vec<String>]) -> CivLandMovement {
             .collect();
         assert_eq!(events.len(), count, "{key} sampler {i}");
         samplers.push(Sampler {
-            clip: Some(SamplerClip { hash: hex(&r[9]), duration: f(&r[7]), root_speed: f(&r[8]), events }),
+            clip: Some(SamplerClip { hash: hex(&r[9]), duration: f(&r[7]), root_speed: f(&r[8]), events, track_bones: Vec::new() }),
             time: f(&r[3]),
             rate: f(&r[4]),
             inv_rate: f(&r[5]),
             flags: u8::from_str_radix(&r[6], 16).unwrap(),
             owner: hex(&r[11]),
             handle: 0,
+            bones: None,
+            track_map: Vec::new(),
         });
     }
     let fp = |off: &str| hex(&mine.iter().find(|r| r[0] == "fp" && r[2] == off).unwrap()[3]);
