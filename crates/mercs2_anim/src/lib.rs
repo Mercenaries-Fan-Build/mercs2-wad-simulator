@@ -25,6 +25,8 @@
 //! | [`select`] | [`ClipPicker`], [`StateKey`], [`ResolvedClip`] — the forward `(character, state) → clip` resolver. |
 //! | [`controller`] | [`HumanAnimationSet`] + [`AnimController`] components, the [`AnimAssets`]/[`SampledPose`] asset seam, and [`animation_system`]. |
 //! | [`graph`] | The node graph's core: [`graph::Blend`] tracks, fades and evaluation ([`graph::BonePose`] / [`graph::PoseRef`] are the poses it passes), the [`graph::GlobalSrt`] root fixup, the [`graph::Sampler`], the [`graph::ClipEventQueue`], the playback-rate draw. |
+//! | [`civ`] | [`civ::CivLandMovement`]: the civilian stance node and its per-frame update (`0x739630`). |
+//! | [`foot_placement`] | [`foot_placement::FootPlacement`]: the Foot Placement node's state and Update `0x744FD0`. |
 //! | [`foot_select`] | Which `BoneControllerRuntime` records get the foot-placement bit each frame: [`foot_select::RecordFacts::outcome`] (`FUN_006945C0`'s candidate decision) and [`foot_select::select`] (`FUN_00694320`'s list and top-N). |
 //! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`). |
 //! | [`ik`] | [`solve_two_bone`], [`FootPlacementIk`], [`LegChain`], [`IkResult`]. |
@@ -45,8 +47,10 @@
 //! tracked in `DEFERRED.md`.
 
 pub mod bone_controllers;
+pub mod civ;
 pub mod controller;
 pub mod facefx;
+pub mod foot_placement;
 pub mod foot_select;
 pub mod graph;
 pub mod ik;
