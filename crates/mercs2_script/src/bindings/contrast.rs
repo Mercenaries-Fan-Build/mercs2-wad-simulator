@@ -26,15 +26,18 @@ pub const REQUIRED: &[Required] = &[
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
+    // A first argument that is no number stores nothing and returns nil (`0x005B23CA..0x005B23DF`).
     let h = host.clone();
-    b.real("SetLimit", lua.create_function(move |_, v: f32| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.bloom.contrast_limit = v; }
-        Ok(())
+    b.real("SetLimit", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let v = super::number_args::<1>(lua, &args);
+        if let (Some([v]), Some(rs)) = (v, h.borrow_mut().render_state()) { rs.bloom.contrast_limit = v; }
+        Ok(super::nil_unless(v.is_some()))
     })?)?;
     let h = host.clone();
-    b.real("SetMultiplier", lua.create_function(move |_, v: f32| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.bloom.contrast_multiplier = v; }
-        Ok(())
+    b.real("SetMultiplier", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let v = super::number_args::<1>(lua, &args);
+        if let (Some([v]), Some(rs)) = (v, h.borrow_mut().render_state()) { rs.bloom.contrast_multiplier = v; }
+        Ok(super::nil_unless(v.is_some()))
     })?)?;
 
     b.install_child("Graphics", "Contrast")
