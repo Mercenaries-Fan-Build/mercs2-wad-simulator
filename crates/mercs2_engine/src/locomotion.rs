@@ -176,12 +176,14 @@ pub fn seated_humans_follow_rows(
 ) -> Result<(), String> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     for (e, actor) in ecs.query::<(mercs2_core::Entity, &HumanPhysicsActor)>().iter() {
-        if !actor.seated || !game.phantom_physics_is_on(actor.phantom())? {
+        if !actor.seated {
             continue;
         }
         let key = guids.key_of(e).ok_or_else(|| format!("seated human {e:?} has no entity key"))?;
         let row = guids.scene(key).ok_or_else(|| format!("seated human 0x{key:08X} has no SceneObject row"))?;
-        game.transform_human(world, actor, row.pos, row.quat);
+        if game.phantom_physics_is_on(actor.phantom())? {
+            game.transform_human(world, actor, row.pos, row.quat);
+        }
     }
     Ok(())
 }
