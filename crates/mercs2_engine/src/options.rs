@@ -231,9 +231,15 @@ impl Options {
     pub fn load(vz_wad: &str, strings: std::rc::Rc<std::collections::HashMap<u32, String>>) -> Result<Options, String> {
         let int = |section: &str, key: &str, default: i64| -> Result<i64, String> { Ok(crate::ini::int(vz_wad, section, key)?.unwrap_or(default)) };
         let flag = |section: &str, key: &str, default: i64| -> Result<bool, String> { Ok(int(section, key, default)? != 0) };
-        let level = |key: &str, default: i64| -> Result<u8, String> { Ok(int("Render", key, default)?.clamp(0, 2) as u8) };
-        let volume = |key: &str| -> Result<i32, String> { Ok(int("Audio", key, DEFAULT_VOLUME as i64)? as i32) };
-        let shader_level = int("Render", "ShaderLevel", 1)? as u8;
+        // The low byte, kept when below 3 and 2 otherwise (`0x753617`..`0x753675`, `0x753749`..`0x7537A7`).
+        let level = |key: &str, default: i64| -> Result<u8, String> {
+            let byte = int("Render", key, default)? as u8;
+            Ok(if byte < 3 { byte } else { 2 })
+        };
+        // Stored as a signed char (`0x753A8B`..`0x753BA3`).
+        let volume = |key: &str| -> Result<i32, String> { Ok(int("Audio", key, DEFAULT_VOLUME as i64)? as i8 as i32) };
+        // The whole dword tested for non-zero (`0x753842`).
+        let shader_level = (int("Render", "ShaderLevel", 1)? as u32 != 0) as u8;
         let committed = Record {
             defaults: int("Render", "Defaults", 0)?.clamp(0, 3) as i32,
             adapter: int("Render", "D3DAdapter", 0)? as i32,
