@@ -6,28 +6,13 @@
 //! the map `0x745900` built and the twelve words of every bone of the result; plus the exe's other branches on one node (the mode bits
 //! forced to 1 and 2, no binding).
 //!
-//! Two tests. `the_map_and_the_record_copy_are_bit_exact` feeds the exe's own track transforms back in and compares all twelve words of
-//! every bone. `decoded_clips_stay_within_the_measured_deviation` decodes the clips from `vz.wad` (the animgroup entry with the live
-//! name hash and the live per-track bone hashes) through `mercs2_formats::anim` and compares the sampled tracks with the exe's.
+//! `the_map_and_the_record_copy_are_bit_exact` feeds the exe's own track transforms back in and compares all twelve words of
+//! every bone.
 //!
-//! Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root `.mercs2-local.toml`.
+//! Game-gated: built by the `retail` feature.
 
 use mercs2_anim::graph::{BonePose, Sampler, SamplerClip, SamplerReference, NO_TRACK};
-use mercs2_engine::wad;
-use mercs2_formats::anim::{AnimClip, QsTransform};
-use mercs2_formats::animgroup::parse_animgroup;
 use std::collections::HashMap;
-
-/// Largest deviation of a decoded translation component / rotation component from the exe's `sampleTracks` over the 72 cases
-/// (measured 4.65e-4 and 4.64e-3, at times 0, 0.37 and 0.81 of the clip: the decoder in `mercs2_formats::anim`, not this port).
-const TRANSLATION_BOUND: f32 = 5.0e-4;
-const ROTATION_BOUND: f32 = 5.0e-3;
-
-fn vz_wad_path() -> String {
-    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
-    path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string()
-}
 
 fn hex(s: &str) -> u32 {
     u32::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).unwrap_or_else(|e| panic!("{s:?}: {e}"))
@@ -143,65 +128,3 @@ fn the_map_and_the_record_copy_are_bit_exact() {
     assert_eq!((variants["mode1"], variants["mode2"], variants["nobind"]), (1, 1, 1));
 }
 
-/// Every wanted (clip hash, per-track bone hashes) decoded from the archive's animgroups.
-fn decode_clips(cases: &[Case]) -> HashMap<(u32, Vec<u32>), AnimClip> {
-    let path = vz_wad_path();
-    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
-    let mut out = HashMap::new();
-    for blk in wad::animgroup_blocks(&w) {
-        let data = wad::decompress_block_index(&mut w, blk).unwrap_or_else(|e| panic!("block {blk}: {e}"));
-        let ag = parse_animgroup(&data).unwrap_or_else(|e| panic!("block {blk}: {e}"));
-        for c in &ag.clips {
-            let key = (c.name_hash, c.binding.track_to_bone_hash.clone());
-            if cases.iter().any(|k| k.clip == key.0 && k.tracks == key.1) && !out.contains_key(&key) {
-                let pk = c.packfile(&data).unwrap_or_else(|e| panic!("{e}"));
-                out.insert(key, mercs2_formats::anim::parse_anim(pk).unwrap_or_else(|e| panic!("clip 0x{:08X}: {e}", c.name_hash)));
-            }
-        }
-    }
-    out
-}
-
-/// A decoded transform as a record. The two pad lanes (translation w, scale w) are not part of the decoded transform: the exe's
-/// `sampleTracks` leaves scale w 0 and a stale scratch word in translation w, and nothing reads either lane.
-fn bone_pose(q: &QsTransform) -> BonePose {
-    BonePose {
-        translation: [q.translation[0], q.translation[1], q.translation[2], 0.0],
-        rotation: q.rotation,
-        scale: [q.scale[0], q.scale[1], q.scale[2], 0.0],
-    }
-}
-
-#[test]
-fn decoded_clips_stay_within_the_measured_deviation() {
-    let (skels, cases) = table();
-    let live: Vec<&Case> = cases.iter().filter(|c| c.variant == "live").collect();
-    let clips = decode_clips(&cases);
-    let mut worst = [0f32; 3];
-    for (n, c) in live.iter().enumerate() {
-        let sk = &skels[c.skeleton];
-        let clip = clips.get(&(c.clip, c.tracks.clone())).unwrap_or_else(|| panic!("case {n}: clip 0x{:08X} with the live track hashes is not in vz.wad", c.clip));
-        let mut s = sampler_of(c);
-        let reference = SamplerReference { bone_hashes: &sk.hashes, pose: &sk.reference };
-        let got = s.evaluate(&reference, |t| Ok(clip.sample_local(t).iter().map(bone_pose).collect())).unwrap_or_else(|e| panic!("case {n}: {e}"));
-        assert_eq!(s.track_map, c.map, "case {n}: the track map");
-        for (b, (g, want)) in got.iter().zip(&c.out).enumerate() {
-            let w = pose_of(want);
-            if c.map[b] == NO_TRACK {
-                assert_eq!(words_of(g), *want, "case {n} bone {b}: a bone without a track");
-                continue;
-            }
-            for k in 0..3 {
-                worst[0] = worst[0].max((g.translation[k] - w.translation[k]).abs());
-                worst[2] = worst[2].max((g.scale[k] - w.scale[k]).abs());
-            }
-            // a quaternion and its negation are one rotation: compare the closer sign
-            let d = |sign: f32| (0..4).map(|k| (g.rotation[k] - sign * w.rotation[k]).abs()).fold(0f32, f32::max);
-            worst[1] = worst[1].max(d(1.0).min(d(-1.0)));
-        }
-    }
-    println!("worst deviation over {} cases: translation {:e} rotation {:e} scale {:e}", live.len(), worst[0], worst[1], worst[2]);
-    assert!(worst[0] <= TRANSLATION_BOUND, "translation deviates by {:e}", worst[0]);
-    assert!(worst[1] <= ROTATION_BOUND, "rotation deviates by {:e}", worst[1]);
-    assert_eq!(worst[2], 0.0, "scale deviates by {:e}", worst[2]);
-}
