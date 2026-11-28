@@ -40,9 +40,10 @@ use crate::le::{put_u16, put_u32, u16_at, u32_at};
 /// The `'\x1d'` node/version tag — cross-verified on PC (`FUN_00835b80`) and Xbox (`PalEngine.cpp`).
 pub const SOUNDDB_TAG: u8 = 0x1D;
 
-/// `FindCue` direct-index threshold (`FUN_00835a70`): ids below this are a direct cue-map index,
-/// ids at/above it are hashed GUIDs matched against the entry table.
-pub const FINDCUE_DIRECT_MAX: u32 = 0x401;
+/// The largest table `FindCue` binary-searches (`FUN_00835a70`, `cmp word [esi+8], 0x400; jbe` at
+/// `0x00835AE3`); a table with more cues is looked up in the hash index built for it at load
+/// (`FUN_0083c670`).
+pub const FINDCUE_BINARY_MAX: usize = 0x400;
 
 /// m2 name-hash of the `sounddb` asset type (audio_code_map.md §7).
 pub const ASSET_TYPE_SOUNDDB: u32 = 0xE527_3C14;
@@ -117,6 +118,8 @@ pub enum SoundDbError {
     UnsortedCategories { index: usize },
     /// More entries than a count field holds.
     TooMany { what: &'static str, count: usize },
+    /// A catalog of several tables has no single on-disk form.
+    NotOneTable { tables: usize },
 }
 
 impl std::fmt::Display for SoundDbError {
@@ -139,6 +142,9 @@ impl std::fmt::Display for SoundDbError {
             SoundDbError::TooMany { what, count } => {
                 write!(f, "sounddb: {count} {what} exceed the count field")
             }
+            SoundDbError::NotOneTable { tables } => {
+                write!(f, "sounddb: a catalog of {tables} tables has no single on-disk form")
+            }
         }
     }
 }
@@ -152,19 +158,122 @@ pub const CUE_STRIDE: usize = 12;
 /// Per-category record stride.
 pub const CATEGORY_STRIDE: usize = 8;
 
-/// The parsed sound database.
+/// The hash index `FUN_0083c670` builds at load for a table of more than [`FINDCUE_BINARY_MAX`] cues:
+/// `2^bitlen(2 * count)` slots, open addressing with linear probing from `guid & (slots - 1)`, an
+/// empty slot holding key 0, each key's slot also holding the cue's index in the table (a `u16`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HashIndex {
+    keys: Vec<u32>,
+    cue: Vec<u16>,
+}
+
+impl HashIndex {
+    /// `FUN_0083c670` `0x0083C686..0x0083C746`: every cue, in table order, into the first empty slot of
+    /// its probe sequence (no duplicate check; a cue whose guid is 0 leaves its slot looking empty).
+    fn build(entries: &[CueEntry]) -> HashIndex {
+        let slots = 1usize << (u32::BITS - (2 * entries.len() as u32).leading_zeros());
+        let mut keys = vec![0u32; slots];
+        let mut cue = vec![0u16; slots];
+        let mask = slots - 1;
+        for (i, e) in entries.iter().enumerate() {
+            let mut at = e.guid as usize & mask;
+            while keys[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            keys[at] = e.guid;
+            cue[at] = i as u16;
+        }
+        HashIndex { keys, cue }
+    }
+
+    /// `FUN_0083c760`: the cue index stored for `guid`; none for guid 0 or an empty slot reached first.
+    fn find(&self, guid: u32) -> Option<u16> {
+        if guid == 0 {
+            return None;
+        }
+        let mask = self.keys.len() - 1;
+        let mut at = guid as usize & mask;
+        loop {
+            match self.keys[at] {
+                0 => return None,
+                k if k == guid => return Some(self.cue[at]),
+                _ => at = (at + 1) & mask,
+            }
+        }
+    }
+}
+
+/// One loaded table inside a [`SoundDb`]: the parser (`FUN_00835b80`) links each table it loads, whole,
+/// after the tables loaded before it (`FUN_00835A70` walks them in that order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TableSpan {
+    /// The table's `+0x04` bank hash.
+    self_hash: u32,
+    /// Its cues are `cues[start..end]`.
+    start: usize,
+    end: usize,
+    /// Present when the table holds more than [`FINDCUE_BINARY_MAX`] cues.
+    index: Option<HashIndex>,
+}
+
+impl TableSpan {
+    fn new(self_hash: u32, start: usize, entries: &[CueEntry]) -> TableSpan {
+        assert!(
+            entries.len() <= usize::from(u16::MAX),
+            "a sounddb table holds at most 0xFFFF cues (the count at +0x08 is a u16), got {}",
+            entries.len()
+        );
+        let index = (entries.len() > FINDCUE_BINARY_MAX).then(|| HashIndex::build(entries));
+        TableSpan { self_hash, start, end: start + entries.len(), index }
+    }
+
+    /// `FUN_00835A70` for one table: a table of at most 0x400 cues is binary-searched
+    /// (`FUN_0083c610`), a larger one is looked up in its hash index (`FUN_0083c760`).
+    fn find(&self, table: &[CueEntry], guid: u32) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.find(guid).map(usize::from),
+            None => binary_search(table, guid),
+        }
+    }
+}
+
+/// `FUN_0083c610`: the exe's binary search over a table's cues by guid (unsigned compare, middle =
+/// `lo + (hi - lo) / 2`, `hi` starting at `count - 1`).
+fn binary_search(table: &[CueEntry], guid: u32) -> Option<usize> {
+    let mut lo: i32 = 0;
+    let mut hi: i32 = table.len() as i32 - 1;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let key = table[mid as usize].guid;
+        if guid > key {
+            lo = mid + 1;
+        } else if guid < key {
+            hi = mid - 1;
+        } else {
+            return Some(mid as usize);
+        }
+    }
+    None
+}
+
+/// The parsed sound database: one table as it sits on disk, or the catalog the parser builds in
+/// memory — every loaded table, whole and in load order (`PalGlobalTable`, audio_code_map.md §11.2).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoundDb {
     /// Format/node version (`0x1D` in every shipped build).
     pub version: u8,
     /// The bank/package hash this block belongs to (`+0x04`).
     pub self_hash: u32,
-    /// The cue-routing entries, in record order (id `< 0x401` indexes this directly).
+    /// The cue-routing entries of every table, tables in load order, each in record order. Changing
+    /// this directly desynchronises it from its table list: use [`merge`](Self::merge) and
+    /// [`remove_table`](Self::remove_table).
     pub cues: Vec<CueEntry>,
     /// The category tree (global catalog only).
     pub categories: Vec<CategoryEntry>,
     /// The parameter-name hashes (global catalog only).
     pub params: Vec<u32>,
+    /// The tables `cues` is made of; empty exactly when no table was loaded.
+    tables: Vec<TableSpan>,
 }
 
 fn rd32(b: &[u8], off: usize) -> Result<u32, SoundDbError> {
@@ -228,14 +337,42 @@ impl SoundDb {
             categories.push(CategoryEntry { category: rd32(bytes, o)?, parent: rd32(bytes, o + 4)? });
         }
         let params = (0..n_params).map(|i| rd32(bytes, param_off + 4 * i)).collect::<Result<_, _>>()?;
-        let db = SoundDb { version: tag, self_hash, cues, categories, params };
+        let db = SoundDb::from_parts(tag, self_hash, cues, categories, params);
         db.check_order()?;
         Ok(db)
     }
 
+    /// One table, loaded: its cues form the catalog's only table.
+    pub fn from_parts(
+        version: u8,
+        self_hash: u32,
+        cues: Vec<CueEntry>,
+        categories: Vec<CategoryEntry>,
+        params: Vec<u32>,
+    ) -> SoundDb {
+        let tables = vec![TableSpan::new(self_hash, 0, &cues)];
+        SoundDb { version, self_hash, cues, categories, params, tables }
+    }
+
+    /// The tables of `cues`, checked to cover it exactly.
+    fn spans(&self) -> &[TableSpan] {
+        let covered = self.tables.last().map_or(0, |t| t.end);
+        assert_eq!(
+            covered,
+            self.cues.len(),
+            "sounddb: `cues` holds {} entries but its {} tables cover {covered}; `cues` was changed outside merge/remove_table",
+            self.cues.len(),
+            self.tables.len()
+        );
+        &self.tables
+    }
+
     fn check_order(&self) -> Result<(), SoundDbError> {
-        if let Some(i) = (1..self.cues.len()).find(|&i| self.cues[i].guid <= self.cues[i - 1].guid) {
-            return Err(SoundDbError::UnsortedCues { index: i });
+        for t in self.spans() {
+            let table = &self.cues[t.start..t.end];
+            if let Some(i) = (1..table.len()).find(|&i| table[i].guid <= table[i - 1].guid) {
+                return Err(SoundDbError::UnsortedCues { index: i });
+            }
         }
         if let Some(i) = (1..self.categories.len())
             .find(|&i| self.categories[i].category <= self.categories[i - 1].category)
@@ -260,6 +397,9 @@ impl SoundDb {
             if count > max {
                 return Err(SoundDbError::TooMany { what, count });
             }
+        }
+        if self.spans().len() > 1 {
+            return Err(SoundDbError::NotOneTable { tables: self.tables.len() });
         }
         self.check_order()?;
         let cat_off = HEADER_SIZE + self.cues.len() * CUE_STRIDE;
@@ -289,15 +429,12 @@ impl SoundDb {
         Ok(b)
     }
 
-    /// `PalGlobalTable::FindCue` (`FUN_00835a70`): resolve a cue id to its [`CueEntry`].
-    ///
-    /// * `id < 0x401` → direct index into the entry table (the exe's fast path).
-    /// * `id >= 0x401` → treat `id` as a hashed GUID; match it against the entry table.
-    pub fn find_cue(&self, id: u32) -> Option<&CueEntry> {
-        if id < FINDCUE_DIRECT_MAX {
-            return self.cues.get(id as usize);
-        }
-        self.cues.iter().find(|c| c.guid == id)
+    /// `PalGlobalTable::FindCue` (`FUN_00835a70`): the entry whose guid is `guid`. The tables are
+    /// walked from the first loaded and the first to hold the guid answers; the guid is compared only
+    /// with table entries, never used as an index. A table of at most [`FINDCUE_BINARY_MAX`] cues is
+    /// binary-searched, a larger one is looked up in its hash index, which never finds guid 0.
+    pub fn find_cue(&self, guid: u32) -> Option<&CueEntry> {
+        self.spans().iter().find_map(|t| t.find(&self.cues[t.start..t.end], guid).map(|i| &self.cues[t.start + i]))
     }
 
     /// Convenience: resolve a cue by its *name* (hashes with the m2 name-hash then [`find_cue`]).
@@ -308,16 +445,35 @@ impl SoundDb {
     /// Build a database from routing entries (tests / synthesized blocks).
     pub fn from_cues(version: u8, cues: Vec<CueEntry>) -> SoundDb {
         let self_hash = cues.first().map(|c| c.bank_hash).unwrap_or(0);
-        SoundDb { version, self_hash, cues, categories: Vec::new(), params: Vec::new() }
+        SoundDb::from_parts(version, self_hash, cues, Vec::new(), Vec::new())
     }
 
-    /// Merge another bank's cue entries into this catalog (the game assembles one catalog from every
-    /// resident bank's per-bank sounddb). Later duplicates keep the first mapping, as the exe does.
+    /// Unlink the first loaded table whose bank hash is `self_hash` (`FUN_00835DA0` removes one table's
+    /// node); false when no table holds it.
+    pub fn remove_table(&mut self, self_hash: u32) -> bool {
+        self.spans();
+        let Some(at) = self.tables.iter().position(|t| t.self_hash == self_hash) else {
+            return false;
+        };
+        let gone = self.tables.remove(at);
+        self.cues.drain(gone.start..gone.end);
+        let len = gone.end - gone.start;
+        for t in &mut self.tables[at..] {
+            t.start -= len;
+            t.end -= len;
+        }
+        true
+    }
+
+    /// Link every table of `other` after the tables this catalog holds (the parser `FUN_00835b80`
+    /// links each loaded table at the tail, whole, and checks no guid against the tables before it, so
+    /// for a guid two tables route the one loaded first answers).
     pub fn merge(&mut self, other: &SoundDb) {
-        for c in &other.cues {
-            if !self.cues.iter().any(|e| e.guid == c.guid) {
-                self.cues.push(*c);
-            }
+        self.spans();
+        for t in other.spans() {
+            let table = &other.cues[t.start..t.end];
+            self.tables.push(TableSpan { self_hash: t.self_hash, start: self.cues.len(), end: self.cues.len() + table.len(), index: t.index.clone() });
+            self.cues.extend_from_slice(table);
         }
         for c in &other.categories {
             if !self.categories.contains(c) {
@@ -373,25 +529,26 @@ mod tests {
         assert_eq!(c0.bank_hash, 0x8470_1C9A);
         assert_eq!(c0.cue_index, 5);
         assert_eq!(db.find_cue(0x229D_0B74).unwrap().cue_index, 0);
-        // direct-index path (id < 0x401)
-        assert_eq!(db.find_cue(0).unwrap().guid, 0x1B2C_8599);
+        // the guid is compared with entries only: no id indexes the table
+        assert!(db.find_cue(0).is_none());
+        assert!(db.find_cue(1).is_none());
         assert_eq!(db.to_bytes().expect("encodes"), b, "byte-identical re-encode");
     }
 
     /// The global catalog's shape: no cues, a category tree and parameter hashes.
     #[test]
     fn global_catalog_shape_round_trips() {
-        let db = SoundDb {
-            version: SOUNDDB_TAG,
-            self_hash: 0x3775_0257,
-            cues: vec![],
-            categories: vec![
+        let db = SoundDb::from_parts(
+            SOUNDDB_TAG,
+            0x3775_0257,
+            vec![],
+            vec![
                 CategoryEntry { category: 0x6413_FB86, parent: 0 },
                 CategoryEntry { category: 0x7674_95E2, parent: 0x6413_FB86 },
                 CategoryEntry { category: 0x8EC8_3583, parent: 0x7674_95E2 },
             ],
-            params: vec![0xD11A_DEF6, 0xD913_464B],
-        };
+            vec![0xD11A_DEF6, 0xD913_464B],
+        );
         let bytes = db.to_bytes().expect("encodes");
         assert_eq!(bytes.len(), HEADER_SIZE + 3 * CATEGORY_STRIDE + 8);
         assert_eq!(
@@ -447,7 +604,6 @@ mod tests {
 
     #[test]
     fn merge_keeps_first_mapping() {
-        // Realistic (hashed) guids ≥ 0x401 so find_cue takes the GUID-match path, not direct-index.
         let (g1, g2) = (0x1B2C_8599u32, 0x229D_0B74u32);
         let mut a = SoundDb::from_cues(SOUNDDB_TAG, vec![CueEntry::routed(g1, 0xA, 0)]);
         let b = SoundDb::from_cues(
@@ -455,8 +611,122 @@ mod tests {
             vec![CueEntry::routed(g1, 0xB, 9), CueEntry::routed(g2, 0xB, 1)],
         );
         a.merge(&b);
-        assert_eq!(a.cues.len(), 2);
+        assert_eq!(a.cues.len(), 3, "each table is linked whole: no guid is checked against earlier tables");
         assert_eq!(a.find_cue(g1).unwrap().bank_hash, 0xA, "first mapping wins");
         assert_eq!(a.find_cue(g2).unwrap().bank_hash, 0xB);
+    }
+
+    /// Cue `i` of a table of `n` cues: guids ascending, spread so probe chains form in the hash path.
+    fn table_of(n: u32, bank: u32) -> Vec<CueEntry> {
+        (0..n).map(|i| CueEntry::routed(0x0100_0000 + i * 0x1_0001, bank, i)).collect()
+    }
+
+    /// The 0x400 / 0x401 boundary of `FUN_00835a70` (`0x00835AE3`): 0x400 cues are binary-searched, 0x401
+    /// are looked up in the hash index (the table gets one), and both find every cue and no other guid.
+    #[test]
+    fn a_table_over_0x400_cues_is_looked_up_in_its_hash_index() {
+        for (n, indexed) in [(0x400u32, false), (0x401, true), (0x1000, true)] {
+            let db = SoundDb::from_cues(SOUNDDB_TAG, table_of(n, 7));
+            assert_eq!(db.tables[0].index.is_some(), indexed, "{n:#x} cues");
+            for c in &db.cues {
+                assert_eq!(db.find_cue(c.guid), Some(c), "{n:#x} cues: guid {:#x}", c.guid);
+            }
+            assert!(db.find_cue(0x0100_0000 + 1).is_none());
+            assert!(db.find_cue(u32::MAX).is_none());
+        }
+    }
+
+    /// Hash index layout (`FUN_0083c670`): `2^bitlen(2 * count)` slots, linear probing, 0 = empty.
+    #[test]
+    fn the_hash_index_has_the_exes_slot_count_and_probing() {
+        let n = 0x401usize;
+        // Every guid hashes to slot 5 of 4096: the chain runs from slot 5 in table order.
+        let entries: Vec<CueEntry> = (0..n).map(|i| CueEntry::routed(5 + (i as u32) * 0x1000, 1, i as u32)).collect();
+        let idx = HashIndex::build(&entries);
+        assert_eq!(idx.keys.len(), 4096);
+        for i in 0..n {
+            assert_eq!(idx.keys[5 + i], entries[i].guid);
+            assert_eq!(idx.cue[5 + i], i as u16);
+        }
+        assert_eq!(idx.keys[5 + n], 0);
+        assert_eq!(idx.find(entries[n - 1].guid), Some(n as u16 - 1));
+        assert_eq!(idx.find(5 + n as u32 * 0x1000), None);
+        // 0x7FFF cues need 2^bitlen(0xFFFE) = 0x10000 slots.
+        let big = HashIndex::build(&table_of(0x7FFF, 1));
+        assert_eq!(big.keys.len(), 0x10000);
+    }
+
+    /// Gate: the index the retail game built for the sounddb 0xBB5309D2 (2577 cues, 8192 slots), read
+    /// from the new-game capture (object `0x1F759410`: capacity `+0x14`, index buffer `+0x1C`, key
+    /// buffer `+0x20`). Every occupied slot of the live key and index buffers is a row of the TSV
+    /// (`slot`, `key`, `cue_index`); the table's guids are its keys by cue index, so the table is
+    /// rebuilt from the rows and `FUN_0083c670`'s result must match all 8192 live slots.
+    #[test]
+    fn the_hash_index_matches_the_one_the_retail_game_built() {
+        let tsv = include_str!("../tests/data/findcue_hash_index_bb5309d2.tsv");
+        let mut rows: Vec<(usize, u32, u16)> = Vec::new();
+        for line in tsv.lines().skip(1) {
+            let f: Vec<&str> = line.split('\t').collect();
+            rows.push((
+                f[0].parse().unwrap(),
+                u32::from_str_radix(f[1].trim_start_matches("0x"), 16).unwrap(),
+                f[2].parse().unwrap(),
+            ));
+        }
+        assert_eq!(rows.len(), 2577);
+        let mut by_cue = rows.clone();
+        by_cue.sort_by_key(|r| r.2);
+        let entries: Vec<CueEntry> =
+            by_cue.iter().map(|&(_, key, i)| CueEntry::routed(key, 0xBB53_09D2, u32::from(i))).collect();
+        assert!(entries.windows(2).all(|w| w[0].guid < w[1].guid), "the live table is ascending");
+        let idx = HashIndex::build(&entries);
+        assert_eq!(idx.keys.len(), 8192);
+        let mut occupied = 0;
+        for slot in 0..idx.keys.len() {
+            match rows.iter().find(|r| r.0 == slot) {
+                Some(&(_, key, cue)) => {
+                    occupied += 1;
+                    assert_eq!((idx.keys[slot], idx.cue[slot]), (key, cue), "slot {slot}");
+                }
+                None => assert_eq!(idx.keys[slot], 0, "slot {slot} is empty in the capture"),
+            }
+        }
+        assert_eq!(occupied, 2577);
+        let db = SoundDb::from_cues(SOUNDDB_TAG, entries);
+        for c in &db.cues {
+            assert_eq!(db.find_cue(c.guid), Some(c));
+        }
+    }
+
+    /// A guid of 0 is never found through a hash index (`FUN_0083c760` returns at once), though the
+    /// same guid is found by the binary search of a small table.
+    #[test]
+    fn guid_zero_is_found_by_binary_search_only() {
+        let mut small = table_of(4, 1);
+        small[0].guid = 0;
+        assert_eq!(SoundDb::from_cues(SOUNDDB_TAG, small).find_cue(0).map(|c| c.cue_index), Some(0));
+        let mut large = table_of(0x401, 1);
+        large[0].guid = 0;
+        assert!(SoundDb::from_cues(SOUNDDB_TAG, large).find_cue(0).is_none());
+    }
+
+    /// The catalog walks its tables in load order, each by its own cue count, and unloads one table.
+    #[test]
+    fn the_catalog_walks_its_tables_in_load_order() {
+        let (small, large) = (SoundDb::from_cues(SOUNDDB_TAG, table_of(3, 0xA)), SoundDb::from_cues(SOUNDDB_TAG, table_of(0x500, 0xB)));
+        let mut catalog = SoundDb { version: SOUNDDB_TAG, ..SoundDb::default() };
+        catalog.merge(&small);
+        catalog.merge(&large);
+        assert_eq!(catalog.cues.len(), 3 + 0x500);
+        assert_eq!(catalog.tables.iter().map(|t| t.index.is_some()).collect::<Vec<_>>(), [false, true]);
+        // cue 1 of both tables carries the same guid: the first table answers.
+        assert_eq!(catalog.find_cue(table_of(3, 0)[1].guid).unwrap().bank_hash, 0xA);
+        assert_eq!(catalog.find_cue(table_of(0x500, 0)[0x4FF].guid).unwrap().bank_hash, 0xB);
+        assert_eq!(catalog.to_bytes(), Err(SoundDbError::NotOneTable { tables: 2 }));
+        assert!(catalog.remove_table(0xA));
+        assert!(!catalog.remove_table(0xA));
+        assert_eq!(catalog.cues.len(), 0x500);
+        assert_eq!(catalog.find_cue(table_of(0x500, 0)[0x4FF].guid).unwrap().bank_hash, 0xB);
+        assert_eq!(catalog.find_cue(table_of(3, 0)[2].guid).map(|c| c.bank_hash), Some(0xB), "the later table answers once the first is gone");
     }
 }
