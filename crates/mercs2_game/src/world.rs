@@ -2298,15 +2298,18 @@ impl Mercs2Game {
                 // unless the seat the boot put it in keeps it out. The seat changes made before are
                 // the seat map the activation reads.
                 self.apply_seat_changes(ctx.world);
-                let rt = &mut self.runtime;
                 let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
                 let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
+                let op = stream.borrow().human_activation(pe, guid, self.player.pos).unwrap_or_else(|e| panic!("[havok] the hero: {e}"));
+                if let mercs2_engine::game_world::HavokOp::ActivateHuman { physics, .. } = &op {
+                    assert_eq!(*physics, data.player_physics, "[havok] the hero's row template carries another _HumanPhysics record than its named template");
+                }
+                self.apply_human_ops(ctx.world, vec![op]);
                 let riding = mercs2_engine::riding::riding_of(&self.guids.borrow(), stream.borrow().template_seats(), self.script_host.borrow().hero_seat())
                     .unwrap_or_else(|e| panic!("[havok] the hero's seat: {e}"));
-                mercs2_engine::locomotion::activate_human(&mut ctx.world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, pe, guid, &data.player_physics, self.player.pos, riding)
-                    .unwrap_or_else(|e| panic!("[havok] {e}"));
                 let phantom = ctx.world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(pe).expect("activated above").phantom();
-                println!("[havok] hero 0x{guid:08X} activated {riding:?}: phantom in the world {}", rt.havok.phantom(phantom).in_world());
+                let cheat = ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(pe).is_ok();
+                println!("[havok] hero 0x{guid:08X} activated {riding:?}: phantom in the world {}, CheatInfiniteAmmo {cheat}", self.runtime.havok.phantom(phantom).in_world());
             }
             // TEST WORLD: a visible NPC (same merc model) facing the hero — an actor to build onto.
             if self.test_world {
@@ -3218,6 +3221,20 @@ impl Mercs2Game {
                 }
             }
         }
+        // The activation window: after the Havok step (`0x4C988F`) and the population update
+        // (`0x4C9970`), the activation drain `FUN_004F8460` (`0x4C998F`) runs the queued activations'
+        // completes; then the AI manager's retry of pending full-agent requests.
+        if let Some(sw) = &self.stream {
+            let ops = sw.borrow_mut().take_human_ops();
+            let n = self.apply_human_ops(ctx.world, ops);
+            if n != mercs2_engine::locomotion::HumanOpCounts::default() {
+                println!(
+                    "[npc] humans activated {} ({} seated with Ai, {} pending full agent), removed {}",
+                    n.activated, n.seated_with_ai, n.pending, n.removed
+                );
+            }
+            self.retry_pending_agents(ctx.world);
+        }
         // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
         // lowered `Health` and, on a lethal blast, flagged victims with `combat::Ragdoll` carrying their
         // blast-seed velocity. Here — the GAME layer, which owns the model rigs — snaps
@@ -3339,6 +3356,39 @@ impl Mercs2Game {
             &changes,
         )
         .unwrap_or_else(|e| panic!("[riding] {e}"));
+    }
+
+    /// One drain of human activations and removals ([`mercs2_engine::locomotion::apply_human_ops`]),
+    /// each rider's seat read from the script host's seat map now.
+    fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, ops: Vec<mercs2_engine::game_world::HavokOp>) -> mercs2_engine::locomotion::HumanOpCounts {
+        if ops.is_empty() {
+            return mercs2_engine::locomotion::HumanOpCounts::default();
+        }
+        let stream = self.script_host.borrow().stream().unwrap_or_else(|| panic!("[npc] {} human ops and no streaming world attached", ops.len()));
+        let templates = stream.borrow();
+        let host = self.script_host.borrow();
+        let guids = self.guids.borrow();
+        let rt = &mut self.runtime;
+        mercs2_engine::locomotion::apply_human_ops(
+            &mut world.borrow_mut(),
+            &mut rt.havok_game,
+            &mut rt.havok,
+            &mut rt.ai.borrow_mut(),
+            ops,
+            &mut |guid| mercs2_engine::riding::riding_of(&guids, templates.template_seats(), host.seat_of(u64::from(guid))),
+            &|guid| mercs2_engine::riding::seated_in(&host, guid),
+        )
+        .unwrap_or_else(|e| panic!("[npc] {e}"))
+    }
+
+    /// `FUN_822FAB50`'s retry of the pending full-agent requests
+    /// ([`mercs2_engine::locomotion::retry_pending_agents`]), once a step after the human-op drain.
+    fn retry_pending_agents(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let host = self.script_host.borrow();
+        let guids = self.guids.borrow();
+        let rt = &mut self.runtime;
+        mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid))
+            .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
 
     /// [`mercs2_engine::app::Game::render_prep`].
