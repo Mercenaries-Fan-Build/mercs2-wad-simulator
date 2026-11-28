@@ -36,8 +36,9 @@ pub const REQUIRED: &[Required] = &[
 ];
 
 /// Graphics settings/quality cfuncs — presentation only. Screenshot, frame-sync, gamma, shader
-/// reload, tiny-geometry and boundary-effect toggles are faithful no-ops on the fixed-function
-/// renderer, and none of those return values the game reads.
+/// reload and tiny-geometry toggles are faithful no-ops on the fixed-function renderer, and none of
+/// those return values the game reads. `SetBoundaryEffect` (`0x005B2B20`) writes the live atmosphere's
+/// grain scale and ramp table through the host (`EngineHost::atmosphere_set_boundary_effect`).
 ///
 /// `GetShadowBaseDistance` is the one getter the game reads: briefings do
 /// `_nBaseShadowDistance = Graphics.GetShadowBaseDistance()`, temporarily lower it, then restore the
@@ -63,7 +64,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(h.borrow().render_state_ref().map(|rs| rs.graphics.screen_ratio).unwrap_or(16.0 / 9.0))
     })?)?;
     let h = host.clone();
-    b.real("SetBoundaryEffect", lua.create_function(move |_, v: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.graphics.boundary_effect = v; } Ok(()) })?)?;
+    b.real("SetBoundaryEffect", lua.create_function(move |_, v: f32| {
+        h.borrow_mut().atmosphere_set_boundary_effect(v).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
 
     // Screenshot capture, frame-sync, shader reload, tiny-geometry debug viz → recorded Graphics
     // commands the render device drains.
