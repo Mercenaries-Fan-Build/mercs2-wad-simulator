@@ -404,3 +404,82 @@ fn template_boat_physics_reads_by_name() {
         }
     );
 }
+
+/// `[u32 template key][record]` rows of a gate table read from a memory capture of the retail game
+/// (the notes repo's `vehicle_bodies/gate/records.py`).
+fn gate_rows(table: &[u8], record: usize) -> Vec<(u32, &[u8])> {
+    assert_eq!(table.len() % (4 + record), 0, "a whole number of {record}-byte rows");
+    table.chunks_exact(4 + record).map(|r| (u32::from_le_bytes(r[..4].try_into().unwrap()), &r[4..])).collect()
+}
+
+fn le_words(w: &[u32]) -> Vec<u8> {
+    w.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// Every `_CarPhysicsV2` record the port's native reader (`FUN_00638F80`) loads from the retail
+/// worldentity is, byte for byte, the record the retail game holds in its `_CarPhysicsV2`
+/// container: all 454 of the mid-mission capture's (the new-game and winch captures hold the same
+/// 454). The by-name converter `FUN_00658F60` would differ at `+0xF0`, which it fills from a
+/// second read of `TorqueFactorAtMinRPM`.
+#[test]
+fn template_car_physics_matches_the_captured_records() {
+    use mercs2_formats::car_physics::{template_car_physics, RECORD_BYTES};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_car_physics(&we).unwrap_or_else(|e| panic!("{e}"));
+    let rows = gate_rows(include_bytes!("../gate_data/vehicle_records/car_MM.bin"), RECORD_BYTES);
+    assert_eq!(rows.len(), 454);
+    assert_eq!(all.len(), rows.len(), "one record per template");
+    for (key, want) in rows {
+        let got = all.get(&key).unwrap_or_else(|| panic!("template 0x{key:08X}: no record"));
+        assert_eq!(le_words(&got.words), want, "template 0x{key:08X}");
+    }
+}
+
+/// Every `_CarWheel` record the port's native reader (`FUN_00639000`) loads is the captured
+/// container's: 2,002 wheels, compared per template as sets. The order the capture's walk of the
+/// container (`mercs2_probe dump-pool`) lists a template's wheels in is not the worldentity's record
+/// order for every template (`0x8000A265` lists its last record first, `0x8000464D` does not); the
+/// order a car takes its wheels in is its constructor's walk of the container.
+#[test]
+fn template_car_wheels_match_the_captured_records() {
+    use mercs2_formats::car_physics::template_car_wheels;
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_car_wheels(&we).unwrap_or_else(|e| panic!("{e}"));
+    let rows = gate_rows(include_bytes!("../gate_data/vehicle_records/wheel_MM.bin"), 0x14);
+    assert_eq!(rows.len(), 2002);
+    let mut want: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
+    for (key, rec) in rows {
+        want.entry(key).or_default().push(rec.to_vec());
+    }
+    assert_eq!(all.len(), want.len(), "templates with wheels");
+    for (key, mut recs) in want {
+        let mut got: Vec<Vec<u8>> = all
+            .get(&key)
+            .unwrap_or_else(|| panic!("template 0x{key:08X}: no wheels"))
+            .iter()
+            .map(|w| le_words(&[w.susp_bone, w.vis_yaw_bone, w.vis_rot_bone, w.vis_pos_bone, w.axle]))
+            .collect();
+        got.sort();
+        recs.sort();
+        assert_eq!(got, recs, "template 0x{key:08X}");
+    }
+}
+
+/// Every `_TankPhysics` record the port's native reader (`FUN_00639040`) loads is the captured
+/// container's: 72.
+#[test]
+fn template_tank_physics_matches_the_captured_records() {
+    use mercs2_formats::tank_physics::{template_tank_physics, RECORD_BYTES};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_tank_physics(&we).unwrap_or_else(|e| panic!("{e}"));
+    let rows = gate_rows(include_bytes!("../gate_data/vehicle_records/tank_MM.bin"), RECORD_BYTES);
+    assert_eq!(rows.len(), 72);
+    assert_eq!(all.len(), rows.len(), "one record per template");
+    for (key, want) in rows {
+        let got = all.get(&key).unwrap_or_else(|| panic!("template 0x{key:08X}: no record"));
+        assert_eq!(le_words(&got.words), want, "template 0x{key:08X}");
+    }
+}
