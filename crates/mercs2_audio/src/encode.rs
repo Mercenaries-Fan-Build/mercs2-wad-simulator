@@ -611,13 +611,7 @@ pub fn build_general(spec: &TablesSpec) -> Result<BankTables, EncodeError> {
     Ok(BankTables {
         wavebank: WavebankFile { bank_hash, stream_name: None, records },
         soundbank: Soundbank { bank_hash, groups, cues },
-        sounddb: SoundDb {
-            version: SOUNDDB_TAG,
-            self_hash: bank_hash,
-            cues: entries,
-            categories: Vec::new(),
-            params: Vec::new(),
-        },
+        sounddb: SoundDb::from_parts(SOUNDDB_TAG, bank_hash, entries, Vec::new(), Vec::new()),
     })
 }
 
