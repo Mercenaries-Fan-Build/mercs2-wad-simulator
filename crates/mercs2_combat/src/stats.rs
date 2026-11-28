@@ -418,10 +418,6 @@ pub struct WeaponStats {
     /// ProjectilePhysics `Velocity`-class default is 10.0; guns default to hitscan (0) unless the blob
     /// authors a projectile.
     pub muzzle_velocity: f32,
-    /// Gravity acceleration applied to a spawned projectile (m/s²), +down. `0` for a flat tracer.
-    pub projectile_gravity: f32,
-    /// Projectile lifetime (s) before it self-detonates / despawns. Default 6.0.
-    pub projectile_lifetime: f32,
 
     // --- damage payload (fed to the damage applier) ---
     /// Base damage a single hit deals at point-blank (before falloff). Default 10.0 (the
@@ -517,8 +513,6 @@ impl Default for WeaponStats {
             scatter_min: 1.5,
             scatter_max: 1.5,
             muzzle_velocity: 0.0, // hitscan by default
-            projectile_gravity: 0.0,
-            projectile_lifetime: 6.0,
             damage: 10.0,
             damage_key: crate::damage::DamageKey::BulletLarge,
             explosive: None,
@@ -548,8 +542,6 @@ impl WeaponStats {
             max_ammo_reserve: 8,
             rate_of_fire: 40.0,
             muzzle_velocity: 45.0,
-            projectile_gravity: 3.0,
-            projectile_lifetime: 8.0,
             damage: 120.0,
             damage_key: crate::damage::DamageKey::RocketLarge,
             explosive: Some(ExplosiveStats {
