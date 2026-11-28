@@ -51,13 +51,13 @@ locomotion blend node that samples two clips and blends by normalized speed, fee
 `havok_palette_blend_in_place`. The root-speed helper is already here; this is the parametric driver
 on top.
 
-## Foot IK — surface-normal foot orientation + pelvis drop
+## Foot IK — the Foot Placement node's Evaluate
 `[faithful-blocker: yes]`
 
-`ik::FootPlacementIk` plants the ankle *position* onto queried ground. The retail foot-placement
-solver also (a) rotates the foot to the surface normal (ankle→toe), and (b) lowers the pelvis when
-neither foot can reach, so the higher foot stays planted on slopes/steps. Add an ankle-orientation
-pass (align toe bone to `RayHit::normal`) and a pelvis-drop pre-pass across both legs.
+`ik::FootPlacementIkSolver` is the exe's per-leg solver (`0x9EFD00`: ground probe, ankle target, two-joint leg
+solve, ankle turned toward the ground normal). The node's Evaluate `0x744560` that builds its input, calls it for
+both legs and lowers the pelvis by the smoothed offset (`+0x3C` / `+0x40`) belongs in `foot_placement`, and the ray
+interface `0x7450F0` (`ik::FootRayCast` through the world ray query, mask `0x200004DA`) in the engine.
 
 ## FaceFX facial animation
 `[faithful-blocker: yes]`
