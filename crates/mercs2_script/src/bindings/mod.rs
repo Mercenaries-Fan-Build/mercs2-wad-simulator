@@ -154,6 +154,29 @@ pub(crate) fn unpack_ctx(v: Option<mercs2_luac::rt::Value>) -> Vec<mercs2_luac::
     }
 }
 
+/// The exe's number reader for the presentation setters (`FUN_0059F780`, and `FUN_0059F820` for an
+/// integer, which truncates): `N` consecutive numbers from the first argument, a number or a numeric
+/// string, each read by `lua_isnumber`/`lua_tonumber`. `None` when one is missing or is no number.
+pub(crate) fn number_args<const N: usize>(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<[f32; N]> {
+    use mercs2_luac::rt::FromLua;
+    let mut out = [0.0f32; N];
+    let mut it = args.iter();
+    for slot in out.iter_mut() {
+        *slot = f32::from_lua(it.next()?.clone(), lua).ok()?;
+    }
+    Some(out)
+}
+
+/// What those setters return: nothing after a good read, one `nil` (and no effect) after a bad one
+/// (`0x005B2368..0x005B237A`, the same tail in every setter).
+pub(crate) fn nil_unless(good: bool) -> mercs2_luac::rt::MultiValue {
+    if good {
+        mercs2_luac::rt::MultiValue::new()
+    } else {
+        mercs2_luac::rt::MultiValue::from_vec(vec![mercs2_luac::rt::Value::Nil])
+    }
+}
+
 pub(crate) fn stringify_arg(v: &mercs2_luac::rt::Value) -> String {
     match v {
         mercs2_luac::rt::Value::String(s) => s.to_string_lossy().to_string(),
