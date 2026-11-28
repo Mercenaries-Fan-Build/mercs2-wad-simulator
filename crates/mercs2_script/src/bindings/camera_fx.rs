@@ -75,10 +75,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // The earlier single-`Option<f32>` signature read the camera handle as the intensity; with
     // handles now arriving as lightuserdata that is not a mis-read but a raised conversion error, so
     // the whole shape has to be spelled out. Only the amplitude reaches the fixed-function camera
-    // controller — the named shake profile and the target handle need a shake-curve model we do not
-    // have (burn-down).
-    b.real("Shake", lua.create_function(move |_, (_camera, _shake, _target, amplitude, _time): (Guid, Option<String>, Guid, Option<f32>, Option<f32>)| {
-        h.borrow_mut().camera_shake(amplitude.unwrap_or(1.0));
+    // controller: the host posts the camera message (`0x5AF2D0`) the camera's shake block answers. An
+    // absent amplitude or time is 0.0 (the number reader's default at `0x5AF3B2`: INFERRED for which
+    // argument it serves; `StopShakeCameraConstantly` is called without them).
+    b.real("Shake", lua.create_function(move |_, (_camera, shake, target, amplitude, time): (Guid, String, Guid, Option<f32>, Option<f32>)| {
+        h.borrow_mut().camera_shake(&shake, target.raw(), amplitude.unwrap_or(0.0), time.unwrap_or(0.0));
         Ok(())
     })?)?;
     let h = host.clone();
