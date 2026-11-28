@@ -238,6 +238,9 @@ pub struct GameScriptHost {
     /// `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls not yet taken by the camera owners
     /// ([`Self::take_near_far`]).
     near_far: Vec<NearFarCall>,
+    /// The camera message ring (`0x11C2B68`) as the posts of the scripts and other systems fill it, until the
+    /// camera pump takes them ([`Self::take_camera_posts`]).
+    camera_posts: Vec<crate::camera_shake::CameraPost>,
     /// `Graphics.InitTinyGeometry` calls not yet taken ([`Self::take_tiny_inits`]).
     tiny_inits: u32,
     /// Requested game states (`Sys.RequestGameState`) awaiting the engine's state-machine service — the
@@ -288,7 +291,6 @@ pub struct CameraFxState {
     pub fov: f32,
     pub position: [f32; 3],
     pub lookat: [f32; 3],
-    pub shake: f32,
     pub blending: bool,
     pub held: bool,
     /// The object the camera follows (`Follow`), 0 = none.
@@ -305,7 +307,6 @@ impl Default for CameraFxState {
             fov: 60.0,
             position: [0.0; 3],
             lookat: [0.0; 3],
-            shake: 0.0,
             blending: false,
             held: false,
             follow_guid: 0,
@@ -620,6 +621,7 @@ impl GameScriptHost {
             play_state: None,
             script_cmds: Vec::new(),
             near_far: Vec::new(),
+            camera_posts: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
             required_assets: Vec::new(),
@@ -1002,6 +1004,19 @@ impl GameScriptHost {
     /// The `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls since the last take, in order.
     pub fn take_near_far(&mut self) -> Vec<NearFarCall> {
         std::mem::take(&mut self.near_far)
+    }
+
+    /// `0x4BDC60`: appends a camera message to the ring; a full ring ([`crate::camera_shake::RING_CAP`]) drops it.
+    pub fn post_camera(&mut self, post: crate::camera_shake::CameraPost) {
+        if self.camera_posts.len() < crate::camera_shake::RING_CAP {
+            self.camera_posts.push(post);
+        }
+    }
+
+    /// The camera messages posted since the last take, in post order (the camera pump `0x70F330` drains the ring
+    /// before any camera updates).
+    pub fn take_camera_posts(&mut self) -> Vec<crate::camera_shake::CameraPost> {
+        std::mem::take(&mut self.camera_posts)
     }
 
     /// How many times the scripts called `Graphics.InitTinyGeometry` (`0x5B0520`, `mrxtaskmission.lua:14`)
@@ -1675,7 +1690,14 @@ impl EngineHost for GameScriptHost {
     fn camera_fov(&self) -> f32 { self.camera_fx.fov }
     fn camera_set_position(&mut self, pos: [f32; 3]) { self.camera_fx.position = pos; }
     fn camera_set_lookat(&mut self, target: [f32; 3]) { self.camera_fx.lookat = target; }
-    fn camera_shake(&mut self, intensity: f32) { self.camera_fx.shake = intensity; }
+    fn camera_shake(&mut self, shake: &str, target: u64, amplitude: f32, time: f32) {
+        use crate::camera_shake::id;
+        let hash = pandemic_hash_m2(shake);
+        // `0x5AF2D0`: the key is the target for the three Constantly ids; the position is the target's.
+        let key = if matches!(hash, id::CONSTANT | id::CONSTANT_RANDOM | id::STOP) { u32::try_from(self.resolve_guid(target)).expect("a guid's key is 32 bits") } else { 0 };
+        let pos = self.position_of(target).unwrap_or([0.0; 3]);
+        self.post_camera(crate::camera_shake::CameraPost { record: crate::vehicle::controls::CameraRecord { h0: 0, h1: 0, id: hash, value: amplitude }, f2: time, pos, key });
+    }
     fn camera_set_blending(&mut self, on: bool) { self.camera_fx.blending = on; }
     fn camera_follow(&mut self, guid: u64) { self.camera_fx.follow_guid = guid; }
     fn camera_hold(&mut self, on: bool) { self.camera_fx.held = on; }
@@ -3454,7 +3476,9 @@ mod tests {
         .unwrap();
         assert_eq!(host.borrow().camera_fx.position, [1.0, 2.0, 3.0]);
         assert_eq!(host.borrow().camera_fx.follow_guid, 0x77);
-        assert_eq!(host.borrow().camera_fx.shake, 0.5);
+        let posts = host.borrow_mut().take_camera_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!((posts[0].record.id, posts[0].record.value, posts[0].f2, posts[0].key), (crate::camera_shake::id::MEDIUM, 0.5, 0.0, 0));
     }
 
     /// `Human.Inventory.*` drives a REAL per-character weapon loadout: set/get/equip/drop round-trips through
