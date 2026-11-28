@@ -35,7 +35,8 @@ use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
 use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use super::world::World;
-use super::raycast::{body_box_cast, clip_segment, game_ray, game_ray_with, object_cast_filter, object_ray, phantom_link_transform, ray_surface, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, GameRay, GameRayCollector, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, GAME_RAY_IGNORE_KEYS, NO_KEY};
+use super::penetrations::{box_query, BoxQuery, BoxQueryAnswer, Side};
+use super::raycast::{body_box_cast, box_query_filter, clip_segment, game_ray, game_ray_with, object_cast_filter, object_ray, phantom_link_transform, ray_surface, world_cast_ray, CastRay, CastRayWithCollector, CdBody, ClosestRayHit, Collidable, GameRay, GameRayCollector, RayHitCollector, RayInput, RayOutput, RayTrace, ShapeRayFilter, WorldRayCastInput, WorldRayHitCollector, GAME_RAY_IGNORE_KEYS, NO_KEY};
 use super::raycast_gate_n11::Reader;
 use super::shape::{BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListChild, ListShape, MoppBvTreeShape, RootShape};
 use mercs2_formats::havok::{MeshShape, MeshSubpart, MeshTriangle};
@@ -1534,4 +1535,328 @@ fn the_surface_takes_the_list_key_and_the_leafs_high_byte() {
     let root = RootShape::Convex(hull);
     keys = [0, NO_KEY, 0, 0, 0, 0, 0, 0];
     assert_eq!(ray_surface(&root, &keys), Ok([0, 0]));
+}
+
+// ---- G8: the game's box query 0x404630 (box_query.bin) ----
+//
+// The notes repo's
+// [`gate_box_query.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_box_query.py),
+// seed 1801 on `20261021_chris-jacobs-mid-mission`, executes `0x404630` from the exe's bytes on G6's kind of
+// world (the captured sweep, filter and collision input; synthetic shapes on the captured collidables, with
+// lists that carry a MOPP over a synthetic mesh) with the SecuROM VM step `0x45FBAC` replaced by the store
+// of filterInfo 0x17 (INFERRED from the x360 twin), and records per row every addCdBodyPair `0x8A90D0` made
+// (roots and keys), the owners the query appended to its list, its EAX and the world filter's layer table
+// after it. A row marked chain ran on the memory the previous row left, so its filter is the previous
+// row's rewrite.
+
+/// One shape of the table, as the port holds it.
+enum Shape8 {
+    Convex(Convex),
+    Mopp(MoppBvTreeShape),
+    List(ListShape),
+}
+
+/// A node of G8's world: its kind (0 NULL shape, 1 body, 2 phantom), key, filterInfo, transform, root shape
+/// and owner guid (0: userData 0).
+struct G8Node {
+    kind: u8,
+    key: u32,
+    filter_info: u32,
+    motion: [f32; 16],
+    shape: Option<usize>,
+    guid: u32,
+}
+
+/// The exe's answer: EAX, the pairs (node of A's root, A's key, node of B's root, B's key; node 0 the
+/// query), the owners' guids, the layer table after the query.
+#[derive(Debug, PartialEq)]
+struct G8Answer {
+    eax: u32,
+    pairs: Vec<(u16, u32, u16, u32)>,
+    owners: Vec<u32>,
+    table: [u32; 32],
+}
+
+struct G8Row {
+    category: String,
+    chain: bool,
+    query: BoxQuery,
+    want: G8Answer,
+}
+
+struct G8 {
+    tolerance: f32,
+    table: [u32; 32],
+    roots: Vec<Option<RootShape>>,
+    nodes: Vec<G8Node>,
+    rows: Vec<G8Row>,
+}
+
+fn g8_table() -> G8 {
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/box_query.bin"));
+    let n = r.header(b"N12B");
+    let tolerance = r.f32();
+    let table: [u32; 32] = r.u32s();
+    let radius = r.f32();
+    let subparts = (0..r.u32())
+        .map(|_| {
+            let origin = [r.f32(), r.f32(), r.f32(), r.f32()];
+            let scale = [r.f32(), r.f32(), r.f32(), r.f32()];
+            let triangles = (0..r.u32()).map(|_| MeshTriangle { indices: [r.u16(), r.u16(), r.u16()], extrusion: r.u16() }).collect();
+            MeshSubpart { origin, scale, triangles, aabb_vertices: Vec::new() }
+        })
+        .collect();
+    let pool = (0..r.u32()).map(|_| [r.u16(), r.u16(), r.u16()]).collect();
+    let mesh = MeshShape { disable_welding: 0, radius, subparts, pool };
+    let o = [r.f32(), r.f32(), r.f32(), r.f32()];
+    let info = MoppInfo { offset: [o[0], o[1], o[2]], ints_per_unit: o[3] };
+    let programs: Vec<Vec<u8>> = (0..r.u32())
+        .map(|_| {
+            let len = r.u32() as usize;
+            r.bytes(len).to_vec()
+        })
+        .collect();
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let mut shapes: Vec<Shape8> = Vec::new();
+    let convex = |shapes: &[Shape8], i: usize| match &shapes[i] {
+        Shape8::Convex(c) => c.clone(),
+        _ => panic!("shape {i} is not convex"),
+    };
+    for _ in 0..r.u32() {
+        let s = match r.u8() {
+            1 => {
+                let (radius, he, c) = (r.f32(), v4(r.u32s()), v4(r.u32s()));
+                let verts: Vec<[f32; 3]> = (0..r.u32()).map(|_| r.u32s::<3>().map(f32::from_bits)).collect();
+                let rotated_vertices = verts
+                    .chunks(4)
+                    .map(|c| {
+                        let lane = |k: usize, ax: usize| c[k.min(c.len() - 1)][ax];
+                        [0, 1, 2].map(|ax| [lane(0, ax), lane(1, ax), lane(2, ax), lane(3, ax)])
+                    })
+                    .collect();
+                Shape8::Convex(Convex::Vertices(ConvexVerticesShape { radius, aabb_half_extents: he, aabb_center: c, rotated_vertices, num_vertices: verts.len() as i32, plane_equations: Vec::new() }))
+            }
+            2 => Shape8::Convex(Convex::Box(BoxShape { radius: r.f32(), half_extents: v4(r.u32s()) })),
+            3 => Shape8::Convex(Convex::Capsule(CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) })),
+            4 => {
+                let child = convex(&shapes, r.u32() as usize);
+                Shape8::Convex(Convex::Translate(Box::new(ConvexTranslateShape::new(child, v4(r.u32s())))))
+            }
+            5 => {
+                let child = convex(&shapes, r.u32() as usize);
+                Shape8::Convex(Convex::Transform(Box::new(ConvexTransformShape::new(child, r.u32s::<16>().map(f32::from_bits)))))
+            }
+            6 => {
+                let children = (0..r.u32())
+                    .map(|_| {
+                        let (i, collision_filter_info) = (r.u32() as usize, r.u32());
+                        let shape = match &shapes[i] {
+                            Shape8::Convex(c) => ChildShape::Convex(c.clone()),
+                            Shape8::Mopp(m) => ChildShape::Mopp(m.clone()),
+                            Shape8::List(_) => panic!("a list in a list"),
+                        };
+                        ListChild { shape, collision_filter_info }
+                    })
+                    .collect();
+                Shape8::List(ListShape { children, enabled_children: r.u32s() })
+            }
+            7 => Shape8::Mopp(MoppBvTreeShape { code: programs[r.u32() as usize].clone(), info, mesh: mesh.clone() }),
+            k => panic!("shape kind {k}"),
+        };
+        shapes.push(s);
+    }
+    let roots: Vec<Option<RootShape>> = shapes
+        .into_iter()
+        .map(|s| match s {
+            Shape8::Convex(c) => Some(RootShape::Convex(c)),
+            Shape8::List(l) => Some(RootShape::List(l)),
+            Shape8::Mopp(_) => None,
+        })
+        .collect();
+    let count = r.u32() as usize;
+    let mut nodes = vec![G8Node { kind: 0, key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None, guid: 0 }];
+    for _ in 1..count {
+        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
+        let motion = r.u32s::<16>().map(f32::from_bits);
+        let shape = (kind != 0).then(|| r.u32() as usize);
+        nodes.push(G8Node { kind, key, filter_info, motion, shape, guid: r.u32() });
+    }
+    let categories: Vec<String> = (0..r.u32()).map(|_| r.name()).collect();
+    let rows = (0..n)
+        .map(|_| {
+            let (category, chain) = (categories[usize::from(r.u8())].clone(), r.u8() != 0);
+            let size = r.u32s::<3>().map(f32::from_bits);
+            let matrix = r.u32s::<16>().map(f32::from_bits);
+            let layer_mask = r.u32();
+            let eax = r.u32();
+            let pairs = (0..r.u32()).map(|_| (r.u16(), r.u32(), r.u16(), r.u32())).collect();
+            let owners = (0..r.u32()).map(|_| r.u32()).collect();
+            let want = G8Answer { eax, pairs, owners, table: r.u32s() };
+            G8Row { category, chain, query: BoxQuery { size, matrix, layer_mask }, want }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in box_query.bin", r.0.len());
+    G8 { tolerance, table, roots, nodes, rows }
+}
+
+impl G8 {
+    /// The collidable of node `n` as `0x8DBA60` reads it.
+    fn collidable(&self, n: usize) -> Collidable<'_> {
+        let node = &self.nodes[n];
+        let shape = node.shape.map(|s| self.roots[s].as_ref().unwrap_or_else(|| panic!("node {n}: a MOPP as a root shape")));
+        Collidable { shape, key: node.key, motion: node.motion, filter_info: node.filter_info }
+    }
+
+    /// The port's answer in the table's terms, from its pairs (nodes as given by `node`) and owners.
+    fn answer<H: Copy>(a: &BoxQueryAnswer<H, u32>, table: &GroupFilter, node: impl Fn(H) -> u16) -> G8Answer {
+        let side = |s: Side<H>| match s {
+            Side::Query => 0,
+            Side::World(h) => node(h),
+        };
+        G8Answer { eax: a.pairs.len() as u32, pairs: a.pairs.iter().map(|p| (side(p.a), p.key_a, side(p.b), p.key_b)).collect(), owners: a.owners.clone(), table: table.layer_table }
+    }
+}
+
+/// G8 over the captured sweep (handle = node): on every row the port's box query makes the exe's
+/// addCdBodyPair calls (roots and keys) in the exe's order, appends the exe's owners in its order, returns
+/// its count and leaves the world filter's layer table as the exe left it, a chained row starting from the
+/// previous row's table. Among the rows: pairs under lists, under a list's MOPP (triangles), on phantoms'
+/// capsules, a zero mask (no rewrite), and chains.
+#[test]
+fn the_box_query_equals_the_executable() {
+    let t = g8_table();
+    let (bp, _) = sweep(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"));
+    let mut filter = GroupFilter { layer_table: t.table };
+    let mut bad = Vec::new();
+    let (mut pairs, mut chained, mut zero, mut tri, mut listed, mut phantom) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for (i, row) in t.rows.iter().enumerate() {
+        if !row.chain {
+            filter = GroupFilter { layer_table: t.table };
+        }
+        chained += usize::from(row.chain);
+        zero += usize::from(row.query.layer_mask == 0);
+        let owner_of = |n: usize| (t.nodes[n].guid != 0).then_some(t.nodes[n].guid);
+        let got = match box_query(&bp, &mut filter, t.tolerance, &row.query, &mut |n| Ok(t.collidable(n)), &owner_of) {
+            Ok(a) => G8::answer(&a, &filter, |n| n as u16),
+            Err(e) => {
+                bad.push(format!("row {i} ({}): {e}", row.category));
+                filter = GroupFilter { layer_table: row.want.table };
+                continue;
+            }
+        };
+        pairs += got.pairs.len();
+        for &(_, _, nb, kb) in &got.pairs {
+            let root = t.collidable(usize::from(nb)).shape;
+            listed += usize::from(matches!(root, Some(RootShape::List(_))));
+            // A list's own pair has a child's key, never a MOPP child's (a MOPP child pairs its triangles).
+            tri += usize::from(matches!(root, Some(RootShape::List(l)) if l.children.get(kb as usize).is_none_or(|c| matches!(c.shape, ChildShape::Mopp(_)))));
+            phantom += usize::from(t.nodes[usize::from(nb)].kind == 2);
+        }
+        if got != row.want {
+            bad.push(format!("row {i} ({}): port {got:08X?}\n  exe {:08X?}", row.category, row.want));
+        }
+    }
+    println!("[n12-box] {} rows ({chained} chained, {zero} with mask 0): {pairs} pairs ({listed} under lists, {tri} on triangles, {phantom} on phantoms), {} differ", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(chained > 0 && zero > 0 && listed > 0 && tri > 0 && phantom > 0, "a row kind the gate needs is missing");
+}
+
+/// G8 through the world: a [`HavokWorld`] built as G5's world test builds its own (each body node an entity,
+/// each phantom node a caching shape phantom, on the captured sweep), with the captured layer table and
+/// [`HavokWorld::box_query`]: the same answers, and the world's own filter carries each rewrite to the next
+/// row of a chain. The port's world holds no NULL-shape object, so a NULL-shape node is an entity here whose
+/// shape is a 1 cm box 1,000 km from its frame's origin, which no query box of the table (at most 60 m)
+/// reaches, so it pairs with nothing, as the exe's NULL shape does not.
+#[test]
+fn the_worlds_box_query_equals_the_executable() {
+    let t = g8_table();
+    let mut handles = vec![BroadphaseHandle::Entity(usize::MAX)];
+    let (mut entities, mut phantoms) = (0usize, 0usize);
+    for n in &t.nodes[1..] {
+        if n.kind == 2 {
+            handles.push(BroadphaseHandle::Phantom(phantoms));
+            phantoms += 1;
+        } else {
+            handles.push(BroadphaseHandle::Entity(entities));
+            entities += 1;
+        }
+    }
+    let (bp, _) = sweep_with(include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"), |n| handles[n]);
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: t.table }, bp);
+    assert_eq!(w.narrowphase.input.tolerance.to_bits(), t.tolerance.to_bits(), "the captured collision input's tolerance");
+    let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+    let far = Convex::Box(BoxShape::new([0.01, 0.01, 0.01, 0.0], 0.0));
+    let empty = RootShape::Convex(Convex::Translate(Box::new(ConvexTranslateShape::new(far, [1.0e6, 1.0e6, 1.0e6, 0.0]))));
+    for (i, n) in t.nodes.iter().enumerate().skip(1) {
+        // A NULL-shape node's transform words are not in the table (the exe reads none): the identity here.
+        let motion = if n.kind == 0 { [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0] } else { n.motion };
+        let rotation = [0, 1, 2].map(|c| [motion[4 * c], motion[4 * c + 1], motion[4 * c + 2], motion[4 * c + 3]]);
+        let translation = [motion[12], motion[13], motion[14], motion[15]];
+        let shape = n.shape.map_or_else(|| empty.clone(), |s| t.roots[s].clone().expect("a root shape"));
+        match handles[i] {
+            BroadphaseHandle::Entity(e) => {
+                let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+                assert_eq!(w.create_entity(body, shape, n.filter_info, 1), e, "node {i}: entity handle");
+                let m = w.motion_mut(e);
+                m.rotation = rotation;
+                m.translation = translation;
+            }
+            BroadphaseHandle::Phantom(p) => {
+                let mut ph = CachingShapePhantom::new(shape, &n.motion, n.filter_info);
+                ph.motion.rotation = rotation;
+                ph.motion.translation = translation;
+                assert_eq!(w.create_phantom(ph), p, "node {i}: phantom handle");
+            }
+        }
+    }
+    let node_of: std::collections::HashMap<BroadphaseHandle, u16> = handles.iter().enumerate().skip(1).map(|(i, &h)| (h, i as u16)).collect();
+    let owner_of = |h: BroadphaseHandle| {
+        let g = t.nodes[usize::from(node_of[&h])].guid;
+        (g != 0).then_some(g)
+    };
+    let mut bad = Vec::new();
+    for (i, row) in t.rows.iter().enumerate() {
+        if !row.chain {
+            w.narrowphase.filter = GroupFilter { layer_table: t.table };
+        }
+        match w.box_query(&row.query, &owner_of) {
+            Ok(a) => {
+                let got = G8::answer(&a, &w.narrowphase.filter, |h| node_of[&h]);
+                if got != row.want {
+                    bad.push(format!("row {i} ({}): port {got:08X?}\n  exe {:08X?}", row.category, row.want));
+                }
+            }
+            Err(e) => bad.push(format!("row {i} ({}): {e}", row.category)),
+        }
+    }
+    println!("[n12-box] HavokWorld::box_query: {} rows, {} differ", t.rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// The box query's rewrite of the group filter (`0x6AF250`, `0x6AF290`): word 23 becomes (old & 1) | mask,
+/// bit 23 is set in each word of a layer in the mask and cleared in each other word but word 0's, a zero
+/// mask changes nothing; and the followed-object cast's fixed rewrite, which shares `0x6AF250`, is unchanged.
+#[test]
+fn the_box_query_filter_rewrite_keeps_its_mask() {
+    let before = GroupFilter { layer_table: std::array::from_fn(|i| 0x9E37_79B9u32.wrapping_mul(i as u32 + 1)) };
+    for mask in [0x6228_651Eu32, 0x0220_350C, 0xFFFF_FFFF, 1 << 23, 0x8000_0001] {
+        let mut f = before.clone();
+        box_query_filter(&mut f, mask);
+        for (i, (&w, &old)) in f.layer_table.iter().zip(&before.layer_table).enumerate() {
+            let want = if i == 23 {
+                (old & 1) | mask
+            } else if mask >> i & 1 != 0 {
+                old | 1 << 23
+            } else if i == 0 {
+                old
+            } else {
+                old & !(1 << 23)
+            };
+            assert_eq!(w, want, "mask {mask:08X} word {i}");
+        }
+    }
+    let mut f = before.clone();
+    box_query_filter(&mut f, 0);
+    assert_eq!(f, before, "a zero mask leaves the filter");
+    assert_eq!(object_cast_filter(&GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE });
 }
