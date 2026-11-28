@@ -1,0 +1,5960 @@
+# Gate A1b-3: civilian constructor 0x738A60 + Init 0x738E00 (a1b_civ_init_emu.py). Words are u32 hex (floats as bit patterns).
+kind	scenario	a	b	c	d	e	f	g
+in	basic	guid	4004B451
+in	basic	handle	0	00001001
+in	basic	lookup	0	F71C4238	BF800000	BF800000
+in	basic	handle	1	00001002
+in	basic	lookup	1	B99AD3B3	BF800000	BF800000
+in	basic	handle	2	00001003
+in	basic	lookup	2	695F945A	BF800000	BF800000
+in	basic	handle	3	00001004
+in	basic	lookup	3	5AAC9B8D	BF800000	BF800000
+in	basic	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	basic	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	basic	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	basic	asset	695F945A	2	3F957B74	3F995810	2
+in	basic	event	695F945A	0	3F000000	000000A2	000000B2
+in	basic	event	695F945A	1	3F666666	000000A3	000000B3
+in	basic	asset	5AAC9B8D	2	40536944	00000000	0
+in	basic	asset	9D886544	2	00000000	00000000	0
+in	basic	pos	41200000	40000000	C0400000
+in	basic	stamp	0000004D
+in	basic	quat	00000000	00000000	00000000	3F800000
+in	basic	speeds	3F99999A	40200000	40A00000
+in	basic	skeleton	32	0000FFFF
+in	basic	bone	0	00000000	00000000
+in	basic	bone	1	00000000	00000000
+in	basic	bone	2	A76C9842	00000015
+in	basic	bone	3	22222222	00000002
+in	basic	bone	4	C2299AC4	00000017
+in	basic	bone	5	00000000	00000000
+in	basic	bone	6	00000000	00000000
+in	basic	bone	7	00000000	00000000
+in	basic	bone	8	00000000	00000000
+in	basic	bone	9	00000000	00000000
+in	basic	bone	10	00000000	00000000
+in	basic	bone	11	00000000	00000000
+in	basic	bone	12	00000000	00000000
+in	basic	bone	13	1226F58D	00000016
+in	basic	bone	14	00000000	00000000
+in	basic	bone	15	00000000	00000000
+in	basic	bone	16	00000000	00000000
+in	basic	bone	17	CBC1EB51	00000007
+in	basic	bone	18	76853D12	00000014
+in	basic	bone	19	11111111	00000001
+in	basic	bone	20	00000000	00000000
+in	basic	bone	21	00000000	00000000
+in	basic	bone	22	00000000	00000000
+in	basic	bone	23	00000000	00000000
+in	basic	bone	24	00000000	00000000
+in	basic	bone	25	00000000	00000000
+in	basic	bone	26	00000000	00000000
+in	basic	bone	27	3120671B	00000019
+in	basic	bone	28	0163705C	00000018
+in	basic	bone	29	00000000	00000000
+in	basic	bone	30	00000000	00000000
+in	basic	bone	31	00000000	00000000
+ctor	basic	0	00BD2ED0
+ctor	basic	4	00000004
+ctor	basic	8	0000000B
+ctor	basic	C	00000000
+ctor	basic	10	00000000
+ctor	basic	14	00000000
+ctor	basic	18	00000000
+ctor	basic	1C	00000000
+ctor	basic	20	00000000
+ctor	basic	24	60A0C0DE
+ctor	basic	28	700102CC
+ctor	basic	2C	00000000
+ctor	basic	30	00000000
+ctor	basic	34	00000000
+ctor	basic	38	00BD3330
+ctor	basic	3C	00000005
+ctor	basic	40	00000017
+ctor	basic	44	70050004
+ctor	basic	48	00000000
+ctor	basic	4C	00000000
+ctor	basic	50	00000000
+ctor	basic	54	00000001
+ctor	basic	58	00000000
+ctor	basic	5C	60A0C0DE
+ctor	basic	60	00000000
+ctor	basic	64	00000000
+ctor	basic	68	00000000
+ctor	basic	6C	3F800000
+ctor	basic	70	3F800000
+ctor	basic	74	00000000
+ctor	basic	78	00000003
+ctor	basic	7C	00000000
+ctor	basic	80	00000000
+ctor	basic	84	00000000
+ctor	basic	88	00BD3330
+ctor	basic	8C	00000005
+ctor	basic	90	00000017
+ctor	basic	94	70050028
+ctor	basic	98	00000000
+ctor	basic	9C	00000000
+ctor	basic	A0	00000000
+ctor	basic	A4	00000001
+ctor	basic	A8	00000000
+ctor	basic	AC	60A0C0DE
+ctor	basic	B0	00000000
+ctor	basic	B4	00000000
+ctor	basic	B8	00000000
+ctor	basic	BC	3F800000
+ctor	basic	C0	3F800000
+ctor	basic	C4	00000000
+ctor	basic	C8	00000003
+ctor	basic	CC	00000000
+ctor	basic	D0	00000000
+ctor	basic	D4	00000000
+ctor	basic	D8	00BD3330
+ctor	basic	DC	00000005
+ctor	basic	E0	00000017
+ctor	basic	E4	7005004C
+ctor	basic	E8	00000000
+ctor	basic	EC	00000000
+ctor	basic	F0	00000000
+ctor	basic	F4	00000001
+ctor	basic	F8	00000000
+ctor	basic	FC	60A0C0DE
+ctor	basic	100	00000000
+ctor	basic	104	00000000
+ctor	basic	108	00000000
+ctor	basic	10C	3F800000
+ctor	basic	110	3F800000
+ctor	basic	114	00000000
+ctor	basic	118	00000003
+ctor	basic	11C	00000000
+ctor	basic	120	00000000
+ctor	basic	124	00000000
+ctor	basic	128	00BD3330
+ctor	basic	12C	00000005
+ctor	basic	130	00000017
+ctor	basic	134	70050070
+ctor	basic	138	00000000
+ctor	basic	13C	00000000
+ctor	basic	140	00000000
+ctor	basic	144	00000001
+ctor	basic	148	00000000
+ctor	basic	14C	60A0C0DE
+ctor	basic	150	00000000
+ctor	basic	154	00000000
+ctor	basic	158	00000000
+ctor	basic	15C	3F800000
+ctor	basic	160	3F800000
+ctor	basic	164	00000000
+ctor	basic	168	00000003
+ctor	basic	16C	00000000
+ctor	basic	170	00000000
+ctor	basic	174	00000000
+ctor	basic	178	00BD2DA0
+ctor	basic	17C	00000002
+ctor	basic	180	00000017
+ctor	basic	184	70010234
+ctor	basic	188	00000000
+ctor	basic	18C	00000000
+ctor	basic	190	00000000
+ctor	basic	194	00000001
+ctor	basic	198	00000000
+ctor	basic	19C	60A0C0DE
+ctor	basic	1A0	70050004
+ctor	basic	1A4	70050004
+ctor	basic	1A8	70050028
+ctor	basic	1AC	7005004C
+ctor	basic	1B0	70050070
+ctor	basic	1B4	00000000
+ctor	basic	1B8	00000000
+ctor	basic	1BC	00000000
+ctor	basic	1C0	00000000
+ctor	basic	1C4	00000000
+ctor	basic	1C8	00000000
+ctor	basic	1CC	00000000
+ctor	basic	1D0	00000000
+ctor	basic	1D4	00000000
+ctor	basic	1D8	00000000
+ctor	basic	1DC	00000000
+ctor	basic	1E0	00000000
+ctor	basic	1E4	00FF0404
+ctor	basic	1E8	00BD2E50
+ctor	basic	1EC	70050004
+ctor	basic	1F0	70050028
+ctor	basic	1F4	7005004C
+ctor	basic	1F8	70050070
+ctor	basic	1FC	00BD33A8
+ctor	basic	200	0000000A
+ctor	basic	204	0000001F
+ctor	basic	208	7001028C
+ctor	basic	20C	70010284
+ctor	basic	210	00000000
+ctor	basic	214	00000000
+ctor	basic	218	00000002
+ctor	basic	21C	00000000
+ctor	basic	220	60A0C0DE
+ctor	basic	224	00000000
+ctor	basic	228	00000000
+ctor	basic	22C	00000000
+ctor	basic	230	00000000
+ctor	basic	234	00000000
+ctor	basic	238	70010178
+ctor	basic	23C	00000000
+ctor	basic	240	00000000
+ctor	basic	244	00000000
+ctor	basic	248	00000001
+ctor	basic	24C	00000000
+ctor	basic	250	00000000
+ctor	basic	254	00000000
+ctor	basic	258	3F800000
+ctor	basic	25C	00BD3420
+ctor	basic	260	00000009
+ctor	basic	264	00000017
+ctor	basic	268	700102F4
+ctor	basic	26C	00000000
+ctor	basic	270	00000000
+ctor	basic	274	00000000
+ctor	basic	278	00000001
+ctor	basic	27C	00000000
+ctor	basic	280	60A0C0DE
+ctor	basic	284	00000000
+ctor	basic	288	700101FC
+ctor	basic	28C	00000000
+ctor	basic	290	700101FC
+ctor	basic	294	00000000
+ctor	basic	298	00000000
+ctor	basic	29C	00000000
+ctor	basic	2A0	00000000
+ctor	basic	2A4	00000000
+ctor	basic	2A8	00000000
+ctor	basic	2AC	00000001
+ctor	basic	2B0	00000000
+ctor	basic	2B4	00000000
+ctor	basic	2B8	00000000
+ctor	basic	2BC	3F800000
+ctor	basic	2C0	00000000
+ctor	basic	2C4	00000000
+ctor	basic	2C8	00000000
+ctor	basic	2CC	00BD2E00
+ctor	basic	2D0	00000001
+ctor	basic	2D4	0000000F
+ctor	basic	2D8	00000000
+ctor	basic	2DC	00000000
+ctor	basic	2E0	00000000
+ctor	basic	2E4	00000000
+ctor	basic	2E8	00000000
+ctor	basic	2EC	00000000
+ctor	basic	2F0	60A0C0DE
+ctor	basic	2F4	00000000
+ctor	basic	2F8	7001025C
+ctor	basic	2FC	00000000
+ctor	basic	300	00000000
+ctor	basic	304	00000000
+ctor	basic	308	00000000
+ctor	basic	30C	00000000
+ctor	basic	310	00000000
+ctor	basic	314	00000000
+ctor	basic	318	00000000
+ctor	basic	31C	00000000
+ctor	basic	320	00000000
+ctor	basic	324	00000000
+ctor	basic	328	00000000
+ctor	basic	32C	00000000
+ctor	basic	330	00000000
+ctor	basic	334	00000000
+ctor	basic	338	00000000
+ctor	basic	33C	00000000
+ctor	basic	340	00000000
+ctor_track	basic	0	0	00000000
+ctor_track	basic	0	4	70010038
+ctor_track	basic	0	8	3F800000
+ctor_track	basic	0	C	00000000
+ctor_track	basic	0	10	3F800000
+ctor_track	basic	0	14	3F800000
+ctor_track	basic	0	18	00000000
+ctor_track	basic	0	1C	00280000
+ctor_track	basic	0	20	60A0C0DE
+ctor_track	basic	1	0	00000000
+ctor_track	basic	1	4	70010088
+ctor_track	basic	1	8	3F800000
+ctor_track	basic	1	C	00000000
+ctor_track	basic	1	10	3F800000
+ctor_track	basic	1	14	3F800000
+ctor_track	basic	1	18	00000000
+ctor_track	basic	1	1C	00280000
+ctor_track	basic	1	20	60A0C0DE
+ctor_track	basic	2	0	00000000
+ctor_track	basic	2	4	700100D8
+ctor_track	basic	2	8	3F800000
+ctor_track	basic	2	C	00000000
+ctor_track	basic	2	10	3F800000
+ctor_track	basic	2	14	3F800000
+ctor_track	basic	2	18	00000000
+ctor_track	basic	2	1C	00280000
+ctor_track	basic	2	20	60A0C0DE
+ctor_track	basic	3	0	00000000
+ctor_track	basic	3	4	70010128
+ctor_track	basic	3	8	3F800000
+ctor_track	basic	3	C	00000000
+ctor_track	basic	3	10	3F800000
+ctor_track	basic	3	14	3F800000
+ctor_track	basic	3	18	00000000
+ctor_track	basic	3	1C	00280000
+ctor_track	basic	3	20	60A0C0DE
+init	basic	0	00BD2ED0
+init	basic	4	00000004
+init	basic	8	0000000B
+init	basic	C	00000000
+init	basic	10	00000000
+init	basic	14	00000000
+init	basic	18	00000000
+init	basic	1C	00000000
+init	basic	20	00000000
+init	basic	24	60A0C0DE
+init	basic	28	700102CC
+init	basic	2C	4004B451
+init	basic	30	00000002
+init	basic	34	00000000
+init	basic	38	00BD3330
+init	basic	3C	00000005
+init	basic	40	00000017
+init	basic	44	70050004
+init	basic	48	00000000
+init	basic	4C	00000000
+init	basic	50	00000000
+init	basic	54	00000001
+init	basic	58	00000000
+init	basic	5C	60A0C0DE
+init	basic	60	70030000
+init	basic	64	00000000
+init	basic	68	00000000
+init	basic	6C	3F800000
+init	basic	70	3F800000
+init	basic	74	00000000
+init	basic	78	00000003
+init	basic	7C	4004B451
+init	basic	80	00001001
+init	basic	84	00000000
+init	basic	88	00BD3330
+init	basic	8C	00000005
+init	basic	90	00000017
+init	basic	94	70050028
+init	basic	98	00000000
+init	basic	9C	00000000
+init	basic	A0	00000000
+init	basic	A4	00000001
+init	basic	A8	00000000
+init	basic	AC	60A0C0DE
+init	basic	B0	70031000
+init	basic	B4	00000000
+init	basic	B8	00000000
+init	basic	BC	3F800000
+init	basic	C0	3F800000
+init	basic	C4	00000000
+init	basic	C8	00000003
+init	basic	CC	4004B451
+init	basic	D0	00001002
+init	basic	D4	00000000
+init	basic	D8	00BD3330
+init	basic	DC	00000005
+init	basic	E0	00000017
+init	basic	E4	7005004C
+init	basic	E8	00000000
+init	basic	EC	00000000
+init	basic	F0	00000000
+init	basic	F4	00000001
+init	basic	F8	00000000
+init	basic	FC	60A0C0DE
+init	basic	100	70032000
+init	basic	104	00000000
+init	basic	108	00000000
+init	basic	10C	3F800000
+init	basic	110	3F800000
+init	basic	114	00000000
+init	basic	118	00000003
+init	basic	11C	4004B451
+init	basic	120	00001003
+init	basic	124	00000000
+init	basic	128	00BD3330
+init	basic	12C	00000005
+init	basic	130	00000017
+init	basic	134	70050070
+init	basic	138	00000000
+init	basic	13C	00000000
+init	basic	140	00000000
+init	basic	144	00000001
+init	basic	148	00000000
+init	basic	14C	60A0C0DE
+init	basic	150	70033000
+init	basic	154	00000000
+init	basic	158	00000000
+init	basic	15C	3F800000
+init	basic	160	3F800000
+init	basic	164	00000000
+init	basic	168	00000003
+init	basic	16C	4004B451
+init	basic	170	00001004
+init	basic	174	00000000
+init	basic	178	00BD2DA0
+init	basic	17C	00000002
+init	basic	180	00000017
+init	basic	184	70010234
+init	basic	188	00000000
+init	basic	18C	00000000
+init	basic	190	00000000
+init	basic	194	00000001
+init	basic	198	00000000
+init	basic	19C	60A0C0DE
+init	basic	1A0	70050004
+init	basic	1A4	70050004
+init	basic	1A8	70050028
+init	basic	1AC	7005004C
+init	basic	1B0	70050070
+init	basic	1B4	00000000
+init	basic	1B8	00000000
+init	basic	1BC	00000000
+init	basic	1C0	00000000
+init	basic	1C4	00000000
+init	basic	1C8	00000000
+init	basic	1CC	00000000
+init	basic	1D0	00000000
+init	basic	1D4	00000000
+init	basic	1D8	00000000
+init	basic	1DC	00000000
+init	basic	1E0	00000000
+init	basic	1E4	00FF0404
+init	basic	1E8	00BD2E50
+init	basic	1EC	70050004
+init	basic	1F0	70050028
+init	basic	1F4	7005004C
+init	basic	1F8	70050070
+init	basic	1FC	00BD33A8
+init	basic	200	0000000A
+init	basic	204	0000001F
+init	basic	208	7001028C
+init	basic	20C	70010284
+init	basic	210	00000000
+init	basic	214	00000000
+init	basic	218	00000002
+init	basic	21C	00000000
+init	basic	220	60A0C0DE
+init	basic	224	00000007
+init	basic	228	00000000
+init	basic	22C	00000000
+init	basic	230	00000000
+init	basic	234	00000000
+init	basic	238	70010178
+init	basic	23C	00000000
+init	basic	240	00000000
+init	basic	244	00000000
+init	basic	248	3F800002
+init	basic	24C	00000000
+init	basic	250	00000000
+init	basic	254	00000000
+init	basic	258	3F800000
+init	basic	25C	00BD3420
+init	basic	260	00000009
+init	basic	264	00000017
+init	basic	268	700102F4
+init	basic	26C	00000000
+init	basic	270	00000000
+init	basic	274	00000000
+init	basic	278	00000001
+init	basic	27C	00000000
+init	basic	280	60A0C0DE
+init	basic	284	00000000
+init	basic	288	700101FC
+init	basic	28C	00000000
+init	basic	290	700101FC
+init	basic	294	4004B451
+init	basic	298	00000000
+init	basic	29C	00000000
+init	basic	2A0	00000000
+init	basic	2A4	00000000
+init	basic	2A8	00000000
+init	basic	2AC	00000002
+init	basic	2B0	00000000
+init	basic	2B4	00000000
+init	basic	2B8	00000000
+init	basic	2BC	3F800000
+init	basic	2C0	00000000
+init	basic	2C4	700500A0
+init	basic	2C8	70050190
+init	basic	2CC	00BD2E00
+init	basic	2D0	00000001
+init	basic	2D4	0000000F
+init	basic	2D8	00000000
+init	basic	2DC	00000000
+init	basic	2E0	00000000
+init	basic	2E4	00000000
+init	basic	2E8	00000000
+init	basic	2EC	00000000
+init	basic	2F0	60A0C0DE
+init	basic	2F4	00000000
+init	basic	2F8	7001025C
+init	basic	2FC	00000000
+init	basic	300	00000000
+init	basic	304	00000000
+init	basic	308	3F800000
+init	basic	30C	00000000
+init	basic	310	00000000
+init	basic	314	3F800000
+init	basic	318	00000000
+init	basic	31C	00000000
+init	basic	320	3FECCCCD
+init	basic	324	40700000
+init	basic	328	00000000
+init	basic	32C	00000000
+init	basic	330	00000000
+init	basic	334	00000000
+init	basic	338	00000000
+init	basic	33C	00000000
+init	basic	340	00000001
+init_track	basic	0	0	00000000
+init_track	basic	0	4	70010038
+init_track	basic	0	8	3F800000
+init_track	basic	0	C	40555555
+init_track	basic	0	10	00000000
+init_track	basic	0	14	3F800000
+init_track	basic	0	18	00000000
+init_track	basic	0	1C	00200000
+init_track	basic	0	20	60A0C0DE
+init_track	basic	1	0	00000000
+init_track	basic	1	4	70010088
+init_track	basic	1	8	3F800000
+init_track	basic	1	C	40555555
+init_track	basic	1	10	00000000
+init_track	basic	1	14	3F800000
+init_track	basic	1	18	00000000
+init_track	basic	1	1C	00200000
+init_track	basic	1	20	60A0C0DE
+init_track	basic	2	0	00000000
+init_track	basic	2	4	700100D8
+init_track	basic	2	8	3F800000
+init_track	basic	2	C	40555555
+init_track	basic	2	10	00000000
+init_track	basic	2	14	3F800000
+init_track	basic	2	18	00000000
+init_track	basic	2	1C	00200000
+init_track	basic	2	20	60A0C0DE
+init_track	basic	3	0	00000000
+init_track	basic	3	4	70010128
+init_track	basic	3	8	3F800000
+init_track	basic	3	C	40555555
+init_track	basic	3	10	3F800000
+init_track	basic	3	14	3F800000
+init_track	basic	3	18	00000000
+init_track	basic	3	1C	00280000
+init_track	basic	3	20	60A0C0DE
+solver	basic	0	0014	0015	0016
+solver	basic	1	0017	0018	0019
+in	yawed	guid	4004B451
+in	yawed	handle	0	00001001
+in	yawed	lookup	0	F71C4238	BF800000	BF800000
+in	yawed	handle	1	00001002
+in	yawed	lookup	1	B99AD3B3	BF800000	BF800000
+in	yawed	handle	2	00001003
+in	yawed	lookup	2	695F945A	BF800000	BF800000
+in	yawed	handle	3	00001004
+in	yawed	lookup	3	5AAC9B8D	BF800000	BF800000
+in	yawed	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	yawed	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	yawed	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	yawed	asset	695F945A	2	3F957B74	3F995810	2
+in	yawed	event	695F945A	0	3F000000	000000A2	000000B2
+in	yawed	event	695F945A	1	3F666666	000000A3	000000B3
+in	yawed	asset	5AAC9B8D	2	40536944	00000000	0
+in	yawed	asset	9D886544	2	00000000	00000000	0
+in	yawed	pos	C2F10000	41640000	42840000
+in	yawed	stamp	000003E8
+in	yawed	quat	00000000	3EAF904D	00000000	3F707ABB
+in	yawed	speeds	3F99999A	40200000	40A00000
+in	yawed	skeleton	32	0000FFFF
+in	yawed	bone	0	00000000	00000000
+in	yawed	bone	1	00000000	00000000
+in	yawed	bone	2	A76C9842	00000015
+in	yawed	bone	3	22222222	00000002
+in	yawed	bone	4	C2299AC4	00000017
+in	yawed	bone	5	00000000	00000000
+in	yawed	bone	6	00000000	00000000
+in	yawed	bone	7	00000000	00000000
+in	yawed	bone	8	00000000	00000000
+in	yawed	bone	9	00000000	00000000
+in	yawed	bone	10	00000000	00000000
+in	yawed	bone	11	00000000	00000000
+in	yawed	bone	12	00000000	00000000
+in	yawed	bone	13	1226F58D	00000016
+in	yawed	bone	14	00000000	00000000
+in	yawed	bone	15	00000000	00000000
+in	yawed	bone	16	00000000	00000000
+in	yawed	bone	17	CBC1EB51	00000007
+in	yawed	bone	18	76853D12	00000014
+in	yawed	bone	19	11111111	00000001
+in	yawed	bone	20	00000000	00000000
+in	yawed	bone	21	00000000	00000000
+in	yawed	bone	22	00000000	00000000
+in	yawed	bone	23	00000000	00000000
+in	yawed	bone	24	00000000	00000000
+in	yawed	bone	25	00000000	00000000
+in	yawed	bone	26	00000000	00000000
+in	yawed	bone	27	3120671B	00000019
+in	yawed	bone	28	0163705C	00000018
+in	yawed	bone	29	00000000	00000000
+in	yawed	bone	30	00000000	00000000
+in	yawed	bone	31	00000000	00000000
+ctor	yawed	0	00BD2ED0
+ctor	yawed	4	00000004
+ctor	yawed	8	0000000B
+ctor	yawed	C	00000000
+ctor	yawed	10	00000000
+ctor	yawed	14	00000000
+ctor	yawed	18	00000000
+ctor	yawed	1C	00000000
+ctor	yawed	20	00000000
+ctor	yawed	24	60A0C0DE
+ctor	yawed	28	700102CC
+ctor	yawed	2C	00000000
+ctor	yawed	30	00000000
+ctor	yawed	34	00000000
+ctor	yawed	38	00BD3330
+ctor	yawed	3C	00000005
+ctor	yawed	40	00000017
+ctor	yawed	44	70050004
+ctor	yawed	48	00000000
+ctor	yawed	4C	00000000
+ctor	yawed	50	00000000
+ctor	yawed	54	00000001
+ctor	yawed	58	00000000
+ctor	yawed	5C	60A0C0DE
+ctor	yawed	60	00000000
+ctor	yawed	64	00000000
+ctor	yawed	68	00000000
+ctor	yawed	6C	3F800000
+ctor	yawed	70	3F800000
+ctor	yawed	74	00000000
+ctor	yawed	78	00000003
+ctor	yawed	7C	00000000
+ctor	yawed	80	00000000
+ctor	yawed	84	00000000
+ctor	yawed	88	00BD3330
+ctor	yawed	8C	00000005
+ctor	yawed	90	00000017
+ctor	yawed	94	70050028
+ctor	yawed	98	00000000
+ctor	yawed	9C	00000000
+ctor	yawed	A0	00000000
+ctor	yawed	A4	00000001
+ctor	yawed	A8	00000000
+ctor	yawed	AC	60A0C0DE
+ctor	yawed	B0	00000000
+ctor	yawed	B4	00000000
+ctor	yawed	B8	00000000
+ctor	yawed	BC	3F800000
+ctor	yawed	C0	3F800000
+ctor	yawed	C4	00000000
+ctor	yawed	C8	00000003
+ctor	yawed	CC	00000000
+ctor	yawed	D0	00000000
+ctor	yawed	D4	00000000
+ctor	yawed	D8	00BD3330
+ctor	yawed	DC	00000005
+ctor	yawed	E0	00000017
+ctor	yawed	E4	7005004C
+ctor	yawed	E8	00000000
+ctor	yawed	EC	00000000
+ctor	yawed	F0	00000000
+ctor	yawed	F4	00000001
+ctor	yawed	F8	00000000
+ctor	yawed	FC	60A0C0DE
+ctor	yawed	100	00000000
+ctor	yawed	104	00000000
+ctor	yawed	108	00000000
+ctor	yawed	10C	3F800000
+ctor	yawed	110	3F800000
+ctor	yawed	114	00000000
+ctor	yawed	118	00000003
+ctor	yawed	11C	00000000
+ctor	yawed	120	00000000
+ctor	yawed	124	00000000
+ctor	yawed	128	00BD3330
+ctor	yawed	12C	00000005
+ctor	yawed	130	00000017
+ctor	yawed	134	70050070
+ctor	yawed	138	00000000
+ctor	yawed	13C	00000000
+ctor	yawed	140	00000000
+ctor	yawed	144	00000001
+ctor	yawed	148	00000000
+ctor	yawed	14C	60A0C0DE
+ctor	yawed	150	00000000
+ctor	yawed	154	00000000
+ctor	yawed	158	00000000
+ctor	yawed	15C	3F800000
+ctor	yawed	160	3F800000
+ctor	yawed	164	00000000
+ctor	yawed	168	00000003
+ctor	yawed	16C	00000000
+ctor	yawed	170	00000000
+ctor	yawed	174	00000000
+ctor	yawed	178	00BD2DA0
+ctor	yawed	17C	00000002
+ctor	yawed	180	00000017
+ctor	yawed	184	70010234
+ctor	yawed	188	00000000
+ctor	yawed	18C	00000000
+ctor	yawed	190	00000000
+ctor	yawed	194	00000001
+ctor	yawed	198	00000000
+ctor	yawed	19C	60A0C0DE
+ctor	yawed	1A0	70050004
+ctor	yawed	1A4	70050004
+ctor	yawed	1A8	70050028
+ctor	yawed	1AC	7005004C
+ctor	yawed	1B0	70050070
+ctor	yawed	1B4	00000000
+ctor	yawed	1B8	00000000
+ctor	yawed	1BC	00000000
+ctor	yawed	1C0	00000000
+ctor	yawed	1C4	00000000
+ctor	yawed	1C8	00000000
+ctor	yawed	1CC	00000000
+ctor	yawed	1D0	00000000
+ctor	yawed	1D4	00000000
+ctor	yawed	1D8	00000000
+ctor	yawed	1DC	00000000
+ctor	yawed	1E0	00000000
+ctor	yawed	1E4	00FF0404
+ctor	yawed	1E8	00BD2E50
+ctor	yawed	1EC	70050004
+ctor	yawed	1F0	70050028
+ctor	yawed	1F4	7005004C
+ctor	yawed	1F8	70050070
+ctor	yawed	1FC	00BD33A8
+ctor	yawed	200	0000000A
+ctor	yawed	204	0000001F
+ctor	yawed	208	7001028C
+ctor	yawed	20C	70010284
+ctor	yawed	210	00000000
+ctor	yawed	214	00000000
+ctor	yawed	218	00000002
+ctor	yawed	21C	00000000
+ctor	yawed	220	60A0C0DE
+ctor	yawed	224	00000000
+ctor	yawed	228	00000000
+ctor	yawed	22C	00000000
+ctor	yawed	230	00000000
+ctor	yawed	234	00000000
+ctor	yawed	238	70010178
+ctor	yawed	23C	00000000
+ctor	yawed	240	00000000
+ctor	yawed	244	00000000
+ctor	yawed	248	00000001
+ctor	yawed	24C	00000000
+ctor	yawed	250	00000000
+ctor	yawed	254	00000000
+ctor	yawed	258	3F800000
+ctor	yawed	25C	00BD3420
+ctor	yawed	260	00000009
+ctor	yawed	264	00000017
+ctor	yawed	268	700102F4
+ctor	yawed	26C	00000000
+ctor	yawed	270	00000000
+ctor	yawed	274	00000000
+ctor	yawed	278	00000001
+ctor	yawed	27C	00000000
+ctor	yawed	280	60A0C0DE
+ctor	yawed	284	00000000
+ctor	yawed	288	700101FC
+ctor	yawed	28C	00000000
+ctor	yawed	290	700101FC
+ctor	yawed	294	00000000
+ctor	yawed	298	00000000
+ctor	yawed	29C	00000000
+ctor	yawed	2A0	00000000
+ctor	yawed	2A4	00000000
+ctor	yawed	2A8	00000000
+ctor	yawed	2AC	00000001
+ctor	yawed	2B0	00000000
+ctor	yawed	2B4	00000000
+ctor	yawed	2B8	00000000
+ctor	yawed	2BC	3F800000
+ctor	yawed	2C0	00000000
+ctor	yawed	2C4	00000000
+ctor	yawed	2C8	00000000
+ctor	yawed	2CC	00BD2E00
+ctor	yawed	2D0	00000001
+ctor	yawed	2D4	0000000F
+ctor	yawed	2D8	00000000
+ctor	yawed	2DC	00000000
+ctor	yawed	2E0	00000000
+ctor	yawed	2E4	00000000
+ctor	yawed	2E8	00000000
+ctor	yawed	2EC	00000000
+ctor	yawed	2F0	60A0C0DE
+ctor	yawed	2F4	00000000
+ctor	yawed	2F8	7001025C
+ctor	yawed	2FC	00000000
+ctor	yawed	300	00000000
+ctor	yawed	304	00000000
+ctor	yawed	308	00000000
+ctor	yawed	30C	00000000
+ctor	yawed	310	00000000
+ctor	yawed	314	00000000
+ctor	yawed	318	00000000
+ctor	yawed	31C	00000000
+ctor	yawed	320	00000000
+ctor	yawed	324	00000000
+ctor	yawed	328	00000000
+ctor	yawed	32C	00000000
+ctor	yawed	330	00000000
+ctor	yawed	334	00000000
+ctor	yawed	338	00000000
+ctor	yawed	33C	00000000
+ctor	yawed	340	00000000
+ctor_track	yawed	0	0	00000000
+ctor_track	yawed	0	4	70010038
+ctor_track	yawed	0	8	3F800000
+ctor_track	yawed	0	C	00000000
+ctor_track	yawed	0	10	3F800000
+ctor_track	yawed	0	14	3F800000
+ctor_track	yawed	0	18	00000000
+ctor_track	yawed	0	1C	00280000
+ctor_track	yawed	0	20	60A0C0DE
+ctor_track	yawed	1	0	00000000
+ctor_track	yawed	1	4	70010088
+ctor_track	yawed	1	8	3F800000
+ctor_track	yawed	1	C	00000000
+ctor_track	yawed	1	10	3F800000
+ctor_track	yawed	1	14	3F800000
+ctor_track	yawed	1	18	00000000
+ctor_track	yawed	1	1C	00280000
+ctor_track	yawed	1	20	60A0C0DE
+ctor_track	yawed	2	0	00000000
+ctor_track	yawed	2	4	700100D8
+ctor_track	yawed	2	8	3F800000
+ctor_track	yawed	2	C	00000000
+ctor_track	yawed	2	10	3F800000
+ctor_track	yawed	2	14	3F800000
+ctor_track	yawed	2	18	00000000
+ctor_track	yawed	2	1C	00280000
+ctor_track	yawed	2	20	60A0C0DE
+ctor_track	yawed	3	0	00000000
+ctor_track	yawed	3	4	70010128
+ctor_track	yawed	3	8	3F800000
+ctor_track	yawed	3	C	00000000
+ctor_track	yawed	3	10	3F800000
+ctor_track	yawed	3	14	3F800000
+ctor_track	yawed	3	18	00000000
+ctor_track	yawed	3	1C	00280000
+ctor_track	yawed	3	20	60A0C0DE
+init	yawed	0	00BD2ED0
+init	yawed	4	00000004
+init	yawed	8	0000000B
+init	yawed	C	00000000
+init	yawed	10	00000000
+init	yawed	14	00000000
+init	yawed	18	00000000
+init	yawed	1C	00000000
+init	yawed	20	00000000
+init	yawed	24	60A0C0DE
+init	yawed	28	700102CC
+init	yawed	2C	4004B451
+init	yawed	30	00000002
+init	yawed	34	00000000
+init	yawed	38	00BD3330
+init	yawed	3C	00000005
+init	yawed	40	00000017
+init	yawed	44	70050004
+init	yawed	48	00000000
+init	yawed	4C	00000000
+init	yawed	50	00000000
+init	yawed	54	00000001
+init	yawed	58	00000000
+init	yawed	5C	60A0C0DE
+init	yawed	60	70030000
+init	yawed	64	00000000
+init	yawed	68	00000000
+init	yawed	6C	3F800000
+init	yawed	70	3F800000
+init	yawed	74	00000000
+init	yawed	78	00000003
+init	yawed	7C	4004B451
+init	yawed	80	00001001
+init	yawed	84	00000000
+init	yawed	88	00BD3330
+init	yawed	8C	00000005
+init	yawed	90	00000017
+init	yawed	94	70050028
+init	yawed	98	00000000
+init	yawed	9C	00000000
+init	yawed	A0	00000000
+init	yawed	A4	00000001
+init	yawed	A8	00000000
+init	yawed	AC	60A0C0DE
+init	yawed	B0	70031000
+init	yawed	B4	00000000
+init	yawed	B8	00000000
+init	yawed	BC	3F800000
+init	yawed	C0	3F800000
+init	yawed	C4	00000000
+init	yawed	C8	00000003
+init	yawed	CC	4004B451
+init	yawed	D0	00001002
+init	yawed	D4	00000000
+init	yawed	D8	00BD3330
+init	yawed	DC	00000005
+init	yawed	E0	00000017
+init	yawed	E4	7005004C
+init	yawed	E8	00000000
+init	yawed	EC	00000000
+init	yawed	F0	00000000
+init	yawed	F4	00000001
+init	yawed	F8	00000000
+init	yawed	FC	60A0C0DE
+init	yawed	100	70032000
+init	yawed	104	00000000
+init	yawed	108	00000000
+init	yawed	10C	3F800000
+init	yawed	110	3F800000
+init	yawed	114	00000000
+init	yawed	118	00000003
+init	yawed	11C	4004B451
+init	yawed	120	00001003
+init	yawed	124	00000000
+init	yawed	128	00BD3330
+init	yawed	12C	00000005
+init	yawed	130	00000017
+init	yawed	134	70050070
+init	yawed	138	00000000
+init	yawed	13C	00000000
+init	yawed	140	00000000
+init	yawed	144	00000001
+init	yawed	148	00000000
+init	yawed	14C	60A0C0DE
+init	yawed	150	70033000
+init	yawed	154	00000000
+init	yawed	158	00000000
+init	yawed	15C	3F800000
+init	yawed	160	3F800000
+init	yawed	164	00000000
+init	yawed	168	00000003
+init	yawed	16C	4004B451
+init	yawed	170	00001004
+init	yawed	174	00000000
+init	yawed	178	00BD2DA0
+init	yawed	17C	00000002
+init	yawed	180	00000017
+init	yawed	184	70010234
+init	yawed	188	00000000
+init	yawed	18C	00000000
+init	yawed	190	00000000
+init	yawed	194	00000001
+init	yawed	198	00000000
+init	yawed	19C	60A0C0DE
+init	yawed	1A0	70050004
+init	yawed	1A4	70050004
+init	yawed	1A8	70050028
+init	yawed	1AC	7005004C
+init	yawed	1B0	70050070
+init	yawed	1B4	00000000
+init	yawed	1B8	00000000
+init	yawed	1BC	00000000
+init	yawed	1C0	00000000
+init	yawed	1C4	00000000
+init	yawed	1C8	00000000
+init	yawed	1CC	00000000
+init	yawed	1D0	00000000
+init	yawed	1D4	00000000
+init	yawed	1D8	00000000
+init	yawed	1DC	00000000
+init	yawed	1E0	00000000
+init	yawed	1E4	00FF0404
+init	yawed	1E8	00BD2E50
+init	yawed	1EC	70050004
+init	yawed	1F0	70050028
+init	yawed	1F4	7005004C
+init	yawed	1F8	70050070
+init	yawed	1FC	00BD33A8
+init	yawed	200	0000000A
+init	yawed	204	0000001F
+init	yawed	208	7001028C
+init	yawed	20C	70010284
+init	yawed	210	00000000
+init	yawed	214	00000000
+init	yawed	218	00000002
+init	yawed	21C	00000000
+init	yawed	220	60A0C0DE
+init	yawed	224	00000007
+init	yawed	228	00000000
+init	yawed	22C	00000000
+init	yawed	230	00000000
+init	yawed	234	00000000
+init	yawed	238	70010178
+init	yawed	23C	00000000
+init	yawed	240	00000000
+init	yawed	244	00000000
+init	yawed	248	3F800002
+init	yawed	24C	00000000
+init	yawed	250	00000000
+init	yawed	254	00000000
+init	yawed	258	3F800000
+init	yawed	25C	00BD3420
+init	yawed	260	00000009
+init	yawed	264	00000017
+init	yawed	268	700102F4
+init	yawed	26C	00000000
+init	yawed	270	00000000
+init	yawed	274	00000000
+init	yawed	278	00000001
+init	yawed	27C	00000000
+init	yawed	280	60A0C0DE
+init	yawed	284	00000000
+init	yawed	288	700101FC
+init	yawed	28C	00000000
+init	yawed	290	700101FC
+init	yawed	294	4004B451
+init	yawed	298	00000000
+init	yawed	29C	00000000
+init	yawed	2A0	00000000
+init	yawed	2A4	00000000
+init	yawed	2A8	00000000
+init	yawed	2AC	00000002
+init	yawed	2B0	00000000
+init	yawed	2B4	00000000
+init	yawed	2B8	00000000
+init	yawed	2BC	3F800000
+init	yawed	2C0	00000000
+init	yawed	2C4	700500A0
+init	yawed	2C8	70050190
+init	yawed	2CC	00BD2E00
+init	yawed	2D0	00000001
+init	yawed	2D4	0000000F
+init	yawed	2D8	00000000
+init	yawed	2DC	00000000
+init	yawed	2E0	00000000
+init	yawed	2E4	00000000
+init	yawed	2E8	00000000
+init	yawed	2EC	00000000
+init	yawed	2F0	60A0C0DE
+init	yawed	2F4	00000000
+init	yawed	2F8	7001025C
+init	yawed	2FC	00000000
+init	yawed	300	3F24EB73
+init	yawed	304	00000000
+init	yawed	308	3F43CCB2
+init	yawed	30C	3F24EB73
+init	yawed	310	00000000
+init	yawed	314	3F43CCB2
+init	yawed	318	00000000
+init	yawed	31C	3F333333
+init	yawed	320	3FECCCCD
+init	yawed	324	40700000
+init	yawed	328	00000000
+init	yawed	32C	00000000
+init	yawed	330	00000000
+init	yawed	334	00000000
+init	yawed	338	00000000
+init	yawed	33C	3F333333
+init	yawed	340	00000001
+init_track	yawed	0	0	00000000
+init_track	yawed	0	4	70010038
+init_track	yawed	0	8	3F800000
+init_track	yawed	0	C	40555555
+init_track	yawed	0	10	00000000
+init_track	yawed	0	14	3F800000
+init_track	yawed	0	18	00000000
+init_track	yawed	0	1C	00200000
+init_track	yawed	0	20	60A0C0DE
+init_track	yawed	1	0	00000000
+init_track	yawed	1	4	70010088
+init_track	yawed	1	8	3F800000
+init_track	yawed	1	C	40555555
+init_track	yawed	1	10	00000000
+init_track	yawed	1	14	3F800000
+init_track	yawed	1	18	00000000
+init_track	yawed	1	1C	00200000
+init_track	yawed	1	20	60A0C0DE
+init_track	yawed	2	0	00000000
+init_track	yawed	2	4	700100D8
+init_track	yawed	2	8	3F800000
+init_track	yawed	2	C	40555555
+init_track	yawed	2	10	00000000
+init_track	yawed	2	14	3F800000
+init_track	yawed	2	18	00000000
+init_track	yawed	2	1C	00200000
+init_track	yawed	2	20	60A0C0DE
+init_track	yawed	3	0	00000000
+init_track	yawed	3	4	70010128
+init_track	yawed	3	8	3F800000
+init_track	yawed	3	C	40555555
+init_track	yawed	3	10	3F800000
+init_track	yawed	3	14	3F800000
+init_track	yawed	3	18	00000000
+init_track	yawed	3	1C	00280000
+init_track	yawed	3	20	60A0C0DE
+solver	yawed	0	0014	0015	0016
+solver	yawed	1	0017	0018	0019
+in	unnormalised	guid	4004B451
+in	unnormalised	handle	0	00001001
+in	unnormalised	lookup	0	F71C4238	BF800000	BF800000
+in	unnormalised	handle	1	00001002
+in	unnormalised	lookup	1	B99AD3B3	BF800000	BF800000
+in	unnormalised	handle	2	00001003
+in	unnormalised	lookup	2	695F945A	BF800000	BF800000
+in	unnormalised	handle	3	00001004
+in	unnormalised	lookup	3	5AAC9B8D	BF800000	BF800000
+in	unnormalised	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	unnormalised	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	unnormalised	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	unnormalised	asset	695F945A	2	3F957B74	3F995810	2
+in	unnormalised	event	695F945A	0	3F000000	000000A2	000000B2
+in	unnormalised	event	695F945A	1	3F666666	000000A3	000000B3
+in	unnormalised	asset	5AAC9B8D	2	40536944	00000000	0
+in	unnormalised	asset	9D886544	2	00000000	00000000	0
+in	unnormalised	pos	41200000	40000000	C0400000
+in	unnormalised	stamp	0000004D
+in	unnormalised	quat	3E99999A	BF000000	3E4CCCCD	3F333333
+in	unnormalised	speeds	3F800000	40400000	41000000
+in	unnormalised	skeleton	32	0000FFFF
+in	unnormalised	bone	0	00000000	00000000
+in	unnormalised	bone	1	00000000	00000000
+in	unnormalised	bone	2	A76C9842	00000015
+in	unnormalised	bone	3	22222222	00000002
+in	unnormalised	bone	4	C2299AC4	00000017
+in	unnormalised	bone	5	00000000	00000000
+in	unnormalised	bone	6	00000000	00000000
+in	unnormalised	bone	7	00000000	00000000
+in	unnormalised	bone	8	00000000	00000000
+in	unnormalised	bone	9	00000000	00000000
+in	unnormalised	bone	10	00000000	00000000
+in	unnormalised	bone	11	00000000	00000000
+in	unnormalised	bone	12	00000000	00000000
+in	unnormalised	bone	13	1226F58D	00000016
+in	unnormalised	bone	14	00000000	00000000
+in	unnormalised	bone	15	00000000	00000000
+in	unnormalised	bone	16	00000000	00000000
+in	unnormalised	bone	17	CBC1EB51	00000007
+in	unnormalised	bone	18	76853D12	00000014
+in	unnormalised	bone	19	11111111	00000001
+in	unnormalised	bone	20	00000000	00000000
+in	unnormalised	bone	21	00000000	00000000
+in	unnormalised	bone	22	00000000	00000000
+in	unnormalised	bone	23	00000000	00000000
+in	unnormalised	bone	24	00000000	00000000
+in	unnormalised	bone	25	00000000	00000000
+in	unnormalised	bone	26	00000000	00000000
+in	unnormalised	bone	27	3120671B	00000019
+in	unnormalised	bone	28	0163705C	00000018
+in	unnormalised	bone	29	00000000	00000000
+in	unnormalised	bone	30	00000000	00000000
+in	unnormalised	bone	31	00000000	00000000
+ctor	unnormalised	0	00BD2ED0
+ctor	unnormalised	4	00000004
+ctor	unnormalised	8	0000000B
+ctor	unnormalised	C	00000000
+ctor	unnormalised	10	00000000
+ctor	unnormalised	14	00000000
+ctor	unnormalised	18	00000000
+ctor	unnormalised	1C	00000000
+ctor	unnormalised	20	00000000
+ctor	unnormalised	24	60A0C0DE
+ctor	unnormalised	28	700102CC
+ctor	unnormalised	2C	00000000
+ctor	unnormalised	30	00000000
+ctor	unnormalised	34	00000000
+ctor	unnormalised	38	00BD3330
+ctor	unnormalised	3C	00000005
+ctor	unnormalised	40	00000017
+ctor	unnormalised	44	70050004
+ctor	unnormalised	48	00000000
+ctor	unnormalised	4C	00000000
+ctor	unnormalised	50	00000000
+ctor	unnormalised	54	00000001
+ctor	unnormalised	58	00000000
+ctor	unnormalised	5C	60A0C0DE
+ctor	unnormalised	60	00000000
+ctor	unnormalised	64	00000000
+ctor	unnormalised	68	00000000
+ctor	unnormalised	6C	3F800000
+ctor	unnormalised	70	3F800000
+ctor	unnormalised	74	00000000
+ctor	unnormalised	78	00000003
+ctor	unnormalised	7C	00000000
+ctor	unnormalised	80	00000000
+ctor	unnormalised	84	00000000
+ctor	unnormalised	88	00BD3330
+ctor	unnormalised	8C	00000005
+ctor	unnormalised	90	00000017
+ctor	unnormalised	94	70050028
+ctor	unnormalised	98	00000000
+ctor	unnormalised	9C	00000000
+ctor	unnormalised	A0	00000000
+ctor	unnormalised	A4	00000001
+ctor	unnormalised	A8	00000000
+ctor	unnormalised	AC	60A0C0DE
+ctor	unnormalised	B0	00000000
+ctor	unnormalised	B4	00000000
+ctor	unnormalised	B8	00000000
+ctor	unnormalised	BC	3F800000
+ctor	unnormalised	C0	3F800000
+ctor	unnormalised	C4	00000000
+ctor	unnormalised	C8	00000003
+ctor	unnormalised	CC	00000000
+ctor	unnormalised	D0	00000000
+ctor	unnormalised	D4	00000000
+ctor	unnormalised	D8	00BD3330
+ctor	unnormalised	DC	00000005
+ctor	unnormalised	E0	00000017
+ctor	unnormalised	E4	7005004C
+ctor	unnormalised	E8	00000000
+ctor	unnormalised	EC	00000000
+ctor	unnormalised	F0	00000000
+ctor	unnormalised	F4	00000001
+ctor	unnormalised	F8	00000000
+ctor	unnormalised	FC	60A0C0DE
+ctor	unnormalised	100	00000000
+ctor	unnormalised	104	00000000
+ctor	unnormalised	108	00000000
+ctor	unnormalised	10C	3F800000
+ctor	unnormalised	110	3F800000
+ctor	unnormalised	114	00000000
+ctor	unnormalised	118	00000003
+ctor	unnormalised	11C	00000000
+ctor	unnormalised	120	00000000
+ctor	unnormalised	124	00000000
+ctor	unnormalised	128	00BD3330
+ctor	unnormalised	12C	00000005
+ctor	unnormalised	130	00000017
+ctor	unnormalised	134	70050070
+ctor	unnormalised	138	00000000
+ctor	unnormalised	13C	00000000
+ctor	unnormalised	140	00000000
+ctor	unnormalised	144	00000001
+ctor	unnormalised	148	00000000
+ctor	unnormalised	14C	60A0C0DE
+ctor	unnormalised	150	00000000
+ctor	unnormalised	154	00000000
+ctor	unnormalised	158	00000000
+ctor	unnormalised	15C	3F800000
+ctor	unnormalised	160	3F800000
+ctor	unnormalised	164	00000000
+ctor	unnormalised	168	00000003
+ctor	unnormalised	16C	00000000
+ctor	unnormalised	170	00000000
+ctor	unnormalised	174	00000000
+ctor	unnormalised	178	00BD2DA0
+ctor	unnormalised	17C	00000002
+ctor	unnormalised	180	00000017
+ctor	unnormalised	184	70010234
+ctor	unnormalised	188	00000000
+ctor	unnormalised	18C	00000000
+ctor	unnormalised	190	00000000
+ctor	unnormalised	194	00000001
+ctor	unnormalised	198	00000000
+ctor	unnormalised	19C	60A0C0DE
+ctor	unnormalised	1A0	70050004
+ctor	unnormalised	1A4	70050004
+ctor	unnormalised	1A8	70050028
+ctor	unnormalised	1AC	7005004C
+ctor	unnormalised	1B0	70050070
+ctor	unnormalised	1B4	00000000
+ctor	unnormalised	1B8	00000000
+ctor	unnormalised	1BC	00000000
+ctor	unnormalised	1C0	00000000
+ctor	unnormalised	1C4	00000000
+ctor	unnormalised	1C8	00000000
+ctor	unnormalised	1CC	00000000
+ctor	unnormalised	1D0	00000000
+ctor	unnormalised	1D4	00000000
+ctor	unnormalised	1D8	00000000
+ctor	unnormalised	1DC	00000000
+ctor	unnormalised	1E0	00000000
+ctor	unnormalised	1E4	00FF0404
+ctor	unnormalised	1E8	00BD2E50
+ctor	unnormalised	1EC	70050004
+ctor	unnormalised	1F0	70050028
+ctor	unnormalised	1F4	7005004C
+ctor	unnormalised	1F8	70050070
+ctor	unnormalised	1FC	00BD33A8
+ctor	unnormalised	200	0000000A
+ctor	unnormalised	204	0000001F
+ctor	unnormalised	208	7001028C
+ctor	unnormalised	20C	70010284
+ctor	unnormalised	210	00000000
+ctor	unnormalised	214	00000000
+ctor	unnormalised	218	00000002
+ctor	unnormalised	21C	00000000
+ctor	unnormalised	220	60A0C0DE
+ctor	unnormalised	224	00000000
+ctor	unnormalised	228	00000000
+ctor	unnormalised	22C	00000000
+ctor	unnormalised	230	00000000
+ctor	unnormalised	234	00000000
+ctor	unnormalised	238	70010178
+ctor	unnormalised	23C	00000000
+ctor	unnormalised	240	00000000
+ctor	unnormalised	244	00000000
+ctor	unnormalised	248	00000001
+ctor	unnormalised	24C	00000000
+ctor	unnormalised	250	00000000
+ctor	unnormalised	254	00000000
+ctor	unnormalised	258	3F800000
+ctor	unnormalised	25C	00BD3420
+ctor	unnormalised	260	00000009
+ctor	unnormalised	264	00000017
+ctor	unnormalised	268	700102F4
+ctor	unnormalised	26C	00000000
+ctor	unnormalised	270	00000000
+ctor	unnormalised	274	00000000
+ctor	unnormalised	278	00000001
+ctor	unnormalised	27C	00000000
+ctor	unnormalised	280	60A0C0DE
+ctor	unnormalised	284	00000000
+ctor	unnormalised	288	700101FC
+ctor	unnormalised	28C	00000000
+ctor	unnormalised	290	700101FC
+ctor	unnormalised	294	00000000
+ctor	unnormalised	298	00000000
+ctor	unnormalised	29C	00000000
+ctor	unnormalised	2A0	00000000
+ctor	unnormalised	2A4	00000000
+ctor	unnormalised	2A8	00000000
+ctor	unnormalised	2AC	00000001
+ctor	unnormalised	2B0	00000000
+ctor	unnormalised	2B4	00000000
+ctor	unnormalised	2B8	00000000
+ctor	unnormalised	2BC	3F800000
+ctor	unnormalised	2C0	00000000
+ctor	unnormalised	2C4	00000000
+ctor	unnormalised	2C8	00000000
+ctor	unnormalised	2CC	00BD2E00
+ctor	unnormalised	2D0	00000001
+ctor	unnormalised	2D4	0000000F
+ctor	unnormalised	2D8	00000000
+ctor	unnormalised	2DC	00000000
+ctor	unnormalised	2E0	00000000
+ctor	unnormalised	2E4	00000000
+ctor	unnormalised	2E8	00000000
+ctor	unnormalised	2EC	00000000
+ctor	unnormalised	2F0	60A0C0DE
+ctor	unnormalised	2F4	00000000
+ctor	unnormalised	2F8	7001025C
+ctor	unnormalised	2FC	00000000
+ctor	unnormalised	300	00000000
+ctor	unnormalised	304	00000000
+ctor	unnormalised	308	00000000
+ctor	unnormalised	30C	00000000
+ctor	unnormalised	310	00000000
+ctor	unnormalised	314	00000000
+ctor	unnormalised	318	00000000
+ctor	unnormalised	31C	00000000
+ctor	unnormalised	320	00000000
+ctor	unnormalised	324	00000000
+ctor	unnormalised	328	00000000
+ctor	unnormalised	32C	00000000
+ctor	unnormalised	330	00000000
+ctor	unnormalised	334	00000000
+ctor	unnormalised	338	00000000
+ctor	unnormalised	33C	00000000
+ctor	unnormalised	340	00000000
+ctor_track	unnormalised	0	0	00000000
+ctor_track	unnormalised	0	4	70010038
+ctor_track	unnormalised	0	8	3F800000
+ctor_track	unnormalised	0	C	00000000
+ctor_track	unnormalised	0	10	3F800000
+ctor_track	unnormalised	0	14	3F800000
+ctor_track	unnormalised	0	18	00000000
+ctor_track	unnormalised	0	1C	00280000
+ctor_track	unnormalised	0	20	60A0C0DE
+ctor_track	unnormalised	1	0	00000000
+ctor_track	unnormalised	1	4	70010088
+ctor_track	unnormalised	1	8	3F800000
+ctor_track	unnormalised	1	C	00000000
+ctor_track	unnormalised	1	10	3F800000
+ctor_track	unnormalised	1	14	3F800000
+ctor_track	unnormalised	1	18	00000000
+ctor_track	unnormalised	1	1C	00280000
+ctor_track	unnormalised	1	20	60A0C0DE
+ctor_track	unnormalised	2	0	00000000
+ctor_track	unnormalised	2	4	700100D8
+ctor_track	unnormalised	2	8	3F800000
+ctor_track	unnormalised	2	C	00000000
+ctor_track	unnormalised	2	10	3F800000
+ctor_track	unnormalised	2	14	3F800000
+ctor_track	unnormalised	2	18	00000000
+ctor_track	unnormalised	2	1C	00280000
+ctor_track	unnormalised	2	20	60A0C0DE
+ctor_track	unnormalised	3	0	00000000
+ctor_track	unnormalised	3	4	70010128
+ctor_track	unnormalised	3	8	3F800000
+ctor_track	unnormalised	3	C	00000000
+ctor_track	unnormalised	3	10	3F800000
+ctor_track	unnormalised	3	14	3F800000
+ctor_track	unnormalised	3	18	00000000
+ctor_track	unnormalised	3	1C	00280000
+ctor_track	unnormalised	3	20	60A0C0DE
+init	unnormalised	0	00BD2ED0
+init	unnormalised	4	00000004
+init	unnormalised	8	0000000B
+init	unnormalised	C	00000000
+init	unnormalised	10	00000000
+init	unnormalised	14	00000000
+init	unnormalised	18	00000000
+init	unnormalised	1C	00000000
+init	unnormalised	20	00000000
+init	unnormalised	24	60A0C0DE
+init	unnormalised	28	700102CC
+init	unnormalised	2C	4004B451
+init	unnormalised	30	00000002
+init	unnormalised	34	00000000
+init	unnormalised	38	00BD3330
+init	unnormalised	3C	00000005
+init	unnormalised	40	00000017
+init	unnormalised	44	70050004
+init	unnormalised	48	00000000
+init	unnormalised	4C	00000000
+init	unnormalised	50	00000000
+init	unnormalised	54	00000001
+init	unnormalised	58	00000000
+init	unnormalised	5C	60A0C0DE
+init	unnormalised	60	70030000
+init	unnormalised	64	00000000
+init	unnormalised	68	00000000
+init	unnormalised	6C	3F800000
+init	unnormalised	70	3F800000
+init	unnormalised	74	00000000
+init	unnormalised	78	00000003
+init	unnormalised	7C	4004B451
+init	unnormalised	80	00001001
+init	unnormalised	84	00000000
+init	unnormalised	88	00BD3330
+init	unnormalised	8C	00000005
+init	unnormalised	90	00000017
+init	unnormalised	94	70050028
+init	unnormalised	98	00000000
+init	unnormalised	9C	00000000
+init	unnormalised	A0	00000000
+init	unnormalised	A4	00000001
+init	unnormalised	A8	00000000
+init	unnormalised	AC	60A0C0DE
+init	unnormalised	B0	70031000
+init	unnormalised	B4	00000000
+init	unnormalised	B8	00000000
+init	unnormalised	BC	3F800000
+init	unnormalised	C0	3F800000
+init	unnormalised	C4	00000000
+init	unnormalised	C8	00000003
+init	unnormalised	CC	4004B451
+init	unnormalised	D0	00001002
+init	unnormalised	D4	00000000
+init	unnormalised	D8	00BD3330
+init	unnormalised	DC	00000005
+init	unnormalised	E0	00000017
+init	unnormalised	E4	7005004C
+init	unnormalised	E8	00000000
+init	unnormalised	EC	00000000
+init	unnormalised	F0	00000000
+init	unnormalised	F4	00000001
+init	unnormalised	F8	00000000
+init	unnormalised	FC	60A0C0DE
+init	unnormalised	100	70032000
+init	unnormalised	104	00000000
+init	unnormalised	108	00000000
+init	unnormalised	10C	3F800000
+init	unnormalised	110	3F800000
+init	unnormalised	114	00000000
+init	unnormalised	118	00000003
+init	unnormalised	11C	4004B451
+init	unnormalised	120	00001003
+init	unnormalised	124	00000000
+init	unnormalised	128	00BD3330
+init	unnormalised	12C	00000005
+init	unnormalised	130	00000017
+init	unnormalised	134	70050070
+init	unnormalised	138	00000000
+init	unnormalised	13C	00000000
+init	unnormalised	140	00000000
+init	unnormalised	144	00000001
+init	unnormalised	148	00000000
+init	unnormalised	14C	60A0C0DE
+init	unnormalised	150	70033000
+init	unnormalised	154	00000000
+init	unnormalised	158	00000000
+init	unnormalised	15C	3F800000
+init	unnormalised	160	3F800000
+init	unnormalised	164	00000000
+init	unnormalised	168	00000003
+init	unnormalised	16C	4004B451
+init	unnormalised	170	00001004
+init	unnormalised	174	00000000
+init	unnormalised	178	00BD2DA0
+init	unnormalised	17C	00000002
+init	unnormalised	180	00000017
+init	unnormalised	184	70010234
+init	unnormalised	188	00000000
+init	unnormalised	18C	00000000
+init	unnormalised	190	00000000
+init	unnormalised	194	00000001
+init	unnormalised	198	00000000
+init	unnormalised	19C	60A0C0DE
+init	unnormalised	1A0	70050004
+init	unnormalised	1A4	70050004
+init	unnormalised	1A8	70050028
+init	unnormalised	1AC	7005004C
+init	unnormalised	1B0	70050070
+init	unnormalised	1B4	00000000
+init	unnormalised	1B8	00000000
+init	unnormalised	1BC	00000000
+init	unnormalised	1C0	00000000
+init	unnormalised	1C4	00000000
+init	unnormalised	1C8	00000000
+init	unnormalised	1CC	00000000
+init	unnormalised	1D0	00000000
+init	unnormalised	1D4	00000000
+init	unnormalised	1D8	00000000
+init	unnormalised	1DC	00000000
+init	unnormalised	1E0	00000000
+init	unnormalised	1E4	00FF0404
+init	unnormalised	1E8	00BD2E50
+init	unnormalised	1EC	70050004
+init	unnormalised	1F0	70050028
+init	unnormalised	1F4	7005004C
+init	unnormalised	1F8	70050070
+init	unnormalised	1FC	00BD33A8
+init	unnormalised	200	0000000A
+init	unnormalised	204	0000001F
+init	unnormalised	208	7001028C
+init	unnormalised	20C	70010284
+init	unnormalised	210	00000000
+init	unnormalised	214	00000000
+init	unnormalised	218	00000002
+init	unnormalised	21C	00000000
+init	unnormalised	220	60A0C0DE
+init	unnormalised	224	00000007
+init	unnormalised	228	00000000
+init	unnormalised	22C	00000000
+init	unnormalised	230	00000000
+init	unnormalised	234	00000000
+init	unnormalised	238	70010178
+init	unnormalised	23C	00000000
+init	unnormalised	240	00000000
+init	unnormalised	244	00000000
+init	unnormalised	248	3F800002
+init	unnormalised	24C	00000000
+init	unnormalised	250	00000000
+init	unnormalised	254	00000000
+init	unnormalised	258	3F800000
+init	unnormalised	25C	00BD3420
+init	unnormalised	260	00000009
+init	unnormalised	264	00000017
+init	unnormalised	268	700102F4
+init	unnormalised	26C	00000000
+init	unnormalised	270	00000000
+init	unnormalised	274	00000000
+init	unnormalised	278	00000001
+init	unnormalised	27C	00000000
+init	unnormalised	280	60A0C0DE
+init	unnormalised	284	00000000
+init	unnormalised	288	700101FC
+init	unnormalised	28C	00000000
+init	unnormalised	290	700101FC
+init	unnormalised	294	4004B451
+init	unnormalised	298	00000000
+init	unnormalised	29C	00000000
+init	unnormalised	2A0	00000000
+init	unnormalised	2A4	00000000
+init	unnormalised	2A8	00000000
+init	unnormalised	2AC	00000002
+init	unnormalised	2B0	00000000
+init	unnormalised	2B4	00000000
+init	unnormalised	2B8	00000000
+init	unnormalised	2BC	3F800000
+init	unnormalised	2C0	00000000
+init	unnormalised	2C4	700500A0
+init	unnormalised	2C8	70050190
+init	unnormalised	2CC	00BD2E00
+init	unnormalised	2D0	00000001
+init	unnormalised	2D4	0000000F
+init	unnormalised	2D8	00000000
+init	unnormalised	2DC	00000000
+init	unnormalised	2E0	00000000
+init	unnormalised	2E4	00000000
+init	unnormalised	2E8	00000000
+init	unnormalised	2EC	00000000
+init	unnormalised	2F0	60A0C0DE
+init	unnormalised	2F4	00000000
+init	unnormalised	2F8	7001025C
+init	unnormalised	2FC	00000000
+init	unnormalised	300	BF2AAAAA
+init	unnormalised	304	BF366FD1
+init	unnormalised	308	3E5FA1D0
+init	unnormalised	30C	BF2AAAAA
+init	unnormalised	310	BF366FD1
+init	unnormalised	314	3E5FA1D0
+init	unnormalised	318	00000000
+init	unnormalised	31C	BFA08A84
+init	unnormalised	320	40000000
+init	unnormalised	324	40B00000
+init	unnormalised	328	00000000
+init	unnormalised	32C	00000000
+init	unnormalised	330	00000000
+init	unnormalised	334	00000000
+init	unnormalised	338	00000000
+init	unnormalised	33C	BFA08A84
+init	unnormalised	340	00000001
+init_track	unnormalised	0	0	00000000
+init_track	unnormalised	0	4	70010038
+init_track	unnormalised	0	8	3F800000
+init_track	unnormalised	0	C	40555555
+init_track	unnormalised	0	10	00000000
+init_track	unnormalised	0	14	3F800000
+init_track	unnormalised	0	18	00000000
+init_track	unnormalised	0	1C	00200000
+init_track	unnormalised	0	20	60A0C0DE
+init_track	unnormalised	1	0	00000000
+init_track	unnormalised	1	4	70010088
+init_track	unnormalised	1	8	3F800000
+init_track	unnormalised	1	C	40555555
+init_track	unnormalised	1	10	00000000
+init_track	unnormalised	1	14	3F800000
+init_track	unnormalised	1	18	00000000
+init_track	unnormalised	1	1C	00200000
+init_track	unnormalised	1	20	60A0C0DE
+init_track	unnormalised	2	0	00000000
+init_track	unnormalised	2	4	700100D8
+init_track	unnormalised	2	8	3F800000
+init_track	unnormalised	2	C	40555555
+init_track	unnormalised	2	10	00000000
+init_track	unnormalised	2	14	3F800000
+init_track	unnormalised	2	18	00000000
+init_track	unnormalised	2	1C	00200000
+init_track	unnormalised	2	20	60A0C0DE
+init_track	unnormalised	3	0	00000000
+init_track	unnormalised	3	4	70010128
+init_track	unnormalised	3	8	3F800000
+init_track	unnormalised	3	C	40555555
+init_track	unnormalised	3	10	3F800000
+init_track	unnormalised	3	14	3F800000
+init_track	unnormalised	3	18	00000000
+init_track	unnormalised	3	1C	00280000
+init_track	unnormalised	3	20	60A0C0DE
+solver	unnormalised	0	0014	0015	0016
+solver	unnormalised	1	0017	0018	0019
+in	nohandle	guid	4004B451
+in	nohandle	handle	0	00001001
+in	nohandle	lookup	0	F71C4238	BF800000	BF800000
+in	nohandle	handle	1	00000000
+in	nohandle	lookup	1	00000000	00000000	00000000
+in	nohandle	handle	2	00001003
+in	nohandle	lookup	2	695F945A	BF800000	BF800000
+in	nohandle	handle	3	00001004
+in	nohandle	lookup	3	5AAC9B8D	BF800000	BF800000
+in	nohandle	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	nohandle	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	nohandle	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	nohandle	asset	695F945A	2	3F957B74	3F995810	2
+in	nohandle	event	695F945A	0	3F000000	000000A2	000000B2
+in	nohandle	event	695F945A	1	3F666666	000000A3	000000B3
+in	nohandle	asset	5AAC9B8D	2	40536944	00000000	0
+in	nohandle	asset	9D886544	2	00000000	00000000	0
+in	nohandle	pos	41200000	40000000	C0400000
+in	nohandle	stamp	0000004D
+in	nohandle	quat	00000000	00000000	00000000	3F800000
+in	nohandle	speeds	3F99999A	40200000	40A00000
+in	nohandle	skeleton	32	0000FFFF
+in	nohandle	bone	0	00000000	00000000
+in	nohandle	bone	1	00000000	00000000
+in	nohandle	bone	2	A76C9842	00000015
+in	nohandle	bone	3	22222222	00000002
+in	nohandle	bone	4	C2299AC4	00000017
+in	nohandle	bone	5	00000000	00000000
+in	nohandle	bone	6	00000000	00000000
+in	nohandle	bone	7	00000000	00000000
+in	nohandle	bone	8	00000000	00000000
+in	nohandle	bone	9	00000000	00000000
+in	nohandle	bone	10	00000000	00000000
+in	nohandle	bone	11	00000000	00000000
+in	nohandle	bone	12	00000000	00000000
+in	nohandle	bone	13	1226F58D	00000016
+in	nohandle	bone	14	00000000	00000000
+in	nohandle	bone	15	00000000	00000000
+in	nohandle	bone	16	00000000	00000000
+in	nohandle	bone	17	CBC1EB51	00000007
+in	nohandle	bone	18	76853D12	00000014
+in	nohandle	bone	19	11111111	00000001
+in	nohandle	bone	20	00000000	00000000
+in	nohandle	bone	21	00000000	00000000
+in	nohandle	bone	22	00000000	00000000
+in	nohandle	bone	23	00000000	00000000
+in	nohandle	bone	24	00000000	00000000
+in	nohandle	bone	25	00000000	00000000
+in	nohandle	bone	26	00000000	00000000
+in	nohandle	bone	27	3120671B	00000019
+in	nohandle	bone	28	0163705C	00000018
+in	nohandle	bone	29	00000000	00000000
+in	nohandle	bone	30	00000000	00000000
+in	nohandle	bone	31	00000000	00000000
+ctor	nohandle	0	00BD2ED0
+ctor	nohandle	4	00000004
+ctor	nohandle	8	0000000B
+ctor	nohandle	C	00000000
+ctor	nohandle	10	00000000
+ctor	nohandle	14	00000000
+ctor	nohandle	18	00000000
+ctor	nohandle	1C	00000000
+ctor	nohandle	20	00000000
+ctor	nohandle	24	60A0C0DE
+ctor	nohandle	28	700102CC
+ctor	nohandle	2C	00000000
+ctor	nohandle	30	00000000
+ctor	nohandle	34	00000000
+ctor	nohandle	38	00BD3330
+ctor	nohandle	3C	00000005
+ctor	nohandle	40	00000017
+ctor	nohandle	44	70050004
+ctor	nohandle	48	00000000
+ctor	nohandle	4C	00000000
+ctor	nohandle	50	00000000
+ctor	nohandle	54	00000001
+ctor	nohandle	58	00000000
+ctor	nohandle	5C	60A0C0DE
+ctor	nohandle	60	00000000
+ctor	nohandle	64	00000000
+ctor	nohandle	68	00000000
+ctor	nohandle	6C	3F800000
+ctor	nohandle	70	3F800000
+ctor	nohandle	74	00000000
+ctor	nohandle	78	00000003
+ctor	nohandle	7C	00000000
+ctor	nohandle	80	00000000
+ctor	nohandle	84	00000000
+ctor	nohandle	88	00BD3330
+ctor	nohandle	8C	00000005
+ctor	nohandle	90	00000017
+ctor	nohandle	94	70050028
+ctor	nohandle	98	00000000
+ctor	nohandle	9C	00000000
+ctor	nohandle	A0	00000000
+ctor	nohandle	A4	00000001
+ctor	nohandle	A8	00000000
+ctor	nohandle	AC	60A0C0DE
+ctor	nohandle	B0	00000000
+ctor	nohandle	B4	00000000
+ctor	nohandle	B8	00000000
+ctor	nohandle	BC	3F800000
+ctor	nohandle	C0	3F800000
+ctor	nohandle	C4	00000000
+ctor	nohandle	C8	00000003
+ctor	nohandle	CC	00000000
+ctor	nohandle	D0	00000000
+ctor	nohandle	D4	00000000
+ctor	nohandle	D8	00BD3330
+ctor	nohandle	DC	00000005
+ctor	nohandle	E0	00000017
+ctor	nohandle	E4	7005004C
+ctor	nohandle	E8	00000000
+ctor	nohandle	EC	00000000
+ctor	nohandle	F0	00000000
+ctor	nohandle	F4	00000001
+ctor	nohandle	F8	00000000
+ctor	nohandle	FC	60A0C0DE
+ctor	nohandle	100	00000000
+ctor	nohandle	104	00000000
+ctor	nohandle	108	00000000
+ctor	nohandle	10C	3F800000
+ctor	nohandle	110	3F800000
+ctor	nohandle	114	00000000
+ctor	nohandle	118	00000003
+ctor	nohandle	11C	00000000
+ctor	nohandle	120	00000000
+ctor	nohandle	124	00000000
+ctor	nohandle	128	00BD3330
+ctor	nohandle	12C	00000005
+ctor	nohandle	130	00000017
+ctor	nohandle	134	70050070
+ctor	nohandle	138	00000000
+ctor	nohandle	13C	00000000
+ctor	nohandle	140	00000000
+ctor	nohandle	144	00000001
+ctor	nohandle	148	00000000
+ctor	nohandle	14C	60A0C0DE
+ctor	nohandle	150	00000000
+ctor	nohandle	154	00000000
+ctor	nohandle	158	00000000
+ctor	nohandle	15C	3F800000
+ctor	nohandle	160	3F800000
+ctor	nohandle	164	00000000
+ctor	nohandle	168	00000003
+ctor	nohandle	16C	00000000
+ctor	nohandle	170	00000000
+ctor	nohandle	174	00000000
+ctor	nohandle	178	00BD2DA0
+ctor	nohandle	17C	00000002
+ctor	nohandle	180	00000017
+ctor	nohandle	184	70010234
+ctor	nohandle	188	00000000
+ctor	nohandle	18C	00000000
+ctor	nohandle	190	00000000
+ctor	nohandle	194	00000001
+ctor	nohandle	198	00000000
+ctor	nohandle	19C	60A0C0DE
+ctor	nohandle	1A0	70050004
+ctor	nohandle	1A4	70050004
+ctor	nohandle	1A8	70050028
+ctor	nohandle	1AC	7005004C
+ctor	nohandle	1B0	70050070
+ctor	nohandle	1B4	00000000
+ctor	nohandle	1B8	00000000
+ctor	nohandle	1BC	00000000
+ctor	nohandle	1C0	00000000
+ctor	nohandle	1C4	00000000
+ctor	nohandle	1C8	00000000
+ctor	nohandle	1CC	00000000
+ctor	nohandle	1D0	00000000
+ctor	nohandle	1D4	00000000
+ctor	nohandle	1D8	00000000
+ctor	nohandle	1DC	00000000
+ctor	nohandle	1E0	00000000
+ctor	nohandle	1E4	00FF0404
+ctor	nohandle	1E8	00BD2E50
+ctor	nohandle	1EC	70050004
+ctor	nohandle	1F0	70050028
+ctor	nohandle	1F4	7005004C
+ctor	nohandle	1F8	70050070
+ctor	nohandle	1FC	00BD33A8
+ctor	nohandle	200	0000000A
+ctor	nohandle	204	0000001F
+ctor	nohandle	208	7001028C
+ctor	nohandle	20C	70010284
+ctor	nohandle	210	00000000
+ctor	nohandle	214	00000000
+ctor	nohandle	218	00000002
+ctor	nohandle	21C	00000000
+ctor	nohandle	220	60A0C0DE
+ctor	nohandle	224	00000000
+ctor	nohandle	228	00000000
+ctor	nohandle	22C	00000000
+ctor	nohandle	230	00000000
+ctor	nohandle	234	00000000
+ctor	nohandle	238	70010178
+ctor	nohandle	23C	00000000
+ctor	nohandle	240	00000000
+ctor	nohandle	244	00000000
+ctor	nohandle	248	00000001
+ctor	nohandle	24C	00000000
+ctor	nohandle	250	00000000
+ctor	nohandle	254	00000000
+ctor	nohandle	258	3F800000
+ctor	nohandle	25C	00BD3420
+ctor	nohandle	260	00000009
+ctor	nohandle	264	00000017
+ctor	nohandle	268	700102F4
+ctor	nohandle	26C	00000000
+ctor	nohandle	270	00000000
+ctor	nohandle	274	00000000
+ctor	nohandle	278	00000001
+ctor	nohandle	27C	00000000
+ctor	nohandle	280	60A0C0DE
+ctor	nohandle	284	00000000
+ctor	nohandle	288	700101FC
+ctor	nohandle	28C	00000000
+ctor	nohandle	290	700101FC
+ctor	nohandle	294	00000000
+ctor	nohandle	298	00000000
+ctor	nohandle	29C	00000000
+ctor	nohandle	2A0	00000000
+ctor	nohandle	2A4	00000000
+ctor	nohandle	2A8	00000000
+ctor	nohandle	2AC	00000001
+ctor	nohandle	2B0	00000000
+ctor	nohandle	2B4	00000000
+ctor	nohandle	2B8	00000000
+ctor	nohandle	2BC	3F800000
+ctor	nohandle	2C0	00000000
+ctor	nohandle	2C4	00000000
+ctor	nohandle	2C8	00000000
+ctor	nohandle	2CC	00BD2E00
+ctor	nohandle	2D0	00000001
+ctor	nohandle	2D4	0000000F
+ctor	nohandle	2D8	00000000
+ctor	nohandle	2DC	00000000
+ctor	nohandle	2E0	00000000
+ctor	nohandle	2E4	00000000
+ctor	nohandle	2E8	00000000
+ctor	nohandle	2EC	00000000
+ctor	nohandle	2F0	60A0C0DE
+ctor	nohandle	2F4	00000000
+ctor	nohandle	2F8	7001025C
+ctor	nohandle	2FC	00000000
+ctor	nohandle	300	00000000
+ctor	nohandle	304	00000000
+ctor	nohandle	308	00000000
+ctor	nohandle	30C	00000000
+ctor	nohandle	310	00000000
+ctor	nohandle	314	00000000
+ctor	nohandle	318	00000000
+ctor	nohandle	31C	00000000
+ctor	nohandle	320	00000000
+ctor	nohandle	324	00000000
+ctor	nohandle	328	00000000
+ctor	nohandle	32C	00000000
+ctor	nohandle	330	00000000
+ctor	nohandle	334	00000000
+ctor	nohandle	338	00000000
+ctor	nohandle	33C	00000000
+ctor	nohandle	340	00000000
+ctor_track	nohandle	0	0	00000000
+ctor_track	nohandle	0	4	70010038
+ctor_track	nohandle	0	8	3F800000
+ctor_track	nohandle	0	C	00000000
+ctor_track	nohandle	0	10	3F800000
+ctor_track	nohandle	0	14	3F800000
+ctor_track	nohandle	0	18	00000000
+ctor_track	nohandle	0	1C	00280000
+ctor_track	nohandle	0	20	60A0C0DE
+ctor_track	nohandle	1	0	00000000
+ctor_track	nohandle	1	4	70010088
+ctor_track	nohandle	1	8	3F800000
+ctor_track	nohandle	1	C	00000000
+ctor_track	nohandle	1	10	3F800000
+ctor_track	nohandle	1	14	3F800000
+ctor_track	nohandle	1	18	00000000
+ctor_track	nohandle	1	1C	00280000
+ctor_track	nohandle	1	20	60A0C0DE
+ctor_track	nohandle	2	0	00000000
+ctor_track	nohandle	2	4	700100D8
+ctor_track	nohandle	2	8	3F800000
+ctor_track	nohandle	2	C	00000000
+ctor_track	nohandle	2	10	3F800000
+ctor_track	nohandle	2	14	3F800000
+ctor_track	nohandle	2	18	00000000
+ctor_track	nohandle	2	1C	00280000
+ctor_track	nohandle	2	20	60A0C0DE
+ctor_track	nohandle	3	0	00000000
+ctor_track	nohandle	3	4	70010128
+ctor_track	nohandle	3	8	3F800000
+ctor_track	nohandle	3	C	00000000
+ctor_track	nohandle	3	10	3F800000
+ctor_track	nohandle	3	14	3F800000
+ctor_track	nohandle	3	18	00000000
+ctor_track	nohandle	3	1C	00280000
+ctor_track	nohandle	3	20	60A0C0DE
+init	nohandle	0	00BD2ED0
+init	nohandle	4	00000004
+init	nohandle	8	0000000B
+init	nohandle	C	00000000
+init	nohandle	10	00000000
+init	nohandle	14	00000000
+init	nohandle	18	00000000
+init	nohandle	1C	00000000
+init	nohandle	20	00000000
+init	nohandle	24	60A0C0DE
+init	nohandle	28	700102CC
+init	nohandle	2C	4004B451
+init	nohandle	30	00000002
+init	nohandle	34	00000000
+init	nohandle	38	00BD3330
+init	nohandle	3C	00000005
+init	nohandle	40	00000017
+init	nohandle	44	70050004
+init	nohandle	48	00000000
+init	nohandle	4C	00000000
+init	nohandle	50	00000000
+init	nohandle	54	00000001
+init	nohandle	58	00000000
+init	nohandle	5C	60A0C0DE
+init	nohandle	60	70030000
+init	nohandle	64	00000000
+init	nohandle	68	00000000
+init	nohandle	6C	3F800000
+init	nohandle	70	3F800000
+init	nohandle	74	00000000
+init	nohandle	78	00000003
+init	nohandle	7C	4004B451
+init	nohandle	80	00001001
+init	nohandle	84	00000000
+init	nohandle	88	00BD3330
+init	nohandle	8C	00000005
+init	nohandle	90	00000017
+init	nohandle	94	70050028
+init	nohandle	98	00000000
+init	nohandle	9C	00000000
+init	nohandle	A0	00000000
+init	nohandle	A4	00000001
+init	nohandle	A8	00000000
+init	nohandle	AC	60A0C0DE
+init	nohandle	B0	00000000
+init	nohandle	B4	00000000
+init	nohandle	B8	00000000
+init	nohandle	BC	3F800000
+init	nohandle	C0	3F800000
+init	nohandle	C4	00000000
+init	nohandle	C8	00000003
+init	nohandle	CC	4004B451
+init	nohandle	D0	00000000
+init	nohandle	D4	00000000
+init	nohandle	D8	00BD3330
+init	nohandle	DC	00000005
+init	nohandle	E0	00000017
+init	nohandle	E4	7005004C
+init	nohandle	E8	00000000
+init	nohandle	EC	00000000
+init	nohandle	F0	00000000
+init	nohandle	F4	00000001
+init	nohandle	F8	00000000
+init	nohandle	FC	60A0C0DE
+init	nohandle	100	70032000
+init	nohandle	104	00000000
+init	nohandle	108	00000000
+init	nohandle	10C	3F800000
+init	nohandle	110	3F800000
+init	nohandle	114	00000000
+init	nohandle	118	00000003
+init	nohandle	11C	4004B451
+init	nohandle	120	00001003
+init	nohandle	124	00000000
+init	nohandle	128	00BD3330
+init	nohandle	12C	00000005
+init	nohandle	130	00000017
+init	nohandle	134	70050070
+init	nohandle	138	00000000
+init	nohandle	13C	00000000
+init	nohandle	140	00000000
+init	nohandle	144	00000001
+init	nohandle	148	00000000
+init	nohandle	14C	60A0C0DE
+init	nohandle	150	70033000
+init	nohandle	154	00000000
+init	nohandle	158	00000000
+init	nohandle	15C	3F800000
+init	nohandle	160	3F800000
+init	nohandle	164	00000000
+init	nohandle	168	00000003
+init	nohandle	16C	4004B451
+init	nohandle	170	00001004
+init	nohandle	174	00000000
+init	nohandle	178	00BD2DA0
+init	nohandle	17C	00000002
+init	nohandle	180	00000017
+init	nohandle	184	70010234
+init	nohandle	188	00000000
+init	nohandle	18C	00000000
+init	nohandle	190	00000000
+init	nohandle	194	00000001
+init	nohandle	198	00000000
+init	nohandle	19C	60A0C0DE
+init	nohandle	1A0	70050004
+init	nohandle	1A4	70050004
+init	nohandle	1A8	70050028
+init	nohandle	1AC	7005004C
+init	nohandle	1B0	70050070
+init	nohandle	1B4	00000000
+init	nohandle	1B8	00000000
+init	nohandle	1BC	00000000
+init	nohandle	1C0	00000000
+init	nohandle	1C4	00000000
+init	nohandle	1C8	00000000
+init	nohandle	1CC	00000000
+init	nohandle	1D0	00000000
+init	nohandle	1D4	00000000
+init	nohandle	1D8	00000000
+init	nohandle	1DC	00000000
+init	nohandle	1E0	00000000
+init	nohandle	1E4	00FF0404
+init	nohandle	1E8	00BD2E50
+init	nohandle	1EC	70050004
+init	nohandle	1F0	70050028
+init	nohandle	1F4	7005004C
+init	nohandle	1F8	70050070
+init	nohandle	1FC	00BD33A8
+init	nohandle	200	0000000A
+init	nohandle	204	0000001F
+init	nohandle	208	7001028C
+init	nohandle	20C	70010284
+init	nohandle	210	00000000
+init	nohandle	214	00000000
+init	nohandle	218	00000002
+init	nohandle	21C	00000000
+init	nohandle	220	60A0C0DE
+init	nohandle	224	00000007
+init	nohandle	228	00000000
+init	nohandle	22C	00000000
+init	nohandle	230	00000000
+init	nohandle	234	00000000
+init	nohandle	238	70010178
+init	nohandle	23C	00000000
+init	nohandle	240	00000000
+init	nohandle	244	00000000
+init	nohandle	248	3F800002
+init	nohandle	24C	00000000
+init	nohandle	250	00000000
+init	nohandle	254	00000000
+init	nohandle	258	3F800000
+init	nohandle	25C	00BD3420
+init	nohandle	260	00000009
+init	nohandle	264	00000017
+init	nohandle	268	700102F4
+init	nohandle	26C	00000000
+init	nohandle	270	00000000
+init	nohandle	274	00000000
+init	nohandle	278	00000001
+init	nohandle	27C	00000000
+init	nohandle	280	60A0C0DE
+init	nohandle	284	00000000
+init	nohandle	288	700101FC
+init	nohandle	28C	00000000
+init	nohandle	290	700101FC
+init	nohandle	294	4004B451
+init	nohandle	298	00000000
+init	nohandle	29C	00000000
+init	nohandle	2A0	00000000
+init	nohandle	2A4	00000000
+init	nohandle	2A8	00000000
+init	nohandle	2AC	00000002
+init	nohandle	2B0	00000000
+init	nohandle	2B4	00000000
+init	nohandle	2B8	00000000
+init	nohandle	2BC	3F800000
+init	nohandle	2C0	00000000
+init	nohandle	2C4	700500A0
+init	nohandle	2C8	70050190
+init	nohandle	2CC	00BD2E00
+init	nohandle	2D0	00000001
+init	nohandle	2D4	0000000F
+init	nohandle	2D8	00000000
+init	nohandle	2DC	00000000
+init	nohandle	2E0	00000000
+init	nohandle	2E4	00000000
+init	nohandle	2E8	00000000
+init	nohandle	2EC	00000000
+init	nohandle	2F0	60A0C0DE
+init	nohandle	2F4	00000000
+init	nohandle	2F8	7001025C
+init	nohandle	2FC	00000000
+init	nohandle	300	00000000
+init	nohandle	304	00000000
+init	nohandle	308	3F800000
+init	nohandle	30C	00000000
+init	nohandle	310	00000000
+init	nohandle	314	3F800000
+init	nohandle	318	00000000
+init	nohandle	31C	00000000
+init	nohandle	320	3FECCCCD
+init	nohandle	324	40700000
+init	nohandle	328	00000000
+init	nohandle	32C	00000000
+init	nohandle	330	00000000
+init	nohandle	334	00000000
+init	nohandle	338	00000000
+init	nohandle	33C	00000000
+init	nohandle	340	00000000
+init_track	nohandle	0	0	00000000
+init_track	nohandle	0	4	70010038
+init_track	nohandle	0	8	3F800000
+init_track	nohandle	0	C	40555555
+init_track	nohandle	0	10	00000000
+init_track	nohandle	0	14	3F800000
+init_track	nohandle	0	18	00000000
+init_track	nohandle	0	1C	00200000
+init_track	nohandle	0	20	60A0C0DE
+init_track	nohandle	1	0	00000000
+init_track	nohandle	1	4	70010088
+init_track	nohandle	1	8	3F800000
+init_track	nohandle	1	C	40555555
+init_track	nohandle	1	10	00000000
+init_track	nohandle	1	14	3F800000
+init_track	nohandle	1	18	00000000
+init_track	nohandle	1	1C	00200000
+init_track	nohandle	1	20	60A0C0DE
+init_track	nohandle	2	0	00000000
+init_track	nohandle	2	4	700100D8
+init_track	nohandle	2	8	3F800000
+init_track	nohandle	2	C	40555555
+init_track	nohandle	2	10	00000000
+init_track	nohandle	2	14	3F800000
+init_track	nohandle	2	18	00000000
+init_track	nohandle	2	1C	00200000
+init_track	nohandle	2	20	60A0C0DE
+init_track	nohandle	3	0	00000000
+init_track	nohandle	3	4	70010128
+init_track	nohandle	3	8	3F800000
+init_track	nohandle	3	C	40555555
+init_track	nohandle	3	10	3F800000
+init_track	nohandle	3	14	3F800000
+init_track	nohandle	3	18	00000000
+init_track	nohandle	3	1C	00280000
+init_track	nohandle	3	20	60A0C0DE
+solver	nohandle	0	0014	0015	0016
+solver	nohandle	1	0017	0018	0019
+in	noclip	guid	4004B451
+in	noclip	handle	0	00001001
+in	noclip	lookup	0	F71C4238	BF800000	BF800000
+in	noclip	handle	1	00001002
+in	noclip	lookup	1	B99AD3B3	BF800000	BF800000
+in	noclip	handle	2	00001003
+in	noclip	lookup	2	9D886544	BF800000	BF800000
+in	noclip	handle	3	00001004
+in	noclip	lookup	3	5AAC9B8D	BF800000	BF800000
+in	noclip	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	noclip	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	noclip	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	noclip	asset	695F945A	2	3F957B74	3F995810	2
+in	noclip	event	695F945A	0	3F000000	000000A2	000000B2
+in	noclip	event	695F945A	1	3F666666	000000A3	000000B3
+in	noclip	asset	5AAC9B8D	2	40536944	00000000	0
+in	noclip	asset	9D886544	2	00000000	00000000	0
+in	noclip	pos	41200000	40000000	C0400000
+in	noclip	stamp	0000004D
+in	noclip	quat	00000000	00000000	00000000	3F800000
+in	noclip	speeds	3F99999A	40200000	40A00000
+in	noclip	skeleton	32	0000FFFF
+in	noclip	bone	0	00000000	00000000
+in	noclip	bone	1	00000000	00000000
+in	noclip	bone	2	A76C9842	00000015
+in	noclip	bone	3	22222222	00000002
+in	noclip	bone	4	C2299AC4	00000017
+in	noclip	bone	5	00000000	00000000
+in	noclip	bone	6	00000000	00000000
+in	noclip	bone	7	00000000	00000000
+in	noclip	bone	8	00000000	00000000
+in	noclip	bone	9	00000000	00000000
+in	noclip	bone	10	00000000	00000000
+in	noclip	bone	11	00000000	00000000
+in	noclip	bone	12	00000000	00000000
+in	noclip	bone	13	1226F58D	00000016
+in	noclip	bone	14	00000000	00000000
+in	noclip	bone	15	00000000	00000000
+in	noclip	bone	16	00000000	00000000
+in	noclip	bone	17	CBC1EB51	00000007
+in	noclip	bone	18	76853D12	00000014
+in	noclip	bone	19	11111111	00000001
+in	noclip	bone	20	00000000	00000000
+in	noclip	bone	21	00000000	00000000
+in	noclip	bone	22	00000000	00000000
+in	noclip	bone	23	00000000	00000000
+in	noclip	bone	24	00000000	00000000
+in	noclip	bone	25	00000000	00000000
+in	noclip	bone	26	00000000	00000000
+in	noclip	bone	27	3120671B	00000019
+in	noclip	bone	28	0163705C	00000018
+in	noclip	bone	29	00000000	00000000
+in	noclip	bone	30	00000000	00000000
+in	noclip	bone	31	00000000	00000000
+ctor	noclip	0	00BD2ED0
+ctor	noclip	4	00000004
+ctor	noclip	8	0000000B
+ctor	noclip	C	00000000
+ctor	noclip	10	00000000
+ctor	noclip	14	00000000
+ctor	noclip	18	00000000
+ctor	noclip	1C	00000000
+ctor	noclip	20	00000000
+ctor	noclip	24	60A0C0DE
+ctor	noclip	28	700102CC
+ctor	noclip	2C	00000000
+ctor	noclip	30	00000000
+ctor	noclip	34	00000000
+ctor	noclip	38	00BD3330
+ctor	noclip	3C	00000005
+ctor	noclip	40	00000017
+ctor	noclip	44	70050004
+ctor	noclip	48	00000000
+ctor	noclip	4C	00000000
+ctor	noclip	50	00000000
+ctor	noclip	54	00000001
+ctor	noclip	58	00000000
+ctor	noclip	5C	60A0C0DE
+ctor	noclip	60	00000000
+ctor	noclip	64	00000000
+ctor	noclip	68	00000000
+ctor	noclip	6C	3F800000
+ctor	noclip	70	3F800000
+ctor	noclip	74	00000000
+ctor	noclip	78	00000003
+ctor	noclip	7C	00000000
+ctor	noclip	80	00000000
+ctor	noclip	84	00000000
+ctor	noclip	88	00BD3330
+ctor	noclip	8C	00000005
+ctor	noclip	90	00000017
+ctor	noclip	94	70050028
+ctor	noclip	98	00000000
+ctor	noclip	9C	00000000
+ctor	noclip	A0	00000000
+ctor	noclip	A4	00000001
+ctor	noclip	A8	00000000
+ctor	noclip	AC	60A0C0DE
+ctor	noclip	B0	00000000
+ctor	noclip	B4	00000000
+ctor	noclip	B8	00000000
+ctor	noclip	BC	3F800000
+ctor	noclip	C0	3F800000
+ctor	noclip	C4	00000000
+ctor	noclip	C8	00000003
+ctor	noclip	CC	00000000
+ctor	noclip	D0	00000000
+ctor	noclip	D4	00000000
+ctor	noclip	D8	00BD3330
+ctor	noclip	DC	00000005
+ctor	noclip	E0	00000017
+ctor	noclip	E4	7005004C
+ctor	noclip	E8	00000000
+ctor	noclip	EC	00000000
+ctor	noclip	F0	00000000
+ctor	noclip	F4	00000001
+ctor	noclip	F8	00000000
+ctor	noclip	FC	60A0C0DE
+ctor	noclip	100	00000000
+ctor	noclip	104	00000000
+ctor	noclip	108	00000000
+ctor	noclip	10C	3F800000
+ctor	noclip	110	3F800000
+ctor	noclip	114	00000000
+ctor	noclip	118	00000003
+ctor	noclip	11C	00000000
+ctor	noclip	120	00000000
+ctor	noclip	124	00000000
+ctor	noclip	128	00BD3330
+ctor	noclip	12C	00000005
+ctor	noclip	130	00000017
+ctor	noclip	134	70050070
+ctor	noclip	138	00000000
+ctor	noclip	13C	00000000
+ctor	noclip	140	00000000
+ctor	noclip	144	00000001
+ctor	noclip	148	00000000
+ctor	noclip	14C	60A0C0DE
+ctor	noclip	150	00000000
+ctor	noclip	154	00000000
+ctor	noclip	158	00000000
+ctor	noclip	15C	3F800000
+ctor	noclip	160	3F800000
+ctor	noclip	164	00000000
+ctor	noclip	168	00000003
+ctor	noclip	16C	00000000
+ctor	noclip	170	00000000
+ctor	noclip	174	00000000
+ctor	noclip	178	00BD2DA0
+ctor	noclip	17C	00000002
+ctor	noclip	180	00000017
+ctor	noclip	184	70010234
+ctor	noclip	188	00000000
+ctor	noclip	18C	00000000
+ctor	noclip	190	00000000
+ctor	noclip	194	00000001
+ctor	noclip	198	00000000
+ctor	noclip	19C	60A0C0DE
+ctor	noclip	1A0	70050004
+ctor	noclip	1A4	70050004
+ctor	noclip	1A8	70050028
+ctor	noclip	1AC	7005004C
+ctor	noclip	1B0	70050070
+ctor	noclip	1B4	00000000
+ctor	noclip	1B8	00000000
+ctor	noclip	1BC	00000000
+ctor	noclip	1C0	00000000
+ctor	noclip	1C4	00000000
+ctor	noclip	1C8	00000000
+ctor	noclip	1CC	00000000
+ctor	noclip	1D0	00000000
+ctor	noclip	1D4	00000000
+ctor	noclip	1D8	00000000
+ctor	noclip	1DC	00000000
+ctor	noclip	1E0	00000000
+ctor	noclip	1E4	00FF0404
+ctor	noclip	1E8	00BD2E50
+ctor	noclip	1EC	70050004
+ctor	noclip	1F0	70050028
+ctor	noclip	1F4	7005004C
+ctor	noclip	1F8	70050070
+ctor	noclip	1FC	00BD33A8
+ctor	noclip	200	0000000A
+ctor	noclip	204	0000001F
+ctor	noclip	208	7001028C
+ctor	noclip	20C	70010284
+ctor	noclip	210	00000000
+ctor	noclip	214	00000000
+ctor	noclip	218	00000002
+ctor	noclip	21C	00000000
+ctor	noclip	220	60A0C0DE
+ctor	noclip	224	00000000
+ctor	noclip	228	00000000
+ctor	noclip	22C	00000000
+ctor	noclip	230	00000000
+ctor	noclip	234	00000000
+ctor	noclip	238	70010178
+ctor	noclip	23C	00000000
+ctor	noclip	240	00000000
+ctor	noclip	244	00000000
+ctor	noclip	248	00000001
+ctor	noclip	24C	00000000
+ctor	noclip	250	00000000
+ctor	noclip	254	00000000
+ctor	noclip	258	3F800000
+ctor	noclip	25C	00BD3420
+ctor	noclip	260	00000009
+ctor	noclip	264	00000017
+ctor	noclip	268	700102F4
+ctor	noclip	26C	00000000
+ctor	noclip	270	00000000
+ctor	noclip	274	00000000
+ctor	noclip	278	00000001
+ctor	noclip	27C	00000000
+ctor	noclip	280	60A0C0DE
+ctor	noclip	284	00000000
+ctor	noclip	288	700101FC
+ctor	noclip	28C	00000000
+ctor	noclip	290	700101FC
+ctor	noclip	294	00000000
+ctor	noclip	298	00000000
+ctor	noclip	29C	00000000
+ctor	noclip	2A0	00000000
+ctor	noclip	2A4	00000000
+ctor	noclip	2A8	00000000
+ctor	noclip	2AC	00000001
+ctor	noclip	2B0	00000000
+ctor	noclip	2B4	00000000
+ctor	noclip	2B8	00000000
+ctor	noclip	2BC	3F800000
+ctor	noclip	2C0	00000000
+ctor	noclip	2C4	00000000
+ctor	noclip	2C8	00000000
+ctor	noclip	2CC	00BD2E00
+ctor	noclip	2D0	00000001
+ctor	noclip	2D4	0000000F
+ctor	noclip	2D8	00000000
+ctor	noclip	2DC	00000000
+ctor	noclip	2E0	00000000
+ctor	noclip	2E4	00000000
+ctor	noclip	2E8	00000000
+ctor	noclip	2EC	00000000
+ctor	noclip	2F0	60A0C0DE
+ctor	noclip	2F4	00000000
+ctor	noclip	2F8	7001025C
+ctor	noclip	2FC	00000000
+ctor	noclip	300	00000000
+ctor	noclip	304	00000000
+ctor	noclip	308	00000000
+ctor	noclip	30C	00000000
+ctor	noclip	310	00000000
+ctor	noclip	314	00000000
+ctor	noclip	318	00000000
+ctor	noclip	31C	00000000
+ctor	noclip	320	00000000
+ctor	noclip	324	00000000
+ctor	noclip	328	00000000
+ctor	noclip	32C	00000000
+ctor	noclip	330	00000000
+ctor	noclip	334	00000000
+ctor	noclip	338	00000000
+ctor	noclip	33C	00000000
+ctor	noclip	340	00000000
+ctor_track	noclip	0	0	00000000
+ctor_track	noclip	0	4	70010038
+ctor_track	noclip	0	8	3F800000
+ctor_track	noclip	0	C	00000000
+ctor_track	noclip	0	10	3F800000
+ctor_track	noclip	0	14	3F800000
+ctor_track	noclip	0	18	00000000
+ctor_track	noclip	0	1C	00280000
+ctor_track	noclip	0	20	60A0C0DE
+ctor_track	noclip	1	0	00000000
+ctor_track	noclip	1	4	70010088
+ctor_track	noclip	1	8	3F800000
+ctor_track	noclip	1	C	00000000
+ctor_track	noclip	1	10	3F800000
+ctor_track	noclip	1	14	3F800000
+ctor_track	noclip	1	18	00000000
+ctor_track	noclip	1	1C	00280000
+ctor_track	noclip	1	20	60A0C0DE
+ctor_track	noclip	2	0	00000000
+ctor_track	noclip	2	4	700100D8
+ctor_track	noclip	2	8	3F800000
+ctor_track	noclip	2	C	00000000
+ctor_track	noclip	2	10	3F800000
+ctor_track	noclip	2	14	3F800000
+ctor_track	noclip	2	18	00000000
+ctor_track	noclip	2	1C	00280000
+ctor_track	noclip	2	20	60A0C0DE
+ctor_track	noclip	3	0	00000000
+ctor_track	noclip	3	4	70010128
+ctor_track	noclip	3	8	3F800000
+ctor_track	noclip	3	C	00000000
+ctor_track	noclip	3	10	3F800000
+ctor_track	noclip	3	14	3F800000
+ctor_track	noclip	3	18	00000000
+ctor_track	noclip	3	1C	00280000
+ctor_track	noclip	3	20	60A0C0DE
+init	noclip	0	00BD2ED0
+init	noclip	4	00000004
+init	noclip	8	0000000B
+init	noclip	C	00000000
+init	noclip	10	00000000
+init	noclip	14	00000000
+init	noclip	18	00000000
+init	noclip	1C	00000000
+init	noclip	20	00000000
+init	noclip	24	60A0C0DE
+init	noclip	28	700102CC
+init	noclip	2C	4004B451
+init	noclip	30	00000002
+init	noclip	34	00000000
+init	noclip	38	00BD3330
+init	noclip	3C	00000005
+init	noclip	40	00000017
+init	noclip	44	70050004
+init	noclip	48	00000000
+init	noclip	4C	00000000
+init	noclip	50	00000000
+init	noclip	54	00000001
+init	noclip	58	00000000
+init	noclip	5C	60A0C0DE
+init	noclip	60	70030000
+init	noclip	64	00000000
+init	noclip	68	00000000
+init	noclip	6C	3F800000
+init	noclip	70	3F800000
+init	noclip	74	00000000
+init	noclip	78	00000003
+init	noclip	7C	4004B451
+init	noclip	80	00001001
+init	noclip	84	00000000
+init	noclip	88	00BD3330
+init	noclip	8C	00000005
+init	noclip	90	00000017
+init	noclip	94	70050028
+init	noclip	98	00000000
+init	noclip	9C	00000000
+init	noclip	A0	00000000
+init	noclip	A4	00000001
+init	noclip	A8	00000000
+init	noclip	AC	60A0C0DE
+init	noclip	B0	70031000
+init	noclip	B4	00000000
+init	noclip	B8	00000000
+init	noclip	BC	3F800000
+init	noclip	C0	3F800000
+init	noclip	C4	00000000
+init	noclip	C8	00000003
+init	noclip	CC	4004B451
+init	noclip	D0	00001002
+init	noclip	D4	00000000
+init	noclip	D8	00BD3330
+init	noclip	DC	00000005
+init	noclip	E0	00000017
+init	noclip	E4	7005004C
+init	noclip	E8	00000000
+init	noclip	EC	00000000
+init	noclip	F0	00000000
+init	noclip	F4	00000001
+init	noclip	F8	00000000
+init	noclip	FC	60A0C0DE
+init	noclip	100	70034000
+init	noclip	104	00000000
+init	noclip	108	00000000
+init	noclip	10C	3F800000
+init	noclip	110	3F800000
+init	noclip	114	00000000
+init	noclip	118	00000003
+init	noclip	11C	4004B451
+init	noclip	120	00001003
+init	noclip	124	00000000
+init	noclip	128	00BD3330
+init	noclip	12C	00000005
+init	noclip	130	00000017
+init	noclip	134	70050070
+init	noclip	138	00000000
+init	noclip	13C	00000000
+init	noclip	140	00000000
+init	noclip	144	00000001
+init	noclip	148	00000000
+init	noclip	14C	60A0C0DE
+init	noclip	150	70033000
+init	noclip	154	00000000
+init	noclip	158	00000000
+init	noclip	15C	3F800000
+init	noclip	160	3F800000
+init	noclip	164	00000000
+init	noclip	168	00000003
+init	noclip	16C	4004B451
+init	noclip	170	00001004
+init	noclip	174	00000000
+init	noclip	178	00BD2DA0
+init	noclip	17C	00000002
+init	noclip	180	00000017
+init	noclip	184	70010234
+init	noclip	188	00000000
+init	noclip	18C	00000000
+init	noclip	190	00000000
+init	noclip	194	00000001
+init	noclip	198	00000000
+init	noclip	19C	60A0C0DE
+init	noclip	1A0	70050004
+init	noclip	1A4	70050004
+init	noclip	1A8	70050028
+init	noclip	1AC	7005004C
+init	noclip	1B0	70050070
+init	noclip	1B4	00000000
+init	noclip	1B8	00000000
+init	noclip	1BC	00000000
+init	noclip	1C0	00000000
+init	noclip	1C4	00000000
+init	noclip	1C8	00000000
+init	noclip	1CC	00000000
+init	noclip	1D0	00000000
+init	noclip	1D4	00000000
+init	noclip	1D8	00000000
+init	noclip	1DC	00000000
+init	noclip	1E0	00000000
+init	noclip	1E4	00FF0404
+init	noclip	1E8	00BD2E50
+init	noclip	1EC	70050004
+init	noclip	1F0	70050028
+init	noclip	1F4	7005004C
+init	noclip	1F8	70050070
+init	noclip	1FC	00BD33A8
+init	noclip	200	0000000A
+init	noclip	204	0000001F
+init	noclip	208	7001028C
+init	noclip	20C	70010284
+init	noclip	210	00000000
+init	noclip	214	00000000
+init	noclip	218	00000002
+init	noclip	21C	00000000
+init	noclip	220	60A0C0DE
+init	noclip	224	00000007
+init	noclip	228	00000000
+init	noclip	22C	00000000
+init	noclip	230	00000000
+init	noclip	234	00000000
+init	noclip	238	70010178
+init	noclip	23C	00000000
+init	noclip	240	00000000
+init	noclip	244	00000000
+init	noclip	248	3F800002
+init	noclip	24C	00000000
+init	noclip	250	00000000
+init	noclip	254	00000000
+init	noclip	258	3F800000
+init	noclip	25C	00BD3420
+init	noclip	260	00000009
+init	noclip	264	00000017
+init	noclip	268	700102F4
+init	noclip	26C	00000000
+init	noclip	270	00000000
+init	noclip	274	00000000
+init	noclip	278	00000001
+init	noclip	27C	00000000
+init	noclip	280	60A0C0DE
+init	noclip	284	00000000
+init	noclip	288	700101FC
+init	noclip	28C	00000000
+init	noclip	290	700101FC
+init	noclip	294	4004B451
+init	noclip	298	00000000
+init	noclip	29C	00000000
+init	noclip	2A0	00000000
+init	noclip	2A4	00000000
+init	noclip	2A8	00000000
+init	noclip	2AC	00000002
+init	noclip	2B0	00000000
+init	noclip	2B4	00000000
+init	noclip	2B8	00000000
+init	noclip	2BC	3F800000
+init	noclip	2C0	00000000
+init	noclip	2C4	700500A0
+init	noclip	2C8	70050190
+init	noclip	2CC	00BD2E00
+init	noclip	2D0	00000001
+init	noclip	2D4	0000000F
+init	noclip	2D8	00000000
+init	noclip	2DC	00000000
+init	noclip	2E0	00000000
+init	noclip	2E4	00000000
+init	noclip	2E8	00000000
+init	noclip	2EC	00000000
+init	noclip	2F0	60A0C0DE
+init	noclip	2F4	00000000
+init	noclip	2F8	7001025C
+init	noclip	2FC	00000000
+init	noclip	300	00000000
+init	noclip	304	00000000
+init	noclip	308	3F800000
+init	noclip	30C	00000000
+init	noclip	310	00000000
+init	noclip	314	3F800000
+init	noclip	318	00000000
+init	noclip	31C	00000000
+init	noclip	320	3FECCCCD
+init	noclip	324	40700000
+init	noclip	328	00000000
+init	noclip	32C	00000000
+init	noclip	330	00000000
+init	noclip	334	00000000
+init	noclip	338	00000000
+init	noclip	33C	00000000
+init	noclip	340	00000000
+init_track	noclip	0	0	00000000
+init_track	noclip	0	4	70010038
+init_track	noclip	0	8	3F800000
+init_track	noclip	0	C	40555555
+init_track	noclip	0	10	00000000
+init_track	noclip	0	14	3F800000
+init_track	noclip	0	18	00000000
+init_track	noclip	0	1C	00200000
+init_track	noclip	0	20	60A0C0DE
+init_track	noclip	1	0	00000000
+init_track	noclip	1	4	70010088
+init_track	noclip	1	8	3F800000
+init_track	noclip	1	C	40555555
+init_track	noclip	1	10	00000000
+init_track	noclip	1	14	3F800000
+init_track	noclip	1	18	00000000
+init_track	noclip	1	1C	00200000
+init_track	noclip	1	20	60A0C0DE
+init_track	noclip	2	0	00000000
+init_track	noclip	2	4	700100D8
+init_track	noclip	2	8	3F800000
+init_track	noclip	2	C	40555555
+init_track	noclip	2	10	00000000
+init_track	noclip	2	14	3F800000
+init_track	noclip	2	18	00000000
+init_track	noclip	2	1C	00200000
+init_track	noclip	2	20	60A0C0DE
+init_track	noclip	3	0	00000000
+init_track	noclip	3	4	70010128
+init_track	noclip	3	8	3F800000
+init_track	noclip	3	C	40555555
+init_track	noclip	3	10	3F800000
+init_track	noclip	3	14	3F800000
+init_track	noclip	3	18	00000000
+init_track	noclip	3	1C	00280000
+init_track	noclip	3	20	60A0C0DE
+solver	noclip	0	0014	0015	0016
+solver	noclip	1	0017	0018	0019
+in	badtype	guid	4004B451
+in	badtype	handle	0	00001001
+in	badtype	lookup	0	F71C4238	BF800000	BF800000
+in	badtype	handle	1	00001002
+in	badtype	lookup	1	B99AD3B3	BF800000	BF800000
+in	badtype	handle	2	00001003
+in	badtype	lookup	2	695F945A	BF800000	BF800000
+in	badtype	handle	3	00001004
+in	badtype	lookup	3	5AAC9B8D	BF800000	BF800000
+in	badtype	asset	F71C4238	3	3F08ABB4	40C645A2	1
+in	badtype	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	badtype	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	badtype	asset	695F945A	2	3F957B74	3F995810	2
+in	badtype	event	695F945A	0	3F000000	000000A2	000000B2
+in	badtype	event	695F945A	1	3F666666	000000A3	000000B3
+in	badtype	asset	5AAC9B8D	4	40536944	00000000	0
+in	badtype	asset	9D886544	2	00000000	00000000	0
+in	badtype	pos	41200000	40000000	C0400000
+in	badtype	stamp	0000004D
+in	badtype	quat	00000000	00000000	00000000	3F800000
+in	badtype	speeds	3F99999A	40200000	40A00000
+in	badtype	skeleton	32	0000FFFF
+in	badtype	bone	0	00000000	00000000
+in	badtype	bone	1	00000000	00000000
+in	badtype	bone	2	A76C9842	00000015
+in	badtype	bone	3	22222222	00000002
+in	badtype	bone	4	C2299AC4	00000017
+in	badtype	bone	5	00000000	00000000
+in	badtype	bone	6	00000000	00000000
+in	badtype	bone	7	00000000	00000000
+in	badtype	bone	8	00000000	00000000
+in	badtype	bone	9	00000000	00000000
+in	badtype	bone	10	00000000	00000000
+in	badtype	bone	11	00000000	00000000
+in	badtype	bone	12	00000000	00000000
+in	badtype	bone	13	1226F58D	00000016
+in	badtype	bone	14	00000000	00000000
+in	badtype	bone	15	00000000	00000000
+in	badtype	bone	16	00000000	00000000
+in	badtype	bone	17	CBC1EB51	00000007
+in	badtype	bone	18	76853D12	00000014
+in	badtype	bone	19	11111111	00000001
+in	badtype	bone	20	00000000	00000000
+in	badtype	bone	21	00000000	00000000
+in	badtype	bone	22	00000000	00000000
+in	badtype	bone	23	00000000	00000000
+in	badtype	bone	24	00000000	00000000
+in	badtype	bone	25	00000000	00000000
+in	badtype	bone	26	00000000	00000000
+in	badtype	bone	27	3120671B	00000019
+in	badtype	bone	28	0163705C	00000018
+in	badtype	bone	29	00000000	00000000
+in	badtype	bone	30	00000000	00000000
+in	badtype	bone	31	00000000	00000000
+ctor	badtype	0	00BD2ED0
+ctor	badtype	4	00000004
+ctor	badtype	8	0000000B
+ctor	badtype	C	00000000
+ctor	badtype	10	00000000
+ctor	badtype	14	00000000
+ctor	badtype	18	00000000
+ctor	badtype	1C	00000000
+ctor	badtype	20	00000000
+ctor	badtype	24	60A0C0DE
+ctor	badtype	28	700102CC
+ctor	badtype	2C	00000000
+ctor	badtype	30	00000000
+ctor	badtype	34	00000000
+ctor	badtype	38	00BD3330
+ctor	badtype	3C	00000005
+ctor	badtype	40	00000017
+ctor	badtype	44	70050004
+ctor	badtype	48	00000000
+ctor	badtype	4C	00000000
+ctor	badtype	50	00000000
+ctor	badtype	54	00000001
+ctor	badtype	58	00000000
+ctor	badtype	5C	60A0C0DE
+ctor	badtype	60	00000000
+ctor	badtype	64	00000000
+ctor	badtype	68	00000000
+ctor	badtype	6C	3F800000
+ctor	badtype	70	3F800000
+ctor	badtype	74	00000000
+ctor	badtype	78	00000003
+ctor	badtype	7C	00000000
+ctor	badtype	80	00000000
+ctor	badtype	84	00000000
+ctor	badtype	88	00BD3330
+ctor	badtype	8C	00000005
+ctor	badtype	90	00000017
+ctor	badtype	94	70050028
+ctor	badtype	98	00000000
+ctor	badtype	9C	00000000
+ctor	badtype	A0	00000000
+ctor	badtype	A4	00000001
+ctor	badtype	A8	00000000
+ctor	badtype	AC	60A0C0DE
+ctor	badtype	B0	00000000
+ctor	badtype	B4	00000000
+ctor	badtype	B8	00000000
+ctor	badtype	BC	3F800000
+ctor	badtype	C0	3F800000
+ctor	badtype	C4	00000000
+ctor	badtype	C8	00000003
+ctor	badtype	CC	00000000
+ctor	badtype	D0	00000000
+ctor	badtype	D4	00000000
+ctor	badtype	D8	00BD3330
+ctor	badtype	DC	00000005
+ctor	badtype	E0	00000017
+ctor	badtype	E4	7005004C
+ctor	badtype	E8	00000000
+ctor	badtype	EC	00000000
+ctor	badtype	F0	00000000
+ctor	badtype	F4	00000001
+ctor	badtype	F8	00000000
+ctor	badtype	FC	60A0C0DE
+ctor	badtype	100	00000000
+ctor	badtype	104	00000000
+ctor	badtype	108	00000000
+ctor	badtype	10C	3F800000
+ctor	badtype	110	3F800000
+ctor	badtype	114	00000000
+ctor	badtype	118	00000003
+ctor	badtype	11C	00000000
+ctor	badtype	120	00000000
+ctor	badtype	124	00000000
+ctor	badtype	128	00BD3330
+ctor	badtype	12C	00000005
+ctor	badtype	130	00000017
+ctor	badtype	134	70050070
+ctor	badtype	138	00000000
+ctor	badtype	13C	00000000
+ctor	badtype	140	00000000
+ctor	badtype	144	00000001
+ctor	badtype	148	00000000
+ctor	badtype	14C	60A0C0DE
+ctor	badtype	150	00000000
+ctor	badtype	154	00000000
+ctor	badtype	158	00000000
+ctor	badtype	15C	3F800000
+ctor	badtype	160	3F800000
+ctor	badtype	164	00000000
+ctor	badtype	168	00000003
+ctor	badtype	16C	00000000
+ctor	badtype	170	00000000
+ctor	badtype	174	00000000
+ctor	badtype	178	00BD2DA0
+ctor	badtype	17C	00000002
+ctor	badtype	180	00000017
+ctor	badtype	184	70010234
+ctor	badtype	188	00000000
+ctor	badtype	18C	00000000
+ctor	badtype	190	00000000
+ctor	badtype	194	00000001
+ctor	badtype	198	00000000
+ctor	badtype	19C	60A0C0DE
+ctor	badtype	1A0	70050004
+ctor	badtype	1A4	70050004
+ctor	badtype	1A8	70050028
+ctor	badtype	1AC	7005004C
+ctor	badtype	1B0	70050070
+ctor	badtype	1B4	00000000
+ctor	badtype	1B8	00000000
+ctor	badtype	1BC	00000000
+ctor	badtype	1C0	00000000
+ctor	badtype	1C4	00000000
+ctor	badtype	1C8	00000000
+ctor	badtype	1CC	00000000
+ctor	badtype	1D0	00000000
+ctor	badtype	1D4	00000000
+ctor	badtype	1D8	00000000
+ctor	badtype	1DC	00000000
+ctor	badtype	1E0	00000000
+ctor	badtype	1E4	00FF0404
+ctor	badtype	1E8	00BD2E50
+ctor	badtype	1EC	70050004
+ctor	badtype	1F0	70050028
+ctor	badtype	1F4	7005004C
+ctor	badtype	1F8	70050070
+ctor	badtype	1FC	00BD33A8
+ctor	badtype	200	0000000A
+ctor	badtype	204	0000001F
+ctor	badtype	208	7001028C
+ctor	badtype	20C	70010284
+ctor	badtype	210	00000000
+ctor	badtype	214	00000000
+ctor	badtype	218	00000002
+ctor	badtype	21C	00000000
+ctor	badtype	220	60A0C0DE
+ctor	badtype	224	00000000
+ctor	badtype	228	00000000
+ctor	badtype	22C	00000000
+ctor	badtype	230	00000000
+ctor	badtype	234	00000000
+ctor	badtype	238	70010178
+ctor	badtype	23C	00000000
+ctor	badtype	240	00000000
+ctor	badtype	244	00000000
+ctor	badtype	248	00000001
+ctor	badtype	24C	00000000
+ctor	badtype	250	00000000
+ctor	badtype	254	00000000
+ctor	badtype	258	3F800000
+ctor	badtype	25C	00BD3420
+ctor	badtype	260	00000009
+ctor	badtype	264	00000017
+ctor	badtype	268	700102F4
+ctor	badtype	26C	00000000
+ctor	badtype	270	00000000
+ctor	badtype	274	00000000
+ctor	badtype	278	00000001
+ctor	badtype	27C	00000000
+ctor	badtype	280	60A0C0DE
+ctor	badtype	284	00000000
+ctor	badtype	288	700101FC
+ctor	badtype	28C	00000000
+ctor	badtype	290	700101FC
+ctor	badtype	294	00000000
+ctor	badtype	298	00000000
+ctor	badtype	29C	00000000
+ctor	badtype	2A0	00000000
+ctor	badtype	2A4	00000000
+ctor	badtype	2A8	00000000
+ctor	badtype	2AC	00000001
+ctor	badtype	2B0	00000000
+ctor	badtype	2B4	00000000
+ctor	badtype	2B8	00000000
+ctor	badtype	2BC	3F800000
+ctor	badtype	2C0	00000000
+ctor	badtype	2C4	00000000
+ctor	badtype	2C8	00000000
+ctor	badtype	2CC	00BD2E00
+ctor	badtype	2D0	00000001
+ctor	badtype	2D4	0000000F
+ctor	badtype	2D8	00000000
+ctor	badtype	2DC	00000000
+ctor	badtype	2E0	00000000
+ctor	badtype	2E4	00000000
+ctor	badtype	2E8	00000000
+ctor	badtype	2EC	00000000
+ctor	badtype	2F0	60A0C0DE
+ctor	badtype	2F4	00000000
+ctor	badtype	2F8	7001025C
+ctor	badtype	2FC	00000000
+ctor	badtype	300	00000000
+ctor	badtype	304	00000000
+ctor	badtype	308	00000000
+ctor	badtype	30C	00000000
+ctor	badtype	310	00000000
+ctor	badtype	314	00000000
+ctor	badtype	318	00000000
+ctor	badtype	31C	00000000
+ctor	badtype	320	00000000
+ctor	badtype	324	00000000
+ctor	badtype	328	00000000
+ctor	badtype	32C	00000000
+ctor	badtype	330	00000000
+ctor	badtype	334	00000000
+ctor	badtype	338	00000000
+ctor	badtype	33C	00000000
+ctor	badtype	340	00000000
+ctor_track	badtype	0	0	00000000
+ctor_track	badtype	0	4	70010038
+ctor_track	badtype	0	8	3F800000
+ctor_track	badtype	0	C	00000000
+ctor_track	badtype	0	10	3F800000
+ctor_track	badtype	0	14	3F800000
+ctor_track	badtype	0	18	00000000
+ctor_track	badtype	0	1C	00280000
+ctor_track	badtype	0	20	60A0C0DE
+ctor_track	badtype	1	0	00000000
+ctor_track	badtype	1	4	70010088
+ctor_track	badtype	1	8	3F800000
+ctor_track	badtype	1	C	00000000
+ctor_track	badtype	1	10	3F800000
+ctor_track	badtype	1	14	3F800000
+ctor_track	badtype	1	18	00000000
+ctor_track	badtype	1	1C	00280000
+ctor_track	badtype	1	20	60A0C0DE
+ctor_track	badtype	2	0	00000000
+ctor_track	badtype	2	4	700100D8
+ctor_track	badtype	2	8	3F800000
+ctor_track	badtype	2	C	00000000
+ctor_track	badtype	2	10	3F800000
+ctor_track	badtype	2	14	3F800000
+ctor_track	badtype	2	18	00000000
+ctor_track	badtype	2	1C	00280000
+ctor_track	badtype	2	20	60A0C0DE
+ctor_track	badtype	3	0	00000000
+ctor_track	badtype	3	4	70010128
+ctor_track	badtype	3	8	3F800000
+ctor_track	badtype	3	C	00000000
+ctor_track	badtype	3	10	3F800000
+ctor_track	badtype	3	14	3F800000
+ctor_track	badtype	3	18	00000000
+ctor_track	badtype	3	1C	00280000
+ctor_track	badtype	3	20	60A0C0DE
+init	badtype	0	00BD2ED0
+init	badtype	4	00000004
+init	badtype	8	0000000B
+init	badtype	C	00000000
+init	badtype	10	00000000
+init	badtype	14	00000000
+init	badtype	18	00000000
+init	badtype	1C	00000000
+init	badtype	20	00000000
+init	badtype	24	60A0C0DE
+init	badtype	28	700102CC
+init	badtype	2C	4004B451
+init	badtype	30	00000002
+init	badtype	34	00000000
+init	badtype	38	00BD3330
+init	badtype	3C	00000005
+init	badtype	40	00000017
+init	badtype	44	70050004
+init	badtype	48	00000000
+init	badtype	4C	00000000
+init	badtype	50	00000000
+init	badtype	54	00000001
+init	badtype	58	00000000
+init	badtype	5C	60A0C0DE
+init	badtype	60	70034000
+init	badtype	64	00000000
+init	badtype	68	00000000
+init	badtype	6C	3F800000
+init	badtype	70	3F800000
+init	badtype	74	00000000
+init	badtype	78	00000003
+init	badtype	7C	4004B451
+init	badtype	80	00001001
+init	badtype	84	00000000
+init	badtype	88	00BD3330
+init	badtype	8C	00000005
+init	badtype	90	00000017
+init	badtype	94	70050028
+init	badtype	98	00000000
+init	badtype	9C	00000000
+init	badtype	A0	00000000
+init	badtype	A4	00000001
+init	badtype	A8	00000000
+init	badtype	AC	60A0C0DE
+init	badtype	B0	70031000
+init	badtype	B4	00000000
+init	badtype	B8	00000000
+init	badtype	BC	3F800000
+init	badtype	C0	3F800000
+init	badtype	C4	00000000
+init	badtype	C8	00000003
+init	badtype	CC	4004B451
+init	badtype	D0	00001002
+init	badtype	D4	00000000
+init	badtype	D8	00BD3330
+init	badtype	DC	00000005
+init	badtype	E0	00000017
+init	badtype	E4	7005004C
+init	badtype	E8	00000000
+init	badtype	EC	00000000
+init	badtype	F0	00000000
+init	badtype	F4	00000001
+init	badtype	F8	00000000
+init	badtype	FC	60A0C0DE
+init	badtype	100	70032000
+init	badtype	104	00000000
+init	badtype	108	00000000
+init	badtype	10C	3F800000
+init	badtype	110	3F800000
+init	badtype	114	00000000
+init	badtype	118	00000003
+init	badtype	11C	4004B451
+init	badtype	120	00001003
+init	badtype	124	00000000
+init	badtype	128	00BD3330
+init	badtype	12C	00000005
+init	badtype	130	00000017
+init	badtype	134	70050070
+init	badtype	138	00000000
+init	badtype	13C	00000000
+init	badtype	140	00000000
+init	badtype	144	00000001
+init	badtype	148	00000000
+init	badtype	14C	60A0C0DE
+init	badtype	150	70033000
+init	badtype	154	00000000
+init	badtype	158	00000000
+init	badtype	15C	3F800000
+init	badtype	160	3F800000
+init	badtype	164	00000000
+init	badtype	168	00000003
+init	badtype	16C	4004B451
+init	badtype	170	00001004
+init	badtype	174	00000000
+init	badtype	178	00BD2DA0
+init	badtype	17C	00000002
+init	badtype	180	00000017
+init	badtype	184	70010234
+init	badtype	188	00000000
+init	badtype	18C	00000000
+init	badtype	190	00000000
+init	badtype	194	00000001
+init	badtype	198	00000000
+init	badtype	19C	60A0C0DE
+init	badtype	1A0	70050004
+init	badtype	1A4	70050004
+init	badtype	1A8	70050028
+init	badtype	1AC	7005004C
+init	badtype	1B0	70050070
+init	badtype	1B4	00000000
+init	badtype	1B8	00000000
+init	badtype	1BC	00000000
+init	badtype	1C0	00000000
+init	badtype	1C4	00000000
+init	badtype	1C8	00000000
+init	badtype	1CC	00000000
+init	badtype	1D0	00000000
+init	badtype	1D4	00000000
+init	badtype	1D8	00000000
+init	badtype	1DC	00000000
+init	badtype	1E0	00000000
+init	badtype	1E4	00FF0404
+init	badtype	1E8	00BD2E50
+init	badtype	1EC	70050004
+init	badtype	1F0	70050028
+init	badtype	1F4	7005004C
+init	badtype	1F8	70050070
+init	badtype	1FC	00BD33A8
+init	badtype	200	0000000A
+init	badtype	204	0000001F
+init	badtype	208	7001028C
+init	badtype	20C	70010284
+init	badtype	210	00000000
+init	badtype	214	00000000
+init	badtype	218	00000002
+init	badtype	21C	00000000
+init	badtype	220	60A0C0DE
+init	badtype	224	00000007
+init	badtype	228	00000000
+init	badtype	22C	00000000
+init	badtype	230	00000000
+init	badtype	234	00000000
+init	badtype	238	70010178
+init	badtype	23C	00000000
+init	badtype	240	00000000
+init	badtype	244	00000000
+init	badtype	248	3F800002
+init	badtype	24C	00000000
+init	badtype	250	00000000
+init	badtype	254	00000000
+init	badtype	258	3F800000
+init	badtype	25C	00BD3420
+init	badtype	260	00000009
+init	badtype	264	00000017
+init	badtype	268	700102F4
+init	badtype	26C	00000000
+init	badtype	270	00000000
+init	badtype	274	00000000
+init	badtype	278	00000001
+init	badtype	27C	00000000
+init	badtype	280	60A0C0DE
+init	badtype	284	00000000
+init	badtype	288	700101FC
+init	badtype	28C	00000000
+init	badtype	290	700101FC
+init	badtype	294	4004B451
+init	badtype	298	00000000
+init	badtype	29C	00000000
+init	badtype	2A0	00000000
+init	badtype	2A4	00000000
+init	badtype	2A8	00000000
+init	badtype	2AC	00000002
+init	badtype	2B0	00000000
+init	badtype	2B4	00000000
+init	badtype	2B8	00000000
+init	badtype	2BC	3F800000
+init	badtype	2C0	00000000
+init	badtype	2C4	700500A0
+init	badtype	2C8	70050190
+init	badtype	2CC	00BD2E00
+init	badtype	2D0	00000001
+init	badtype	2D4	0000000F
+init	badtype	2D8	00000000
+init	badtype	2DC	00000000
+init	badtype	2E0	00000000
+init	badtype	2E4	00000000
+init	badtype	2E8	00000000
+init	badtype	2EC	00000000
+init	badtype	2F0	60A0C0DE
+init	badtype	2F4	00000000
+init	badtype	2F8	7001025C
+init	badtype	2FC	00000000
+init	badtype	300	00000000
+init	badtype	304	00000000
+init	badtype	308	3F800000
+init	badtype	30C	00000000
+init	badtype	310	00000000
+init	badtype	314	3F800000
+init	badtype	318	00000000
+init	badtype	31C	00000000
+init	badtype	320	3FECCCCD
+init	badtype	324	40700000
+init	badtype	328	00000000
+init	badtype	32C	00000000
+init	badtype	330	00000000
+init	badtype	334	00000000
+init	badtype	338	00000000
+init	badtype	33C	00000000
+init	badtype	340	00000000
+init_track	badtype	0	0	00000000
+init_track	badtype	0	4	70010038
+init_track	badtype	0	8	3F800000
+init_track	badtype	0	C	40555555
+init_track	badtype	0	10	00000000
+init_track	badtype	0	14	3F800000
+init_track	badtype	0	18	00000000
+init_track	badtype	0	1C	00200000
+init_track	badtype	0	20	60A0C0DE
+init_track	badtype	1	0	00000000
+init_track	badtype	1	4	70010088
+init_track	badtype	1	8	3F800000
+init_track	badtype	1	C	40555555
+init_track	badtype	1	10	00000000
+init_track	badtype	1	14	3F800000
+init_track	badtype	1	18	00000000
+init_track	badtype	1	1C	00200000
+init_track	badtype	1	20	60A0C0DE
+init_track	badtype	2	0	00000000
+init_track	badtype	2	4	700100D8
+init_track	badtype	2	8	3F800000
+init_track	badtype	2	C	40555555
+init_track	badtype	2	10	00000000
+init_track	badtype	2	14	3F800000
+init_track	badtype	2	18	00000000
+init_track	badtype	2	1C	00200000
+init_track	badtype	2	20	60A0C0DE
+init_track	badtype	3	0	00000000
+init_track	badtype	3	4	70010128
+init_track	badtype	3	8	3F800000
+init_track	badtype	3	C	40555555
+init_track	badtype	3	10	3F800000
+init_track	badtype	3	14	3F800000
+init_track	badtype	3	18	00000000
+init_track	badtype	3	1C	00280000
+init_track	badtype	3	20	60A0C0DE
+solver	badtype	0	0014	0015	0016
+solver	badtype	1	0017	0018	0019
+in	rates	guid	4004B452
+in	rates	handle	0	00001001
+in	rates	lookup	0	F71C4238	3F666666	3F800000
+in	rates	handle	1	00001002
+in	rates	lookup	1	B99AD3B3	3F000000	40000000
+in	rates	handle	2	00001003
+in	rates	lookup	2	695F945A	3F800000	3F800000
+in	rates	handle	3	00001004
+in	rates	lookup	3	5AAC9B8D	40000000	3F800000
+in	rates	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	rates	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	rates	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	rates	asset	695F945A	2	3F957B74	3F995810	2
+in	rates	event	695F945A	0	3F000000	000000A2	000000B2
+in	rates	event	695F945A	1	3F666666	000000A3	000000B3
+in	rates	asset	5AAC9B8D	2	40536944	00000000	0
+in	rates	asset	9D886544	2	00000000	00000000	0
+in	rates	pos	41200000	40000000	C0400000
+in	rates	stamp	0000004D
+in	rates	quat	00000000	00000000	00000000	3F800000
+in	rates	speeds	3F99999A	40200000	40A00000
+in	rates	skeleton	32	0000FFFF
+in	rates	bone	0	00000000	00000000
+in	rates	bone	1	00000000	00000000
+in	rates	bone	2	A76C9842	00000015
+in	rates	bone	3	22222222	00000002
+in	rates	bone	4	C2299AC4	00000017
+in	rates	bone	5	00000000	00000000
+in	rates	bone	6	00000000	00000000
+in	rates	bone	7	00000000	00000000
+in	rates	bone	8	00000000	00000000
+in	rates	bone	9	00000000	00000000
+in	rates	bone	10	00000000	00000000
+in	rates	bone	11	00000000	00000000
+in	rates	bone	12	00000000	00000000
+in	rates	bone	13	1226F58D	00000016
+in	rates	bone	14	00000000	00000000
+in	rates	bone	15	00000000	00000000
+in	rates	bone	16	00000000	00000000
+in	rates	bone	17	CBC1EB51	00000007
+in	rates	bone	18	76853D12	00000014
+in	rates	bone	19	11111111	00000001
+in	rates	bone	20	00000000	00000000
+in	rates	bone	21	00000000	00000000
+in	rates	bone	22	00000000	00000000
+in	rates	bone	23	00000000	00000000
+in	rates	bone	24	00000000	00000000
+in	rates	bone	25	00000000	00000000
+in	rates	bone	26	00000000	00000000
+in	rates	bone	27	3120671B	00000019
+in	rates	bone	28	0163705C	00000018
+in	rates	bone	29	00000000	00000000
+in	rates	bone	30	00000000	00000000
+in	rates	bone	31	00000000	00000000
+ctor	rates	0	00BD2ED0
+ctor	rates	4	00000004
+ctor	rates	8	0000000B
+ctor	rates	C	00000000
+ctor	rates	10	00000000
+ctor	rates	14	00000000
+ctor	rates	18	00000000
+ctor	rates	1C	00000000
+ctor	rates	20	00000000
+ctor	rates	24	60A0C0DE
+ctor	rates	28	700102CC
+ctor	rates	2C	00000000
+ctor	rates	30	00000000
+ctor	rates	34	00000000
+ctor	rates	38	00BD3330
+ctor	rates	3C	00000005
+ctor	rates	40	00000017
+ctor	rates	44	70050004
+ctor	rates	48	00000000
+ctor	rates	4C	00000000
+ctor	rates	50	00000000
+ctor	rates	54	00000001
+ctor	rates	58	00000000
+ctor	rates	5C	60A0C0DE
+ctor	rates	60	00000000
+ctor	rates	64	00000000
+ctor	rates	68	00000000
+ctor	rates	6C	3F800000
+ctor	rates	70	3F800000
+ctor	rates	74	00000000
+ctor	rates	78	00000003
+ctor	rates	7C	00000000
+ctor	rates	80	00000000
+ctor	rates	84	00000000
+ctor	rates	88	00BD3330
+ctor	rates	8C	00000005
+ctor	rates	90	00000017
+ctor	rates	94	70050028
+ctor	rates	98	00000000
+ctor	rates	9C	00000000
+ctor	rates	A0	00000000
+ctor	rates	A4	00000001
+ctor	rates	A8	00000000
+ctor	rates	AC	60A0C0DE
+ctor	rates	B0	00000000
+ctor	rates	B4	00000000
+ctor	rates	B8	00000000
+ctor	rates	BC	3F800000
+ctor	rates	C0	3F800000
+ctor	rates	C4	00000000
+ctor	rates	C8	00000003
+ctor	rates	CC	00000000
+ctor	rates	D0	00000000
+ctor	rates	D4	00000000
+ctor	rates	D8	00BD3330
+ctor	rates	DC	00000005
+ctor	rates	E0	00000017
+ctor	rates	E4	7005004C
+ctor	rates	E8	00000000
+ctor	rates	EC	00000000
+ctor	rates	F0	00000000
+ctor	rates	F4	00000001
+ctor	rates	F8	00000000
+ctor	rates	FC	60A0C0DE
+ctor	rates	100	00000000
+ctor	rates	104	00000000
+ctor	rates	108	00000000
+ctor	rates	10C	3F800000
+ctor	rates	110	3F800000
+ctor	rates	114	00000000
+ctor	rates	118	00000003
+ctor	rates	11C	00000000
+ctor	rates	120	00000000
+ctor	rates	124	00000000
+ctor	rates	128	00BD3330
+ctor	rates	12C	00000005
+ctor	rates	130	00000017
+ctor	rates	134	70050070
+ctor	rates	138	00000000
+ctor	rates	13C	00000000
+ctor	rates	140	00000000
+ctor	rates	144	00000001
+ctor	rates	148	00000000
+ctor	rates	14C	60A0C0DE
+ctor	rates	150	00000000
+ctor	rates	154	00000000
+ctor	rates	158	00000000
+ctor	rates	15C	3F800000
+ctor	rates	160	3F800000
+ctor	rates	164	00000000
+ctor	rates	168	00000003
+ctor	rates	16C	00000000
+ctor	rates	170	00000000
+ctor	rates	174	00000000
+ctor	rates	178	00BD2DA0
+ctor	rates	17C	00000002
+ctor	rates	180	00000017
+ctor	rates	184	70010234
+ctor	rates	188	00000000
+ctor	rates	18C	00000000
+ctor	rates	190	00000000
+ctor	rates	194	00000001
+ctor	rates	198	00000000
+ctor	rates	19C	60A0C0DE
+ctor	rates	1A0	70050004
+ctor	rates	1A4	70050004
+ctor	rates	1A8	70050028
+ctor	rates	1AC	7005004C
+ctor	rates	1B0	70050070
+ctor	rates	1B4	00000000
+ctor	rates	1B8	00000000
+ctor	rates	1BC	00000000
+ctor	rates	1C0	00000000
+ctor	rates	1C4	00000000
+ctor	rates	1C8	00000000
+ctor	rates	1CC	00000000
+ctor	rates	1D0	00000000
+ctor	rates	1D4	00000000
+ctor	rates	1D8	00000000
+ctor	rates	1DC	00000000
+ctor	rates	1E0	00000000
+ctor	rates	1E4	00FF0404
+ctor	rates	1E8	00BD2E50
+ctor	rates	1EC	70050004
+ctor	rates	1F0	70050028
+ctor	rates	1F4	7005004C
+ctor	rates	1F8	70050070
+ctor	rates	1FC	00BD33A8
+ctor	rates	200	0000000A
+ctor	rates	204	0000001F
+ctor	rates	208	7001028C
+ctor	rates	20C	70010284
+ctor	rates	210	00000000
+ctor	rates	214	00000000
+ctor	rates	218	00000002
+ctor	rates	21C	00000000
+ctor	rates	220	60A0C0DE
+ctor	rates	224	00000000
+ctor	rates	228	00000000
+ctor	rates	22C	00000000
+ctor	rates	230	00000000
+ctor	rates	234	00000000
+ctor	rates	238	70010178
+ctor	rates	23C	00000000
+ctor	rates	240	00000000
+ctor	rates	244	00000000
+ctor	rates	248	00000001
+ctor	rates	24C	00000000
+ctor	rates	250	00000000
+ctor	rates	254	00000000
+ctor	rates	258	3F800000
+ctor	rates	25C	00BD3420
+ctor	rates	260	00000009
+ctor	rates	264	00000017
+ctor	rates	268	700102F4
+ctor	rates	26C	00000000
+ctor	rates	270	00000000
+ctor	rates	274	00000000
+ctor	rates	278	00000001
+ctor	rates	27C	00000000
+ctor	rates	280	60A0C0DE
+ctor	rates	284	00000000
+ctor	rates	288	700101FC
+ctor	rates	28C	00000000
+ctor	rates	290	700101FC
+ctor	rates	294	00000000
+ctor	rates	298	00000000
+ctor	rates	29C	00000000
+ctor	rates	2A0	00000000
+ctor	rates	2A4	00000000
+ctor	rates	2A8	00000000
+ctor	rates	2AC	00000001
+ctor	rates	2B0	00000000
+ctor	rates	2B4	00000000
+ctor	rates	2B8	00000000
+ctor	rates	2BC	3F800000
+ctor	rates	2C0	00000000
+ctor	rates	2C4	00000000
+ctor	rates	2C8	00000000
+ctor	rates	2CC	00BD2E00
+ctor	rates	2D0	00000001
+ctor	rates	2D4	0000000F
+ctor	rates	2D8	00000000
+ctor	rates	2DC	00000000
+ctor	rates	2E0	00000000
+ctor	rates	2E4	00000000
+ctor	rates	2E8	00000000
+ctor	rates	2EC	00000000
+ctor	rates	2F0	60A0C0DE
+ctor	rates	2F4	00000000
+ctor	rates	2F8	7001025C
+ctor	rates	2FC	00000000
+ctor	rates	300	00000000
+ctor	rates	304	00000000
+ctor	rates	308	00000000
+ctor	rates	30C	00000000
+ctor	rates	310	00000000
+ctor	rates	314	00000000
+ctor	rates	318	00000000
+ctor	rates	31C	00000000
+ctor	rates	320	00000000
+ctor	rates	324	00000000
+ctor	rates	328	00000000
+ctor	rates	32C	00000000
+ctor	rates	330	00000000
+ctor	rates	334	00000000
+ctor	rates	338	00000000
+ctor	rates	33C	00000000
+ctor	rates	340	00000000
+ctor_track	rates	0	0	00000000
+ctor_track	rates	0	4	70010038
+ctor_track	rates	0	8	3F800000
+ctor_track	rates	0	C	00000000
+ctor_track	rates	0	10	3F800000
+ctor_track	rates	0	14	3F800000
+ctor_track	rates	0	18	00000000
+ctor_track	rates	0	1C	00280000
+ctor_track	rates	0	20	60A0C0DE
+ctor_track	rates	1	0	00000000
+ctor_track	rates	1	4	70010088
+ctor_track	rates	1	8	3F800000
+ctor_track	rates	1	C	00000000
+ctor_track	rates	1	10	3F800000
+ctor_track	rates	1	14	3F800000
+ctor_track	rates	1	18	00000000
+ctor_track	rates	1	1C	00280000
+ctor_track	rates	1	20	60A0C0DE
+ctor_track	rates	2	0	00000000
+ctor_track	rates	2	4	700100D8
+ctor_track	rates	2	8	3F800000
+ctor_track	rates	2	C	00000000
+ctor_track	rates	2	10	3F800000
+ctor_track	rates	2	14	3F800000
+ctor_track	rates	2	18	00000000
+ctor_track	rates	2	1C	00280000
+ctor_track	rates	2	20	60A0C0DE
+ctor_track	rates	3	0	00000000
+ctor_track	rates	3	4	70010128
+ctor_track	rates	3	8	3F800000
+ctor_track	rates	3	C	00000000
+ctor_track	rates	3	10	3F800000
+ctor_track	rates	3	14	3F800000
+ctor_track	rates	3	18	00000000
+ctor_track	rates	3	1C	00280000
+ctor_track	rates	3	20	60A0C0DE
+init	rates	0	00BD2ED0
+init	rates	4	00000004
+init	rates	8	0000000B
+init	rates	C	00000000
+init	rates	10	00000000
+init	rates	14	00000000
+init	rates	18	00000000
+init	rates	1C	00000000
+init	rates	20	00000000
+init	rates	24	60A0C0DE
+init	rates	28	700102CC
+init	rates	2C	4004B452
+init	rates	30	00000002
+init	rates	34	00000000
+init	rates	38	00BD3330
+init	rates	3C	00000005
+init	rates	40	00000017
+init	rates	44	70050004
+init	rates	48	00000000
+init	rates	4C	00000000
+init	rates	50	00000000
+init	rates	54	00000001
+init	rates	58	00000000
+init	rates	5C	60A0C0DE
+init	rates	60	70030000
+init	rates	64	00000000
+init	rates	68	00000000
+init	rates	6C	3F800000
+init	rates	70	3F800000
+init	rates	74	00000000
+init	rates	78	00000003
+init	rates	7C	4004B452
+init	rates	80	00001001
+init	rates	84	00000000
+init	rates	88	00BD3330
+init	rates	8C	00000005
+init	rates	90	00000017
+init	rates	94	70050028
+init	rates	98	00000000
+init	rates	9C	00000000
+init	rates	A0	00000000
+init	rates	A4	00000001
+init	rates	A8	00000000
+init	rates	AC	60A0C0DE
+init	rates	B0	70031000
+init	rates	B4	00000000
+init	rates	B8	00000000
+init	rates	BC	3F6DB6DC
+init	rates	C0	3F89D89D
+init	rates	C4	00000000
+init	rates	C8	00000003
+init	rates	CC	4004B452
+init	rates	D0	00001002
+init	rates	D4	00000000
+init	rates	D8	00BD3330
+init	rates	DC	00000005
+init	rates	E0	00000017
+init	rates	E4	7005004C
+init	rates	E8	00000000
+init	rates	EC	00000000
+init	rates	F0	00000000
+init	rates	F4	00000001
+init	rates	F8	00000000
+init	rates	FC	60A0C0DE
+init	rates	100	70032000
+init	rates	104	00000000
+init	rates	108	00000000
+init	rates	10C	3F800000
+init	rates	110	3F800000
+init	rates	114	00000000
+init	rates	118	00000003
+init	rates	11C	4004B452
+init	rates	120	00001003
+init	rates	124	00000000
+init	rates	128	00BD3330
+init	rates	12C	00000005
+init	rates	130	00000017
+init	rates	134	70050070
+init	rates	138	00000000
+init	rates	13C	00000000
+init	rates	140	00000000
+init	rates	144	00000001
+init	rates	148	00000000
+init	rates	14C	60A0C0DE
+init	rates	150	70033000
+init	rates	154	00000000
+init	rates	158	00000000
+init	rates	15C	3F800000
+init	rates	160	3F800000
+init	rates	164	00000000
+init	rates	168	00000003
+init	rates	16C	4004B452
+init	rates	170	00001004
+init	rates	174	00000000
+init	rates	178	00BD2DA0
+init	rates	17C	00000002
+init	rates	180	00000017
+init	rates	184	70010234
+init	rates	188	00000000
+init	rates	18C	00000000
+init	rates	190	00000000
+init	rates	194	00000001
+init	rates	198	00000000
+init	rates	19C	60A0C0DE
+init	rates	1A0	70050004
+init	rates	1A4	70050004
+init	rates	1A8	70050028
+init	rates	1AC	7005004C
+init	rates	1B0	70050070
+init	rates	1B4	00000000
+init	rates	1B8	00000000
+init	rates	1BC	00000000
+init	rates	1C0	00000000
+init	rates	1C4	00000000
+init	rates	1C8	00000000
+init	rates	1CC	00000000
+init	rates	1D0	00000000
+init	rates	1D4	00000000
+init	rates	1D8	00000000
+init	rates	1DC	00000000
+init	rates	1E0	00000000
+init	rates	1E4	00FF0404
+init	rates	1E8	00BD2E50
+init	rates	1EC	70050004
+init	rates	1F0	70050028
+init	rates	1F4	7005004C
+init	rates	1F8	70050070
+init	rates	1FC	00BD33A8
+init	rates	200	0000000A
+init	rates	204	0000001F
+init	rates	208	7001028C
+init	rates	20C	70010284
+init	rates	210	00000000
+init	rates	214	00000000
+init	rates	218	00000002
+init	rates	21C	00000000
+init	rates	220	60A0C0DE
+init	rates	224	00000007
+init	rates	228	00000000
+init	rates	22C	00000000
+init	rates	230	00000000
+init	rates	234	00000000
+init	rates	238	70010178
+init	rates	23C	00000000
+init	rates	240	00000000
+init	rates	244	00000000
+init	rates	248	3F800002
+init	rates	24C	00000000
+init	rates	250	00000000
+init	rates	254	00000000
+init	rates	258	3F800000
+init	rates	25C	00BD3420
+init	rates	260	00000009
+init	rates	264	00000017
+init	rates	268	700102F4
+init	rates	26C	00000000
+init	rates	270	00000000
+init	rates	274	00000000
+init	rates	278	00000001
+init	rates	27C	00000000
+init	rates	280	60A0C0DE
+init	rates	284	00000000
+init	rates	288	700101FC
+init	rates	28C	00000000
+init	rates	290	700101FC
+init	rates	294	4004B452
+init	rates	298	00000000
+init	rates	29C	00000000
+init	rates	2A0	00000000
+init	rates	2A4	00000000
+init	rates	2A8	00000000
+init	rates	2AC	00000002
+init	rates	2B0	00000000
+init	rates	2B4	00000000
+init	rates	2B8	00000000
+init	rates	2BC	3F800000
+init	rates	2C0	00000000
+init	rates	2C4	700500A0
+init	rates	2C8	70050190
+init	rates	2CC	00BD2E00
+init	rates	2D0	00000001
+init	rates	2D4	0000000F
+init	rates	2D8	00000000
+init	rates	2DC	00000000
+init	rates	2E0	00000000
+init	rates	2E4	00000000
+init	rates	2E8	00000000
+init	rates	2EC	00000000
+init	rates	2F0	60A0C0DE
+init	rates	2F4	00000000
+init	rates	2F8	7001025C
+init	rates	2FC	00000000
+init	rates	300	00000000
+init	rates	304	00000000
+init	rates	308	3F800000
+init	rates	30C	00000000
+init	rates	310	00000000
+init	rates	314	3F800000
+init	rates	318	00000000
+init	rates	31C	00000000
+init	rates	320	3FECCCCD
+init	rates	324	40700000
+init	rates	328	00000000
+init	rates	32C	00000000
+init	rates	330	00000000
+init	rates	334	00000000
+init	rates	338	00000000
+init	rates	33C	00000000
+init	rates	340	00000001
+init_track	rates	0	0	00000000
+init_track	rates	0	4	70010038
+init_track	rates	0	8	3F800000
+init_track	rates	0	C	40555555
+init_track	rates	0	10	00000000
+init_track	rates	0	14	3F800000
+init_track	rates	0	18	00000000
+init_track	rates	0	1C	00200000
+init_track	rates	0	20	60A0C0DE
+init_track	rates	1	0	00000000
+init_track	rates	1	4	70010088
+init_track	rates	1	8	3F800000
+init_track	rates	1	C	40555555
+init_track	rates	1	10	00000000
+init_track	rates	1	14	3F800000
+init_track	rates	1	18	00000000
+init_track	rates	1	1C	00200000
+init_track	rates	1	20	60A0C0DE
+init_track	rates	2	0	00000000
+init_track	rates	2	4	700100D8
+init_track	rates	2	8	3F800000
+init_track	rates	2	C	40555555
+init_track	rates	2	10	00000000
+init_track	rates	2	14	3F800000
+init_track	rates	2	18	00000000
+init_track	rates	2	1C	00200000
+init_track	rates	2	20	60A0C0DE
+init_track	rates	3	0	00000000
+init_track	rates	3	4	70010128
+init_track	rates	3	8	3F800000
+init_track	rates	3	C	40555555
+init_track	rates	3	10	3F800000
+init_track	rates	3	14	3F800000
+init_track	rates	3	18	00000000
+init_track	rates	3	1C	00280000
+init_track	rates	3	20	60A0C0DE
+solver	rates	0	0014	0015	0016
+solver	rates	1	0017	0018	0019
+in	rates_b	guid	000DA1F7
+in	rates_b	handle	0	00001001
+in	rates_b	lookup	0	F71C4238	3E800000	3F400000
+in	rates_b	handle	1	00001002
+in	rates_b	lookup	1	B99AD3B3	00000000	3F800000
+in	rates_b	handle	2	00001003
+in	rates_b	lookup	2	695F945A	3F800000	40400000
+in	rates_b	handle	3	00001004
+in	rates_b	lookup	3	5AAC9B8D	3F666666	3F800000
+in	rates_b	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	rates_b	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	rates_b	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	rates_b	asset	695F945A	2	3F957B74	3F995810	2
+in	rates_b	event	695F945A	0	3F000000	000000A2	000000B2
+in	rates_b	event	695F945A	1	3F666666	000000A3	000000B3
+in	rates_b	asset	5AAC9B8D	2	40536944	00000000	0
+in	rates_b	asset	9D886544	2	00000000	00000000	0
+in	rates_b	pos	41200000	40000000	C0400000
+in	rates_b	stamp	0000004D
+in	rates_b	quat	00000000	00000000	00000000	3F800000
+in	rates_b	speeds	3F99999A	40200000	40A00000
+in	rates_b	skeleton	32	0000FFFF
+in	rates_b	bone	0	00000000	00000000
+in	rates_b	bone	1	00000000	00000000
+in	rates_b	bone	2	A76C9842	00000015
+in	rates_b	bone	3	22222222	00000002
+in	rates_b	bone	4	C2299AC4	00000017
+in	rates_b	bone	5	00000000	00000000
+in	rates_b	bone	6	00000000	00000000
+in	rates_b	bone	7	00000000	00000000
+in	rates_b	bone	8	00000000	00000000
+in	rates_b	bone	9	00000000	00000000
+in	rates_b	bone	10	00000000	00000000
+in	rates_b	bone	11	00000000	00000000
+in	rates_b	bone	12	00000000	00000000
+in	rates_b	bone	13	1226F58D	00000016
+in	rates_b	bone	14	00000000	00000000
+in	rates_b	bone	15	00000000	00000000
+in	rates_b	bone	16	00000000	00000000
+in	rates_b	bone	17	CBC1EB51	00000007
+in	rates_b	bone	18	76853D12	00000014
+in	rates_b	bone	19	11111111	00000001
+in	rates_b	bone	20	00000000	00000000
+in	rates_b	bone	21	00000000	00000000
+in	rates_b	bone	22	00000000	00000000
+in	rates_b	bone	23	00000000	00000000
+in	rates_b	bone	24	00000000	00000000
+in	rates_b	bone	25	00000000	00000000
+in	rates_b	bone	26	00000000	00000000
+in	rates_b	bone	27	3120671B	00000019
+in	rates_b	bone	28	0163705C	00000018
+in	rates_b	bone	29	00000000	00000000
+in	rates_b	bone	30	00000000	00000000
+in	rates_b	bone	31	00000000	00000000
+ctor	rates_b	0	00BD2ED0
+ctor	rates_b	4	00000004
+ctor	rates_b	8	0000000B
+ctor	rates_b	C	00000000
+ctor	rates_b	10	00000000
+ctor	rates_b	14	00000000
+ctor	rates_b	18	00000000
+ctor	rates_b	1C	00000000
+ctor	rates_b	20	00000000
+ctor	rates_b	24	60A0C0DE
+ctor	rates_b	28	700102CC
+ctor	rates_b	2C	00000000
+ctor	rates_b	30	00000000
+ctor	rates_b	34	00000000
+ctor	rates_b	38	00BD3330
+ctor	rates_b	3C	00000005
+ctor	rates_b	40	00000017
+ctor	rates_b	44	70050004
+ctor	rates_b	48	00000000
+ctor	rates_b	4C	00000000
+ctor	rates_b	50	00000000
+ctor	rates_b	54	00000001
+ctor	rates_b	58	00000000
+ctor	rates_b	5C	60A0C0DE
+ctor	rates_b	60	00000000
+ctor	rates_b	64	00000000
+ctor	rates_b	68	00000000
+ctor	rates_b	6C	3F800000
+ctor	rates_b	70	3F800000
+ctor	rates_b	74	00000000
+ctor	rates_b	78	00000003
+ctor	rates_b	7C	00000000
+ctor	rates_b	80	00000000
+ctor	rates_b	84	00000000
+ctor	rates_b	88	00BD3330
+ctor	rates_b	8C	00000005
+ctor	rates_b	90	00000017
+ctor	rates_b	94	70050028
+ctor	rates_b	98	00000000
+ctor	rates_b	9C	00000000
+ctor	rates_b	A0	00000000
+ctor	rates_b	A4	00000001
+ctor	rates_b	A8	00000000
+ctor	rates_b	AC	60A0C0DE
+ctor	rates_b	B0	00000000
+ctor	rates_b	B4	00000000
+ctor	rates_b	B8	00000000
+ctor	rates_b	BC	3F800000
+ctor	rates_b	C0	3F800000
+ctor	rates_b	C4	00000000
+ctor	rates_b	C8	00000003
+ctor	rates_b	CC	00000000
+ctor	rates_b	D0	00000000
+ctor	rates_b	D4	00000000
+ctor	rates_b	D8	00BD3330
+ctor	rates_b	DC	00000005
+ctor	rates_b	E0	00000017
+ctor	rates_b	E4	7005004C
+ctor	rates_b	E8	00000000
+ctor	rates_b	EC	00000000
+ctor	rates_b	F0	00000000
+ctor	rates_b	F4	00000001
+ctor	rates_b	F8	00000000
+ctor	rates_b	FC	60A0C0DE
+ctor	rates_b	100	00000000
+ctor	rates_b	104	00000000
+ctor	rates_b	108	00000000
+ctor	rates_b	10C	3F800000
+ctor	rates_b	110	3F800000
+ctor	rates_b	114	00000000
+ctor	rates_b	118	00000003
+ctor	rates_b	11C	00000000
+ctor	rates_b	120	00000000
+ctor	rates_b	124	00000000
+ctor	rates_b	128	00BD3330
+ctor	rates_b	12C	00000005
+ctor	rates_b	130	00000017
+ctor	rates_b	134	70050070
+ctor	rates_b	138	00000000
+ctor	rates_b	13C	00000000
+ctor	rates_b	140	00000000
+ctor	rates_b	144	00000001
+ctor	rates_b	148	00000000
+ctor	rates_b	14C	60A0C0DE
+ctor	rates_b	150	00000000
+ctor	rates_b	154	00000000
+ctor	rates_b	158	00000000
+ctor	rates_b	15C	3F800000
+ctor	rates_b	160	3F800000
+ctor	rates_b	164	00000000
+ctor	rates_b	168	00000003
+ctor	rates_b	16C	00000000
+ctor	rates_b	170	00000000
+ctor	rates_b	174	00000000
+ctor	rates_b	178	00BD2DA0
+ctor	rates_b	17C	00000002
+ctor	rates_b	180	00000017
+ctor	rates_b	184	70010234
+ctor	rates_b	188	00000000
+ctor	rates_b	18C	00000000
+ctor	rates_b	190	00000000
+ctor	rates_b	194	00000001
+ctor	rates_b	198	00000000
+ctor	rates_b	19C	60A0C0DE
+ctor	rates_b	1A0	70050004
+ctor	rates_b	1A4	70050004
+ctor	rates_b	1A8	70050028
+ctor	rates_b	1AC	7005004C
+ctor	rates_b	1B0	70050070
+ctor	rates_b	1B4	00000000
+ctor	rates_b	1B8	00000000
+ctor	rates_b	1BC	00000000
+ctor	rates_b	1C0	00000000
+ctor	rates_b	1C4	00000000
+ctor	rates_b	1C8	00000000
+ctor	rates_b	1CC	00000000
+ctor	rates_b	1D0	00000000
+ctor	rates_b	1D4	00000000
+ctor	rates_b	1D8	00000000
+ctor	rates_b	1DC	00000000
+ctor	rates_b	1E0	00000000
+ctor	rates_b	1E4	00FF0404
+ctor	rates_b	1E8	00BD2E50
+ctor	rates_b	1EC	70050004
+ctor	rates_b	1F0	70050028
+ctor	rates_b	1F4	7005004C
+ctor	rates_b	1F8	70050070
+ctor	rates_b	1FC	00BD33A8
+ctor	rates_b	200	0000000A
+ctor	rates_b	204	0000001F
+ctor	rates_b	208	7001028C
+ctor	rates_b	20C	70010284
+ctor	rates_b	210	00000000
+ctor	rates_b	214	00000000
+ctor	rates_b	218	00000002
+ctor	rates_b	21C	00000000
+ctor	rates_b	220	60A0C0DE
+ctor	rates_b	224	00000000
+ctor	rates_b	228	00000000
+ctor	rates_b	22C	00000000
+ctor	rates_b	230	00000000
+ctor	rates_b	234	00000000
+ctor	rates_b	238	70010178
+ctor	rates_b	23C	00000000
+ctor	rates_b	240	00000000
+ctor	rates_b	244	00000000
+ctor	rates_b	248	00000001
+ctor	rates_b	24C	00000000
+ctor	rates_b	250	00000000
+ctor	rates_b	254	00000000
+ctor	rates_b	258	3F800000
+ctor	rates_b	25C	00BD3420
+ctor	rates_b	260	00000009
+ctor	rates_b	264	00000017
+ctor	rates_b	268	700102F4
+ctor	rates_b	26C	00000000
+ctor	rates_b	270	00000000
+ctor	rates_b	274	00000000
+ctor	rates_b	278	00000001
+ctor	rates_b	27C	00000000
+ctor	rates_b	280	60A0C0DE
+ctor	rates_b	284	00000000
+ctor	rates_b	288	700101FC
+ctor	rates_b	28C	00000000
+ctor	rates_b	290	700101FC
+ctor	rates_b	294	00000000
+ctor	rates_b	298	00000000
+ctor	rates_b	29C	00000000
+ctor	rates_b	2A0	00000000
+ctor	rates_b	2A4	00000000
+ctor	rates_b	2A8	00000000
+ctor	rates_b	2AC	00000001
+ctor	rates_b	2B0	00000000
+ctor	rates_b	2B4	00000000
+ctor	rates_b	2B8	00000000
+ctor	rates_b	2BC	3F800000
+ctor	rates_b	2C0	00000000
+ctor	rates_b	2C4	00000000
+ctor	rates_b	2C8	00000000
+ctor	rates_b	2CC	00BD2E00
+ctor	rates_b	2D0	00000001
+ctor	rates_b	2D4	0000000F
+ctor	rates_b	2D8	00000000
+ctor	rates_b	2DC	00000000
+ctor	rates_b	2E0	00000000
+ctor	rates_b	2E4	00000000
+ctor	rates_b	2E8	00000000
+ctor	rates_b	2EC	00000000
+ctor	rates_b	2F0	60A0C0DE
+ctor	rates_b	2F4	00000000
+ctor	rates_b	2F8	7001025C
+ctor	rates_b	2FC	00000000
+ctor	rates_b	300	00000000
+ctor	rates_b	304	00000000
+ctor	rates_b	308	00000000
+ctor	rates_b	30C	00000000
+ctor	rates_b	310	00000000
+ctor	rates_b	314	00000000
+ctor	rates_b	318	00000000
+ctor	rates_b	31C	00000000
+ctor	rates_b	320	00000000
+ctor	rates_b	324	00000000
+ctor	rates_b	328	00000000
+ctor	rates_b	32C	00000000
+ctor	rates_b	330	00000000
+ctor	rates_b	334	00000000
+ctor	rates_b	338	00000000
+ctor	rates_b	33C	00000000
+ctor	rates_b	340	00000000
+ctor_track	rates_b	0	0	00000000
+ctor_track	rates_b	0	4	70010038
+ctor_track	rates_b	0	8	3F800000
+ctor_track	rates_b	0	C	00000000
+ctor_track	rates_b	0	10	3F800000
+ctor_track	rates_b	0	14	3F800000
+ctor_track	rates_b	0	18	00000000
+ctor_track	rates_b	0	1C	00280000
+ctor_track	rates_b	0	20	60A0C0DE
+ctor_track	rates_b	1	0	00000000
+ctor_track	rates_b	1	4	70010088
+ctor_track	rates_b	1	8	3F800000
+ctor_track	rates_b	1	C	00000000
+ctor_track	rates_b	1	10	3F800000
+ctor_track	rates_b	1	14	3F800000
+ctor_track	rates_b	1	18	00000000
+ctor_track	rates_b	1	1C	00280000
+ctor_track	rates_b	1	20	60A0C0DE
+ctor_track	rates_b	2	0	00000000
+ctor_track	rates_b	2	4	700100D8
+ctor_track	rates_b	2	8	3F800000
+ctor_track	rates_b	2	C	00000000
+ctor_track	rates_b	2	10	3F800000
+ctor_track	rates_b	2	14	3F800000
+ctor_track	rates_b	2	18	00000000
+ctor_track	rates_b	2	1C	00280000
+ctor_track	rates_b	2	20	60A0C0DE
+ctor_track	rates_b	3	0	00000000
+ctor_track	rates_b	3	4	70010128
+ctor_track	rates_b	3	8	3F800000
+ctor_track	rates_b	3	C	00000000
+ctor_track	rates_b	3	10	3F800000
+ctor_track	rates_b	3	14	3F800000
+ctor_track	rates_b	3	18	00000000
+ctor_track	rates_b	3	1C	00280000
+ctor_track	rates_b	3	20	60A0C0DE
+init	rates_b	0	00BD2ED0
+init	rates_b	4	00000004
+init	rates_b	8	0000000B
+init	rates_b	C	00000000
+init	rates_b	10	00000000
+init	rates_b	14	00000000
+init	rates_b	18	00000000
+init	rates_b	1C	00000000
+init	rates_b	20	00000000
+init	rates_b	24	60A0C0DE
+init	rates_b	28	700102CC
+init	rates_b	2C	000DA1F7
+init	rates_b	30	00000002
+init	rates_b	34	00000000
+init	rates_b	38	00BD3330
+init	rates_b	3C	00000005
+init	rates_b	40	00000017
+init	rates_b	44	70050004
+init	rates_b	48	00000000
+init	rates_b	4C	00000000
+init	rates_b	50	00000000
+init	rates_b	54	00000001
+init	rates_b	58	00000000
+init	rates_b	5C	60A0C0DE
+init	rates_b	60	70030000
+init	rates_b	64	00000000
+init	rates_b	68	00000000
+init	rates_b	6C	3EEDB6DC
+init	rates_b	70	4009D89D
+init	rates_b	74	00000000
+init	rates_b	78	00000003
+init	rates_b	7C	000DA1F7
+init	rates_b	80	00001001
+init	rates_b	84	00000000
+init	rates_b	88	00BD3330
+init	rates_b	8C	00000005
+init	rates_b	90	00000017
+init	rates_b	94	70050028
+init	rates_b	98	00000000
+init	rates_b	9C	00000000
+init	rates_b	A0	00000000
+init	rates_b	A4	00000001
+init	rates_b	A8	00000000
+init	rates_b	AC	60A0C0DE
+init	rates_b	B0	70031000
+init	rates_b	B4	00000000
+init	rates_b	B8	00000000
+init	rates_b	BC	3F800000
+init	rates_b	C0	3F800000
+init	rates_b	C4	00000000
+init	rates_b	C8	00000003
+init	rates_b	CC	000DA1F7
+init	rates_b	D0	00001002
+init	rates_b	D4	00000000
+init	rates_b	D8	00BD3330
+init	rates_b	DC	00000005
+init	rates_b	E0	00000017
+init	rates_b	E4	7005004C
+init	rates_b	E8	00000000
+init	rates_b	EC	00000000
+init	rates_b	F0	00000000
+init	rates_b	F4	00000001
+init	rates_b	F8	00000000
+init	rates_b	FC	60A0C0DE
+init	rates_b	100	70032000
+init	rates_b	104	00000000
+init	rates_b	108	00000000
+init	rates_b	10C	3F800000
+init	rates_b	110	3F800000
+init	rates_b	114	00000000
+init	rates_b	118	00000003
+init	rates_b	11C	000DA1F7
+init	rates_b	120	00001003
+init	rates_b	124	00000000
+init	rates_b	128	00BD3330
+init	rates_b	12C	00000005
+init	rates_b	130	00000017
+init	rates_b	134	70050070
+init	rates_b	138	00000000
+init	rates_b	13C	00000000
+init	rates_b	140	00000000
+init	rates_b	144	00000001
+init	rates_b	148	00000000
+init	rates_b	14C	60A0C0DE
+init	rates_b	150	70033000
+init	rates_b	154	00000000
+init	rates_b	158	00000000
+init	rates_b	15C	3F800000
+init	rates_b	160	3F800000
+init	rates_b	164	00000000
+init	rates_b	168	00000003
+init	rates_b	16C	000DA1F7
+init	rates_b	170	00001004
+init	rates_b	174	00000000
+init	rates_b	178	00BD2DA0
+init	rates_b	17C	00000002
+init	rates_b	180	00000017
+init	rates_b	184	70010234
+init	rates_b	188	00000000
+init	rates_b	18C	00000000
+init	rates_b	190	00000000
+init	rates_b	194	00000001
+init	rates_b	198	00000000
+init	rates_b	19C	60A0C0DE
+init	rates_b	1A0	70050004
+init	rates_b	1A4	70050004
+init	rates_b	1A8	70050028
+init	rates_b	1AC	7005004C
+init	rates_b	1B0	70050070
+init	rates_b	1B4	00000000
+init	rates_b	1B8	00000000
+init	rates_b	1BC	00000000
+init	rates_b	1C0	00000000
+init	rates_b	1C4	00000000
+init	rates_b	1C8	00000000
+init	rates_b	1CC	00000000
+init	rates_b	1D0	00000000
+init	rates_b	1D4	00000000
+init	rates_b	1D8	00000000
+init	rates_b	1DC	00000000
+init	rates_b	1E0	00000000
+init	rates_b	1E4	00FF0404
+init	rates_b	1E8	00BD2E50
+init	rates_b	1EC	70050004
+init	rates_b	1F0	70050028
+init	rates_b	1F4	7005004C
+init	rates_b	1F8	70050070
+init	rates_b	1FC	00BD33A8
+init	rates_b	200	0000000A
+init	rates_b	204	0000001F
+init	rates_b	208	7001028C
+init	rates_b	20C	70010284
+init	rates_b	210	00000000
+init	rates_b	214	00000000
+init	rates_b	218	00000002
+init	rates_b	21C	00000000
+init	rates_b	220	60A0C0DE
+init	rates_b	224	00000007
+init	rates_b	228	00000000
+init	rates_b	22C	00000000
+init	rates_b	230	00000000
+init	rates_b	234	00000000
+init	rates_b	238	70010178
+init	rates_b	23C	00000000
+init	rates_b	240	00000000
+init	rates_b	244	00000000
+init	rates_b	248	3F800002
+init	rates_b	24C	00000000
+init	rates_b	250	00000000
+init	rates_b	254	00000000
+init	rates_b	258	3F800000
+init	rates_b	25C	00BD3420
+init	rates_b	260	00000009
+init	rates_b	264	00000017
+init	rates_b	268	700102F4
+init	rates_b	26C	00000000
+init	rates_b	270	00000000
+init	rates_b	274	00000000
+init	rates_b	278	00000001
+init	rates_b	27C	00000000
+init	rates_b	280	60A0C0DE
+init	rates_b	284	00000000
+init	rates_b	288	700101FC
+init	rates_b	28C	00000000
+init	rates_b	290	700101FC
+init	rates_b	294	000DA1F7
+init	rates_b	298	00000000
+init	rates_b	29C	00000000
+init	rates_b	2A0	00000000
+init	rates_b	2A4	00000000
+init	rates_b	2A8	00000000
+init	rates_b	2AC	00000002
+init	rates_b	2B0	00000000
+init	rates_b	2B4	00000000
+init	rates_b	2B8	00000000
+init	rates_b	2BC	3F800000
+init	rates_b	2C0	00000000
+init	rates_b	2C4	700500A0
+init	rates_b	2C8	70050190
+init	rates_b	2CC	00BD2E00
+init	rates_b	2D0	00000001
+init	rates_b	2D4	0000000F
+init	rates_b	2D8	00000000
+init	rates_b	2DC	00000000
+init	rates_b	2E0	00000000
+init	rates_b	2E4	00000000
+init	rates_b	2E8	00000000
+init	rates_b	2EC	00000000
+init	rates_b	2F0	60A0C0DE
+init	rates_b	2F4	00000000
+init	rates_b	2F8	7001025C
+init	rates_b	2FC	00000000
+init	rates_b	300	00000000
+init	rates_b	304	00000000
+init	rates_b	308	3F800000
+init	rates_b	30C	00000000
+init	rates_b	310	00000000
+init	rates_b	314	3F800000
+init	rates_b	318	00000000
+init	rates_b	31C	00000000
+init	rates_b	320	3FECCCCD
+init	rates_b	324	40700000
+init	rates_b	328	00000000
+init	rates_b	32C	00000000
+init	rates_b	330	00000000
+init	rates_b	334	00000000
+init	rates_b	338	00000000
+init	rates_b	33C	00000000
+init	rates_b	340	00000001
+init_track	rates_b	0	0	00000000
+init_track	rates_b	0	4	70010038
+init_track	rates_b	0	8	3F800000
+init_track	rates_b	0	C	40555555
+init_track	rates_b	0	10	00000000
+init_track	rates_b	0	14	3F800000
+init_track	rates_b	0	18	00000000
+init_track	rates_b	0	1C	00200000
+init_track	rates_b	0	20	60A0C0DE
+init_track	rates_b	1	0	00000000
+init_track	rates_b	1	4	70010088
+init_track	rates_b	1	8	3F800000
+init_track	rates_b	1	C	40555555
+init_track	rates_b	1	10	00000000
+init_track	rates_b	1	14	3F800000
+init_track	rates_b	1	18	00000000
+init_track	rates_b	1	1C	00200000
+init_track	rates_b	1	20	60A0C0DE
+init_track	rates_b	2	0	00000000
+init_track	rates_b	2	4	700100D8
+init_track	rates_b	2	8	3F800000
+init_track	rates_b	2	C	40555555
+init_track	rates_b	2	10	00000000
+init_track	rates_b	2	14	3F800000
+init_track	rates_b	2	18	00000000
+init_track	rates_b	2	1C	00200000
+init_track	rates_b	2	20	60A0C0DE
+init_track	rates_b	3	0	00000000
+init_track	rates_b	3	4	70010128
+init_track	rates_b	3	8	3F800000
+init_track	rates_b	3	C	40555555
+init_track	rates_b	3	10	3F800000
+init_track	rates_b	3	14	3F800000
+init_track	rates_b	3	18	00000000
+init_track	rates_b	3	1C	00280000
+init_track	rates_b	3	20	60A0C0DE
+solver	rates_b	0	0014	0015	0016
+solver	rates_b	1	0017	0018	0019
+in	bone_missing	guid	4004B451
+in	bone_missing	handle	0	00001001
+in	bone_missing	lookup	0	F71C4238	BF800000	BF800000
+in	bone_missing	handle	1	00001002
+in	bone_missing	lookup	1	B99AD3B3	BF800000	BF800000
+in	bone_missing	handle	2	00001003
+in	bone_missing	lookup	2	695F945A	BF800000	BF800000
+in	bone_missing	handle	3	00001004
+in	bone_missing	lookup	3	5AAC9B8D	BF800000	BF800000
+in	bone_missing	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	bone_missing	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	bone_missing	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	bone_missing	asset	695F945A	2	3F957B74	3F995810	2
+in	bone_missing	event	695F945A	0	3F000000	000000A2	000000B2
+in	bone_missing	event	695F945A	1	3F666666	000000A3	000000B3
+in	bone_missing	asset	5AAC9B8D	2	40536944	00000000	0
+in	bone_missing	asset	9D886544	2	00000000	00000000	0
+in	bone_missing	pos	41200000	40000000	C0400000
+in	bone_missing	stamp	0000004D
+in	bone_missing	quat	00000000	00000000	00000000	3F800000
+in	bone_missing	speeds	3F99999A	40200000	40A00000
+in	bone_missing	skeleton	16	00000000
+in	bone_missing	bone	0	00000000	00000000
+in	bone_missing	bone	1	00000000	00000000
+in	bone_missing	bone	2	76853D12	00000014
+in	bone_missing	bone	3	A76C9842	00000015
+in	bone_missing	bone	4	C2299AC4	00000017
+in	bone_missing	bone	5	00000000	00000000
+in	bone_missing	bone	6	00000000	00000000
+in	bone_missing	bone	7	00000000	00000000
+in	bone_missing	bone	8	00000000	00000000
+in	bone_missing	bone	9	00000000	00000000
+in	bone_missing	bone	10	00000000	00000000
+in	bone_missing	bone	11	3120671B	00000019
+in	bone_missing	bone	12	0163705C	00000018
+in	bone_missing	bone	13	00000000	00000000
+in	bone_missing	bone	14	00000000	00000000
+in	bone_missing	bone	15	00000000	00000000
+ctor	bone_missing	0	00BD2ED0
+ctor	bone_missing	4	00000004
+ctor	bone_missing	8	0000000B
+ctor	bone_missing	C	00000000
+ctor	bone_missing	10	00000000
+ctor	bone_missing	14	00000000
+ctor	bone_missing	18	00000000
+ctor	bone_missing	1C	00000000
+ctor	bone_missing	20	00000000
+ctor	bone_missing	24	60A0C0DE
+ctor	bone_missing	28	700102CC
+ctor	bone_missing	2C	00000000
+ctor	bone_missing	30	00000000
+ctor	bone_missing	34	00000000
+ctor	bone_missing	38	00BD3330
+ctor	bone_missing	3C	00000005
+ctor	bone_missing	40	00000017
+ctor	bone_missing	44	70050004
+ctor	bone_missing	48	00000000
+ctor	bone_missing	4C	00000000
+ctor	bone_missing	50	00000000
+ctor	bone_missing	54	00000001
+ctor	bone_missing	58	00000000
+ctor	bone_missing	5C	60A0C0DE
+ctor	bone_missing	60	00000000
+ctor	bone_missing	64	00000000
+ctor	bone_missing	68	00000000
+ctor	bone_missing	6C	3F800000
+ctor	bone_missing	70	3F800000
+ctor	bone_missing	74	00000000
+ctor	bone_missing	78	00000003
+ctor	bone_missing	7C	00000000
+ctor	bone_missing	80	00000000
+ctor	bone_missing	84	00000000
+ctor	bone_missing	88	00BD3330
+ctor	bone_missing	8C	00000005
+ctor	bone_missing	90	00000017
+ctor	bone_missing	94	70050028
+ctor	bone_missing	98	00000000
+ctor	bone_missing	9C	00000000
+ctor	bone_missing	A0	00000000
+ctor	bone_missing	A4	00000001
+ctor	bone_missing	A8	00000000
+ctor	bone_missing	AC	60A0C0DE
+ctor	bone_missing	B0	00000000
+ctor	bone_missing	B4	00000000
+ctor	bone_missing	B8	00000000
+ctor	bone_missing	BC	3F800000
+ctor	bone_missing	C0	3F800000
+ctor	bone_missing	C4	00000000
+ctor	bone_missing	C8	00000003
+ctor	bone_missing	CC	00000000
+ctor	bone_missing	D0	00000000
+ctor	bone_missing	D4	00000000
+ctor	bone_missing	D8	00BD3330
+ctor	bone_missing	DC	00000005
+ctor	bone_missing	E0	00000017
+ctor	bone_missing	E4	7005004C
+ctor	bone_missing	E8	00000000
+ctor	bone_missing	EC	00000000
+ctor	bone_missing	F0	00000000
+ctor	bone_missing	F4	00000001
+ctor	bone_missing	F8	00000000
+ctor	bone_missing	FC	60A0C0DE
+ctor	bone_missing	100	00000000
+ctor	bone_missing	104	00000000
+ctor	bone_missing	108	00000000
+ctor	bone_missing	10C	3F800000
+ctor	bone_missing	110	3F800000
+ctor	bone_missing	114	00000000
+ctor	bone_missing	118	00000003
+ctor	bone_missing	11C	00000000
+ctor	bone_missing	120	00000000
+ctor	bone_missing	124	00000000
+ctor	bone_missing	128	00BD3330
+ctor	bone_missing	12C	00000005
+ctor	bone_missing	130	00000017
+ctor	bone_missing	134	70050070
+ctor	bone_missing	138	00000000
+ctor	bone_missing	13C	00000000
+ctor	bone_missing	140	00000000
+ctor	bone_missing	144	00000001
+ctor	bone_missing	148	00000000
+ctor	bone_missing	14C	60A0C0DE
+ctor	bone_missing	150	00000000
+ctor	bone_missing	154	00000000
+ctor	bone_missing	158	00000000
+ctor	bone_missing	15C	3F800000
+ctor	bone_missing	160	3F800000
+ctor	bone_missing	164	00000000
+ctor	bone_missing	168	00000003
+ctor	bone_missing	16C	00000000
+ctor	bone_missing	170	00000000
+ctor	bone_missing	174	00000000
+ctor	bone_missing	178	00BD2DA0
+ctor	bone_missing	17C	00000002
+ctor	bone_missing	180	00000017
+ctor	bone_missing	184	70010234
+ctor	bone_missing	188	00000000
+ctor	bone_missing	18C	00000000
+ctor	bone_missing	190	00000000
+ctor	bone_missing	194	00000001
+ctor	bone_missing	198	00000000
+ctor	bone_missing	19C	60A0C0DE
+ctor	bone_missing	1A0	70050004
+ctor	bone_missing	1A4	70050004
+ctor	bone_missing	1A8	70050028
+ctor	bone_missing	1AC	7005004C
+ctor	bone_missing	1B0	70050070
+ctor	bone_missing	1B4	00000000
+ctor	bone_missing	1B8	00000000
+ctor	bone_missing	1BC	00000000
+ctor	bone_missing	1C0	00000000
+ctor	bone_missing	1C4	00000000
+ctor	bone_missing	1C8	00000000
+ctor	bone_missing	1CC	00000000
+ctor	bone_missing	1D0	00000000
+ctor	bone_missing	1D4	00000000
+ctor	bone_missing	1D8	00000000
+ctor	bone_missing	1DC	00000000
+ctor	bone_missing	1E0	00000000
+ctor	bone_missing	1E4	00FF0404
+ctor	bone_missing	1E8	00BD2E50
+ctor	bone_missing	1EC	70050004
+ctor	bone_missing	1F0	70050028
+ctor	bone_missing	1F4	7005004C
+ctor	bone_missing	1F8	70050070
+ctor	bone_missing	1FC	00BD33A8
+ctor	bone_missing	200	0000000A
+ctor	bone_missing	204	0000001F
+ctor	bone_missing	208	7001028C
+ctor	bone_missing	20C	70010284
+ctor	bone_missing	210	00000000
+ctor	bone_missing	214	00000000
+ctor	bone_missing	218	00000002
+ctor	bone_missing	21C	00000000
+ctor	bone_missing	220	60A0C0DE
+ctor	bone_missing	224	00000000
+ctor	bone_missing	228	00000000
+ctor	bone_missing	22C	00000000
+ctor	bone_missing	230	00000000
+ctor	bone_missing	234	00000000
+ctor	bone_missing	238	70010178
+ctor	bone_missing	23C	00000000
+ctor	bone_missing	240	00000000
+ctor	bone_missing	244	00000000
+ctor	bone_missing	248	00000001
+ctor	bone_missing	24C	00000000
+ctor	bone_missing	250	00000000
+ctor	bone_missing	254	00000000
+ctor	bone_missing	258	3F800000
+ctor	bone_missing	25C	00BD3420
+ctor	bone_missing	260	00000009
+ctor	bone_missing	264	00000017
+ctor	bone_missing	268	700102F4
+ctor	bone_missing	26C	00000000
+ctor	bone_missing	270	00000000
+ctor	bone_missing	274	00000000
+ctor	bone_missing	278	00000001
+ctor	bone_missing	27C	00000000
+ctor	bone_missing	280	60A0C0DE
+ctor	bone_missing	284	00000000
+ctor	bone_missing	288	700101FC
+ctor	bone_missing	28C	00000000
+ctor	bone_missing	290	700101FC
+ctor	bone_missing	294	00000000
+ctor	bone_missing	298	00000000
+ctor	bone_missing	29C	00000000
+ctor	bone_missing	2A0	00000000
+ctor	bone_missing	2A4	00000000
+ctor	bone_missing	2A8	00000000
+ctor	bone_missing	2AC	00000001
+ctor	bone_missing	2B0	00000000
+ctor	bone_missing	2B4	00000000
+ctor	bone_missing	2B8	00000000
+ctor	bone_missing	2BC	3F800000
+ctor	bone_missing	2C0	00000000
+ctor	bone_missing	2C4	00000000
+ctor	bone_missing	2C8	00000000
+ctor	bone_missing	2CC	00BD2E00
+ctor	bone_missing	2D0	00000001
+ctor	bone_missing	2D4	0000000F
+ctor	bone_missing	2D8	00000000
+ctor	bone_missing	2DC	00000000
+ctor	bone_missing	2E0	00000000
+ctor	bone_missing	2E4	00000000
+ctor	bone_missing	2E8	00000000
+ctor	bone_missing	2EC	00000000
+ctor	bone_missing	2F0	60A0C0DE
+ctor	bone_missing	2F4	00000000
+ctor	bone_missing	2F8	7001025C
+ctor	bone_missing	2FC	00000000
+ctor	bone_missing	300	00000000
+ctor	bone_missing	304	00000000
+ctor	bone_missing	308	00000000
+ctor	bone_missing	30C	00000000
+ctor	bone_missing	310	00000000
+ctor	bone_missing	314	00000000
+ctor	bone_missing	318	00000000
+ctor	bone_missing	31C	00000000
+ctor	bone_missing	320	00000000
+ctor	bone_missing	324	00000000
+ctor	bone_missing	328	00000000
+ctor	bone_missing	32C	00000000
+ctor	bone_missing	330	00000000
+ctor	bone_missing	334	00000000
+ctor	bone_missing	338	00000000
+ctor	bone_missing	33C	00000000
+ctor	bone_missing	340	00000000
+ctor_track	bone_missing	0	0	00000000
+ctor_track	bone_missing	0	4	70010038
+ctor_track	bone_missing	0	8	3F800000
+ctor_track	bone_missing	0	C	00000000
+ctor_track	bone_missing	0	10	3F800000
+ctor_track	bone_missing	0	14	3F800000
+ctor_track	bone_missing	0	18	00000000
+ctor_track	bone_missing	0	1C	00280000
+ctor_track	bone_missing	0	20	60A0C0DE
+ctor_track	bone_missing	1	0	00000000
+ctor_track	bone_missing	1	4	70010088
+ctor_track	bone_missing	1	8	3F800000
+ctor_track	bone_missing	1	C	00000000
+ctor_track	bone_missing	1	10	3F800000
+ctor_track	bone_missing	1	14	3F800000
+ctor_track	bone_missing	1	18	00000000
+ctor_track	bone_missing	1	1C	00280000
+ctor_track	bone_missing	1	20	60A0C0DE
+ctor_track	bone_missing	2	0	00000000
+ctor_track	bone_missing	2	4	700100D8
+ctor_track	bone_missing	2	8	3F800000
+ctor_track	bone_missing	2	C	00000000
+ctor_track	bone_missing	2	10	3F800000
+ctor_track	bone_missing	2	14	3F800000
+ctor_track	bone_missing	2	18	00000000
+ctor_track	bone_missing	2	1C	00280000
+ctor_track	bone_missing	2	20	60A0C0DE
+ctor_track	bone_missing	3	0	00000000
+ctor_track	bone_missing	3	4	70010128
+ctor_track	bone_missing	3	8	3F800000
+ctor_track	bone_missing	3	C	00000000
+ctor_track	bone_missing	3	10	3F800000
+ctor_track	bone_missing	3	14	3F800000
+ctor_track	bone_missing	3	18	00000000
+ctor_track	bone_missing	3	1C	00280000
+ctor_track	bone_missing	3	20	60A0C0DE
+init	bone_missing	0	00BD2ED0
+init	bone_missing	4	00000004
+init	bone_missing	8	0000000B
+init	bone_missing	C	00000000
+init	bone_missing	10	00000000
+init	bone_missing	14	00000000
+init	bone_missing	18	00000000
+init	bone_missing	1C	00000000
+init	bone_missing	20	00000000
+init	bone_missing	24	60A0C0DE
+init	bone_missing	28	700102CC
+init	bone_missing	2C	4004B451
+init	bone_missing	30	00000002
+init	bone_missing	34	00000000
+init	bone_missing	38	00BD3330
+init	bone_missing	3C	00000005
+init	bone_missing	40	00000017
+init	bone_missing	44	70050004
+init	bone_missing	48	00000000
+init	bone_missing	4C	00000000
+init	bone_missing	50	00000000
+init	bone_missing	54	00000001
+init	bone_missing	58	00000000
+init	bone_missing	5C	60A0C0DE
+init	bone_missing	60	70030000
+init	bone_missing	64	00000000
+init	bone_missing	68	00000000
+init	bone_missing	6C	3F800000
+init	bone_missing	70	3F800000
+init	bone_missing	74	00000000
+init	bone_missing	78	00000003
+init	bone_missing	7C	4004B451
+init	bone_missing	80	00001001
+init	bone_missing	84	00000000
+init	bone_missing	88	00BD3330
+init	bone_missing	8C	00000005
+init	bone_missing	90	00000017
+init	bone_missing	94	70050028
+init	bone_missing	98	00000000
+init	bone_missing	9C	00000000
+init	bone_missing	A0	00000000
+init	bone_missing	A4	00000001
+init	bone_missing	A8	00000000
+init	bone_missing	AC	60A0C0DE
+init	bone_missing	B0	70031000
+init	bone_missing	B4	00000000
+init	bone_missing	B8	00000000
+init	bone_missing	BC	3F800000
+init	bone_missing	C0	3F800000
+init	bone_missing	C4	00000000
+init	bone_missing	C8	00000003
+init	bone_missing	CC	4004B451
+init	bone_missing	D0	00001002
+init	bone_missing	D4	00000000
+init	bone_missing	D8	00BD3330
+init	bone_missing	DC	00000005
+init	bone_missing	E0	00000017
+init	bone_missing	E4	7005004C
+init	bone_missing	E8	00000000
+init	bone_missing	EC	00000000
+init	bone_missing	F0	00000000
+init	bone_missing	F4	00000001
+init	bone_missing	F8	00000000
+init	bone_missing	FC	60A0C0DE
+init	bone_missing	100	70032000
+init	bone_missing	104	00000000
+init	bone_missing	108	00000000
+init	bone_missing	10C	3F800000
+init	bone_missing	110	3F800000
+init	bone_missing	114	00000000
+init	bone_missing	118	00000003
+init	bone_missing	11C	4004B451
+init	bone_missing	120	00001003
+init	bone_missing	124	00000000
+init	bone_missing	128	00BD3330
+init	bone_missing	12C	00000005
+init	bone_missing	130	00000017
+init	bone_missing	134	70050070
+init	bone_missing	138	00000000
+init	bone_missing	13C	00000000
+init	bone_missing	140	00000000
+init	bone_missing	144	00000001
+init	bone_missing	148	00000000
+init	bone_missing	14C	60A0C0DE
+init	bone_missing	150	70033000
+init	bone_missing	154	00000000
+init	bone_missing	158	00000000
+init	bone_missing	15C	3F800000
+init	bone_missing	160	3F800000
+init	bone_missing	164	00000000
+init	bone_missing	168	00000003
+init	bone_missing	16C	4004B451
+init	bone_missing	170	00001004
+init	bone_missing	174	00000000
+init	bone_missing	178	00BD2DA0
+init	bone_missing	17C	00000002
+init	bone_missing	180	00000017
+init	bone_missing	184	70010234
+init	bone_missing	188	00000000
+init	bone_missing	18C	00000000
+init	bone_missing	190	00000000
+init	bone_missing	194	00000001
+init	bone_missing	198	00000000
+init	bone_missing	19C	60A0C0DE
+init	bone_missing	1A0	70050004
+init	bone_missing	1A4	70050004
+init	bone_missing	1A8	70050028
+init	bone_missing	1AC	7005004C
+init	bone_missing	1B0	70050070
+init	bone_missing	1B4	00000000
+init	bone_missing	1B8	00000000
+init	bone_missing	1BC	00000000
+init	bone_missing	1C0	00000000
+init	bone_missing	1C4	00000000
+init	bone_missing	1C8	00000000
+init	bone_missing	1CC	00000000
+init	bone_missing	1D0	00000000
+init	bone_missing	1D4	00000000
+init	bone_missing	1D8	00000000
+init	bone_missing	1DC	00000000
+init	bone_missing	1E0	00000000
+init	bone_missing	1E4	00FF0404
+init	bone_missing	1E8	00BD2E50
+init	bone_missing	1EC	70050004
+init	bone_missing	1F0	70050028
+init	bone_missing	1F4	7005004C
+init	bone_missing	1F8	70050070
+init	bone_missing	1FC	00BD33A8
+init	bone_missing	200	0000000A
+init	bone_missing	204	0000001F
+init	bone_missing	208	7001028C
+init	bone_missing	20C	70010284
+init	bone_missing	210	00000000
+init	bone_missing	214	00000000
+init	bone_missing	218	00000002
+init	bone_missing	21C	00000000
+init	bone_missing	220	60A0C0DE
+init	bone_missing	224	00000000
+init	bone_missing	228	00000000
+init	bone_missing	22C	00000000
+init	bone_missing	230	00000000
+init	bone_missing	234	00000000
+init	bone_missing	238	70010178
+init	bone_missing	23C	00000000
+init	bone_missing	240	00000000
+init	bone_missing	244	00000000
+init	bone_missing	248	3F800002
+init	bone_missing	24C	00000000
+init	bone_missing	250	00000000
+init	bone_missing	254	00000000
+init	bone_missing	258	3F800000
+init	bone_missing	25C	00BD3420
+init	bone_missing	260	00000009
+init	bone_missing	264	00000017
+init	bone_missing	268	700102F4
+init	bone_missing	26C	00000000
+init	bone_missing	270	00000000
+init	bone_missing	274	00000000
+init	bone_missing	278	00000001
+init	bone_missing	27C	00000000
+init	bone_missing	280	60A0C0DE
+init	bone_missing	284	00000000
+init	bone_missing	288	700101FC
+init	bone_missing	28C	00000000
+init	bone_missing	290	700101FC
+init	bone_missing	294	4004B451
+init	bone_missing	298	00000000
+init	bone_missing	29C	00000000
+init	bone_missing	2A0	00000000
+init	bone_missing	2A4	00000000
+init	bone_missing	2A8	00000000
+init	bone_missing	2AC	00000002
+init	bone_missing	2B0	00000000
+init	bone_missing	2B4	00000000
+init	bone_missing	2B8	00000000
+init	bone_missing	2BC	3F800000
+init	bone_missing	2C0	00000000
+init	bone_missing	2C4	700500A0
+init	bone_missing	2C8	70050190
+init	bone_missing	2CC	00BD2E00
+init	bone_missing	2D0	00000001
+init	bone_missing	2D4	0000000F
+init	bone_missing	2D8	00000000
+init	bone_missing	2DC	00000000
+init	bone_missing	2E0	00000000
+init	bone_missing	2E4	00000000
+init	bone_missing	2E8	00000000
+init	bone_missing	2EC	00000000
+init	bone_missing	2F0	60A0C0DE
+init	bone_missing	2F4	00000000
+init	bone_missing	2F8	7001025C
+init	bone_missing	2FC	00000000
+init	bone_missing	300	00000000
+init	bone_missing	304	00000000
+init	bone_missing	308	3F800000
+init	bone_missing	30C	00000000
+init	bone_missing	310	00000000
+init	bone_missing	314	3F800000
+init	bone_missing	318	00000000
+init	bone_missing	31C	00000000
+init	bone_missing	320	3FECCCCD
+init	bone_missing	324	40700000
+init	bone_missing	328	00000000
+init	bone_missing	32C	00000000
+init	bone_missing	330	00000000
+init	bone_missing	334	00000000
+init	bone_missing	338	00000000
+init	bone_missing	33C	00000000
+init	bone_missing	340	00000001
+init_track	bone_missing	0	0	00000000
+init_track	bone_missing	0	4	70010038
+init_track	bone_missing	0	8	3F800000
+init_track	bone_missing	0	C	40555555
+init_track	bone_missing	0	10	00000000
+init_track	bone_missing	0	14	3F800000
+init_track	bone_missing	0	18	00000000
+init_track	bone_missing	0	1C	00200000
+init_track	bone_missing	0	20	60A0C0DE
+init_track	bone_missing	1	0	00000000
+init_track	bone_missing	1	4	70010088
+init_track	bone_missing	1	8	3F800000
+init_track	bone_missing	1	C	40555555
+init_track	bone_missing	1	10	00000000
+init_track	bone_missing	1	14	3F800000
+init_track	bone_missing	1	18	00000000
+init_track	bone_missing	1	1C	00200000
+init_track	bone_missing	1	20	60A0C0DE
+init_track	bone_missing	2	0	00000000
+init_track	bone_missing	2	4	700100D8
+init_track	bone_missing	2	8	3F800000
+init_track	bone_missing	2	C	40555555
+init_track	bone_missing	2	10	00000000
+init_track	bone_missing	2	14	3F800000
+init_track	bone_missing	2	18	00000000
+init_track	bone_missing	2	1C	00200000
+init_track	bone_missing	2	20	60A0C0DE
+init_track	bone_missing	3	0	00000000
+init_track	bone_missing	3	4	70010128
+init_track	bone_missing	3	8	3F800000
+init_track	bone_missing	3	C	40555555
+init_track	bone_missing	3	10	3F800000
+init_track	bone_missing	3	14	3F800000
+init_track	bone_missing	3	18	00000000
+init_track	bone_missing	3	1C	00280000
+init_track	bone_missing	3	20	60A0C0DE
+solver	bone_missing	0	0014	0015	0000
+solver	bone_missing	1	0017	0018	0019
+in	bone_collisions	guid	4004B451
+in	bone_collisions	handle	0	00001001
+in	bone_collisions	lookup	0	F71C4238	BF800000	BF800000
+in	bone_collisions	handle	1	00001002
+in	bone_collisions	lookup	1	B99AD3B3	BF800000	BF800000
+in	bone_collisions	handle	2	00001003
+in	bone_collisions	lookup	2	695F945A	BF800000	BF800000
+in	bone_collisions	handle	3	00001004
+in	bone_collisions	lookup	3	5AAC9B8D	BF800000	BF800000
+in	bone_collisions	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	bone_collisions	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	bone_collisions	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	bone_collisions	asset	695F945A	2	3F957B74	3F995810	2
+in	bone_collisions	event	695F945A	0	3F000000	000000A2	000000B2
+in	bone_collisions	event	695F945A	1	3F666666	000000A3	000000B3
+in	bone_collisions	asset	5AAC9B8D	2	40536944	00000000	0
+in	bone_collisions	asset	9D886544	2	00000000	00000000	0
+in	bone_collisions	pos	41200000	40000000	C0400000
+in	bone_collisions	stamp	0000004D
+in	bone_collisions	quat	00000000	00000000	00000000	3F800000
+in	bone_collisions	speeds	3F99999A	40200000	40A00000
+in	bone_collisions	skeleton	16	0000FFFF
+in	bone_collisions	bone	0	76853D52	000000CC
+in	bone_collisions	bone	1	CBC1EB51	00000007
+in	bone_collisions	bone	2	76853D12	00000014
+in	bone_collisions	bone	3	A76C9842	00000015
+in	bone_collisions	bone	4	C2299AC4	00000017
+in	bone_collisions	bone	5	CBC1EB61	00000065
+in	bone_collisions	bone	6	CBC1EB71	00000066
+in	bone_collisions	bone	7	CBC1EB81	00000067
+in	bone_collisions	bone	8	CBC1EB91	00000068
+in	bone_collisions	bone	9	CBC1EBA1	00000069
+in	bone_collisions	bone	10	76853D22	000000C9
+in	bone_collisions	bone	11	3120671B	00000019
+in	bone_collisions	bone	12	0163705C	00000018
+in	bone_collisions	bone	13	1226F58D	00000016
+in	bone_collisions	bone	14	76853D32	000000CA
+in	bone_collisions	bone	15	76853D42	000000CB
+ctor	bone_collisions	0	00BD2ED0
+ctor	bone_collisions	4	00000004
+ctor	bone_collisions	8	0000000B
+ctor	bone_collisions	C	00000000
+ctor	bone_collisions	10	00000000
+ctor	bone_collisions	14	00000000
+ctor	bone_collisions	18	00000000
+ctor	bone_collisions	1C	00000000
+ctor	bone_collisions	20	00000000
+ctor	bone_collisions	24	60A0C0DE
+ctor	bone_collisions	28	700102CC
+ctor	bone_collisions	2C	00000000
+ctor	bone_collisions	30	00000000
+ctor	bone_collisions	34	00000000
+ctor	bone_collisions	38	00BD3330
+ctor	bone_collisions	3C	00000005
+ctor	bone_collisions	40	00000017
+ctor	bone_collisions	44	70050004
+ctor	bone_collisions	48	00000000
+ctor	bone_collisions	4C	00000000
+ctor	bone_collisions	50	00000000
+ctor	bone_collisions	54	00000001
+ctor	bone_collisions	58	00000000
+ctor	bone_collisions	5C	60A0C0DE
+ctor	bone_collisions	60	00000000
+ctor	bone_collisions	64	00000000
+ctor	bone_collisions	68	00000000
+ctor	bone_collisions	6C	3F800000
+ctor	bone_collisions	70	3F800000
+ctor	bone_collisions	74	00000000
+ctor	bone_collisions	78	00000003
+ctor	bone_collisions	7C	00000000
+ctor	bone_collisions	80	00000000
+ctor	bone_collisions	84	00000000
+ctor	bone_collisions	88	00BD3330
+ctor	bone_collisions	8C	00000005
+ctor	bone_collisions	90	00000017
+ctor	bone_collisions	94	70050028
+ctor	bone_collisions	98	00000000
+ctor	bone_collisions	9C	00000000
+ctor	bone_collisions	A0	00000000
+ctor	bone_collisions	A4	00000001
+ctor	bone_collisions	A8	00000000
+ctor	bone_collisions	AC	60A0C0DE
+ctor	bone_collisions	B0	00000000
+ctor	bone_collisions	B4	00000000
+ctor	bone_collisions	B8	00000000
+ctor	bone_collisions	BC	3F800000
+ctor	bone_collisions	C0	3F800000
+ctor	bone_collisions	C4	00000000
+ctor	bone_collisions	C8	00000003
+ctor	bone_collisions	CC	00000000
+ctor	bone_collisions	D0	00000000
+ctor	bone_collisions	D4	00000000
+ctor	bone_collisions	D8	00BD3330
+ctor	bone_collisions	DC	00000005
+ctor	bone_collisions	E0	00000017
+ctor	bone_collisions	E4	7005004C
+ctor	bone_collisions	E8	00000000
+ctor	bone_collisions	EC	00000000
+ctor	bone_collisions	F0	00000000
+ctor	bone_collisions	F4	00000001
+ctor	bone_collisions	F8	00000000
+ctor	bone_collisions	FC	60A0C0DE
+ctor	bone_collisions	100	00000000
+ctor	bone_collisions	104	00000000
+ctor	bone_collisions	108	00000000
+ctor	bone_collisions	10C	3F800000
+ctor	bone_collisions	110	3F800000
+ctor	bone_collisions	114	00000000
+ctor	bone_collisions	118	00000003
+ctor	bone_collisions	11C	00000000
+ctor	bone_collisions	120	00000000
+ctor	bone_collisions	124	00000000
+ctor	bone_collisions	128	00BD3330
+ctor	bone_collisions	12C	00000005
+ctor	bone_collisions	130	00000017
+ctor	bone_collisions	134	70050070
+ctor	bone_collisions	138	00000000
+ctor	bone_collisions	13C	00000000
+ctor	bone_collisions	140	00000000
+ctor	bone_collisions	144	00000001
+ctor	bone_collisions	148	00000000
+ctor	bone_collisions	14C	60A0C0DE
+ctor	bone_collisions	150	00000000
+ctor	bone_collisions	154	00000000
+ctor	bone_collisions	158	00000000
+ctor	bone_collisions	15C	3F800000
+ctor	bone_collisions	160	3F800000
+ctor	bone_collisions	164	00000000
+ctor	bone_collisions	168	00000003
+ctor	bone_collisions	16C	00000000
+ctor	bone_collisions	170	00000000
+ctor	bone_collisions	174	00000000
+ctor	bone_collisions	178	00BD2DA0
+ctor	bone_collisions	17C	00000002
+ctor	bone_collisions	180	00000017
+ctor	bone_collisions	184	70010234
+ctor	bone_collisions	188	00000000
+ctor	bone_collisions	18C	00000000
+ctor	bone_collisions	190	00000000
+ctor	bone_collisions	194	00000001
+ctor	bone_collisions	198	00000000
+ctor	bone_collisions	19C	60A0C0DE
+ctor	bone_collisions	1A0	70050004
+ctor	bone_collisions	1A4	70050004
+ctor	bone_collisions	1A8	70050028
+ctor	bone_collisions	1AC	7005004C
+ctor	bone_collisions	1B0	70050070
+ctor	bone_collisions	1B4	00000000
+ctor	bone_collisions	1B8	00000000
+ctor	bone_collisions	1BC	00000000
+ctor	bone_collisions	1C0	00000000
+ctor	bone_collisions	1C4	00000000
+ctor	bone_collisions	1C8	00000000
+ctor	bone_collisions	1CC	00000000
+ctor	bone_collisions	1D0	00000000
+ctor	bone_collisions	1D4	00000000
+ctor	bone_collisions	1D8	00000000
+ctor	bone_collisions	1DC	00000000
+ctor	bone_collisions	1E0	00000000
+ctor	bone_collisions	1E4	00FF0404
+ctor	bone_collisions	1E8	00BD2E50
+ctor	bone_collisions	1EC	70050004
+ctor	bone_collisions	1F0	70050028
+ctor	bone_collisions	1F4	7005004C
+ctor	bone_collisions	1F8	70050070
+ctor	bone_collisions	1FC	00BD33A8
+ctor	bone_collisions	200	0000000A
+ctor	bone_collisions	204	0000001F
+ctor	bone_collisions	208	7001028C
+ctor	bone_collisions	20C	70010284
+ctor	bone_collisions	210	00000000
+ctor	bone_collisions	214	00000000
+ctor	bone_collisions	218	00000002
+ctor	bone_collisions	21C	00000000
+ctor	bone_collisions	220	60A0C0DE
+ctor	bone_collisions	224	00000000
+ctor	bone_collisions	228	00000000
+ctor	bone_collisions	22C	00000000
+ctor	bone_collisions	230	00000000
+ctor	bone_collisions	234	00000000
+ctor	bone_collisions	238	70010178
+ctor	bone_collisions	23C	00000000
+ctor	bone_collisions	240	00000000
+ctor	bone_collisions	244	00000000
+ctor	bone_collisions	248	00000001
+ctor	bone_collisions	24C	00000000
+ctor	bone_collisions	250	00000000
+ctor	bone_collisions	254	00000000
+ctor	bone_collisions	258	3F800000
+ctor	bone_collisions	25C	00BD3420
+ctor	bone_collisions	260	00000009
+ctor	bone_collisions	264	00000017
+ctor	bone_collisions	268	700102F4
+ctor	bone_collisions	26C	00000000
+ctor	bone_collisions	270	00000000
+ctor	bone_collisions	274	00000000
+ctor	bone_collisions	278	00000001
+ctor	bone_collisions	27C	00000000
+ctor	bone_collisions	280	60A0C0DE
+ctor	bone_collisions	284	00000000
+ctor	bone_collisions	288	700101FC
+ctor	bone_collisions	28C	00000000
+ctor	bone_collisions	290	700101FC
+ctor	bone_collisions	294	00000000
+ctor	bone_collisions	298	00000000
+ctor	bone_collisions	29C	00000000
+ctor	bone_collisions	2A0	00000000
+ctor	bone_collisions	2A4	00000000
+ctor	bone_collisions	2A8	00000000
+ctor	bone_collisions	2AC	00000001
+ctor	bone_collisions	2B0	00000000
+ctor	bone_collisions	2B4	00000000
+ctor	bone_collisions	2B8	00000000
+ctor	bone_collisions	2BC	3F800000
+ctor	bone_collisions	2C0	00000000
+ctor	bone_collisions	2C4	00000000
+ctor	bone_collisions	2C8	00000000
+ctor	bone_collisions	2CC	00BD2E00
+ctor	bone_collisions	2D0	00000001
+ctor	bone_collisions	2D4	0000000F
+ctor	bone_collisions	2D8	00000000
+ctor	bone_collisions	2DC	00000000
+ctor	bone_collisions	2E0	00000000
+ctor	bone_collisions	2E4	00000000
+ctor	bone_collisions	2E8	00000000
+ctor	bone_collisions	2EC	00000000
+ctor	bone_collisions	2F0	60A0C0DE
+ctor	bone_collisions	2F4	00000000
+ctor	bone_collisions	2F8	7001025C
+ctor	bone_collisions	2FC	00000000
+ctor	bone_collisions	300	00000000
+ctor	bone_collisions	304	00000000
+ctor	bone_collisions	308	00000000
+ctor	bone_collisions	30C	00000000
+ctor	bone_collisions	310	00000000
+ctor	bone_collisions	314	00000000
+ctor	bone_collisions	318	00000000
+ctor	bone_collisions	31C	00000000
+ctor	bone_collisions	320	00000000
+ctor	bone_collisions	324	00000000
+ctor	bone_collisions	328	00000000
+ctor	bone_collisions	32C	00000000
+ctor	bone_collisions	330	00000000
+ctor	bone_collisions	334	00000000
+ctor	bone_collisions	338	00000000
+ctor	bone_collisions	33C	00000000
+ctor	bone_collisions	340	00000000
+ctor_track	bone_collisions	0	0	00000000
+ctor_track	bone_collisions	0	4	70010038
+ctor_track	bone_collisions	0	8	3F800000
+ctor_track	bone_collisions	0	C	00000000
+ctor_track	bone_collisions	0	10	3F800000
+ctor_track	bone_collisions	0	14	3F800000
+ctor_track	bone_collisions	0	18	00000000
+ctor_track	bone_collisions	0	1C	00280000
+ctor_track	bone_collisions	0	20	60A0C0DE
+ctor_track	bone_collisions	1	0	00000000
+ctor_track	bone_collisions	1	4	70010088
+ctor_track	bone_collisions	1	8	3F800000
+ctor_track	bone_collisions	1	C	00000000
+ctor_track	bone_collisions	1	10	3F800000
+ctor_track	bone_collisions	1	14	3F800000
+ctor_track	bone_collisions	1	18	00000000
+ctor_track	bone_collisions	1	1C	00280000
+ctor_track	bone_collisions	1	20	60A0C0DE
+ctor_track	bone_collisions	2	0	00000000
+ctor_track	bone_collisions	2	4	700100D8
+ctor_track	bone_collisions	2	8	3F800000
+ctor_track	bone_collisions	2	C	00000000
+ctor_track	bone_collisions	2	10	3F800000
+ctor_track	bone_collisions	2	14	3F800000
+ctor_track	bone_collisions	2	18	00000000
+ctor_track	bone_collisions	2	1C	00280000
+ctor_track	bone_collisions	2	20	60A0C0DE
+ctor_track	bone_collisions	3	0	00000000
+ctor_track	bone_collisions	3	4	70010128
+ctor_track	bone_collisions	3	8	3F800000
+ctor_track	bone_collisions	3	C	00000000
+ctor_track	bone_collisions	3	10	3F800000
+ctor_track	bone_collisions	3	14	3F800000
+ctor_track	bone_collisions	3	18	00000000
+ctor_track	bone_collisions	3	1C	00280000
+ctor_track	bone_collisions	3	20	60A0C0DE
+init	bone_collisions	0	00BD2ED0
+init	bone_collisions	4	00000004
+init	bone_collisions	8	0000000B
+init	bone_collisions	C	00000000
+init	bone_collisions	10	00000000
+init	bone_collisions	14	00000000
+init	bone_collisions	18	00000000
+init	bone_collisions	1C	00000000
+init	bone_collisions	20	00000000
+init	bone_collisions	24	60A0C0DE
+init	bone_collisions	28	700102CC
+init	bone_collisions	2C	4004B451
+init	bone_collisions	30	00000002
+init	bone_collisions	34	00000000
+init	bone_collisions	38	00BD3330
+init	bone_collisions	3C	00000005
+init	bone_collisions	40	00000017
+init	bone_collisions	44	70050004
+init	bone_collisions	48	00000000
+init	bone_collisions	4C	00000000
+init	bone_collisions	50	00000000
+init	bone_collisions	54	00000001
+init	bone_collisions	58	00000000
+init	bone_collisions	5C	60A0C0DE
+init	bone_collisions	60	70030000
+init	bone_collisions	64	00000000
+init	bone_collisions	68	00000000
+init	bone_collisions	6C	3F800000
+init	bone_collisions	70	3F800000
+init	bone_collisions	74	00000000
+init	bone_collisions	78	00000003
+init	bone_collisions	7C	4004B451
+init	bone_collisions	80	00001001
+init	bone_collisions	84	00000000
+init	bone_collisions	88	00BD3330
+init	bone_collisions	8C	00000005
+init	bone_collisions	90	00000017
+init	bone_collisions	94	70050028
+init	bone_collisions	98	00000000
+init	bone_collisions	9C	00000000
+init	bone_collisions	A0	00000000
+init	bone_collisions	A4	00000001
+init	bone_collisions	A8	00000000
+init	bone_collisions	AC	60A0C0DE
+init	bone_collisions	B0	70031000
+init	bone_collisions	B4	00000000
+init	bone_collisions	B8	00000000
+init	bone_collisions	BC	3F800000
+init	bone_collisions	C0	3F800000
+init	bone_collisions	C4	00000000
+init	bone_collisions	C8	00000003
+init	bone_collisions	CC	4004B451
+init	bone_collisions	D0	00001002
+init	bone_collisions	D4	00000000
+init	bone_collisions	D8	00BD3330
+init	bone_collisions	DC	00000005
+init	bone_collisions	E0	00000017
+init	bone_collisions	E4	7005004C
+init	bone_collisions	E8	00000000
+init	bone_collisions	EC	00000000
+init	bone_collisions	F0	00000000
+init	bone_collisions	F4	00000001
+init	bone_collisions	F8	00000000
+init	bone_collisions	FC	60A0C0DE
+init	bone_collisions	100	70032000
+init	bone_collisions	104	00000000
+init	bone_collisions	108	00000000
+init	bone_collisions	10C	3F800000
+init	bone_collisions	110	3F800000
+init	bone_collisions	114	00000000
+init	bone_collisions	118	00000003
+init	bone_collisions	11C	4004B451
+init	bone_collisions	120	00001003
+init	bone_collisions	124	00000000
+init	bone_collisions	128	00BD3330
+init	bone_collisions	12C	00000005
+init	bone_collisions	130	00000017
+init	bone_collisions	134	70050070
+init	bone_collisions	138	00000000
+init	bone_collisions	13C	00000000
+init	bone_collisions	140	00000000
+init	bone_collisions	144	00000001
+init	bone_collisions	148	00000000
+init	bone_collisions	14C	60A0C0DE
+init	bone_collisions	150	70033000
+init	bone_collisions	154	00000000
+init	bone_collisions	158	00000000
+init	bone_collisions	15C	3F800000
+init	bone_collisions	160	3F800000
+init	bone_collisions	164	00000000
+init	bone_collisions	168	00000003
+init	bone_collisions	16C	4004B451
+init	bone_collisions	170	00001004
+init	bone_collisions	174	00000000
+init	bone_collisions	178	00BD2DA0
+init	bone_collisions	17C	00000002
+init	bone_collisions	180	00000017
+init	bone_collisions	184	70010234
+init	bone_collisions	188	00000000
+init	bone_collisions	18C	00000000
+init	bone_collisions	190	00000000
+init	bone_collisions	194	00000001
+init	bone_collisions	198	00000000
+init	bone_collisions	19C	60A0C0DE
+init	bone_collisions	1A0	70050004
+init	bone_collisions	1A4	70050004
+init	bone_collisions	1A8	70050028
+init	bone_collisions	1AC	7005004C
+init	bone_collisions	1B0	70050070
+init	bone_collisions	1B4	00000000
+init	bone_collisions	1B8	00000000
+init	bone_collisions	1BC	00000000
+init	bone_collisions	1C0	00000000
+init	bone_collisions	1C4	00000000
+init	bone_collisions	1C8	00000000
+init	bone_collisions	1CC	00000000
+init	bone_collisions	1D0	00000000
+init	bone_collisions	1D4	00000000
+init	bone_collisions	1D8	00000000
+init	bone_collisions	1DC	00000000
+init	bone_collisions	1E0	00000000
+init	bone_collisions	1E4	00FF0404
+init	bone_collisions	1E8	00BD2E50
+init	bone_collisions	1EC	70050004
+init	bone_collisions	1F0	70050028
+init	bone_collisions	1F4	7005004C
+init	bone_collisions	1F8	70050070
+init	bone_collisions	1FC	00BD33A8
+init	bone_collisions	200	0000000A
+init	bone_collisions	204	0000001F
+init	bone_collisions	208	7001028C
+init	bone_collisions	20C	70010284
+init	bone_collisions	210	00000000
+init	bone_collisions	214	00000000
+init	bone_collisions	218	00000002
+init	bone_collisions	21C	00000000
+init	bone_collisions	220	60A0C0DE
+init	bone_collisions	224	00000007
+init	bone_collisions	228	00000000
+init	bone_collisions	22C	00000000
+init	bone_collisions	230	00000000
+init	bone_collisions	234	00000000
+init	bone_collisions	238	70010178
+init	bone_collisions	23C	00000000
+init	bone_collisions	240	00000000
+init	bone_collisions	244	00000000
+init	bone_collisions	248	3F800002
+init	bone_collisions	24C	00000000
+init	bone_collisions	250	00000000
+init	bone_collisions	254	00000000
+init	bone_collisions	258	3F800000
+init	bone_collisions	25C	00BD3420
+init	bone_collisions	260	00000009
+init	bone_collisions	264	00000017
+init	bone_collisions	268	700102F4
+init	bone_collisions	26C	00000000
+init	bone_collisions	270	00000000
+init	bone_collisions	274	00000000
+init	bone_collisions	278	00000001
+init	bone_collisions	27C	00000000
+init	bone_collisions	280	60A0C0DE
+init	bone_collisions	284	00000000
+init	bone_collisions	288	700101FC
+init	bone_collisions	28C	00000000
+init	bone_collisions	290	700101FC
+init	bone_collisions	294	4004B451
+init	bone_collisions	298	00000000
+init	bone_collisions	29C	00000000
+init	bone_collisions	2A0	00000000
+init	bone_collisions	2A4	00000000
+init	bone_collisions	2A8	00000000
+init	bone_collisions	2AC	00000002
+init	bone_collisions	2B0	00000000
+init	bone_collisions	2B4	00000000
+init	bone_collisions	2B8	00000000
+init	bone_collisions	2BC	3F800000
+init	bone_collisions	2C0	00000000
+init	bone_collisions	2C4	700500A0
+init	bone_collisions	2C8	70050190
+init	bone_collisions	2CC	00BD2E00
+init	bone_collisions	2D0	00000001
+init	bone_collisions	2D4	0000000F
+init	bone_collisions	2D8	00000000
+init	bone_collisions	2DC	00000000
+init	bone_collisions	2E0	00000000
+init	bone_collisions	2E4	00000000
+init	bone_collisions	2E8	00000000
+init	bone_collisions	2EC	00000000
+init	bone_collisions	2F0	60A0C0DE
+init	bone_collisions	2F4	00000000
+init	bone_collisions	2F8	7001025C
+init	bone_collisions	2FC	00000000
+init	bone_collisions	300	00000000
+init	bone_collisions	304	00000000
+init	bone_collisions	308	3F800000
+init	bone_collisions	30C	00000000
+init	bone_collisions	310	00000000
+init	bone_collisions	314	3F800000
+init	bone_collisions	318	00000000
+init	bone_collisions	31C	00000000
+init	bone_collisions	320	3FECCCCD
+init	bone_collisions	324	40700000
+init	bone_collisions	328	00000000
+init	bone_collisions	32C	00000000
+init	bone_collisions	330	00000000
+init	bone_collisions	334	00000000
+init	bone_collisions	338	00000000
+init	bone_collisions	33C	00000000
+init	bone_collisions	340	00000001
+init_track	bone_collisions	0	0	00000000
+init_track	bone_collisions	0	4	70010038
+init_track	bone_collisions	0	8	3F800000
+init_track	bone_collisions	0	C	40555555
+init_track	bone_collisions	0	10	00000000
+init_track	bone_collisions	0	14	3F800000
+init_track	bone_collisions	0	18	00000000
+init_track	bone_collisions	0	1C	00200000
+init_track	bone_collisions	0	20	60A0C0DE
+init_track	bone_collisions	1	0	00000000
+init_track	bone_collisions	1	4	70010088
+init_track	bone_collisions	1	8	3F800000
+init_track	bone_collisions	1	C	40555555
+init_track	bone_collisions	1	10	00000000
+init_track	bone_collisions	1	14	3F800000
+init_track	bone_collisions	1	18	00000000
+init_track	bone_collisions	1	1C	00200000
+init_track	bone_collisions	1	20	60A0C0DE
+init_track	bone_collisions	2	0	00000000
+init_track	bone_collisions	2	4	700100D8
+init_track	bone_collisions	2	8	3F800000
+init_track	bone_collisions	2	C	40555555
+init_track	bone_collisions	2	10	00000000
+init_track	bone_collisions	2	14	3F800000
+init_track	bone_collisions	2	18	00000000
+init_track	bone_collisions	2	1C	00200000
+init_track	bone_collisions	2	20	60A0C0DE
+init_track	bone_collisions	3	0	00000000
+init_track	bone_collisions	3	4	70010128
+init_track	bone_collisions	3	8	3F800000
+init_track	bone_collisions	3	C	40555555
+init_track	bone_collisions	3	10	3F800000
+init_track	bone_collisions	3	14	3F800000
+init_track	bone_collisions	3	18	00000000
+init_track	bone_collisions	3	1C	00280000
+init_track	bone_collisions	3	20	60A0C0DE
+solver	bone_collisions	0	0014	0015	0016
+solver	bone_collisions	1	0017	0018	0019
+in	bone_wrap	guid	4004B451
+in	bone_wrap	handle	0	00001001
+in	bone_wrap	lookup	0	F71C4238	BF800000	BF800000
+in	bone_wrap	handle	1	00001002
+in	bone_wrap	lookup	1	B99AD3B3	BF800000	BF800000
+in	bone_wrap	handle	2	00001003
+in	bone_wrap	lookup	2	695F945A	BF800000	BF800000
+in	bone_wrap	handle	3	00001004
+in	bone_wrap	lookup	3	5AAC9B8D	BF800000	BF800000
+in	bone_wrap	asset	F71C4238	2	3F08ABB4	40C645A2	1
+in	bone_wrap	event	F71C4238	0	3DCCCCCD	000000A1	000000B1
+in	bone_wrap	asset	B99AD3B3	2	3F44764B	401FEF9E	0
+in	bone_wrap	asset	695F945A	2	3F957B74	3F995810	2
+in	bone_wrap	event	695F945A	0	3F000000	000000A2	000000B2
+in	bone_wrap	event	695F945A	1	3F666666	000000A3	000000B3
+in	bone_wrap	asset	5AAC9B8D	2	40536944	00000000	0
+in	bone_wrap	asset	9D886544	2	00000000	00000000	0
+in	bone_wrap	pos	41200000	40000000	C0400000
+in	bone_wrap	stamp	0000004D
+in	bone_wrap	quat	00000000	00000000	00000000	3F800000
+in	bone_wrap	speeds	3F99999A	40200000	40A00000
+in	bone_wrap	skeleton	16	0000FFFF
+in	bone_wrap	bone	0	0000020F	00000002
+in	bone_wrap	bone	1	CBC1EB51	00000007
+in	bone_wrap	bone	2	76853D12	00000014
+in	bone_wrap	bone	3	A76C9842	00000015
+in	bone_wrap	bone	4	C2299AC4	00000017
+in	bone_wrap	bone	5	0000030F	00000003
+in	bone_wrap	bone	6	00000000	00000000
+in	bone_wrap	bone	7	00000000	00000000
+in	bone_wrap	bone	8	00000000	00000000
+in	bone_wrap	bone	9	00000000	00000000
+in	bone_wrap	bone	10	00000000	00000000
+in	bone_wrap	bone	11	3120671B	00000019
+in	bone_wrap	bone	12	0163705C	00000018
+in	bone_wrap	bone	13	1226F58D	00000016
+in	bone_wrap	bone	14	00000000	00000000
+in	bone_wrap	bone	15	0000010F	00000001
+ctor	bone_wrap	0	00BD2ED0
+ctor	bone_wrap	4	00000004
+ctor	bone_wrap	8	0000000B
+ctor	bone_wrap	C	00000000
+ctor	bone_wrap	10	00000000
+ctor	bone_wrap	14	00000000
+ctor	bone_wrap	18	00000000
+ctor	bone_wrap	1C	00000000
+ctor	bone_wrap	20	00000000
+ctor	bone_wrap	24	60A0C0DE
+ctor	bone_wrap	28	700102CC
+ctor	bone_wrap	2C	00000000
+ctor	bone_wrap	30	00000000
+ctor	bone_wrap	34	00000000
+ctor	bone_wrap	38	00BD3330
+ctor	bone_wrap	3C	00000005
+ctor	bone_wrap	40	00000017
+ctor	bone_wrap	44	70050004
+ctor	bone_wrap	48	00000000
+ctor	bone_wrap	4C	00000000
+ctor	bone_wrap	50	00000000
+ctor	bone_wrap	54	00000001
+ctor	bone_wrap	58	00000000
+ctor	bone_wrap	5C	60A0C0DE
+ctor	bone_wrap	60	00000000
+ctor	bone_wrap	64	00000000
+ctor	bone_wrap	68	00000000
+ctor	bone_wrap	6C	3F800000
+ctor	bone_wrap	70	3F800000
+ctor	bone_wrap	74	00000000
+ctor	bone_wrap	78	00000003
+ctor	bone_wrap	7C	00000000
+ctor	bone_wrap	80	00000000
+ctor	bone_wrap	84	00000000
+ctor	bone_wrap	88	00BD3330
+ctor	bone_wrap	8C	00000005
+ctor	bone_wrap	90	00000017
+ctor	bone_wrap	94	70050028
+ctor	bone_wrap	98	00000000
+ctor	bone_wrap	9C	00000000
+ctor	bone_wrap	A0	00000000
+ctor	bone_wrap	A4	00000001
+ctor	bone_wrap	A8	00000000
+ctor	bone_wrap	AC	60A0C0DE
+ctor	bone_wrap	B0	00000000
+ctor	bone_wrap	B4	00000000
+ctor	bone_wrap	B8	00000000
+ctor	bone_wrap	BC	3F800000
+ctor	bone_wrap	C0	3F800000
+ctor	bone_wrap	C4	00000000
+ctor	bone_wrap	C8	00000003
+ctor	bone_wrap	CC	00000000
+ctor	bone_wrap	D0	00000000
+ctor	bone_wrap	D4	00000000
+ctor	bone_wrap	D8	00BD3330
+ctor	bone_wrap	DC	00000005
+ctor	bone_wrap	E0	00000017
+ctor	bone_wrap	E4	7005004C
+ctor	bone_wrap	E8	00000000
+ctor	bone_wrap	EC	00000000
+ctor	bone_wrap	F0	00000000
+ctor	bone_wrap	F4	00000001
+ctor	bone_wrap	F8	00000000
+ctor	bone_wrap	FC	60A0C0DE
+ctor	bone_wrap	100	00000000
+ctor	bone_wrap	104	00000000
+ctor	bone_wrap	108	00000000
+ctor	bone_wrap	10C	3F800000
+ctor	bone_wrap	110	3F800000
+ctor	bone_wrap	114	00000000
+ctor	bone_wrap	118	00000003
+ctor	bone_wrap	11C	00000000
+ctor	bone_wrap	120	00000000
+ctor	bone_wrap	124	00000000
+ctor	bone_wrap	128	00BD3330
+ctor	bone_wrap	12C	00000005
+ctor	bone_wrap	130	00000017
+ctor	bone_wrap	134	70050070
+ctor	bone_wrap	138	00000000
+ctor	bone_wrap	13C	00000000
+ctor	bone_wrap	140	00000000
+ctor	bone_wrap	144	00000001
+ctor	bone_wrap	148	00000000
+ctor	bone_wrap	14C	60A0C0DE
+ctor	bone_wrap	150	00000000
+ctor	bone_wrap	154	00000000
+ctor	bone_wrap	158	00000000
+ctor	bone_wrap	15C	3F800000
+ctor	bone_wrap	160	3F800000
+ctor	bone_wrap	164	00000000
+ctor	bone_wrap	168	00000003
+ctor	bone_wrap	16C	00000000
+ctor	bone_wrap	170	00000000
+ctor	bone_wrap	174	00000000
+ctor	bone_wrap	178	00BD2DA0
+ctor	bone_wrap	17C	00000002
+ctor	bone_wrap	180	00000017
+ctor	bone_wrap	184	70010234
+ctor	bone_wrap	188	00000000
+ctor	bone_wrap	18C	00000000
+ctor	bone_wrap	190	00000000
+ctor	bone_wrap	194	00000001
+ctor	bone_wrap	198	00000000
+ctor	bone_wrap	19C	60A0C0DE
+ctor	bone_wrap	1A0	70050004
+ctor	bone_wrap	1A4	70050004
+ctor	bone_wrap	1A8	70050028
+ctor	bone_wrap	1AC	7005004C
+ctor	bone_wrap	1B0	70050070
+ctor	bone_wrap	1B4	00000000
+ctor	bone_wrap	1B8	00000000
+ctor	bone_wrap	1BC	00000000
+ctor	bone_wrap	1C0	00000000
+ctor	bone_wrap	1C4	00000000
+ctor	bone_wrap	1C8	00000000
+ctor	bone_wrap	1CC	00000000
+ctor	bone_wrap	1D0	00000000
+ctor	bone_wrap	1D4	00000000
+ctor	bone_wrap	1D8	00000000
+ctor	bone_wrap	1DC	00000000
+ctor	bone_wrap	1E0	00000000
+ctor	bone_wrap	1E4	00FF0404
+ctor	bone_wrap	1E8	00BD2E50
+ctor	bone_wrap	1EC	70050004
+ctor	bone_wrap	1F0	70050028
+ctor	bone_wrap	1F4	7005004C
+ctor	bone_wrap	1F8	70050070
+ctor	bone_wrap	1FC	00BD33A8
+ctor	bone_wrap	200	0000000A
+ctor	bone_wrap	204	0000001F
+ctor	bone_wrap	208	7001028C
+ctor	bone_wrap	20C	70010284
+ctor	bone_wrap	210	00000000
+ctor	bone_wrap	214	00000000
+ctor	bone_wrap	218	00000002
+ctor	bone_wrap	21C	00000000
+ctor	bone_wrap	220	60A0C0DE
+ctor	bone_wrap	224	00000000
+ctor	bone_wrap	228	00000000
+ctor	bone_wrap	22C	00000000
+ctor	bone_wrap	230	00000000
+ctor	bone_wrap	234	00000000
+ctor	bone_wrap	238	70010178
+ctor	bone_wrap	23C	00000000
+ctor	bone_wrap	240	00000000
+ctor	bone_wrap	244	00000000
+ctor	bone_wrap	248	00000001
+ctor	bone_wrap	24C	00000000
+ctor	bone_wrap	250	00000000
+ctor	bone_wrap	254	00000000
+ctor	bone_wrap	258	3F800000
+ctor	bone_wrap	25C	00BD3420
+ctor	bone_wrap	260	00000009
+ctor	bone_wrap	264	00000017
+ctor	bone_wrap	268	700102F4
+ctor	bone_wrap	26C	00000000
+ctor	bone_wrap	270	00000000
+ctor	bone_wrap	274	00000000
+ctor	bone_wrap	278	00000001
+ctor	bone_wrap	27C	00000000
+ctor	bone_wrap	280	60A0C0DE
+ctor	bone_wrap	284	00000000
+ctor	bone_wrap	288	700101FC
+ctor	bone_wrap	28C	00000000
+ctor	bone_wrap	290	700101FC
+ctor	bone_wrap	294	00000000
+ctor	bone_wrap	298	00000000
+ctor	bone_wrap	29C	00000000
+ctor	bone_wrap	2A0	00000000
+ctor	bone_wrap	2A4	00000000
+ctor	bone_wrap	2A8	00000000
+ctor	bone_wrap	2AC	00000001
+ctor	bone_wrap	2B0	00000000
+ctor	bone_wrap	2B4	00000000
+ctor	bone_wrap	2B8	00000000
+ctor	bone_wrap	2BC	3F800000
+ctor	bone_wrap	2C0	00000000
+ctor	bone_wrap	2C4	00000000
+ctor	bone_wrap	2C8	00000000
+ctor	bone_wrap	2CC	00BD2E00
+ctor	bone_wrap	2D0	00000001
+ctor	bone_wrap	2D4	0000000F
+ctor	bone_wrap	2D8	00000000
+ctor	bone_wrap	2DC	00000000
+ctor	bone_wrap	2E0	00000000
+ctor	bone_wrap	2E4	00000000
+ctor	bone_wrap	2E8	00000000
+ctor	bone_wrap	2EC	00000000
+ctor	bone_wrap	2F0	60A0C0DE
+ctor	bone_wrap	2F4	00000000
+ctor	bone_wrap	2F8	7001025C
+ctor	bone_wrap	2FC	00000000
+ctor	bone_wrap	300	00000000
+ctor	bone_wrap	304	00000000
+ctor	bone_wrap	308	00000000
+ctor	bone_wrap	30C	00000000
+ctor	bone_wrap	310	00000000
+ctor	bone_wrap	314	00000000
+ctor	bone_wrap	318	00000000
+ctor	bone_wrap	31C	00000000
+ctor	bone_wrap	320	00000000
+ctor	bone_wrap	324	00000000
+ctor	bone_wrap	328	00000000
+ctor	bone_wrap	32C	00000000
+ctor	bone_wrap	330	00000000
+ctor	bone_wrap	334	00000000
+ctor	bone_wrap	338	00000000
+ctor	bone_wrap	33C	00000000
+ctor	bone_wrap	340	00000000
+ctor_track	bone_wrap	0	0	00000000
+ctor_track	bone_wrap	0	4	70010038
+ctor_track	bone_wrap	0	8	3F800000
+ctor_track	bone_wrap	0	C	00000000
+ctor_track	bone_wrap	0	10	3F800000
+ctor_track	bone_wrap	0	14	3F800000
+ctor_track	bone_wrap	0	18	00000000
+ctor_track	bone_wrap	0	1C	00280000
+ctor_track	bone_wrap	0	20	60A0C0DE
+ctor_track	bone_wrap	1	0	00000000
+ctor_track	bone_wrap	1	4	70010088
+ctor_track	bone_wrap	1	8	3F800000
+ctor_track	bone_wrap	1	C	00000000
+ctor_track	bone_wrap	1	10	3F800000
+ctor_track	bone_wrap	1	14	3F800000
+ctor_track	bone_wrap	1	18	00000000
+ctor_track	bone_wrap	1	1C	00280000
+ctor_track	bone_wrap	1	20	60A0C0DE
+ctor_track	bone_wrap	2	0	00000000
+ctor_track	bone_wrap	2	4	700100D8
+ctor_track	bone_wrap	2	8	3F800000
+ctor_track	bone_wrap	2	C	00000000
+ctor_track	bone_wrap	2	10	3F800000
+ctor_track	bone_wrap	2	14	3F800000
+ctor_track	bone_wrap	2	18	00000000
+ctor_track	bone_wrap	2	1C	00280000
+ctor_track	bone_wrap	2	20	60A0C0DE
+ctor_track	bone_wrap	3	0	00000000
+ctor_track	bone_wrap	3	4	70010128
+ctor_track	bone_wrap	3	8	3F800000
+ctor_track	bone_wrap	3	C	00000000
+ctor_track	bone_wrap	3	10	3F800000
+ctor_track	bone_wrap	3	14	3F800000
+ctor_track	bone_wrap	3	18	00000000
+ctor_track	bone_wrap	3	1C	00280000
+ctor_track	bone_wrap	3	20	60A0C0DE
+init	bone_wrap	0	00BD2ED0
+init	bone_wrap	4	00000004
+init	bone_wrap	8	0000000B
+init	bone_wrap	C	00000000
+init	bone_wrap	10	00000000
+init	bone_wrap	14	00000000
+init	bone_wrap	18	00000000
+init	bone_wrap	1C	00000000
+init	bone_wrap	20	00000000
+init	bone_wrap	24	60A0C0DE
+init	bone_wrap	28	700102CC
+init	bone_wrap	2C	4004B451
+init	bone_wrap	30	00000002
+init	bone_wrap	34	00000000
+init	bone_wrap	38	00BD3330
+init	bone_wrap	3C	00000005
+init	bone_wrap	40	00000017
+init	bone_wrap	44	70050004
+init	bone_wrap	48	00000000
+init	bone_wrap	4C	00000000
+init	bone_wrap	50	00000000
+init	bone_wrap	54	00000001
+init	bone_wrap	58	00000000
+init	bone_wrap	5C	60A0C0DE
+init	bone_wrap	60	70030000
+init	bone_wrap	64	00000000
+init	bone_wrap	68	00000000
+init	bone_wrap	6C	3F800000
+init	bone_wrap	70	3F800000
+init	bone_wrap	74	00000000
+init	bone_wrap	78	00000003
+init	bone_wrap	7C	4004B451
+init	bone_wrap	80	00001001
+init	bone_wrap	84	00000000
+init	bone_wrap	88	00BD3330
+init	bone_wrap	8C	00000005
+init	bone_wrap	90	00000017
+init	bone_wrap	94	70050028
+init	bone_wrap	98	00000000
+init	bone_wrap	9C	00000000
+init	bone_wrap	A0	00000000
+init	bone_wrap	A4	00000001
+init	bone_wrap	A8	00000000
+init	bone_wrap	AC	60A0C0DE
+init	bone_wrap	B0	70031000
+init	bone_wrap	B4	00000000
+init	bone_wrap	B8	00000000
+init	bone_wrap	BC	3F800000
+init	bone_wrap	C0	3F800000
+init	bone_wrap	C4	00000000
+init	bone_wrap	C8	00000003
+init	bone_wrap	CC	4004B451
+init	bone_wrap	D0	00001002
+init	bone_wrap	D4	00000000
+init	bone_wrap	D8	00BD3330
+init	bone_wrap	DC	00000005
+init	bone_wrap	E0	00000017
+init	bone_wrap	E4	7005004C
+init	bone_wrap	E8	00000000
+init	bone_wrap	EC	00000000
+init	bone_wrap	F0	00000000
+init	bone_wrap	F4	00000001
+init	bone_wrap	F8	00000000
+init	bone_wrap	FC	60A0C0DE
+init	bone_wrap	100	70032000
+init	bone_wrap	104	00000000
+init	bone_wrap	108	00000000
+init	bone_wrap	10C	3F800000
+init	bone_wrap	110	3F800000
+init	bone_wrap	114	00000000
+init	bone_wrap	118	00000003
+init	bone_wrap	11C	4004B451
+init	bone_wrap	120	00001003
+init	bone_wrap	124	00000000
+init	bone_wrap	128	00BD3330
+init	bone_wrap	12C	00000005
+init	bone_wrap	130	00000017
+init	bone_wrap	134	70050070
+init	bone_wrap	138	00000000
+init	bone_wrap	13C	00000000
+init	bone_wrap	140	00000000
+init	bone_wrap	144	00000001
+init	bone_wrap	148	00000000
+init	bone_wrap	14C	60A0C0DE
+init	bone_wrap	150	70033000
+init	bone_wrap	154	00000000
+init	bone_wrap	158	00000000
+init	bone_wrap	15C	3F800000
+init	bone_wrap	160	3F800000
+init	bone_wrap	164	00000000
+init	bone_wrap	168	00000003
+init	bone_wrap	16C	4004B451
+init	bone_wrap	170	00001004
+init	bone_wrap	174	00000000
+init	bone_wrap	178	00BD2DA0
+init	bone_wrap	17C	00000002
+init	bone_wrap	180	00000017
+init	bone_wrap	184	70010234
+init	bone_wrap	188	00000000
+init	bone_wrap	18C	00000000
+init	bone_wrap	190	00000000
+init	bone_wrap	194	00000001
+init	bone_wrap	198	00000000
+init	bone_wrap	19C	60A0C0DE
+init	bone_wrap	1A0	70050004
+init	bone_wrap	1A4	70050004
+init	bone_wrap	1A8	70050028
+init	bone_wrap	1AC	7005004C
+init	bone_wrap	1B0	70050070
+init	bone_wrap	1B4	00000000
+init	bone_wrap	1B8	00000000
+init	bone_wrap	1BC	00000000
+init	bone_wrap	1C0	00000000
+init	bone_wrap	1C4	00000000
+init	bone_wrap	1C8	00000000
+init	bone_wrap	1CC	00000000
+init	bone_wrap	1D0	00000000
+init	bone_wrap	1D4	00000000
+init	bone_wrap	1D8	00000000
+init	bone_wrap	1DC	00000000
+init	bone_wrap	1E0	00000000
+init	bone_wrap	1E4	00FF0404
+init	bone_wrap	1E8	00BD2E50
+init	bone_wrap	1EC	70050004
+init	bone_wrap	1F0	70050028
+init	bone_wrap	1F4	7005004C
+init	bone_wrap	1F8	70050070
+init	bone_wrap	1FC	00BD33A8
+init	bone_wrap	200	0000000A
+init	bone_wrap	204	0000001F
+init	bone_wrap	208	7001028C
+init	bone_wrap	20C	70010284
+init	bone_wrap	210	00000000
+init	bone_wrap	214	00000000
+init	bone_wrap	218	00000002
+init	bone_wrap	21C	00000000
+init	bone_wrap	220	60A0C0DE
+init	bone_wrap	224	00000007
+init	bone_wrap	228	00000000
+init	bone_wrap	22C	00000000
+init	bone_wrap	230	00000000
+init	bone_wrap	234	00000000
+init	bone_wrap	238	70010178
+init	bone_wrap	23C	00000000
+init	bone_wrap	240	00000000
+init	bone_wrap	244	00000000
+init	bone_wrap	248	3F800002
+init	bone_wrap	24C	00000000
+init	bone_wrap	250	00000000
+init	bone_wrap	254	00000000
+init	bone_wrap	258	3F800000
+init	bone_wrap	25C	00BD3420
+init	bone_wrap	260	00000009
+init	bone_wrap	264	00000017
+init	bone_wrap	268	700102F4
+init	bone_wrap	26C	00000000
+init	bone_wrap	270	00000000
+init	bone_wrap	274	00000000
+init	bone_wrap	278	00000001
+init	bone_wrap	27C	00000000
+init	bone_wrap	280	60A0C0DE
+init	bone_wrap	284	00000000
+init	bone_wrap	288	700101FC
+init	bone_wrap	28C	00000000
+init	bone_wrap	290	700101FC
+init	bone_wrap	294	4004B451
+init	bone_wrap	298	00000000
+init	bone_wrap	29C	00000000
+init	bone_wrap	2A0	00000000
+init	bone_wrap	2A4	00000000
+init	bone_wrap	2A8	00000000
+init	bone_wrap	2AC	00000002
+init	bone_wrap	2B0	00000000
+init	bone_wrap	2B4	00000000
+init	bone_wrap	2B8	00000000
+init	bone_wrap	2BC	3F800000
+init	bone_wrap	2C0	00000000
+init	bone_wrap	2C4	700500A0
+init	bone_wrap	2C8	70050190
+init	bone_wrap	2CC	00BD2E00
+init	bone_wrap	2D0	00000001
+init	bone_wrap	2D4	0000000F
+init	bone_wrap	2D8	00000000
+init	bone_wrap	2DC	00000000
+init	bone_wrap	2E0	00000000
+init	bone_wrap	2E4	00000000
+init	bone_wrap	2E8	00000000
+init	bone_wrap	2EC	00000000
+init	bone_wrap	2F0	60A0C0DE
+init	bone_wrap	2F4	00000000
+init	bone_wrap	2F8	7001025C
+init	bone_wrap	2FC	00000000
+init	bone_wrap	300	00000000
+init	bone_wrap	304	00000000
+init	bone_wrap	308	3F800000
+init	bone_wrap	30C	00000000
+init	bone_wrap	310	00000000
+init	bone_wrap	314	3F800000
+init	bone_wrap	318	00000000
+init	bone_wrap	31C	00000000
+init	bone_wrap	320	3FECCCCD
+init	bone_wrap	324	40700000
+init	bone_wrap	328	00000000
+init	bone_wrap	32C	00000000
+init	bone_wrap	330	00000000
+init	bone_wrap	334	00000000
+init	bone_wrap	338	00000000
+init	bone_wrap	33C	00000000
+init	bone_wrap	340	00000001
+init_track	bone_wrap	0	0	00000000
+init_track	bone_wrap	0	4	70010038
+init_track	bone_wrap	0	8	3F800000
+init_track	bone_wrap	0	C	40555555
+init_track	bone_wrap	0	10	00000000
+init_track	bone_wrap	0	14	3F800000
+init_track	bone_wrap	0	18	00000000
+init_track	bone_wrap	0	1C	00200000
+init_track	bone_wrap	0	20	60A0C0DE
+init_track	bone_wrap	1	0	00000000
+init_track	bone_wrap	1	4	70010088
+init_track	bone_wrap	1	8	3F800000
+init_track	bone_wrap	1	C	40555555
+init_track	bone_wrap	1	10	00000000
+init_track	bone_wrap	1	14	3F800000
+init_track	bone_wrap	1	18	00000000
+init_track	bone_wrap	1	1C	00200000
+init_track	bone_wrap	1	20	60A0C0DE
+init_track	bone_wrap	2	0	00000000
+init_track	bone_wrap	2	4	700100D8
+init_track	bone_wrap	2	8	3F800000
+init_track	bone_wrap	2	C	40555555
+init_track	bone_wrap	2	10	00000000
+init_track	bone_wrap	2	14	3F800000
+init_track	bone_wrap	2	18	00000000
+init_track	bone_wrap	2	1C	00200000
+init_track	bone_wrap	2	20	60A0C0DE
+init_track	bone_wrap	3	0	00000000
+init_track	bone_wrap	3	4	70010128
+init_track	bone_wrap	3	8	3F800000
+init_track	bone_wrap	3	C	40555555
+init_track	bone_wrap	3	10	3F800000
+init_track	bone_wrap	3	14	3F800000
+init_track	bone_wrap	3	18	00000000
+init_track	bone_wrap	3	1C	00280000
+init_track	bone_wrap	3	20	60A0C0DE
+solver	bone_wrap	0	0014	0015	0016
+solver	bone_wrap	1	0017	0018	0019
