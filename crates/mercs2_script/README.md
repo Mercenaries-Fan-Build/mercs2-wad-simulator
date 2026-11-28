@@ -19,11 +19,15 @@ A library crate with three parts:
   of a `"script"`, or `dynamic_import`'s dispatcher. `ScriptHost::pump_scripts` is the script update:
   it steps the queue with `mercs2_formats::script_loader::ScriptQueue` (state 2 builds the env:
   `_MODULES[name]`, `_THIS`, `[1]`, `_MODULESMETATABLE`; 3 runs the body; 4 calls `Init(env)`), then
-  the `dynamic_import` dispatcher. `import` only binds a module's env (nil before it is built) and
-  `inherit` appends one to the env's inherit list `[2]`; neither runs anything. Resources come from the
+  the `dynamic_import` dispatcher. `import` only binds a module's env (nil before it is built) into the
+  importer's own env (`rawset`), the dispatcher likewise into the requesting module's env, and
+  `inherit` appends one to the env's inherit list `[2]`; neither runs anything. A module env's misses
+  go to its inherit list, then to a raw read of the globals. `dynamic_remove` at no edge left clears
+  the importer's keys that name the module. Resources come from the
   game's WADs (stored INFO and DEPS) or from `.lua` files under the configured roots (by **lowercased
   file stem**; DEPS derived from the compiled chunk). `ScriptHost::load_module` is the tools' way to
-  have one module and its DEPS run.
+  have one module and its DEPS run; it returns the module's env and binds nothing (host code reaches a
+  module as `_MODULES.<lowercase name>`).
 * **References.** Given the archive block of every script (`ScriptHost::set_script_blocks`), the
   loader parses a block's scripts together: each DEPS entry holds one reference of the script it
   names. `dynamic_import` adds one (the importer's edge, from the env's `[1]`), the engine's requests
@@ -44,6 +48,8 @@ A library crate with three parts:
 * **No stand-ins unless asked for.** A global nothing defines reads nil, as in retail.
   `ScriptHost::enable_autostub` is the opt-in tracer that answers every unknown capitalised global with
   a logging stub table; the corpus tests and `mercs2_autoplay` use it, the game and the front end do not.
+  It sits on the globals' metatable, which a module's read does not reach (raw read): only code running
+  in the globals' env sees a stub.
   `mercs2_probe lua-globals` lists the capitalised globals the shipped level scripts read that nothing
   defines.
 
