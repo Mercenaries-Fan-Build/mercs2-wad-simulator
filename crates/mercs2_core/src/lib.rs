@@ -77,6 +77,9 @@ pub mod random;
 /// The executable's sine table `0xCF2900` (see `sine.rs`): [`sine`](sine::sine) and its length.
 pub mod sine;
 
+/// The x86 truncating conversions `cvttss2si` / `cvttsd2si` (see `x86.rs`).
+pub mod x86;
+
 /// The engine's per-1/60 s retention smoother `FUN_00714D90` and its vector form `FUN_0070EE10` (see
 /// `retention.rs`), which the vehicle, the on-foot controller and the cameras all ease through.
 pub mod retention;
