@@ -53,7 +53,7 @@
 //! | [`Heightmap`] / [`GroundHit`] (root) | bilinear terrain grid (`hkpSampledHeightFieldShape` stand-in) + the walkable-ground probe result |
 //! | [`CharacterController`] / [`HumanPhysicsActor`] (root, from [`hkp::character`]) | the game's `hkpCharacterProxy` and the human physics actor `FUN_004255C0` builds: capsules, phantom, proxy, context, states ([`DEFAULT_GRAVITY`]) |
 //! | [`RigidBody`] (root) | minimal sphere-body props/debris dynamics, stepped by [`StaticCollision::step_rigid_body`] |
-//! | [`broadphase`] | the lighter *direct-tri* API — free functions over a raw `&[[Vec3; 3]]` with no world object ([`broadphase::raycast`], [`broadphase::move_character`], [`broadphase::ground_below`], [`broadphase::ray_tri`]), used by the engine's on-foot player controller + camera boom. Accelerated by the same uniform-grid broadphase (cached per triangle slice, since these functions don't own their triangles), with the exact **bbox-culled** per-triangle tests unchanged — so a large floor/wall triangle a player stands in the middle of is still kept. |
+//! | [`broadphase`] | the lighter *direct-tri* API — free functions over a raw `&[[Vec3; 3]]` with no world object ([`broadphase::raycast`], [`broadphase::move_character`], [`broadphase::ground_below`], [`broadphase::ray_tri`]), used by the engine's on-foot player controller. Accelerated by the same uniform-grid broadphase (cached per triangle slice, since these functions don't own their triangles), with the exact **bbox-culled** per-triangle tests unchanged — so a large floor/wall triangle a player stands in the middle of is still kept. |
 //!
 //! `mercs2_engine` re-exports this crate as `mercs2_engine::physics`. Deferred work (Climbing/Ladder
 //! states, MOPP broadphase, full rigid-body dynamics) is itemised in `DEFERRED.md`.
@@ -357,7 +357,7 @@ impl StaticCollision {
     }
 
     /// The triangle set this impl queries (the persistent broadphase's compact resident buffer). Handed
-    /// to the free-function tri consumers (on-foot controller / camera boom) that still take a raw slice.
+    /// to the free-function tri consumers (the on-foot controller) that still take a raw slice.
     pub fn tris(&self) -> &[[Vec3; 3]] {
         self.grid.tris()
     }
