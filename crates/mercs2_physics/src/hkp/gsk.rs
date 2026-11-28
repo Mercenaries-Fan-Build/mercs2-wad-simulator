@@ -1273,6 +1273,28 @@ pub fn clamped_core(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a_t_b:
     Gsk::load(shape_a, shape_b, cache, 1).run(shape_a, shape_b, a_t_b)
 }
 
+/// The GSK as the convex agent's getClosestPoints `0x8CEB30` runs it: its own GSK object loaded from
+/// `cache` with `+0x10` = 0 (`0x8CEBC6`..`0x8CEC1D`), run with `a_t_b` (`0x8CEC65`), the cache not written
+/// back; then `FUN_0090FF70(out, pts)` (`0x8CEC83`). Answers (out, point), both in A space: out = (n.xyz,
+/// d) is `pts + 0x00` (`+0x20` holds d again), and the point `pts + 0x10` is A0 (GSK `+0x20`) when dimA = 1
+/// (`0x90FF94`), else d·n + B0 (GSK `+0xA0`, B0 in A space) when dimB = 1, each lane f32(n·d + B0), w too
+/// (`0x90FFB4`..`0x90FFFD`), else the segment point GSK `+0x130` (`0x910003`).
+pub fn closest_points(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a_t_b: &Transform, cache: &GskCache) -> (Vec4, Vec4) {
+    let mut g = Gsk::load(shape_a, shape_b, cache, 0);
+    // 0x8CEC6C: EAX ≠ 0 leaves without a point; with +0x10 = 0 only the clamp exit (EAX 4) could set it.
+    let out = g.run(shape_a, shape_b, a_t_b).unwrap_or_else(|| panic!("0x8CEB30 writes GSK +0x10 = 0 (0x8CEC12), yet the core took the clamp exit 0x9138DC"));
+    let point = if g.dim_a == 1 {
+        g.v.get(A)
+    } else if g.dim_b == 1 {
+        let (b0, d) = (g.v.get(B), ld(out[3]));
+        [0, 1, 2, 3].map(|k| st(ld(out[k]) * d + ld(b0[k])))
+    } else {
+        let seg = g.seg.unwrap_or_else(|| panic!("0x910003 reads GSK +0x130 (the segment point) that no segment/segment step wrote"));
+        [seg[0], seg[1], seg[2], seg[3]]
+    };
+    (out, point)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
