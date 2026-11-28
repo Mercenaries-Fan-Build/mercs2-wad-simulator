@@ -356,6 +356,36 @@ const STUB_NAMES: &[&str] = &[
     "AddPdaMapBlips",
 ];
 
+/// `GuiSetDialogBoxMode` (`0x0060F110`, mask `0x101FFE`, flag 0) and `GuiSetSupportMenuMode`
+/// (`0x0060EF90`, mask `0x7FFFFE`, flag 1), registered into `_G` by the routine at `0x028C10C0`. Each takes
+/// at least two arguments: a handle that is a userdata with a non-zero value, then nil or a boolean (nil
+/// reads as false). When the handle names a joined player (the exe looks the record up in the player pool
+/// and tests its first dword) the install thunk `0x006A2220(bool, mask, 0, flag)` runs and the cfunc answers
+/// true; every other path answers false and touches nothing. Full userdata (tag 7) is never minted by this
+/// host, so it reads as no handle.
+fn install_input_capture(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
+    for (name, mask, flag) in [("GuiSetDialogBoxMode", 0x101ffe_u32, false), ("GuiSetSupportMenuMode", 0x7ffffe_u32, true)] {
+        let hh = host.clone();
+        let f = lua.create_function(move |_, args: MultiValue| {
+            let on = match (args.len() > 1).then(|| args.get(1)) {
+                Some(Value::Nil) => false,
+                Some(Value::Boolean(b)) => b,
+                _ => return Ok(false),
+            };
+            let Some(guid) = Guid::from_value(&args.get(0)).opt() else { return Ok(false) };
+            let mut host = hh.borrow_mut();
+            let Some(world) = host.player_world() else { return Ok(false) };
+            if world.roster.by_guid(guid).is_none() {
+                return Ok(false);
+            }
+            world.set_input_capture(on, mask, flag);
+            Ok(true)
+        })?;
+        lua.globals().set(name, f)?;
+    }
+    Ok(())
+}
+
 /// HUD binding surface, wired to the retained-mode `mercs2_ui::WidgetTree` on the host (via the
 /// `EngineHost::hud`/`hud_ref` seam). Every widget/image/text/sprite/movie/flash/minimap node is real
 /// scene-graph state: create mints a handle, the mutators write the node's fields, and the getters read
@@ -1083,6 +1113,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     super::record_all(&mut b, lua, host, "Hud", &residue)?;
 
     let installed = b.install_global(GLOBAL)?;
+    install_input_capture(lua, host)?;
     // `_GuiInternal` is the internal alias for this same widget table (`MrxGuiBase` drives the HUD
     // through it — identical method set). Bind the alias to the installed table. `nVersion` marks the
     // newer engine that handles widget-tree recursion (child visibility etc.) natively, so `MrxGuiBase`
