@@ -85,7 +85,10 @@ pub fn seat_riders(world: &mut World, guids: &mut GuidMap, seated: &[(u64, u64, 
         if t.translation != pos || t.rotation != quat {
             t.translation = pos;
             t.rotation = quat;
-            guids.set_transform(rider_key, pos.to_array(), quat.to_array());
+            // The link solve writes a rider's row in place (`0x4FCA33`..`0x4FCAA4`), which the physics
+            // listener `0x434EA0` does not hear: the rider's actor takes the solve's float transform
+            // (`crate::locomotion::seated_humans_follow_rows`).
+            guids.set_transform_skipping_physics(rider_key, pos.to_array(), quat.to_array());
         }
     }
     Ok(())
@@ -294,6 +297,7 @@ mod tests {
         assert_eq!(t.rotation, boat_at.rotation);
         assert_eq!(guids.scene(0x4000_4E98).unwrap().pos, t.translation.to_array());
         assert_eq!(guids.take_moved(), vec![0x4000_4E98]);
+        assert!(guids.take_transform_writes().is_empty(), "the physics listener does not hear the link solve's write");
         // A second step moves nothing.
         seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap();
         assert!(guids.take_moved().is_empty());
