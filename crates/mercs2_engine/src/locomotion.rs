@@ -80,8 +80,8 @@ pub fn activate_human(
 ///    either (`0x66B746`).
 /// 2. `0x58F090(guid)` (`0x66B758`). It is VM; the x360 twin `FUN_822F8998` requests the full agent in
 ///    the AI manager's per-GUID state record
-///    ([`AiWorld::request_full_agent`](crate::ai::AiWorld::request_full_agent)). The agent object is not
-///    built (stand-in at the one place the transition constructs it).
+///    ([`AiWorld::request_full_agent`](crate::ai::AiWorld::request_full_agent)); a ready request builds
+///    the agent there from `agents` ([`AgentWorld`]).
 /// 3. The CheatInfiniteAmmo add `0x649180(0xDF9B10, guid, 0, 0, &1)` (`0x66B771`): the
 ///    [`CheatInfiniteAmmo`](crate::combat::CheatInfiniteAmmo) marker on the entity. It has no cheat gate.
 /// 4. The group `u16 [[0x1175E54] + 0x11408]` (`0x66B776`–`0x66B77C`), the AI manager's
@@ -100,15 +100,53 @@ pub fn ai_listener_complete(
     ai_record: Option<i32>,
     dead: bool,
     seat: Option<SeatedIn>,
+    agents: &mut AgentWorld,
 ) -> Result<(), String> {
     if !ai_record.is_some_and(|w| w > 0) || dead {
         return Ok(());
     }
     let readiness = ai_agent_readiness(ecs, game, Some(entity), guid, seat);
-    ai.request_full_agent(guid, readiness)?;
+    {
+        let snapshot: &mercs2_core::World = ecs;
+        let inputs = |g: u32| (agents.inputs_of)(snapshot, g);
+        ai.request_full_agent(guid, readiness, &mut crate::ai::AgentBuild { rng: &mut *agents.rng, inputs: &inputs })?;
+    }
     ecs.insert_one(entity, crate::combat::CheatInfiniteAmmo)
         .map_err(|e| format!("0x66B771: CheatInfiniteAmmo add for 0x{guid:08X}: {e}"))?;
     ai_listener_physics_groups(ecs, game, world, ai, entity)
+}
+
+/// What a transition to the full agent builds it from ([`crate::ai::AgentBuild`]): the game's random
+/// state (`GameScriptHost::game_rng`) and the world's answers for a GUID, read from the ECS world as it
+/// stands when the transition runs.
+pub struct AgentWorld<'a> {
+    pub rng: &'a mut mercs2_core::random::Lcg,
+    pub inputs_of: &'a dyn Fn(&mercs2_core::World, u32) -> Result<crate::ai::AgentInputs, String>,
+}
+
+/// The world's answers for the agent constructor of `guid` ([`crate::ai::AgentInputs`]): the transform
+/// `FUN_823F8370` reads (the entity's `Transform`, `None` for a GUID with no entity or none), its
+/// `Anchor` record ([`crate::game_world::StreamingWorld::anchor_record`]) and, for a rider, its seat
+/// ([`crate::riding::seat_controller`]) with the vehicle's record and transform.
+pub fn agent_inputs(
+    ecs: &mercs2_core::World,
+    guids: &mercs2_core::GuidMap,
+    stream: &crate::game_world::StreamingWorld,
+    host: &crate::script_host::GameScriptHost,
+    guid: u32,
+) -> Result<crate::ai::AgentInputs, String> {
+    let transform_of = |g: u32| {
+        let e = guids.entity_of(g)?;
+        let t = ecs.get::<&mercs2_core::Transform>(e).ok()?;
+        Some(crate::ai::nav::EntityTransform { pos: t.translation, quat: [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w] })
+    };
+    let seat = crate::riding::seat_controller(guids, stream.template_seats(), host.seat_of(u64::from(guid)))?.map(|(vehicle, controller)| crate::ai::RiderSeat {
+        vehicle,
+        controller,
+        vehicle_anchor: stream.anchor_record(vehicle),
+        vehicle_transform: transform_of(vehicle),
+    });
+    Ok(crate::ai::AgentInputs { transform: transform_of(guid), anchor: stream.anchor_record(guid), seat })
 }
 
 /// The hash of the label `FUN_822FACE8` looks for on a rider: `pandemic_hash_m2("Vehicle")`.
@@ -275,6 +313,7 @@ pub fn apply_human_ops(
     ops: Vec<crate::game_world::HavokOp>,
     riding_of: &mut dyn FnMut(u32) -> Result<Riding, String>,
     seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
+    agents: &mut AgentWorld,
 ) -> Result<HumanOpCounts, String> {
     use crate::game_world::HavokOp;
     let mut n = HumanOpCounts::default();
@@ -283,7 +322,7 @@ pub fn apply_human_ops(
             HavokOp::ActivateHuman { entity, guid, physics, position, ai_record } => {
                 let riding = riding_of(guid)?;
                 activate_human(ecs, game, world, entity, guid, &physics, position, riding)?;
-                ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?)?;
+                ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents)?;
                 n.activated += 1;
                 if ai_record.is_some_and(|w| w > 0) {
                     if matches!(riding, Riding::Seated(_)) {
@@ -325,8 +364,13 @@ pub fn retry_pending_agents(
     ai: &mut crate::ai::AiWorld,
     entity_of: &dyn Fn(u32) -> Option<mercs2_core::Entity>,
     seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
+    agents: &mut AgentWorld,
 ) -> Result<(), String> {
-    ai.retry_pending(|guid| Ok(ai_agent_readiness(ecs, game, entity_of(guid), guid, seated_in(guid)?)))
+    let inputs = |g: u32| (agents.inputs_of)(ecs, g);
+    ai.retry_pending(
+        |guid| Ok(ai_agent_readiness(ecs, game, entity_of(guid), guid, seated_in(guid)?)),
+        &mut crate::ai::AgentBuild { rng: &mut *agents.rng, inputs: &inputs },
+    )
 }
 
 /// Every human on foot has its proxy put at its entity's position (`Transform` translation, its
