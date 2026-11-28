@@ -13,9 +13,96 @@ use hecs::{Entity, World};
 use mercs2_core::event::EventBus;
 use mercs2_core::PhysicsQuery;
 
-use crate::components::{RuntimeExplosion, RuntimeProjectile};
+use crate::components::{RuntimeExplosion, RuntimeProjectile, WeaponFrame};
 use mercs2_core::Human;
 use crate::impact::Impact;
+
+/// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
+const SUB_STEP: f32 = f32::from_bits(0x3DA3_D70A);
+/// `[0x00DFCB9C]`: the up axis of the gravity branch's look-at.
+const UP: [f32; 3] = [0.0, 1.0, 0.0];
+/// `[0x00B92874]`.
+const TWO: f32 = 2.0;
+/// `[0x00B9B664]`.
+const ONE: f32 = 1.0;
+
+/// What [`integrate`] reads from the world: the Havok world's gravity (`[[[0x0117504C]+0x23C]+0x10]`) and
+/// the world box (min `0x0179C7BC`, max `0x0179C7C8`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlightWorld {
+    pub gravity: [f32; 3],
+    pub box_min: [f32; 3],
+    pub box_max: [f32; 3],
+}
+
+/// What [`integrate`] hands back: the distance flown (the sum of speed·h over the sub-steps, `xmm0`) and
+/// whether a sub-step left the world box (the caller's `rec+0x9C |= 2`, `0x0052FB60`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flown {
+    pub distance: f32,
+    pub out_of_world: bool,
+}
+
+/// `FUN_0052F450(rec, dt, pose)`: the projectile pose moved through `dt` in sub-steps `h = min(remaining,
+/// 0.08)`, each adding `speed·h` to the distance flown.
+///
+/// - GravityScale 0 (`ucomiss`, so a NaN takes the other branch): the position moves along the
+///   quaternion's forward axis, `s = 2 / (((x² + y²) + z²) + w²)`, `fwd = (y·(w·s) + x·(z·s),
+///   y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`, `p += fwd·(speed·h)` (`0x0052F7CF`–`0x0052F896`).
+/// - Otherwise the velocity `v = (gravity·GravityScale)·h + fwd·speed` bends the heading: the target
+///   `p + v·h` and the frame [`mercs2_core::d3dx::look_at`]`(v, up, target)` give the new position and,
+///   through `FUN_008231D0`, the new quaternion; the frame counter goes `max(c, 1) + 1`
+///   (`0x0052F89B`–`0x0052FAB4`).
+/// - A sub-step ending outside the world box (`comiss`, so a NaN is outside) returns at once without
+///   writing the pose; otherwise the pose takes the position and quaternion and its counter becomes
+///   `max(counter, c) + 1`, where `c` starts at `max(counter, 1) + 1` (`0x0052FAB7`–`0x0052FB51`).
+///
+/// A record with FlightNoise (flag `0x20`) takes `0x0052F553`–`0x0052F791`, which is not ported: an
+/// error at its first sub-step. A `dt` that is not above 0 flies nothing.
+pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, pose: &mut WeaponFrame, world: &FlightWorld) -> Result<Flown, String> {
+    let mut p = pose.pos;
+    let mut q = pose.quat;
+    let mut c = pose.stamp.max(1).wrapping_add(1);
+    let mut flown = 0.0f32;
+    let mut remaining = dt;
+    if !(remaining > 0.0) {
+        return Ok(Flown { distance: flown, out_of_world: false });
+    }
+    loop {
+        let h = if SUB_STEP > remaining { remaining } else { SUB_STEP };
+        let step = speed * h;
+        flown = step + flown;
+        if flight_noise {
+            return Err("FUN_0052F450 0x0052F553-0x0052F791: the FlightNoise orientation is not ported".to_string());
+        }
+        let [qx, qy, qz, qw] = q;
+        let s = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
+        let (zs, ws) = (qz * s, qw * s);
+        let fwd = [qy * ws + qx * zs, qy * zs - qx * ws, (qw * ws + qz * zs) - ONE];
+        let next = if gravity_scale == 0.0 {
+            [fwd[0] * step + p[0], fwd[1] * step + p[1], fwd[2] * step + p[2]]
+        } else {
+            let v = [0, 1, 2].map(|i| (world.gravity[i] * gravity_scale) * h + fwd[i] * speed);
+            let target = [v[0] * h + p[0], v[1] * h + p[1], v[2] * h + p[2]];
+            let m = mercs2_core::d3dx::look_at(v, UP, target);
+            q = mercs2_core::d3dx::matrix_to_quaternion(&m);
+            c = c.max(1).wrapping_add(1);
+            [m[12], m[13], m[14]]
+        };
+        let inside = (0..3).all(|i| world.box_max[i] >= next[i] && next[i] >= world.box_min[i]);
+        if !inside {
+            return Ok(Flown { distance: flown, out_of_world: true });
+        }
+        p = next;
+        pose.pos = p;
+        pose.quat = q;
+        pose.stamp = pose.stamp.max(c).wrapping_add(1);
+        remaining = remaining - h;
+        if !(remaining > 0.0) {
+            return Ok(Flown { distance: flown, out_of_world: false });
+        }
+    }
+}
 
 /// One resolved projectile outcome, applied after the (immutable) integration query is dropped.
 enum Outcome {
@@ -225,6 +312,59 @@ mod tests {
     use crate::stats::ExplosiveStats;
     use mercs2_core::physics_query::{ClosestPoint, RayHit};
     use mercs2_core::Transform;
+
+    fn hex(s: &str, line: &str) -> u32 {
+        u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{line}: {s}: {e}"))
+    }
+
+    fn hexf(s: &str, line: &str) -> f32 {
+        f32::from_bits(hex(s, line))
+    }
+
+    /// Gate G9: [`integrate`] against `FUN_0052F450` executed from the exe's bytes on MM's cached
+    /// RuntimeProjectile `0x20BC9130` (generator `weapons_damage/gates/gen_g9_integrator.py` in the notes
+    /// repo), over GravityScale × speed × dt × pose, the world gravity and box the capture's (the `#` line):
+    /// the pose after, the distance flown and the out-of-world flag, bit for bit.
+    #[test]
+    fn integrate_matches_fun_0052f450() {
+        let table = include_str!("../gate_data/weapons/g9_integrator.tsv");
+        let world_line = table.lines().next().expect("the # world line");
+        let w: Vec<f32> = world_line.split_whitespace().filter(|t| t.starts_with("0x")).map(|t| hexf(t, world_line)).collect();
+        assert_eq!(w.len(), 9, "{world_line}");
+        let world = FlightWorld { gravity: [w[0], w[1], w[2]], box_min: [w[3], w[4], w[5]], box_max: [w[6], w[7], w[8]] };
+        let (mut rows, mut outside, mut bent) = (0, 0, 0);
+        for line in table.lines().skip(2) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 21, "{line}");
+            let seq = |s: &str| s.parse::<u32>().unwrap_or_else(|e| panic!("{line}: {e}"));
+            let mut pose = WeaponFrame {
+                pos: [hexf(c[3], line), hexf(c[4], line), hexf(c[5], line)],
+                stamp: seq(c[6]),
+                quat: [hexf(c[7], line), hexf(c[8], line), hexf(c[9], line), hexf(c[10], line)],
+            };
+            let gs = hexf(c[0], line);
+            let flown = integrate(gs, hexf(c[1], line), false, hexf(c[2], line), &mut pose, &world).unwrap_or_else(|e| panic!("{line}: {e}"));
+            let got: Vec<u32> = pose.pos.iter().map(|v| v.to_bits()).chain([pose.stamp]).chain(pose.quat.iter().map(|v| v.to_bits())).collect();
+            let want: Vec<u32> = (11..19).map(|i| if i == 14 { seq(c[i]) } else { hex(c[i], line) }).collect();
+            assert_eq!(got, want, "{line}: the pose");
+            assert_eq!(flown.distance.to_bits(), hex(c[19], line), "{line}: the distance");
+            assert_eq!(flown.out_of_world, c[20] == "1", "{line}: out of the world");
+            rows += 1;
+            outside += usize::from(flown.out_of_world);
+            bent += usize::from(gs != 0.0);
+        }
+        assert_eq!((rows, outside, bent), (1800, 490, 1440), "G9 rows, out-of-world rows, gravity rows");
+    }
+
+    /// FlightNoise records take a branch of `FUN_0052F450` the port does not have: an error, not a straight
+    /// flight; a dt of 0 flies nothing and never reaches it.
+    #[test]
+    fn integrate_refuses_flight_noise() {
+        let world = FlightWorld { gravity: [0.0, -9.0, 0.0], box_min: [-4096.0; 3], box_max: [4096.0; 3] };
+        let mut pose = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] };
+        assert!(integrate(0.0, 42.5, true, 1.0 / 60.0, &mut pose, &world).is_err());
+        assert_eq!(integrate(0.0, 42.5, true, 0.0, &mut pose, &world), Ok(Flown { distance: 0.0, out_of_world: false }));
+    }
 
     struct NoPhysics;
     impl PhysicsQuery for NoPhysics {
