@@ -262,7 +262,24 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// The agent ctor's `+0x34` (x360 `DAT_82DE896C` = −1.0) and `+0x3C` (x360 `DAT_820BAEEC` = 10.0).
+pub const RESET_HOLD: f32 = -1.0;
+pub const RESET_AGE: f32 = 10.0;
+
 impl AvoidBlock {
+    /// The block's writes in the agent ctor (body from x360 `FUN_822BDAD0`; `+0x918` there is the agent pointer):
+    /// `+0x34` [`RESET_HOLD`], `+0x38` 0, `+0x3C` [`RESET_AGE`], the side in `+0x40` bits 0..2 cleared (x360
+    /// `& 0x1FFFFFFF`, bits mirrored), and in `+0x44` [`AVOID_SIDE_PLACED`], [`AVOID_DETOUR`] and [`AVOID_STOP`]
+    /// cleared (x360 `& 0x3B`, the `0xDC` mask `0x55D860` also uses). The ctor leaves the points, the other bits of
+    /// `+0x40` and [`AVOID_ENABLED`], [`AVOID_HOLD`] and [`AVOID_TARGET_POINT`] as they are.
+    pub fn reset(&mut self) {
+        self.hold = RESET_HOLD;
+        self.turn = 0.0;
+        self.age = RESET_AGE;
+        self.word40 &= !0x7;
+        self.flags &= 0xDC;
+    }
+
     /// `FUN_0055D860` (block in the stack argument, the move vector in EAX): rewrite the move vector.
     pub fn update(&mut self, agent: &AvoidAgent, v: &mut [f32; 3], world: &mut dyn AvoidanceWorld) -> Result<(), String> {
         if self.flags & AVOID_ENABLED == 0 {
