@@ -117,3 +117,37 @@ pub struct WorldRayHit {
 pub trait WorldRayQuery {
     fn cast_ray(&self, ray: &WorldRay) -> Result<Option<WorldRayHit>, String>;
 }
+
+/// The game's box query as its callers ask it (`0x404630`; the notes page's §16.10): the box's full extents
+/// (`*ECX`), the D3DX world matrix it sits at (`*EAX`: row-major, rotation rows 0..2, translation row 3) and
+/// the layer mask (the third argument's u32; 0 leaves the world's filter alone and queries as layer 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldBox {
+    pub size: Vec3,
+    pub matrix: [[f32; 4]; 4],
+    pub layer_mask: u32,
+}
+
+/// An owner the box query appended to its caller's list: the struck object's userData, the game object
+/// (its guid `+0x10` and the kind its vtable `+0xE0` answers; the link's `+0x40` owner).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxOwner {
+    pub guid: u32,
+    pub kind: i32,
+}
+
+/// What the box query leaves: its list's owners in first-seen order (no duplicates, none for an object
+/// without an owner), and its return, the raw count of the collector's pairs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxPenetrations {
+    pub owners: Vec<BoxOwner>,
+    pub pairs: u32,
+}
+
+/// The game's box query over the world the exe queries. `&mut` because the query's rewrite of the world's
+/// group filter for a nonzero mask stays in the filter, as the exe leaves it (`0x403EC0` restores nothing):
+/// word 23 becomes (old & 1) | mask after each such query. An unported agent a query reaches is an error,
+/// never a miss.
+pub trait WorldBoxQuery {
+    fn box_penetrations(&mut self, q: &WorldBox) -> Result<BoxPenetrations, String>;
+}
