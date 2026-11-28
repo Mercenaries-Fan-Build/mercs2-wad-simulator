@@ -852,6 +852,55 @@ pub trait EngineHost {
     fn sound_clear_music_cues(&mut self, state: &str) {
         let _ = state;
     }
+    /// `Sound.SetFactionMusic(name)` (`0x005E1880` → `0x006001A0`).
+    fn sound_set_faction_music(&mut self, name: &str) {
+        let _ = name;
+    }
+    /// `Sound.ActivateFactionRegionMusic()` (`0x005E1CC0`).
+    fn sound_activate_faction_region_music(&mut self) {}
+    /// `Sound.SetRootFactionRegionMusic(name)` (`0x005E1C40`).
+    fn sound_set_root_faction_region_music(&mut self, name: &str) {
+        let _ = name;
+    }
+    /// `Sound.LockFactionMusic(lock)` (`0x005E18F0`).
+    fn sound_lock_faction_music(&mut self, lock: bool) {
+        let _ = lock;
+    }
+    /// `Sound.IsFactionLockedMusic()` (`0x005E1960`).
+    fn sound_is_faction_locked_music(&self) -> bool {
+        false
+    }
+    /// `Sound.IsActionLevelLockedMusic()` (`0x005E1B70`).
+    fn sound_is_action_level_locked_music(&self) -> bool {
+        false
+    }
+    /// `Sound.SetActionLevelsMusic(l1, l2, l3, l4)` (`0x005E19C0`).
+    fn sound_set_action_levels_music(&mut self, levels: [f32; 4]) {
+        let _ = levels;
+    }
+    /// `Sound.SetHostilityDecayRateMusic(rate)` (`0x005E1BD0`).
+    fn sound_set_hostility_decay_rate_music(&mut self, rate: f32) {
+        let _ = rate;
+    }
+    /// `Sound.SetActionThresholdsMusic(state, t0, t1)` (`0x005E1E10`).
+    fn sound_set_action_thresholds_music(&mut self, state: &str, t0: f32, t1: f32) {
+        let _ = (state, t0, t1);
+    }
+    /// `Sound.SetHijackMusic(success, resume)` (`0x005E1ED0`).
+    fn sound_set_hijack_music(&mut self, success: &str, resume: &str) {
+        let _ = (success, resume);
+    }
+    /// `Sound.SetSourceMusic(state)` (`0x005E1CF0`).
+    fn sound_set_source_music(&mut self, state: &str) {
+        let _ = state;
+    }
+    /// `Sound.AddSourceMusicEntryState(state)` (`0x005E1D60`): a 5th state is an `Err`.
+    fn sound_add_source_music_entry_state(&mut self, state: &str) -> Result<(), String> {
+        let _ = state;
+        Ok(())
+    }
+    /// `Sound.ClearSourceMusicEntryStates()` (`0x005E1DF0`).
+    fn sound_clear_source_music_entry_states(&mut self) {}
     /// `Sound.CueAmbience` → voice id.
     fn sound_cue_ambience(&mut self, cue: &str) -> u64 {
         let _ = cue;
