@@ -3,7 +3,9 @@
 //! `D3DXQuaternionNormalize` and `D3DXMatrixRotationQuaternion`. One home because the hibernation
 //! grid, the audio listener and the physics bodies all run them. The matrix and vector exports
 //! (`D3DXMatrixMultiply`, `D3DXVec3Transform*`, `D3DXVec4Transform`) and the exe's 4×4 inverse
-//! (`FUN_00822390`) are here too, in the operation order of the SSE bodies the captures run.
+//! (`FUN_00822390`) are here too, in the operation order of the SSE bodies the captures run, and the
+//! exe's normalise (`FUN_00401630`) and look-at frame (`FUN_005211A0`), which the fire path and the
+//! projectile flight share.
 //!
 //! Matrices are D3D row-major `[f32; 16]`: element (row r, column c) at `4·r + c`, rows 0–2 the
 //! basis, row 3 the translation.
@@ -216,6 +218,39 @@ pub fn matrix_rotation_quaternion(q: [f32; 4]) -> [[f32; 3]; 3] {
 /// with `sx`, `sy`, `sz` on the diagonal.
 pub fn matrix_scaling(sx: f32, sy: f32, sz: f32) -> [f32; 16] {
     [sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, sz, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `FUN_00401630` (edi = v, esi = out): `v` over its length, the length the x87 root (`FUN_00401740`) of
+/// `(x² + y²) + z²` stored as a float, then `1 / length` in `f32`; zero when the root compares equal to 0
+/// (`fucompi`, so a NaN divides).
+pub fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let root = ld((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt();
+    if root == 0.0 {
+        return [0.0; 3];
+    }
+    let inverse = ONE / st(root);
+    [v[0] * inverse, inverse * v[1], inverse * v[2]]
+}
+
+/// `FUN_005211A0(out, up, position)` (eax = direction): the frame at `position` looking along the
+/// direction `d`. Row 2 is [`normalize`]`(d)` = n; row 0 is `c = up × d` (the raw direction, `0x5211BD`–
+/// `0x521221`) over its length, the x87 root of `(c.x² + c.z²) + c.y²` stored as a float and `1 / length`
+/// in `f32`, or zero when the root is 0; row 1 is `n × row 0`; row 3 is the position (copied through
+/// `fld` / `fstp`); the fourth column is (0, 0, 0, 1).
+pub fn look_at(d: [f32; 3], up: [f32; 3], position: [f32; 3]) -> [f32; 16] {
+    let n = normalize(d);
+    let cx = up[1] * d[2] - up[2] * d[1];
+    let cz = up[0] * d[1] - d[0] * up[1];
+    let cy = d[0] * up[2] - up[0] * d[2];
+    let root = ld((cx * cx + cz * cz) + cy * cy).sqrt();
+    let r = if root == 0.0 {
+        [0.0; 3]
+    } else {
+        let inverse = ONE / st(root);
+        [inverse * cx, inverse * cy, inverse * cz]
+    };
+    let u = [n[1] * r[2] - r[1] * n[2], r[0] * n[2] - r[2] * n[0], n[0] * r[1] - n[1] * r[0]];
+    [r[0], r[1], r[2], 0.0, u[0], u[1], u[2], 0.0, n[0], n[1], n[2], 0.0, position[0], position[1], position[2], ONE]
 }
 
 #[cfg(test)]
