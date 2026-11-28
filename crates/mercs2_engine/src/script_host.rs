@@ -2361,8 +2361,9 @@ fn install_boot_save_state(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
 /// A script error anywhere in this flow is FATAL — see [`lua_fatal`].
 pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str, service: &mut dyn FnMut() -> bool) {
     let mut flow = BootFlow::start(sh, host, character, master);
-    for _ in 0..BootFlow::MAX_ROUNDS {
-        if flow.round(sh, host, BootFlow::ROUND_DT, service) {
+    flow.idle_after_seconds(BootFlow::IDLE_SECONDS, BootFlow::FRAME_DT);
+    for _ in 0..(BootFlow::MAX_SECONDS / BootFlow::FRAME_DT).ceil() as usize {
+        if flow.round(sh, host, BootFlow::FRAME_DT, service) {
             break;
         }
     }
@@ -2374,6 +2375,8 @@ pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, charac
 pub struct BootFlow {
     joined: bool,
     idle_rounds: u32,
+    /// The rounds in a row with nothing to do after which the boot has settled.
+    idle_limit: u32,
     /// The master script the level loads with.
     master: String,
     /// Whether `LevelBootstrap.LoadLevel` has been called: once `gamebootstrap`'s pass is done.
@@ -2381,11 +2384,19 @@ pub struct BootFlow {
 }
 
 impl BootFlow {
-    /// The rounds [`run_boot_flow`] gives a boot before it stops servicing one that never goes idle.
-    pub const MAX_ROUNDS: usize = 1200;
-    /// The script time [`run_boot_flow`] advances a round, seconds.
+    /// The script time [`run_boot_flow`] gives a boot before it stops servicing one that never goes
+    /// idle, seconds.
+    pub const MAX_SECONDS: f32 = 120.0;
+    /// The script time of one frame of [`run_boot_flow`]: the exe's frame update `FUN_004C9740` runs the
+    /// script pump (`FUN_005A1890` → `FUN_005EB560`, `0x4C99A9`) once and the hibernation grid
+    /// (`FUN_004F8460`) once per call, from `FUN_004C09C0`'s one world update per tick whatever the
+    /// state; a round of [`run_boot_flow`] is one such frame at the engine's 60 Hz fixed step.
+    pub const FRAME_DT: f32 = 1.0 / 60.0;
+    /// The script time with nothing to do after which [`run_boot_flow`]'s boot has settled, seconds.
+    pub const IDLE_SECONDS: f32 = 2.0;
+    /// The script time a round advances for a caller that spins several rounds a frame, seconds.
     pub const ROUND_DT: f32 = 0.1;
-    /// The rounds in a row with nothing to do after which the boot has settled.
+    /// The rounds in a row with nothing to do after which a [`Self::ROUND_DT`] round's boot has settled.
     const IDLE_ROUNDS: u32 = 20;
 
     /// Run the scripts' boot entry (see [`run_boot_flow`]); the rounds then carry it to its end.
@@ -2399,7 +2410,7 @@ impl BootFlow {
         // the new-game capture), so `GameBootstrap.Init` returns before the intro movies.
         host.borrow_mut().finished_shell = true;
         start_boot_flow(sh, host, master);
-        BootFlow { joined: false, idle_rounds: 0, master: master.to_string(), level_requested: false }
+        BootFlow { joined: false, idle_rounds: 0, idle_limit: Self::IDLE_ROUNDS, master: master.to_string(), level_requested: false }
     }
 
     /// `LevelBootstrap.LoadLevel(level, master)`, called by name the way the engine calls it
@@ -2422,6 +2433,12 @@ impl BootFlow {
             lua_fatal(format_args!("LevelBootstrap.LoadLevel({level:?}, {master:?}): {e:?}"));
         }
         self.level_requested = true;
+    }
+
+    /// Counts a settled boot in script time: the idle rounds are those that make up `seconds` at `dt`
+    /// a round.
+    pub fn idle_after_seconds(&mut self, seconds: f32, dt: f32) {
+        self.idle_limit = (seconds / dt).ceil() as u32;
     }
 
     /// One round: `service` the world, pump the scripts by `dt` seconds, join the player once its
@@ -2459,7 +2476,7 @@ impl BootFlow {
             self.idle_rounds += 1;
         }
         // Truly settled: no state requests, no timers, no callbacks, no pending activation.
-        self.idle_rounds >= Self::IDLE_ROUNDS
+        self.idle_rounds >= self.idle_limit
     }
 
     /// Whether the player has joined (the join callback is queued; the next pump runs it).
