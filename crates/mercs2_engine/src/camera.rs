@@ -5,7 +5,8 @@
 //! `CameraTank`, `CameraTurret`, `CameraHelicopter` (all present as reflection classes in the exe). A
 //! single hardcoded over-the-shoulder offset is the wrong shape; this module models the real one: a
 //! `CameraPreset` (the reflected `CameraOffset*` / FOV / near-far field set) selected by `CameraMode`,
-//! plus the boom-collision math that is pure engine mechanism.
+//! plus the collision every colliding class runs (`FUN_00713A40` / `FUN_007112E0`: [`CameraCollision`],
+//! [`collision_cast`]) through the game's world ray.
 //!
 //! ## Every preset value is reverse-engineered, not invented
 //! (see [`docs/reverse_engineer/camera_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/camera_code_map.md) + memory `camera-live-capture-and-mode-system`)
@@ -174,11 +175,580 @@ pub fn pull_in(clear: f32, len: f32, pull: f32, hit: bool, dir: Vec3, eye: Vec3,
     (pull, Vec3::new(eye.x + dir.x * pull, eye.y + dir.y * pull, eye.z + dir.z * pull))
 }
 
-// --- Boom-collision mechanism (engine "how", not a reflected gameplay value) ---
-/// Camera collision radius — the boom stops this far short of the nearest wall.
-const CAM_RADIUS: f32 = 0.35;
-/// Minimum eye distance the boom may retract to (so the eye never ends up inside the focus).
-const MIN_BOOM: f32 = 0.6;
+/// The layer mask a camera class's vtable slot `+0x40` writes for its rays (`mov [arg], imm32; ret 4`):
+/// `0x715D00` in the car (`0xBD2060`, cars and boats), tank (`0xBD21A8`) and ragdoll (`0xBCE500`) vtables.
+pub const MASK_VEHICLE: u32 = 0x2230_051A;
+/// `0x69F260` in the human (`0xBD2100`), helicopter (`0xBD20B0`), binoculars (`0xBCE460`) and script
+/// (`0xBD2158`) vtables.
+pub const MASK_HUMAN: u32 = 0x2234_651A;
+
+/// `f32 [0x17D40B8]`: the runtime's 1/(2π), `0x3E22F983` in all five captures.
+pub const INV_TAU_CAPTURED: f32 = f32::from_bits(0x3E22_F983);
+
+const NEG0: f32 = f32::from_bits(0x8000_0000); // [0xBEAA2C]
+const FLT_MAX: f32 = f32::from_bits(0x7F7F_FFFF); // [0xBEA9AC]
+const NEG_FLT_MAX: f32 = f32::from_bits(0xFF7F_FFFF); // [0xBEAA50]
+const HALF: f32 = f32::from_bits(0x3F00_0000); // [0xBBB99C]
+const PI: f32 = f32::from_bits(0x4049_0FDB); // [0xB9285C]
+const TAU: f32 = f32::from_bits(0x40C9_0FDB); // [0xDFCB90]
+const DEPTH_PAD: f32 = f32::from_bits(0x3E4C_CCCD); // [0xB9854C] 0.2
+const PITCH0: f32 = f32::from_bits(0xBF28_F5C3); // [0xDFDDB8] −0.66
+const PITCH_K: f32 = f32::from_bits(0x3F8C_A8CA); // [0xBEB5F8] 1.098901
+const SCALE_LO: f32 = f32::from_bits(0x3CA3_D70A); // [0xBBB9D0] 0.02
+/// The owner kind (vtable `+0xE0`) a hit must not have to become the remembered occluder: the terrain's.
+const KIND_NOT_CACHED: i32 = 0xD;
+/// The followed actor kind whose depth grid shrinks with the view's pitch: the human's.
+const KIND_HUMAN: i32 = 1;
+
+/// The values `FUN_007112E0` reads from globals: the focus-side corner sizes `[0x198DAB0]` / `[0x198DAB4]`
+/// (0.0 in all five captures; the image holds no other reference to them than these reads) and the
+/// runtime's 1/(2π) `[0x17D40B8]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CastGlobals {
+    pub corner_a: f32,
+    pub corner_b: f32,
+    pub inv_tau: f32,
+}
+
+impl CastGlobals {
+    /// The values every capture holds.
+    pub const CAPTURED: CastGlobals = CastGlobals { corner_a: 0.0, corner_b: 0.0, inv_tau: INV_TAU_CAPTURED };
+}
+
+/// What `FUN_007112E0` reads of the camera for one frame: the class's eye (`+0x24`), the focus, the
+/// quaternion (`+0x34..+0x40`, x, y, z, w) and the near rectangle's diagonal and height (`+0x4D0`, `+0x4D4`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CastFrame {
+    pub eye: Vec3,
+    pub focus: Vec3,
+    pub rotation: [f32; 4],
+    pub near_diagonal: f32,
+    pub near_height: f32,
+}
+
+/// The remembered static occluder: `+0x4DC` and the point `+0x4E0..+0x4E8`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occluder {
+    pub cached: bool,
+    pub point: Vec3,
+}
+
+/// The followed actor as the cast reads it: its kind (vtable `+0xE0`) and the union of its links' boxes in
+/// their own frames (`FUN_00431370(actor, &box, 0)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowedActor {
+    pub kind: i32,
+    pub box_min: Vec3,
+    pub box_max: Vec3,
+}
+
+/// What the cast reads of a world-ray hit's link (record `+0x18`): the mass `FUN_008DF470` gives of the
+/// body at `+0x38` (`None`: the link has no body, a phantom's) and the kind of the owner at `+0x40`
+/// (`None`: no owner).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayLink {
+    pub mass: Option<f32>,
+    pub owner_kind: Option<i32>,
+}
+
+/// One world-ray hit as the cast reads the record: the point (`+0x0C..+0x14`) and the link (`+0x18`;
+/// `None` for a null link).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraRayHit {
+    pub point: Vec3,
+    pub link: Option<RayLink>,
+}
+
+/// The two casts `FUN_007112E0` makes.
+pub trait CameraCasts {
+    /// `FUN_004157C0` with the class's mask and the camera's ignore list, from `from` (the focus side,
+    /// ECX) to `to` (the eye side, EAX), over the AABB cache of `aabb` (`FUN_00413030`, built before the
+    /// first ray).
+    fn world(&mut self, aabb: (Vec3, Vec3), from: Vec3, to: Vec3) -> Result<Option<CameraRayHit>, String>;
+    /// `FUN_00432C70(&from, &to, buf, 1)` on the followed actor: the hit's fraction along from → to
+    /// (`buf + 0x1C`).
+    fn followed(&mut self, from: Vec3, to: Vec3) -> Result<Option<f32>, String>;
+}
+
+/// What `FUN_007112E0` answers and the points it cast between.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CastResult {
+    /// xmm0: the clear distance from the focus toward the eye.
+    pub clear: f32,
+    /// `*hit`: the followed actor's depth reaches past the obstacle.
+    pub inside: bool,
+    /// `*out`: the obstacle's distance beyond the actor's depth.
+    pub out: f32,
+    /// The nine rays' eye-side (EAX) and focus-side (ECX) points, in call order.
+    pub eye_side: [Vec3; 9],
+    pub focus_side: [Vec3; 9],
+    /// The box handed to `FUN_00413030`.
+    pub aabb: (Vec3, Vec3),
+    /// The followed-actor casts' (from, to), in call order.
+    pub followed_rays: Vec<(Vec3, Vec3)>,
+}
+
+fn v3(p: [f32; 3]) -> Vec3 {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+fn a3(v: Vec3) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// `FUN_00401740`: `fld dword; fsqrt` at 53 bits, the x87 value unrounded; `None` for a negative or NaN
+/// argument.
+fn sqrt53(s: f32) -> Option<f64> {
+    if s < 0.0 || s.is_nan() {
+        return None;
+    }
+    Some((s as f64).sqrt())
+}
+
+/// `FUN_00401740`'s value stored as a float.
+fn len53(s: f32) -> f32 {
+    sqrt53(s).map_or(f32::NAN, |v| v as f32)
+}
+
+/// `a − ⌊(a + π)·inv⌋·2π`: SSE add and multiply, the floor of the float (`0x407840`), the x87 product by
+/// the float 2π and difference with `a` at 53 bits, stored as a float.
+fn wrap(a: f32, inv: f32) -> f32 {
+    let fl = ((a + PI) * inv).floor() as f64;
+    (a as f64 - fl * TAU as f64) as f32
+}
+
+/// The CRT `atan2` and `asin` on the floats as doubles, the result stored as a float (the model the gate
+/// G3 hooks the CRT with).
+fn atan2f(y: f32, x: f32) -> f32 {
+    (y as f64).atan2(x as f64) as f32
+}
+
+fn asinf(v: f32) -> f32 {
+    if (-1.0..=1.0).contains(&v) {
+        (v as f64).asin() as f32
+    } else {
+        f32::NAN
+    }
+}
+
+/// `−0 − atan2(P.x − F.x, F.z − P.z)`, the atan2 skipped (0) when both its arguments are 0.
+fn yaw_of(p: [f32; 3], f: [f32; 3]) -> f32 {
+    let x = f[2] - p[2];
+    let y = NEG0 - (f[0] - p[0]);
+    let a = if x == 0.0 && y == 0.0 { 0.0 } else { atan2f(y, x) };
+    NEG0 - a
+}
+
+/// The sine of the pitch from the focus to `p`: `(F − p).y · (1/|F − p|)`, 0 for a zero length.
+fn pitch_sine(p: [f32; 3], f: [f32; 3]) -> f32 {
+    let d = [f[0] - p[0], f[1] - p[1], f[2] - p[2]];
+    match sqrt53(((d[2] * d[2]) + (d[1] * d[1])) + (d[0] * d[0])) {
+        Some(l) if l != 0.0 => d[1] * (1.0 / (l as f32)),
+        _ => 0.0,
+    }
+}
+
+/// `FUN_007112E0` (`thiscall(ecx = &eye; cam, &focus, actor, &hit, &out)`, 0x7112E0–0x71363D): the nine
+/// world rays from the eye's near rectangle toward the focus, the remembered occluder, and the followed
+/// actor's depth (notes `camera_collision/README.md` §3). SSE scalar floats and x87 at 53 bits in the
+/// listing's operation order (the transcription `transcriptions/cam_cast.py`, gate G3).
+pub fn collision_cast(frame: &CastFrame, occluder: &mut Occluder, actor: Option<&FollowedActor>, globals: &CastGlobals, casts: &mut dyn CameraCasts) -> Result<CastResult, String> {
+    let e = a3(frame.eye);
+    let f = a3(frame.focus);
+    // 0x7112F6–0x711425: the distance from the focus to the eye and the unit direction toward the eye.
+    let (dx, dy, dz) = (e[0] - f[0], e[1] - f[1], e[2] - f[2]);
+    let len1 = len53(((dx * dx) + (dz * dz)) + (dy * dy));
+    let n = match sqrt53(((dx * dx) + (dy * dy)) + (dz * dz)) {
+        Some(l) if l != 0.0 => {
+            let inv = 1.0 / (l as f32);
+            [inv * dx, inv * dy, inv * dz]
+        }
+        _ => [0.0; 3],
+    };
+    let mut inside = false;
+    let mut out = len1;
+    // 0x711443–0x711661: the camera's axes from its quaternion, s = 2/|q|² each time.
+    let [x, y, z, w] = frame.rotation;
+    let s_of = || 2.0 / ((((x * x) + (y * y)) + (z * z)) + (w * w));
+    let s = s_of();
+    let (sy, sw, sz) = (s * y, s * w, s * z);
+    let up = [(sy * x) - (sw * z), ((sy * y) + (sw * w)) - 1.0, (sz * y) + (sw * x)];
+    let s = s_of();
+    let (sw, sz, syy) = (s * w, s * z, s * y);
+    let right = [(((s * x) * x) + (sw * w)) - 1.0, (syy * x) + (sw * z), (sz * x) - (sw * y)];
+    let s = s_of();
+    let (sz, sw) = (s * z, s * w);
+    let fwd = [(sz * x) + (sw * y), (sz * y) - (sw * x), ((sz * z) + (sw * w)) - 1.0];
+    let (wd, ht) = (frame.near_diagonal, frame.near_height);
+    let hu = up.map(|u| u * ht);
+    let wx = right.map(|r| r * wd);
+    let p1: [f32; 3] = std::array::from_fn(|i| ((HALF * (wx[i] + hu[i])) + e[i]) + fwd[i]);
+    let p2: [f32; 3] = std::array::from_fn(|i| (((wx[i] - hu[i]) * HALF) + e[i]) + fwd[i]);
+    let p3: [f32; 3] = std::array::from_fn(|i| (e[i] - ((wx[i] + hu[i]) * HALF)) + fwd[i]);
+    let p4: [f32; 3] = std::array::from_fn(|i| (e[i] - ((wx[i] - hu[i]) * HALF)) + fwd[i]);
+    let ax = right.map(|r| r * globals.corner_a);
+    let bu = up.map(|u| u * globals.corner_b);
+    let q1: [f32; 3] = std::array::from_fn(|i| ((ax[i] * HALF) + f[i]) + (bu[i] * HALF));
+    let q2: [f32; 3] = std::array::from_fn(|i| ((ax[i] * HALF) + f[i]) - (bu[i] * HALF));
+    let q3: [f32; 3] = std::array::from_fn(|i| (f[i] - (ax[i] * HALF)) + (bu[i] * HALF));
+    let q4: [f32; 3] = std::array::from_fn(|i| (f[i] - (ax[i] * HALF)) - (bu[i] * HALF));
+    let eye_side = [e, p1, p2, p3, p4, e, e, e, e];
+    let focus_side = [f, q1, q2, q3, q4, p1, p2, p3, p4];
+    // 0x7120F1–0x7121E1: the box over the 18 points, strict compares.
+    let (mut mn, mut mx) = ([FLT_MAX; 3], [NEG_FLT_MAX; 3]);
+    for i in 0..9 {
+        for p in [eye_side[i], focus_side[i]] {
+            for c in 0..3 {
+                if p[c] > mx[c] {
+                    mx[c] = p[c];
+                }
+            }
+            for c in 0..3 {
+                if mn[c] > p[c] {
+                    mn[c] = p[c];
+                }
+            }
+        }
+    }
+    let aabb = (v3(mn), v3(mx));
+    // 0x712330–0x712413: the rays, the smallest distance of a hit from the focus along n.
+    let (mut best, mut closest) = (len1, None::<usize>);
+    let mut hits = [None::<CameraRayHit>; 9];
+    for i in 0..9 {
+        let Some(hit) = casts.world(aabb, v3(focus_side[i]), v3(eye_side[i]))? else { continue };
+        hits[i] = Some(hit);
+        let h = a3(hit.point);
+        let mut d = (((h[2] - f[2]) * n[2]) + ((h[1] - f[1]) * n[1])) + ((h[0] - f[0]) * n[0]);
+        if !(d > 0.0) {
+            d = 0.0;
+        }
+        if best > d {
+            best = d;
+            closest = Some(i);
+        }
+    }
+    // 0x712419–0x71297B: the remembered occluder, kept while it lies in the angular window from the focus
+    // through the near rectangle.
+    let mut candidate = FLT_MAX;
+    if occluder.cached {
+        let c = a3(occluder.point);
+        let fc = [f[0] - c[0], f[1] - c[1], f[2] - c[2]];
+        let inv = globals.inv_tau;
+        let y2 = wrap(yaw_of(p2, f), inv);
+        let y3 = wrap(yaw_of(p3, f), inv);
+        let wp4 = wrap(asinf(pitch_sine(p4, f)), inv);
+        let pitch2 = asinf(pitch_sine(p2, f));
+        let yaw_span = wrap(y3 - y2, inv);
+        // x87: wrap(pitch2) unrounded, less wp4, stored as a float and kept for the next wrap.
+        let wp2 = pitch2 as f64 - ((pitch2 + PI) * inv).floor() as f64 * TAU as f64;
+        let dp = wp2 - wp4 as f64;
+        let arg = ((dp + PI as f64) * inv as f64) as f32;
+        let pitch_span = (dp as f32 as f64 - arg.floor() as f64 * TAU as f64) as f32;
+        let yaw_c = wrap(yaw_of(c, f) - y2, inv);
+        let lc = sqrt53(((fc[0] * fc[0]) + (fc[2] * fc[2])) + (fc[1] * fc[1]));
+        let sc = match lc {
+            Some(l) if l != 0.0 => fc[1] * (1.0 / (l as f32)),
+            _ => 0.0,
+        };
+        let pitch_c = wrap(asinf(sc) - wp4, inv);
+        if yaw_span > yaw_c && yaw_c > 0.0 && pitch_span > pitch_c && pitch_c > 0.0 {
+            let d = ((n[0] * (NEG0 - fc[0])) + ((NEG0 - fc[2]) * n[2])) + ((NEG0 - fc[1]) * n[1]);
+            candidate = if d > 0.0 { d } else { 0.0 };
+        } else {
+            occluder.cached = false;
+        }
+    }
+    let mut clear = best;
+    if clear > candidate {
+        clear = candidate;
+    } else if candidate > clear {
+        if let Some(i) = closest {
+            let hit = hits[i].expect("the closest ray hit");
+            // 0x7129B4–0x712A17: a dynamic body (mass > 0) or a terrain owner is not remembered.
+            let dynamic = hit.link.and_then(|l| l.mass).is_some_and(|m| m > 0.0);
+            let terrain = hit.link.and_then(|l| l.owner_kind) == Some(KIND_NOT_CACHED);
+            if !dynamic && !terrain {
+                *occluder = Occluder { cached: true, point: hit.point };
+            }
+        }
+    }
+    // 0x712A4F–0x7135F0: the followed actor's depth along n from a 3×3 grid around the focus.
+    let mut followed_rays = Vec::new();
+    if let Some(actor) = actor {
+        let (bn, bx) = (a3(actor.box_min), a3(actor.box_max));
+        let mut ext = bx[0] - bn[0];
+        let e1 = bx[1] - bn[1];
+        if e1 > ext {
+            ext = e1;
+        }
+        let e2 = bx[2] - bn[2];
+        if e2 > ext {
+            ext = e2;
+        }
+        let mut sc = HALF;
+        if actor.kind == KIND_HUMAN {
+            let yy = match sqrt53(((n[0] * n[0]) + (n[2] * n[2])) + (n[1] * n[1])) {
+                Some(l) if l != 0.0 => n[1] * (1.0 / (l as f32)),
+                _ => 0.0,
+            };
+            let mut t = (asinf(yy) - PITCH0) * PITCH_K;
+            if 0.0 > t {
+                t = 0.0;
+            } else if t > 1.0 {
+                t = 1.0;
+            }
+            sc = ((1.0 - t) * SCALE_LO) + (t * HALF);
+        }
+        let su = up.map(|u| u * sc);
+        let sx = right.map(|r| r * sc);
+        let zx = right.map(|r| r * 0.0);
+        let zu = up.map(|u| u * 0.0);
+        let hsu = su.map(|u| u * ht);
+        let hzu = zu.map(|u| u * ht);
+        let wsx = sx.map(|r| r * wd);
+        let wzx = zx.map(|r| r * wd);
+        let grid: [[f32; 3]; 9] = [
+            f,
+            std::array::from_fn(|i| (wsx[i] + f[i]) + hsu[i]),
+            std::array::from_fn(|i| (wzx[i] + f[i]) + hsu[i]),
+            std::array::from_fn(|i| (f[i] - wsx[i]) + hsu[i]),
+            std::array::from_fn(|i| (wsx[i] + f[i]) + hzu[i]),
+            std::array::from_fn(|i| (f[i] - wsx[i]) + hzu[i]),
+            std::array::from_fn(|i| (wsx[i] + f[i]) - hsu[i]),
+            std::array::from_fn(|i| (wzx[i] + f[i]) - hsu[i]),
+            std::array::from_fn(|i| (f[i] - wsx[i]) - hsu[i]),
+        ];
+        let ne = n.map(|v| v * ext);
+        let mut depth = DEPTH_PAD;
+        for g in grid {
+            let from: [f32; 3] = std::array::from_fn(|i| ne[i] + g[i]);
+            followed_rays.push((v3(from), v3(g)));
+            let Some(frac) = casts.followed(v3(from), v3(g))? else { continue };
+            let d = [from[0] - g[0], from[1] - g[1], from[2] - g[2]];
+            let ln = sqrt53(((d[2] * d[2]) + (d[1] * d[1])) + (d[0] * d[0])).unwrap_or(f64::NAN);
+            let m = (1.0 - frac as f64) * ln + DEPTH_PAD as f64;
+            if !(depth as f64 > m) {
+                depth = m as f32;
+            }
+        }
+        if depth > clear {
+            inside = true;
+            clear = depth;
+        }
+        out = clear - depth;
+    }
+    Ok(CastResult { clear, inside, out, eye_side: eye_side.map(v3), focus_side: focus_side.map(v3), aabb, followed_rays })
+}
+
+/// `f32 [0xB977F8]` = 1e−4: the near rectangle's sizes after the reset.
+const NEAR_SIZE_RESET: f32 = f32::from_bits(0x38D1_B717);
+
+/// `FUN_00401740` of `(dz² + dy²) + dx²` of `a − b`, stored as a float.
+fn distance_401740(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    len53(((d[2] * d[2]) + (d[1] * d[1])) + (d[0] * d[0]))
+}
+
+/// One camera's collision state: the pull `+0x4D8`, the near rectangle's running sizes `+0x4D0` /
+/// `+0x4D4` and the remembered occluder `+0x4DC..+0x4E8`, with the values the reset (vtable `+4`,
+/// `0x70FC40`–`0x70FD1E`) gives them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraCollision {
+    pub pull: f32,
+    pub near_diagonal: f32,
+    pub near_height: f32,
+    pub occluder: Occluder,
+}
+
+impl Default for CameraCollision {
+    fn default() -> Self {
+        CameraCollision { pull: 0.0, near_diagonal: NEAR_SIZE_RESET, near_height: NEAR_SIZE_RESET, occluder: Occluder { cached: false, point: Vec3::ZERO } }
+    }
+}
+
+/// What `FUN_00713A40` gives for a frame: the eye pulled toward the focus and the near plane (`+0x5E0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Collided {
+    pub eye: Vec3,
+    pub near: f32,
+}
+
+impl CameraCollision {
+    /// `FUN_007106B0`: the running maxima of the near rectangle's diagonal `|c2 − c0|` and height
+    /// `|c1 − c0|` from render slot 1's near corners (`slot + 0x44`, `+0x50`, `+0x5C`; the frustum
+    /// [`crate::projection::view_frustum`] builds, of the frame the render last built); each keeps its old
+    /// value only when that is larger (`comiss; ja`), so a NaN is taken.
+    pub fn grow_near_rectangle(&mut self, near_corners: &[[f32; 3]]) {
+        let diagonal = distance_401740(near_corners[2], near_corners[0]);
+        let height = distance_401740(near_corners[1], near_corners[0]);
+        if !(self.near_diagonal > diagonal) {
+            self.near_diagonal = diagonal;
+        }
+        if !(self.near_height > height) {
+            self.near_height = height;
+        }
+    }
+
+    /// `FUN_00713A40` from its step 5 (notes `camera_collision/README.md` §2): the distance and direction
+    /// from the class's `eye` to `focus`, the cast ([`collision_cast`] with the camera's quaternion
+    /// `rotation`, the followed actor and `casts`), then the pull ([`pull_in`]) and the near plane
+    /// ([`crate::projection::near_plane`] of the cast's out and the new pull).
+    pub fn collide(&mut self, eye: Vec3, focus: Vec3, rotation: [f32; 4], actor: Option<&FollowedActor>, casts: &mut dyn CameraCasts, dt: f32) -> Result<Collided, String> {
+        let (len, n) = toward_focus(eye, focus);
+        let frame = CastFrame { eye, focus, rotation, near_diagonal: self.near_diagonal, near_height: self.near_height };
+        let cast = collision_cast(&frame, &mut self.occluder, actor, &CastGlobals::CAPTURED, casts)?;
+        let (pull, eye) = pull_in(cast.clear, len, self.pull, cast.inside, n, eye, dt);
+        self.pull = pull;
+        Ok(Collided { eye, near: crate::projection::near_plane(cast.out, pull) })
+    }
+}
+
+/// `FUN_008DF470` on a motion (ECX = `body + 0xD0`): the mass, 0 for an inverse mass `[+0xCC]` of exactly 0
+/// (`fucom`, equal), else `1/inverse` on the x87 stack stored as a float.
+pub fn body_mass(inverse_mass: f32) -> f32 {
+    if inverse_mass == 0.0 {
+        0.0
+    } else {
+        (1.0 / inverse_mass as f64) as f32
+    }
+}
+
+/// The camera's two casts over the runtime's Havok world: the game ray ([`crate::havok::HavokGame::game_ray`],
+/// `FUN_004157C0`) with the class's `mask`, the camera's `ignore` list (`FUN_007107D0`: owner guids), no
+/// any-hit, over the AABB cache of the 18 points (`FUN_00413030` → the broadphase's slot `+0x60`); and the
+/// followed-object cast ([`HavokWorld::object_ray`], `0x4B9ED0`) on the followed actor's `followed` links.
+pub struct HavokCameraCasts<'a> {
+    pub world: &'a mut crate::physics::hkp::HavokWorld,
+    pub game: &'a crate::havok::HavokGame,
+    pub mask: u32,
+    pub ignore: &'a [u32],
+    pub followed: &'a [crate::physics::hkp::broadphase::BroadphaseHandle],
+    cache: Option<((Vec3, Vec3), crate::physics::hkp::broadphase::AabbCache)>,
+}
+
+impl<'a> HavokCameraCasts<'a> {
+    pub fn new(world: &'a mut crate::physics::hkp::HavokWorld, game: &'a crate::havok::HavokGame, mask: u32, ignore: &'a [u32], followed: &'a [crate::physics::hkp::broadphase::BroadphaseHandle]) -> Self {
+        HavokCameraCasts { world, game, mask, ignore, followed, cache: None }
+    }
+}
+
+impl CameraCasts for HavokCameraCasts<'_> {
+    fn world(&mut self, aabb: (Vec3, Vec3), from: Vec3, to: Vec3) -> Result<Option<CameraRayHit>, String> {
+        use crate::physics::hkp::broadphase::BroadphaseHandle;
+        use crate::physics::hkp::raycast::GameRay;
+        if self.cache.as_ref().is_none_or(|(b, _)| *b != aabb) {
+            let (mn, mx) = aabb;
+            self.cache = Some((aabb, self.world.broadphase().aabb_cache([mn.x, mn.y, mn.z, 0.0], [mx.x, mx.y, mx.z, 0.0])));
+        }
+        let cache = &self.cache.as_ref().expect("built above").1;
+        let ray = GameRay { from: a3(from), to: a3(to), layer_mask: self.mask, ignore: self.ignore, any_hit: false, cache: Some(cache) };
+        let Some((hit, owner)) = self.game.game_ray(self.world, &ray)? else { return Ok(None) };
+        let mass = match hit.root {
+            BroadphaseHandle::Entity(e) => Some(body_mass(self.world.motion(e).inertia_and_mass_inv[3])),
+            BroadphaseHandle::Phantom(_) => None,
+        };
+        Ok(Some(CameraRayHit { point: v3(hit.point), link: Some(RayLink { mass, owner_kind: Some(owner.type_id) }) }))
+    }
+
+    fn followed(&mut self, from: Vec3, to: Vec3) -> Result<Option<f32>, String> {
+        Ok(self.world.object_ray(self.followed, a3(from), a3(to))?.map(|(_, hit)| hit.fraction))
+    }
+}
+
+/// The followed actor of the cast from its links: kind `kind` and `FUN_00431370(actor, &box, 0)`.
+pub fn followed_actor(world: &crate::physics::hkp::HavokWorld, links: &[crate::physics::hkp::broadphase::BroadphaseHandle], kind: i32) -> FollowedActor {
+    let b = world.object_box(links, false);
+    FollowedActor { kind, box_min: Vec3::new(b[0], b[1], b[2]), box_max: Vec3::new(b[3], b[4], b[5]) }
+}
+
+/// The camera's quaternion (`+0x34`, x, y, z, w) from its view: `FUN_008231D0` of the camera-to-world
+/// rotation (rows right, up, forward of `view`'s inverse, D3D row-major). The classes build their matrix
+/// through D3DXMatrixRotationX / RotationY (human `0x71E2B8`–`0x71E2EA`), which the port does not hold:
+/// the view the port's class code makes stands in for it (a few ulps).
+pub fn view_rotation(view: &Mat4) -> [f32; 4] {
+    let c2w = view.inverse().to_cols_array();
+    let mut m = c2w;
+    m[12] = 0.0;
+    m[13] = 0.0;
+    m[14] = 0.0;
+    mercs2_core::d3dx::matrix_to_quaternion(&m)
+}
+
+/// The followed actor (`0x713990(0x432740(cam + 0x20))`) as its `links` (the owner's list `+0x4C`) make
+/// it: the first link's owner kind and [`followed_actor`]; `None` for an object without links.
+pub fn followed_of(havok: &crate::physics::hkp::HavokWorld, game: &crate::havok::HavokGame, links: &[crate::physics::hkp::broadphase::BroadphaseHandle]) -> Result<Option<FollowedActor>, String> {
+    let Some(&first) = links.first() else { return Ok(None) };
+    let link = game.links.get_handle(first).ok_or_else(|| format!("0x713990: the followed object's link {first:?} is not a game link"))?;
+    Ok(Some(followed_actor(havok, links, link.owner.type_id)))
+}
+
+/// `FUN_00713650(edi = cam; &focus, actor)`, the focus of a camera whose followed actor is neither a human
+/// nor of kind 4: the first point of the actor's body (vtable `+0xF4` = `0x42C040`: its first link)
+/// seen from the eye. C is `0x41D910` of the link (its rigid body's centre of mass `+0x130`, the motion's
+/// `com1`); L = 1.5·|C − E| (x87); S = E + Z·L with Z the camera's forward from `rotation`; for t = 0, 0.1, …
+/// while 1 ≥ t (SSE, `[0xB92B58]`) the segment E → S·(1 − t) + C·t is cast against the body
+/// (`0x41CCF0`, [`HavokWorld::body_ray`](crate::physics::hkp::HavokWorld::body_ray)) and the first
+/// fraction below 1 gives E·(1 − f) + Q·f. No hit, or no link: the centre `(max + min)·0.5` of
+/// `FUN_00431370(actor, &box, 1)`. A first link on a phantom is refused: its `0x41CCF0` is not ported.
+pub fn body_focus(havok: &crate::physics::hkp::HavokWorld, links: &[crate::physics::hkp::broadphase::BroadphaseHandle], eye: Vec3, rotation: [f32; 4]) -> Result<Vec3, String> {
+    use crate::physics::hkp::broadphase::BroadphaseHandle;
+    const STEP: f32 = f32::from_bits(0x3DCC_CCCD); // [0xB92B58] 0.1
+    const REACH: f32 = 1.5; // [0xB9C650]
+    if let Some(&first) = links.first() {
+        let BroadphaseHandle::Entity(body) = first else {
+            return Err(format!("0x713650: the followed actor's first link is on phantom {first:?}; 0x41D910 / 0x41CCF0 on a phantom's link are not ported"));
+        };
+        let com = havok.motion(body).com1;
+        let c = [com[0], com[1], com[2]];
+        let e = a3(eye);
+        let d = [c[0] - e[0], c[1] - e[1], c[2] - e[2]];
+        let [x, y, z, w] = rotation;
+        let s = 2.0 / ((((x * x) + (y * y)) + (z * z)) + (w * w));
+        let (sz, sw) = (z * s, w * s);
+        let fwd = [(x * sz) + (y * sw), (y * sz) - (x * sw), ((z * sz) + (w * sw)) - 1.0];
+        let reach = (sqrt53(((d[2] * d[2]) + (d[1] * d[1])) + (d[0] * d[0])).unwrap_or(f64::NAN) * REACH as f64) as f32;
+        let ahead: [f32; 3] = std::array::from_fn(|k| e[k] + fwd[k] * reach);
+        let mut t = 0.0f32;
+        loop {
+            let u = 1.0 - t;
+            let q: [f32; 3] = std::array::from_fn(|k| (ahead[k] * u) + (c[k] * t));
+            let f = havok.body_ray(body, e, q)?;
+            if 1.0 > f {
+                let g = 1.0 - f;
+                return Ok(Vec3::new((e[0] * g) + (q[0] * f), (e[1] * g) + (q[1] * f), (e[2] * g) + (q[2] * f)));
+            }
+            t += STEP;
+            if !(1.0 >= t) {
+                break;
+            }
+        }
+    }
+    let b = havok.object_box(links, true);
+    Ok(Vec3::new((b[3] + b[0]) * HALF, (b[4] + b[1]) * HALF, (b[5] + b[2]) * HALF))
+}
+
+/// A camera class's pose before its collision: the class's eye (`+0x24`), the focus it pulls toward and the
+/// direction it looks along (its quaternion's forward).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub eye: Vec3,
+    pub focus: Vec3,
+    pub forward: Vec3,
+}
+
+/// `FUN_00713A40` on `pose` in the runtime's Havok world: the class's `mask`, the ignore list `ignore`
+/// (`FUN_007107D0`: the followed object's guid first), the followed actor its guid's links make
+/// ([`followed_of`]), and the focus `pose.focus` or, with `body`, [`body_focus`] on those links. The view
+/// matrix from the collided eye along the class's direction, and the near plane.
+pub fn collide_pose(state: &mut CameraCollision, havok: &mut crate::physics::hkp::HavokWorld, game: &crate::havok::HavokGame, mask: u32, ignore: &[u32], pose: &Pose, body: bool, dt: f32) -> Result<(Mat4, f32), String> {
+    let rotation = view_rotation(&Mat4::look_to_lh(pose.eye, pose.forward, Vec3::Y));
+    let links = ignore.first().map_or(&[][..], |&g| game.links.owner_links(g));
+    let actor = followed_of(havok, game, links)?;
+    let focus = if body { body_focus(havok, links, pose.eye, rotation)? } else { pose.focus };
+    let mut casts = HavokCameraCasts::new(havok, game, mask, ignore, links);
+    let c = state.collide(pose.eye, focus, rotation, actor.as_ref(), &mut casts, dt)?;
+    Ok((Mat4::look_to_lh(c.eye, pose.forward, Vec3::Y), c.near))
+}
 
 /// What the render applies last to every view-projection: negate clip X. Retail's projection carries the
 /// same mirror: `+0xB30` of the live viewport has `m00` = -1.92 with the camera's right vector at +X
@@ -197,50 +767,23 @@ pub fn turn_right(yaw: f32, right: f32) -> f32 {
     yaw - right
 }
 
-/// The over-the-shoulder view matrix for a follow camera at `player_pos` looking at (`yaw`, `pitch`),
-/// using `preset`'s reflected offset + rest pitch. The eye sits a boom behind + above the focus; when
-/// `collision` is non-empty the boom is cast from the focus toward the desired eye and pulled in to just
-/// short of the nearest wall. `yaw = 0` looks toward +Z with the eye on the −Z side (behind a +Z player).
-pub fn view_with_preset(
-    preset: &CameraPreset,
-    player_pos: Vec3,
-    yaw: f32,
-    pitch: f32,
-    collision: &[[Vec3; 3]],
-) -> Mat4 {
+/// The stand-in pose of a follow camera whose class is not read (the tank, helicopter, turret and passenger
+/// presets) at `player_pos` looking at (`yaw`, `pitch`) with `preset`'s offset and rest pitch: the eye a
+/// boom behind and above the focus, looking at the focus. `yaw = 0` looks toward +Z with the eye on the −Z
+/// side (behind a +Z player).
+pub fn preset_pose(preset: &CameraPreset, player_pos: Vec3, yaw: f32, pitch: f32) -> Pose {
     let p = pitch + preset.pitch_offset;
     let dir = Vec3::new(p.cos() * yaw.sin(), p.sin(), p.cos() * yaw.cos()).normalize();
     let focus = player_pos + Vec3::Y * preset.offset.y;
-    let want_eye = focus - dir * preset.offset.z + screen_right(dir) * preset.offset.x;
-    let eye = boom_eye(focus, want_eye, collision);
-    Mat4::look_to_lh(eye, (focus - eye).normalize(), Vec3::Y)
+    let eye = focus - dir * preset.offset.z + screen_right(dir) * preset.offset.x;
+    Pose { eye, focus, forward: (focus - eye).normalize() }
 }
 
-/// `want_eye`, or, when `collision` is non-empty and a wall stands between `focus` and it, the
-/// point just short of the wall along the boom (never nearer the focus than the minimum boom).
-fn boom_eye(focus: Vec3, want_eye: Vec3, collision: &[[Vec3; 3]]) -> Vec3 {
-    if collision.is_empty() {
-        return want_eye;
-    }
-    let boom_vec = want_eye - focus;
-    let boom_len = boom_vec.length();
-    let boom_dir = boom_vec / boom_len;
-    match crate::physics::broadphase::raycast(collision, focus, boom_dir, boom_len) {
-        Some(hit) => focus + boom_dir * (hit - CAM_RADIUS).max(MIN_BOOM),
-        None => want_eye,
-    }
-}
-
-/// The car camera's view matrix: from [`CarView::eye`](crate::vehicle::camera::CarView::eye) toward its
-/// target, the boom pulled in against `collision` as [`view_with_preset`]'s is.
-pub fn car_view(view: &crate::vehicle::camera::CarView, collision: &[[Vec3; 3]]) -> Mat4 {
-    let eye = boom_eye(view.target, view.eye(), collision);
-    Mat4::look_to_lh(eye, view.forward(), Vec3::Y)
-}
-
-/// Back-compat convenience: the on-foot third-person view (the `CameraMode::OnFoot` preset).
-pub fn third_person_view(player_pos: Vec3, yaw: f32, pitch: f32, collision: &[[Vec3; 3]]) -> Mat4 {
-    view_with_preset(&CameraPreset::ON_FOOT, player_pos, yaw, pitch, collision)
+/// The car camera's pose (`FUN_00716E30`): [`CarView::eye`](crate::vehicle::camera::CarView::eye) looking
+/// along its forward. The focus is the view's target: a stand-in for `FUN_00713650` on the car's body until
+/// cars have Havok bodies (a boat's camera uses [`body_focus`]).
+pub fn car_pose(view: &crate::vehicle::camera::CarView) -> Pose {
+    Pose { eye: view.eye(), focus: view.target, forward: view.forward() }
 }
 
 /// A dev / debug **free-fly** camera: eye position + yaw/pitch, driven by mouse-look + WASDQE fly
@@ -315,8 +858,8 @@ mod tests {
     /// over-the-shoulder framing from the on-foot preset.
     #[test]
     fn eye_sits_behind_and_above() {
-        let view = third_person_view(Vec3::ZERO, 0.0, 0.0, &[]);
-        let eye = eye_of(view);
+        let pose = preset_pose(&CameraPreset::ON_FOOT, Vec3::ZERO, 0.0, 0.0);
+        let eye = eye_of(Mat4::look_to_lh(pose.eye, pose.forward, Vec3::Y));
         assert!(eye.z < 0.0, "eye should be behind a +Z-facing player, z = {}", eye.z);
         assert!(eye.y > 0.0, "eye should be raised toward the focus height, y = {}", eye.y);
     }
@@ -360,22 +903,57 @@ mod tests {
         assert_eq!(CameraMode::for_ridden(Some("some_apc")), CameraMode::Car);
     }
 
-    /// A wall between the focus and the desired eye retracts the boom: the eye ends up closer to the
-    /// focus than the free-boom eye would be, but never past the minimum.
-    #[test]
-    fn boom_retracts_against_a_wall() {
-        let focus = Vec3::Y * CameraPreset::ON_FOOT.offset.y;
-        let free_eye = eye_of(third_person_view(Vec3::ZERO, 0.0, 0.0, &[]));
-        let free_dist = (free_eye - focus).length();
+    /// A fixed wall across z = −1 (a terrain owner's), for the collision's world rays.
+    struct Wall;
 
-        // A wall ~1 m behind the focus (spanning the boom path), as two triangles at z = -1.
-        let wall = vec![
-            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0)],
-            [Vec3::new(-5.0, -5.0, -1.0), Vec3::new(5.0, 5.0, -1.0), Vec3::new(-5.0, 5.0, -1.0)],
-        ];
-        let hit_eye = eye_of(third_person_view(Vec3::ZERO, 0.0, 0.0, &wall));
-        let hit_dist = (hit_eye - focus).length();
-        assert!(hit_dist < free_dist, "boom must pull in against the wall: {hit_dist} vs free {free_dist}");
-        assert!(hit_dist >= MIN_BOOM - 1e-3, "boom must not retract past the minimum, got {hit_dist}");
+    impl CameraCasts for Wall {
+        fn world(&mut self, _aabb: (Vec3, Vec3), from: Vec3, to: Vec3) -> Result<Option<CameraRayHit>, String> {
+            let t = (-1.0 - from.z) / (to.z - from.z);
+            Ok((0.0..=1.0).contains(&t).then(|| CameraRayHit { point: from + (to - from) * t, link: Some(RayLink { mass: Some(0.0), owner_kind: Some(KIND_NOT_CACHED) }) }))
+        }
+        fn followed(&mut self, _from: Vec3, _to: Vec3) -> Result<Option<f32>, String> {
+            Ok(None)
+        }
+    }
+
+    /// A wall between the focus and the class's eye pulls the eye in over frames to the wall itself (the
+    /// cast keeps no radius and no minimum boom), never past the focus; the wall, a terrain owner's, is not
+    /// remembered.
+    #[test]
+    fn the_collision_pulls_the_eye_to_a_wall() {
+        let pose = preset_pose(&CameraPreset::ON_FOOT, Vec3::ZERO, 0.0, 0.0);
+        let free_dist = (pose.eye - pose.focus).length();
+        let rotation = view_rotation(&Mat4::look_to_lh(pose.eye, pose.forward, Vec3::Y));
+        let mut state = CameraCollision::default();
+        let mut eye = pose.eye;
+        for _ in 0..240 {
+            eye = state.collide(pose.eye, pose.focus, rotation, None, &mut Wall, 1.0 / 60.0).expect("casts").eye;
+        }
+        let hit_dist = (eye - pose.focus).length();
+        assert!(hit_dist < free_dist, "the eye must pull in against the wall: {hit_dist} vs free {free_dist}");
+        assert!((eye.z + 1.0).abs() < 1e-4, "the eye comes to the wall: {eye:?}");
+        assert!(!state.occluder.cached, "a terrain owner's hit is not remembered");
+    }
+
+    /// `FUN_008DF470`: a fixed body (inverse mass 0) has mass 0, else the reciprocal.
+    #[test]
+    fn the_mass_of_a_fixed_body_is_zero() {
+        assert_eq!(body_mass(0.0), 0.0);
+        assert_eq!(body_mass(-0.0), 0.0);
+        assert_eq!(body_mass(0.25), 4.0);
+        assert!(body_mass(f32::NAN).is_nan());
+    }
+
+    /// `FUN_007106B0` keeps the larger of each size, and takes a NaN.
+    #[test]
+    fn the_near_rectangle_only_grows() {
+        let mut s = CameraCollision::default();
+        assert_eq!((s.near_diagonal, s.near_height), (NEAR_SIZE_RESET, NEAR_SIZE_RESET));
+        s.grow_near_rectangle(&[[0.0, 0.0, 0.0], [0.0, 4.0, 0.0], [3.0, 4.0, 0.0], [3.0, 0.0, 0.0]]);
+        assert_eq!((s.near_diagonal, s.near_height), (5.0, 4.0));
+        s.grow_near_rectangle(&[[0.0, 0.0, 0.0], [0.0, 0.2, 0.0], [0.3, 0.2, 0.0], [0.3, 0.0, 0.0]]);
+        assert_eq!((s.near_diagonal, s.near_height), (5.0, 4.0));
+        s.grow_near_rectangle(&[[f32::NAN, 0.0, 0.0], [0.0, 0.2, 0.0], [0.3, 0.2, 0.0], [0.3, 0.0, 0.0]]);
+        assert!(s.near_diagonal.is_nan() && s.near_height.is_nan());
     }
 }
