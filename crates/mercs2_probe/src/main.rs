@@ -183,7 +183,7 @@ fn usage() -> ! {
          \x20 dump-containers <capture-dir>                 (all 334 live component containers)\n\
          \x20 dump-pool <capture-dir> <name|0xVA> [--key 0xK] [--bytes N] [--limit N]   (one container's live records)\n\
          \x20 dump-spawnlists <capture>                     (the runtime unit lists built from PopulationList)\n\
-         \x20 dump-hibernation <capture>                    (the hibernation grid: viewers, rows, awake count)\n\
+         \x20 dump-hibernation <capture> [--rows]           (the hibernation grid: viewers, rows, awake count; --rows: every row)\n\
          standalone tools (their own arguments and inputs; --wad does not apply):\n\
          \x20 block-neuter <block.bin> <out.bin>            (collapse every UCFX container's drawing groups in a block)\n\
          \x20 lod-neuter <rung.ucfx> <out.ucfx> --name-hash 0xH   (empty every drawing group of a finer LOD rung)\n\
@@ -661,11 +661,11 @@ fn main() {
         std::process::exit(dump_pool_cli(&cmd, &args));
     }
     if cmd == "dump-hibernation" {
-        let Some(capture) = args.first() else {
-            eprintln!("dump-hibernation: usage: mercs2_probe dump-hibernation <capture>");
+        let (Some(capture), true) = (args.first(), args.len() == 1 || (args.len() == 2 && args[1] == "--rows")) else {
+            eprintln!("dump-hibernation: usage: mercs2_probe dump-hibernation <capture> [--rows]");
             std::process::exit(2);
         };
-        if let Err(e) = dump_hibernation::dump_hibernation(capture) {
+        if let Err(e) = dump_hibernation::dump_hibernation(capture, args.len() == 2) {
             eprintln!("dump-hibernation failed: {e}");
             std::process::exit(1);
         }
