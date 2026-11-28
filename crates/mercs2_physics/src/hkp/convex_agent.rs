@@ -23,10 +23,10 @@
 //! entry with contact points (`n5/gate.md` §1); its tests check the spec's stated properties.
 
 use super::contact::ContactPoint;
-use super::gsk::{get_closest_point, GskCache};
+use super::gsk::{clamped_core, get_closest_point, GskCache};
 use super::input::{CollisionInput, ContactMgr, OutputPoint, ProcessOutput, QualityInfo, OUTPUT_CAPACITY};
 use super::manifold::{add_point, match_point, refresh, remove_all, Added, Manifold, VertexBuffer};
-use super::shape::{transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
+use super::shape::{a_inverse_times_b, transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
 use super::x87::{ld, st};
 
 /// Cache `+0x0B` bit 0x10: the weld forced the full path (set at `0x92A3A5`; cleared at `0x92A2C3`
@@ -291,6 +291,31 @@ fn adds_new_point(cache: &GskCache, sep_w: f32, quality: &QualityInfo) -> bool {
 /// entry[2] = 0.
 pub fn remove_points(agent: &mut ConvexAgent, mgr: &mut dyn ContactMgr) {
     remove_all(&mut agent.manifold, mgr);
+}
+
+/// The agent's getPenetrations, agent2 #29's `0x8CE990(cdBodyA, cdBodyB, input, collector)`: whether the
+/// pair penetrates, the collector call (`collector->vtbl[+4](A, B)`, `0x8CEB0F`..`0x8CEB1F`) being the
+/// caller's.
+/// - aTb = `FUN_008933D0`(A's transform `[A + 8]`, B's `[B + 8]`) ([`a_inverse_times_b`],
+///   `0x8CE9D5`..`0x8CE9E6`);
+/// - a fresh cache from the agent's create functions: [`create_triangle`] (`0x92AB20`) when B is shape
+///   type 4, else [`create_generic`] (`0x92A8F0`) (`0x8CE9EB`..`0x8CEA0E`), not kept and not written back;
+/// - the GSK core with `+0x10` = 1 ([`clamped_core`], `0x8CEA13`..`0x8CEA9C`);
+/// - the clamp exit (EAX ≠ 0, `0x8CEAD0`) penetrates; otherwise the pair penetrates when
+///   f32((out.w − rA) − rB) (`fld; fsub [A + 0x10]; fsub [B + 0x10]; fstp`, one store) is below
+///   `[0xB11AD0]` = 0 (`fcomp; test ah, 5; jp`: not on equal or unordered). The collision input's
+///   tolerance is not read.
+pub fn get_penetrations(shape_a: &dyn ConvexShape, shape_b: ShapeB, world_from_a: &Transform, world_from_b: &Transform) -> bool {
+    let a_t_b = a_inverse_times_b(world_from_a, world_from_b);
+    let cache = match shape_b {
+        ShapeB::Triangle(tri) => create_triangle(shape_a, tri, &a_t_b),
+        ShapeB::Convex(b) => create_generic(shape_a, b, &a_t_b),
+    };
+    let b = shape_b.shape();
+    match clamped_core(shape_a, b, &a_t_b, &cache) {
+        None => true,
+        Some(out) => st((ld(out[3]) - ld(shape_a.radius())) - ld(b.radius())) < 0.0,
+    }
 }
 
 #[cfg(test)]
