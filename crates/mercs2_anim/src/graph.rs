@@ -109,6 +109,26 @@ impl Track {
         self.rate = 1.0 / duration;
     }
 
+    /// The inline fade-in of the stance nodes (`0x739B44..0x739B6A`, `0x739C9B..`): the progress flips when
+    /// the track was not fading in, the flag is set and the rate is the given one.
+    pub fn start_fade_in(&mut self, rate: f32) {
+        if self.flags & TRACK_FADING_IN == 0 {
+            self.progress = 1.0 - self.progress;
+        }
+        self.flags |= TRACK_FADING_IN;
+        self.rate = rate;
+    }
+
+    /// The inline fade-out of the stance nodes (`0x73A000..0x73A079`): the progress flips when the track
+    /// was fading in, the flag is cleared and the rate is the given one.
+    pub fn start_fade_out(&mut self, rate: f32) {
+        if self.flags & TRACK_FADING_IN != 0 {
+            self.progress = 1.0 - self.progress;
+        }
+        self.flags &= !TRACK_FADING_IN;
+        self.rate = rate;
+    }
+
     /// `0x7383C0` (fade out). The progress flips (`p := 1 - p`) when a fade in was running, so the
     /// eased weight continues from where it was.
     pub fn fade_out(&mut self, duration: f32) {
@@ -451,6 +471,8 @@ pub struct ClipEvent {
 pub struct SamplerClip {
     pub hash: u32,
     pub duration: f32,
+    /// Asset `+0x4C`: the clip's root speed (`0x7457C0` multiplies it by the rate).
+    pub root_speed: f32,
     pub events: Vec<ClipEvent>,
 }
 
@@ -490,9 +512,10 @@ impl Sampler {
         self.inv_rate = 1.0 / rate;
     }
 
-    /// `0x745630`: the time in rate-independent units, `time * (1 / rate)`.
-    pub fn local_time(&self) -> f32 {
-        self.time * self.inv_rate
+    /// `0x745630`: the time in rate-independent units, `time * (1 / rate)`. The exe returns the product in
+    /// `st0` unrounded (x87 control word `0x027F`: the product of two floats is exact in 53 bits).
+    pub fn local_time(&self) -> f64 {
+        f64::from(self.inv_rate) * f64::from(self.time)
     }
 
     /// `0x745600`: set the time from rate-independent units, clamped to the clip's duration. An error
@@ -507,9 +530,15 @@ impl Sampler {
     }
 
     /// `0x745670`: the duration in rate-independent units, `duration * (1 / rate)`.
-    pub fn local_duration(&self) -> Result<f32, String> {
+    pub fn local_duration(&self) -> Result<f64, String> {
         let clip = self.clip.as_ref().ok_or("sampler without a clip: Duration reads the clip's duration")?;
-        Ok(clip.duration * self.inv_rate)
+        Ok(f64::from(clip.duration) * f64::from(self.inv_rate))
+    }
+
+    /// `0x7457C0`: the clip's root speed times the rate, returned unrounded in `st0` (exact in 53 bits).
+    pub fn root_speed(&self) -> Result<f64, String> {
+        let clip = self.clip.as_ref().ok_or("sampler without a clip: RootSpeed reads the asset's root speed")?;
+        Ok(f64::from(clip.root_speed) * f64::from(self.rate))
     }
 
     /// `0x745680 Advance(dt, flags, guid)`: clear the wrapped bit; with [`ADVANCE_EVENTS`] queue the
