@@ -56,6 +56,7 @@ pub struct CheatFlags {
 /// the unpacked exe's `.data` (a running process, so INFERRED to be the static initial value).
 const DEFAULT_CAMERA_SHAKE: u8 = 1; // [0xCFE8E7]
 const DEFAULT_INTRO_FLAG_AA: u8 = 1; // [0xCFE3AA]
+const DEFAULT_PLAY_INTRO_MOVIES: u8 = 1; // [0xCFE3A9]
 const DEFAULT_AI_LOD_GATE: f32 = 1.0; // [0x1175E10]
 const DEFAULT_AI_RANGE_BASE: f32 = 500.0; // [0xD2D820]
 
@@ -92,6 +93,13 @@ impl StartupConfig {
             }
         }
         Self::from_sources(&sources.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    }
+
+    /// [`Self::load`] for the install whose `data` folder holds `vz_wad` (where `Mercs2.ini` sits).
+    pub fn for_wad(vz_wad: &str, command_line_file: Option<&Path>) -> Result<Self, String> {
+        let ini = crate::ini::path(vz_wad)?;
+        let install = ini.parent().ok_or_else(|| format!("{} has no folder", ini.display()))?;
+        Self::load(install, command_line_file)
     }
 
     /// `FUN_004C2C20` once per source, in order, on the one record.
@@ -150,9 +158,10 @@ impl StartupConfig {
         String::from_utf8_lossy(self.text(0x1175AB8).unwrap_or_default()).into_owned()
     }
 
-    /// `PlayIntroMovies` (`0xAB638220`, byte `0xCFE3A9`).
-    pub fn play_intro_movies(&self) -> Option<bool> {
-        self.byte(0xCFE3A9).map(|b| b != 0)
+    /// `PlayIntroMovies` (`0xAB638220`, byte `0xCFE3A9`); the exe's static value when no source names
+    /// the key.
+    pub fn play_intro_movies(&self) -> bool {
+        self.byte(0xCFE3A9).unwrap_or(DEFAULT_PLAY_INTRO_MOVIES) != 0
     }
 
     /// `EnableCameraShake` (`0x3489AC75`, byte `0xCFE8E7`); the exe's static value when no source
@@ -957,7 +966,8 @@ mod tests {
     fn the_baked_blob_sets_the_level_and_the_intro_movies() {
         let c = StartupConfig::from_sources(&[BAKED]).unwrap();
         assert_eq!(c.level_name(), "vz");
-        assert_eq!(c.play_intro_movies(), Some(true));
+        assert!(c.play_intro_movies());
+        assert_eq!(c.byte(0xCFE3A9), Some(1));
         assert_eq!(c.float(0xD289FC), Some(20.0 * HUNDREDTH));
         assert_eq!(c.dword(0xD289F0), Some(1280));
         assert_eq!(c.dword(0xD289F4), Some(720));
@@ -977,7 +987,7 @@ mod tests {
     fn later_sources_override_earlier_ones() {
         let c = StartupConfig::from_sources(&[BAKED, b"LevelName dlc01\n", b"PlayIntroMovies 0\n"]).unwrap();
         assert_eq!(c.level_name(), "dlc01");
-        assert_eq!(c.play_intro_movies(), Some(false));
+        assert!(!c.play_intro_movies());
     }
 
     #[test]
