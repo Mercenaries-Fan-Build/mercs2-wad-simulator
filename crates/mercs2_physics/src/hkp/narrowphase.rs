@@ -51,6 +51,7 @@ use super::entities::Entities;
 use super::entity::RESPONSE_SIMPLE_CONTACT;
 use super::input::{CollisionInput, ContactMgr, ProcessOutput, QualityInfo, QualityInputs, COLLISION_QUALITY_TABLE, INFO0_PRIORITY, OUTPUT_NO_TOI_BITS};
 use super::motion::Motion;
+use super::penetrations::{self, Collector, PenBody, PenInput};
 use super::shape::{
     a_inverse_times_b, collection_first_key, collection_next_key, inverse, motion_transform, Aabb, ChildShape, Convex, ConvexShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4, SHAPE_LIST,
     SHAPE_MOPP, SHAPE_TRIANGLE, SHAPE_TRIANGLE_COLLECTION,
@@ -398,7 +399,7 @@ impl ContactMgr for IslandMgr<'_> {
 
 /// A cdBody's shape (`hkpCdBody` `+0x00`) as the agents see it.
 #[derive(Clone, Copy)]
-enum CdShape<'a> {
+pub(crate) enum CdShape<'a> {
     List(&'a ListShape),
     Mopp(&'a MoppBvTreeShape),
     Convex(&'a Convex),
@@ -407,7 +408,7 @@ enum CdShape<'a> {
 
 impl CdShape<'_> {
     /// `+0x0C` the shape type.
-    fn shape_type(&self) -> u8 {
+    pub(crate) fn shape_type(&self) -> u8 {
         match self {
             CdShape::List(_) => SHAPE_LIST,
             CdShape::Mopp(_) => SHAPE_MOPP,
@@ -416,7 +417,7 @@ impl CdShape<'_> {
         }
     }
 
-    fn of_root(s: &RootShape) -> CdShape<'_> {
+    pub(crate) fn of_root(s: &RootShape) -> CdShape<'_> {
         match s {
             RootShape::List(l) => CdShape::List(l),
             RootShape::Convex(c) => CdShape::Convex(c),
@@ -432,7 +433,7 @@ impl CdShape<'_> {
 
     /// getAabb (vtable `+0x1C`): the list's `0x8C8B20`, the MOPP's `0xA12520`, a convex shape's, the
     /// triangle's `0x8AAC10`.
-    fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
+    pub(crate) fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
         match self {
             CdShape::List(l) => l.get_aabb(t, tolerance),
             CdShape::Mopp(m) => m.get_aabb(t, tolerance),
@@ -1467,6 +1468,65 @@ fn shape_list(ctx: &Ctx, in3: &In3, stream: &mut Vec<KeyEntry>, output: &mut Pro
     let n = u32::try_from(list.children.len()).unwrap_or_else(|_| panic!("a list of {} children", list.children.len()));
     let keys: Vec<u32> = (0..n).filter(|&k| list.is_child_enabled(k)).collect();
     one_n(ctx, in3, Container::List(list), &keys, stream, output, mgr);
+}
+
+/// The getPenetrations of the list's agent2 records (#17, #18; `0x8ACF30` is #16's and #19's adapter
+/// with the arguments swapped), `0x8AC970(X = the list's cdBody, Y, input, collector)`, the sibling of
+/// agent3 #8 above over the same container:
+/// - the container (X's shape vtable `+0x14`: the list's at `+0x10`); keys from getFirstKey
+///   (`+0x08`) by getNextKey (`+0x0C`) until −1, so 0..n−1 ascending (`0x8AC9D7`..`0x8ACA55`);
+/// - per key the collection filter `0x6AF110(input, Y, X, container, key)` (the input's `+8` slot 1):
+///   the bit of the child's info (container `+0x10`) in the word of Y's (Y the queried cdBody,
+///   [`PenBody::query_filter_info`]); isChildEnabled (`+0x18`) is not called;
+/// - an accepted key's child cdBody {getChildShape (`+0x14`), the key, X's transform, parent X}
+///   (`0x8ACA0F`..`0x8ACA28`) and the dispatch of (child, Y) with the same collector.
+pub(crate) fn list_penetrations<H: Copy>(x: &PenBody<H>, y: &PenBody<H>, input: &PenInput, out: &mut Collector<H>, flip: bool) -> Result<(), String> {
+    let CdShape::List(list) = x.shape else {
+        return Err(format!("0x8AC970 on a cdBodyA of shape type {}, which is not the game's list", x.shape.shape_type()));
+    };
+    let cont = Container::List(list);
+    let query_info = y.query_filter_info()?;
+    let mut key = cont.first_key();
+    while key != u32::MAX {
+        if input.filter.is_collision_enabled(cont.collision_filter_info(key), query_info) {
+            let child = cont.child(key);
+            let body = PenBody { shape: child.shape(), key, transform: x.transform, parent: Some(x), root: None };
+            penetrations::dispatch(&body, y, input, out, flip)?;
+        }
+        key = cont.next_key(key);
+    }
+    Ok(())
+}
+
+/// The getPenetrations of the bv-tree's agent2 records (#6, #7, #9, #10, #12, #14, #15, #46; `0x8BEAD0`
+/// is the adapter with the arguments swapped), `0x8C79E0(A, B = the MOPP's cdBody, input, collector)`,
+/// the sibling of agent3 #3 above:
+/// - T = `FUN_008933D0`(B's transform, A's) = B⁻¹·A ([`a_inverse_times_b`], `0x8C7A28`..`0x8C7A39`);
+///   A's getAabb under T with the input's tolerance in full (`0x8C7A43`);
+/// - the MOPP's keys for that box through its vtable `+0x2C` `0xA12380` (the clamp and the interpreter
+///   `0xA49960`, `mercs2_formats::mopp::query_aabb`), in the order the interpreter emits them, unsorted,
+///   the array unbounded (it grows, `0x88CF20`);
+/// - per key in that order the collection filter `0x6AF110(input, A, B, container, key)`: the bit of the
+///   triangle's info (0, `0x811D30`) in the word of A's; an accepted key's triangle
+///   (`0x725600`) as the cdBody {the triangle, the key, B's transform, parent B} and the dispatch of
+///   (A, triangle) with the same collector (`0x8C7B06`..`0x8C7B85`).
+pub(crate) fn mopp_penetrations<H: Copy>(a: &PenBody<H>, b: &PenBody<H>, input: &PenInput, out: &mut Collector<H>, flip: bool) -> Result<(), String> {
+    let CdShape::Mopp(mopp) = b.shape else {
+        return Err(format!("0x8C79E0 on a cdBodyB of shape type {}, which is not a MOPP", b.shape.shape_type()));
+    };
+    let t = a_inverse_times_b(&b.transform, &a.transform);
+    let aabb = a.shape.get_aabb(&t, input.tolerance);
+    let keys = query_aabb(&mopp.code, &mopp.info, [aabb.min[0], aabb.min[1], aabb.min[2]], [aabb.max[0], aabb.max[1], aabb.max[2]]).map_err(|e| format!("0xA12380: {e}"))?;
+    let cont = Container::Mesh(&mopp.mesh);
+    let query_info = a.query_filter_info()?;
+    for key in keys {
+        if input.filter.is_collision_enabled(cont.collision_filter_info(key), query_info) {
+            let tri = TriangleShape::try_of_key(&mopp.mesh, key)?;
+            let body = PenBody { shape: CdShape::Triangle(&tri), key, transform: b.transform, parent: Some(b), root: None };
+            penetrations::dispatch(a, &body, input, out, flip)?;
+        }
+    }
+    Ok(())
 }
 
 /// The shape container a 1n machine walks (`cont`), and each of the two agent #9 takes
