@@ -70,6 +70,7 @@ mod atmosphere;
 mod bloom;
 mod camera;
 mod camera_fx;
+mod contrast;
 mod debug;
 mod disguise;
 mod faction_zone;
@@ -84,6 +85,7 @@ mod human;
 mod inventory;
 mod lti;
 mod math_ns;
+mod monochrome;
 mod movie;
 mod net;
 mod object;
@@ -540,6 +542,18 @@ pub const NAMESPACES: &[NamespaceMeta] = &[
         required: bloom::REQUIRED,
     },
     NamespaceMeta {
+        namespace: contrast::NAMESPACE,
+        global: contrast::GLOBAL,
+        table_va: contrast::TABLE_VA,
+        required: contrast::REQUIRED,
+    },
+    NamespaceMeta {
+        namespace: monochrome::NAMESPACE,
+        global: monochrome::GLOBAL,
+        table_va: monochrome::TABLE_VA,
+        required: monochrome::REQUIRED,
+    },
+    NamespaceMeta {
         namespace: fade::NAMESPACE,
         global: fade::GLOBAL,
         table_va: fade::TABLE_VA,
@@ -690,6 +704,8 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
     ns!(camera);
     ns!(atmosphere);
     ns!(bloom);
+    ns!(contrast);
+    ns!(monochrome);
     ns!(fade);
     ns!(fire);
     ns!(camera_fx);
