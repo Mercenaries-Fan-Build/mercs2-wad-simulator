@@ -264,3 +264,29 @@ fn the_update_equals_the_executables_on_every_row() {
         assert_eq!(rng.state, r.bits("rng_out"), "line {}: random state", r.line);
     }
 }
+
+#[test]
+fn the_handler_equals_the_executables_on_every_row() {
+    use mercs2_engine::camera_shake::{CameraPost, HandlerCamera};
+    use mercs2_engine::vehicle::controls::CameraRecord;
+    let table = rows("handler_table.tsv");
+    assert_eq!(table.len(), 450);
+    let mut handled = std::collections::HashSet::new();
+    for r in &table {
+        let mut s = shake_from(r.i("n"), r.s("ent"), r.s("sv"));
+        let mut rng = Lcg::new(r.bits("rng"));
+        let post = CameraPost {
+            record: CameraRecord { h0: r.bits("h0"), h1: r.bits("h1"), id: r.bits("id"), value: r.f("f1") },
+            f2: r.f("f2"),
+            pos: [r.f("px"), r.f("py"), r.f("pz")],
+            key: r.bits("key"),
+        };
+        let cam = HandlerCamera { eye: [r.f("ex"), r.f("ey"), r.f("ez")], quat: [r.f("qx"), r.f("qy"), r.f("qz"), r.f("qw")], class_type: r.i("ctype") as u32 };
+        let cp = if r.s("cp") == "-" { None } else { Some(r.f("cp")) };
+        s.handle(&post, &cam, r.i("enabled") != 0, &|_| Ok(cp), &mut rng).unwrap();
+        handled.insert(post.record.id);
+        assert_eq!(rng.state, r.bits("rng_out"), "line {}: random state", r.line);
+        check_state(r, &s, "o_");
+    }
+    assert_eq!(handled.len(), 11, "every id and an unknown one");
+}
