@@ -2370,6 +2370,83 @@ mod tests {
         assert!(guids.take_transform_writes().is_empty());
     }
 
+    /// The on-foot actor's write-back (`0x432CD0`, [`crate::locomotion::humans_commit_rows`]) in the
+    /// frame's order: the move (the entity's `Transform`), the proxy's follow, the write-back, then
+    /// Lua, then the physics listener's drain. After each frame an on-foot human's SceneObject row is
+    /// its `Transform` bit for bit, and the commit is not heard. Lua `Object.SetYaw` (`0x5CD6A0`) and
+    /// `Object.SetPosition` (`0x5CCE00`) build their SetTransform on that row, so the phantom takes
+    /// the moved position and the turned rotation, as a lone SetTransform of that transform gives it.
+    /// Without the write-back the row is the spawn's, and the same SetYaw puts the phantom back there.
+    #[test]
+    fn an_on_foot_humans_row_is_its_transform_after_each_frame() {
+        use crate::locomotion::{activate_human, follow_humans, humans_commit_rows, humans_take_row_writes, Riding};
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        use std::{cell::RefCell, rc::Rc};
+        const KEY: u32 = 0x4000_5398;
+        let host = Rc::new(RefCell::new(crate::script_host::GameScriptHost::new("vz")));
+        let ecs = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(ecs.clone());
+        let sh = crate::script::ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+        sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("__hero", mercs2_script::Guid(u64::from(KEY))).unwrap_or_else(|e| panic!("{e}"));
+        let guids = host.borrow().guids();
+        let (mut world, mut game) = (HavokWorld::default(), HavokGame::default());
+        let spawn = Vec3::new(10.0, 2.0, -4.0);
+        let e = ecs.borrow_mut().spawn((mercs2_core::Transform::from_translation(spawn),));
+        guids.borrow_mut().set_scene(KEY, mercs2_core::SceneRow { pos: spawn.to_array(), quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+        guids.borrow_mut().bind(KEY, e);
+        activate_human(&mut ecs.borrow_mut(), &mut game, &mut world, e, KEY, &mattias(), spawn, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+        let p = ecs.borrow().get::<&HumanPhysicsActor>(e).expect("activated").phantom();
+        // One frame: the controller's result `to`, the follow, the write-back when `commit`, `lua`,
+        // the drain.
+        let mut frame = |to: (Vec3, Quat), commit: bool, lua: &str| {
+            {
+                let w = ecs.borrow();
+                let mut t = w.get::<&mut mercs2_core::Transform>(e).expect("spawned with one");
+                (t.translation, t.rotation) = to;
+            }
+            follow_humans(&ecs.borrow(), &mut game, &mut world);
+            if commit {
+                humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
+                assert!(guids.borrow_mut().take_transform_writes().is_empty(), "the actor's commit is not heard");
+            }
+            if !lua.is_empty() {
+                sh.exec(lua, "@frame").unwrap_or_else(|e| panic!("{e}"));
+            }
+            humans_take_row_writes(&ecs.borrow(), &mut guids.borrow_mut(), &mut game, &mut world);
+            let t = *ecs.borrow().get::<&mercs2_core::Transform>(e).expect("spawned with one");
+            let row = *guids.borrow().scene(KEY).expect("the hero's row");
+            let same = row.pos.map(f32::to_bits) == t.translation.to_array().map(f32::to_bits) && row.quat.map(f32::to_bits) == t.rotation.to_array().map(f32::to_bits);
+            (same, row, world.phantom(p).motion.transform().map(f32::to_bits))
+        };
+        // The phantom motion a lone SetTransform of (pos, quat) gives a fresh human's phantom: the
+        // listener's push of the row as stored, its quaternion's i16s read back (`0x434F80`).
+        let lone = |pos: Vec3, quat: Quat| {
+            let mut r = Rig::default();
+            let h = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
+            activate_human(&mut r.ecs, &mut r.game, &mut r.world, h, 7, &mattias(), Vec3::ZERO, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+            let a = r.ecs.get::<&HumanPhysicsActor>(h).expect("activated");
+            let read_back = mercs2_core::hibernation::scene_object_rotation(mercs2_core::hibernation::scene_object_quat(quat.to_array()));
+            r.game.transform_human(&mut r.world, &a, pos.to_array(), read_back);
+            r.world.phantom(a.phantom()).motion.transform().map(f32::to_bits)
+        };
+        let yaw90 = Quat::from_rotation_y(90.0f32.to_radians());
+        // Without the write-back: SetYaw builds on the spawn row, and the phantom goes back there.
+        let (same, row, motion) = frame((Vec3::new(13.0, 2.0, -1.0), Quat::IDENTITY), false, "Object.SetYaw(__hero, 90)");
+        assert!(!same && row.pos == spawn.to_array(), "{row:?}");
+        assert_eq!(motion, lone(spawn, yaw90), "the stale row's SetYaw snaps the phantom to the spawn");
+        // With it, after each frame the row is the Transform.
+        let turned = Quat::from_rotation_y(0.7);
+        assert!(frame((Vec3::new(16.0, 2.5, 1.0), turned), true, "").0);
+        let (same, row, motion) = frame((Vec3::new(19.0, 3.0, 4.0), turned), true, "Object.SetYaw(__hero, 90)");
+        assert!(same && row.quat == yaw90.to_array(), "{row:?}");
+        assert_eq!(motion, lone(Vec3::new(19.0, 3.0, 4.0), yaw90), "SetYaw turns the phantom where the hero is");
+        let other = Quat::from_rotation_y(-1.1);
+        let (same, row, motion) = frame((Vec3::new(22.0, 3.0, 6.0), other), true, "Object.SetPosition(__hero, 30, 4, 9)");
+        assert!(same && row.quat == other.to_array(), "{row:?}");
+        assert_eq!(motion, lone(Vec3::new(30.0, 4.0, 9.0), other), "SetPosition keeps the hero's rotation");
+    }
+
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
     /// of its linear or of its angular velocity is above 0.1, and not at 0.0961, at rest or by a NaN;
     /// the woken body's island is marked and on the dirty list, and the next stepBegin moves it to the
