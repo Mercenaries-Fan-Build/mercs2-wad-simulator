@@ -49,7 +49,8 @@ struct GpuLight {
     color_intensity: vec4<f32>,  // rgb = color, w = intensity
 };
 struct Lights {
-    count: vec4<u32>,            // x = active point-light count; y = ShaderLevel gate (0/1/2/3)
+    count: vec4<u32>,            // x = active point-light count; y = the draw's light class (0 base, 1 `_pl`,
+                                 // 2 `_sl`, 3 both; `scene::draw_light_class`); z = DAT_00dfc345, the ShaderLevel gate
     items: array<GpuLight, 32>,
 };
 @group(3) @binding(0) var<uniform> lights: Lights;
@@ -98,6 +99,22 @@ fn sun_vector() -> vec3<f32> {
     return -frame.global_light[0].xyz;
 }
 
+// The ambient light a normal-mapped shader reads from globalLightData's ambientCube (c12..c17, `+X −X +Y −Y
+// +Z −Z`), before the material's c95 and the diffuse map. Each axis takes the face its normal component
+// points at (`cmp_pp r.xyz, n.x, c12, c13`). The high shaders weight the three faces by the squared normal
+// (`mul r3.xyz, n, n`; PgDiffSpecNormFP_3 lines 125-135); the `shader3Low.bin` ones sum them and scale by
+// 1/3, the same for every normal (PgDiffSpecNormFP_3l lines 28-47, `c2.y`). A scene without an atmosphere (a
+// tool's preview) has no cube: the fill scalar.
+fn ambient_light(n: vec3<f32>) -> vec3<f32> {
+    if (cam.sun.x < 0.5) { return vec3<f32>(cam.cam_pos.w); }
+    let ax = select(frame.global_light[4].xyz, frame.global_light[3].xyz, n.x >= 0.0);
+    let ay = select(frame.global_light[6].xyz, frame.global_light[5].xyz, n.y >= 0.0);
+    let az = select(frame.global_light[8].xyz, frame.global_light[7].xyz, n.z >= 0.0);
+    if (lights.count.z == 0u) { return (ax + ay + az) * 0.33333334; }
+    let w = n * n;
+    return ax * w.x + ay * w.y + az * w.z;
+}
+
 // The pixel stage's last step in every lit world shader: `clamp(col · Lex + Lin, 1e-5, 30000)`. A blended
 // material draws with no in-scatter: the draw re-uploads ScatteringTermMultiplier with y = 0 when the
 // material's blend bits (`+0xA0 & 0x0E`) are set (`0x8558D6`–`0x855947`); the port's blended materials are
@@ -127,6 +144,17 @@ fn sample_cascade(uv_tile: vec2<f32>, c: i32, ref_depth: f32) -> f32 {
     return sum / 9.0;
 }
 
+// ShaderLevel 0's shadow (`shader3Low.bin`, e.g. PgDiffFP_3l lines 44-46): ONE `texldp` of the cascade's
+// depth, unfiltered, then `cmp (z - depth)`: the fragment is shadowed when z - depth >= 0. The high
+// shaders take nine taps weighted by the fractional texel (PgDiffFP_3 lines 57-99).
+fn shadow_tap(uv_tile: vec2<f32>, c: i32, ref_depth: f32) -> f32 {
+    let size = vec2<i32>(textureDimensions(shadow_map));
+    let at = vec2<f32>(uv_tile.x, f32(c) * 0.25 + uv_tile.y * 0.25) * vec2<f32>(size);
+    let texel = clamp(vec2<i32>(floor(at)), vec2<i32>(0), size - vec2<i32>(1));
+    let stored = textureLoad(shadow_map, texel, 0);
+    return select(1.0, 0.0, ref_depth - stored >= 0.0);
+}
+
 // 4-cascade PCF shadow factor for a WORLD-space fragment: 1 = fully lit, 0 = fully shadowed. Picks the
 // SMALLEST (tightest) cascade whose light-clip box contains the fragment (crisp near, wide far), then
 // PCF-samples that cascade's atlas tile. Fragments outside every cascade read as lit (a blob fallback
@@ -142,6 +170,7 @@ fn shadow_factor(wpos: vec3<f32>) -> f32 {
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0) {
             continue; // not in this cascade — try the next (wider) one
         }
+        if (lights.count.z == 0u) { return shadow_tap(uv, c, ndc.z - bias); }
         return sample_cascade(uv, c, ndc.z - bias);
     }
     return 1.0; // outside all cascades -> treat as lit
@@ -419,7 +448,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     if (sun_i > 0.0) {
         shadow = max(shadow_factor(in.wpos), shadowp.params.x);
     }
-    let rgb = (tex.rgb * material.data[2].rgb * cam.cam_pos.w
+    let rgb = (tex.rgb * material.data[2].rgb * ambient_light(N)
         + tex.rgb * material.data[0].rgb * sun_i * max(dot(N, sun_dir), 0.0)) * shadow;
     return vec4<f32>(apply_haze(rgb, in.lex, in.lin), tex.a * fade);
 }
@@ -526,7 +555,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // c95 (`ambient`) before multiplying by the diffuse texture: 1 on ordinary materials, 0 on the
     // bullet trail's, whose only light is its emissive term.
     let kd = albedo * material.data[0].rgb;
-    let ambient_floor = albedo * material.data[2].rgb * ambient;
+    // Ground and terrain take their ambient in the vertex stage (PgTerrainMeshFP_3l `v1`), not modelled:
+    // they keep the fill scalar.
+    var ambient_rgb = vec3<f32>(ambient);
+    if (material.alpha.w <= 0.5 && !scrub) { ambient_rgb = ambient_light(N); }
+    let ambient_floor = albedo * material.data[2].rgb * ambient_rgb;
     var direct = kd * (sun_i * sun_ndl);
     // The direct specular light on its own as well: the `*Spec*` shaders' output alpha is its luminance
     // when that exceeds the diffuse alpha.
@@ -536,17 +569,17 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         spec_light += spec_mask * pow(max(dot(N, sun_h), 0.0), spec_power);
     }
 
-    // Per-pixel dynamic lights, gated by the ShaderLevel light-class permutation (the `DAT_00dfc345`
-    // gate → the `.sho` variant the exe registers per material): count.y = 0 base (none) / 1 `_pl`
-    // (point) / 2 `_sl` (spot) / 3 `_pl_sl` (both). We realize the four compiled permutations as a
-    // runtime branch on the level (same visible result; one pipeline).
+    // Per-pixel dynamic lights, by the draw's light class (the pixel shader's index, `0x855630`): count.y = 0
+    // base (none) / 1 `_pl` (point) / 2 `_sl` (spot) / 3 `_pl_sl` (both), 0 while the ShaderLevel gate
+    // `DAT_00dfc345` is 0. We realize the four compiled permutations as a runtime branch on the class
+    // (same visible result; one pipeline).
     // NOTE: the exact per-pixel falloff/cone math is VMX128 in the exe and does not decode from the PPC
     // dump — the Blinn-Phong + windowed falloff + smoothstep cone below are a faithful reconstruction.
     // CONFIRM-LIVE: break the `_pl`/`_sl` fragment shaders in x32dbg to recover the exact attenuation
     // curve, cone falloff, and specular model.
-    let shader_level = lights.count.y;
-    let do_point = (shader_level == 1u) || (shader_level == 3u); // `_pl` / `_pl_sl`
-    let do_spot  = (shader_level == 2u) || (shader_level == 3u); // `_sl` / `_pl_sl`
+    let light_class = lights.count.y;
+    let do_point = (light_class & 1u) != 0u; // `_pl` / `_pl_sl`
+    let do_spot  = (light_class & 2u) != 0u; // `_sl` / `_pl_sl`
 
     // `_pl` — dynamic POINT lights: the nearest N (uploaded per frame). Smooth radius falloff +
     // Blinn-Phong. These add to the shadowable direct term (a caster occluding the key light darkens
