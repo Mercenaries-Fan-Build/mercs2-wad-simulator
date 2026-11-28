@@ -12,8 +12,8 @@
 //! 2. **Runtime** ([`controller`]): the [`HumanAnimationSet`] + [`AnimController`] ECS components and
 //!    [`animation_system`] — per-entity clip state, fixed-tick time advance, crossfade blend
 //!    (`hkaSkeletonUtils::blendPoses`), foot-lock/speed-scale — writing the `SkinPalette`.
-//! 3. **IK** ([`ik`]): the [`FootPlacementIk`] two-bone foot-placement solver (`hkaFootPlacementIkSolver`
-//!    analog), ground query supplied via `mercs2_core::PhysicsQuery`.
+//! 3. **IK** ([`ik`]): the exe's foot-placement solver [`FootPlacementIkSolver`] (`0x9EFD00`) and two-joint leg
+//!    solver (`0x886240`) on the exe's `hkaPose` ([`HkaPose`]); the ground probe goes through [`FootRayCast`].
 //!
 //! The [`pose`] module is the `hkQsTransform` sample/compose/blend math, ported from
 //! `mercs2_engine::pose` so this crate never depends on the renderer.
@@ -28,8 +28,8 @@
 //! | [`civ`] | [`civ::CivLandMovement`]: the civilian stance node and its per-frame update (`0x739630`). |
 //! | [`foot_placement`] | [`foot_placement::FootPlacement`]: the Foot Placement node's state and Update `0x744FD0`. |
 //! | [`foot_select`] | Which `BoneControllerRuntime` records get the foot-placement bit each frame: [`foot_select::RecordFacts::outcome`] (`FUN_006945C0`'s candidate decision) and [`foot_select::select`] (`FUN_00694320`'s list and top-N). |
-//! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`). |
-//! | [`ik`] | [`solve_two_bone`], [`FootPlacementIk`], [`LegChain`], [`IkResult`]. |
+//! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`); the exe's [`HkaPose`] (`0x8793F0`, `0x8783B0`, `0x879E60`) and quaternion routines (`0x423F80`, `0x423EB0`, `0x88D400`, `0x88EC30`, `0x87C1C0`, `0x886040`). |
+//! | [`ik`] | [`FootPlacementIkSolver`] (`0x9EF650` / `0x9EFD00` / `0x9EF870`), [`FootIkSetup`], [`FootIkInput`] (`0x9EF840`), [`FootIkOutput`], [`FootRayCast`], [`ik::solve_two_joints`] (`0x886240`). |
 //! | [`facefx`] | [`facefx::FaceRig`] — an actor's face graph and face bones, solved under an anim's curves. |
 //!
 //! Assets reach the runtime through the [`AnimAssets`] trait (rig / clip duration / sampled pose) and
@@ -62,8 +62,8 @@ pub use controller::{
     animation_system, sample_controller_palette, AnimAssets, AnimController, HumanAnimationSet,
     SampledPose, ANIM_BLEND_SEC,
 };
-pub use ik::{solve_two_bone, FootPlacementIk, IkResult, LegChain};
-pub use pose::BoneRig;
+pub use ik::{FootIkInput, FootIkOutput, FootIkSetup, FootPlacementIkSolver, FootRayCast};
+pub use pose::{BoneRig, HkaPose};
 pub use ragdoll::{body_seeds, write_back_model_pose};
 pub use select::{ClipPicker, ResolvedClip, StateKey};
 
