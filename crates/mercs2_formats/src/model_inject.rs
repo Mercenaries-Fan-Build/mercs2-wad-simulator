@@ -445,6 +445,8 @@ struct Row {
 /// A located donor drawing group (descriptor-row indices of each leaf).
 #[derive(Debug, Clone)]
 struct Group {
+    /// The group's `PRMG` marker row.
+    prmg: usize,
     strm_info: usize,
     strm_decl: usize,
     strm_data: usize,
@@ -535,6 +537,7 @@ fn find_groups(rows: &[Row]) -> Vec<Group> {
             (strm_info, strm_decl, strm_data, ibuf_info, ibuf_data, prmt)
         {
             groups.push(Group {
+                prmg: pr,
                 area_info,
                 area_data,
                 strm_info: si,
@@ -552,6 +555,58 @@ fn find_groups(rows: &[Row]) -> Vec<Group> {
 fn leaf<'a>(ucfx: &'a [u8], data_off: usize, r: &Row) -> &'a [u8] {
     let s = data_off + r.u0 as usize;
     &ucfx[s..s + r.size as usize]
+}
+
+/// The row of the `PRMG` `INFO` leaf that holds group `gi`'s cull bounds, or `None` when the group
+/// has none by format. Bounds exist by the kind of sub-object that owns the group:
+/// - `MESH` / `TINY`: the group loader `FUN_00478270` reads the leaf as a fixed `0x3C` bytes
+///   (`push 0x3C` at `0x47843C`) and copies `+0x14..+0x3C` (sphere centre, radius, box min, box
+///   max) into the renderable, so the leaf must be `0x3C` bytes.
+/// - `SKIN`: the group loader `FUN_004796f0` reads `0x38` bytes (`push 0x38` at `0x4797CB`); `+0x14`
+///   is the palette range count and `+0x18..` the ranges. A SKIN group carries no cull bounds.
+fn group_bounds_info(
+    ucfx: &[u8],
+    data_off: usize,
+    rows: &[Row],
+    g: &Group,
+    gi: usize,
+) -> Result<Option<usize>, String> {
+    let parent = (0..g.prmg)
+        .rev()
+        .find(|&c| rows[c].u0 == 0xFFFF_FFFF && c + rows[c].u3 as usize >= g.prmg)
+        .map(|c| rows[c].tag);
+    let info = ((g.prmg + 1)..g.strm_info)
+        .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
+        .ok_or_else(|| format!("group {gi}: its PRMG (row {}) has no INFO leaf", g.prmg))?;
+    let len = leaf(ucfx, data_off, &rows[info]).len();
+    match parent.as_ref() {
+        Some(t @ (b"MESH" | b"TINY")) => {
+            if len != 0x3C {
+                return Err(format!(
+                    "group {gi}: its PRMG INFO (row {info}) is {len} bytes; a {} group's INFO is 60 bytes",
+                    String::from_utf8_lossy(t)
+                ));
+            }
+            Ok(Some(info))
+        }
+        Some(b"SKIN") => {
+            if len != 0x38 {
+                return Err(format!(
+                    "group {gi}: its PRMG INFO (row {info}) is {len} bytes; a SKIN group's INFO is 56 bytes"
+                ));
+            }
+            Ok(None)
+        }
+        Some(t) => Err(format!(
+            "group {gi}: its PRMG (row {}) sits under {}, not a MESH, TINY or SKIN sub-object",
+            g.prmg,
+            String::from_utf8_lossy(t)
+        )),
+        None => Err(format!(
+            "group {gi}: its PRMG (row {}) sits under no MESH, TINY or SKIN sub-object",
+            g.prmg
+        )),
+    }
 }
 
 /// Does a donor group currently draw? (IBUF index_count>0 and some PRMT rec count>0)
@@ -1227,20 +1282,16 @@ pub fn inject_parts_into_donor_block(
                     );
                     (dx * dx + dy * dy + dz * dz).sqrt()
                 };
-                if let Some(pir) = (0..g.strm_info)
-                    .rev()
-                    .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
-                {
+                // A SKIN group has no cull bounds (its INFO holds the palette ranges).
+                if let Some(pir) = group_bounds_info(ucfx, data_off, &rows, g, *gi)? {
                     let mut pi = leaf(ucfx, data_off, &rows[pir]).to_vec();
-                    if pi.len() >= 52 {
-                        for k in 0..3 {
-                            pi[20 + k * 4..24 + k * 4].copy_from_slice(&gcen[k].to_le_bytes());
-                            pi[36 + k * 4..40 + k * 4].copy_from_slice(&gbmin[k].to_le_bytes());
-                            pi[48 + k * 4..52 + k * 4].copy_from_slice(&gbmax[k].to_le_bytes());
-                        }
-                        pi[32..36].copy_from_slice(&grad.to_le_bytes());
-                        new_bodies.insert(pir, pi);
+                    for k in 0..3 {
+                        pi[20 + k * 4..24 + k * 4].copy_from_slice(&gcen[k].to_le_bytes());
+                        pi[36 + k * 4..40 + k * 4].copy_from_slice(&gbmin[k].to_le_bytes());
+                        pi[48 + k * 4..52 + k * 4].copy_from_slice(&gbmax[k].to_le_bytes());
                     }
+                    pi[32..36].copy_from_slice(&grad.to_le_bytes());
+                    new_bodies.insert(pir, pi);
                 }
             }
             audits.push(GroupBudgetAudit {
@@ -2923,21 +2974,16 @@ pub fn inject_static_into_donor_block(
             prmt_body.extend_from_slice(&rec);
         }
         new_bodies.insert(g.prmt, prmt_body);
-        // This group's PRMG INFO cull bounds → fit the injected geometry.
-        if let Some(pir) = (0..g.strm_info)
-            .rev()
-            .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
-        {
+        // This group's PRMG INFO cull bounds → fit the injected geometry (a SKIN group has none).
+        if let Some(pir) = group_bounds_info(ucfx, data_off, &rows, g, tgi)? {
             let mut pi = leaf(ucfx, data_off, &rows[pir]).to_vec();
-            if pi.len() >= 60 {
-                for k in 0..3 {
-                    pi[20 + k * 4..24 + k * 4].copy_from_slice(&cen[k].to_le_bytes());
-                    pi[36 + k * 4..40 + k * 4].copy_from_slice(&bmin[k].to_le_bytes());
-                    pi[48 + k * 4..52 + k * 4].copy_from_slice(&bmax[k].to_le_bytes());
-                }
-                pi[32..36].copy_from_slice(&rad.to_le_bytes());
-                new_bodies.insert(pir, pi);
+            for k in 0..3 {
+                pi[20 + k * 4..24 + k * 4].copy_from_slice(&cen[k].to_le_bytes());
+                pi[36 + k * 4..40 + k * 4].copy_from_slice(&bmin[k].to_le_bytes());
+                pi[48 + k * 4..52 + k * 4].copy_from_slice(&bmax[k].to_le_bytes());
             }
+            pi[32..36].copy_from_slice(&rad.to_le_bytes());
+            new_bodies.insert(pir, pi);
         }
     }
 
@@ -3519,14 +3565,188 @@ mod tests {
         assert!(e.contains("INFO counts records 0..5 and the PRMT holds 1"), "{e}");
     }
 
+    fn one_triangle() -> ExternalMesh {
+        ExternalMesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.5, 1.0, 0.1], [-0.5, 0.8, -0.1]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2]],
+            ..Default::default()
+        }
+    }
+
+    fn static_inject(block: &[u8]) -> Result<(Vec<u8>, InjectStats), String> {
+        inject_static_into_donor_block(
+            block,
+            &one_triangle(),
+            0,
+            &[],
+            0xC15489A1,
+            false,
+            false,
+            false,
+            false,
+            &[],
+            1.0,
+            false,
+        )
+    }
+
+    /// The bytes of group `gi`'s PRMG `INFO` leaf in a block's UCFX.
+    fn prmg_info_bytes(block: &[u8], gi: usize) -> Vec<u8> {
+        let ulen = read_u32_le(block, 16) as usize;
+        let ucfx = &block[20..20 + ulen];
+        let (data_off, _n, rows) = parse_rows(ucfx);
+        let g = &find_groups(&rows)[gi];
+        let info = ((g.prmg + 1)..g.strm_info)
+            .find(|&i| &rows[i].tag == b"INFO")
+            .expect("PRMG INFO");
+        leaf(ucfx, data_off, &rows[info]).to_vec()
+    }
+
+    /// A MESH group's PRMG INFO is read as 0x3C bytes by the exe (0x47843C); a shorter one stops
+    /// the static injection with its size instead of leaving the donor's cull bounds in place.
+    #[test]
+    fn a_short_mesh_prmg_info_fails_the_static_injection() {
+        let block = build_synthetic_donor_under(Some(b"MESH"), 56);
+        let Err(e) = static_inject(&block) else {
+            panic!("a 56-byte MESH PRMG INFO must not inject");
+        };
+        assert!(e.contains("group 0: its PRMG INFO (row 5) is 56 bytes; a MESH group's INFO is 60 bytes"), "{e}");
+    }
+
+    /// The static injection writes the injected mesh's cull bounds into a MESH group's 60-byte INFO.
+    #[test]
+    fn the_static_injection_fits_a_mesh_groups_cull_bounds() {
+        let block = build_synthetic_donor_under(Some(b"MESH"), 60);
+        let (out, _stats) = static_inject(&block).expect("inject");
+        let info = prmg_info_bytes(&out, 0);
+        let f = |o: usize| f32::from_le_bytes(info[o..o + 4].try_into().unwrap());
+        assert_eq!([f(20), f(24), f(28)], [0.0, 0.5, 0.0], "sphere centre");
+        assert_eq!([f(36), f(40), f(44)], [-0.5, 0.0, -0.1], "box min");
+        assert_eq!([f(48), f(52), f(56)], [0.5, 1.0, 0.1], "box max");
+        assert_eq!(f(32), (0.5f32 * 0.5 + 0.5 * 0.5 + 0.1 * 0.1).sqrt(), "sphere radius");
+    }
+
+    /// A SKIN group's 56-byte INFO (0x38, read at 0x4797CB) holds its palette, not cull bounds: the
+    /// static injection leaves it byte for byte.
+    #[test]
+    fn the_static_injection_leaves_a_skin_groups_info_alone() {
+        let block = build_synthetic_donor_under(Some(b"SKIN"), 56);
+        let before = prmg_info_bytes(&block, 0);
+        let (out, _stats) = static_inject(&block).expect("inject");
+        assert_eq!(prmg_info_bytes(&out, 0), before);
+    }
+
+    fn kitbash_inject(block: &[u8]) -> Result<(Vec<u8>, Vec<GroupBudgetAudit>, InjectStats), String> {
+        let mesh = one_triangle();
+        let parts = [InjectPart { mesh: &mesh, hosts: &[0], repoints: &[] }];
+        inject_parts_into_donor_block(block, &parts, 0xC15489A1, false, true, &[])
+    }
+
+    /// The kitbash path leaves a SKIN group's 56-byte INFO (its palette ranges, read as 0x38 at
+    /// 0x4797CB) byte for byte, instead of writing cull bounds over it and past its end.
+    #[test]
+    fn the_kitbash_injection_leaves_a_skin_groups_info_alone() {
+        let block = build_synthetic_donor_under(Some(b"SKIN"), 56);
+        let before = prmg_info_bytes(&block, 0);
+        let (out, _audits, _stats) = kitbash_inject(&block).expect("inject");
+        assert_eq!(prmg_info_bytes(&out, 0), before);
+    }
+
+    /// The kitbash path stops on a MESH group's INFO that is not the 0x3C bytes the exe reads.
+    #[test]
+    fn a_short_mesh_prmg_info_fails_the_kitbash_injection() {
+        let block = build_synthetic_donor_under(Some(b"MESH"), 56);
+        let Err(e) = kitbash_inject(&block) else {
+            panic!("a 56-byte MESH PRMG INFO must not inject");
+        };
+        assert!(e.contains("group 0: its PRMG INFO (row 5) is 56 bytes; a MESH group's INFO is 60 bytes"), "{e}");
+    }
+
+    /// The parts conform stops on a MESH group's INFO that is not the 0x3C bytes the exe reads.
+    #[test]
+    fn a_short_mesh_prmg_info_fails_the_parts_conform() {
+        let block = build_synthetic_donor_under(Some(b"MESH"), 56);
+        let ulen = read_u32_le(&block, 16) as usize;
+        let parts = [PartSpec {
+            label: "hull".into(),
+            mesh: one_triangle(),
+            group: 0,
+            node: -1,
+            material_index: 0,
+            recenter_xz: false,
+        }];
+        let Err(e) = inject_parts_into_template(
+            &block[20..20 + ulen],
+            &parts,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            0xC15489A1,
+            1.0,
+            false,
+            0.0,
+            100.0,
+        ) else {
+            panic!("a 56-byte MESH PRMG INFO must not conform");
+        };
+        assert!(e.contains("group 0: its PRMG INFO (row 5) is 56 bytes; a MESH group's INFO is 60 bytes"), "{e}");
+    }
+
+    /// A part binds `SEGM[seg_id]` to its node, so a template without a SEGM leaf fails the
+    /// conform naming the part, instead of reporting the seg_id as outside an empty SEGM.
+    #[test]
+    fn a_template_without_segm_fails_the_parts_conform() {
+        let block = build_synthetic_donor_under(Some(b"MESH"), 60);
+        let ulen = read_u32_le(&block, 16) as usize;
+        let parts = [PartSpec {
+            label: "hull".into(),
+            mesh: one_triangle(),
+            group: 0,
+            node: -1,
+            material_index: 0,
+            recenter_xz: false,
+        }];
+        let Err(e) = inject_parts_into_template(
+            &block[20..20 + ulen],
+            &parts,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            0xC15489A1,
+            1.0,
+            false,
+            0.0,
+            100.0,
+        ) else {
+            panic!("a template without SEGM must not conform");
+        };
+        assert!(
+            e.contains("hull: the template has no SEGM leaf, so group 0's seg_id 0 cannot be bound to node -1"),
+            "{e}"
+        );
+    }
+
     fn build_synthetic_donor() -> Vec<u8> {
-        // descriptor rows we will emit (tag, is_container, body)
+        build_synthetic_donor_under(None, 56)
+    }
+
+    /// [`build_synthetic_donor`] with both groups' PRMGs inside `GEOM[<sub_object>[..]]` when
+    /// `sub_object` is given, and each PRMG `INFO` leaf `prmg_info_len` bytes long.
+    fn build_synthetic_donor_under(sub_object: Option<&[u8; 4]>, prmg_info_len: usize) -> Vec<u8> {
+        // descriptor rows we will emit (tag, is_container, body, descendant count)
         struct R {
             tag: [u8; 4],
             body: Option<Vec<u8>>,
+            u3: u32,
         }
         fn mk(tag: &[u8; 4], body: Option<Vec<u8>>) -> R {
-            R { tag: *tag, body }
+            R { tag: *tag, body, u3: 0 }
         }
         let decl = DECL64.to_vec();
         let mut top = vec![0u8; 72];
@@ -3551,7 +3771,7 @@ mod tests {
             prmt.extend_from_slice(&(verts as u16).to_le_bytes());
             vec![
                 mk(b"PRMG", None),
-                mk(b"INFO", Some(vec![0u8; 56])),
+                mk(b"INFO", Some(vec![0u8; prmg_info_len])),
                 mk(b"STRM", None),
                 mk(b"info", Some(si)),
                 mk(b"decl", Some(decl.clone())),
@@ -3564,8 +3784,14 @@ mod tests {
         };
 
         let mut rows: Vec<R> = vec![mk(b"INFO", Some(top)), mk(b"MTRL", Some(mtrl))];
-        rows.extend(make_group(3, 6)); // group 0 (vc cap 3 forces the split; ic 6 fits a connected-strip tri)
-        rows.extend(make_group(3, 6)); // group 1
+        let mut group_rows = make_group(3, 6); // group 0 (vc cap 3 forces the split; ic 6 fits a connected-strip tri)
+        group_rows.extend(make_group(3, 6)); // group 1
+        if let Some(tag) = sub_object {
+            let n = group_rows.len() as u32;
+            rows.push(R { tag: *b"GEOM", body: None, u3: n + 1 });
+            rows.push(R { tag: *tag, body: None, u3: n });
+        }
+        rows.extend(group_rows);
 
         let ndesc = rows.len();
         let data_off = 20 + ndesc * 20;
@@ -3576,10 +3802,10 @@ mod tests {
             match &r.body {
                 Some(b) => {
                     let off = data.len() as u32;
-                    descs.push((r.tag, off, b.len() as u32));
+                    descs.push((r.tag, off, b.len() as u32, r.u3));
                     data.extend_from_slice(b);
                 }
-                None => descs.push((r.tag, 0xFFFF_FFFF, 0)),
+                None => descs.push((r.tag, 0xFFFF_FFFF, 0, r.u3)),
             }
         }
         let mut ucfx = Vec::new();
@@ -3588,12 +3814,12 @@ mod tests {
         ucfx.extend_from_slice(&0u32.to_le_bytes());
         ucfx.extend_from_slice(&0u32.to_le_bytes());
         ucfx.extend_from_slice(&(ndesc as u32).to_le_bytes());
-        for (tag, u0, sz) in &descs {
+        for (tag, u0, sz, u3) in &descs {
             ucfx.extend_from_slice(tag);
             ucfx.extend_from_slice(&u0.to_le_bytes());
             ucfx.extend_from_slice(&sz.to_le_bytes());
             ucfx.extend_from_slice(&0u32.to_le_bytes());
-            ucfx.extend_from_slice(&0u32.to_le_bytes());
+            ucfx.extend_from_slice(&u3.to_le_bytes());
         }
         ucfx.extend_from_slice(&data);
         let csum = crc32_mercs2(&ucfx);
@@ -4120,31 +4346,27 @@ pub fn inject_parts_into_template(
                 pmax[k] = pmax[k].max(v[k]);
             }
         }
-        if let Some(pir) = (0..g.strm_info)
-            .rev()
-            .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
-        {
+        // A SKIN group has no cull bounds (its INFO holds the palette ranges).
+        if let Some(pir) = group_bounds_info(ucfx, data_off, &rows, g, spec.group)? {
             let mut pi = leaf(ucfx, data_off, &rows[pir]).to_vec();
-            if pi.len() >= 60 {
-                let cen = [
-                    (pmin[0] + pmax[0]) * 0.5,
-                    (pmin[1] + pmax[1]) * 0.5,
-                    (pmin[2] + pmax[2]) * 0.5,
-                ];
-                let (dx, dy, dz) = (
-                    (pmax[0] - pmin[0]) * 0.5,
-                    (pmax[1] - pmin[1]) * 0.5,
-                    (pmax[2] - pmin[2]) * 0.5,
-                );
-                let rad = (dx * dx + dy * dy + dz * dz).sqrt();
-                for k in 0..3 {
-                    pi[20 + k * 4..24 + k * 4].copy_from_slice(&cen[k].to_le_bytes());
-                    pi[36 + k * 4..40 + k * 4].copy_from_slice(&pmin[k].to_le_bytes());
-                    pi[48 + k * 4..52 + k * 4].copy_from_slice(&pmax[k].to_le_bytes());
-                }
-                pi[32..36].copy_from_slice(&rad.to_le_bytes());
-                new_bodies.insert(pir, pi);
+            let cen = [
+                (pmin[0] + pmax[0]) * 0.5,
+                (pmin[1] + pmax[1]) * 0.5,
+                (pmin[2] + pmax[2]) * 0.5,
+            ];
+            let (dx, dy, dz) = (
+                (pmax[0] - pmin[0]) * 0.5,
+                (pmax[1] - pmin[1]) * 0.5,
+                (pmax[2] - pmin[2]) * 0.5,
+            );
+            let rad = (dx * dx + dy * dy + dz * dz).sqrt();
+            for k in 0..3 {
+                pi[20 + k * 4..24 + k * 4].copy_from_slice(&cen[k].to_le_bytes());
+                pi[36 + k * 4..40 + k * 4].copy_from_slice(&pmin[k].to_le_bytes());
+                pi[48 + k * 4..52 + k * 4].copy_from_slice(&pmax[k].to_le_bytes());
             }
+            pi[32..36].copy_from_slice(&rad.to_le_bytes());
+            new_bodies.insert(pir, pi);
         }
 
         // SEGM: bind this group segment to the requested node, at EVERY LOD tier.
@@ -4154,11 +4376,13 @@ pub fn inject_parts_into_template(
             .find(|mm| mm.group_index == spec.group)
             .map(|mm| mm.seg_id)
             .ok_or_else(|| format!("group {} has no INDX/SEGM binding", spec.group))?;
-        let body = segm_body.get_or_insert_with(|| {
-            segm_row
-                .map(|sr| leaf(ucfx, data_off, &rows[sr]).to_vec())
-                .unwrap_or_default()
-        });
+        let sr = segm_row.ok_or_else(|| {
+            format!(
+                "{}: the template has no SEGM leaf, so group {}'s seg_id {seg_id} cannot be bound to node {}",
+                spec.label, spec.group, spec.node
+            )
+        })?;
+        let body = segm_body.get_or_insert_with(|| leaf(ucfx, data_off, &rows[sr]).to_vec());
         let o = seg_id * 4;
         if o + 4 > body.len() {
             return Err(format!("seg_id {seg_id} outside SEGM"));
