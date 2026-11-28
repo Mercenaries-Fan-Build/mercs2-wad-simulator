@@ -89,6 +89,23 @@ use super::shape::{LIST_AABB_START_MAX, LIST_AABB_START_MIN};
 pub const DISABLED_LAYER: u32 = 24;
 /// The layer `FUN_0041B9F0` tests for the attachment `0x41B670` adds (`0x41B9F6`, `0x41BA4D`).
 pub const ATTACHMENT_LAYER: u32 = 19;
+/// The layer records `FUN_00417A10(index)` (ECX = index, EAX = the record) writes, by index, each slot
+/// REQ `+0x00`..`+0x1C` in order, −1 as `None`. Its jump table `0x417B08` sends index 0 through the
+/// SecuROM gadget `0x589436` (`[0x245AF50]` rotated left by the low byte of `[0x4945CB]`: `0x8020BD0B`
+/// rol 1) to `0x417A17`, index 1 through `0x5889F7` (`[0x245AF48]` + `[0x67E320]` + 1) to `0x417A3E`,
+/// index 2 through `0x5889E6` (`[0x6F1C11]` ^ `[0x245AF44]`) to `0x417A76`, index 3 through `0x588A09`
+/// (`[0x245AF4C]` + `[0x441831]`) to `0x417A9D`, and index 4 to `0x417AD5` directly; the operands are the
+/// same in the image and in the mid-mission and flying-winch captures. The build slots that pass them:
+/// the dynamic prop's `0x43CCD0` (1, and 2 with the owner's `+0x132`), the static owner's `0x435E30`
+/// (3), the boat's `0x435530` (4).
+pub const OWNER_LAYER_RECORDS: [[Option<i32>; 8]; 5] = [
+    [Some(8), Some(9), Some(8), Some(9), Some(8), Some(9), Some(11), Some(11)],
+    [Some(14), Some(17), Some(13), Some(16), Some(12), Some(15), Some(19), None],
+    [Some(14), Some(17), Some(18), None, None, None, None, None],
+    [Some(4), Some(7), Some(3), Some(6), Some(2), Some(5), Some(19), None],
+    [Some(29), Some(29), Some(8), Some(9), Some(28), Some(28), Some(11), Some(11)],
+];
+
 /// The system-group counter wraps here (`0x41AFF5`).
 const GROUP_COUNTER_WRAP: u16 = 0xFFFF;
 /// The number of system-group slots (`0x41AFDC`).
