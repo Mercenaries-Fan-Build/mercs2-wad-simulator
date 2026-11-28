@@ -635,7 +635,41 @@ pub const BASE_ON_FOOT: f32 = 1.5;
 pub const TENSION_ON_FOOT: f32 = 0.8;
 pub const TENSION_VEHICLE: f32 = 0.5;
 
+/// The follower reset's (x360 `FUN_822E2318`) look-ahead cast budget, cast timer and base (x360 `DAT_820C77A4` =
+/// 2.0; on PC `+0x32C` / `+0x330` read 2.0 on every agent of the captures that has no cursor).
+pub const RESET_CAST: f32 = 2.0;
+/// The follower reset's tension (x360 `DAT_820D9EDC` = 0.5) and width (x360 `DAT_820C7734` = 0.4). On PC the
+/// per-route setup [`Follower::setup`] overwrites both, so the captures cannot show them.
+pub const RESET_TENSION: f32 = 0.5;
+pub const RESET_WIDTH: f32 = 0.4;
+
 impl Follower {
+    /// The follower reset (body from x360 `FUN_822E2318`, called by the agent ctor `FUN_822BD478` at
+    /// `0x822BD5DC` and inlined again at its end; the PC copy is SecuROM VM code). It writes this subset and
+    /// leaves the other fields as they are: no cursor and no look-ahead node, the distances, the reject time and the
+    /// offset 0, the cast budget, cast timer and base [`RESET_CAST`], no blocked, ignored or goal entity,
+    /// [`RESET_TENSION`], [`RESET_WIDTH`], and in `+0x360` (x360 `& 0x2F | 0x80`, bits mirrored) [`FOLLOW_GUARD`]
+    /// set, [`FOLLOW_FOLLOWED`] and [`FOLLOW_UNGUARDED`] clear, [`FOLLOW_END`] and the high nibble kept. Its writes
+    /// to `+0x348` / `+0x34C` / `+0x350` (0.6, 0.9, 0.2; the same on PC in every captured agent) have no reader in
+    /// the port and are not held. The route record pointer `+0x2C4` it clears is the agent's [`Route`].
+    pub fn reset(&mut self) {
+        self.cursor.node = None;
+        self.ahead.node = None;
+        self.lateral = 0.0;
+        self.distance = 0.0;
+        self.reject_time = 0.0;
+        self.cast_distance = RESET_CAST;
+        self.cast_timer = RESET_CAST;
+        self.blocked = 0;
+        self.ignore = 0;
+        self.goal_entity = 0;
+        self.base = RESET_CAST;
+        self.offset = 0.0;
+        self.tension = RESET_TENSION;
+        self.width = RESET_WIDTH;
+        self.flags = (self.flags & !(FOLLOW_FOLLOWED | FOLLOW_UNGUARDED)) | FOLLOW_GUARD;
+    }
+
     /// `FUN_00579D40` (native on PC; `follower_spec.md`): one follower step from the body's front point
     /// ([`AgentBody::front`]). Projects the cursor onto the route, trims the passed nodes, evaluates the
     /// cursor, marches the look-ahead out to the target the steer aims at, and for a human runs the look-ahead
