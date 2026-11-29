@@ -31,7 +31,7 @@ row being true.
   Shipment and ADD TO THIS DOMAIN are not drawn: replacing a level's audio needs `add_level`.
 
 `English.wad` or the `.pws` missing is an error banner on the page naming the file; play, export and
-Add to Shipment are unavailable until it is found.
+New Depot item are unavailable until it is found.
 
 ## Elements
 
@@ -50,7 +50,7 @@ Add to Shipment are unavailable until it is found.
 | Now-playing card | `CLIP <wave> · PLAYING` (or `PAUSED`), the caption, a progress bar with `<position> / <length> s` from the samples the device has played | `audioplay::Player::status` | — | test (position = samples played) |
 | Inspector: CLIP card | speaker, bank(s) that play it, the cue(s) that play it (name, or the guid when the name is not known) with their form, source file, stream file | routing, `AudioClip` | — | test |
 | Select bank · Ctrl A | as **select all** (Select hits in search mode; Cmd+A too) | selection set | — | test: key binding |
-| Add to Shipment | the current clip's routes: **Replace this line** (`replace_sound_wave`, proposal B), **Replace cue …** one item per cue that plays it, naming how many waves it plays (`replace_sound_cue`: the cue's bank, `language: english`, the group's category, and `cue` = the cue's name, or its guid when the name is not known (proposal A), plus every value the retail cue and group carry: gains in dB, pitch, positional, distances, exponent, Doppler, start limit, sound id, priority, `group_20`, `cue_16`, the record's clip hash), and **Replace its bank** (`replace_sound_bank`, seeded as in ADD TO THIS DOMAIN). The `wave` is left for the author. For a clip no soundbank plays (34), Replace this line is disabled with that reason — replacing it would change nothing, which the build refuses (M0218) | routing, `quartermaster::{seeded, ensure_shipment, upsert_contribution}` | `manifest.yaml` | test: seeded cue equals the retail values |
+| New Depot item | the current clip's routes: **Replace this line** (`replace_sound_wave`, proposal B), **Replace cue …** one item per cue that plays it, naming how many waves it plays (`replace_sound_cue`: the cue's bank, `language: english`, the group's category, and `cue` = the cue's name, or its guid when the name is not known (proposal A), plus every value the retail cue and group carry: gains in dB, pitch, positional, distances, exponent, Doppler, start limit, sound id, priority, `group_20`, `cue_16`, the record's clip hash), and **Replace its bank** (`replace_sound_bank`, seeded as in ADD TO THIS DOMAIN). The `wave` is left for the author. For a clip no soundbank plays (34), Replace this line is disabled with that reason — replacing it would change nothing, which the build refuses (M0218). The chosen route opens the Depot's New item dialog with that contribution | routing, `depotpage::Panel::new_from` | `item.yaml` | test: seeded cue equals the retail values |
 | Export N clips · F10 | runs the EXPORT card's export of the chosen scope; disabled while the scope is empty or an export runs | as below | — | — |
 | EXPORT card | scope: **N selected** · **bank · N** · **search hits · N** (the last only in search mode); format WAV 16-bit PCM; names as shipped (the manifest's file name, e.g. `01595__chris-Banter-Contract-All01-29.wav`); **Choose folder…**; the export runs on a worker, its progress and outcome in the card, and writes the WAVs plus `captions.csv` (file, wave, bank, speaker, caption, length) | `audioexport::export`, `mercs2_audio::wav::write_pcm16_wav`, `vostream::clip_pcm` | `<folder>/<bank, <bank>_selection or search_<query>>/*.wav`, `captions.csv` | test: the WAVs read back, CSV rows and quoting, a failure names the clip |
 | Headless `--audio-export <bank\|query> <dir>` | the same export without a window: a bank name as the page lists it exports the bank, anything else the search hits; exit 0, or 2 with the reason (no match, no `English.wad`, unwritable folder) | `audiopage::export_headless` | as above | run: `vo_Jen` → 586 WAVs + captions.csv, a written WAV 0.716 s as its row says; an unknown query exits 2 |
@@ -107,7 +107,7 @@ per record (`FUN_0082e8b0` returns that byte; `FUN_0082e8f0` gives the `.pws` na
 set), so a `vo_stream` record cannot become embedded PCM. Which banks play a line is read from the
 game, so the load plan of a set with a `replace_sound_wave` needs the game folder.
 
-With A and B, **Add to Shipment ▸** for a clip offers **Replace this line** (`replace_sound_wave`,
+With A and B, **New Depot item ▸** for a clip offers **Replace this line** (`replace_sound_wave`,
 seeded with `vo_stream`, `english` and the clip hash) and **Replace cue …** per cue that plays it
 (`replace_sound_cue`, seeded with the cue's bank, guid or name, and its retail values; the item names
 how many waves the cue plays).
