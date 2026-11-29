@@ -155,10 +155,18 @@ impl LayerRow {
     }
 }
 
-/// The environment a master's main chunk runs in: its own globals, over the standard library, over a
-/// stand-in for anything else that takes any use and does nothing.
+/// The environment a master's main chunk runs in: its own globals, over the standard functions that only
+/// compute, over a stand-in for anything else that takes any use and does nothing. A mod's script runs
+/// in it, so nothing here may lead to the real globals, a file or a process: `getfenv`, `setfenv`,
+/// `require`, `package`, `debug`, `io`, `os`, and everything that loads code are stand-ins.
 const STAND_INS: &str = r##"
-local G, PROXY = _G, {}
+local PURE, PROXY = {}, {}
+for _, k in ipairs({
+  "assert", "error", "getmetatable", "ipairs", "math", "next", "pairs", "pcall", "rawequal", "rawget",
+  "rawset", "select", "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack", "xpcall",
+}) do
+  PURE[k] = _G[k]
+end
 local function proxy() return setmetatable({}, PROXY) end
 PROXY.__index = function(p, k)
   local s = proxy()
@@ -167,8 +175,9 @@ PROXY.__index = function(p, k)
 end
 PROXY.__call = function() return proxy() end
 local env = {import = function() end, inherit = function() end, print = function() end}
+env._G = env
 return setmetatable(env, {__index = function(e, k)
-  local v = rawget(G, k)
+  local v = PURE[k]
   if v == nil then
     v = proxy()
     rawset(e, k, v)
@@ -187,9 +196,10 @@ pub struct MasterLayers {
 }
 
 impl MasterLayers {
-    /// Run the main chunk of a master script's bytecode and read its lists. It has the standard library;
-    /// every other module and engine namespace is an inert stand-in (`qm link` splices a hook that uses
-    /// them onto a linked master), and a list that is one, or holds one, is an error.
+    /// Run the main chunk of a master script's bytecode and read its lists. It has the standard functions
+    /// that only compute; every other function, module and engine namespace is an inert stand-in (`qm
+    /// link` splices a hook that uses them onto a linked master), and a list that is one, or holds one,
+    /// is an error. Nothing bounds how long the chunk runs: run it on a worker.
     pub fn read(luaq: &[u8]) -> Result<MasterLayers, String> {
         let lua = Lua::new().map_err(|e| e.to_string())?;
         let env: Table = lua.load(STAND_INS).set_name("@layers").eval().map_err(|e| e.to_string())?;
@@ -290,6 +300,46 @@ mod tests {
         assert!(master("_tStaticLayers = MrxData.tLayers").unwrap_err().contains("another module"));
         assert!(master("_tStaticLayers = {MrxData.sLayer}").is_err());
         assert!(master("_tStaticLayers = {'vz_' .. MrxData.sLayer}").is_err());
+    }
+
+    /// A mod's master runs here too, so nothing its script can reach may touch the machine.
+    #[test]
+    fn a_main_chunk_cannot_reach_the_machine() {
+        let path = std::env::temp_dir().join(format!("mercs2_layers_reach_{}", std::process::id()));
+        assert!(!path.exists(), "{} is left over", path.display());
+        let file = path.to_str().unwrap().replace('\\', "/");
+        let mut wrote = Vec::new();
+        for reach in [
+            "io",
+            "_G.io",
+            "_G._G.io",
+            "rawget(_G, 'io')",
+            "getmetatable(_G).__index(_G, 'io')",
+            "getfenv(0).io",
+            "getfenv(pairs).io",
+            "require('io')",
+            "package.loaded.io",
+            "debug.getregistry()._LOADED.io",
+            "loadstring('return io')()",
+        ] {
+            let src = format!("_tStaticLayers = {{}}\npcall(function() local f = ({reach}).open('{file}', 'w') f:write('x') f:close() end)");
+            assert!(master(&src).unwrap().statics.is_empty(), "{reach}");
+            if path.exists() {
+                std::fs::remove_file(&path).unwrap();
+                wrote.push(reach);
+            }
+        }
+        assert!(wrote.is_empty(), "wrote a file through {wrote:?}");
+    }
+
+    #[test]
+    fn a_main_chunk_has_the_functions_that_only_compute() {
+        let m = master(
+            "_tStaticLayers = {}\nfor i, s in ipairs({'a', 'b'}) do table.insert(_tStaticLayers, string.upper(s) .. math.max(i, 1)) end\n\
+             table.insert(_G._tStaticLayers, type(rawget(_G, '_tStaticLayers')))",
+        )
+        .unwrap();
+        assert_eq!(m.statics, ["A1", "B2", "table"]);
     }
 
     #[test]
