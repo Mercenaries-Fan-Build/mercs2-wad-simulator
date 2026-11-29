@@ -6,7 +6,8 @@ specification: everything below is enough to read and write a cell without any o
 
 **Status:** layout PROVEN on all 400 retail cells (a decoder built from this spec re-encodes every one
 byte-for-byte). Fields marked *not decoded* are carried verbatim; nothing here guesses their meaning.
-In-game behaviour of an edited cell is **not verified** — no edited cell has been loaded by the game.
+A new cell built from this spec (a flat 400 m plane, five surfaces) loads in game and is solid (§8.3). An
+edited retail cell has not been loaded by the game.
 
 **Reference implementation:** `mercs2_formats::terrainmesh` (wad_simulator workspace,
 `crates/mercs2_formats/src/terrainmesh.rs`) and its retail gates in
@@ -115,7 +116,7 @@ Record (stride `116 + 4·tex_count`):
 | 106 | `u16` | tex_count (1…10) |
 | 108 | `u32[tex_count]` | texture hashes; slot *i* is sampler stage *i* of the pixel shader (§5.5) |
 | 108 + 4·tex_count | `u32` | `pandemic_hash_m2` of the pixel shader's registered name |
-| 112 + 4·tex_count | `u32` | *not decoded* |
+| 112 + 4·tex_count | `u32` | `pandemic_hash_m2` of the surface's name. A ground material's is one of the five of §8 in all 400 cells; an overlay's is one of ten values, three of those five among them |
 
 The 256-byte blocks (64 words each) follow the last record; their count equals `material_count` in
 every cell (PROVEN 400/400). A block is the material's `User` vertex constants, 16 float4 registers:
@@ -349,15 +350,58 @@ is **not** the render mesh: on `0xA241BC0C` it has 8,669 vertices and 16,995 tri
 source geometry). Across the 400 cells the largest collider has 30,106 triangles and the most vertices
 are 14,955.
 
-A collider rebuilt from the render triangles keeps the retail shape count: the reference
-implementation welds every draw group of the cell into one soup and bakes one `WpMeshShape16` + MOPP
-through `phy2_build::build_phy2_multi_hashed`, keyed by the cell hash. A whole cell's MOPP is well past
-64 KiB (the largest retail rebuild is 81,619 triangles, a 1.76 MB `PHY2`), so its split offsets need
-the JUMP24 trampoline described in
-[`reverse_engineer/mopp_bytecode_format.md`](reverse_engineer/mopp_bytecode_format.md). The rebuilt
+### 8.1 Subparts and surfaces
+
+PROVEN 400/400 (`every_retail_collider_has_the_form_the_writer_gives_one`).
+
+The mesh has **one subpart per surface**, at most five, none named twice. Every subpart holds its
+surface's triangles and indexes the one vertex pool under the one quantization frame. The MOPP keys a
+triangle `subpart << 24 | its place in the subpart`. A triangle is `u16[3]` indices and a fourth `u16`
+that is 10 on every triangle (*not decoded*). A subpart's second list names the vertices it is bounded by.
+
+A surface is `pandemic_hash_m2` of a `TerrainKeyEnum` name:
+
+| Name | Hash | Retail triangles |
+|---|---|---|
+| `Terrain_rock` | `0xB7278F60` | 719,044 |
+| `Terrain_dirt` | `0xBFFDE8F8` | 1,045,517 |
+| `Terrain_grass` | `0x8BADEBCF` | 1,817,650 |
+| `Terrain_sand` | `0xBD923D99` | 129,665 |
+| `Terrain_asphalt` | `0x0EEC28B8` | 272,039 |
+
+The collider's surfaces do not follow the render materials above them.
+
+### 8.2 Wrapper
+
+Offsets are from the wrapper's start; a pointer is PHY2-body-absolute.
+
+| Off | Content |
+|---|---|
+| 0 | `AA` node record: node hash 0 (+32), identity rotation, `+40` → 136, `+56` → 68 |
+| 68 | `AA` node record: node hash 0 (+100), parent `0xFFFFFFFF` (+120), `+44` → 244 |
+| 136 | `CC` record: nine `FLT_MAX`, four 0, `f32` 0, 1, 0, 0.8 (+192), seven 0, then 7 (+236) and `0xDDDDDDDD` |
+| 244 | `EE` record: +4 → surface hashes, +8 surface count, +12 → triangle counts, then 2, `0x27`, the collider's box, 4, …, the vertex count (+68) and +76 → the vertex pool |
+| 352 | vertex pool, `u16[3]` each |
+| … | 4-aligned: the surface hashes, then their triangle counts, one each per subpart |
+
+A model's wrapper names a `HIER` node at +32 and +100. A terrain entity has no model to look the node up
+in, and a cell with a model's wrapper crashes PC v1.1 at `0x006320C1` on the first impact.
+
+### 8.3 Building one
+
+The reference implementation (`TerrainCell::build_collision`, `phy2_terrain::build_terrain_phy2`) welds
+every draw group of the cell into one soup, groups its triangles by surface, and bakes one
+`WpMeshShape16` + MOPP in the form above, keyed by the cell hash. The MOPP bounds the quantized vertices,
+which are the ones the shape holds. `TerrainCell::rebuild_collision` gives each triangle the surface of
+the replaced collider's nearest triangle. A whole cell's MOPP is well past 64 KiB (the largest retail
+rebuild is 81,619 triangles, a 2.02 MB `PHY2`), so its split offsets need the JUMP24 trampoline described
+in [`reverse_engineer/mopp_bytecode_format.md`](reverse_engineer/mopp_bytecode_format.md). The rebuilt
 collider re-parses, its MOPP walk reaches every byte and yields every triangle key once, and a query at
-each triangle's box returns that triangle (no-miss, 32,618 queries on the edited HQ cell). Whether the
-game accepts a rebuilt terrain collider is **not verified in game**.
+each triangle's box returns that triangle (no-miss, 32,618 queries on the edited HQ cell).
+
+In game (PC v1.1), a new flat cell with five subparts held a car and a wreck dropped on each of the five,
+and the player standing on all but the dirt, with no exception. Which effect or footstep each surface gives there was not checked, and a collider
+rebuilt for a retail cell has not been loaded by the game.
 
 ## 9. Verification
 
@@ -365,7 +409,7 @@ With the game (`MERCS2_GAME_DIR` = install root, `data` folder, or `vz.wad`), fr
 workspace:
 
 ```
-cargo test -p mercs2_formats --test terrainmesh_retail -- --nocapture
+cargo test -p mercs2_formats --features retail --test terrainmesh_retail -- --nocapture
 ```
 
 | Gate | Result |
@@ -378,4 +422,5 @@ cargo test -p mercs2_formats --test terrainmesh_retail -- --nocapture
 | 40 m pyramid on `0xA241BC0C` (base half-width 60 m, apex at cell-local (−120, −120)) | 1,706 vertices moved (1,975 re-normalized, 480 re-tangented), apex −13.125 → 26.875 m, edge untouched, container re-parses |
 | tangent convention (§5.3) | median 0.33°, p90 0.92°; `w` 14,484/14,520 on `0xA241BC0C` |
 | rebuilt collider, HQ cell edited | one shape; re-parses; MOPP no-miss over all 32,618 edited triangles |
+| collider form (§8.1, §8.2), and the writer's against it | 400/400; every wrapper word equal but those the geometry decides |
 | rebuilt collider, every cell | 400/400 one-shape colliders rebuild and re-parse (largest soup 81,619 triangles / 35,790 vertices) |
