@@ -300,7 +300,7 @@ No manifest kind authors terrain.
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
 | Cells | Each `terrainmesh` of the level with its triangle count and centre. Click selects and frames | `placement::load_terrain_tiles`, `terrainmesh` | — | — | test: dlc01 lists 81, vz 400 |
-| New cell, New cell here | Adds a flat cell on the 400 m grid, sharing its edge heights with the cells beside it. Refuses a taken square | `TerrainCell`, `build_collision` | item `src/` terrainmesh, texture; its placement in `<name>_base` | the cell's placement: a `TerrainObject` record with its `Name`, `Transform` and `flgs`. Nothing in the workspace writes one; its design comes to the user first | boot; test: the layer reads back through `load_terrain_tiles` |
+| New cell, New cell here | Adds a flat cell on the 400 m grid, sharing its edge heights with the cells beside it. Refuses a taken square | `TerrainCell`, `build_collision`, `placement_build::insert_terrain` | item `src/` terrainmesh, texture; its placement in `<name>_base`: a `TerrainObject` record with its `Name`, `Transform` and `flgs` | `insert_terrain` is not on main | boot; test: the layer reads back through `load_terrain_tiles` |
 | Remove cell | Takes the cell and its placement out | — | item | same | test |
 | Name | Renames the asset; the hash beside it is `pandemic_hash_m2` of it | `hash` | item | — | test |
 | Select, Sculpt, Flatten, Smooth (Q W E R) | A stroke moves `POSITION.y` inside the brush, rewrites normals and tangents, and moves the neighbour's vertices on a shared edge with it | `TerrainCell::displace` | item | `displace` refuses a cell-edge vertex today: two cells in one stroke | test: shared edges stay equal; box, sphere and normals hold |
@@ -408,5 +408,4 @@ Each step is one-file commits, proven before the next starts.
 10. **Awake and script lenses.**
 11. **Proposals**, one at a time, each with a released `qm`, in the order of
     [`../blow_it_up_again.md`](../blow_it_up_again.md).
-12. **New level** and **Ground**, after the cell placement's design is agreed. U7 gates editing a retail
-    cell, not a new one.
+12. **New level** and **Ground**. U7 gates editing a retail cell, not a new one.
