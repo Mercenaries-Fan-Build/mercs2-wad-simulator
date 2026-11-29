@@ -1,7 +1,7 @@
 # Level editor — behaviour contract (Level · Depot world edit · New level)
 
 The design is the "Level editor" row of the Workshop Polish Pass canvas: `LevelMap`, `LevelLayers`,
-`LevelState`, `LevelCompare`, `LevelChecks`, `LevelDraft`, `LevelNew`, and the rail `RailLevel`. Layers
+`LevelState`, `LevelCompare`, `LevelChecks`, `LevelDraft`, `LevelNew`, `LevelGround`, and the rail `RailLevel`. Layers
 leave Inspect and become one rail page, **Level**, which holds the world map, the outliner, the
 viewport, world states, comparison, checks and budgets.
 
@@ -266,21 +266,55 @@ Layer, model and template names are real names hashed by `pandemic_hash_m2`.
 | Name | Derives `data/<name>.wad`, script `<name>`, `<name>_base`. Refuses a clash with any known level | `levelbootstrap.lua:14-15` | Depot item | — | test |
 | Start from | Empty 20 × 20, or cut a rectangle of `vz` into layers by cell | terrain grid | Depot item | the cut is a copy of cells and entities; collision reuse is UNPROVEN | U7 |
 | Slot table | vz's layer, the DLC's stems and the new name for each slot. Rows for a state add `_atmofx`, `_pathfinding`, `_spawns`, stems the DLC uses | `dlc_blocks`, `dlc01.lua` | — | DLC layer contents are unread | test against the stems |
-| Write master script | Writes `<name>.lua` with `_tStaticLayers` and `_tDefaultDynamicLayers`, from the dlc01 shape | `add_script` | item | — | `qm lint`, exact Lua compile |
-| Make Depot item | Stores the level as an item | Depot | item folder | Depot | test |
-| Needs list | Nine rows with grades, in the order they fail | below | — | — | each row's test |
+| Write master script | Writes `<name>.lua` with `_tStaticLayers`, `_tDefaultDynamicLayers`, the start points, and an `Init()` that drives the boot (below). It defines `LoadSingleton`, `SaveSingleton`, `SaveComplete`, `ResetSingleton` and `_StartPlayerVisibleGameplay`, which qm's hooks wrap | `level_asset` script | item | — | `qm lint`, exact Lua compile, boot |
+| Sea, Trees, Minimap, PDA map rows | The slots a level overrides under the base game's own name, because no layer switches them | `level_asset` | Depot item | — | boot: own sea, no trees, own maps |
+| Ground | Opens the Ground board | — | — | — | capture |
+| Make Depot item | Stores the level as an item: one `add_level` and a `level_asset` per asset | Depot | item folder | Depot | test |
+| Needs list | Fourteen rows with grades, in the order they fail | below | — | — | each row's test |
+
+Live rows are one run of a prototype level, `qm_flats`, on PC v1.1 over the Lua bridge: one 400 m cell,
+eight `level_asset` rows, built and linked by qm 7.4.1.
 
 | Need | Grade | Test |
 |---|---|---|
-| Boot by name, `Sys.StartSingleplayer(level, master)` | PROVEN live for dlc01 | — |
+| Boot by name, `Sys.StartSingleplayer(level, master)` | PROVEN live for dlc01 and `qm_flats` | — |
 | `<level>_base` layer, master script asset | PROVEN | — |
+| Master script runs the boot | PROVEN live. A master whose functions are empty stalls after `world.scripts_loaded`: the engine only calls into it. `Init()` starts `MrxBootstrap` (`SetHandleStateTransitions(false)`, `Start`), resets `MrxPlayer` and sets its spawn locations (a table `{x, y, z, yaw}` is enough), adds the static layers through `MrxLayerManager`, then passes `STATE_WAITFORGAME` and `STATE_WAITFORSTREAMING`. `MrxMissionFlow.Reset(true)` gives the flow its tables: without it `MrxPmc.AddSupportQty` raises an error the engine swallows, and a support call takes its fuel and never spawns | — |
 | Static and default lists | PROVEN, `dlc01.lua` 11 and 3 | — |
-| Level over the base | wedge seen: `dlc01.wad` alone spins on "1 outstanding asset". `add_level` places `<name>-patch.wad` above a copy of `vz.wad` | boot |
-| Terrain cells load | UNPROVEN: no edited cell has been run | U7 |
-| Collider loads | UNPROVEN | U7 |
+| Level over the base | PROVEN live. `dlc01.wad` alone spins on "1 outstanding asset"; `add_level` places `<name>-patch.wad` above a copy of `vz.wad` | — |
+| New terrain cell loads | PROVEN live | — |
+| New cell is solid | PROVEN live with five surfaces ([`docs/terrain_cell_format.md`](../../terrain_cell_format.md) §8). A collider with a model's wrapper crashes at `0x006320C1` on the first impact | — |
+| Own sea and trees | PROVEN live. `watermap` `0x3A032A6F` and `vz_foliage` (`0x27E02A15`) ignore layers; a level that does not override them has Venezuela's. A foliage chunk of no species is accepted | — |
+| Minimap and PDA map | PROVEN live. `MINIMAP` and `Map` ship in one block, as retail's `minimap` block holds both: loading the first makes the second resident. Apart, opening the PDA crashes at `0x0060D9CF` | — |
+| Extras page, quit to menu | PROVEN live: start, quit, load a campaign save, start again | — |
+| Saving | a saved level is untested. A level turns Save off with the pause menu's `SetUserSaveEnabled(false)`, PROVEN live, and on again in `ResetSingleton` | save and load in a level |
+| Edited retail cell | untested | U7 |
 | Road graph | built at run time from Road, RoadIntersection, LaneData, `path` | one road on a test level, a traffic spawner |
 | AI ground navigation | undecoded; no nav asset; DLC ships `_pathfinding` stems | read `dlc01_state_dlccon003_pathfinding` |
-| Delivery | `add_level` | boot |
+
+### Ground (`LevelGround`)
+
+The ground of a level of the Depot. The page authors it; the Shipment carries the files with `level_asset`.
+No manifest kind authors terrain.
+
+| Element | Action → effect | Data / code | Writes | Missing | Proof |
+|---|---|---|---|---|---|
+| Cells | Each `terrainmesh` of the level with its triangle count and centre. Click selects and frames | `placement::load_terrain_tiles`, `terrainmesh` | — | — | test: dlc01 lists 81, vz 400 |
+| New cell, New cell here | Adds a flat cell on the 400 m grid, sharing its edge heights with the cells beside it. Refuses a taken square | `TerrainCell`, `build_collision` | item `src/` terrainmesh, texture; its placement in `<name>_base` | the cell's placement: a `TerrainObject` record with its `Name`, `Transform` and `flgs`. Nothing in the workspace writes one; its design comes to the user first | boot; test: the layer reads back through `load_terrain_tiles` |
+| Remove cell | Takes the cell and its placement out | — | item | same | test |
+| Name | Renames the asset; the hash beside it is `pandemic_hash_m2` of it | `hash` | item | — | test |
+| Select, Sculpt, Flatten, Smooth (Q W E R) | A stroke moves `POSITION.y` inside the brush, rewrites normals and tangents, and moves the neighbour's vertices on a shared edge with it | `TerrainCell::displace` | item | `displace` refuses a cell-edge vertex today: two cells in one stroke | test: shared edges stay equal; box, sphere and normals hold |
+| Brush | Radius, falloff and height of a stroke | — | `settings.json` | — | test |
+| Surface (T) | Paints the surface of each collision triangle under the brush; the count beside each name is its triangles | `phy2_terrain::SURFACES`, `Collider` | item | the render material's surface word stays the cell's: whether effects read it or the collider's is not established | test: `Collider::read` gives what was painted |
+| Collision is rebuilt | On stroke end the cell's `PHY2` is rebuilt, painted surfaces kept | `TerrainCell::rebuild_collision` | item | the rebuild off the UI thread | test: no-miss over every triangle |
+| Texture | Picks the cell's ground texture from the item or the game, or imports an image. The card draws it | `add_texture`'s encode | item | detail layers: a new cell draws one texture (`PgTerrainMeshFP`) at every distance | capture |
+| Cell edges | Per side: the cell beside it, whether the heights meet, or open | neighbour cells | — | — | test on one seam |
+| Sea level | The level's own sea, one height everywhere | `watermap_codec`, [`docs/watermap_format.md`](../../watermap_format.md) | item watermap | a `watr` writer | boot |
+| Trees | None ships a foliage chunk of no species; Venezuela's ships none | `foliage` | item foliage | species authoring | boot |
+| Maps | Draws `MINIMAP` and `Map` from the cells: sea everywhere, land cut out, its lines. One shape serves both, in movie pixels `(−(x + 35) / 4, −(z + 40) / 4)`. `Map`'s place names and landmarks are cleared | `gfx_stream`, `MINIMAP` character 4, `Map` character 342, sprites 346 and 358 | item cfx_pack ×2, one block | a shape writer; a movie the player did not extract | boot; capture of the PDA |
+| Start points | One per player. Click places one; the master script holds them | — | item script | — | boot |
+| Level assets | Every `level_asset` the item holds, with its block and size | item | — | — | test: equals the manifest |
+| Map · 3D · Plan, Collision | Same cell and selection; Collision draws the rebuilt mesh by surface | `layerview`, `mopp` | — | Plan, as in World map | capture |
 
 ## How a modder builds
 
@@ -293,7 +327,7 @@ Layer, model and template names are real names hashed by `pandemic_hash_m2`.
 - **A new mission's world**: Missions blueprint and a Level draft share layer names; a layer name in a
   blueprint slot reads as a link to Level.
 - **A far stand-in**: select a cell in a layer, `add_tiny_geometry` from `qm extract-tiny`.
-- **A new level**: `LevelNew`. Blocked at the rows graded above; each row names its test.
+- **A new level**: `LevelNew` › Ground. Copy to Shipment writes its `add_level` and `level_asset` rows.
 
 ## Borrowed and new
 
@@ -374,4 +408,5 @@ Each step is one-file commits, proven before the next starts.
 10. **Awake and script lenses.**
 11. **Proposals**, one at a time, each with a released `qm`, in the order of
     [`../blow_it_up_again.md`](../blow_it_up_again.md).
-12. **New level**, after the self-contained WAD boots and U7 has a result.
+12. **New level** and **Ground**, after the cell placement's design is agreed. U7 gates editing a retail
+    cell, not a new one.
