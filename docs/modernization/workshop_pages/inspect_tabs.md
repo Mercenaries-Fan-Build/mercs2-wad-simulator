@@ -40,7 +40,7 @@ the UI tab renders the movie; names whose only source is block-string harvesting
 
 | Element | Action → effect | Data / code | Writes | Proof |
 |---|---|---|---|---|
-| Right-click menu | **Preview** (= click / Enter for that kind), then the kind's **Add to Shipment ▸** routes from `quartermaster::routes_for` (none for a kind with no route: the item is absent), then Copy name / hash / manifest reference. Model actions (Load in viewport, Export, Retarget, Fit) appear only on Model rows. Today a Text row's "Load in viewport" fails with `no model ASET for 0x093F42E5` (`english_18`, a font) | `asset_menu` | clipboard / `manifest.yaml` | test: menu items per kind |
+| Right-click menu | **Preview** (= click / Enter for that kind), then the kind's **New Depot item from this ▸** routes from `quartermaster::routes_for` (none for a kind with no route: the item is absent), then Copy name / hash / manifest reference. Model actions (Load in viewport, Export, Retarget, Fit) appear only on Model rows. Today a Text row's "Load in viewport" fails with `no model ASET for 0x093F42E5` (`english_18`, a font) | `asset_menu` | clipboard / `item.yaml` | test: menu items per kind |
 | Hover reason on a tab | replaced: each kind's preview is real, so the `Preview::None` reasons go; `Preview` names what the click does | `index::Kind::preview` | — | test |
 
 ### Names
@@ -119,7 +119,7 @@ the UI tab renders the movie; names whose only source is block-string harvesting
 | Markers (viewport) | a dot and its kind; labels go nearest first and never stack. A model too small to see (under 4 points) keeps a small brass dot, so a layer framed whole shows where its models are | `layerview::overlay` | — | captures |
 | Entity table (inspector) | every entity: name and kind, with template and position on hover; click selects it and frames it; clicking an entity in the viewport selects its row and scrolls to it. The selection's card names its template, position, models and why a part does not draw | `layerview::{inspector, pick}` | — | test: `pick` (nearest under the cursor, a marker's reach); `--ui-state` `entity` capture |
 | Inspector: layer card | entity count by kind, its block, the models it uses with how many entities use each (missing ones in red) | `layerview::inspector` | — | captures |
-| Row menu | Add to Shipment ▸ `activate_layer` / `edit_world`; on a hash-only layer the routes are absent (neither the path search nor `MarkForAddition` can resolve a hash). A routed `activate_layer` seeds `replaces: []`: the stub's placeholder would remove an unrelated layer | `quartermaster::seeded`, `app::layer_menu` | `manifest.yaml` | test: a seeded `activate_layer` replaces nothing |
+| Row menu | New Depot item from this ▸ `activate_layer` / `edit_world`; on a hash-only layer the routes are absent (neither the path search nor `MarkForAddition` can resolve a hash). A routed `activate_layer` seeds `replaces: []`: the stub's placeholder would remove an unrelated layer | `quartermaster::seeded`, `app::layer_menu` | `item.yaml` | test: a seeded `activate_layer` replaces nothing |
 | `layer_block_for_edit` | returns the first block whose path contains the text and can over-read a shared block; replaced by the exact `layer_by_name` lookup | `quartermaster` | — | test |
 
 ## Order of work
