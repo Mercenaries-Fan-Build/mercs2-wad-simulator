@@ -1574,7 +1574,7 @@ fn model_subject(index: &AssetIndex, hash: u32, label: &str) -> crate::quarterma
 ///
 /// A layer is never a donor or a render target, so it gets its own menu (not [`asset_menu`]): it can
 /// only be switched on (`activate_layer`) or have its placements moved (`edit_world`). Both route the
-/// layer by NAME through the same `Act::AddToShipment` path assets use — `seeded` seeds the layer
+/// layer by NAME through the same `Act::NewDepotItem` path assets use — `seeded` seeds the layer
 /// field from the label, so the resulting contribution names this exact layer.
 ///
 /// A layer known only by its hash has no routes: neither the path search nor `MarkForAddition` can
@@ -7710,7 +7710,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     for act in driving_acts.drain(..) {
                         match crate::drivingpage::apply(act, &mut driving_page) {
                             Some(crate::drivingpage::Host::Load(hash, label)) => actions.push(Act::LoadModelHash(hash, label)),
-                            Some(crate::drivingpage::Host::Contribute(kind)) => actions.push(Act::AddToShipment(kind, 0, String::new())),
+                            Some(crate::drivingpage::Host::Contribute(kind)) => actions.push(Act::NewDepotItem(kind, 0, String::new())),
                             Some(crate::drivingpage::Host::Rotors(on)) => actions.push(Act::RotorInput(if on { 1.0 } else { 0.0 })),
                             None => {}
                         }
