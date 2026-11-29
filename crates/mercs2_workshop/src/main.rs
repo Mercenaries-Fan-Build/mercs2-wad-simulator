@@ -67,8 +67,9 @@ mod audioidx; // Captioned audio inventory (the Audio domain's real content)
 mod audioplay; // One-shot audio preview on the default output device (cpal)
 mod audioroute; // Which banks and cues play each VO line, from English.wad
 mod audioexport; // VO clips out as WAV + captions.csv
-mod audiopage; // Inspect's AUDIO tab: banks, clips, preview, export, Add to Shipment
+mod audiopage; // Inspect's AUDIO tab: banks, clips, preview, export, New Depot item
 mod depot; // The Depot: the modder's own Draft/Ready items in one workspace folder
+mod depotimport; // Getting things into the Depot: a Shipment's contributions, dropped files, plain folders
 mod depotpage; // The Depot page: All items, the selected item, New item
 mod depotstates; // The destruction-states editor of an edit_state_machine item
 mod depottext; // The string-table editors of the text kinds' items
