@@ -140,7 +140,7 @@ impl Domain {
         }
     }
 
-    /// The contribution kinds that make sense in this domain — what "Add to Shipment" offers here.
+    /// The contribution kinds that make sense in this domain — what "New Depot item" offers here.
     pub fn kinds(self) -> &'static [&'static str] {
         match self {
             Domain::World => &[

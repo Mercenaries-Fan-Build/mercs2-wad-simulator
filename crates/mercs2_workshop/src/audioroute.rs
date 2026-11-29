@@ -1,5 +1,5 @@
 //! Which banks and cues play each voice-over line — the routing the Audio page lists clips by, and
-//! what its "Add to Shipment" routes are seeded from.
+//! what its "New Depot item" routes are seeded from.
 //!
 //! A line is a record of the `vo_stream.english` wavebank; a cue plays it when the cue's group
 //! (single-track) or a sound entry of one of its tracks (multi-track) names

@@ -38,6 +38,47 @@ pub struct NewItem {
     /// The workspace folder it goes in; empty for the workspace root.
     pub folder: String,
     pub error: Option<String>,
+    /// Set when a page's "New Depot item from this" opened the dialog: what the item starts from.
+    pub seed: Option<Seed>,
+}
+
+/// What a route into the Depot hands the New item dialog (`depot.md`, New Depot item from this).
+#[derive(Clone, Debug)]
+pub struct Seed {
+    /// What was clicked: it seeds the kind's donor or target (`quartermaster::seeded`).
+    pub label: String,
+    /// The contribution the page made in full (Audio, Missions, the Retarget bench). The kind is then
+    /// fixed, and this is what the item holds.
+    pub contribution: Option<Box<mercs2_quartermaster::manifest::Contribution>>,
+    /// The files the item starts with: each `src/`-relative path the contribution names, and its bytes.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl NewItem {
+    /// The contribution Create writes.
+    fn contribution(&self) -> Option<mercs2_quartermaster::manifest::Contribution> {
+        match &self.seed {
+            Some(Seed { contribution: Some(c), .. }) => Some((**c).clone()),
+            Some(s) => crate::quartermaster::seeded(self.kind, &s.label, 1),
+            None => crate::quartermaster::seeded(self.kind, "", 1),
+        }
+    }
+}
+
+/// Files becoming items, while their dialog is open: a drop, or Make item on a plain folder.
+#[derive(Clone, Debug)]
+pub struct FilePlan {
+    pub target: PlanTarget,
+    pub groups: Vec<crate::depotimport::Group>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PlanTarget {
+    /// Dropped files, each group an item in this workspace folder (empty: the workspace root).
+    Drop { folder: String },
+    /// A plain folder becoming one item.
+    Make(depot::PlainFolder),
 }
 
 /// A name prompt for Rename or Duplicate.
@@ -114,6 +155,10 @@ pub struct Panel {
     pub sort: Option<Sort>,
     pub view: Option<View>,
     pub new_item: Option<NewItem>,
+    /// The Import a Shipment dialog, while it is open: the Shipment read, or why it could not be.
+    pub import: Option<Result<crate::depotimport::ShipmentImport, String>>,
+    /// Dropped files or a plain folder becoming items, while its dialog is open.
+    pub plan: Option<FilePlan>,
     pub prompt: Option<NamePrompt>,
     pub confirm_delete: Option<PathBuf>,
     /// The last action's outcome, for the status line.
@@ -139,6 +184,27 @@ pub enum Act {
     NewFolder(String),
     Create,
     CloseNew,
+    /// Handled by the app: pick a Shipment folder, then [`Act::ImportOpen`] it.
+    ImportPick,
+    /// Read the Shipment at this folder into the Import dialog.
+    ImportOpen(PathBuf),
+    /// Tick or untick row `.0` of the Import dialog.
+    ImportTick(usize, bool),
+    /// Tick every row that would import, or untick every row.
+    ImportTickAll(bool),
+    /// Rename row `.0`'s item.
+    ImportName(usize, String),
+    ImportRun,
+    ImportClose,
+    /// Files dropped on the Depot: each group of them an item. A dropped Shipment folder opens the
+    /// Import dialog; another folder drops its own files.
+    Dropped(Vec<PathBuf>),
+    /// Make item on the plain folder at this path.
+    MakeItemOpen(PathBuf),
+    /// Choose the kind of group `.0` of the open file plan; `None` makes nothing of it.
+    PlanKind(usize, Option<&'static str>),
+    PlanRun,
+    PlanClose,
     Prompt { dir: PathBuf, duplicate: bool },
     PromptName(String),
     PromptCommit,
@@ -235,6 +301,8 @@ pub enum Act {
 pub enum AppAct {
     ChooseWorkspace,
     OpenSettings,
+    /// Pick a Shipment folder to import.
+    PickShipment,
     /// Load this model into the viewport: the subject of the item just opened.
     LoadModel(u32, String),
     /// Run the viewport model `.0` through this machine, each node at the state given.
@@ -547,6 +615,44 @@ impl Panel {
         out
     }
 
+    /// A page's "New Depot item from this": the New item dialog on `kind`, named after what was
+    /// clicked, starting from `label` or from the contribution the page made, with `files` to write
+    /// into the item. Create makes it and opens it.
+    pub fn new_from(
+        &mut self,
+        kind: &'static str,
+        label: &str,
+        contribution: Option<mercs2_quartermaster::manifest::Contribution>,
+        files: Vec<(PathBuf, Vec<u8>)>,
+    ) {
+        let named = match &contribution {
+            Some(c) => crate::quartermaster::contribution_name(c),
+            None => label.to_string(),
+        };
+        self.new_item = Some(NewItem {
+            search: String::new(),
+            kind,
+            name: crate::depotimport::folder_name(&named, kind),
+            folder: self.folder.clone().unwrap_or_default(),
+            error: None,
+            seed: Some(Seed { label: label.to_string(), contribution: contribution.map(Box::new), files }),
+        });
+    }
+
+    /// Items just made from files: re-read, select the first, and open it when it is the only one.
+    fn made(&mut self, made: Vec<PathBuf>, root: Option<&Path>, names: Option<&NameTable>) -> Option<AppAct> {
+        self.status = Some(Ok(match made.as_slice() {
+            [one] => format!("Made {}", one.display()),
+            many => format!("Made {} items", many.len()),
+        }));
+        self.refresh(root, names);
+        self.selected = made.first().cloned();
+        match made.as_slice() {
+            [one] => self.apply(Act::Open(one.clone()), root, names),
+            _ => None,
+        }
+    }
+
     /// Carry out `act`. Filesystem failures land in `status`; nothing is retried or skipped.
     pub fn apply(&mut self, act: Act, root: Option<&Path>, names: Option<&NameTable>) -> Option<AppAct> {
         match act {
@@ -587,6 +693,7 @@ impl Panel {
                     name: String::new(),
                     folder,
                     error: None,
+                    seed: None,
                 });
             }
             Act::NewSearch(s) => {
@@ -595,7 +702,8 @@ impl Panel {
                 }
             }
             Act::NewKind(k) => {
-                if let Some(n) = &mut self.new_item {
+                // A contribution a page made in full fixes the kind.
+                if let Some(n) = self.new_item.as_mut().filter(|n| !n.seed.as_ref().is_some_and(|s| s.contribution.is_some())) {
                     n.kind = k;
                 }
             }
@@ -612,15 +720,32 @@ impl Panel {
             }
             Act::Create => {
                 let (Some(n), Some(ws)) = (self.new_item.clone(), self.workspace()) else { return None };
-                let made = crate::quartermaster::seeded(n.kind, "", 1)
+                let files = n.seed.as_ref().map(|s| s.files.clone()).unwrap_or_default();
+                let made = n
+                    .contribution()
                     .ok_or_else(|| format!("no stub for {}", n.kind))
-                    .and_then(|c| depot::create_item(ws, &n.folder, &n.name, vec![c]));
+                    .and_then(|c| depot::create_item(ws, &n.folder, &n.name, vec![c]))
+                    .and_then(|dir| {
+                        for (rel, bytes) in &files {
+                            let to = dir.join(rel);
+                            if let Some(parent) = to.parent() {
+                                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                            }
+                            std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+                        }
+                        Ok(dir)
+                    });
                 match made {
                     Ok(dir) => {
                         self.status = Some(Ok(format!("Made {}", dir.display())));
                         self.new_item = None;
                         self.refresh(root, names);
-                        self.selected = Some(dir);
+                        self.selected = Some(dir.clone());
+                        // A route's item opens on its editor, where what the route could not fill in
+                        // is asked for.
+                        if n.seed.is_some() {
+                            return self.apply(Act::Open(dir), root, names);
+                        }
                     }
                     Err(e) => {
                         if let Some(n) = &mut self.new_item {
@@ -630,6 +755,150 @@ impl Panel {
                 }
             }
             Act::CloseNew => self.new_item = None,
+            Act::ImportPick => return Some(AppAct::PickShipment),
+            Act::ImportOpen(dir) => {
+                let ws = self.workspace()?;
+                self.import = Some(crate::depotimport::read_shipment(ws, &dir));
+            }
+            Act::ImportTick(i, on) => {
+                let ws = self.ws.as_ref().and_then(|w| w.as_ref().ok())?;
+                if let Some(Ok(imp)) = &mut self.import {
+                    if let Some(r) = imp.rows.get_mut(i) {
+                        r.ticked = on;
+                    }
+                    imp.recheck(ws);
+                }
+            }
+            Act::ImportTickAll(on) => {
+                let ws = self.ws.as_ref().and_then(|w| w.as_ref().ok())?;
+                if let Some(Ok(imp)) = &mut self.import {
+                    if on {
+                        crate::depotimport::tick_new(ws, imp);
+                    } else {
+                        for r in &mut imp.rows {
+                            r.ticked = false;
+                        }
+                        imp.recheck(ws);
+                    }
+                }
+            }
+            Act::ImportName(i, name) => {
+                let ws = self.ws.as_ref().and_then(|w| w.as_ref().ok())?;
+                if let Some(Ok(imp)) = &mut self.import {
+                    if let Some(r) = imp.rows.get_mut(i) {
+                        r.name = name;
+                    }
+                    imp.recheck(ws);
+                }
+            }
+            Act::ImportRun => {
+                let (Some(Ok(imp)), Some(ws)) = (self.import.as_ref(), self.workspace()) else { return None };
+                match crate::depotimport::import(ws, imp) {
+                    Ok(made) => {
+                        let folder = imp.folder.clone();
+                        self.status = Some(Ok(format!("Imported {} items into {folder}", made.len())));
+                        self.import = None;
+                        self.refresh(root, names);
+                        self.folder = Some(folder);
+                        self.selected = made.first().cloned();
+                    }
+                    Err(e) => {
+                        self.status = Some(Err(e));
+                        // Whatever was made before a failure is on disk; show it, and what each row
+                        // would now do.
+                        self.refresh(root, names);
+                        if let (Some(Ok(imp)), Some(Ok(ws))) = (&mut self.import, &self.ws) {
+                            imp.recheck(ws);
+                        }
+                    }
+                }
+            }
+            Act::ImportClose => self.import = None,
+            Act::Dropped(paths) => {
+                self.workspace()?;
+                let mut files = Vec::new();
+                for p in paths {
+                    if p.is_dir() {
+                        if mercs2_quartermaster::discover::find_manifest(&p).is_ok() {
+                            return self.apply(Act::ImportOpen(p), root, names);
+                        }
+                        match std::fs::read_dir(&p) {
+                            Ok(rd) => {
+                                let mut own: Vec<PathBuf> = rd
+                                    .flatten()
+                                    .map(|e| e.path())
+                                    .filter(|f| f.is_file() && !file_name(f).starts_with('.'))
+                                    .collect();
+                                own.sort();
+                                files.extend(own);
+                            }
+                            Err(e) => {
+                                self.status = Some(Err(format!("{}: {e}", p.display())));
+                                return None;
+                            }
+                        }
+                    } else {
+                        files.push(p);
+                    }
+                }
+                if files.is_empty() {
+                    self.status = Some(Err("nothing was dropped but folders with no files of their own".into()));
+                    return None;
+                }
+                let folder = self.folder.clone().unwrap_or_default();
+                let groups = crate::depotimport::group_files(&files);
+                let ws = self.workspace()?;
+                // Every group has one kind: make them now. Otherwise, or when that is refused, the
+                // dialog asks.
+                if groups.iter().all(|g| g.kind.is_some()) {
+                    match crate::depotimport::make_dropped(ws, &folder, &groups) {
+                        Ok(made) => return self.made(made, root, names),
+                        Err(e) => {
+                            self.plan = Some(FilePlan { target: PlanTarget::Drop { folder }, groups, error: Some(e) });
+                            return None;
+                        }
+                    }
+                }
+                self.plan = Some(FilePlan { target: PlanTarget::Drop { folder }, groups, error: None });
+            }
+            Act::MakeItemOpen(dir) => {
+                let ws = self.workspace()?;
+                let Some(plain) = ws.plain.iter().find(|p| p.dir == dir && !p.shipment).cloned() else {
+                    self.status = Some(Err(format!("{} is not a folder of files in the workspace", dir.display())));
+                    return None;
+                };
+                let files: Vec<PathBuf> = plain.files.iter().map(|f| plain.dir.join(f)).collect();
+                let groups = crate::depotimport::group_files(&files);
+                self.plan = Some(FilePlan { target: PlanTarget::Make(plain), groups, error: None });
+            }
+            Act::PlanKind(i, kind) => {
+                if let Some(g) = self.plan.as_mut().and_then(|p| p.groups.get_mut(i)) {
+                    g.kind = kind;
+                }
+                if let Some(p) = &mut self.plan {
+                    p.error = None;
+                }
+            }
+            Act::PlanRun => {
+                let (Some(plan), Some(ws)) = (self.plan.clone(), self.workspace()) else { return None };
+                let out = match &plan.target {
+                    PlanTarget::Drop { folder } => crate::depotimport::make_dropped(ws, folder, &plan.groups),
+                    PlanTarget::Make(plain) => crate::depotimport::make_item(plain, &plan.groups).map(|d| vec![d]),
+                };
+                match out {
+                    Ok(made) => {
+                        self.plan = None;
+                        return self.made(made, root, names);
+                    }
+                    Err(e) => {
+                        if let Some(p) = &mut self.plan {
+                            p.error = Some(e);
+                        }
+                        self.refresh(root, names);
+                    }
+                }
+            }
+            Act::PlanClose => self.plan = None,
             Act::Prompt { dir, duplicate } => {
                 let name = file_name(&dir);
                 let name = if duplicate { format!("{name}_copy") } else { name };
@@ -1050,6 +1319,10 @@ pub fn navigator(ui: &mut egui::Ui, p: &Panel, names: Option<&NameTable>) -> Vec
         });
     });
     let Some(ws) = p.workspace() else { return acts };
+    ui.add_space(4.0);
+    if ui.add_sized([ui.available_width(), 0.0], egui::Button::new("Import Shipment\u{2026}")).clicked() {
+        acts.push(Act::ImportPick);
+    }
     ui.add_space(10.0);
     theme::scroll_vertical().id_salt("depot-filters").auto_shrink([false, false]).show(ui, |ui| {
         theme::eyebrow(ui, "Folders");
@@ -1616,13 +1889,32 @@ fn browser(ui: &mut egui::Ui, p: &Panel, ws: &Workspace, acts: &mut Vec<Act>) {
         );
     }
     ui.add_space(8.0);
-    if visible.is_empty() {
+    if visible.is_empty() && ws.plain.is_empty() {
         nothing_listed(ui, ws.items.is_empty(), acts);
         return;
     }
-    theme::scroll_vertical().id_salt("depot-items").auto_shrink([false, false]).show(ui, |ui| match p.view() {
-        View::Tiles => tiles(ui, p, ws, &visible, acts),
-        View::List => list(ui, p, ws, &visible, acts),
+    theme::scroll_vertical().id_salt("depot-items").auto_shrink([false, false]).show(ui, |ui| {
+        if visible.is_empty() {
+            ui.label(theme::disp_text(
+                if ws.items.is_empty() { "NO ITEMS YET" } else { "NO ITEM MATCHES THE FILTERS" },
+                theme::style_title(),
+                theme::DIM,
+            ));
+            ui.horizontal(|ui| {
+                if theme::primary_button(ui, "New item\u{2026}", true).clicked() {
+                    acts.push(Act::OpenNew);
+                }
+                if ui.button("Import Shipment\u{2026}").clicked() {
+                    acts.push(Act::ImportPick);
+                }
+            });
+        } else {
+            match p.view() {
+                View::Tiles => tiles(ui, p, ws, &visible, acts),
+                View::List => list(ui, p, ws, &visible, acts),
+            }
+        }
+        plain_list(ui, p, ws, acts);
     });
 }
 
@@ -1642,6 +1934,10 @@ fn nothing_listed(ui: &mut egui::Ui, empty: bool, acts: &mut Vec<Act>) {
                 ui.add_space(8.0);
                 if theme::primary_button(ui, "New item\u{2026}", true).clicked() {
                     acts.push(Act::OpenNew);
+                }
+                ui.add_space(4.0);
+                if ui.button("Import Shipment\u{2026}").clicked() {
+                    acts.push(Act::ImportPick);
                 }
             } else {
                 ui.label(theme::disp_text("NO ITEM MATCHES THE FILTERS", theme::style_title(), theme::DIM));
@@ -2497,6 +2793,12 @@ pub fn windows(ctx: &egui::Context, p: &Panel) -> Vec<Act> {
         (Some(n), Some(ws)) => new_item_window(ctx, n, ws, &mut acts),
         _ => ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("depot.new_item.opened"))),
     }
+    if let (Some(imp), Some(ws)) = (&p.import, p.workspace()) {
+        import_window(ctx, imp, ws, &mut acts);
+    }
+    if let (Some(plan), Some(ws)) = (&p.plan, p.workspace()) {
+        plan_window(ctx, plan, ws, &mut acts);
+    }
     if let Some(pr) = &p.prompt {
         let title = if pr.duplicate { "Duplicate item" } else { "Rename item" };
         egui::Window::new(title)
@@ -2547,6 +2849,271 @@ pub fn windows(ctx: &egui::Context, p: &Panel) -> Vec<Act> {
     acts
 }
 
+/// Import a Shipment: one row per contribution, ticked when it would make a new item, with the item's
+/// name, the files it copies, and what importing it would do. Import makes the ticked rows' items.
+fn import_window(
+    ctx: &egui::Context,
+    imp: &Result<crate::depotimport::ShipmentImport, String>,
+    ws: &Workspace,
+    acts: &mut Vec<Act>,
+) {
+    use crate::depotimport::Fate;
+    let mut open = true;
+    egui::Window::new("Import a Shipment")
+        .id(egui::Id::unique("depot.import"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .fixed_size([NEW_W, NEW_H])
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            let imp = match imp {
+                Ok(imp) => imp,
+                Err(e) => {
+                    ui.label(egui::RichText::new(e).color(theme::BAD));
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose another\u{2026}").clicked() {
+                            acts.push(Act::ImportPick);
+                        }
+                        if ui.button("Close").clicked() {
+                            acts.push(Act::ImportClose);
+                        }
+                    });
+                    return;
+                }
+            };
+            ui.label(egui::RichText::new(imp.root.display().to_string()).monospace().color(theme::TX));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} contributions \u{2192} {}",
+                    imp.rows.len(),
+                    ws.root.join(&imp.folder).display()
+                ))
+                .small()
+                .color(theme::DIM),
+            );
+            let refused = crate::depotimport::refusal(ws, imp);
+            if let Some(why) = &refused {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(why).color(theme::BAD));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Tick every new row").clicked() {
+                    acts.push(Act::ImportTickAll(true));
+                }
+                if ui.small_button("Untick all").clicked() {
+                    acts.push(Act::ImportTickAll(false));
+                }
+            });
+            ui.separator();
+            let row_h = ui.spacing().interact_size.y + 4.0;
+            let foot = 44.0;
+            theme::scroll_vertical()
+                .id_salt("depot-import-rows")
+                .max_height((ui.available_height() - foot).max(row_h))
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, imp.rows.len(), |ui, range| {
+                    for i in range {
+                        let r = &imp.rows[i];
+                        let fate = imp.fates.get(i);
+                        ui.horizontal(|ui| {
+                            ui.set_height(row_h);
+                            let mut on = r.ticked;
+                            if ui.checkbox(&mut on, "").changed() {
+                                acts.push(Act::ImportTick(i, on));
+                            }
+                            ui.add_sized(
+                                [150.0, row_h],
+                                egui::Label::new(egui::RichText::new(r.kind).monospace().color(theme::DIM)).truncate(),
+                            );
+                            let mut name = r.name.clone();
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut name).margin(theme::TEXT_EDIT_MARGIN).desired_width(230.0))
+                                .changed()
+                            {
+                                acts.push(Act::ImportName(i, name));
+                            }
+                            let (text, col) = match fate {
+                                Some(Fate::New) => (format!("new \u{b7} {} file(s)", r.files.len()), theme::GOOD),
+                                Some(f @ Fate::Same(_)) => (f.label(), theme::DIM),
+                                Some(f @ Fate::Differs(_)) => (f.label(), theme::BRASS),
+                                Some(f @ Fate::Refused(_)) => (f.label(), theme::BAD),
+                                None => (String::new(), theme::DIM),
+                            };
+                            let files: Vec<String> = r.files.iter().map(|f| f.display().to_string()).collect();
+                            let label = ui.add(egui::Label::new(egui::RichText::new(text).small().color(col)).truncate());
+                            if !files.is_empty() {
+                                label.on_hover_text(files.join("\n"));
+                            }
+                        });
+                    }
+                });
+            ui.separator();
+            let ticked = imp.rows.iter().filter(|r| r.ticked).count();
+            let blocked = imp.rows.iter().zip(&imp.fates).any(|(r, f)| r.ticked && *f != Fate::New);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{ticked} of {} ticked", imp.rows.len())).small().color(theme::DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ok = refused.is_none() && ticked > 0 && !blocked;
+                    let r = theme::primary_button(ui, &format!("Import {ticked} items"), ok);
+                    let r = if blocked { r.on_disabled_hover_text("A ticked row would not import; untick or rename it") } else { r };
+                    if r.clicked() {
+                        acts.push(Act::ImportRun);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        acts.push(Act::ImportClose);
+                    }
+                });
+            });
+        });
+    if !open {
+        acts.push(Act::ImportClose);
+    }
+}
+
+/// Files dragged over the Depot: while they hover, the page is marked as a drop target; dropped, they
+/// become [`Act::Dropped`]. Nothing is taken without a workspace.
+pub fn drops(ctx: &egui::Context, p: &Panel) -> Vec<Act> {
+    if p.workspace().is_none() {
+        return Vec::new();
+    }
+    let (hovering, dropped) = ctx.input(|i| {
+        (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
+    });
+    if hovering {
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("depot-drop")));
+        painter.rect_filled(rect.shrink(12.0), egui::CornerRadius::same(10), Color32::from_black_alpha(150));
+        painter.rect_stroke(rect.shrink(12.0), egui::CornerRadius::same(10), egui::Stroke::new(2.0, theme::BRASS), egui::StrokeKind::Inside);
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "DROP TO MAKE DEPOT ITEMS", theme::style_title().resolve(&ctx.global_style()), theme::BRASS);
+    }
+    if dropped.is_empty() { Vec::new() } else { vec![Act::Dropped(dropped)] }
+}
+
+/// Dropped files, or a plain folder, becoming items: each group of files with the kind it makes, and
+/// for Make item every file it moves into `src/`.
+fn plan_window(ctx: &egui::Context, plan: &FilePlan, ws: &Workspace, acts: &mut Vec<Act>) {
+    let mut open = true;
+    let (title, run) = match &plan.target {
+        PlanTarget::Drop { .. } => {
+            let n = plan.groups.iter().filter(|g| g.kind.is_some()).count();
+            ("New Depot items from files", format!("Make {n} items"))
+        }
+        PlanTarget::Make(_) => ("Make an item", "Make item".to_string()),
+    };
+    egui::Window::new(title)
+        .id(egui::Id::unique("depot.file_plan"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .fixed_size([NEW_W - 120.0, NEW_H - 80.0])
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            let into = match &plan.target {
+                PlanTarget::Drop { folder } if folder.is_empty() => ws.root.display().to_string(),
+                PlanTarget::Drop { folder } => ws.root.join(folder).display().to_string(),
+                PlanTarget::Make(p) => p.dir.display().to_string(),
+            };
+            ui.label(egui::RichText::new(into).monospace().color(theme::TX));
+            ui.add_space(6.0);
+            let foot = 64.0;
+            theme::scroll_vertical()
+                .id_salt("depot-plan-groups")
+                .max_height((ui.available_height() - foot).max(60.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (i, g) in plan.groups.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([180.0, 20.0], egui::Label::new(egui::RichText::new(&g.name).strong()).truncate());
+                            let none = match plan.target {
+                                PlanTarget::Drop { .. } => "(leave out)",
+                                PlanTarget::Make(_) => "(only moved into src/)",
+                            };
+                            if g.choices.is_empty() {
+                                ui.label(egui::RichText::new("no kind takes these files").small().color(theme::BAD));
+                            } else {
+                                egui::ComboBox::from_id_salt(("depot-plan-kind", i))
+                                    .selected_text(g.kind.unwrap_or(none))
+                                    .width(200.0)
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(g.kind.is_none(), none).clicked() {
+                                            acts.push(Act::PlanKind(i, None));
+                                        }
+                                        for k in &g.choices {
+                                            let r = ui.selectable_label(g.kind == Some(*k), *k).on_hover_text(crate::quartermaster::kind_title(k));
+                                            if r.clicked() {
+                                                acts.push(Act::PlanKind(i, Some(*k)));
+                                            }
+                                        }
+                                    });
+                            }
+                        });
+                        let files: Vec<String> = g.files.iter().map(|f| file_name(f)).collect();
+                        ui.label(egui::RichText::new(files.join(" \u{b7} ")).small().color(theme::DIM));
+                        ui.add_space(4.0);
+                    }
+                    if let PlanTarget::Make(p) = &plan.target {
+                        ui.add_space(6.0);
+                        theme::eyebrow(ui, "Moves");
+                        for (from, to) in crate::depotimport::make_item_moves(p) {
+                            let rel = |x: &Path| x.strip_prefix(&p.dir).unwrap_or(x).display().to_string();
+                            ui.label(egui::RichText::new(format!("{} \u{2192} {}", rel(&from), rel(&to))).small().monospace().color(theme::DIM));
+                        }
+                    }
+                });
+            ui.separator();
+            if let Some(e) = &plan.error {
+                ui.label(egui::RichText::new(e).small().color(theme::BAD));
+            }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let any = plan.groups.iter().any(|g| g.kind.is_some());
+                    if theme::primary_button(ui, &run, any).clicked() {
+                        acts.push(Act::PlanRun);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        acts.push(Act::PlanClose);
+                    }
+                });
+            });
+        });
+    if !open {
+        acts.push(Act::PlanClose);
+    }
+}
+
+/// The workspace's folders that are not items: a Shipment, with Import; a folder of files, with Make
+/// item. Narrowed to the selected folder.
+fn plain_list(ui: &mut egui::Ui, p: &Panel, ws: &Workspace, acts: &mut Vec<Act>) {
+    let shown: Vec<&depot::PlainFolder> =
+        ws.plain.iter().filter(|f| p.folder.as_ref().is_none_or(|sel| &f.folder == sel || (f.folder.is_empty() && file_name(&f.dir) == *sel))).collect();
+    if shown.is_empty() {
+        return;
+    }
+    ui.add_space(14.0);
+    theme::eyebrow(ui, &format!("Not items yet \u{b7} {}", shown.len()));
+    for f in shown {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if f.shipment {
+                    if ui.button("Import\u{2026}").clicked() {
+                        acts.push(Act::ImportOpen(f.dir.clone()));
+                    }
+                } else if ui.button("Make item\u{2026}").clicked() {
+                    acts.push(Act::MakeItemOpen(f.dir.clone()));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let rel = f.dir.strip_prefix(&ws.root).unwrap_or(&f.dir).display().to_string();
+                    ui.label(egui::RichText::new(rel).monospace().color(theme::TX));
+                    let note = if f.shipment { "Shipment".to_string() } else { format!("{} file(s): {}", f.files.len(), f.files.join(", ")) };
+                    ui.add(egui::Label::new(egui::RichText::new(note).small().color(theme::DIM)).truncate());
+                });
+            });
+        });
+    }
+}
+
 /// Where a layer's kinds land, as the Shipment page's add menu groups them.
 fn layer_note(layer: &str) -> &'static str {
     match layer {
@@ -2575,7 +3142,11 @@ const NEW_LEFT_W: f32 = 300.0;
 
 /// `ShipmentCompose`: the kinds on the left, the chosen one on the right, Create at its foot.
 fn new_item_window(ctx: &egui::Context, n: &NewItem, ws: &Workspace, acts: &mut Vec<Act>) {
-    let shown = shown_kinds(&n.search);
+    let mut shown = shown_kinds(&n.search);
+    // A contribution a page made in full fixes the kind: only it is listed.
+    if n.seed.as_ref().is_some_and(|s| s.contribution.is_some()) {
+        shown.retain(|(_, k, _, _)| *k == n.kind);
+    }
     // ↑ ↓ move through the listed kinds, Enter creates, Esc closes.
     let (up, down, enter, esc) = ctx.input(|i| {
         (
@@ -2747,9 +3318,19 @@ fn new_item_detail(ui: &mut egui::Ui, n: &NewItem, ws: &Workspace, acts: &mut Ve
         .unwrap_or(("", ""));
     ui.label(egui::RichText::new(n.kind).text_style(TextStyle::Heading).monospace().color(theme::TX));
     ui.label(egui::RichText::new(format!("{title} \u{b7} {blurb}")).color(theme::DIM));
+    if let Some(s) = &n.seed {
+        ui.add_space(8.0);
+        ui.label(theme::disp_text("FROM", theme::style_eyebrow(), theme::DIM));
+        let from = if s.label.is_empty() { "this page".to_string() } else { s.label.clone() };
+        ui.label(egui::RichText::new(from).monospace().color(theme::TX));
+        for (rel, bytes) in &s.files {
+            ui.label(egui::RichText::new(format!("{} \u{b7} {} bytes", rel.display(), bytes.len())).small().color(theme::DIM));
+        }
+    }
     ui.add_space(12.0);
     ui.label(theme::disp_text("WRITES INTO MANIFEST.YAML", theme::style_eyebrow(), theme::DIM));
-    let stub = crate::quartermaster::seeded(n.kind, "", 1)
+    let stub = n
+        .contribution()
         .map(|c| serde_norway::to_string(&vec![c]).unwrap_or_else(|e| format!("# cannot serialize: {e}")))
         .unwrap_or_else(|| format!("# no stub for {}", n.kind));
     egui::Frame::NONE
@@ -2873,6 +3454,42 @@ mod tests {
         p.apply(Act::NewName("gurcon002_spawn_lists".into()), Some(&root), None);
         p.apply(Act::Create, Some(&root), None);
         assert!(p.new_item.as_ref().unwrap().error.as_ref().unwrap().contains("already exists"));
+    }
+
+    /// New Depot item from this: an asset seeds the kind's target; a contribution a page made is
+    /// written as it is, with its files, the kind fixed; Create opens the item; a taken name stays
+    /// in the dialog with the reason.
+    #[test]
+    fn a_route_seeds_the_dialog_and_create_writes_its_files_and_opens_it() {
+        use mercs2_quartermaster::manifest::Contribution;
+        let root = temp("route");
+        let mut p = Panel::default();
+        p.refresh(Some(&root), None);
+
+        p.new_from("replace_texture", "energy_coil", None, Vec::new());
+        assert_eq!(p.new_item.as_ref().unwrap().name, "energy_coil");
+        p.apply(Act::Create, Some(&root), None);
+        let dir = root.join("energy_coil");
+        assert_eq!(p.open.as_ref(), Some(&dir), "a route's item opens on its editor");
+        match &depot::read_item(&dir).unwrap().contributions[..] {
+            [Contribution::ReplaceTexture { target, .. }] => assert_eq!(target, "energy_coil"),
+            other => panic!("{other:?}"),
+        }
+
+        let rel = PathBuf::from("src/gurcon002.lua");
+        let c = Contribution::ReplaceLua { target: "gurcon002".into(), source: rel.clone() };
+        p.new_from("replace_lua", "gurcon002", Some(c.clone()), vec![(rel.clone(), b"print(1)\n".to_vec())]);
+        p.apply(Act::NewKind("patch_lua"), Some(&root), None);
+        assert_eq!(p.new_item.as_ref().unwrap().kind, "replace_lua", "a made contribution fixes the kind");
+        p.apply(Act::Create, Some(&root), None);
+        let dir = root.join("gurcon002");
+        assert_eq!(depot::read_item(&dir).unwrap().contributions, vec![c.clone()]);
+        assert_eq!(std::fs::read(dir.join(&rel)).unwrap(), b"print(1)\n");
+
+        p.new_from("replace_lua", "gurcon002", Some(c), vec![(rel, b"print(2)\n".to_vec())]);
+        p.apply(Act::Create, Some(&root), None);
+        assert!(p.new_item.as_ref().unwrap().error.as_ref().unwrap().contains("already exists"));
+        assert_eq!(std::fs::read(dir.join("src/gurcon002.lua")).unwrap(), b"print(1)\n", "nothing written over");
     }
 
     #[test]

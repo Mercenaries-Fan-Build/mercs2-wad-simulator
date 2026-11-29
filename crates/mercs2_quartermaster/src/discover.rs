@@ -401,6 +401,104 @@ impl Contribution {
         }
         out
     }
+
+    /// [`Self::sources`], writable: the same paths, with the same field names, in the same order.
+    pub fn sources_mut(&mut self) -> Vec<(&'static str, &mut PathBuf)> {
+        let mut out: Vec<(&'static str, &mut PathBuf)> = Vec::new();
+        match self {
+            Contribution::AddOutfit { model, textures, .. } => {
+                if let Some(m) = model {
+                    out.push(("model", m));
+                }
+                textures_mut(textures, &mut out);
+            }
+            Contribution::AddModel { model, textures, .. } => {
+                out.push(("model", model));
+                textures_mut(textures, &mut out);
+            }
+            Contribution::AddTexture { image, .. } => out.push(("image", image)),
+            Contribution::AddSound { cues, .. } | Contribution::ReplaceSoundBank { cues, .. } => {
+                for c in cues {
+                    out.push(("cues[].wave", &mut c.wave));
+                }
+            }
+            Contribution::ReplaceSoundCue { cue, .. } => out.push(("cue.wave", &mut cue.wave)),
+            Contribution::LoadSound { .. } => {}
+            Contribution::ReplaceSoundWave { wave, .. } => out.push(("wave", wave)),
+            Contribution::AddMovie { movie, .. } => out.push(("movie", movie)),
+            Contribution::AddUi { movie, .. } => out.push(("movie", movie)),
+            Contribution::ReplaceTexture { image, .. } => out.push(("image", image)),
+            Contribution::PatchLua { append, .. } => out.push(("append", append)),
+            Contribution::SetSpawnLists { .. } => {}
+            Contribution::AddScript { source, .. } => out.push(("source", source)),
+            Contribution::ReplaceLua { source, .. } => out.push(("source", source)),
+            Contribution::ReplacePhy2 { phy2, .. } => out.push(("phy2", phy2)),
+            Contribution::AddPlacement { entity, .. } => out.push(("entity", entity)),
+            Contribution::AddLayer { entities, .. } => out.push(("entities", entities)),
+            Contribution::AddAnimation { clip, trnm, events, .. }
+            | Contribution::ReplaceAnimation { clip, trnm, events, .. } => {
+                out.push(("clip", clip));
+                out.push(("trnm", trnm));
+                if let Some(e) = events {
+                    out.push(("events", e));
+                }
+            }
+            Contribution::AddShader { classes, .. } => {
+                for class in classes {
+                    out.push(("shader", class.shader.path_mut()));
+                    out.push(("shader_low", class.shader_low.path_mut()));
+                }
+            }
+            Contribution::ReplaceShader { shader, shader_low, .. } => {
+                out.push(("shader", shader.path_mut()));
+                if let Some(low) = shader_low {
+                    out.push(("shader_low", low.path_mut()));
+                }
+            }
+            Contribution::AddFx { effect, .. } => out.push(("effect", effect)),
+            Contribution::AddFxSprite { image, .. } => out.push(("image", image)),
+            Contribution::ReplaceFx { edits, .. } => out.push(("edits", edits)),
+            Contribution::ReplaceTerrainCell { cell, .. } => out.push(("cell", cell)),
+            Contribution::EditStateMachine { states, .. } => out.push(("states", states)),
+            Contribution::EditWorld { edits, .. } => out.push(("edits", edits)),
+            Contribution::AddTinyGeometry { model, .. } => out.push(("model", model)),
+            Contribution::ActivateLayer { .. } => {}
+            Contribution::EditStringDb { strings, .. } => out.push(("strings", strings)),
+            Contribution::AddStringDbKeys { strings, .. } => out.push(("strings", strings)),
+            Contribution::ReplaceStringDbText { pairs, .. } => out.push(("pairs", pairs)),
+            Contribution::AddLanguage { strings, .. } => out.push(("strings", strings)),
+            Contribution::AddLevel { streams, .. } => out.extend(streams.iter_mut().map(|s| ("streams", s))),
+            Contribution::LevelAsset { rungs, .. } => out.extend(rungs.iter_mut().map(|r| ("rungs", &mut r.file))),
+            Contribution::FetchPackage { .. } => {}
+            Contribution::AddMenuItem { .. } => {}
+            Contribution::NativeHook { plugin, .. } => {
+                if let Some(p) = plugin {
+                    out.push(("plugin", p));
+                }
+            }
+            Contribution::PlaceFile { file, .. } => out.push(("file", file)),
+            Contribution::AddRuntimeDll { dll } => out.push(("dll", dll)),
+            Contribution::AddShopItem { behaviour, .. } => {
+                if let Some(p) = behaviour.as_mut().and_then(|b| b.script.as_mut()) {
+                    out.push(("behaviour.script", p));
+                }
+            }
+            Contribution::Raw { payload, .. } => out.push(("payload", payload)),
+        }
+        out
+    }
+}
+
+fn textures_mut<'a>(t: &'a mut crate::manifest::Textures, out: &mut Vec<(&'static str, &'a mut PathBuf)>) {
+    if let Some(p) = &mut t.diffuse {
+        out.push(("textures.diffuse", p));
+    }
+    if let Some(p) = &mut t.normal {
+        out.push(("textures.normal", p));
+    }
+    if let Some(p) = &mut t.specular {
+        out.push(("textures.specular", p));
+    }
 }
 
 /// Every source path in the manifest, in contribution order.

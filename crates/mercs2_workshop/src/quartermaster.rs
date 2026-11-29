@@ -482,8 +482,8 @@ impl Panel {
     }
 
     /// Add a contribution, or replace the one at `i`. The single entry point for every surface
-    /// that produces one — the Library's "Add to Shipment", a craft bench committing its work, the
-    /// queue's own add menu.
+    /// that produces one — a craft bench entered from a contribution committing its work, the
+    /// queue's own add menu, `--export-shipment`.
     pub(crate) fn upsert_contribution(
         &mut self,
         names: Option<&NameTable>,
@@ -648,11 +648,6 @@ impl Panel {
     /// The name contribution `i` goes by in the queue, for a bench's breadcrumb.
     pub(crate) fn contribution_title(&self, i: usize) -> Option<String> {
         self.shipment.as_ref()?.manifest.contributions.get(i).map(contribution_name)
-    }
-
-    /// The index of the first contribution `matches` accepts, in the open Shipment.
-    pub(crate) fn find_contribution(&self, matches: impl Fn(&Contribution) -> bool) -> Option<usize> {
-        self.shipment.as_ref()?.manifest.contributions.iter().position(matches)
     }
 
     /// The load target for a craft bench entered from contribution `i`: its source model and its
@@ -1709,6 +1704,12 @@ fn source_state(root: &Path, rel: &Path) -> (theme::FieldState, Option<String>) 
     (theme::FieldState::Good, None)
 }
 
+/// The extensions `kind`'s file `field` offers, from qm's one table (`filetypes`); every field a form
+/// draws is in it (`form_tests::every_file_field_is_in_qms_table`).
+pub(crate) fn exts(kind: &str, field: &str) -> &'static [&'static str] {
+    mercs2_quartermaster::filetypes::extensions(kind, field).unwrap_or_else(|| panic!("{kind}.{field} is not in qm's file table"))
+}
+
 /// A `src/`-relative file row plus its live verdict.
 pub(crate) fn source_row(
     ui: &mut egui::Ui,
@@ -2123,7 +2124,7 @@ fn sound_cue_fields(ui: &mut egui::Ui, cue: &mut SoundCue, root: &Path) -> bool 
             ),
         );
     }
-    commit |= source_row(ui, "Wave", &mut cue.wave, root, &["wav"]);
+    commit |= source_row(ui, "Wave", &mut cue.wave, root, exts("add_sound", "cues[].wave"));
     theme::field_note(
         ui,
         theme::FieldState::Neutral,
@@ -2324,7 +2325,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
             // model the game already ships (named by "Asset name" above). Edited through a temp since
             // the field is `Option<PathBuf>`; an empty path maps back to `None`.
             let mut model_path = model.clone().unwrap_or_default();
-            if source_row(ui, "Model (optional)", &mut model_path, root, &["glb", "gltf", "obj"]) {
+            if source_row(ui, "Model (optional)", &mut model_path, root, exts("add_outfit", "model")) {
                 commit = true;
                 // Name the asset after the model file, while the fields still hold their `stub()`
                 // placeholders — an author who picks RuMerc1.glb means the outfit is RuMerc1, not
@@ -2409,14 +2410,14 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                     ("Normal", &mut textures.normal),
                     ("Specular", &mut textures.specular),
                 ] {
-                    commit |= optional_source_row(ui, lbl, slot, root, &["png"]);
+                    commit |= optional_source_row(ui, lbl, slot, root, exts("add_outfit", "textures.diffuse"));
                 }
             }
             commit |= retarget_editor(ui, retarget, s, facts);
         }
         Contribution::AddModel { name, model, donor, group, textures, retarget, collision } => {
             commit |= text_row(ui, "Asset name", name, "my_custom_helipad", true);
-            if source_row(ui, "Model", model, root, &["glb", "gltf", "obj"]) {
+            if source_row(ui, "Model", model, root, exts("add_model", "model")) {
                 commit = true;
                 // Name the asset after the model file while the name is still the stub placeholder.
                 if let Some(stem) = model.file_stem().map(|s| s.to_string_lossy().to_string()) {
@@ -2473,7 +2474,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 ("Normal", &mut textures.normal),
                 ("Specular", &mut textures.specular),
             ] {
-                commit |= optional_source_row(ui, lbl, slot, root, &["png"]);
+                commit |= optional_source_row(ui, lbl, slot, root, exts("add_model", "textures.diffuse"));
             }
             commit |= retarget_editor(ui, retarget, s, facts);
         }
@@ -2549,7 +2550,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                         text_row(ui, "Delivery vehicle", v, "a template name", true)
                     });
                     c |= kf::optional(ui, "Script", script, || PathBuf::from("src/support.lua"), |ui, p| {
-                        source_row(ui, "Script", p, root, &["lua"])
+                        source_row(ui, "Script", p, root, exts("add_shop_item", "behaviour.script"))
                     });
                     c
                 },
@@ -2561,7 +2562,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::AddTexture { name, image, normal_map } => {
             commit |= text_row(ui, "Asset name", name, "my_custom_decal", true);
-            commit |= source_row(ui, "Image", image, root, &["png"]);
+            commit |= source_row(ui, "Image", image, root, exts("add_texture", "image"));
             ui.horizontal(|ui| {
                 let lw = theme::field_label_w(ui.available_width());
                 ui.add_space(lw + 4.0);
@@ -2666,7 +2667,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                     mercs2_quartermaster::manifest::asset_hash(line)
                 ),
             );
-            commit |= source_row(ui, "Wave", wave, root, &["wav"]);
+            commit |= source_row(ui, "Wave", wave, root, exts("replace_sound_wave", "wave"));
         }
         Contribution::AddMovie { name, movie } => {
             commit |= text_row(ui, "Asset name", name, "my_menu", true);
@@ -2675,7 +2676,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 theme::FieldState::Neutral,
                 "a NAME, not a filename — retail's are bare (`topbar`, `pause_menu`)",
             );
-            commit |= source_row(ui, "Movie", movie, root, &["gfx", "cfx", "swf"]);
+            commit |= source_row(ui, "Movie", movie, root, exts("add_movie", "movie"));
         }
         Contribution::AddUi { name, movie } => {
             commit |= text_row(ui, "Asset name", name, "my_menu", true);
@@ -2684,7 +2685,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 theme::FieldState::Neutral,
                 "a NAME, not a filename — retail's are bare (`topbar`, `pause_menu`)",
             );
-            commit |= source_row(ui, "Movie", movie, root, &["gfx", "cfx", "swf"]);
+            commit |= source_row(ui, "Movie", movie, root, exts("add_movie", "movie"));
             theme::field_note(
                 ui,
                 theme::FieldState::Neutral,
@@ -2694,11 +2695,11 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::ReplaceTexture { target, image } => {
             commit |= kf::pick(ui, "Target", target, List::Textures, s, true, "name or 0xHASH");
-            commit |= source_row(ui, "Image", image, root, &["png"]);
+            commit |= source_row(ui, "Image", image, root, exts("replace_texture", "image"));
         }
         Contribution::PatchLua { target, append } => {
             commit |= kf::pick(ui, "Target script", target, List::Scripts, s, true, "wifpmcinterior");
-            commit |= source_row(ui, "Append", append, root, &["lua"]);
+            commit |= source_row(ui, "Append", append, root, exts("patch_lua", "append"));
             theme::field_note(
                 ui,
                 theme::FieldState::Neutral,
@@ -2723,11 +2724,11 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::EditStateMachine { target, states } => {
             commit |= kf::pick(ui, "Target", target, List::Models, s, true, "al_veh_boat_destroyer");
-            commit |= source_row(ui, "States", states, root, &["yaml", "yml"]);
+            commit |= source_row(ui, "States", states, root, exts("edit_state_machine", "states"));
         }
         Contribution::ReplacePhy2 { target, phy2 } => {
             commit |= kf::pick(ui, "Target", target, List::Models, s, true, "al_veh_boat_destroyer");
-            commit |= source_row(ui, "PHY2 file", phy2, root, &["phy2"]);
+            commit |= source_row(ui, "PHY2 file", phy2, root, exts("replace_phy2", "phy2"));
         }
         Contribution::EditWorld { layer, edits } => {
             commit |= kf::pick(ui, "Layer", layer, List::LayerBlocks, s, true, "vz_state_pmccon004");
@@ -2736,7 +2737,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 theme::FieldState::Neutral,
                 "a PTHS-path needle: a vz_state overlay, or `layers_static`",
             );
-            commit |= source_row(ui, "Edits", edits, root, &["yaml", "yml"]);
+            commit |= source_row(ui, "Edits", edits, root, exts("edit_world", "edits"));
             theme::field_note(
                 ui,
                 theme::FieldState::Neutral,
@@ -2755,7 +2756,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
             if objects.is_empty() {
                 theme::field_note(ui, theme::FieldState::Bad, "M0240 \u{2014} name the placements this stand-in draws");
             }
-            commit |= source_row(ui, "Model", model, root, &["glb", "gltf"]);
+            commit |= source_row(ui, "Model", model, root, exts("add_tiny_geometry", "model"));
             theme::field_note(
                 ui,
                 theme::FieldState::Neutral,
@@ -2783,7 +2784,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::EditStringDb { target, strings } => {
             commit |= kf::pick(ui, "Target table", target, List::StringTables, s, true, "english");
-            commit |= source_row(ui, "Strings", strings, root, &["txt"]);
+            commit |= source_row(ui, "Strings", strings, root, exts("edit_stringdb", "strings"));
             theme::field_note(
                 ui,
                 theme::FieldState::Neutral,
@@ -2796,7 +2797,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
             commit |=
                 theme::text_field(ui, "Display", display, "Polski", theme::FieldState::Neutral)
                     .lost_focus();
-            commit |= source_row(ui, "Strings", strings, root, &["strings", "txt"]);
+            commit |= source_row(ui, "Strings", strings, root, exts("add_language", "strings"));
             commit |= kf::optional(ui, "Base", base, || "english".to_string(), |ui, b| {
                 kf::pick(ui, "Base", b, List::Languages, s, true, "english")
             });
@@ -2825,7 +2826,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                             if let Some(why) = mercs2_quartermaster::level::block_refusal(block) {
                                 theme::field_note(ui, theme::FieldState::Bad, &why);
                             }
-                            c |= source_row(ui, &format!("Rung {i} file"), file, root, &["ucfx"]);
+                            c |= source_row(ui, &format!("Rung {i} file"), file, root, exts("level_asset", "rungs"));
                             c
                         },
                     );
@@ -2858,7 +2859,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 Some(id) => derived_row(ui, "Streams", &format!("from {id}")),
                 None => {
                     commit |= kf::list(ui, "stream", streams, || PathBuf::from("src/stream.pws"), |ui, i, p| {
-                        source_row(ui, &format!("Stream {i}"), p, root, &["pws"])
+                        source_row(ui, &format!("Stream {i}"), p, root, exts("add_level", "streams"))
                     });
                 }
             }
@@ -2898,7 +2899,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 theme::FieldState::Neutral,
             );
             let mut p = plugin.clone().unwrap_or_default();
-            if source_row(ui, "Plugin", &mut p, root, &["asi"]) {
+            if source_row(ui, "Plugin", &mut p, root, exts("native_hook", "plugin")) {
                 *plugin = (!p.as_os_str().is_empty()).then_some(p);
                 commit = true;
             }
@@ -2934,7 +2935,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
             );
         }
         Contribution::PlaceFile { file, dest } => {
-            commit |= source_row(ui, "File", file, root, &[]);
+            commit |= source_row(ui, "File", file, root, exts("place_file", "file"));
             // Live, against the builder's OWN refusals rather than a copy of them.
             if let Some(n) = file.file_name().map(|s| s.to_string_lossy().to_string()) {
                 if let Some(why) = mercs2_quartermaster::build::companion_name_refusal(&n) {
@@ -2963,7 +2964,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
             );
         }
         Contribution::AddRuntimeDll { dll } => {
-            commit |= source_row(ui, "DLL", dll, root, &["dll"]);
+            commit |= source_row(ui, "DLL", dll, root, exts("add_runtime_dll", "dll"));
             // Live, against the builder's OWN refusal rather than a copy of it.
             if let Some(n) = dll.file_name().map(|s| s.to_string_lossy().to_string()) {
                 match mercs2_quartermaster::build::runtime_dll_name_refusal(&n, shipment_name) {
@@ -2989,7 +2990,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                 *description = (!d.trim().is_empty()).then_some(d);
                 commit = true;
             }
-            commit |= source_row(ui, "Payload", payload, root, &[]);
+            commit |= source_row(ui, "Payload", payload, root, exts("raw", "payload"));
             commit |= theme::combo_field(
                 ui,
                 "Layer",
@@ -3021,7 +3022,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         Contribution::AddScript { name, source, exports, load } => {
             use mercs2_quartermaster::manifest::{LibraryLoad, LoadSession};
             commit |= text_row(ui, "Module name", name, "mymod_util", true);
-            commit |= source_row(ui, "Source", source, root, &["lua"]);
+            commit |= source_row(ui, "Source", source, root, exts("add_script", "source"));
             commit |= kf::list(ui, "export", exports, String::new, |ui, i, e| {
                 text_row(ui, &format!("Export {i}"), e, "a global the module defines", true)
             });
@@ -3068,31 +3069,31 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::ReplaceLua { target, source } => {
             commit |= kf::pick(ui, "Target script", target, List::Scripts, s, true, "wifpmcinterior");
-            commit |= source_row(ui, "Source", source, root, &["lua"]);
+            commit |= source_row(ui, "Source", source, root, exts("replace_lua", "source"));
         }
         Contribution::AddPlacement { layer, entity } => {
             commit |= kf::pick(ui, "Layer", layer, List::Layers, s, true, "vz_state_pmccon004");
-            commit |= source_row(ui, "Entity", entity, root, &["yaml", "yml", "json", "toml"]);
+            commit |= source_row(ui, "Entity", entity, root, exts("add_placement", "entity"));
         }
         Contribution::AddLayer { name, template, entities } => {
             commit |= text_row(ui, "Layer name", name, "my_layer", true);
             commit |= kf::pick(ui, "Template layer", template, List::LayerBlocks, s, true, "layers_static");
-            commit |= source_row(ui, "Entities", entities, root, &["yaml", "yml", "json", "toml"]);
+            commit |= source_row(ui, "Entities", entities, root, exts("add_layer", "entities"));
         }
         Contribution::AddAnimation { name, clip, trnm, events } => {
             commit |= text_row(ui, "Asset name", name, "my_clip", true);
-            commit |= source_row(ui, "Clip", clip, root, &["hkx"]);
-            commit |= source_row(ui, "TRNM", trnm, root, &["trnm", "bin"]);
+            commit |= source_row(ui, "Clip", clip, root, exts("add_animation", "clip"));
+            commit |= source_row(ui, "TRNM", trnm, root, exts("add_animation", "trnm"));
             commit |= kf::optional(ui, "Events", events, || PathBuf::from("src/clip.evnt"), |ui, p| {
-                source_row(ui, "Events", p, root, &["evnt", "bin"])
+                source_row(ui, "Events", p, root, exts("add_animation", "events"))
             });
         }
         Contribution::ReplaceAnimation { target, clip, trnm, events } => {
             commit |= kf::pick(ui, "Target", target, List::Animations, s, true, "name or 0xHASH");
-            commit |= source_row(ui, "Clip", clip, root, &["hkx"]);
-            commit |= source_row(ui, "TRNM", trnm, root, &["trnm", "bin"]);
+            commit |= source_row(ui, "Clip", clip, root, exts("replace_animation", "clip"));
+            commit |= source_row(ui, "TRNM", trnm, root, exts("replace_animation", "trnm"));
             commit |= kf::optional(ui, "Events", events, || PathBuf::from("src/clip.evnt"), |ui, p| {
-                source_row(ui, "Events", p, root, &["evnt", "bin"])
+                source_row(ui, "Events", p, root, exts("replace_animation", "events"))
             });
         }
         Contribution::AddShader { family, classes } => {
@@ -3152,7 +3153,7 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
         }
         Contribution::AddFx { name, effect, template } => {
             commit |= text_row(ui, "Effect name", name, "my_effect", true);
-            commit |= source_row(ui, "Effect", effect, root, &["yaml", "yml", "json", "toml"]);
+            commit |= source_row(ui, "Effect", effect, root, exts("add_fx", "effect"));
             let mercs2_quartermaster::template::TemplateForm { name: tname, name_flag, components } = template;
             ui.add_space(4.0);
             theme::eyebrow(ui, "Template that starts it");
@@ -3189,24 +3190,24 @@ pub(crate) fn contribution_form(ui: &mut egui::Ui, c: &mut Contribution, ctx: &F
                     commit |= kf::pick(ui, "Template", template, List::EffectTemplates, s, true, "global_particle_explosion_c4")
                 }
             }
-            commit |= source_row(ui, "Edits", edits, root, &["yaml", "yml", "json", "toml"]);
+            commit |= source_row(ui, "Edits", edits, root, exts("replace_fx", "edits"));
         }
         Contribution::AddFxSprite { name, image } => {
             commit |= text_row(ui, "Sprite name", name, "my_sprite", true);
-            commit |= source_row(ui, "Image", image, root, &["png"]);
+            commit |= source_row(ui, "Image", image, root, exts("add_fx_sprite", "image"));
         }
         Contribution::ReplaceTerrainCell { target, cell } => {
             commit |= kf::pick(ui, "Target cell", target, List::TerrainCells, s, true, "name or 0xHASH");
-            commit |= source_row(ui, "Cell", cell, root, &["bin", "ucfx"]);
+            commit |= source_row(ui, "Cell", cell, root, exts("replace_terrain_cell", "cell"));
         }
         Contribution::AddStringDbKeys { target, strings } => {
             commit |= kf::pick(ui, "Target table", target, List::StringTables, s, true, "english");
-            commit |= source_row(ui, "Strings", strings, root, &["txt"]);
+            commit |= source_row(ui, "Strings", strings, root, exts("add_stringdb_keys", "strings"));
             theme::field_note(ui, theme::FieldState::Neutral, "one `[Bracket.Key] = Text` per line, each key new to the table");
         }
         Contribution::ReplaceStringDbText { target, pairs } => {
             commit |= kf::pick(ui, "Target table", target, List::StringTables, s, true, "english");
-            commit |= source_row(ui, "Pairs", pairs, root, &["pairs", "txt"]);
+            commit |= source_row(ui, "Pairs", pairs, root, exts("replace_stringdb_text", "pairs"));
         }
     }
     commit
@@ -5006,7 +5007,7 @@ mod tests {
         assert!(build_stack_paths(&stack, &french).unwrap_err().contains("french"));
     }
 
-    /// Every kind a domain offers under "Add to Shipment" has a stub for its button to add, and a
+    /// Every kind a domain offers under "New Depot item" has a stub for its button to add, and a
     /// title for the Lens card's button to say.
     #[test]
     fn every_domain_kind_has_a_stub_and_a_title() {
@@ -5224,6 +5225,18 @@ mod form_tests {
             assert!(!contribution_form(ui, &mut edited, &form), "{}: a draw with no input commits nothing", c.kind());
             assert_eq!(&edited, c, "{}: a draw with no input changes nothing", c.kind());
         });
+    }
+
+    /// Every file a form's contribution names is a field of qm's file table, so a picker's extension
+    /// filter and the Depot's drop come from the same row.
+    #[test]
+    fn every_file_field_is_in_qms_table() {
+        for kind in Contribution::ALL_KINDS {
+            let full = every_part(stub(kind, 1).unwrap());
+            for (field, _) in full.sources() {
+                assert!(mercs2_quartermaster::filetypes::field(kind, field).is_some(), "{kind}.{field} is not in qm's file table");
+            }
+        }
     }
 
     #[test]

@@ -744,6 +744,13 @@ impl ShaderSource {
             ShaderSource::Blob(b) => &b.blob,
         }
     }
+
+    pub fn path_mut(&mut self) -> &mut PathBuf {
+        match self {
+            ShaderSource::Asm(a) => &mut a.asm,
+            ShaderSource::Blob(b) => &mut b.blob,
+        }
+    }
 }
 
 /// One registration of an `add_shader`: the `name` the engine keys it by (`pandemic_hash_m2`), and

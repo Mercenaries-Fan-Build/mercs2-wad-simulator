@@ -1083,9 +1083,9 @@ enum Act {
     DepotLoadModel(u32, String),
     /// Library: show a texture's plate straight from the catalog.
     LoadTexture(u32, String),
-    /// Library routing: start a contribution of `kind` with this asset as its donor/target,
-    /// scaffolding a Shipment if none is open, and go to the Shipment page.
-    AddToShipment(&'static str, u32, String),
+    /// Library routing: a new Depot item of `kind` with this asset as its donor/target, through the
+    /// Depot's New item dialog (`depot.md`, New Depot item from this).
+    NewDepotItem(&'static str, u32, String),
     /// Library routing: open a bench with this asset as its donor. Nothing is written until the
     /// bench saves.
     Bench(crate::quartermaster::Craft, u32, String),
@@ -1426,10 +1426,10 @@ fn asset_menu(
     // thing written — so no entry here can produce a destructive contribution.
     let routes = crate::quartermaster::routes_for(subject);
     if !routes.is_empty() {
-        ui.menu_button("Add to Shipment", |ui| {
+        ui.menu_button("New Depot item from this", |ui| {
             for (kind, what) in routes {
                 if ui.button(*what).clicked() {
-                    actions.push(Act::AddToShipment(kind, hash, label.to_string()));
+                    actions.push(Act::NewDepotItem(kind, hash, label.to_string()));
                     ui.close();
                 }
             }
@@ -1574,7 +1574,7 @@ fn model_subject(index: &AssetIndex, hash: u32, label: &str) -> crate::quarterma
 ///
 /// A layer is never a donor or a render target, so it gets its own menu (not [`asset_menu`]): it can
 /// only be switched on (`activate_layer`) or have its placements moved (`edit_world`). Both route the
-/// layer by NAME through the same `Act::AddToShipment` path assets use — `seeded` seeds the layer
+/// layer by NAME through the same `Act::NewDepotItem` path assets use — `seeded` seeds the layer
 /// field from the label, so the resulting contribution names this exact layer.
 ///
 /// A layer known only by its hash has no routes: neither the path search nor `MarkForAddition` can
@@ -1584,10 +1584,10 @@ fn layer_menu(ui: &mut egui::Ui, hash: u32, label: &str, named: bool, actions: &
     ui.label(theme::disp_text(label.to_uppercase(), theme::style_eyebrow(), theme::BRASS));
     ui.separator();
     if named {
-        ui.menu_button("Add to Shipment", |ui| {
+        ui.menu_button("New Depot item from this", |ui| {
             for (kind, what) in crate::quartermaster::routes_for_layer() {
                 if ui.button(*what).clicked() {
-                    actions.push(Act::AddToShipment(kind, hash, label.to_string()));
+                    actions.push(Act::NewDepotItem(kind, hash, label.to_string()));
                     ui.close();
                 }
             }
@@ -4764,10 +4764,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                         actions.push(Act::LuaOpen(path.clone()));
                                                         ui.close();
                                                     }
-                                                    ui.menu_button("Add to Shipment", |ui| {
+                                                    ui.menu_button("New Depot item from this", |ui| {
                                                         for kind in kinds {
                                                             if ui.button(*kind).clicked() {
-                                                                actions.push(Act::AddToShipment(kind, 0, stem2.clone()));
+                                                                actions.push(Act::NewDepotItem(kind, 0, stem2.clone()));
                                                                 ui.close();
                                                             }
                                                         }
@@ -4780,11 +4780,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     // Always-present footer: the kinds this domain writes, one click to
                                     // scaffold. The visible twin of the background right-click above.
                                     ui.add_space(6.0);
-                                    theme::eyebrow(ui, "Add to this domain");
+                                    theme::eyebrow(ui, "New Depot item in this domain");
                                     ui.horizontal_wrapped(|ui| {
                                         for kind in d.kinds() {
                                             if ui.small_button(*kind).clicked() {
-                                                actions.push(Act::AddToShipment(kind, 0, String::new()));
+                                                actions.push(Act::NewDepotItem(kind, 0, String::new()));
                                             }
                                         }
                                     });
@@ -5004,7 +5004,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                     for k in d.kinds() {
                                                         let title = crate::quartermaster::kind_title(k);
                                                         if ui.button(title).on_hover_text(*k).clicked() {
-                                                            actions.push(Act::AddToShipment(*k, 0, String::new()));
+                                                            actions.push(Act::NewDepotItem(*k, 0, String::new()));
                                                         }
                                                     }
                                                 });
@@ -7186,6 +7186,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if wb == Workbench::Depot {
                             depot_acts.extend(crate::depotpage::center(root, &depot_page, crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels }));
                             depot_acts.extend(crate::depotpage::windows(ctx, &depot_page));
+                            depot_acts.extend(crate::depotpage::drops(ctx, &depot_page));
                         }
                         if wb == Workbench::Saves {
                             saves_acts.extend(crate::saves::center(root, &saves));
@@ -7709,7 +7710,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     for act in driving_acts.drain(..) {
                         match crate::drivingpage::apply(act, &mut driving_page) {
                             Some(crate::drivingpage::Host::Load(hash, label)) => actions.push(Act::LoadModelHash(hash, label)),
-                            Some(crate::drivingpage::Host::Contribute(kind)) => actions.push(Act::AddToShipment(kind, 0, String::new())),
+                            Some(crate::drivingpage::Host::Contribute(kind)) => actions.push(Act::NewDepotItem(kind, 0, String::new())),
                             Some(crate::drivingpage::Host::Rotors(on)) => actions.push(Act::RotorInput(if on { 1.0 } else { 0.0 })),
                             None => {}
                         }
@@ -7813,7 +7814,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     for act in text_acts.drain(..) {
                         match act {
                             crate::textpage::Act::Ship(hash, label) => {
-                                actions.push(Act::AddToShipment("edit_stringdb", hash, label));
+                                actions.push(Act::NewDepotItem("edit_stringdb", hash, label));
                             }
                             a => crate::textpage::apply(a, &mut text_page),
                         }
@@ -7900,29 +7901,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             _ => {}
                         }
                     }
-                    // Add to Shipment: into the open Shipment (one is scaffolded if none is open);
-                    // a line, cue or bank it already overrides is updated in place. Then its page.
+                    // New Depot item from this: the line, cue or bank's contribution, through the
+                    // Depot's New item dialog.
                     if let Some(c) = audio_page.shipment.take() {
-                        use mercs2_quartermaster::manifest::{asset_hash, Contribution as C};
-                        let kind = c.kind();
-                        let out = (|| -> Result<String, String> {
-                            let dir = qm.ensure_shipment(qm_names.as_ref())?;
-                            let existing = qm.find_contribution(|o| match (&c, o) {
-                                (C::ReplaceSoundWave { line: a, .. }, C::ReplaceSoundWave { line: b, .. }) => asset_hash(a) == asset_hash(b),
-                                (C::ReplaceSoundCue { cue: a, .. }, C::ReplaceSoundCue { cue: b, .. }) => asset_hash(&a.name) == asset_hash(&b.name),
-                                (C::ReplaceSoundBank { bank: a, .. }, C::ReplaceSoundBank { bank: b, .. }) => asset_hash(a) == asset_hash(b),
-                                _ => false,
-                            });
-                            let at = qm.upsert_contribution(qm_names.as_ref(), existing, c)?;
-                            Ok(format!("contributions[{at}] {kind} — {}", dir.display()))
-                        })();
-                        match out {
-                            Ok(m) => {
-                                wb = Workbench::Quartermaster;
-                                status = m;
-                            }
-                            Err(e) => status = format!("ADD TO SHIPMENT FAILED: {e}"),
-                        }
+                        depot_page.new_from(c.kind(), "", Some(c), Vec::new());
+                        wb = Workbench::Depot;
                     }
                     if std::mem::take(&mut audio_page.pick_folder) {
                         if let Some(dir) = rfd::FileDialog::new()
@@ -7938,26 +7921,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     if let Some((path, line)) = missions_panel.pending_lua_open.take() {
                         actions.push(Act::LuaOpenAt(path, line));
                     }
-                    // Add to Shipment: the compiled script goes into the open Shipment's src/ (one
-                    // is scaffolded if none is open) and a replace_lua contribution names it —
-                    // updated in place if this script already has one.
+                    // New Depot item from this: the compiled script as a replace_lua item, its
+                    // source written into the item's src/.
                     if let Some(req) = missions_panel.pending_shipment.take() {
-                        let out = (|| -> Result<String, String> {
-                            let dir = qm.ensure_shipment(qm_names.as_ref())?;
-                            let rel = std::path::Path::new("src").join(format!("{}.lua", req.target));
-                            let file = dir.join(&rel);
-                            crate::missions::write_staged(&mut missions_panel.staged, &file, &req.source)?;
-                            let existing = qm.find_contribution(|c| {
-                                matches!(c, mercs2_quartermaster::manifest::Contribution::ReplaceLua { target, .. } if *target == req.target)
-                            });
-                            let c = mercs2_quartermaster::manifest::Contribution::ReplaceLua { target: req.target.clone(), source: rel };
-                            let at = qm.upsert_contribution(qm_names.as_ref(), existing, c)?;
-                            Ok(format!("contributions[{at}] replace_lua {} — {}", req.target, file.display()))
-                        })();
-                        status = match out {
-                            Ok(m) => m,
-                            Err(e) => format!("ADD TO SHIPMENT FAILED: {e}"),
-                        };
+                        let rel = std::path::Path::new("src").join(format!("{}.lua", req.target));
+                        let c = mercs2_quartermaster::manifest::Contribution::ReplaceLua { target: req.target.clone(), source: rel.clone() };
+                        depot_page.new_from("replace_lua", &req.target, Some(c), vec![(rel, req.source.into_bytes())]);
+                        wb = Workbench::Depot;
                     }
                     // The Missions panel's "Load .profile…" verb asks the host for a native file
                     // picker. We do it inline here so the modal lives on the UI thread.
@@ -7999,6 +7969,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             Some(crate::depotpage::AppAct::ChooseWorkspace) => {
                                 depot_page.status = choose_depot_dir(&mut cfg);
                                 depot_page.refresh(cfg.depot_dir.as_deref(), qm_names.as_ref());
+                            }
+                            Some(crate::depotpage::AppAct::PickShipment) => {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_title("Import a Shipment \u{2014} pick its folder")
+                                    .pick_folder()
+                                {
+                                    depot_page.apply(
+                                        crate::depotpage::Act::ImportOpen(dir),
+                                        cfg.depot_dir.as_deref(),
+                                        qm_names.as_ref(),
+                                    );
+                                }
                             }
                             Some(crate::depotpage::AppAct::LoadModel(hash, label)) => {
                                 actions.push(Act::DepotLoadModel(hash, label));
@@ -8391,6 +8373,28 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 // map carrying only that adds nothing. What a rebuild cannot
                                 // recover is the author moving a bone here — that decision exists
                                 // nowhere but in this UI.
+                                // Opened from the Library, the bench's work is a new thing: a Depot
+                                // item, through the New item dialog, with the rig's .glb in its src/.
+                                // Entered from a Shipment contribution, it updates that contribution.
+                                if craft_subject.is_none() {
+                                    let out = (|| -> Result<(), String> {
+                                        let src_path = retarget_src_path.clone().ok_or("import a rigged .glb first")?;
+                                        let (_thash, tlabel) = retarget_target.clone().ok_or("pick a target skeleton first")?;
+                                        let rt = retarget.as_ref().ok_or("pick a target skeleton first")?;
+                                        let file = src_path.file_name().ok_or_else(|| format!("{} has no file name", src_path.display()))?;
+                                        let rel = std::path::Path::new("src").join(file);
+                                        let bytes = std::fs::read(&src_path).map_err(|e| format!("{}: {e}", src_path.display()))?;
+                                        let asset = src_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "my_outfit".into());
+                                        let (c, _st) = crate::shipment::outfit_contribution(&asset, "mattias", &tlabel, rel.clone(), rt)?;
+                                        depot_page.new_from("add_outfit", &tlabel, Some(c), vec![(rel, bytes)]);
+                                        Ok(())
+                                    })();
+                                    match out {
+                                        Ok(()) => wb = Workbench::Depot,
+                                        Err(e) => status = format!("NEW DEPOT ITEM FAILED: {e}"),
+                                    }
+                                    continue;
+                                }
                                 let out = (|| -> Result<String, String> {
                                     let src_path = retarget_src_path
                                         .clone()
@@ -9144,30 +9148,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             // Plan 02 line 88 specified this and it had no implementation — there
                             // was no code path from an Inspect selection into `qm` whatsoever, so
                             // the only verb the Library offered for an asset was OBJ export.
-                            Act::AddToShipment(kind, _hash, label) => {
-                                let out = (|| -> Result<String, String> {
-                                    // Scaffolds one if none is open, so this is never a dead end.
-                                    let dir = qm.ensure_shipment(qm_names.as_ref())?;
-                                    let n = qm.contribution_count() + 1;
-                                    let c = crate::quartermaster::seeded(kind, &label, n)
-                                        .ok_or_else(|| format!("no stub for `{kind}`"))?;
-                                    let at =
-                                        qm.upsert_contribution(qm_names.as_ref(), None, c)?;
-                                    Ok(format!(
-                                        "contributions[{at}] {kind} from {label} — {}",
-                                        dir.display()
-                                    ))
-                                })();
-                                match out {
-                                    Ok(m) => {
-                                        // Go to the page that now holds it: the contribution is a
-                                        // deliberately-unfinished stub and the form is where it
-                                        // gets finished.
-                                        wb = Workbench::Quartermaster;
-                                        status = m;
-                                    }
-                                    Err(e) => status = format!("ADD TO SHIPMENT FAILED: {e}"),
-                                }
+                            // The Depot's New item dialog on this kind, seeded with the asset; Create
+                            // makes the item and opens it, where the stub is finished. With no
+                            // workspace set the Depot asks for one first, and the dialog waits.
+                            Act::NewDepotItem(kind, _hash, label) => {
+                                depot_page.new_from(kind, &label, None, Vec::new());
+                                wb = Workbench::Depot;
                             }
                             Act::Bench(bench, hash, label) => {
                                 // The work happens in the bench and nothing is written until it

@@ -118,6 +118,21 @@ pub struct Workspace {
     /// Item names held by more than one folder, with every folder holding it. Each is an error: the
     /// items' `src/` files would collide in a Shipment that takes both.
     pub duplicates: Vec<(String, Vec<PathBuf>)>,
+    /// Folders below the root that are not items: each Shipment, and each other folder holding files
+    /// of its own. A Shipment can be imported, a folder of files made an item.
+    pub plain: Vec<PlainFolder>,
+}
+
+/// A folder of the workspace that is not an item, in no item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlainFolder {
+    pub dir: PathBuf,
+    /// The top-level workspace folder it sits in, as [`Item::folder`].
+    pub folder: String,
+    /// A Shipment: it holds a manifest. Its own folders are part of it and are not searched.
+    pub shipment: bool,
+    /// Its own files, by name (not its sub-folders'); empty for a Shipment.
+    pub files: Vec<String>,
 }
 
 impl Workspace {
@@ -156,7 +171,8 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
         return Err(format!("{} is not a folder", root.display()));
     }
     let mut dirs = Vec::new();
-    find_items(root, &mut dirs)?;
+    let mut plain = Vec::new();
+    find_items(root, root, &mut dirs, &mut plain)?;
     let mut items: Vec<Item> = dirs.into_iter().map(|d| load_item(root, &d, names)).collect();
     items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.dir.cmp(&b.dir)));
 
@@ -176,16 +192,21 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
             folders.push((name, n));
         }
     }
-    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates })
+    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates, plain })
+}
+
+/// The top-level workspace folder `dir` sits in; empty when `dir` is the root's own child.
+fn top_folder(root: &Path, dir: &Path) -> String {
+    match dir.strip_prefix(root).ok().and_then(|r| r.components().next()) {
+        Some(c) if dir.parent() != Some(root) => c.as_os_str().to_string_lossy().into_owned(),
+        _ => String::new(),
+    }
 }
 
 /// Read and check one item folder.
 pub fn load_item(root: &Path, dir: &Path, names: Option<&NameTable>) -> Item {
     let name = file_name(dir);
-    let folder = match dir.strip_prefix(root).ok().and_then(|r| r.components().next()) {
-        Some(c) if dir.parent() != Some(root) => c.as_os_str().to_string_lossy().into_owned(),
-        _ => String::new(),
-    };
+    let folder = top_folder(root, dir);
     let path = dir.join(ITEM_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
     let file = text.as_ref().map_err(String::clone).and_then(|t| parse_item(&path, t));
@@ -374,16 +395,27 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// Every item folder under `dir`. An item's own folders are part of it and are not searched.
-fn find_items(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+/// Every item folder under `dir`, and every [`PlainFolder`]. An item's own folders are part of it and
+/// are not searched; nor are a Shipment's.
+fn find_items(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, plain: &mut Vec<PlainFolder>) -> Result<(), String> {
     for p in read_dir_sorted(dir)? {
         if !p.is_dir() || is_hidden(&p) {
             continue;
         }
         if is_item_dir(&p) {
             out.push(p);
+        } else if mercs2_quartermaster::discover::find_manifest(&p).is_ok() {
+            plain.push(PlainFolder { folder: top_folder(root, &p), dir: p, shipment: true, files: Vec::new() });
         } else {
-            find_items(&p, out)?;
+            let files: Vec<String> = read_dir_sorted(&p)?
+                .into_iter()
+                .filter(|f| f.is_file() && !is_hidden(f))
+                .map(|f| file_name(&f))
+                .collect();
+            if !files.is_empty() {
+                plain.push(PlainFolder { folder: top_folder(root, &p), dir: p.clone(), shipment: false, files });
+            }
+            find_items(root, &p, out, plain)?;
         }
     }
     Ok(())
