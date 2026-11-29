@@ -560,7 +560,8 @@ pub fn shader_source(ui: &mut egui::Ui, label: &str, src: &mut m::ShaderSource, 
         *src = if asm { m::ShaderSource::asm(path) } else { m::ShaderSource::blob(path) };
         commit = true;
     }
-    let filters: &[&str] = if asm { &["asm", "txt"] } else { &["sho", "bin", "fxo"] };
+    use mercs2_quartermaster::filetypes::{SHADER_ASM, SHADER_BLOB};
+    let filters: &[&str] = if asm { SHADER_ASM } else { SHADER_BLOB };
     let mut path = src.path().to_path_buf();
     if crate::quartermaster::source_row(ui, label, &mut path, root, filters) {
         *src = if asm { m::ShaderSource::asm(path) } else { m::ShaderSource::blob(path) };
