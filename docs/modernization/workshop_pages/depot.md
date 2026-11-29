@@ -23,6 +23,9 @@ what is missing, and what proves it. Grades: PROVEN (cited to code or measured),
 | D8 | The workshop validates and hands to Modkit; it never installs | user, 2026-10-21 |
 | D9 | The rail reads INSPECT, LEVEL, SAVES, DRIVING, MISSIONS, SYSTEMS, DEPOT, SHIPMENT, SETTINGS | user, 2026-11-01 (`level_editor.md`) |
 | D10 | Main use cases: Lua script edits, placement-layer adjustments, state-machine changes, spawn-table tweaks. A spawn table is a `patch_lua` on a mission script's `Ai.TweakAttachedSpawners*` calls | user, 2026-11-03 |
+| D11 | Nobody writes `item.yaml` by hand. Four ways in, each writing it: **Import a Shipment**, **Drop files**, **New Depot item from this** on the game's pages, **Make item** on a plain folder (below) | user, 2026-11-23 |
+| D12 | An imported contribution keeps the Shipment's paths below `src/`; Make item moves a folder's files into its `src/` rather than copying them | user, 2026-11-23 |
+| D13 | Contributions that name each other import as one item. A `fetch_package` is a container: everything built `from:` it is in its item, which is named after it | user, 2026-11-23 |
 
 ## On disk
 
@@ -150,9 +153,9 @@ error; it is never silently moved back.
 copy again." A copy is **current** while the item's content hash equals the one recorded; **out of
 date** when it differs; and it is no longer counted once the Shipment no longer has the contribution.
 
-**One writer into `src/`.** Today three writers put files into a Shipment's `src/` and each treats a
-name clash differently: `Panel::import_source` suffixes `_1`, `gui::copy_into_src` suffixes `-2` and
-falls back to the absolute path when the copy fails, and the Missions "Add to Shipment" overwrites.
+**One writer into `src/`.** Today two writers put files into a Shipment's `src/` and each treats a
+name clash differently: `Panel::import_source` suffixes `_1`, and `gui::copy_into_src` suffixes `-2` and
+falls back to the absolute path when the copy fails.
 The Depot's copy is the one writer: same bytes reuse the file, different bytes get a `_N` suffix, a
 failed copy is an error. The other three call it.
 
@@ -186,12 +189,52 @@ and state in the header, and **New ▸ · Re-check · Reveal folder · Copy to S
 
 Every other kind opens `contribution_form`, as the Shipment page does today.
 
-## Routes into the Depot
+## Getting things in (D11)
 
-Today seven routes write into the single open Shipment: the asset menus' **Add to Shipment**, Lens
-cards, the Text page, the Audio page, the Missions page, the Retarget bench and `--export-shipment`.
-Each becomes "new Depot item from this" (or "update the open item"), so every edit starts in the Depot
-and a Shipment only receives copies.
+Every route ends the same way: the Workshop writes `item.yaml` (Draft) and puts the files under the
+item's `src/`. A route never writes over an item that exists: a taken name is shown with what differs,
+and the author picks a new name or leaves it out. The code is `depotimport.rs`; the page is
+`depotpage.rs`.
+
+### Import a Shipment
+
+| Element | Action → effect | Data / code | Writes | Proof |
+|---|---|---|---|---|
+| **Import Shipment…** | Under the navigator's header, and in the empty state. Picks a Shipment folder (one holding a manifest); a Shipment folder in the workspace offers **Import…** directly, and a dropped one opens the dialog | `discover::open` | — | — |
+| Rows | One row per item: the contributions that name each other (D13, `linked_groups`: `from:` → its `fetch_package`, a `level_asset`'s `level:` → its `add_level`, a `load_sound` stream → the `add_level` installing it, as M0316 and M0222 read them), else one contribution. Listed by its `fetch_package`, else its `add_level`, else its kind; named as the Shipment page names that contribution (`contribution_name`), a second of a name taking `-<kind>`, then `-2`, `-3`. Each row new, already in the Depot (same contributions, same files), or holding something else; ticked when new. Tick every new row, Untick all, rename a row | the manifest, `sources()` | — | `a_package_and_what_is_built_from_it_import_as_one_item`, `a_shipment_imports_as_one_item_per_contribution_with_its_files` |
+| Refused | A row whose file is missing or leaves the Shipment folder; the whole import when its items would land in a Shipment folder (the workspace holds the Shipment, or is inside it) | `fate`, `refusal` | — | `a_missing_or_escaping_file_refuses_its_row`, `a_workspace_that_holds_the_shipment_is_refused` |
+| Import | Every ticked row must be new, or nothing is written. One item per row under `<workspace>/<shipment name>/`; each file its contributions name copied to the same path in the item, so the contributions are unchanged | `import` | items | `a_changed_file_differs_and_imports_only_under_a_new_name` |
+
+blow-it-up-again imports as 12 items, none with a check error: `biua_ps3` with the 120 contributions
+built from it, and its hook, string tables, shop items and outfits (run 2026-11-23 against the
+Shipment on disk).
+
+### Drop files
+
+| Element | Action → effect | Data / code | Writes | Proof |
+|---|---|---|---|---|
+| Drop onto the Depot | Files dragged over the page mark it as a drop target. Dropped files group by stem; a group's kinds are those whose main file field takes one of them and whose other fields take the rest (a clip with its `.trnm` and `.evnt`, a model with its texture). One file no kind takes is a `place_file`. A dropped folder adds its own files | `mercs2_quartermaster::filetypes` (the table the form pickers read too), `group_files` | — | `files_group_by_stem_and_choose_the_kinds_their_main_file_makes` |
+| One kind each | The items are made at once, each named by its stem, in the selected folder; one item opens on its editor | `make_dropped` | items | `a_drop_makes_one_item_per_chosen_group_and_refuses_a_taken_name` |
+| A choice | The dialog lists each group with its kinds (or leave it out), then makes them | `plan_window` | items | — |
+| The contribution | The kind's stub with each file in the field that takes it, as `src/<file>` | `contribution_for`, `Contribution::sources_mut` | `item.yaml` | `a_contribution_names_each_file_in_the_field_that_takes_it` |
+
+### New Depot item from this
+
+The asset and layer menus, the domain's kinds and Lens cards, the Text page, the Audio page, the
+Missions page and the Retarget bench open the New item dialog with a seed (`Panel::new_from`): the kind,
+named from what was clicked, its target or donor seeded (`quartermaster::seeded`), or the contribution the
+page made in full (the kind then fixed) with its files. Create writes the item and opens it. A Retarget
+bench entered from a Shipment contribution still updates that contribution, and `--export-shipment`
+still writes a Shipment: neither starts something new.
+
+Proof: `a_route_seeds_the_dialog_and_create_writes_its_files_and_opens_it`.
+
+### Make item
+
+| Element | Action → effect | Data / code | Writes | Proof |
+|---|---|---|---|---|
+| Not items yet | Below the items: each Shipment in the workspace (**Import…**; its folders are not searched) and each other folder holding files of its own, in no item (**Make item…**) | `depot::PlainFolder` | — | `a_shipment_in_the_workspace_is_listed_not_searched` |
+| Make item | The folder's files grouped as a drop groups them, each group's kind chosen or left as a plain file, and every move listed. Make moves every file into the folder's `src/` (D12) and writes `item.yaml` with a contribution per chosen group; nothing moves when a file of that name is in `src/` | `make_item` | the folder | `make_item_moves_the_folders_files_into_src_and_writes_the_item` |
 
 ## Open
 
@@ -209,7 +252,9 @@ Each step is one-file commits, with tests, proven before the next starts.
 3. Rail entry and page shell: `Workbench::Depot`, `RailIcon::Depot`, navigator, empty states.
 4. All items: filters, tiles and list, the selected item, Mark Ready, the context menu.
 5. New item.
-6. Copy to Shipment: the single `src/` writer, `sources_mut`, the dialog, the copy record (after Q1).
-7. Routes into the Depot.
+6. Copy to Shipment: the single `src/` writer, the dialog, the copy record (after Q1). An imported item
+   records then the Shipment it came from, so it shows as current there.
+7. Getting things in: Import a Shipment, then Drop files and its file-type table, then New Depot item from
+   this on each route, then Make item.
 8. Item editors: move the existing ones, then build Lua, collision, destruction and animation.
 9. Thumbnails through one shared renderer.
