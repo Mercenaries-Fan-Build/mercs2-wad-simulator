@@ -25,6 +25,7 @@ pub mod build;
 pub mod compat;
 pub mod discover;
 pub mod effect;
+pub mod filetypes;
 pub mod fx;
 pub mod game;
 pub mod hooks;
