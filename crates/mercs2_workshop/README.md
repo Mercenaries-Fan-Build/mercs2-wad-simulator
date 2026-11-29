@@ -46,7 +46,7 @@ its foot:
   labelled `vo_*` banks, 19 per-scene banks known by hash, and the 34 lines no cue plays. Search
   every clip by bank, speaker, caption or file name; select with the checkboxes or Ctrl/Cmd+A; ▶ or
   Space plays the current line from `vo_stream.english.pws`, again pauses and resumes it, with its
-  position in the now-playing card. **Add to Shipment** offers *Replace this line*
+  position in the now-playing card. **New Depot item** offers *Replace this line*
   (`replace_sound_wave`), *Replace cue …* per cue that plays it (`replace_sound_cue`, seeded with the
   retail cue's values, by name or guid) and *Replace its bank*; the EXPORT card (F10) writes the
   selection, the bank or the search hits as 16-bit WAVs plus `captions.csv`.
@@ -295,7 +295,7 @@ Binary crate — these are private modules, listed for orientation:
 - `save_flow` — contract state changes on a save (complete, undo, offer, start, lock), as the game
   makes them. What it writes where: `docs/save_contract_state.md`.
 - `missions` — the Missions page: a Blueprint editor over a mission script's Lua (script list,
-  palette from the corpus, zoomable canvas, inspector, Compile, Add to Shipment as `replace_lua`).
+  palette from the corpus, zoomable canvas, inspector, Compile, New Depot item as `replace_lua`).
   A function's statements chain left to right; a chain wider than the canvas at 1:1 wraps into rows
   sized to the canvas's shape, each row's blocks hanging under it before the next row starts.
 - `blueprint` — a Lua function body as nodes and wires: lifted from the AST, edited, and emitted back
