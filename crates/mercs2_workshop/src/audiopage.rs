@@ -954,7 +954,7 @@ pub fn inspector(ui: &mut egui::Ui, p: &Panel) -> Vec<Act> {
     acts
 }
 
-/// The verb bar: Play, Select bank (or hits), Add to Shipment, Export.
+/// The verb bar: Play, Select bank (or hits), New Depot item, Export.
 pub fn verbs(ui: &mut egui::Ui, p: &Panel, playing: Option<audioplay::Status>) -> Vec<Act> {
     let mut acts = Vec::new();
     let cur = p.current;
@@ -979,7 +979,7 @@ pub fn verbs(ui: &mut egui::Ui, p: &Panel, playing: Option<audioplay::Status>) -
             ui.set_invisible();
         }
         ui.add_enabled_ui(cur.is_some() && p.routes().is_some(), |ui| {
-        theme::menu_button(ui, "Add to Shipment", |ui| {
+        theme::menu_button(ui, "New Depot item", |ui| {
             let (Some(w), Some(r)) = (cur, p.routes()) else { return };
             let refusal = p.line_refusal(w);
             let line = ui.add_enabled(refusal.is_none(), egui::Button::new("Replace this line"));
