@@ -59,8 +59,10 @@ Decided with the user (2026-11-01), for now: the rail reads LEVEL at 02 and DEPO
 | Type | Every size from `theme::type_scale()`: 11, 13, 15, 18 | `gui.rs` | — | — | `no_hard_coded_font_sizes_in_the_workshop_sources` |
 
 Load cost: the page opens from a catalog built once per archive, not from layer blocks; only opened
-layers read their entities. `mercs2_probe layer --catalog` is the logic, in a probe crate; it moves to
-`mercs2_formats` so the workshop can call it and the probe stays a thin caller.
+layers read their entities. It is `mercs2_engine::layers::catalog`, beside the `PlacedCatalog` it resolves
+entities with, and `mercs2_probe layer --catalog` prints it. It reads every layer's block, so the page
+runs it on a worker. A level's own layer lists come from its master script's bytecode
+(`layers::MasterLayers`), so `dlc01` and a Depot level answer without a decompile.
 
 ## Layer taxonomy
 
@@ -158,7 +160,7 @@ key that collides is M0198.
 | Outliner | Same tree on every Level board. Row click selects; eye shows or hides the layer in the view, without changing the state; a row off in this state reads dim | catalog | — | catalog in the workshop | test: 925 rows, every layer in one group per grouping |
 | Group by | Place, Role, Mission, Lifecycle | taxonomy | `settings.json` | — | test: taxonomy counts above |
 | New layer | Starts an `add_layer` in the open Depot draft, asking name and template | `quartermaster.rs:1206` | Depot item | Depot | test: seeded contribution |
-| Layer bounds | Rectangles of the selection, from resolved positions. The board draws 2–98 percentile stored positions as a stand-in | `layerview` positions | — | catalog `bounds_xz` uses stored Transforms, so a layer with link children reads wrong: `vz_mar_city` −2578..3060 | test: `vz_state_mar_city_pristine` holds no origin point |
+| Layer bounds | Rectangles of the selection, from resolved positions. The board draws 2–98 percentile stored positions as a stand-in | `layerview` positions | — | the catalog's `bounds` leave link children out, since their Transforms are not their positions; resolved positions put them back | test: `vz_state_mar_city_pristine` holds no origin point |
 | Density lens | Entities per 256 m cell in this state. Amber over 32 (a chained block), red over 320 | cell = `(x + 4096) / 256`, `hibernation_grid.md` §2 | — | act1end: 791 cells used, 448 over 32, 51 over 320, fullest 732 at (4, 18) Cumana. These counts hold link children at their stored Transforms; the tool resolves them and leaves attached children out of the grid | test: Σ against a capture's 2,130 chained blocks |
 | Awake lens | Pick a viewer point; each entity shows awake, or asleep with its radius | `hibernation_grid.md` §2–§4, `mercs2_formats::hibernation_control` | — | offline compute of radius | test: on the capture's viewer, 2,214 awake of 78,163 rows |
 | Script markers lens | Marks entities Lua names, with the mission | literals; `mercs2_autoplay` NDJSON for names built at run time; waypoints come from Lua (`MrxTaskObjective` line 428), not layers | — | the join table | test: 492 of 567 literals place |
@@ -390,13 +392,12 @@ adding model-only entities and new layers; stand-ins; switching layers; saved st
 - `format_reference.md` §13.4.1 gives the map's U unmirrored; the POI plot needs it mirrored.
 - `manifest_format.md` M0194 calls layer names case-sensitive; `mrxlayermanager.lua` lowers them and the hash folds them.
 - The workshop's row match is case-sensitive (`app.rs:3025`). The Level page folds case.
-- The catalog's `bounds_xz` uses stored Transforms.
 
 ## Order of work
 
 Each step is one-file commits, proven before the next starts.
 
-1. **Catalog** in `mercs2_formats`; rule table; Lifecycle from master script and Lua; state sets. Test: 925 rows, 101,299 entities, the counts here.
+1. **Catalog** in `mercs2_engine::layers`; rule table; Lifecycle from master script and Lua; state sets. Test: 925 rows, 101,299 entities, the counts here.
 2. **Rail and page**: `Workbench::Level`, Inspect tab out, `--ui-state` case fold, outliner with today's single-layer view.
 3. **World map**: `vz_lrterrain`, grids, density, bounds from resolved positions.
 4. **Many layers in one view** and the state picker. Test: act1end entity count.
