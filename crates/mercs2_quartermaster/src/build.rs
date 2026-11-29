@@ -4964,7 +4964,10 @@ fn read_png_rgba_bytes(bytes: &[u8], label: &str) -> Result<Rgba, String> {
 
 /// Shared decoder over any reader, so a file path and an embedded buffer share one code path.
 fn read_png_rgba_from<R: std::io::Read>(r: R, label: &str) -> Result<Rgba, String> {
-    let decoder = png::Decoder::new(r);
+    let mut decoder = png::Decoder::new(r);
+    // A palette image to its colours, tRNS to alpha, and grey below 8 bits to 8; without it an
+    // indexed PNG reads its indices as grey.
+    decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info().map_err(|e| format!("{label}: {e}"))?;
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("{label}: {e}"))?;
@@ -7765,6 +7768,42 @@ mod donor_tests {
         // Case- and space-insensitive, since it runs on author input.
         assert_eq!(auto_donor_for_wearer("  Mattias "), Some("pmc_hum_mattias"));
         assert_eq!(auto_donor_for_wearer("bulldog"), None);
+    }
+}
+
+#[cfg(test)]
+mod png_read_tests {
+    use super::read_png_rgba_bytes;
+
+    fn png(color: png::ColorType, palette: Option<Vec<u8>>, trns: Option<Vec<u8>>, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, 2, 1);
+        e.set_color(color);
+        e.set_depth(png::BitDepth::Eight);
+        if let Some(p) = palette {
+            e.set_palette(p);
+        }
+        if let Some(t) = trns {
+            e.set_trns(t);
+        }
+        e.write_header().unwrap().write_image_data(data).unwrap();
+        out
+    }
+
+    /// A palette image reads as its palette's colours, its tRNS as alpha — not its indices as grey.
+    #[test]
+    fn an_indexed_png_reads_as_its_palette_colours() {
+        let bytes = png(png::ColorType::Indexed, Some(vec![255, 0, 0, 0, 0, 255]), Some(vec![255, 128]), &[0, 1]);
+        let rgba = read_png_rgba_bytes(&bytes, "indexed").unwrap();
+        assert_eq!(rgba.pixels, [255.0, 0.0, 0.0, 255.0, 0.0, 0.0, 255.0, 128.0]);
+    }
+
+    /// An RGB image's tRNS colour is transparent.
+    #[test]
+    fn an_rgb_png_with_trns_reads_its_key_colour_as_transparent() {
+        let bytes = png(png::ColorType::Rgb, None, Some(vec![0, 0, 0, 0, 0, 0]), &[0, 0, 0, 9, 9, 9]);
+        let rgba = read_png_rgba_bytes(&bytes, "rgb-trns").unwrap();
+        assert_eq!(rgba.pixels, [0.0, 0.0, 0.0, 0.0, 9.0, 9.0, 9.0, 255.0]);
     }
 }
 
