@@ -1,5 +1,5 @@
-//! Inspect's LAYERS tab (`docs/modernization/workshop_pages/inspect_tabs.md`, Layers): every entity of
-//! a placement layer in 3D, where the layer places it.
+//! The Level page's viewport (`docs/modernization/workshop_pages/inspect_tabs.md`, Layers): every entity
+//! of a placement layer in 3D, where the layer places it.
 //!
 //! [`LayerView::read`] resolves the layer's entities as the world's activation does
 //! (`worldutil::PlacedCatalog`): a placed entity's model is its own `ModelName`, else its template's.
