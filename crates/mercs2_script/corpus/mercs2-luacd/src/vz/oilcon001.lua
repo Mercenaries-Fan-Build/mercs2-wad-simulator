@@ -2114,13 +2114,15 @@ end
 
 function _RabbitStart(uCar)
   local uDriver = Vehicle.GetDriver(uCar)
-  local res = not uDriver or Object.IsPlayerControlled(uDriver) or Ai.Goal({
-    AIGuid = uDriver,
-    Goal = "PathMove",
-    Target = Pg.GetGuidByName("oc001.pth.rabbit"),
-    Haste = 0.4,
-    Priority = "HiPri"
-  })
+  if uDriver and not Object.IsPlayerControlled(uDriver) then
+    local res = Ai.Goal({
+      AIGuid = uDriver,
+      Goal = "PathMove",
+      Target = Pg.GetGuidByName("oc001.pth.rabbit"),
+      Haste = 0.4,
+      Priority = "HiPri"
+    })
+  end
 end
 
 function _SetupConvoy1()
