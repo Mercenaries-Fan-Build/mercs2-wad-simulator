@@ -37,8 +37,10 @@ pub struct Settings {
     pub data_dir: Option<PathBuf>,
     /// The hero: the model Inspect's Anims and FaceFX tabs play on, kept across tabs and launches.
     pub hero: Option<Hero>,
-    /// The level Inspect lists, by name; absent is the base game's.
+    /// The level Inspect and Level list, by name; absent is the base game's.
     pub level: Option<String>,
+    /// What the Level page's outliner groups by, by its label; absent is Role.
+    pub level_group: Option<String>,
     /// The Depot workspace: the one folder holding every Depot item, Draft and Ready
     /// (`crate::depot`). Absent until the modder chooses one; nothing is discovered.
     pub depot_dir: Option<PathBuf>,
