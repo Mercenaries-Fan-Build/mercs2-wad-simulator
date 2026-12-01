@@ -338,3 +338,40 @@ fn unmodelled_values_round_trip_losslessly() {
         .unwrap();
     assert!(same, "a thread must survive a Rust binding unchanged");
 }
+
+fn limited(n: u32) -> Lua {
+    let lua = Lua::new().unwrap();
+    lua.limit_instructions(std::num::NonZeroU32::new(n).unwrap());
+    lua
+}
+
+#[test]
+fn a_script_under_its_instruction_limit_runs() {
+    let n: f32 = limited(10_000).load("local n = 0 for i = 1, 100 do n = n + i end return n").eval().unwrap();
+    assert_eq!(n, 5050.0);
+}
+
+#[test]
+fn a_script_that_never_ends_stops_at_its_instruction_limit() {
+    let lua = limited(10_000);
+    let e = lua.load("while true do end").exec().unwrap_err();
+    assert!(e.to_string().contains("instruction limit"), "{e}");
+    assert_eq!(top(&lua), 0, "stack must be balanced");
+}
+
+/// Both calls count against the one limit.
+#[test]
+fn the_instruction_limit_is_for_everything_the_vm_runs() {
+    let lua = limited(10_000);
+    let f = lua.load("for i = 1, 3000 do end").into_function().unwrap();
+    f.call::<()>(()).unwrap();
+    f.call::<()>(()).unwrap();
+    f.call::<()>(()).unwrap();
+    assert!(f.call::<()>(()).is_err());
+}
+
+#[test]
+fn a_script_cannot_catch_its_way_past_the_instruction_limit() {
+    let e = limited(10_000).load("while true do pcall(function() while true do end end) end").exec().unwrap_err();
+    assert!(e.to_string().contains("instruction limit"), "{e}");
+}
