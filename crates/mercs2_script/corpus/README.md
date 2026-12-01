@@ -38,9 +38,28 @@ Carried forward from the corpus's own README so the origin is not lost in the co
 | Source WAD | `game-files/vz.wad` — **byte-identical** to the game's deployed `data/vz.wad` (size `2565537792`, qsha256 head+tail `502e290f…863696f`) |
 | Verified | Loads cleanly to 100% (`loadprobe` REACHED-WORLD). **Base game, no DLC** — no `dlccon*`/blitz/arena; base contracts (pmccon/gurcon/chicon) all present |
 | Blocks | `blocks\VZ\resident_P000_Q3.block` (idx 3185), `scripts_vz_P000_Q3.block` (idx 3197), `shell.wad` block 17; `vz_guilayouts/` from `blocks\VZ\guilayouts_P000_Q3.block` |
-| Decompiler | `unluac` on `lua51-mercs2` float bytecode |
+| Decompiler | `unluac` 1.2.3.569 (`unluac_2025_12_23.jar`) with [`unluac/mercs2.patch`](unluac/mercs2.patch), on `lua51-mercs2` float bytecode |
 | Coverage | **370 / 382**. The 12 failures are the empty `all_*` stubs (`all_weapons`, `all_vehicles`, …) plus 2 goto-heavy scripts — no content lost |
 | Complete corpus | The research repo's later pass over every Lua chunk PC ships (commit `93719c0`, 2026-10-02, "complete-corpus Lua forensics") added `vz_missions/`, `vz_subtitles/`, `vz_hijacks/`, `english/`, `loading/` and 12 more `resident/` modules, and the PS3 DLC01 Lua in `mercs2-dlc-luacd/` |
+
+## The decompiler's three errors
+
+`unluac` writes three of the shipped scripts as text that is not what was compiled. The patch corrects
+it; over all 675 scripts of `vz.wad`, `shell.wad`, `English.wad` and `Loading.wad` it changes those three
+files and no other, and every one of the 675 then compiles to the shipped code
+(`mercs2_luac::compile_as_shipped`). `cargo xtask retail-test` holds the `resident`, `vz` and `shell`
+banks to that (`mercs2_luac/tests/line_map_retail.rs`).
+
+| File | Error | Where |
+|---|---|---|
+| `resident/Multi.lua`, the script shipped as `fx` | a blank line printed inside a long string, where it is part of the string | `Output` keeps a pending blank line that `Constant` does not clear |
+| `resident/mrxguihudfactiongauge.lua`, `SetValue` | `if false then … else … end` after a `return` written as a one-pass loop and a `pseudo-goto` | `ControlFlowHandler` does not know the jump Lua 5.1.2 emits for a constant condition |
+| `vz/oilcon001.lua`, `_RabbitStart` | `if a and not b then local res = c end` written as `local res = not a or b or c` | `IfThenEndBlock` folds an `if` whose tests leave the variable unset |
+
+To build it: apply the patch to the sources of revision `e2dc9ae17b46796fa08807d6e3312d708be62ba8`
+(`https://sourceforge.net/p/unluac/hgcode/`), compile the five files against the released jar with
+`javac --release 8 -cp unluac.jar`, and put the classes in a copy of the jar. `unluac` is under the MIT
+licence. The corpus is never edited by hand: a file changes by decompiling it again.
 
 ## Layout
 
