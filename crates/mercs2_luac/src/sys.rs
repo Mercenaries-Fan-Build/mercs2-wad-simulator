@@ -254,6 +254,8 @@ extern "C-unwind" {
     // debug (for error reporting and the instruction limit; the corpus itself uses no `debug.*`)
     pub fn lua_sethook(L: *mut lua_State, func: Option<lua_Hook>, mask: c_int, count: c_int) -> c_int;
     pub fn lua_getstack(L: *mut lua_State, level: c_int, ar: *mut lua_Debug) -> c_int;
+    /// Not Lua's: `lcode.c`, patch 04. Whether this thread compiles constant conditions as 5.1.2 did.
+    pub fn mercs2_shipped_conditions(on: c_int);
     pub fn lua_getinfo(L: *mut lua_State, what: *const c_char, ar: *mut lua_Debug) -> c_int;
 }
 
