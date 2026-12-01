@@ -222,47 +222,46 @@ function SetValue(oWidget, nValue, bInitialize)
   local nBarValue = nValue
   tData.nCurrentMood = nValue
   if bInitialize then
-    repeat
-      _SnapBarToValue(oWidget, nBarValue)
-      tData.nCurrentLevel = nCurLevel
-      tData.nCurrentValue = nBarValue
-      oWidget.CustomData.oMood:SetText(_tLevelNames[oWidget.CustomData.nCurrentLevel])
-      do return end
-      do break end -- pseudo-goto
-      local nTimePerBar = 1.5
-      local nLevelDiff = math.abs(nNewLevel - tData.nCurrentLevel) - 1
-      if 2 <= nLevelDiff then
-        nTimePerBar = 0.5
-      elseif 1 <= nLevelDiff then
-        nTimePerBar = 1
-      end
-      local nTotalTime = nLevelDiff * nTimePerBar
-      local nTime
-      if nNewLevel > tData.nCurrentLevel then
-        nTime = (_knMax - nDisplayValue) * nTimePerBar * 0.01
-        nTotalTime = nTotalTime + nBarValue * nTimePerBar * 0.01
-      elseif nNewLevel < tData.nCurrentLevel then
-        nTime = nDisplayValue * nTimePerBar * 0.01
-        nTotalTime = nTotalTime + (_knMax - nBarValue) * nTimePerBar * 0.01
-      end
-      if nNewLevel < tData.nCurrentLevel then
-        SetValueAndLevel(oWidget, _knMin, false, nTime, tData.nCurrentLevel - 1, _TransitionToLevel, {
-          oWidget,
-          nNewLevel,
-          nBarValue,
-          nTotalTime,
-          false
-        })
-      elseif nNewLevel > tData.nCurrentLevel then
-        SetValueAndLevel(oWidget, _knMax, false, nTime, tData.nCurrentLevel + 1, _TransitionToLevel, {
-          oWidget,
-          nNewLevel,
-          nBarValue,
-          nTotalTime,
-          true
-        })
-      end
-    until true
+    _SnapBarToValue(oWidget, nBarValue)
+    tData.nCurrentLevel = nCurLevel
+    tData.nCurrentValue = nBarValue
+    oWidget.CustomData.oMood:SetText(_tLevelNames[oWidget.CustomData.nCurrentLevel])
+    return
+  end
+  if false then
+    local nTimePerBar = 1.5
+    local nLevelDiff = math.abs(nNewLevel - tData.nCurrentLevel) - 1
+    if 2 <= nLevelDiff then
+      nTimePerBar = 0.5
+    elseif 1 <= nLevelDiff then
+      nTimePerBar = 1
+    end
+    local nTotalTime = nLevelDiff * nTimePerBar
+    local nTime
+    if nNewLevel > tData.nCurrentLevel then
+      nTime = (_knMax - nDisplayValue) * nTimePerBar * 0.01
+      nTotalTime = nTotalTime + nBarValue * nTimePerBar * 0.01
+    elseif nNewLevel < tData.nCurrentLevel then
+      nTime = nDisplayValue * nTimePerBar * 0.01
+      nTotalTime = nTotalTime + (_knMax - nBarValue) * nTimePerBar * 0.01
+    end
+    if nNewLevel < tData.nCurrentLevel then
+      SetValueAndLevel(oWidget, _knMin, false, nTime, tData.nCurrentLevel - 1, _TransitionToLevel, {
+        oWidget,
+        nNewLevel,
+        nBarValue,
+        nTotalTime,
+        false
+      })
+    elseif nNewLevel > tData.nCurrentLevel then
+      SetValueAndLevel(oWidget, _knMax, false, nTime, tData.nCurrentLevel + 1, _TransitionToLevel, {
+        oWidget,
+        nNewLevel,
+        nBarValue,
+        nTotalTime,
+        true
+      })
+    end
   else
     SetValueAndLevel(oWidget, nBarValue, bInitialize, _Abs(nBarValue - tData.nCurrentValue) * 0.01 * 2, nNewLevel)
   end
