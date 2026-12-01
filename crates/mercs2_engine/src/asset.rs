@@ -187,6 +187,25 @@ impl AssetSource {
         Ok(AssetSource { wads, labels, slots, level, base_path: base.to_string(), schemas: None, registry: AssetRegistry::default() })
     }
 
+    /// Mount what the game ships around the level archive at `base`, with no patch beside it, and above
+    /// the level the WAD of another level, `own`. Every one that is there must open.
+    pub fn shipped(base: &str, own: Option<&str>) -> Result<AssetSource, String> {
+        let plan = [
+            (MountSlot::Loading, sibling_ci(base, "Loading.wad")),
+            (MountSlot::Level, Some(base.to_string())),
+            (MountSlot::LevelPatch, own.map(str::to_string)),
+            (MountSlot::Language, sibling_ci(base, "english.wad")),
+        ];
+        let (mut wads, mut labels, mut slots) = (Vec::new(), Vec::new(), Vec::new());
+        for (slot, path) in plan.into_iter().filter_map(|(slot, path)| Some((slot, path?))) {
+            wads.push(wad::open(&path)?);
+            labels.push(path);
+            slots.push(slot);
+        }
+        let level = slots.iter().position(|s| *s == MountSlot::Level).expect("the level archive is in the plan");
+        Ok(AssetSource { wads, labels, slots, level, base_path: base.to_string(), schemas: None, registry: AssetRegistry::default() })
+    }
+
     /// The canonical slot each mounted archive occupies, in mount order.
     pub fn slots(&self) -> &[MountSlot] {
         &self.slots
