@@ -8,7 +8,7 @@
 //! Rather than shell out to `patch` (absent on a stock Windows box), these assert the *invariant*
 //! the patches exist to produce:
 //!
-//! * the three files they touch carry each documented change;
+//! * the files they touch carry each documented change;
 //! * `LUA_COMPAT_VARARG` is on.
 //!
 //! The other half — every file the patches do NOT touch is byte-identical to upstream, modulo line
@@ -64,6 +64,13 @@ fn patch_03_undumps_32_bit_string_lengths_and_forces_size_t_4() {
         !src.contains("*h++=(char)sizeof(size_t);"),
         "the native sizeof(size_t) header byte is back"
     );
+}
+
+#[test]
+fn patch_04_jumps_on_a_constant_condition_only_when_asked() {
+    let src = std::fs::read_to_string(vendor_dir().join("lcode.c")).expect("read lcode.c");
+    assert!(src.contains("int shippedconditions = 0;"), "patch 04 must be off until a thread asks for it");
+    assert_eq!(src.matches("if (shippedconditions) {").count(), 2, "both conditions, and nothing else, ask");
 }
 
 /// Not a patch — stock 5.1 config we must not lose.

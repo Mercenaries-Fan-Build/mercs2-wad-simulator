@@ -40,7 +40,7 @@ fn every_shipped_script_maps_onto_the_corpus_lines() {
         let mut files: Vec<(String, Proto)> = Vec::new();
         for name in names {
             let source = std::fs::read_to_string(dir.join(format!("{name}.lua"))).expect("read corpus script");
-            match mercs2_luac::compile(&source, &name).map_err(|e| e.to_string()).and_then(|b| decode(&b).map_err(|e| e.to_string())) {
+            match mercs2_luac::compile_as_shipped(&source, &name).map_err(|e| e.to_string()).and_then(|b| decode(&b).map_err(|e| e.to_string())) {
                 Ok(c) => files.push((name, c.main)),
                 Err(e) => failed.push(format!("{bank}/{name}: our compile fails: {}", e.lines().next().unwrap_or(""))),
             }

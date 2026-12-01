@@ -80,6 +80,7 @@ pub type lua_Writer = unsafe extern "C-unwind" fn(
     sz: usize,
     ud: *mut c_void,
 ) -> c_int;
+pub type lua_Hook = unsafe extern "C-unwind" fn(L: *mut lua_State, ar: *mut lua_Debug);
 pub type lua_Alloc = unsafe extern "C-unwind" fn(
     ud: *mut c_void,
     ptr: *mut c_void,
@@ -146,6 +147,9 @@ pub const LUA_TTHREAD: c_int = 8;
 /// `luaL_ref` sentinels (`lauxlib.h`).
 pub const LUA_NOREF: c_int = -2;
 pub const LUA_REFNIL: c_int = -1;
+
+/// The `lua_sethook` mask of a hook called every `count` instructions.
+pub const LUA_MASKCOUNT: c_int = 1 << 3;
 
 /// `lua_gc` operations.
 pub const LUA_GCSTOP: c_int = 0;
@@ -247,8 +251,11 @@ extern "C-unwind" {
     pub fn lua_next(L: *mut lua_State, idx: c_int) -> c_int;
     pub fn lua_concat(L: *mut lua_State, n: c_int);
 
-    // debug (for error reporting; the corpus itself uses no `debug.*`)
+    // debug (for error reporting and the instruction limit; the corpus itself uses no `debug.*`)
+    pub fn lua_sethook(L: *mut lua_State, func: Option<lua_Hook>, mask: c_int, count: c_int) -> c_int;
     pub fn lua_getstack(L: *mut lua_State, level: c_int, ar: *mut lua_Debug) -> c_int;
+    /// Not Lua's: `lcode.c`, patch 04. Whether this thread compiles constant conditions as 5.1.2 did.
+    pub fn mercs2_shipped_conditions(on: c_int);
     pub fn lua_getinfo(L: *mut lua_State, what: *const c_char, ar: *mut lua_Debug) -> c_int;
 }
 

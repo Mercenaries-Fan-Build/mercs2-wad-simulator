@@ -685,9 +685,11 @@ pub fn bank_of(path: &str) -> Result<&str, String> {
 }
 
 /// The line map of the graph on screen: the shipped script of its bank that corpus file `name` was
-/// decompiled from (`files`: the bank's corpus file names), against our compile of the graph.
+/// decompiled from (`files`: the bank's corpus file names), against our compile of the graph, as the
+/// shipped scripts were compiled.
 pub fn map_script(shipped: &[Shipped], name: &str, script: &Script, chunk: &Graph, files: &[&str]) -> Result<Mapped, String> {
-    let (_, bytecode) = blueprint::compile(script, chunk, name).map_err(|e| format!("compiling {name}: {e:?}"))?;
+    let (source, _) = blueprint::compile(script, chunk, name).map_err(|e| format!("compiling {name}: {e:?}"))?;
+    let bytecode = mercs2_luac::compile_as_shipped(&source, name).map_err(|e| format!("compiling {name}: {e}"))?;
     let ours = mercs2_formats::luachunk::decode(&bytecode).map_err(|e| format!("our compile of {name}: {e}"))?;
     let retail = shipped_for(shipped, name, &ours.main, files)?;
     let map = LineMap::build(&retail.main, &ours.main).map_err(|e| format!("{name}: {e}"))?;

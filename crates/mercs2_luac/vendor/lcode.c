@@ -27,6 +27,23 @@
 #define hasjumps(e)	((e)->t != (e)->f)
 
 
+/*
+** mercs2 patch 04: Lua 5.1.2, which compiled the shipped scripts, jumps on a
+** constant condition. 5.1.5 dropped that: it generates wrong code for some
+** boolean expressions (5.1.4 bugs 3 and 9). Off unless a caller compiles to
+** compare with a shipped chunk (mercs2_luac::compile_as_shipped).
+*/
+#if defined(_MSC_VER)
+static __declspec(thread) int shippedconditions = 0;
+#else
+static __thread int shippedconditions = 0;
+#endif
+
+LUA_API void mercs2_shipped_conditions (int on) {
+  shippedconditions = on;
+}
+
+
 static int isnumeral(expdesc *e) {
   return (e->k == VKNUM && e->t == NO_JUMP && e->f == NO_JUMP);
 }
@@ -549,6 +566,12 @@ void luaK_goiftrue (FuncState *fs, expdesc *e) {
       pc = e->u.s.info;
       break;
     }
+    case VFALSE: {
+      if (shippedconditions) {
+        pc = luaK_jump(fs);  /* always jump */
+        break;
+      }
+    }  /* else go through */
     default: {
       pc = jumponcond(fs, e, 0);
       break;
@@ -572,6 +595,12 @@ static void luaK_goiffalse (FuncState *fs, expdesc *e) {
       pc = e->u.s.info;
       break;
     }
+    case VTRUE: {
+      if (shippedconditions) {
+        pc = luaK_jump(fs);  /* always jump */
+        break;
+      }
+    }  /* else go through */
     default: {
       pc = jumponcond(fs, e, 1);
       break;

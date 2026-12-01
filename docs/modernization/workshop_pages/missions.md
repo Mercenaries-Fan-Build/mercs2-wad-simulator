@@ -74,19 +74,15 @@ Grades: PROVEN (read in code, shipped Lua or the decomp, or measured), INFERRED,
 | Parity gate | Every corpus file is paired with the block it was decompiled from (`vz.wad` `resident`, `scripts_vz`; `shell.wad` `resident`) and mapped; the test names every file that pairs with nothing and every function that does not map | retail blocks, corpus | the DLC blocks | `mercs2_luac/tests/line_map_retail.rs` against the real `vz.wad` |
 | Stripped chunks | A debug-stripped retail chunk still carries line-defined and the code, so its positions map through our compile's lines | — | gate over the DLC blocks | `a_stripped_retail_chunk_still_maps` |
 
-Gate result, 2026-11-05 (`vz.wad`/`shell.wad` beside `.mercs2-local.toml`'s `vz_wad`): **369 scripts, 6,396
-functions map**; `resident/Init.lua` is retail `c4` and `vz/xQ!L.lua` is retail `vz`, both paired by identical
-code. Three corpus files differ from what shipped, so the gate fails on them:
+Gate result, 2026-12-01 (`vz.wad`/`shell.wad` beside `.mercs2-local.toml`'s `vz_wad`): **382 scripts, 6,411
+functions map, none fails**; `resident/Init.lua` is retail `c4`, `resident/Multi.lua` is `fx` and
+`vz/xQ!L.lua` is `vz`, all paired by identical code. Three files failed until then, by three errors of the
+decompiler ([`crates/mercs2_script/corpus/README.md`](../../../crates/mercs2_script/corpus/README.md)).
 
-| Corpus file | Difference from retail | Grade |
-|---|---|---|
-| `resident/Multi.lua` (retail `fx` has the same functions) | function `[0]`, constant 2: the `Debug.Printf` long string starts with a newline retail's does not have | PROVEN (constant compared) |
-| `resident/mrxguihudfactiongauge.lua:193-269` `SetValue` | instruction 78, a jump: the corpus's `if bInitialize then repeat … do return end do break end -- pseudo-goto …` puts the level-transition code after an unconditional `return`, where it can never run | PROVEN (instruction compared); what retail's control flow is, INFERRED |
-| `vz/oilcon001.lua:2115-2124` `_RabbitStart` | 29 instructions where retail has 26, differing from instruction 5: the corpus's `local res = not uDriver or … or Ai.Goal{…}` is not what was compiled | PROVEN (instruction compared) |
-
-The corpus is not edited to clear these (it changes only by regenerating it to drop decompiler tokens that
-do nothing). On a retail run the three functions are unmapped: a position in one is refused with its reason,
-and the rest of each module maps.
+The compile that a map is built from is `mercs2_luac::compile_as_shipped`: the scripts were compiled by Lua
+5.1.2, whose code for a constant condition 5.1.5 changed to fix a bug. What the Workshop compiles to run or
+ship is `compile`, which keeps the fix. A function that does not map stays refused with its reason, and the
+rest of its module maps.
 
 ## Debug protocol
 

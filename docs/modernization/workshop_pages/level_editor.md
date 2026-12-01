@@ -27,7 +27,7 @@ Line numbers in Lua are decompiled lines.
 | Why they are live is not known. INFERRED: a load of one layer of block 29 brings the whole block | `layer_load_code_map.md` §1 says "never requested"; both hold | INFERRED |
 | Switching: `Add` loads at once; `MarkForRemoval` / `MarkForAddition` queue, `ProcessMarkedLayers` applies | `mrxlayermanager.lua` | PROVEN |
 | 16 missions switch the world on completion; PmcCon003 alone removes 5 and adds 65 | `vz/wifmissionflow.lua` `fConseq` | PROVEN |
-| A job's layers come from slots in its script: `sPristineLayer`, `sStagingLayer`, `sDefenseLayer`, `sDestroyedLayer`, `sCapturedLayer`, `sVerifiedLayer`. 378 layer names sit in those slots, over 124 subjects | 24 Lua files; `mrxtaskjob.lua:15-28`, `mrxtaskjobdestroyset.lua:49-59`, `mrxtaskcontractoutpost.lua:10-20,153-160` | PROVEN |
+| A job's layers come from slots in its script: `sPristineLayer`, `sStagingLayer`, `sDefenseLayer`, `sDestroyedLayer`, `sCapturedLayer`, `sVerifiedLayer`. 409 layer names sit in those slots, 35 of them built as the script runs (`gurjob002`, `oiljob011`), over 133 targets of 124 distinct slot sets, which are the subjects. Five name no layer, `Vz_State_AllJob009_01` to `_05` | 24 scripts, run: `layers_retail`; `mrxtaskjob.lua:15-28`, `mrxtaskjobdestroyset.lua:49-59`, `mrxtaskcontractoutpost.lua:10-20,153-160` | PROVEN |
 | `_ruined` and `_destroyed` are one role: `oiljob008.lua:90-111` puts `_Ruined` layers in `sDestroyedLayer`, and 2 `_Captured` layers too (`:76`, `:83`). Ruins sit on the pristine positions: `oiljob008_d` 3 of 3 | Lua, `layer` | PROVEN |
 | Swap pairs: states replace entities in place. Over 42 pristine/destroyed pairs, 264 of 393 destroyed entities sit within 5 cm of a pristine entity; ChiJob006_C is 11 of 11. Over 19 staging/captured pairs, 403 of 1,010; AllJob001_03 is 51 of 76, e.g. 28 `_vzoutpost_walla` → `_vzoutpost_walla_AL`. Nothing in the data links them | position join over `layer` output | PROVEN (join), INFERRED (intent) |
 | Linked positions: a child named by a placed `PhysicalLink` sits at parent × hard point × offset; its Transform is not its position | [`docs/placement_data_format.md`](../../placement_data_format.md) §2.5 | PROVEN |
@@ -62,7 +62,18 @@ Load cost: the page opens from a catalog built once per archive, not from layer 
 layers read their entities. It is `mercs2_engine::layers::catalog`, beside the `PlacedCatalog` it resolves
 entities with, and `mercs2_probe layer --catalog` prints it. It reads every layer's block, so the page
 runs it on a worker. A level's own layer lists come from its master script's bytecode
-(`layers::MasterLayers`), so `dlc01` and a Depot level answer without a decompile.
+(`layers::MasterLayers`), and slots, missions and who names a layer from its other scripts'
+(`mercs2_engine::level_scripts`), so `dlc01` and a Depot level answer without a decompile. A script that
+does not read or run is listed with why, never left out.
+
+Those scripts may be a mod's. They run with no file, no process, no engine, and a bound on the
+instructions they may run; the time one library call takes, and the memory a script takes, are not
+bounded.
+
+`layers::LevelLayers::read` is that reader, and the probe and the page share it. It reads the shipped
+archives and the level's own WAD, not an installed `vz-patch.wad`: Ess links a module that holds every
+known name there, and with it 102 of the 104 unrequested layers read as named by a script. The rows of a
+level with its own WAD are the layers that WAD holds, `dlc01`'s 20 and not Venezuela's 925.
 
 ## Layer taxonomy
 
@@ -72,8 +83,13 @@ others.
 
 Role comes from the Lua slot first and the name second. A name is never authoritative: slot and suffix
 disagree on 6 layers, the four `_ruined` of OilJob008 and `vz_state_pirjob002_01_captured`,
-`vz_state_gurjob005_captured`. Name case never matters: the hash folds it and `mrxlayermanager.lua`
-lowers every name.
+`vz_state_gurjob005_captured`. 69 layers have a slot and no suffix, e.g. `vz_state_gurjob002_01`, the
+defenses of a target. Name case never matters: the hash folds it and `mrxlayermanager.lua` lowers every
+name.
+
+A layer's name is its block path's, for 752 of 925, else a script's string; each must hash to the layer.
+Four of block 29 are in neither, `vz_angel_falls_base`, `vz_angel_falls_scrub`, `vz_chi_job005_b` and
+`vz_gur_job012_e`: the caller passes the reader a name table for those.
 
 | Role | Layers | Entities | Rule | What it holds (examples measured) |
 |---|---:|---:|---|---|
@@ -91,17 +107,17 @@ lowers every name.
 | Locations | 4 | 239 | exact names | `vz_commonlocations` 141, `vz_landingzone` 71, `vz_teleporter` 17, `vz_start_location` 10 |
 | Sound | 1 | 187 | exact name | `vz_watersounds` |
 | Test | 3 | 133 | exact names | `vz_rover_camera_test`, `vz_vehiclehandlingtest`, `vz_hidden` |
-| Pristine | 132 | 4,300 | `_pristine` | the buildings a job can remove, with their stand-ins; `chijob006_c` 8 buildings, 3 stand-ins |
-| Staging | 127 | 9,468 | `_staging`, `_staging2`, `staging_` | site dressing, pickups, gate props; on from New game, not only during a mission |
-| Defenses | 84 | 3,635 | `_defenses` | defenders, flags, emplacements. None is on at New game; a job adds it |
-| Destroyed | 67 | 562 | slot, or `_destroyed`, `_ruined` | ruins at the pristine positions; `vz_state_mar_city_ruined` adds 68 fire effects |
-| Captured | 19 | 1,010 | slot, or `_captured` | the site re-flagged for its new owner |
+| Pristine | 156 | 4,342 | slot, or `pristine` | the buildings a job can remove, with their stand-ins; `chijob006_c` 8 buildings, 3 stand-ins |
+| Staging | 127 | 9,468 | slot, or `_staging`, `_staging2`, `staging_` | site dressing, pickups, gate props; on from New game, not only during a mission |
+| Defenses | 129 | 3,884 | slot, or `_defenses` | defenders, flags, emplacements. None is on at New game; a job adds it |
+| Destroyed | 69 | 568 | slot, or `_destroyed`, `_ruined` | ruins at the pristine positions; `vz_state_mar_city_ruined` adds 68 fire effects |
+| Captured | 17 | 1,004 | slot, or `_captured` | the site re-flagged for its new owner |
 | Hostiles | 3 | 67 | `_hostiles` | ChiCon002 attackers |
 | Act | 37 | 1,600 | `_act1..3` | story-wide state of an area; many hold only LineRegion and Path |
 | Aftermath | 7 | 571 | `_post`, `nuked`, `_epilogue`, `_crash` | after a mission |
-| Free roam | 18 | 4,496 | fuel, HQ structures, `cashpickups`, `munitions_freeplay`, `big_lineregion`, life missions | not tied to one mission |
+| Free roam | 20 | 4,510 | fuel, HQ structures, `cashpickups`, `munitions_freeplay`, `big_lineregion`, life missions, `sol_bunker`, `margarita_precrash` | not tied to one mission |
 | Mission | 65 | 6,505 | `vz_state_<missionid>` | the default `tLayers` of a mission, `mrxmissionflow.lua:249` |
-| Mission part | 147 | 3,592 | `<missionid>_…` | a catch-all: the mission is known, the role is not |
+| Mission part | 76 | 3,287 | a mission id in the name | a catch-all: the mission is known, the role is not |
 | Difficulty | 16 | 365 | `_easy`, `_med`, `_hard`, `_basicN`, `_interN`, `_advN` | variants; the rule is the name only |
 | Co-op split | 7 | 107 | `_mp`, `_sp`, `_coop`, `_mpdeliverables` | |
 | Interior | 5 | 182 | `pmcinterior` | |
@@ -109,10 +125,12 @@ lowers every name.
 | Stand-in pair | 3 | 7 | `_tg` | three `_pristine_tg` layers |
 | Residue | 8 | 800 | `recyclebin`, `old`, `temp`, `playtest`, `spawnerspam` | author leftovers; `vz_state_pmccon001old` 532 |
 
-Every layer lands in a row, but two rows are weak. Mission part (147) says which mission and not what
-the layer does, so its role stays unknown. `vz_state_temp_staging_gurcon002` (39) is in Residue on its
-`temp` token alone. Free roam (18) is a list of names, not a rule. The classifier is data: a rule table
-in `crates/mercs2_workshop/data/`, with a per-layer override column the user can edit.
+Every layer of `vz` lands in a row, but two rows are weak. Mission part (76) says which mission and not
+what the layer does, so its role stays unknown. `vz_state_temp_staging_gurcon002` (39) is in Residue on
+its `temp` token alone. Free roam (20) is mostly a list of names. The classifier is data: the rule table
+`crates/mercs2_engine/data/layer_roles.tsv`, beside the catalog because the probe prints roles too. A
+layer no rule knows has no role and the outliner says so: a level with other names, such as `dlc01` with
+`dlc01_state_missionhub`, has some. The user's per-layer override is the workspace's, not the table's.
 
 **Lifecycle**, from `xQ!L.lua`, `wifmissionflow.lua` and every Lua literal:
 
@@ -192,7 +210,7 @@ key that collides is M0198.
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
 | World states list | New game and every save, with layers · entities. Click applies it to the page | `save::SaveState` | — | — | test: counts above |
-| Site arcs | 124 subjects from the Lua slots. Click opens the arc | slot extraction from `lua_source` | — | a slot index; 24 files today | test: 378 slot names |
+| Site arcs | 124 subjects from the Lua slots. Click opens the arc | `level_scripts::LevelScripts::targets` | — | — | test: 24 scripts, 133 targets, 124 subjects, 409 names |
 | Step bar | Four steps. New game, job or contract running, target down or taken (marks queued, nothing moved), marks applied | see each step's cited lines | — | the call that applies the marks for a given job is INFERRED: `wifmissionflow.lua:1448` among 7 callers | U6 |
 | Plan view | Entities of the layers on, in plan, by role | `layer` positions | — | — | test: entity counts per step |
 | This step | Each layer with on, marked for removal, marked for addition | slots | — | — | test against `mrxtaskjobdestroyset.lua:49-59` |

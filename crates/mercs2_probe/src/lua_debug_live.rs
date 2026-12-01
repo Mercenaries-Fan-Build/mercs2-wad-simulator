@@ -152,7 +152,7 @@ fn module_map(vz: &Path, corpus: &Path, module: &str, bank: Option<&str>) -> Res
     };
     let file = corpus.join(bank).join(format!("{module}.lua"));
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let ours = mercs2_luac::compile(&source, module).map_err(|e| format!("compiling {}: {e}", file.display()))?;
+    let ours = mercs2_luac::compile_as_shipped(&source, module).map_err(|e| format!("compiling {}: {e}", file.display()))?;
     let ours = decode(&ours).map_err(|e| format!("our compile of {module}: {e}"))?;
     let dir = corpus.join(bank);
     let files: Vec<String> = std::fs::read_dir(&dir)

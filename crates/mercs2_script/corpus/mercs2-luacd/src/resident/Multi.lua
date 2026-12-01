@@ -1,7 +1,6 @@
 function Multi(tObjects)
   if not tObjects then
     Debug.Printf([[
-
 Multi( { template1 [,template2] [,template3] [...] } )
 Spawns multiple templates 10m in front of the camera]])
     return
