@@ -1,0 +1,120 @@
+unluac 1.2.3.569 (hg e2dc9ae17b46796fa08807d6e3312d708be62ba8): the three errors of ../README.md.
+unluac is Copyright (c) 2011-2020 tehtmi, with portions Copyright (c) 2014 Thomas Klaeger, MIT licence.
+The sources have CRLF line endings; this patch has LF (apply it with `patch -p1 --binary` to LF copies).
+
+diff --color -ru a/src/unluac/decompile/Constant.java b/src/unluac/decompile/Constant.java
+--- a/src/unluac/decompile/Constant.java	2026-12-01 10:54:07
++++ b/src/unluac/decompile/Constant.java	2026-12-01 10:54:07
+@@ -110,6 +110,7 @@
+           int indent = out.getIndentationLevel();
+           out.setIndentationLevel(0);
+           out.println();
++          out.dropParagraph(); // a pending blank line would become part of the string
+           out.print(string);
+           out.print(pipeString);
+           if(braced) out.print(")");
+diff --color -ru a/src/unluac/decompile/ControlFlowHandler.java b/src/unluac/decompile/ControlFlowHandler.java
+--- a/src/unluac/decompile/ControlFlowHandler.java	2026-12-01 10:54:07
++++ b/src/unluac/decompile/ControlFlowHandler.java	2026-12-01 10:54:07
+@@ -436,6 +436,13 @@
+               int loadboolblock = find_loadboolblock(state, target);
+               if(loadboolblock >= 1) {
+                 handle_loadboolblock(state, skip, loadboolblock, new ConstantCondition(-1, false), line, target);
++              } else if(is_if_false(state, line)) {
++                for(Branch b : state.branches) {
++                  if(b != null && is_conditional(b) && b.targetSecond == target) {
++                    b.targetSecond = line;
++                  }
++                }
++                insert_branch(state, new Branch(line, line, Branch.Type.test, new ConstantCondition(-1, false), line + 1, target, null));
+               } else {
+                 Branch b = new Branch(line, line, Branch.Type.jump, null, target, target, null);
+                 insert_branch(state, b);
+@@ -449,6 +456,24 @@
+       }
+     }
+     link_branches(state);
++  }
++  
++  // The jump of "if false then ... else ... end" after a return: it is emitted where an enclosing "if ...
++  // return end" would jump to, so that jump takes its target too. The jump over an else after a return is
++  // like it but for that: the if's own jump goes to the instruction after it.
++  private static boolean is_if_false(State state, int line) {
++    Code code = state.code;
++    int target = code.target(line);
++    if(line < 2 || code.op(line - 1) != Op.RETURN || target <= line + 1) return false;
++    if(!is_jmp(state, target - 1) || code.target(target - 1) <= target) return false;
++    boolean shared = false;
++    for(int other = 1; other <= code.length; other++) {
++      if(other != line && is_jmp(state, other)) {
++        if(code.target(other) == line || code.target(other) == line + 1) return false;
++        if(other < line && code.target(other) == target) shared = true;
++      }
++    }
++    return shared;
+   }
+   
+   private static void combine_branches(State state) {
+diff --color -ru a/src/unluac/decompile/Output.java b/src/unluac/decompile/Output.java
+--- a/src/unluac/decompile/Output.java	2026-12-01 10:54:07
++++ b/src/unluac/decompile/Output.java	2026-12-01 10:54:07
+@@ -52,6 +52,10 @@
+     paragraph = true;
+   }
+   
++  public void dropParagraph() {
++    paragraph = false;
++  }
++  
+   public int getIndentationLevel() {
+     return indentationLevel;
+   }
+diff --color -ru a/src/unluac/decompile/block/IfThenEndBlock.java b/src/unluac/decompile/block/IfThenEndBlock.java
+--- a/src/unluac/decompile/block/IfThenEndBlock.java	2026-12-01 10:54:07
++++ b/src/unluac/decompile/block/IfThenEndBlock.java	2026-12-01 10:54:07
+@@ -99,7 +99,7 @@
+           assignMatches = assign.getLastTarget().isLocal() && assign.getLastTarget().getIndex() == test;
+         }
+       }
+-      if(assign != null && (cond.isRegisterTest() || cond.isOrCondition() || assign.isDeclaration()) && assignMatches || statements.isEmpty()) {
++      if(assign != null && (cond.isRegisterTest() || cond.isOrCondition() || assign.isDeclaration() && alwaysAssigns(cond, test)) && assignMatches || statements.isEmpty()) {
+         FinalSetCondition finalset = new FinalSetCondition(end - 1, test);
+         finalset.type = FinalSetCondition.Type.VALUE;
+         Condition combined;
+@@ -133,6 +133,21 @@
+       }
+     }
+     return super.process(d);
++  }
++  
++  // Whether every test that can skip the body leaves its value in the register the body assigns. The
++  // "and" of an expression does; the "and" of an if tests other registers and leaves that one unset.
++  private static boolean alwaysAssigns(Condition cond, int register) {
++    if(cond.isSplitable()) {
++      for(Condition part : cond.split()) {
++        if(!alwaysAssigns(part, register)) return false;
++      }
++      return true;
++    }
++    if(cond instanceof OrCondition) {
++      return alwaysAssigns(((OrCondition) cond).last(), register); // only its last part skips the body
++    }
++    return cond.isRegisterTest() && cond.register() == register;
+   }
+   
+   @Override
+diff --color -ru a/src/unluac/decompile/condition/OrCondition.java b/src/unluac/decompile/condition/OrCondition.java
+--- a/src/unluac/decompile/condition/OrCondition.java	2026-12-01 10:54:07
++++ b/src/unluac/decompile/condition/OrCondition.java	2026-12-01 10:54:07
+@@ -28,6 +28,11 @@
+     return right.invertible();
+   }
+   
++  // The part that decides when the others are false.
++  public Condition last() {
++    return right;
++  }
++  
+   @Override
+   public int register() {
+     return right.register();
