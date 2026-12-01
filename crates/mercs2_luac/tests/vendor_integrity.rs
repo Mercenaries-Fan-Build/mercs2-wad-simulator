@@ -131,6 +131,13 @@ fn patch_04_hashes_collectable_keys_by_creation_id() {
     assert_eq!(draws, 5, "luaE_newthread, luaH_new, both closures, luaS_newudata (+ the main thread's literal 0)");
 }
 
+#[test]
+fn patch_05_jumps_on_a_constant_condition_only_when_asked() {
+    let src = std::fs::read_to_string(vendor_dir().join("lcode.c")).expect("read lcode.c");
+    assert!(src.contains("int shippedconditions = 0;"), "patch 05 must be off until a thread asks for it");
+    assert_eq!(src.matches("if (shippedconditions) {").count(), 2, "both conditions, and nothing else, ask");
+}
+
 /// Not a patch — stock 5.1 config we must not lose.
 ///
 /// `resident/mrxtaskjobdestroyset.lua` and `resident/mrxtaskjobverifyset.lua` both write
