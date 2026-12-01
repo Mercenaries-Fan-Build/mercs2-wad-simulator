@@ -4330,35 +4330,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             ui.add_space(7.0);
                             // Filter with a search glyph. The Audio tab searches its clips instead.
                             if kind != Kind::Audio {
-                            egui::Frame::NONE
-                                .fill(theme::G0)
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(8, 4))
-                                .apply_stroke_and_expansion_without_layout_shift(egui::Stroke::new(1.0, theme::LINE), 0.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (r, _) = ui.allocate_exact_size(
-                                            egui::vec2(13.0, 13.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        let c = r.center();
-                                        ui.painter().circle_stroke(
-                                            c + egui::vec2(-1.5, -1.5),
-                                            4.0,
-                                            egui::Stroke::new(1.4, theme::FAINT),
-                                        );
-                                        ui.painter().line_segment(
-                                            [c + egui::vec2(1.8, 1.8), c + egui::vec2(5.0, 5.0)],
-                                            egui::Stroke::new(1.4, theme::FAINT),
-                                        );
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut filter)
-                                                .hint_text("filter…")
-                                                .frame(egui::Frame::NONE.inner_margin(theme::TEXT_EDIT_MARGIN))
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                    });
-                                });
+                                theme::filter_field(ui, &mut filter);
                             }
                             if before.0 != kind || before.1 != filter || before.2 != lens {
                                 filtered = refilter(&index, kind, &filter, lens);
@@ -5036,11 +5008,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                       text_acts.extend(crate::textpage::inspector(ui, &text_page));
                                   }
                               }
-                              // The Level page with a layer open.
+                              // The Level page's open layer.
                               if eff == Workbench::Level {
-                                  if let Some(v) = &mut layer_view {
-                                      crate::levelpage::chips(ui, &level_page, v.hash);
-                                      layer_acts.extend(crate::layerview::inspector(ui, v, &index));
+                                  match &mut layer_view {
+                                      Some(v) => {
+                                          let hash = v.hash;
+                                          let head = |ui: &mut egui::Ui| crate::levelpage::tags(ui, &level_page, hash);
+                                          layer_acts.extend(crate::layerview::inspector(ui, v, &index, head));
+                                      }
+                                      None => {
+                                          ui.weak("No layer open — pick one in the list at left.");
+                                      }
                                   }
                               }
                               // The VFX tab with an effect open.
