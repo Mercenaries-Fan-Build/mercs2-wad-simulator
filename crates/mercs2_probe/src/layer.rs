@@ -11,7 +11,9 @@ use std::fs::File;
 use std::path::Path;
 
 use mercs2_engine::asset::AssetSource;
-use mercs2_engine::layers::template_classes;
+use mercs2_engine::layer_roles::Roles;
+use mercs2_engine::layers::{name_rows, template_classes, Lifecycle};
+use mercs2_engine::level_scripts::LevelScripts;
 use mercs2_engine::worldutil::{PlacedCatalog, TemplateRecords, LAYER_TYPE_HASH};
 use mercs2_formats::physical_link::PhysicalLink;
 use mercs2_formats::placement::{comp_inventory, entity_classes, placed_entities, placed_names, PlacedEntity};
@@ -413,20 +415,35 @@ pub fn layer_frames(wadpath: &str, capture: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `layer --catalog <out.tsv> [--also <archive,archive>]`: one row per layer of the mounted stack, with
-/// the archive that resolves it, its block's path, and its entities, models, link children and class
-/// counts. A layer of an `--also` archive, which may be another platform's and is not read further,
-/// gets a row with its archive and path alone.
-pub fn layer_catalog(wadpath: &str, out: &Path, also: &[String], overlays: &[String]) -> Result<(), String> {
+/// `layer --catalog <out.tsv> [--level <name>] [--also <archive,archive>]`: one row per layer of the
+/// mounted stack, with the archive that resolves it, its block's path, and its entities, models, link
+/// children and class counts; its name, where its block's path or a script has it; and what `level`'s
+/// scripts say of it: lifecycle, slots and role. A layer of an `--also` archive, which may be another
+/// platform's and is not read further, gets a row with its archive and path alone.
+pub fn layer_catalog(wadpath: &str, level: &str, out: &Path, also: &[String], overlays: &[String]) -> Result<(), String> {
     let mut assets = AssetSource::discover(wadpath, overlays)?;
-    let layers = mercs2_engine::layers::catalog(&mut assets)?;
-    let mut rows = vec!["hash\tarchive\tblock\tpath\tentities\ttemplated\tmodels\tlink_children\tbounds_xz\ttop_names\tclasses".to_string()];
+    let mut layers = mercs2_engine::layers::catalog(&mut assets)?;
+    let scripts = LevelScripts::read(&mut assets)?;
+    let master = scripts.get(level).ok_or_else(|| format!("level {level}: no script {level} in {:?}", assets.paths()))?.master()?;
+    let named = scripts.names(&layers.iter().map(|l| l.hash).collect());
+    name_rows(&mut layers, named.values().map(String::as_str));
+    let (targets, missions) = (scripts.targets(), scripts.missions());
+    let failed: Vec<String> =
+        scripts.failed.iter().chain(&targets.failed).chain(&missions.failed).map(|(s, e)| format!("{s}: {e}")).collect();
+    let lifecycles = Lifecycle::of(level, &layers, &master, &scripts, &targets.found, &missions.found);
+    let shipped = Roles::shipped();
+    let roles = shipped.of(level, &layers, &targets.found);
+    let mut slots: HashMap<u32, BTreeSet<&str>> = HashMap::new();
+    for (field, layer) in targets.found.iter().flat_map(|t| &t.slots) {
+        slots.entry(mercs2_formats::hash::pandemic_hash_m2(layer)).or_default().insert(field);
+    }
+    let mut rows = vec!["hash\tarchive\tblock\tpath\tentities\ttemplated\tmodels\tlink_children\tbounds_xz\ttop_names\tclasses\tname\tlifecycle\tslots\trole".to_string()];
     let counted = |v: &[(String, usize)]| v.iter().map(|(s, n)| format!("{s}:{n}")).collect::<Vec<_>>();
     for l in &layers {
         let bounds = l.bounds.map_or(String::new(), |b| format!("{:.0},{:.0},{:.0},{:.0}", b[0], b[1], b[2], b[3]));
         let classes: Vec<_> = l.classes.iter().filter(|(c, _)| !matches!(c.as_str(), "Name" | "HibernationControl")).cloned().collect();
         rows.push(format!(
-            "0x{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{bounds}\t{}\t{}",
+            "0x{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{bounds}\t{}\t{}\t{}\t{:?}\t{}\t{}",
             l.hash,
             l.home.archive,
             l.home.block,
@@ -436,14 +453,23 @@ pub fn layer_catalog(wadpath: &str, out: &Path, also: &[String], overlays: &[Str
             l.models,
             l.link_children,
             counted(&l.names[..l.names.len().min(6)]).join(","),
-            counted(&classes).join(",")
+            counted(&classes).join(","),
+            l.name.as_deref().unwrap_or_default(),
+            lifecycles[&l.hash],
+            slots.get(&l.hash).into_iter().flatten().copied().collect::<Vec<_>>().join(","),
+            roles[&l.hash].unwrap_or_default()
         ));
     }
     for path in also {
         for (hash, home) in mercs2_engine::layers::homes(std::slice::from_ref(path))? {
-            rows.push(format!("0x{hash:08X}\t{}\t{}\t{}\t\t\t\t\t\t\t", home.archive, home.block, home.path));
+            rows.push(format!("0x{hash:08X}\t{}\t{}\t{}\t\t\t\t\t\t\t\t\t\t\t", home.archive, home.block, home.path));
         }
     }
     println!("{} rows, {} of the mounted stack", rows.len() - 1, layers.len());
-    std::fs::write(out, rows.join("\n") + "\n").map_err(|e| format!("{}: {e}", out.display()))
+    std::fs::write(out, rows.join("\n") + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} scripts did not read or run:\n{}", failed.len(), failed.join("\n")))
+    }
 }
