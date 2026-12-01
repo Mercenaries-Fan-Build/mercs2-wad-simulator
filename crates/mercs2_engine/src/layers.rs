@@ -96,17 +96,10 @@ pub fn catalog(assets: &mut AssetSource) -> Result<Vec<LayerRow>, String> {
     Ok(rows)
 }
 
-/// Name every row that has none after the first of `names` that hashes to it.
-pub fn name_rows<'n>(rows: &mut [LayerRow], names: impl IntoIterator<Item = &'n str>) {
-    let mut unnamed: HashMap<u32, usize> =
-        rows.iter().enumerate().filter(|(_, r)| r.name.is_none()).map(|(i, r)| (r.hash, i)).collect();
-    for n in names {
-        if unnamed.is_empty() {
-            return;
-        }
-        if let Some(i) = unnamed.remove(&pandemic_hash_m2(n)) {
-            rows[i].name = Some(n.to_string());
-        }
+/// Name every row that has none by what `name_of` gives for its hash, when that hashes to it.
+pub fn name_rows(rows: &mut [LayerRow], name_of: impl Fn(u32) -> Option<String>) {
+    for r in rows.iter_mut().filter(|r| r.name.is_none()) {
+        r.name = name_of(r.hash).filter(|n| pandemic_hash_m2(n) == r.hash);
     }
 }
 
@@ -285,6 +278,52 @@ impl Lifecycle {
     }
 }
 
+/// A level's layers, and what its scripts say of them.
+#[derive(Clone, Debug)]
+pub struct LevelLayers {
+    pub level: String,
+    pub rows: Vec<LayerRow>,
+    pub master: MasterLayers,
+    pub scripts: LevelScripts,
+    pub targets: Vec<Target>,
+    pub missions: Vec<Mission>,
+    /// Each script that did not read or run, by name or hash, and why.
+    pub failed: Vec<(String, String)>,
+}
+
+impl LevelLayers {
+    /// Read `level` from the game's shipped archives beside `vz_wad` and the level's own WAD, `own`:
+    /// none for the one `vz_wad` holds. An installed `vz-patch.wad` is a mod's and is not read. The rows
+    /// of a level with its own WAD are the layers that WAD holds. A layer its block's path does not name
+    /// takes a script's string, else what `name_of` gives for its hash. Run it on a worker.
+    pub fn read(
+        vz_wad: &str,
+        level: &str,
+        own: Option<&str>,
+        name_of: impl Fn(u32) -> Option<String>,
+    ) -> Result<LevelLayers, String> {
+        let mut assets = AssetSource::shipped(vz_wad, own)?;
+        let mut rows = catalog(&mut assets)?;
+        if let Some(own) = own {
+            let held = homes(&[own.to_string()])?;
+            rows.retain(|r| held.contains_key(&r.hash));
+        }
+        let scripts = LevelScripts::read(&mut assets)?;
+        let master = scripts.get(level).ok_or_else(|| format!("level {level}: no script {level} in {:?}", assets.paths()))?.master()?;
+        let named = scripts.names(&rows.iter().map(|r| r.hash).collect());
+        name_rows(&mut rows, |h| named.get(&h).cloned());
+        name_rows(&mut rows, name_of);
+        let (targets, missions) = (scripts.targets(), scripts.missions());
+        let failed = [scripts.failed.clone(), targets.failed, missions.failed].concat();
+        Ok(LevelLayers { level: level.to_string(), rows, master, scripts, targets: targets.found, missions: missions.found, failed })
+    }
+
+    /// The lifecycle of each row, by hash.
+    pub fn lifecycles(&self) -> HashMap<u32, Lifecycle> {
+        Lifecycle::of(&self.level, &self.rows, &self.master, &self.scripts, &self.targets, &self.missions)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,7 +441,7 @@ mod tests {
         let mut rows = [row("vz_one", 1), row("vz_two", 2)];
         rows[0].name = None;
         rows[1].name = None;
-        name_rows(&mut rows, ["nothing", "VZ_Two"]);
+        name_rows(&mut rows, |h| Some(if h == pandemic_hash_m2("vz_one") { "not_its_name" } else { "VZ_Two" }.to_string()));
         assert_eq!(rows.map(|r| r.name), [None, Some("VZ_Two".to_string())]);
     }
 
