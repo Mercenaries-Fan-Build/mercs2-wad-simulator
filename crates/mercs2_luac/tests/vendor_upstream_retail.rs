@@ -33,11 +33,23 @@ fn same_ignoring_line_endings(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
-/// The only files any patch is allowed to touch: 01–03, then the six of 04.
-const PATCHED: [&str; 9] = [
+/// The only files any patch is allowed to touch: 01–03, the six of 04, then `lcode.c` of 05.
+const PATCHED: [&str; 10] = [
     "luaconf.h", "ldump.c", "lundump.c",
     "lobject.h", "lstate.h", "ltable.c", "lfunc.c", "lstring.c", "lstate.c",
+    "lcode.c",
 ];
+
+/// Patch 05 only adds to `lcode.c`: without its lines the file is upstream's.
+#[test]
+fn patch_05_takes_nothing_from_upstream() {
+    let read = |dir: PathBuf| std::fs::read_to_string(dir.join("lcode.c")).expect("read lcode.c").replace("\r\n", "\n");
+    let (up, ours) = (read(upstream_dir()), read(vendor_dir()));
+    let mut rest = ours.lines();
+    for line in up.lines() {
+        assert!(rest.any(|l| l == line), "upstream's {line:?} is gone from lcode.c, or moved");
+    }
+}
 
 #[test]
 fn vendor_is_upstream_plus_exactly_the_patched_files() {
