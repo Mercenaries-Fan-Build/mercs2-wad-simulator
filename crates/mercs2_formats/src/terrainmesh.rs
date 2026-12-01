@@ -58,13 +58,15 @@
 //! vertices whose incident triangles moved. Vertices on the cell edge are shared with the neighbouring
 //! cell's mesh, so a displacement that would move one is refused rather than opening a crack.
 //! [`TerrainCell::rebuild_collision`] regenerates `PHY2` from the (edited) render triangles as one
-//! `WpMeshShape16` + MOPP for the whole cell, the shape count every retail cell has.
+//! `WpMeshShape16` + MOPP for the whole cell, the shape count every retail cell has, keeping the surfaces
+//! of the collider it replaces; [`TerrainCell::build_collision`] makes one for a cell that has none.
 
 use std::collections::HashMap;
 
 use crate::crc32::crc32_mercs2;
 use crate::model_inject::{f16_le, read_f16_le, strip_to_tris};
-use crate::phy2_build::{build_phy2_multi_hashed, MeshSoup};
+use crate::phy2_build::MeshSoup;
+use crate::phy2_terrain::{build_terrain_phy2, by_surface, Collider};
 
 /// UCFX `type_hash` of a hi-res terrain cell (`terrainmesh`).
 pub const TYPE_HASH: u32 = crate::types::TYPE_HASH_TERRAIN_MESH;
@@ -955,17 +957,22 @@ impl TerrainCell {
             roots.push(Node::Container(*b"GEOM", kids));
         }
 
-        let mut body = Vec::with_capacity(4 * PHY2_PREFIX_WORDS + self.phy2.payload.len());
-        for w in self.phy2.prefix {
-            body.extend_from_slice(&w.to_le_bytes());
-        }
-        body.extend_from_slice(&self.phy2.payload);
-        roots.push(Node::Leaf(*b"PHY2", body));
+        roots.push(Node::Leaf(*b"PHY2", self.phy2.body()));
         Ok(emit_tree(&roots))
     }
 }
 
 impl Phy2 {
+    /// The whole `PHY2` body: the prefix, then the payload.
+    pub fn body(&self) -> Vec<u8> {
+        let mut body = Vec::with_capacity(4 * PHY2_PREFIX_WORDS + self.payload.len());
+        for w in self.prefix {
+            body.extend_from_slice(&w.to_le_bytes());
+        }
+        body.extend_from_slice(&self.payload);
+        body
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.prefix[0] != PHY2_TAG {
             return Err(format!(
@@ -1632,15 +1639,11 @@ impl TerrainCell {
         Ok((tris, verts))
     }
 
-    /// Replace `PHY2` with a collider built from the current render triangles
-    /// ([`Self::collision_soup`]) — one `WpMeshShape16` + MOPP for the whole cell, as retail has, via
-    /// [`crate::phy2_build::build_phy2_multi_hashed`] keyed by `cell_hash`. The MOPP of a whole cell is
-    /// past 64 KiB, which [`crate::mopp::encode`] reaches through JUMP24 trampolines.
-    ///
-    /// The prefix's word 2 is carried from the cell's own `PHY2` (see [`Phy2`]); every other prefix word
-    /// is the builder's and must equal the retail form `[0x39, hash, _, 1, 1, 0, 0, verts, size, 0, 0, 0]`.
-    /// The baked MOPP is walked before it is accepted and must yield every triangle key exactly once and
-    /// reach every byte. Fails if `cell_hash` is not the hash the cell's `PHY2` already carries.
+    /// Replace `PHY2` with a collider built from the current render triangles, each triangle on the surface
+    /// of the replaced collider's triangle nearest its centroid ([`Collider::nearest_surface`]): retail's
+    /// collider is not its render mesh, so the render materials do not say what the ground is. The
+    /// prefix's word 2 is carried from the cell's own `PHY2` (see [`Phy2`]). Fails if `cell_hash` is not
+    /// the hash the cell's `PHY2` already carries.
     pub fn rebuild_collision(&mut self, cell_hash: u32) -> Result<(), String> {
         if self.phy2.prefix[1] != cell_hash {
             return Err(format!(
@@ -1648,9 +1651,41 @@ impl TerrainCell {
                 self.phy2.prefix[1]
             ));
         }
+        let word_2 = self.phy2.prefix[2];
+        let old = Collider::read(&self.phy2.body())?;
+        let near = old.nearest_surface();
+        self.build_collision(cell_hash, |centroid| near.at(centroid))?;
+        self.phy2.prefix[2] = word_2;
+        Ok(())
+    }
+
+    /// Set `PHY2` to a collider built from the current render triangles ([`Self::collision_soup`]), each
+    /// triangle on the surface `surface` gives for its cell-local centroid: one `WpMeshShape16` + MOPP for
+    /// the whole cell, as retail has ([`crate::phy2_terrain`]). The MOPP of a whole cell is past 64 KiB,
+    /// which [`crate::mopp::encode_keyed`] reaches through JUMP24 trampolines.
+    ///
+    /// The baked MOPP is walked before it is accepted and must yield every triangle key exactly once and
+    /// reach every byte, and every prefix word must have the retail form
+    /// `[0x39, hash, 2, 1, 1, 0, 0, verts, size, 0, 0, 0]`.
+    pub fn build_collision(
+        &mut self,
+        cell_hash: u32,
+        surface: impl Fn([f32; 3]) -> Result<u32, String>,
+    ) -> Result<(), String> {
         let soup = self.collision_soup()?;
-        let ntris = soup.0.len();
-        let body = build_phy2_multi_hashed(cell_hash, std::slice::from_ref(&soup))?;
+        let (tris, verts) = &soup;
+        let surfaces = tris
+            .iter()
+            .map(|t| {
+                let p = t.map(|v| verts[v as usize]);
+                surface([0, 1, 2].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0))
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        let mut want: Vec<u32> = Vec::with_capacity(tris.len());
+        for (s, (_, members)) in by_surface(&surfaces).iter().enumerate() {
+            want.extend((0..members.len() as u32).map(|t| (s as u32) << 24 | t));
+        }
+        let body = build_terrain_phy2(cell_hash, &soup, &surfaces)?;
         let packfile = crate::havok::parse_phy2_body(&body)?;
         let meshes = packfile
             .shapes
@@ -1682,10 +1717,11 @@ impl TerrainCell {
         }
         let mut keys = walk.keys;
         keys.sort_unstable();
-        if keys.len() != ntris || keys.iter().enumerate().any(|(k, &v)| v != k as u32) {
+        if keys != want {
             return Err(format!(
-                "baked MOPP yields {} keys, not each of 0..{ntris} once",
-                keys.len()
+                "baked MOPP yields {} keys, not each of the {} triangles' once",
+                keys.len(),
+                want.len()
             ));
         }
         let mut prefix = [0u32; PHY2_PREFIX_WORDS];
@@ -1694,6 +1730,7 @@ impl TerrainCell {
         }
         let fixed = [
             (0, PHY2_TAG),
+            (2, 2),
             (3, 1),
             (4, 1),
             (5, 0),
@@ -1710,7 +1747,6 @@ impl TerrainCell {
                 ));
             }
         }
-        prefix[2] = self.phy2.prefix[2];
         self.phy2 = Phy2 {
             prefix,
             payload: body[4 * PHY2_PREFIX_WORDS..].to_vec(),
@@ -1869,17 +1905,18 @@ pub(crate) mod tests {
             },
         };
         cell.recompute_root_bounds();
-        let body = build_phy2_multi_hashed(0x1234_5678, &[cell.collision_soup().unwrap()]).unwrap();
-        let mut prefix = [0u32; PHY2_PREFIX_WORDS];
-        for (k, w) in prefix.iter_mut().enumerate() {
-            *w = u32_at(&body, 4 * k);
-        }
-        prefix[2] = 2;
-        cell.phy2 = Phy2 {
-            prefix,
-            payload: body[48..].to_vec(),
-        };
+        cell.build_collision(0x1234_5678, |p| Ok(ground_of(p)))
+            .unwrap();
         cell
+    }
+
+    /// The synthetic cell's surfaces: grass west of the middle, dirt east of it.
+    fn ground_of(p: [f32; 3]) -> u32 {
+        crate::hash::pandemic_hash_m2(if p[0] < 0.0 {
+            "Terrain_grass"
+        } else {
+            "Terrain_dirt"
+        })
     }
 
     #[test]
@@ -2037,32 +2074,57 @@ pub(crate) mod tests {
             .contains("belongs to"));
         let bytes = cell.encode().unwrap();
         let back = TerrainCell::decode(&bytes).unwrap();
-        let body: Vec<u8> = back
-            .phy2
-            .prefix
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .chain(back.phy2.payload.clone())
-            .collect();
+        let body = back.phy2.body();
         crate::havok::parse_phy2_body(&body).unwrap();
         assert_eq!(back.phy2.prefix[2], 2, "word 2 is carried from the cell");
-        let soups = vec![back.collision_soup().unwrap()];
+        let (tris, verts) = back.collision_soup().unwrap();
         let mopps = crate::mopp::extract_mopp_with_info(&body);
-        assert_eq!(mopps.len(), soups.len());
-        for ((code, info), (tris, verts)) in mopps.iter().zip(&soups) {
-            for (k, t) in tris.iter().enumerate() {
-                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                for &v in t {
-                    for a in 0..3 {
-                        lo[a] = lo[a].min(verts[v as usize][a]);
-                        hi[a] = hi[a].max(verts[v as usize][a]);
-                    }
+        let [(code, info)] = &mopps[..] else {
+            panic!("{} MOPPs", mopps.len())
+        };
+        let side = |t: &[u32; 3]| {
+            ground_of([
+                t.iter().map(|&v| verts[v as usize][0]).sum::<f32>() / 3.0,
+                0.0,
+                0.0,
+            ])
+        };
+        // The triangles of each subpart so far; subpart 0 is the first triangle's surface.
+        let mut counts = [0u32; 2];
+        for (k, t) in tris.iter().enumerate() {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for &v in t {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(verts[v as usize][a]);
+                    hi[a] = hi[a].max(verts[v as usize][a]);
                 }
-                assert!(
-                    crate::mopp::query_aabb(code, info, lo, hi).contains(&(k as u32)),
-                    "MOPP misses triangle {k}"
-                );
             }
+            let part = usize::from(side(t) != side(&tris[0]));
+            let key = (part as u32) << 24 | counts[part];
+            counts[part] += 1;
+            assert!(
+                crate::mopp::query_aabb(code, info, lo, hi).contains(&key),
+                "MOPP misses triangle {k} (key {key:#010X})"
+            );
+        }
+        assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+    }
+
+    /// An edit keeps the ground what it was: the surfaces come from the collider replaced, not from the
+    /// materials (the synthetic cell has one material and two surfaces).
+    #[test]
+    fn a_rebuilt_collider_keeps_the_surfaces_of_the_one_it_replaces() {
+        let mut cell = synthetic_cell();
+        cell.displace(|x, z| {
+            12.0 * (1.0 - ((x + 40.0).abs().max((z - 30.0).abs()) / 25.0)).max(0.0)
+        })
+        .unwrap();
+        cell.rebuild_collision(0x1234_5678).unwrap();
+        let c = Collider::read(&cell.phy2.body()).unwrap();
+        for (t, s) in c.triangles.iter().zip(&c.surfaces) {
+            let p = t.map(|v| c.vertices[v as usize]);
+            let mid = [0, 1, 2].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+            assert_eq!(*s, ground_of(mid), "triangle at {mid:?}");
         }
     }
 }

@@ -4,11 +4,13 @@
 //! Game-gated: built by the `retail` feature, reads the `vz.wad` named by the repo-root
 //! `.mercs2-local.toml`, and fails if it is absent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use mercs2_formats::ffcs::load_ffcs_archive;
+use mercs2_formats::hash::pandemic_hash_m2;
+use mercs2_formats::phy2_terrain::{build_terrain_phy2, by_surface, Collider, SURFACES};
 use mercs2_formats::placement::{
     comp_inventory, load_placements, load_scrub_placements, load_terrain_tiles,
 };
@@ -676,13 +678,7 @@ fn rebuilt_hq_collision_parses_and_never_misses_an_edited_triangle() {
     cell.rebuild_collision(HQ_CELL).unwrap();
     let bytes = cell.encode().unwrap();
     let back = TerrainCell::decode(&bytes).unwrap();
-    let body: Vec<u8> = back
-        .phy2
-        .prefix
-        .iter()
-        .flat_map(|w| w.to_le_bytes())
-        .chain(back.phy2.payload.iter().copied())
-        .collect();
+    let body = back.phy2.body();
     let packfile = mercs2_formats::havok::parse_phy2_body(&body).expect("rebuilt PHY2 re-parses");
     eprintln!(
         "rebuilt PHY2: {} bytes, prefix {:?}, classes {:?}",
@@ -691,36 +687,39 @@ fn rebuilt_hq_collision_parses_and_never_misses_an_edited_triangle() {
         packfile.class_counts
     );
 
-    let soups = vec![back.collision_soup().unwrap()];
+    let soup = back.collision_soup().unwrap();
+    let collider = Collider::read(&body).unwrap();
+    assert_eq!(collider.triangles.len(), soup.0.len());
     let mopps = mercs2_formats::mopp::extract_mopp_with_info(&body);
-    assert_eq!(mopps.len(), soups.len());
+    let [(code, info)] = &mopps[..] else {
+        panic!("{} MOPPs", mopps.len())
+    };
     let (mut queries, mut candidates) = (0usize, 0usize);
-    for (patch, ((code, info), (tris, verts))) in mopps.iter().zip(&soups).enumerate() {
-        for (k, t) in tris.iter().enumerate() {
-            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for &v in t {
-                for a in 0..3 {
-                    lo[a] = lo[a].min(verts[v as usize][a]);
-                    hi[a] = hi[a].max(verts[v as usize][a]);
-                }
+    for (t, key) in collider.triangles.iter().zip(&collider.keys) {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &v in t {
+            for a in 0..3 {
+                lo[a] = lo[a].min(collider.vertices[v as usize][a]);
+                hi[a] = hi[a].max(collider.vertices[v as usize][a]);
             }
-            let got = mercs2_formats::mopp::query_aabb(code, info, lo, hi);
-            assert!(
-                got.contains(&(k as u32)),
-                "shape {patch}: the MOPP misses triangle {k}"
-            );
-            queries += 1;
-            candidates += got.len();
         }
+        let got = mercs2_formats::mopp::query_aabb(code, info, lo, hi);
+        assert!(got.contains(key), "the MOPP misses key {key:#010X}");
+        queries += 1;
+        candidates += got.len();
     }
     eprintln!(
         "MOPP no-miss: {queries} triangle queries, {:.1} candidates each",
         candidates as f64 / queries as f64
     );
+    // The edit leaves the ground what it was: the surfaces are the retail collider's, none lost.
+    let surfaces = |c: &Collider| c.surfaces.iter().copied().collect::<BTreeSet<u32>>();
+    let retail_collider = Collider::read(&hq(r).phy2.body()).unwrap();
+    assert_eq!(surfaces(&collider), surfaces(&retail_collider));
     // The collider carries the raised apex.
-    let apex = soups
+    let apex = soup
+        .1
         .iter()
-        .flat_map(|(_, v)| v.iter())
         .find(|v| v[0] == APEX[0] && v[2] == APEX[1])
         .expect("a collision vertex under the apex");
     let before = hq(r);
@@ -741,6 +740,71 @@ fn rebuilt_hq_collision_parses_and_never_misses_an_edited_triangle() {
         "collider apex rose {} m",
         apex[1] - ground[1]
     );
+}
+
+/// The form of every retail cell's collider, and that the writer has it: a subpart per surface, none of
+/// them named twice; keys `subpart << 24 | place`; 10 after every triangle's indices; and a wrapper that
+/// is the writer's word for word but for what the geometry decides (bounds, vertex count and pointers).
+#[test]
+fn every_retail_collider_has_the_form_the_writer_gives_one() {
+    const WRAPPER_WORDS: usize = 88;
+    let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    // Pointers into the wrapper, relative to it; whatever the vertex pool and the surfaces size.
+    let head = |b: &[u8]| -> Vec<u32> {
+        let base = 48 + word(b, 32) as usize;
+        let pool = word(b, 28) as usize;
+        let tail = (4 * WRAPPER_WORDS + 6 * pool).next_multiple_of(4);
+        let mut w: Vec<u32> = (0..WRAPPER_WORDS).map(|k| word(b, base + 4 * k)).collect();
+        for (k, rel) in [(10, 136), (14, 68), (28, 244), (62, tail), (64, tail + 4 * w[63] as usize), (80, 4 * WRAPPER_WORDS)] {
+            assert_eq!(w[k] as usize, base + rel, "wrapper word {k}");
+            w[k] = 0;
+        }
+        assert_eq!(w[78] as usize, pool);
+        for k in [63, 67, 68, 69, 70, 71, 72, 78] {
+            w[k] = 0;
+        }
+        w
+    };
+    let known = SURFACES.map(pandemic_hash_m2);
+    let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut most = 0;
+    let r = retail();
+    for (hash, _, bytes) in &r.cells {
+        let body = TerrainCell::decode(bytes).unwrap().phy2.body();
+        let c = Collider::read(&body).unwrap_or_else(|e| panic!("{hash:#010X}: {e}"));
+        let groups = by_surface(&c.surfaces);
+        assert!(groups.iter().all(|g| known.contains(&g.0)), "{hash:#010X}: {groups:08X?}");
+        let want: Vec<u32> = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(s, g)| (0..g.1.len() as u32).map(move |t| (s as u32) << 24 | t))
+            .collect();
+        assert_eq!(c.keys, want, "{hash:#010X}");
+        most = most.max(groups.len());
+        for (s, g) in &groups {
+            *seen.entry(*s).or_default() += g.len();
+            // The subpart's triangles as the packfile holds them.
+            let rows: Vec<u8> = g
+                .iter()
+                .flat_map(|&t| {
+                    let [a, b, d] = c.triangles[t];
+                    [a, b, d, 10].map(|v| (v as u16).to_le_bytes())
+                })
+                .flatten()
+                .collect();
+            assert!(
+                body.windows(rows.len()).any(|w| w == rows),
+                "{hash:#010X}: surface {s:#010X}"
+            );
+        }
+        let built = build_terrain_phy2(*hash, &(c.triangles.clone(), c.vertices.clone()), &c.surfaces)
+            .unwrap_or_else(|e| panic!("{hash:#010X}: {e}"));
+        assert_eq!(head(&body), head(&built), "{hash:#010X}");
+        let again = Collider::read(&built).unwrap();
+        assert_eq!((again.keys, again.surfaces), (c.keys, c.surfaces), "{hash:#010X}");
+    }
+    assert_eq!(r.cells.len(), 400);
+    eprintln!("400 colliders; at most {most} subparts; triangles per surface {seen:08X?}");
 }
 
 /// Every retail cell's render triangles weld into one collider under the `u16` vertex limit, and its

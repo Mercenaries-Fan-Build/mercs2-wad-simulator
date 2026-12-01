@@ -46,7 +46,7 @@ use crate::havok_write::{write_classnames, write_packfile, DataSection};
 use crate::mopp;
 
 /// `0.01f` — the per-mesh convex/collision radius every retail `WpMeshShape16` carries at `obj+24`.
-const CONVEX_RADIUS: f32 = 0.01;
+pub(crate) const CONVEX_RADIUS: f32 = 0.01;
 
 /// The constant hash both retail single-mesh trailing-wrapper AA records carry at record+32
 /// (0xE8EB75D7 and 0x86D7CF92 both = this). A shape/type tag, reproduced verbatim.
@@ -1003,7 +1003,7 @@ pub fn validate_multi_shape_binding(body: &[u8], n: usize) -> Result<(), String>
 /// signatures (extracted from `vz.wad` blocks 826/2612). Only `WpArray`, `hkpMoppBvTreeShape`,
 /// `hkpMoppCode` and `WpMeshShape16` are referenced by fixups; the rest are type-registration entries
 /// reproduced verbatim for faithfulness.
-const MESH_CLASSES: &[(u32, &str)] = &[
+pub(crate) const MESH_CLASSES: &[(u32, &str)] = &[
     (0x38771f8e, "hkClass"),
     (0xa5240f57, "hkClassMember"),
     (0x8a3609cf, "hkClassEnum"),
