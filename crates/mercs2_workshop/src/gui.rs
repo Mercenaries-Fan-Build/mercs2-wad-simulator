@@ -837,6 +837,49 @@ pub mod theme {
         });
     }
 
+    /// A bordered word in a card's header, in `color` or neutral. It is cut to the width left, and its
+    /// hover then gives it whole.
+    pub fn tag(ui: &mut egui::Ui, label: &str, color: Option<Color32>) {
+        let (txt, stroke) = color.map_or((TX, LINE2), |c| (c, c.gamma_multiply(0.6)));
+        let pad = egui::vec2(5.0, 1.0);
+        let galley = egui::WidgetText::from(disp_text(label, style_eyebrow(), txt)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (ui.available_width() - 2.0 * pad.x).max(0.0),
+            style_eyebrow(),
+        );
+        let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, egui::Sense::hover());
+        ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        let cut = galley.elided;
+        ui.painter().galley(rect.min + pad, galley, txt);
+        if cut {
+            resp.on_hover_text(label);
+        }
+    }
+
+    /// The filter field of a list: a search glyph and the text.
+    pub fn filter_field(ui: &mut egui::Ui, text: &mut String) {
+        egui::Frame::NONE
+            .fill(G0)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .apply_stroke_and_expansion_without_layout_shift(egui::Stroke::new(1.0, LINE), 0.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                    let (c, s) = (r.center(), egui::Stroke::new(1.4, FAINT));
+                    ui.painter().circle_stroke(c + egui::vec2(-1.5, -1.5), 4.0, s);
+                    ui.painter().line_segment([c + egui::vec2(1.8, 1.8), c + egui::vec2(5.0, 5.0)], s);
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text("filter…")
+                            .frame(egui::Frame::NONE.inner_margin(TEXT_EDIT_MARGIN))
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            });
+    }
+
     /// A HUD chip drawn over the viewport (Orbit / clip position / legend). `on` = lit brass;
     /// `dot` paints a small status square before the label. Non-interactive (status only).
     pub fn chip(ui: &mut egui::Ui, label: &str, on: bool, dot: Option<Color32>) {
@@ -885,6 +928,27 @@ pub mod theme {
         badge: Option<&str>,
         add: impl FnOnce(&mut egui::Ui) -> R,
     ) -> R {
+        card_header(ui, title, badge, None::<fn(&mut egui::Ui)>, add)
+    }
+
+    /// [`card`], with `head` drawn in its header between the title and the badge, in the width they leave.
+    pub fn card_with<R>(
+        ui: &mut egui::Ui,
+        title: &str,
+        badge: Option<&str>,
+        head: impl FnOnce(&mut egui::Ui),
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        card_header(ui, title, badge, Some(head), add)
+    }
+
+    fn card_header<R>(
+        ui: &mut egui::Ui,
+        title: &str,
+        badge: Option<&str>,
+        head: Option<impl FnOnce(&mut egui::Ui)>,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
         egui::Frame::NONE
             .fill(G2)
             .corner_radius(egui::CornerRadius::same(6))
@@ -897,9 +961,14 @@ pub mod theme {
                     ui.painter().rect_filled(r, egui::CornerRadius::ZERO, BRASS_DK);
                     ui.add_space(3.0);
                     ui.label(disp_text(title.to_uppercase(), style_eyebrow(), DIM));
-                    if let Some(b) = badge {
+                    if badge.is_some() || head.is_some() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(b).monospace().color(FAINT));
+                            if let Some(b) = badge {
+                                ui.label(egui::RichText::new(b).monospace().color(FAINT));
+                            }
+                            if let Some(head) = head {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), head);
+                            }
                         });
                     }
                 });
