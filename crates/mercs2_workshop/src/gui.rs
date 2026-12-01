@@ -1806,6 +1806,8 @@ pub mod theme {
     #[derive(Clone, Copy)]
     pub enum RailIcon {
         Inspect,
+        /// The Level page: a stack of layers.
+        Level,
         Mods,
         Skeleton,
         /// The Depot: a storehouse — a pitched roof over a wall with a door.
@@ -1838,6 +1840,18 @@ pub mod theme {
             RailIcon::Inspect => {
                 p.circle_stroke(c + vec2(-1.5, -1.5), 5.0, s);
                 p.line_segment([c + vec2(1.8, 1.8), c + vec2(6.0, 6.0)], s);
+            }
+            RailIcon::Level => {
+                // `RailLevel`'s LEVEL path: M0 -7 L7.5 -3.4 L0 0.2 L-7.5 -3.4Z M-7.5 0 L0 3.6 L7.5 0
+                // M-7.5 3.4 L0 7 L7.5 3.4.
+                let top = [vec2(0.0, -7.0), vec2(7.5, -3.4), vec2(0.0, 0.2), vec2(-7.5, -3.4)];
+                for k in 0..top.len() {
+                    p.line_segment([c + top[k], c + top[(k + 1) % top.len()]], s);
+                }
+                for (side, low) in [(0.0, 3.6), (3.4, 7.0)] {
+                    p.line_segment([c + vec2(-7.5, side), c + vec2(0.0, low)], s);
+                    p.line_segment([c + vec2(0.0, low), c + vec2(7.5, side)], s);
+                }
             }
             RailIcon::Mods => {
                 p.circle_stroke(c + vec2(-3.5, -3.5), 3.0, s);
