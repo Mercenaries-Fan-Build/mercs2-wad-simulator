@@ -1,4 +1,4 @@
-# Inspect tabs — behaviour contract (Anims · VFX · UI · FaceFX · Text · Layers)
+# Inspect tabs — behaviour contract (Anims · VFX · UI · FaceFX · Text; the layer view)
 
 The Workshop Polish Pass design draws Inspect only on the Models tab (`Inspect.dc.html`); the other tabs
 follow that page's frame: the list at left, the viewport in the middle, the inspector at right, the
@@ -12,7 +12,7 @@ decoded yet, the decode is part of this pass and its proof is named in the row.
 Decisions taken with the user (2026-10-27): one shared **hero** model that Anims and FaceFX play on,
 compatible models listed first; VFX plays in a sim wired to every decoded field, its units pinned from
 the memory dumps in `game-files/memory-dumps`; FaceFX goes all the way to a moving face; Layers draw as
-3D instances in the Inspect viewport; Inspect reads **every original game WAD that is present**;
+3D instances in the viewport; Inspect reads **every original game WAD that is present**;
 the UI tab renders the movie; names whose only source is block-string harvesting are dropped.
 
 ## Shared
@@ -112,9 +112,12 @@ the UI tab renders the movie; names whose only source is block-string harvesting
 
 ## Layers (923 `layer`, `0xE6B81A54`)
 
+The layer view is the Level page's viewport; its outliner lists the layers
+([`level_editor.md`](level_editor.md)).
+
 | Element | Action → effect | Data / code | Writes | Proof |
 |---|---|---|---|---|
-| Row click / Enter | the viewport switches to the layer view: every entity of the layer placed in 3D at its position and rotation, camera framing the layer's bounds (orbit + pan + zoom). The models load a few a frame, the viewport chip counting them, so a layer of thousands stays live. A model opened on another tab leaves the view. **Frame layer** on the verb bar frames it whole again | `layerview::LayerView::{read, step, framing}`, `worldutil::PlacedCatalog` | — | captures of `vz_state_pmccon004` and `vz_car_city` (5,848 entities, the largest) |
+| Row click | the viewport draws the layer: every entity of the layer placed in 3D at its position and rotation, camera framing the layer's bounds (orbit + pan + zoom). The models load a few a frame, the viewport chip counting them, so a layer of thousands stays live. Level and Inspect share the viewport: a layer opened closes Inspect's model, and a model opened closes the layer. **Frame layer** on the verb bar frames it whole again | `layerview::LayerView::{read, step, framing}`, `worldutil::PlacedCatalog` | — | captures of `vz_state_pmccon004` and `vz_car_city` (5,848 entities, the largest) |
 | What an entity draws | its own `ModelName`, else its template's (`Transform.Parent`; a `Model` of 0 is no model), and its `PhysicalLink` children, its own records else its template's: each child template's model at the parent's HIER node (`HardPoint`, 0 = the entity itself) times the link's offset, and the child's own links below it. A child that is an entity of the layer (891 of retail's 901 placed links) is that entity, and it sits at its parent × hard point × offset, not at its own `Transform` (`LayerEntity::link`); the entity card shows `frame` world or linked, the parent, the hard point and the stored position. A `TerrainObject` draws its terrain mesh. Each instance is in its template's state (`OSMStateParameter`), a kit in its first listed outfit, rotors at rest, characters in their bind pose. Riders and held equipment are not drawn: their pose needs the seat and the animation. An entity with nothing to draw is a labelled marker of its kind, from the classes it and its template carry (`layerview::marker_kind`); one whose model no archive carries is a red `Missing model` marker | `mercs2_formats::physical_link`, `placement::entity_classes`, `layerview::{walk_links, marker_kind}` | — | test: `vz_state_pmccon004` 361 entities, 336 with a Parent, each a model or a marker; every layer reads (101,299 entities); every link quaternion is a rotation; capture of `M113 (VZ)`, its gun on its mount; `linked_entities_sit_where_retail_puts_them` against live positions from captures |
 | Markers (viewport) | a dot and its kind; labels go nearest first and never stack. A model too small to see (under 4 points) keeps a small brass dot, so a layer framed whole shows where its models are | `layerview::overlay` | — | captures |
 | Entity table (inspector) | every entity: name and kind, with template and position on hover; click selects it and frames it; clicking an entity in the viewport selects its row and scrolls to it. The selection's card names its template, position, models and why a part does not draw | `layerview::{inspector, pick}` | — | test: `pick` (nearest under the cursor, a marker's reach); `--ui-state` `entity` capture |
