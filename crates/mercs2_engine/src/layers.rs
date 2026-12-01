@@ -1,10 +1,11 @@
-//! A level's placement layers: what each one holds, and which of them are on
+//! A level's placement layers: what each one holds, which of them are on, and who switches each
 //! (`docs/modernization/workshop_pages/level_editor.md`).
 //!
 //! A row ([`LayerRow`]) is read from the layer's container, with its entities resolved as the world's
 //! activation does ([`PlacedCatalog`]). Which layers a level loads is what its master script says: the
 //! names in `_tStaticLayers` and `_tDefaultDynamicLayers`, read by running the shipped bytecode's main
 //! chunk on the game's Lua VM ([`MasterLayers`]), so any level answers, with or without a decompile.
+//! Who switches a layer ([`Lifecycle`]) is what the level's scripts say ([`LevelScripts`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -15,7 +16,7 @@ use mercs2_formats::types::TYPE_ID_LAYER;
 use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
 
 use crate::asset::AssetSource;
-use crate::script::mercs2_luac::rt::{Lua, Table, Value};
+use crate::level_scripts::{names, LevelScripts, Mission, Sandbox, Target};
 use crate::worldutil::{PlacedCatalog, TemplateRecords, LAYER_TYPE_HASH};
 
 /// Where a layer is: the archive that resolves it, and its block there.
@@ -27,11 +28,22 @@ pub struct LayerHome {
     pub path: String,
 }
 
+impl LayerHome {
+    /// The name in the block's path, `blocks\VZ\<name>_P000_Q3.block`.
+    fn path_name(&self) -> Option<&str> {
+        let file = self.path.rsplit(['\\', '/']).next()?;
+        let at = file.to_ascii_lowercase().rfind("_p0")?;
+        Some(&file[..at])
+    }
+}
+
 /// One layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerRow {
     /// `pandemic_hash_m2` of its name.
     pub hash: u32,
+    /// Its name, where one that hashes to it is known ([`Self::read`], [`name_rows`]).
+    pub name: Option<String>,
     pub home: LayerHome,
     pub entities: usize,
     /// Entities with a template (`Transform.Parent`).
@@ -84,6 +96,20 @@ pub fn catalog(assets: &mut AssetSource) -> Result<Vec<LayerRow>, String> {
     Ok(rows)
 }
 
+/// Name every row that has none after the first of `names` that hashes to it.
+pub fn name_rows<'n>(rows: &mut [LayerRow], names: impl IntoIterator<Item = &'n str>) {
+    let mut unnamed: HashMap<u32, usize> =
+        rows.iter().enumerate().filter(|(_, r)| r.name.is_none()).map(|(i, r)| (r.hash, i)).collect();
+    for n in names {
+        if unnamed.is_empty() {
+            return;
+        }
+        if let Some(i) = unnamed.remove(&pandemic_hash_m2(n)) {
+            rows[i].name = Some(n.to_string());
+        }
+    }
+}
+
 /// The classes of every key the world's templates name.
 pub fn template_classes(we: &WorldEntity) -> HashMap<u32, BTreeSet<String>> {
     let mut out: HashMap<u32, BTreeSet<String>> = HashMap::new();
@@ -105,7 +131,7 @@ fn most_first(counts: BTreeMap<String, usize>) -> Vec<(String, usize)> {
 }
 
 impl LayerRow {
-    /// Read layer `hash` from its container `block`.
+    /// Read layer `hash` from its container `block`. Its name is its block path's, when that hashes to it.
     pub fn read(
         hash: u32,
         home: LayerHome,
@@ -143,6 +169,7 @@ impl LayerRow {
         }
         Ok(LayerRow {
             hash,
+            name: home.path_name().filter(|n| pandemic_hash_m2(n) == hash).map(str::to_string),
             home,
             entities: keys.len(),
             templated,
@@ -154,37 +181,6 @@ impl LayerRow {
         })
     }
 }
-
-/// The environment a master's main chunk runs in: its own globals, over the standard functions that only
-/// compute, over a stand-in for anything else that takes any use and does nothing. A mod's script runs
-/// in it, so nothing here may lead to the real globals, a file or a process: `getfenv`, `setfenv`,
-/// `require`, `package`, `debug`, `io`, `os`, and everything that loads code are stand-ins.
-const STAND_INS: &str = r##"
-local PURE, PROXY = {}, {}
-for _, k in ipairs({
-  "assert", "error", "getmetatable", "ipairs", "math", "next", "pairs", "pcall", "rawequal", "rawget",
-  "rawset", "select", "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack", "xpcall",
-}) do
-  PURE[k] = _G[k]
-end
-local function proxy() return setmetatable({}, PROXY) end
-PROXY.__index = function(p, k)
-  local s = proxy()
-  rawset(p, k, s)
-  return s
-end
-PROXY.__call = function() return proxy() end
-local env = {import = function() end, inherit = function() end, print = function() end}
-env._G = env
-return setmetatable(env, {__index = function(e, k)
-  local v = PURE[k]
-  if v == nil then
-    v = proxy()
-    rawset(e, k, v)
-  end
-  return v
-end})
-"##;
 
 /// The layers a level's master script loads.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -199,22 +195,10 @@ impl MasterLayers {
     /// Run the main chunk of a master script's bytecode and read its lists. It has the standard functions
     /// that only compute; every other function, module and engine namespace is an inert stand-in (`qm
     /// link` splices a hook that uses them onto a linked master), and a list that is one, or holds one,
-    /// is an error. Nothing bounds how long the chunk runs: run it on a worker.
+    /// is an error. So is a chunk that runs on and on: run it on a worker.
     pub fn read(luaq: &[u8]) -> Result<MasterLayers, String> {
-        let lua = Lua::new().map_err(|e| e.to_string())?;
-        let env: Table = lua.load(STAND_INS).set_name("@layers").eval().map_err(|e| e.to_string())?;
-        lua.load(luaq).set_name("@master").set_environment(env.clone()).exec().map_err(|e| format!("master script: {e}"))?;
-        let list = |name: &str| -> Result<Option<Vec<String>>, String> {
-            match env.raw_get::<Value>(name).map_err(|e| format!("{name}: {e}"))? {
-                Value::Nil => Ok(None),
-                Value::Table(t) if t.get_metatable().is_some() => Err(format!("{name} comes from another module, which is not run")),
-                Value::Table(t) => {
-                    let names = t.sequence_values::<String>().collect::<Result<Vec<_>, _>>().map_err(|e| format!("{name}: {e}"))?;
-                    Ok(Some(names))
-                }
-                v => Err(format!("{name} is a {}, not a table", v.type_name())),
-            }
-        };
+        let master = Sandbox::run(luaq).map_err(|e| format!("master script: {e}"))?;
+        let list = |name: &str| master.table(name)?.map(|t| names(name, &t)).transpose();
         Ok(MasterLayers {
             statics: list("_tStaticLayers")?.ok_or("the master script has no _tStaticLayers")?,
             dynamics: list("_tDefaultDynamicLayers")?.unwrap_or_default(),
@@ -246,14 +230,71 @@ impl MasterLayers {
     }
 }
 
+/// Who switches a layer. A layer is the first of these that holds of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lifecycle {
+    /// In the master's `_tStaticLayers`.
+    Static,
+    /// `<level>_base`.
+    Root,
+    /// In the master's `_tDefaultDynamicLayers`.
+    NewGame,
+    /// Named by a script that inherits `MrxMissionFlow`.
+    Story,
+    /// Named by another script, in a job's or an outpost's slot, or a mission's own layer.
+    Mission,
+    /// Shares a block with a static layer, and nothing above.
+    StaticBlock,
+    /// None of these. It does not say the layer never loads.
+    Unrequested,
+}
+
+impl Lifecycle {
+    /// The lifecycle of each of `rows`, by hash.
+    pub fn of(
+        level: &str,
+        rows: &[LayerRow],
+        master: &MasterLayers,
+        scripts: &LevelScripts,
+        targets: &[Target],
+        missions: &[Mission],
+    ) -> HashMap<u32, Lifecycle> {
+        let hashes = |names: &[String]| names.iter().map(|n| pandemic_hash_m2(n)).collect::<BTreeSet<_>>();
+        let (statics, dynamics) = (hashes(&master.statics), hashes(&master.dynamics));
+        let root = pandemic_hash_m2(&format!("{level}_base"));
+        let sites = scripts.sites(&rows.iter().map(|r| r.hash).collect());
+        let flow = |script: &str| scripts.get(script).is_some_and(|s| scripts.inherits(s, "MrxMissionFlow"));
+        let story: BTreeSet<u32> = sites.iter().filter(|(_, s)| s.iter().any(|s| flow(&s.script))).map(|(h, _)| *h).collect();
+        let mut mission: BTreeSet<u32> = sites.into_keys().collect();
+        mission.extend(targets.iter().flat_map(|t| t.slots.values()).map(|n| pandemic_hash_m2(n)));
+        mission.extend(missions.iter().flat_map(Mission::layers).map(|n| pandemic_hash_m2(&n)));
+        let resident = master.resident(level, rows);
+        rows.iter()
+            .map(|r| {
+                let of = [
+                    (statics.contains(&r.hash), Lifecycle::Static),
+                    (r.hash == root, Lifecycle::Root),
+                    (dynamics.contains(&r.hash), Lifecycle::NewGame),
+                    (story.contains(&r.hash), Lifecycle::Story),
+                    (mission.contains(&r.hash), Lifecycle::Mission),
+                    (resident.contains(&r.hash), Lifecycle::StaticBlock),
+                ];
+                (r.hash, of.into_iter().find(|(holds, _)| *holds).map_or(Lifecycle::Unrequested, |(_, l)| l))
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::level_scripts::Script;
     use crate::script::mercs2_luac::compile;
 
     fn row(name: &str, block: u16) -> LayerRow {
         LayerRow {
             hash: pandemic_hash_m2(name),
+            name: Some(name.into()),
             home: LayerHome { archive: "vz.wad".into(), block, path: String::new() },
             entities: 1,
             templated: 0,
@@ -350,5 +391,48 @@ mod tests {
         assert_eq!(m.resident("lvl", &rows), BTreeSet::from([h("l_one"), h("l_mate"), h("lvl_base")]));
         assert_eq!(m.new_game("lvl", &rows), BTreeSet::from([h("l_one"), h("l_mate"), h("lvl_base"), h("l_dyn")]));
         assert_eq!(m.with_dynamic("lvl", &rows, &["l_other"]), BTreeSet::from([h("l_one"), h("l_mate"), h("lvl_base"), h("l_other")]));
+    }
+
+    #[test]
+    fn a_layer_is_named_by_its_block_only_when_the_name_is_its_own() {
+        let home = |path: &str| LayerHome { archive: "vz.wad".into(), block: 0, path: path.into() };
+        assert_eq!(home(r"blocks\VZ\vz_state_a_P000_Q3.block").path_name(), Some("vz_state_a"));
+        assert_eq!(home(r"blocks\VZ\vz_p01_P000_Q3.block").path_name(), Some("vz_p01"));
+        assert_eq!(home("odd").path_name(), None);
+        let mut rows = [row("vz_one", 1), row("vz_two", 2)];
+        rows[0].name = None;
+        rows[1].name = None;
+        name_rows(&mut rows, ["nothing", "VZ_Two"]);
+        assert_eq!(rows.map(|r| r.name), [None, Some("VZ_Two".to_string())]);
+    }
+
+    #[test]
+    fn a_layers_lifecycle_is_the_first_that_holds_of_it() {
+        let m = master("_tStaticLayers = {'L_one'}\n_tDefaultDynamicLayers = {'l_dyn'}").unwrap();
+        let mut scripts = LevelScripts::default();
+        for (name, src) in [
+            ("flow", "inherit('MrxMissionFlow')\nMark('l_dyn') Mark('l_story')"),
+            ("con", "Add('l_story') Add('l_con') Add('l_one')"),
+        ] {
+            scripts.add(Script::read(name, compile(src, name).unwrap()).unwrap());
+        }
+        let target = Target { script: "job".into(), name: "T".into(), slots: BTreeMap::from([("sStagingLayer".into(), "L_slot".into())]) };
+        let mission = Mission { id: "PmcCon001".into(), layers: None };
+        let rows = [
+            ("l_one", 29),
+            ("lvl_base", 3),
+            ("l_dyn", 5),
+            ("l_story", 6),
+            ("l_con", 7),
+            ("l_slot", 8),
+            ("vz_state_pmccon001", 9),
+            ("l_mate", 29),
+            ("l_none", 10),
+        ]
+        .map(|(n, b)| row(n, b));
+        let of = Lifecycle::of("lvl", &rows, &m, &scripts, &[target], &[mission]);
+        use Lifecycle as L;
+        let want = [L::Static, L::Root, L::NewGame, L::Story, L::Mission, L::Mission, L::Mission, L::StaticBlock, L::Unrequested];
+        assert_eq!(rows.map(|r| of[&r.hash]), want);
     }
 }
