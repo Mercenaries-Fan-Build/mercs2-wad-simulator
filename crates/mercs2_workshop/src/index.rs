@@ -47,7 +47,7 @@ pub enum Kind {
     FaceFx,
     Text,
     /// World-state placement layers (`vz_state_*` / `layers_static`) — the overlays `edit_world`
-    /// and `activate_layer` operate on. Browse-only: a layer is a set of placements, not a render.
+    /// and `activate_layer` operate on. They are the Level page's, not a tab of Inspect.
     Layer,
 }
 
@@ -62,6 +62,18 @@ impl Kind {
         Kind::FaceFx,
         Kind::Text,
         Kind::Layer,
+    ];
+
+    /// Inspect's tabs.
+    pub const TABS: [Kind; 8] = [
+        Kind::Model,
+        Kind::Texture,
+        Kind::Animation,
+        Kind::Effect,
+        Kind::Audio,
+        Kind::UiGfx,
+        Kind::FaceFx,
+        Kind::Text,
     ];
 
     pub fn label(self) -> &'static str {
