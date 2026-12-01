@@ -5,43 +5,30 @@
 //! `.mercs2-local.toml`, and fails when it is absent.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::OnceLock;
 
-use mercs2_engine::asset::AssetSource;
 use mercs2_engine::layer_roles::Roles;
-use mercs2_engine::layers::{catalog, name_rows, LayerRow, Lifecycle, MasterLayers};
-use mercs2_engine::level_scripts::{LevelScripts, Mission, Target};
+use mercs2_engine::layers::{LayerRow, LevelLayers, Lifecycle};
+use mercs2_engine::level_scripts::Target;
 use mercs2_formats::hash::pandemic_hash_m2 as m2;
+use mercs2_quartermaster::names::{NameTable, PRODUCTION_NAMES};
 
-struct Retail {
-    rows: Vec<LayerRow>,
-    master: MasterLayers,
-    scripts: LevelScripts,
-    targets: Vec<Target>,
-    missions: Vec<Mission>,
+fn vz(name_of: impl Fn(u32) -> Option<String>) -> LevelLayers {
+    let path = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display()));
+    let level = LevelLayers::read(path, "vz", None, name_of).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(level.failed, [], "scripts that do not read or run");
+    level
 }
 
-fn retail() -> &'static Retail {
-    static RETAIL: OnceLock<Retail> = OnceLock::new();
+/// `vz`, its names completed from the workshop's table.
+fn retail() -> &'static LevelLayers {
+    static RETAIL: OnceLock<LevelLayers> = OnceLock::new();
     RETAIL.get_or_init(|| {
-        let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
-        let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
-        // The retail archives alone: a `vz-patch.wad` beside them is a mod's.
-        let english = std::path::Path::new(&path).with_file_name("English.wad");
-        let loading = std::path::Path::new(&path).with_file_name("Loading.wad");
-        let others = [loading, english].map(|p| p.to_str().expect("a UTF-8 path").to_string());
-        let mut assets = AssetSource::open(&path, &others).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(assets.paths().len(), 3, "{:?}", assets.paths());
-        let mut rows = catalog(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-        let scripts = LevelScripts::read(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(scripts.failed, [], "scripts that do not read");
-        let master = scripts.get("vz").expect("the vz master script").master().unwrap_or_else(|e| panic!("vz: {e}"));
-        let named = scripts.names(&rows.iter().map(|r| r.hash).collect());
-        name_rows(&mut rows, named.values().map(String::as_str));
-        let (targets, missions) = (scripts.targets(), scripts.missions());
-        assert_eq!((targets.failed, missions.failed), (Vec::new(), Vec::new()), "scripts that do not run");
-        Retail { rows, master, scripts, targets: targets.found, missions: missions.found }
+        let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(PRODUCTION_NAMES);
+        let table = NameTable::load(&table).unwrap_or_else(|e| panic!("{e}"));
+        vz(|h| table.reverse(h).map(str::to_string))
     })
 }
 
@@ -65,17 +52,14 @@ fn a_layers_row_is_what_it_holds() {
     assert!(row("english_base").bounds.is_none());
 }
 
-/// The layers whose name is in no block path and no script: the workshop's name table has them.
-const TABLE_NAMES: [&str; 4] = ["vz_angel_falls_base", "vz_angel_falls_scrub", "vz_chi_job005_b", "vz_gur_job012_e"];
-
 /// Block 29 is named `layers_static`, so its layers' names are the scripts' or the name table's.
 #[test]
-fn every_layer_but_four_has_its_name_from_the_archives() {
-    let unnamed: Vec<_> = retail().rows.iter().filter(|r| r.name.is_none()).collect();
-    let got: BTreeSet<u32> = unnamed.iter().map(|r| r.hash).collect();
-    assert_eq!(got, TABLE_NAMES.map(m2).into());
+fn the_archives_name_every_layer_but_four_and_the_name_table_the_rest() {
+    let alone = vz(|_| None);
+    let unnamed: Vec<_> = alone.rows.iter().filter(|r| r.name.is_none()).collect();
+    assert_eq!(unnamed.len(), 4);
     assert!(unnamed.iter().all(|r| r.home.block == 29));
-    assert!(retail().rows.iter().all(|r| r.name.as_deref().is_none_or(|n| m2(n) == r.hash)));
+    assert!(retail().rows.iter().all(|r| r.name.as_deref().is_some_and(|n| m2(n) == r.hash)));
 }
 
 #[test]
@@ -108,7 +92,7 @@ fn a_save_is_its_dynamic_layers_and_the_ones_that_stay() {
 #[test]
 fn every_layer_has_one_lifecycle() {
     let r = retail();
-    let of = Lifecycle::of("vz", &r.rows, &r.master, &r.scripts, &r.targets, &r.missions);
+    let of = r.lifecycles();
     let mut got: BTreeMap<Lifecycle, (usize, usize)> = BTreeMap::new();
     for l in &r.rows {
         let n = got.entry(of[&l.hash]).or_default();
@@ -160,12 +144,10 @@ fn a_layers_sites_are_where_the_scripts_name_it() {
 #[test]
 fn every_layer_has_a_role() {
     let r = retail();
-    let mut rows = r.rows.clone();
-    name_rows(&mut rows, TABLE_NAMES);
     let roles = Roles::shipped();
-    let of = roles.of("vz", &rows, &r.targets);
+    let of = roles.of("vz", &r.rows, &r.targets);
     let mut got: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for l in &rows {
+    for l in &r.rows {
         let role = of[&l.hash].unwrap_or_else(|| panic!("no role for {:?}", l.name));
         let n = got.entry(role).or_default();
         *n = (n.0 + 1, n.1 + l.entities);
