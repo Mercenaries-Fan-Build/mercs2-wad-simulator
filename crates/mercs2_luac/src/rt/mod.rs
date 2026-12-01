@@ -272,6 +272,17 @@ impl Lua {
         any.downcast::<T>().ok().map(AppDataRef)
     }
 
+    /// Fail whatever this VM runs once it has executed `limit` instructions in all. From then on every
+    /// instruction raises, so a script's own `pcall` cannot carry on past the limit.
+    ///
+    /// It counts Lua instructions: the time one library call takes (`string.rep`, a `string.find`
+    /// pattern) is not bounded. A coroutine counts its own.
+    pub fn limit_instructions(&self, limit: std::num::NonZeroU32) {
+        let count = c_int::try_from(limit.get()).unwrap_or(c_int::MAX);
+        // SAFETY: the state is live, and the hook touches nothing but the state it is given.
+        unsafe { sys::lua_sethook(self.state(), Some(instruction_limit), sys::LUA_MASKCOUNT, count) };
+    }
+
     /// Begin loading a chunk. Configure it, then [`Chunk::exec`] or [`Chunk::call`].
     pub fn load<'a>(&'a self, source: impl AsRef<[u8]>) -> Chunk<'a> {
         Chunk { lua: self, source: source.as_ref().to_vec(), name: None, env: None }
@@ -556,6 +567,15 @@ unsafe fn raise(l: *mut lua_State, msg: String) -> c_int {
 }
 
 // ─── chunks ──────────────────────────────────────────────────────────────────────────────────
+
+/// The [`Lua::limit_instructions`] hook: raise, now and at every instruction from here on.
+///
+/// `lua_error` unwinds by `longjmp`, so this frame holds nothing to drop.
+unsafe extern "C-unwind" fn instruction_limit(l: *mut lua_State, _ar: *mut sys::lua_Debug) {
+    sys::lua_sethook(l, Some(instruction_limit), sys::LUA_MASKCOUNT, 1);
+    sys::lua_pushstring(l, c"the script ran past its instruction limit".as_ptr());
+    sys::lua_error(l);
+}
 
 /// A chunk being prepared for loading. Mirrors mlua's builder so call sites port unchanged.
 pub struct Chunk<'a> {
