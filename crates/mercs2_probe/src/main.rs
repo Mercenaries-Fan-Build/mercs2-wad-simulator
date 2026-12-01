@@ -147,7 +147,7 @@ fn usage() -> ! {
          \x20 anim-table <name|0xH> [--handle 0xH] [--list <column>]   (an animationtable's rows verbatim)\n\
          \x20 clip-names <review.tsv>       (name AnimationLookup clips from their rows; a review file, merges nothing)\n\
          \x20 facefx <name|0xH> | --all     (a FaceFX actor / anim set by name; --all reads every one and prints the census)\n\
-         \x20 layer <name|0xH> | --all | --frames <capture> | --loaded <capture> | --near <x> <z> <radius> | --catalog <out.tsv> [--also <archives>] [--overlay <wad>]  (a placement layer's entities with their models and classes; --all prints the census; --frames tests Transforms against a capture's live positions; --loaded measures which layers a capture holds; --near lists what every layer places around a point; --catalog writes a row per layer, --overlay mounts a level such as the DLC above the base)\n\
+         \x20 layer <name|0xH> | --all | --frames <capture> | --loaded <capture> | --near <x> <z> <radius> | --catalog <out.tsv> [--level <name>] [--also <archives>] [--overlay <wad>]  (a placement layer's entities with their models and classes; --all prints the census; --frames tests Transforms against a capture's live positions; --loaded measures which layers a capture holds; --near lists what every layer places around a point; --catalog writes a row per layer, --overlay mounts a level such as the DLC above the base)\n\
          \x20 we-template <name|0xKEY>... | --class <Class> | --uses <0xU32>   (worldentity templates / records)\n\
          \x20 ecs-survey <big-endian archive> <out.tsv> [--raw <dir>]   (a console archive's ECS containers as stored; no --wad)\n\
          \x20 ecs-compare <archive a> <archive b> <out.tsv> --vz-wad <pc vz.wad> [--diffs <file>]   (two archives' ECS containers, converted, record by record; no --wad)\n\
@@ -1744,12 +1744,13 @@ fn main() {
         "layer" => {
             if args.iter().any(|a| a == "--catalog") {
                 let out = flag_val(&args, "--catalog").unwrap_or_else(|| {
-                    eprintln!("layer: usage: mercs2_probe layer --catalog <out.tsv> [--also <archive,archive>] [--overlay <wad>]");
+                    eprintln!("layer: usage: mercs2_probe layer --catalog <out.tsv> [--level <name>] [--also <archive,archive>] [--overlay <wad>]");
                     std::process::exit(2);
                 });
+                let level = flag_val(&args, "--level").unwrap_or_else(|| "vz".to_string());
                 let also: Vec<String> = flag_val(&args, "--also").map_or(Vec::new(), |v| v.split(',').map(str::to_string).collect());
                 let overlays: Vec<String> = flag_val(&args, "--overlay").into_iter().collect();
-                run(layer::layer_catalog(&wadpath, std::path::Path::new(&out), &also, &overlays));
+                run(layer::layer_catalog(&wadpath, &level, std::path::Path::new(&out), &also, &overlays));
             } else if args.iter().any(|a| a == "--frames") {
                 let capture = flag_val(&args, "--frames").unwrap_or_else(|| {
                     eprintln!("layer: usage: mercs2_probe layer --frames <capture>");
