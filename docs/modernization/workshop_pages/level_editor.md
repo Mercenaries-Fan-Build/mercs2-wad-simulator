@@ -67,11 +67,13 @@ runs it on a worker. A level's own layer lists come from its master script's byt
 does not read or run is listed with why, never left out.
 
 Those scripts may be a mod's. They run with no file, no process, no engine, and a bound on the
-instructions they may run; the time one library call takes is not bounded.
+instructions they may run; the time one library call takes, and the memory a script takes, are not
+bounded.
 
-The page reads the shipped archives and the level's own WAD, not an installed `vz-patch.wad`: Ess links
-a module that holds every known name there, and with it 102 of the 104 unrequested layers read as named
-by a script.
+`layers::LevelLayers::read` is that reader, and the probe and the page share it. It reads the shipped
+archives and the level's own WAD, not an installed `vz-patch.wad`: Ess links a module that holds every
+known name there, and with it 102 of the 104 unrequested layers read as named by a script. The rows of a
+level with its own WAD are the layers that WAD holds, `dlc01`'s 20 and not Venezuela's 925.
 
 ## Layer taxonomy
 
@@ -86,8 +88,8 @@ defenses of a target. Name case never matters: the hash folds it and `mrxlayerma
 name.
 
 A layer's name is its block path's, for 752 of 925, else a script's string; each must hash to the layer.
-Four of block 29 are in neither and take theirs from the workshop's name table: `vz_angel_falls_base`,
-`vz_angel_falls_scrub`, `vz_chi_job005_b`, `vz_gur_job012_e`.
+Four of block 29 are in neither, `vz_angel_falls_base`, `vz_angel_falls_scrub`, `vz_chi_job005_b` and
+`vz_gur_job012_e`: the caller passes the reader a name table for those.
 
 | Role | Layers | Entities | Rule | What it holds (examples measured) |
 |---|---:|---:|---|---|
