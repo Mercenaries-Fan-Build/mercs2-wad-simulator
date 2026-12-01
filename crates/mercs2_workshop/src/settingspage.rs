@@ -440,6 +440,7 @@ mod tests {
             data_dir: None,
             hero: None,
             level: None,
+            level_group: None,
             depot_dir: None,
         };
         assert!(edit_saved(&mut s, Act::SaveRunPath(Which::Game), Some(Path::new("/g/vz.wad"))));
