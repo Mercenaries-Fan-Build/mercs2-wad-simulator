@@ -1,0 +1,98 @@
+# A layer's role is the first row that holds of it (mercs2_engine::layer_roles).
+# match `slot`: a job's or an outpost's script binds the layer to that field.
+# match `name`: the layer's name, in any case, is the pattern: `*` any run, `?` one character, `#` one digit,
+# `{level}` the level's name.
+# role `-`: no role, whatever the rows after say.
+role	match	pattern
+Destroyed	slot	sDestroyedLayer
+Captured	slot	sCapturedLayer
+Pristine	slot	sPristineLayer
+Staging	slot	sStagingLayer
+Defenses	slot	sDefenseLayer
+Terrain	name	{level}_terrain
+Terrain	name	{level}_lowresterrain
+Level root	name	{level}_base
+Level root	name	english_base
+Level root	name	loading_base
+Residue	name	{level}_state_*recyclebin*
+Residue	name	{level}_state_*old
+Residue	name	{level}_state_*temp
+Residue	name	{level}_state_temp_*
+Residue	name	{level}_state_*playtest*
+Residue	name	{level}_state_*spawnerspam*
+Stand-in pair	name	{level}_state_*_tg
+Pristine	name	{level}_state_*pristine
+Staging	name	{level}_state_*_staging
+Staging	name	{level}_state_*_staging2
+Staging	name	{level}_state_staging_*
+Defenses	name	{level}_state_*_defenses
+Destroyed	name	{level}_state_*_destroyed
+Destroyed	name	{level}_state_*_ruined
+Captured	name	{level}_state_*_captured
+Hostiles	name	{level}_state_*_hostiles
+Interior	name	{level}_state_pmcinterior*
+Cinematic	name	{level}_state_cinematic_*
+Act	name	{level}_state_*_act#*
+Aftermath	name	{level}_state_*_post
+Aftermath	name	{level}_state_*nuked
+Aftermath	name	{level}_state_*_epilogue
+Aftermath	name	{level}_state_*_crash
+Co-op split	name	{level}_state_*_mp
+Co-op split	name	{level}_state_*_sp
+Co-op split	name	{level}_state_*_coop
+Co-op split	name	{level}_state_*_mpdeliverables
+Difficulty	name	{level}_state_*_easy
+Difficulty	name	{level}_state_*_med
+Difficulty	name	{level}_state_*_hard
+Difficulty	name	{level}_state_*_basic##
+Difficulty	name	{level}_state_*_inter##
+Difficulty	name	{level}_state_*_adv##
+Mission	name	{level}_state_???con###
+Mission	name	{level}_state_???job###
+Mission part	name	{level}_state_*con###*
+Mission part	name	{level}_state_*job###*
+Mission part	name	{level}_state_*pmc###*
+Free roam	name	{level}_state_*_fuel_*
+Free roam	name	{level}_state_*_hq_structures
+Free roam	name	{level}_state_*_big_lineregion
+Free roam	name	{level}_state_???lif###
+Free roam	name	{level}_state_cashpickups
+Free roam	name	{level}_state_munitions_freeplay
+Free roam	name	{level}_state_margarita_precrash
+Free roam	name	{level}_state_mecjob
+Free roam	name	{level}_state_oc_depot
+Free roam	name	{level}_state_ocgate_dynamic
+Free roam	name	{level}_state_pmc
+Free roam	name	{level}_state_pmc_livedin
+Free roam	name	{level}_state_sol_bunker
+-	name	{level}_state_*
+Regions	name	{level}_atmosphere_regions
+Regions	name	{level}_boundary_regions
+Regions	name	{level}_poi_lineregions
+Regions	name	{level}_sfx_ambience
+Locations	name	{level}_commonlocations
+Locations	name	{level}_landingzone
+Locations	name	{level}_teleporter
+Locations	name	{level}_start_location
+Sound	name	{level}_watersounds
+Test	name	{level}_rover_camera_test
+Test	name	{level}_vehiclehandlingtest
+Test	name	{level}_hidden
+Roads	name	{level}_*_road
+Roads	name	{level}_*_roads
+Scrub	name	{level}_*_scrub
+Foliage	name	{level}_*_foilage
+Foliage	name	{level}_*_foliage
+Far stand-ins	name	{level}_*_tiny
+Billboards	name	{level}_*_billboard
+Mission	name	{level}_???con###
+Mission part	name	{level}_???con###_*
+Job sites	name	{level}_???_job###*
+Job sites	name	{level}_???_con###*
+Faction sites	name	{level}_all_hq
+Faction sites	name	{level}_gur_hq
+Faction sites	name	{level}_pir_hq
+Faction sites	name	{level}_pmc
+Faction sites	name	{level}_gua_vzbase
+Faction sites	name	{level}_sol_base
+Area	name	{level}_*
