@@ -8,16 +8,20 @@ assets on the `mercs2_engine` renderer, without booting the game.
 A binary crate (`cargo run -p mercs2_workshop`) that opens a winit window driving the engine's
 `Scene` — the SAME renderer `mercs2_game` boots, so materials, skinning, lighting and shadows are
 the faithful path rather than an export approximation. The window is a rail of pages — **Inspect ·
-Saves · Driving · Missions · Systems · Shipment · Settings** — with **Live** and **Log** pinned at
+Level · Saves · Driving · Missions · Systems · Depot · Shipment · Settings** — with **Live** and **Log** pinned at
 its foot:
 
-- **Inspect** browses / searches every model, texture, layer and audio clip in the open WAD, with
+- **Inspect** browses / searches every model, texture and audio clip in the open WAD, with
   names resolved from the reference bundle's name pack (`index::AssetIndex`). The header reads
   `INSPECTING  Tab › Lens › model`. On the Models tab a Lens row narrows the list to World,
   Characters or Weapons and groups it by faction: a spawn template's row by its own `FactionMarker`
   (so a defector sits with the faction it serves), any other row by its name's prefix; each marker
   is labelled with the prefix it pairs with across the world's templates. The inspector's Lens card
   starts a contribution of that domain's kinds.
+- **Level** (`levelpage`) lists the level's layers in an outliner by role, mission or lifecycle, with
+  what loads each. Choosing one draws every entity where the layer places it; the inspector lists them.
+  The row menu starts a Depot item on the layer. It reads the shipped archives and the level's own WAD,
+  never an installed `vz-patch.wad`. Contract: `docs/modernization/workshop_pages/level_editor.md`.
 - **Driving** (`drivingpage`) lists the vehicle models by class and reads the loaded one's driving
   systems from its car template (`_CarPhysicsV2`, chosen in the toolbar's Template picker). A
   systems bar opens Chassis, Powertrain, Steering or Coupling; each has a bench under the viewport
@@ -93,7 +97,7 @@ exe subsystem. What its source explicitly claims as provenance:
   base WAD reproduce the retail exe's own patch-WAD lookup (last-opened wins). That is how
   DLC-ported content reaches the workbench.
 - **Levels** — a `<name>-patch.wad` or `<name>.wad` beside the base, or an `--overlay`, that holds the
-  script `<name>` and the layer `<name>_base` is a level (`levels.rs`). Inspect's picker lists them. Choosing one mounts it
+  script `<name>` and the layer `<name>_base` is a level (`levels.rs`). Inspect's and Level's picker lists them. Choosing one mounts it
   over the base and reloads, and every tab lists only that WAD's rows; the base still resolves what
   they reference. The Audio tab then lists the level's wavebanks and plays them from the `.pws` files
   in the `Audios` folder beside the WAD (`levelaudio.rs`). The choice is kept in the settings.
@@ -187,7 +191,7 @@ cargo run -p mercs2_workshop -- --ui-state crates/mercs2_workshop/ui_states/insp
 ```
 
 The JSON names the state by the words the window shows — `page` (a rail label or `Live`),
-`settings_section`, `tab`, `lens`, `filter`, `load` (a model name, or on another tab that tab's row by its label), `hero` (a model name, set before `load`), on `"tab": "FACEFX"` with a `load` `face_pose` (a pose of the opened actor, held at full weight) or `face_time` (seconds into the opened set's first anim, paused), on `"tab": "WORLD LAYERS"` with a `load` `entity` (an entity of the opened layer by its label, selected and framed), `orbit` (the model viewport's camera yaw and pitch, radians; `ui_states/driving_steering_lock.json`), `shipment` + `contribution`,
+`settings_section`, `tab`, `lens`, `filter`, `load` (a model name, or on another tab that tab's row by its label), `hero` (a model name, set before `load`), on `"tab": "FACEFX"` with a `load` `face_pose` (a pose of the opened actor, held at full weight) or `face_time` (seconds into the opened set's first anim, paused), on `"page": "Level"` `load` (a layer, in any case), `entity` with it (an entity of that layer by its label, selected and framed), `group` (`Role`, `Mission` or `Lifecycle`) and `unfold` (groups to fold open; `ui_states/level.json`), `orbit` (the model viewport's camera yaw and pitch, radians; `ui_states/driving_steering_lock.json`), `shipment` + `contribution`,
 `bench` + `donor`, and on the AUDIO tab `bank`, `clip`, `search` and `select` (record indices),
 applied once the tab's routing is read (`ui_states/audio.json`), on `"page": "Driving"` `system` (a systems-bar tab of the loaded vehicle's class), `overlays` (the viewport chips to turn on, by label), `exhaust` (`Off` or `On`; `ui_states/driving_exhaust.json`), `rotors` (`Stopped` or `Spinning`, for a helicopter; `ui_states/driving_heli_flight.json`) and with a `load` `template` (the loaded model's template to read, by name) and `trailer` (a trailer template by name; `ui_states/driving_coupling_trailer.json`), `run_wad` / `run_data` (a path
 used for this run as Settings' "Use for this run only…" does, after the first load; the capture
@@ -278,6 +282,8 @@ Binary crate — these are private modules, listed for orientation:
   match wins, a broken set source stopping it; the rows Settings draws and headless runs print.
 - `settingspage` — Settings' navigator (with each chain's badge) and its Game archive / Reference
   data sections: the chain rows, the "saved path not found" banner, what it opened, the buttons.
+- `levelpage` — the Level page: the level's layers and what loads each (`mercs2_engine::layers`, read
+  on a worker) as the outliner's groups. `layerview` is its viewport, a layer's entities in 3D.
 - `live` — the Live page. `live_link` owns the bridge connection and every chunk the page sends, all
   reads (a test fails on any call off its list), and records and replays replies. `live_cam` is the
   camera, `live_log` the tail of `pmc_blackbox.log`, `live_world` the mirror (the engine's streaming
