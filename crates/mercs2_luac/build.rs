@@ -1,7 +1,7 @@
 //! Compile the vendored Mercenaries-2 flavour of Lua 5.1.5 into this crate.
 //!
-//! `vendor/` is upstream Lua 5.1.5 with the four patches from
-//! `tools/lua51-mercs2/patches/` already applied:
+//! `vendor/` is upstream Lua 5.1.5 with these patches already applied, the first three from
+//! `tools/lua51-mercs2/patches/`:
 //!
 //! 1. `luaconf.h`  — `lua_Number` is `float` (4-byte single precision), not `double`.
 //! 2. `ldump.c`    — string lengths are dumped as `uint32_t`, not native `size_t`.
@@ -12,6 +12,8 @@
 //!    `mainposition` (`ltable.c`) hashes those keys by the id instead of by their address, so
 //!    `pairs`/`next` order is the same in every run. VM-only: the compiler and the dump format
 //!    are untouched.
+//! 5. `lcode.c`    — a thread can ask for Lua 5.1.2's code for a constant condition, which the shipped
+//!                   scripts were compiled with (`compile_as_shipped`). Off unless asked for.
 //!
 //! (2) and (3) are what let a **64-bit** host emit bytecode the 32-bit game accepts. The
 //! shipped `tools/lua51-mercs2` build sidesteps them by compiling with a 32-bit mingw gcc;
