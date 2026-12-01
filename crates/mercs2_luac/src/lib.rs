@@ -107,6 +107,26 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// Compile a decompiled script to compare with the chunk the game shipped, never to ship.
+///
+/// The shipped scripts were compiled by Lua 5.1.2, which turns a constant condition (`if false then`)
+/// into a plain jump. [`compile`] is Lua 5.1.5, which dropped that because it also miscompiles some
+/// boolean expressions: `print(((nil and nil) or false) and true)` prints `nil`. This compiles the
+/// 5.1.2 way, so the two chunks of a script that holds such a condition can be the same.
+pub fn compile_as_shipped(source: &str, chunk_name: &str) -> Result<Vec<u8>, CompileError> {
+    struct Shipped;
+    impl Drop for Shipped {
+        fn drop(&mut self) {
+            // SAFETY: it sets a flag of this thread's.
+            unsafe { sys::mercs2_shipped_conditions(0) }
+        }
+    }
+    let _off = Shipped;
+    // SAFETY: as above.
+    unsafe { sys::mercs2_shipped_conditions(1) };
+    compile(source, chunk_name)
+}
+
 /// Compile Lua 5.1 source to Mercenaries 2 LuaQ bytecode.
 ///
 /// `chunk_name` is what the VM reports in a runtime traceback — pass the script's name
@@ -219,6 +239,28 @@ pub fn check_header(chunk: &[u8]) -> Result<(), CompileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 5.1.2's `if false` is one jump where 5.1.5 loads the constant and tests it.
+    #[test]
+    fn a_constant_condition_compiles_as_shipped_only_when_asked() {
+        let src = "if false then a() else b() end";
+        let fixed = compile(src, "t").unwrap();
+        let shipped = compile_as_shipped(src, "t").unwrap();
+        assert_eq!(fixed.len(), shipped.len() + 2 * 8, "two instructions and their lines");
+        assert_eq!(compile(src, "t").unwrap(), fixed, "a compile after it is not as shipped");
+        assert!(compile_as_shipped("if false then", "t").is_err());
+        assert_eq!(compile(src, "t").unwrap(), fixed, "nor is one after a compile that failed");
+    }
+
+    /// The expression 5.1.2 gets wrong.
+    #[test]
+    fn a_script_we_ship_keeps_the_fixed_code() {
+        let src = "return ((nil and nil) or false) and true";
+        assert_ne!(compile(src, "t").unwrap(), compile_as_shipped(src, "t").unwrap());
+        let lua = rt::Lua::new().unwrap();
+        let v: rt::Value = lua.load(compile(src, "t").unwrap()).eval().unwrap();
+        assert!(matches!(v, rt::Value::Boolean(false)), "{v:?}");
+    }
 
     /// Each failure comes back as its own variant, so a caller can tell an author's syntax error
     /// from a toolchain defect without matching on message text.
