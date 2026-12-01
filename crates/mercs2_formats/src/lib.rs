@@ -158,6 +158,7 @@ pub mod load_plan;
 pub mod manm;
 pub mod lua_exec;
 pub mod live_reads;
+pub mod lua_literals;
 pub mod lua_sites;
 pub mod lua_stack;
 pub mod mesh_import;
