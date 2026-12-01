@@ -17,10 +17,10 @@
 //! temp directory.
 //!
 //! Every catalogued corpus is also indexed (`luaindex::index`, which decodes every Lua chunk and
-//! requires it to re-encode byte for byte) once per test run, from its WADs checked in place or
-//! rebuilt from their containers in a fresh work directory; the index tests check each corpus's
-//! function and script counts, the pairings of the corpora of one lineage (`luapair::pair`), and the
-//! links of the PC and Xbox 360 retail corpora to their images' Lua registration tables
+//! requires it to re-encode byte for byte), from its WADs checked in place or rebuilt from their
+//! containers in a work directory of the test process's own: `cargo nextest` runs each test in its own
+//! process, and a test indexes the corpora it names alone. The index tests check each corpus's function
+//! and script counts, the pairings of the corpora of one lineage (`luapair::pair`), and the links of the PC and Xbox 360 retail corpora to their images' Lua registration tables
 //! (`lualink::link` over `luareg::tables`). The images are the PC v1.1 image `pc-v11`, found by
 //! sha256 in the canonical tree, and the Xbox 360 retail image `x360-retail`, rebuilt from the
 //! `x360_retail_xex` key's `default.xex`.
@@ -29,7 +29,7 @@ use std::path::Path;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use mercs2_exemap::canonical::builds_by_sha;
 use mercs2_exemap::corpus::{check_installed, derive, file_sha256, Corpora, Corpus, Env, Install};
@@ -194,17 +194,25 @@ fn files_with_extension(dir: &Path, ext: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Every corpus's index, by corpus id, built once per test run.
-static INDEXES: OnceLock<BTreeMap<String, Vec<FnRow>>> = OnceLock::new();
-
-fn indexes() -> &'static BTreeMap<String, Vec<FnRow>> {
-    INDEXES.get_or_init(build_indexes)
+/// The index of corpus `id`, built once per process.
+fn corpus_index(id: &str) -> &'static [FnRow] {
+    static INDEXES: Mutex<BTreeMap<String, &'static [FnRow]>> = Mutex::new(BTreeMap::new());
+    let mut indexes = INDEXES.lock().unwrap_or_else(|_| panic!("{id}: another corpus did not index"));
+    if let Some(rows) = indexes.get(id) {
+        return rows;
+    }
+    let rows: &'static [FnRow] = Vec::leak(build_index(id));
+    indexes.insert(id.to_string(), rows);
+    rows
 }
 
-/// Index every catalogued corpus: a WAD with an `install` column is checked in place, every other
-/// WAD is rebuilt from the container (named by a key) whose sha256 starts its chain.
-fn build_indexes() -> BTreeMap<String, Vec<FnRow>> {
-    let corpora = Corpora::embedded().unwrap_or_else(|e| panic!("embedded corpus tables: {e}"));
+/// The containers the keys name, by sha256.
+fn containers() -> &'static BTreeMap<String, PathBuf> {
+    static CONTAINERS: OnceLock<BTreeMap<String, PathBuf>> = OnceLock::new();
+    CONTAINERS.get_or_init(read_containers)
+}
+
+fn read_containers() -> BTreeMap<String, PathBuf> {
     let mut files = vec![
         local_config_x360_devkit_iso(start()).unwrap_or_else(|e| panic!("{e}")),
         local_config_x360_dlc_biua_stfs(start()).unwrap_or_else(|e| panic!("{e}")),
@@ -217,34 +225,35 @@ fn build_indexes() -> BTreeMap<String, Vec<FnRow>> {
     for p in files {
         containers.insert(file_sha256(&p).unwrap_or_else(|e| panic!("{e}")), p);
     }
-    let work = std::env::temp_dir().join("mercs2_exemap_lua_corpus_index");
-    std::fs::remove_dir_all(&work).ok();
-    let env = Env { work: work.clone() };
-    let mut out = BTreeMap::new();
-    for c in &corpora.corpora {
-        let mut paths = Vec::new();
-        for wad in corpora.wads_of(&c.id) {
-            let path = match &wad.install {
-                Some(install) => check_installed(wad, &install_dir(install)),
-                None => {
-                    let head = &wad.chain[0].from_sha256;
-                    let container = containers.get(head).unwrap_or_else(|| {
-                        panic!("{} {}: no container with sha256 {head} among the files the keys name", wad.corpus, wad.name)
-                    });
-                    derive(wad, container, &env)
-                }
-            };
-            paths.push(path.unwrap_or_else(|e| panic!("{e}")));
-        }
-        let rows = index(&corpora, &c.id, &paths).unwrap_or_else(|e| panic!("lua-index {}: {e}", c.id));
-        out.insert(c.id.clone(), rows);
-    }
-    std::fs::remove_dir_all(&work).unwrap_or_else(|e| panic!("remove {}: {e}", work.display()));
-    out
+    containers
 }
 
-fn corpus_index(id: &str) -> &'static [FnRow] {
-    indexes().get(id).unwrap_or_else(|| panic!("corpora.tsv lists no corpus {id}"))
+/// Index corpus `id`: a WAD with an `install` column is checked in place, every other WAD is rebuilt
+/// from the container (named by a key) whose sha256 starts its chain.
+fn build_index(id: &str) -> Vec<FnRow> {
+    let corpora = Corpora::embedded().unwrap_or_else(|e| panic!("embedded corpus tables: {e}"));
+    let c = corpora.corpus(id).unwrap_or_else(|| panic!("corpora.tsv lists no corpus {id}"));
+    let work = std::env::temp_dir().join(format!("mercs2_exemap_lua_corpus_index_{}_{id}", std::process::id()));
+    let env = Env { work: work.clone() };
+    let mut paths = Vec::new();
+    for wad in corpora.wads_of(&c.id) {
+        let path = match &wad.install {
+            Some(install) => check_installed(wad, &install_dir(install)),
+            None => {
+                let head = &wad.chain[0].from_sha256;
+                let container = containers().get(head).unwrap_or_else(|| {
+                    panic!("{} {}: no container with sha256 {head} among the files the keys name", wad.corpus, wad.name)
+                });
+                derive(wad, container, &env)
+            }
+        };
+        paths.push(path.unwrap_or_else(|e| panic!("{e}")));
+    }
+    let rows = index(&corpora, &c.id, &paths).unwrap_or_else(|e| panic!("lua-index {}: {e}", c.id));
+    if work.exists() {
+        std::fs::remove_dir_all(&work).unwrap_or_else(|e| panic!("remove {}: {e}", work.display()));
+    }
+    rows
 }
 
 /// Every corpus indexes, and its (functions, scripts) are the counts listed here; a script is one
@@ -273,11 +282,14 @@ fn every_catalogued_corpus_indexes_with_its_function_and_script_counts() {
     ]
     .into_iter()
     .collect();
-    let got: BTreeMap<&str, (usize, usize)> = indexes()
+    let corpora = Corpora::embedded().unwrap_or_else(|e| panic!("embedded corpus tables: {e}"));
+    let got: BTreeMap<&str, (usize, usize)> = corpora
+        .corpora
         .iter()
-        .map(|(id, rows)| {
+        .map(|c| {
+            let rows = corpus_index(&c.id);
             let scripts: BTreeSet<(&str, u32)> = rows.iter().map(|r| (r.wad.as_str(), r.name_hash)).collect();
-            (id.as_str(), (rows.len(), scripts.len()))
+            (c.id.as_str(), (rows.len(), scripts.len()))
         })
         .collect();
     assert_eq!(got, want);
