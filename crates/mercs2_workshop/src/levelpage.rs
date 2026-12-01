@@ -307,6 +307,8 @@ pub struct Page {
     asked: Option<u32>,
     /// Put this layer's row in view on the next frame.
     follow: Option<u32>,
+    /// Scroll to this line on the next frame.
+    top: Option<usize>,
 }
 
 impl Page {
@@ -433,19 +435,7 @@ pub fn navigator(
         }
     });
     ui.add_space(7.0);
-    egui::Frame::NONE
-        .fill(theme::G0)
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .apply_stroke_and_expansion_without_layout_shift(egui::Stroke::new(1.0, theme::LINE), 0.0)
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut page.filter)
-                    .hint_text("filter…")
-                    .frame(egui::Frame::NONE.inner_margin(theme::TEXT_EDIT_MARGIN))
-                    .desired_width(f32::INFINITY),
-            );
-        });
+    theme::filter_field(ui, &mut page.filter);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -476,11 +466,6 @@ pub fn navigator(
         let all: Vec<String> = catalog.failed.iter().map(|(s, e)| format!("{s}: {e}")).collect();
         ui.label(egui::RichText::new(text).color(theme::BAD)).on_hover_text(all.join("\n"));
     }
-    enum Line {
-        Section(&'static str, usize),
-        Group(usize),
-        Layer(usize),
-    }
     let shown = groups(catalog, page.group, &page.filter);
     let by = page.group.label();
     let mut lines = Vec::new();
@@ -504,43 +489,24 @@ pub fn navigator(
             area = area.vertical_scroll_offset((at.saturating_sub(4)) as f32 * ROW);
         }
     }
+    if let Some(at) = page.top.take() {
+        area = area.vertical_scroll_offset(at as f32 * ROW);
+    }
     let mut fold = None;
+    let mut span = ui.available_rect_before_wrap().x_range();
     ui.spacing_mut().item_spacing.y = 0.0;
-    area.show_rows(ui, ROW, lines.len(), |ui, range| {
+    let list = area.show_rows(ui, ROW, lines.len(), |ui, range| {
         for line in &lines[range] {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
-            let mono = theme::font(&egui::TextStyle::Monospace);
-            let right = |text: String| {
-                let g = ui.painter().layout_no_wrap(text, mono.clone(), theme::DIM);
-                let at = egui::pos2(rect.right() - 5.0 - g.size().x, rect.center().y - g.size().y / 2.0);
-                let left = at.x;
-                ui.painter().galley(at, g, theme::DIM);
-                left
-            };
-            let text = |x: f32, end: f32, s: &str, font: egui::FontId, color: egui::Color32| {
-                let mut job = egui::text::LayoutJob::simple_singleline(s.to_string(), font, color);
-                job.wrap = egui::text::TextWrapping::truncate_at_width((end - x - 6.0).max(0.0));
-                let g = ui.painter().layout_job(job);
-                let cut = g.elided;
-                ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
-                cut
-            };
-            let body = theme::font(&egui::TextStyle::Body);
+            span = rect.x_range();
             match line {
                 Line::Section(name, n) => {
-                    let end = right(n.to_string());
-                    text(rect.left(), end, name, theme::font(&theme::style_eyebrow()), theme::DIM);
+                    let end = row_end(ui, rect, n.to_string());
+                    row_text(ui, rect, rect.left()..=end, name, theme::font(&theme::style_eyebrow()), theme::DIM);
                 }
                 Line::Group(g) => {
                     let group = &shown[*g];
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 3.0, theme::G3);
-                    }
-                    let end = right(format!("{} · {}", group.layers.len(), commas(group.entities)));
-                    let color = if page.group == GroupBy::Role { role_color(&group.name) } else { theme::DIM };
-                    let dot = egui::Rect::from_center_size(egui::pos2(rect.left() + 4.0, rect.center().y), egui::vec2(7.0, 7.0));
-                    ui.painter().rect_filled(dot, 2.0, color);
-                    text(rect.left() + 14.0, end, &group.name, body, theme::TX);
+                    group_row(ui, rect, resp.hovered(), group, page.group);
                     if resp.clicked() {
                         fold = Some((by, group.state, group.name.clone()));
                     }
@@ -553,8 +519,10 @@ pub fn navigator(
                     } else if resp.hovered() {
                         ui.painter().rect_filled(rect, 3.0, theme::G3);
                     }
-                    let end = right(commas(layer.entities));
-                    let cut = text(rect.left() + 14.0, end, &layer.label, body, if is_open { theme::BRASS } else { theme::TX });
+                    let end = row_end(ui, rect, commas(layer.entities));
+                    let color = if is_open { theme::BRASS } else { theme::TX };
+                    let body = theme::font(&egui::TextStyle::Body);
+                    let cut = row_text(ui, rect, rect.left() + 14.0..=end, &layer.label, body, color);
                     let resp = if cut { resp.on_hover_text(&layer.label) } else { resp };
                     if resp.clicked() {
                         acts.push(LevelAct::Open(layer.hash));
@@ -564,6 +532,22 @@ pub fn navigator(
             }
         }
     });
+    // The heading of the group at the top stays in view while its layers scroll under it.
+    let offset = list.state.offset().y;
+    if let Some((at, g, up)) = held_heading(&lines, offset) {
+        let group = &shown[g];
+        let top = list.inner_rect.top() - up;
+        let rect = egui::Rect::from_x_y_ranges(span, top..=top + ROW);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(list.inner_rect));
+        ui.set_clip_rect(list.inner_rect.intersect(ui.clip_rect()));
+        let resp = ui.interact(rect, ui.id().with("level_held_heading"), egui::Sense::click());
+        ui.painter().rect_filled(rect, 0.0, theme::G1);
+        group_row(&ui, rect, resp.hovered(), group, page.group);
+        if resp.clicked() {
+            fold = Some((by, group.state, group.name.clone()));
+            page.top = Some(at);
+        }
+    }
     if let Some(key) = fold {
         if !page.unfolded.remove(&key) {
             page.unfolded.insert(key);
@@ -572,23 +556,81 @@ pub fn navigator(
     acts
 }
 
+/// A line of the outliner.
+enum Line {
+    Section(&'static str, usize),
+    /// Index into the groups shown.
+    Group(usize),
+    /// Index into [`Catalog::layers`].
+    Layer(usize),
+}
+
+/// The group heading to hold at the top of a list scrolled to `offset`: its line, its group, and how far
+/// the next heading has pushed it up. None where the top edge is not below a group's heading.
+fn held_heading(lines: &[Line], offset: f32) -> Option<(usize, usize, f32)> {
+    let first = ((offset / ROW) as usize).min(lines.len().checked_sub(1)?);
+    let at = (0..=first).rev().find(|&i| !matches!(lines[i], Line::Layer(_)))?;
+    let Line::Group(group) = lines[at] else { return None };
+    if at as f32 * ROW >= offset {
+        return None;
+    }
+    let next = (at + 1..lines.len()).find(|&i| !matches!(lines[i], Line::Layer(_))).unwrap_or(lines.len());
+    Some((at, group, (offset + ROW - next as f32 * ROW).max(0.0)))
+}
+
+/// Draw `text` at a row's right edge: where it starts.
+fn row_end(ui: &egui::Ui, rect: egui::Rect, text: String) -> f32 {
+    let g = ui.painter().layout_no_wrap(text, theme::font(&egui::TextStyle::Monospace), theme::DIM);
+    let at = egui::pos2(rect.right() - 5.0 - g.size().x, rect.center().y - g.size().y / 2.0);
+    ui.painter().galley(at, g, theme::DIM);
+    at.x
+}
+
+/// Draw `text` in a row over `x`, cut to fit: whether it was cut.
+fn row_text(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    x: std::ops::RangeInclusive<f32>,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> bool {
+    let (x, end) = x.into_inner();
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((end - x - 6.0).max(0.0));
+    let g = ui.painter().layout_job(job);
+    let cut = g.elided;
+    ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+    cut
+}
+
+fn group_row(ui: &egui::Ui, rect: egui::Rect, hovered: bool, group: &Group, by: GroupBy) {
+    if hovered {
+        ui.painter().rect_filled(rect, 3.0, theme::G3);
+    }
+    let end = row_end(ui, rect, format!("{} · {}", group.layers.len(), commas(group.entities)));
+    let color = if by == GroupBy::Role { role_color(&group.name) } else { theme::DIM };
+    let dot = egui::Rect::from_center_size(egui::pos2(rect.left() + 4.0, rect.center().y), egui::vec2(7.0, 7.0));
+    ui.painter().rect_filled(dot, 2.0, color);
+    row_text(ui, rect, rect.left() + 14.0..=end, &group.name, theme::font(&egui::TextStyle::Body), theme::TX);
+}
+
 /// The level and the open layer, as the command bar shows them.
 pub fn breadcrumb(page: &Page, open: Option<u32>) -> Option<&str> {
     let c = page.catalog()?.ok()?;
     c.layers.iter().find(|l| Some(l.hash) == open).map(|l| l.label.as_str())
 }
 
-/// The open layer's role and lifecycle.
-pub fn chips(ui: &mut egui::Ui, page: &Page, open: u32) {
+/// The open layer's role, lifecycle and mission, in its card's header.
+pub fn tags(ui: &mut egui::Ui, page: &Page, open: u32) {
     let Some(layer) = page.catalog().and_then(Result::ok).and_then(|c| c.layers.iter().find(|l| l.hash == open)) else { return };
-    ui.horizontal_wrapped(|ui| {
-        let role = layer.role.as_deref().unwrap_or(NO_ROLE);
-        theme::chip(ui, role, false, Some(role_color(role)));
-        theme::chip(ui, lifecycle_label(layer.lifecycle), false, None);
-        if let Some(m) = &layer.mission {
-            theme::chip(ui, m, false, None);
-        }
-    });
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let role = layer.role.as_deref().unwrap_or(NO_ROLE);
+    theme::tag(ui, role, Some(role_color(role)).filter(|c| *c != theme::DIM));
+    theme::tag(ui, lifecycle_label(layer.lifecycle), None);
+    if let Some(m) = &layer.mission {
+        theme::tag(ui, m, None);
+    }
 }
 
 #[cfg(test)]
@@ -740,6 +782,25 @@ mod tests {
         p.open(p.named("vz_state_pmccon001_pristine").unwrap().hash).unwrap();
         assert!(p.unfolded.contains(&("Role", true, "Pristine".to_string())));
         assert!(!p.unfolded.contains(&("Role", false, "Pristine".to_string())), "one of its name under the other heading stays");
+    }
+
+    #[test]
+    fn a_groups_heading_is_held_until_the_next_one_pushes_it_off() {
+        let lines = [
+            Line::Section("BASE WORLD", 2),
+            Line::Group(0),
+            Line::Layer(0),
+            Line::Layer(1),
+            Line::Group(1),
+        ];
+        assert_eq!(held_heading(&lines, 0.0), None, "the heading is in view");
+        assert_eq!(held_heading(&lines, ROW), None, "it is the top line");
+        assert_eq!(held_heading(&lines, ROW + 5.0), Some((1, 0, 0.0)));
+        assert_eq!(held_heading(&lines, 3.0 * ROW), Some((1, 0, 0.0)));
+        assert_eq!(held_heading(&lines, 3.0 * ROW + 5.0), Some((1, 0, 5.0)));
+        assert_eq!(held_heading(&lines, 4.0 * ROW), None);
+        assert_eq!(held_heading(&lines, 4.0 * ROW + 5.0), Some((4, 1, 5.0)), "a folded group's goes with its line");
+        assert_eq!(held_heading(&[], 0.0), None);
     }
 
     #[test]
