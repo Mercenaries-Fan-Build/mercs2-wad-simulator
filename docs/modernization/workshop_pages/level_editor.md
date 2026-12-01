@@ -50,9 +50,10 @@ Decided with the user (2026-11-01), for now: the rail reads LEVEL at 02 and DEPO
 
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
-| Rail (`RailLevel`) | Adds **LEVEL** at 02 and **DEPOT** at 07; every label 11 px. The later numbers move up by one or two | `app.rs` `Workbench::ALL`, `gui::theme::RailIcon` | — | `Workbench::Level`, `Workbench::Depot`. "depot" has no hit in `crates/mercs2_workshop/src` | the rail tests in `app.rs`; capture |
-| Inspect tab strip | `LAYERS` leaves. Its row menu routes (`quartermaster.rs:1057`) move to the outliner's row menu | `index::Kind::ALL`, `app.rs:4320`, `app.rs:5949`, `app.rs:7604` | — | `Kind::Layer` stays an index kind; only the tab goes | test: Inspect tabs omit Layers; seeded routes unchanged |
-| `--ui-state` | `tab: "WORLD LAYERS"` becomes `page: "Level"`, and `load` folds case. Today the row match is exact, so `vz_lowresterrain` fails where `vz_LowResTerrain` is the row's label | `ui_state.rs`, `app.rs:3025` | — | case-folded match | test: both spellings open one row |
+| Rail (`RailLevel`) | Adds **LEVEL** at 02 and **DEPOT** at 07; every label 11 px. The later numbers move up by one or two | `app.rs` `Workbench::ALL`, `gui::theme::RailIcon` | — | — | the rail tests in `app.rs`; capture |
+| Inspect tab strip | `LAYERS` leaves. Its row menu routes move to the outliner's row menu (`layer_menu`) | `index::Kind::TABS` | — | `Kind::Layer` stays an index kind; only the tab goes | test: Inspect tabs omit Layers |
+| Keys | None but Esc: the outliner is pointed at, and Inspect's list, which the page does not show, takes no key from it | `app.rs` | — | — | — |
+| `--ui-state` | `page: "Level"`, with `load`, `entity`, `filter`, `group`, `unfold`; a layer's name in any case | `ui_state.rs`, `levelpage::Page::named` | — | — | test: a layer opens by its name in any case |
 | Level picker (header) | Lists levels by name: `vz`, each other level WAD found, the Depot's new levels. Choosing one reloads the page's catalog | `levels::found`, Inspect's picker | `settings.json` `level` | the Depot's levels | test: catalog per level |
 | World state picker (header) | Lists New game, each profile in the Saves folder, each saved state, the current scrub. Choosing one sets which layers count as on, everywhere on the page | see world-state model | `settings.json` last state | — | test: 421, 410, 413 layers; 75,263, 75,829, 76,040 entities |
 | Panel widths | Left and right panels use `gui::held_side_panel`; only a drag sets a width; rows cut text | `gui.rs` | `settings.json` | — | capture at the narrowest width |
@@ -146,6 +147,7 @@ layer no rule knows has no role and the outliner says so: a level with other nam
 
 "No Lua request found" means no literal or built name in the Lua. It does not mean the layer never
 loads; the block-29 row proves that. None of the 104 is in either save. The label stays that literal.
+The outliner names the block-29 row "In a static layer's block".
 
 **Place** is by name token, else the nearest of 12 POI anchors to the layer's centroid. It is a
 grouping aid, not game data: 925 layers fall into 14 places and "No entities" (5).
@@ -176,7 +178,7 @@ key that collides is M0198.
 |---|---|---|---|---|---|
 | Map | The game's `vz_lrterrain` texture, north up, with the mapping above. Drag pans, wheel zooms to the 256 m cell. Hover reads cell, x, z and the count there | block 3121 entry `0xA007B5B9`, `texture` decode | — | a world-space 2D canvas in `gui`; a level with another size reads its own `<level>_lowresterrain` extent | test: all 42 POI inside their `LineRegion`s on the map; capture |
 | Outliner | Same tree on every Level board. Row click selects; eye shows or hides the layer in the view, without changing the state; a row off in this state reads dim | catalog | — | catalog in the workshop | test: 925 rows, every layer in one group per grouping |
-| Group by | Place, Role, Mission, Lifecycle | taxonomy | `settings.json` | — | test: taxonomy counts above |
+| Group by | Place, Role, Mission, Lifecycle. A layer's mission is the id in its name, else the script whose slot names it | `levelpage::groups` | `settings.json` `level_group` | Place, which comes with the map's anchors | test: every layer is in one group; `levelpage::retail` |
 | New layer | Starts an `add_layer` in the open Depot draft, asking name and template | `quartermaster.rs:1206` | Depot item | Depot | test: seeded contribution |
 | Layer bounds | Rectangles of the selection, from resolved positions. The board draws 2–98 percentile stored positions as a stand-in | `layerview` positions | — | the catalog's `bounds` leave link children out, since their Transforms are not their positions; resolved positions put them back | test: `vz_state_mar_city_pristine` holds no origin point |
 | Density lens | Entities per 256 m cell in this state. Amber over 32 (a chained block), red over 320 | cell = `(x + 4096) / 256`, `hibernation_grid.md` §2 | — | act1end: 791 cells used, 448 over 32, 51 over 320, fullest 732 at (4, 18) Cumana. These counts hold link children at their stored Transforms; the tool resolves them and leaves attached children out of the grid | test: Σ against a capture's 2,130 chained blocks |
