@@ -100,5 +100,9 @@ name = "rotor_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "layers_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "gate_invariant_probe"
 required-features = ["retail"]

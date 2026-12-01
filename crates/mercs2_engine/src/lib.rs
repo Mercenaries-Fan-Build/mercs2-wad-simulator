@@ -67,6 +67,7 @@ pub mod gfx_pass;
 pub mod ini;
 pub mod input;
 pub mod keys;
+pub mod layers;
 /// Model container → indexed triangle geometry.
 ///
 /// Carved out into its own crate (`mercs2_mesh`) because it is pure decode — no GPU, no

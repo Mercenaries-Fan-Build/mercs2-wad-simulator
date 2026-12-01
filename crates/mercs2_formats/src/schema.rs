@@ -263,7 +263,8 @@ impl ComponentSchema {
     ///
     /// Returns `None` when the schema is [variable-length](Self::is_variable_length) or when the
     /// data length is not a whole multiple of the record stride (so callers never silently accept a
-    /// mis-sized `data` body). `payload_stride == 0` (a pure-sentinel component) yields `Some(vec![])`.
+    /// mis-sized `data` body). `payload_stride == 0` (a pure-sentinel component) and an empty `data` (a
+    /// component whose layer has no record of it) yield `Some(vec![])`.
     pub fn deserialize_records(&self, data: &[u8]) -> Option<Vec<ComponentRecord>> {
         if self.is_variable_length() {
             return None;
@@ -272,7 +273,7 @@ impl ComponentSchema {
             return Some(Vec::new());
         }
         let stride = self.record_stride();
-        if data.is_empty() || data.len() % stride != 0 {
+        if data.len() % stride != 0 {
             return None;
         }
         let mut records = Vec::with_capacity(data.len() / stride);
@@ -719,6 +720,7 @@ mod tests {
         let schm = vec![0u8, 0, 0, 0, 4, 0, 0, 0]; // 0 fields, stride 4 → record 8
         let s = ComponentSchema::from_schm_body(&schm, false).unwrap();
         assert!(s.deserialize_records(&[0u8; 7]).is_none());
+        assert_eq!(s.deserialize_records(&[]), Some(Vec::new()), "no records is a whole number of them");
         assert_eq!(s.deserialize_records(&[0u8; 8]).unwrap().len(), 1);
 
         // A StringRef field marks the schema variable-length (Name) → deserialize_records None.
