@@ -103,7 +103,10 @@ impl Templates {
     }
 
     pub fn read(w: &mut WadStack) -> Result<Templates, String> {
-        let we = WorldEntity::parse(&w.worldentity()?)?;
+        Templates::of(WorldEntity::parse(&w.worldentity()?)?)
+    }
+
+    pub fn of(we: WorldEntity) -> Result<Templates, String> {
         let world = TemplateRecords::from_worldentity(&we)?;
         let mut classes: HashMap<u32, BTreeSet<String>> = HashMap::new();
         for c in &we.components {
