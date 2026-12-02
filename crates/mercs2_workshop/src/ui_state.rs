@@ -41,6 +41,8 @@ pub struct UiState {
     pub arc_step: Option<usize>,
     /// On the Level page: compare these two, each a world state's or a layer's name.
     pub compare: Option<[String; 2]>,
+    /// On the Level page: the 3D view's tool, `Select`, `Move` or `Turn`.
+    pub tool: Option<String>,
     /// What to open, by name: a model into the viewport on the MODELS tab (or with no tab), else the
     /// row of the chosen tab listed under that label — opened as a click on it opens it. A row that
     /// reads on a worker (a string table) is captured once it has read. On the Level page, a layer, in
@@ -180,10 +182,11 @@ impl UiState {
             || st.state.is_some()
             || st.board.is_some()
             || st.arc.is_some()
-            || st.compare.is_some())
+            || st.compare.is_some()
+            || st.tool.is_some())
             && !level
         {
-            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids`, `lenses`, `state`, `board`, `arc` and `compare` need `\"page\": \"Level\"`", path.display()));
+            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids`, `lenses`, `state`, `board`, `arc`, `compare` and `tool` need `\"page\": \"Level\"`", path.display()));
         }
         let effects_tab = st.load.is_some() && st.tab.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("EFFECTS"));
         if st.fx_time.is_some() && !(effects_tab || (st.depot_item.is_some() && st.depot_open)) {
