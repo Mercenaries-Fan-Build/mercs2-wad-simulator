@@ -171,8 +171,8 @@ pub struct Entry {
     pub keys: HashSet<u32>,
 }
 
-/// The block a layer needle names in the game stack, as the build reads it
-/// (`GameStack::layer_block_for_edit`).
+/// The block a layer's or a block's name names in the game stack, as the build reads it
+/// (`GameStack::layer_block`).
 pub struct Base {
     pub path: String,
     pub block: Vec<u8>,
@@ -246,7 +246,8 @@ pub fn sub_block(block: &[u8], keep: &[usize]) -> Result<Vec<u8>, String> {
 
 /// Read the block a contribution of `which` reads `layer` as from the game stack `wads`, as the
 /// build does: an `add_placement`'s the block holding the layer of that name
-/// (`GameStack::layer_by_name`), the others' the block that needle names.
+/// (`GameStack::layer_by_name`), the others' the block a layer's or a block's name names
+/// (`GameStack::layer_block`).
 pub fn read_base(wads: &[PathBuf], which: Which, layer: &str) -> Result<Base, String> {
     let mut game = mercs2_quartermaster::game::GameStack::open(wads).map_err(|e| format!("{e:?}"))?;
     let inputs = match which {
@@ -254,9 +255,7 @@ pub fn read_base(wads: &[PathBuf], which: Which, layer: &str) -> Result<Base, St
             .layer_by_name(layer)?
             .map(|(inputs, _)| inputs)
             .ok_or_else(|| format!("{layer:?} is not the name of a layer of the game stack"))?,
-        Which::Edit | Which::Layer => {
-            game.layer_block_for_edit(layer).ok_or_else(|| format!("no layer matching {layer:?} in the game stack"))?
-        }
+        Which::Edit | Which::Layer => game.layer_block(layer)?.ok_or_else(|| format!("{layer:?} is neither a layer nor a block of the game stack"))?,
     };
     let places = load_placements(&inputs.block).map_err(|e| format!("{}: {e}", inputs.path))?;
     let at = places.iter().enumerate().map(|(i, p)| (p.key, i)).collect();
