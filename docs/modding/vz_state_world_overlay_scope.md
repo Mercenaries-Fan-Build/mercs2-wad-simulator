@@ -92,11 +92,11 @@ Two tractable now, one harder — mirroring `edit_state_machine`'s "edit is easy
    + `TRANSFORM_STRIDE`/`MODELNAME_STRIDE`. `tests/placement_writer.rs`: moving an entity reads back
    moved with its quat untouched, no sibling moves, revert is byte-identical; reskin repoints one
    `ModelName` and reverts; an unknown key patches nothing.
-2. ✅ **DONE (2026-08-01)** — the block emission. `GameStack::layer_block_for_edit` hands back the
+2. ✅ **DONE (2026-08-01)** — the block emission. `GameStack::layer_block` (named `layer_block_for_edit` then) hands back the
    whole layer (block, PTHS path, index, ASET rows); `build::emit_edited_layer` re-emits it as an
    overlay shadowing the base path with its rows restated. Proven end to end: an edited vz_state layer
    emits an overlay that decodes to exactly the edit and reads the entity back moved; a no-op
-   reproduces the decoded bytes. So a placement edit is `layer_block_for_edit → patch_* → emit`.
+   reproduces the decoded bytes. So a placement edit is `layer_block → patch_* → emit`.
 3. `activate_layer` via the `qm_modloader` registration (reuse `add_ui`).
 
 **The manifest-kind surface — ✅ DONE (2026-08-01):** the `edit_world` kind landed — an
