@@ -263,8 +263,8 @@ enum Job {
 pub enum LayerAct {
     /// Select this entity and frame it.
     Select(usize),
-    /// Move and turn entity `key` to `pos` and `quat`, in the draft.
-    Edit { key: u32, pos: [f32; 3], quat: [f32; 4] },
+    /// Write `put` for entity `key` in the draft.
+    Edit { key: u32, put: crate::leveldraft::Put },
 }
 
 /// A move or turn being made: the entity's index, where it is to stand, and its yaw, pitch and roll in
@@ -972,20 +972,29 @@ pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, he
     acts
 }
 
-/// The selection's move and turn, as numbers.
+/// The selection's move and turn, as numbers: where it stands, or for a linked child its offset on its
+/// parent's link, which is where the game puts it.
 fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<LayerAct>) {
+    use crate::leveldraft::Put;
     let e = &view.entities[i];
-    let (key, linked) = (e.key, e.link.is_some());
-    let shipped = Pending { entity: i, pos: e.stored_pos, turn: crate::depotworld::euler_deg(e.quat) };
+    let key = e.key;
+    let link = e.link.as_ref().map(|l| (view.entities[l.parent].key, l.offset));
+    let shipped = match link {
+        Some((_, m)) => {
+            let (_, r, t) = m.to_scale_rotation_translation();
+            Pending { entity: i, pos: t.to_array(), turn: crate::depotworld::euler_deg(r.to_array()) }
+        }
+        None => Pending { entity: i, pos: e.stored_pos, turn: crate::depotworld::euler_deg(e.quat) },
+    };
     let mut p = view.moving.filter(|p| p.entity == i).unwrap_or(shipped);
-    theme::card(ui, "Move and turn", None, |ui| {
-        if linked {
-            ui.label(egui::RichText::new("A linked entity sits where its link puts it; moving it moves the link's offset, which the draft does not write yet").color(theme::DIM));
-            return;
+    let title = if link.is_some() { "Move on its link" } else { "Move and turn" };
+    theme::card(ui, title, None, |ui| {
+        if let Some((parent, _)) = link {
+            ui.label(egui::RichText::new(format!("Offset from 0x{parent:08X}, in its frame")).color(theme::DIM));
         }
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("position");
+            ui.label(if link.is_some() { "offset" } else { "position" });
             for v in &mut p.pos {
                 changed |= ui.add(egui::DragValue::new(v).speed(0.05).fixed_decimals(2)).changed();
             }
@@ -1002,7 +1011,9 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
         let moved = p != shipped;
         ui.horizontal(|ui| {
             if ui.add_enabled(moved, egui::Button::new("Apply")).on_hover_text("Write the move into the draft's edit_world file").clicked() {
-                acts.push(LayerAct::Edit { key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
+                let (pos, quat) = (p.pos, crate::depotworld::quat_deg(p.turn));
+                let put = if link.is_some() { Put::Link { pos, quat } } else { Put::World { pos, quat } };
+                acts.push(LayerAct::Edit { key, put });
             }
             if ui.add_enabled(moved, egui::Button::new("Reset")).clicked() {
                 view.moving = None;
@@ -1067,7 +1078,7 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
             if r.drag_stopped() && view.drag.is_some_and(|d| d.0 == a) {
                 view.drag = None;
                 if let Some(p) = view.moving.filter(|p| p.entity == i) {
-                    act = Some(LayerAct::Edit { key: e.key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
+                    act = Some(LayerAct::Edit { key: e.key, put: crate::leveldraft::Put::World { pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) } });
                 }
             }
         }
