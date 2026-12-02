@@ -254,8 +254,9 @@ what a destructible *becomes*, `edit_world` changes where a thing *is*: the `vz_
 `layers_static` placement layers are the `UCFX`→`CHDR`→`COMP` tree of 42-byte `Transform` + `Name` +
 `ModelName` records that the world load reads to spawn the level.
 
-`layer` is a **needle** matched against the layer blocks in the game stack (`vz_state_pmccon004`,
-`vz_state_pmc`, or just `vz_state` for the first match). `edits` is a `src/`-relative YAML file.
+`layer` names, in full and in any case, a layer of the game stack (`vz_state_pmccon004`: the block
+holding it) or a block (`layers_static`: the name in its path). Part of a name is refused: it could
+name another block that shares the text. `edits` is a `src/`-relative YAML file.
 
 **Extract, then edit.** Author against the baseline the layer already carries:
 
@@ -302,7 +303,7 @@ of a `template` layer:
     entity: src/barrel.yaml
   - kind: add_layer
     name: vz_state_my_mission       # the new layer's name, hashed to its ASET key
-    template: vz_state_pmccon040    # a needle, matched like edit_world's: the block the layer joins
+    template: vz_state_pmccon040    # a layer or block, named in full like edit_world's: the block the layer joins
     entities: src/my_mission.yaml
 ```
 
