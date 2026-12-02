@@ -1343,10 +1343,10 @@ impl WorldWrite {
         })
     }
 
-    /// The stack's block the write goes into: the block a needle names for an `edit_world` and an
-    /// `add_layer` ([`GameStack::layer_block_for_edit`]), the block holding the layer of that name
-    /// for an `add_placement` and a stand-in ([`GameStack::layer_by_name`]). A name that is no layer
-    /// of the stack — a block path among them — is refused.
+    /// The stack's block the write goes into: for an `edit_world` and an `add_layer` the block a
+    /// layer's or a block's name names ([`GameStack::layer_block`]), for an `add_placement` and a
+    /// stand-in the block holding the layer of that name ([`GameStack::layer_by_name`]). Any other
+    /// name, part of one among them, is refused.
     pub fn base(&self, game: &mut GameStack) -> Result<crate::game::LayerEditInputs, String> {
         let by_name = |game: &mut GameStack, layer: &str| {
             game.layer_by_name(layer)?.map(|(inputs, _)| inputs).ok_or_else(|| {
@@ -1354,15 +1354,12 @@ impl WorldWrite {
             })
         };
         match self {
-            WorldWrite::Edit { layer, .. } => game.layer_block_for_edit(layer).ok_or_else(|| {
-                format!(
-                    "no layer matching {layer:?} in the game stack — the target is a PTHS-path needle \
-                     like \"vz_state_pmccon004\" or \"layers_static\""
-                )
+            WorldWrite::Edit { layer, .. } => game.layer_block(layer)?.ok_or_else(|| {
+                format!("{layer:?} is neither a layer nor a block of the game stack; `layer` names one, like vz_state_pmccon004 or layers_static, in full")
             }),
-            WorldWrite::NewLayer { template, .. } => {
-                game.layer_block_for_edit(template).ok_or_else(|| format!("no layer matching {template:?} in the game stack"))
-            }
+            WorldWrite::NewLayer { template, .. } => game.layer_block(template)?.ok_or_else(|| {
+                format!("{template:?} is neither a layer nor a block of the game stack; `template` names one, like vz_state_pmccon040, in full")
+            }),
             WorldWrite::Place { layer, .. } => by_name(game, layer),
             WorldWrite::StandIn(p) => by_name(game, &p.layer),
         }
