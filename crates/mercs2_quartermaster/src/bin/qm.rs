@@ -872,12 +872,16 @@ fn cmd_extract_world(layer: &str, game_dir: Option<&Path>, names_path: Option<&P
         Ok(s) => s,
         Err(code) => return code,
     };
-    let Some(inputs) = stack.layer_block_for_edit(layer) else {
-        eprintln!(
-            "error: no layer matching {layer:?} in the game stack — try a needle like \
-             \"vz_state_pmccon004\" or \"layers_static\""
-        );
-        return ExitCode::from(EXIT_UNUSABLE);
+    let inputs = match stack.layer_block(layer) {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => {
+            eprintln!("error: {layer:?} is neither a layer nor a block of the game stack — name one in full, like vz_state_pmccon004 or layers_static");
+            return ExitCode::from(EXIT_UNUSABLE);
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_UNUSABLE);
+        }
     };
     let places = match mercs2_formats::placement::load_placements(&inputs.block) {
         Ok(p) if !p.is_empty() => p,
