@@ -65,6 +65,11 @@ pub struct Catalog {
     /// New game first, then the saves and saved states; and each that did not read, with why.
     pub states: Vec<crate::levelstate::WorldState>,
     pub states_failed: Vec<(String, String)>,
+    /// The site arcs and their rules, the story switches, and each script they did not read from.
+    pub arcs: Vec<mercs2_engine::site_arcs::Arc>,
+    pub rules: Vec<mercs2_engine::site_arcs::Rule>,
+    pub switches: Vec<mercs2_engine::level_scripts::Switch>,
+    pub story_failed: Vec<(String, String)>,
 }
 
 impl Catalog {
@@ -100,6 +105,9 @@ impl Catalog {
             .collect();
         layers.sort_by_key(|l| l.label.to_ascii_lowercase());
         let state = crate::levelstate::WorldState::new_game(&read.master, &read.level, &read.rows);
+        let rules = mercs2_engine::site_arcs::rules();
+        let arcs = mercs2_engine::site_arcs::arcs(&read.scripts, &read.targets, &rules);
+        let switches = read.scripts.switches();
         Catalog {
             layers,
             failed: read.failed.clone(),
@@ -108,6 +116,10 @@ impl Catalog {
             rows: read.rows.clone(),
             states: vec![state],
             states_failed: Vec::new(),
+            arcs: arcs.found,
+            rules,
+            switches: switches.found,
+            story_failed: [arcs.failed, switches.failed].concat(),
         }
     }
 }
@@ -373,6 +385,31 @@ pub enum LevelAct {
     SaveState(String),
     /// Back from the open layer to the world state.
     CloseLayer,
+    /// Show these layers as a scrub of this name.
+    Scrub(String, BTreeSet<u32>),
+    Board(Board),
+}
+
+/// The page's boards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Board {
+    /// The map, the 3D view and the plan.
+    #[default]
+    World,
+    /// States, story switches and site arcs.
+    States,
+}
+
+impl Board {
+    pub const ALL: [Board; 2] = [Board::World, Board::States];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Board::World => "World",
+            Board::States => "States",
+        }
+    }
+
 }
 
 /// A group, across reads of the level: its grouping, its heading and its name.
@@ -407,6 +444,7 @@ pub struct Page {
     /// Layers the views leave out, whatever the state.
     pub hidden: BTreeSet<u32>,
     pub map_ui: MapUi,
+    pub board: Board,
     /// Show only the layers of this place.
     pub place: Option<String>,
 }
@@ -422,6 +460,7 @@ impl Page {
             filter: std::mem::take(&mut self.filter),
             unfolded: std::mem::take(&mut self.unfolded),
             map_ui: self.map_ui.kept(),
+            board: self.board,
             ..Page::default()
         };
         self.worker = Some(Worker::start(source, names()));
@@ -512,6 +551,16 @@ impl Page {
         })?;
         self.set_state(i);
         Ok(())
+    }
+
+    /// Show `on` as the scrub called `name`, in place of any scrub before it.
+    pub fn scrub(&mut self, name: String, on: BTreeSet<u32>) {
+        if let Some(Ok(c)) = &mut self.catalog {
+            c.states.retain(|s| s.kind != crate::levelstate::Kind::Scrub);
+            c.states.push(crate::levelstate::WorldState { name, kind: crate::levelstate::Kind::Scrub, on });
+            self.state = c.states.len() - 1;
+        }
+        self.recount();
     }
 
     /// Add a state just saved, and show it.
@@ -641,7 +690,7 @@ impl Page {
     }
 }
 
-const ROW: f32 = 20.0;
+pub(crate) const ROW: f32 = 20.0;
 
 /// The outliner. `open` is the layer in the viewport; `menu` draws a layer's row menu.
 pub fn navigator(
@@ -845,7 +894,7 @@ fn held_heading(lines: &[Line], offset: f32) -> Option<(usize, usize, f32)> {
 }
 
 /// Draw `text` at a row's right edge: where it starts.
-fn row_end(ui: &egui::Ui, rect: egui::Rect, text: String) -> f32 {
+pub(crate) fn row_end(ui: &egui::Ui, rect: egui::Rect, text: String) -> f32 {
     let g = ui.painter().layout_no_wrap(text, theme::font(&egui::TextStyle::Monospace), theme::DIM);
     let at = egui::pos2(rect.right() - 5.0 - g.size().x, rect.center().y - g.size().y / 2.0);
     ui.painter().galley(at, g, theme::DIM);
@@ -853,7 +902,7 @@ fn row_end(ui: &egui::Ui, rect: egui::Rect, text: String) -> f32 {
 }
 
 /// Draw `text` in a row over `x`, cut to fit: whether it was cut.
-fn row_text(
+pub(crate) fn row_text(
     ui: &egui::Ui,
     rect: egui::Rect,
     x: std::ops::RangeInclusive<f32>,
@@ -985,6 +1034,10 @@ mod tests {
             rows: Vec::new(),
             states: Vec::new(),
             states_failed: Vec::new(),
+            arcs: Vec::new(),
+            rules: Vec::new(),
+            switches: Vec::new(),
+            story_failed: Vec::new(),
         }
     }
 
