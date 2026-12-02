@@ -7,6 +7,9 @@
 //!   that gives them: a job's `LoadAssets`, whose `_AddTarget` calls are recorded, and an outpost's
 //!   `GetOutpostConfig`.
 //! * **Missions** ([`LevelScripts::missions`]): the rows of `tMissionData`.
+//! * **Story switches** ([`LevelScripts::switches`]): what each mission of a flow script's
+//!   `GetOriginalFlowData` marks for removal and addition when it completes, read by running its
+//!   `fConseq` with a `MrxLayerManager` that records the marks.
 //!
 //! A mod's script runs here too. It runs in a [`Sandbox`]: no file, no process, and a bound on how many
 //! instructions it may run.
@@ -31,7 +34,10 @@ use crate::script::mercs2_luac::rt::{Function, Lua, Table, Value};
 /// `os`, and everything that loads code are stand-ins.
 ///
 /// Beside it, a function that makes a task: a stand-in whose `_AddTarget` records its arguments, and the
-/// list of them.
+/// list of them; and one that readies the environment for a flow's `fConseq`: from then on a stand-in
+/// called with functions calls them, a few deep, as the engine calls a callback; `MrxLayerManager`
+/// records each layer marked or added, and calls what `ProcessMarkedLayers` is given; and
+/// `MrxUtil.GetCharacterIdentity` gives no hero, which a flow reads as Mattias.
 const STAND_INS: &str = r##"
 local PURE, PROXY = {}, {}
 for _, k in ipairs({
@@ -46,7 +52,18 @@ PROXY.__index = function(p, k)
   rawset(p, k, s)
   return s
 end
-PROXY.__call = function() return proxy() end
+local follow, depth = false, 0
+PROXY.__call = function(_, ...)
+  if follow and depth < 4 then
+    depth = depth + 1
+    for i = 1, select("#", ...) do
+      local a = select(i, ...)
+      if type(a) == "function" then pcall(a) end
+    end
+    depth = depth - 1
+  end
+  return proxy()
+end
 local env = {import = function() end, inherit = function() end, print = function() end}
 env._G = env
 setmetatable(env, {__index = function(e, k)
@@ -65,7 +82,35 @@ local function task()
   end)
   return t, targets
 end
-return env, task
+local function flow()
+  follow = true
+  local log = {}
+  local function note(op)
+    return function(x)
+      if type(x) == "string" then
+        log[#log + 1] = {op, x}
+      elseif type(x) == "table" then
+        for _, n in ipairs(x) do
+          if type(n) == "string" then log[#log + 1] = {op, n} end
+        end
+      end
+      return proxy()
+    end
+  end
+  local lm = setmetatable({}, PROXY)
+  rawset(lm, "MarkForRemoval", note("remove"))
+  rawset(lm, "MarkForAddition", note("add"))
+  rawset(lm, "Add", note("add"))
+  rawset(lm, "ProcessMarkedLayers", function(cb, ...)
+    if type(cb) == "function" then pcall(cb, ...) end
+  end)
+  rawset(env, "MrxLayerManager", lm)
+  local util = setmetatable({}, PROXY)
+  rawset(util, "GetCharacterIdentity", function() return nil end)
+  rawset(env, "MrxUtil", util)
+  return log
+end
+return env, task, flow
 "##;
 
 /// How many instructions a script may run. Retail's longest, by far, is a main chunk that builds data.
@@ -75,16 +120,17 @@ const INSTRUCTIONS: NonZeroU32 = NonZeroU32::new(20_000_000).unwrap();
 pub(crate) struct Sandbox {
     env: Table,
     task: Function,
+    flow: Function,
 }
 
 impl Sandbox {
     /// Run the main chunk of the bytecode `luaq`.
     pub(crate) fn run(luaq: &[u8]) -> Result<Sandbox, String> {
         let lua = Lua::new().map_err(|e| e.to_string())?;
-        let (env, task): (Table, Function) = lua.load(STAND_INS).set_name("@sandbox").call(()).map_err(|e| e.to_string())?;
+        let (env, task, flow): (Table, Function, Function) = lua.load(STAND_INS).set_name("@sandbox").call(()).map_err(|e| e.to_string())?;
         lua.limit_instructions(INSTRUCTIONS);
         lua.load(luaq).set_name("@script").set_environment(env.clone()).exec().map_err(|e| e.to_string())?;
-        Ok(Sandbox { env, task })
+        Ok(Sandbox { env, task, flow })
     }
 
     /// The global `name` the chunk set to a table of its own, or `None` when it set none.
@@ -173,6 +219,18 @@ impl Mission {
     pub fn layers(&self) -> Vec<String> {
         self.layers.clone().unwrap_or_else(|| vec![format!("Vz_State_{}", self.id)])
     }
+}
+
+/// What a mission of a flow script marks when it completes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Switch {
+    pub script: String,
+    pub mission: String,
+    /// The layers marked for removal and for addition, in the order marked, as written.
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+    /// Why its `fConseq` stopped, when it did; the marks are those made before.
+    pub stopped: Option<String>,
 }
 
 /// What was read, and every script that did not read, with why.
@@ -298,6 +356,20 @@ impl LevelScripts {
         out
     }
 
+    /// Every mission that switches layers when it completes, of every script that inherits
+    /// `MrxMissionFlow` and has a `GetOriginalFlowData`, by mission.
+    pub fn switches(&self) -> Found<Switch> {
+        let mut out = Found::default();
+        for s in self.iter().filter(|s| self.inherits(s, "MrxMissionFlow")) {
+            match switches(s) {
+                Ok(m) => out.found.extend(m),
+                Err(e) => out.failed.push((s.name.clone(), e)),
+            }
+        }
+        out.found.sort_by(|a, b| a.mission.cmp(&b.mission));
+        out
+    }
+
     /// The rows of `tMissionData`, in every script that sets it.
     pub fn missions(&self) -> Found<Mission> {
         let mut out = Found::default();
@@ -345,6 +417,32 @@ fn target(s: &Script, name: &str, t: &Table) -> Result<Target, String> {
     Ok(Target { script: s.name.clone(), name: of, slots })
 }
 
+fn switches(s: &Script) -> Result<Vec<Switch>, String> {
+    let sandbox = Sandbox::run(&s.luaq)?;
+    let Some(get) = sandbox.function("GetOriginalFlowData")? else { return Ok(Vec::new()) };
+    let log: Table = sandbox.flow.call(()).map_err(|e| e.to_string())?;
+    let data = own_table("GetOriginalFlowData()", get.call::<Value>(()).map_err(|e| format!("GetOriginalFlowData: {e}"))?)?;
+    let mut out = Vec::new();
+    for pair in data.pairs::<String, Value>() {
+        let (mission, row) = pair.map_err(|e| format!("GetOriginalFlowData(): {e}"))?;
+        let Value::Function(conseq) = own_table(&mission, row)?.raw_get::<Value>("fConseq").map_err(|e| format!("{mission}: {e}"))? else {
+            continue;
+        };
+        let from = log.len();
+        let stopped = conseq.call::<()>(()).err().map(|e| e.to_string());
+        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        for i in from + 1..=log.len() {
+            let mark: Table = log.raw_get(i).map_err(|e| e.to_string())?;
+            let (op, name): (String, String) = (mark.raw_get(1).map_err(|e| e.to_string())?, mark.raw_get(2).map_err(|e| e.to_string())?);
+            if op == "remove" { &mut removed } else { &mut added }.push(name);
+        }
+        if !removed.is_empty() || !added.is_empty() || stopped.is_some() {
+            out.push(Switch { script: s.name.clone(), mission, removed, added, stopped });
+        }
+    }
+    Ok(out)
+}
+
 fn missions(s: &Script) -> Result<Vec<Mission>, String> {
     let sandbox = Sandbox::run(&s.luaq)?;
     let rows = sandbox.table("tMissionData")?.ok_or("tMissionData is nil after the main chunk")?;
@@ -375,6 +473,41 @@ mod tests {
     }
 
     const JOB: &str = "inherit('MrxTaskJob')";
+
+    /// A flow's `fConseq` marks reach the recorder, through a callback, a list and `ProcessMarkedLayers`.
+    #[test]
+    fn a_flows_switches_are_what_its_missions_mark() {
+        let s = scripts(&[
+            ("mrxmissionflow", ""),
+            (
+                "flow",
+                "inherit('MrxMissionFlow')\n\
+                 function GetOriginalFlowData()\n\
+                 local who = MrxUtil.GetCharacterIdentity(Player.GetPrimaryCharacter())\n\
+                 local letter = who and string.upper(string.sub(who, 1, 1))\n\
+                 return {\n\
+                 A = {fConseq = function()\n\
+                   local function c() MrxLayerManager.MarkForAddition({'l_b', 'l_c'}) MrxLayerManager.ProcessMarkedLayers(function() MrxLayerManager.MarkForRemoval('l_d') end) end\n\
+                   MrxLayerManager.MarkForRemoval('l_a')\n\
+                   MrxState.Exit(MrxState.STATE_WAITFORGAME, c)\n\
+                 end},\n\
+                 B = {fConseq = function() Hud.Show() end},\n\
+                 C = {fConseq = function() MrxLayerManager.MarkForRemoval('l_e') error('stop') end},\n\
+                 }\n\
+                 end",
+            ),
+        ]);
+        let got = s.switches();
+        assert!(got.failed.is_empty(), "{:?}", got.failed);
+        let rows: Vec<_> = got.found.iter().map(|w| (w.mission.as_str(), w.removed.clone(), w.added.clone(), w.stopped.is_some())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("A", vec!["l_a".to_string(), "l_d".to_string()], vec!["l_b".to_string(), "l_c".to_string()], false),
+                ("C", vec!["l_e".to_string()], vec![], true),
+            ]
+        );
+    }
 
     #[test]
     fn a_script_inherits_through_others() {
