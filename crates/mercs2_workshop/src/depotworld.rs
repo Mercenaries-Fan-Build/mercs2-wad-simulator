@@ -1294,14 +1294,16 @@ fn record_form(ui: &mut egui::Ui, (abs, i): (&Path, usize), f: &EntityFile, ctx:
     }
 
     let mut name = r.name.clone();
-    if crate::kindform::optional(ui, "Name", &mut name, || format!("modent_{:08x}", r.key), |ui, n| {
+    let bare = mercs2_quartermaster::world::default_name(&r.model);
+    let built_name = mercs2_formats::placement_build::stored_name(&bare, r.key);
+    if crate::kindform::optional(ui, "Name", &mut name, || bare.clone(), |ui, n| {
         theme::text_field(ui, "Name", n, "", if n.is_empty() { FieldState::Bad } else { FieldState::Neutral }).lost_focus()
     }) {
         next.name = name;
         changed = true;
     }
     if r.name.is_none() {
-        theme::field_note(ui, FieldState::Neutral, &format!("the build names it modent_{:08x}", r.key));
+        theme::field_note(ui, FieldState::Neutral, &format!("the build names it {built_name}"));
     }
 
     ui.add_space(4.0);
