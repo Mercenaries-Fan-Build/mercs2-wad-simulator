@@ -53,7 +53,7 @@ fn path_points(body: &[u8]) -> Result<Vec<Vec3>, String> {
 }
 
 /// `lineregion` asset: `u16 2, u16 n, u32 0, n × (x, z)`.
-fn region_points(body: &[u8]) -> Result<Vec<[f32; 2]>, String> {
+pub(crate) fn region_points(body: &[u8]) -> Result<Vec<[f32; 2]>, String> {
     let f = |at: usize| f32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
     if body.len() < 8 {
         return Err(format!("a region of {} bytes", body.len()));

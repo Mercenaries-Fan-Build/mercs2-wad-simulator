@@ -27,6 +27,12 @@ pub struct UiState {
     pub group: Option<String>,
     /// On the Level page: the groups to fold open, by name.
     pub unfold: Option<Vec<String>>,
+    /// On the Level page: `Map` or `3D`; the place whose card shows, by its name; and the map's grids and
+    /// lenses to draw, by label, the rest off.
+    pub mode: Option<String>,
+    pub place: Option<String>,
+    pub grids: Option<Vec<String>>,
+    pub lenses: Option<Vec<String>>,
     /// What to open, by name: a model into the viewport on the MODELS tab (or with no tab), else the
     /// row of the chosen tab listed under that label — opened as a click on it opens it. A row that
     /// reads on a worker (a string table) is captured once it has read. On the Level page, a layer, in
@@ -157,8 +163,10 @@ impl UiState {
         if st.entity.is_some() && !(level && st.load.is_some()) {
             return Err(format!("{}: `entity` needs `\"page\": \"Level\"` and a `load`", path.display()));
         }
-        if (st.group.is_some() || st.unfold.is_some()) && !level {
-            return Err(format!("{}: `group` and `unfold` need `\"page\": \"Level\"`", path.display()));
+        if (st.group.is_some() || st.unfold.is_some() || st.mode.is_some() || st.place.is_some() || st.grids.is_some() || st.lenses.is_some())
+            && !level
+        {
+            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids` and `lenses` need `\"page\": \"Level\"`", path.display()));
         }
         let effects_tab = st.load.is_some() && st.tab.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("EFFECTS"));
         if st.fx_time.is_some() && !(effects_tab || (st.depot_item.is_some() && st.depot_open)) {
@@ -242,6 +250,8 @@ mod tests {
         assert_eq!(UiState::load(&p).unwrap().entity.as_deref(), Some("a"));
         let p = write("group_page.json", r#"{ "page": "Inspect", "group": "Mission", "capture": "out.png" }"#);
         assert!(UiState::load(&p).unwrap_err().contains("group"));
+        let p = write("mode_page.json", r#"{ "mode": "Map", "capture": "out.png" }"#);
+        assert!(UiState::load(&p).unwrap_err().contains("mode"));
     }
 
     /// A face pose is held on an actor the FACEFX tab opens, so it needs that tab and a `load`.

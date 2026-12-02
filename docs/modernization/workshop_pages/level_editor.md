@@ -40,7 +40,8 @@ Line numbers in Lua are decompiled lines.
 | Entity draws: 150 of one model clean, 462 froze in `FUN_00856760` | memory `veg-density-pool-12bit-ceiling` | PROVEN for those two runs; the ceiling between is unknown |
 | Key ranges: placed keys run to `0x00144F24`, then 242 at `0x10000000`–`0x10001F5B`; DLC01 stems show `0x0014EEC5`–`0x00156ABB`; runtime entities in the capture are `0x40000010`–`0x4004B45E` (25,551) | `layer` over all layers, `dump-pool`, `dlc_blocks` | PROVEN |
 | Map image: `vz_lrterrain`, entry `0xA007B5B9` of block 3121, 2048 × 2048 DXT1, covers 8,000 × 8,000 m | `format_reference.md` §13.4 | PROVEN |
-| Map mapping: `px = (4000 − x) / 8000 · W`, `py = (4000 − z) / 8000 · H`. All 42 POI points of `vz_poi_lineregions` land on their places | plotted once. Conflicts with §13.4.1 `u = (x + 4000) / 8000` | PROVEN |
+| Map mapping: `px = (4000 − x) / 8000 · W`, `py = (4000 − z) / 8000 · H`. The 8,000 m is the extent of the 20 × 20 terrain tiles, each 400 m wide | plotted once; `levelmap::retail` reads the extent from the tiles. Conflicts with §13.4.1 `u = (x + 4000) / 8000` | PROVEN |
+| `vz_poi_lineregions` holds 42 `LineRegion`s; an outline is its asset's points plus its entity's X and Z. 41 carry a `LocalizedName`, the key of the name the HUD shows on entering them (`wifvzregionnames.lua`); `DisableDBs` carries none and switches dangerous buildings off round Caracas. A region's own point is inside its outline for 39: `poi_caracashighway` and `poi_maracaibohighway` are thin strips with the point beside them, and `poi_Cambias` has it in the notch of its L | `levelmap::retail` | PROVEN |
 | Script names: 569 distinct literals in `GetGuidByName("…")` (567 folding case), 492 of them name a placed entity with or without its key suffix. The brief's 535 came from another count | regex over the Lua | PROVEN (this count) |
 | 44 literal layer names in Lua have no layer; `_AddRequest` culls them by `Pg.AssetExists`. 30 are `_tg` names | Lua against the catalog; `mrxlayermanager.lua` | PROVEN |
 
@@ -149,8 +150,13 @@ layer no rule knows has no role and the outliner says so: a level with other nam
 loads; the block-29 row proves that. None of the 104 is in either save. The label stays that literal.
 The outliner names the block-29 row "In a static layer's block".
 
-**Place** is by name token, else the nearest of 12 POI anchors to the layer's centroid. It is a
-grouping aid, not game data: 925 layers fall into 14 places and "No entities" (5).
+**Place** is a region the HUD names: a `LineRegion` of `<level>_poi_lineregions` with a `LocalizedName`,
+called by that name (decided with the user, 2026-12-01, in place of name tokens and anchors). A layer is
+in the outermost place holding more than half of its entities, a place holding the places inside it.
+Otherwise it is in "Several places" when some of its entities are in places, else "Outside the named
+places"; a layer with no entities is in "No entities". On `vz` the 925 layers fall into 24 places,
+Several places (146), Outside the named places (234) and No entities (11). A level with no place regions,
+such as `dlc01`, has its layers under "The level names no places".
 
 ## World-state model
 
@@ -176,18 +182,18 @@ key that collides is M0198.
 
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
-| Map | The game's `vz_lrterrain` texture, north up, with the mapping above. Drag pans, wheel zooms to the 256 m cell. Hover reads cell, x, z and the count there | block 3121 entry `0xA007B5B9`, `texture` decode | — | a world-space 2D canvas in `gui`; a level with another size reads its own `<level>_lowresterrain` extent | test: all 42 POI inside their `LineRegion`s on the map; capture |
+| Map | The level's `<level>_lrterrain` texture, north up, over the extent of its terrain tiles. Drag pans, wheel zooms down to one 256 m cell across. Hover reads cell, x, z and the count there. The outermost places are named on it, the chosen place's first, no name over another; the place under the cursor and the chosen one are outlined, and a click chooses one. `dlc01`'s map and density line up by eye; its mapping is not plotted | `levelmap::{read, center}` | — | — | `levelmap::retail`: 2048 × 2048 over ±4000; captures of `vz` and `dlc01` |
 | Outliner | Same tree on every Level board. Row click selects; eye shows or hides the layer in the view, without changing the state; a row off in this state reads dim. The heading of the group at the top stays in view while its layers scroll under it; a click folds it | catalog | — | catalog in the workshop | test: 925 rows, every layer in one group per grouping |
-| Group by | Place, Role, Mission, Lifecycle. A layer's mission is the id in its name, else the script whose slot names it | `levelpage::groups` | `settings.json` `level_group` | Place, which comes with the map's anchors | test: every layer is in one group; `levelpage::retail` |
+| Group by | Place, Role, Mission, Lifecycle. A layer's mission is the id in its name, else the script whose slot names it. Place is the map's, so it reads after the map | `levelpage::groups` | `settings.json` `level_group` | — | test: every layer is in one group; `levelmap::retail`: 27 Place groups |
 | New layer | Starts an `add_layer` in the open Depot draft, asking name and template | `quartermaster.rs:1206` | Depot item | Depot | test: seeded contribution |
-| Layer bounds | Rectangles of the selection, from resolved positions. The board draws 2–98 percentile stored positions as a stand-in | `layerview` positions | — | the catalog's `bounds` leave link children out, since their Transforms are not their positions; resolved positions put them back | test: `vz_state_mar_city_pristine` holds no origin point |
-| Density lens | Entities per 256 m cell in this state. Amber over 32 (a chained block), red over 320 | cell = `(x + 4096) / 256`, `hibernation_grid.md` §2 | — | act1end: 791 cells used, 448 over 32, 51 over 320, fullest 732 at (4, 18) Cumana. These counts hold link children at their stored Transforms; the tool resolves them and leaves attached children out of the grid | test: Σ against a capture's 2,130 chained blocks |
+| Layer bounds | The open layer's rectangle round its entities where they are: a link child at its parent times its offset, at rest | `LayerView::read` positions, `levelmap::Spots` | — | — | capture of `vz_state_mar_city_pristine` |
+| Density lens | Entities per 256 m cell in this state: every entity of its layers but link children, which follow their parent. Amber over 32 (a chained block), red over 320. Until the state picker (step 4) the state is New game | `mercs2_core::hibernation::quantize`, `levelmap::Density` | `settings.json` `level_lenses` | act1end: 791 cells used, 448 over 32, 51 over 320, fullest 732 at (4, 18) Cumana, counted with link children at their stored Transforms | `levelmap::retail`: New game 74,381 entities, 405 cells over 32, 45 over 320, fullest 718 at (22, 10). Σ against a capture's 2,130 chained blocks comes with the states |
 | Awake lens | Pick a viewer point; each entity shows awake, or asleep with its radius | `hibernation_grid.md` §2–§4, `mercs2_formats::hibernation_control` | — | offline compute of radius | test: on the capture's viewer, 2,214 awake of 78,163 rows |
 | Script markers lens | Marks entities Lua names, with the mission | literals; `mercs2_autoplay` NDJSON for names built at run time; waypoints come from Lua (`MrxTaskObjective` line 428), not layers | — | the join table | test: 492 of 567 literals place |
-| Grids | Toggles the 400 m terrain, 256 m hibernation and 200 m stand-in grids | [`docs/terrain_cell_format.md`](../../terrain_cell_format.md), manifest `add_tiny_geometry` | `settings.json` | — | capture |
-| Place card | Layers, base and overlay counts, on in this state, every state, role chips. A chip filters the outliner. **Open layers** goes to Role grouping with the place filtered; **Show in 3D** switches mode | catalog, state set | — | — | test: Maracaibo 134, 58 on at act1end |
-| Fullest cells | Sorted list; click frames the cell | density | — | — | test |
-| Map · 3D · Plan | Same selection and state in three views | `layerview` | — | Plan is new: entities as marks in x, z | capture of each |
+| Grids | Toggles the 400 m terrain (from −4000), 256 m hibernation (from −4096) and 200 m stand-in (from −4000) grids | [`docs/terrain_cell_format.md`](../../terrain_cell_format.md), `mercs2_core::hibernation`, manifest `add_tiny_geometry` | `settings.json` `level_grids` | — | capture |
+| Place card | Layers, base and overlay counts, on at a new game, every layer's entities, role chips. A chip, or **Open layers**, goes to Role grouping with the outliner showing that place only (a chip over the list clears it), the chip's role open | catalog, `levelmap::inspector` | — | **Show in 3D**, which needs many layers in one view (step 4) | capture: Maracaibo 34 layers, 3 base, 31 overlays, 13 on at a new game with 3,516 entities |
+| Fullest cells | The eight fullest cells of the state, with the smallest place at each one's middle; click frames the cell | `Density::fullest` | — | — | `levelmap::tests` |
+| Map · 3D · Plan | Same selection and state in three views. **Frame selection** on the map frames the open layer, else the chosen place | `levelmap::Mode` | `settings.json` `level_mode` | Plan, with many layers in one view (step 4) | captures of Map and 3D |
 
 ### Layers and the viewport (`LevelLayers`)
 
