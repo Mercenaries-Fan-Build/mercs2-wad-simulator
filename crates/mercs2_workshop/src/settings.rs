@@ -48,6 +48,8 @@ pub struct Settings {
     pub level_lenses: Option<Vec<String>>,
     /// The Level page's world state, by name; absent is New game.
     pub level_state: Option<String>,
+    /// The Depot item the Level page's edits land in.
+    pub level_item: Option<PathBuf>,
     /// The Depot workspace: the one folder holding every Depot item, Draft and Ready
     /// (`crate::depot`). Absent until the modder chooses one; nothing is discovered.
     pub depot_dir: Option<PathBuf>,
