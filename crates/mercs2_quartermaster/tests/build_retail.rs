@@ -2446,8 +2446,8 @@ fn edit_world_emits_a_shadowing_layer_overlay_and_no_op_round_trips() {
     let mut game = retail_game();
     // A vz_state block is small and carries placements; find one.
     let mut inputs = None;
-    for needle in ["vz_state_pmccon004", "vz_state_pmc", "vz_state"] {
-        if let Some(i) = game.layer_block_for_edit(needle) {
+    for needle in ["vz_state_pmccon004"] {
+        if let Some(i) = game.layer_block(needle).unwrap() {
             if mercs2_formats::placement::load_placements(&i.block).map(|v| !v.is_empty()).unwrap_or(false) {
                 inputs = Some(i);
                 break;
@@ -2493,7 +2493,7 @@ fn a_retail_layer_extract_writes_back_as_it_was_and_changes_nothing() {
     let mut game = retail_game();
     let mut remodels = 0;
     for needle in ["vz_state_pmccon004", "layers_static"] {
-        let inputs = game.layer_block_for_edit(needle).unwrap_or_else(|| panic!("{needle} in the stack"));
+        let inputs = game.layer_block(needle).unwrap().unwrap_or_else(|| panic!("{needle} in the stack"));
         let places = mercs2_formats::placement::load_placements(&inputs.block).expect("placements");
         let models: std::collections::HashMap<u32, u32> = mercs2_formats::placement::load_model_placements(&inputs.block)
             .into_iter()
@@ -2525,8 +2525,8 @@ fn edit_world_builds_an_overlay_that_moves_an_entity() {
     let mut game = retail_game();
     // Find a layer needle that resolves to a block with placements.
     let mut found = None;
-    for needle in ["vz_state_pmccon004", "vz_state_pmc", "vz_state"] {
-        if let Some(inp) = game.layer_block_for_edit(needle) {
+    for needle in ["vz_state_pmccon004"] {
+        if let Some(inp) = game.layer_block(needle).unwrap() {
             if let Ok(p) = mercs2_formats::placement::load_placements(&inp.block) {
                 if !p.is_empty() {
                     found = Some((needle.to_string(), inp.block.clone(), p[0].clone(), inp.path.clone()));
@@ -4676,7 +4676,7 @@ fn placement_shipment(label: &str, entities: &str, contributions: &str) -> disco
 
 /// A key `layers_static`'s block places, and one no layer of the game places.
 fn placed_and_free_key(game: &mut mercs2_quartermaster::GameStack) -> (u32, u32) {
-    let inputs = game.layer_block_for_edit("layers_static").expect("layers_static in the stack");
+    let inputs = game.layer_block("layers_static").unwrap().expect("layers_static in the stack");
     let keys = mercs2_formats::placement::entity_key_set(&inputs.block);
     let placed = *keys.iter().min().expect("layers_static places entities");
     let all = game_keys(game);
@@ -4704,7 +4704,7 @@ fn m0198_refuses_a_key_already_placed() {
     let mut game = retail_game();
     let (placed, free) = placed_and_free_key(&mut game);
     let elsewhere = {
-        let in_static = mercs2_formats::placement::entity_key_set(&game.layer_block_for_edit("layers_static").unwrap().block);
+        let in_static = mercs2_formats::placement::entity_key_set(&game.layer_block("layers_static").unwrap().unwrap().block);
         *game_keys(&mut game).keys().find(|k| !in_static.contains(k)).expect("a key placed outside layers_static")
     };
     let entity = |key: u32| format!("key: \"0x{key:08X}\"\nmodel: global_barrela\npos: [0, 0, 0]\n");
@@ -4850,7 +4850,7 @@ fn an_add_layer_is_a_new_last_entry_of_the_templates_block() {
     use mercs2_formats::types::TYPE_HASH_LAYER;
     let mut game = retail_game();
     let (_, free) = placed_and_free_key(&mut game);
-    let base = game.layer_block_for_edit("vz_state_pmccon040").expect("vz_state_pmccon040");
+    let base = game.layer_block("vz_state_pmccon040").unwrap().expect("vz_state_pmccon040");
     let s = placement_shipment(
         "add_layer_new",
         &format!("- key: \"0x{free:08X}\"\n  model: global_barrela\n  pos: [1, 2, 3]\n- key: \"0x{:08X}\"\n  model: global_barrela\n  pos: [4, 5, 6]\n", free + 1),
@@ -4997,4 +4997,15 @@ fn an_overlay_and_the_link_share_no_block_after_the_deploy_drops_the_promised_on
     for p in &kept {
         assert!(!link_wad.iter().any(|l| l.eq_ignore_ascii_case(p)), "{p} ships in the overlay after the deploy drops the promised blocks, and in the link WAD");
     }
+}
+
+/// `layer` names a layer or a block in full: part of a name is no name.
+#[test]
+fn a_layer_or_block_is_named_in_full() {
+    let mut game = retail_game();
+    let by_layer = game.layer_block("vz_merida_tiny").unwrap().expect("a layer of layers_static");
+    let by_block = game.layer_block("LAYERS_STATIC").unwrap().expect("the block, in any case");
+    assert_eq!((by_layer.block_index, by_layer.path.clone()), (by_block.block_index, by_block.path));
+    assert!(game.layer_block("vz_state_pmccon00").unwrap().is_none(), "part of vz_state_pmccon004");
+    assert!(game.layer_block("layers_stat").unwrap().is_none(), "part of layers_static");
 }
