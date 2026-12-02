@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use mercs2_quartermaster::manifest::Contribution;
-use mercs2_quartermaster::world::EntityEdit;
+use mercs2_quartermaster::world::{EntityEdit, LinkEdit};
 
 use crate::depot::{self, Item};
 use crate::depotworld::{self, Base, FileRead, Form, Which};
@@ -119,9 +119,17 @@ impl Draft {
     }
 }
 
-/// Set entity `key` of `layer` to `pos` and `quat` in the item, read against `base` (the layer's block as
+/// What an edit writes for one entity: where it stands in the world (its Transform), or, for a linked
+/// child, its offset on its parent's link (the game puts a linked child where its link says).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Put {
+    World { pos: [f32; 3], quat: [f32; 4] },
+    Link { pos: [f32; 3], quat: [f32; 4] },
+}
+
+/// Write `put` for entity `key` of `layer` in the item, read against `base` (the layer's block as
 /// shipped); its other fields of an earlier edit stay. The files as they were come back, for undo.
-pub fn write(item: &Item, layer: &str, base: &Base, key: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<Snapshot, String> {
+pub fn write(item: &Item, layer: &str, base: &Base, key: u32, put: Put) -> Result<Snapshot, String> {
     let (contribution, rel) = match edit_of(item, layer) {
         Some((_, rel)) => (None, rel),
         None => {
@@ -137,13 +145,20 @@ pub fn write(item: &Item, layer: &str, base: &Base, key: u32, pos: [f32; 3], qua
     let prior = std::fs::read_to_string(&path).ok();
     let read = FileRead { exists: prior.is_some(), form: depotworld::read_form(Which::Edit, prior.as_deref()), prior: prior.unwrap_or_default() };
     let Form::World(mut doc) = read.form.clone()? else { return Err("an edit_world file reads as a world file".into()) };
-    let name = format!("0x{key:08X}");
-    match doc.edits.iter_mut().find(|e| base.key_of(&e.entity) == Some(key)) {
-        Some(e) => {
+    let i = match doc.edits.iter().position(|e| base.key_of(&e.entity) == Some(key)) {
+        Some(i) => i,
+        None => {
+            doc.edits.push(EntityEdit { entity: format!("0x{key:08X}"), pos: None, quat: None, model: None, link: None });
+            doc.edits.len() - 1
+        }
+    };
+    let e = &mut doc.edits[i];
+    match put {
+        Put::World { pos, quat } => {
             e.pos = Some(pos);
             e.quat = Some(quat);
         }
-        None => doc.edits.push(EntityEdit { entity: name, pos: Some(pos), quat: Some(quat), model: None }),
+        Put::Link { pos, quat } => e.link = Some(LinkEdit { pos: Some(pos), quat: Some(quat) }),
     }
     let text = depotworld::edited_text(&read, Which::Edit, &Form::World(doc), Some(base))?;
     if let Some(f) = contribution {
@@ -192,7 +207,7 @@ pub fn built(wads: &[PathBuf], item: &Item, layer: &str) -> Result<Option<Vec<u8
 /// What a worker is asked.
 pub enum Job {
     /// Set `key` of `layer` to `pos` and `quat`, then build the layer.
-    Edit { layer: String, key: u32, pos: [f32; 3], quat: [f32; 4] },
+    Edit { layer: String, key: u32, put: Put },
     /// Build the layer as the item has it.
     Rebuild { layer: String },
 }
@@ -203,9 +218,9 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
     std::thread::spawn(move || {
         let run = || -> Result<Done, String> {
             let (layer, snapshot) = match job {
-                Job::Edit { layer, key, pos, quat } => {
+                Job::Edit { layer, key, put } => {
                     let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
-                    let snap = write(&read_item(&root, &dir), &layer, &base, key, pos, quat)?;
+                    let snap = write(&read_item(&root, &dir), &layer, &base, key, put)?;
                     (layer, Some(snap))
                 }
                 Job::Rebuild { layer } => (layer, None),
@@ -333,6 +348,11 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut Boa
                                         format!("turn {:.1} {:.1} {:.1}", e[0], e[1], e[2])
                                     }),
                                     ch.edit.model.clone().map(|m| format!("model {m}")),
+                                    ch.edit.link.and_then(|l| l.pos).map(|p| format!("link offset {:.2} {:.2} {:.2}", p[0], p[1], p[2])),
+                                    ch.edit.link.and_then(|l| l.quat).map(|q| {
+                                        let e = depotworld::euler_deg(q);
+                                        format!("link turn {:.1} {:.1} {:.1}", e[0], e[1], e[2])
+                                    }),
                                 ]
                                 .into_iter()
                                 .flatten()
@@ -393,14 +413,14 @@ mod tests {
         let mut d = Draft::default();
         d.open(dir.clone());
         let item = read_item(&root, &dir);
-        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x10, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]).unwrap());
+        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x10, Put::World { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0] }).unwrap());
         let item = read_item(&root, &dir);
         let c = changes(&item).unwrap();
         assert_eq!((c.len(), c[0].edit.pos, c[0].layer.as_str()), (1, Some([1.0, 2.0, 3.0]), "vz_state_pmccon004"));
         // The same entity again changes its record; another adds one; the contribution is not added twice.
-        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x10, [4.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]).unwrap());
+        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x10, Put::World { pos: [4.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0] }).unwrap());
         let item = read_item(&root, &dir);
-        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x11, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]).unwrap());
+        d.wrote(write(&item, "vz_state_pmccon004", &base(), 0x11, Put::World { pos: [0.0, 0.0, 0.0], quat: [0.0, 0.0, 0.0, 1.0] }).unwrap());
         let item = read_item(&root, &dir);
         assert_eq!(item.file.as_ref().unwrap().contributions.len(), 1);
         let c = changes(&item).unwrap();
@@ -414,6 +434,21 @@ mod tests {
         d.redo().unwrap();
         assert_eq!(changes(&read_item(&root, &dir)).unwrap().len(), 1);
         assert!(!d.can_redo() || d.can_undo());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A linked child's edit writes its link's offset and leaves its Transform fields unwritten.
+    #[test]
+    fn a_linked_childs_edit_writes_its_link_offset() {
+        let root = scratch("link");
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "lamp", Vec::new()).unwrap();
+        let item = read_item(&root, &dir);
+        write(&item, "vz_state_mar_city_pristine", &base(), 0x0010_D532, Put::Link { pos: [4.0, 0.5, 0.0], quat: [0.0, 0.0, 0.0, 1.0] }).unwrap();
+        let c = changes(&read_item(&root, &dir)).unwrap();
+        assert_eq!((c[0].edit.pos, c[0].edit.quat), (None, None));
+        assert_eq!(c[0].edit.link, Some(LinkEdit { pos: Some([4.0, 0.5, 0.0]), quat: Some([0.0, 0.0, 0.0, 1.0]) }));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -435,7 +470,7 @@ mod retail {
         let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, "vz_state_pmccon004").unwrap();
         let p = base.places.iter().find(|p| !base.keys.is_empty() && p.pos != [0.0; 3]).expect("a placed entity");
         let (key, to) = (p.key, [p.pos[0] + 5.0, p.pos[1], p.pos[2]]);
-        let job = Job::Edit { layer: "vz_state_pmccon004".into(), key, pos: to, quat: p.quat };
+        let job = Job::Edit { layer: "vz_state_pmccon004".into(), key, put: Put::World { pos: to, quat: p.quat } };
         let done = spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(120)).unwrap().unwrap();
         let mut d = Draft::default();
         d.open(dir.clone());
