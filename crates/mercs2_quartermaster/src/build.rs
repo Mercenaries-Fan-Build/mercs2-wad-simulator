@@ -6732,6 +6732,80 @@ pub struct LinkReport {
     pub log: Vec<String>,
 }
 
+/// The layer block each world write of `shipments` goes into (`edit_world`, `add_placement`,
+/// `add_layer`, `add_tiny_geometry`), and every block more than one Shipment writes, with its writers:
+/// `(shipment, contribution index, kind)`. Blocks are compared by path, in any case.
+pub fn world_block_conflicts(
+    shipments: &[&LoadedShipment],
+    game: &mut GameStack,
+) -> Result<Vec<(String, Vec<(String, usize, &'static str)>)>, String> {
+    let mut by_block: Vec<(String, Vec<(String, usize, &'static str)>)> = Vec::new();
+    for s in shipments {
+        let name = &s.manifest.shipment.name;
+        for (i, c) in s.manifest.contributions.iter().enumerate() {
+            let path = match c {
+                Contribution::AddTinyGeometry { layer, .. } => game
+                    .layer_by_name(layer)?
+                    .map(|(inputs, _)| inputs.path)
+                    .ok_or_else(|| format!("{name}: contributions[{i}] add_tiny_geometry: {layer:?} is not a layer of the game stack"))?,
+                _ => match WorldWrite::of(c, &s.root).map_err(|m| format!("{name}: contributions[{i}] {}: {m}", c.kind()))? {
+                    Some(w) => w.base(game).map_err(|m| format!("{name}: contributions[{i}] {}: {m}", c.kind()))?.path,
+                    None => continue,
+                },
+            };
+            match by_block.iter_mut().find(|(p, _)| p.eq_ignore_ascii_case(&path)) {
+                Some((_, writers)) => writers.push((name.clone(), i, c.kind())),
+                None => by_block.push((path, vec![(name.clone(), i, c.kind())])),
+            }
+        }
+    }
+    by_block.retain(|(_, writers)| writers.iter().any(|w| w.0 != writers[0].0));
+    Ok(by_block)
+}
+
+/// Record one M0207 claim conflict in `plan`: the claim, its `claimants` as `(shipment, contribution
+/// index, kind)`, and the message the finding reads.
+fn claim_conflict(
+    plan: &mut crate::plan::LoadPlan,
+    inputs: &[crate::compat::PlanInput<'_>],
+    claim: String,
+    claimants: &[(String, usize, &str)],
+    message: String,
+) -> Result<(), String> {
+    use crate::plan::{
+        ClaimClass, ClaimConflictRow, ClaimantEntry, ConflictRow, ConflictSource, Finding, FindingRef, FindingSeverity, Section,
+    };
+    let mut who: Vec<usize> = Vec::new();
+    let mut entries = Vec::new();
+    for (shipment, index, kind) in claimants {
+        let at = inputs
+            .iter()
+            .position(|i| &i.shipment.manifest.shipment.name == shipment)
+            .ok_or_else(|| format!("internal error: {shipment} is not in the request"))?;
+        if !who.contains(&at) {
+            who.push(at);
+        }
+        entries.push(ClaimantEntry { item: inputs[at].id.to_string(), contribution: *index, kind: (*kind).into() });
+    }
+    who.sort_unstable();
+    let row = plan.conflicts.len();
+    plan.findings.push(Finding {
+        code: "M0207".into(),
+        severity: FindingSeverity::Error,
+        message,
+        items: who.iter().map(|&i| inputs[i].id.to_string()).collect(),
+        refs: vec![FindingRef { section: Section::Conflicts, index: row }],
+        fix: None,
+    });
+    plan.conflicts.push(ConflictRow::Claims(ClaimConflictRow {
+        source: ConflictSource::Claims,
+        claim,
+        class: ClaimClass::Exclusive,
+        claimants: entries,
+    }));
+    Ok(())
+}
+
 /// Link **every installed Shipment's** script mutations into ONE overlay.
 ///
 /// This is the half `build` cannot do. Each Shipment's own overlay carries a `scripts_vz` linked
@@ -6811,6 +6885,29 @@ pub fn link_installed(
         ));
     }
 
+    // Two Shipments that write one layer block conflict even when they name different layers of it:
+    // each ships the whole block as an overlay at the block's path, so the one mounted last erases
+    // the other's writes. Only the game knows which block a layer is in, so the blocks are resolved
+    // here, and a block two Shipments write refuses the link as M0207.
+    {
+        let fail = |message: String| BuildError::Lower { index: 0, kind: "link", message };
+        let found = world_block_conflicts(&shipments, game).map_err(fail)?;
+        if !found.is_empty() {
+            for (path, claimants) in found {
+                let names: Vec<&str> = claimants.iter().map(|c| c.0.as_str()).collect();
+                let message = format!(
+                    "{} each write the layer block {path}; each ships the whole block, so the one mounted last erases the others' writes — put the writes in one Shipment, or the new entities in a new layer",
+                    names.join(" and ")
+                );
+                claim_conflict(&mut plan, inputs, format!("layer block {path}"), &claimants, message).map_err(fail)?;
+            }
+            crate::plan::sort_findings(&mut plan.findings, |item| inputs.iter().position(|p| p.id == item));
+            plan.ok = false;
+            write_plan(&plan)?;
+            return Err(BuildError::Plan(Box::new(plan)));
+        }
+    }
+
     // Two `replace_fx` that resolve to one effect are a claim conflict even when either names the
     // effect through a template, and only the game's worldentity resolves a template: each target is
     // resolved here, against the game plus the set's additions in load order, and a collision refuses
@@ -6831,43 +6928,11 @@ pub fn link_installed(
             shipments.iter().map(|s| crate::fx::FxShipment { manifest: &s.manifest, root: &s.root }).collect();
         let found = crate::fx::conflicts(&fx_base, &set);
         if !found.is_empty() {
-            use crate::plan::{
-                ClaimClass, ClaimConflictRow, ClaimantEntry, ConflictRow, ConflictSource, Finding, FindingRef,
-                FindingSeverity, Section,
-            };
             for c in found {
-                let mut who: Vec<usize> = Vec::new();
-                let mut claimants = Vec::new();
-                for cl in &c.claimants {
-                    let at = inputs
-                        .iter()
-                        .position(|i| i.shipment.manifest.shipment.name == cl.shipment)
-                        .ok_or_else(|| fail(format!("internal error: {} is not in the request", cl.shipment)))?;
-                    if !who.contains(&at) {
-                        who.push(at);
-                    }
-                    claimants.push(ClaimantEntry {
-                        item: inputs[at].id.to_string(),
-                        contribution: cl.index,
-                        kind: "replace_fx".into(),
-                    });
-                }
-                who.sort_unstable();
-                let row = plan.conflicts.len();
-                plan.findings.push(Finding {
-                    code: "M0207".into(),
-                    severity: FindingSeverity::Error,
-                    message: c.to_string(),
-                    items: who.iter().map(|&i| inputs[i].id.to_string()).collect(),
-                    refs: vec![FindingRef { section: Section::Conflicts, index: row }],
-                    fix: None,
-                });
-                plan.conflicts.push(ConflictRow::Claims(ClaimConflictRow {
-                    source: ConflictSource::Claims,
-                    claim: format!("effect 0x{:08X}", c.effect),
-                    class: ClaimClass::Exclusive,
-                    claimants,
-                }));
+                let claimants: Vec<(String, usize, &str)> =
+                    c.claimants.iter().map(|cl| (cl.shipment.clone(), cl.index, "replace_fx")).collect();
+                claim_conflict(&mut plan, inputs, format!("effect 0x{:08X}", c.effect), &claimants, c.to_string())
+                    .map_err(fail)?;
             }
             crate::plan::sort_findings(&mut plan.findings, |item| inputs.iter().position(|p| p.id == item));
             plan.ok = false;
