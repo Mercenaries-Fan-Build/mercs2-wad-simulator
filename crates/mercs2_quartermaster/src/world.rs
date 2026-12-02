@@ -30,6 +30,22 @@ pub struct EntityEdit {
     /// Re-model: a new model asset name or bare `0xHASH` for this placement's `ModelName`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Move a linked child on its parent: the offset of the one placed `PhysicalLink` naming this
+    /// entity as its child. The game puts a linked child where its link says, not at its Transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkEdit>,
+}
+
+/// A placed link's new offset from its parent's node; absent means "leave it".
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkEdit {
+    /// The offset `[x, y, z]` in the parent's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f32; 3]>,
+    /// The turn on the parent, a unit quaternion `[x, y, z, w]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quat: Option<[f32; 4]>,
 }
 
 /// The whole `edits:` file.
@@ -226,6 +242,19 @@ pub fn write_world(doc: &WorldDoc, note: impl Fn(&str) -> Option<String>) -> Res
             };
             out.push_str(&format!("    model: {model}\n"));
         }
+        if let Some(l) = &e.link {
+            if l.pos.is_none() && l.quat.is_none() {
+                out.push_str("    link: {}\n");
+            } else {
+                out.push_str("    link:\n");
+            }
+            if let Some(p) = &l.pos {
+                out.push_str(&format!("      pos: {}\n", floats(p).map_err(ctx)?));
+            }
+            if let Some(q) = &l.quat {
+                out.push_str(&format!("      quat: {}\n", floats(q).map_err(ctx)?));
+            }
+        }
     }
     match parse(&out) {
         Ok(back) if back == *doc => Ok(out),
@@ -309,6 +338,7 @@ pub fn extract(places: &[Placed], model_name: impl Fn(u32) -> Option<String>) ->
                 pos: Some(p.pos),
                 quat: Some(p.quat),
                 model: p.model.map(|m| model_name(m).unwrap_or_else(|| format!("0x{m:08X}"))),
+                link: None,
             })
             .collect(),
     };
@@ -446,10 +476,15 @@ mod tests {
         assert_eq!(write_world(&parse(&yaml).unwrap(), |e| names.get(e).cloned()).unwrap(), yaml);
 
         let sparse = WorldDoc {
-            edits: vec![EntityEdit { entity: "guardpost".into(), pos: Some([1.0, 2.0, 3.0]), quat: None, model: None }],
+            edits: vec![EntityEdit { entity: "guardpost".into(), pos: Some([1.0, 2.0, 3.0]), quat: None, model: None, link: None }],
         };
         let text = write_world(&sparse, |_| None).unwrap();
         assert_eq!(text, format!("{WORLD_HEADER}\nedits:\n  - entity: guardpost\n    pos: [1.0, 2.0, 3.0]\n"));
+        let linked = format!("{WORLD_HEADER}\nedits:\n  - entity: \"0x0010D532\"\n    link:\n      pos: [4.0, 0.5, 0.0]\n      quat: [0.0, 0.0, 0.0, 1.0]\n");
+        let doc = parse(&linked).unwrap();
+        assert_eq!(doc.edits[0].link, Some(LinkEdit { pos: Some([4.0, 0.5, 0.0]), quat: Some([0.0, 0.0, 0.0, 1.0]) }));
+        assert_eq!(write_world(&doc, |_| None).unwrap(), linked);
+        assert!(parse(&format!("{WORLD_HEADER}\nedits:\n  - entity: a\n    link:\n      yaw: 1.0\n")).unwrap_err().contains("yaw"));
         assert_eq!(write_world(&WorldDoc::default(), |_| None).unwrap(), format!("{WORLD_HEADER}\nedits: []\n"));
         assert!(write_world(&sparse, |_| Some("a\nb".into())).unwrap_err().contains("line break"));
     }
