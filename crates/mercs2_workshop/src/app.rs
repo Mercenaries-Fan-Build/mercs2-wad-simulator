@@ -10333,9 +10333,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         cam_dist = d;
                                     }
                                 }
-                                crate::layerview::LayerAct::Edit { key, pos, quat } => match (&level_draft.item, &cfg.depot_dir) {
+                                crate::layerview::LayerAct::Edit { key, put } => match (&level_draft.item, &cfg.depot_dir) {
                                     (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, pos, quat };
+                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, put };
                                         level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
                                         status = format!("writing the move of 0x{key:08X} to the draft");
                                     }
