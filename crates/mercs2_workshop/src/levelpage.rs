@@ -2,11 +2,14 @@
 //! and the open one in the viewport (`crate::layerview`).
 //!
 //! One worker per level reads its layers (`layers::LevelLayers`, the shipped archives and the level's own
-//! WAD) and then each layer the page opens, so the window never waits on the archive.
+//! WAD) and then each layer the page opens; a second reads the map (`crate::levelmap`). The window never
+//! waits on the archive.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 
 use mercs2_engine::asset::AssetSource;
 use mercs2_engine::layer_roles::Roles;
@@ -16,6 +19,7 @@ use mercs2_formats::hash::pandemic_hash_m2;
 
 use crate::app::commafy as commas;
 use crate::gui::theme;
+use crate::levelmap::{MapData, MapUi};
 
 /// The level a page shows: where it is read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub struct Layer {
     pub mission: Option<String>,
     /// Whether its name is a state's (`<level>_state_…`).
     pub state: bool,
+    /// Where it is, once the map has read.
+    pub place: Option<String>,
 }
 
 /// A level's layers, by name.
@@ -78,6 +84,7 @@ impl Catalog {
                     role: role[&r.hash].map(str::to_string),
                     mission: mission_in(&name).or_else(|| script.map(|s| s.to_ascii_lowercase())),
                     state: name.starts_with(&state),
+                    place: None,
                 }
             })
             .collect();
@@ -103,6 +110,7 @@ fn mission_in(name: &str) -> Option<String> {
 /// What the outliner groups by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GroupBy {
+    Place,
     #[default]
     Role,
     Mission,
@@ -110,10 +118,11 @@ pub enum GroupBy {
 }
 
 impl GroupBy {
-    pub const ALL: [GroupBy; 3] = [GroupBy::Role, GroupBy::Mission, GroupBy::Lifecycle];
+    pub const ALL: [GroupBy; 4] = [GroupBy::Place, GroupBy::Role, GroupBy::Mission, GroupBy::Lifecycle];
 
     pub fn label(self) -> &'static str {
         match self {
+            GroupBy::Place => "Place",
             GroupBy::Role => "Role",
             GroupBy::Mission => "Mission",
             GroupBy::Lifecycle => "Lifecycle",
@@ -172,7 +181,8 @@ const ROLE_ORDER: [&str; 31] = [
     "Stand-in pair",
     "Residue",
 ];
-const NO_ROLE: &str = "No role";
+pub(crate) const NO_ROLE: &str = "No role";
+const READING_PLACES: &str = "Reading where the layers are";
 const NO_MISSION: &str = "No mission";
 
 fn role_color(role: &str) -> egui::Color32 {
@@ -199,16 +209,26 @@ pub struct Group {
     pub entities: usize,
 }
 
-/// The groups of `by`, of the layers whose name holds `filter`. Every layer it lets through is in one.
-pub fn groups(c: &Catalog, by: GroupBy, filter: &str) -> Vec<Group> {
+/// The groups of `by`, of the layers whose name holds `filter` and, with `place`, that are there. Every
+/// layer it lets through is in one.
+pub fn groups(c: &Catalog, by: GroupBy, filter: &str, place: Option<&str>) -> Vec<Group> {
     let filter = filter.trim().to_ascii_lowercase();
     // (section, order in it, name): what a group sorts by.
     let mut found: BTreeMap<(usize, usize, String), Vec<usize>> = BTreeMap::new();
     for (i, l) in c.layers.iter().enumerate() {
-        if !l.label.to_ascii_lowercase().contains(&filter) {
+        if !l.label.to_ascii_lowercase().contains(&filter) || place.is_some_and(|p| l.place.as_deref() != Some(p)) {
             continue;
         }
         let key = match by {
+            GroupBy::Place => {
+                let name = l.place.as_deref().unwrap_or(READING_PLACES);
+                // The places by name, then the layers no one place holds.
+                let at = [crate::levelmap::SEVERAL, crate::levelmap::OUTSIDE, crate::levelmap::EMPTY, crate::levelmap::UNREAD, crate::levelmap::NO_PLACES, READING_PLACES]
+                    .iter()
+                    .position(|n| *n == name)
+                    .map_or(0, |k| k + 1);
+                (0, at, name.to_string())
+            }
             GroupBy::Role => {
                 let name = l.role.as_deref().unwrap_or(NO_ROLE);
                 let at = ROLE_ORDER.iter().position(|r| *r == name).unwrap_or(ROLE_ORDER.len() + usize::from(l.role.is_none()));
@@ -238,27 +258,50 @@ pub fn groups(c: &Catalog, by: GroupBy, filter: &str) -> Vec<Group> {
         .collect()
 }
 
-/// What the worker sends.
+/// What the workers send.
 enum Sent {
     Catalog(Result<Box<Catalog>, String>),
     /// A layer's container, by hash.
     Layer(u32, Result<Vec<u8>, String>),
+    Map(Result<Box<MapData>, String>),
 }
 
 struct Worker {
     source: Source,
     ask: Sender<u32>,
     got: Receiver<Sent>,
+    /// Layers the map worker has read, of how many.
+    mapped: Arc<AtomicUsize>,
+    layers: Arc<AtomicUsize>,
 }
 
 impl Worker {
     fn start(source: Source, names: HashMap<u32, String>) -> Worker {
         let (ask, asked) = std::sync::mpsc::channel::<u32>();
         let (send, got) = std::sync::mpsc::channel();
+        let (mapped, layers) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let s = source.clone();
+        let (done, total) = (mapped.clone(), layers.clone());
         std::thread::spawn(move || {
             let own = s.own.as_ref().map(|p| p.to_string_lossy().into_owned());
             let read = LevelLayers::read(&s.vz_wad, &s.level, own.as_deref(), |h| names.get(&h).cloned());
+            if let Ok(r) = &read {
+                let want = crate::levelmap::Want {
+                    vz_wad: s.vz_wad.clone(),
+                    level: s.level.clone(),
+                    own: own.clone(),
+                    layers: r.rows.iter().map(|l| (l.hash, l.name.clone().unwrap_or_else(|| format!("0x{:08X}", l.hash)))).collect(),
+                    new_game: r.master.new_game(&r.level, &r.rows),
+                };
+                total.store(want.layers.len(), Ordering::Relaxed);
+                let send = send.clone();
+                std::thread::spawn(move || {
+                    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::levelmap::read(&want, &done)))
+                        .unwrap_or_else(|_| Err("the map's reader stopped before it finished".into()));
+                    // The page may have gone; then nothing waits for it.
+                    let _ = send.send(Sent::Map(read.map(Box::new)));
+                });
+            }
             if send.send(Sent::Catalog(read.map(|r| Box::new(Catalog::of(&r))))).is_err() {
                 return;
             }
@@ -274,7 +317,7 @@ impl Worker {
                 }
             }
         });
-        Worker { source, ask, got }
+        Worker { source, ask, got, mapped, layers }
     }
 }
 
@@ -290,6 +333,8 @@ pub enum LevelAct {
     /// Read and open the layer.
     Open(u32),
     GroupBy(GroupBy),
+    Map(crate::levelmap::MapAct),
+    Mode(crate::levelmap::Mode),
 }
 
 /// A group, across reads of the level: its grouping, its heading and its name.
@@ -309,6 +354,13 @@ pub struct Page {
     follow: Option<u32>,
     /// Scroll to this line on the next frame.
     top: Option<usize>,
+    /// The map, or why there is none; `None` while it is read.
+    map: Option<Result<Box<MapData>, String>>,
+    /// Entities per hibernation cell at a new game, once the map has read.
+    density: Option<crate::levelmap::Density>,
+    pub map_ui: MapUi,
+    /// Show only the layers of this place.
+    pub place: Option<String>,
 }
 
 impl Page {
@@ -321,6 +373,7 @@ impl Page {
             group: self.group,
             filter: std::mem::take(&mut self.filter),
             unfolded: std::mem::take(&mut self.unfolded),
+            map_ui: self.map_ui.kept(),
             ..Page::default()
         };
         self.worker = Some(Worker::start(source, names()));
@@ -333,7 +386,7 @@ impl Page {
     /// Fold open the group called `name`, in any case, of the grouping shown, under each heading it has.
     pub fn unfold(&mut self, name: &str) -> Result<(), String> {
         let c = self.catalog().ok_or("the level's layers are still being read")?.map_err(str::to_string)?;
-        let (by, all) = (self.group.label(), groups(c, self.group, ""));
+        let (by, all) = (self.group.label(), groups(c, self.group, "", None));
         let found: Vec<Fold> =
             all.iter().filter(|g| g.name.eq_ignore_ascii_case(name)).map(|g| (by, g.state, g.name.clone())).collect();
         if found.is_empty() {
@@ -349,6 +402,66 @@ impl Page {
         self.worker = None;
         self.catalog = None;
         self.asked = None;
+        self.map = None;
+        self.density = None;
+        self.place = None;
+    }
+
+    /// What the map view draws from, with its view to change.
+    pub fn map_view(&mut self) -> (Option<&Result<Box<MapData>, String>>, &mut MapUi, crate::levelmap::StateDensity<'_>) {
+        (self.map.as_ref(), &mut self.map_ui, self.density.as_ref().map(|d| (d, "New game")))
+    }
+
+    /// What the map's inspector draws from, with its view to change.
+    pub fn map_inspector(&mut self) -> (Option<&MapData>, Option<&Catalog>, &mut MapUi, crate::levelmap::StateDensity<'_>) {
+        let map = self.map.as_ref().and_then(|m| m.as_deref().ok());
+        let catalog = self.catalog.as_ref().and_then(|c| c.as_deref().ok());
+        (map, catalog, &mut self.map_ui, self.density.as_ref().map(|d| (d, "New game")))
+    }
+
+    /// Layer `open`'s rectangle on the map.
+    pub fn layer_bounds(&self, open: Option<u32>) -> Option<([f32; 2], [f32; 2])> {
+        self.map().and_then(Result::ok)?.layers.get(&open?)?.bounds
+    }
+
+    /// What Frame selection frames: the open layer, else the chosen place.
+    pub fn selection(&self, open: Option<u32>) -> Option<([f32; 2], [f32; 2])> {
+        self.layer_bounds(open).or_else(|| {
+            let p = &self.map().and_then(Result::ok)?.places.as_ref().ok()?[self.map_ui.place?];
+            let lo = p.outline.iter().fold([f32::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[1])]);
+            let hi = p.outline.iter().fold([f32::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[1])]);
+            Some((lo, hi))
+        })
+    }
+
+    /// Give each layer of the catalog its place, once both are read.
+    fn place_layers(&mut self) {
+        let (Some(Ok(c)), Some(Ok(m))) = (&mut self.catalog, &self.map) else { return };
+        for l in &mut c.layers {
+            l.place = Some(m.at_label(m.layer_at(l.hash)).to_string());
+        }
+    }
+
+    /// The map, or why there is none; `None` while it is read.
+    pub fn map(&self) -> Option<Result<&MapData, &str>> {
+        self.map.as_ref().map(|m| m.as_deref().map_err(String::as_str))
+    }
+
+    /// Layers the map has read, of how many.
+    pub fn map_progress(&self) -> (usize, usize) {
+        self.worker.as_ref().map_or((0, 0), |w| (w.mapped.load(Ordering::Relaxed), w.layers.load(Ordering::Relaxed)))
+    }
+
+    /// Show only the layers of place `name`, by role; with `role`, that role's group open.
+    pub fn open_place(&mut self, name: &str, role: Option<&str>) {
+        self.place = Some(name.to_string());
+        self.group = GroupBy::Role;
+        if let Some(r) = role {
+            for state in [false, true] {
+                self.unfolded.insert((GroupBy::Role.label(), state, r.to_string()));
+            }
+        }
+        self.top = Some(0);
     }
 
     /// The catalog, or why there is none; `None` while it is read.
@@ -380,7 +493,7 @@ impl Page {
     fn reveal(&mut self, hash: u32) {
         let Some(Ok(c)) = &self.catalog else { return };
         let Some(i) = c.layers.iter().position(|l| l.hash == hash) else { return };
-        let group = groups(c, self.group, &self.filter).into_iter().find(|g| g.layers.contains(&i));
+        let group = groups(c, self.group, &self.filter, self.place.as_deref()).into_iter().find(|g| g.layers.contains(&i));
         if let Some(g) = group {
             self.unfolded.insert((self.group.label(), g.state, g.name));
             self.follow = Some(hash);
@@ -392,7 +505,15 @@ impl Page {
         let mut opened = None;
         while let Some(w) = &self.worker {
             match w.got.try_recv() {
-                Ok(Sent::Catalog(c)) => self.catalog = Some(c),
+                Ok(Sent::Catalog(c)) => {
+                    self.catalog = Some(c);
+                    self.place_layers();
+                }
+                Ok(Sent::Map(m)) => {
+                    self.density = m.as_ref().ok().map(|m| crate::levelmap::Density::of(&m.layers, &m.new_game));
+                    self.map = Some(m);
+                    self.place_layers();
+                }
                 // A layer asked for before another is not opened.
                 Ok(Sent::Layer(hash, _)) if self.asked != Some(hash) => {}
                 Ok(Sent::Layer(hash, read)) => {
@@ -445,6 +566,11 @@ pub fn navigator(
             }
         }
     });
+    if let Some(p) = page.place.clone() {
+        if theme::pill(ui, &format!("{p}  \u{d7}"), true).on_hover_text("Show every place's layers").clicked() {
+            page.place = None;
+        }
+    }
     ui.add_space(6.0);
     let catalog = match &page.catalog {
         None => {
@@ -466,7 +592,7 @@ pub fn navigator(
         let all: Vec<String> = catalog.failed.iter().map(|(s, e)| format!("{s}: {e}")).collect();
         ui.label(egui::RichText::new(text).color(theme::BAD)).on_hover_text(all.join("\n"));
     }
-    let shown = groups(catalog, page.group, &page.filter);
+    let shown = groups(catalog, page.group, &page.filter, page.place.as_deref());
     let by = page.group.label();
     let mut lines = Vec::new();
     for (g, group) in shown.iter().enumerate() {
@@ -533,14 +659,14 @@ pub fn navigator(
         }
     });
     // The heading of the group at the top stays in view while its layers scroll under it.
-    let offset = list.state.offset().y;
+    let offset = list.state.clamped_offset().y;
     if let Some((at, g, up)) = held_heading(&lines, offset) {
         let group = &shown[g];
         let top = list.inner_rect.top() - up;
         let rect = egui::Rect::from_x_y_ranges(span, top..=top + ROW);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(list.inner_rect));
         ui.set_clip_rect(list.inner_rect.intersect(ui.clip_rect()));
-        let resp = ui.interact(rect, ui.id().with("level_held_heading"), egui::Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with("level_held_heading"), egui::Sense::click());
         ui.painter().rect_filled(rect, 0.0, theme::G1);
         group_row(&ui, rect, resp.hovered(), group, page.group);
         if resp.clicked() {
@@ -648,6 +774,7 @@ mod tests {
             role: role.map(str::to_string),
             mission: mission_in(name),
             state: name.starts_with("vz_state_"),
+            place: None,
         }
     }
 
@@ -677,7 +804,7 @@ mod tests {
     fn every_layer_is_in_one_group_whatever_it_groups_by() {
         let c = catalog();
         for by in GroupBy::ALL {
-            let mut all: Vec<usize> = groups(&c, by, "").into_iter().flat_map(|g| g.layers).collect();
+            let mut all: Vec<usize> = groups(&c, by, "", None).into_iter().flat_map(|g| g.layers).collect();
             all.sort_unstable();
             assert_eq!(all, [0, 1, 2, 3, 4], "{by:?}");
         }
@@ -685,7 +812,7 @@ mod tests {
 
     #[test]
     fn roles_are_listed_as_the_board_does_under_their_headings() {
-        let got: Vec<_> = groups(&catalog(), GroupBy::Role, "").into_iter().map(|g| (g.section, g.name, g.entities)).collect();
+        let got: Vec<_> = groups(&catalog(), GroupBy::Role, "", None).into_iter().map(|g| (g.section, g.name, g.entities)).collect();
         assert_eq!(
             got,
             [
@@ -709,14 +836,14 @@ mod tests {
 
     #[test]
     fn a_filter_keeps_what_has_it_in_its_name_in_any_case() {
-        let got: Vec<usize> = groups(&catalog(), GroupBy::Mission, " PMCcon001 ").into_iter().flat_map(|g| g.layers).collect();
+        let got: Vec<usize> = groups(&catalog(), GroupBy::Mission, " PMCcon001 ", None).into_iter().flat_map(|g| g.layers).collect();
         assert_eq!(got, [1, 2]);
-        assert!(groups(&catalog(), GroupBy::Role, "nothing").is_empty());
+        assert!(groups(&catalog(), GroupBy::Role, "nothing", None).is_empty());
     }
 
     #[test]
     fn layers_of_no_mission_come_last() {
-        let got: Vec<String> = groups(&catalog(), GroupBy::Mission, "").into_iter().map(|g| g.name).collect();
+        let got: Vec<String> = groups(&catalog(), GroupBy::Mission, "", None).into_iter().map(|g| g.name).collect();
         assert_eq!(got, ["pmccon001", NO_MISSION]);
     }
 
@@ -725,7 +852,8 @@ mod tests {
         let (ask, asked) = std::sync::mpsc::channel();
         let (send, got) = std::sync::mpsc::channel();
         let source = Source { vz_wad: "vz.wad".into(), level: "vz".into(), own: None };
-        let mut p = Page { worker: Some(Worker { source, ask, got }), ..Page::default() };
+        let (mapped, layers) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut p = Page { worker: Some(Worker { source, ask, got, mapped, layers }), ..Page::default() };
         send.send(Sent::Catalog(Ok(Box::new(catalog())))).unwrap();
         assert!(p.poll().is_none());
         (p, send, asked)
@@ -840,11 +968,11 @@ mod retail {
         let c = p.catalog().expect("read").unwrap_or_else(|e| panic!("{e}")).clone();
         assert_eq!((c.layers.len(), c.failed.as_slice()), (925, &[][..]));
         for by in GroupBy::ALL {
-            let shown = groups(&c, by, "");
+            let shown = groups(&c, by, "", None);
             assert_eq!(shown.iter().map(|g| g.layers.len()).sum::<usize>(), 925, "{by:?}");
             assert_eq!(shown.iter().map(|g| g.entities).sum::<usize>(), 101_299, "{by:?}");
         }
-        let sections: Vec<_> = groups(&c, GroupBy::Role, "").into_iter().filter_map(|g| g.section).collect();
+        let sections: Vec<_> = groups(&c, GroupBy::Role, "", None).into_iter().filter_map(|g| g.section).collect();
         assert_eq!(sections, [("BASE WORLD", 179), ("STATE OVERLAYS", 746)]);
 
         let hash = p.named("Vz_State_Mar_City_PRISTINE").unwrap().hash;
