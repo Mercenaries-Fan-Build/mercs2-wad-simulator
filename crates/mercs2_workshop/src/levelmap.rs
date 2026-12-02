@@ -132,6 +132,20 @@ pub struct MapData {
     pub at: HashMap<u32, At>,
     /// Each layer that did not read, and why.
     pub failed: Vec<(String, String)>,
+    /// What the checks read from every layer.
+    pub checks: LayerChecks,
+}
+
+/// What the Checks board reads from every layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayerChecks {
+    /// A child two placed `PhysicalLink` records of a layer name, with how many: the last wins.
+    pub links_twice: Vec<(String, u32, usize)>,
+    /// `TinyGeometryObject` placements, as `qm` counts them against the 1,400 slot lists (M0246).
+    pub stand_ins: usize,
+    /// Template models no archive of the stack holds, of all the templates' models, by hash.
+    pub missing_models: Vec<u32>,
+    pub models: usize,
 }
 
 impl MapData {
@@ -349,13 +363,28 @@ pub struct Want {
 pub fn read(want: &Want, done: &AtomicUsize) -> Result<MapData, String> {
     let mut assets = AssetSource::shipped(&want.vz_wad, want.own.as_deref())?;
     let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?.ok_or("worldentity: in no open archive")?;
-    let templates = Templates::of(WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
+    let we = WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?;
+    let mut checks = LayerChecks::default();
+    {
+        let records = mercs2_engine::worldutil::TemplateRecords::from_worldentity(&we)?;
+        let wads = assets.paths().iter().map(|p| mercs2_engine::wad::open(p)).collect::<Result<Vec<_>, _>>()?;
+        let models: BTreeSet<u32> = records.models.values().copied().filter(|&m| m != 0).collect();
+        checks.models = models.len();
+        checks.missing_models = models.into_iter().filter(|&m| !wads.iter().any(|w| !mercs2_engine::wad::aset_types(w, m).is_empty())).collect();
+    }
+    let templates = Templates::of(we)?;
     let (mut layers, mut failed, mut tiles) = (HashMap::new(), Vec::new(), Vec::new());
     for (i, (hash, label)) in want.layers.iter().enumerate() {
-        let read = assets
-            .ecs_container(LAYER_TYPE_HASH, *hash)
-            .and_then(|c| c.ok_or_else(|| "no container".to_string()))
-            .and_then(|c| LayerView::read(*hash, label.clone(), 0, &c, &templates));
+        let read = assets.ecs_container(LAYER_TYPE_HASH, *hash).and_then(|c| c.ok_or_else(|| "no container".to_string())).and_then(|c| {
+            let mut children: BTreeMap<u32, usize> = BTreeMap::new();
+            for (_, l) in mercs2_formats::physical_link::placed_links_in_order(&c)? {
+                *children.entry(l.child).or_default() += 1;
+            }
+            checks.links_twice.extend(children.into_iter().filter(|(_, n)| *n > 1).map(|(k, n)| (label.clone(), k, n)));
+            let one = std::collections::BTreeMap::from([(*hash, c.clone())]);
+            checks.stand_ins += mercs2_quartermaster::tiny::World::read(&one)?.stand_ins.len();
+            LayerView::read(*hash, label.clone(), 0, &c, &templates)
+        });
         match read {
             Ok(v) => {
                 tiles.extend(v.entities.iter().filter(|e| e.kind == KIND_TERRAIN).map(|e| [e.pos[0], e.pos[2]]));
@@ -385,7 +414,7 @@ pub fn read(want: &Want, done: &AtomicUsize) -> Result<MapData, String> {
             (*h, at)
         })
         .collect();
-    Ok(MapData { level: want.level.clone(), image, places, layers, at, failed })
+    Ok(MapData { level: want.level.clone(), image, places, layers, at, failed, checks })
 }
 
 /// What the map shows.
