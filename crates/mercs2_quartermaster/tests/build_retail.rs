@@ -2566,6 +2566,51 @@ fn edit_world_moves_a_linked_child_on_its_link() {
     assert!(e.contains("no placed PhysicalLink names"), "{e}");
 }
 
+/// Two Shipments that edit different layers of one block conflict: each ships the whole block at its
+/// path, so the one mounted last would erase the other's edit. The link refuses them as M0207, naming
+/// the block; one Shipment editing both layers links.
+#[test]
+fn two_shipments_writing_one_block_conflict_whatever_layers_they_name() {
+    let mut game = retail_game();
+    let corpus = corpus_for_tests();
+    let root = scratch("world_block_claim");
+    let mut edit = |layer: &str| {
+        let inputs = game.layer_by_name(layer).unwrap().unwrap_or_else(|| panic!("{layer} is a retail layer")).0;
+        let p = mercs2_formats::placement::load_placements(&inputs.block).unwrap()[0].clone();
+        (inputs.path, format!("  - entity: \"0x{:08X}\"\n    pos: [{}, {}, {}]\n", p.key, p.pos[0] + 3.0, p.pos[1], p.pos[2]))
+    };
+    let (path_a, a_edit) = edit("vz_angel_falls_base");
+    let (path_b, b_edit) = edit("vz_chi_job005_b");
+    assert!(path_a.eq_ignore_ascii_case(&path_b), "both layers are in one block: {path_a} and {path_b}");
+    let ship = |name: &str, files: &[(&str, &str, &str)]| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let mut contributions = String::new();
+        for (file, layer, text) in files {
+            std::fs::write(dir.join("src").join(file), format!("edits:\n{text}")).unwrap();
+            contributions.push_str(&format!("  - kind: edit_world\n    layer: {layer}\n    edits: src/{file}\n"));
+        }
+        common::build::named_shipment(&dir, name, &contributions)
+    };
+    let a = ship("edits-a", &[("a.yaml", "vz_angel_falls_base", &a_edit)]);
+    let b = ship("edits-b", &[("b.yaml", "vz_chi_job005_b", &b_edit)]);
+    let plan = match build::link_installed(&request(&[&a, &b], &arg_ids(2)), &mut game, &corpus, &root.join("two"), None) {
+        Err(BuildError::Plan(plan)) => *plan,
+        Err(other) => panic!("expected a refused plan, got {other}"),
+        Ok(_) => panic!("two Shipments writing one block must conflict"),
+    };
+    let m0207: Vec<_> = plan.findings.iter().filter(|f| f.code == "M0207").collect();
+    assert_eq!(m0207.len(), 1, "{:?}", plan.findings);
+    assert!(m0207[0].message.contains("edits-a") && m0207[0].message.contains("edits-b"), "{}", m0207[0].message);
+    assert!(m0207[0].message.to_ascii_lowercase().contains(&path_a.to_ascii_lowercase()), "{}", m0207[0].message);
+    assert_eq!(m0207[0].items, vec!["arg:1".to_string(), "arg:2".to_string()]);
+
+    let both = ship("edits-both", &[("a.yaml", "vz_angel_falls_base", &a_edit), ("b.yaml", "vz_chi_job005_b", &b_edit)]);
+    let report = build::link_installed(&request(&[&both], &arg_ids(1)), &mut game, &corpus, &root.join("one"), None)
+        .expect("one Shipment writing both layers links");
+    assert!(report.plan.ok, "{:?}", report.plan.findings);
+}
+
 /// ★ edit_world end to end: a Shipment that moves one entity in a real layer builds into an overlay
 /// that shadows the base layer and reads the entity back at its new position.
 #[test]
