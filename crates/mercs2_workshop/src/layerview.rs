@@ -263,6 +263,38 @@ enum Job {
 pub enum LayerAct {
     /// Select this entity and frame it.
     Select(usize),
+    /// Move and turn entity `key` to `pos` and `quat`, in the draft.
+    Edit { key: u32, pos: [f32; 3], quat: [f32; 4] },
+}
+
+/// A move or turn being made: the entity's index, where it is to stand, and its yaw, pitch and roll in
+/// degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pending {
+    pub entity: usize,
+    pub pos: [f32; 3],
+    pub turn: [f32; 3],
+}
+
+/// What a drag in the view does to the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Move,
+    Turn,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 3] = [Tool::Select, Tool::Move, Tool::Turn];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select  Q",
+            Tool::Move => "Move  W",
+            Tool::Turn => "Turn  E",
+        }
+    }
 }
 
 /// The layer open in the viewport.
@@ -295,6 +327,10 @@ pub struct LayerView {
     /// The keys of the ground cover it placed.
     scrubs: Vec<u32>,
     states: HashMap<(u32, u32), RenderState>,
+    /// The move or turn being made to the selection, and the drag making it: the axis (0 X, 1 Y, 2 Z, 3
+    /// the turn), what the move was when it began, and where the pointer was.
+    pub moving: Option<Pending>,
+    drag: Option<(usize, Pending, egui::Pos2)>,
 }
 
 impl LayerView {
@@ -408,6 +444,8 @@ impl LayerView {
             spawned: Vec::new(),
             scrubs: Vec::new(),
             states: HashMap::new(),
+            moving: None,
+            drag: None,
         })
     }
 
@@ -884,6 +922,9 @@ pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, he
             }
         });
     }
+    if let Some(i) = view.selected {
+        edit_card(ui, view, i, &mut acts);
+    }
     let selected = view.selected;
     let follow = std::mem::take(&mut view.follow);
     theme::card(ui, "Entities", Some(&view.entities.len().to_string()), |ui| {
@@ -929,6 +970,116 @@ pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, he
         });
     });
     acts
+}
+
+/// The selection's move and turn, as numbers.
+fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<LayerAct>) {
+    let e = &view.entities[i];
+    let (key, linked) = (e.key, e.link.is_some());
+    let shipped = Pending { entity: i, pos: e.stored_pos, turn: crate::depotworld::euler_deg(e.quat) };
+    let mut p = view.moving.filter(|p| p.entity == i).unwrap_or(shipped);
+    theme::card(ui, "Move and turn", None, |ui| {
+        if linked {
+            ui.label(egui::RichText::new("A linked entity sits where its link puts it; moving it moves the link's offset, which the draft does not write yet").color(theme::DIM));
+            return;
+        }
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("position");
+            for v in &mut p.pos {
+                changed |= ui.add(egui::DragValue::new(v).speed(0.05).fixed_decimals(2)).changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("yaw pitch roll");
+            for v in &mut p.turn {
+                changed |= ui.add(egui::DragValue::new(v).speed(0.5).fixed_decimals(1).suffix("\u{b0}")).changed();
+            }
+        });
+        if changed {
+            view.moving = Some(p);
+        }
+        let moved = p != shipped;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(moved, egui::Button::new("Apply")).on_hover_text("Write the move into the draft's edit_world file").clicked() {
+                acts.push(LayerAct::Edit { key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
+            }
+            if ui.add_enabled(moved, egui::Button::new("Reset")).clicked() {
+                view.moving = None;
+            }
+        });
+    });
+}
+
+/// The selection's handles over the view `rect`: three arrows for a move, a ring for a turn about Y. A drag
+/// changes the pending move; letting go applies it.
+pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Rect, tool: Tool) -> Option<LayerAct> {
+    let i = view.selected?;
+    let e = view.entities.get(i)?;
+    if tool == Tool::Select || e.link.is_some() {
+        return None;
+    }
+    let shipped = Pending { entity: i, pos: e.stored_pos, turn: crate::depotworld::euler_deg(e.quat) };
+    let start = view.moving.filter(|p| p.entity == i).unwrap_or(shipped);
+    let size = ctx.content_rect().size();
+    let (o, depth) = project(vp, Vec3::from(start.pos), size)?;
+    let px_per_unit = size.y * 0.5 / (FOV_Y.to_radians() * 0.5).tan();
+    let length = 70.0 * depth / px_per_unit;
+    let colors = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
+    let mut act = None;
+    egui::Area::new(egui::Id::NULL.with("layer_gizmo")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+        ui.set_clip_rect(rect);
+        let painter = ui.painter().clone();
+        let mut handles: Vec<(usize, egui::Pos2, egui::Vec2)> = Vec::new();
+        if tool == Tool::Move {
+            for (a, color) in colors.iter().enumerate() {
+                let mut end = Vec3::from(start.pos);
+                end[a] += length;
+                let Some((tip, _)) = project(vp, end, size) else { continue };
+                painter.line_segment([o, tip], egui::Stroke::new(2.5, *color));
+                painter.circle_filled(tip, 6.0, *color);
+                handles.push((a, tip, tip - o));
+            }
+        } else {
+            painter.circle_stroke(o, 60.0, egui::Stroke::new(2.5, theme::AXIS_Y));
+            let at = o + egui::vec2(60.0, 0.0);
+            painter.circle_filled(at, 6.0, theme::AXIS_Y);
+            handles.push((3, at, egui::vec2(1.0, 0.0)));
+        }
+        for (a, at, dir) in handles {
+            let r = ui.interact(egui::Rect::from_center_size(at, egui::vec2(16.0, 16.0)), ui.scope_id().with(("handle", a)), egui::Sense::drag());
+            if r.drag_started() {
+                view.drag = Some((a, start, r.interact_pointer_pos().unwrap_or(at)));
+            }
+            if let (Some((da, from, p0)), Some(now)) = (view.drag, r.interact_pointer_pos()) {
+                if da == a && r.dragged() {
+                    let delta = now - p0;
+                    let mut p = from;
+                    if a < 3 {
+                        let along = delta.dot(dir) / dir.length().max(1.0);
+                        p.pos[a] = from.pos[a] + along / dir.length().max(1.0) * length;
+                    } else {
+                        p.turn[0] = from.turn[0] + delta.x * 0.5;
+                    }
+                    view.moving = Some(p);
+                }
+            }
+            if r.drag_stopped() && view.drag.is_some_and(|d| d.0 == a) {
+                view.drag = None;
+                if let Some(p) = view.moving.filter(|p| p.entity == i) {
+                    act = Some(LayerAct::Edit { key: e.key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
+                }
+            }
+        }
+        // Where the pending move stands, beside where the layer has it.
+        if let Some(p) = view.moving.filter(|p| p.entity == i && *p != shipped) {
+            if let (Some((was, _)), Some((now, _))) = (project(vp, Vec3::from(shipped.pos), size), project(vp, Vec3::from(p.pos), size)) {
+                painter.line_segment([was, now], egui::Stroke::new(1.0, theme::BRASS));
+                painter.circle_stroke(now, 8.0, egui::Stroke::new(1.5, theme::BRASS));
+            }
+        }
+    });
+    act
 }
 
 #[cfg(test)]
@@ -1047,6 +1198,8 @@ mod tests {
             missing: BTreeSet::new(),
             errors: Vec::new(),
             pending: VecDeque::new(),
+            moving: None,
+            drag: None,
             jobs: 0,
             loaded: HashMap::new(),
             owned: Vec::new(),
