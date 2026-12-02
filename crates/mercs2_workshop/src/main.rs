@@ -82,7 +82,8 @@ mod depotanim; // The animation kinds' editor and preview: the clip on a hero, p
 mod kindform; // Every kind's field editor parts: pickers over the game's lists, optional parts, list rows
 mod statemachine; // A destruction state machine as the Depot edits it: script lines, the build's checks
 mod collision; // A model's PHY2 collision: the shipped body, its facts, its outline
-mod layerview; // Inspect's LAYERS tab: every entity of a layer in 3D, where the layer places it
+mod layerview; // The Level page's viewport: every entity of a layer in 3D, where the layer places it
+mod levelpage; // The Level page: a level's layers in an outliner, read on a worker
 mod textpage; // Inspect's TEXT tab: every string table side by side by key
 mod movieview; // Inspect's UI tab: a Scaleform movie playing in the viewport, on the engine's player
 mod vfxview; // Inspect's VFX tab: an effect playing on the pedestal, run by the retail sim

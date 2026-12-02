@@ -1122,6 +1122,8 @@ enum Act {
 enum Workbench {
     /// Browse + read every asset: info, LOD, destruction, segments, animation, skeleton.
     Inspect,
+    /// A level's layers (`crate::levelpage`), and the open one in the viewport.
+    Level,
     /// Browse / inspect / edit a Mercenaries 2 `.profile`. A rail-sibling of Inspect: the
     /// `mercs2_formats::save` reader, the `save_lua` AST and the `save_write` writer are the
     /// backbone; the panel in `src/saves.rs` is their UI front end.
@@ -1156,8 +1158,9 @@ impl Workbench {
     /// not top-level peers."* They are craft — they act on ONE contribution — so they are entered
     /// from the Shipment page and return to it, rather than being places you navigate to and then
     /// have to remember what you were assembling.
-    const ALL: [Workbench; 8] = [
+    const ALL: [Workbench; 9] = [
         Workbench::Inspect,
+        Workbench::Level,
         Workbench::Saves,
         Workbench::Domain(crate::domain::Domain::Driving),
         Workbench::Domain(crate::domain::Domain::Missions),
@@ -1217,6 +1220,7 @@ impl Workbench {
     fn label(self) -> &'static str {
         match self {
             Workbench::Inspect => "Inspect",
+            Workbench::Level => "Level",
             Workbench::Saves => "Saves",
             Workbench::Mods => "Mods",
             Workbench::Skeleton => "Skeleton",
@@ -1233,6 +1237,7 @@ impl Workbench {
     fn icon(self) -> crate::gui::theme::RailIcon {
         match self {
             Workbench::Inspect => crate::gui::theme::RailIcon::Inspect,
+            Workbench::Level => crate::gui::theme::RailIcon::Level,
             Workbench::Saves => crate::gui::theme::RailIcon::Saves,
             Workbench::Mods => crate::gui::theme::RailIcon::Mods,
             Workbench::Skeleton => crate::gui::theme::RailIcon::Skeleton,
@@ -1247,6 +1252,7 @@ impl Workbench {
     fn verb(self) -> &'static str {
         match self {
             Workbench::Inspect => "Inspecting",
+            Workbench::Level => "Level",
             Workbench::Saves => "Saves",
             Workbench::Mods => "Fit to donor",
             Workbench::Skeleton => "Retarget rig",
@@ -1794,6 +1800,20 @@ struct Archive {
     level: Option<crate::levels::Level>,
 }
 
+/// The level picker: the level chosen in place of the open one.
+fn level_picker(ui: &mut egui::Ui, levels: &[crate::levels::Level], level: &Option<crate::levels::Level>) -> Option<String> {
+    let open = level.as_ref().map_or(levels[0].name.as_str(), |l| l.name.as_str());
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("level-picker").selected_text(open).show_ui(ui, |ui| {
+        for l in levels {
+            if ui.selectable_label(l.name == open, &l.name).clicked() && l.name != open {
+                chosen = Some(l.name.clone());
+            }
+        }
+    });
+    chosen
+}
+
 /// The source index of `level`'s WAD in the stack.
 fn level_source(w: &WadStack, level: &Option<crate::levels::Level>) -> Option<usize> {
     let l = level.as_ref()?;
@@ -2274,6 +2294,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     // The layer open in the viewport, and the world's templates it reads, built the first time one
     // opens.
     let mut layer_view: Option<crate::layerview::LayerView> = None;
+    // The Level page's outliner and the worker that reads its level.
+    let mut level_page = crate::levelpage::Page::default();
+    if let Some(g) = cfg.level_group.as_deref() {
+        match crate::levelpage::GroupBy::named(g) {
+            Some(g) => level_page.group = g,
+            None => eprintln!("[settings] level_group {g:?} is not a grouping of the Level page"),
+        }
+    }
     // The VFX tab's open effect, and the atlas and `fxdict` every effect draws from: read on the first
     // open, and decoded once for the card's thumbnails.
     let mut vfx_view: Option<crate::vfxview::VfxView> = None;
@@ -2321,7 +2349,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     let mut text_ui: Option<(PathBuf, u32)> = None;
     // A `--ui-state` that opened a layer: its capture (path, settle frames), taken once its models
     // have loaded.
-    let mut layer_ui: Option<(PathBuf, u32)> = None;
+    let mut level_ui: Option<crate::ui_state::UiState> = None;
+    // Whether that state opened a layer.
+    let mut level_ui_layer = false;
     // A `--ui-state` that opened a clip: (capture, settle frames, clip, on a hero, frames waited).
     let mut anim_ui: Option<(PathBuf, u32, u32, bool, u32)> = None;
     // A `--ui-state` that opens a Missions script: (script, capture, settle frames, frames waited), opened
@@ -2353,7 +2383,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     let mut movie_view: Option<crate::movieview::MovieView> = None;
     let mut movie_shared: Option<crate::movieview::Shared> = None;
     let mut movie_acts: Vec<crate::movieview::Act> = Vec::new();
-    // The Layers tab's inspector acts, and the window's size in points the viewport is projected to.
+    // The Level page's inspector acts, and the window's size in points the viewport is projected to.
     let mut layer_acts: Vec<crate::layerview::LayerAct> = Vec::new();
     let mut layer_screen = egui::vec2(1.0, 1.0);
     // The area the Driving page leaves the viewport, when its bars and bench are up: the model is
@@ -2553,6 +2583,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         return;
                     }
 
+                    // ── The Level page shows none of Inspect's list, so no key drives it. Esc still quits. ──
+                    if wb == Workbench::Level {
+                        if code == KeyCode::Escape {
+                            elwt.exit();
+                        }
+                        return;
+                    }
+
                     // ── The Audio tab: its own keys; nothing types into the asset filter, which the
                     // tab does not show. Esc still quits and ←/→ still step the tabs. ──
                     if wb == Workbench::Inspect && kind == Kind::Audio {
@@ -2580,10 +2618,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                             // Cycles the whole category strip now that there are eight of them,
                             // not two. Left steps back, right steps forward, both wrapping.
-                            let cur = Kind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
-                            let n = Kind::ALL.len();
+                            let cur = Kind::TABS.iter().position(|k| *k == kind).unwrap_or(0);
+                            let n = Kind::TABS.len();
                             let step = if code == KeyCode::ArrowLeft { n - 1 } else { 1 };
-                            kind = Kind::ALL[(cur + step) % n];
+                            kind = Kind::TABS[(cur + step) % n];
                             filtered = refilter(&index, kind, &filter, lens);
                             sel = 0;
                         }
@@ -2742,6 +2780,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             if let Some(v) = layer_view.take() {
                                 v.teardown(&mut scene, (&mut world, world_scope), &[]);
                             }
+                            level_page.forget();
                             // The Depot's world holds models of the old archive too.
                             depot_preview = None;
                             depot_layer = None;
@@ -3369,7 +3408,6 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     if let Some(st) = ui_state.take() {
                         // The state opens a string table, which reads on a worker before the capture.
                         let mut waits_on_text = false;
-                        let mut waits_on_layer = false;
                         // The state opens a clip: (its hash, whether a hero plays it) — the capture waits
                         // for the clip's load on the hero, or for the picker's skeletons.
                         let mut waits_on_clip: Option<(u32, bool)> = None;
@@ -3407,7 +3445,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 settings_section = pick("settings section", s, &sections)?;
                             }
                             if let Some(t) = &st.tab {
-                                let tabs: Vec<(&str, Kind)> = Kind::ALL.iter().map(|k| (k.label(), *k)).collect();
+                                let tabs: Vec<(&str, Kind)> = Kind::TABS.iter().map(|k| (k.label(), *k)).collect();
                                 kind = pick("tab", t, &tabs)?;
                             }
                             if let Some(l) = &st.lens {
@@ -3426,7 +3464,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             }
                             crate::drivingpage::apply_state(&mut driving_page, &st)?;
                             if let Some(name) = &st.load {
-                                if kind == Kind::Model {
+                                if wb == Workbench::Level {
+                                    // The page's reader finds it once the level is read.
+                                } else if kind == Kind::Model {
                                     let (hash, label) = model(name)?;
                                     actions.push(Act::LoadModelHash(hash, label));
                                 } else {
@@ -3439,7 +3479,6 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     sel = vi;
                                     actions.push(Act::LoadRow(vi));
                                     waits_on_text = rows[filtered[vi]].type_id == mercs2_formats::types::TYPE_ID_STRINGDB;
-                                    waits_on_layer = kind == Kind::Layer;
                                     if kind == Kind::Animation {
                                         waits_on_clip = Some((rows[filtered[vi]].hash, hero.is_some()));
                                     }
@@ -3456,8 +3495,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 depot_vfx_seek = Some(t);
                             }
                             inspector_scroll = st.inspector_scroll;
-                            if let Some(n) = &st.entity {
-                                actions.push(Act::LayerEntity(n.clone()));
+                            if let Some(g) = &st.group {
+                                let by: Vec<(&str, crate::levelpage::GroupBy)> =
+                                    crate::levelpage::GroupBy::ALL.iter().map(|g| (g.label(), *g)).collect();
+                                level_page.group = pick("group", g, &by)?;
+                            }
+                            if let (Workbench::Level, Some(f)) = (wb, &st.filter) {
+                                level_page.set_filter(f);
                             }
                             // Applied once the movie is open: the movie's acts wait for it.
                             if let Some(n) = &st.export {
@@ -3599,9 +3643,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         } else if waits_on_text {
                             // A string table reads on a worker; the capture waits for it.
                             text_ui = Some((st.capture.clone(), st.settle_frames));
-                        } else if waits_on_layer {
-                            // A layer's models load over frames; the capture waits for them.
-                            layer_ui = Some((st.capture.clone(), st.settle_frames));
+                        } else if wb == Workbench::Level {
+                            // The level reads on a worker, and a layer's models load over frames.
+                            level_ui = Some(st);
                         } else if let Some((clip, on_hero)) = waits_on_clip {
                             anim_ui = Some((st.capture.clone(), st.settle_frames, clip, on_hero, 0));
                         } else if let Some(name) = &st.script {
@@ -3655,10 +3699,35 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             std::process::exit(2);
                         }
                     }
-                    if let Some((to, settle)) = &layer_ui {
-                        if layer_view.as_ref().is_some_and(|v| !v.is_loading()) {
-                            capture_to = Some((to.clone(), *settle));
-                            layer_ui = None;
+                    // The Level page: once the level is read, its layer opens; once that is in, its entity
+                    // is selected; and the capture waits for its models.
+                    if level_ui.is_some() && level_page.catalog().is_some() && !level_page.is_reading() {
+                        let fail = |e: String| {
+                            eprintln!("--ui-state: {e}");
+                            std::process::exit(2);
+                        };
+                        if let Some(Err(e)) = level_page.catalog() {
+                            fail(e.to_string());
+                        }
+                        let st = level_ui.as_mut().expect("checked above");
+                        for g in st.unfold.take().iter().flatten() {
+                            if let Err(e) = level_page.unfold(g) {
+                                fail(e);
+                            }
+                        }
+                        if let Some(name) = st.load.take() {
+                            let opened = level_page.named(&name).map(|l| l.hash).and_then(|h| level_page.open(h));
+                            if let Err(e) = opened {
+                                fail(e);
+                            }
+                            level_ui_layer = true;
+                        } else if level_ui_layer && layer_view.is_none() {
+                            fail(status.clone());
+                        } else if let Some(n) = st.entity.take() {
+                            actions.push(Act::LayerEntity(n));
+                        } else if layer_view.as_ref().is_none_or(|v| !v.is_loading()) {
+                            capture_to = Some((st.capture.clone(), st.settle_frames));
+                            level_ui = None;
                         }
                     }
                     if let Some((to, settle, at)) = &reload_capture {
@@ -3682,6 +3751,19 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             capture_to = Some((st.capture.clone(), st.settle_frames));
                         }
                     }
+                    // The Level page reads the level open in the stack, from the shipped game.
+                    if wb == Workbench::Level && phase == Phase::Ready && !levels.is_empty() {
+                        let source = crate::levelpage::Source {
+                            vz_wad: wadpath.clone(),
+                            level: level.as_ref().unwrap_or(&levels[0]).name.clone(),
+                            own: level.as_ref().map(|l| l.wad.clone()),
+                        };
+                        level_page.show(source, || {
+                            index.rows(Kind::Layer).iter().filter_map(|r| Some((r.hash, r.name.clone()?))).collect()
+                        });
+                    }
+                    let mut level_acts: Vec<crate::levelpage::LevelAct> = Vec::new();
+                    let mut level_picked: Option<String> = None;
                     let mut saves_acts: Vec<crate::saves::Act> = Vec::new();
                     let mut depot_acts: Vec<crate::depotpage::Act> = Vec::new();
                     // The Depot reads the shipped game alone: `qm_stack[0]` is the base `vz.wad`; the
@@ -3794,6 +3876,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             );
                                         } else {
                                             ui.label(egui::RichText::new("no shipment").weak());
+                                        }
+                                    } else if wb == Workbench::Level {
+                                        if !levels.is_empty() {
+                                            level_picked = level_picker(ui, &levels, &level).or(level_picked.take());
+                                        }
+                                        if let Some(name) = crate::levelpage::breadcrumb(&level_page, layer_view.as_ref().map(|v| v.hash)) {
+                                            ui.label(egui::RichText::new("\u{203a}").color(theme::LINE2));
+                                            ui.label(egui::RichText::new(name).color(theme::TX));
                                         }
                                     } else if wb == Workbench::Inspect && kind == Kind::Audio {
                                         ui.label(
@@ -4119,29 +4209,20 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             Workbench::Depot => {
                                 depot_acts.extend(crate::depotpage::navigator(ui, &depot_page, qm_names.as_ref()));
                             }
+                            Workbench::Level => {
+                                let open = layer_view.as_ref().map(|v| v.hash);
+                                let acts = crate::levelpage::navigator(ui, &mut level_page, open, &mut |ui, l| {
+                                    layer_menu(ui, l.hash, &l.label, l.named, &mut actions)
+                                });
+                                level_acts.extend(acts);
+                            }
                             Workbench::Inspect => {
                             let before = (kind, filter.clone(), lens);
                             ui.horizontal(|ui| {
                                 ui.label(theme::disp_text("ASSETS", theme::style_title(), theme::TX));
                                 if levels.len() > 1 {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let open = level.as_ref().map_or(levels[0].name.as_str(), |l| l.name.as_str());
-                                        let mut chosen = None;
-                                        egui::ComboBox::from_id_salt("level-picker").selected_text(open).show_ui(ui, |ui| {
-                                            for l in &levels {
-                                                if ui.selectable_label(l.name == open, &l.name).clicked() && l.name != open {
-                                                    chosen = Some(l.name.clone());
-                                                }
-                                            }
-                                        });
-                                        if let Some(name) = chosen {
-                                            cfg.level = Some(name.clone());
-                                            if let Err(e) = cfg.save() {
-                                                status = format!("the level is not saved: {e}");
-                                            }
-                                            level_want = Some(name);
-                                            level_dirty = true;
-                                        }
+                                        level_picked = level_picker(ui, &levels, &level).or(level_picked.take());
                                     });
                                 }
                             });
@@ -4161,7 +4242,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        for k in Kind::ALL {
+                                        for k in Kind::TABS {
                                             let count = index.count(k);
                                             let on = kind == k;
                                             let name = k.short();
@@ -4249,35 +4330,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             ui.add_space(7.0);
                             // Filter with a search glyph. The Audio tab searches its clips instead.
                             if kind != Kind::Audio {
-                            egui::Frame::NONE
-                                .fill(theme::G0)
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(8, 4))
-                                .apply_stroke_and_expansion_without_layout_shift(egui::Stroke::new(1.0, theme::LINE), 0.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (r, _) = ui.allocate_exact_size(
-                                            egui::vec2(13.0, 13.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        let c = r.center();
-                                        ui.painter().circle_stroke(
-                                            c + egui::vec2(-1.5, -1.5),
-                                            4.0,
-                                            egui::Stroke::new(1.4, theme::FAINT),
-                                        );
-                                        ui.painter().line_segment(
-                                            [c + egui::vec2(1.8, 1.8), c + egui::vec2(5.0, 5.0)],
-                                            egui::Stroke::new(1.4, theme::FAINT),
-                                        );
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut filter)
-                                                .hint_text("filter…")
-                                                .frame(egui::Frame::NONE.inner_margin(theme::TEXT_EDIT_MARGIN))
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                    });
-                                });
+                                theme::filter_field(ui, &mut filter);
                             }
                             if before.0 != kind || before.1 != filter || before.2 != lens {
                                 filtered = refilter(&index, kind, &filter, lens);
@@ -4521,12 +4574,6 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             actions.push(Act::LoadRow(vi));
                                         }
                                         theme::context_menu(&row, |ui| {
-                                            // A layer is a set of placements you switch on or move,
-                                            // not an asset you preview or donate.
-                                            if kind == Kind::Layer {
-                                                layer_menu(ui, hash, &label, r.name.is_some(), &mut actions);
-                                                return;
-                                            }
                                             // ONE menu, shared with the inspector heading — the
                                             // two used to be separate copies and had drifted.
                                             asset_menu(
@@ -4961,11 +5008,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                       text_acts.extend(crate::textpage::inspector(ui, &text_page));
                                   }
                               }
-                              // The Layers tab with a layer open.
-                              let layer_tab = eff == Workbench::Inspect && kind == Kind::Layer && layer_view.is_some();
-                              if layer_tab {
-                                  if let Some(v) = &mut layer_view {
-                                      layer_acts.extend(crate::layerview::inspector(ui, v, &index));
+                              // The Level page's open layer.
+                              if eff == Workbench::Level {
+                                  match &mut layer_view {
+                                      Some(v) => {
+                                          let hash = v.hash;
+                                          let head = |ui: &mut egui::Ui| crate::levelpage::tags(ui, &level_page, hash);
+                                          layer_acts.extend(crate::layerview::inspector(ui, v, &index, head));
+                                      }
+                                      None => {
+                                          ui.weak("No layer open — pick one in the list at left.");
+                                      }
                                   }
                               }
                               // The VFX tab with an effect open.
@@ -4987,7 +5040,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                       movie_acts.extend(crate::movieview::inspector(ui, v, &index.names));
                                   }
                               }
-                              if eff.inspect_like() && !is_missions_bench && !audio_tab && !text_tab && !layer_tab && !vfx_tab && !movie_tab {
+                              if eff.inspect_like() && !is_missions_bench && !audio_tab && !text_tab && !vfx_tab && !movie_tab {
                                 match &mut preview {
                                     None => {
                                         ui.weak("No model loaded — pick one in the browser at left.");
@@ -6614,7 +6667,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         let playing = vo_player.as_ref().and_then(|p| p.status());
                                         audio_acts.extend(crate::audiopage::verbs(ui, &audio_page, playing));
                                     }
-                                    Workbench::Inspect if kind == Kind::Layer => {
+                                    Workbench::Level => {
                                         if ui.add_enabled(layer_view.is_some(), egui::Button::new("Frame layer")).clicked() {
                                             actions.push(Act::LayerFrame);
                                         }
@@ -8656,42 +8709,6 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             Err(e) => status = format!("FONT FAILED: {label}: {e}"),
                                         }
                                     }
-                                    // A layer: every entity where the layer places it, its models loading
-                                    // over the next frames.
-                                    Kind::Layer => {
-                                        let (hash, label, src) = (row.hash, row.label(), row.src);
-                                        let block = w
-                                            .source_mut(src)
-                                            .and_then(|x| wad::aset_types(x, hash).into_iter().find(|(ty, _, _)| *ty == mercs2_formats::types::TYPE_ID_LAYER))
-                                            .map_or(0, |(_, _, b)| b);
-                                        let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
-                                        let opened = match templates {
-                                            Ok(t) => w
-                                                .typed_container(mercs2_formats::types::TYPE_HASH_LAYER, hash)
-                                                .and_then(|c| crate::layerview::LayerView::read(hash, label.clone(), block, &c, t)),
-                                            Err(e) => Err(format!("the world's templates: {e}")),
-                                        };
-                                        match opened {
-                                            Ok(v) => {
-                                                if let Some(old) = layer_view.take() {
-                                                    old.teardown(&mut scene, (&mut world, world_scope), &[]);
-                                                }
-                                                if let Some(p) = preview.take() {
-                                                    world.despawn(p.entity).ok();
-                                                    scene.forget_entity(p.scope, p.entity);
-                                                    if donor_ref.map(|(h, _)| h) != Some(p.hash) {
-                                                        scene.unload_model(p.scope, p.hash);
-                                                    }
-                                                }
-                                                face = None;
-                                                tex_view = None;
-                                                (cam_target, cam_dist) = v.framing();
-                                                status = format!("layer {label}: {} entities, {} models", v.entities.len(), v.models.len());
-                                                layer_view = Some(v);
-                                            }
-                                            Err(e) => status = format!("LAYER FAILED: {label}: {e}"),
-                                        }
-                                    }
                                     // An effect: it plays on the pedestal, in the retail sim.
                                     Kind::Effect if row.type_id == mercs2_formats::types::TYPE_ID_EFFECT => {
                                         let (hash, label, src) = (row.hash, row.label(), row.src);
@@ -9737,6 +9754,61 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     // highlighted bone reads through it; fully opaque otherwise.
                     scene.set_model_alpha(if hover_skel.is_some() || hovered_bone.is_some() { 0.4 } else { 1.0 });
 
+                    // ── The Level page: what was picked applies, and a layer its worker has read opens. ──
+                    if let Some(name) = level_picked.take() {
+                        cfg.level = Some(name.clone());
+                        if let Err(e) = cfg.save() {
+                            status = format!("the level is not saved: {e}");
+                        }
+                        level_want = Some(name);
+                        level_dirty = true;
+                    }
+                    for a in level_acts.drain(..) {
+                        match a {
+                            crate::levelpage::LevelAct::Open(hash) => {
+                                if let Err(e) = level_page.open(hash) {
+                                    status = format!("LAYER FAILED: {e}");
+                                }
+                            }
+                            crate::levelpage::LevelAct::GroupBy(g) => {
+                                level_page.group = g;
+                                cfg.level_group = Some(g.label().to_string());
+                                if let Err(e) = cfg.save() {
+                                    status = format!("the grouping is not saved: {e}");
+                                }
+                            }
+                        }
+                    }
+                    // A layer read after the page was left does not take the viewport from the next one.
+                    if let Some(read) = level_page.poll().filter(|_| wb == Workbench::Level) {
+                        let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
+                        let opened = read.and_then(|o| match templates {
+                            Ok(t) => crate::layerview::LayerView::read(o.layer.hash, o.layer.label.clone(), o.layer.block, &o.container, t)
+                                .map_err(|e| format!("{}: {e}", o.layer.label)),
+                            Err(e) => Err(format!("the world's templates: {e}")),
+                        });
+                        match opened {
+                            Ok(v) => {
+                                if let Some(old) = layer_view.take() {
+                                    old.teardown(&mut scene, (&mut world, world_scope), &[]);
+                                }
+                                if let Some(p) = preview.take() {
+                                    world.despawn(p.entity).ok();
+                                    scene.forget_entity(p.scope, p.entity);
+                                    if donor_ref.map(|(h, _)| h) != Some(p.hash) {
+                                        scene.unload_model(p.scope, p.hash);
+                                    }
+                                }
+                                face = None;
+                                tex_view = None;
+                                (cam_target, cam_dist) = v.framing();
+                                let linked = v.entities.iter().filter(|e| e.link.is_some()).count();
+                                status = format!("layer {}: {} entities, {} models, {linked} linked", v.label, v.entities.len(), v.models.len());
+                                layer_view = Some(v);
+                            }
+                            Err(e) => status = format!("LAYER FAILED: {e}"),
+                        }
+                    }
                     // ── The open layer: a model opened since leaves it, its row's picks and framing
                     // apply, and its models load a few a frame. ──
                     if preview.is_some() {
@@ -10206,7 +10278,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         } else {
                             scene.render_menu_with(t, Some(&mut overlay))
                         }
-                    } else if tex_view.is_some() || (preview.is_none() && donor_ref.is_none() && layer_view.is_none() && vfx_view.is_none()) {
+                    } else if tex_view.is_some()
+                        // The Level page shows a layer, not the model another page has open.
+                        || (wb == Workbench::Level && layer_view.is_none())
+                        || (preview.is_none() && donor_ref.is_none() && layer_view.is_none() && vfx_view.is_none())
+                    {
                         scene.render_menu_with(t, Some(&mut overlay))
                     } else {
                         let fwd = dir_from(cam_yaw, cam_pitch);
@@ -10383,7 +10459,7 @@ fn row_icon(ui: &mut egui::Ui, cat: &str, sz: f32) {
 }
 
 /// Integer with thousands separators (e.g. 3007 → "3,007").
-fn commafy(n: usize) -> String {
+pub(crate) fn commafy(n: usize) -> String {
     let s = n.to_string();
     let len = s.len();
     let mut out = String::with_capacity(len + len / 3);
@@ -12284,6 +12360,7 @@ mod rail_tests {
         fn listed(w: Workbench) {
             match w {
                 Workbench::Inspect
+                | Workbench::Level
                 | Workbench::Saves
                 | Workbench::Mods
                 | Workbench::Skeleton
@@ -12296,6 +12373,7 @@ mod rail_tests {
         }
         let mut pages = vec![
             Workbench::Inspect,
+            Workbench::Level,
             Workbench::Saves,
             Workbench::Mods,
             Workbench::Skeleton,
@@ -12309,12 +12387,18 @@ mod rail_tests {
         pages
     }
 
-    /// The rail lists the mockup's entries in `RailLevel`'s order (Level comes with its page); Live
-    /// and Log sit at its foot.
+    /// Layers are the Level page's: Inspect lists every other kind.
+    #[test]
+    fn inspects_tabs_are_every_kind_but_layers() {
+        let rest: Vec<&str> = Kind::ALL.into_iter().filter(|k| *k != Kind::Layer).map(Kind::label).collect();
+        assert_eq!(Kind::TABS.map(Kind::label).to_vec(), rest);
+    }
+
+    /// The rail lists the mockup's entries in `RailLevel`'s order; Live and Log sit at its foot.
     #[test]
     fn the_rail_is_in_the_mockups_order() {
         let labels: Vec<&str> = Workbench::ALL.iter().map(|w| w.label()).collect();
-        assert_eq!(labels, ["Inspect", "Saves", "Driving", "Missions", "Systems", "Depot", "Shipment", "Settings"]);
+        assert_eq!(labels, ["Inspect", "Level", "Saves", "Driving", "Missions", "Systems", "Depot", "Shipment", "Settings"]);
         assert!(!Workbench::ALL.contains(&Workbench::Live), "Live is pinned to the foot, not listed");
     }
 

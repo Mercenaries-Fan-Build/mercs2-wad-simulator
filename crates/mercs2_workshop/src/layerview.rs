@@ -1,5 +1,5 @@
-//! Inspect's LAYERS tab (`docs/modernization/workshop_pages/inspect_tabs.md`, Layers): every entity of
-//! a placement layer in 3D, where the layer places it.
+//! The Level page's viewport (`docs/modernization/workshop_pages/inspect_tabs.md`, Layers): every entity
+//! of a placement layer in 3D, where the layer places it.
 //!
 //! [`LayerView::read`] resolves the layer's entities as the world's activation does
 //! (`worldutil::PlacedCatalog`): a placed entity's model is its own `ModelName`, else its template's.
@@ -811,11 +811,11 @@ pub fn overlay(ctx: &egui::Context, view: &LayerView, vp: Mat4, rect: egui::Rect
     }
 }
 
-/// The inspector of the open layer.
-pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex) -> Vec<LayerAct> {
+/// The inspector of the open layer. `head` draws in the layer card's header.
+pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, head: impl FnOnce(&mut egui::Ui)) -> Vec<LayerAct> {
     let mut acts = Vec::new();
     let name = |h: u32| index.names.get(&h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
-    theme::card(ui, "Layer", Some(&format!("0x{:08X}", view.hash)), |ui| {
+    theme::card_with(ui, "Layer", Some(&format!("0x{:08X}", view.hash)), head, |ui| {
         ui.add(egui::Label::new(egui::RichText::new(&view.label).color(theme::TX)).truncate());
         theme::kv(ui, "block", egui::RichText::new(view.block.to_string()));
         theme::kv(ui, "entities", egui::RichText::new(view.entities.len().to_string()));
