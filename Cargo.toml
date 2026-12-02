@@ -18,7 +18,7 @@ repository = "https://github.com/Mercenaries-Fan-Build/mercs2-wad-simulator"
 # with it — a consumer pinned to an earlier major (e.g. mercs2-modkit) will NOT pick 6.0.0 up until it
 # is edited too.
 [workspace.dependencies]
-mercs2_formats = { path = "crates/mercs2_formats", version = "7.1.1" }
+mercs2_formats = { path = "crates/mercs2_formats", version = "7.2.0" }
 loadprobe = { path = "crates/loadprobe", version = "2.4.2" }
 mercs2_luac = { path = "crates/mercs2_luac", version = "1.4.0" }
 mercs2_mesh = { path = "crates/mercs2_mesh", version = "1.1.2" }
@@ -42,7 +42,7 @@ mercs2_ui = { path = "crates/mercs2_ui", version = "1.2.2" }
 mercs2_gfx = { path = "crates/mercs2_gfx", version = "0.2.0" }
 mercs2_bink = { path = "crates/mercs2_bink", version = "0.1.1" }
 mercs2_player = { path = "crates/mercs2_player", version = "1.2.0" }
-mercs2_engine = { path = "crates/mercs2_engine", version = "4.1.1" }
+mercs2_engine = { path = "crates/mercs2_engine", version = "4.2.0" }
 # The Shipment format, linter and builder. Registered here because neither the Workshop nor Modkit
 # owns the format — this crate does, and both are clients. Without an entry they cannot write
 # `mercs2_quartermaster = { workspace = true }` at all.
