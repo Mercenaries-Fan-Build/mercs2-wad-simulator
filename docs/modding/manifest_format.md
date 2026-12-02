@@ -342,7 +342,7 @@ The entity file is one record, or a list of records:
   model: global_barrela
   pos: [1240.5, 12.0, -880.25]
   yaw: 90                           # degrees about Y; or quat: [x, y, z, w]
-  name: my_barrel                   # optional; defaults to modent_<key, 8 hex digits>
+  name: my_barrel                   # optional; defaults to the model. Stored as "<name> 0x<key>"
 ```
 
 `key`, `model` and `pos` are required. `key` is quoted hex, `"0x"` and up to 8 hex digits: a
