@@ -133,6 +133,19 @@ fn the_slots_of_every_job_and_outpost_are_read() {
 
 /// The card's example: who loads and removes a layer.
 #[test]
+fn sixteen_missions_switch_the_world() {
+    let w = retail().scripts.switches();
+    assert!(w.failed.is_empty(), "{:?}", w.failed);
+    let switching: Vec<&str> = w.found.iter().filter(|x| !x.removed.is_empty() || !x.added.is_empty()).map(|x| x.mission.as_str()).collect();
+    assert_eq!(switching.len(), 16, "{switching:?}");
+    // The four `_x3` flows give a costume (`_AddHeroCostume`, no layer): it does arithmetic on a stand-in.
+    let stopped: Vec<&str> = w.found.iter().filter(|x| x.stopped.is_some()).map(|x| x.mission.as_str()).collect();
+    assert_eq!(stopped, ["PmcCon031_x3", "PmcCon032_x3", "PmcCon033_x3", "PmcCon034_x3"]);
+    let pmc = w.found.iter().find(|x| x.mission == "PmcCon003").expect("PmcCon003 switches");
+    assert_eq!((pmc.removed.len(), pmc.added.len()), (5, 65));
+}
+
+#[test]
 fn a_layers_sites_are_where_the_scripts_name_it() {
     let h = m2("vz_state_mar_city_pristine");
     let sites = retail().scripts.sites(&BTreeSet::from([h]));
@@ -187,4 +200,28 @@ fn every_layer_has_a_role() {
         ("Residue", (8, 800)),
     ]);
     assert_eq!(got, want);
+}
+
+#[test]
+fn every_job_and_outpost_has_an_arc() {
+    use mercs2_engine::site_arcs::{arcs, rules};
+    let r = retail();
+    let rules = rules();
+    let a = arcs(&r.scripts, &r.targets, &rules);
+    assert!(a.failed.is_empty(), "{:?}", a.failed);
+    let new_game = r.master.new_game("vz", &r.rows);
+    let entities = |on: &BTreeSet<u32>| r.rows.iter().filter(|l| on.contains(&l.hash)).map(|l| l.entities).sum::<usize>();
+    assert_eq!((a.found.len(), a.found.iter().map(|x| x.targets.len()).sum::<usize>()), (124, 133));
+    let save = {
+        let path = mercs2_formats::game_paths::save_fixtures().join("Mattias Nilsson_6A0E523C.profile");
+        let layers = mercs2_formats::save::parse(&std::fs::read(&path).unwrap()).and_then(|p| p.save_state()).unwrap().layers;
+        r.master.with_dynamic("vz", &r.rows, &layers)
+    };
+    let arc = |target: &str| a.found.iter().find(|x| x.targets.iter().any(|t| t == target)).unwrap_or_else(|| panic!("{target}"));
+    let chi = arc("ChiJob006_C_Objective0");
+    assert_eq!((chi.class.as_str(), chi.steps(&rules, &new_game).each_ref().map(entities)), ("MrxTaskJobDestroySet", [109, 281, 281, 11]));
+    let all = arc("AllJob001_03_Outpost");
+    assert_eq!((all.class.as_str(), all.steps(&rules, &new_game).each_ref().map(entities)), ("MrxTaskContractOutpost", [78, 136, 136, 92]));
+    // The end-game save holds both sites taken.
+    assert_eq!((chi.step_of(&rules, &new_game, &save), all.step_of(&rules, &new_game, &save)), (Some(3), Some(3)));
 }
