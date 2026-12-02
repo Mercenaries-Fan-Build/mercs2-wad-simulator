@@ -85,6 +85,7 @@ mod collision; // A model's PHY2 collision: the shipped body, its facts, its out
 mod layerview; // The Level page's viewport: every entity of a layer in 3D, where the layer places it
 mod levelmap; // The Level page's world map: the map image, the game's places, density per hibernation cell
 mod levelworld; // A world state in 3D: the engine's streaming executor over the state's layers
+mod levelchecks; // The Level page's Checks board: what the game may not take, and its budgets
 mod levelcompare; // The Level page's Compare board: two layers joined by position, or two states by layers
 mod levelstates; // The Level page's World state board: states, story switches, site arcs
 mod levelstate; // World states: New game, a save's layers, the modder's own saved sets
