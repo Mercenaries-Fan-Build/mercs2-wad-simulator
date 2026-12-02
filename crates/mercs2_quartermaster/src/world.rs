@@ -90,7 +90,7 @@ pub struct EntityFile {
 
 /// Read an `add_placement` / `add_layer` entity file: one [`EntityRecord`] mapping, or a list of
 /// them. Each record is read on its own, so a refused field is named with the record it is in. A
-/// record without an orientation is unrotated; one without a name is named `modent_<key>`.
+/// record without an orientation is unrotated; one without a name is named by [`default_name`].
 pub fn parse_entities(yaml: &str) -> Result<Vec<mercs2_formats::placement_build::NewEntity>, String> {
     lower_entities(read_entities(yaml)?.records)
 }
@@ -122,7 +122,7 @@ pub fn read_entities(yaml: &str) -> Result<EntityFile, String> {
 }
 
 /// The entities `records` place: a record without an orientation unrotated, `yaw` turned about Y,
-/// one without a name named `modent_<key>`; `quat` and `yaw` together refused.
+/// one without a name named by [`default_name`]; `quat` and `yaw` together refused.
 pub fn lower_entities(records: Vec<EntityRecord>) -> Result<Vec<mercs2_formats::placement_build::NewEntity>, String> {
     records
         .into_iter()
@@ -148,10 +148,19 @@ pub fn lower_entities(records: Vec<EntityRecord>) -> Result<Vec<mercs2_formats::
                 model_hash: crate::manifest::asset_hash(&e.model),
                 pos: e.pos,
                 quat,
-                name: e.name.unwrap_or_else(|| format!("modent_{:08x}", e.key)),
+                name: e.name.unwrap_or_else(|| default_name(&e.model)),
             })
         })
         .collect()
+}
+
+/// The name a placed entity gets when its record names none: its model as written. The build stores
+/// a name with the key after it (`placement_build`: `"<name> 0x<key>"`, 8 lowercase hex digits), so
+/// the entity reads `"<model> 0x<key>"`, retail's form: retail names a placed entity
+/// `"<template> 0x<key>"` (94,954 of 101,299 placed names), and a record places a model, not a
+/// template.
+pub fn default_name(model: &str) -> String {
+    model.to_string()
 }
 
 /// Write an entity file: the one-record mapping form when `file.single`, else a list, each record's
@@ -383,7 +392,7 @@ mod tests {
         assert_eq!(one[0].model_hash, crate::manifest::asset_hash("global_barrela"));
         assert_eq!(one[0].pos, [1.0, 2.0, 3.0]);
         assert_eq!(one[0].quat, [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(one[0].name, "modent_0f00a001");
+        assert_eq!(one[0].name, "global_barrela");
 
         let list = parse_entities(
             "- { key: \"0x1\", model: a, pos: [0, 0, 0], yaw: 180, name: first }\n\
