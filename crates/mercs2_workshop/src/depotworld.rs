@@ -992,7 +992,7 @@ pub fn cards(ui: &mut egui::Ui, w: &Worlds, item: &Item, index: usize, game: &[P
                     theme::card(ui, "Layer entities", Some(&format!("{}", b.places.len())), |ui| {
                         if let Some(key) = entity_picker(ui, (w, &abs), b, d) {
                             let mut next = d.clone();
-                            next.edits.push(EntityEdit { entity: format!("0x{key:08X}"), pos: None, quat: None, model: None });
+                            next.edits.push(EntityEdit { entity: format!("0x{key:08X}"), pos: None, quat: None, model: None, link: None });
                             if editable_now {
                                 asks.push(Ask::Select { path: abs.clone(), row: next.edits.len() - 1 });
                                 write(&Form::World(next), &mut asks);
@@ -1580,13 +1580,13 @@ mod tests {
     fn the_record_forms_fit_the_inspector() {
         let s = Sources { index: None, corpus: &[], names: None, levels: &[] };
         let d = WorldDoc {
-            edits: vec![EntityEdit { entity: "0x000B4E38".into(), pos: Some([-3086.907, 105.746, -2615.777]), quat: Some([0.0, 0.70710677, 0.0, 0.70710677]), model: Some("pmc_hum_mattias".into()) }],
+            edits: vec![EntityEdit { entity: "0x000B4E38".into(), pos: Some([-3086.907, 105.746, -2615.777]), quat: Some([0.0, 0.70710677, 0.0, 0.70710677]), model: Some("pmc_hum_mattias".into()), link: None }],
         };
         let f = EntityFile {
             single: false,
             records: vec![EntityRecord { key: 0x7E00_0001, model: "global_barrela".into(), pos: [-3095.0, 105.746, -2610.0], quat: None, yaw: Some(45.0), name: None }],
         };
-        let unset = WorldDoc { edits: vec![EntityEdit { entity: "0x000B4E38".into(), pos: None, quat: None, model: None }] };
+        let unset = WorldDoc { edits: vec![EntityEdit { entity: "0x000B4E38".into(), pos: None, quat: None, model: None, link: None }] };
         let parts: Vec<FormPart<'_>> = vec![
             ("edit form", Box::new(|ui: &mut egui::Ui| {
                 edit_form(ui, (Path::new("/w.yaml"), 0), &d, None, &s);
@@ -1715,7 +1715,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("depotworld-edit-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let moved = [target.pos[0] + 12.5, target.pos[1], target.pos[2]];
-        let doc = WorldDoc { edits: vec![EntityEdit { entity: format!("0x{:08X}", target.key), pos: Some(moved), quat: None, model: None }] };
+        let doc = WorldDoc { edits: vec![EntityEdit { entity: format!("0x{:08X}", target.key), pos: Some(moved), quat: None, model: None, link: None }] };
         std::fs::write(dir.join("src/world.yaml"), write_form(&Form::World(doc), Some(&base)).unwrap()).unwrap();
         let c = vec![Contribution::EditWorld { layer: "vz_state_pmccon004".into(), edits: "src/world.yaml".into() }];
         let a = after(&wads, &dir, &c, 0).unwrap_or_else(|e| panic!("{e}"));
@@ -1807,7 +1807,7 @@ mod tests {
             checks: crate::depot::Checks::default(),
         };
         let write = |x: f32| {
-            let doc = WorldDoc { edits: vec![EntityEdit { entity: format!("0x{:08X}", target.key), pos: Some([x, target.pos[1], target.pos[2]]), quat: None, model: None }] };
+            let doc = WorldDoc { edits: vec![EntityEdit { entity: format!("0x{:08X}", target.key), pos: Some([x, target.pos[1], target.pos[2]]), quat: None, model: None, link: None }] };
             std::fs::write(&file, write_form(&Form::World(doc), Some(&base)).unwrap()).unwrap();
         };
         let drawn_x = |v: &View| load_placements(&v.block).unwrap().into_iter().find(|p| p.key == target.key).map(|p| p.pos[0]);
