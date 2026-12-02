@@ -4864,6 +4864,9 @@ fn an_add_placement_with_a_fresh_key_builds_and_places_it() {
         let r = pb::read_layer_records(container).unwrap_or_else(|e| panic!("{layer}: {e}"));
         let model = mercs2_quartermaster::manifest::asset_hash("global_barrela");
         assert!(r.models.contains(&(free, model)), "{layer}: the ModelName record");
+        // A record that names nothing is named retail's way, "<model> 0x<key>".
+        let name = r.names.iter().find(|n| n.0 == free).map(|n| n.1.as_str());
+        assert_eq!(name, Some(format!("global_barrela 0x{free:08x}").as_str()), "{layer}: the Name record");
         let t = r.transforms.iter().find(|t| t.0 == free).unwrap_or_else(|| panic!("{layer}: the Transform record"));
         assert_eq!(t.1, [10.0, 2.0, 30.0]);
         assert_eq!(r.flags.iter().find(|f| f.0 == free).map(|f| f.1), Some(pb::FLGS_MODEL_PLACEMENT), "{layer}");
