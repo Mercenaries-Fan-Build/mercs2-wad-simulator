@@ -445,6 +445,7 @@ mod tests {
             level_grids: None,
             level_lenses: None,
             level_state: None,
+            level_item: None,
             depot_dir: None,
         };
         assert!(edit_saved(&mut s, Act::SaveRunPath(Which::Game), Some(Path::new("/g/vz.wad"))));
