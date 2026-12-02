@@ -18,6 +18,8 @@ pub enum Kind {
     Save(PathBuf),
     /// A saved state's file.
     Saved(PathBuf),
+    /// A scrub: a step of an arc or a story switch, applied to the state it was taken from.
+    Scrub,
 }
 
 /// A world state.
