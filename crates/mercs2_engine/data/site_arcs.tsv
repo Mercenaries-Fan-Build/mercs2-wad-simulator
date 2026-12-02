@@ -1,0 +1,28 @@
+# What a job's or an outpost's class does with its target's layer slots (mercs2_engine::site_arcs).
+# class: the most derived class the script inherits of these. when `start`: its LoadAssets adds the layer
+# (MrxLayerManager.Add, loaded at once); `done`: completing the target marks it (applied by the next
+# ProcessMarkedLayers). A slot a target does not fill is skipped, as the code's `if` skips it.
+# `sTargetLayer` is the base job's own field: a verify set fills it with its sDefenseLayer.
+class	when	op	slot	source
+MrxTaskJob	start	add	sTargetLayer	mrxtaskjob.lua:15-28, 213-215
+MrxTaskJob	done	remove	sTargetLayer	mrxtaskjob.lua:143-144
+MrxTaskJobDestroySet	start	add	sTargetLayer	mrxtaskjobdestroyset.lua:74-79
+MrxTaskJobDestroySet	start	add	sPristineLayer	mrxtaskjobdestroyset.lua:74-79
+MrxTaskJobDestroySet	start	add	sStagingLayer	mrxtaskjobdestroyset.lua:74-79
+MrxTaskJobDestroySet	start	add	sDefenseLayer	mrxtaskjobdestroyset.lua:74-79
+MrxTaskJobDestroySet	done	remove	sPristineLayer	mrxtaskjobdestroyset.lua:49-50
+MrxTaskJobDestroySet	done	remove	sStagingLayer	mrxtaskjobdestroyset.lua:52-53
+MrxTaskJobDestroySet	done	remove	sDefenseLayer	mrxtaskjobdestroyset.lua:55-56
+MrxTaskJobDestroySet	done	add	sDestroyedLayer	mrxtaskjobdestroyset.lua:58-59
+MrxTaskJobVerifySet	start	add	sPristineLayer	mrxtaskjobverifyset.lua:97-101
+MrxTaskJobVerifySet	start	add	sStagingLayer	mrxtaskjobverifyset.lua:97-101
+MrxTaskJobVerifySet	start	add	sDefenseLayer	mrxtaskjobverifyset.lua:97-101
+MrxTaskJobVerifySet	done	remove	sDefenseLayer	mrxtaskjobverifyset.lua:9, mrxtaskjob.lua:143-144
+MrxTaskJobVerifySet	done	remove	sStagingLayer	mrxtaskjobverifyset.lua:53-54
+MrxTaskJobVerifySet	done	add	sVerifiedLayer	mrxtaskjobverifyset.lua:56-57
+MrxTaskContractOutpost	start	add	sPristineLayer	mrxtaskcontractoutpost.lua:11-12
+MrxTaskContractOutpost	start	add	sStagingLayer	mrxtaskcontractoutpost.lua:14-15
+MrxTaskContractOutpost	start	add	sDefenseLayer	mrxtaskcontractoutpost.lua:17-18
+MrxTaskContractOutpost	done	remove	sStagingLayer	mrxtaskcontractoutpost.lua:153-154
+MrxTaskContractOutpost	done	remove	sDefenseLayer	mrxtaskcontractoutpost.lua:156-157
+MrxTaskContractOutpost	done	add	sCapturedLayer	mrxtaskcontractoutpost.lua:159-160
