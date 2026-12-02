@@ -303,7 +303,11 @@ block for nothing.
 back byte for byte.
 Two Shipments editing one layer conflict (M0207): each overlay shadows the whole layer, so one
 Shipment's edits would be silently absent. An `add_placement` on the same layer conflicts with it
-too.
+too. So do two Shipments writing **different layers of one block** (`edit_world`, `add_placement`,
+`add_layer`, `add_tiny_geometry`): each ships the whole block at its path, and the one mounted last
+erases the other's writes. `qm link` resolves each write's block against the game and refuses a block
+two Shipments write as M0207, naming it. One Shipment writing several layers of a block ships them in
+one overlay.
 
 Scope and the step-0/1/2 proof are in
 [`vz_state_world_overlay_scope.md`](vz_state_world_overlay_scope.md).
@@ -2019,7 +2023,7 @@ they claim one target in a class that cannot be shared:
 | kind(s) | what two Shipments on one target do |
 |---|---|
 | `replace_texture` | `LastWins` — load order picks; never a conflict. Of `vfx`: the atlas merges with every sprite, and the repaint is `Exclusive` — two Shipments repainting it conflict |
-| `replace_animation`, `replace_phy2`, `replace_terrain_cell`, `edit_state_machine`, `edit_world` | `Exclusive` — conflict. An `edit_world` and an `add_placement` on one layer conflict too |
+| `replace_animation`, `replace_phy2`, `replace_terrain_cell`, `edit_state_machine`, `edit_world` | `Exclusive` — conflict. An `edit_world` and an `add_placement` on one layer conflict too, and two Shipments' writes to different layers of one block conflict at `qm link`, which resolves each layer's block against the game (**M0207**) |
 | `add_fx` | `KeyedSet` on the effect name, on the template name and on the template's derived key; the worldentity they are appended to merges ([below](#effects-and-templates-are-merged)). A `raw` claiming the worldentity `0x50075B3B` conflicts |
 | `add_fx_sprite` | `KeyedSet` on the frame key (`m2(name)`); the `fxdict` and the `vfx` atlas merge ([below](#sprites-and-the-vfx-atlas-are-merged)). A `raw` claiming either conflicts, and so does an `add_texture` named `vfx` |
 | `replace_fx` | `Exclusive` on the effect it resolves to, whether named or reached through a template: two Shipments editing one effect conflict. A template target is resolved by `qm link` against the game's worldentity and the set's additions, and a collision refuses the link as **M0207**. A `replace_fx` of an effect another Shipment adds composes with that `add_fx` when it requires that Shipment |
@@ -2030,7 +2034,7 @@ they claim one target in a class that cannot be shared:
 | `edit_stringdb`, `add_stringdb_keys`, `replace_stringdb_text` | compose — `qm link` merges every Shipment's writes to one table (below), in this Shipment and others |
 | `add_*` minting a name (`add_model`, `add_movie`, `add_script`, …) | `KeyedSet` — the same new name twice is a conflict |
 | `add_shop_item` with `behaviour.script` | `KeyedSet` on `behaviour.module`, the script it mints: two Shipments minting one module, or one minting it and another an `add_script` of that name, conflict. Items of one Shipment naming one module and one `script` mint it once |
-| `add_placement`, `add_layer` | `KeyedSet` on the layer (`add_layer`: its `template`), whose whole block each ships — another Shipment's `add_placement`, `add_layer` or `edit_world` on it conflicts |
+| `add_placement`, `add_layer` | `KeyedSet` on the layer (`add_layer`: its `template`), whose whole block each ships — another Shipment's `add_placement`, `add_layer` or `edit_world` on it conflicts, and so does another Shipment's write to any layer of that block, at `qm link` (**M0207**) |
 | `add_sound` | `KeyedSet` on the bank name and on each cue — the same bank or cue name added twice is a conflict |
 | `load_sound` | compose — it ships nothing, and claims only the scripts of its sessions' loaders |
 | `replace_sound_bank` | `Exclusive` on the bank's entry (`<bank>` or `<bank>.<language>`) and on every cue it declares |
