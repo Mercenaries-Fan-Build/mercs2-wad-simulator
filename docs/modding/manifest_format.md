@@ -276,6 +276,22 @@ edits:
     model: global_barrela
 ```
 
+**A linked child moves on its link.** An entity that a placed `PhysicalLink` names as its child
+stands where the link puts it: at the link's offset from its parent's node, not at its own
+`Transform`. A `pos` on such a child changes nothing in game (the light `0x0010D532` on the pole
+`0x00102868` in `vz_state_mar_city_pristine` stayed at its link position with its Transform moved
+10 m). `link:` rewrites the offset of the one placed link naming the entity: `pos: [x,y,z]` in the
+parent node's frame and `quat: [x,y,z,w]`, either or both. Moving that light's offset from
+`[1, -4, 0]` to `[4, -4, 0]` moved it 3.000 m in game. An entity no link names, or two links name,
+is a build error.
+
+```yaml
+edits:
+  - entity: "0x0010D532"   # Light_small_yellow_dim, on 0x00102868
+    link:
+      pos: [4.0, -4.0, 0.0]
+```
+
 The overlay is an **in-place patch**, not a regeneration: the layer block is shadowed with the base
 bytes and only the named records' transform/model words are overwritten, because the `Placement`
 parse drops the record's `+16` pad and `+36` tail and cannot round-trip a full rebuild. Each container
