@@ -3995,6 +3995,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         let map = match level_page.board {
                                             crate::levelpage::Board::States => Some("World state"),
                                             crate::levelpage::Board::Compare => Some("Compare"),
+                                            crate::levelpage::Board::Checks => Some("Checks"),
                                             crate::levelpage::Board::World => (level_page.map_ui.mode == crate::levelmap::Mode::Map).then_some("World map"),
                                         };
                                         for name in map.into_iter().chain(open) {
@@ -7410,6 +7411,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::States {
                             level_acts.extend(crate::levelstates::center(root, &level_page, &mut level_states_ui));
                         }
+                        if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Checks {
+                            if level_page.map().is_none() {
+                                ctx.request_repaint();
+                            }
+                            level_acts.extend(crate::levelchecks::center(root, &level_page));
+                        }
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Compare {
                             level_compare_ui.poll();
                             if level_compare_ui.is_reading() {
@@ -10018,6 +10025,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 }
                             },
                             crate::levelpage::LevelAct::Scrub(name, on) => level_page.scrub(name, on),
+                            crate::levelpage::LevelAct::Recheck => {
+                                level_page.want_state = level_page.state().map(|s| s.name.clone());
+                                level_page.forget();
+                            }
+                            crate::levelpage::LevelAct::ShowLifecycle(l) => {
+                                level_page.show_lifecycle(l);
+                                level_page.board = crate::levelpage::Board::World;
+                            }
                             crate::levelpage::LevelAct::Compare(x, y) => {
                                 if let Some(src) = &level_shown {
                                     level_compare_ui.compare(&level_page, src, x, y);
