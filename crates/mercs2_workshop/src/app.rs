@@ -2305,6 +2305,16 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     level_page.want_state = cfg.level_state.clone();
     let mut level_states_ui = crate::levelstates::BoardUi::default();
     let mut level_compare_ui = crate::levelcompare::CompareUi::default();
+    // The Level page's draft: the Depot item its edits land in, the board's state, the write or rebuild
+    // running, the tool a drag in the 3D view uses, and the entity to select once its layer is in.
+    let mut level_draft = crate::leveldraft::Draft::default();
+    if let Some(d) = cfg.level_item.clone() {
+        level_draft.open(d);
+    }
+    let mut level_draft_ui = crate::leveldraft::BoardUi::default();
+    let mut level_draft_job: Option<std::sync::mpsc::Receiver<Result<crate::leveldraft::Done, String>>> = None;
+    let mut level_tool = crate::layerview::Tool::default();
+    let mut level_select_key: Option<u32> = None;
     // The source the Level page reads, as last shown.
     let mut level_shown: Option<crate::levelpage::Source> = None;
     // The Level page's world state in 3D, and whether its lights are the scene's.
@@ -2611,8 +2621,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
 
                     // ── The Level page shows none of Inspect's list, so no key drives it. Esc still quits. ──
                     if wb == Workbench::Level {
-                        if code == KeyCode::Escape {
-                            elwt.exit();
+                        match code {
+                            KeyCode::Escape => elwt.exit(),
+                            KeyCode::KeyQ => level_tool = crate::layerview::Tool::Select,
+                            KeyCode::KeyW => level_tool = crate::layerview::Tool::Move,
+                            KeyCode::KeyE => level_tool = crate::layerview::Tool::Turn,
+                            _ => {}
                         }
                         return;
                     }
@@ -3534,6 +3548,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     crate::levelmap::Mode::ALL.iter().map(|m| (m.label(), *m)).collect();
                                 level_page.map_ui.mode = pick("mode", m, &modes)?;
                             }
+                            if let Some(t) = &st.tool {
+                                let tools: Vec<(&str, crate::layerview::Tool)> =
+                                    crate::layerview::Tool::ALL.iter().map(|t| (t.label().split(' ').next().unwrap_or_default(), *t)).collect();
+                                level_tool = pick("tool", t, &tools)?;
+                            }
                             if let Some(b) = &st.board {
                                 let boards: Vec<(&str, crate::levelpage::Board)> =
                                     crate::levelpage::Board::ALL.iter().map(|b| (b.label(), *b)).collect();
@@ -3991,11 +4010,19 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         if !levels.is_empty() {
                                             level_picked = level_picker(ui, &levels, &level).or(level_picked.take());
                                         }
+                                        ui.add_space(8.0);
+                                        for b in crate::levelpage::Board::ALL {
+                                            let on = level_page.board == b;
+                                            if ui.selectable_label(on, b.label()).clicked() && !on {
+                                                level_acts.push(crate::levelpage::LevelAct::Board(b));
+                                            }
+                                        }
                                         let open = crate::levelpage::breadcrumb(&level_page, layer_view.as_ref().map(|v| v.hash));
                                         let map = match level_page.board {
                                             crate::levelpage::Board::States => Some("World state"),
                                             crate::levelpage::Board::Compare => Some("Compare"),
                                             crate::levelpage::Board::Checks => Some("Checks"),
+                                            crate::levelpage::Board::Draft => Some("Draft"),
                                             crate::levelpage::Board::World => (level_page.map_ui.mode == crate::levelmap::Mode::Map).then_some("World map"),
                                         };
                                         for name in map.into_iter().chain(open) {
@@ -6802,13 +6829,6 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     }
                                     Workbench::Level => {
                                         use crate::levelmap::{Mode, LENSES};
-                                        for b in crate::levelpage::Board::ALL {
-                                            let on = level_page.board == b;
-                                            if ui.selectable_label(on, b.label()).clicked() && !on {
-                                                level_acts.push(crate::levelpage::LevelAct::Board(b));
-                                            }
-                                        }
-                                        ui.separator();
                                         if level_page.board == crate::levelpage::Board::World {
                                         for m in Mode::ALL {
                                             let on = level_page.map_ui.mode == m;
@@ -6829,6 +6849,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                 level_page.map_ui.frame = selection;
                                             }
                                         } else {
+                                            for t in crate::layerview::Tool::ALL {
+                                                if ui.selectable_label(level_tool == t, t.label()).clicked() {
+                                                    level_tool = t;
+                                                }
+                                            }
+                                            ui.separator();
                                             if ui.add_enabled(layer_view.is_some(), egui::Button::new("Frame layer")).clicked() {
                                                 actions.push(Act::LayerFrame);
                                             }
@@ -7411,6 +7437,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::States {
                             level_acts.extend(crate::levelstates::center(root, &level_page, &mut level_states_ui));
                         }
+                        if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Draft {
+                            for a in crate::leveldraft::center(root, &level_draft, cfg.depot_dir.as_deref(), &mut level_draft_ui) {
+                                level_acts.push(crate::levelpage::LevelAct::Draft(a));
+                            }
+                        }
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Checks {
                             if level_page.map().is_none() {
                                 ctx.request_repaint();
@@ -7527,6 +7558,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 let eye = cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist;
                                 let aspect = layer_screen.x / layer_screen.y.max(1.0);
                                 crate::layerview::overlay(ctx, v, crate::layerview::view_proj(eye, cam_target, aspect), vp);
+                            }
+                        }
+                        if let (Some(v), None, true) = (&mut layer_view, &tex_view, wb == Workbench::Level && !level_map) {
+                            let eye = cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist;
+                            let aspect = layer_screen.x / layer_screen.y.max(1.0);
+                            if let Some(a) = crate::layerview::gizmo(ctx, v, crate::layerview::view_proj(eye, cam_target, aspect), vp, level_tool) {
+                                layer_acts.push(a);
                             }
                         }
                         if let (true, Some(d)) = (depot_viewport, &depot_layer) {
@@ -10025,6 +10063,70 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 }
                             },
                             crate::levelpage::LevelAct::Scrub(name, on) => level_page.scrub(name, on),
+                            crate::levelpage::LevelAct::Draft(a) => {
+                                use crate::leveldraft::DraftAct;
+                                let rebuild = |draft: &crate::leveldraft::Draft, job: &mut Option<_>, open: Option<String>| {
+                                    if let (Some(dir), Some(root), Some(layer)) = (&draft.item, &cfg.depot_dir, open) {
+                                        *job = Some(crate::leveldraft::spawn(
+                                            qm_stack.iter().map(PathBuf::from).collect(),
+                                            root.clone(),
+                                            dir.clone(),
+                                            crate::leveldraft::Job::Rebuild { layer },
+                                        ));
+                                    }
+                                };
+                                match a {
+                                    DraftAct::Use(dir) => {
+                                        level_draft.open(dir.clone());
+                                        cfg.level_item = Some(dir);
+                                        if let Err(e) = cfg.save() {
+                                            status = format!("the draft item is not saved: {e}");
+                                        }
+                                    }
+                                    DraftAct::New(name) => match cfg.depot_dir.as_deref().map(|r| crate::depot::scan(r, None)) {
+                                        Some(Ok(ws)) => match crate::depot::create_item(&ws, "", &name, Vec::new()) {
+                                            Ok(dir) => {
+                                                level_draft.open(dir.clone());
+                                                level_draft_ui.forget();
+                                                level_draft_ui.new_name.clear();
+                                                cfg.level_item = Some(dir);
+                                                if let Err(e) = cfg.save() {
+                                                    status = format!("the draft item is not saved: {e}");
+                                                }
+                                            }
+                                            Err(e) => status = format!("no item made: {e}"),
+                                        },
+                                        Some(Err(e)) => status = format!("the Depot workspace did not read: {e}"),
+                                        None => status = "a World edit item needs a Depot workspace: choose one in Settings".into(),
+                                    },
+                                    DraftAct::Undo | DraftAct::Redo if level_draft_job.is_some() => status = "the draft is still writing".into(),
+                                    DraftAct::Undo => match level_draft.undo() {
+                                        Ok(()) => rebuild(&level_draft, &mut level_draft_job, layer_view.as_ref().map(|v| v.label.clone())),
+                                        Err(e) => status = format!("not undone: {e}"),
+                                    },
+                                    DraftAct::Redo => match level_draft.redo() {
+                                        Ok(()) => rebuild(&level_draft, &mut level_draft_job, layer_view.as_ref().map(|v| v.label.clone())),
+                                        Err(e) => status = format!("not redone: {e}"),
+                                    },
+                                    DraftAct::InDepot(dir) => {
+                                        wb = Workbench::Depot;
+                                        if let Some(next) = depot_page.apply(crate::depotpage::Act::Select(dir), cfg.depot_dir.as_deref(), qm_names.as_ref()) {
+                                            let _ = next;
+                                        }
+                                    }
+                                    DraftAct::Show(layer, entity) => match level_page.named(&layer).map(|l| l.hash) {
+                                        Ok(h) => {
+                                            level_select_key = mercs2_quartermaster::manifest::bare_hash(&entity);
+                                            if let Err(e) = level_page.open(h) {
+                                                status = format!("LAYER FAILED: {e}");
+                                            }
+                                            level_page.board = crate::levelpage::Board::World;
+                                            level_page.map_ui.mode = crate::levelmap::Mode::View3d;
+                                        }
+                                        Err(e) => status = e,
+                                    },
+                                }
+                            }
                             crate::levelpage::LevelAct::Recheck => {
                                 level_page.want_state = level_page.state().map(|s| s.name.clone());
                                 level_page.forget();
@@ -10084,6 +10186,58 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             level_world.leave(&mut scene);
                         }
                     }
+                    // The draft's write or rebuild: its undo, and the layer as qm builds it.
+                    if let Some(rx) = &level_draft_job {
+                        match rx.try_recv() {
+                            Ok(done) => {
+                                level_draft_job = None;
+                                level_draft_ui.forget();
+                                match done {
+                                    Ok(d) => {
+                                        if let Some(s) = d.snapshot {
+                                            level_draft.wrote(s);
+                                        }
+                                        match d.container {
+                                            Ok(Some(c)) => {
+                                                let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
+                                                let open = layer_view.as_ref().filter(|v| v.label.eq_ignore_ascii_case(&d.layer));
+                                                let (hash, block, key) = match open {
+                                                    Some(v) => (v.hash, v.block, v.selected.map(|i| v.entities[i].key)),
+                                                    None => (0, 0, None),
+                                                };
+                                                let read = match (templates, open.is_some()) {
+                                                    (Ok(t), true) => Some(crate::layerview::LayerView::read(hash, d.layer.clone(), block, &c, t)),
+                                                    (Err(e), true) => Some(Err(format!("the world's templates: {e}"))),
+                                                    (_, false) => None,
+                                                };
+                                                match read {
+                                                    Some(Ok(mut nv)) => {
+                                                        nv.selected = key.and_then(|k| nv.entities.iter().position(|e| e.key == k));
+                                                        if let Some(old) = layer_view.take() {
+                                                            let keep: Vec<u32> = nv.models.keys().copied().collect();
+                                                            old.teardown(&mut scene, (&mut world, world_scope), &keep);
+                                                        }
+                                                        status = format!("layer {} as the draft builds it", d.layer);
+                                                        layer_view = Some(nv);
+                                                    }
+                                                    Some(Err(e)) => status = format!("LAYER FAILED: {e}"),
+                                                    None => {}
+                                                }
+                                            }
+                                            Ok(None) => {}
+                                            Err(e) => status = format!("qm does not build the draft's {}: {e}", d.layer),
+                                        }
+                                    }
+                                    Err(e) => status = format!("the draft is not written: {e}"),
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                level_draft_job = None;
+                                status = "the draft's writer stopped before it finished".into();
+                            }
+                        }
+                    }
                     // A layer read after the page was left does not take the viewport from the next one.
                     if let Some(read) = level_page.poll().filter(|_| wb == Workbench::Level) {
                         let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
@@ -10093,7 +10247,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             Err(e) => Err(format!("the world's templates: {e}")),
                         });
                         match opened {
-                            Ok(v) => {
+                            Ok(mut v) => {
                                 if let Some(old) = layer_view.take() {
                                     old.teardown(&mut scene, (&mut world, world_scope), &[]);
                                 }
@@ -10109,6 +10263,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 (cam_target, cam_dist) = v.framing();
                                 let linked = v.entities.iter().filter(|e| e.link.is_some()).count();
                                 status = format!("layer {}: {} entities, {} models, {linked} linked", v.label, v.entities.len(), v.models.len());
+                                // A layer the draft edits shows as qm builds it.
+                                if let (Some(dir), Some(root), None) = (&level_draft.item, &cfg.depot_dir, &level_draft_job) {
+                                    let item = crate::leveldraft::read_item(root, dir);
+                                    if crate::leveldraft::edit_of(&item, &v.label).is_some() {
+                                        let job = crate::leveldraft::Job::Rebuild { layer: v.label.clone() };
+                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                    }
+                                }
+                                if let Some(k) = level_select_key.take() {
+                                    v.selected = v.entities.iter().position(|e| e.key == k);
+                                    v.follow = true;
+                                }
                                 layer_view = Some(v);
                             }
                             Err(e) => status = format!("LAYER FAILED: {e}"),
@@ -10159,11 +10325,26 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             }
                         }
                         for a in layer_acts.drain(..) {
-                            let crate::layerview::LayerAct::Select(i) = a;
-                            v.selected = Some(i);
-                            if let Some((c, d)) = v.frame_entity(i) {
-                                cam_target = c;
-                                cam_dist = d;
+                            match a {
+                                crate::layerview::LayerAct::Select(i) => {
+                                    v.selected = Some(i);
+                                    if let Some((c, d)) = v.frame_entity(i) {
+                                        cam_target = c;
+                                        cam_dist = d;
+                                    }
+                                }
+                                crate::layerview::LayerAct::Edit { key, pos, quat } => match (&level_draft.item, &cfg.depot_dir) {
+                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
+                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, pos, quat };
+                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                        status = format!("writing the move of 0x{key:08X} to the draft");
+                                    }
+                                    (Some(_), Some(_)) => status = "the draft is still writing the last move".into(),
+                                    _ => {
+                                        status = "a move needs a World edit item: choose or make one on the Draft board".into();
+                                        level_page.board = crate::levelpage::Board::Draft;
+                                    }
+                                },
                             }
                         }
                         if let Some(Ok(t)) = &layer_templates {
