@@ -84,6 +84,8 @@ mod statemachine; // A destruction state machine as the Depot edits it: script l
 mod collision; // A model's PHY2 collision: the shipped body, its facts, its outline
 mod layerview; // The Level page's viewport: every entity of a layer in 3D, where the layer places it
 mod levelmap; // The Level page's world map: the map image, the game's places, density per hibernation cell
+mod levelworld; // A world state in 3D: the engine's streaming executor over the state's layers
+mod levelstate; // World states: New game, a save's layers, the modder's own saved sets
 mod levelpage; // The Level page: a level's layers in an outliner, read on a worker
 mod textpage; // Inspect's TEXT tab: every string table side by side by key
 mod movieview; // Inspect's UI tab: a Scaleform movie playing in the viewport, on the engine's player
