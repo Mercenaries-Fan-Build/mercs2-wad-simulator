@@ -28,6 +28,9 @@ pub struct Source {
     pub level: String,
     /// The level's own WAD; none for the base game's level.
     pub own: Option<PathBuf>,
+    /// The saves folder, and the folder of the modder's saved states.
+    pub saves: Option<PathBuf>,
+    pub saved: Option<PathBuf>,
 }
 
 /// One layer of the list.
@@ -49,12 +52,19 @@ pub struct Layer {
     pub place: Option<String>,
 }
 
-/// A level's layers, by name.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A level's layers, by name, and its world states.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Catalog {
     pub layers: Vec<Layer>,
     /// Each script that did not read or run, and why.
     pub failed: Vec<(String, String)>,
+    pub level: String,
+    /// What a state is made from: the master's lists and the level's layers as read.
+    pub master: mercs2_engine::layers::MasterLayers,
+    pub rows: Vec<mercs2_engine::layers::LayerRow>,
+    /// New game first, then the saves and saved states; and each that did not read, with why.
+    pub states: Vec<crate::levelstate::WorldState>,
+    pub states_failed: Vec<(String, String)>,
 }
 
 impl Catalog {
@@ -89,7 +99,16 @@ impl Catalog {
             })
             .collect();
         layers.sort_by_key(|l| l.label.to_ascii_lowercase());
-        Catalog { layers, failed: read.failed.clone() }
+        let state = crate::levelstate::WorldState::new_game(&read.master, &read.level, &read.rows);
+        Catalog {
+            layers,
+            failed: read.failed.clone(),
+            level: read.level.clone(),
+            master: read.master.clone(),
+            rows: read.rows.clone(),
+            states: vec![state],
+            states_failed: Vec::new(),
+        }
     }
 }
 
@@ -185,7 +204,7 @@ pub(crate) const NO_ROLE: &str = "No role";
 const READING_PLACES: &str = "Reading where the layers are";
 const NO_MISSION: &str = "No mission";
 
-fn role_color(role: &str) -> egui::Color32 {
+pub(crate) fn role_color(role: &str) -> egui::Color32 {
     match role {
         "Pristine" => theme::GOOD,
         "Defenses" | "Hostiles" => theme::BAD,
@@ -291,7 +310,6 @@ impl Worker {
                     level: s.level.clone(),
                     own: own.clone(),
                     layers: r.rows.iter().map(|l| (l.hash, l.name.clone().unwrap_or_else(|| format!("0x{:08X}", l.hash)))).collect(),
-                    new_game: r.master.new_game(&r.level, &r.rows),
                 };
                 total.store(want.layers.len(), Ordering::Relaxed);
                 let send = send.clone();
@@ -302,7 +320,12 @@ impl Worker {
                     let _ = send.send(Sent::Map(read.map(Box::new)));
                 });
             }
-            if send.send(Sent::Catalog(read.map(|r| Box::new(Catalog::of(&r))))).is_err() {
+            let catalog = read.map(|r| {
+                let mut c = Catalog::of(&r);
+                (c.states, c.states_failed) = crate::levelstate::list(&r.master, &r.level, &r.rows, s.saves.as_deref(), s.saved.as_deref());
+                Box::new(c)
+            });
+            if send.send(Sent::Catalog(catalog)).is_err() {
                 return;
             }
             let mut assets = AssetSource::shipped(&s.vz_wad, own.as_deref());
@@ -327,14 +350,29 @@ pub struct Opened {
     pub container: Vec<u8>,
 }
 
+/// What the map's inspector draws from, with its view to change.
+pub struct MapInspector<'a> {
+    pub map: Option<&'a MapData>,
+    pub catalog: Option<&'a Catalog>,
+    pub view: &'a mut MapUi,
+    pub density: crate::levelmap::StateDensity<'a>,
+    pub state: Option<&'a crate::levelstate::WorldState>,
+}
+
 /// What a frame of the page asks of the app.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LevelAct {
     /// Read and open the layer.
     Open(u32),
     GroupBy(GroupBy),
     Map(crate::levelmap::MapAct),
     Mode(crate::levelmap::Mode),
+    /// Show the world state of this index.
+    State(usize),
+    /// Save the shown state's layers, less the hidden ones, under this name.
+    SaveState(String),
+    /// Back from the open layer to the world state.
+    CloseLayer,
 }
 
 /// A group, across reads of the level: its grouping, its heading and its name.
@@ -358,6 +396,16 @@ pub struct Page {
     map: Option<Result<Box<MapData>, String>>,
     /// Entities per hibernation cell at a new game, once the map has read.
     density: Option<crate::levelmap::Density>,
+    /// The state shown, by its index in the catalog's states; and the one to show once they are read, by
+    /// name.
+    state: usize,
+    pub want_state: Option<String>,
+    /// The name Save state as… writes under.
+    pub save_as: String,
+    /// Why the state asked for is not the one shown.
+    pub state_error: Option<String>,
+    /// Layers the views leave out, whatever the state.
+    pub hidden: BTreeSet<u32>,
     pub map_ui: MapUi,
     /// Show only the layers of this place.
     pub place: Option<String>,
@@ -409,14 +457,18 @@ impl Page {
 
     /// What the map view draws from, with its view to change.
     pub fn map_view(&mut self) -> (Option<&Result<Box<MapData>, String>>, &mut MapUi, crate::levelmap::StateDensity<'_>) {
-        (self.map.as_ref(), &mut self.map_ui, self.density.as_ref().map(|d| (d, "New game")))
+        let state = self.catalog.as_ref().and_then(|c| c.as_deref().ok()).and_then(|c| c.states.get(self.state));
+        let name = state.map_or(crate::levelstate::NEW_GAME, |s| s.name.as_str());
+        (self.map.as_ref(), &mut self.map_ui, self.density.as_ref().map(|d| (d, name)))
     }
 
     /// What the map's inspector draws from, with its view to change.
-    pub fn map_inspector(&mut self) -> (Option<&MapData>, Option<&Catalog>, &mut MapUi, crate::levelmap::StateDensity<'_>) {
+    pub fn map_inspector(&mut self) -> MapInspector<'_> {
         let map = self.map.as_ref().and_then(|m| m.as_deref().ok());
         let catalog = self.catalog.as_ref().and_then(|c| c.as_deref().ok());
-        (map, catalog, &mut self.map_ui, self.density.as_ref().map(|d| (d, "New game")))
+        let state = catalog.and_then(|c| c.states.get(self.state));
+        let name = state.map_or(crate::levelstate::NEW_GAME, |s| s.name.as_str());
+        MapInspector { map, catalog, view: &mut self.map_ui, density: self.density.as_ref().map(|d| (d, name)), state }
     }
 
     /// Layer `open`'s rectangle on the map.
@@ -434,8 +486,59 @@ impl Page {
         })
     }
 
+    /// The world states, New game first.
+    pub fn states(&self) -> &[crate::levelstate::WorldState] {
+        self.catalog().and_then(Result::ok).map_or(&[], |c| &c.states)
+    }
+
+    /// The state shown.
+    pub fn state(&self) -> Option<&crate::levelstate::WorldState> {
+        self.states().get(self.state)
+    }
+
+    /// Show state `i`.
+    pub fn set_state(&mut self, i: usize) {
+        if i < self.states().len() {
+            self.state = i;
+            self.recount();
+        }
+    }
+
+    /// Show the state called `name`, in any case.
+    pub fn state_named(&mut self, name: &str) -> Result<(), String> {
+        let i = self.states().iter().position(|s| s.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
+            let all: Vec<&str> = self.states().iter().map(|s| s.name.as_str()).collect();
+            format!("no world state named {name:?}; there are {}", all.join(", "))
+        })?;
+        self.set_state(i);
+        Ok(())
+    }
+
+    /// Add a state just saved, and show it.
+    pub fn add_state(&mut self, s: crate::levelstate::WorldState) {
+        if let Some(Ok(c)) = &mut self.catalog {
+            c.states.push(s);
+            self.state = c.states.len() - 1;
+        }
+        self.recount();
+    }
+
+    /// Count the shown state's entities per cell again.
+    fn recount(&mut self) {
+        let on = self.state().map(|s| s.on.clone());
+        self.density = match (&self.map, on) {
+            (Some(Ok(m)), Some(on)) => Some(crate::levelmap::Density::of(&m.layers, &on)),
+            _ => None,
+        };
+    }
+
     /// Give each layer of the catalog its place, once both are read.
     fn place_layers(&mut self) {
+        if let Some(name) = self.want_state.clone().filter(|_| !self.states().is_empty()) {
+            self.want_state = None;
+            self.state_error = self.state_named(&name).err();
+        }
+        self.recount();
         let (Some(Ok(c)), Some(Ok(m))) = (&mut self.catalog, &self.map) else { return };
         for l in &mut c.layers {
             l.place = Some(m.at_label(m.layer_at(l.hash)).to_string());
@@ -510,7 +613,6 @@ impl Page {
                     self.place_layers();
                 }
                 Ok(Sent::Map(m)) => {
-                    self.density = m.as_ref().ok().map(|m| crate::levelmap::Density::of(&m.layers, &m.new_game));
                     self.map = Some(m);
                     self.place_layers();
                 }
@@ -619,6 +721,8 @@ pub fn navigator(
         area = area.vertical_scroll_offset(at as f32 * ROW);
     }
     let mut fold = None;
+    let mut hide = None;
+    let state_on = catalog.states.get(page.state).map(|s| &s.on);
     let mut span = ui.available_rect_before_wrap().x_range();
     ui.spacing_mut().item_spacing.y = 0.0;
     let list = area.show_rows(ui, ROW, lines.len(), |ui, range| {
@@ -640,18 +744,31 @@ pub fn navigator(
                 Line::Layer(i) => {
                     let layer = &catalog.layers[*i];
                     let is_open = open == Some(layer.hash);
+                    let on = state_on.is_none_or(|s| s.contains(&layer.hash));
+                    let shown = !page.hidden.contains(&layer.hash);
                     if is_open {
                         ui.painter().rect_filled(rect, 3.0, theme::BRASS_SOFT);
                     } else if resp.hovered() {
                         ui.painter().rect_filled(rect, 3.0, theme::G3);
                     }
+                    // The eye: shows or hides the layer in the views, whatever the state.
+                    let eye = egui::Rect::from_center_size(egui::pos2(rect.left() + 6.0, rect.center().y), egui::vec2(12.0, 12.0));
+                    eye_icon(ui.painter(), eye, if shown { theme::DIM } else { theme::FAINT }, shown);
                     let end = row_end(ui, rect, commas(layer.entities));
-                    let color = if is_open { theme::BRASS } else { theme::TX };
+                    let color = match (is_open, on && shown) {
+                        (true, _) => theme::BRASS,
+                        (false, true) => theme::TX,
+                        (false, false) => theme::FAINT,
+                    };
                     let body = theme::font(&egui::TextStyle::Body);
                     let cut = row_text(ui, rect, rect.left() + 14.0..=end, &layer.label, body, color);
                     let resp = if cut { resp.on_hover_text(&layer.label) } else { resp };
                     if resp.clicked() {
-                        acts.push(LevelAct::Open(layer.hash));
+                        if resp.interact_pointer_pos().is_some_and(|p| p.x < eye.right() + 2.0) {
+                            hide = Some(layer.hash);
+                        } else {
+                            acts.push(LevelAct::Open(layer.hash));
+                        }
                     }
                     theme::context_menu(&resp, |ui| menu(ui, layer));
                 }
@@ -679,7 +796,30 @@ pub fn navigator(
             page.unfolded.insert(key);
         }
     }
+    if let Some(h) = hide {
+        if !page.hidden.remove(&h) {
+            page.hidden.insert(h);
+        }
+    }
     acts
+}
+
+/// An eye in `r`: open when `open`, struck through when not.
+fn eye_icon(p: &egui::Painter, r: egui::Rect, color: egui::Color32, open: bool) {
+    let s = egui::Stroke::new(1.2, color);
+    let (c, w, h) = (r.center(), r.width() / 2.0, r.height() / 4.0);
+    let lid = |dir: f32| -> Vec<egui::Pos2> {
+        (0..=8).map(|k| {
+            let t = k as f32 / 8.0 * std::f32::consts::PI;
+            egui::pos2(c.x - w * t.cos(), c.y + dir * h * t.sin())
+        }).collect()
+    };
+    p.add(egui::Shape::line(lid(-1.0), s));
+    p.add(egui::Shape::line(lid(1.0), s));
+    p.circle_stroke(c, h * 0.9, s);
+    if !open {
+        p.line_segment([r.left_bottom(), r.right_top()], s);
+    }
 }
 
 /// A line of the outliner.
@@ -741,6 +881,58 @@ fn group_row(ui: &egui::Ui, rect: egui::Rect, hovered: bool, group: &Group, by: 
     row_text(ui, rect, rect.left() + 14.0..=end, &group.name, theme::font(&egui::TextStyle::Body), theme::TX);
 }
 
+/// Each layer's colour in the plan: its role's.
+pub fn layer_colors(page: &Page) -> HashMap<u32, egui::Color32> {
+    page.catalog()
+        .and_then(Result::ok)
+        .map(|c| c.layers.iter().map(|l| (l.hash, role_color(l.role.as_deref().unwrap_or(NO_ROLE)))).collect())
+        .unwrap_or_default()
+}
+
+/// The header's world-state picker: every state with its layers and entities, and Save state as….
+pub fn state_picker(ui: &mut egui::Ui, page: &mut Page) -> Vec<LevelAct> {
+    let mut acts = Vec::new();
+    let Some(Ok(c)) = &page.catalog else { return acts };
+    let label = |s: &crate::levelstate::WorldState| format!("{}  {} layers \u{b7} {}", s.name, s.on.len(), commas(s.entities(&c.rows)));
+    ui.label(theme::disp_text("WORLD STATE", theme::style_eyebrow(), theme::DIM));
+    let shown = c.states.get(page.state).map(&label).unwrap_or_default();
+    egui::ComboBox::from_id_salt("level-state").selected_text(shown).width(320.0).show_ui(ui, |ui| {
+        for (i, s) in c.states.iter().enumerate() {
+            if ui.selectable_label(i == page.state, label(s)).clicked() && i != page.state {
+                acts.push(LevelAct::State(i));
+            }
+        }
+        if !c.states_failed.is_empty() {
+            ui.separator();
+            for (what, why) in &c.states_failed {
+                ui.label(egui::RichText::new(format!("{what}: {why}")).color(theme::BAD));
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut page.save_as).hint_text("name").desired_width(160.0));
+            let enabled = !page.save_as.trim().is_empty();
+            if ui.add_enabled(enabled, egui::Button::new("Save state as")).on_hover_text("The layers on, less those hidden, as a file of the Depot workspace").clicked() {
+                acts.push(LevelAct::SaveState(page.save_as.trim().to_string()));
+            }
+        });
+    });
+    if let Some(e) = &page.state_error {
+        ui.label(egui::RichText::new(e).color(theme::BAD));
+    }
+    acts
+}
+
+/// The layers the views show: the state's, less the hidden.
+pub fn shown_layers(page: &Page) -> BTreeSet<u32> {
+    page.state().map(|s| s.on.difference(&page.hidden).copied().collect()).unwrap_or_default()
+}
+
+/// The layers of the shown level that stay for all of it.
+pub fn resident_layers(page: &Page) -> BTreeSet<u32> {
+    page.catalog().and_then(Result::ok).map(|c| c.master.resident(&c.level, &c.rows)).unwrap_or_default()
+}
+
 /// The level and the open layer, as the command bar shows them.
 pub fn breadcrumb(page: &Page, open: Option<u32>) -> Option<&str> {
     let c = page.catalog()?.ok()?;
@@ -788,6 +980,11 @@ mod tests {
                 layer("vz_terrain", Some("Terrain"), Lifecycle::Static, 400),
             ],
             failed: Vec::new(),
+            level: "vz".into(),
+            master: Default::default(),
+            rows: Vec::new(),
+            states: Vec::new(),
+            states_failed: Vec::new(),
         }
     }
 
@@ -851,7 +1048,7 @@ mod tests {
     fn page() -> (Page, Sender<Sent>, Receiver<u32>) {
         let (ask, asked) = std::sync::mpsc::channel();
         let (send, got) = std::sync::mpsc::channel();
-        let source = Source { vz_wad: "vz.wad".into(), level: "vz".into(), own: None };
+        let source = Source { vz_wad: "vz.wad".into(), level: "vz".into(), own: None, saves: None, saved: None };
         let (mapped, layers) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let mut p = Page { worker: Some(Worker { source, ask, got, mapped, layers }), ..Page::default() };
         send.send(Sent::Catalog(Ok(Box::new(catalog())))).unwrap();
@@ -962,7 +1159,7 @@ mod retail {
     fn the_page_lists_every_layer_of_vz_and_reads_the_one_it_opens() {
         let vz = crate::app::retail_vz_wad();
         let mut p = Page::default();
-        p.show(Source { vz_wad: vz, level: "vz".into(), own: None }, HashMap::new);
+        p.show(Source { vz_wad: vz, level: "vz".into(), own: None, saves: None, saved: None }, HashMap::new);
         assert!(p.is_reading());
         assert!(wait(&mut p).is_none());
         let c = p.catalog().expect("read").unwrap_or_else(|e| panic!("{e}")).clone();
@@ -987,7 +1184,7 @@ mod retail {
     fn a_level_that_does_not_read_is_an_error() {
         let vz = crate::app::retail_vz_wad();
         let mut p = Page::default();
-        p.show(Source { vz_wad: vz, level: "no_level".into(), own: None }, HashMap::new);
+        p.show(Source { vz_wad: vz, level: "no_level".into(), own: None, saves: None, saved: None }, HashMap::new);
         assert!(wait(&mut p).is_none());
         assert!(p.catalog().expect("read").unwrap_err().contains("no_level"));
     }
