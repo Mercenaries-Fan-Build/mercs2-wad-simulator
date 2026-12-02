@@ -2304,6 +2304,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     }
     level_page.want_state = cfg.level_state.clone();
     let mut level_states_ui = crate::levelstates::BoardUi::default();
+    let mut level_compare_ui = crate::levelcompare::CompareUi::default();
+    // The source the Level page reads, as last shown.
+    let mut level_shown: Option<crate::levelpage::Source> = None;
     // The Level page's world state in 3D, and whether its lights are the scene's.
     let mut level_world = crate::levelworld::StateWorld::default();
     let mut level_world_lit = false;
@@ -3772,6 +3775,25 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             if let Err(e) = level_page.state_named(&n) {
                                 fail(e);
                             }
+                        } else if let Some([x, y]) = st.compare.take() {
+                            let side = |n: &str| -> Result<crate::levelcompare::Side, String> {
+                                let c = level_page.catalog().and_then(Result::ok).ok_or("the level's layers are still being read")?;
+                                if let Some(i) = c.states.iter().position(|s| s.name.eq_ignore_ascii_case(n)) {
+                                    return Ok(crate::levelcompare::Side::State(i));
+                                }
+                                let l = level_page.named(n)?;
+                                Ok(crate::levelcompare::Side::Layer(l.hash))
+                            };
+                            match (side(&x), side(&y), &level_shown) {
+                                (Ok(a), Ok(b), Some(src)) => {
+                                    level_compare_ui.compare(&level_page, src, a, b);
+                                    level_page.board = crate::levelpage::Board::Compare;
+                                }
+                                (Err(e), _, _) | (_, Err(e), _) => fail(e),
+                                (_, _, None) => fail("no level is shown".into()),
+                            }
+                        } else if level_compare_ui.is_reading() {
+                            // The comparison reads on a worker.
                         } else if let Some(t) = st.arc.take() {
                             let found = level_page.catalog().and_then(Result::ok).and_then(|c| {
                                 c.arcs.iter().position(|a| a.targets.iter().any(|x| x.eq_ignore_ascii_case(&t)))
@@ -3839,6 +3861,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             saves: mercs2_formats::game_paths::saves_dir_from_env(),
                             saved: cfg.depot_dir.as_deref().map(|d| crate::levelstate::saved_dir(std::path::Path::new(d))),
                         };
+                        level_shown = Some(source.clone());
                         level_page.show(source, || {
                             index.rows(Kind::Layer).iter().filter_map(|r| Some((r.hash, r.name.clone()?))).collect()
                         });
@@ -3971,6 +3994,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         let open = crate::levelpage::breadcrumb(&level_page, layer_view.as_ref().map(|v| v.hash));
                                         let map = match level_page.board {
                                             crate::levelpage::Board::States => Some("World state"),
+                                            crate::levelpage::Board::Compare => Some("Compare"),
                                             crate::levelpage::Board::World => (level_page.map_ui.mode == crate::levelmap::Mode::Map).then_some("World map"),
                                         };
                                         for name in map.into_iter().chain(open) {
@@ -7386,6 +7410,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::States {
                             level_acts.extend(crate::levelstates::center(root, &level_page, &mut level_states_ui));
                         }
+                        if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Compare {
+                            level_compare_ui.poll();
+                            if level_compare_ui.is_reading() {
+                                ctx.request_repaint();
+                            }
+                            for a in crate::levelcompare::center(root, &level_page, &mut level_compare_ui) {
+                                match a {
+                                    crate::levelcompare::CompareAct::Level(l) => level_acts.push(l),
+                                    crate::levelcompare::CompareAct::Run(x, y) => level_acts.push(crate::levelpage::LevelAct::Compare(x, y)),
+                                }
+                            }
+                        }
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::World && level_page.map_ui.mode.flat() {
                             let open = layer_view.as_ref().map(|v| v.hash);
                             let bounds = level_page.layer_bounds(open);
@@ -9982,6 +10018,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 }
                             },
                             crate::levelpage::LevelAct::Scrub(name, on) => level_page.scrub(name, on),
+                            crate::levelpage::LevelAct::Compare(x, y) => {
+                                if let Some(src) = &level_shown {
+                                    level_compare_ui.compare(&level_page, src, x, y);
+                                }
+                                level_page.board = crate::levelpage::Board::Compare;
+                            }
                             crate::levelpage::LevelAct::Board(b) => level_page.board = b,
                             crate::levelpage::LevelAct::CloseLayer => {
                                 if let Some(v) = layer_view.take() {
