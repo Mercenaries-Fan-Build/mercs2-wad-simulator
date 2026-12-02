@@ -379,6 +379,8 @@ pub enum LevelAct {
     GroupBy(GroupBy),
     Map(crate::levelmap::MapAct),
     Mode(crate::levelmap::Mode),
+    /// Open the Compare board on these.
+    Compare(crate::levelcompare::Side, crate::levelcompare::Side),
     /// Show the world state of this index.
     State(usize),
     /// Save the shown state's layers, less the hidden ones, under this name.
@@ -398,15 +400,18 @@ pub enum Board {
     World,
     /// States, story switches and site arcs.
     States,
+    /// Two layers or two states side by side.
+    Compare,
 }
 
 impl Board {
-    pub const ALL: [Board; 2] = [Board::World, Board::States];
+    pub const ALL: [Board; 3] = [Board::World, Board::States, Board::Compare];
 
     pub fn label(self) -> &'static str {
         match self {
             Board::World => "World",
             Board::States => "States",
+            Board::Compare => "Compare",
         }
     }
 
