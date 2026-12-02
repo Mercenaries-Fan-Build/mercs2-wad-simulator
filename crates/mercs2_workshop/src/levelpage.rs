@@ -70,6 +70,11 @@ pub struct Catalog {
     pub rules: Vec<mercs2_engine::site_arcs::Rule>,
     pub switches: Vec<mercs2_engine::level_scripts::Switch>,
     pub story_failed: Vec<(String, String)>,
+    /// Layer names the scripts use that the level has no layer of, with who uses each.
+    pub no_layer: Vec<(String, String)>,
+    /// Layers whose slot gives one role and whose suffix another of the slots' roles: (layer, by slot,
+    /// by name).
+    pub disagree: Vec<(String, String, String)>,
 }
 
 impl Catalog {
@@ -108,6 +113,47 @@ impl Catalog {
         let rules = mercs2_engine::site_arcs::rules();
         let arcs = mercs2_engine::site_arcs::arcs(&read.scripts, &read.targets, &rules);
         let switches = read.scripts.switches();
+        let rows: BTreeSet<u32> = read.rows.iter().map(|r| r.hash).collect();
+        let mut used: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut note = |name: &str, who: String| {
+            used.entry(name.to_ascii_lowercase()).or_insert_with(|| (name.to_string(), who));
+        };
+        for t in &read.targets {
+            for n in t.slots.values() {
+                note(n, format!("{} ({})", t.script, t.name));
+            }
+        }
+        for m in &read.missions {
+            for n in m.layers() {
+                note(&n, format!("tMissionData.{}", m.id));
+            }
+        }
+        for w in &switches.found {
+            for n in w.removed.iter().chain(&w.added) {
+                note(n, format!("{} {}", w.script, w.mission));
+            }
+        }
+        for n in read.master.statics.iter().chain(&read.master.dynamics) {
+            note(n, format!("{} master", read.level));
+        }
+        let no_layer = used.into_values().filter(|(n, _)| !rows.contains(&pandemic_hash_m2(n))).collect();
+        let mut slot_fields: HashMap<u32, BTreeSet<&str>> = HashMap::new();
+        for (field, layer) in read.targets.iter().flat_map(|t| &t.slots) {
+            slot_fields.entry(pandemic_hash_m2(layer)).or_default().insert(field);
+        }
+        let none = BTreeSet::new();
+        let disagree = read
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let name = r.name.as_deref()?;
+                let fields = slot_fields.get(&r.hash)?;
+                let (by_slot, by_name) = (roles.role(&read.level, name, fields)?, roles.role(&read.level, name, &none)?);
+                // Only a suffix that names a slot's role disagrees; a name rule of another kind is not a suffix.
+                let slot_roles = ["Pristine", "Staging", "Defenses", "Destroyed", "Captured"];
+                (by_slot != by_name && slot_roles.contains(&by_name)).then(|| (name.to_string(), by_slot.to_string(), by_name.to_string()))
+            })
+            .collect();
         Catalog {
             layers,
             failed: read.failed.clone(),
@@ -120,6 +166,8 @@ impl Catalog {
             rules,
             switches: switches.found,
             story_failed: [arcs.failed, switches.failed].concat(),
+            no_layer,
+            disagree,
         }
     }
 }
@@ -381,6 +429,10 @@ pub enum LevelAct {
     Mode(crate::levelmap::Mode),
     /// Open the Compare board on these.
     Compare(crate::levelcompare::Side, crate::levelcompare::Side),
+    /// Read the level again.
+    Recheck,
+    /// Show the layers of this lifecycle in the outliner.
+    ShowLifecycle(Lifecycle),
     /// Show the world state of this index.
     State(usize),
     /// Save the shown state's layers, less the hidden ones, under this name.
@@ -402,16 +454,19 @@ pub enum Board {
     States,
     /// Two layers or two states side by side.
     Compare,
+    /// What the level holds that the game may not take, and its budgets.
+    Checks,
 }
 
 impl Board {
-    pub const ALL: [Board; 3] = [Board::World, Board::States, Board::Compare];
+    pub const ALL: [Board; 4] = [Board::World, Board::States, Board::Compare, Board::Checks];
 
     pub fn label(self) -> &'static str {
         match self {
             Board::World => "World",
             Board::States => "States",
             Board::Compare => "Compare",
+            Board::Checks => "Checks",
         }
     }
 
@@ -556,6 +611,20 @@ impl Page {
         })?;
         self.set_state(i);
         Ok(())
+    }
+
+    /// Entities per hibernation cell in the state shown, and its name.
+    pub fn density_shown(&self) -> crate::levelmap::StateDensity<'_> {
+        let name = self.state().map_or(crate::levelstate::NEW_GAME, |s| s.name.as_str());
+        self.density.as_ref().map(|d| (d, name))
+    }
+
+    /// Show the layers of `l` in the outliner: grouped by lifecycle, its group open.
+    pub fn show_lifecycle(&mut self, l: Lifecycle) {
+        self.group = GroupBy::Lifecycle;
+        self.place = None;
+        self.unfolded.insert((GroupBy::Lifecycle.label(), false, lifecycle_label(l).to_string()));
+        self.top = Some(0);
     }
 
     /// Show `on` as the scrub called `name`, in place of any scrub before it.
@@ -1043,6 +1112,8 @@ mod tests {
             rules: Vec::new(),
             switches: Vec::new(),
             story_failed: Vec::new(),
+            no_layer: Vec::new(),
+            disagree: Vec::new(),
         }
     }
 
