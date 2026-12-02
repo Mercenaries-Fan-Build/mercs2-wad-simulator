@@ -2518,6 +2518,54 @@ fn a_retail_layer_extract_writes_back_as_it_was_and_changes_nothing() {
     assert!(remodels > 0, "neither layer's extract carries a model");
 }
 
+/// A linked child moves on its parent: `link:` rewrites the offset of the one placed link naming it,
+/// the block reseals, and nothing but the link's offset and its container's CSUM changes. A child no
+/// link names is refused.
+#[test]
+fn edit_world_moves_a_linked_child_on_its_link() {
+    use mercs2_formats::physical_link::placed_links_in_order;
+    use mercs2_quartermaster::world;
+    let mut game = retail_game();
+    let layer = "vz_state_mar_city_pristine";
+    let inputs = game.layer_block(layer).unwrap().unwrap_or_else(|| panic!("{layer} in the stack"));
+    let before = placed_links_in_order(&inputs.block).unwrap();
+    let (parent, link) = *before.iter().find(|(_, l)| l.child == 0x0010_D532).expect("the light's link");
+    eprintln!("0x0010D532 on 0x{parent:08X}: {link:?}");
+    let doc = world::parse(&format!(
+        "edits:\n  - entity: \"0x0010D532\"\n    link:\n      pos: [{}, {}, {}]\n",
+        link.pos[0] + 3.0,
+        link.pos[1],
+        link.pos[2]
+    ))
+    .unwrap();
+    let (edited, moved, _) = build::edit_world_block(&inputs.block, &doc, layer).unwrap();
+    assert_eq!(moved, 1);
+    let after = placed_links_in_order(&edited).unwrap();
+    assert_eq!(after.len(), before.len());
+    let (p2, l2) = *after.iter().find(|(_, l)| l.child == 0x0010_D532).unwrap();
+    assert_eq!((p2, l2.hard_point, l2.name, l2.quat), (parent, link.hard_point, link.name, link.quat));
+    assert_eq!(l2.pos, [link.pos[0] + 3.0, link.pos[1], link.pos[2]]);
+    for ((_, a), (_, b)) in before.iter().zip(&after) {
+        if a.child != 0x0010_D532 {
+            assert_eq!(a, b);
+        }
+    }
+    let changed = inputs.block.iter().zip(&edited).filter(|(a, b)| a != b).count();
+    assert!((1..=8).contains(&changed), "{changed} bytes changed");
+    // The resealed block reads as the game reads it: every container's CSUM holds.
+    for (i, (_, r)) in mercs2_formats::ucfx::block_chunk_spans(&edited).unwrap().iter().enumerate() {
+        let tag = r.end - 8;
+        if &edited[tag..tag + 4] == b"CSUM" {
+            let sum = u32::from_le_bytes(edited[tag + 4..tag + 8].try_into().unwrap());
+            assert_eq!(sum, mercs2_formats::crc32::crc32_mercs2(&edited[r.start..tag]), "container {i}");
+        }
+    }
+    let control = before.iter().map(|(k, _)| *k).find(|k| before.iter().all(|(_, l)| l.child != *k)).expect("a parent no link names");
+    let refused = world::parse(&format!("edits:\n  - entity: \"0x{control:08X}\"\n    link:\n      pos: [0.0, 0.0, 0.0]\n")).unwrap();
+    let e = build::edit_world_block(&inputs.block, &refused, layer).unwrap_err();
+    assert!(e.contains("no placed PhysicalLink names"), "{e}");
+}
+
 /// ★ edit_world end to end: a Shipment that moves one entity in a real layer builds into an overlay
 /// that shadows the base layer and reads the entity back at its new position.
 #[test]
