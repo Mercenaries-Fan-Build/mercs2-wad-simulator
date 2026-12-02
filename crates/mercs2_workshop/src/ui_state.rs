@@ -33,6 +33,8 @@ pub struct UiState {
     pub place: Option<String>,
     pub grids: Option<Vec<String>>,
     pub lenses: Option<Vec<String>>,
+    /// On the Level page: the world state to show, by name.
+    pub state: Option<String>,
     /// What to open, by name: a model into the viewport on the MODELS tab (or with no tab), else the
     /// row of the chosen tab listed under that label — opened as a click on it opens it. A row that
     /// reads on a worker (a string table) is captured once it has read. On the Level page, a layer, in
@@ -163,10 +165,16 @@ impl UiState {
         if st.entity.is_some() && !(level && st.load.is_some()) {
             return Err(format!("{}: `entity` needs `\"page\": \"Level\"` and a `load`", path.display()));
         }
-        if (st.group.is_some() || st.unfold.is_some() || st.mode.is_some() || st.place.is_some() || st.grids.is_some() || st.lenses.is_some())
+        if (st.group.is_some()
+            || st.unfold.is_some()
+            || st.mode.is_some()
+            || st.place.is_some()
+            || st.grids.is_some()
+            || st.lenses.is_some()
+            || st.state.is_some())
             && !level
         {
-            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids` and `lenses` need `\"page\": \"Level\"`", path.display()));
+            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids`, `lenses` and `state` need `\"page\": \"Level\"`", path.display()));
         }
         let effects_tab = st.load.is_some() && st.tab.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("EFFECTS"));
         if st.fx_time.is_some() && !(effects_tab || (st.depot_item.is_some() && st.depot_open)) {
