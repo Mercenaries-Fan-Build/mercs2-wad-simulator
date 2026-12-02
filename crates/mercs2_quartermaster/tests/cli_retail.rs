@@ -107,7 +107,7 @@ fn target_dimensions(vz: &Path, hash: u32) -> (u32, u32) {
 fn lint_with_game_reports_a_taken_script_name_and_entity_key() {
     let vz = retail_vz_wad();
     let mut stack = mercs2_quartermaster::GameStack::open(std::slice::from_ref(&vz)).expect("the game stack");
-    let block = stack.layer_block_for_edit("layers_static").expect("layers_static").block;
+    let block = stack.layer_block("layers_static").unwrap().expect("layers_static").block;
     let placed = *mercs2_formats::placement::entity_key_set(&block).iter().min().expect("a placed key");
 
     let dir = scratch("lint-with-game");
