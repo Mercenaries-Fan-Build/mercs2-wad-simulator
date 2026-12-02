@@ -431,6 +431,7 @@ pub enum LevelAct {
     Compare(crate::levelcompare::Side, crate::levelcompare::Side),
     /// Read the level again.
     Recheck,
+    Draft(crate::leveldraft::DraftAct),
     /// Show the layers of this lifecycle in the outliner.
     ShowLifecycle(Lifecycle),
     /// Show the world state of this index.
@@ -456,10 +457,12 @@ pub enum Board {
     Compare,
     /// What the level holds that the game may not take, and its budgets.
     Checks,
+    /// The Depot item Level edits land in.
+    Draft,
 }
 
 impl Board {
-    pub const ALL: [Board; 4] = [Board::World, Board::States, Board::Compare, Board::Checks];
+    pub const ALL: [Board; 5] = [Board::World, Board::States, Board::Compare, Board::Checks, Board::Draft];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -467,6 +470,7 @@ impl Board {
             Board::States => "States",
             Board::Compare => "Compare",
             Board::Checks => "Checks",
+            Board::Draft => "Draft",
         }
     }
 
