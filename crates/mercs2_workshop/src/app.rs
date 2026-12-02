@@ -2302,6 +2302,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
             None => eprintln!("[settings] level_group {g:?} is not a grouping of the Level page"),
         }
     }
+    level_page.want_state = cfg.level_state.clone();
+    // The Level page's world state in 3D, and whether its lights are the scene's.
+    let mut level_world = crate::levelworld::StateWorld::default();
+    let mut level_world_lit = false;
     if let Some(m) = cfg.level_mode.as_deref() {
         match crate::levelmap::Mode::named(m) {
             Some(m) => level_page.map_ui.mode = m,
@@ -3758,6 +3762,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         }
                         if !map_in {
                             // Waits for the map.
+                        } else if let Some(n) = st.state.take() {
+                            if let Err(e) = level_page.state_named(&n) {
+                                fail(e);
+                            }
                         } else if let Some(g) = st.unfold.take() {
                             for g in &g {
                                 if let Err(e) = level_page.unfold(g) {
@@ -3774,6 +3782,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             fail(status.clone());
                         } else if let Some(n) = st.entity.take() {
                             actions.push(Act::LayerEntity(n));
+                        } else if level_page.map_ui.mode == crate::levelmap::Mode::View3d && layer_view.is_none() && !level_world.settled() {
+                            // The world state streams in around the camera first.
                         } else if layer_view.as_ref().is_none_or(|v| !v.is_loading()) {
                             capture_to = Some((st.capture.clone(), st.settle_frames));
                             level_ui = None;
@@ -3808,12 +3818,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             vz_wad: wadpath.clone(),
                             level: shown.name.clone(),
                             own: (shown.name != levels[0].name).then(|| shown.wad.clone()),
+                            saves: mercs2_formats::game_paths::saves_dir_from_env(),
+                            saved: cfg.depot_dir.as_deref().map(|d| crate::levelstate::saved_dir(std::path::Path::new(d))),
                         };
                         level_page.show(source, || {
                             index.rows(Kind::Layer).iter().filter_map(|r| Some((r.hash, r.name.clone()?))).collect()
                         });
                     }
                     let mut level_acts: Vec<crate::levelpage::LevelAct> = Vec::new();
+                    // The Level page shows its world state in 3D: no layer open, the 3D view chosen.
+                    let level_state_3d =
+                        wb == Workbench::Level && level_page.map_ui.mode == crate::levelmap::Mode::View3d && layer_view.is_none();
+                    let level_on_base = level_page.catalog().and_then(Result::ok).zip(levels.first()).is_some_and(|(c, l)| c.level == l.name);
                     let mut level_picked: Option<String> = None;
                     let mut saves_acts: Vec<crate::saves::Act> = Vec::new();
                     let mut depot_acts: Vec<crate::depotpage::Act> = Vec::new();
@@ -3938,6 +3954,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             ui.label(egui::RichText::new("\u{203a}").color(theme::LINE2));
                                             ui.label(egui::RichText::new(name).color(theme::TX));
                                         }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                level_acts.extend(crate::levelpage::state_picker(ui, &mut level_page));
+                                            });
+                                        });
                                     } else if wb == Workbench::Inspect && kind == Kind::Audio {
                                         ui.label(
                                             egui::RichText::new(crate::audiopage::crumb(&audio_page).join(" \u{203a} "))
@@ -5063,7 +5084,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                               }
                               // The Level page's open layer, and on the map its place, grids and fullest cells.
                               if eff == Workbench::Level {
-                                  let on_map = level_page.map_ui.mode == crate::levelmap::Mode::Map;
+                                  let on_map = level_page.map_ui.mode.flat();
                                   match &mut layer_view {
                                       Some(v) => {
                                           let hash = v.hash;
@@ -5076,8 +5097,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                       None => {}
                                   }
                                   if on_map {
-                                      let (map, catalog, view, density) = level_page.map_inspector();
-                                      let acts = crate::levelmap::inspector(ui, map, catalog, view, density);
+                                      let i = level_page.map_inspector();
+                                      let acts = crate::levelmap::inspector(ui, i.map, i.catalog, i.view, i.density, i.state);
                                       level_acts.extend(acts.into_iter().map(crate::levelpage::LevelAct::Map));
                                   }
                               }
@@ -6736,8 +6757,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             }
                                         }
                                         ui.separator();
-                                        if level_page.map_ui.mode == Mode::Map {
-                                            for (i, l) in LENSES.iter().enumerate() {
+                                        if level_page.map_ui.mode.flat() {
+                                            for (i, l) in LENSES.iter().enumerate().filter(|_| level_page.map_ui.mode == Mode::Map) {
                                                 if theme::pill(ui, l, level_page.map_ui.lenses[i]).clicked() {
                                                     level_page.map_ui.lenses[i] = !level_page.map_ui.lenses[i];
                                                     level_acts.push(crate::levelpage::LevelAct::Map(crate::levelmap::MapAct::Settings));
@@ -6747,8 +6768,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             if ui.add_enabled(selection.is_some(), egui::Button::new("Frame selection")).clicked() {
                                                 level_page.map_ui.frame = selection;
                                             }
-                                        } else if ui.add_enabled(layer_view.is_some(), egui::Button::new("Frame layer")).clicked() {
-                                            actions.push(Act::LayerFrame);
+                                        } else {
+                                            if ui.add_enabled(layer_view.is_some(), egui::Button::new("Frame layer")).clicked() {
+                                                actions.push(Act::LayerFrame);
+                                            }
+                                            if ui.add_enabled(layer_view.is_some(), egui::Button::new("Close layer")).on_hover_text("Back to the world state").clicked() {
+                                                level_acts.push(crate::levelpage::LevelAct::CloseLayer);
+                                            }
                                         }
                                     }
                                     Workbench::Inspect if kind == Kind::Effect => {
@@ -7321,11 +7347,16 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             depot_acts.extend(crate::depotpage::drops(ctx, &depot_page));
                         }
                         // The Level page's map takes the centre in place of the 3D view.
-                        if wb == Workbench::Level && level_page.map_ui.mode == crate::levelmap::Mode::Map {
-                            let bounds = level_page.layer_bounds(layer_view.as_ref().map(|v| v.hash));
+                        if wb == Workbench::Level && level_page.map_ui.mode.flat() {
+                            let open = layer_view.as_ref().map(|v| v.hash);
+                            let bounds = level_page.layer_bounds(open);
                             let read = level_page.map_progress();
+                            let (shown, hidden) = (crate::levelpage::shown_layers(&level_page), level_page.hidden.clone());
+                            let colors = crate::levelpage::layer_colors(&level_page);
+                            let color = |h: u32| colors.get(&h).copied().unwrap_or(theme::DIM);
+                            let plan = crate::levelmap::Plan { on: &shown, hidden: &hidden, color: &color, open };
                             let (map, view, density) = level_page.map_view();
-                            let acts = crate::levelmap::center(root, map, read, view, density, bounds);
+                            let acts = crate::levelmap::center(root, map, read, view, density, bounds, &plan);
                             level_acts.extend(acts.into_iter().map(crate::levelpage::LevelAct::Map));
                         }
                         if wb == Workbench::Saves {
@@ -7395,7 +7426,19 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         // A Depot item that edits a model (a collision swap) gives the centre to the
                         // viewport, as Inspect does.
                         let depot_viewport = eff == Workbench::Depot && depot_page.viewport_item().is_some();
-                        let level_map = wb == Workbench::Level && level_page.map_ui.mode == crate::levelmap::Mode::Map;
+                        let level_map = wb == Workbench::Level && level_page.map_ui.mode.flat();
+                        if level_state_3d {
+                            let note = if level_on_base {
+                                level_world.note()
+                            } else {
+                                Some("The 3D view of a world state reads the base game's level; this level has its own archive".to_string())
+                            };
+                            if let Some(n) = note {
+                                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("level_world_note")));
+                                p.text(vp.center(), egui::Align2::CENTER_CENTER, n, theme::font(&egui::TextStyle::Body), theme::DIM);
+                                ctx.request_repaint();
+                            }
+                        }
                         let shows_viewport = (eff.has_viewport() && !level_map) || depot_viewport;
                         if let (Some(v), None) = (&layer_view, &tex_view) {
                             if eff.has_viewport() && !level_map && wb != Workbench::Settings && !audio_tab && !text_tab && !movie_tab {
@@ -9872,6 +9915,47 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     status = format!("the view is not saved: {e}");
                                 }
                             }
+                            crate::levelpage::LevelAct::State(i) => {
+                                level_page.set_state(i);
+                                cfg.level_state = level_page.state().map(|s| s.name.clone());
+                                if let Err(e) = cfg.save() {
+                                    status = format!("the world state is not saved: {e}");
+                                }
+                            }
+                            crate::levelpage::LevelAct::SaveState(name) => match cfg.depot_dir.as_deref() {
+                                None => status = "Save state as needs a Depot workspace: choose one in Settings".into(),
+                                Some(d) => {
+                                    let dir = crate::levelstate::saved_dir(std::path::Path::new(d));
+                                    let on = crate::levelpage::shown_layers(&level_page);
+                                    let written = level_page.catalog().and_then(Result::ok).map(|c| {
+                                        crate::levelstate::write_saved(&dir, &name, &c.level, &on, &c.rows).map(|p| (p, c.level.clone()))
+                                    });
+                                    match written {
+                                        Some(Ok((path, _))) => {
+                                            status = format!("saved the world state to {}", path.display());
+                                            level_page.save_as.clear();
+                                            let kind = crate::levelstate::Kind::Saved(path);
+                                            level_page.add_state(crate::levelstate::WorldState { name, kind, on });
+                                        }
+                                        Some(Err(e)) => status = format!("the world state is not saved: {e}"),
+                                        None => status = "the level's layers are still being read".into(),
+                                    }
+                                }
+                            },
+                            crate::levelpage::LevelAct::CloseLayer => {
+                                if let Some(v) = layer_view.take() {
+                                    v.teardown(&mut scene, (&mut world, world_scope), &[]);
+                                }
+                            }
+                            crate::levelpage::LevelAct::Map(crate::levelmap::MapAct::Show3d(lo, hi)) => {
+                                if let Some(v) = layer_view.take() {
+                                    v.teardown(&mut scene, (&mut world, world_scope), &[]);
+                                }
+                                level_page.map_ui.mode = crate::levelmap::Mode::View3d;
+                                cam_target = Vec3::new((lo[0] + hi[0]) / 2.0, 0.0, (lo[1] + hi[1]) / 2.0);
+                                cam_dist = ((hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.2).clamp(50.0, 6000.0);
+                                cam_pitch = 0.9;
+                            }
                             crate::levelpage::LevelAct::Map(crate::levelmap::MapAct::OpenPlace(place, role)) => {
                                 level_page.open_place(&place, role.as_deref());
                             }
@@ -9883,6 +9967,23 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     status = format!("the map's grids and lenses are not saved: {e}");
                                 }
                             }
+                        }
+                    }
+                    // The world state in 3D: the level's own archive only, around the camera's target.
+                    if level_state_3d && level_on_base {
+                        level_world.start(&wadpath, &mut scene);
+                        let (shown, resident) = (crate::levelpage::shown_layers(&level_page), crate::levelpage::resident_layers(&level_page));
+                        if !shown.is_empty() {
+                            level_world.step(&mut scene, &shown, &resident, cam_target);
+                        }
+                    }
+                    let lit = level_state_3d && level_on_base && level_world.ready();
+                    if lit != level_world_lit {
+                        level_world_lit = lit;
+                        if lit {
+                            level_world.enter(&mut scene);
+                        } else {
+                            level_world.leave(&mut scene);
                         }
                     }
                     // A layer read after the page was left does not take the viewport from the next one.
@@ -9951,7 +10052,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         let eye = cam_target - fwd * cam_dist;
                         let aspect = scene.size.width as f32 / scene.size.height.max(1) as f32;
                         let vp = crate::layerview::view_proj(eye, cam_target, aspect);
-                        let on_map = wb == Workbench::Level && level_page.map_ui.mode == crate::levelmap::Mode::Map;
+                        let on_map = wb == Workbench::Level && level_page.map_ui.mode.flat();
                         if let Some((x, y)) = picked.filter(|_| tex_view.is_none() && wb != Workbench::Depot && !on_map) {
                             let ppp = scene.size.width as f32 / layer_screen.x.max(1.0);
                             if let Some(i) = crate::layerview::pick(&v.entities, vp, layer_screen, egui::pos2(x as f32 / ppp, y as f32 / ppp)) {
@@ -10385,10 +10486,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         } else {
                             scene.render_menu_with(t, Some(&mut overlay))
                         }
+                    } else if level_state_3d && level_world.ready() {
+                        // The Level page's world state in 3D.
+                        let fwd = dir_from(cam_yaw, cam_pitch);
+                        let view = Mat4::look_at_lh(cam_target - fwd * cam_dist, cam_target, Vec3::Y);
+                        scene.set_view(view, 0.05, 40000.0);
+                        scene.set_shadow(cam_target.into(), [-0.45, -1.0, -0.35], (cam_dist * 1.5).clamp(4.0, 400.0));
+                        scene.render_with(level_world.scope, &level_world.world, Some(&mut overlay))
                     } else if tex_view.is_some()
                         // The Level page shows a layer, not the model another page has open, and on the map
                         // no 3D at all.
-                        || (wb == Workbench::Level && (layer_view.is_none() || level_page.map_ui.mode == crate::levelmap::Mode::Map))
+                        || (wb == Workbench::Level && (layer_view.is_none() || level_page.map_ui.mode.flat()))
                         || (preview.is_none() && donor_ref.is_none() && layer_view.is_none() && vfx_view.is_none())
                     {
                         scene.render_menu_with(t, Some(&mut overlay))
