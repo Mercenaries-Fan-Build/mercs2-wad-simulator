@@ -264,7 +264,7 @@ name another block that shares the text. `edits` is a `src/`-relative YAML file.
 qm extract-world vz_state_pmccon004 --game <dir> --names production_names.json > src/world.yaml
 ```
 
-Each edit names one entity by its **key** (the placement hash, quoted `"0xHHHHHHHH"`) or by its
+Each edit names one entity by its **key** (the placed entity's id, quoted `"0xHHHHHHHH"`; an id, not a hash) or by its
 `Name` where one reverses, and supplies any of `pos: [x,y,z]`, `quat: [x,y,z,w]`, `model: <name>`:
 
 ```yaml
