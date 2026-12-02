@@ -1544,6 +1544,15 @@ pub fn edit_world_block(block: &[u8], doc: &crate::world::WorldDoc, layer: &str)
             }
             reskinned += n;
         }
+        if let Some(l) = &e.link {
+            if l.pos.is_none() && l.quat.is_none() {
+                return Err(format!("edit_world: entity {:?} (0x{key:08X}): `link:` gives neither pos nor quat", e.entity));
+            }
+            let at = mercs2_formats::physical_link::patch_placed_link(&mut edited, key, l.pos, l.quat)
+                .map_err(|m| format!("edit_world: entity {:?} in {layer:?}: {m}", e.entity))?;
+            written.insert(at);
+            moved += 1;
+        }
         written.extend(records.offsets(key));
     }
     // Each container an edit wrote into carries a CSUM of its old bytes until it is resealed.
