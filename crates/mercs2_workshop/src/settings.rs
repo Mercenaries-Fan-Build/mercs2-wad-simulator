@@ -41,6 +41,11 @@ pub struct Settings {
     pub level: Option<String>,
     /// What the Level page's outliner groups by, by its label; absent is Role.
     pub level_group: Option<String>,
+    /// The Level page's view (`Map` or `3D`), and the grids and lenses its map draws, by label; absent is
+    /// the map with the hibernation grid, density and layer bounds.
+    pub level_mode: Option<String>,
+    pub level_grids: Option<Vec<String>>,
+    pub level_lenses: Option<Vec<String>>,
     /// The Depot workspace: the one folder holding every Depot item, Draft and Ready
     /// (`crate::depot`). Absent until the modder chooses one; nothing is discovered.
     pub depot_dir: Option<PathBuf>,
