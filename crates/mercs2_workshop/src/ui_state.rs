@@ -43,6 +43,9 @@ pub struct UiState {
     pub compare: Option<[String; 2]>,
     /// On the Level page: the 3D view's tool, `Select`, `Move` or `Turn`.
     pub tool: Option<String>,
+    /// On the Level page: what the open layer's 3D view draws, by switch label (`Models`, `Markers`,
+    /// `Link lines`, `Regions`, `Roads`, `Terrain`), the rest off.
+    pub show: Option<Vec<String>>,
     /// What to open, by name: a model into the viewport on the MODELS tab (or with no tab), else the
     /// row of the chosen tab listed under that label — opened as a click on it opens it. A row that
     /// reads on a worker (a string table) is captured once it has read. On the Level page, a layer, in
