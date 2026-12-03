@@ -21,6 +21,19 @@ impl Snapshot {
         Snapshot(paths.iter().map(|p| (p.clone(), std::fs::read_to_string(p).ok())).collect())
     }
 
+    /// One snapshot of several writes made in turn: each file as it was before the first of them.
+    fn merge(snaps: Vec<Snapshot>) -> Snapshot {
+        let mut out: Vec<(PathBuf, Option<String>)> = Vec::new();
+        for s in snaps {
+            for (p, text) in s.0 {
+                if !out.iter().any(|(q, _)| *q == p) {
+                    out.push((p, text));
+                }
+            }
+        }
+        Snapshot(out)
+    }
+
     /// Put every file back as it was; a file the write made goes.
     fn restore(&self) -> Result<(), String> {
         for (p, text) in &self.0 {
@@ -390,15 +403,27 @@ pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, S
 
 /// What a worker is asked.
 pub enum Job {
-    /// Set `key` of `layer` to stand on the ground under `pos`, turned `quat`, then build the layer.
-    Drop { layer: String, key: u32, pos: [f32; 3], quat: [f32; 4] },
-    /// Set `key` of `layer` to `pos` and `quat`, then build the layer.
-    Edit { layer: String, key: u32, put: Put },
+    /// Set `key` of `layer` to stand on the ground under `pos`, turned `quat`, and raise or lower each of
+    /// `with` (`(layer, key, stored position, turn)`) as far; then build the layer.
+    Drop { layer: String, key: u32, pos: [f32; 3], quat: [f32; 4], with: Vec<(String, u32, [f32; 3], [f32; 4])> },
+    /// Write `put` for `key` of `layer`, and each of `with` (`(layer, key, put)`); then build the layer.
+    Edit { layer: String, key: u32, put: Put, with: Vec<(String, u32, Put)> },
     /// Add an entity of `model` at `pos`, turned `yaw` degrees, to `layer` (a new layer in the block
     /// `template` names, when given), keyed from the item's range; then build the layer.
     Add { layer: String, template: Option<String>, model: String, pos: [f32; 3], yaw: f32 },
     /// Build the layer as the item has it.
     Rebuild { layer: String },
+}
+
+/// Write `first`, then each of `with` (`(layer, key, put)`), each read against its own layer's block, as
+/// one change of the draft: the files as they were before the first write.
+fn write_all(wads: &[PathBuf], root: &Path, dir: &Path, first: (String, u32, Put), with: Vec<(String, u32, Put)>) -> Result<Snapshot, String> {
+    let mut snaps = Vec::new();
+    for (layer, key, put) in std::iter::once(first).chain(with) {
+        let base = depotworld::read_base(wads, Which::Edit, &layer)?;
+        snaps.push(write(&read_item(root, dir), &layer, &base, key, put)?);
+    }
+    Ok(Snapshot::merge(snaps))
 }
 
 /// The next free key of the item at `dir`: its number (given now when it has none), then the first key
@@ -418,16 +443,16 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
     std::thread::spawn(move || {
         let run = || -> Result<Done, String> {
             let (layer, snapshot, new_layer) = match job {
-                Job::Edit { layer, key, put } => {
-                    let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
-                    let snap = write(&read_item(&root, &dir), &layer, &base, key, put)?;
+                Job::Edit { layer, key, put, with } => {
+                    let snap = write_all(&wads, &root, &dir, (layer.clone(), key, put), with)?;
                     (layer, Some(snap), false)
                 }
-                Job::Drop { layer, key, pos, quat } => {
+                Job::Drop { layer, key, pos, quat, with } => {
                     // From 2 m above where it stands, so an entity sunk a little finds the ground over it.
                     let y = ground_at(&wads, pos[0], pos[2], pos[1] + 2.0)?;
-                    let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
-                    let snap = write(&read_item(&root, &dir), &layer, &base, key, Put::World { pos: [pos[0], y, pos[2]], quat })?;
+                    let rise = y - pos[1];
+                    let with = with.into_iter().map(|(l, k, p, q)| (l, k, Put::World { pos: [p[0], p[1] + rise, p[2]], quat: q })).collect();
+                    let snap = write_all(&wads, &root, &dir, (layer.clone(), key, Put::World { pos: [pos[0], y, pos[2]], quat }), with)?;
                     (layer, Some(snap), false)
                 }
                 Job::Add { layer, template, model, pos, yaw } => {
@@ -727,7 +752,7 @@ mod retail {
         let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, "vz_state_pmccon004").unwrap();
         let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity");
         let (key, to) = (p.key, [p.pos[0] + 5.0, p.pos[1], p.pos[2]]);
-        let job = Job::Edit { layer: "vz_state_pmccon004".into(), key, put: Put::World { pos: to, quat: p.quat } };
+        let job = Job::Edit { layer: "vz_state_pmccon004".into(), key, put: Put::World { pos: to, quat: p.quat }, with: Vec::new() };
         let done = spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(120)).unwrap().unwrap();
         let mut d = Draft::default();
         d.open(dir.clone());
@@ -760,6 +785,40 @@ mod retail {
         assert!(ground_at(std::slice::from_ref(&vz), 9000.0, 0.0, 0.0).unwrap_err().contains("no terrain cell"));
     }
 
+    /// A move of ChiJob006_C's pristine building with its destroyed partner ticked: the draft holds both
+    /// edits, each in its own layer's file, the partner moved as far; one undo takes both back.
+    #[test]
+    fn a_move_takes_its_swap_partner_along_in_one_change() {
+        use crate::levelcompare::{join, read_layers, WITHIN};
+        use mercs2_formats::hash::pandemic_hash_m2;
+        let vz = crate::app::retail_vz_wad();
+        let (pa, pb) = ("vz_state_chijob006_c_pristine", "vz_state_chijob006_c_destroyed");
+        let (a, b) = read_layers(&vz, None, (pandemic_hash_m2(pa), pa.into()), (pandemic_hash_m2(pb), pb.into())).unwrap_or_else(|e| panic!("{e}"));
+        let j = join(&a, &b, WITHIN);
+        let &(ia, ib, _) = j.pairs.first().expect("the pristine building has a destroyed partner");
+        let (one, two) = (&a[ia], &b[ib]);
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "pair", Vec::new()).unwrap();
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let to = [one.pos[0] + 4.0, one.pos[1], one.pos[2]];
+        let with = vec![(pb.to_string(), two.key, Put::World { pos: [two.pos[0] + 4.0, two.pos[1], two.pos[2]], quat: q })];
+        let job = Job::Edit { layer: pa.into(), key: one.key, put: Put::World { pos: to, quat: q }, with };
+        let done = spawn(vec![PathBuf::from(&vz)], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
+        let c = changes(&read_item(&root, &dir)).unwrap();
+        let mut got: Vec<(&str, f32)> = c.iter().map(|c| (c.layer.as_str(), c.edit.pos.unwrap()[0])).collect();
+        got.sort_by(|x, y| x.0.cmp(y.0));
+        assert_eq!(got, [(pb, two.pos[0] + 4.0), (pa, one.pos[0] + 4.0)]);
+        let mut d = Draft::default();
+        d.open(dir.clone());
+        d.wrote(done.snapshot.expect("a write"));
+        d.undo().unwrap();
+        assert!(changes(&read_item(&root, &dir)).unwrap().is_empty(), "one undo takes both back");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// An add through the worker: the item's first key, qm's build of the layer holding the edit and
     /// the add together, and a new layer built as its own entry.
     #[test]
@@ -775,7 +834,7 @@ mod retail {
         let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, layer).unwrap();
         let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity").clone();
         let run = |job: Job| spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
-        run(Job::Edit { layer: layer.into(), key: p.key, put: Put::World { pos: [p.pos[0] + 5.0, p.pos[1], p.pos[2]], quat: p.quat } });
+        run(Job::Edit { layer: layer.into(), key: p.key, put: Put::World { pos: [p.pos[0] + 5.0, p.pos[1], p.pos[2]], quat: p.quat }, with: Vec::new() });
         let at = [p.pos[0], p.pos[1], p.pos[2] + 4.0];
         let done = run(Job::Add { layer: layer.into(), template: None, model: "global_barrela".into(), pos: at, yaw: 90.0 });
         let first = *depot::key_range(n).start();
