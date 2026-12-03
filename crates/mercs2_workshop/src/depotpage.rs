@@ -3595,7 +3595,7 @@ mod tests {
         };
         let manifest = |lists| {
             let contributions = vec![Contribution::SetSpawnLists { target: "gurcon002".into(), lists }];
-            depot::item_manifest(&depot::ItemFile { state: State::Draft, contributions })
+            depot::item_manifest(&depot::ItemFile { state: State::Draft, number: None, contributions })
         };
         let lua = home.join("lua");
         assert_eq!(mercs2_quartermaster::lint::spawn_list_source_checks(&manifest(rows("Spawnlist (VZ Elite)")), &lua), vec![]);
