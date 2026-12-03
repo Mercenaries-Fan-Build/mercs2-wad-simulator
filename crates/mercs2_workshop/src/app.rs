@@ -2331,6 +2331,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     let mut level_draft_job: Option<std::sync::mpsc::Receiver<Result<crate::leveldraft::Done, String>>> = None;
     let mut level_tool = crate::layerview::Tool::default();
     let mut level_show = crate::layerview::Show::default();
+    // The Level page's entity table under the 3D view: its height, set by a drag of its top edge.
+    let mut level_table_height = 220.0_f32;
     let mut level_select_key: Option<u32> = None;
     // The source the Level page reads, as last shown.
     let mut level_shown: Option<crate::levelpage::Source> = None;
@@ -7587,6 +7589,20 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         // ── DRIVING: the systems bar over the viewport and the bench under it.
                         if wb == Workbench::Domain(crate::domain::Domain::Driving) && tex_view.is_none() {
                             driving_acts.extend(crate::drivingpage::center(root, &driving_page));
+                        }
+                        // ── LEVEL: the open layer's entity table under the 3D view, its height by drag.
+                        if wb == Workbench::Level && level_page.board == crate::levelpage::Board::World && !level_page.map_ui.mode.flat() {
+                            if let Some(v) = &mut layer_view {
+                                crate::gui::held_side_panel(
+                                    root,
+                                    crate::gui::Side::Bottom,
+                                    "level_entities",
+                                    egui::Rangef::new(120.0, 600.0),
+                                    &mut level_table_height,
+                                    egui::Frame::NONE.fill(theme::G1).inner_margin(egui::Margin::symmetric(12, 0)),
+                                    |ui| layer_acts.extend(crate::layerview::entity_table(ui, v)),
+                                );
+                            }
                         }
                         let vp = root.available_rect_before_wrap();
                         driving_vp = (wb == Workbench::Domain(crate::domain::Domain::Driving) && driving_page.has_systems()).then_some(vp);
