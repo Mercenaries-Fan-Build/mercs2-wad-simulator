@@ -358,8 +358,40 @@ pub fn built(wads: &[PathBuf], item: &Item, layer: &str) -> Result<Option<Vec<u8
     Ok(None)
 }
 
+/// The ground under world `(x, z)` at or below `y_from`: the render surface of the hi-res terrain cell
+/// whose tile covers the point (`layers_static`'s `TerrainObject` placements), the point taken into the
+/// cell's frame. An error when no tile covers it, a tile is turned other than about Y, or the cell has
+/// no surface there below `y_from`.
+pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, String> {
+    use glam::{Quat, Vec3};
+    let base = wads.first().ok_or("no game archive")?;
+    let mut w = mercs2_engine::wad::open(&base.to_string_lossy())?;
+    let (_, ls) = mercs2_engine::worldutil::find_terrain_blocks(&mut w)?;
+    let tiles = mercs2_formats::placement::load_terrain_tiles(&ls)?;
+    const HALF: f32 = 200.0;
+    let tile = tiles
+        .iter()
+        .find(|t| (x - t.pos[0]).abs() <= HALF && (z - t.pos[2]).abs() <= HALF)
+        .ok_or_else(|| format!("no terrain cell covers ({x:.1}, {z:.1})"))?;
+    let q = Quat::from_array(tile.quat);
+    let up = q * Vec3::Y;
+    if (up - Vec3::Y).length() > 1e-4 {
+        return Err(format!("terrain cell 0x{:08X} is tilted ({up:?} up); only a turn about Y is read", tile.terrainmesh_hash));
+    }
+    let local = q.inverse() * (Vec3::new(x, y_from, z) - Vec3::from(tile.pos));
+    let container =
+        mercs2_engine::wad::extract_container_typed(&mut w, tile.terrainmesh_hash, mercs2_engine::worldutil::TERRAINMESH_TYPE_HASH)?;
+    let cell = mercs2_formats::terrainmesh::TerrainCell::decode(&container)?;
+    let h = cell
+        .height_below(local.x, local.z, local.y)?
+        .ok_or_else(|| format!("terrain cell 0x{:08X} has no ground under ({x:.1}, {z:.1}) below {y_from:.1}", tile.terrainmesh_hash))?;
+    Ok(h + tile.pos[1])
+}
+
 /// What a worker is asked.
 pub enum Job {
+    /// Set `key` of `layer` to stand on the ground under `pos`, turned `quat`, then build the layer.
+    Drop { layer: String, key: u32, pos: [f32; 3], quat: [f32; 4] },
     /// Set `key` of `layer` to `pos` and `quat`, then build the layer.
     Edit { layer: String, key: u32, put: Put },
     /// Add an entity of `model` at `pos`, turned `yaw` degrees, to `layer` (a new layer in the block
@@ -389,6 +421,13 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
                 Job::Edit { layer, key, put } => {
                     let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
                     let snap = write(&read_item(&root, &dir), &layer, &base, key, put)?;
+                    (layer, Some(snap), false)
+                }
+                Job::Drop { layer, key, pos, quat } => {
+                    // From 2 m above where it stands, so an entity sunk a little finds the ground over it.
+                    let y = ground_at(&wads, pos[0], pos[2], pos[1] + 2.0)?;
+                    let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
+                    let snap = write(&read_item(&root, &dir), &layer, &base, key, Put::World { pos: [pos[0], y, pos[2]], quat })?;
                     (layer, Some(snap), false)
                 }
                 Job::Add { layer, template, model, pos, yaw } => {
@@ -700,6 +739,25 @@ mod retail {
         d.undo().unwrap();
         assert!(read_item(&root, &dir).file.unwrap().contributions.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The ground under the telephone pole `0x00102868` (placed at y −33.754 on the Maracaibo street) is
+    /// within 10 cm of where retail stands it; the low-res map under it is printed beside, for the record.
+    #[test]
+    fn the_ground_under_a_retail_pole_is_where_it_stands() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let (x, y, z) = (2425.373_f32, -33.753906_f32, 1063.0313_f32);
+        let ground = ground_at(std::slice::from_ref(&vz), x, z, y + 2.0).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&vz.to_string_lossy()).unwrap();
+        let (low, ls) = mercs2_engine::worldutil::find_terrain_blocks(&mut w).unwrap();
+        let tm = mercs2_formats::terrain::load_terrain(&low, &ls).unwrap();
+        let coarse = mercs2_engine::worldutil::HeightMap::build(&tm).height_at_near(x, z, y);
+        eprintln!("pole y {y}, hi-res ground {ground}, low-res map {coarse}");
+        assert!((ground - y).abs() < 0.1, "hi-res ground {ground} vs the pole's {y}");
+        let tiles = mercs2_formats::placement::load_terrain_tiles(&ls).unwrap();
+        let turned = tiles.iter().filter(|t| t.quat != [0.0, 0.0, 0.0, 1.0]).count();
+        eprintln!("{} terrain tiles, {turned} turned", tiles.len());
+        assert!(ground_at(std::slice::from_ref(&vz), 9000.0, 0.0, 0.0).unwrap_err().contains("no terrain cell"));
     }
 
     /// An add through the worker: the item's first key, qm's build of the layer holding the edit and
