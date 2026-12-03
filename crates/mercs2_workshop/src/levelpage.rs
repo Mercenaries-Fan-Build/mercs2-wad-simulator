@@ -462,6 +462,10 @@ pub enum LevelAct {
     NewLayer { name: String, template: String, model: String },
     /// Read and open the layer.
     Open(u32),
+    /// Read the layer and show it beside the open one, in the same 3D view.
+    OpenBeside(u32),
+    /// Take the layer shown beside the open one out of the view.
+    CloseBeside(u32),
     GroupBy(GroupBy),
     Map(crate::levelmap::MapAct),
     Mode(crate::levelmap::Mode),
