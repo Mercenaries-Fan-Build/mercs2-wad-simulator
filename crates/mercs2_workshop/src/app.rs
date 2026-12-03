@@ -5168,6 +5168,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                           let head = |ui: &mut egui::Ui| crate::levelpage::tags(ui, &level_page, hash);
                                           let sources = crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels };
                                           layer_acts.extend(crate::layerview::inspector(ui, v, &index, &sources, head));
+                                          crate::levelpage::block_and_scripts(ui, &level_page, hash);
                                       }
                                       None if !on_map && level_page.board == crate::levelpage::Board::World => {
                                           ui.weak("No layer open — pick one in the list at left.");
