@@ -622,6 +622,8 @@ pub enum DraftAct {
     NewLayerFrom { from: String, name: String, template: String },
     /// Drop the change held for a name ([`submit`]) unwritten.
     DropHeld,
+    /// Copy the item into the Shipment the Shipment page has open.
+    CopyToShipment(PathBuf),
 }
 
 /// A draft worker's answer.
@@ -686,6 +688,8 @@ pub struct BoardUi {
     /// A change made with no item open, held while [`name_prompt`] asks for the item's name.
     pub held: Option<Job>,
     pub held_name: String,
+    /// The Shipment the Shipment page has open: what Copy to Shipment copies into. Set by the app.
+    pub shipment: Option<PathBuf>,
     /// The open item's claims ([`claims`]): being read on a worker, or read; for the item at `.0`.
     claims: Option<(PathBuf, ClaimsRead)>,
 }
@@ -761,6 +765,14 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[Pat
                         }
                         if ui.button("Open in Depot").on_hover_text("Its checks and build, Mark Ready, Copy to Shipment").clicked() {
                             acts.push(DraftAct::InDepot(item.dir.clone()));
+                        }
+                        let label = match &b.shipment {
+                            Some(s) => format!("Copy to {}", s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                            None => "Copy to Shipment".to_string(),
+                        };
+                        let copy = ui.add_enabled(b.shipment.is_some(), egui::Button::new(label));
+                        if copy.on_disabled_hover_text("Open a Shipment on the Shipment page first").clicked() {
+                            acts.push(DraftAct::CopyToShipment(item.dir.clone()));
                         }
                     });
                     if let Some((code, why)) = item.checks.worst() {
