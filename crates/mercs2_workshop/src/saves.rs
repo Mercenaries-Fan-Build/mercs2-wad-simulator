@@ -1876,6 +1876,13 @@ pub(crate) fn timestamp_utc(t: u32) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
+/// Now, UTC, as RFC 3339: `2026-11-15T09:41:00Z`.
+pub(crate) fn rfc3339_utc_now() -> Result<String, String> {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| format!("the clock is before 1970: {e}"))?;
+    let (year, month, day, hour, minute, second) = civil_utc(t.as_secs() as i64);
+    Ok(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"))
+}
+
 /// A backup filename stamp, `2026-10-17 18-42-05 UTC` — no `:`, which Windows forbids in names.
 fn backup_stamp(t: i64) -> String {
     let (year, month, day, hour, minute, second) = civil_utc(t);
