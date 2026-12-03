@@ -114,7 +114,8 @@ The left panel of every Depot board.
 | Thumbnail | A model kind renders its own model; a kind that targets a shipped model renders that model; an animation plays on its rig; other kinds draw the kind's glyph | `shot` renderer, shared, one device | — | a shared offscreen renderer; `shot::HeroRenderer` owns a device per instance | capture |
 | Selected item | Kind title and kind, state chip, name, folder and modified time; **Target**; **Writes into manifest.yaml** (the contributions as YAML) and the files; **Checks**; **In Shipments** | item | — | — | test |
 | Open | Opens the item's editor (below) | — | — | — | — |
-| Mark Ready | Draft → Ready. Disabled while a check has an error | checks | `item.yaml` | — | test |
+| Checks | `qm lint` and Lua compile on every scan. **Run build, aset_refcheck, preflight** runs the rest of the chain on a worker: `qm build` of the item alone into its `_build/`, `aset_refcheck` of the overlay, `qm preflight` of the item alone, a row each, stopping at the step that fails. A run goes grey once the item changes (`_build/` is not the item) | `depot::run_chain` | `_build/` | — | `the_check_chain_passes_a_world_edit_item` |
+| Mark Ready | Draft → Ready. Disabled while a check has an error, or while the chain run on the item as it is has a failed step | checks, chain | `item.yaml` | — | test |
 | Back to Draft | Ready → Draft | — | `item.yaml` | — | test |
 | Copy to `<shipment>` | Copies the item into the Shipment the Shipment page has open (below) | `depot::copy_to_open` | Shipment, `item.yaml` | — | `a_copy_is_recorded_and_goes_out_of_date_with_the_item` |
 | Context menu | New ▸, Open, Reveal folder, Duplicate, Rename, Delete (to the OS trash) | — | item folder | — | test |
