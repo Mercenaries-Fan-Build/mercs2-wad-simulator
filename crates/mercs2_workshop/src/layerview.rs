@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// How long one frame may spend loading models.
-const STEP_BUDGET: Duration = Duration::from_millis(30);
+pub const STEP_BUDGET: Duration = Duration::from_millis(30);
 /// Deeper `PhysicalLink` chains than this are a cycle in the data.
 const MAX_LINK_DEPTH: usize = 8;
 /// A marker's pick radius and drawn radius, in points.
@@ -673,12 +673,16 @@ impl LayerView {
     }
 
     /// Load what fits in this frame and spawn what became ready.
-    pub fn step(&mut self, w: &mut WadStack, scene: &mut Scene, (world, scope): (&mut World, WorldScope), t: &Templates, index: &AssetIndex) {
+    pub fn step(&mut self, w: &mut WadStack, scene: &mut Scene, ws: (&mut World, WorldScope), t: &Templates, index: &AssetIndex) {
+        self.step_until(Instant::now() + STEP_BUDGET, w, scene, ws, t, index);
+    }
+
+    /// [`Self::step`] with a deadline several views share: one frame's loading budget for all of them.
+    pub fn step_until(&mut self, until: Instant, w: &mut WadStack, scene: &mut Scene, (world, scope): (&mut World, WorldScope), t: &Templates, index: &AssetIndex) {
         if self.pending.is_empty() {
             return;
         }
-        let start = Instant::now();
-        while start.elapsed() < STEP_BUDGET {
+        while Instant::now() < until {
             let Some(job) = self.pending.pop_front() else { break };
             match job {
                 Job::Model(m) => self.load_model(m, w, (scene, scope)),
@@ -1025,7 +1029,8 @@ impl LayerView {
 
     /// Everything the view put in the scene comes out, but for `keep`, a model something else in the
     /// same world draws.
-    pub fn teardown(self, scene: &mut Scene, (world, scope): (&mut World, WorldScope), keep: &[u32]) {
+    /// Returns the models it loaded that `keep` kept loaded.
+    pub fn teardown(self, scene: &mut Scene, (world, scope): (&mut World, WorldScope), keep: &[u32]) -> Vec<u32> {
         for (e, _) in self.spawned {
             world.despawn(e).ok();
             scene.forget_entity(scope, e);
@@ -1033,11 +1038,41 @@ impl LayerView {
         for key in self.scrubs {
             scene.remove_scrub(scope, key);
         }
+        let mut kept = Vec::new();
         for m in self.owned {
-            if !keep.contains(&m) {
+            if keep.contains(&m) {
+                kept.push(m);
+            } else {
                 scene.unload_model(scope, m);
             }
         }
+        kept
+    }
+
+    /// Take over model `m`, which another view loaded and this one draws: this view unloads it.
+    fn adopt(&mut self, m: u32) {
+        if self.models.contains_key(&m) && !self.owned.contains(&m) {
+            self.owned.push(m);
+        }
+    }
+}
+
+/// Tear `v` down while `others` stay in the same world: every model one of them draws stays loaded,
+/// besides `keep`, and each model `v` loaded goes to the first of them that draws it.
+pub fn teardown_beside(v: LayerView, others: &mut [&mut LayerView], scene: &mut Scene, ws: (&mut World, WorldScope), keep: &[u32]) {
+    let all: Vec<u32> = keep.iter().copied().chain(others.iter().flat_map(|o| o.models.keys().copied())).collect();
+    for m in v.teardown(scene, ws, &all) {
+        if let Some(o) = others.iter_mut().find(|o| o.models.contains_key(&m)) {
+            o.adopt(m);
+        }
+    }
+}
+
+/// Tear every one of `views` down, but for `keep`, a model something else in the world draws.
+pub fn close_all(mut views: Vec<LayerView>, scene: &mut Scene, (world, scope): (&mut World, WorldScope), keep: &[u32]) {
+    while let Some(v) = views.pop() {
+        let mut others: Vec<&mut LayerView> = views.iter_mut().collect();
+        teardown_beside(v, &mut others, scene, (&mut *world, scope), keep);
     }
 }
 
