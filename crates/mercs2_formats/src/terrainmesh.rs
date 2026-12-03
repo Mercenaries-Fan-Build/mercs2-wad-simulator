@@ -1294,6 +1294,35 @@ impl TerrainCell {
         [v[0] + o[0], v[1] + o[1], v[2] + o[2]]
     }
 
+    /// The highest point of the cell's render surface over cell-local `(x, z)` that lies at or below
+    /// `y_from`: every triangle of every draw group covering `(x, z)` in plan, its height there by its
+    /// corners' barycentric weights. None when no such triangle covers the point.
+    pub fn height_below(&self, x: f32, z: f32, y_from: f32) -> Result<Option<f32>, String> {
+        let mut best: Option<f32> = None;
+        for (g, geom) in self.geoms.iter().enumerate() {
+            for (p, prmg) in geom.prmgs.iter().enumerate() {
+                for t in prmg.triangles()? {
+                    let [a, b, c] = t.map(|v| self.cell_position(g, p, v as usize));
+                    let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+                    if d.abs() < 1e-9 {
+                        continue;
+                    }
+                    let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
+                    let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+                    let l3 = 1.0 - l1 - l2;
+                    if l1 < -1e-5 || l2 < -1e-5 || l3 < -1e-5 {
+                        continue;
+                    }
+                    let y = l1 * a[1] + l2 * b[1] + l3 * c[1];
+                    if y <= y_from && best.is_none_or(|h| y > h) {
+                        best = Some(y);
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
+
     /// The cell's footprint as the cell-local XZ extent of its vertices: `([min_x, min_z], [max_x, max_z])`.
     /// A vertex on this boundary is shared with the neighbouring cell.
     pub fn edge_extent(&self) -> Result<([f32; 2], [f32; 2]), String> {
