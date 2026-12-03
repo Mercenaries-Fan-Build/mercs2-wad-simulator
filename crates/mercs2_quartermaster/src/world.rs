@@ -30,6 +30,22 @@ pub struct EntityEdit {
     /// Re-model: a new model asset name or bare `0xHASH` for this placement's `ModelName`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Move a linked child on its parent: the offset of the one placed `PhysicalLink` naming this
+    /// entity as its child. The game puts a linked child where its link says, not at its Transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkEdit>,
+}
+
+/// A placed link's new offset from its parent's node; absent means "leave it".
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkEdit {
+    /// The offset `[x, y, z]` in the parent's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f32; 3]>,
+    /// The turn on the parent, a unit quaternion `[x, y, z, w]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quat: Option<[f32; 4]>,
 }
 
 /// The whole `edits:` file.
@@ -74,7 +90,7 @@ pub struct EntityFile {
 
 /// Read an `add_placement` / `add_layer` entity file: one [`EntityRecord`] mapping, or a list of
 /// them. Each record is read on its own, so a refused field is named with the record it is in. A
-/// record without an orientation is unrotated; one without a name is named `modent_<key>`.
+/// record without an orientation is unrotated; one without a name is named by [`default_name`].
 pub fn parse_entities(yaml: &str) -> Result<Vec<mercs2_formats::placement_build::NewEntity>, String> {
     lower_entities(read_entities(yaml)?.records)
 }
@@ -106,7 +122,7 @@ pub fn read_entities(yaml: &str) -> Result<EntityFile, String> {
 }
 
 /// The entities `records` place: a record without an orientation unrotated, `yaw` turned about Y,
-/// one without a name named `modent_<key>`; `quat` and `yaw` together refused.
+/// one without a name named by [`default_name`]; `quat` and `yaw` together refused.
 pub fn lower_entities(records: Vec<EntityRecord>) -> Result<Vec<mercs2_formats::placement_build::NewEntity>, String> {
     records
         .into_iter()
@@ -132,10 +148,19 @@ pub fn lower_entities(records: Vec<EntityRecord>) -> Result<Vec<mercs2_formats::
                 model_hash: crate::manifest::asset_hash(&e.model),
                 pos: e.pos,
                 quat,
-                name: e.name.unwrap_or_else(|| format!("modent_{:08x}", e.key)),
+                name: e.name.unwrap_or_else(|| default_name(&e.model)),
             })
         })
         .collect()
+}
+
+/// The name a placed entity gets when its record names none: its model as written. The build stores
+/// a name with the key after it (`placement_build`: `"<name> 0x<key>"`, 8 lowercase hex digits), so
+/// the entity reads `"<model> 0x<key>"`, retail's form: retail names a placed entity
+/// `"<template> 0x<key>"` (94,954 of 101,299 placed names), and a record places a model, not a
+/// template.
+pub fn default_name(model: &str) -> String {
+    model.to_string()
 }
 
 /// Write an entity file: the one-record mapping form when `file.single`, else a list, each record's
@@ -226,6 +251,19 @@ pub fn write_world(doc: &WorldDoc, note: impl Fn(&str) -> Option<String>) -> Res
             };
             out.push_str(&format!("    model: {model}\n"));
         }
+        if let Some(l) = &e.link {
+            if l.pos.is_none() && l.quat.is_none() {
+                out.push_str("    link: {}\n");
+            } else {
+                out.push_str("    link:\n");
+            }
+            if let Some(p) = &l.pos {
+                out.push_str(&format!("      pos: {}\n", floats(p).map_err(ctx)?));
+            }
+            if let Some(q) = &l.quat {
+                out.push_str(&format!("      quat: {}\n", floats(q).map_err(ctx)?));
+            }
+        }
     }
     match parse(&out) {
         Ok(back) if back == *doc => Ok(out),
@@ -309,6 +347,7 @@ pub fn extract(places: &[Placed], model_name: impl Fn(u32) -> Option<String>) ->
                 pos: Some(p.pos),
                 quat: Some(p.quat),
                 model: p.model.map(|m| model_name(m).unwrap_or_else(|| format!("0x{m:08X}"))),
+                link: None,
             })
             .collect(),
     };
@@ -353,7 +392,7 @@ mod tests {
         assert_eq!(one[0].model_hash, crate::manifest::asset_hash("global_barrela"));
         assert_eq!(one[0].pos, [1.0, 2.0, 3.0]);
         assert_eq!(one[0].quat, [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(one[0].name, "modent_0f00a001");
+        assert_eq!(one[0].name, "global_barrela");
 
         let list = parse_entities(
             "- { key: \"0x1\", model: a, pos: [0, 0, 0], yaw: 180, name: first }\n\
@@ -446,10 +485,15 @@ mod tests {
         assert_eq!(write_world(&parse(&yaml).unwrap(), |e| names.get(e).cloned()).unwrap(), yaml);
 
         let sparse = WorldDoc {
-            edits: vec![EntityEdit { entity: "guardpost".into(), pos: Some([1.0, 2.0, 3.0]), quat: None, model: None }],
+            edits: vec![EntityEdit { entity: "guardpost".into(), pos: Some([1.0, 2.0, 3.0]), quat: None, model: None, link: None }],
         };
         let text = write_world(&sparse, |_| None).unwrap();
         assert_eq!(text, format!("{WORLD_HEADER}\nedits:\n  - entity: guardpost\n    pos: [1.0, 2.0, 3.0]\n"));
+        let linked = format!("{WORLD_HEADER}\nedits:\n  - entity: \"0x0010D532\"\n    link:\n      pos: [4.0, 0.5, 0.0]\n      quat: [0.0, 0.0, 0.0, 1.0]\n");
+        let doc = parse(&linked).unwrap();
+        assert_eq!(doc.edits[0].link, Some(LinkEdit { pos: Some([4.0, 0.5, 0.0]), quat: Some([0.0, 0.0, 0.0, 1.0]) }));
+        assert_eq!(write_world(&doc, |_| None).unwrap(), linked);
+        assert!(parse(&format!("{WORLD_HEADER}\nedits:\n  - entity: a\n    link:\n      yaw: 1.0\n")).unwrap_err().contains("yaw"));
         assert_eq!(write_world(&WorldDoc::default(), |_| None).unwrap(), format!("{WORLD_HEADER}\nedits: []\n"));
         assert!(write_world(&sparse, |_| Some("a\nb".into())).unwrap_err().contains("line break"));
     }

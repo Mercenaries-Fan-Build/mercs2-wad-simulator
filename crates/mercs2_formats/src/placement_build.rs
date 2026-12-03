@@ -65,13 +65,19 @@ fn transform_record(key: u32, pos: [f32; 3], quat: [f32; 4]) -> Vec<u8> {
     r
 }
 
+/// The text a placed entity's `Name` record holds: `"<name> 0x<key>"`, the key as 8 lowercase hex
+/// digits, the form of retail's placed names.
+pub fn stored_name(name: &str, key: u32) -> String {
+    format!("{name} 0x{key:08x}")
+}
+
 /// `Name` COMP `data`: one `[u32 key][ascii "<name> 0x<key>"\0][0 flag]` record per
 /// entity (mirrors the template's `key + cstring + \0 + \0` layout).
 fn name_data(ents: &[NewEntity]) -> Vec<u8> {
     let mut v = Vec::new();
     for e in ents {
         v.extend_from_slice(&e.key.to_le_bytes());
-        v.extend_from_slice(format!("{} 0x{:08x}", e.name, e.key).as_bytes());
+        v.extend_from_slice(stored_name(&e.name, e.key).as_bytes());
         v.push(0); // string NUL
         v.push(0); // per-record flag (0 in retail Name COMPs)
     }
@@ -911,7 +917,7 @@ pub fn insert_entity(container: &[u8], e: &NewEntity, flgs: [u8; 32]) -> Result<
     let mut r = raw_records(&roots)?;
     let k = e.key;
     let mut name = k.to_le_bytes().to_vec();
-    name.extend_from_slice(format!("{} 0x{k:08x}", e.name).as_bytes());
+    name.extend_from_slice(stored_name(&e.name, k).as_bytes());
     name.extend_from_slice(&[0, 0]);
     insert_sorted(&mut r.names, k, name, "Name")?;
     let mut model = k.to_le_bytes().to_vec();

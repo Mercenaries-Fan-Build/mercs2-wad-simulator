@@ -82,6 +82,11 @@ pub struct Spot {
     /// It hangs from a placed `PhysicalLink` and follows its parent, so the hibernation grid holds the
     /// parent and not it.
     pub linked: bool,
+    pub key: u32,
+    /// Its `Transform` record's position, and its turn: the record's for an entity not linked, the
+    /// resting turn for a linked one.
+    pub stored: [f32; 3],
+    pub quat: [f32; 4],
 }
 
 /// Where a layer's entities are.
@@ -132,11 +137,43 @@ pub struct MapData {
     pub at: HashMap<u32, At>,
     /// Each layer that did not read, and why.
     pub failed: Vec<(String, String)>,
-    /// The layers on at a new game.
-    pub new_game: BTreeSet<u32>,
+    /// What the checks read from every layer.
+    pub checks: LayerChecks,
+}
+
+/// What the Checks board reads from every layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayerChecks {
+    /// A child two placed `PhysicalLink` records of a layer name, with how many: the last wins.
+    pub links_twice: Vec<(String, u32, usize)>,
+    /// `TinyGeometryObject` placements, as `qm` counts them against the 1,400 slot lists (M0246).
+    pub stand_ins: usize,
+    /// Template models no archive of the stack holds, of all the templates' models, by hash.
+    pub missing_models: Vec<u32>,
+    pub models: usize,
 }
 
 impl MapData {
+    /// The swap partners of entity `key` of layer `layer`: the entities of every other layer standing
+    /// within [`crate::levelcompare::WITHIN`] of its stored position, neither linked, nearest first, as
+    /// `(layer, spot)`. None for an entity the map does not hold or a linked one.
+    pub fn partners(&self, layer: u32, key: u32) -> Vec<(u32, Spot)> {
+        let Some(me) = self.layers.get(&layer).and_then(|s| s.spots.iter().find(|s| s.key == key && !s.linked)) else {
+            return Vec::new();
+        };
+        let at = glam::Vec3::from(me.stored);
+        let mut out: Vec<(u32, Spot, f32)> = self
+            .layers
+            .iter()
+            .filter(|(h, _)| **h != layer)
+            .flat_map(|(h, s)| s.spots.iter().filter(|s| !s.linked).map(move |s| (*h, *s)))
+            .map(|(h, s)| (h, s, glam::Vec3::from(s.stored).distance(at)))
+            .filter(|(_, _, d)| *d <= crate::levelcompare::WITHIN)
+            .collect();
+        out.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+        out.into_iter().map(|(h, s, _)| (h, s)).collect()
+    }
+
     /// The name of where `at` is.
     pub fn at_label(&self, at: At) -> &str {
         match at {
@@ -270,7 +307,7 @@ pub fn grid_cell(at: [f32; 2]) -> Option<usize> {
 }
 
 /// A state's density, and the state's name.
-pub type StateDensity<'a> = Option<(&'a Density, &'static str)>;
+pub type StateDensity<'a> = Option<(&'a Density, &'a str)>;
 
 /// A hibernation cell's column and row.
 pub fn cell_of(cell: usize) -> (usize, usize) {
@@ -345,24 +382,42 @@ pub struct Want {
     pub own: Option<String>,
     /// Every layer, by hash, with its label.
     pub layers: Vec<(u32, String)>,
-    pub new_game: BTreeSet<u32>,
 }
 
 /// Read the map of `want`, counting each layer read in `done`. Run it on a worker.
 pub fn read(want: &Want, done: &AtomicUsize) -> Result<MapData, String> {
     let mut assets = AssetSource::shipped(&want.vz_wad, want.own.as_deref())?;
     let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?.ok_or("worldentity: in no open archive")?;
-    let templates = Templates::of(WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
+    let we = WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?;
+    let mut checks = LayerChecks::default();
+    {
+        let records = mercs2_engine::worldutil::TemplateRecords::from_worldentity(&we)?;
+        let wads = assets.paths().iter().map(|p| mercs2_engine::wad::open(p)).collect::<Result<Vec<_>, _>>()?;
+        let models: BTreeSet<u32> = records.models.values().copied().filter(|&m| m != 0).collect();
+        checks.models = models.len();
+        checks.missing_models = models.into_iter().filter(|&m| !wads.iter().any(|w| !mercs2_engine::wad::aset_types(w, m).is_empty())).collect();
+    }
+    let templates = Templates::of(we)?;
     let (mut layers, mut failed, mut tiles) = (HashMap::new(), Vec::new(), Vec::new());
     for (i, (hash, label)) in want.layers.iter().enumerate() {
-        let read = assets
-            .ecs_container(LAYER_TYPE_HASH, *hash)
-            .and_then(|c| c.ok_or_else(|| "no container".to_string()))
-            .and_then(|c| LayerView::read(*hash, label.clone(), 0, &c, &templates));
+        let read = assets.ecs_container(LAYER_TYPE_HASH, *hash).and_then(|c| c.ok_or_else(|| "no container".to_string())).and_then(|c| {
+            let mut children: BTreeMap<u32, usize> = BTreeMap::new();
+            for (_, l) in mercs2_formats::physical_link::placed_links_in_order(&c)? {
+                *children.entry(l.child).or_default() += 1;
+            }
+            checks.links_twice.extend(children.into_iter().filter(|(_, n)| *n > 1).map(|(k, n)| (label.clone(), k, n)));
+            let one = std::collections::BTreeMap::from([(*hash, c.clone())]);
+            checks.stand_ins += mercs2_quartermaster::tiny::World::read(&one)?.stand_ins.len();
+            LayerView::read(*hash, label.clone(), 0, &c, &templates)
+        });
         match read {
             Ok(v) => {
                 tiles.extend(v.entities.iter().filter(|e| e.kind == KIND_TERRAIN).map(|e| [e.pos[0], e.pos[2]]));
-                let spots = v.entities.iter().map(|e| Spot { at: [e.pos[0], e.pos[2]], linked: e.link.is_some() }).collect();
+                let spots = v
+                    .entities
+                    .iter()
+                    .map(|e| Spot { at: [e.pos[0], e.pos[2]], linked: e.link.is_some(), key: e.key, stored: e.stored_pos, quat: e.quat })
+                    .collect();
                 layers.insert(*hash, Spots::of(spots));
             }
             Err(e) => failed.push((label.clone(), e)),
@@ -388,7 +443,7 @@ pub fn read(want: &Want, done: &AtomicUsize) -> Result<MapData, String> {
             (*h, at)
         })
         .collect();
-    Ok(MapData { level: want.level.clone(), image, places, layers, at, failed, new_game: want.new_game.clone() })
+    Ok(MapData { level: want.level.clone(), image, places, layers, at, failed, checks })
 }
 
 /// What the map shows.
@@ -397,21 +452,37 @@ pub enum Mode {
     #[default]
     Map,
     View3d,
+    /// The state's entities as marks in X and Z, by role.
+    Plan,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 2] = [Mode::Map, Mode::View3d];
+    pub const ALL: [Mode; 3] = [Mode::Map, Mode::View3d, Mode::Plan];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Map => "Map",
             Mode::View3d => "3D",
+            Mode::Plan => "Plan",
         }
+    }
+
+    /// Whether it draws on the map's canvas.
+    pub fn flat(self) -> bool {
+        self != Mode::View3d
     }
 
     pub fn named(label: &str) -> Option<Mode> {
         Self::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(label))
     }
+}
+
+/// What the plan draws: the layers on and shown, each in its colour, and the open layer.
+pub struct Plan<'a> {
+    pub on: &'a BTreeSet<u32>,
+    pub hidden: &'a BTreeSet<u32>,
+    pub color: &'a dyn Fn(u32) -> egui::Color32,
+    pub open: Option<u32>,
 }
 
 /// The lenses over the map.
@@ -466,12 +537,14 @@ impl Default for MapUi {
 }
 
 /// What a frame of the map asks of the page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MapAct {
     /// Group by Place and show only this place's layers; with a role, by Role and that role open.
     OpenPlace(String, Option<String>),
     /// The grids or lenses changed: save them.
     Settings,
+    /// Show this world rectangle in 3D.
+    Show3d([f32; 2], [f32; 2]),
 }
 
 /// The world-to-screen mapping of a view: world X grows to the left and Z upwards, as the image has it.
@@ -529,6 +602,7 @@ pub fn center(
     m: &mut MapUi,
     density: StateDensity,
     bounds: Option<([f32; 2], [f32; 2])>,
+    plan: &Plan,
 ) -> Vec<MapAct> {
     let acts = Vec::new();
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -549,23 +623,28 @@ pub fn center(
         }
         Some(Ok(d)) => d,
     };
-    let img = match &data.image {
-        Ok(i) => i,
-        Err(e) => {
+    let on_map = m.mode == Mode::Map;
+    // The map needs its image; the plan draws on the hibernation grid's square when there is none.
+    let image = match (&data.image, on_map) {
+        (Ok(i), _) => Some(i),
+        (Err(e), true) => {
             note(&format!("No map: {e}"), theme::BAD);
             return acts;
         }
+        (Err(_), false) => None,
     };
-    let texture = match &m.texture {
+    let texture = image.filter(|_| on_map).map(|img| match &m.texture {
         Some((level, t)) if *level == data.level => t.clone(),
         _ => {
-            let image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
-            let t = ui.ctx().load_texture("level_map", image, egui::TextureOptions::LINEAR);
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
+            let t = ui.ctx().load_texture("level_map", pixels, egui::TextureOptions::LINEAR);
             m.texture = Some((data.level.clone(), t.clone()));
             t
         }
-    };
-    let (fit_centre, fit) = Screen::framing(rect, img.min, img.max);
+    });
+    let grid_end = GRID_ORIGIN + (GRID_DIM * CELL_SIZE) as f32;
+    let (lo, hi) = image.map_or(([GRID_ORIGIN; 2], [grid_end; 2]), |i| (i.min, i.max));
+    let (fit_centre, fit) = Screen::framing(rect, lo, hi);
     let finest = CELL_SIZE as f32 / rect.width().min(rect.height()).max(1.0);
     if let Some((lo, hi)) = m.frame.take() {
         let (c, s) = Screen::framing(rect, lo, hi);
@@ -584,8 +663,27 @@ pub fn center(
         }
     }
     m.view = Some((s.centre, s.scale));
-    painter.image(texture.id(), s.rect_of(img.min, img.max), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-    if let (true, Some((d, _))) = (m.lenses[0], density) {
+    if let (Some(t), Some(img)) = (&texture, image) {
+        painter.image(t.id(), s.rect_of(img.min, img.max), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    if !on_map {
+        // The plan: every entity of the layers on and shown, by its layer's colour; the open layer's last.
+        for (h, spots) in data.layers.iter().filter(|(h, _)| plan.on.contains(h) && !plan.hidden.contains(h) && plan.open != Some(**h)) {
+            let c = (plan.color)(*h);
+            for sp in &spots.spots {
+                let at = s.to_screen(sp.at);
+                if rect.contains(at) {
+                    painter.rect_filled(egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0)), 0.0, c);
+                }
+            }
+        }
+        if let Some(spots) = plan.open.and_then(|h| data.layers.get(&h)) {
+            for sp in &spots.spots {
+                painter.rect_filled(egui::Rect::from_center_size(s.to_screen(sp.at), egui::vec2(3.0, 3.0)), 0.0, theme::BRASS);
+            }
+        }
+    }
+    if let (true, true, Some((d, _))) = (on_map, m.lenses[0], density) {
         for (cell, &n) in d.cells.iter().enumerate().filter(|(_, n)| **n > BLOCK_ROWS) {
             let (lo, hi) = cell_rect(cell);
             let color = if n > CROWDED { theme::BAD } else { theme::BRASS };
@@ -669,7 +767,7 @@ pub fn center(
             y += gh + 2.0;
         }
     };
-    if let (true, Some((d, state))) = (m.lenses[0], density) {
+    if let (true, true, Some((d, state))) = (on_map, m.lenses[0], density) {
         let (amber, red) = d.chained();
         glass(
             rect.left_top() + egui::vec2(10.0, 10.0),
@@ -716,6 +814,7 @@ pub fn inspector(
     catalog: Option<&crate::levelpage::Catalog>,
     m: &mut MapUi,
     density: StateDensity,
+    state: Option<&crate::levelstate::WorldState>,
 ) -> Vec<MapAct> {
     let mut acts = Vec::new();
     if let (Some(d), Some(c), Some(i)) = (data, catalog, m.place) {
@@ -724,12 +823,14 @@ pub fn inspector(
             let mine: Vec<&crate::levelpage::Layer> = c.layers.iter().filter(|l| d.layer_at(l.hash) == At::Place(i)).collect();
             theme::card(ui, "Place", Some(&format!("{} layers", mine.len())), |ui| {
                 ui.label(theme::disp_text(&p.label, theme::style_title(), theme::TX));
-                let state = mine.iter().filter(|l| l.state).count();
-                theme::kv(ui, "base layers", egui::RichText::new((mine.len() - state).to_string()));
-                theme::kv(ui, "state overlays", egui::RichText::new(state.to_string()));
-                let on: Vec<_> = mine.iter().filter(|l| d.new_game.contains(&l.hash)).collect();
-                let on_n: usize = on.iter().map(|l| l.entities).sum();
-                theme::kv(ui, "on at a new game", egui::RichText::new(format!("{} · {}", on.len(), crate::app::commafy(on_n))));
+                let overlays = mine.iter().filter(|l| l.state).count();
+                theme::kv(ui, "base layers", egui::RichText::new((mine.len() - overlays).to_string()));
+                theme::kv(ui, "state overlays", egui::RichText::new(overlays.to_string()));
+                if let Some(s) = state {
+                    let on: Vec<_> = mine.iter().filter(|l| s.on.contains(&l.hash)).collect();
+                    let on_n: usize = on.iter().map(|l| l.entities).sum();
+                    theme::kv(ui, &format!("on in {}", s.name), egui::RichText::new(format!("{} · {}", on.len(), crate::app::commafy(on_n))));
+                }
                 theme::kv(ui, "every layer", egui::RichText::new(crate::app::commafy(mine.iter().map(|l| l.entities).sum())));
                 ui.add_space(4.0);
                 theme::eyebrow(ui, "By role");
@@ -746,9 +847,16 @@ pub fn inspector(
                     }
                 });
                 ui.add_space(4.0);
-                if ui.button("Open layers").clicked() {
-                    acts.push(MapAct::OpenPlace(p.label.clone(), None));
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Open layers").clicked() {
+                        acts.push(MapAct::OpenPlace(p.label.clone(), None));
+                    }
+                    if ui.button("Show in 3D").clicked() {
+                        let lo = p.outline.iter().fold([f32::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[1])]);
+                        let hi = p.outline.iter().fold([f32::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[1])]);
+                        acts.push(MapAct::Show3d(lo, hi));
+                    }
+                });
             });
         }
     }
@@ -802,7 +910,7 @@ mod tests {
     }
 
     fn spot(x: f32, z: f32) -> Spot {
-        Spot { at: [x, z], linked: false }
+        Spot { at: [x, z], linked: false, key: 0, stored: [x, 0.0, z], quat: [0.0, 0.0, 0.0, 1.0] }
     }
 
     #[test]
@@ -835,9 +943,33 @@ mod tests {
         assert_eq!(layer_at(&[], &p), At::Empty);
     }
 
+    /// An entity's partners are the unlinked entities of other layers within 5 cm of it, nearest first.
+    #[test]
+    fn swap_partners_stand_within_five_centimetres_in_other_layers() {
+        let at = |key: u32, x: f32, linked: bool| Spot { key, linked, ..spot(x, 0.0) };
+        let layers = HashMap::from([
+            (1, Spots::of(vec![at(10, 0.0, false), at(11, 0.03, false)])),
+            (2, Spots::of(vec![at(20, 0.04, false), at(21, 0.01, false), at(22, 0.0, true), at(23, 5.0, false)])),
+            (3, Spots::of(vec![at(30, 0.06, false)])),
+        ]);
+        let m = MapData {
+            level: "vz".into(),
+            image: Err(String::new()),
+            places: Ok(Vec::new()),
+            layers,
+            at: HashMap::new(),
+            failed: Vec::new(),
+            checks: LayerChecks::default(),
+        };
+        let keys: Vec<(u32, u32)> = m.partners(1, 10).iter().map(|(h, s)| (*h, s.key)).collect();
+        assert_eq!(keys, [(2, 21), (2, 20)], "same layer, linked and too far are left out");
+        assert!(m.partners(2, 22).is_empty(), "a linked entity has none");
+        assert!(m.partners(9, 10).is_empty());
+    }
+
     #[test]
     fn density_counts_what_the_grid_holds_by_its_cell() {
-        let spots = Spots::of(vec![spot(-4096.0, -4096.0), spot(-3840.0, -4096.0), Spot { at: [0.0, 0.0], linked: true }, spot(5000.0, 0.0)]);
+        let spots = Spots::of(vec![spot(-4096.0, -4096.0), spot(-3840.0, -4096.0), Spot { linked: true, ..spot(0.0, 0.0) }, spot(5000.0, 0.0)]);
         let layers = HashMap::from([(1, spots), (2, Spots::of(vec![spot(0.0, 0.0)]))]);
         let d = Density::of(&layers, &BTreeSet::from([1]));
         assert_eq!((d.cells[0], d.cells.iter().sum::<u32>(), d.outside, d.entities, d.layers), (1, 2, 1, 3, 1));
@@ -897,8 +1029,8 @@ mod retail {
             level: "vz".into(),
             own: None,
             layers: read.rows.iter().map(|r| (r.hash, r.name.clone().unwrap_or_default())).collect(),
-            new_game: read.master.new_game("vz", &read.rows),
         };
+        let new_game = read.master.new_game("vz", &read.rows);
         let done = AtomicUsize::new(0);
         let map = read_map(&want, &done);
         assert_eq!(done.load(Ordering::Relaxed), 925);
@@ -922,7 +1054,7 @@ mod retail {
         assert_eq!(places[maracaibo].within, None);
         let entities: usize = map.layers.values().map(|s| s.spots.len()).sum();
         assert_eq!(entities, 101_299);
-        let d = Density::of(&map.layers, &map.new_game);
+        let d = Density::of(&map.layers, &new_game);
         assert_eq!(d.layers, 421);
         assert_eq!((d.entities, d.outside, d.chained()), (74_381, 0, (405, 45)));
         assert_eq!(d.fullest(3), [(342, 718), (580, 705), (309, 601)]);

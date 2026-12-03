@@ -33,6 +33,21 @@ pub struct UiState {
     pub place: Option<String>,
     pub grids: Option<Vec<String>>,
     pub lenses: Option<Vec<String>>,
+    /// On the Level page: the world state to show, by name; and the board, `World` or `States`.
+    pub state: Option<String>,
+    pub board: Option<String>,
+    /// On the Level page's States board: the arc holding this target, open at `arc_step` (1 to 4).
+    pub arc: Option<String>,
+    pub arc_step: Option<usize>,
+    /// On the Level page: compare these two, each a world state's or a layer's name.
+    pub compare: Option<[String; 2]>,
+    /// On the Level page: the 3D view's tool, `Select`, `Move` or `Turn`.
+    pub tool: Option<String>,
+    /// On the Level page, with `load`: layers to show beside it in the same 3D view, by name, in order.
+    pub beside: Option<Vec<String>>,
+    /// On the Level page: what the open layer's 3D view draws, by switch label (`Models`, `Markers`,
+    /// `Link lines`, `Regions`, `Roads`, `Terrain`), the rest off.
+    pub show: Option<Vec<String>>,
     /// What to open, by name: a model into the viewport on the MODELS tab (or with no tab), else the
     /// row of the chosen tab listed under that label — opened as a click on it opens it. A row that
     /// reads on a worker (a string table) is captured once it has read. On the Level page, a layer, in
@@ -67,11 +82,17 @@ pub struct UiState {
     pub contribution: Option<usize>,
     /// A Depot workspace folder to read for this run, in place of the saved one.
     pub depot: Option<PathBuf>,
+    /// With `depot`: the item, by name, the Level page's draft edits into for this run, in place of the
+    /// saved one.
+    pub draft_item: Option<String>,
     /// The Depot item to select, by name.
     pub depot_item: Option<String>,
     /// Open `depot_item` in its editor rather than only selecting it.
     #[serde(default)]
     pub depot_open: bool,
+    /// With `depot_item`: run its check chain (build, aset_refcheck, preflight); captured once it is done.
+    #[serde(default)]
+    pub depot_chain: bool,
     /// Open the Depot's New item dialog with this kind chosen.
     pub depot_new: Option<String>,
     /// With `depot_item`: draw the picker with this label (as its field shows it) open.
@@ -163,10 +184,20 @@ impl UiState {
         if st.entity.is_some() && !(level && st.load.is_some()) {
             return Err(format!("{}: `entity` needs `\"page\": \"Level\"` and a `load`", path.display()));
         }
-        if (st.group.is_some() || st.unfold.is_some() || st.mode.is_some() || st.place.is_some() || st.grids.is_some() || st.lenses.is_some())
+        if (st.group.is_some()
+            || st.unfold.is_some()
+            || st.mode.is_some()
+            || st.place.is_some()
+            || st.grids.is_some()
+            || st.lenses.is_some()
+            || st.state.is_some()
+            || st.board.is_some()
+            || st.arc.is_some()
+            || st.compare.is_some()
+            || st.tool.is_some())
             && !level
         {
-            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids` and `lenses` need `\"page\": \"Level\"`", path.display()));
+            return Err(format!("{}: `group`, `unfold`, `mode`, `place`, `grids`, `lenses`, `state`, `board`, `arc`, `compare` and `tool` need `\"page\": \"Level\"`", path.display()));
         }
         let effects_tab = st.load.is_some() && st.tab.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("EFFECTS"));
         if st.fx_time.is_some() && !(effects_tab || (st.depot_item.is_some() && st.depot_open)) {

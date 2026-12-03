@@ -194,7 +194,7 @@ fn encode_error(png: &Level, built: &Level, alpha: bool) -> Option<String> {
 /// What `contributions` (an item at `dir`) show and build, against the game whose `vz.wad` is the
 /// first of `wads` (none open: what needs no game).
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution]) -> Result<ItemTex, String> {
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec(), copies: Vec::new() };
     let mut manifest = crate::depot::item_manifest(&item);
     manifest.shipment.name = crate::depotsound::SHIPMENT.to_string();
     let mut game = match wads.first() {

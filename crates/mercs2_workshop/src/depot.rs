@@ -38,8 +38,213 @@ impl State {
 #[serde(deny_unknown_fields)]
 pub struct ItemFile {
     pub state: State,
+    /// The item's number, 1 to [`MAX_ITEM_NUMBER`], from the workspace's counter ([`next_number`]).
+    /// Its new entities take keys from [`key_range`]. It never changes; an item made before numbers
+    /// existed gets one when it first needs a key ([`number_item`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u16>,
     #[serde(default)]
     pub contributions: Vec<Contribution>,
+    /// Each Shipment the item was copied into ([`record_copy`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<CopyRecord>,
+}
+
+/// A copy of the item into a Shipment: the Shipment's folder, when (UTC, RFC 3339), the item's
+/// [`content_hash`] then, and the contributions as written into the Shipment's manifest. The copy is
+/// current while the item's hash is still that one, and counts while the manifest still holds them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyRecord {
+    pub shipment: PathBuf,
+    pub at: String,
+    pub sha256: String,
+    pub contributions: Vec<Contribution>,
+}
+
+/// One step of an item's check chain ([`run_chain`]) and what it said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub name: &'static str,
+    pub said: Result<String, String>,
+}
+
+/// The item's check chain past `qm lint`: `qm build` of the item alone into `<item>/_build/`, against
+/// the game stack `wads`; `aset_refcheck` of the overlay WAD it builds; `qm preflight` of the item
+/// alone. The chain stops at the step that fails, which is the last one listed.
+pub fn run_chain(item: &Item, wads: &[String], names: Option<&NameTable>, corpus: Option<&Path>) -> Vec<Step> {
+    use mercs2_quartermaster::build::{self, BuildError};
+    use mercs2_quartermaster::compat::{self, PlanInput};
+    use mercs2_quartermaster::plan::{FindingSeverity, Producer};
+    let mut steps = Vec::new();
+    let f = match &item.file {
+        Ok(f) => f,
+        Err(e) => {
+            steps.push(Step { name: "qm build", said: Err(e.clone()) });
+            return steps;
+        }
+    };
+    let shipment = mercs2_quartermaster::discover::LoadedShipment {
+        root: item.dir.clone(),
+        manifest_path: item.dir.join(ITEM_FILE),
+        format: mercs2_quartermaster::Format::Yaml,
+        manifest: item_manifest(f),
+    };
+    let built = crate::quartermaster::build_stack_paths(wads, &shipment.manifest)
+        .and_then(|paths| mercs2_quartermaster::game::GameStack::open(&paths).map_err(|e| format!("{e:?}")))
+        .and_then(|mut game| match build::build(&shipment, Some(&mut game), names, Some(&item.dir.join(BUILD_DIR)), corpus, None) {
+            Ok(r) => Ok(r.wad),
+            Err(BuildError::Blocked(ds)) => {
+                Err(ds.iter().filter(|d| d.severity >= Severity::Error).map(|d| format!("{}: {}", d.rule.code, d.message)).collect::<Vec<_>>().join("; "))
+            }
+            Err(e) => Err(e.to_string()),
+        });
+    let wad = match built {
+        Ok(Some(wad)) => {
+            let said = std::fs::read(&wad)
+                .map(|b| format!("{} ({} bytes, sha256 {})", wad.display(), b.len(), crate::publish::sha256_hex(&b)))
+                .map_err(|e| format!("{}: {e}", wad.display()));
+            let ok = said.is_ok();
+            steps.push(Step { name: "qm build", said });
+            if !ok {
+                return steps;
+            }
+            Some(wad)
+        }
+        Ok(None) => {
+            steps.push(Step { name: "qm build", said: Ok("no overlay WAD: the item builds none".into()) });
+            None
+        }
+        Err(e) => {
+            steps.push(Step { name: "qm build", said: Err(e) });
+            return steps;
+        }
+    };
+    if let Some(wad) = &wad {
+        let said = mercs2_formats::aset_refcheck::check(wad).and_then(|r| {
+            if r.ok() {
+                Ok(format!("{} rows / {} blocks: every LOD ref resolves, {} rungs hold their asset once", r.rows, r.blocks, r.rungs))
+            } else {
+                Err(format!("{} dangling LOD ref(s), {} rung(s) not holding their asset once", r.dangling.len(), r.unheld.len()))
+            }
+        });
+        let ok = said.is_ok();
+        steps.push(Step { name: "aset_refcheck", said });
+        if !ok {
+            return steps;
+        }
+    }
+    let said = wads
+        .first()
+        .ok_or_else(|| "preflight needs the game's vz.wad: none is configured".to_string())
+        .and_then(|vz| compat::game_root_of(Path::new(vz)))
+        .and_then(|root| compat::plan(&[PlanInput { id: "item", shipment: &shipment }], Producer::Preflight, &root).map_err(|e| e.to_string()))
+        .and_then(|plan| {
+            let errors: Vec<String> = plan
+                .findings
+                .iter()
+                .filter(|f| matches!(f.severity, FindingSeverity::Error | FindingSeverity::Hang))
+                .map(|f| format!("{}: {}", f.code, f.message))
+                .collect();
+            if plan.ok && errors.is_empty() {
+                Ok(format!("load plan with {} finding(s), none an error", plan.findings.len()))
+            } else {
+                Err(errors.join("; "))
+            }
+        });
+    steps.push(Step { name: "qm preflight", said });
+    steps
+}
+
+/// Copy `item` into the Shipment the Shipment page has open (`p`), replacing its earlier copy there,
+/// and record it in `item.yaml` with the time `at`. Returns the Shipment's folder and how many files
+/// went into its `src/`.
+pub fn copy_to_open(p: &mut crate::quartermaster::Panel, names: Option<&NameTable>, item: &Item, at: String) -> Result<(PathBuf, usize), String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let root = p.root().ok_or("open a Shipment on the Shipment page first")?.to_path_buf();
+    let previous = f.copies.iter().find(|c| c.shipment == root).map(|c| c.contributions.clone()).unwrap_or_default();
+    let (files, written) = p.copy_in(names, &item.dir, &f.contributions, &previous)?;
+    record_copy(item, &root, at, written)?;
+    Ok((root, files.len()))
+}
+
+/// The item's content: its contributions as YAML, then each file they name, by path and bytes, in
+/// order. A file that does not read is an error.
+pub fn content_hash(item: &Item) -> Result<String, String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let mut data = serde_norway::to_string(&f.contributions).map_err(|e| e.to_string())?.into_bytes();
+    for c in &f.contributions {
+        for (_, rel) in c.sources() {
+            let path = item.dir.join(rel);
+            data.push(0);
+            data.extend(rel.to_string_lossy().as_bytes());
+            data.push(0);
+            data.extend(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    Ok(crate::publish::sha256_hex(&data))
+}
+
+/// Record in `item.yaml` that the item was copied into `shipment` at `at`, writing `contributions`,
+/// with its [`content_hash`]. A Shipment copied into before keeps one row, the newest.
+fn record_copy(item: &Item, shipment: &Path, at: String, contributions: Vec<Contribution>) -> Result<(), String> {
+    let mut f = item.file.clone()?;
+    let sha256 = content_hash(item)?;
+    f.copies.retain(|c| c.shipment != shipment);
+    f.copies.push(CopyRecord { shipment: shipment.to_path_buf(), at, sha256, contributions });
+    rewrite_item(item, &f)
+}
+
+/// The highest item number: an item's keys are `0x0F000000 + (number << 12) + 1..=0xFFF`, and the
+/// last item's run ends at `0x0FFFFFFF`, below retail's `0x10001B62` run.
+pub const MAX_ITEM_NUMBER: u16 = 0xFFF;
+
+/// The workspace's counter file: the next item number, which only goes up, so a number an item once
+/// held is never given again (its keys may already ship in a Shipment).
+pub const COUNTER_FILE: &str = ".depot.yaml";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counter {
+    next_number: u16,
+}
+
+/// The keys item `number`'s new entities take: `0x0F000000 + (number << 12)` plus 1 to `0xFFF`.
+pub fn key_range(number: u16) -> std::ops::RangeInclusive<u32> {
+    let base = 0x0F00_0000 + ((number as u32) << 12);
+    base + 1..=base + 0xFFF
+}
+
+/// Take the next item number of the workspace at `root`: one past the counter file's and every item's
+/// number, written back to the counter. An error past [`MAX_ITEM_NUMBER`].
+pub fn next_number(ws: &Workspace) -> Result<u16, String> {
+    let path = ws.root.join(COUNTER_FILE);
+    let counted = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_norway::from_str::<Counter>(&text).map_err(|e| format!("{}: {e}", path.display()))?.next_number,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 1,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let held = ws.items.iter().filter_map(|i| i.file.as_ref().ok().and_then(|f| f.number)).max().map_or(1, |n| n + 1);
+    let n = counted.max(held);
+    if n > MAX_ITEM_NUMBER {
+        return Err(format!("the workspace has given out every item number up to {MAX_ITEM_NUMBER}"));
+    }
+    let text = serde_norway::to_string(&Counter { next_number: n + 1 }).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(n)
+}
+
+/// `item`'s number, giving it the workspace's next one ([`next_number`]) and writing it when it has
+/// none.
+pub fn number_item(ws: &Workspace, item: &Item) -> Result<u16, String> {
+    let mut f = item.file.clone()?;
+    if let Some(n) = f.number {
+        return Ok(n);
+    }
+    let n = next_number(ws)?;
+    f.number = Some(n);
+    rewrite_item(item, &f)?;
+    Ok(n)
 }
 
 /// One item found in the workspace.
@@ -59,6 +264,9 @@ pub struct Item {
     /// The newest modification time of anything in the item folder.
     pub modified: Option<SystemTime>,
     pub checks: Checks,
+    /// Each Shipment the item was copied into, and whether that copy is current: the item's
+    /// [`content_hash`] is still the one recorded. Why the hash could not be read, when it could not.
+    pub copied: Result<Vec<(PathBuf, bool)>, String>,
 }
 
 impl Item {
@@ -118,6 +326,9 @@ pub struct Workspace {
     /// Item names held by more than one folder, with every folder holding it. Each is an error: the
     /// items' `src/` files would collide in a Shipment that takes both.
     pub duplicates: Vec<(String, Vec<PathBuf>)>,
+    /// Item numbers held by more than one item, with each item holding it. Each is an error: their new
+    /// entities would take the same keys.
+    pub number_clashes: Vec<(u16, Vec<PathBuf>)>,
     /// Folders below the root that are not items: each Shipment, and each other folder holding files
     /// of its own. A Shipment can be imported, a folder of files made an item.
     pub plain: Vec<PlainFolder>,
@@ -146,7 +357,13 @@ impl Workspace {
     }
 
     pub fn has_error(&self, item: &Item) -> bool {
-        item.file.is_err() || item.checks.errors() > 0 || self.is_duplicate(&item.name)
+        item.file.is_err() || item.checks.errors() > 0 || self.is_duplicate(&item.name) || self.number_clash(item).is_some()
+    }
+
+    /// The other items holding `item`'s number, when any do.
+    pub fn number_clash(&self, item: &Item) -> Option<&[PathBuf]> {
+        let n = item.file.as_ref().ok()?.number?;
+        self.number_clashes.iter().find(|(m, _)| *m == n).map(|(_, dirs)| dirs.as_slice())
     }
 
     pub fn is_duplicate(&self, name: &str) -> bool {
@@ -184,6 +401,16 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
         }
     }
 
+    let mut number_clashes: Vec<(u16, Vec<PathBuf>)> = Vec::new();
+    for i in &items {
+        let Some(n) = i.file.as_ref().ok().and_then(|f| f.number) else { continue };
+        let same: Vec<PathBuf> =
+            items.iter().filter(|j| j.file.as_ref().ok().and_then(|f| f.number) == Some(n)).map(|j| j.dir.clone()).collect();
+        if same.len() > 1 && !number_clashes.iter().any(|(m, _)| *m == n) {
+            number_clashes.push((n, same));
+        }
+    }
+
     let mut folders: Vec<(String, usize)> = Vec::new();
     for entry in read_dir_sorted(root)? {
         if entry.is_dir() && !is_item_dir(&entry) && !is_hidden(&entry) {
@@ -192,7 +419,7 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
             folders.push((name, n));
         }
     }
-    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates, plain })
+    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates, number_clashes, plain })
 }
 
 /// The top-level workspace folder `dir` sits in; empty when `dir` is the root's own child.
@@ -214,7 +441,12 @@ pub fn load_item(root: &Path, dir: &Path, names: Option<&NameTable>) -> Item {
         Ok(f) => check(dir, f, names),
         Err(_) => Checks::default(),
     };
-    Item { name, dir: dir.to_path_buf(), folder, file, text: text.ok(), modified: newest_mtime(dir), checks }
+    let mut item = Item { name, dir: dir.to_path_buf(), folder, file, text: text.ok(), modified: newest_mtime(dir), checks, copied: Ok(Vec::new()) };
+    let copies = item.file.as_ref().map(|f| f.copies.clone()).unwrap_or_default();
+    if !copies.is_empty() {
+        item.copied = content_hash(&item).map(|now| copies.into_iter().map(|c| (c.shipment, c.sha256 == now)).collect());
+    }
+    item
 }
 
 fn parse_item(path: &Path, text: &str) -> Result<ItemFile, String> {
@@ -308,8 +540,9 @@ pub fn create_item(
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
+    let number = next_number(ws)?;
     std::fs::create_dir_all(dir.join("src")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    write_item(&dir, &ItemFile { state: State::Draft, contributions })?;
+    write_item(&dir, &ItemFile { state: State::Draft, number: Some(number), contributions, copies: Vec::new() })?;
     Ok(dir)
 }
 
@@ -421,11 +654,18 @@ fn find_items(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, plain: &mut Vec<P
     Ok(())
 }
 
+/// The folder the item's check chain builds into ([`run_chain`]): output, not the item.
+pub const BUILD_DIR: &str = "_build";
+
+/// The newest modification time of the item's files, `_build/` left out: a build changes no item.
 fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    let mut newest = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let mut newest = None;
     let Ok(rd) = std::fs::read_dir(dir) else { return newest };
     for e in rd.flatten() {
         let p = e.path();
+        if p.is_dir() && e.file_name() == BUILD_DIR {
+            continue;
+        }
         let t = if p.is_dir() { newest_mtime(&p) } else { e.metadata().and_then(|m| m.modified()).ok() };
         if t > newest {
             newest = t;
@@ -449,6 +689,33 @@ mod tests {
         Contribution::PatchLua { target: target.into(), append: PathBuf::from(append) }
     }
 
+    /// Copy to Shipment records the copy in `item.yaml`: current until the item changes, out of date
+    /// after, current again once copied again, one row per Shipment; with no Shipment open, refused.
+    #[test]
+    fn a_copy_is_recorded_and_goes_out_of_date_with_the_item() {
+        let root = temp("copy");
+        let ws = scan(&root, None).unwrap();
+        let c = Contribution::AddPlacement { layer: "vz_state_pmccon004".into(), entity: PathBuf::from("src/props.place.yaml") };
+        let dir = create_item(&ws, "", "props", vec![c]).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/props.place.yaml"), "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [1.0, 2.0, 3.0]\n").unwrap();
+        let mut p = crate::quartermaster::Panel::default();
+        let none = copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:00:00Z".into()).unwrap_err();
+        assert!(none.contains("open a Shipment"), "{none}");
+        let shipment = temp("copy_shipment");
+        p.scaffold(&shipment, None).unwrap();
+        copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:00:00Z".into()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(load_item(&root, &dir, None).copied, Ok(vec![(shipment.clone(), true)]));
+        std::fs::write(dir.join("src/props.place.yaml"), "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [5.0, 2.0, 3.0]\n").unwrap();
+        assert_eq!(load_item(&root, &dir, None).copied, Ok(vec![(shipment.clone(), false)]), "out of date once the item changes");
+        let count = p.contribution_count();
+        copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:01:00Z".into()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.contribution_count(), count, "the copy again replaces the last");
+        let item = load_item(&root, &dir, None);
+        assert_eq!(item.copied, Ok(vec![(shipment.clone(), true)]));
+        assert_eq!(item.file.unwrap().copies.iter().map(|c| c.at.as_str()).collect::<Vec<_>>(), ["2026-12-03T00:01:00Z"]);
+    }
+
     #[test]
     fn an_item_round_trips_through_item_yaml() {
         let root = temp("roundtrip");
@@ -465,6 +732,42 @@ mod tests {
         assert!(text.contains("kind: patch_lua"), "{text}");
     }
 
+    /// Each new item takes the next number; the counter only goes up, so a number an item once held is
+    /// never given again; an older item with none gets one; two items holding one number are an error.
+    #[test]
+    fn items_are_numbered_from_a_counter_that_only_goes_up() {
+        let root = temp("numbers");
+        let ws = scan(&root, None).unwrap();
+        let a = create_item(&ws, "", "a", vec![]).unwrap();
+        let ws = scan(&root, None).unwrap();
+        let b = create_item(&ws, "", "b", vec![]).unwrap();
+        assert_eq!((read_item(&a).unwrap().number, read_item(&b).unwrap().number), (Some(1), Some(2)));
+        // b's folder is renamed away: the counter still gives 3, not 2.
+        std::fs::rename(&b, root.join("gone")).unwrap();
+        std::fs::remove_file(root.join("gone").join(ITEM_FILE)).unwrap();
+        let ws = scan(&root, None).unwrap();
+        let c = create_item(&ws, "", "c", vec![]).unwrap();
+        assert_eq!(read_item(&c).unwrap().number, Some(3));
+        // An item made before numbers: none until it needs one.
+        let old = root.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(ITEM_FILE), "state: draft\n").unwrap();
+        let ws = scan(&root, None).unwrap();
+        let item = ws.items.iter().find(|i| i.name == "old").unwrap();
+        assert_eq!(number_item(&ws, item).unwrap(), 4);
+        assert_eq!(read_item(&old).unwrap().number, Some(4));
+        assert_eq!(std::fs::read_to_string(old.join(ITEM_FILE)).unwrap(), "state: draft\nnumber: 4\n");
+        // A hand-copied item holds its source's number: both are errors.
+        std::fs::create_dir_all(root.join("copy")).unwrap();
+        std::fs::copy(c.join(ITEM_FILE), root.join("copy").join(ITEM_FILE)).unwrap();
+        let ws = scan(&root, None).unwrap();
+        assert_eq!(ws.number_clashes.len(), 1);
+        assert!(ws.items.iter().filter(|i| i.name == "c" || i.name == "copy").all(|i| ws.has_error(i)));
+        assert!(!ws.has_error(ws.items.iter().find(|i| i.name == "a").unwrap()));
+        assert_eq!(key_range(10), 0x0F00_A001..=0x0F00_AFFF);
+        assert_eq!(*key_range(MAX_ITEM_NUMBER).end(), 0x0FFF_FFFF);
+    }
+
     #[test]
     fn scan_finds_items_at_any_depth_and_counts_top_level_folders() {
         let root = temp("scan");
@@ -475,7 +778,7 @@ mod tests {
         let ws = scan(&root, None).unwrap();
         create_item(&ws, "characters/deep", "c", vec![]).unwrap();
         std::fs::create_dir_all(root.join(".git").join("x")).unwrap();
-        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, contributions: vec![] })
+        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, number: None, contributions: vec![], copies: Vec::new() })
             .unwrap();
 
         let ws = scan(&root, None).unwrap();
@@ -503,7 +806,7 @@ mod tests {
         for f in ["missions", "world"] {
             let d = root.join(f).join("same");
             std::fs::create_dir_all(&d).unwrap();
-            write_item(&d, &ItemFile { state: State::Draft, contributions: vec![] }).unwrap();
+            write_item(&d, &ItemFile { state: State::Draft, number: None, contributions: vec![], copies: Vec::new() }).unwrap();
         }
         let ws = scan(&root, None).unwrap();
         assert_eq!(ws.duplicates.len(), 1);

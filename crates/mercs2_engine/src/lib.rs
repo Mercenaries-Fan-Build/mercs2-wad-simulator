@@ -70,6 +70,7 @@ pub mod keys;
 pub mod layer_roles;
 pub mod layers;
 pub mod level_scripts;
+pub mod site_arcs;
 /// Model container → indexed triangle geometry.
 ///
 /// Carved out into its own crate (`mercs2_mesh`) because it is pure decode — no GPU, no

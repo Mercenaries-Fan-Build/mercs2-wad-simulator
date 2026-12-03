@@ -592,8 +592,8 @@ pub struct AssetIndex {
     /// Every ASET type id of the stack and side WADs, with the hashes its rows carry, sorted and
     /// unique: the lists of a type no [`Kind`] claims (terrain meshes, scripts, templates).
     pub by_type: HashMap<u32, Vec<u32>>,
-    /// The PTHS path of every block a layer's ASET row names in the stack, sorted and unique: what
-    /// a layer needle (`GameStack::layer_block_for_edit`) is matched against.
+    /// The PTHS path of every block a layer's ASET row names in the stack, sorted and unique: the
+    /// blocks a manifest's `layer` may name in full (`GameStack::layer_block`).
     pub layer_blocks: Vec<String>,
 }
 

@@ -2446,8 +2446,8 @@ fn edit_world_emits_a_shadowing_layer_overlay_and_no_op_round_trips() {
     let mut game = retail_game();
     // A vz_state block is small and carries placements; find one.
     let mut inputs = None;
-    for needle in ["vz_state_pmccon004", "vz_state_pmc", "vz_state"] {
-        if let Some(i) = game.layer_block_for_edit(needle) {
+    for needle in ["vz_state_pmccon004"] {
+        if let Some(i) = game.layer_block(needle).unwrap() {
             if mercs2_formats::placement::load_placements(&i.block).map(|v| !v.is_empty()).unwrap_or(false) {
                 inputs = Some(i);
                 break;
@@ -2493,7 +2493,7 @@ fn a_retail_layer_extract_writes_back_as_it_was_and_changes_nothing() {
     let mut game = retail_game();
     let mut remodels = 0;
     for needle in ["vz_state_pmccon004", "layers_static"] {
-        let inputs = game.layer_block_for_edit(needle).unwrap_or_else(|| panic!("{needle} in the stack"));
+        let inputs = game.layer_block(needle).unwrap().unwrap_or_else(|| panic!("{needle} in the stack"));
         let places = mercs2_formats::placement::load_placements(&inputs.block).expect("placements");
         let models: std::collections::HashMap<u32, u32> = mercs2_formats::placement::load_model_placements(&inputs.block)
             .into_iter()
@@ -2518,6 +2518,99 @@ fn a_retail_layer_extract_writes_back_as_it_was_and_changes_nothing() {
     assert!(remodels > 0, "neither layer's extract carries a model");
 }
 
+/// A linked child moves on its parent: `link:` rewrites the offset of the one placed link naming it,
+/// the block reseals, and nothing but the link's offset and its container's CSUM changes. A child no
+/// link names is refused.
+#[test]
+fn edit_world_moves_a_linked_child_on_its_link() {
+    use mercs2_formats::physical_link::placed_links_in_order;
+    use mercs2_quartermaster::world;
+    let mut game = retail_game();
+    let layer = "vz_state_mar_city_pristine";
+    let inputs = game.layer_block(layer).unwrap().unwrap_or_else(|| panic!("{layer} in the stack"));
+    let before = placed_links_in_order(&inputs.block).unwrap();
+    let (parent, link) = *before.iter().find(|(_, l)| l.child == 0x0010_D532).expect("the light's link");
+    eprintln!("0x0010D532 on 0x{parent:08X}: {link:?}");
+    let doc = world::parse(&format!(
+        "edits:\n  - entity: \"0x0010D532\"\n    link:\n      pos: [{}, {}, {}]\n",
+        link.pos[0] + 3.0,
+        link.pos[1],
+        link.pos[2]
+    ))
+    .unwrap();
+    let (edited, moved, _) = build::edit_world_block(&inputs.block, &doc, layer).unwrap();
+    assert_eq!(moved, 1);
+    let after = placed_links_in_order(&edited).unwrap();
+    assert_eq!(after.len(), before.len());
+    let (p2, l2) = *after.iter().find(|(_, l)| l.child == 0x0010_D532).unwrap();
+    assert_eq!((p2, l2.hard_point, l2.name, l2.quat), (parent, link.hard_point, link.name, link.quat));
+    assert_eq!(l2.pos, [link.pos[0] + 3.0, link.pos[1], link.pos[2]]);
+    for ((_, a), (_, b)) in before.iter().zip(&after) {
+        if a.child != 0x0010_D532 {
+            assert_eq!(a, b);
+        }
+    }
+    let changed = inputs.block.iter().zip(&edited).filter(|(a, b)| a != b).count();
+    assert!((1..=8).contains(&changed), "{changed} bytes changed");
+    // The resealed block reads as the game reads it: every container's CSUM holds.
+    for (i, (_, r)) in mercs2_formats::ucfx::block_chunk_spans(&edited).unwrap().iter().enumerate() {
+        let tag = r.end - 8;
+        if &edited[tag..tag + 4] == b"CSUM" {
+            let sum = u32::from_le_bytes(edited[tag + 4..tag + 8].try_into().unwrap());
+            assert_eq!(sum, mercs2_formats::crc32::crc32_mercs2(&edited[r.start..tag]), "container {i}");
+        }
+    }
+    let control = before.iter().map(|(k, _)| *k).find(|k| before.iter().all(|(_, l)| l.child != *k)).expect("a parent no link names");
+    let refused = world::parse(&format!("edits:\n  - entity: \"0x{control:08X}\"\n    link:\n      pos: [0.0, 0.0, 0.0]\n")).unwrap();
+    let e = build::edit_world_block(&inputs.block, &refused, layer).unwrap_err();
+    assert!(e.contains("no placed PhysicalLink names"), "{e}");
+}
+
+/// Two Shipments that edit different layers of one block conflict: each ships the whole block at its
+/// path, so the one mounted last would erase the other's edit. The link refuses them as M0207, naming
+/// the block; one Shipment editing both layers links.
+#[test]
+fn two_shipments_writing_one_block_conflict_whatever_layers_they_name() {
+    let mut game = retail_game();
+    let corpus = corpus_for_tests();
+    let root = scratch("world_block_claim");
+    let mut edit = |layer: &str| {
+        let inputs = game.layer_by_name(layer).unwrap().unwrap_or_else(|| panic!("{layer} is a retail layer")).0;
+        let p = mercs2_formats::placement::load_placements(&inputs.block).unwrap()[0].clone();
+        (inputs.path, format!("  - entity: \"0x{:08X}\"\n    pos: [{}, {}, {}]\n", p.key, p.pos[0] + 3.0, p.pos[1], p.pos[2]))
+    };
+    let (path_a, a_edit) = edit("vz_angel_falls_base");
+    let (path_b, b_edit) = edit("vz_chi_job005_b");
+    assert!(path_a.eq_ignore_ascii_case(&path_b), "both layers are in one block: {path_a} and {path_b}");
+    let ship = |name: &str, files: &[(&str, &str, &str)]| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let mut contributions = String::new();
+        for (file, layer, text) in files {
+            std::fs::write(dir.join("src").join(file), format!("edits:\n{text}")).unwrap();
+            contributions.push_str(&format!("  - kind: edit_world\n    layer: {layer}\n    edits: src/{file}\n"));
+        }
+        common::build::named_shipment(&dir, name, &contributions)
+    };
+    let a = ship("edits-a", &[("a.yaml", "vz_angel_falls_base", &a_edit)]);
+    let b = ship("edits-b", &[("b.yaml", "vz_chi_job005_b", &b_edit)]);
+    let plan = match build::link_installed(&request(&[&a, &b], &arg_ids(2)), &mut game, &corpus, &root.join("two"), None) {
+        Err(BuildError::Plan(plan)) => *plan,
+        Err(other) => panic!("expected a refused plan, got {other}"),
+        Ok(_) => panic!("two Shipments writing one block must conflict"),
+    };
+    let m0207: Vec<_> = plan.findings.iter().filter(|f| f.code == "M0207").collect();
+    assert_eq!(m0207.len(), 1, "{:?}", plan.findings);
+    assert!(m0207[0].message.contains("edits-a") && m0207[0].message.contains("edits-b"), "{}", m0207[0].message);
+    assert!(m0207[0].message.to_ascii_lowercase().contains(&path_a.to_ascii_lowercase()), "{}", m0207[0].message);
+    assert_eq!(m0207[0].items, vec!["arg:1".to_string(), "arg:2".to_string()]);
+
+    let both = ship("edits-both", &[("a.yaml", "vz_angel_falls_base", &a_edit), ("b.yaml", "vz_chi_job005_b", &b_edit)]);
+    let report = build::link_installed(&request(&[&both], &arg_ids(1)), &mut game, &corpus, &root.join("one"), None)
+        .expect("one Shipment writing both layers links");
+    assert!(report.plan.ok, "{:?}", report.plan.findings);
+}
+
 /// ★ edit_world end to end: a Shipment that moves one entity in a real layer builds into an overlay
 /// that shadows the base layer and reads the entity back at its new position.
 #[test]
@@ -2525,8 +2618,8 @@ fn edit_world_builds_an_overlay_that_moves_an_entity() {
     let mut game = retail_game();
     // Find a layer needle that resolves to a block with placements.
     let mut found = None;
-    for needle in ["vz_state_pmccon004", "vz_state_pmc", "vz_state"] {
-        if let Some(inp) = game.layer_block_for_edit(needle) {
+    for needle in ["vz_state_pmccon004"] {
+        if let Some(inp) = game.layer_block(needle).unwrap() {
             if let Ok(p) = mercs2_formats::placement::load_placements(&inp.block) {
                 if !p.is_empty() {
                     found = Some((needle.to_string(), inp.block.clone(), p[0].clone(), inp.path.clone()));
@@ -4676,7 +4769,7 @@ fn placement_shipment(label: &str, entities: &str, contributions: &str) -> disco
 
 /// A key `layers_static`'s block places, and one no layer of the game places.
 fn placed_and_free_key(game: &mut mercs2_quartermaster::GameStack) -> (u32, u32) {
-    let inputs = game.layer_block_for_edit("layers_static").expect("layers_static in the stack");
+    let inputs = game.layer_block("layers_static").unwrap().expect("layers_static in the stack");
     let keys = mercs2_formats::placement::entity_key_set(&inputs.block);
     let placed = *keys.iter().min().expect("layers_static places entities");
     let all = game_keys(game);
@@ -4704,7 +4797,7 @@ fn m0198_refuses_a_key_already_placed() {
     let mut game = retail_game();
     let (placed, free) = placed_and_free_key(&mut game);
     let elsewhere = {
-        let in_static = mercs2_formats::placement::entity_key_set(&game.layer_block_for_edit("layers_static").unwrap().block);
+        let in_static = mercs2_formats::placement::entity_key_set(&game.layer_block("layers_static").unwrap().unwrap().block);
         *game_keys(&mut game).keys().find(|k| !in_static.contains(k)).expect("a key placed outside layers_static")
     };
     let entity = |key: u32| format!("key: \"0x{key:08X}\"\nmodel: global_barrela\npos: [0, 0, 0]\n");
@@ -4816,6 +4909,9 @@ fn an_add_placement_with_a_fresh_key_builds_and_places_it() {
         let r = pb::read_layer_records(container).unwrap_or_else(|e| panic!("{layer}: {e}"));
         let model = mercs2_quartermaster::manifest::asset_hash("global_barrela");
         assert!(r.models.contains(&(free, model)), "{layer}: the ModelName record");
+        // A record that names nothing is named retail's way, "<model> 0x<key>".
+        let name = r.names.iter().find(|n| n.0 == free).map(|n| n.1.as_str());
+        assert_eq!(name, Some(format!("global_barrela 0x{free:08x}").as_str()), "{layer}: the Name record");
         let t = r.transforms.iter().find(|t| t.0 == free).unwrap_or_else(|| panic!("{layer}: the Transform record"));
         assert_eq!(t.1, [10.0, 2.0, 30.0]);
         assert_eq!(r.flags.iter().find(|f| f.0 == free).map(|f| f.1), Some(pb::FLGS_MODEL_PLACEMENT), "{layer}");
@@ -4850,7 +4946,7 @@ fn an_add_layer_is_a_new_last_entry_of_the_templates_block() {
     use mercs2_formats::types::TYPE_HASH_LAYER;
     let mut game = retail_game();
     let (_, free) = placed_and_free_key(&mut game);
-    let base = game.layer_block_for_edit("vz_state_pmccon040").expect("vz_state_pmccon040");
+    let base = game.layer_block("vz_state_pmccon040").unwrap().expect("vz_state_pmccon040");
     let s = placement_shipment(
         "add_layer_new",
         &format!("- key: \"0x{free:08X}\"\n  model: global_barrela\n  pos: [1, 2, 3]\n- key: \"0x{:08X}\"\n  model: global_barrela\n  pos: [4, 5, 6]\n", free + 1),
@@ -4997,4 +5093,15 @@ fn an_overlay_and_the_link_share_no_block_after_the_deploy_drops_the_promised_on
     for p in &kept {
         assert!(!link_wad.iter().any(|l| l.eq_ignore_ascii_case(p)), "{p} ships in the overlay after the deploy drops the promised blocks, and in the link WAD");
     }
+}
+
+/// `layer` names a layer or a block in full: part of a name is no name.
+#[test]
+fn a_layer_or_block_is_named_in_full() {
+    let mut game = retail_game();
+    let by_layer = game.layer_block("vz_merida_tiny").unwrap().expect("a layer of layers_static");
+    let by_block = game.layer_block("LAYERS_STATIC").unwrap().expect("the block, in any case");
+    assert_eq!((by_layer.block_index, by_layer.path.clone()), (by_block.block_index, by_block.path));
+    assert!(game.layer_block("vz_state_pmccon00").unwrap().is_none(), "part of vz_state_pmccon004");
+    assert!(game.layer_block("layers_stat").unwrap().is_none(), "part of layers_static");
 }

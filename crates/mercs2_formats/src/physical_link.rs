@@ -83,6 +83,49 @@ pub fn placed_links_in_order(block: &[u8]) -> Result<Vec<(u32, PhysicalLink)>, S
     Ok(out)
 }
 
+/// The byte offset in `block` of each placed link record (after its `u32` key) whose child is `child`.
+fn placed_records_of(block: &[u8], child: u32) -> Result<Vec<usize>, String> {
+    let mut out = Vec::new();
+    for c in crate::placement::comp_inventory(block) {
+        if c.info_name.as_deref() != Some(CLASS) {
+            continue;
+        }
+        let (Some(off), Some(size)) = (c.data_off, c.data_size) else { continue };
+        if off + size > block.len() || size % (4 + RECORD) != 0 {
+            return Err(format!("{CLASS}: {size} data bytes at {off} are not whole {}-byte records in the block", 4 + RECORD));
+        }
+        for r in (off..off + size).step_by(4 + RECORD) {
+            if u32::from_le_bytes([block[r + 4], block[r + 5], block[r + 6], block[r + 7]]) == child {
+                out.push(r + 4);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Rewrite the offset of the one placed link whose child is `child`, in a decompressed placement block:
+/// its position (`+0x0C`) and quaternion (`+0x1C`), leaving every other byte as it was. Returns the
+/// record's byte offset. An error when no link, or more than one, names the child.
+pub fn patch_placed_link(block: &mut [u8], child: u32, pos: Option<[f32; 3]>, quat: Option<[f32; 4]>) -> Result<usize, String> {
+    let at = match placed_records_of(block, child)?.as_slice() {
+        [one] => *one,
+        [] => return Err(format!("no placed {CLASS} names 0x{child:08X} as its child")),
+        many => return Err(format!("{} placed {CLASS} records name 0x{child:08X} as their child", many.len())),
+    };
+    let put = |block: &mut [u8], o: usize, v: &[f32]| {
+        for (i, f) in v.iter().enumerate() {
+            block[o + i * 4..o + i * 4 + 4].copy_from_slice(&f.to_le_bytes());
+        }
+    };
+    if let Some(p) = pos {
+        put(block, at + 0x0C, &p);
+    }
+    if let Some(q) = quat {
+        put(block, at + 0x1C, &q);
+    }
+    Ok(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

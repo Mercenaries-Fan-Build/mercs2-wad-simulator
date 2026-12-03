@@ -903,6 +903,26 @@ impl std::fmt::Display for SelfConflict {
 }
 
 /// Duplicate WRITE claims within a single manifest that cannot accumulate.
+/// The layer whose block contribution `c` writes, as claimed: `edit_world`'s, `add_placement`'s and
+/// `add_tiny_geometry`'s layer, `add_layer`'s template.
+fn layer_block_claim(c: &Contribution) -> Option<Claim> {
+    match c {
+        Contribution::EditWorld { layer, .. } | Contribution::AddPlacement { layer, .. } | Contribution::AddTinyGeometry { layer, .. } => {
+            Some(Claim::asset(layer).0)
+        }
+        Contribution::AddLayer { template, .. } => Some(Claim::asset(template).0),
+        _ => None,
+    }
+}
+
+/// Whether every one of `indices` claims `claim` as the layer whose block it writes. Within one
+/// Shipment those writes compose: the build applies them to the block in contribution order and ships
+/// it once (`manifest_format.md`, `add_placement` and `add_layer`). Across Shipments they still
+/// conflict ([`conflicts`], M0207 at link).
+fn writes_one_layer_block(manifest: &Manifest, claim: &Claim, indices: &[usize]) -> bool {
+    indices.iter().all(|&i| manifest.contributions.get(i).and_then(layer_block_claim).as_ref() == Some(claim))
+}
+
 pub fn self_conflicts(manifest: &Manifest) -> Vec<SelfConflict> {
     let mut by_claim: BTreeMap<Claim, (MergeClass, Vec<usize>, Option<String>)> = BTreeMap::new();
     for r in claims(manifest)
@@ -925,6 +945,7 @@ pub fn self_conflicts(manifest: &Manifest) -> Vec<SelfConflict> {
     by_claim
         .into_iter()
         .filter(|(_, (class, indices, _))| indices.len() > 1 && *class != MergeClass::OrderedList)
+        .filter(|(claim, (_, indices, _))| !writes_one_layer_block(manifest, claim, indices))
         .map(|(claim, (class, indices, name))| SelfConflict {
             claim,
             class,

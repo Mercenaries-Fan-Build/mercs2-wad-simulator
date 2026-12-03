@@ -73,7 +73,7 @@ pub fn layers_block(layers: &[(u32, &[u8])]) -> Result<Vec<u8>, String> {
 /// What contribution `index` of `contributions` (an item at `dir`) builds, against `sw`.
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution], index: usize, sw: &StandInWorld) -> Result<TinyAfter, String> {
     let world = &sw.world;
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec(), copies: Vec::new() };
     let manifest = crate::depot::item_manifest(&item);
     let cs = tiny::contributions(&manifest);
     let c = cs.iter().find(|c| c.index == index).ok_or_else(|| format!("contribution {index} is no add_tiny_geometry"))?;

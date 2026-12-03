@@ -308,7 +308,7 @@ pub struct AsetRow {
     pub type_id: u32,
 }
 
-/// What [`GameStack::layer_block_for_edit`] hands back: the whole placement layer block, the PTHS
+/// What [`GameStack::layer_block`] hands back: the whole placement layer block, the PTHS
 /// path to shadow, its archive index, and its ASET rows to restate.
 #[derive(Debug, Clone)]
 pub struct LayerEditInputs {
@@ -768,18 +768,21 @@ impl GameStack {
     /// sub-blocks), so there is no minimal-container trick — the overlay carries the edited block at
     /// the base's own path, with its ASET rows restated. Returns the decompressed block, its PTHS
     /// path, its archive block index (for the rung remap), and its ASET rows.
-    pub fn layer_block_for_edit(&mut self, needle: &str) -> Option<LayerEditInputs> {
-        let needle = needle.to_lowercase();
+    ///
+    /// `name` is a layer's name (the block holding it, [`Self::layer_by_name`]) or a block's: the name
+    /// in its path, `layers_static` for `blocks\VZ\layers_static_P000_Q3.block`, in any case,
+    /// last-mounted-wins. Part of a name is neither: it could name another block that shares the text.
+    pub fn layer_block(&mut self, name: &str) -> Result<Option<LayerEditInputs>, String> {
+        if let Some((inputs, _)) = self.layer_by_name(name)? {
+            return Ok(Some(inputs));
+        }
         for wad in self.wads.iter_mut().rev() {
-            let Some(idx) = wad.archive.paths.iter().position(|p| p.to_lowercase().contains(&needle))
+            let Some(idx) = wad.archive.paths.iter().position(|p| block_name(p).is_some_and(|n| n.eq_ignore_ascii_case(name)))
             else {
                 continue;
             };
-            let Ok(dec) =
-                mercs2_formats::sges::decompress_block(&mut wad.file, &wad.archive.indx, idx as u16)
-            else {
-                continue;
-            };
+            let block = mercs2_formats::sges::decompress_block(&mut wad.file, &wad.archive.indx, idx as u16)
+                .map_err(|e| format!("{}: block {idx}, {name}: {e}", wad.path.display()))?;
             let rows = wad
                 .archive
                 .aset
@@ -792,14 +795,9 @@ impl GameStack {
                     type_id: e.type_id,
                 })
                 .collect();
-            return Some(LayerEditInputs {
-                block: dec,
-                path: wad.archive.paths[idx].clone(),
-                block_index: idx as u32,
-                rows,
-            });
+            return Ok(Some(LayerEditInputs { block, path: wad.archive.paths[idx].clone(), block_index: idx as u32, rows }));
         }
-        None
+        Ok(None)
     }
 
     /// The block holding the layer NAMED `name` (its sub-block's entry is `m2(name)`, type
@@ -1011,6 +1009,13 @@ impl GameStack {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_blocks_name_is_its_path_less_the_rung() {
+        assert_eq!(block_name("blocks\\VZ\\layers_static_P000_Q3.block"), Some("layers_static"));
+        assert_eq!(block_name("blocks/VZ/vz_state_pmccon004_P000_Q3.block"), Some("vz_state_pmccon004"));
+        assert_eq!(block_name("nothing.bin"), None);
+    }
+
     fn scratch(label: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("qm_game_{}_{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1162,4 +1167,11 @@ mod tests {
         let err = GameStack::open(&[]).unwrap_err();
         assert!(err.to_string().contains("qm lint"), "{err}");
     }
+}
+
+/// The name a block's path gives it: `layers_static` for `blocks\VZ\layers_static_P000_Q3.block`.
+pub fn block_name(path: &str) -> Option<&str> {
+    let file = path.rsplit(['\\', '/']).next()?;
+    let at = file.to_ascii_lowercase().rfind("_p0")?;
+    Some(&file[..at])
 }

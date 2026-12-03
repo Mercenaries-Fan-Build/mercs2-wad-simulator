@@ -40,7 +40,7 @@ impl Marks {
 }
 
 /// `path` asset: `u16 2, u16 1, u32 n, n × vec3`.
-fn path_points(body: &[u8]) -> Result<Vec<Vec3>, String> {
+pub(crate) fn path_points(body: &[u8]) -> Result<Vec<Vec3>, String> {
     let f = |at: usize| f32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
     if body.len() < 8 {
         return Err(format!("a path of {} bytes", body.len()));
@@ -66,7 +66,7 @@ pub(crate) fn region_points(body: &[u8]) -> Result<Vec<[f32; 2]>, String> {
 }
 
 /// The chunk an asset's data sits in.
-fn asset_body(w: &mut WadStack, ty: u32, hash: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn asset_body(w: &mut WadStack, ty: u32, hash: u32) -> Result<Vec<u8>, String> {
     let c = w.typed_container(ty, hash)?;
     mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("0x{hash:08X}: no data chunk"))
 }

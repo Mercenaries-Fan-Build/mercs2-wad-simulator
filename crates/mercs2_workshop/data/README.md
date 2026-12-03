@@ -29,6 +29,14 @@ opens it in the game, a movie another one loads into its `_level1` under that pa
 evidence (the shipped-Lua line, the parent's `getURL`, the movie's content, or the sibling name
 convention when nothing names it). Edited by hand; `index::ui_group_tests` checks every row.
 
+## Pool counts
+
+`pools_mid_mission.txt` is `mercs2_probe dump-containers` of the 2026-10-21 mid-mission capture
+(`game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp`), as the probe
+prints it: one row per ECS container, `VA class id N count N stride N per_page N Name`. The Level page's
+Checks board shows each container's count beside its `cdbsizes.ini` presize (`levelchecks::pools`).
+Regenerate it with that command from another capture.
+
 ## Regenerate `production_names.json` (after new names land)
 1. Fold verified names into `aset_discovered_names.json` here (and the rainbow table the
    `rainbow_table` key names).

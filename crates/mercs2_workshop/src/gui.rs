@@ -286,6 +286,8 @@ pub(crate) fn run_headless(ctx: &egui::Context, input: egui::RawInput, build: im
 pub enum Side {
     Left,
     Right,
+    /// Under the centre, between the side panels: `width` is then its height.
+    Bottom,
 }
 
 /// A resizable side panel held at `width`, which only a drag of the panel's edge changes.
@@ -310,6 +312,7 @@ pub fn held_side_panel<R>(
     let edge = match side {
         Side::Left => avail.left(),
         Side::Right => avail.right(),
+        Side::Bottom => avail.bottom(),
     };
     // The panel's own id and resize handle (`Panel::id`, `resize_widget_id` in `panel.rs`).
     let resize_id = root.scope_id().with(salt).with("__resize");
@@ -317,14 +320,19 @@ pub fn held_side_panel<R>(
     if let Some(r) = &drag {
         if r.dragged() {
             if let Some(p) = r.interact_pointer_pos() {
-                *width = (p.x - edge).abs();
+                *width = match side {
+                    Side::Bottom => (p.y - edge).abs(),
+                    Side::Left | Side::Right => (p.x - edge).abs(),
+                };
             }
         }
     }
-    *width = width.clamp(range.min, range.max).min(avail.width());
+    let room = if matches!(side, Side::Bottom) { avail.height() } else { avail.width() };
+    *width = width.clamp(range.min, range.max).min(room);
     let (panel, separator) = match side {
         Side::Left => (egui::Panel::left(salt), SeparatorEdge::Right),
         Side::Right => (egui::Panel::right(salt), SeparatorEdge::Left),
+        Side::Bottom => (egui::Panel::bottom(salt), SeparatorEdge::Top),
     };
     let out = panel.resizable(true).exact_size(*width).frame(panel_frame(frame, separator)).show(root, |ui| {
         // In a child the panel does not measure: egui cuts a panel's rect back to its range from
@@ -335,15 +343,17 @@ pub fn held_side_panel<R>(
     // egui picks the cursor from the panel's own range, which `exact_size` collapses to one
     // width; pick it from the real range instead.
     if root.read_response(resize_id).is_some_and(|r| r.hovered() || r.dragged()) {
-        use Side::{Left, Right};
-        let icon = if *width <= range.min {
-            if side == Left { egui::CursorIcon::ResizeEast } else { egui::CursorIcon::ResizeWest }
-        } else if *width < range.max {
-            egui::CursorIcon::ResizeHorizontal
-        } else if side == Right {
-            egui::CursorIcon::ResizeEast
-        } else {
-            egui::CursorIcon::ResizeWest
+        use Side::{Bottom, Left, Right};
+        let icon = match side {
+            Bottom if *width <= range.min => egui::CursorIcon::ResizeNorth,
+            Bottom if *width < range.max => egui::CursorIcon::ResizeVertical,
+            Bottom => egui::CursorIcon::ResizeSouth,
+            _ if *width <= range.min => {
+                if side == Left { egui::CursorIcon::ResizeEast } else { egui::CursorIcon::ResizeWest }
+            }
+            _ if *width < range.max => egui::CursorIcon::ResizeHorizontal,
+            Right => egui::CursorIcon::ResizeEast,
+            Left => egui::CursorIcon::ResizeWest,
         };
         root.set_cursor_icon(icon);
     }

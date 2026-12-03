@@ -600,6 +600,9 @@ pub struct Scene {
     /// instances of the same model can sit at different rungs and different damage states — which is
     /// exactly what `hidden_draws` could never express.
     entity_state: HashMap<(WorldScope, Entity), crate::render_state::RenderState>,
+    /// Entities not drawn in any pass ([`set_entity_hidden`](Self::set_entity_hidden)): an editor's
+    /// show switches, not object state.
+    hidden_entities: HashSet<(WorldScope, Entity)>,
     start: std::time::Instant,
     /// Explicit view matrix + (near, far) supplied per frame by a caller-driven camera
     /// (the fly / third-person camera). `None` = default close orbit around the origin (`--ecs`).
@@ -1445,6 +1448,7 @@ impl Scene {
             models: HashMap::new(),
             hidden_draws: HashMap::new(),
             entity_state: HashMap::new(),
+            hidden_entities: HashSet::new(),
             entities: HashMap::new(),
             start: std::time::Instant::now(),
             view_cam: None,
@@ -1989,6 +1993,7 @@ impl Scene {
         self.models.retain(|(s, _), _| *s != scope);
         self.entities.retain(|(s, _), _| *s != scope);
         self.entity_state.retain(|(s, _), _| *s != scope);
+        self.hidden_entities.retain(|(s, _)| *s != scope);
         self.hidden_draws.retain(|(s, _), _| *s != scope);
         self.terrain_views.retain(|(s, _), _| *s != scope);
         self.scrub_packs.retain(|(s, _), _| *s != scope);
@@ -2507,6 +2512,16 @@ impl Scene {
     pub fn forget_entity(&mut self, scope: WorldScope, e: Entity) {
         self.entities.remove(&(scope, e));
         self.entity_state.remove(&(scope, e));
+        self.hidden_entities.remove(&(scope, e));
+    }
+
+    /// Draw entity `e` of world `scope` in no pass, or again.
+    pub fn set_entity_hidden(&mut self, scope: WorldScope, e: Entity, hidden: bool) {
+        if hidden {
+            self.hidden_entities.insert((scope, e));
+        } else {
+            self.hidden_entities.remove(&(scope, e));
+        }
     }
 
     /// Create per-entity GPU resources (MVP + bone palette) sized to the model, once.
@@ -3120,6 +3135,9 @@ impl Scene {
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
         let mut items: Vec<DrawItem> = Vec::new();
         for (e, xform, mref, pal) in world.query::<(Entity, &Transform, &ModelRef, &SkinPalette)>().iter() {
+            if self.hidden_entities.contains(&(scope, e)) {
+                continue;
+            }
             if let Some((_, base)) = self.terrain_hidden.filter(|(s, _)| *s == scope) {
                 if mref.model == base || self.models.get(&(scope, mref.model)).is_some_and(|m| m.terrain_blend) {
                     continue;

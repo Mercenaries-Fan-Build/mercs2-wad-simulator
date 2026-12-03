@@ -121,6 +121,7 @@ pub mod anim;
 pub mod anim_container;
 pub mod anim_select;
 pub mod animgroup;
+pub mod aset_refcheck;
 pub mod aset_type_ids;
 pub mod atmosphere;
 pub mod bink;

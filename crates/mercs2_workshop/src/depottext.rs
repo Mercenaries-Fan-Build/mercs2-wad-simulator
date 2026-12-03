@@ -293,7 +293,7 @@ pub struct After {
 /// changes are the vz.wad copy's is left out. `Err` is qm's refusal.
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution]) -> Result<Vec<After>, String> {
     let mut game = mercs2_quartermaster::game::GameStack::open(wads).map_err(|e| format!("{e:?}"))?;
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec(), copies: Vec::new() };
     let s = mercs2_quartermaster::discover::LoadedShipment {
         root: dir.to_path_buf(),
         manifest_path: dir.join(crate::depot::ITEM_FILE),

@@ -123,7 +123,7 @@ The layer view is the Level page's viewport; its outliner lists the layers
 | Entity table (inspector) | every entity: name and kind, with template and position on hover; click selects it and frames it; clicking an entity in the viewport selects its row and scrolls to it. The selection's card names its template, position, models and why a part does not draw | `layerview::{inspector, pick}` | — | test: `pick` (nearest under the cursor, a marker's reach); `--ui-state` `entity` capture |
 | Inspector: layer card | entity count by kind, its block, the models it uses with how many entities use each (missing ones in red) | `layerview::inspector` | — | captures |
 | Row menu | New Depot item from this ▸ `activate_layer` / `edit_world`; on a hash-only layer the routes are absent (neither the path search nor `MarkForAddition` can resolve a hash). A routed `activate_layer` seeds `replaces: []`: the stub's placeholder would remove an unrelated layer | `quartermaster::seeded`, `app::layer_menu` | `item.yaml` | test: a seeded `activate_layer` replaces nothing |
-| `layer_block_for_edit` | returns the first block whose path contains the text and can over-read a shared block; replaced by the exact `layer_by_name` lookup | `quartermaster` | — | test |
+| `GameStack::layer_block` | a layer's name, or a block's, in full and in any case; part of a name is refused (decided with the user, 2026-12-02: the block name `layers_static` stays) | `quartermaster` | — | `a_layer_or_block_is_named_in_full` |
 
 ## Order of work
 
