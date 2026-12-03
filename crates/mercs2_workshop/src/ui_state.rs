@@ -85,6 +85,9 @@ pub struct UiState {
     /// Open `depot_item` in its editor rather than only selecting it.
     #[serde(default)]
     pub depot_open: bool,
+    /// With `depot_item`: run its check chain (build, aset_refcheck, preflight); captured once it is done.
+    #[serde(default)]
+    pub depot_chain: bool,
     /// Open the Depot's New item dialog with this kind chosen.
     pub depot_new: Option<String>,
     /// With `depot_item`: draw the picker with this label (as its field shows it) open.
