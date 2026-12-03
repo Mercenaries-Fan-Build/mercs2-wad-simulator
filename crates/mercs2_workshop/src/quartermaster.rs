@@ -628,6 +628,110 @@ impl Panel {
         Ok(PathBuf::from("src").join(leaf))
     }
 
+    /// Copy a Depot item into the open Shipment: each file `contributions` name, relative to `item_dir`,
+    /// into `src/` through [`Self::import_source`], and the contributions added with their paths at the
+    /// copies. `previous` is what an earlier copy of the item wrote: still in the manifest, it is
+    /// replaced in place and the files only it named are removed; gone, the copy is a new one; changed
+    /// in the Shipment since, the copy is refused. Returns each file's item and Shipment path, and the
+    /// contributions as written. Refused, with every file it made and the manifest put back, when
+    /// `qm lint` of the Shipment with the copy has an error.
+    pub(crate) fn copy_in(
+        &mut self,
+        names: Option<&NameTable>,
+        item_dir: &Path,
+        contributions: &[Contribution],
+        previous: &[Contribution],
+    ) -> Result<(Vec<(PathBuf, PathBuf)>, Vec<Contribution>), String> {
+        let (root, path, now) = match &self.shipment {
+            Some(sh) => (sh.root.clone(), sh.manifest_path.clone(), sh.manifest.contributions.clone()),
+            None => return Err("open a Shipment on the Shipment page first".into()),
+        };
+        // Each of the last copy's contributions: still there as written, replaced; gone, nothing to
+        // replace; another naming its file, changed in the Shipment, which a copy would lose.
+        let mut replace = Vec::new();
+        for c in previous {
+            match now.iter().position(|n| n == c) {
+                Some(i) => replace.push(i),
+                None => {
+                    let files: Vec<PathBuf> = c.sources().into_iter().map(|(_, p)| p.to_path_buf()).collect();
+                    if now.iter().any(|n| n.sources().iter().any(|(_, p)| files.iter().any(|f| f == p))) {
+                        return Err(format!(
+                            "the item's last copy in {} was changed there since; copying again would lose that change. Remove it from the Shipment, or copy into another",
+                            root.display()
+                        ));
+                    }
+                }
+            }
+        }
+        let prior = self.manifest_text.clone().ok_or_else(|| format!("{}: it was not read", path.display()))?;
+        // `import_source` never overwrites, so the files `src/` did not hold before are the copy's own.
+        let src = root.join("src");
+        let listed = |dir: &Path| -> std::collections::BTreeSet<PathBuf> {
+            std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default()
+        };
+        let before = listed(&src);
+        let undo = |why: String| -> String {
+            for p in listed(&src).difference(&before) {
+                if let Err(e) = std::fs::remove_file(p) {
+                    return format!("{why}; and {} the copy made was not removed: {e}", p.display());
+                }
+            }
+            why
+        };
+        let (mut copied, mut added) = (Vec::new(), Vec::new());
+        for c in contributions {
+            let mut c = c.clone();
+            for (_, slot) in c.sources_mut() {
+                let from = item_dir.join(&*slot);
+                if !from.is_file() {
+                    return Err(undo(format!("{} is not a file", from.display())));
+                }
+                let rel = Self::import_source(&root, &from).map_err(&undo)?;
+                copied.push((slot.clone(), rel.clone()));
+                *slot = rel;
+            }
+            added.push(c);
+        }
+        let written = added.clone();
+        self.mutate(names, |m| {
+            // The new copy takes the old one's place: where its first contribution stood.
+            let first = replace.iter().min().copied().unwrap_or(m.contributions.len());
+            let mut kept = Vec::new();
+            for (i, c) in std::mem::take(&mut m.contributions).into_iter().enumerate() {
+                if i == first {
+                    kept.append(&mut added);
+                }
+                if !replace.contains(&i) {
+                    kept.push(c);
+                }
+            }
+            kept.append(&mut added);
+            m.contributions = kept;
+        })
+        .map_err(&undo)?;
+        let errors: Vec<String> =
+            self.diagnostics.iter().filter(|d| d.severity >= Severity::Error).map(|d| format!("{}: {}", d.rule.code, d.message)).collect();
+        if !errors.is_empty() {
+            std::fs::write(&path, &prior).map_err(|e| undo(format!("{}: {e}", path.display())))?;
+            self.open_shipment(&root, names);
+            return Err(undo(format!("the Shipment with the copy fails qm lint, so nothing was copied: {}", errors.join("; "))));
+        }
+        // The files only the old copy named go with it.
+        let named: Vec<PathBuf> = self
+            .shipment
+            .as_ref()
+            .map(|sh| sh.manifest.contributions.iter().flat_map(|c| c.sources().into_iter().map(|(_, p)| p.to_path_buf())).collect())
+            .unwrap_or_default();
+        for c in previous.iter().filter(|_| !replace.is_empty()) {
+            for (_, rel) in c.sources() {
+                if !named.iter().any(|n| n == rel) && root.join(rel).is_file() {
+                    std::fs::remove_file(root.join(rel)).map_err(|e| format!("{}: {e}", root.join(rel).display()))?;
+                }
+            }
+        }
+        Ok((copied, written))
+    }
+
     /// A suffix that does not collide with what is already queued.
     fn next_stub_index(&self) -> usize {
         self.shipment
@@ -5099,6 +5203,68 @@ mod tests {
             }
         }
         assert!(routes_for(Subject::Other).is_empty());
+    }
+
+    /// Copy to Shipment: the item's file lands in `src/` and its contribution names the copy; another
+    /// item's file of that name and other bytes takes a suffix; a copy qm lint refuses (a second
+    /// `add_placement` on one layer, M0120) leaves the manifest and `src/` as they were.
+    #[test]
+    fn a_depot_item_copies_into_the_open_shipment() {
+        let d = tmp("copy_in");
+        let mut p = Panel::default();
+        p.scaffold(&d, None).unwrap();
+        let item = |name: &str, layer: &str, body: &str| -> (PathBuf, Vec<Contribution>) {
+            let dir = tmp(&format!("copy_in_{name}"));
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/props.place.yaml"), body).unwrap();
+            let c = Contribution::AddPlacement { layer: layer.into(), entity: PathBuf::from("src/props.place.yaml") };
+            (dir, vec![c])
+        };
+        let one = "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [1.0, 2.0, 3.0]\n";
+        let (a, ca) = item("a", "vz_state_pmccon004", one);
+        let before = p.contribution_count();
+        let (copied, wrote_a) = p.copy_in(None, &a, &ca, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(copied, vec![(PathBuf::from("src/props.place.yaml"), PathBuf::from("src/props.place.yaml"))]);
+        assert_eq!(p.contribution_count(), before + 1);
+        assert_eq!(std::fs::read_to_string(d.join("src/props.place.yaml")).unwrap(), one);
+
+        let two = "- key: \"0x0F001002\"\n  model: global_barrela\n  pos: [4.0, 2.0, 3.0]\n";
+        let (b, cb) = item("b", "vz_state_pmccon040", two);
+        let (copied, _) = p.copy_in(None, &b, &cb, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(copied[0].1, PathBuf::from("src/props.place_1.yaml"), "another file of that name takes a suffix");
+        assert_eq!(p.contribution_count(), before + 2);
+
+        let manifest = std::fs::read(d.join("manifest.yaml")).unwrap();
+        let listed = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        let files = listed(&d.join("src"));
+        let (c, cc) = item("c", "vz_state_pmccon004", "- key: \"0x0F001003\"\n  model: global_barrela\n  pos: [9.0, 2.0, 3.0]\n");
+        let refused = p.copy_in(None, &c, &cc, &[]).unwrap_err();
+        assert!(refused.contains("fails qm lint") && refused.contains("M0120"), "{refused}");
+        assert_eq!(std::fs::read(d.join("manifest.yaml")).unwrap(), manifest, "the manifest is put back");
+        assert_eq!(listed(&d.join("src")), files, "the copy's file is removed");
+        assert_eq!(p.contribution_count(), before + 2);
+
+        // Copy a again after an edit: its old copy is replaced where it stood, and the file only the old
+        // copy named goes.
+        let moved = "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [7.0, 2.0, 3.0]\n";
+        std::fs::write(a.join("src/props.place.yaml"), moved).unwrap();
+        let (copied, wrote_again) = p.copy_in(None, &a, &ca, &wrote_a).unwrap_or_else(|e| panic!("{e}"));
+        let landed = &copied[0].1;
+        assert_eq!(p.contribution_count(), before + 2, "replaced, not added");
+        assert_eq!(std::fs::read_to_string(d.join(landed)).unwrap(), moved);
+        assert!(!d.join("src/props.place.yaml").exists() || landed == Path::new("src/props.place.yaml"), "the old copy's file went");
+        let sh = p.shipment.as_ref().unwrap();
+        assert_eq!(sh.manifest.contributions[before], wrote_again[0], "where the old copy stood");
+
+        // A copy changed in the Shipment since is not overwritten.
+        p.mutate(None, |m| {
+            if let Contribution::AddPlacement { layer, .. } = &mut m.contributions[before] {
+                *layer = "vz_state_pmccon005".into();
+            }
+        })
+        .unwrap();
+        let refused = p.copy_in(None, &a, &ca, &wrote_again).unwrap_err();
+        assert!(refused.contains("changed there since"), "{refused}");
     }
 
     #[test]
