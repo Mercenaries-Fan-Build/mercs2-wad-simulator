@@ -82,6 +82,11 @@ pub struct Spot {
     /// It hangs from a placed `PhysicalLink` and follows its parent, so the hibernation grid holds the
     /// parent and not it.
     pub linked: bool,
+    pub key: u32,
+    /// Its `Transform` record's position, and its turn: the record's for an entity not linked, the
+    /// resting turn for a linked one.
+    pub stored: [f32; 3],
+    pub quat: [f32; 4],
 }
 
 /// Where a layer's entities are.
@@ -149,6 +154,26 @@ pub struct LayerChecks {
 }
 
 impl MapData {
+    /// The swap partners of entity `key` of layer `layer`: the entities of every other layer standing
+    /// within [`crate::levelcompare::WITHIN`] of its stored position, neither linked, nearest first, as
+    /// `(layer, spot)`. None for an entity the map does not hold or a linked one.
+    pub fn partners(&self, layer: u32, key: u32) -> Vec<(u32, Spot)> {
+        let Some(me) = self.layers.get(&layer).and_then(|s| s.spots.iter().find(|s| s.key == key && !s.linked)) else {
+            return Vec::new();
+        };
+        let at = glam::Vec3::from(me.stored);
+        let mut out: Vec<(u32, Spot, f32)> = self
+            .layers
+            .iter()
+            .filter(|(h, _)| **h != layer)
+            .flat_map(|(h, s)| s.spots.iter().filter(|s| !s.linked).map(move |s| (*h, *s)))
+            .map(|(h, s)| (h, s, glam::Vec3::from(s.stored).distance(at)))
+            .filter(|(_, _, d)| *d <= crate::levelcompare::WITHIN)
+            .collect();
+        out.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+        out.into_iter().map(|(h, s, _)| (h, s)).collect()
+    }
+
     /// The name of where `at` is.
     pub fn at_label(&self, at: At) -> &str {
         match at {
@@ -388,7 +413,11 @@ pub fn read(want: &Want, done: &AtomicUsize) -> Result<MapData, String> {
         match read {
             Ok(v) => {
                 tiles.extend(v.entities.iter().filter(|e| e.kind == KIND_TERRAIN).map(|e| [e.pos[0], e.pos[2]]));
-                let spots = v.entities.iter().map(|e| Spot { at: [e.pos[0], e.pos[2]], linked: e.link.is_some() }).collect();
+                let spots = v
+                    .entities
+                    .iter()
+                    .map(|e| Spot { at: [e.pos[0], e.pos[2]], linked: e.link.is_some(), key: e.key, stored: e.stored_pos, quat: e.quat })
+                    .collect();
                 layers.insert(*hash, Spots::of(spots));
             }
             Err(e) => failed.push((label.clone(), e)),
@@ -881,7 +910,7 @@ mod tests {
     }
 
     fn spot(x: f32, z: f32) -> Spot {
-        Spot { at: [x, z], linked: false }
+        Spot { at: [x, z], linked: false, key: 0, stored: [x, 0.0, z], quat: [0.0, 0.0, 0.0, 1.0] }
     }
 
     #[test]
@@ -914,9 +943,33 @@ mod tests {
         assert_eq!(layer_at(&[], &p), At::Empty);
     }
 
+    /// An entity's partners are the unlinked entities of other layers within 5 cm of it, nearest first.
+    #[test]
+    fn swap_partners_stand_within_five_centimetres_in_other_layers() {
+        let at = |key: u32, x: f32, linked: bool| Spot { key, linked, ..spot(x, 0.0) };
+        let layers = HashMap::from([
+            (1, Spots::of(vec![at(10, 0.0, false), at(11, 0.03, false)])),
+            (2, Spots::of(vec![at(20, 0.04, false), at(21, 0.01, false), at(22, 0.0, true), at(23, 5.0, false)])),
+            (3, Spots::of(vec![at(30, 0.06, false)])),
+        ]);
+        let m = MapData {
+            level: "vz".into(),
+            image: Err(String::new()),
+            places: Ok(Vec::new()),
+            layers,
+            at: HashMap::new(),
+            failed: Vec::new(),
+            checks: LayerChecks::default(),
+        };
+        let keys: Vec<(u32, u32)> = m.partners(1, 10).iter().map(|(h, s)| (*h, s.key)).collect();
+        assert_eq!(keys, [(2, 21), (2, 20)], "same layer, linked and too far are left out");
+        assert!(m.partners(2, 22).is_empty(), "a linked entity has none");
+        assert!(m.partners(9, 10).is_empty());
+    }
+
     #[test]
     fn density_counts_what_the_grid_holds_by_its_cell() {
-        let spots = Spots::of(vec![spot(-4096.0, -4096.0), spot(-3840.0, -4096.0), Spot { at: [0.0, 0.0], linked: true }, spot(5000.0, 0.0)]);
+        let spots = Spots::of(vec![spot(-4096.0, -4096.0), spot(-3840.0, -4096.0), Spot { linked: true, ..spot(0.0, 0.0) }, spot(5000.0, 0.0)]);
         let layers = HashMap::from([(1, spots), (2, Spots::of(vec![spot(0.0, 0.0)]))]);
         let d = Density::of(&layers, &BTreeSet::from([1]));
         assert_eq!((d.cells[0], d.cells.iter().sum::<u32>(), d.outside, d.entities, d.layers), (1, 2, 1, 3, 1));
