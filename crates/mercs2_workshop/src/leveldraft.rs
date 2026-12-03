@@ -338,8 +338,8 @@ pub fn read_item(root: &Path, dir: &Path) -> Item {
 pub struct Done {
     pub snapshot: Option<Snapshot>,
     pub layer: String,
-    /// The job added `layer` as a new layer of the open layer's block, which the page now opens.
-    pub new_layer: bool,
+    /// The job added `layer` as a new layer in the block this layer or block names, which the page opens.
+    pub new_layer: Option<String>,
     /// The layer's container in qm's build, none when the item does not edit the layer; or why qm
     /// refused to build it. A refused build still keeps its write.
     pub container: Result<Option<Vec<u8>>, String>,
@@ -526,7 +526,7 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
             let (layer, snapshot, new_layer) = match job {
                 Job::Edit { layer, key, put, with } => {
                     let snap = write_all(&wads, &root, &dir, (layer.clone(), key, put), with)?;
-                    (layer, Some(snap), false)
+                    (layer, Some(snap), None)
                 }
                 Job::Drop { layer, key, pos, quat, with } => {
                     // From 2 m above where it stands, so an entity sunk a little finds the ground over it.
@@ -534,14 +534,14 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
                     let rise = y - pos[1];
                     let with = with.into_iter().map(|(l, k, p, q)| (l, k, Put::World { pos: [p[0], p[1] + rise, p[2]], quat: q })).collect();
                     let snap = write_all(&wads, &root, &dir, (layer.clone(), key, Put::World { pos: [pos[0], y, pos[2]], quat }), with)?;
-                    (layer, Some(snap), false)
+                    (layer, Some(snap), None)
                 }
                 Job::Add { layer, template, model, pos, yaw } => {
                     let key = next_key(&wads, &root, &dir)?;
                     let snap = add(&read_item(&root, &dir), &layer, template.as_deref(), key, &model, pos, yaw)?;
-                    (layer, Some(snap), template.is_some())
+                    (layer, Some(snap), template)
                 }
-                Job::Rebuild { layer } => (layer, None, false),
+                Job::Rebuild { layer } => (layer, None, None),
             };
             let container = built(&wads, &read_item(&root, &dir), &layer);
             Ok(Done { snapshot, layer, new_layer, container })
