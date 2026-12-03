@@ -401,6 +401,56 @@ pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, S
     Ok(h + tile.pos[1])
 }
 
+/// One layer block the item writes: its path, how many layers it holds, its size decompressed, and the
+/// item's layers in it. Another Shipment writing any layer of it conflicts at `qm link` (M0207).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Claim {
+    pub block: String,
+    pub layers: usize,
+    pub bytes: usize,
+    pub writes: Vec<String>,
+}
+
+/// Every layer block the item's world writes go into, as qm resolves them (`build::WorldWrite::base`).
+pub fn claims(wads: &[PathBuf], item: &Item) -> Result<Vec<Claim>, String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let mut game = mercs2_quartermaster::game::GameStack::open(wads).map_err(|e| format!("{e:?}"))?;
+    let mut out: Vec<Claim> = Vec::new();
+    for c in &f.contributions {
+        let (name, inputs) = match c {
+            Contribution::AddTinyGeometry { layer, .. } => {
+                let inputs = game.layer_by_name(layer)?.map(|(i, _)| i).ok_or_else(|| format!("{layer:?} is not a layer of the game stack"))?;
+                (layer.clone(), inputs)
+            }
+            _ => match mercs2_quartermaster::build::WorldWrite::of(c, &item.dir)? {
+                Some(w) => {
+                    let name = match c {
+                        Contribution::EditWorld { layer, .. } | Contribution::AddPlacement { layer, .. } => layer.clone(),
+                        Contribution::AddLayer { name, .. } => name.clone(),
+                        _ => c.kind().to_string(),
+                    };
+                    (name, w.base(&mut game)?)
+                }
+                None => continue,
+            },
+        };
+        match out.iter_mut().find(|k| k.block.eq_ignore_ascii_case(&inputs.path)) {
+            Some(k) => {
+                if !k.writes.iter().any(|w| w.eq_ignore_ascii_case(&name)) {
+                    k.writes.push(name);
+                }
+            }
+            None => out.push(Claim {
+                layers: depotworld::layer_entries(&inputs.block)?.len(),
+                bytes: inputs.block.len(),
+                block: inputs.path,
+                writes: vec![name],
+            }),
+        }
+    }
+    Ok(out)
+}
+
 /// What a worker is asked.
 pub enum Job {
     /// Set `key` of `layer` to stand on the ground under `pos`, turned `quat`, and raise or lower each of
@@ -490,17 +540,50 @@ pub enum DraftAct {
 pub struct BoardUi {
     pub new_name: String,
     pub items: Option<Result<Vec<Item>, String>>,
+    /// The open item's claims ([`claims`]): being read on a worker, or read; for the item at `.0`.
+    claims: Option<(PathBuf, ClaimsRead)>,
+}
+
+enum ClaimsRead {
+    Reading(std::sync::mpsc::Receiver<Result<Vec<Claim>, String>>),
+    Read(Result<Vec<Claim>, String>),
 }
 
 impl BoardUi {
-    /// Read the workspace again on the next draw.
+    /// Read the workspace, and the open item's claims, again on the next draw.
     pub fn forget(&mut self) {
         self.items = None;
+        self.claims = None;
+    }
+
+    /// The claims of the item at `dir`: read on a worker the first time they are asked for; `None` while
+    /// it reads.
+    fn claims(&mut self, wads: &[PathBuf], root: &Path, dir: &Path) -> Option<&Result<Vec<Claim>, String>> {
+        if self.claims.as_ref().is_none_or(|(d, _)| d != dir) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (wads, item) = (wads.to_vec(), read_item(root, dir));
+            std::thread::spawn(move || {
+                let _ = tx.send(claims(&wads, &item));
+            });
+            self.claims = Some((dir.to_path_buf(), ClaimsRead::Reading(rx)));
+        }
+        let (_, state) = self.claims.as_mut()?;
+        if let ClaimsRead::Reading(rx) = state {
+            match rx.try_recv() {
+                Ok(r) => *state = ClaimsRead::Read(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => *state = ClaimsRead::Read(Err("the claims reader stopped before it finished".into())),
+            }
+        }
+        match state {
+            ClaimsRead::Read(r) => Some(r),
+            ClaimsRead::Reading(_) => None,
+        }
     }
 }
 
 /// The Draft board, filling `ui`. `root` is the Depot workspace.
-pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut BoardUi) -> Vec<DraftAct> {
+pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[PathBuf], b: &mut BoardUi) -> Vec<DraftAct> {
     use crate::gui::theme;
     let mut acts = Vec::new();
     ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, theme::G0);
@@ -514,6 +597,7 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut Boa
         b.items = Some(depot::scan(root, None).map(|w| w.items));
     }
     let open = draft.item.as_ref().map(|d| read_item(root, d));
+    let claims = draft.item.as_ref().and_then(|d| b.claims(wads, root, d)).cloned();
     egui::Frame::NONE.inner_margin(egui::Margin::same(12)).show(ui, |ui| {
         ui.columns(2, |cols| {
             let (l, r) = cols.split_at_mut(1);
@@ -541,6 +625,33 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut Boa
                     ui.label(egui::RichText::new("No item: a move or turn in the 3D view needs one").color(theme::DIM));
                 }
             });
+            if open.is_some() {
+                let count = claims.as_ref().and_then(|r| r.as_ref().ok()).map(|c| c.len().to_string());
+                theme::card(ui, "Claims", count.as_deref(), |ui| match &claims {
+                    None => {
+                        ui.label(egui::RichText::new("Reading the blocks the item writes\u{2026}").color(theme::DIM));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(egui::RichText::new(e).color(theme::BAD));
+                    }
+                    Some(Ok(list)) if list.is_empty() => {
+                        ui.label(egui::RichText::new("The item writes no layer block").color(theme::DIM));
+                    }
+                    Some(Ok(list)) => {
+                        ui.label(
+                            egui::RichText::new("Each block ships whole: another Shipment writing any layer of it conflicts at qm link (M0207)")
+                                .small()
+                                .color(theme::DIM),
+                        );
+                        for c in list {
+                            theme::eyebrow(ui, &c.block);
+                            theme::kv(ui, "layers in the block", egui::RichText::new(c.layers.to_string()));
+                            theme::kv(ui, "size", egui::RichText::new(format!("{:.2} MB", c.bytes as f64 / 1e6)));
+                            theme::kv(ui, "this item writes", egui::RichText::new(c.writes.join(", ")));
+                        }
+                    }
+                });
+            }
             theme::card(ui, "Use an item", None, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut b.new_name).hint_text("new item's name").desired_width(180.0));
@@ -783,6 +894,30 @@ mod retail {
         let turned = tiles.iter().filter(|t| t.quat != [0.0, 0.0, 0.0, 1.0]).count();
         eprintln!("{} terrain tiles, {turned} turned", tiles.len());
         assert!(ground_at(std::slice::from_ref(&vz), 9000.0, 0.0, 0.0).unwrap_err().contains("no terrain cell"));
+    }
+
+    /// An item editing two layers of `layers_static` claims that one block, with both layers and the
+    /// block's layer count and size.
+    #[test]
+    fn edits_of_two_layers_of_one_block_claim_it_once() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-claims-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "two", Vec::new()).unwrap();
+        for layer in ["vz_angel_falls_base", "vz_chi_job005_b"] {
+            let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, layer).unwrap();
+            let p = base.places.iter().find(|p| p.pos != [0.0; 3]).unwrap();
+            write(&read_item(&root, &dir), layer, &base, p.key, Put::World { pos: [p.pos[0] + 1.0, p.pos[1], p.pos[2]], quat: p.quat }).unwrap();
+        }
+        let c = claims(std::slice::from_ref(&vz), &read_item(&root, &dir)).unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(c[0].block.to_ascii_lowercase().contains("layers_static"), "{}", c[0].block);
+        assert_eq!(c[0].writes, ["vz_angel_falls_base", "vz_chi_job005_b"]);
+        eprintln!("{}: {} layers, {} bytes", c[0].block, c[0].layers, c[0].bytes);
+        assert!(c[0].layers > 100 && c[0].bytes > 1_000_000, "{c:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A move of ChiJob006_C's pristine building with its destroyed partner ticked: the draft holds both
