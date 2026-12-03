@@ -20,6 +20,20 @@ pub struct BoardUi {
     /// The open arc, by its index in the catalog's, and its chosen step.
     pub arc: Option<usize>,
     pub step: usize,
+    /// The open story switch, by its index in the catalog's.
+    pub switch: Option<usize>,
+}
+
+/// `on` with switch `w` applied: its removals, then its additions that name a layer of the level
+/// (`_AddRequest` culls a name with no layer by `Pg.AssetExists`).
+pub fn switched(c: &Catalog, w: &mercs2_engine::level_scripts::Switch, on: &BTreeSet<u32>) -> BTreeSet<u32> {
+    let mut out = on.clone();
+    for n in &w.removed {
+        out.remove(&pandemic_hash_m2(n));
+    }
+    let known: BTreeSet<u32> = c.rows.iter().map(|r| r.hash).collect();
+    out.extend(w.added.iter().map(|n| pandemic_hash_m2(n)).filter(|h| known.contains(h)));
+    out
 }
 
 /// One row: `left` cut to the room `right` leaves, `right` at the right edge.
@@ -65,11 +79,10 @@ pub fn center(ui: &mut egui::Ui, page: &Page, b: &mut BoardUi) -> Vec<LevelAct> 
         return acts;
     };
     ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, theme::G0);
-    let shown = page.state().map(|s| s.on.clone()).unwrap_or_default();
     egui::Frame::NONE.inner_margin(egui::Margin::same(12)).show(ui, |ui| {
         ui.columns(2, |cols| {
             theme::scroll_vertical().id_salt("level_states").auto_shrink([false, false]).show(&mut cols[0], |ui| {
-                states_and_switches(ui, c, page, &shown, &mut acts);
+                states_and_switches(ui, c, page, b, &mut acts);
             });
             arcs_list(&mut cols[1], c, b);
         });
@@ -83,6 +96,26 @@ pub fn inspector(ui: &mut egui::Ui, page: &Page, b: &mut BoardUi) -> Vec<LevelAc
     let Some(Ok(c)) = page.catalog() else { return acts };
     let shown = page.state().map(|s| s.on.clone()).unwrap_or_default();
     let new_game = c.states.first().map(|s| s.on.clone()).unwrap_or_default();
+    if let Some(w) = b.switch.and_then(|i| c.switches.get(i)) {
+        theme::card(ui, "Story switch", Some(&w.mission), |ui| {
+            ui.label(egui::RichText::new("The layers its completion removes, then adds").color(theme::DIM));
+            if ui.button("Apply to the state shown").on_hover_text("A scrub named for the path it took").clicked() {
+                let from = page.state().map_or(String::new(), |s| s.name.clone());
+                acts.push(LevelAct::Scrub(format!("{from} + {}", w.mission), switched(c, w, &shown)));
+            }
+            theme::scroll_vertical().id_salt("switch_names").max_height(300.0).show(ui, |ui| {
+                for n in &w.removed {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("\u{2212} {n}")).small().color(theme::BAD)).truncate());
+                }
+                for n in &w.added {
+                    let known = c.rows.iter().any(|r| r.hash == pandemic_hash_m2(n));
+                    let col = if known { theme::GOOD } else { theme::DIM };
+                    let text = if known { format!("+ {n}") } else { format!("+ {n}  (no layer)") };
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(col)).truncate());
+                }
+            });
+        });
+    }
     match b.arc.and_then(|i| c.arcs.get(i)) {
         Some(a) => arc_detail(ui, c, a, b, &new_game, &shown, &mut acts),
         None => {
@@ -92,7 +125,7 @@ pub fn inspector(ui: &mut egui::Ui, page: &Page, b: &mut BoardUi) -> Vec<LevelAc
     acts
 }
 
-fn states_and_switches(ui: &mut egui::Ui, c: &Catalog, page: &Page, shown: &BTreeSet<u32>, acts: &mut Vec<LevelAct>) {
+fn states_and_switches(ui: &mut egui::Ui, c: &Catalog, page: &Page, b: &mut BoardUi, acts: &mut Vec<LevelAct>) {
     theme::card(ui, "World states", Some(&c.states.len().to_string()), |ui| {
         for (i, s) in c.states.iter().enumerate() {
             let on = page.state().is_some_and(|x| x.name == s.name && x.kind == s.kind);
@@ -108,22 +141,16 @@ fn states_and_switches(ui: &mut egui::Ui, c: &Catalog, page: &Page, shown: &BTre
             }
         }
     });
-    let switching: Vec<_> = c.switches.iter().filter(|w| !w.removed.is_empty() || !w.added.is_empty()).collect();
-    theme::card(ui, "Story switches", Some(&switching.len().to_string()), |ui| {
-        ui.label(egui::RichText::new("A mission's completion applied to the state shown").color(theme::DIM));
-        for w in &switching {
-            let names = [w.removed.iter().map(|n| format!("\u{2212} {n}")).collect::<Vec<_>>(), w.added.iter().map(|n| format!("+ {n}")).collect()].concat();
-            let resp = line(ui, &w.mission, &format!("\u{2212}{} +{}", w.removed.len(), w.added.len()), theme::TX).on_hover_text(names.join("\n"));
-            if resp.clicked() {
-                let mut on = shown.clone();
-                for n in &w.removed {
-                    on.remove(&pandemic_hash_m2(n));
-                }
-                let known: BTreeSet<u32> = c.rows.iter().map(|r| r.hash).collect();
-                // `_AddRequest` culls a name with no layer by `Pg.AssetExists`.
-                on.extend(w.added.iter().map(|n| pandemic_hash_m2(n)).filter(|h| known.contains(h)));
-                let from = page.state().map_or(String::new(), |s| s.name.clone());
-                acts.push(LevelAct::Scrub(format!("{from} + {}", w.mission), on));
+    let switching = c.switches.iter().enumerate().filter(|(_, w)| !w.removed.is_empty() || !w.added.is_empty()).count();
+    theme::card(ui, "Story switches", Some(&switching.to_string()), |ui| {
+        ui.label(
+            egui::RichText::new("A mission's completion. AllCon and ChiCon branch: apply them one by one on the path you choose")
+                .color(theme::DIM),
+        );
+        for (i, w) in c.switches.iter().enumerate().filter(|(_, w)| !w.removed.is_empty() || !w.added.is_empty()) {
+            let open = b.switch == Some(i);
+            if line(ui, &w.mission, &format!("\u{2212}{} +{}", w.removed.len(), w.added.len()), if open { theme::BRASS } else { theme::TX }).clicked() {
+                b.switch = Some(i);
             }
         }
         for w in c.switches.iter().filter(|w| w.stopped.is_some()) {
@@ -237,5 +264,29 @@ mod tests {
         let on = BTreeSet::from([h("p"), h("other")]);
         assert_eq!(at_step(&a, &rules, &on, &on, 3), BTreeSet::from([h("x"), h("other")]));
         assert_eq!(arc_label(&a), "T and 1 more");
+    }
+}
+
+/// Game-gated: a story switch applied to New game.
+#[cfg(all(test, feature = "retail"))]
+mod retail {
+    use super::*;
+
+    /// PmcCon003 takes its 5 removals off New game and puts on those of its 65 additions the level has a
+    /// layer of.
+    #[test]
+    fn a_switch_removes_then_adds_the_layers_the_level_has() {
+        let vz = crate::app::retail_vz_wad();
+        let read = mercs2_engine::layers::LevelLayers::read(&vz, "vz", None, |_| None).unwrap();
+        let c = crate::levelpage::Catalog::of(&read);
+        let w = c.switches.iter().find(|w| w.mission == "PmcCon003").expect("PmcCon003");
+        let new_game = c.states[0].on.clone();
+        let after = switched(&c, w, &new_game);
+        let known: BTreeSet<u32> = c.rows.iter().map(|r| r.hash).collect();
+        assert!(w.removed.iter().all(|n| !after.contains(&pandemic_hash_m2(n))));
+        let added: BTreeSet<u32> = w.added.iter().map(|n| pandemic_hash_m2(n)).filter(|h| known.contains(h)).collect();
+        assert!(added.is_subset(&after));
+        assert!(after.is_subset(&new_game.union(&added).copied().collect()));
+        eprintln!("PmcCon003: {} of {} additions have a layer", added.len(), w.added.len());
     }
 }
