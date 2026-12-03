@@ -1441,6 +1441,38 @@ fn lower_world(
     stand_ins: Vec<crate::tiny::StandInPlace>,
     log: &mut Vec<String>,
 ) -> Result<Vec<PatchBlock>, BuildError> {
+    let blocks = world_blocks(manifest, root, game, stand_ins, log)?;
+    let mut out = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        let (index, kind) = b.first;
+        let built = if b.appended { emit_appended_layer(&b.base, &b.block) } else { emit_edited_layer(&b.base, &b.block) };
+        out.push(built.map_err(|message| BuildError::Lower { index, kind, message })?);
+    }
+    Ok(out)
+}
+
+/// One layer block as a Shipment's writes leave it ([`world_blocks`]).
+#[derive(Debug, Clone)]
+pub struct WrittenBlock {
+    /// The stack's block the writes went into.
+    pub base: crate::game::LayerEditInputs,
+    /// The block with every write applied.
+    pub block: Vec<u8>,
+    /// Whether a write appended a layer (`add_layer`).
+    pub appended: bool,
+    /// The first write to it: its contribution index and kind.
+    pub first: (usize, &'static str),
+}
+
+/// Every layer block a Shipment's world writes go into, each with all of its writes applied in
+/// contribution order: what [`lower_world`] ships, before it is emitted.
+pub fn world_blocks(
+    manifest: &crate::manifest::Manifest,
+    root: &Path,
+    game: &mut GameStack,
+    stand_ins: Vec<crate::tiny::StandInPlace>,
+    log: &mut Vec<String>,
+) -> Result<Vec<WrittenBlock>, BuildError> {
     let mut writes: Vec<(usize, &'static str, WorldWrite)> = Vec::new();
     for (index, c) in manifest.contributions.iter().enumerate() {
         let kind = c.kind();
@@ -1454,23 +1486,21 @@ fn lower_world(
         Some(&(index, kind, _)) => Some(game.layer_scaffold().map_err(|message| BuildError::Lower { index, kind, message })?),
         None => None,
     };
-    // Per block: the stack's block, the block as written so far, whether a layer was appended, and
-    // the first write to it (its contribution and kind).
-    type BlockWrites = (crate::game::LayerEditInputs, Vec<u8>, bool, (usize, &'static str));
-    let mut blocks: Vec<BlockWrites> = Vec::new();
+    let mut blocks: Vec<WrittenBlock> = Vec::new();
     for (index, kind, w) in &writes {
         let (index, kind) = (*index, *kind);
         let fail = |message: String| BuildError::Lower { index, kind, message };
         let base = w.base(game).map_err(fail)?;
-        let at = match blocks.iter().position(|b| b.0.path == base.path) {
+        let at = match blocks.iter().position(|b| b.base.path == base.path) {
             Some(at) => at,
             None => {
                 let block = base.block.clone();
-                blocks.push((base, block, false, (index, kind)));
+                blocks.push(WrittenBlock { base, block, appended: false, first: (index, kind) });
                 blocks.len() - 1
             }
         };
-        let (written, counts) = w.apply(&blocks[at].1, scaffold.as_ref()).map_err(|m| fail(format!("{}: {m}", blocks[at].0.path)))?;
+        let (written, counts) =
+            w.apply(&blocks[at].block, scaffold.as_ref()).map_err(|m| fail(format!("{}: {m}", blocks[at].base.path)))?;
         let what = match w {
             WorldWrite::Edit { layer, .. } => format!(
                 "edit_world {layer}: {} edit(s) \u{2192} {} moved, {} re-modelled",
@@ -1480,16 +1510,11 @@ fn lower_world(
             WorldWrite::NewLayer { name, ents, .. } => format!("add_layer {name}: a new layer of {} entities", ents.len()),
             WorldWrite::StandIn(p) => format!("add_tiny_geometry placement 0x{:08X} into {}", p.key, p.layer),
         };
-        log.push(format!("contributions[{index}] {what}; layer block {}", blocks[at].0.path));
-        blocks[at].1 = written;
-        blocks[at].2 |= matches!(w, WorldWrite::NewLayer { .. });
+        log.push(format!("contributions[{index}] {what}; layer block {}", blocks[at].base.path));
+        blocks[at].block = written;
+        blocks[at].appended |= matches!(w, WorldWrite::NewLayer { .. });
     }
-    let mut out = Vec::with_capacity(blocks.len());
-    for (base, block, appended, (index, kind)) in blocks {
-        let built = if appended { emit_appended_layer(&base, &block) } else { emit_edited_layer(&base, &block) };
-        out.push(built.map_err(|message| BuildError::Lower { index, kind, message })?);
-    }
-    Ok(out)
+    Ok(blocks)
 }
 
 /// The refusal of an `edit_world` whose edits (`file`) change nothing in `layer`.
