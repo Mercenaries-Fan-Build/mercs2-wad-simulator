@@ -3629,6 +3629,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     return Err(e.clone());
                                 }
                             }
+                            if let Some(name) = &st.draft_item {
+                                // For this run, as `depot` is: the capture exits before anything could save it.
+                                let ws = depot_page.workspace().ok_or("draft_item needs `depot`, a workspace that reads")?;
+                                let item = ws.items.iter().find(|i| &i.name == name).ok_or_else(|| format!("no Depot item named {name}"))?;
+                                level_draft.open(item.dir.clone());
+                            }
                             if let Some(kind) = &st.depot_new {
                                 let k = mercs2_quartermaster::manifest::Contribution::ALL_KINDS
                                     .iter()
