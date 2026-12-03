@@ -89,6 +89,19 @@ pub enum Side {
     Layer(u32),
     /// A world state, by its index in the catalog's.
     State(usize),
+    /// A named set of layers: a step of a site arc.
+    Set(String, BTreeSet<u32>),
+}
+
+impl Side {
+    /// The layers this side turns on: the layer alone, the state's, or the set.
+    pub fn layers(&self, c: &Catalog) -> Option<BTreeSet<u32>> {
+        match self {
+            Side::Layer(h) => Some(BTreeSet::from([*h])),
+            Side::State(i) => c.states.get(*i).map(|s| s.on.clone()),
+            Side::Set(_, on) => Some(on.clone()),
+        }
+    }
 }
 
 /// A comparison's result.
@@ -130,14 +143,6 @@ impl CompareUi {
         self.worker = None;
         let Some(Ok(c)) = page.catalog() else { return };
         match (&a, &b) {
-            (Side::State(x), Side::State(y)) => {
-                let (Some(x), Some(y)) = (c.states.get(*x), c.states.get(*y)) else { return };
-                self.result = Some(Ok(Result_::States {
-                    only_a: x.on.difference(&y.on).copied().collect(),
-                    only_b: y.on.difference(&x.on).copied().collect(),
-                    both: x.on.intersection(&y.on).count(),
-                }));
-            }
             (Side::Layer(x), Side::Layer(y)) => {
                 let label = |h: u32| c.layers.iter().find(|l| l.hash == h).map_or_else(|| format!("0x{h:08X}"), |l| l.label.clone());
                 let (la, lb) = ((*x, label(*x)), (*y, label(*y)));
@@ -148,7 +153,17 @@ impl CompareUi {
                 });
                 self.worker = Some(rx);
             }
-            _ => self.result = Some(Err("compare two layers, or two world states".into())),
+            // Any side that is more than one layer: the layers each turns on.
+            _ => {
+                self.result = Some(match (a.layers(c), b.layers(c)) {
+                    (Some(x), Some(y)) => Ok(Result_::States {
+                        only_a: x.difference(&y).copied().collect(),
+                        only_b: y.difference(&x).copied().collect(),
+                        both: x.intersection(&y).count(),
+                    }),
+                    _ => Err("a side names a world state the catalog no longer holds".into()),
+                });
+            }
         }
     }
 
@@ -211,10 +226,20 @@ fn kinds(of: &[Entity], idx: &[usize]) -> Vec<(String, usize)> {
     v
 }
 
+/// The pairs as Copy list writes them: a header, then one tab-separated row per pair.
+pub fn copy_list(a: &[Entity], b: &[Entity], j: &Join) -> String {
+    let mut rows = vec!["a_key\ta\tb_key\tb\tdistance_m".to_string()];
+    for &(i, k, d) in &j.pairs {
+        rows.push(format!("0x{:08X}\t{}\t0x{:08X}\t{}\t{d:.3}", a[i].key, a[i].label, b[k].key, b[k].label));
+    }
+    rows.join("\n")
+}
+
 fn side_label(c: &Catalog, s: &Side) -> String {
     match s {
         Side::Layer(h) => c.layers.iter().find(|l| l.hash == *h).map_or_else(|| format!("0x{h:08X}"), |l| l.label.clone()),
         Side::State(i) => c.states.get(*i).map_or_else(|| "?".into(), |s| s.name.clone()),
+        Side::Set(name, _) => name.clone(),
     }
 }
 
@@ -335,11 +360,7 @@ fn results(ui: &mut egui::Ui, c: &Catalog, cu: &CompareUi, acts: &mut Vec<Compar
             });
             ui.horizontal(|ui| {
                 if ui.button("Copy list").on_hover_text("Each pair as a tab-separated row").clicked() {
-                    let mut rows = vec!["a_key\ta\tb_key\tb\tdistance_m".to_string()];
-                    for &(i, k, d) in &j.pairs {
-                        rows.push(format!("0x{:08X}\t{}\t0x{:08X}\t{}\t{d:.3}", ea[i].key, ea[i].label, eb[k].key, eb[k].label));
-                    }
-                    ui.ctx().copy_text(rows.join("\n"));
+                    ui.ctx().copy_text(copy_list(ea, eb, j));
                 }
                 if let (Side::Layer(x), Side::Layer(y)) = (a, b) {
                     if ui.button("Open A and B").on_hover_text("Both layers on, in the plan").clicked() {
@@ -398,8 +419,27 @@ mod tests {
         let b = vec![e(4, "wall_ruin", [0.01, 0.0, 0.0]), e(5, "wall_ruin", [0.03, 0.0, 0.0]), e(6, "fire", [10.04, 0.0, 0.0]), e(7, "x", [30.0, 0.0, 0.0])];
         let j = join(&a, &b, WITHIN);
         assert_eq!(j.pairs.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(0, 0), (1, 2)]);
-        assert_eq!((j.only_a, j.only_b), (vec![2], vec![1, 3]));
+        assert_eq!((&j.only_a, &j.only_b), (&vec![2], &vec![1, 3]));
         assert_eq!(swaps(&a, &b, &join(&a, &b, WITHIN)), [(("wall".to_string(), "fire".to_string()), 1), (("wall".to_string(), "wall_ruin".to_string()), 1)]);
+        let text = copy_list(&a, &b, &j);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            ["a_key\ta\tb_key\tb\tdistance_m", "0x00000001\twall 1\t0x00000004\twall_ruin 4\t0.010", "0x00000002\twall 2\t0x00000006\tfire 6\t0.040"]
+        );
+    }
+
+    /// A layer is a side of one layer: a state against a layer, or two arc steps, compare as sets.
+    #[test]
+    fn a_side_is_the_layers_it_turns_on() {
+        let c = Catalog {
+            states: vec![crate::levelstate::WorldState { name: "s".into(), kind: crate::levelstate::Kind::NewGame, on: BTreeSet::from([1, 2]) }],
+            ..crate::levelpage::tests::catalog()
+        };
+        assert_eq!(Side::Layer(7).layers(&c), Some(BTreeSet::from([7])));
+        assert_eq!(Side::State(0).layers(&c), Some(BTreeSet::from([1, 2])));
+        assert_eq!(Side::State(5).layers(&c), None);
+        assert_eq!(Side::Set("step 2".into(), BTreeSet::from([3])).layers(&c), Some(BTreeSet::from([3])));
     }
 }
 
