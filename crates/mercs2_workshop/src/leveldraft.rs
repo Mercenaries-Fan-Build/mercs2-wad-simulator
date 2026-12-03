@@ -401,6 +401,37 @@ pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, S
     Ok(h + tile.pos[1])
 }
 
+/// What the Checks board reads of the draft: the item's number, its changes, its lint findings
+/// (`(code, message, is an error)`), and the layers it adds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    pub number: Option<u16>,
+    pub changes: Vec<Change>,
+    pub lint: Vec<(String, String, bool)>,
+    pub new_layers: Vec<String>,
+}
+
+/// The draft item at `dir` of the workspace `root`, read for the Checks board.
+pub fn info(root: &Path, dir: &Path) -> Result<Info, String> {
+    let item = read_item(root, dir);
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let lint = item
+        .checks
+        .lint
+        .iter()
+        .map(|d| (d.rule.code.to_string(), d.message.clone(), d.severity >= mercs2_quartermaster::lint::Severity::Error))
+        .collect();
+    let new_layers = f
+        .contributions
+        .iter()
+        .filter_map(|c| match c {
+            Contribution::AddLayer { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    Ok(Info { number: f.number, changes: changes(&item)?, lint, new_layers })
+}
+
 /// One layer block the item writes: its path, how many layers it holds, its size decompressed, and the
 /// item's layers in it. Another Shipment writing any layer of it conflicts at `qm link` (M0207).
 #[derive(Clone, Debug, PartialEq)]
