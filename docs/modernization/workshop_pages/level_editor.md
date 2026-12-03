@@ -35,7 +35,7 @@ Line numbers in Lua are decompiled lines.
 | The hibernation grid is the pool the veg work hit. Both use the 12-bit `+0x18` field, the `0x1F0` block, chain at `+0x1E8`, quantiser `FUN_005168B0`. Mid-mission capture: 78,163 rows in 2,919 blocks, none over 32 rows; 789 block ids below 1024 (the 32 × 32 cells), 2,130 at or above it, highest 3,161 | `hibernation_grid.md` §1–§2; memory `veg-density-pool-12bit-ceiling`; `dump-pool SceneObject --bytes 28`, `u16 @+0x18 & 0xFFF` | PROVEN |
 | Cell occupancy predicts chained blocks: the capture's own positions give Σ(⌈n / 32⌉ − 1) = 2,137 against 2,130 live | same dump | PROVEN for this capture |
 | The pool is 4,000 blocks with no bounds check; the game livelocked at cursor 4,003 (`0x4F217F`, `FUN_005161E0`) | memory `veg-density-pool-12bit-ceiling` | PROVEN |
-| The 1,024 cell blocks count against the 4,000: chained ids start at 1024 in the same 12-bit field | capture ids | INFERRED. Read as such, act1end needs 1,024 + 2,057 = 3,081 of 4,000. Counted as chains only it is 2,057. U5 settles it |
+| The 1,024 cell blocks count against the 4,000: one cursor (`0x1175DE0`) hands out the cells' blocks and the chained ones, 3,154 = 1,024 + 2,130 in the mid-mission capture; the limit word is `0xDD5768` = 4000 (`push 4000; push 0x1F0` at `0x4F217F`). act1end needs 1,024 + 2,057 = 3,081 of 4,000 | `dump-read` of the cursor on the 2026-10-21 capture; `levelchecks::GRID_POOL` | PROVEN |
 | Two Shipments writing different layers of one block conflict: each ships the whole block, so the one mounted last would erase the other's writes. `qm link` refuses them as M0207, naming the block; one Shipment writing both layers links. Shown on `vz_angel_falls_base` and `vz_chi_job005_b`, both of block 29 | `two_shipments_writing_one_block_conflict_whatever_layers_they_name` (qm `build_retail.rs`) | PROVEN |
 | Other ceilings: stand-in slot lists 1,400 (`0x0050F1BE`, M0246), retail 1,208; 192 objects per stand-in (M0240) | `manifest_format.md` | PROVEN |
 | Entity draws: 150 of one model clean, 462 froze in `FUN_00856760` | memory `veg-density-pool-12bit-ceiling` | PROVEN for those two runs; the ceiling between is unknown |
@@ -237,7 +237,7 @@ Staging and Defenses. The two arcs differ, so the arc is read from the script's 
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
 | A, B pickers | Any layer, world state or save | catalog | — | — | test |
-| Suggested | Pairs from arcs and saves | swap join | — | — | test: 42 and 19 pairs |
+| Suggested | Pairs from arcs and saves. Over the arcs' suggestions both of whose layers the level has: 48 pristine/destroyed pairs, where 97 of 104 destroyed entities have a partner within 5 cm; 16 staging/captured pairs, 406 of 946. These are the arcs' pairs, not the 42 and 19 name pairs of the Facts row above | `levelcompare::{suggested, join}` | — | — | `the_suggested_pairs_swap_as_the_contract_counts` |
 | Plan | Swap, only A, only B | position join within 5 cm; XZY distance | — | layer-level comparison lists layers instead when A and B are states | test: 11 of 11, 51 of 76, 130, 3 of 3 |
 | Swaps card | From → to template with counts | join | — | — | test: `_vzoutpost_walla` → `_AL` 28 |
 | Only in B | Top templates; Maracaibo's ruined adds 31, 22 and 15 fire effects | join | — | — | test |
@@ -256,7 +256,7 @@ Staging and Defenses. The two arcs differ, so the arc is read from the script's 
 | Slot and suffix disagree | 6 | slots | — | — | test |
 | Template models in no archive | 293 of 2,027 | `load_model`, `wad::aset_types` | — | run over all templates | test |
 | Links on a child twice | 7; last wins | `placed_links_in_order` | — | — | `layer --frames` |
-| Grid blocks | 3,081 of 4,000 at act1end: 1,024 cells + Σ(⌈n / 32⌉ − 1). The bar stays INFERRED, and the card shows the chain-only reading, 2,057 | grid | — | U5 | Σ against the capture, 2,137 and 2,130 |
+| Grid blocks | 3,081 of 4,000 at act1end: 1,024 cells + Σ(⌈n / 32⌉ − 1), the cells' blocks and the chained ones from one pool | `levelchecks::{GRID_POOL, GRID_CELLS}` | — | — | Σ against the capture, 2,137 and 2,130; the cursor's 3,154 |
 | Far stand-in slot lists | 1,208 of 1,400 | M0246 | — | — | M0246 fixtures |
 | Same-model draws | Two proven runs, no ceiling drawn past them | memory | — | — | — |
 | Pools | Bar is the capture's count; the tick is the presize, and a bar may pass it. Columns State, Capture, Presize. State shows own placed records; the pool also holds template and runtime rows | [`docs/game_config/cdbsizes.ini`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/game_config/cdbsizes.ini), `dump-containers` | — | captures bundled as numbers in the release: `index::data_home()` | test: `Name` passes its tick |
@@ -406,7 +406,6 @@ adding model-only entities and new layers; stand-ins; switching layers; saved st
 | U2 | Does an edited link offset move the child? | P1 or a `raw` block on the same entity, capture |
 | U3 | Rotation of link children | `layer --frames` extended to quaternions |
 | U4 | Do moved buildings confuse free-moving AI? | Move a building on a patrol route; what AI navigates on is undecoded |
-| U5 | Do the 1,024 cell blocks count against the 4,000? | Read the free-list cursor (`FUN_005161E0`) with `dump-read` on a capture |
 | U6 | Which call applies a job's marks | `lua_trace_asi` through one job |
 | U7 | Does the game accept an edited terrain cell and collider? | The HQ pyramid cell in-game |
 | U8 | Why are unrequested block-29 layers live? | Break on the block's load in a session the user drives |
@@ -429,7 +428,7 @@ Each step is one-file commits, proven before the next starts.
 4. **Many layers in one view** and the state picker. Test: act1end entity count.
 5. **World state** board: arcs, step bar, story switches.
 6. **Compare** and swap pairs.
-7. **Checks and budgets**; U5 before the grid bar loses its grade.
+7. **Checks and budgets**.
 8. **Depot** (its own contract), **World edit** item, exact `layer_by_name` lookup in place of the needle.
 9. **Editing**: gizmo, drafts, lowering, Mark Ready. U1 and U2 before child editing is offered.
 10. **Awake and script lenses.**
