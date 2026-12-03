@@ -83,6 +83,18 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// The block a layer's name, or a block's name (the name in its path), names, in any case.
+    pub fn block_named(&self, name: &str) -> Option<u16> {
+        let by_layer = self.rows.iter().find(|r| r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let by_block = || {
+            self.rows.iter().find(|r| {
+                let file = r.home.path.rsplit(['\\', '/']).next().unwrap_or_default();
+                file.to_ascii_lowercase().strip_suffix("_p000_q3.block").is_some_and(|b| b.eq_ignore_ascii_case(name))
+            })
+        };
+        by_layer.or_else(by_block).map(|r| r.home.block)
+    }
+
     /// How many layers of the level share layer `hash`'s block, with that block's path.
     pub fn block_of(&self, hash: u32) -> Option<(usize, &str)> {
         let home = &self.rows.iter().find(|r| r.hash == hash)?.home;
@@ -446,6 +458,8 @@ pub struct MapInspector<'a> {
 pub enum LevelAct {
     /// Count the draft in the state's density, or not.
     AddDraft(bool),
+    /// Start a new layer `name` in the block `template` names, in the draft, with an entity of `model`.
+    NewLayer { name: String, template: String, model: String },
     /// Read and open the layer.
     Open(u32),
     GroupBy(GroupBy),
@@ -568,6 +582,9 @@ pub struct Page {
     pub draft: Option<Result<crate::leveldraft::Info, String>>,
     /// Count the draft's moves, adds and new layers in the state's density.
     pub add_draft: bool,
+    /// The outliner's New layer form, while it is open: the name, the layer or block whose block it
+    /// joins, and its first entity's model.
+    pub new_layer: Option<(String, String, String)>,
 }
 
 impl Page {
@@ -780,6 +797,12 @@ impl Page {
     }
 
     /// The layer called `name`, in any case.
+    /// The name of layer `hash`, when the catalog knows one.
+    pub fn named_hash(&self, hash: u32) -> Option<String> {
+        let c = self.catalog()?.ok()?;
+        c.rows.iter().find(|r| r.hash == hash)?.name.clone()
+    }
+
     pub fn named(&self, name: &str) -> Result<&Layer, String> {
         let c = self.catalog().ok_or("the level's layers are still being read")?.map_err(str::to_string)?;
         c.layers.iter().find(|l| l.label.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no layer named {name:?}"))
@@ -850,6 +873,7 @@ pub fn navigator(
     ui: &mut egui::Ui,
     page: &mut Page,
     open: Option<u32>,
+    sources: &crate::kindform::Sources,
     menu: &mut dyn FnMut(&mut egui::Ui, &Layer),
 ) -> Vec<LevelAct> {
     let mut acts = Vec::new();
@@ -858,7 +882,35 @@ pub fn navigator(
         if let Some(Ok(c)) = page.catalog() {
             ui.label(egui::RichText::new(commas(c.layers.len())).monospace().color(theme::DIM));
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("New layer").on_hover_text("Start an add_layer in the draft").clicked() && page.new_layer.is_none() {
+                let template = open.and_then(|h| page.named_hash(h)).unwrap_or_default();
+                page.new_layer = Some((String::new(), template, String::new()));
+            }
+        });
     });
+    if let Some((name, template, model)) = &mut page.new_layer {
+        let mut close = false;
+        theme::card(ui, "New layer", None, |ui| {
+            theme::text_field(ui, "Name", name, "vz_state_\u{2026}", if name.trim().is_empty() { theme::FieldState::Bad } else { theme::FieldState::Neutral });
+            theme::text_field(ui, "Joins the block of", template, "a layer or block, in full", theme::FieldState::Neutral);
+            crate::kindform::pick(ui, "First entity's model", model, crate::kindform::List::Models, sources, true, "a model name or 0x\u{2026}");
+            ui.label(egui::RichText::new("Placed at the view's centre; an activate_layer turns the layer on at PMC entry").small().color(theme::DIM));
+            ui.horizontal(|ui| {
+                let ready = !name.trim().is_empty() && !template.trim().is_empty() && !model.trim().is_empty();
+                if theme::primary_button(ui, "Create", ready).clicked() {
+                    acts.push(LevelAct::NewLayer { name: name.trim().into(), template: template.trim().into(), model: model.trim().into() });
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            page.new_layer = None;
+        }
+    }
     ui.add_space(7.0);
     theme::filter_field(ui, &mut page.filter);
     ui.add_space(6.0);
@@ -1400,6 +1452,10 @@ mod retail {
         let (n, path) = c.block_of(hash).expect("its block");
         eprintln!("{path}: {n} layers");
         assert!(n >= 1);
+        let row = |name: &str| c.rows.iter().find(|r| r.name.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(name))).unwrap().home.block;
+        assert_eq!(c.block_named("VZ_State_Mar_City_PRISTINE"), Some(row("vz_state_mar_city_pristine")));
+        assert_eq!(c.block_named("layers_static"), Some(row("vz_angel_falls_base")), "a block named by its path");
+        assert_eq!(c.block_named("no_such_layer"), None);
     }
 
     #[test]
