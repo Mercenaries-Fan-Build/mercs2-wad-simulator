@@ -10348,6 +10348,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         level_page.board = crate::levelpage::Board::Draft;
                                     }
                                 },
+                                crate::layerview::LayerAct::Drop { key, pos, quat } => match (&level_draft.item, &cfg.depot_dir) {
+                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
+                                        let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat };
+                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                        status = format!("standing 0x{key:08X} on the ground in the draft");
+                                    }
+                                    (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
+                                    _ => {
+                                        status = "a drop needs a World edit item: choose or make one on the Draft board".into();
+                                        level_page.board = crate::levelpage::Board::Draft;
+                                    }
+                                },
                                 crate::layerview::LayerAct::Add { model, new_layer } => match (&level_draft.item, &cfg.depot_dir) {
                                     (Some(dir), Some(root)) if level_draft_job.is_none() => {
                                         let (layer, template) = match new_layer {
