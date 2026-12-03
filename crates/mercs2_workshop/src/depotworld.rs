@@ -181,8 +181,6 @@ pub struct Base {
     pub at: HashMap<u32, usize>,
     /// Key → its `ModelName` model hash.
     pub models: HashMap<u32, u32>,
-    /// Every key a `Transform`, `ModelName` or `Name` record of the block places (M0198's set).
-    pub keys: HashSet<u32>,
 }
 
 impl Base {
@@ -260,19 +258,16 @@ pub fn read_base(wads: &[PathBuf], which: Which, layer: &str) -> Result<Base, St
     let places = load_placements(&inputs.block).map_err(|e| format!("{}: {e}", inputs.path))?;
     let at = places.iter().enumerate().map(|(i, p)| (p.key, i)).collect();
     let models = load_model_placements(&inputs.block).into_iter().map(|m| (m.key, m.model_hash)).collect();
-    let keys = entity_key_set(&inputs.block);
-    Ok(Base { path: inputs.path, block: inputs.block, places, at, models, keys })
+    Ok(Base { path: inputs.path, block: inputs.block, places, at, models })
 }
 
 /// The first key a runtime spawn uses (`Object.Remove` tests `(g & 0xF0000000) == 0x40000000` at
 /// `0x5CDCB6`, `object_entity_core_code_map.md` §4.0); a template key sets bit 31.
 pub const RUNTIME_KEYS: u32 = 0x4000_0000;
 
-/// Every key the layers of the game stack place, with the block path of the first that places it,
-/// and the key after the highest placed key below [`RUNTIME_KEYS`].
+/// Every key the layers of the game stack place, with the block path of the first that places it.
 pub struct StackKeys {
     pub placed: HashMap<u32, String>,
-    pub next: u32,
 }
 
 /// Read every layer block (every block an ASET row of type `TYPE_ID_LAYER` names) of each WAD of
@@ -298,8 +293,7 @@ pub fn read_stack_keys(wads: &[PathBuf]) -> Result<StackKeys, String> {
             }
         }
     }
-    let next = placed.keys().copied().filter(|&k| k < RUNTIME_KEYS).max().map_or(1, |k| k + 1);
-    Ok(StackKeys { placed, next })
+    Ok(StackKeys { placed })
 }
 
 /// A world file as read: its text, whether it is on disk, and its records.
@@ -742,6 +736,38 @@ pub enum Ask {
     ShowLayer { item: PathBuf, index: usize },
     /// An edit qm's writer refused, for the status line.
     Refused(String),
+    /// Give the item at `.0` its number, so its new entities can take keys.
+    Number(PathBuf),
+}
+
+/// Every key the item's own entity files place (its `add_placement` and `add_layer` files).
+pub fn item_keys(item: &Item) -> Result<HashSet<u32>, String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let mut keys = HashSet::new();
+    for c in &f.contributions {
+        let file = match c {
+            Contribution::AddPlacement { entity, .. } => entity,
+            Contribution::AddLayer { entities, .. } => entities,
+            _ => continue,
+        };
+        let path = item.dir.join(file);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let records = qw::read_entities(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        keys.extend(records.records.iter().map(|r| r.key));
+    }
+    Ok(keys)
+}
+
+/// The first key of item `number`'s range ([`crate::depot::key_range`]) that neither the item nor the
+/// game stack places. An error when the range is full.
+pub fn free_key(number: u16, item: &HashSet<u32>, stack: &StackKeys) -> Result<u32, String> {
+    crate::depot::key_range(number)
+        .find(|k| !item.contains(k) && !stack.placed.contains_key(k))
+        .ok_or_else(|| format!("item {number} has used every key of its range"))
 }
 
 /// The layers the item's own `add_layer`s ship, by name hash: a name the stack lacks but one of these
@@ -1015,14 +1041,36 @@ pub fn cards(ui: &mut egui::Ui, w: &Worlds, item: &Item, index: usize, game: &[P
                     });
                 }
                 ui.horizontal(|ui| {
-                    let ready = editable_now && stack_ok.is_some();
-                    if theme::primary_button(ui, "+ Add entity", ready).clicked() {
-                        if let Some(sk) = &stack_ok {
-                            let mut next = f.clone();
-                            next.records.push(new_record(f, base_ok.as_deref(), sk));
-                            next.single = false;
-                            asks.push(Ask::Select { path: abs.clone(), row: next.records.len() - 1 });
-                            write(&Form::Entities(next), &mut asks);
+                    let number = item.file.as_ref().ok().and_then(|f| f.number);
+                    match number {
+                        None => {
+                            if theme::primary_button(ui, "Give it a number", editable_now)
+                                .on_hover_text("An item's new entities take keys from its number's range")
+                                .clicked()
+                            {
+                                asks.push(Ask::Number(item.dir.clone()));
+                            }
+                        }
+                        Some(n) => {
+                            let ready = editable_now && stack_ok.is_some();
+                            let r = crate::depot::key_range(n);
+                            if theme::primary_button(ui, "+ Add entity", ready)
+                                .on_hover_text(format!("Item {n} takes keys 0x{:08X} to 0x{:08X}", r.start(), r.end()))
+                                .clicked()
+                            {
+                                if let Some(sk) = &stack_ok {
+                                    match item_keys(item).and_then(|used| free_key(n, &used, sk)) {
+                                        Ok(key) => {
+                                            let mut next = f.clone();
+                                            next.records.push(new_record(f, base_ok.as_deref(), key));
+                                            next.single = false;
+                                            asks.push(Ask::Select { path: abs.clone(), row: next.records.len() - 1 });
+                                            write(&Form::Entities(next), &mut asks);
+                                        }
+                                        Err(e) => asks.push(Ask::Refused(e)),
+                                    }
+                                }
+                            }
                         }
                     }
                     match &stack {
@@ -1327,14 +1375,9 @@ fn record_form(ui: &mut egui::Ui, (abs, i): (&Path, usize), f: &EntityFile, ctx:
     None
 }
 
-/// A new record: the key after the highest the game stack and the file place, the last record's model
-/// and position (or the layer's first entity's position), unrotated and unnamed.
-fn new_record(f: &EntityFile, base: Option<&Base>, stack: &StackKeys) -> EntityRecord {
-    let in_file: HashSet<u32> = f.records.iter().map(|r| r.key).collect();
-    let mut key = f.records.iter().map(|r| r.key).filter(|&k| k < RUNTIME_KEYS).max().map_or(stack.next, |k| (k + 1).max(stack.next));
-    while in_file.contains(&key) || stack.placed.contains_key(&key) || base.is_some_and(|b| b.keys.contains(&key)) {
-        key += 1;
-    }
+/// A new record keyed `key` ([`free_key`]): the last record's model and position (or the layer's first
+/// entity's position), unrotated and unnamed.
+fn new_record(f: &EntityFile, base: Option<&Base>, key: u32) -> EntityRecord {
     let last = f.records.last();
     EntityRecord {
         key,
@@ -1530,16 +1573,18 @@ mod tests {
         assert!((q[1] - h.sin()).abs() < 1e-6 && (q[3] - h.cos()).abs() < 1e-6 && q[0].abs() < 1e-6 && q[2].abs() < 1e-6, "{q:?}");
     }
 
-    /// A new record's key is past every key the stack, the layer and the file place, below the
-    /// runtime key space.
+    /// A new key is the first of the item's range that neither the item nor the stack places; a new
+    /// record takes the last record's model and position.
     #[test]
     fn a_new_record_takes_a_key_nothing_places() {
-        let stack = StackKeys { placed: [(0x10, "a".to_string()), (0x12, "b".to_string())].into(), next: 0x11 };
-        let f = EntityFile { single: false, records: Vec::new() };
-        assert_eq!(new_record(&f, None, &stack).key, 0x11);
-        let f = EntityFile { single: false, records: vec![EntityRecord { key: 0x11, model: "m".into(), pos: [1.0, 2.0, 3.0], quat: None, yaw: None, name: None }] };
-        let r = new_record(&f, None, &stack);
-        assert_eq!((r.key, r.model.as_str(), r.pos), (0x13, "m", [1.0, 2.0, 3.0]));
+        let stack = StackKeys { placed: [(0x0F00_A002, "a".to_string())].into() };
+        let used: HashSet<u32> = [0x0F00_A001].into();
+        assert_eq!(free_key(10, &used, &stack), Ok(0x0F00_A003));
+        let full: HashSet<u32> = crate::depot::key_range(10).collect();
+        assert!(free_key(10, &full, &stack).unwrap_err().contains("every key"));
+        let f = EntityFile { single: false, records: vec![EntityRecord { key: 0x0F00_A001, model: "m".into(), pos: [1.0, 2.0, 3.0], quat: None, yaw: None, name: None }] };
+        let r = new_record(&f, None, 0x0F00_A003);
+        assert_eq!((r.key, r.model.as_str(), r.pos), (0x0F00_A003, "m", [1.0, 2.0, 3.0]));
     }
 
     /// A key two records share and a key a layer of the stack places are M0198; the template and
@@ -1553,7 +1598,7 @@ mod tests {
                 EntityRecord { key: 5, model: "m".into(), pos: [0.0; 3], quat: None, yaw: None, name: None },
             ],
         };
-        let stack = StackKeys { placed: [(7, "layers_static".to_string())].into(), next: 8 };
+        let stack = StackKeys { placed: [(7, "layers_static".to_string())].into() };
         let ctx = KeyCtx { stack: Some(&stack) };
         assert!(key_notes(5, 0, &f, ctx).iter().any(|(s, n)| *s == FieldState::Bad && n.contains("record 2")));
         assert!(key_notes(7, 0, &f, ctx).iter().any(|(s, n)| *s == FieldState::Bad && n.starts_with("M0198") && n.contains("layers_static")));
@@ -1836,12 +1881,15 @@ mod tests {
         let wads = retail_wads();
         let stack = read_stack_keys(&wads).unwrap_or_else(|e| panic!("{e}"));
         assert!(stack.placed.len() >= 101_299, "{} keys", stack.placed.len());
-        assert!(!stack.placed.contains_key(&stack.next) && stack.next < RUNTIME_KEYS);
+        // Item 10's range: no retail layer places a key in any item's range.
+        let first = free_key(10, &HashSet::new(), &stack).unwrap();
+        assert_eq!(first, 0x0F00_A001);
+        assert!(stack.placed.keys().all(|k| !(0x0F00_0000..=0x0FFF_FFFF).contains(k)));
         let f = EntityFile {
             single: false,
             records: vec![
-                EntityRecord { key: stack.next, model: "global_barrela".into(), pos: [10.0, 2.0, 30.0], quat: None, yaw: Some(90.0), name: None },
-                EntityRecord { key: stack.next + 1, model: "global_barrela".into(), pos: [12.0, 2.0, 30.0], quat: None, yaw: None, name: Some("second".into()) },
+                EntityRecord { key: first, model: "global_barrela".into(), pos: [10.0, 2.0, 30.0], quat: None, yaw: Some(90.0), name: None },
+                EntityRecord { key: first + 1, model: "global_barrela".into(), pos: [12.0, 2.0, 30.0], quat: None, yaw: None, name: Some("second".into()) },
             ],
         };
         let dir = std::env::temp_dir().join(format!("depotworld-layer-{}", std::process::id()));
@@ -1849,7 +1897,7 @@ mod tests {
         std::fs::write(dir.join("src/e.yaml"), write_form(&Form::Entities(f), None).unwrap()).unwrap();
         let c = vec![Contribution::AddLayer { name: "vz_state_depot_test".into(), template: "layers_static".into(), entities: "src/e.yaml".into() }];
         let a = after(&wads, &dir, &c, 0).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(a.marked, BTreeSet::from([stack.next, stack.next + 1]), "{}", a.summary);
+        assert_eq!(a.marked, BTreeSet::from([first, first + 1]), "{}", a.summary);
         let entries = layer_entries(&a.block).unwrap();
         assert_eq!(a.view, vec![entries.last().unwrap().index]);
         assert_eq!(entries.last().unwrap().name, mercs2_quartermaster::manifest::asset_hash("vz_state_depot_test"));
