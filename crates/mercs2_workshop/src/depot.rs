@@ -45,6 +45,60 @@ pub struct ItemFile {
     pub number: Option<u16>,
     #[serde(default)]
     pub contributions: Vec<Contribution>,
+    /// Each Shipment the item was copied into ([`record_copy`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<CopyRecord>,
+}
+
+/// A copy of the item into a Shipment: the Shipment's folder, when (UTC, RFC 3339), the item's
+/// [`content_hash`] then, and the contributions as written into the Shipment's manifest. The copy is
+/// current while the item's hash is still that one, and counts while the manifest still holds them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyRecord {
+    pub shipment: PathBuf,
+    pub at: String,
+    pub sha256: String,
+    pub contributions: Vec<Contribution>,
+}
+
+/// Copy `item` into the Shipment the Shipment page has open (`p`), replacing its earlier copy there,
+/// and record it in `item.yaml` with the time `at`. Returns the Shipment's folder and how many files
+/// went into its `src/`.
+pub fn copy_to_open(p: &mut crate::quartermaster::Panel, names: Option<&NameTable>, item: &Item, at: String) -> Result<(PathBuf, usize), String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let root = p.root().ok_or("open a Shipment on the Shipment page first")?.to_path_buf();
+    let previous = f.copies.iter().find(|c| c.shipment == root).map(|c| c.contributions.clone()).unwrap_or_default();
+    let (files, written) = p.copy_in(names, &item.dir, &f.contributions, &previous)?;
+    record_copy(item, &root, at, written)?;
+    Ok((root, files.len()))
+}
+
+/// The item's content: its contributions as YAML, then each file they name, by path and bytes, in
+/// order. A file that does not read is an error.
+pub fn content_hash(item: &Item) -> Result<String, String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let mut data = serde_norway::to_string(&f.contributions).map_err(|e| e.to_string())?.into_bytes();
+    for c in &f.contributions {
+        for (_, rel) in c.sources() {
+            let path = item.dir.join(rel);
+            data.push(0);
+            data.extend(rel.to_string_lossy().as_bytes());
+            data.push(0);
+            data.extend(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    Ok(crate::publish::sha256_hex(&data))
+}
+
+/// Record in `item.yaml` that the item was copied into `shipment` at `at`, writing `contributions`,
+/// with its [`content_hash`]. A Shipment copied into before keeps one row, the newest.
+fn record_copy(item: &Item, shipment: &Path, at: String, contributions: Vec<Contribution>) -> Result<(), String> {
+    let mut f = item.file.clone()?;
+    let sha256 = content_hash(item)?;
+    f.copies.retain(|c| c.shipment != shipment);
+    f.copies.push(CopyRecord { shipment: shipment.to_path_buf(), at, sha256, contributions });
+    rewrite_item(item, &f)
 }
 
 /// The highest item number: an item's keys are `0x0F000000 + (number << 12) + 1..=0xFFF`, and the
@@ -116,6 +170,9 @@ pub struct Item {
     /// The newest modification time of anything in the item folder.
     pub modified: Option<SystemTime>,
     pub checks: Checks,
+    /// Each Shipment the item was copied into, and whether that copy is current: the item's
+    /// [`content_hash`] is still the one recorded. Why the hash could not be read, when it could not.
+    pub copied: Result<Vec<(PathBuf, bool)>, String>,
 }
 
 impl Item {
@@ -290,7 +347,12 @@ pub fn load_item(root: &Path, dir: &Path, names: Option<&NameTable>) -> Item {
         Ok(f) => check(dir, f, names),
         Err(_) => Checks::default(),
     };
-    Item { name, dir: dir.to_path_buf(), folder, file, text: text.ok(), modified: newest_mtime(dir), checks }
+    let mut item = Item { name, dir: dir.to_path_buf(), folder, file, text: text.ok(), modified: newest_mtime(dir), checks, copied: Ok(Vec::new()) };
+    let copies = item.file.as_ref().map(|f| f.copies.clone()).unwrap_or_default();
+    if !copies.is_empty() {
+        item.copied = content_hash(&item).map(|now| copies.into_iter().map(|c| (c.shipment, c.sha256 == now)).collect());
+    }
+    item
 }
 
 fn parse_item(path: &Path, text: &str) -> Result<ItemFile, String> {
@@ -386,7 +448,7 @@ pub fn create_item(
     }
     let number = next_number(ws)?;
     std::fs::create_dir_all(dir.join("src")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    write_item(&dir, &ItemFile { state: State::Draft, number: Some(number), contributions })?;
+    write_item(&dir, &ItemFile { state: State::Draft, number: Some(number), contributions, copies: Vec::new() })?;
     Ok(dir)
 }
 
@@ -526,6 +588,33 @@ mod tests {
         Contribution::PatchLua { target: target.into(), append: PathBuf::from(append) }
     }
 
+    /// Copy to Shipment records the copy in `item.yaml`: current until the item changes, out of date
+    /// after, current again once copied again, one row per Shipment; with no Shipment open, refused.
+    #[test]
+    fn a_copy_is_recorded_and_goes_out_of_date_with_the_item() {
+        let root = temp("copy");
+        let ws = scan(&root, None).unwrap();
+        let c = Contribution::AddPlacement { layer: "vz_state_pmccon004".into(), entity: PathBuf::from("src/props.place.yaml") };
+        let dir = create_item(&ws, "", "props", vec![c]).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/props.place.yaml"), "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [1.0, 2.0, 3.0]\n").unwrap();
+        let mut p = crate::quartermaster::Panel::default();
+        let none = copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:00:00Z".into()).unwrap_err();
+        assert!(none.contains("open a Shipment"), "{none}");
+        let shipment = temp("copy_shipment");
+        p.scaffold(&shipment, None).unwrap();
+        copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:00:00Z".into()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(load_item(&root, &dir, None).copied, Ok(vec![(shipment.clone(), true)]));
+        std::fs::write(dir.join("src/props.place.yaml"), "- key: \"0x0F001001\"\n  model: global_barrela\n  pos: [5.0, 2.0, 3.0]\n").unwrap();
+        assert_eq!(load_item(&root, &dir, None).copied, Ok(vec![(shipment.clone(), false)]), "out of date once the item changes");
+        let count = p.contribution_count();
+        copy_to_open(&mut p, None, &load_item(&root, &dir, None), "2026-12-03T00:01:00Z".into()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.contribution_count(), count, "the copy again replaces the last");
+        let item = load_item(&root, &dir, None);
+        assert_eq!(item.copied, Ok(vec![(shipment.clone(), true)]));
+        assert_eq!(item.file.unwrap().copies.iter().map(|c| c.at.as_str()).collect::<Vec<_>>(), ["2026-12-03T00:01:00Z"]);
+    }
+
     #[test]
     fn an_item_round_trips_through_item_yaml() {
         let root = temp("roundtrip");
@@ -588,7 +677,7 @@ mod tests {
         let ws = scan(&root, None).unwrap();
         create_item(&ws, "characters/deep", "c", vec![]).unwrap();
         std::fs::create_dir_all(root.join(".git").join("x")).unwrap();
-        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, number: None, contributions: vec![] })
+        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, number: None, contributions: vec![], copies: Vec::new() })
             .unwrap();
 
         let ws = scan(&root, None).unwrap();
@@ -616,7 +705,7 @@ mod tests {
         for f in ["missions", "world"] {
             let d = root.join(f).join("same");
             std::fs::create_dir_all(&d).unwrap();
-            write_item(&d, &ItemFile { state: State::Draft, number: None, contributions: vec![] }).unwrap();
+            write_item(&d, &ItemFile { state: State::Draft, number: None, contributions: vec![], copies: Vec::new() }).unwrap();
         }
         let ws = scan(&root, None).unwrap();
         assert_eq!(ws.duplicates.len(), 1);
