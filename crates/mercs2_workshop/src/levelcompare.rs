@@ -432,4 +432,29 @@ mod retail {
         // (pairs of layers, partners, entities of B)
         assert_eq!((pd, sc), ((48, 97, 104), (16, 406, 946)));
     }
+
+    /// The Swaps card: AllJob001_03's captured outpost swaps 28 walls for the Allied ones. The Only in B
+    /// card: Maracaibo's ruined city adds 31, 22 and 15 fires before anything else.
+    #[test]
+    fn the_swaps_and_only_in_b_cards_read_as_the_contract_counts() {
+        let vz = crate::app::retail_vz_wad();
+        let read = |from: &str, to: &str| {
+            let (a, b) = read_layers(&vz, None, (pandemic_hash_m2(from), from.into()), (pandemic_hash_m2(to), to.into())).unwrap();
+            let j = join(&a, &b, WITHIN);
+            (a, b, j)
+        };
+        let (a, b, j) = read("Vz_State_AllJob001_03_Staging2", "Vz_State_AllJob001_03_Captured");
+        let s = swaps(&a, &b, &j);
+        assert!(s.contains(&(("_vzoutpost_walla".to_string(), "_vzoutpost_walla_AL".to_string()), 28)), "{s:?}");
+        let (_, b, j) = read("vz_state_mar_city_pristine", "vz_state_mar_city_ruined");
+        let k = kinds(&b, &j.only_b);
+        assert_eq!(
+            k[..3],
+            [
+                ("global_particle_firetiny_infinite_placeable".to_string(), 31),
+                ("global_particle_firesmall_infinite_placeable".to_string(), 22),
+                ("global_particle_firemediumsmoke_infinite_placeable".to_string(), 15),
+            ]
+        );
+    }
 }
