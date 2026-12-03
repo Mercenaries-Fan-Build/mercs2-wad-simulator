@@ -401,6 +401,31 @@ pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, S
     Ok(h + tile.pos[1])
 }
 
+/// Move the entities the item adds to shipped layer `from` into a new layer `name` in the block
+/// `template` names: its `add_placement` becomes an `add_layer` of the same entity file, and an
+/// `activate_layer` turns the new layer on. The new layer's block is what the item then ships, not
+/// `from`'s. The files as they were come back, for undo.
+pub fn to_new_layer(item: &Item, from: &str, name: &str, template: &str) -> Result<Snapshot, String> {
+    let mut f = item.file.clone()?;
+    let (at, entity) = f
+        .contributions
+        .iter()
+        .enumerate()
+        .find_map(|(i, c)| match c {
+            Contribution::AddPlacement { layer, entity } if layer.eq_ignore_ascii_case(from) => Some((i, entity.clone())),
+            _ => None,
+        })
+        .ok_or_else(|| format!("the item adds nothing to {from}"))?;
+    if touches(item, name) {
+        return Err(format!("the item already writes a layer named {name}"));
+    }
+    f.contributions[at] = Contribution::AddLayer { name: name.to_string(), template: template.to_string(), entities: entity };
+    f.contributions.push(Contribution::ActivateLayer { layer: name.to_string(), replaces: Vec::new() });
+    let snap = Snapshot::take(&[item.dir.join(depot::ITEM_FILE)]);
+    depot::rewrite_item(item, &f)?;
+    Ok(snap)
+}
+
 /// What the Checks board reads of the draft: the item's number, its changes, its lint findings
 /// (`(code, message, is an error)`), and the layers it adds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -494,6 +519,9 @@ pub enum Job {
     Add { layer: String, template: Option<String>, model: String, pos: [f32; 3], yaw: f32 },
     /// Build the layer as the item has it.
     Rebuild { layer: String },
+    /// Make the item's additions to the layer `from` a new layer `name` of the block `template` names
+    /// ([`to_new_layer`]); then build the new layer.
+    NewLayerFrom { from: String, name: String, template: String },
 }
 
 /// Write `first`, then each of `with` (`(layer, key, put)`), each read against its own layer's block, as
@@ -542,6 +570,10 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
                     (layer, Some(snap), template)
                 }
                 Job::Rebuild { layer } => (layer, None, None),
+                Job::NewLayerFrom { from, name, template } => {
+                    let snap = to_new_layer(&read_item(&root, &dir), &from, &name, &template)?;
+                    (name, Some(snap), Some(template))
+                }
             };
             let container = built(&wads, &read_item(&root, &dir), &layer);
             Ok(Done { snapshot, layer, new_layer, container })
@@ -564,6 +596,8 @@ pub enum DraftAct {
     InDepot(PathBuf),
     /// Open this layer and select this entity (`0xKEY` or a name).
     Show(String, String),
+    /// Make the item's additions to the layer `from` a new layer `name` of the block `template` names.
+    NewLayerFrom { from: String, name: String, template: String },
 }
 
 /// The board's state: the name a new item takes, and the workspace's items as last read.
@@ -571,6 +605,9 @@ pub enum DraftAct {
 pub struct BoardUi {
     pub new_name: String,
     pub items: Option<Result<Vec<Item>, String>>,
+    /// The Put it in a new layer form: the layer the additions leave, the new layer's name, and the
+    /// layer or block it joins.
+    pub new_layer: Option<(String, String, String)>,
     /// The open item's claims ([`claims`]): being read on a worker, or read; for the item at `.0`.
     claims: Option<(PathBuf, ClaimsRead)>,
 }
@@ -682,6 +719,52 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[Pat
                         }
                     }
                 });
+                let added: Vec<String> = open
+                    .as_ref()
+                    .and_then(|i| i.file.as_ref().ok())
+                    .map(|f| {
+                        f.contributions
+                            .iter()
+                            .filter_map(|c| match c {
+                                Contribution::AddPlacement { layer, .. } => Some(layer.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !added.is_empty() {
+                    theme::card(ui, "Put it in a new layer", None, |ui| {
+                        ui.label(
+                            egui::RichText::new("The item's additions to a layer become a layer of their own, which the item activates")
+                                .small()
+                                .color(theme::DIM),
+                        );
+                        for from in &added {
+                            let on = b.new_layer.as_ref().is_some_and(|(f, _, _)| f.eq_ignore_ascii_case(from));
+                            if ui.selectable_label(on, format!("the additions to {from}")).clicked() {
+                                b.new_layer = if on { None } else { Some((from.clone(), String::new(), from.clone())) };
+                            }
+                        }
+                        if let Some((from, name, template)) = &mut b.new_layer {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("name").color(theme::DIM));
+                                ui.add(egui::TextEdit::singleline(name).hint_text("vz_state_my_layer").desired_width(200.0));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("joins the block of").color(theme::DIM));
+                                ui.add(egui::TextEdit::singleline(template).desired_width(200.0));
+                            });
+                            let ready = !name.trim().is_empty() && !template.trim().is_empty();
+                            if ui.add_enabled(ready, egui::Button::new("Put it in a new layer")).clicked() {
+                                acts.push(DraftAct::NewLayerFrom {
+                                    from: from.clone(),
+                                    name: name.trim().to_string(),
+                                    template: template.trim().to_string(),
+                                });
+                            }
+                        }
+                    });
+                }
             }
             theme::card(ui, "Use an item", None, |ui| {
                 ui.horizontal(|ui| {
@@ -875,6 +958,41 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Put it in a new layer: the item's additions to a layer become an `add_layer` of the same entity
+    /// file, which the item activates; a name the item already writes is refused; undo puts `item.yaml`
+    /// back.
+    #[test]
+    fn additions_to_a_layer_move_to_a_new_layer() {
+        let root = scratch("newlayer");
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "props", Vec::new()).unwrap();
+        let mut d = Draft::default();
+        d.open(dir.clone());
+        add(&read_item(&root, &dir), "vz_state_pmccon004", None, 0x0F00_1001, "global_barrela", [1.0, 2.0, 3.0], 0.0).unwrap();
+        let before = std::fs::read(dir.join(depot::ITEM_FILE)).unwrap();
+        let item = read_item(&root, &dir);
+        assert!(to_new_layer(&item, "vz_state_pmccon005", "vz_state_x", "vz_state_pmccon004").unwrap_err().contains("adds nothing"));
+        assert!(to_new_layer(&item, "vz_state_pmccon004", "VZ_STATE_PMCCON004", "vz_state_pmccon004").unwrap_err().contains("already writes"));
+        d.wrote(to_new_layer(&item, "vz_state_pmccon004", "vz_state_props_new", "vz_state_pmccon040").unwrap());
+        let item = read_item(&root, &dir);
+        assert_eq!(
+            item.file.as_ref().unwrap().contributions,
+            vec![
+                Contribution::AddLayer {
+                    name: "vz_state_props_new".into(),
+                    template: "vz_state_pmccon040".into(),
+                    entities: places_file("vz_state_pmccon004"),
+                },
+                Contribution::ActivateLayer { layer: "vz_state_props_new".into(), replaces: Vec::new() },
+            ]
+        );
+        assert_eq!(owned(&item, 0x0F00_1001).unwrap(), Some((places_file("vz_state_pmccon004"), 0)));
+        d.undo().unwrap();
+        assert_eq!(std::fs::read(dir.join(depot::ITEM_FILE)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Game-gated: a move written through the worker, built by qm, reads back moved.
@@ -1013,6 +1131,37 @@ mod retail {
         let c = done.container.unwrap().expect("the new layer as built");
         let keys: Vec<u32> = mercs2_formats::placement::load_placements(&c).unwrap().iter().map(|q| q.key).collect();
         assert_eq!(keys, [first + 1]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Put it in a new layer through the worker: the additions to a shipped layer, built by qm as a new
+    /// layer of their own, with the same key; the shipped layer no longer has it.
+    #[test]
+    fn additions_put_in_a_new_layer_build_as_that_layer() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-newlayer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "props", Vec::new()).unwrap();
+        let layer = "vz_state_pmccon004";
+        let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, layer).unwrap();
+        let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity").clone();
+        let run = |job: Job| spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
+        let at = [p.pos[0], p.pos[1], p.pos[2] + 4.0];
+        run(Job::Add { layer: layer.into(), template: None, model: "global_barrela".into(), pos: at, yaw: 0.0 });
+        let key = depotworld::item_keys(&read_item(&root, &dir)).unwrap().into_iter().next().expect("the add's key");
+        let done = run(Job::NewLayerFrom { from: layer.into(), name: "vz_state_props_new".into(), template: layer.into() });
+        assert_eq!((done.layer.as_str(), done.new_layer.as_deref()), ("vz_state_props_new", Some(layer)));
+        let c = done.container.unwrap().expect("the new layer as built");
+        let places = mercs2_formats::placement::load_placements(&c).unwrap();
+        assert_eq!(places.iter().map(|q| (q.key, q.pos)).collect::<Vec<_>>(), [(key, at)]);
+        // The new layer joins the shipped layer's block, so the block is built with the shipped layer as
+        // it ships.
+        let shipped = built(std::slice::from_ref(&vz), &read_item(&root, &dir), layer).unwrap().expect("the shipped layer in the block");
+        let shipped = mercs2_formats::placement::load_placements(&shipped).unwrap();
+        assert!(!shipped.iter().any(|q| q.key == key), "{layer} no longer has 0x{key:08X}");
+        assert_eq!(shipped.len(), base.places.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
