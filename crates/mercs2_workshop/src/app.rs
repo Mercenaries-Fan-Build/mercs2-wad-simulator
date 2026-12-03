@@ -3968,6 +3968,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     // Copy to Shipment copies into the Shipment the Shipment page has open.
                     depot_page.shipment = qm.root().map(std::path::Path::to_path_buf);
                     level_draft_ui.shipment = depot_page.shipment.clone();
+                    if level_draft_ui.missions.is_empty() {
+                        if let Some(Ok(c)) = level_page.catalog() {
+                            level_draft_ui.missions = c.missions.clone();
+                        }
+                    }
                     if let Some(player) = &depot_player {
                         if player.status().is_some() && (wb != Workbench::Depot || depot_page.open != depot_played_from.0 || qm_stack != depot_played_from.1) {
                             player.stop();
@@ -10278,6 +10283,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         level_draft_ui.held_name.clear();
                                         status = "the change was not written: no item was named".into();
                                     }
+                                    DraftAct::SwitchWithJob { layer, mission } => match (&level_draft.item, &cfg.depot_dir) {
+                                        (Some(dir), Some(root)) => match crate::leveldraft::switch_with_job(&crate::leveldraft::read_item(root, dir), &layer, &mission) {
+                                            Ok(snap) => {
+                                                level_draft.wrote(snap);
+                                                level_draft_ui.forget();
+                                                status = format!("{layer} goes on when {mission} completes");
+                                            }
+                                            Err(e) => status = format!("not switched: {e}"),
+                                        },
+                                        _ => status = "a switch needs a World edit item and a Depot workspace".into(),
+                                    },
                                     DraftAct::CopyToShipment(dir) => {
                                         status = match copy_to_shipment(&mut qm, qm_names.as_ref(), cfg.depot_dir.as_deref(), &dir) {
                                             Ok(s) => s,
