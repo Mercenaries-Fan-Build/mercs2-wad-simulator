@@ -254,6 +254,8 @@ pub enum Act {
     TinyTint(bool),
     /// A world edit the editor could not make, for the status line.
     WorldError(String),
+    /// Give the item at `.0` the workspace's next number, so it can take keys.
+    NumberItem(PathBuf),
     /// Open row `guid` of bank view `bank` of contribution `index` of the sound item at `item`.
     SoundOpen { item: PathBuf, index: usize, bank: usize, guid: u32 },
     /// Handled by the app: play, pause or resume the sound preview's wave `.0`.
@@ -1001,6 +1003,17 @@ impl Panel {
             }
             Act::TinyTint(on) => self.tiny.tint.set(on),
             Act::WorldError(e) => self.status = Some(Err(e)),
+            Act::NumberItem(dir) => {
+                let out = match self.workspace() {
+                    Some(ws) => match ws.items.iter().find(|i| i.dir == dir) {
+                        Some(item) => depot::number_item(ws, item).map(|n| format!("{} is item {n}", item.name)),
+                        None => Err(format!("{} is not an item of the workspace", dir.display())),
+                    },
+                    None => Err("no workspace is open".into()),
+                };
+                self.status = Some(out);
+                self.refresh(root, names);
+            }
             Act::SoundOpen { item, index, bank, guid } => self.sound.set_open(item, index, bank, guid),
             Act::TexChoose { item, index, choice } => self.tex.set_choice(item, index, choice),
             Act::TexWearer { item, index, model } => self.tex.set_wearer(item, index, model),
@@ -2426,6 +2439,7 @@ fn world_cards(ui: &mut egui::Ui, p: &Panel, item: &Item, index: usize, s: crate
             crate::depotworld::Ask::Shipped(on) => Act::WorldShipped(on),
             crate::depotworld::Ask::ShowLayer { item, index } => Act::WorldShowLayer { item, index },
             crate::depotworld::Ask::Refused(e) => Act::WorldError(e),
+            crate::depotworld::Ask::Number(dir) => Act::NumberItem(dir),
         });
     }
 }
