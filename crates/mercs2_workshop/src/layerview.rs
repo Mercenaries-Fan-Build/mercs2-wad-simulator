@@ -263,15 +263,46 @@ enum Job {
 pub enum LayerAct {
     /// Select this entity and frame it.
     Select(usize),
-    /// Write `put` for entity `key` in the draft.
-    Edit { key: u32, put: crate::leveldraft::Put },
+    /// Write `put` for entity `key` in the draft, and each of `with`, its swap partners moved alike:
+    /// `(layer, key, put)`.
+    Edit { key: u32, put: crate::leveldraft::Put, with: Vec<(String, u32, crate::leveldraft::Put)> },
     /// Add an entity of `model` at the view's centre: to this layer, or to a new layer of that name in
     /// this layer's block.
     Add { model: String, new_layer: Option<String> },
-    /// Stand entity `key` on the ground under `pos`, turned `quat`, in the draft.
-    Drop { key: u32, pos: [f32; 3], quat: [f32; 4] },
+    /// Stand entity `key` on the ground under `pos`, turned `quat`, in the draft; and each of `with`, its
+    /// swap partners as `(layer, key, stored position, turn)`, raised or lowered as far.
+    Drop { key: u32, pos: [f32; 3], quat: [f32; 4], with: Vec<(String, u32, [f32; 3], [f32; 4])> },
     /// Draw linked children with their parents awake (at the hard point) or asleep.
     ParentsAwake(bool),
+}
+
+/// An entity of another layer standing where the selection stands (within 5 cm), which a move takes along
+/// unless it is unticked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partner {
+    /// Its layer's name; `0x…` when no name is known for the layer's hash, which an edit cannot name.
+    pub layer: String,
+    pub named: bool,
+    pub key: u32,
+    pub stored: [f32; 3],
+    pub quat: [f32; 4],
+    pub on: bool,
+}
+
+/// The partners' writes for a move of an entity shipped at `from` (position, turn) to `to`: each ticked
+/// partner moved by the same offset and turned by the same change.
+pub fn partner_puts(partners: &[Partner], from: ([f32; 3], [f32; 4]), to: ([f32; 3], [f32; 4])) -> Vec<(String, u32, crate::leveldraft::Put)> {
+    let shift = Vec3::from(to.0) - Vec3::from(from.0);
+    let turn = Quat::from_array(to.1) * Quat::from_array(from.1).inverse();
+    partners
+        .iter()
+        .filter(|p| p.on && p.named)
+        .map(|p| {
+            let pos = (Vec3::from(p.stored) + shift).to_array();
+            let quat = (turn * Quat::from_array(p.quat)).normalize().to_array();
+            (p.layer.clone(), p.key, crate::leveldraft::Put::World { pos, quat })
+        })
+        .collect()
 }
 
 /// What the Add card is set to: the model, and the name of a new layer to add to (none: this layer).
@@ -350,6 +381,8 @@ pub struct LayerView {
     /// Linked children drawn with their parents awake: at the parent's hard point times the offset.
     /// Asleep, at the parent times the offset, as retail leaves the child of a sleeping parent.
     pub parents_awake: bool,
+    /// The swap partners of the entity at `.0` (its index), set by the page from every layer it read.
+    pub partners: Option<(usize, Vec<Partner>)>,
 }
 
 impl LayerView {
@@ -467,6 +500,7 @@ impl LayerView {
             drag: None,
             adding: Adding::default(),
             parents_awake: true,
+            partners: None,
         })
     }
 
@@ -1091,11 +1125,17 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
             view.moving = Some(p);
         }
         let moved = p != shipped;
+        let from = (view.entities[i].stored_pos, view.entities[i].quat);
+        let partners: Vec<Partner> = match &view.partners {
+            Some((at, list)) if *at == i && link.is_none() => list.clone(),
+            _ => Vec::new(),
+        };
+        let partners = partners.as_slice();
         ui.horizontal(|ui| {
             if ui.add_enabled(moved, egui::Button::new("Apply")).on_hover_text("Write the move into the draft's edit_world file").clicked() {
                 let (pos, quat) = (p.pos, crate::depotworld::quat_deg(p.turn));
                 let put = if link.is_some() { Put::Link { pos, quat } } else { Put::World { pos, quat } };
-                acts.push(LayerAct::Edit { key, put });
+                acts.push(LayerAct::Edit { key, put, with: partner_puts(partners, from, (pos, quat)) });
             }
             if ui.add_enabled(moved, egui::Button::new("Reset")).clicked() {
                 view.moving = None;
@@ -1106,9 +1146,22 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
                     .on_hover_text("Stand it on the terrain cell's surface under it, read from 2 m above where it is")
                     .clicked()
             {
-                acts.push(LayerAct::Drop { key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
+                let with = partners.iter().filter(|q| q.on && q.named).map(|q| (q.layer.clone(), q.key, q.stored, q.quat)).collect();
+                acts.push(LayerAct::Drop { key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn), with });
             }
         });
+        if !partners.is_empty() {
+            ui.add_space(4.0);
+            theme::eyebrow(ui, "Moves with");
+            ui.label(egui::RichText::new("Entities of other layers standing here (within 5 cm): the same building in another state").small().color(theme::DIM));
+            if let Some((_, list)) = &mut view.partners {
+                for q in list.iter_mut() {
+                    let label = format!("{} \u{b7} 0x{:08X}", q.layer, q.key);
+                    ui.add_enabled(q.named, egui::Checkbox::new(&mut q.on, label))
+                        .on_disabled_hover_text("No name is known for this layer's hash, so an edit cannot name it");
+                }
+            }
+        }
     });
 }
 
@@ -1149,6 +1202,11 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
     };
     let linked = e.link.is_some();
     let key = e.key;
+    let from = (e.stored_pos, e.quat);
+    let partners: Vec<Partner> = match &view.partners {
+        Some((at, list)) if *at == i && !linked => list.clone(),
+        _ => Vec::new(),
+    };
     let (_, frame_rot, _) = frame.to_scale_rotation_translation();
     let to_world = |p: [f32; 3]| frame.transform_point3(Vec3::from(p));
     let start = view.moving.filter(|p| p.entity == i).unwrap_or(shipped);
@@ -1201,7 +1259,7 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
                 if let Some(p) = view.moving.filter(|p| p.entity == i) {
                     let (pos, quat) = (p.pos, quat_deg(p.turn));
                     let put = if linked { Put::Link { pos, quat } } else { Put::World { pos, quat } };
-                    act = Some(LayerAct::Edit { key, put });
+                    act = Some(LayerAct::Edit { key, put, with: partner_puts(&partners, from, (pos, quat)) });
                 }
             }
         }
@@ -1287,6 +1345,27 @@ mod tests {
         assert!(project(vp, Vec3::new(0.0, 0.0, -20.0), size).is_none());
     }
 
+    /// Each ticked, named partner moves by the entity's offset and turns by its change; the rest stay.
+    #[test]
+    fn partners_move_by_the_same_offset_and_turn() {
+        let partner = |layer: &str, key: u32, on: bool, named: bool| Partner {
+            layer: layer.into(),
+            named,
+            key,
+            stored: [10.0, 1.0, 20.0],
+            quat: Quat::from_rotation_y(10f32.to_radians()).to_array(),
+            on,
+        };
+        let list = [partner("a", 1, true, true), partner("b", 2, false, true), partner("0xABCD", 3, true, false)];
+        let from = ([10.0, 1.0, 20.0], Quat::from_rotation_y(10f32.to_radians()).to_array());
+        let to = ([13.0, 1.0, 19.0], Quat::from_rotation_y(40f32.to_radians()).to_array());
+        let puts = partner_puts(&list, from, to);
+        assert_eq!(puts.len(), 1, "unticked and unnamed partners stay");
+        let (layer, key, crate::leveldraft::Put::World { pos, quat }) = &puts[0] else { panic!("a world put") };
+        assert_eq!((layer.as_str(), *key, *pos), ("a", 1, [13.0, 1.0, 19.0]));
+        assert!((Quat::from_array(*quat).dot(Quat::from_rotation_y(40f32.to_radians())).abs() - 1.0).abs() < 1e-6);
+    }
+
     /// A linked child dragged along a world axis moves that far in the world, its offset read back in the
     /// frame it hangs in; a turn about world Y turns it about world Y. In the world frame both are plain.
     #[test]
@@ -1357,6 +1436,7 @@ mod tests {
             drag: None,
             adding: Adding::default(),
             parents_awake: true,
+            partners: None,
             jobs: 0,
             loaded: HashMap::new(),
             owned: Vec::new(),
