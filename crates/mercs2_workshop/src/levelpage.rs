@@ -69,6 +69,8 @@ pub struct Catalog {
     pub arcs: Vec<mercs2_engine::site_arcs::Arc>,
     pub rules: Vec<mercs2_engine::site_arcs::Rule>,
     pub switches: Vec<mercs2_engine::level_scripts::Switch>,
+    /// Every mission's id (`WifMissionData.tMissionData`), sorted: the key its completion awards.
+    pub missions: Vec<String>,
     pub story_failed: Vec<(String, String)>,
     /// Layer names the scripts use that the level has no layer of, with who uses each.
     pub no_layer: Vec<(String, String)>,
@@ -191,6 +193,11 @@ impl Catalog {
             arcs: arcs.found,
             rules,
             switches: switches.found,
+            missions: {
+                let mut m: Vec<String> = read.missions.iter().map(|m| m.id.clone()).collect();
+                m.sort();
+                m
+            },
             story_failed: [arcs.failed, switches.failed].concat(),
             no_layer,
             disagree,
@@ -1267,6 +1274,7 @@ pub(crate) mod tests {
             arcs: Vec::new(),
             rules: Vec::new(),
             switches: Vec::new(),
+            missions: Vec::new(),
             story_failed: Vec::new(),
             no_layer: Vec::new(),
             disagree: Vec::new(),
