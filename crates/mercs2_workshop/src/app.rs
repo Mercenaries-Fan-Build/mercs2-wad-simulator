@@ -5165,7 +5165,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                       Some(v) => {
                                           let hash = v.hash;
                                           let head = |ui: &mut egui::Ui| crate::levelpage::tags(ui, &level_page, hash);
-                                          layer_acts.extend(crate::layerview::inspector(ui, v, &index, head));
+                                          let sources = crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels };
+                                          layer_acts.extend(crate::layerview::inspector(ui, v, &index, &sources, head));
                                       }
                                       None if !on_map && level_page.board == crate::levelpage::Board::World => {
                                           ui.weak("No layer open — pick one in the list at left.");
@@ -10200,15 +10201,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         match d.container {
                                             Ok(Some(c)) => {
                                                 let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
-                                                let open = layer_view.as_ref().filter(|v| v.label.eq_ignore_ascii_case(&d.layer));
-                                                let (hash, block, key) = match open {
-                                                    Some(v) => (v.hash, v.block, v.selected.map(|i| v.entities[i].key)),
-                                                    None => (0, 0, None),
+                                                // The open layer as built; or a new layer the draft just added
+                                                // to the open layer's block, opened.
+                                                let (hash, block, key) = match &layer_view {
+                                                    Some(v) if v.label.eq_ignore_ascii_case(&d.layer) => (Some(v.hash), v.block, v.selected.map(|i| v.entities[i].key)),
+                                                    Some(v) if d.new_layer => (Some(mercs2_formats::hash::pandemic_hash_m2(&d.layer)), v.block, None),
+                                                    _ => (None, 0, None),
                                                 };
-                                                let read = match (templates, open.is_some()) {
-                                                    (Ok(t), true) => Some(crate::layerview::LayerView::read(hash, d.layer.clone(), block, &c, t)),
-                                                    (Err(e), true) => Some(Err(format!("the world's templates: {e}"))),
-                                                    (_, false) => None,
+                                                let read = match (templates, hash) {
+                                                    (Ok(t), Some(hash)) => Some(crate::layerview::LayerView::read(hash, d.layer.clone(), block, &c, t)),
+                                                    (Err(e), Some(_)) => Some(Err(format!("the world's templates: {e}"))),
+                                                    (_, None) => None,
                                                 };
                                                 match read {
                                                     Some(Ok(mut nv)) => {
@@ -10266,7 +10269,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 // A layer the draft edits shows as qm builds it.
                                 if let (Some(dir), Some(root), None) = (&level_draft.item, &cfg.depot_dir, &level_draft_job) {
                                     let item = crate::leveldraft::read_item(root, dir);
-                                    if crate::leveldraft::edit_of(&item, &v.label).is_some() {
+                                    if crate::leveldraft::touches(&item, &v.label) {
                                         let job = crate::leveldraft::Job::Rebuild { layer: v.label.clone() };
                                         level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
                                     }
@@ -10342,6 +10345,22 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     (Some(_), Some(_)) => status = "the draft is still writing the last move".into(),
                                     _ => {
                                         status = "a move needs a World edit item: choose or make one on the Draft board".into();
+                                        level_page.board = crate::levelpage::Board::Draft;
+                                    }
+                                },
+                                crate::layerview::LayerAct::Add { model, new_layer } => match (&level_draft.item, &cfg.depot_dir) {
+                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
+                                        let (layer, template) = match new_layer {
+                                            Some(name) => (name, Some(v.label.clone())),
+                                            None => (v.label.clone(), None),
+                                        };
+                                        status = format!("adding {model} to {layer} in the draft");
+                                        let job = crate::leveldraft::Job::Add { layer, template, model, pos: cam_target.to_array(), yaw: 0.0 };
+                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                    }
+                                    (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
+                                    _ => {
+                                        status = "an add needs a World edit item: choose or make one on the Draft board".into();
                                         level_page.board = crate::levelpage::Board::Draft;
                                     }
                                 },
