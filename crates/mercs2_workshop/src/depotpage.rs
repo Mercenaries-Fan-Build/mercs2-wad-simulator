@@ -165,12 +165,71 @@ pub struct Panel {
     pub status: Option<Result<String, String>>,
     /// The Shipment the Shipment page has open: what Copy to Shipment copies into. Set by the app.
     pub shipment: Option<PathBuf>,
+    /// Each item's check chain past lint ([`depot::run_chain`]): running, or what it said and the
+    /// item's modification time when it ran.
+    chain: std::cell::RefCell<std::collections::HashMap<PathBuf, Chain>>,
+}
+
+/// An item's check chain: on a worker, or done.
+enum Chain {
+    Running(std::sync::mpsc::Receiver<Vec<depot::Step>>, Option<std::time::SystemTime>),
+    Done(Vec<depot::Step>, Option<std::time::SystemTime>),
+}
+
+impl Panel {
+    /// Item `i`'s chain as last run, and whether `i` changed since; `None` while it runs or before it
+    /// was run.
+    fn chain_of(&self, i: &Item) -> Option<(Vec<depot::Step>, bool)> {
+        let mut all = self.chain.borrow_mut();
+        let entry = all.get_mut(&i.dir)?;
+        if let Chain::Running(rx, at) = entry {
+            let steps = match rx.try_recv() {
+                Ok(steps) => steps,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    vec![depot::Step { name: "check chain", said: Err("the chain stopped without an answer".into()) }]
+                }
+            };
+            *entry = Chain::Done(steps, *at);
+        }
+        match entry {
+            Chain::Done(steps, at) => Some((steps.clone(), *at != i.modified)),
+            Chain::Running(..) => None,
+        }
+    }
+
+    fn chain_running(&self, dir: &Path) -> bool {
+        matches!(self.chain.borrow().get(dir), Some(Chain::Running(..)))
+    }
+
+    /// Whether the item at `dir` has a chain run, running or done.
+    pub fn chain_asked(&self, dir: &Path) -> bool {
+        self.chain.borrow().contains_key(dir)
+    }
+
+    /// Whether the page has the game stack its checks run against ([`Self::set_game`]).
+    pub fn has_game(&self) -> bool {
+        !self.game.is_empty()
+    }
+
+    /// Whether the item at `dir` has a chain run that finished (for a capture to wait on).
+    pub fn chain_done(&self, dir: &Path) -> bool {
+        let i = self.workspace().and_then(|w| w.items.iter().find(|i| i.dir == dir));
+        i.is_some_and(|i| self.chain_of(i).is_some())
+    }
+
+    /// Whether item `i`'s chain, run on it as it is, failed: Mark Ready waits for it to pass.
+    fn chain_failed(&self, i: &Item) -> bool {
+        self.chain_of(i).is_some_and(|(steps, stale)| !stale && steps.iter().any(|s| s.said.is_err()))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Act {
     /// Copy this item into the Shipment the Shipment page has open.
     CopyToShipment(PathBuf),
+    /// Run this item's check chain past lint: build, aset_refcheck, preflight.
+    RunChain(PathBuf),
     Rescan,
     Select(PathBuf),
     Search(String),
@@ -764,6 +823,17 @@ impl Panel {
             }
             Act::CloseNew => self.new_item = None,
             Act::CopyToShipment(dir) => return Some(AppAct::CopyToShipment(dir)),
+            Act::RunChain(dir) => {
+                let item = self.workspace()?.items.iter().find(|i| i.dir == dir)?.clone();
+                let wads: Vec<String> = self.game.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                let (names, corpus) = (names.cloned(), crate::quartermaster::corpus_root());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let at = item.modified;
+                std::thread::spawn(move || {
+                    let _ = tx.send(depot::run_chain(&item, &wads, names.as_ref(), corpus.as_deref()));
+                });
+                self.chain.borrow_mut().insert(dir, Chain::Running(rx, at));
+            }
             Act::ImportPick => return Some(AppAct::PickShipment),
             Act::ImportOpen(dir) => {
                 let ws = self.workspace()?;
@@ -2309,6 +2379,36 @@ pub fn inspector(ui: &mut egui::Ui, p: &Panel, s: crate::kindform::Sources) -> V
                 }
             }
         }
+        // Past lint: build, aset_refcheck, preflight, run when asked (a build takes seconds).
+        match p.chain_of(i) {
+            _ if p.chain_running(&i.dir) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("qm build, aset_refcheck, qm preflight\u{2026}").small().color(theme::DIM));
+                });
+                ui.ctx().request_repaint();
+            }
+            None => {
+                if ui.button("Run build, aset_refcheck, preflight").clicked() {
+                    acts.push(Act::RunChain(i.dir.clone()));
+                }
+            }
+            Some((steps, stale)) => {
+                for s in &steps {
+                    match &s.said {
+                        Ok(note) => check_row(ui, if stale { theme::FAINT } else { theme::GOOD }, s.name, note),
+                        Err(e) => {
+                            check_row(ui, if stale { theme::FAINT } else { theme::BAD }, s.name, "failed");
+                            ui.label(egui::RichText::new(e).small().color(if stale { theme::DIM } else { theme::BAD }));
+                        }
+                    }
+                }
+                let again = if stale { "Run again: the item changed since" } else { "Run again" };
+                if ui.button(again).clicked() {
+                    acts.push(Act::RunChain(i.dir.clone()));
+                }
+            }
+        }
         check_row(ui, theme::FAINT, "qm link", "in a Shipment");
     });
 
@@ -2339,14 +2439,16 @@ pub fn inspector(ui: &mut egui::Ui, p: &Panel, s: crate::kindform::Sources) -> V
     ui.horizontal(|ui| {
         match i.state() {
             Some(State::Draft) => {
-                let ok = !ws.has_error(i);
+                let chain_failed = p.chain_failed(i);
+                let ok = !ws.has_error(i) && !chain_failed;
                 let (fg, bg) = if ok { (Color32::from_rgb(0x1c, 0x16, 0x06), theme::BRASS) } else { (theme::FAINT, theme::G2) };
                 let b = egui::Button::new(egui::RichText::new("Mark Ready").color(fg).strong())
                     .fill(bg)
                     .stroke(egui::Stroke::new(1.0, if ok { theme::BRASS } else { theme::LINE }))
                     .min_size(egui::vec2(half, 26.0));
                 let resp = ui.add_enabled(ok, b);
-                let resp = if ok { resp } else { resp.on_disabled_hover_text("Fix the errors first") };
+                let why = if chain_failed { "Fix what the check chain found first" } else { "Fix the errors first" };
+                let resp = if ok { resp } else { resp.on_disabled_hover_text(why) };
                 if resp.clicked() {
                     acts.push(Act::SetState(i.dir.clone(), State::Ready));
                 }
@@ -2738,6 +2840,9 @@ fn item_files(dir: &Path) -> Vec<String> {
         let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         entries.sort();
         for p in entries {
+            if p.is_dir() && d == base && p.file_name().is_some_and(|n| n == depot::BUILD_DIR) {
+                continue;
+            }
             if p.is_dir() {
                 walk(base, &p, out);
             } else if let Ok(r) = p.strip_prefix(base) {
