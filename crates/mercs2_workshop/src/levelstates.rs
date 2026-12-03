@@ -171,10 +171,23 @@ fn arc_detail(ui: &mut egui::Ui, c: &Catalog, a: &Arc, b: &mut BoardUi, new_game
             }
         });
         ui.add_space(4.0);
-        if ui.button("Apply this step").on_hover_text("The state shown, with this site at this step").clicked() {
-            let from = page_name(c, shown);
-            acts.push(LevelAct::Scrub(format!("{from} · {} {}", arc_label(a), STEPS[b.step]), at_step(a, &c.rules, new_game, shown, b.step)));
-        }
+        ui.horizontal(|ui| {
+            if ui.button("Apply this step").on_hover_text("The state shown, with this site at this step").clicked() {
+                let from = page_name(c, shown);
+                acts.push(LevelAct::Scrub(format!("{from} · {} {}", arc_label(a), STEPS[b.step]), at_step(a, &c.rules, new_game, shown, b.step)));
+            }
+            let before = b.step.checked_sub(1);
+            if ui
+                .add_enabled(before.is_some(), egui::Button::new("Compare steps"))
+                .on_hover_text("Open Compare on the step before and this one")
+                .clicked()
+            {
+                if let Some(p) = before {
+                    let side = |i: usize| crate::levelcompare::Side::Set(format!("{} {} {}", arc_label(a), i + 1, STEPS[i]), steps[i].clone());
+                    acts.push(LevelAct::Compare(side(p), side(b.step)));
+                }
+            }
+        });
     });
     theme::card(ui, "This step", None, |ui| {
         let done: Vec<&Rule> = c.rules.iter().filter(|r| r.class == a.class && r.when == When::Done).collect();
