@@ -62,6 +62,100 @@ pub struct CopyRecord {
     pub contributions: Vec<Contribution>,
 }
 
+/// One step of an item's check chain ([`run_chain`]) and what it said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub name: &'static str,
+    pub said: Result<String, String>,
+}
+
+/// The item's check chain past `qm lint`: `qm build` of the item alone into `<item>/_build/`, against
+/// the game stack `wads`; `aset_refcheck` of the overlay WAD it builds; `qm preflight` of the item
+/// alone. The chain stops at the step that fails, which is the last one listed.
+pub fn run_chain(item: &Item, wads: &[String], names: Option<&NameTable>, corpus: Option<&Path>) -> Vec<Step> {
+    use mercs2_quartermaster::build::{self, BuildError};
+    use mercs2_quartermaster::compat::{self, PlanInput};
+    use mercs2_quartermaster::plan::{FindingSeverity, Producer};
+    let mut steps = Vec::new();
+    let f = match &item.file {
+        Ok(f) => f,
+        Err(e) => {
+            steps.push(Step { name: "qm build", said: Err(e.clone()) });
+            return steps;
+        }
+    };
+    let shipment = mercs2_quartermaster::discover::LoadedShipment {
+        root: item.dir.clone(),
+        manifest_path: item.dir.join(ITEM_FILE),
+        format: mercs2_quartermaster::Format::Yaml,
+        manifest: item_manifest(f),
+    };
+    let built = crate::quartermaster::build_stack_paths(wads, &shipment.manifest)
+        .and_then(|paths| mercs2_quartermaster::game::GameStack::open(&paths).map_err(|e| format!("{e:?}")))
+        .and_then(|mut game| match build::build(&shipment, Some(&mut game), names, Some(&item.dir.join(BUILD_DIR)), corpus, None) {
+            Ok(r) => Ok(r.wad),
+            Err(BuildError::Blocked(ds)) => {
+                Err(ds.iter().filter(|d| d.severity >= Severity::Error).map(|d| format!("{}: {}", d.rule.code, d.message)).collect::<Vec<_>>().join("; "))
+            }
+            Err(e) => Err(e.to_string()),
+        });
+    let wad = match built {
+        Ok(Some(wad)) => {
+            let said = std::fs::read(&wad)
+                .map(|b| format!("{} ({} bytes, sha256 {})", wad.display(), b.len(), crate::publish::sha256_hex(&b)))
+                .map_err(|e| format!("{}: {e}", wad.display()));
+            let ok = said.is_ok();
+            steps.push(Step { name: "qm build", said });
+            if !ok {
+                return steps;
+            }
+            Some(wad)
+        }
+        Ok(None) => {
+            steps.push(Step { name: "qm build", said: Ok("no overlay WAD: the item builds none".into()) });
+            None
+        }
+        Err(e) => {
+            steps.push(Step { name: "qm build", said: Err(e) });
+            return steps;
+        }
+    };
+    if let Some(wad) = &wad {
+        let said = mercs2_formats::aset_refcheck::check(wad).and_then(|r| {
+            if r.ok() {
+                Ok(format!("{} rows / {} blocks: every LOD ref resolves, {} rungs hold their asset once", r.rows, r.blocks, r.rungs))
+            } else {
+                Err(format!("{} dangling LOD ref(s), {} rung(s) not holding their asset once", r.dangling.len(), r.unheld.len()))
+            }
+        });
+        let ok = said.is_ok();
+        steps.push(Step { name: "aset_refcheck", said });
+        if !ok {
+            return steps;
+        }
+    }
+    let said = wads
+        .first()
+        .ok_or_else(|| "preflight needs the game's vz.wad: none is configured".to_string())
+        .and_then(|vz| compat::game_root_of(Path::new(vz)))
+        .and_then(|root| compat::plan(&[PlanInput { id: "item", shipment: &shipment }], Producer::Preflight, &root).map_err(|e| e.to_string()))
+        .and_then(|plan| {
+            let errors: Vec<String> = plan
+                .findings
+                .iter()
+                .filter(|f| matches!(f.severity, FindingSeverity::Error | FindingSeverity::Hang))
+                .map(|f| format!("{}: {}", f.code, f.message))
+                .collect();
+            if plan.ok && errors.is_empty() {
+                Ok(format!("load plan with {} finding(s), none an error", plan.findings.len()))
+            } else {
+                Err(errors.join("; "))
+            }
+        });
+    steps.push(Step { name: "qm preflight", said });
+    steps
+}
+
 /// Copy `item` into the Shipment the Shipment page has open (`p`), replacing its earlier copy there,
 /// and record it in `item.yaml` with the time `at`. Returns the Shipment's folder and how many files
 /// went into its `src/`.
@@ -560,11 +654,18 @@ fn find_items(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, plain: &mut Vec<P
     Ok(())
 }
 
+/// The folder the item's check chain builds into ([`run_chain`]): output, not the item.
+pub const BUILD_DIR: &str = "_build";
+
+/// The newest modification time of the item's files, `_build/` left out: a build changes no item.
 fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    let mut newest = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let mut newest = None;
     let Ok(rd) = std::fs::read_dir(dir) else { return newest };
     for e in rd.flatten() {
         let p = e.path();
+        if p.is_dir() && e.file_name() == BUILD_DIR {
+            continue;
+        }
         let t = if p.is_dir() { newest_mtime(&p) } else { e.metadata().and_then(|m| m.modified()).ok() };
         if t > newest {
             newest = t;
