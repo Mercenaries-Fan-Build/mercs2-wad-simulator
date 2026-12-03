@@ -222,7 +222,7 @@ fn first_of(mut list: Vec<StartedBy>, first: Option<&String>) -> Vec<StartedBy> 
 /// What `contributions` (an item at `dir`) build, against the game whose `vz.wad` is the first of
 /// `wads`.
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution]) -> Result<ItemFx, String> {
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec(), copies: Vec::new() };
     let mut manifest = crate::depot::item_manifest(&item);
     manifest.shipment.name = crate::depotsound::SHIPMENT.to_string();
     let vz = wads.first().ok_or("effects are merged over the game's, and no game archive is open")?;
@@ -2033,7 +2033,7 @@ mod retail_tests {
         template.edit(&set).unwrap();
         let c = Contribution::AddFx { name: "depot_test_fx".into(), effect: "src/effect.yaml".into(), template };
         // The item as the Depot writes it, read back whole.
-        let file = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: vec![c.clone()] };
+        let file = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: vec![c.clone()], copies: Vec::new() };
         crate::depot::write_item(&dir, &file).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(crate::depot::read_item(&dir).unwrap_or_else(|e| panic!("{e}")).contributions, vec![c.clone()]);
         let a = after(&[vz()], &dir, &[c]).unwrap_or_else(|e| panic!("{e}"));
