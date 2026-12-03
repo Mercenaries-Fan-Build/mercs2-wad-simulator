@@ -1248,6 +1248,47 @@ mod retail {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The check chain past lint on a World edit item that adds a barrel: qm build writes an overlay into
+    /// the item's `_build/`, aset_refcheck finds every LOD ref in it resolving, and qm preflight's plan
+    /// has no error.
+    #[test]
+    fn the_check_chain_passes_a_world_edit_item() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "barrel", Vec::new()).unwrap();
+        let layer = "vz_state_pmccon004";
+        let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, layer).unwrap();
+        let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity").clone();
+        let job = Job::Add { layer: layer.into(), template: None, model: "global_barrela".into(), pos: [p.pos[0], p.pos[1], p.pos[2] + 4.0], yaw: 0.0 };
+        spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
+        let modified = read_item(&root, &dir).modified;
+        let steps = depot::run_chain(&read_item(&root, &dir), &[vz.to_string_lossy().to_string()], None, crate::quartermaster::corpus_root().as_deref());
+        assert_eq!(read_item(&root, &dir).modified, modified, "the build's _build/ is not the item: its run stays current");
+        for s in &steps {
+            eprintln!("{}: {:?}", s.name, s.said);
+        }
+        assert_eq!(steps.iter().map(|s| s.name).collect::<Vec<_>>(), ["qm build", "aset_refcheck", "qm preflight"]);
+        assert!(steps.iter().all(|s| s.said.is_ok()), "{steps:#?}");
+        let built: Vec<_> = std::fs::read_dir(dir.join("_build")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert!(built.iter().any(|n| n.to_string_lossy().ends_with(".wad")), "{built:?}");
+
+        // A block path names no layer (manifest_format.md): the build refuses, and the chain stops there.
+        let bad = depot::create_item(&depot::scan(&root, None).unwrap(), "", "block", Vec::new()).unwrap();
+        std::fs::create_dir_all(bad.join("src")).unwrap();
+        std::fs::write(bad.join("src/e.yaml"), "- key: \"0x0F002001\"\n  model: global_barrela\n  pos: [0.0, 0.0, 0.0]\n").unwrap();
+        let mut f = read_item(&root, &bad).file.unwrap();
+        f.contributions.push(Contribution::AddPlacement { layer: "layers_static".into(), entity: PathBuf::from("src/e.yaml") });
+        depot::rewrite_item(&read_item(&root, &bad), &f).unwrap();
+        let steps = depot::run_chain(&read_item(&root, &bad), &[vz.to_string_lossy().to_string()], None, None);
+        eprintln!("{steps:#?}");
+        assert_eq!(steps.len(), 1, "{steps:#?}");
+        assert!(steps[0].name == "qm build" && steps[0].said.is_err(), "{steps:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Put it in a new layer through the worker: the additions to a shipped layer, built by qm as a new
     /// layer of their own, with the same key; the shipped layer no longer has it.
     #[test]
