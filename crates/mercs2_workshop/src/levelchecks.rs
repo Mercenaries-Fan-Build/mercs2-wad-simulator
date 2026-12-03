@@ -9,10 +9,46 @@ use crate::gui::theme;
 use crate::levelmap::{Density, BLOCK_ROWS};
 use crate::levelpage::{LevelAct, Page};
 
-/// Blocks of the hibernation grid's pool (`hibernation_grid.md` §1; the game livelocked at cursor 4,003).
+/// Blocks of the hibernation grid's pool: `push 4000; push 0x1F0` at `0x4F217F`, the limit word at
+/// `0xDD5768`. One cursor (`0x1175DE0`) hands out the cells' blocks and the chained ones: 3,154 = 1,024 +
+/// 2,130 in the mid-mission capture of 2026-10-21. The game livelocked at cursor 4,003.
 pub const GRID_POOL: usize = 4000;
 /// Cells of the grid, each with a block of its own.
 pub const GRID_CELLS: usize = 1024;
+
+/// The mid-mission capture's ECS containers, as `mercs2_probe dump-containers` prints them
+/// (`data/README.md`, Pool counts).
+pub const POOLS_CAPTURE: &str = include_str!("../data/pools_mid_mission.txt");
+
+/// One ECS container: its rows in the capture, and the `cdbsizes.ini` presize for it, a tick the pool
+/// grows past (no refusal path), not a limit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoolRow {
+    pub name: String,
+    pub capture: u64,
+    pub presize: Option<u32>,
+}
+
+/// Every container of `capture` (`dump-containers` rows, after its header line) with its presize from
+/// `cdbsizes` (the game's `data/cdbsizes.ini`). A row that does not read is an error.
+pub fn pools(capture: &str, cdbsizes: &str) -> Result<Vec<PoolRow>, String> {
+    let mut budgets = mercs2_core::registry::ComponentRegistry::new();
+    if budgets.load_budgets(cdbsizes) == 0 {
+        return Err("cdbsizes.ini has no [presize] rows".into());
+    }
+    let mut out = Vec::new();
+    for (i, line) in capture.lines().enumerate().skip(1) {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let ok = t.len() >= 11 && t[2] == "id" && t[4] == "count" && t[6] == "stride" && t[8] == "per_page";
+        let count = t.get(5).and_then(|c| c.parse::<u64>().ok());
+        let (true, Some(capture)) = (ok, count) else {
+            return Err(format!("pool capture line {}: {line:?} is not a dump-containers row", i + 1));
+        };
+        let name = t[10..].join(" ");
+        out.push(PoolRow { presize: budgets.budget_for(&name), name, capture });
+    }
+    Ok(out)
+}
 
 /// The chained blocks a state's cells need: each cell past its first 32 rows takes another per 32.
 pub fn chains(d: &Density) -> usize {
@@ -171,11 +207,53 @@ pub fn center(ui: &mut egui::Ui, page: &Page) -> Vec<LevelAct> {
                     theme::kv(ui, "of the pool", egui::RichText::new(format!("{} of {}", commas(GRID_CELLS + chained), commas(GRID_POOL))));
                     bar(ui, GRID_CELLS + chained, GRID_POOL);
                     ui.label(
-                        egui::RichText::new("Inferred: that the cells' blocks count against the 4,000, as chained ids start at 1,024 in a capture")
+                        egui::RichText::new(
+                            "The pool hands out 4,000 blocks from one cursor: a mid-mission capture holds 3,154, its 1,024 cells and 2,130 chained",
+                        )
+                        .small()
+                        .color(theme::DIM),
+                    );
+                });
+                theme::card(ui, "Draw packets", Some("per frame"), |ui| {
+                    theme::kv(ui, "packet cap", egui::RichText::new("8,192"));
+                    ui.label(egui::RichText::new("FUN_008546A0 stops at 0x2000 packets (cmp at 0x8546A6)").small().color(theme::DIM));
+                    theme::kv(ui, "150 runway palms", egui::RichText::new("drew").color(theme::GOOD));
+                    theme::kv(ui, "462 runway palms", egui::RichText::new("froze").color(theme::BAD));
+                    ui.label(
+                        egui::RichText::new("One packet per draw group; the palm 0x799C0CA2 has 34 by density_upgrade_state.md \u{a7}3, so about 240 fit")
                             .small()
                             .color(theme::DIM),
                     );
                 });
+                match c.pools.as_ref() {
+                    None => {}
+                    Some(Err(e)) => {
+                        theme::card(ui, "Pools", None, |ui| {
+                            ui.label(egui::RichText::new(e).color(theme::BAD));
+                        });
+                    }
+                    Some(Ok(rows)) => {
+                        let mut rows: Vec<&PoolRow> = rows.iter().collect();
+                        let ratio = |r: &PoolRow| r.presize.filter(|&p| p > 0).map_or(0.0, |p| r.capture as f64 / p as f64);
+                        rows.sort_by(|a, b| ratio(b).total_cmp(&ratio(a)));
+                        let past = rows.iter().filter(|r| ratio(r) > 1.0).count();
+                        theme::card(ui, "Pools", Some(&format!("{past} past their presize")), |ui| {
+                            ui.label(
+                                egui::RichText::new("Rows in the mid-mission capture beside cdbsizes.ini's presize: a pool grows past it; it is not a limit")
+                                    .small()
+                                    .color(theme::DIM),
+                            );
+                            theme::scroll_vertical().id_salt("checks_pools").max_height(220.0).show(ui, |ui| {
+                                for r in rows {
+                                    let presize = r.presize.map_or("no presize".to_string(), |p| commas(p as usize));
+                                    let text = format!("{} \u{b7} {} \u{b7} {presize}", r.name, commas(r.capture as usize));
+                                    let col = if ratio(r) > 1.0 { theme::BRASS } else { theme::DIM };
+                                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(col)).truncate());
+                                }
+                            });
+                        });
+                    }
+                }
                 theme::card(ui, "Far stand-in slot lists", Some("M0246"), |ui| {
                     let max = mercs2_quartermaster::tiny::MAX_CONTAINERS;
                     theme::kv(ui, "placed", egui::RichText::new(format!("{} of {}", commas(m.checks.stand_ins), commas(max))));
@@ -252,6 +330,19 @@ mod tests {
 mod retail {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    /// Every container of the capture reads, beside the retail install's presizes: `Name` passes its tick
+    /// about twelvefold, `SceneObject` stays under its own.
+    #[test]
+    fn the_capture_pools_read_beside_the_presizes() {
+        let ini = std::path::Path::new(&crate::app::retail_vz_wad()).with_file_name("cdbsizes.ini");
+        let rows = pools(POOLS_CAPTURE, &std::fs::read_to_string(&ini).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rows.len(), 334);
+        let row = |n: &str| rows.iter().find(|r| r.name == n).unwrap_or_else(|| panic!("{n}")).clone();
+        assert_eq!((row("Name").capture, row("Name").presize), (82_666, Some(6_912)));
+        assert_eq!((row("SceneObject").capture, row("SceneObject").presize), (102_089, Some(161_280)));
+        assert!(pools("header\nnot a row\n", "[presize]\nName 1\n").unwrap_err().contains("line 2"));
+    }
 
     #[test]
     fn the_checks_of_vz() {
