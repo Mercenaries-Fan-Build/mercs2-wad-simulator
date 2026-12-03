@@ -209,7 +209,7 @@ key that collides is M0198.
 | Entity table | Filter by kind, Linked; click selects and frames | `layerview::inspector` | — | moves from inspector to a bottom panel, height by drag | `pick` test; `--ui-state` `entity` capture |
 | Layer card | Role, lifecycle, block and how many layers share it, who loads and removes it with file:line | catalog, Lua literals | — | — | test: `vz_state_mar_city_pristine` cites `xQ!L.lua:175`, `wifmissionflow.lua:338`, `chicon002.lua:13` |
 | Entity card | Name, frame, parent (click selects it), hard point | `EntityLink`, `physical_link` | — | hard point names from `index.names` | capture |
-| Link offset fields | x, y, z of the `Position` blob, and quaternion. Light `0x0010D532`: (1, −4, 0), hard point `hp_fx_light` `0x125C0227`, on pole `0x00102868`. Stored Transform shows read-only | `physical_link::placed_links_in_order` | Depot draft | P1. Until it is approved the change is held and the item cannot be Ready | test: fields read block 594's record |
+| Link offset fields | x, y, z of the `Position` blob, and quaternion. Light `0x0010D532`: (1, −4, 0), hard point `hp_fx_light` `0x125C0227`, on pole `0x00102868`. Stored Transform shows read-only. A move of a linked child writes its link (P1: `edit_world`'s `link:`) | `physical_link::{placed_links_in_order, patch_placed_link}`, `leveldraft::Put::Link` | Depot draft | — | `a_linked_childs_edit_writes_its_link_offset`; qm `edit_world_moves_a_linked_child_on_its_link` |
 | Why asleep or awake | In the grid or following a parent; `Distance` own or template; wake radius `1.2 × Distance`, sleep at radius + 7 m; viewer distance. Pole: 120 → 144 m, 151 m; viewer 435.4 m | `hibernation_control`, capture viewer (2350.1, 1491.8) | — | — | test: radius rule on capture rows |
 | Used by | Count of script literals naming the entity; its swap partner | literals, swap join | — | an index in `lua_source.rs` | test: `ChiJob006_C_Objective0` found in `alljob020.lua` |
 | A name Lua uses | Renaming or removing it is refused in the draft with the file:line | literals | — | — | test |
@@ -270,7 +270,7 @@ what ends a run is the grid pool, the stand-in lists and draw load.
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
 | Depot list | Draft and Ready items in the one workspace folder | Depot, Settings | — | all of it; `workshop-depot-ia-decisions` | Depot's own contract |
-| World edit item | Every edit on Level lands in the open item. A viewport edit with no item open asks for a name once | — | item folder | item kind "World edit" | test |
+| World edit item | Every edit on Level lands in the open item. An edit or new layer with no item open is held, and a prompt asks once for the name of the item to make; the held change goes into it, or Cancel drops it | `leveldraft::{submit, name_prompt}` | item folder | — | `a_change_with_no_item_is_held_for_a_name` |
 | Change table | One row per change, grouped by entity. Click opens it in Level, framed | draft | — | — | test |
 | Undo, Redo | Draft history | — | item folder | — | test |
 | Lowering | Moves → `edit_world` per layer; adds to a layer → `add_placement`; a new layer → `add_layer` + `activate_layer`; a stand-in → `add_tiny_geometry`. Layer named exactly | `quartermaster.rs:1130-1206`; `layer_block_for_edit` gives way to exact lookup, user-approved | `manifest.yaml`, `src/*.yaml` of the item | `edit_world` extract-then-edit stays the base: `qm extract-world` | `edit_world_builds_an_overlay_that_moves_an_entity` |
@@ -279,7 +279,7 @@ what ends a run is the grid pool, the stand-in lists and draw load.
 | Claims | Block, layer, why. A block-29 layer shows 173 layers and 7.97 MB. **Put it in a new layer** turns the item's `add_placement` on a layer into an `add_layer` in the block of a layer or block the user names (the layer itself by default), its records moved to the new layer's own file, plus an `activate_layer`; one undo | `leveldraft::{claims, to_new_layer}` | item folder | — | `edits_of_two_layers_of_one_block_claim_it_once`; `additions_to_a_layer_move_to_a_new_layer`; `additions_put_in_a_new_layer_build_as_that_layer` |
 | Switch warning | `activate_layer` runs at PMC entry each session. **Switch with the job…** writes a `patch_lua` append for the mission | `manifest_format.md` `activate_layer`, `patch_lua` | item | — | test |
 | Mark Ready | Enabled when the chain has no error and no change is held | state machine | item state | — | test |
-| Copy to Shipment | Copies the item into that Shipment's `src/` and merges contributions | IA decision | Shipment | — | test |
+| Copy to Shipment | **Copy to `<shipment>`** on the World edit item card copies the item into the Shipment the Shipment page has open, as the Depot's Copy does ([`depot.md`](depot.md) DepotCopy, D14) | `depot::copy_to_open` | Shipment, `item.yaml` | — | `a_copy_is_recorded_and_goes_out_of_date_with_the_item` |
 
 New entity keys are ids, not hashes. An item takes a range `0x0F000000 + (item number << 12)`, so
 `0x0F00A001` is item 10's first entity, the shape the manifest documentation already uses. That range
