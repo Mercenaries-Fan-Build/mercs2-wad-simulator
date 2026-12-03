@@ -543,7 +543,7 @@ pub fn make_item(plain: &depot::PlainFolder, groups: &[Group]) -> Result<PathBuf
     for (i, (from, to)) in moves.iter().enumerate() {
         std::fs::rename(from, to).map_err(|e| format!("moved {i} of {} files, then {} \u{2192} {}: {e}", moves.len(), from.display(), to.display()))?;
     }
-    depot::write_item(&plain.dir, &depot::ItemFile { state: depot::State::Draft, number: None, contributions })?;
+    depot::write_item(&plain.dir, &depot::ItemFile { state: depot::State::Draft, number: None, contributions, copies: Vec::new() })?;
     Ok(plain.dir.clone())
 }
 
