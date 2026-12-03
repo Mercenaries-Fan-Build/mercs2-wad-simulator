@@ -163,10 +163,14 @@ pub struct Panel {
     pub confirm_delete: Option<PathBuf>,
     /// The last action's outcome, for the status line.
     pub status: Option<Result<String, String>>,
+    /// The Shipment the Shipment page has open: what Copy to Shipment copies into. Set by the app.
+    pub shipment: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Act {
+    /// Copy this item into the Shipment the Shipment page has open.
+    CopyToShipment(PathBuf),
     Rescan,
     Select(PathBuf),
     Search(String),
@@ -301,6 +305,8 @@ pub enum Act {
 
 /// What [`Panel::apply`] hands back for the app to do.
 pub enum AppAct {
+    /// Copy this item into the Shipment the Shipment page has open.
+    CopyToShipment(PathBuf),
     ChooseWorkspace,
     OpenSettings,
     /// Pick a Shipment folder to import.
@@ -757,6 +763,7 @@ impl Panel {
                 }
             }
             Act::CloseNew => self.new_item = None,
+            Act::CopyToShipment(dir) => return Some(AppAct::CopyToShipment(dir)),
             Act::ImportPick => return Some(AppAct::PickShipment),
             Act::ImportOpen(dir) => {
                 let ws = self.workspace()?;
@@ -2305,6 +2312,19 @@ pub fn inspector(ui: &mut egui::Ui, p: &Panel, s: crate::kindform::Sources) -> V
         check_row(ui, theme::FAINT, "qm link", "in a Shipment");
     });
 
+    match &i.copied {
+        Ok(copied) if !copied.is_empty() => theme::card(ui, "In Shipments", Some(&copied.len().to_string()), |ui| {
+            for (shipment, current) in copied {
+                let (dot, note) = if *current { (theme::GOOD, "current") } else { (theme::BRASS_DK, "out of date: copy again") };
+                check_row(ui, dot, &shipment.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), note);
+            }
+        }),
+        Ok(_) => {}
+        Err(e) => theme::card(ui, "In Shipments", None, |ui| {
+            ui.label(egui::RichText::new(e).small().color(theme::BAD));
+        }),
+    }
+
     if ws.is_duplicate(&i.name) {
         ui.label(egui::RichText::new("Another item has this name; rename one of them.").color(theme::BAD));
     }
@@ -2340,6 +2360,14 @@ pub fn inspector(ui: &mut egui::Ui, p: &Panel, s: crate::kindform::Sources) -> V
             acts.push(Act::Reveal(i.dir.clone()));
         }
     });
+    let label = match &p.shipment {
+        Some(s) => format!("Copy to {}", s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+        None => "Copy to Shipment".to_string(),
+    };
+    let copy = ui.add_enabled(p.shipment.is_some(), egui::Button::new(label).min_size(egui::vec2(full, 26.0)));
+    if copy.on_disabled_hover_text("Open a Shipment on the Shipment page first").clicked() {
+        acts.push(Act::CopyToShipment(i.dir.clone()));
+    }
     acts
 }
 
@@ -3609,7 +3637,7 @@ mod tests {
         };
         let manifest = |lists| {
             let contributions = vec![Contribution::SetSpawnLists { target: "gurcon002".into(), lists }];
-            depot::item_manifest(&depot::ItemFile { state: State::Draft, number: None, contributions })
+            depot::item_manifest(&depot::ItemFile { state: State::Draft, number: None, contributions, copies: Vec::new() })
         };
         let lua = home.join("lua");
         assert_eq!(mercs2_quartermaster::lint::spawn_list_source_checks(&manifest(rows("Spawnlist (VZ Elite)")), &lua), vec![]);
