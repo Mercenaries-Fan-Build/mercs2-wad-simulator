@@ -620,6 +620,59 @@ pub enum DraftAct {
     Show(String, String),
     /// Make the item's additions to the layer `from` a new layer `name` of the block `template` names.
     NewLayerFrom { from: String, name: String, template: String },
+    /// Drop the change held for a name ([`submit`]) unwritten.
+    DropHeld,
+}
+
+/// A draft worker's answer.
+pub type Running = std::sync::mpsc::Receiver<Result<Done, String>>;
+
+/// Run `job` on the open item of the workspace `root`, against `wads`. With no item open the job is
+/// held, and [`name_prompt`] asks once for the name of the item to make for it: `Ok(None)`. An error
+/// says why it cannot run: no workspace, a change still being written, or one already held.
+pub fn submit(draft: &Draft, root: Option<&Path>, wads: Vec<PathBuf>, busy: bool, job: Job, b: &mut BoardUi) -> Result<Option<Running>, String> {
+    let root = root.ok_or("the draft is an item of the Depot workspace: choose one in Settings, Depot workspace")?;
+    if busy {
+        return Err("the draft is still writing the last change".into());
+    }
+    match &draft.item {
+        Some(dir) => Ok(Some(spawn(wads, root.to_path_buf(), dir.clone(), job))),
+        None if b.held.is_some() => Err("name the World edit item the last change goes into first".into()),
+        None => {
+            b.held = Some(job);
+            Ok(None)
+        }
+    }
+}
+
+/// The name prompt of a change held for an item ([`submit`]): Make makes a World edit item of the name
+/// and the held change goes into it; Cancel drops the change.
+pub fn name_prompt(ctx: &egui::Context, b: &mut BoardUi) -> Vec<DraftAct> {
+    use crate::gui::theme;
+    let mut acts = Vec::new();
+    if b.held.is_none() {
+        return acts;
+    }
+    egui::Window::new("World edit item")
+        .id(egui::Id::unique("level.draft.name_prompt"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label("Every change on the Level page goes into a World edit item of the Depot. Name the one this change starts.");
+            let field = ui.add(egui::TextEdit::singleline(&mut b.held_name).hint_text("item name").desired_width(260.0));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let name = b.held_name.trim().to_string();
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    acts.push(DraftAct::DropHeld);
+                }
+                if (theme::primary_button(ui, "Make it", !name.is_empty()).clicked() || enter) && !name.is_empty() {
+                    acts.push(DraftAct::New(name.clone()));
+                }
+            });
+        });
+    acts
 }
 
 /// The board's state: the name a new item takes, and the workspace's items as last read.
@@ -630,6 +683,9 @@ pub struct BoardUi {
     /// The Put it in a new layer form: the layer the additions leave, the new layer's name, and the
     /// layer or block it joins.
     pub new_layer: Option<(String, String, String)>,
+    /// A change made with no item open, held while [`name_prompt`] asks for the item's name.
+    pub held: Option<Job>,
+    pub held_name: String,
     /// The open item's claims ([`claims`]): being read on a worker, or read; for the item at `.0`.
     claims: Option<(PathBuf, ClaimsRead)>,
 }
@@ -979,6 +1035,21 @@ mod tests {
             [0x0F00_1003]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A change with no item open is held once for a name; a second waits for the first; none runs
+    /// without a workspace or while one is written.
+    #[test]
+    fn a_change_with_no_item_is_held_for_a_name() {
+        let root = scratch("held");
+        let (d, mut b) = (Draft::default(), BoardUi::default());
+        let job = || Job::Rebuild { layer: "vz_state_pmccon004".into() };
+        assert!(submit(&d, None, Vec::new(), false, job(), &mut b).unwrap_err().contains("Depot workspace"));
+        assert!(submit(&d, Some(&root), Vec::new(), true, job(), &mut b).unwrap_err().contains("still writing"));
+        assert!(b.held.is_none());
+        assert!(submit(&d, Some(&root), Vec::new(), false, job(), &mut b).unwrap().is_none());
+        assert!(matches!(b.held, Some(Job::Rebuild { .. })));
+        assert!(submit(&d, Some(&root), Vec::new(), false, job(), &mut b).unwrap_err().contains("name the World edit item"));
     }
 
     /// Put it in a new layer: the item's additions to a layer become an `add_layer` of their own file,
