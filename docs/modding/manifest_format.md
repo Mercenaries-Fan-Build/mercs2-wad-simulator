@@ -2046,7 +2046,10 @@ they claim one target in a class that cannot be shared:
 | `raw` | `Exclusive` on every declared target |
 
 Within **one** Shipment, two contributions claiming one target in any class but an append are
-**M0120**: only one of them can take effect.
+**M0120**: only one of them can take effect. The exception is a layer's block: `edit_world`,
+`add_placement` and `add_tiny_geometry` on one layer, and `add_layer` minting from it, are applied to
+the block in contribution order ([`add_placement` and `add_layer`](#add_placement-and-add_layer)). Two
+`add_layer`s minting one name are still M0120.
 
 A Shipment can also declare conflicts outright: `load.conflicts` names a Shipment, optionally within
 a version range (`- { shipment: other-mod, version: "<2" }`). An installed match is **M0206**.
