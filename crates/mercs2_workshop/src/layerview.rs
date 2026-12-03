@@ -993,7 +993,12 @@ pub fn inspector(
                 None => theme::kv(ui, "frame", egui::RichText::new("world")),
                 Some(link) => {
                     theme::kv(ui, "frame", egui::RichText::new("linked"));
-                    theme::kv(ui, "linked to", egui::RichText::new(view.entities[link.parent].label()));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("linked to").color(theme::DIM));
+                        if ui.link(view.entities[link.parent].label()).on_hover_text("Select and frame the parent").clicked() {
+                            acts.push(LayerAct::Select(link.parent));
+                        }
+                    });
                     if link.hard_point != 0 {
                         theme::kv(ui, "hard point", egui::RichText::new(name(link.hard_point)));
                     }
