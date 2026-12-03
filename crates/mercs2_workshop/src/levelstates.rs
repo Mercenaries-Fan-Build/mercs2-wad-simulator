@@ -203,6 +203,12 @@ fn arc_detail(ui: &mut egui::Ui, c: &Catalog, a: &Arc, b: &mut BoardUi, new_game
                 let from = page_name(c, shown);
                 acts.push(LevelAct::Scrub(format!("{from} · {} {}", arc_label(a), STEPS[b.step]), at_step(a, &c.rules, new_game, shown, b.step)));
             }
+            if ui.button("Plan this step").on_hover_text("The state shown with this site at this step, in plan by role").clicked() {
+                let from = page_name(c, shown);
+                acts.push(LevelAct::Scrub(format!("{from} · {} {}", arc_label(a), STEPS[b.step]), at_step(a, &c.rules, new_game, shown, b.step)));
+                acts.push(LevelAct::Board(crate::levelpage::Board::World));
+                acts.push(LevelAct::Mode(crate::levelmap::Mode::Plan));
+            }
             let before = b.step.checked_sub(1);
             if ui
                 .add_enabled(before.is_some(), egui::Button::new("Compare steps"))
