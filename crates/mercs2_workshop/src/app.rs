@@ -1265,6 +1265,21 @@ impl Workbench {
     }
 }
 
+/// Copy to Shipment, from the Depot or the Level page: the item at `dir` of the workspace `root` into the
+/// Shipment `qm` has open ([`crate::depot::copy_to_open`]). What happened, for the status line.
+fn copy_to_shipment(
+    qm: &mut crate::quartermaster::Panel,
+    names: Option<&mercs2_quartermaster::names::NameTable>,
+    root: Option<&std::path::Path>,
+    dir: &std::path::Path,
+) -> Result<String, String> {
+    let root = root.ok_or("the Depot workspace is not set: choose one in Settings, Depot workspace")?;
+    let item = crate::depot::load_item(root, dir, names);
+    let at = crate::saves::rfc3339_utc_now()?;
+    let (shipment, files) = crate::depot::copy_to_open(qm, names, &item, at)?;
+    Ok(format!("{} copied into {} ({files} file(s) in its src/)", item.name, shipment.display()))
+}
+
 /// Settings › Depot workspace › Choose folder…: pick a folder, check it is a readable folder, and
 /// save it. `None` when the picker was cancelled. A folder that fails the check, or a settings file
 /// that cannot be written, leaves the saved workspace as it was.
@@ -3909,6 +3924,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     // The Depot reads the shipped game alone: `qm_stack[0]` is the base `vz.wad`; the
                     // overlays after it (`vz-patch.wad`, `--overlay`, a mounted level) are mod output.
                     depot_page.set_game(&qm_stack[..qm_stack.len().min(1)]);
+                    // Copy to Shipment copies into the Shipment the Shipment page has open.
+                    depot_page.shipment = qm.root().map(std::path::Path::to_path_buf);
+                    level_draft_ui.shipment = depot_page.shipment.clone();
                     if let Some(player) = &depot_player {
                         if player.status().is_some() && (wb != Workbench::Depot || depot_page.open != depot_played_from.0 || qm_stack != depot_played_from.1) {
                             player.stop();
@@ -8301,6 +8319,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 depot_page.status = choose_depot_dir(&mut cfg);
                                 depot_page.refresh(cfg.depot_dir.as_deref(), qm_names.as_ref());
                             }
+                            Some(crate::depotpage::AppAct::CopyToShipment(dir)) => {
+                                depot_page.status = Some(copy_to_shipment(&mut qm, qm_names.as_ref(), cfg.depot_dir.as_deref(), &dir));
+                                depot_page.refresh(cfg.depot_dir.as_deref(), qm_names.as_ref());
+                            }
                             Some(crate::depotpage::AppAct::PickShipment) => {
                                 if let Some(dir) = rfd::FileDialog::new()
                                     .set_title("Import a Shipment \u{2014} pick its folder")
@@ -10172,6 +10194,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         level_draft_ui.held = None;
                                         level_draft_ui.held_name.clear();
                                         status = "the change was not written: no item was named".into();
+                                    }
+                                    DraftAct::CopyToShipment(dir) => {
+                                        status = match copy_to_shipment(&mut qm, qm_names.as_ref(), cfg.depot_dir.as_deref(), &dir) {
+                                            Ok(s) => s,
+                                            Err(e) => format!("not copied: {e}"),
+                                        };
+                                        level_draft_ui.forget();
                                     }
                                 }
                                 level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
