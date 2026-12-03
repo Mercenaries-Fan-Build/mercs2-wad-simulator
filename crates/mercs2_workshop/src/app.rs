@@ -7458,6 +7458,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::States {
                             level_acts.extend(crate::levelstates::center(root, &level_page, &mut level_states_ui));
                         }
+                        if wb == Workbench::Level {
+                            for a in crate::leveldraft::name_prompt(ctx, &mut level_draft_ui) {
+                                level_acts.push(crate::levelpage::LevelAct::Draft(a));
+                            }
+                        }
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Draft {
                             let draft_wads: Vec<PathBuf> = qm_stack.iter().map(PathBuf::from).collect();
                             for a in crate::leveldraft::center(root, &level_draft, cfg.depot_dir.as_deref(), &draft_wads, &mut level_draft_ui) {
@@ -10111,9 +10116,15 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                 level_draft.open(dir.clone());
                                                 level_draft_ui.forget();
                                                 level_draft_ui.new_name.clear();
-                                                cfg.level_item = Some(dir);
+                                                level_draft_ui.held_name.clear();
+                                                cfg.level_item = Some(dir.clone());
                                                 if let Err(e) = cfg.save() {
                                                     status = format!("the draft item is not saved: {e}");
+                                                }
+                                                // The change that asked for the item goes into it.
+                                                if let (Some(job), Some(root)) = (level_draft_ui.held.take(), &cfg.depot_dir) {
+                                                    status = format!("writing the held change to {name}");
+                                                    level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir, job));
                                                 }
                                             }
                                             Err(e) => status = format!("no item made: {e}"),
@@ -10157,6 +10168,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
                                         _ => status = "a new layer needs a World edit item and a Depot workspace".into(),
                                     },
+                                    DraftAct::DropHeld => {
+                                        level_draft_ui.held = None;
+                                        level_draft_ui.held_name.clear();
+                                        status = "the change was not written: no item was named".into();
+                                    }
                                 }
                                 level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
@@ -10166,18 +10182,19 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
                             crate::levelpage::LevelAct::AddDraft(on) => level_page.set_add_draft(on),
-                            crate::levelpage::LevelAct::NewLayer { name, template, model } => match (&level_draft.item, &cfg.depot_dir) {
-                                (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                    status = format!("starting layer {name} in the draft with {model}");
-                                    let job = crate::leveldraft::Job::Add { layer: name, template: Some(template), model, pos: cam_target.to_array(), yaw: 0.0 };
-                                    level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                            crate::levelpage::LevelAct::NewLayer { name, template, model } => {
+                                let doing = format!("starting layer {name} in the draft with {model}");
+                                let job = crate::leveldraft::Job::Add { layer: name, template: Some(template), model, pos: cam_target.to_array(), yaw: 0.0 };
+                                let wads = qm_stack.iter().map(PathBuf::from).collect();
+                                match crate::leveldraft::submit(&level_draft, cfg.depot_dir.as_deref(), wads, level_draft_job.is_some(), job, &mut level_draft_ui) {
+                                    Ok(Some(rx)) => {
+                                        level_draft_job = Some(rx);
+                                        status = doing;
+                                    }
+                                    Ok(None) => status = "name the World edit item this layer goes into".into(),
+                                    Err(e) => status = e,
                                 }
-                                (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
-                                _ => {
-                                    status = "a new layer needs a World edit item: choose or make one on the Draft board".into();
-                                    level_page.board = crate::levelpage::Board::Draft;
-                                }
-                            },
+                            }
                             crate::levelpage::LevelAct::ShowLifecycle(l) => {
                                 level_page.show_lifecycle(l);
                                 level_page.board = crate::levelpage::Board::World;
@@ -10364,6 +10381,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         }
                         live_page.step_mirror(&mut scene, &mut w, &wadpath);
                     }
+                    // The viewport's changes for the draft, each with what the status line says while it writes.
+                    let mut draft_jobs: Vec<(crate::leveldraft::Job, String)> = Vec::new();
                     if let Some(v) = &mut layer_view {
                         let fwd = dir_from(cam_yaw, cam_pitch);
                         let eye = cam_target - fwd * cam_dist;
@@ -10386,50 +10405,27 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         cam_dist = d;
                                     }
                                 }
-                                crate::layerview::LayerAct::Edit { key, put, with } => match (&level_draft.item, &cfg.depot_dir) {
-                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        status = match with.len() {
-                                            0 => format!("writing the move of 0x{key:08X} to the draft"),
-                                            n => format!("writing the move of 0x{key:08X} and {n} swap partner(s) to the draft"),
-                                        };
-                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, put, with };
-                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
-                                    }
-                                    (Some(_), Some(_)) => status = "the draft is still writing the last move".into(),
-                                    _ => {
-                                        status = "a move needs a World edit item: choose or make one on the Draft board".into();
-                                        level_page.board = crate::levelpage::Board::Draft;
-                                    }
-                                },
                                 crate::layerview::LayerAct::ParentsAwake(on) => v.set_parents_awake(on, &mut scene, (&mut world, world_scope)),
-                                crate::layerview::LayerAct::Drop { key, pos, quat, with } => match (&level_draft.item, &cfg.depot_dir) {
-                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat, with };
-                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
-                                        status = format!("standing 0x{key:08X} on the ground in the draft");
-                                    }
-                                    (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
-                                    _ => {
-                                        status = "a drop needs a World edit item: choose or make one on the Draft board".into();
-                                        level_page.board = crate::levelpage::Board::Draft;
-                                    }
-                                },
-                                crate::layerview::LayerAct::Add { model, new_layer } => match (&level_draft.item, &cfg.depot_dir) {
-                                    (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        let (layer, template) = match new_layer {
-                                            Some(name) => (name, Some(v.label.clone())),
-                                            None => (v.label.clone(), None),
-                                        };
-                                        status = format!("adding {model} to {layer} in the draft");
-                                        let job = crate::leveldraft::Job::Add { layer, template, model, pos: cam_target.to_array(), yaw: 0.0 };
-                                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
-                                    }
-                                    (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
-                                    _ => {
-                                        status = "an add needs a World edit item: choose or make one on the Draft board".into();
-                                        level_page.board = crate::levelpage::Board::Draft;
-                                    }
-                                },
+                                crate::layerview::LayerAct::Edit { key, put, with } => {
+                                    let doing = match with.len() {
+                                        0 => format!("writing the move of 0x{key:08X} to the draft"),
+                                        n => format!("writing the move of 0x{key:08X} and {n} swap partner(s) to the draft"),
+                                    };
+                                    let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, put, with };
+                                    draft_jobs.push((job, doing));
+                                }
+                                crate::layerview::LayerAct::Drop { key, pos, quat, with } => {
+                                    let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat, with };
+                                    draft_jobs.push((job, format!("standing 0x{key:08X} on the ground in the draft")));
+                                }
+                                crate::layerview::LayerAct::Add { model, new_layer } => {
+                                    let (layer, template) = match new_layer {
+                                        Some(name) => (name, Some(v.label.clone())),
+                                        None => (v.label.clone(), None),
+                                    };
+                                    let doing = format!("adding {model} to {layer} in the draft");
+                                    draft_jobs.push((crate::leveldraft::Job::Add { layer, template, model, pos: cam_target.to_array(), yaw: 0.0 }, doing));
+                                }
                             }
                         }
                         // The selection's swap partners, from every layer the map read, found again when the
@@ -10464,6 +10460,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         if let Some((c, d)) = v.take_reframe() {
                             cam_target = c;
                             cam_dist = d;
+                        }
+                    }
+                    for (job, doing) in draft_jobs {
+                        let wads = qm_stack.iter().map(PathBuf::from).collect();
+                        match crate::leveldraft::submit(&level_draft, cfg.depot_dir.as_deref(), wads, level_draft_job.is_some(), job, &mut level_draft_ui) {
+                            Ok(Some(rx)) => {
+                                level_draft_job = Some(rx);
+                                status = doing;
+                            }
+                            Ok(None) => status = "name the World edit item this change goes into".into(),
+                            Err(e) => status = e,
                         }
                     }
                     // ── The Depot's layer: what the open world item builds, framed on what the
