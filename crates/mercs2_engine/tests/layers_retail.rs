@@ -137,7 +137,13 @@ fn sixteen_missions_switch_the_world() {
     let w = retail().scripts.switches();
     assert!(w.failed.is_empty(), "{:?}", w.failed);
     let switching: Vec<&str> = w.found.iter().filter(|x| !x.removed.is_empty() || !x.added.is_empty()).map(|x| x.mission.as_str()).collect();
-    assert_eq!(switching.len(), 16, "{switching:?}");
+    assert_eq!(
+        switching,
+        [
+            "AllCon001", "AllCon003", "ChiCon001", "ChiCon002", "ChiCon003", "GurCon001", "GurCon002", "GurCon003", "JetCon001", "OilCon001",
+            "OilCon002", "OilCon021", "OilCon050", "OilCon051", "PmcCon001", "PmcCon003"
+        ]
+    );
     // The four `_x3` flows give a costume (`_AddHeroCostume`, no layer): it does arithmetic on a stand-in.
     let stopped: Vec<&str> = w.found.iter().filter(|x| x.stopped.is_some()).map(|x| x.mission.as_str()).collect();
     assert_eq!(stopped, ["PmcCon031_x3", "PmcCon032_x3", "PmcCon033_x3", "PmcCon034_x3"]);
