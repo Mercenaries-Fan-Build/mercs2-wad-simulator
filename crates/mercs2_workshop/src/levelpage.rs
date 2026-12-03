@@ -75,6 +75,9 @@ pub struct Catalog {
     /// Layers whose slot gives one role and whose suffix another of the slots' roles: (layer, by slot,
     /// by name).
     pub disagree: Vec<(String, String, String)>,
+    /// The ECS pools of the capture beside the game's presizes ([`crate::levelchecks::pools`]); none until
+    /// the page's worker reads `cdbsizes.ini`.
+    pub pools: Option<Result<Vec<crate::levelchecks::PoolRow>, String>>,
 }
 
 impl Catalog {
@@ -168,6 +171,7 @@ impl Catalog {
             story_failed: [arcs.failed, switches.failed].concat(),
             no_layer,
             disagree,
+            pools: None,
         }
     }
 }
@@ -383,6 +387,12 @@ impl Worker {
             let catalog = read.map(|r| {
                 let mut c = Catalog::of(&r);
                 (c.states, c.states_failed) = crate::levelstate::list(&r.master, &r.level, &r.rows, s.saves.as_deref(), s.saved.as_deref());
+                let ini = std::path::Path::new(&s.vz_wad).with_file_name("cdbsizes.ini");
+                c.pools = Some(
+                    std::fs::read_to_string(&ini)
+                        .map_err(|e| format!("{}: {e}", ini.display()))
+                        .and_then(|t| crate::levelchecks::pools(crate::levelchecks::POOLS_CAPTURE, &t)),
+                );
                 Box::new(c)
             });
             if send.send(Sent::Catalog(catalog)).is_err() {
@@ -1171,6 +1181,7 @@ mod tests {
             story_failed: Vec::new(),
             no_layer: Vec::new(),
             disagree: Vec::new(),
+            pools: None,
         }
     }
 
