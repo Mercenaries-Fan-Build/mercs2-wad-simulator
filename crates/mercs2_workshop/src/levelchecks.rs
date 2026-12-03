@@ -19,6 +19,42 @@ pub fn chains(d: &Density) -> usize {
     d.cells.iter().map(|&n| (n as usize).div_ceil(BLOCK_ROWS as usize).saturating_sub(1)).sum()
 }
 
+/// What the draft's own checks find: qm's lint of the item, a key it adds outside its number's range,
+/// and a moved entity whose swap partner (`map`, within 5 cm in another layer) stays behind. Each row
+/// with whether it is an error.
+pub fn draft_rows(d: &crate::leveldraft::Info, map: Option<&crate::levelmap::MapData>) -> Vec<(bool, String)> {
+    use mercs2_formats::hash::pandemic_hash_m2;
+    use mercs2_quartermaster::manifest::bare_hash;
+    let mut out: Vec<(bool, String)> = d.lint.iter().map(|(code, msg, err)| (*err, format!("{code}: {msg}"))).collect();
+    let added: Vec<u32> = d.changes.iter().filter(|c| c.added).filter_map(|c| bare_hash(&c.edit.entity)).collect();
+    match d.number {
+        Some(n) => {
+            let range = crate::depot::key_range(n);
+            out.extend(added.iter().filter(|k| !range.contains(k)).map(|k| {
+                (true, format!("0x{k:08X} is outside item {n}'s keys, 0x{:08X} to 0x{:08X}", range.start(), range.end()))
+            }));
+        }
+        None if !added.is_empty() => out.push((true, format!("the item adds {} entities and has no number", added.len()))),
+        None => {}
+    }
+    if let Some(m) = map {
+        let moved: Vec<(u32, u32)> = d
+            .changes
+            .iter()
+            .filter(|c| !c.added && c.edit.pos.is_some())
+            .filter_map(|c| Some((pandemic_hash_m2(&c.layer), bare_hash(&c.edit.entity)?)))
+            .collect();
+        for (layer, key) in &moved {
+            for (pl, p) in m.partners(*layer, *key) {
+                if !moved.contains(&(pl, p.key)) {
+                    out.push((false, format!("0x{key:08X} moved without its swap partner 0x{:08X}", p.key)));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A bar of `n` of `of`, red past it.
 fn bar(ui: &mut egui::Ui, n: usize, of: usize) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
@@ -53,6 +89,33 @@ pub fn center(ui: &mut egui::Ui, page: &Page) -> Vec<LevelAct> {
         ui.columns(2, |cols| {
             let (l, r) = cols.split_at_mut(1);
             theme::scroll_vertical().id_salt("checks_left").auto_shrink([false, false]).show(&mut l[0], |ui| {
+                match &page.draft {
+                    None => {
+                        theme::card(ui, "My draft", None, |ui| {
+                            ui.label(egui::RichText::new("No World edit item: choose one on the Draft board").color(theme::DIM));
+                        });
+                    }
+                    Some(Err(e)) => {
+                        theme::card(ui, "My draft", None, |ui| {
+                            ui.label(egui::RichText::new(e).color(theme::BAD));
+                        });
+                    }
+                    Some(Ok(d)) => {
+                        let rows = draft_rows(d, map);
+                        let errors = rows.iter().filter(|r| r.0).count();
+                        theme::card(ui, "My draft", Some(&format!("{} changes", d.changes.len())), |ui| {
+                            if rows.is_empty() {
+                                ui.label(egui::RichText::new("qm's lint, the key range and the swap partners find nothing").color(theme::DIM));
+                            }
+                            for (error, row) in &rows {
+                                ui.add(egui::Label::new(egui::RichText::new(row).small().color(if *error { theme::BAD } else { theme::BRASS })).wrap());
+                            }
+                            if errors > 0 {
+                                theme::kv(ui, "errors", egui::RichText::new(errors.to_string()).color(theme::BAD));
+                            }
+                        });
+                    }
+                }
                 theme::card(ui, "Names with no layer", Some(&c.no_layer.len().to_string()), |ui| {
                     ui.label(egui::RichText::new("Layer names the scripts use; _AddRequest culls each by Pg.AssetExists").color(theme::DIM));
                     let tg = c.no_layer.iter().filter(|(n, _)| n.to_ascii_lowercase().ends_with("_tg")).count();
@@ -84,6 +147,25 @@ pub fn center(ui: &mut egui::Ui, page: &Page) -> Vec<LevelAct> {
             if let (Some(m), Some((d, state))) = (map, page.density_shown()) {
                 let chained = chains(d);
                 theme::card(ui, "Grid blocks", Some(state), |ui| {
+                    if let Some(Ok(d)) = &page.draft {
+                        let mut on = page.add_draft;
+                        let added = d.changes.iter().filter(|c| c.added).count();
+                        let moved = d.changes.len() - added;
+                        let label = format!("Count my draft: {added} added, {moved} edited, {} new layer(s)", d.new_layers.len());
+                        if ui.checkbox(&mut on, label).changed() {
+                            acts.push(LevelAct::AddDraft(on));
+                        }
+                        if on {
+                            let (_, unplaced) = crate::levelpage::with_draft(&m.layers, d);
+                            if !unplaced.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("Not counted: {} edit(s) name their entity by name, not key", unplaced.len()))
+                                        .small()
+                                        .color(theme::BRASS),
+                                );
+                            }
+                        }
+                    }
                     theme::kv(ui, "cells, a block each", egui::RichText::new(commas(GRID_CELLS)));
                     theme::kv(ui, "chained blocks", egui::RichText::new(commas(chained)));
                     theme::kv(ui, "of the pool", egui::RichText::new(format!("{} of {}", commas(GRID_CELLS + chained), commas(GRID_POOL))));
@@ -111,6 +193,49 @@ pub fn center(ui: &mut egui::Ui, page: &Page) -> Vec<LevelAct> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The draft's rows: qm's lint as it reads, an added key outside the item's range, and a moved entity
+    /// whose partner in another layer stays put; a partner moved along is no row.
+    #[test]
+    fn the_draft_checks_read_lint_keys_and_partners() {
+        use crate::leveldraft::{Change, Info};
+        use crate::levelmap::{MapData, Spot, Spots};
+        use mercs2_formats::hash::pandemic_hash_m2;
+        use mercs2_quartermaster::world::EntityEdit;
+        use std::collections::HashMap;
+        let change = |layer: &str, key: u32, added: bool| Change {
+            layer: layer.into(),
+            file: "src/x.yaml".into(),
+            edit: EntityEdit { entity: format!("0x{key:08X}"), pos: Some([1.0, 0.0, 0.0]), quat: None, model: None, link: None },
+            added,
+        };
+        let spot = |key: u32| Spot { at: [0.0, 0.0], linked: false, key, stored: [0.0, 0.0, 0.0], quat: [0.0, 0.0, 0.0, 1.0] };
+        let m = MapData {
+            level: "vz".into(),
+            image: Err(String::new()),
+            places: Ok(Vec::new()),
+            layers: HashMap::from([
+                (pandemic_hash_m2("pristine"), Spots::of(vec![spot(1), Spot { at: [50.0, 0.0], stored: [50.0, 0.0, 0.0], ..spot(2) }])),
+                (pandemic_hash_m2("ruined"), Spots::of(vec![spot(11)])),
+            ]),
+            at: HashMap::new(),
+            failed: Vec::new(),
+            checks: crate::levelmap::LayerChecks::default(),
+        };
+        let d = Info {
+            number: Some(10),
+            changes: vec![change("pristine", 1, false), change("pristine", 0x0F00_A001, true), change("pristine", 0x0F00_B001, true)],
+            lint: vec![("M0198".into(), "a key two records share".into(), true)],
+            new_layers: Vec::new(),
+        };
+        let rows = draft_rows(&d, Some(&m));
+        assert_eq!(rows[0], (true, "M0198: a key two records share".to_string()));
+        assert!(rows.iter().any(|r| r.0 && r.1.starts_with("0x0F00B001 is outside item 10")));
+        assert!(!rows.iter().any(|r| r.1.starts_with("0x0F00A001")));
+        assert!(rows.iter().any(|r| !r.0 && r.1 == "0x00000001 moved without its swap partner 0x0000000B"));
+        let both = Info { changes: vec![change("pristine", 1, false), change("ruined", 11, false)], ..Info::default() };
+        assert!(draft_rows(&both, Some(&m)).is_empty(), "a partner moved along is no row");
+    }
 
     #[test]
     fn a_cell_chains_a_block_per_32_rows_past_its_first() {
