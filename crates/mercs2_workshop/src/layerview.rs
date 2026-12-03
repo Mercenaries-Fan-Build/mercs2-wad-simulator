@@ -383,6 +383,9 @@ pub struct LayerView {
     pub parents_awake: bool,
     /// The swap partners of the entity at `.0` (its index), set by the page from every layer it read.
     pub partners: Option<(usize, Vec<Partner>)>,
+    /// The entity table shows only this kind, and only linked entities.
+    pub table_kind: Option<&'static str>,
+    pub table_linked: bool,
 }
 
 impl LayerView {
@@ -501,6 +504,8 @@ impl LayerView {
             adding: Adding::default(),
             parents_awake: true,
             partners: None,
+            table_kind: None,
+            table_linked: false,
         })
     }
 
@@ -1022,15 +1027,30 @@ pub fn inspector(
     add_card(ui, view, sources, &mut acts);
     let selected = view.selected;
     let follow = std::mem::take(&mut view.follow);
-    theme::card(ui, "Entities", Some(&view.entities.len().to_string()), |ui| {
+    let shown = table_rows(view);
+    theme::card(ui, "Entities", Some(&format!("{} of {}", shown.len(), view.entities.len())), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if theme::pill(ui, "All", view.table_kind.is_none()).clicked() {
+                view.table_kind = None;
+            }
+            let kinds: Vec<&'static str> = view.kinds.keys().copied().collect();
+            for k in kinds {
+                if theme::pill(ui, k, view.table_kind == Some(k)).clicked() {
+                    view.table_kind = Some(k);
+                }
+            }
+            if theme::pill(ui, "Linked", view.table_linked).clicked() {
+                view.table_linked = !view.table_linked;
+            }
+        });
         const ROW: f32 = 20.0;
         let mut area = theme::scroll_vertical().id_salt("layer_entities").max_height(320.0).auto_shrink([false, true]);
-        if let (true, Some(i)) = (follow, selected) {
-            area = area.vertical_scroll_offset(i as f32 * ROW);
+        if let (true, Some(at)) = (follow, selected.and_then(|s| shown.iter().position(|&i| i == s))) {
+            area = area.vertical_scroll_offset(at as f32 * ROW);
         }
-        area.show_rows(ui, ROW, view.entities.len(), |ui, rows| {
+        area.show_rows(ui, ROW, shown.len(), |ui, rows| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for i in rows {
+            for i in rows.map(|r| shown[r]) {
                 let e = &view.entities[i];
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
                 if selected == Some(i) {
@@ -1065,6 +1085,16 @@ pub fn inspector(
         });
     });
     acts
+}
+
+/// The entities the table lists, by index: of the chosen kind, and linked when only linked are asked for.
+fn table_rows(view: &LayerView) -> Vec<usize> {
+    (0..view.entities.len())
+        .filter(|&i| {
+            let e = &view.entities[i];
+            view.table_kind.is_none_or(|k| e.kind == k) && (!view.table_linked || e.link.is_some())
+        })
+        .collect()
 }
 
 /// The Add card: a model, and whether it goes in this layer or a new layer of this block; Add places it
@@ -1442,6 +1472,8 @@ mod tests {
             adding: Adding::default(),
             parents_awake: true,
             partners: None,
+            table_kind: None,
+            table_linked: false,
             jobs: 0,
             loaded: HashMap::new(),
             owned: Vec::new(),
