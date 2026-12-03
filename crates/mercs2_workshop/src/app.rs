@@ -2311,6 +2311,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     if let Some(d) = cfg.level_item.clone() {
         level_draft.open(d);
     }
+    level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
     let mut level_draft_ui = crate::leveldraft::BoardUi::default();
     let mut level_draft_job: Option<std::sync::mpsc::Receiver<Result<crate::leveldraft::Done, String>>> = None;
     let mut level_tool = crate::layerview::Tool::default();
@@ -10128,11 +10129,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         Err(e) => status = e,
                                     },
                                 }
+                                level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
                             crate::levelpage::LevelAct::Recheck => {
                                 level_page.want_state = level_page.state().map(|s| s.name.clone());
                                 level_page.forget();
+                                level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
+                            crate::levelpage::LevelAct::AddDraft(on) => level_page.set_add_draft(on),
                             crate::levelpage::LevelAct::ShowLifecycle(l) => {
                                 level_page.show_lifecycle(l);
                                 level_page.board = crate::levelpage::Board::World;
@@ -10194,6 +10198,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             Ok(done) => {
                                 level_draft_job = None;
                                 level_draft_ui.forget();
+                                level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                                 match done {
                                     Ok(d) => {
                                         if let Some(s) = d.snapshot {
@@ -11716,6 +11721,14 @@ fn show_outfit(p: &mut Preview, scene: &mut Scene, template: &str, n: usize) -> 
 
 /// The 3-rung cross-fade `view_state` centred on rung `n`: `1<<(n-1) | 1<<n | 1<<(n+1)`, exactly
 /// `FUN_0047724e` (the `n-1` term drops off at rung 0; `n+1` past bit 7 falls out of the byte).
+/// The Level draft as the Checks board reads it: none without an item and a Depot workspace.
+fn draft_info(draft: &crate::leveldraft::Draft, root: Option<&std::path::Path>) -> Option<Result<crate::leveldraft::Info, String>> {
+    match (&draft.item, root) {
+        (Some(dir), Some(root)) => Some(crate::leveldraft::info(root, dir)),
+        _ => None,
+    }
+}
+
 fn window_view_state(n: u8) -> u8 {
     let bit = |i: i32| -> u8 { if (0..8).contains(&i) { 1u8 << i } else { 0 } };
     bit(n as i32 - 1) | bit(n as i32) | bit(n as i32 + 1)
