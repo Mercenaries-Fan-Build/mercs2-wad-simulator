@@ -26,7 +26,7 @@ use mercs2_engine::worldutil::{PlacedCatalog, TemplateRecords};
 use mercs2_formats::mixr::Mixr;
 use mercs2_formats::orchestrator as orch;
 use mercs2_formats::physical_link::{placed_links_in_order, placed_physical_links, template_physical_links, PhysicalLink};
-use mercs2_formats::placement::{entity_classes, placed_names};
+use mercs2_formats::placement::{component_words, entity_classes, placed_names};
 use mercs2_formats::worldentity::WorldEntity;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -63,9 +63,9 @@ const MARKER_KINDS: [(&str, &str); 19] = [
     ("EffectTemplate", "Effect"),
     ("SoundEffect", "Sound"),
     ("SoundAmbience", "Sound"),
-    ("LineRegion", "Region"),
-    ("RoadIntersection", "Road"),
-    ("Road", "Road"),
+    ("LineRegion", KIND_REGION),
+    ("RoadIntersection", KIND_ROAD),
+    ("Road", KIND_ROAD),
     ("Path", "Path"),
     ("AiPatrol", "Path"),
     ("ObjectScript", "Script"),
@@ -80,6 +80,107 @@ pub const KIND_TERRAIN: &str = "Terrain";
 pub const KIND_MISSING: &str = "Missing model";
 /// The kind of a marker carrying none of [`MARKER_KINDS`]: a bare named location.
 pub const KIND_LOCATION: &str = "Location";
+pub const KIND_REGION: &str = "Region";
+pub const KIND_ROAD: &str = "Road";
+
+/// What the layer viewport draws. Each entity answers to one switch, by its kind: a model or terrain
+/// tile, a region, a road, or any other marker. A path is drawn with its entity; a region's outline
+/// (`LineRegion`, `SphereRegion`, `CircleRegion`) with Regions; a link line with Link lines. Terrain
+/// takes the ground cover with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Show {
+    pub models: bool,
+    pub markers: bool,
+    pub links: bool,
+    pub regions: bool,
+    pub roads: bool,
+    pub terrain: bool,
+}
+
+impl Default for Show {
+    fn default() -> Show {
+        Show { models: true, markers: true, links: true, regions: true, roads: true, terrain: true }
+    }
+}
+
+impl Show {
+    /// Each switch, by its label.
+    pub fn switches(&mut self) -> [(&'static str, &mut bool); 6] {
+        [
+            ("Models", &mut self.models),
+            ("Markers", &mut self.markers),
+            ("Link lines", &mut self.links),
+            ("Regions", &mut self.regions),
+            ("Roads", &mut self.roads),
+            ("Terrain", &mut self.terrain),
+        ]
+    }
+
+    /// Whether the view draws entity `e`, model or marker.
+    pub fn entity(&self, e: &LayerEntity) -> bool {
+        match e.kind {
+            KIND_TERRAIN => self.terrain,
+            KIND_MODEL | KIND_MISSING => self.models,
+            KIND_REGION => self.regions,
+            KIND_ROAD => self.roads,
+            _ => self.markers,
+        }
+    }
+}
+
+/// What a `Path`, `LineRegion`, `SphereRegion` or `CircleRegion` record of the layer draws
+/// (`docs/placement_data_format.md` §2.6), in the frame its entity gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Form {
+    /// A `path` asset's points, through the entity's transform: it turns with the entity.
+    Path(Vec<Vec3>),
+    /// A `lineregion` asset's points, local XZ: the entity's X and Z added, no rotation.
+    Outline(Vec<[f32; 2]>),
+    /// A radius about the entity.
+    Circle(f32),
+}
+
+/// A form and the index of the entity whose record it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub entity: usize,
+    pub form: Form,
+}
+
+/// Points of the ring a [`Form::Circle`] draws as.
+const CIRCLE_POINTS: usize = 32;
+
+impl Shape {
+    /// The form's points in the world, `e` being its entity: a closed outline or ring repeats its first
+    /// point at the end.
+    pub fn world(&self, e: &LayerEntity) -> Vec<Vec3> {
+        let pos = Vec3::from(e.pos);
+        match &self.form {
+            Form::Path(points) => points.iter().map(|v| pos + Quat::from_array(e.quat) * *v).collect(),
+            Form::Outline(points) => {
+                let mut out: Vec<Vec3> = points.iter().map(|[x, z]| Vec3::new(pos.x + x, pos.y, pos.z + z)).collect();
+                if let Some(&first) = out.first() {
+                    out.push(first);
+                }
+                out
+            }
+            Form::Circle(r) => (0..=CIRCLE_POINTS)
+                .map(|i| {
+                    let a = i as f32 / CIRCLE_POINTS as f32 * std::f32::consts::TAU;
+                    pos + Vec3::new(a.cos() * r, 0.0, a.sin() * r)
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether `show` draws it: an outline or ring with Regions, a path with its entity.
+    pub fn shown(&self, show: &Show, e: &LayerEntity) -> bool {
+        match self.form {
+            Form::Path(_) => show.entity(e),
+            Form::Outline(_) | Form::Circle(_) => show.regions,
+        }
+    }
+}
 
 /// The marker kind of an entity with `classes`.
 pub fn marker_kind(classes: &BTreeSet<&str>) -> &'static str {
@@ -250,6 +351,18 @@ fn node_worlds(hier: &[orch::HierNode]) -> HashMap<u32, Mat4> {
     out
 }
 
+/// The points of `path` asset `asset`.
+fn read_path(w: &mut WadStack, asset: u32) -> Result<Form, String> {
+    let body = crate::live_overlay::asset_body(w, mercs2_formats::types::TYPE_HASH_PATH, asset)?;
+    crate::live_overlay::path_points(&body).map(Form::Path)
+}
+
+/// The points of `lineregion` asset `asset`.
+fn read_region(w: &mut WadStack, asset: u32) -> Result<Form, String> {
+    let body = crate::live_overlay::asset_body(w, mercs2_formats::types::TYPE_HASH_LINEREGION, asset)?;
+    crate::live_overlay::region_points(&body).map(Form::Outline)
+}
+
 /// A job of the layer's loader.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
@@ -257,6 +370,9 @@ enum Job {
     Terrain(u32, [f32; 3], mercs2_formats::terrainmesh::TerrainFade),
     /// An entity's ground cover: its key, its pack and its position.
     Scrub(u32, u32, [f32; 3]),
+    /// The `path` or `lineregion` asset a `Path` or `LineRegion` record of entity `.0` names.
+    Path(usize, u32),
+    Region(usize, u32),
 }
 
 /// One action of the layer's inspector.
@@ -366,11 +482,17 @@ pub struct LayerView {
     pending: VecDeque<Job>,
     jobs: usize,
     loaded: HashMap<u32, LoadedModel>,
-    /// What the scene loaded for this view, and every entity it spawned.
+    /// What the scene loaded for this view, and every entity it spawned, with the index of the layer's
+    /// entity it draws.
     owned: Vec<u32>,
-    spawned: Vec<Entity>,
-    /// The keys of the ground cover it placed.
+    spawned: Vec<(Entity, usize)>,
+    /// The layer's ground cover (key, pack, position), and the keys of what is placed.
+    ground: Vec<(u32, u32, [f32; 3])>,
     scrubs: Vec<u32>,
+    /// The paths and regions of the layer's records, as read.
+    pub shapes: Vec<Shape>,
+    /// What the view draws ([`Self::set_show`]).
+    show: Show,
     states: HashMap<(u32, u32), RenderState>,
     /// The move or turn being made to the selection, and the drag making it: the axis (0 X, 1 Y, 2 Z, 3
     /// the turn), what the move was when it began, and where the pointer was.
@@ -403,6 +525,7 @@ impl LayerView {
         let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
         let mut models: BTreeMap<u32, usize> = BTreeMap::new();
         let mut pending: Vec<Job> = Vec::new();
+        let mut ground = Vec::new();
         for k in keys {
             let o = catalog.get(k).expect("add_block returned the key");
             let mut parts = vec![Part {
@@ -442,6 +565,7 @@ impl LayerView {
             }
             if let Some(scrub) = o.scrub {
                 pending.push(Job::Scrub(k, scrub, o.pos));
+                ground.push((k, scrub, o.pos));
             }
             entities.push(LayerEntity {
                 key: k,
@@ -477,6 +601,20 @@ impl LayerView {
         if entities.is_empty() {
             (min, max) = (Vec3::ZERO, Vec3::ZERO);
         }
+        // The layer's own records; a record of an entity the layer does not place has no frame.
+        let mut shapes = Vec::new();
+        for (class, job) in [("Path", Job::Path as fn(usize, u32) -> Job), ("LineRegion", Job::Region)] {
+            for (k, asset) in component_words(block_data, class)? {
+                let i = *index_of.get(&k).ok_or_else(|| format!("a {class} record of 0x{k:08X}, which the layer does not place"))?;
+                pending.push(job(i, asset));
+            }
+        }
+        for class in ["SphereRegion", "CircleRegion"] {
+            for (k, radius) in component_words(block_data, class)? {
+                let i = *index_of.get(&k).ok_or_else(|| format!("a {class} record of 0x{k:08X}, which the layer does not place"))?;
+                shapes.push(Shape { entity: i, form: Form::Circle(f32::from_bits(radius)) });
+            }
+        }
         Ok(LayerView {
             hash,
             label,
@@ -497,7 +635,10 @@ impl LayerView {
             loaded: HashMap::new(),
             owned: Vec::new(),
             spawned: Vec::new(),
+            ground,
             scrubs: Vec::new(),
+            shapes,
+            show: Show::default(),
             states: HashMap::new(),
             moving: None,
             drag: None,
@@ -543,9 +684,42 @@ impl LayerView {
                 Job::Model(m) => self.load_model(m, w, (scene, scope)),
                 Job::Terrain(tm, pos, fade) => self.spawn_terrain(tm, pos, fade, w, (scene, scope), world),
                 Job::Scrub(key, hash, pos) => self.place_scrub(key, hash, pos, w, (scene, scope)),
+                Job::Path(i, asset) => self.load_shape(i, read_path(w, asset)),
+                Job::Region(i, asset) => self.load_shape(i, read_region(w, asset)),
             }
         }
         self.spawn_ready(scene, (world, scope), t, index);
+    }
+
+    /// Keep entity `entity`'s shape as read, or why it did not read.
+    fn load_shape(&mut self, entity: usize, read: Result<Form, String>) {
+        match read {
+            Ok(form) => self.shapes.push(Shape { entity, form }),
+            Err(e) => self.errors.push(format!("0x{:08X}: {e}", self.entities[entity].key)),
+        }
+    }
+
+    /// Draw what `show` asks for: each spawned entity drawn or hidden by its kind, and the ground cover
+    /// taken away with the terrain, or loaded again.
+    pub fn set_show(&mut self, show: Show, scene: &mut Scene, scope: WorldScope) {
+        if self.show == show {
+            return;
+        }
+        let (terrain_was, queued) = (self.show.terrain, self.pending.len());
+        self.show = show;
+        for &(e, i) in &self.spawned {
+            scene.set_entity_hidden(scope, e, !show.entity(&self.entities[i]));
+        }
+        if terrain_was && !show.terrain {
+            for key in self.scrubs.drain(..) {
+                scene.remove_scrub(scope, key);
+            }
+            self.pending.retain(|j| !matches!(j, Job::Scrub(..)));
+        } else if !terrain_was && show.terrain {
+            self.pending.extend(self.ground.iter().map(|&(k, h, p)| Job::Scrub(k, h, p)));
+        }
+        // The jobs done stay done: the total moves by the jobs added or dropped.
+        self.jobs = self.jobs - queued + self.pending.len();
     }
 
     fn load_model(&mut self, m: u32, w: &mut WadStack, (scene, scope): (&mut Scene, WorldScope)) {
@@ -609,13 +783,20 @@ impl LayerView {
             self.owned.push(m.hash);
         }
         let mats = scene.model_rest_palette(scope, m.hash);
-        self.spawned.push(world.spawn((Transform::IDENTITY, ModelRef { model: m.hash }, AnimState::default(), SkinPalette { mats })));
-        if let Some(e) = self.entities.iter_mut().find(|e| e.terrain == Some(tm) && e.bounds.is_none()) {
-            e.bounds = Some((Vec3::from(pos), radius));
-        }
+        let Some(i) = self.entities.iter().position(|e| e.terrain == Some(tm) && e.bounds.is_none()) else {
+            self.errors.push(format!("terrainmesh 0x{tm:08X}: no entity of the layer is left to draw it"));
+            return;
+        };
+        self.entities[i].bounds = Some((Vec3::from(pos), radius));
+        let e = world.spawn((Transform::IDENTITY, ModelRef { model: m.hash }, AnimState::default(), SkinPalette { mats }));
+        scene.set_entity_hidden(scope, e, !self.show.terrain);
+        self.spawned.push((e, i));
     }
 
     fn place_scrub(&mut self, key: u32, hash: u32, pos: [f32; 3], w: &mut WadStack, (scene, scope): (&mut Scene, WorldScope)) {
+        if !self.show.terrain {
+            return;
+        }
         if !scene.has_scrub(scope, hash) {
             let shipped = w.wads.iter_mut().rev().find(|x| wad::has_scrub(x, hash));
             let Some(x) = shipped else {
@@ -712,7 +893,8 @@ impl LayerView {
                 let tf = Transform { translation, rotation, scale };
                 let e = world.spawn((tf, ModelRef { model }, AnimState::default(), SkinPalette { mats: scene.model_rest_palette(scope, model) }));
                 scene.set_entity_render_state(scope, e, rs);
-                self.spawned.push(e);
+                scene.set_entity_hidden(scope, e, !self.show.entity(&self.entities[ei]));
+                self.spawned.push((e, ei));
                 self.entities[ei].parts[pi].spawned = true;
                 changed = true;
             }
@@ -822,8 +1004,6 @@ impl LayerView {
         self.entities[ei].bounds = Some(((lo + hi) * 0.5, (hi - lo).length() * 0.5 / 3f32.sqrt()));
     }
 
-    /// Everything the view put in the scene comes out, but for `keep`, a model something else in the
-    /// same world draws.
     /// Draw linked children with their parents awake or asleep: every drawn part goes, and is placed
     /// again by the next [`Self::step`]; loaded models stay.
     pub fn set_parents_awake(&mut self, on: bool, scene: &mut Scene, (world, scope): (&mut World, WorldScope)) {
@@ -831,7 +1011,7 @@ impl LayerView {
             return;
         }
         self.parents_awake = on;
-        for e in self.spawned.drain(..) {
+        for (e, _) in self.spawned.drain(..) {
             world.despawn(e).ok();
             scene.forget_entity(scope, e);
         }
@@ -843,8 +1023,10 @@ impl LayerView {
         }
     }
 
+    /// Everything the view put in the scene comes out, but for `keep`, a model something else in the
+    /// same world draws.
     pub fn teardown(self, scene: &mut Scene, (world, scope): (&mut World, WorldScope), keep: &[u32]) {
-        for e in self.spawned {
+        for (e, _) in self.spawned {
             world.despawn(e).ok();
             scene.forget_entity(scope, e);
         }
@@ -876,10 +1058,10 @@ pub(crate) fn project(vp: Mat4, p: Vec3, size: egui::Vec2) -> Option<(egui::Pos2
 
 /// The entity under `cursor`: what the view draws there, nearest first. A drawn entity answers
 /// within its bounding sphere as projected, a marker within [`MARKER_PICK_RADIUS`].
-pub fn pick(entities: &[LayerEntity], vp: Mat4, size: egui::Vec2, cursor: egui::Pos2) -> Option<usize> {
+pub fn pick(entities: &[LayerEntity], show: &Show, vp: Mat4, size: egui::Vec2, cursor: egui::Pos2) -> Option<usize> {
     let px_per_unit = size.y * 0.5 / (FOV_Y.to_radians() * 0.5).tan();
     let mut best: Option<(usize, f32)> = None;
-    for (i, e) in entities.iter().enumerate() {
+    for (i, e) in entities.iter().enumerate().filter(|(_, e)| show.entity(e)) {
         let (centre, radius) = e.bounds.unwrap_or((Vec3::from(e.pos), 0.0));
         let Some((at, depth)) = project(vp, centre, size) else { continue };
         let reach = if e.bounds.is_some() { radius * px_per_unit / depth } else { MARKER_PICK_RADIUS };
@@ -890,14 +1072,39 @@ pub fn pick(entities: &[LayerEntity], vp: Mat4, size: egui::Vec2, cursor: egui::
     best.map(|(i, _)| i)
 }
 
-/// The markers, their labels and the selection ring, over the viewport `rect`.
-pub fn overlay(ctx: &egui::Context, view: &LayerView, vp: Mat4, rect: egui::Rect) {
+/// The line through `points` on screen, each segment whose ends are both in front of the camera.
+fn polyline(painter: &egui::Painter, vp: Mat4, size: egui::Vec2, points: &[Vec3], stroke: egui::Stroke) {
+    let screen: Vec<Option<egui::Pos2>> = points.iter().map(|p| project(vp, *p, size).map(|(at, _)| at)).collect();
+    for pair in screen.windows(2) {
+        if let [Some(a), Some(b)] = pair {
+            painter.line_segment([*a, *b], stroke);
+        }
+    }
+}
+
+/// What `show` asks of the layer over the viewport `rect`: its paths and regions, its link lines, its
+/// markers and their labels, and the selection ring.
+pub fn overlay(ctx: &egui::Context, view: &LayerView, show: &Show, vp: Mat4, rect: egui::Rect) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("layer_markers"))).with_clip_rect(rect);
     let size = ctx.content_rect().size();
     let font = theme::font(&egui::TextStyle::Small);
     let px_per_unit = size.y * 0.5 / (FOV_Y.to_radians() * 0.5).tan();
+    for s in &view.shapes {
+        let e = &view.entities[s.entity];
+        if s.shown(show, e) {
+            let col = if matches!(s.form, Form::Path(_)) { theme::BRASS } else { theme::DIM };
+            polyline(&painter, vp, size, &s.world(e), egui::Stroke::new(1.0, col));
+        }
+    }
+    if show.links {
+        for e in view.entities.iter().filter(|e| show.entity(e)) {
+            let Some(link) = &e.link else { continue };
+            let parent = &view.entities[link.parent];
+            polyline(&painter, vp, size, &[Vec3::from(e.pos), Vec3::from(parent.pos)], egui::Stroke::new(1.0, theme::DIM));
+        }
+    }
     let mut labels: Vec<(f32, egui::Pos2, &str)> = Vec::new();
-    for e in &view.entities {
+    for e in view.entities.iter().filter(|e| show.entity(e)) {
         let Some((at, depth)) = project(vp, e.bounds.map_or(Vec3::from(e.pos), |b| b.0), size) else { continue };
         if !rect.contains(at) {
             continue;
@@ -1436,11 +1643,36 @@ mod tests {
         let far = entity(1, [0.0, 0.0, 10.0], Some((Vec3::new(0.0, 0.0, 10.0), 2.0)));
         let near = entity(2, [0.0, 0.0, 0.0], Some((Vec3::ZERO, 1.0)));
         let marker = entity(3, [3.0, 0.0, 0.0], None);
-        let all = [far, near, marker];
-        assert_eq!(pick(&all, vp, size, centre), Some(1), "the nearer of two under the cursor");
+        let mut all = [far, near, marker];
+        let show = Show::default();
+        assert_eq!(pick(&all, &show, vp, size, centre), Some(1), "the nearer of two under the cursor");
         let (at, _) = project(vp, Vec3::new(3.0, 0.0, 0.0), size).unwrap();
-        assert_eq!(pick(&all, vp, size, at + egui::vec2(6.0, 0.0)), Some(2), "a marker within its pick radius");
-        assert_eq!(pick(&all, vp, size, at + egui::vec2(40.0, 0.0)), None, "nothing there");
+        assert_eq!(pick(&all, &show, vp, size, at + egui::vec2(6.0, 0.0)), Some(2), "a marker within its pick radius");
+        assert_eq!(pick(&all, &show, vp, size, at + egui::vec2(40.0, 0.0)), None, "nothing there");
+        all[1].kind = KIND_MODEL;
+        let models_off = Show { models: false, ..Show::default() };
+        assert_eq!(pick(&all, &models_off, vp, size, centre), Some(0), "a hidden model is not picked; the one behind it is");
+    }
+
+    /// A path turns with its entity; a region outline takes only the entity's X and Z, at its height; a
+    /// circle rings the entity (`docs/placement_data_format.md` §2.6). Each answers to its switch.
+    #[test]
+    fn shapes_take_their_entitys_frame_by_kind() {
+        let mut e = entity(1, [100.0, 5.0, -50.0], None);
+        e.quat = Quat::from_rotation_y(90f32.to_radians()).to_array();
+        let path = Shape { entity: 0, form: Form::Path(vec![Vec3::new(10.0, 1.0, 0.0)]) };
+        let p = path.world(&e)[0];
+        assert!((p - Vec3::new(100.0, 6.0, -60.0)).length() < 1e-4, "turned through the entity: {p}");
+        let outline = Shape { entity: 0, form: Form::Outline(vec![[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0]]) };
+        let o = outline.world(&e);
+        assert_eq!(o, [Vec3::new(110.0, 5.0, -50.0), Vec3::new(100.0, 5.0, -40.0), Vec3::new(90.0, 5.0, -50.0), Vec3::new(110.0, 5.0, -50.0)]);
+        let ring = Shape { entity: 0, form: Form::Circle(4.0) }.world(&e);
+        assert_eq!(ring.len(), CIRCLE_POINTS + 1);
+        assert!(ring.iter().all(|q| ((*q - Vec3::from(e.pos)).length() - 4.0).abs() < 1e-4));
+        let regions_off = Show { regions: false, ..Show::default() };
+        assert!(!outline.shown(&regions_off, &e) && path.shown(&regions_off, &e));
+        e.kind = KIND_ROAD;
+        assert!(!path.shown(&Show { roads: false, ..Show::default() }, &e), "a road's path goes with Roads");
     }
 
     /// A node's world transform runs down its parents, and a child's offset lands on it.
@@ -1482,7 +1714,10 @@ mod tests {
             loaded: HashMap::new(),
             owned: Vec::new(),
             spawned: Vec::new(),
+            ground: Vec::new(),
             scrubs: Vec::new(),
+            shapes: Vec::new(),
+            show: Show::default(),
             states: HashMap::new(),
         };
         let (target, dist) = v.framing();
@@ -1542,6 +1777,78 @@ mod retail_tests {
             let n: f32 = l.quat.iter().map(|q| q * q).sum();
             assert!((n - 1.0).abs() < 1e-3, "{l:?}");
         }
+    }
+
+    /// Every `Path` and `LineRegion` record of every layer reads its asset; a turned path's points go
+    /// through its entity's turn and a region's take only its X and Z, against points decoded here from
+    /// the assets' bytes (`docs/placement_data_format.md` §2.6).
+    #[test]
+    fn every_path_and_region_reads_in_its_entitys_frame() {
+        use mercs2_formats::types::{TYPE_HASH_LINEREGION, TYPE_HASH_PATH};
+        let mut w = stack();
+        let t = Templates::read(&mut w).unwrap_or_else(|e| panic!("{e}"));
+        let f = |b: &[u8], at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let (mut paths, mut regions, mut circles, mut failed) = (0usize, 0usize, 0usize, Vec::new());
+        let (mut turned_path, mut region) = (false, false);
+        for h in layer_hashes(&w) {
+            let c = w.typed_container(TYPE_HASH_LAYER, h).unwrap_or_else(|e| panic!("{e}"));
+            let mut v = LayerView::read(h, String::new(), 0, &c, &t).unwrap_or_else(|e| panic!("0x{h:08X}: {e}"));
+            circles += v.shapes.len();
+            let jobs: Vec<Job> = v.pending.drain(..).collect();
+            for job in jobs {
+                let (i, asset, is_path, read) = match job {
+                    Job::Path(i, asset) => (i, asset, true, read_path(&mut w, asset)),
+                    Job::Region(i, asset) => (i, asset, false, read_region(&mut w, asset)),
+                    Job::Model(_) | Job::Terrain(..) | Job::Scrub(..) => continue,
+                };
+                let form = match read {
+                    Ok(form) => form,
+                    Err(e) => {
+                        failed.push(format!("0x{h:08X} 0x{:08X}: {e}", v.entities[i].key));
+                        continue;
+                    }
+                };
+                let e = &v.entities[i];
+                let got = Shape { entity: i, form }.world(e);
+                match is_path {
+                    true => {
+                        paths += 1;
+                        let q = Quat::from_array(e.quat);
+                        if turned_path || e.link.is_some() || q.angle_between(Quat::IDENTITY) < 0.1 {
+                            continue;
+                        }
+                        let ty = mercs2_formats::ucfx::extract_chunk_body(&w.typed_container(TYPE_HASH_PATH, asset).unwrap(), b"data").unwrap();
+                        let n = u32::from_le_bytes(ty[4..8].try_into().unwrap()) as usize;
+                        let local: Vec<Vec3> = (0..n).map(|k| Vec3::new(f(&ty, 8 + k * 12), f(&ty, 12 + k * 12), f(&ty, 16 + k * 12))).collect();
+                        let want: Vec<Vec3> = local.iter().map(|v| Vec3::from(e.pos) + q * *v).collect();
+                        assert_eq!(got, want, "path of 0x{:08X}", e.key);
+                        let unturned: Vec<Vec3> = local.iter().map(|v| Vec3::from(e.pos) + *v).collect();
+                        assert_ne!(got, unturned, "the path of 0x{:08X} turns with it", e.key);
+                        eprintln!("turned path: 0x{:08X} of layer 0x{h:08X}, {n} points, first {}", e.key, got[0]);
+                        turned_path = true;
+                    }
+                    false => {
+                        regions += 1;
+                        if region || e.link.is_some() {
+                            continue;
+                        }
+                        let ty = mercs2_formats::ucfx::extract_chunk_body(&w.typed_container(TYPE_HASH_LINEREGION, asset).unwrap(), b"data").unwrap();
+                        let n = u16::from_le_bytes(ty[2..4].try_into().unwrap()) as usize;
+                        let mut want: Vec<Vec3> = (0..n).map(|k| Vec3::new(e.pos[0] + f(&ty, 8 + k * 8), e.pos[1], e.pos[2] + f(&ty, 12 + k * 8))).collect();
+                        want.push(want[0]);
+                        assert_eq!(got, want, "region of 0x{:08X}", e.key);
+                        eprintln!("region: 0x{:08X} of layer 0x{h:08X}, {n} points", e.key);
+                        region = true;
+                    }
+                }
+            }
+        }
+        eprintln!("{paths} paths, {regions} regions, {circles} sphere and circle regions");
+        assert!(failed.is_empty(), "{failed:#?}");
+        // `docs/format_reference.md` §14.1 counts 625 PC regions over the assets; every one is placed once.
+        // Retail places no `SphereRegion` or `CircleRegion` record: those come with templates.
+        assert_eq!((paths, regions, circles), (1399, 625, 0));
+        assert!(turned_path && region, "a turned path {turned_path}, a region {region}");
     }
 
     /// Retail's own positions, from the `updated-chris-exports` captures. Light `0x0010D532` stores
