@@ -26,6 +26,7 @@ what is missing, and what proves it. Grades: PROVEN (cited to code or measured),
 | D11 | Nobody writes `item.yaml` by hand. Four ways in, each writing it: **Import a Shipment**, **Drop files**, **New Depot item from this** on the game's pages, **Make item** on a plain folder (below) | user, 2026-11-23 |
 | D12 | An imported contribution keeps the Shipment's paths below `src/`; Make item moves a folder's files into its `src/` rather than copying them | user, 2026-11-23 |
 | D13 | Contributions that name each other import as one item. A `fetch_package` is a container: everything built `from:` it is in its item, which is named after it | user, 2026-11-23 |
+| D14 | Copy to Shipment copies into the Shipment the Shipment page has open, and is unavailable with none open: no list of Shipments, never the Modkit library folder (answers Q1) | user, 2026-12-03 |
 
 ## On disk
 
@@ -49,10 +50,13 @@ contributions:          # the manifest's own form; paths are relative to the ite
         building: TallCommBuild
         group: Rooftop
         list: Spawnlist (VZ Elite)
-copies:                 # written by Copy to Shipment, one row per copy
+copies:                 # written by Copy to Shipment, one row per Shipment, the newest copy
   - shipment: /path/to/my-first-mod
     at: 2026-11-15T09:41:00Z
     sha256: <the item's content hash at the copy>
+    contributions:      # as written into that Shipment's manifest, its paths at the copies
+      - kind: set_spawn_lists
+        # ...
 ```
 
 - An item's **name** is its folder name. Two items with the same name anywhere in the workspace are an
@@ -112,7 +116,7 @@ The left panel of every Depot board.
 | Open | Opens the item's editor (below) | — | — | — | — |
 | Mark Ready | Draft → Ready. Disabled while a check has an error | checks | `item.yaml` | — | test |
 | Back to Draft | Ready → Draft | — | `item.yaml` | — | test |
-| Copy to Shipment ▸ | The Copy dialog | — | — | — | — |
+| Copy to `<shipment>` | Copies the item into the Shipment the Shipment page has open (below) | `depot::copy_to_open` | Shipment, `item.yaml` | — | `a_copy_is_recorded_and_goes_out_of_date_with_the_item` |
 | Context menu | New ▸, Open, Reveal folder, Duplicate, Rename, Delete (to the OS trash) | — | item folder | — | test |
 | Footer | workspace · items · draft · ready · with errors | items | — | — | test |
 
@@ -142,22 +146,22 @@ error; it is never silently moved back.
 
 | Element | Action → effect | Data / code | Writes | Missing | Proof |
 |---|---|---|---|---|---|
-| Shipments list | The modder's Shipments, with versions | see Q1 | — | Q1 | — |
-| New Shipment… | Scaffolds one and selects it | `quartermaster::Panel::scaffold` | Shipment folder | — | test |
-| Copies into `<shipment>/src/` | Each file of the item's `src/`, marked new, identical (already there, same bytes) or renamed (a different file of that name is there) | the item's files | — | — | test |
-| Adds to manifest.yaml | The contributions, with any renamed path rewritten | `mercs2_quartermaster::discover` | — | a `sources_mut` beside `Contribution::sources` to rewrite paths | test |
-| Checked against the Shipment | No other contribution writes the same target; no `src/` name clash left; `qm lint` of the Shipment with the copy: 0 errors | `lint::lint` | — | — | test |
-| Copy | Writes the files and the manifest, then records the copy in `item.yaml` | the single `src/` writer | Shipment, `item.yaml` | the single writer (below) | test: round trip |
+| Into | The Shipment the Shipment page has open (D14). **Copy to `<shipment>`** on the selected item, and on the Level page's Draft board; with none open the button is off and says to open one | `depotpage::Panel::shipment`, `leveldraft::BoardUi::shipment` | — | — | capture |
+| Copies into `<shipment>/src/` | Each file the item's contributions name: same bytes reuse the file there, a different file of that name makes a `_N` copy (`props.place_1.yaml`) | `quartermaster::Panel::import_source` | Shipment `src/` | — | `a_depot_item_copies_into_the_open_shipment` |
+| Adds to manifest.yaml | The contributions, their paths at the copies | `Contribution::sources_mut`, `Panel::mutate` | Shipment manifest | — | same |
+| Checked against the Shipment | `qm lint` of the Shipment with the copy: an error refuses the copy, and the manifest and `src/` are put back. Two `add_placement`s on one layer in one Shipment are M0120, so two items adding to one layer do not share a Shipment | `Panel::copy_in` | — | — | same |
+| Copy again | Replaces the last copy's contributions where they stand and removes the files only they named. A last copy changed in the Shipment since (another contribution names its file) is refused; a removed one is copied fresh | `copy_in`'s `previous` | Shipment | — | same |
+| Record | `copies:` in `item.yaml`, one row per Shipment: the folder, the time (UTC, RFC 3339), the item's content hash, and the contributions as written | `depot::{CopyRecord, copy_to_open, content_hash}` | `item.yaml` | — | `a_copy_is_recorded_and_goes_out_of_date_with_the_item` |
 
 "The item is copied as it is now, Draft or Ready. Later edits in the Depot stay in the Depot until you
-copy again." A copy is **current** while the item's content hash equals the one recorded; **out of
-date** when it differs; and it is no longer counted once the Shipment no longer has the contribution.
+copy again." A copy is **current** while the item's content hash equals the one recorded, and **out of
+date** when it differs (the selected item's **In Shipments** card). The content hash is SHA-256 over the
+contributions as YAML, then each file they name, by path and bytes, in order.
 
-**One writer into `src/`.** Today two writers put files into a Shipment's `src/` and each treats a
-name clash differently: `Panel::import_source` suffixes `_1`, and `gui::copy_into_src` suffixes `-2` and
-falls back to the absolute path when the copy fails.
-The Depot's copy is the one writer: same bytes reuse the file, different bytes get a `_N` suffix, a
-failed copy is an error. The other three call it.
+**One writer into `src/`.** Copy writes through `Panel::import_source`: same bytes reuse the file,
+different bytes get a `_N` suffix, a failed copy is an error. The Shipment page's file picker,
+`gui::copy_into_src`, is still a second writer: it suffixes `-2` and keeps the absolute path when the
+copy fails.
 
 ## Settings › Depot workspace (`SettingsDepot`)
 
@@ -173,7 +177,7 @@ Choosing a folder that does not exist is refused; an empty folder is a valid wor
 ## Item editors
 
 Opening an item shows the editor for its kind, with the Depot navigator on the left, the item's name
-and state in the header, and **New ▸ · Re-check · Reveal folder · Copy to Shipment ▸ · Mark Ready**
+and state in the header, and **New ▸ · Re-check · Reveal folder · Copy to `<shipment>` · Mark Ready**
 (or **Back to Draft**) in the toolbar. An edit writes the item, never a Shipment.
 
 | Board | Kind | Today | Missing |
@@ -240,7 +244,6 @@ Proof: `a_route_seeds_the_dialog_and_create_writes_its_files_and_opens_it`.
 
 | # | Question | Blocks |
 |---|---|---|
-| Q1 | `DepotCopy` lists Shipments from "Settings › Shipments library". That folder is Modkit's drop folder (`quartermaster::shipments_library`, not configurable): copying into it edits Modkit's copy, not the modder's source. Where do the modder's own Shipments come from? | the Copy dialog's list |
 | Q2 | What "layout" means in D10: placement layout (World edit) or UI layout (`add_ui`) | nothing built yet |
 
 ## Order of work
@@ -252,8 +255,9 @@ Each step is one-file commits, with tests, proven before the next starts.
 3. Rail entry and page shell: `Workbench::Depot`, `RailIcon::Depot`, navigator, empty states.
 4. All items: filters, tiles and list, the selected item, Mark Ready, the context menu.
 5. New item.
-6. Copy to Shipment: the single `src/` writer, the dialog, the copy record (after Q1). An imported item
-   records then the Shipment it came from, so it shows as current there.
+6. Copy to Shipment into the open Shipment (D14), the copy record, In Shipments. Then: the file picker's
+   `gui::copy_into_src` through the one writer; an imported item records the Shipment it came from, so
+   it shows as current there.
 7. Getting things in: Import a Shipment, then Drop files and its file-type table, then New Depot item from
    this on each route, then Make item.
 8. Item editors: move the existing ones, then build Lua, collision, destruction and animation.
