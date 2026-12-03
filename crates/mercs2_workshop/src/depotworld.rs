@@ -367,7 +367,7 @@ pub struct After {
 /// What contribution `index` of `contributions` (an item at `dir`) builds. `Err` is qm's refusal.
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution], index: usize) -> Result<After, String> {
     let mut game = mercs2_quartermaster::game::GameStack::open(wads).map_err(|e| format!("{e:?}"))?;
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec(), copies: Vec::new() };
     let manifest = crate::depot::item_manifest(&item);
     let findings: Vec<String> = mercs2_quartermaster::lint::placement_game_checks(&manifest, dir, &mut game)
         .into_iter()
@@ -1683,10 +1683,11 @@ mod tests {
             name: "pick".into(),
             dir: dir.clone(),
             folder: String::new(),
-            file: Ok(crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions }),
+            file: Ok(crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions, copies: Vec::new() }),
             text: None,
             modified: None,
             checks: crate::depot::Checks::default(),
+            copied: Ok(Vec::new()),
         };
         let w = Worlds::default();
         assert_eq!(w.pick(&[], &item, 0x7E00_0002), Some((dir.join("src/e.yaml"), Ok(1))));
@@ -1848,10 +1849,11 @@ mod tests {
             name: "loop".into(),
             dir: dir.clone(),
             folder: String::new(),
-            file: Ok(crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions }),
+            file: Ok(crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions, copies: Vec::new() }),
             text: None,
             modified: None,
             checks: crate::depot::Checks::default(),
+            copied: Ok(Vec::new()),
         };
         let write = |x: f32| {
             let doc = WorldDoc { edits: vec![EntityEdit { entity: format!("0x{:08X}", target.key), pos: Some([x, target.pos[1], target.pos[2]]), quat: None, model: None, link: None }] };
