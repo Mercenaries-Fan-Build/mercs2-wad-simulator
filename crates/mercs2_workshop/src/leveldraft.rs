@@ -47,6 +47,112 @@ pub fn edits_file(layer: &str) -> PathBuf {
     PathBuf::from("src").join(format!("{}.world.yaml", layer.to_ascii_lowercase()))
 }
 
+/// Whether the item writes `layer`: edits it, adds to it, or adds it.
+pub fn touches(item: &Item, layer: &str) -> bool {
+    item.file.as_ref().is_ok_and(|f| {
+        f.contributions.iter().any(|c| match c {
+            Contribution::EditWorld { layer: l, .. } | Contribution::AddPlacement { layer: l, .. } | Contribution::AddLayer { name: l, .. } => {
+                l.eq_ignore_ascii_case(layer)
+            }
+            _ => false,
+        })
+    })
+}
+
+/// The `src/` file the entities the item adds to a shipped layer go in (`add_placement`).
+pub fn places_file(layer: &str) -> PathBuf {
+    PathBuf::from("src").join(format!("{}.place.yaml", layer.to_ascii_lowercase()))
+}
+
+/// The `src/` file a new layer's entities go in (`add_layer`).
+pub fn layer_file(layer: &str) -> PathBuf {
+    PathBuf::from("src").join(format!("{}.layer.yaml", layer.to_ascii_lowercase()))
+}
+
+/// The item's entity file placing `key` (an `add_placement` or `add_layer` file) and the record's
+/// index; none when the item does not place it.
+pub fn owned(item: &Item, key: u32) -> Result<Option<(PathBuf, usize)>, String> {
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    for c in &f.contributions {
+        let rel = match c {
+            Contribution::AddPlacement { entity, .. } => entity,
+            Contribution::AddLayer { entities, .. } => entities,
+            _ => continue,
+        };
+        let path = item.dir.join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let file = mercs2_quartermaster::world::read_entities(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(i) = file.records.iter().position(|r| r.key == key) {
+            return Ok(Some((rel.clone(), i)));
+        }
+    }
+    Ok(None)
+}
+
+/// The item's entity file `rel` as read, for a rewrite.
+fn read_entity_file(item: &Item, rel: &Path) -> Result<(PathBuf, FileRead, mercs2_quartermaster::world::EntityFile), String> {
+    let path = item.dir.join(rel);
+    let prior = std::fs::read_to_string(&path).ok();
+    let read = FileRead { exists: prior.is_some(), form: depotworld::read_form(Which::Place, prior.as_deref()), prior: prior.unwrap_or_default() };
+    let file = match read.form.clone()? {
+        Form::Entities(f) => f,
+        Form::World(_) => return Err(format!("{} reads as an edit_world file", path.display())),
+    };
+    Ok((path, read, file))
+}
+
+/// Add entity `key` placing `model` at `pos`, turned `yaw` degrees, to `layer`: into the item's
+/// `add_placement` file of that shipped layer, or, with `template`, into a new layer of that name in
+/// the block `template` names (`add_layer`, and an `activate_layer` turning it on). The contributions
+/// are added with the layer's first entity. The files as they were come back, for undo.
+pub fn add(item: &Item, layer: &str, template: Option<&str>, key: u32, model: &str, pos: [f32; 3], yaw: f32) -> Result<Snapshot, String> {
+    use mercs2_quartermaster::world::{EntityFile, EntityRecord};
+    let f = item.file.as_ref().map_err(|e| e.clone())?;
+    let existing = f.contributions.iter().find_map(|c| match c {
+        Contribution::AddPlacement { layer: l, entity } if template.is_none() && l.eq_ignore_ascii_case(layer) => Some(entity.clone()),
+        Contribution::AddLayer { name, entities, .. } if template.is_some() && name.eq_ignore_ascii_case(layer) => Some(entities.clone()),
+        _ => None,
+    });
+    let (rel, contributions) = match (existing, template) {
+        (Some(rel), _) => (rel, None),
+        (None, None) => {
+            let rel = places_file(layer);
+            let mut next = f.clone();
+            next.contributions.push(Contribution::AddPlacement { layer: layer.to_string(), entity: rel.clone() });
+            (rel, Some(next))
+        }
+        (None, Some(template)) => {
+            let rel = layer_file(layer);
+            let mut next = f.clone();
+            next.contributions.push(Contribution::AddLayer { name: layer.to_string(), template: template.to_string(), entities: rel.clone() });
+            next.contributions.push(Contribution::ActivateLayer { layer: layer.to_string(), replaces: Vec::new() });
+            (rel, Some(next))
+        }
+    };
+    let (path, read, mut file) = if item.dir.join(&rel).exists() {
+        read_entity_file(item, &rel)?
+    } else {
+        let path = item.dir.join(&rel);
+        let read = FileRead { exists: false, prior: String::new(), form: depotworld::read_form(Which::Place, None) };
+        (path, read, EntityFile { single: false, records: Vec::new() })
+    };
+    if file.records.iter().any(|r| r.key == key) {
+        return Err(format!("{} already places 0x{key:08X}", path.display()));
+    }
+    file.records.push(EntityRecord { key, model: model.to_string(), pos, quat: None, yaw: Some(yaw), name: None });
+    file.single = false;
+    let snap = Snapshot::take(&[path.clone(), item.dir.join(depot::ITEM_FILE)]);
+    let text = depotworld::edited_text(&read, Which::Place, &Form::Entities(file), None)?;
+    if let Some(next) = contributions {
+        depot::rewrite_item(item, &next)?;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(snap)
+}
+
 /// The item's `edit_world` contribution of `layer`, by its index.
 pub fn edit_of(item: &Item, layer: &str) -> Option<(usize, PathBuf)> {
     item.file.as_ref().ok()?.contributions.iter().enumerate().find_map(|(i, c)| match c {
@@ -55,12 +161,14 @@ pub fn edit_of(item: &Item, layer: &str) -> Option<(usize, PathBuf)> {
     })
 }
 
-/// One change of the draft: its layer and its record.
+/// One change of the draft: its layer and its record. An entity the item adds reads as an edit naming
+/// its key, model, position and turn, with `added` set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub layer: String,
     pub file: PathBuf,
     pub edit: EntityEdit,
+    pub added: bool,
 }
 
 /// Every change of the item, from its files as they are.
@@ -68,11 +176,31 @@ pub fn changes(item: &Item) -> Result<Vec<Change>, String> {
     let f = item.file.as_ref().map_err(|e| e.clone())?;
     let mut out = Vec::new();
     for c in &f.contributions {
-        if let Contribution::EditWorld { layer, edits } = c {
-            let path = item.dir.join(edits);
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let (layer, rel) = match c {
+            Contribution::EditWorld { layer, edits } => (layer, edits),
+            Contribution::AddPlacement { layer, entity } => (layer, entity),
+            Contribution::AddLayer { name, entities, .. } => (name, entities),
+            _ => continue,
+        };
+        let path = item.dir.join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if let Contribution::EditWorld { .. } = c {
             let doc = mercs2_quartermaster::world::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            out.extend(doc.edits.into_iter().map(|edit| Change { layer: layer.clone(), file: edits.clone(), edit }));
+            out.extend(doc.edits.into_iter().map(|edit| Change { layer: layer.clone(), file: rel.clone(), edit, added: false }));
+        } else {
+            let file = mercs2_quartermaster::world::read_entities(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            out.extend(file.records.into_iter().map(|r| Change {
+                layer: layer.clone(),
+                file: rel.clone(),
+                edit: EntityEdit {
+                    entity: format!("0x{:08X}", r.key),
+                    pos: Some(r.pos),
+                    quat: Some(r.quat.unwrap_or_else(|| depotworld::quat_deg([r.yaw.unwrap_or(0.0), 0.0, 0.0]))),
+                    model: Some(r.model),
+                    link: None,
+                },
+                added: true,
+            }));
         }
     }
     Ok(out)
@@ -130,6 +258,21 @@ pub enum Put {
 /// Write `put` for entity `key` of `layer` in the item, read against `base` (the layer's block as
 /// shipped); its other fields of an earlier edit stay. The files as they were come back, for undo.
 pub fn write(item: &Item, layer: &str, base: &Base, key: u32, put: Put) -> Result<Snapshot, String> {
+    // An entity the item places itself moves in its own record.
+    if let Some((rel, i)) = owned(item, key)? {
+        let Put::World { pos, quat } = put else {
+            return Err(format!("0x{key:08X} is an entity this item adds; it hangs from no link"));
+        };
+        let (path, read, mut file) = read_entity_file(item, &rel)?;
+        let r = &mut file.records[i];
+        r.pos = pos;
+        r.quat = Some(quat);
+        r.yaw = None;
+        let snap = Snapshot::take(&[path.clone()]);
+        let text = depotworld::edited_text(&read, Which::Place, &Form::Entities(file), None)?;
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(snap);
+    }
     let (contribution, rel) = match edit_of(item, layer) {
         Some((_, rel)) => (None, rel),
         None => {
@@ -182,34 +325,59 @@ pub fn read_item(root: &Path, dir: &Path) -> Item {
 pub struct Done {
     pub snapshot: Option<Snapshot>,
     pub layer: String,
+    /// The job added `layer` as a new layer of the open layer's block, which the page now opens.
+    pub new_layer: bool,
     /// The layer's container in qm's build, none when the item does not edit the layer; or why qm
     /// refused to build it. A refused build still keeps its write.
     pub container: Result<Option<Vec<u8>>, String>,
 }
 
-/// Layer `layer` as the item builds it: its entry of qm's block. None when the item does not edit it; an
-/// error with qm's findings when the build refuses it.
+/// Layer `layer` as the item builds it: its entry of the block qm writes with every one of the item's
+/// world writes applied (`build::world_blocks`). None when no block the item writes holds the layer;
+/// an error with qm's findings when the build refuses it.
 pub fn built(wads: &[PathBuf], item: &Item, layer: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some((index, _)) = edit_of(item, layer) else { return Ok(None) };
     let f = item.file.as_ref().map_err(|e| e.clone())?;
-    let a = depotworld::after(wads, &item.dir, &f.contributions, index)?;
-    if !a.findings.is_empty() {
-        return Err(a.findings.join("; "));
-    }
-    let hash = mercs2_formats::hash::pandemic_hash_m2(layer);
-    let e = depotworld::layer_entries(&a.block)?
+    let manifest = depot::item_manifest(f);
+    let mut game = mercs2_quartermaster::game::GameStack::open(wads).map_err(|e| format!("{e:?}"))?;
+    let findings: Vec<String> = mercs2_quartermaster::lint::placement_game_checks(&manifest, &item.dir, &mut game)
         .into_iter()
-        .find(|e| e.name == hash)
-        .ok_or_else(|| format!("qm's block holds no layer {layer}"))?;
-    depotworld::sub_block(&a.block, &[e.index]).map(Some)
+        .filter(|d| d.severity >= mercs2_quartermaster::lint::Severity::Error)
+        .map(|d| format!("{}: {}", d.rule.code, d.message))
+        .collect();
+    if !findings.is_empty() {
+        return Err(findings.join("; "));
+    }
+    let blocks = mercs2_quartermaster::build::world_blocks(&manifest, &item.dir, &mut game, Vec::new(), &mut Vec::new())
+        .map_err(|e| e.to_string())?;
+    let hash = mercs2_formats::hash::pandemic_hash_m2(layer);
+    for b in &blocks {
+        if let Some(e) = depotworld::layer_entries(&b.block)?.into_iter().find(|e| e.name == hash) {
+            return depotworld::sub_block(&b.block, &[e.index]).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// What a worker is asked.
 pub enum Job {
     /// Set `key` of `layer` to `pos` and `quat`, then build the layer.
     Edit { layer: String, key: u32, put: Put },
+    /// Add an entity of `model` at `pos`, turned `yaw` degrees, to `layer` (a new layer in the block
+    /// `template` names, when given), keyed from the item's range; then build the layer.
+    Add { layer: String, template: Option<String>, model: String, pos: [f32; 3], yaw: f32 },
     /// Build the layer as the item has it.
     Rebuild { layer: String },
+}
+
+/// The next free key of the item at `dir`: its number (given now when it has none), then the first key
+/// of that range neither the item nor the game stack places.
+fn next_key(wads: &[PathBuf], root: &Path, dir: &Path) -> Result<u32, String> {
+    let ws = depot::scan(root, None)?;
+    let item = ws.items.iter().find(|i| i.dir == dir).ok_or_else(|| format!("{} is not an item of the workspace", dir.display()))?;
+    let n = depot::number_item(&ws, item)?;
+    let used = depotworld::item_keys(&read_item(root, dir))?;
+    let stack = depotworld::read_stack_keys(wads)?;
+    depotworld::free_key(n, &used, &stack)
 }
 
 /// Run `job` on the item at `dir` of the workspace `root`, against the game stack `wads`, on a worker.
@@ -217,16 +385,21 @@ pub fn spawn(wads: Vec<PathBuf>, root: PathBuf, dir: PathBuf, job: Job) -> std::
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let run = || -> Result<Done, String> {
-            let (layer, snapshot) = match job {
+            let (layer, snapshot, new_layer) = match job {
                 Job::Edit { layer, key, put } => {
                     let base = depotworld::read_base(&wads, Which::Edit, &layer)?;
                     let snap = write(&read_item(&root, &dir), &layer, &base, key, put)?;
-                    (layer, Some(snap))
+                    (layer, Some(snap), false)
                 }
-                Job::Rebuild { layer } => (layer, None),
+                Job::Add { layer, template, model, pos, yaw } => {
+                    let key = next_key(&wads, &root, &dir)?;
+                    let snap = add(&read_item(&root, &dir), &layer, template.as_deref(), key, &model, pos, yaw)?;
+                    (layer, Some(snap), template.is_some())
+                }
+                Job::Rebuild { layer } => (layer, None, false),
             };
             let container = built(&wads, &read_item(&root, &dir), &layer);
-            Ok(Done { snapshot, layer, container })
+            Ok(Done { snapshot, layer, new_layer, container })
         };
         let _ = tx.send(run());
     });
@@ -358,7 +531,10 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut Boa
                                 .flatten()
                                 .collect::<Vec<_>>()
                                 .join(" · ");
-                                let r = ui.add(egui::Label::new(format!("{} · {} · {what}", ch.layer, ch.edit.entity)).truncate().sense(egui::Sense::click()));
+                                let verb = if ch.added { "added" } else { "edited" };
+                                let r = ui.add(
+                                    egui::Label::new(format!("{} · {} {verb} · {what}", ch.layer, ch.edit.entity)).truncate().sense(egui::Sense::click()),
+                                );
                                 if r.clicked() {
                                     acts.push(DraftAct::Show(ch.layer.clone(), ch.edit.entity.clone()));
                                 }
@@ -451,6 +627,48 @@ mod tests {
         assert_eq!(c[0].edit.link, Some(LinkEdit { pos: Some([4.0, 0.5, 0.0]), quat: Some([0.0, 0.0, 0.0, 1.0]) }));
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// An entity added to a shipped layer goes in that layer's `add_placement` file, added with the
+    /// layer's first entity; a move of it rewrites its own record, not an `edit_world`; a new layer's
+    /// first entity adds `add_layer` and `activate_layer`; undo takes an add back.
+    #[test]
+    fn an_added_entity_lives_in_the_items_own_file_and_moves_there() {
+        let root = scratch("add");
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "props", Vec::new()).unwrap();
+        let mut d = Draft::default();
+        d.open(dir.clone());
+        let item = read_item(&root, &dir);
+        d.wrote(add(&item, "vz_state_pmccon004", None, 0x0F00_1001, "global_barrela", [1.0, 2.0, 3.0], 90.0).unwrap());
+        let item = read_item(&root, &dir);
+        add(&item, "vz_state_pmccon004", None, 0x0F00_1002, "global_barrela", [5.0, 2.0, 3.0], 0.0).unwrap();
+        let item = read_item(&root, &dir);
+        assert_eq!(
+            item.file.as_ref().unwrap().contributions,
+            vec![Contribution::AddPlacement { layer: "vz_state_pmccon004".into(), entity: places_file("vz_state_pmccon004") }]
+        );
+        assert_eq!(owned(&item, 0x0F00_1002).unwrap(), Some((places_file("vz_state_pmccon004"), 1)));
+        assert!(add(&item, "vz_state_pmccon004", None, 0x0F00_1002, "m", [0.0; 3], 0.0).unwrap_err().contains("already places"));
+        write(&item, "vz_state_pmccon004", &base(), 0x0F00_1001, Put::World { pos: [9.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0] }).unwrap();
+        let item = read_item(&root, &dir);
+        assert_eq!(item.file.as_ref().unwrap().contributions.len(), 1, "no edit_world for an entity the item adds");
+        let c = changes(&item).unwrap();
+        assert!(c.iter().all(|c| c.added));
+        assert_eq!(c.iter().map(|c| c.edit.pos.unwrap()[0]).collect::<Vec<_>>(), [9.0, 5.0]);
+        let refused = write(&item, "vz_state_pmccon004", &base(), 0x0F00_1001, Put::Link { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0] });
+        assert!(refused.unwrap_err().contains("no link"));
+
+        add(&item, "vz_state_props_new", Some("vz_state_pmccon004"), 0x0F00_1003, "global_barrela", [0.0; 3], 0.0).unwrap();
+        let kinds = read_item(&root, &dir).kinds();
+        assert_eq!(kinds, ["add_placement", "add_layer", "activate_layer"]);
+        let text = std::fs::read_to_string(dir.join(layer_file("vz_state_props_new"))).unwrap();
+        assert_eq!(
+            mercs2_quartermaster::world::read_entities(&text).unwrap().records.iter().map(|r| r.key).collect::<Vec<_>>(),
+            [0x0F00_1003]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Game-gated: a move written through the worker, built by qm, reads back moved.
@@ -481,6 +699,37 @@ mod retail {
         assert_eq!(changes(&read_item(&root, &dir)).unwrap().len(), 1);
         d.undo().unwrap();
         assert!(read_item(&root, &dir).file.unwrap().contributions.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An add through the worker: the item's first key, qm's build of the layer holding the edit and
+    /// the add together, and a new layer built as its own entry.
+    #[test]
+    fn an_add_takes_the_items_first_key_and_builds_with_its_edits() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "props", Vec::new()).unwrap();
+        let n = depot::read_item(&dir).unwrap().number.expect("a new item has a number");
+        let layer = "vz_state_pmccon004";
+        let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, layer).unwrap();
+        let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity").clone();
+        let run = |job: Job| spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
+        run(Job::Edit { layer: layer.into(), key: p.key, put: Put::World { pos: [p.pos[0] + 5.0, p.pos[1], p.pos[2]], quat: p.quat } });
+        let at = [p.pos[0], p.pos[1], p.pos[2] + 4.0];
+        let done = run(Job::Add { layer: layer.into(), template: None, model: "global_barrela".into(), pos: at, yaw: 90.0 });
+        let first = *depot::key_range(n).start();
+        let c = done.container.unwrap().expect("the layer as built");
+        let places = mercs2_formats::placement::load_placements(&c).unwrap();
+        assert_eq!(places.iter().find(|q| q.key == first).map(|q| q.pos), Some(at), "the add, keyed from item {n}");
+        assert_eq!(places.iter().find(|q| q.key == p.key).map(|q| q.pos[0]), Some(p.pos[0] + 5.0), "the edit beside it");
+
+        let done = run(Job::Add { layer: "vz_state_props_new".into(), template: Some(layer.into()), model: "global_barrela".into(), pos: at, yaw: 0.0 });
+        let c = done.container.unwrap().expect("the new layer as built");
+        let keys: Vec<u32> = mercs2_formats::placement::load_placements(&c).unwrap().iter().map(|q| q.key).collect();
+        assert_eq!(keys, [first + 1]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
