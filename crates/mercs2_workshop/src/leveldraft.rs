@@ -448,6 +448,91 @@ pub fn to_new_layer(item: &Item, from: &str, name: &str, template: &str) -> Resu
     }
 }
 
+/// The mission-flow script a job's switch is appended to: retail switches world layers from its
+/// bindings (`vz/wifmissionflow.lua` `GetOriginalFlowData`, e.g. PmcCon003's `fConseq`).
+pub const FLOW_SCRIPT: &str = "wifmissionflow";
+
+/// The item's `src/` file holding its job switches ([`switch_with_job`]).
+pub fn switch_file() -> PathBuf {
+    PathBuf::from("src").join(format!("{FLOW_SCRIPT}.switch.lua"))
+}
+
+/// A name that may go into the switch's Lua as written: a layer or a mission id.
+fn lua_name(what: &str, name: &str) -> Result<(), String> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Ok(())
+    } else {
+        Err(format!("{what} {name:?} has a character other than a letter, a digit or _"))
+    }
+}
+
+/// The Lua that adds a mission-flow binding as retail's are (`MrxMissionFlow.Refresh`,
+/// `resident/mrxmissionflow.lua`): when `mission` has completed (its key, `HasKey`), mark `replaces`
+/// for removal and `layer` for addition (`MrxLayerManager`). The marks are saved with the game
+/// (`MrxLayerManager.SaveSingleton`) and load at the next PMC entry, as retail's own switches do. It
+/// wraps the global `GetOriginalFlowData`, which `Reset` reads when the world starts, so several
+/// blocks compose.
+pub fn switch_block(mission: &str, layer: &str, replaces: &[String]) -> Result<String, String> {
+    lua_name("mission", mission)?;
+    lua_name("layer", layer)?;
+    for r in replaces {
+        lua_name("layer", r)?;
+    }
+    let list = |names: &[String]| names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+    let removal = if replaces.is_empty() { String::new() } else { format!("      MrxLayerManager.MarkForRemoval({{{}}})\n", list(replaces)) };
+    Ok(format!(
+        "\n-- Switch with the job: {layer} goes on when {mission} completes.\n\
+         local _qm_flow_{layer} = GetOriginalFlowData\n\
+         function GetOriginalFlowData()\n  \
+           local t = _qm_flow_{layer}()\n  \
+           t.Qm_{layer} = {{\n    \
+             fPrereq = function()\n      \
+               return HasKey(\"{mission}\")\n    \
+             end,\n    \
+             fConseq = function()\n\
+         {removal}      MrxLayerManager.MarkForAddition({{\"{layer}\"}})\n    \
+             end\n  \
+           }}\n  \
+           return t\n\
+         end\n"
+    ))
+}
+
+/// Switch the item's layer `layer` on when `mission` completes rather than at every world start: its
+/// `activate_layer` gives way to a [`switch_block`] in the item's `patch_lua` on [`FLOW_SCRIPT`]
+/// ([`switch_file`], made or added to). The files as they were come back, for undo.
+pub fn switch_with_job(item: &Item, layer: &str, mission: &str) -> Result<Snapshot, String> {
+    let mut f = item.file.clone()?;
+    let (at, replaces) = f
+        .contributions
+        .iter()
+        .enumerate()
+        .find_map(|(i, c)| match c {
+            Contribution::ActivateLayer { layer: l, replaces } if l.eq_ignore_ascii_case(layer) => Some((i, replaces.clone())),
+            _ => None,
+        })
+        .ok_or_else(|| format!("the item does not switch {layer} on at world start"))?;
+    let block = switch_block(mission, layer, &replaces)?;
+    let rel = switch_file();
+    let path = item.dir.join(&rel);
+    let patched = f.contributions.iter().any(|c| matches!(c, Contribution::PatchLua { target, append } if target.eq_ignore_ascii_case(FLOW_SCRIPT) && *append == rel));
+    f.contributions.remove(at);
+    if !patched {
+        f.contributions.push(Contribution::PatchLua { target: FLOW_SCRIPT.into(), append: rel.clone() });
+    }
+    let prior = if path.exists() { std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))? } else { String::new() };
+    let snap = Snapshot::take(&[item.dir.join(depot::ITEM_FILE), path.clone()]);
+    std::fs::create_dir_all(item.dir.join("src")).map_err(|e| format!("{}: {e}", item.dir.join("src").display()))?;
+    let wrote = std::fs::write(&path, prior + &block).map_err(|e| format!("{}: {e}", path.display())).and_then(|()| depot::rewrite_item(item, &f));
+    match wrote {
+        Ok(()) => Ok(snap),
+        Err(e) => {
+            snap.restore().map_err(|r| format!("{e}; and the files were not put back: {r}"))?;
+            Err(e)
+        }
+    }
+}
+
 /// What the Checks board reads of the draft: the item's number, its changes, its lint findings
 /// (`(code, message, is an error)`), and the layers it adds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -624,6 +709,8 @@ pub enum DraftAct {
     DropHeld,
     /// Copy the item into the Shipment the Shipment page has open.
     CopyToShipment(PathBuf),
+    /// Switch the item's layer on when the mission completes, not at world start ([`switch_with_job`]).
+    SwitchWithJob { layer: String, mission: String },
 }
 
 /// A draft worker's answer.
@@ -690,6 +777,9 @@ pub struct BoardUi {
     pub held_name: String,
     /// The Shipment the Shipment page has open: what Copy to Shipment copies into. Set by the app.
     pub shipment: Option<PathBuf>,
+    /// The level's missions, for Switch with the job; set by the app from the catalog. The one chosen.
+    pub missions: Vec<String>,
+    pub mission: String,
     /// The open item's claims ([`claims`]): being read on a worker, or read; for the item at `.0`.
     claims: Option<(PathBuf, ClaimsRead)>,
 }
@@ -822,6 +912,48 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[Pat
                             .collect()
                     })
                     .unwrap_or_default();
+                let at_start: Vec<String> = open
+                    .as_ref()
+                    .and_then(|i| i.file.as_ref().ok())
+                    .map(|f| {
+                        f.contributions
+                            .iter()
+                            .filter_map(|c| match c {
+                                Contribution::ActivateLayer { layer, .. } => Some(layer.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !at_start.is_empty() {
+                    theme::card(ui, "Switch", Some(&at_start.len().to_string()), |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                "These go on at every world start (activate_layer). Switched with a job, a layer goes on when that mission completes, saved with the game, and loads at the next PMC visit, as the game's own switches do",
+                            )
+                            .small()
+                            .color(theme::DIM),
+                        );
+                        egui::ComboBox::from_id_salt("draft.switch.mission")
+                            .selected_text(if b.mission.is_empty() { "a mission" } else { b.mission.as_str() })
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for m in &b.missions {
+                                    ui.selectable_value(&mut b.mission, m.clone(), m);
+                                }
+                            });
+                        for layer in &at_start {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(layer).color(theme::TX)).truncate());
+                                let ready = !b.mission.is_empty();
+                                let go = ui.add_enabled(ready, egui::Button::new("Switch with the job"));
+                                if go.on_disabled_hover_text("Choose the mission first").clicked() {
+                                    acts.push(DraftAct::SwitchWithJob { layer: layer.clone(), mission: b.mission.clone() });
+                                }
+                            });
+                        }
+                    });
+                }
                 if !added.is_empty() {
                     theme::card(ui, "Put it in a new layer", None, |ui| {
                         ui.label(
@@ -1046,6 +1178,60 @@ mod tests {
             mercs2_quartermaster::world::read_entities(&text).unwrap().records.iter().map(|r| r.key).collect::<Vec<_>>(),
             [0x0F00_1003]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Switch with the job: the item's `activate_layer` gives way to a binding in its `patch_lua` on
+    /// `wifmissionflow`, which compiles with the game's Lua; a second layer's binding joins the same
+    /// file; a name that is not a plain identifier is refused; undo puts every file back.
+    #[test]
+    fn a_layer_switches_with_a_job() {
+        let block = switch_block("PmcCon003", "vz_state_props_new", &["vz_state_old".to_string()]).unwrap();
+        assert_eq!(
+            block,
+            "\n-- Switch with the job: vz_state_props_new goes on when PmcCon003 completes.\n\
+             local _qm_flow_vz_state_props_new = GetOriginalFlowData\n\
+             function GetOriginalFlowData()\n\
+             \x20 local t = _qm_flow_vz_state_props_new()\n\
+             \x20 t.Qm_vz_state_props_new = {\n\
+             \x20   fPrereq = function()\n\
+             \x20     return HasKey(\"PmcCon003\")\n\
+             \x20   end,\n\
+             \x20   fConseq = function()\n\
+             \x20     MrxLayerManager.MarkForRemoval({\"vz_state_old\"})\n\
+             \x20     MrxLayerManager.MarkForAddition({\"vz_state_props_new\"})\n\
+             \x20   end\n\
+             \x20 }\n\
+             \x20 return t\n\
+             end\n"
+        );
+        mercs2_luac::compile(&block, "=switch").unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(switch_block("PmcCon003", "a\"); os.exit(", &[]).unwrap_err().contains("character"));
+
+        let root = scratch("switch");
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let layers = [("vz_state_a", "src/a.layer.yaml"), ("vz_state_b", "src/b.layer.yaml")];
+        let mut contributions = Vec::new();
+        for (l, file) in layers {
+            contributions.push(Contribution::AddLayer { name: l.into(), template: "vz_state_pmccon004".into(), entities: PathBuf::from(file) });
+            contributions.push(Contribution::ActivateLayer { layer: l.into(), replaces: Vec::new() });
+        }
+        let dir = depot::create_item(&ws, "", "switch", contributions).unwrap();
+        let before = std::fs::read(dir.join(depot::ITEM_FILE)).unwrap();
+        let mut d = Draft::default();
+        d.open(dir.clone());
+        d.wrote(switch_with_job(&read_item(&root, &dir), "vz_state_a", "PmcCon003").unwrap());
+        d.wrote(switch_with_job(&read_item(&root, &dir), "vz_state_b", "ChiCon002").unwrap());
+        assert_eq!(read_item(&root, &dir).kinds(), ["add_layer", "add_layer", "patch_lua"]);
+        let text = std::fs::read_to_string(dir.join(switch_file())).unwrap();
+        assert!(text.contains("HasKey(\"PmcCon003\")") && text.contains("HasKey(\"ChiCon002\")"), "{text}");
+        mercs2_luac::compile(&text, "=switches").unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(switch_with_job(&read_item(&root, &dir), "vz_state_a", "PmcCon003").unwrap_err().contains("does not switch"));
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert_eq!(std::fs::read(dir.join(depot::ITEM_FILE)).unwrap(), before);
+        assert!(!dir.join(switch_file()).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1286,6 +1472,32 @@ mod retail {
         eprintln!("{steps:#?}");
         assert_eq!(steps.len(), 1, "{steps:#?}");
         assert!(steps[0].name == "qm build" && steps[0].said.is_err(), "{steps:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A new layer switched with PmcCon003: qm builds the item, its append spliced onto the shipped
+    /// `wifmissionflow`, and the overlay and plan pass.
+    #[test]
+    fn a_layer_switched_with_a_job_builds() {
+        let vz = PathBuf::from(crate::app::retail_vz_wad());
+        let root = std::env::temp_dir().join(format!("leveldraft-retail-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = depot::scan(&root, None).unwrap();
+        let dir = depot::create_item(&ws, "", "switched", Vec::new()).unwrap();
+        let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, "vz_state_pmccon004").unwrap();
+        let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity").clone();
+        let job = Job::Add { layer: "vz_state_qm_switch_test".into(), template: Some("vz_state_pmccon004".into()), model: "global_barrela".into(), pos: p.pos, yaw: 0.0 };
+        spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(180)).unwrap().unwrap();
+        switch_with_job(&read_item(&root, &dir), "vz_state_qm_switch_test", "PmcCon003").unwrap();
+        assert_eq!(read_item(&root, &dir).kinds(), ["add_layer", "patch_lua"]);
+        let corpus = crate::quartermaster::corpus_root();
+        assert!(corpus.is_some(), "the reference bundle's Lua corpus (MERCS2_WORKSHOP_DATA)");
+        let steps = depot::run_chain(&read_item(&root, &dir), &[vz.to_string_lossy().to_string()], None, corpus.as_deref());
+        for s in &steps {
+            eprintln!("{}: {:?}", s.name, s.said);
+        }
+        assert!(steps.len() == 3 && steps.iter().all(|s| s.said.is_ok()), "{steps:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
