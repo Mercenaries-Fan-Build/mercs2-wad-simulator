@@ -2407,6 +2407,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     let mut level_ui_layer = false;
     // A `--ui-state` that opened a clip: (capture, settle frames, clip, on a hero, frames waited).
     let mut anim_ui: Option<(PathBuf, u32, u32, bool, u32)> = None;
+    // A `--ui-state` that runs a Depot item's check chain: (capture, settle frames, item, frames waited).
+    let mut chain_ui: Option<(PathBuf, u32, PathBuf, u32)> = None;
     // A `--ui-state` that opens a Missions script: (script, capture, settle frames, frames waited), opened
     // once the page's corpus reference is in.
     let mut script_ui: Option<(String, Option<String>, PathBuf, u32, u32)> = None;
@@ -3672,7 +3674,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         depot_page.selected = Some(dir.clone());
                                         if st.depot_open {
                                             // As a click opens it, model load included.
-                                            let open = crate::depotpage::Act::Open(dir);
+                                            let open = crate::depotpage::Act::Open(dir.clone());
                                             if let Some(crate::depotpage::AppAct::LoadModel(h, l)) =
                                                 depot_page.apply(open, cfg.depot_dir.as_deref(), qm_names.as_ref())
                                             {
@@ -3685,6 +3687,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         if let Some([node, state]) = st.depot_state {
                                             depot_page.states.node = node;
                                             depot_page.states.state = state;
+                                        }
+                                        if st.depot_chain {
+                                            chain_ui = Some((st.capture.clone(), st.settle_frames, dir.clone(), 0));
                                         }
                                     }
                                     None => {
@@ -3737,8 +3742,23 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             anim_ui = Some((st.capture.clone(), st.settle_frames, clip, on_hero, 0));
                         } else if let Some(name) = &st.script {
                             script_ui = Some((name.clone(), st.function.clone(), st.capture.clone(), st.settle_frames, 0));
-                        } else {
+                        } else if chain_ui.is_none() {
                             capture_to = Some((st.capture.clone(), st.settle_frames));
+                        }
+                    }
+                    // A Depot item's check chain runs on a worker, started once the page has its game
+                    // stack, as a click is; the capture waits for it.
+                    if let Some((to, settle, dir, frames)) = &mut chain_ui {
+                        *frames += 1;
+                        if !depot_page.chain_asked(dir) && depot_page.has_game() {
+                            depot_page.apply(crate::depotpage::Act::RunChain(dir.clone()), cfg.depot_dir.as_deref(), qm_names.as_ref());
+                        }
+                        if depot_page.chain_done(dir) {
+                            capture_to = Some((to.clone(), *settle));
+                            chain_ui = None;
+                        } else if *frames > 60 * 120 {
+                            eprintln!("--ui-state: the check chain of {} did not finish within 120 s of frames", dir.display());
+                            std::process::exit(2);
                         }
                     }
                     // An ANIMS row: on a hero, wait until the clip has loaded on it (decoded or
