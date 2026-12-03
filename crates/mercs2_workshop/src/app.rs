@@ -4361,7 +4361,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             }
                             Workbench::Level => {
                                 let open = layer_view.as_ref().map(|v| v.hash);
-                                let acts = crate::levelpage::navigator(ui, &mut level_page, open, &mut |ui, l| {
+                                let sources = crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels };
+                                let acts = crate::levelpage::navigator(ui, &mut level_page, open, &sources, &mut |ui, l| {
                                     layer_menu(ui, l.hash, &l.label, l.named, &mut actions)
                                 });
                                 level_acts.extend(acts);
@@ -10138,6 +10139,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
                             crate::levelpage::LevelAct::AddDraft(on) => level_page.set_add_draft(on),
+                            crate::levelpage::LevelAct::NewLayer { name, template, model } => match (&level_draft.item, &cfg.depot_dir) {
+                                (Some(dir), Some(root)) if level_draft_job.is_none() => {
+                                    status = format!("starting layer {name} in the draft with {model}");
+                                    let job = crate::leveldraft::Job::Add { layer: name, template: Some(template), model, pos: cam_target.to_array(), yaw: 0.0 };
+                                    level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                }
+                                (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
+                                _ => {
+                                    status = "a new layer needs a World edit item: choose or make one on the Draft board".into();
+                                    level_page.board = crate::levelpage::Board::Draft;
+                                }
+                            },
                             crate::levelpage::LevelAct::ShowLifecycle(l) => {
                                 level_page.show_lifecycle(l);
                                 level_page.board = crate::levelpage::Board::World;
@@ -10208,11 +10221,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         match d.container {
                                             Ok(Some(c)) => {
                                                 let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
-                                                // The open layer as built; or a new layer the draft just added
-                                                // to the open layer's block, opened.
-                                                let (hash, block, key) = match &layer_view {
-                                                    Some(v) if v.label.eq_ignore_ascii_case(&d.layer) => (Some(v.hash), v.block, v.selected.map(|i| v.entities[i].key)),
-                                                    Some(v) if d.new_layer => (Some(mercs2_formats::hash::pandemic_hash_m2(&d.layer)), v.block, None),
+                                                // The open layer as built; or a new layer the draft just added,
+                                                // opened, in the block its template names.
+                                                let template_block = d.new_layer.as_deref().and_then(|t| {
+                                                    level_page.catalog().and_then(Result::ok).and_then(|c| c.block_named(t))
+                                                });
+                                                let (hash, block, key) = match (&layer_view, template_block) {
+                                                    (Some(v), _) if v.label.eq_ignore_ascii_case(&d.layer) => (Some(v.hash), v.block, v.selected.map(|i| v.entities[i].key)),
+                                                    (_, Some(block)) => (Some(mercs2_formats::hash::pandemic_hash_m2(&d.layer)), block, None),
                                                     _ => (None, 0, None),
                                                 };
                                                 let read = match (templates, hash) {
