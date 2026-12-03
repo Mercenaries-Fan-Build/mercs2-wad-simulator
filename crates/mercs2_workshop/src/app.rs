@@ -3555,6 +3555,15 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     crate::layerview::Tool::ALL.iter().map(|t| (t.label().split(' ').next().unwrap_or_default(), *t)).collect();
                                 level_tool = pick("tool", t, &tools)?;
                             }
+                            if let Some(names) = &st.show {
+                                let mut show = crate::layerview::Show::default();
+                                let labels = show.switches().map(|(l, _)| l);
+                                let on = crate::levelmap::switches(labels, names).map_err(|e| format!("show: {e}"))?;
+                                for ((_, v), on) in show.switches().into_iter().zip(on) {
+                                    *v = on;
+                                }
+                                level_show = show;
+                            }
                             if let Some(b) = &st.board {
                                 let boards: Vec<(&str, crate::levelpage::Board)> =
                                     crate::levelpage::Board::ALL.iter().map(|b| (b.label(), *b)).collect();
@@ -6867,12 +6876,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                 level_acts.push(crate::levelpage::LevelAct::CloseLayer);
                                             }
                                             if layer_view.is_some() {
-                                                ui.separator();
-                                                for (label, on) in level_show.switches() {
-                                                    if theme::pill(ui, label, *on).clicked() {
-                                                        *on = !*on;
+                                                ui.menu_button("Show", |ui| {
+                                                    for (label, on) in level_show.switches() {
+                                                        ui.checkbox(on, label);
                                                     }
-                                                }
+                                                });
                                             }
                                         }
                                         }
