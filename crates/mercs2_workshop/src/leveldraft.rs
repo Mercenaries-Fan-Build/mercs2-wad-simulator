@@ -402,9 +402,9 @@ pub fn ground_at(wads: &[PathBuf], x: f32, z: f32, y_from: f32) -> Result<f32, S
 }
 
 /// Move the entities the item adds to shipped layer `from` into a new layer `name` in the block
-/// `template` names: its `add_placement` becomes an `add_layer` of the same entity file, and an
-/// `activate_layer` turns the new layer on. The new layer's block is what the item then ships, not
-/// `from`'s. The files as they were come back, for undo.
+/// `template` names: its `add_placement` becomes an `add_layer`, its records move to the new layer's
+/// file ([`layer_file`]), and an `activate_layer` turns the new layer on. The new layer's block is what
+/// the item then ships, not `from`'s. The files as they were come back, for undo.
 pub fn to_new_layer(item: &Item, from: &str, name: &str, template: &str) -> Result<Snapshot, String> {
     let mut f = item.file.clone()?;
     let (at, entity) = f
@@ -419,11 +419,33 @@ pub fn to_new_layer(item: &Item, from: &str, name: &str, template: &str) -> Resu
     if touches(item, name) {
         return Err(format!("the item already writes a layer named {name}"));
     }
-    f.contributions[at] = Contribution::AddLayer { name: name.to_string(), template: template.to_string(), entities: entity };
+    let shared = f.contributions.iter().enumerate().any(|(i, c)| {
+        i != at && matches!(c, Contribution::AddPlacement { entity: e, .. } | Contribution::AddLayer { entities: e, .. } if *e == entity)
+    });
+    if shared {
+        return Err(format!("{} is the entity file of another contribution too", entity.display()));
+    }
+    // The records move to the new layer's own file, so a later add to `from` starts a file of its own.
+    let to = layer_file(name);
+    let (from_path, to_path) = (item.dir.join(&entity), item.dir.join(&to));
+    if to_path.exists() {
+        return Err(format!("{} already exists", to_path.display()));
+    }
+    let text = std::fs::read_to_string(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
+    f.contributions[at] = Contribution::AddLayer { name: name.to_string(), template: template.to_string(), entities: to };
     f.contributions.push(Contribution::ActivateLayer { layer: name.to_string(), replaces: Vec::new() });
-    let snap = Snapshot::take(&[item.dir.join(depot::ITEM_FILE)]);
-    depot::rewrite_item(item, &f)?;
-    Ok(snap)
+    let snap = Snapshot::take(&[item.dir.join(depot::ITEM_FILE), from_path.clone(), to_path.clone()]);
+    let moved = std::fs::write(&to_path, text)
+        .map_err(|e| format!("{}: {e}", to_path.display()))
+        .and_then(|()| depot::rewrite_item(item, &f))
+        .and_then(|()| std::fs::remove_file(&from_path).map_err(|e| format!("{}: {e}", from_path.display())));
+    match moved {
+        Ok(()) => Ok(snap),
+        Err(e) => {
+            snap.restore().map_err(|r| format!("{e}; and the files were not put back: {r}"))?;
+            Err(e)
+        }
+    }
 }
 
 /// What the Checks board reads of the draft: the item's number, its changes, its lint findings
@@ -959,9 +981,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Put it in a new layer: the item's additions to a layer become an `add_layer` of the same entity
-    /// file, which the item activates; a name the item already writes is refused; undo puts `item.yaml`
-    /// back.
+    /// Put it in a new layer: the item's additions to a layer become an `add_layer` of their own file,
+    /// which the item activates; a later add to the shipped layer starts a file of its own; a name the
+    /// item already writes is refused; undo puts every file back.
     #[test]
     fn additions_to_a_layer_move_to_a_new_layer() {
         let root = scratch("newlayer");
@@ -972,6 +994,7 @@ mod tests {
         d.open(dir.clone());
         add(&read_item(&root, &dir), "vz_state_pmccon004", None, 0x0F00_1001, "global_barrela", [1.0, 2.0, 3.0], 0.0).unwrap();
         let before = std::fs::read(dir.join(depot::ITEM_FILE)).unwrap();
+        let placed = std::fs::read(dir.join(places_file("vz_state_pmccon004"))).unwrap();
         let item = read_item(&root, &dir);
         assert!(to_new_layer(&item, "vz_state_pmccon005", "vz_state_x", "vz_state_pmccon004").unwrap_err().contains("adds nothing"));
         assert!(to_new_layer(&item, "vz_state_pmccon004", "VZ_STATE_PMCCON004", "vz_state_pmccon004").unwrap_err().contains("already writes"));
@@ -983,14 +1006,22 @@ mod tests {
                 Contribution::AddLayer {
                     name: "vz_state_props_new".into(),
                     template: "vz_state_pmccon040".into(),
-                    entities: places_file("vz_state_pmccon004"),
+                    entities: layer_file("vz_state_props_new"),
                 },
                 Contribution::ActivateLayer { layer: "vz_state_props_new".into(), replaces: Vec::new() },
             ]
         );
-        assert_eq!(owned(&item, 0x0F00_1001).unwrap(), Some((places_file("vz_state_pmccon004"), 0)));
+        assert_eq!(owned(&item, 0x0F00_1001).unwrap(), Some((layer_file("vz_state_props_new"), 0)));
+        assert!(!dir.join(places_file("vz_state_pmccon004")).exists(), "the records left the shipped layer's file");
+        d.wrote(add(&item, "vz_state_pmccon004", None, 0x0F00_1002, "global_barrela", [4.0, 2.0, 3.0], 0.0).unwrap());
+        let item = read_item(&root, &dir);
+        assert_eq!(owned(&item, 0x0F00_1002).unwrap(), Some((places_file("vz_state_pmccon004"), 0)), "a file of its own");
+        assert_eq!(owned(&item, 0x0F00_1001).unwrap(), Some((layer_file("vz_state_props_new"), 0)));
+        d.undo().unwrap();
         d.undo().unwrap();
         assert_eq!(std::fs::read(dir.join(depot::ITEM_FILE)).unwrap(), before);
+        assert_eq!(std::fs::read(dir.join(places_file("vz_state_pmccon004"))).unwrap(), placed);
+        assert!(!dir.join(layer_file("vz_state_props_new")).exists(), "the file the move made is gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -1162,6 +1193,13 @@ mod retail {
         let shipped = mercs2_formats::placement::load_placements(&shipped).unwrap();
         assert!(!shipped.iter().any(|q| q.key == key), "{layer} no longer has 0x{key:08X}");
         assert_eq!(shipped.len(), base.places.len());
+        // A later add to the shipped layer: its own record only, and no key placed twice (M0198, which
+        // `built` refuses).
+        let done = run(Job::Add { layer: layer.into(), template: None, model: "global_barrela".into(), pos: at, yaw: 0.0 });
+        let c = done.container.unwrap_or_else(|e| panic!("{e}")).expect("the shipped layer as built");
+        let shipped = mercs2_formats::placement::load_placements(&c).unwrap();
+        assert_eq!(shipped.len(), base.places.len() + 1);
+        assert!(!shipped.iter().any(|q| q.key == key), "the moved record stays in the new layer");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
