@@ -15,7 +15,7 @@
 //! character's animation, which this view does not run, so characters stand in their bind pose.
 
 use crate::app::{load_model_data, node_enable_with_rotors, ModelData, WadStack};
-use crate::gui::theme;
+use crate::gui::theme::{self, FieldState};
 use crate::index::AssetIndex;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use mercs2_core::{AnimState, Entity, ModelRef, SkinPalette, Transform, World};
@@ -265,6 +265,16 @@ pub enum LayerAct {
     Select(usize),
     /// Write `put` for entity `key` in the draft.
     Edit { key: u32, put: crate::leveldraft::Put },
+    /// Add an entity of `model` at the view's centre: to this layer, or to a new layer of that name in
+    /// this layer's block.
+    Add { model: String, new_layer: Option<String> },
+}
+
+/// What the Add card is set to: the model, and the name of a new layer to add to (none: this layer).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Adding {
+    pub model: String,
+    pub new_layer: Option<String>,
 }
 
 /// A move or turn being made: the entity's index, where it is to stand, and its yaw, pitch and roll in
@@ -331,6 +341,8 @@ pub struct LayerView {
     /// the turn), what the move was when it began, and where the pointer was.
     pub moving: Option<Pending>,
     drag: Option<(usize, Pending, egui::Pos2)>,
+    /// The Add card's model and target.
+    pub adding: Adding,
 }
 
 impl LayerView {
@@ -446,6 +458,7 @@ impl LayerView {
             states: HashMap::new(),
             moving: None,
             drag: None,
+            adding: Adding::default(),
         })
     }
 
@@ -852,8 +865,15 @@ pub fn overlay(ctx: &egui::Context, view: &LayerView, vp: Mat4, rect: egui::Rect
     }
 }
 
-/// The inspector of the open layer. `head` draws in the layer card's header.
-pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, head: impl FnOnce(&mut egui::Ui)) -> Vec<LayerAct> {
+/// The inspector of the open layer. `head` draws in the layer card's header; `sources` feeds the Add
+/// card's model picker.
+pub fn inspector(
+    ui: &mut egui::Ui,
+    view: &mut LayerView,
+    index: &AssetIndex,
+    sources: &crate::kindform::Sources,
+    head: impl FnOnce(&mut egui::Ui),
+) -> Vec<LayerAct> {
     let mut acts = Vec::new();
     let name = |h: u32| index.names.get(&h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
     theme::card_with(ui, "Layer", Some(&format!("0x{:08X}", view.hash)), head, |ui| {
@@ -925,6 +945,7 @@ pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, he
     if let Some(i) = view.selected {
         edit_card(ui, view, i, &mut acts);
     }
+    add_card(ui, view, sources, &mut acts);
     let selected = view.selected;
     let follow = std::mem::take(&mut view.follow);
     theme::card(ui, "Entities", Some(&view.entities.len().to_string()), |ui| {
@@ -970,6 +991,32 @@ pub fn inspector(ui: &mut egui::Ui, view: &mut LayerView, index: &AssetIndex, he
         });
     });
     acts
+}
+
+/// The Add card: a model, and whether it goes in this layer or a new layer of this block; Add places it
+/// at the view's centre with a key from the draft item's range.
+fn add_card(ui: &mut egui::Ui, view: &mut LayerView, s: &crate::kindform::Sources, acts: &mut Vec<LayerAct>) {
+    let a = &mut view.adding;
+    theme::card(ui, "Add", None, |ui| {
+        crate::kindform::pick(ui, "Model", &mut a.model, crate::kindform::List::Models, s, true, "a model name or 0x\u{2026}");
+        ui.horizontal(|ui| {
+            if theme::pill(ui, "This layer", a.new_layer.is_none()).clicked() {
+                a.new_layer = None;
+            }
+            if theme::pill(ui, "A new layer", a.new_layer.is_some()).clicked() && a.new_layer.is_none() {
+                a.new_layer = Some(String::new());
+            }
+        });
+        let mut ready = !a.model.trim().is_empty();
+        if let Some(name) = &mut a.new_layer {
+            theme::text_field(ui, "New layer", name, "vz_state_\u{2026}", if name.trim().is_empty() { FieldState::Bad } else { FieldState::Neutral });
+            theme::field_note(ui, FieldState::Neutral, &format!("Joins the block of {}; an activate_layer turns it on at PMC entry", view.label));
+            ready &= !name.trim().is_empty();
+        }
+        if theme::primary_button(ui, "Add at the view's centre", ready).clicked() {
+            acts.push(LayerAct::Add { model: a.model.trim().to_string(), new_layer: a.new_layer.as_ref().map(|n| n.trim().to_string()) });
+        }
+    });
 }
 
 /// The selection's move and turn, as numbers: where it stands, or for a linked child its offset on its
@@ -1211,6 +1258,7 @@ mod tests {
             pending: VecDeque::new(),
             moving: None,
             drag: None,
+            adding: Adding::default(),
             jobs: 0,
             loaded: HashMap::new(),
             owned: Vec::new(),
