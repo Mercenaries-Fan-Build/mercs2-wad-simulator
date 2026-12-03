@@ -2315,6 +2315,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     let mut level_draft_ui = crate::leveldraft::BoardUi::default();
     let mut level_draft_job: Option<std::sync::mpsc::Receiver<Result<crate::leveldraft::Done, String>>> = None;
     let mut level_tool = crate::layerview::Tool::default();
+    let mut level_show = crate::layerview::Show::default();
     let mut level_select_key: Option<u32> = None;
     // The source the Level page reads, as last shown.
     let mut level_shown: Option<crate::levelpage::Source> = None;
@@ -6865,6 +6866,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                             if ui.add_enabled(layer_view.is_some(), egui::Button::new("Close layer")).on_hover_text("Back to the world state").clicked() {
                                                 level_acts.push(crate::levelpage::LevelAct::CloseLayer);
                                             }
+                                            if layer_view.is_some() {
+                                                ui.separator();
+                                                for (label, on) in level_show.switches() {
+                                                    if theme::pill(ui, label, *on).clicked() {
+                                                        *on = !*on;
+                                                    }
+                                                }
+                                            }
                                         }
                                         }
                                     }
@@ -7562,7 +7571,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             if eff.has_viewport() && !level_map && wb != Workbench::Settings && !audio_tab && !text_tab && !movie_tab {
                                 let eye = cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist;
                                 let aspect = layer_screen.x / layer_screen.y.max(1.0);
-                                crate::layerview::overlay(ctx, v, crate::layerview::view_proj(eye, cam_target, aspect), vp);
+                                crate::layerview::overlay(ctx, v, &level_show, crate::layerview::view_proj(eye, cam_target, aspect), vp);
                             }
                         }
                         if let (Some(v), None, true) = (&mut layer_view, &tex_view, wb == Workbench::Level && !level_map) {
@@ -7576,7 +7585,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             let eye = cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist;
                             let aspect = layer_screen.x / layer_screen.y.max(1.0);
                             let proj = crate::layerview::view_proj(eye, cam_target, aspect);
-                            crate::layerview::overlay(ctx, &d.view, proj, vp);
+                            crate::layerview::overlay(ctx, &d.view, &crate::layerview::Show::default(), proj, vp);
                             crate::depotworld::marks(ctx, &d.view, &d.shown, proj, vp);
                         }
                         if let (true, Some(v)) = (depot_viewport && depot_terrain.is_some(), depot_page.terrain_view()) {
@@ -10355,7 +10364,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         let on_map = wb == Workbench::Level && (level_page.board != crate::levelpage::Board::World || level_page.map_ui.mode.flat());
                         if let Some((x, y)) = picked.filter(|_| tex_view.is_none() && wb != Workbench::Depot && !on_map) {
                             let ppp = scene.size.width as f32 / layer_screen.x.max(1.0);
-                            if let Some(i) = crate::layerview::pick(&v.entities, vp, layer_screen, egui::pos2(x as f32 / ppp, y as f32 / ppp)) {
+                            if let Some(i) = crate::layerview::pick(&v.entities, &level_show, vp, layer_screen, egui::pos2(x as f32 / ppp, y as f32 / ppp)) {
                                 v.selected = Some(i);
                                 v.follow = true;
                             }
@@ -10440,6 +10449,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 _ => None,
                             };
                         }
+                        v.set_show(level_show, &mut scene, world_scope);
                         if let Some(Ok(t)) = &layer_templates {
                             v.step(&mut w, &mut scene, (&mut world, world_scope), t, &index);
                         }
@@ -10774,7 +10784,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 let aspect = scene.size.width as f32 / scene.size.height.max(1) as f32;
                                 let vp = crate::layerview::view_proj(eye, cam_target, aspect);
                                 let ppp = scene.size.width as f32 / layer_screen.x.max(1.0);
-                                crate::layerview::pick(&d.view.entities, vp, layer_screen, egui::pos2(x as f32 / ppp, y as f32 / ppp))
+                                crate::layerview::pick(&d.view.entities, &crate::layerview::Show::default(), vp, layer_screen, egui::pos2(x as f32 / ppp, y as f32 / ppp))
                                     .map(|i| d.view.entities[i].key)
                             }
                             _ => None,
