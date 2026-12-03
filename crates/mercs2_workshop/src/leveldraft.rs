@@ -392,10 +392,10 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, b: &mut Boa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
 
     fn base() -> Base {
-        Base { path: "blocks\\VZ\\x_P000_Q3.block".into(), block: Vec::new(), places: Vec::new(), at: HashMap::new(), models: HashMap::new(), keys: HashSet::new() }
+        Base { path: "blocks\\VZ\\x_P000_Q3.block".into(), block: Vec::new(), places: Vec::new(), at: HashMap::new(), models: HashMap::new() }
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -468,7 +468,7 @@ mod retail {
         let ws = depot::scan(&root, None).unwrap();
         let dir = depot::create_item(&ws, "", "move one", Vec::new()).unwrap();
         let base = depotworld::read_base(std::slice::from_ref(&vz), Which::Edit, "vz_state_pmccon004").unwrap();
-        let p = base.places.iter().find(|p| !base.keys.is_empty() && p.pos != [0.0; 3]).expect("a placed entity");
+        let p = base.places.iter().find(|p| p.pos != [0.0; 3]).expect("a placed entity");
         let (key, to) = (p.key, [p.pos[0] + 5.0, p.pos[1], p.pos[2]]);
         let job = Job::Edit { layer: "vz_state_pmccon004".into(), key, put: Put::World { pos: to, quat: p.quat } };
         let done = spawn(vec![vz.clone()], root.clone(), dir.clone(), job).recv_timeout(Duration::from_secs(120)).unwrap().unwrap();
