@@ -1454,7 +1454,8 @@ mod retail {
         assert!(n >= 1);
         let row = |name: &str| c.rows.iter().find(|r| r.name.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(name))).unwrap().home.block;
         assert_eq!(c.block_named("VZ_State_Mar_City_PRISTINE"), Some(row("vz_state_mar_city_pristine")));
-        assert_eq!(c.block_named("layers_static"), Some(row("vz_angel_falls_base")), "a block named by its path");
+        let statics = c.rows.iter().find(|r| r.home.path.to_ascii_lowercase().ends_with("\\layers_static_p000_q3.block")).unwrap().home.block;
+        assert_eq!(c.block_named("layers_static"), Some(statics), "a block named by its path");
         assert_eq!(c.block_named("no_such_layer"), None);
     }
 
