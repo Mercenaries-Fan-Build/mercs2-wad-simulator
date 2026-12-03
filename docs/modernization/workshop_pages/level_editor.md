@@ -36,6 +36,7 @@ Line numbers in Lua are decompiled lines.
 | Cell occupancy predicts chained blocks: the capture's own positions give Σ(⌈n / 32⌉ − 1) = 2,137 against 2,130 live | same dump | PROVEN for this capture |
 | The pool is 4,000 blocks with no bounds check; the game livelocked at cursor 4,003 (`0x4F217F`, `FUN_005161E0`) | memory `veg-density-pool-12bit-ceiling` | PROVEN |
 | The 1,024 cell blocks count against the 4,000: chained ids start at 1024 in the same 12-bit field | capture ids | INFERRED. Read as such, act1end needs 1,024 + 2,057 = 3,081 of 4,000. Counted as chains only it is 2,057. U5 settles it |
+| Two Shipments writing different layers of one block conflict: each ships the whole block, so the one mounted last would erase the other's writes. `qm link` refuses them as M0207, naming the block; one Shipment writing both layers links. Shown on `vz_angel_falls_base` and `vz_chi_job005_b`, both of block 29 | `two_shipments_writing_one_block_conflict_whatever_layers_they_name` (qm `build_retail.rs`) | PROVEN |
 | Other ceilings: stand-in slot lists 1,400 (`0x0050F1BE`, M0246), retail 1,208; 192 objects per stand-in (M0240) | `manifest_format.md` | PROVEN |
 | Entity draws: 150 of one model clean, 462 froze in `FUN_00856760` | memory `veg-density-pool-12bit-ceiling` | PROVEN for those two runs; the ceiling between is unknown |
 | Key ranges: placed keys run to `0x00144F24`, then 242 at `0x10000000`–`0x10001F5B`; DLC01 stems show `0x0014EEC5`–`0x00156ABB`; runtime entities in the capture are `0x40000010`–`0x4004B45E` (25,551) | `layer` over all layers, `dump-pool`, `dlc_blocks` | PROVEN |
@@ -204,7 +205,7 @@ key that collides is M0198.
 | Move, Rotate, Select | Q W E. Gizmo in world axes. On a world entity it edits Transform; on a link child it edits the link offset; the chip says which | `layerview::LayerEntity::link` | Depot draft | gizmo; undo stack in the draft | test: frame chosen by `link` |
 | Drop to ground | Sets Y from terrain under the entity | `mercs2_formats::terrainmesh` | Depot draft | ray against the cell; retail entities do not follow terrain | test on one cell |
 | Parent awake | Toggles the two positions of a link child | `entity_world`, `resting_world` | — | — | `linked_entities_sit_where_retail_puts_them` |
-| Show flags | Models, Markers, Link lines, Regions, Roads, Terrain | `MARKER_KINDS`; regions in local XZ plus the entity's X, Z, no rotation; paths through the transform | — | region and path drawing | test: one region, one path against §2.6 |
+| Show flags | The 3D toolbar's **Show** menu: Models, Markers, Link lines, Regions, Roads, Terrain. Each entity answers to one switch by its kind, drawn and picked or neither; a path goes with its entity, a `LineRegion` outline and a `SphereRegion` or `CircleRegion` ring with Regions; Terrain takes the ground cover. Retail places 1,399 `Path` and 625 `LineRegion` records, and no `SphereRegion` or `CircleRegion` record | `layerview::{Show, Shape}`, `MARKER_KINDS`; regions in local XZ plus the entity's X, Z, no rotation; paths through the transform ([§2.6](../../placement_data_format.md)); `Scene::set_entity_hidden` | — | — | `every_path_and_region_reads_in_its_entitys_frame` (alljob010_03_staging's path `0x0010FCBD`); `shapes_take_their_entitys_frame_by_kind`; `--ui-state` `show` capture of `vz_poi_lineregions` |
 | Entity table | Filter by kind, Linked; click selects and frames | `layerview::inspector` | — | moves from inspector to a bottom panel, height by drag | `pick` test; `--ui-state` `entity` capture |
 | Layer card | Role, lifecycle, block and how many layers share it, who loads and removes it with file:line | catalog, Lua literals | — | — | test: `vz_state_mar_city_pristine` cites `xQ!L.lua:175`, `wifmissionflow.lua:338`, `chicon002.lua:13` |
 | Entity card | Name, frame, parent (click selects it), hard point | `EntityLink`, `physical_link` | — | hard point names from `index.names` | capture |
@@ -275,7 +276,7 @@ what ends a run is the grid pool, the stand-in lists and draw load.
 | Lowering | Moves → `edit_world` per layer; adds to a layer → `add_placement`; a new layer → `add_layer` + `activate_layer`; a stand-in → `add_tiny_geometry`. Layer named exactly | `quartermaster.rs:1130-1206`; `layer_block_for_edit` gives way to exact lookup, user-approved | `manifest.yaml`, `src/*.yaml` of the item | `edit_world` extract-then-edit stays the base: `qm extract-world` | `edit_world_builds_an_overlay_that_moves_an_entity` |
 | Manifest preview | The YAML written | — | — | — | test: `qm lint` reads it |
 | Check chain | `qm lint`, `qm build`, `aset_refcheck`, `qm preflight`, then `qm link` in a Shipment | `quartermaster.rs`, `qm` | `_build/` | — | exit codes, sha256 of the overlay |
-| Claims | Block, layer, why. A block-29 layer shows 173 layers and 7.97 MB, and offers **Put it in a new layer** | block index | — | whether M0207 fires for two different layers of block 29 is unverified | U9 |
+| Claims | Block, layer, why. A block-29 layer shows 173 layers and 7.97 MB. **Put it in a new layer** turns the item's `add_placement` on a layer into an `add_layer` in the block of a layer or block the user names (the layer itself by default), its records moved to the new layer's own file, plus an `activate_layer`; one undo | `leveldraft::{claims, to_new_layer}` | item folder | — | `edits_of_two_layers_of_one_block_claim_it_once`; `additions_to_a_layer_move_to_a_new_layer`; `additions_put_in_a_new_layer_build_as_that_layer` |
 | Switch warning | `activate_layer` runs at PMC entry each session. **Switch with the job…** writes a `patch_lua` append for the mission | `manifest_format.md` `activate_layer`, `patch_lua` | item | — | test |
 | Mark Ready | Enabled when the chain has no error and no change is held | state machine | item state | — | test |
 | Copy to Shipment | Copies the item into that Shipment's `src/` and merges contributions | IA decision | Shipment | — | test |
@@ -409,7 +410,6 @@ adding model-only entities and new layers; stand-ins; switching layers; saved st
 | U6 | Which call applies a job's marks | `lua_trace_asi` through one job |
 | U7 | Does the game accept an edited terrain cell and collider? | The HQ pyramid cell in-game |
 | U8 | Why are unrequested block-29 layers live? | Break on the block's load in a session the user drives |
-| U9 | Does M0207 see two different layers of block 29? | `qm link` over two Shipments |
 | U10 | Does `Pg.ReloadLayer` destroy old entities first? | Live, `layer_load_code_map.md` §3 |
 
 ## Conflicts found in the record
