@@ -422,6 +422,8 @@ pub struct MapInspector<'a> {
 /// What a frame of the page asks of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelAct {
+    /// Count the draft in the state's density, or not.
+    AddDraft(bool),
     /// Read and open the layer.
     Open(u32),
     GroupBy(GroupBy),
@@ -476,6 +478,35 @@ impl Board {
 
 }
 
+/// `layers` with the draft's changes in place: a moved entity at its new position, an added one in its
+/// layer, a new layer's entities under that layer's hash. Also the edits it could not place: those that
+/// name their entity by name, not by key.
+pub fn with_draft(
+    layers: &HashMap<u32, crate::levelmap::Spots>,
+    d: &crate::leveldraft::Info,
+) -> (HashMap<u32, crate::levelmap::Spots>, Vec<String>) {
+    use crate::levelmap::{Spot, Spots};
+    let mut out = layers.clone();
+    let mut unplaced = Vec::new();
+    for ch in &d.changes {
+        let hash = mercs2_formats::hash::pandemic_hash_m2(&ch.layer);
+        let Some(pos) = ch.edit.pos else { continue };
+        let Some(key) = mercs2_quartermaster::manifest::bare_hash(&ch.edit.entity) else {
+            unplaced.push(format!("{} \u{b7} {}", ch.layer, ch.edit.entity));
+            continue;
+        };
+        let quat = ch.edit.quat.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let spot = Spot { at: [pos[0], pos[2]], linked: false, key, stored: pos, quat };
+        let mut spots = out.get(&hash).map(|s| s.spots.clone()).unwrap_or_default();
+        match spots.iter_mut().find(|s| s.key == key) {
+            Some(s) if !ch.added => *s = Spot { linked: s.linked, ..spot },
+            _ => spots.push(spot),
+        }
+        out.insert(hash, Spots::of(spots));
+    }
+    (out, unplaced)
+}
+
 /// A group, across reads of the level: its grouping, its heading and its name.
 type Fold = (&'static str, bool, String);
 
@@ -511,9 +542,24 @@ pub struct Page {
     pub board: Board,
     /// Show only the layers of this place.
     pub place: Option<String>,
+    /// The draft item as the Checks board reads it, or why it did not read; none when there is no draft.
+    pub draft: Option<Result<crate::leveldraft::Info, String>>,
+    /// Count the draft's moves, adds and new layers in the state's density.
+    pub add_draft: bool,
 }
 
 impl Page {
+    /// The draft as it now is; the density counts it again when Add my draft is on.
+    pub fn set_draft(&mut self, draft: Option<Result<crate::leveldraft::Info, String>>) {
+        self.draft = draft;
+        self.recount();
+    }
+
+    /// Count the draft in the density, or not.
+    pub fn set_add_draft(&mut self, on: bool) {
+        self.add_draft = on;
+        self.recount();
+    }
     /// Show `source`: start reading it unless it is the one shown. `names` are the layers' by hash.
     pub fn show(&mut self, source: Source, names: impl FnOnce() -> HashMap<u32, String>) {
         if self.worker.as_ref().is_some_and(|w| w.source == source) {
@@ -525,6 +571,8 @@ impl Page {
             unfolded: std::mem::take(&mut self.unfolded),
             map_ui: self.map_ui.kept(),
             board: self.board,
+            draft: self.draft.take(),
+            add_draft: self.add_draft,
             ..Page::default()
         };
         self.worker = Some(Worker::start(source, names()));
@@ -653,8 +701,13 @@ impl Page {
     /// Count the shown state's entities per cell again.
     fn recount(&mut self) {
         let on = self.state().map(|s| s.on.clone());
-        self.density = match (&self.map, on) {
-            (Some(Ok(m)), Some(on)) => Some(crate::levelmap::Density::of(&m.layers, &on)),
+        self.density = match (&self.map, on, &self.draft) {
+            (Some(Ok(m)), Some(mut on), Some(Ok(d))) if self.add_draft => {
+                let (layers, _) = with_draft(&m.layers, d);
+                on.extend(d.new_layers.iter().map(|n| mercs2_formats::hash::pandemic_hash_m2(n)));
+                Some(crate::levelmap::Density::of(&layers, &on))
+            }
+            (Some(Ok(m)), Some(on), _) => Some(crate::levelmap::Density::of(&m.layers, &on)),
             _ => None,
         };
     }
