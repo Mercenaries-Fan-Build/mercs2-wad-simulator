@@ -98,7 +98,7 @@ pub enum Result_ {
 }
 
 /// Read two layers' entities. Run it on a worker.
-fn read_layers(vz_wad: &str, own: Option<&str>, a: (u32, String), b: (u32, String)) -> Result<(Vec<Entity>, Vec<Entity>), String> {
+pub(crate) fn read_layers(vz_wad: &str, own: Option<&str>, a: (u32, String), b: (u32, String)) -> Result<(Vec<Entity>, Vec<Entity>), String> {
     let mut assets = AssetSource::shipped(vz_wad, own)?;
     let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?.ok_or("worldentity: in no open archive")?;
     let t = Templates::of(WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
