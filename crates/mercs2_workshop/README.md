@@ -22,7 +22,10 @@ its foot:
   with what loads each. Its map (`levelmap`) is the level's map image with the places the HUD names,
   the hibernation, terrain and stand-in grids, entities per hibernation cell at a new game and the open
   layer's bounds; the inspector has the chosen place's card and the fullest cells. In 3D, choosing a
-  layer draws every entity where the layer places it; the inspector lists them.
+  layer draws every entity where the layer places it, with its paths and regions, under the Show
+  menu's switches; the table under the view lists them, and the row menu shows more layers beside it.
+  Moves, turns, adds and new layers go into a Depot World edit item (`leveldraft`); the Draft board
+  holds its undo, claims, Put it in a new layer, Switch with the job and Copy to Shipment.
   The row menu starts a Depot item on the layer. It reads the shipped archives and the level's own WAD,
   never an installed `vz-patch.wad`. Contract: `docs/modernization/workshop_pages/level_editor.md`.
 - **Driving** (`drivingpage`) lists the vehicle models by class and reads the loaded one's driving
@@ -194,7 +197,7 @@ cargo run -p mercs2_workshop -- --ui-state crates/mercs2_workshop/ui_states/insp
 ```
 
 The JSON names the state by the words the window shows — `page` (a rail label or `Live`),
-`settings_section`, `tab`, `lens`, `filter`, `load` (a model name, or on another tab that tab's row by its label), `hero` (a model name, set before `load`), on `"tab": "FACEFX"` with a `load` `face_pose` (a pose of the opened actor, held at full weight) or `face_time` (seconds into the opened set's first anim, paused), on `"page": "Level"` `load` (a layer, in any case), `entity` with it (an entity of that layer by its label, selected and framed), `group` (`Place`, `Role`, `Mission` or `Lifecycle`), `unfold` (groups to fold open), `mode` (`Map` or `3D`; `ui_states/level.json`), `place` (the place whose card shows; `ui_states/level_map.json`), `grids` and `lenses` (the map's, by label), `orbit` (the model viewport's camera yaw and pitch, radians; `ui_states/driving_steering_lock.json`), `shipment` + `contribution`,
+`settings_section`, `tab`, `lens`, `filter`, `load` (a model name, or on another tab that tab's row by its label), `hero` (a model name, set before `load`), on `"tab": "FACEFX"` with a `load` `face_pose` (a pose of the opened actor, held at full weight) or `face_time` (seconds into the opened set's first anim, paused), on `"page": "Level"` `load` (a layer, in any case), `entity` with it (an entity of that layer by its label, selected and framed), `beside` with it (layers shown beside it, by name), `show` (the 3D view's switches, by label), `group` (`Place`, `Role`, `Mission` or `Lifecycle`), `unfold` (groups to fold open), `mode` (`Map` or `3D`; `ui_states/level.json`), `place` (the place whose card shows; `ui_states/level_map.json`), `grids` and `lenses` (the map's, by label), `orbit` (the model viewport's camera yaw and pitch, radians; `ui_states/driving_steering_lock.json`), `shipment` + `contribution`,
 `bench` + `donor`, and on the AUDIO tab `bank`, `clip`, `search` and `select` (record indices),
 applied once the tab's routing is read (`ui_states/audio.json`), on `"page": "Driving"` `system` (a systems-bar tab of the loaded vehicle's class), `overlays` (the viewport chips to turn on, by label), `exhaust` (`Off` or `On`; `ui_states/driving_exhaust.json`), `rotors` (`Stopped` or `Spinning`, for a helicopter; `ui_states/driving_heli_flight.json`) and with a `load` `template` (the loaded model's template to read, by name) and `trailer` (a trailer template by name; `ui_states/driving_coupling_trailer.json`), `run_wad` / `run_data` (a path
 used for this run as Settings' "Use for this run only…" does, after the first load; the capture
