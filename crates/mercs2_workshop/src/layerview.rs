@@ -1159,6 +1159,10 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
         if changed {
             view.moving = Some(p);
         }
+        if link.is_some() {
+            let q = crate::depotworld::quat_deg(p.turn);
+            ui.label(egui::RichText::new(format!("quaternion {:.4}, {:.4}, {:.4}, {:.4}", q[0], q[1], q[2], q[3])).small().monospace().color(theme::DIM));
+        }
         let moved = p != shipped;
         let from = (view.entities[i].stored_pos, view.entities[i].quat);
         let partners: Vec<Partner> = match &view.partners {
