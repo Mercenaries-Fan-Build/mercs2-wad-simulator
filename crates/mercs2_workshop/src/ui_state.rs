@@ -82,6 +82,9 @@ pub struct UiState {
     pub contribution: Option<usize>,
     /// A Depot workspace folder to read for this run, in place of the saved one.
     pub depot: Option<PathBuf>,
+    /// With `depot`: the item, by name, the Level page's draft edits into for this run, in place of the
+    /// saved one.
+    pub draft_item: Option<String>,
     /// The Depot item to select, by name.
     pub depot_item: Option<String>,
     /// Open `depot_item` in its editor rather than only selecting it.
