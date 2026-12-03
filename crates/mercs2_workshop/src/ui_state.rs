@@ -43,6 +43,8 @@ pub struct UiState {
     pub compare: Option<[String; 2]>,
     /// On the Level page: the 3D view's tool, `Select`, `Move` or `Turn`.
     pub tool: Option<String>,
+    /// On the Level page, with `load`: layers to show beside it in the same 3D view, by name, in order.
+    pub beside: Option<Vec<String>>,
     /// On the Level page: what the open layer's 3D view draws, by switch label (`Models`, `Markers`,
     /// `Link lines`, `Regions`, `Roads`, `Terrain`), the rest off.
     pub show: Option<Vec<String>>,
