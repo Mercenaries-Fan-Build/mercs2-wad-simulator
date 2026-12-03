@@ -5206,8 +5206,9 @@ mod tests {
     }
 
     /// Copy to Shipment: the item's file lands in `src/` and its contribution names the copy; another
-    /// item's file of that name and other bytes takes a suffix; a copy qm lint refuses (a second
-    /// `add_placement` on one layer, M0120) leaves the manifest and `src/` as they were.
+    /// item's file of that name and other bytes takes a suffix; two items adding to one layer share
+    /// the Shipment; a copy qm lint refuses (one layer minted twice, M0120) leaves the manifest and
+    /// `src/` as they were.
     #[test]
     fn a_depot_item_copies_into_the_open_shipment() {
         let d = tmp("copy_in");
@@ -5229,7 +5230,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("src/props.place.yaml")).unwrap(), one);
 
         let two = "- key: \"0x0F001002\"\n  model: global_barrela\n  pos: [4.0, 2.0, 3.0]\n";
-        let (b, cb) = item("b", "vz_state_pmccon040", two);
+        let (b, cb) = item("b", "vz_state_pmccon004", two);
         let (copied, _) = p.copy_in(None, &b, &cb, &[]).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(copied[0].1, PathBuf::from("src/props.place_1.yaml"), "another file of that name takes a suffix");
         assert_eq!(p.contribution_count(), before + 2);
@@ -5237,7 +5238,13 @@ mod tests {
         let manifest = std::fs::read(d.join("manifest.yaml")).unwrap();
         let listed = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
         let files = listed(&d.join("src"));
-        let (c, cc) = item("c", "vz_state_pmccon004", "- key: \"0x0F001003\"\n  model: global_barrela\n  pos: [9.0, 2.0, 3.0]\n");
+        let (c, _) = item("c", "vz_state_pmccon004", "- key: \"0x0F001003\"\n  model: global_barrela\n  pos: [9.0, 2.0, 3.0]\n");
+        let mint = |template: &str| Contribution::AddLayer {
+            name: "vz_state_mine".into(),
+            template: template.into(),
+            entities: PathBuf::from("src/props.place.yaml"),
+        };
+        let cc = vec![mint("vz_state_pmccon004"), mint("vz_state_pmccon040")];
         let refused = p.copy_in(None, &c, &cc, &[]).unwrap_err();
         assert!(refused.contains("fails qm lint") && refused.contains("M0120"), "{refused}");
         assert_eq!(std::fs::read(d.join("manifest.yaml")).unwrap(), manifest, "the manifest is put back");
