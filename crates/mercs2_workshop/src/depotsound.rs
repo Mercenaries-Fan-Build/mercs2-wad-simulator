@@ -366,7 +366,7 @@ fn built_side(refused: &Option<String>, yours: Option<&Soundbank>, carrier: Carr
 /// first of `wads`.
 pub fn after(wads: &[PathBuf], dir: &Path, contributions: &[Contribution]) -> Result<ItemSound, String> {
     let vz = wads.first().ok_or("no game archive is open")?.clone();
-    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, contributions: contributions.to_vec() };
+    let item = crate::depot::ItemFile { state: crate::depot::State::Draft, number: None, contributions: contributions.to_vec() };
     let mut manifest = crate::depot::item_manifest(&item);
     manifest.shipment.name = SHIPMENT.to_string();
     let paths = mercs2_quartermaster::compat::game_stack_paths(&vz, [&manifest])?;
