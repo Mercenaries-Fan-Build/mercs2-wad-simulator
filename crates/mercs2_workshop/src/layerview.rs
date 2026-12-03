@@ -1232,64 +1232,71 @@ pub fn inspector(
         edit_card(ui, view, i, &mut acts);
     }
     add_card(ui, view, sources, &mut acts);
+    acts
+}
+
+/// The open layer's entities, in the panel under the viewport: filtered by kind and by Linked, a row
+/// each with its name, kind, template and position; a click selects and frames one.
+pub fn entity_table(ui: &mut egui::Ui, view: &mut LayerView) -> Vec<LayerAct> {
+    let mut acts = Vec::new();
     let selected = view.selected;
     let follow = std::mem::take(&mut view.follow);
     let shown = table_rows(view);
-    theme::card(ui, "Entities", Some(&format!("{} of {}", shown.len(), view.entities.len())), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if theme::pill(ui, "All", view.table_kind.is_none()).clicked() {
-                view.table_kind = None;
-            }
-            let kinds: Vec<&'static str> = view.kinds.keys().copied().collect();
-            for k in kinds {
-                if theme::pill(ui, k, view.table_kind == Some(k)).clicked() {
-                    view.table_kind = Some(k);
-                }
-            }
-            if theme::pill(ui, "Linked", view.table_linked).clicked() {
-                view.table_linked = !view.table_linked;
-            }
-        });
-        const ROW: f32 = 20.0;
-        let mut area = theme::scroll_vertical().id_salt("layer_entities").max_height(320.0).auto_shrink([false, true]);
-        if let (true, Some(at)) = (follow, selected.and_then(|s| shown.iter().position(|&i| i == s))) {
-            area = area.vertical_scroll_offset(at as f32 * ROW);
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        theme::eyebrow(ui, &format!("Entities  {} of {}", shown.len(), view.entities.len()));
+        if theme::pill(ui, "All", view.table_kind.is_none()).clicked() {
+            view.table_kind = None;
         }
-        area.show_rows(ui, ROW, shown.len(), |ui, rows| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for i in rows.map(|r| shown[r]) {
-                let e = &view.entities[i];
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
-                if selected == Some(i) {
-                    ui.painter().rect_filled(rect, 2.0, theme::BRASS.gamma_multiply(0.18));
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 2.0, theme::LINE);
-                }
-                let font = theme::font(&egui::TextStyle::Small);
-                let kind_w = 84.0;
-                let left = egui::Rect::from_min_max(rect.min, egui::pos2((rect.max.x - kind_w).max(rect.min.x), rect.max.y));
-                ui.painter().with_clip_rect(left.intersect(ui.clip_rect())).text(
-                    left.left_center() + egui::vec2(4.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    e.label(),
-                    font.clone(),
-                    theme::TX,
-                );
-                ui.painter().text(rect.right_center() - egui::vec2(4.0, 0.0), egui::Align2::RIGHT_CENTER, e.kind, font, theme::DIM);
-                let hover = format!(
-                    "{}\n{} \u{b7} {}\n{:.1}, {:.1}, {:.1}",
-                    e.label(),
-                    e.kind,
-                    e.template.as_deref().unwrap_or("no template"),
-                    e.pos[0],
-                    e.pos[1],
-                    e.pos[2]
-                );
-                if resp.on_hover_text(hover).clicked() {
-                    acts.push(LayerAct::Select(i));
-                }
+        let kinds: Vec<&'static str> = view.kinds.keys().copied().collect();
+        for k in kinds {
+            if theme::pill(ui, k, view.table_kind == Some(k)).clicked() {
+                view.table_kind = Some(k);
             }
-        });
+        }
+        if theme::pill(ui, "Linked", view.table_linked).clicked() {
+            view.table_linked = !view.table_linked;
+        }
+    });
+    ui.add_space(4.0);
+    const ROW: f32 = 20.0;
+    let mut area = theme::scroll_vertical().id_salt("layer_entities").auto_shrink([false, false]);
+    if let (true, Some(at)) = (follow, selected.and_then(|s| shown.iter().position(|&i| i == s))) {
+        area = area.vertical_scroll_offset(at as f32 * ROW);
+    }
+    area.show_rows(ui, ROW, shown.len(), |ui, rows| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for i in rows.map(|r| shown[r]) {
+            let e = &view.entities[i];
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+            if selected == Some(i) {
+                ui.painter().rect_filled(rect, 2.0, theme::BRASS.gamma_multiply(0.18));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, 2.0, theme::LINE);
+            }
+            let font = theme::font(&egui::TextStyle::Small);
+            // Name, kind, template and position across the row, each clipped to its column.
+            let w = rect.width();
+            let columns = [
+                (0.0, 0.34, e.label(), theme::TX),
+                (0.34, 0.46, e.kind.to_string(), theme::DIM),
+                (0.46, 0.76, e.template.clone().unwrap_or_else(|| "no template".into()), theme::DIM),
+                (0.76, 1.0, format!("{:.1}, {:.1}, {:.1}", e.pos[0], e.pos[1], e.pos[2]), theme::DIM),
+            ];
+            for (from, to, text, col) in columns {
+                let cell = egui::Rect::from_min_max(egui::pos2(rect.min.x + w * from, rect.min.y), egui::pos2(rect.min.x + w * to, rect.max.y));
+                ui.painter().with_clip_rect(cell.shrink2(egui::vec2(4.0, 0.0)).intersect(ui.clip_rect())).text(
+                    cell.left_center() + egui::vec2(4.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    font.clone(),
+                    col,
+                );
+            }
+            if resp.clicked() {
+                acts.push(LayerAct::Select(i));
+            }
+        }
     });
     acts
 }
