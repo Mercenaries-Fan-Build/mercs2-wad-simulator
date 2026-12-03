@@ -727,6 +727,30 @@ fn edit_world_and_add_placement_on_one_layer_conflict() {
     exclusive_conflict(&a, &b);
 }
 
+/// Within ONE Shipment, writes to one layer's block compose (`manifest_format.md`, `add_placement`
+/// and `add_layer`: applied in contribution order, the block shipped once): an `edit_world`, two
+/// `add_placement`s and an `add_layer` minting from that layer are no self-conflict. Two `add_layer`s
+/// minting one name still are.
+#[test]
+fn writes_to_one_layer_block_compose_within_one_shipment() {
+    let m = one(
+        "mod-a",
+        "  - kind: edit_world\n    layer: vz_state_pmccon004\n    edits: src/w.yaml\n\
+         \x20 - kind: add_placement\n    layer: vz_state_pmccon004\n    entity: src/a.yaml\n\
+         \x20 - kind: add_placement\n    layer: vz_state_pmccon004\n    entity: src/b.yaml\n\
+         \x20 - kind: add_layer\n    name: vz_state_mine\n    template: vz_state_pmccon004\n    entities: src/c.yaml\n",
+    );
+    assert!(blast::self_conflicts(&m).is_empty(), "{:?}", blast::self_conflicts(&m));
+    let twice = one(
+        "mod-b",
+        "  - kind: add_layer\n    name: vz_state_mine\n    template: vz_state_pmccon004\n    entities: src/c.yaml\n\
+         \x20 - kind: add_layer\n    name: vz_state_mine\n    template: vz_state_pmccon040\n    entities: src/d.yaml\n",
+    );
+    let found = blast::self_conflicts(&twice);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].indices, vec![0, 1]);
+}
+
 /// Windows file names are case-insensitive, so two Shipments placing names that differ only in
 /// case write one file.
 #[test]
