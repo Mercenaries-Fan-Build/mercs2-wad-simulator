@@ -7439,7 +7439,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             level_acts.extend(crate::levelstates::center(root, &level_page, &mut level_states_ui));
                         }
                         if wb == Workbench::Level && level_page.board == crate::levelpage::Board::Draft {
-                            for a in crate::leveldraft::center(root, &level_draft, cfg.depot_dir.as_deref(), &mut level_draft_ui) {
+                            let draft_wads: Vec<PathBuf> = qm_stack.iter().map(PathBuf::from).collect();
+                            for a in crate::leveldraft::center(root, &level_draft, cfg.depot_dir.as_deref(), &draft_wads, &mut level_draft_ui) {
                                 level_acts.push(crate::levelpage::LevelAct::Draft(a));
                             }
                         }
