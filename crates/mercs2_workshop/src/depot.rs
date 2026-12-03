@@ -38,8 +38,65 @@ impl State {
 #[serde(deny_unknown_fields)]
 pub struct ItemFile {
     pub state: State,
+    /// The item's number, 1 to [`MAX_ITEM_NUMBER`], from the workspace's counter ([`next_number`]).
+    /// Its new entities take keys from [`key_range`]. It never changes; an item made before numbers
+    /// existed gets one when it first needs a key ([`number_item`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u16>,
     #[serde(default)]
     pub contributions: Vec<Contribution>,
+}
+
+/// The highest item number: an item's keys are `0x0F000000 + (number << 12) + 1..=0xFFF`, and the
+/// last item's run ends at `0x0FFFFFFF`, below retail's `0x10001B62` run.
+pub const MAX_ITEM_NUMBER: u16 = 0xFFF;
+
+/// The workspace's counter file: the next item number, which only goes up, so a number an item once
+/// held is never given again (its keys may already ship in a Shipment).
+pub const COUNTER_FILE: &str = ".depot.yaml";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counter {
+    next_number: u16,
+}
+
+/// The keys item `number`'s new entities take: `0x0F000000 + (number << 12)` plus 1 to `0xFFF`.
+pub fn key_range(number: u16) -> std::ops::RangeInclusive<u32> {
+    let base = 0x0F00_0000 + ((number as u32) << 12);
+    base + 1..=base + 0xFFF
+}
+
+/// Take the next item number of the workspace at `root`: one past the counter file's and every item's
+/// number, written back to the counter. An error past [`MAX_ITEM_NUMBER`].
+pub fn next_number(ws: &Workspace) -> Result<u16, String> {
+    let path = ws.root.join(COUNTER_FILE);
+    let counted = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_norway::from_str::<Counter>(&text).map_err(|e| format!("{}: {e}", path.display()))?.next_number,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 1,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let held = ws.items.iter().filter_map(|i| i.file.as_ref().ok().and_then(|f| f.number)).max().map_or(1, |n| n + 1);
+    let n = counted.max(held);
+    if n > MAX_ITEM_NUMBER {
+        return Err(format!("the workspace has given out every item number up to {MAX_ITEM_NUMBER}"));
+    }
+    let text = serde_norway::to_string(&Counter { next_number: n + 1 }).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(n)
+}
+
+/// `item`'s number, giving it the workspace's next one ([`next_number`]) and writing it when it has
+/// none.
+pub fn number_item(ws: &Workspace, item: &Item) -> Result<u16, String> {
+    let mut f = item.file.clone()?;
+    if let Some(n) = f.number {
+        return Ok(n);
+    }
+    let n = next_number(ws)?;
+    f.number = Some(n);
+    rewrite_item(item, &f)?;
+    Ok(n)
 }
 
 /// One item found in the workspace.
@@ -118,6 +175,9 @@ pub struct Workspace {
     /// Item names held by more than one folder, with every folder holding it. Each is an error: the
     /// items' `src/` files would collide in a Shipment that takes both.
     pub duplicates: Vec<(String, Vec<PathBuf>)>,
+    /// Item numbers held by more than one item, with each item holding it. Each is an error: their new
+    /// entities would take the same keys.
+    pub number_clashes: Vec<(u16, Vec<PathBuf>)>,
     /// Folders below the root that are not items: each Shipment, and each other folder holding files
     /// of its own. A Shipment can be imported, a folder of files made an item.
     pub plain: Vec<PlainFolder>,
@@ -146,7 +206,13 @@ impl Workspace {
     }
 
     pub fn has_error(&self, item: &Item) -> bool {
-        item.file.is_err() || item.checks.errors() > 0 || self.is_duplicate(&item.name)
+        item.file.is_err() || item.checks.errors() > 0 || self.is_duplicate(&item.name) || self.number_clash(item).is_some()
+    }
+
+    /// The other items holding `item`'s number, when any do.
+    pub fn number_clash(&self, item: &Item) -> Option<&[PathBuf]> {
+        let n = item.file.as_ref().ok()?.number?;
+        self.number_clashes.iter().find(|(m, _)| *m == n).map(|(_, dirs)| dirs.as_slice())
     }
 
     pub fn is_duplicate(&self, name: &str) -> bool {
@@ -184,6 +250,16 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
         }
     }
 
+    let mut number_clashes: Vec<(u16, Vec<PathBuf>)> = Vec::new();
+    for i in &items {
+        let Some(n) = i.file.as_ref().ok().and_then(|f| f.number) else { continue };
+        let same: Vec<PathBuf> =
+            items.iter().filter(|j| j.file.as_ref().ok().and_then(|f| f.number) == Some(n)).map(|j| j.dir.clone()).collect();
+        if same.len() > 1 && !number_clashes.iter().any(|(m, _)| *m == n) {
+            number_clashes.push((n, same));
+        }
+    }
+
     let mut folders: Vec<(String, usize)> = Vec::new();
     for entry in read_dir_sorted(root)? {
         if entry.is_dir() && !is_item_dir(&entry) && !is_hidden(&entry) {
@@ -192,7 +268,7 @@ pub fn scan(root: &Path, names: Option<&NameTable>) -> Result<Workspace, String>
             folders.push((name, n));
         }
     }
-    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates, plain })
+    Ok(Workspace { root: root.to_path_buf(), items, folders, duplicates, number_clashes, plain })
 }
 
 /// The top-level workspace folder `dir` sits in; empty when `dir` is the root's own child.
@@ -308,8 +384,9 @@ pub fn create_item(
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
+    let number = next_number(ws)?;
     std::fs::create_dir_all(dir.join("src")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    write_item(&dir, &ItemFile { state: State::Draft, contributions })?;
+    write_item(&dir, &ItemFile { state: State::Draft, number: Some(number), contributions })?;
     Ok(dir)
 }
 
@@ -465,6 +542,42 @@ mod tests {
         assert!(text.contains("kind: patch_lua"), "{text}");
     }
 
+    /// Each new item takes the next number; the counter only goes up, so a number an item once held is
+    /// never given again; an older item with none gets one; two items holding one number are an error.
+    #[test]
+    fn items_are_numbered_from_a_counter_that_only_goes_up() {
+        let root = temp("numbers");
+        let ws = scan(&root, None).unwrap();
+        let a = create_item(&ws, "", "a", vec![]).unwrap();
+        let ws = scan(&root, None).unwrap();
+        let b = create_item(&ws, "", "b", vec![]).unwrap();
+        assert_eq!((read_item(&a).unwrap().number, read_item(&b).unwrap().number), (Some(1), Some(2)));
+        // b's folder is renamed away: the counter still gives 3, not 2.
+        std::fs::rename(&b, root.join("gone")).unwrap();
+        std::fs::remove_file(root.join("gone").join(ITEM_FILE)).unwrap();
+        let ws = scan(&root, None).unwrap();
+        let c = create_item(&ws, "", "c", vec![]).unwrap();
+        assert_eq!(read_item(&c).unwrap().number, Some(3));
+        // An item made before numbers: none until it needs one.
+        let old = root.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(ITEM_FILE), "state: draft\n").unwrap();
+        let ws = scan(&root, None).unwrap();
+        let item = ws.items.iter().find(|i| i.name == "old").unwrap();
+        assert_eq!(number_item(&ws, item).unwrap(), 4);
+        assert_eq!(read_item(&old).unwrap().number, Some(4));
+        assert_eq!(std::fs::read_to_string(old.join(ITEM_FILE)).unwrap(), "state: draft\nnumber: 4\n");
+        // A hand-copied item holds its source's number: both are errors.
+        std::fs::create_dir_all(root.join("copy")).unwrap();
+        std::fs::copy(c.join(ITEM_FILE), root.join("copy").join(ITEM_FILE)).unwrap();
+        let ws = scan(&root, None).unwrap();
+        assert_eq!(ws.number_clashes.len(), 1);
+        assert!(ws.items.iter().filter(|i| i.name == "c" || i.name == "copy").all(|i| ws.has_error(i)));
+        assert!(!ws.has_error(ws.items.iter().find(|i| i.name == "a").unwrap()));
+        assert_eq!(key_range(10), 0x0F00_A001..=0x0F00_AFFF);
+        assert_eq!(*key_range(MAX_ITEM_NUMBER).end(), 0x0FFF_FFFF);
+    }
+
     #[test]
     fn scan_finds_items_at_any_depth_and_counts_top_level_folders() {
         let root = temp("scan");
@@ -475,7 +588,7 @@ mod tests {
         let ws = scan(&root, None).unwrap();
         create_item(&ws, "characters/deep", "c", vec![]).unwrap();
         std::fs::create_dir_all(root.join(".git").join("x")).unwrap();
-        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, contributions: vec![] })
+        write_item(&root.join(".git").join("x"), &ItemFile { state: State::Draft, number: None, contributions: vec![] })
             .unwrap();
 
         let ws = scan(&root, None).unwrap();
@@ -503,7 +616,7 @@ mod tests {
         for f in ["missions", "world"] {
             let d = root.join(f).join("same");
             std::fs::create_dir_all(&d).unwrap();
-            write_item(&d, &ItemFile { state: State::Draft, contributions: vec![] }).unwrap();
+            write_item(&d, &ItemFile { state: State::Draft, number: None, contributions: vec![] }).unwrap();
         }
         let ws = scan(&root, None).unwrap();
         assert_eq!(ws.duplicates.len(), 1);
