@@ -270,6 +270,8 @@ pub enum LayerAct {
     Add { model: String, new_layer: Option<String> },
     /// Stand entity `key` on the ground under `pos`, turned `quat`, in the draft.
     Drop { key: u32, pos: [f32; 3], quat: [f32; 4] },
+    /// Draw linked children with their parents awake (at the hard point) or asleep.
+    ParentsAwake(bool),
 }
 
 /// What the Add card is set to: the model, and the name of a new layer to add to (none: this layer).
@@ -345,6 +347,9 @@ pub struct LayerView {
     drag: Option<(usize, Pending, egui::Pos2)>,
     /// The Add card's model and target.
     pub adding: Adding,
+    /// Linked children drawn with their parents awake: at the parent's hard point times the offset.
+    /// Asleep, at the parent times the offset, as retail leaves the child of a sleeping parent.
+    pub parents_awake: bool,
 }
 
 impl LayerView {
@@ -461,6 +466,7 @@ impl LayerView {
             moving: None,
             drag: None,
             adding: Adding::default(),
+            parents_awake: true,
         })
     }
 
@@ -724,7 +730,7 @@ impl LayerView {
             Ok(parent) => parent,
             Err(e) => return Some(Err(e)),
         };
-        if link.hard_point == 0 {
+        if link.hard_point == 0 || !self.parents_awake {
             return Some(Ok(parent * link.offset));
         }
         let Some(model) = self.entities[link.parent].parts[0].model else {
@@ -779,6 +785,25 @@ impl LayerView {
 
     /// Everything the view put in the scene comes out, but for `keep`, a model something else in the
     /// same world draws.
+    /// Draw linked children with their parents awake or asleep: every drawn part goes, and is placed
+    /// again by the next [`Self::step`]; loaded models stay.
+    pub fn set_parents_awake(&mut self, on: bool, scene: &mut Scene, (world, scope): (&mut World, WorldScope)) {
+        if self.parents_awake == on {
+            return;
+        }
+        self.parents_awake = on;
+        for e in self.spawned.drain(..) {
+            world.despawn(e).ok();
+            scene.forget_entity(scope, e);
+        }
+        for e in &mut self.entities {
+            for p in &mut e.parts {
+                p.spawned = false;
+                p.world = None;
+            }
+        }
+    }
+
     pub fn teardown(self, scene: &mut Scene, (world, scope): (&mut World, WorldScope), keep: &[u32]) {
         for e in self.spawned {
             world.despawn(e).ok();
@@ -885,6 +910,14 @@ pub fn inspector(
         let linked = view.entities.iter().filter(|e| e.link.is_some()).count();
         if linked > 0 {
             theme::kv(ui, "linked", egui::RichText::new(linked.to_string()));
+            let mut awake = view.parents_awake;
+            if ui
+                .checkbox(&mut awake, "Parents awake")
+                .on_hover_text("Awake: a linked child at its parent's hard point. Asleep: at the parent times the offset, where retail leaves it")
+                .changed()
+            {
+                acts.push(LayerAct::ParentsAwake(awake));
+            }
         }
         let (done, all) = view.progress();
         if done < all {
@@ -1079,18 +1112,49 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
     });
 }
 
-/// The selection's handles over the view `rect`: three arrows for a move, a ring for a turn about Y. A drag
-/// changes the pending move; letting go applies it.
+/// `pos` (in `frame`) moved `by` metres along world axis `axis`, back in `frame`.
+fn moved_along(frame: Mat4, pos: [f32; 3], axis: usize, by: f32) -> [f32; 3] {
+    let mut world = frame.transform_point3(Vec3::from(pos));
+    world[axis] += by;
+    frame.inverse().transform_point3(world).to_array()
+}
+
+/// A yaw, pitch and roll `turn` (in degrees, in the frame whose rotation is `frame_rot`) turned `deg`
+/// degrees about world Y.
+fn turned_about_y(frame_rot: Quat, turn: [f32; 3], deg: f32) -> [f32; 3] {
+    let world = Quat::from_rotation_y(deg.to_radians()) * frame_rot * Quat::from_array(crate::depotworld::quat_deg(turn));
+    crate::depotworld::euler_deg((frame_rot.inverse() * world).normalize().to_array())
+}
+
+/// The selection's handles over the view `rect`: three arrows along the world axes for a move, a ring for a
+/// turn about world Y. A drag changes the pending move; letting go applies it. A linked child's pending move
+/// is its link offset, which the handles move in the frame of what it hangs from (its world matrix times the
+/// offset's inverse), so the child follows the pointer in the world.
 pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Rect, tool: Tool) -> Option<LayerAct> {
+    use crate::depotworld::{euler_deg, quat_deg};
+    use crate::leveldraft::Put;
     let i = view.selected?;
     let e = view.entities.get(i)?;
-    if tool == Tool::Select || e.link.is_some() {
+    if tool == Tool::Select {
         return None;
     }
-    let shipped = Pending { entity: i, pos: e.stored_pos, turn: crate::depotworld::euler_deg(e.quat) };
+    // The frame the pending numbers are in: the world, or the frame a linked child hangs in.
+    let (frame, shipped) = match &e.link {
+        None => (Mat4::IDENTITY, Pending { entity: i, pos: e.stored_pos, turn: euler_deg(e.quat) }),
+        Some(link) => {
+            let frame = e.matrix() * link.offset.inverse();
+            let (_, r, t) = link.offset.to_scale_rotation_translation();
+            (frame, Pending { entity: i, pos: t.to_array(), turn: euler_deg(r.to_array()) })
+        }
+    };
+    let linked = e.link.is_some();
+    let key = e.key;
+    let (_, frame_rot, _) = frame.to_scale_rotation_translation();
+    let to_world = |p: [f32; 3]| frame.transform_point3(Vec3::from(p));
     let start = view.moving.filter(|p| p.entity == i).unwrap_or(shipped);
     let size = ctx.content_rect().size();
-    let (o, depth) = project(vp, Vec3::from(start.pos), size)?;
+    let at_world = to_world(start.pos);
+    let (o, depth) = project(vp, at_world, size)?;
     let px_per_unit = size.y * 0.5 / (FOV_Y.to_radians() * 0.5).tan();
     let length = 70.0 * depth / px_per_unit;
     let colors = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
@@ -1101,7 +1165,7 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
         let mut handles: Vec<(usize, egui::Pos2, egui::Vec2)> = Vec::new();
         if tool == Tool::Move {
             for (a, color) in colors.iter().enumerate() {
-                let mut end = Vec3::from(start.pos);
+                let mut end = at_world;
                 end[a] += length;
                 let Some((tip, _)) = project(vp, end, size) else { continue };
                 painter.line_segment([o, tip], egui::Stroke::new(2.5, *color));
@@ -1125,9 +1189,9 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
                     let mut p = from;
                     if a < 3 {
                         let along = delta.dot(dir) / dir.length().max(1.0);
-                        p.pos[a] = from.pos[a] + along / dir.length().max(1.0) * length;
+                        p.pos = moved_along(frame, from.pos, a, along / dir.length().max(1.0) * length);
                     } else {
-                        p.turn[0] = from.turn[0] + delta.x * 0.5;
+                        p.turn = turned_about_y(frame_rot, from.turn, delta.x * 0.5);
                     }
                     view.moving = Some(p);
                 }
@@ -1135,13 +1199,15 @@ pub fn gizmo(ctx: &egui::Context, view: &mut LayerView, vp: Mat4, rect: egui::Re
             if r.drag_stopped() && view.drag.is_some_and(|d| d.0 == a) {
                 view.drag = None;
                 if let Some(p) = view.moving.filter(|p| p.entity == i) {
-                    act = Some(LayerAct::Edit { key: e.key, put: crate::leveldraft::Put::World { pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) } });
+                    let (pos, quat) = (p.pos, quat_deg(p.turn));
+                    let put = if linked { Put::Link { pos, quat } } else { Put::World { pos, quat } };
+                    act = Some(LayerAct::Edit { key, put });
                 }
             }
         }
         // Where the pending move stands, beside where the layer has it.
         if let Some(p) = view.moving.filter(|p| p.entity == i && *p != shipped) {
-            if let (Some((was, _)), Some((now, _))) = (project(vp, Vec3::from(shipped.pos), size), project(vp, Vec3::from(p.pos), size)) {
+            if let (Some((was, _)), Some((now, _))) = (project(vp, to_world(shipped.pos), size), project(vp, to_world(p.pos), size)) {
                 painter.line_segment([was, now], egui::Stroke::new(1.0, theme::BRASS));
                 painter.circle_stroke(now, 8.0, egui::Stroke::new(1.5, theme::BRASS));
             }
@@ -1221,6 +1287,27 @@ mod tests {
         assert!(project(vp, Vec3::new(0.0, 0.0, -20.0), size).is_none());
     }
 
+    /// A linked child dragged along a world axis moves that far in the world, its offset read back in the
+    /// frame it hangs in; a turn about world Y turns it about world Y. In the world frame both are plain.
+    #[test]
+    fn a_drag_moves_a_linked_child_in_the_world_through_its_frame() {
+        let frame = Mat4::from_rotation_translation(Quat::from_rotation_y(90f32.to_radians()), Vec3::new(10.0, 0.0, 0.0));
+        let offset = [1.0, -4.0, 0.0];
+        let moved = moved_along(frame, offset, 0, 3.0);
+        let (was, now) = (frame.transform_point3(Vec3::from(offset)), frame.transform_point3(Vec3::from(moved)));
+        assert!((now - was - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-4, "{was} {now}");
+        assert_eq!(moved_along(Mat4::IDENTITY, [1.0, 2.0, 3.0], 2, -1.5), [1.0, 2.0, 1.5]);
+
+        let (_, rot, _) = frame.to_scale_rotation_translation();
+        let turned = turned_about_y(rot, [0.0, 0.0, 0.0], 30.0);
+        let world = rot * Quat::from_array(crate::depotworld::quat_deg(turned));
+        // The same rotation: |q·r| is 1 (f32's acos near 1 makes `angle_between` read ~1e-3 rad here).
+        let want = Quat::from_rotation_y(30f32.to_radians()) * rot;
+        assert!((world.dot(want).abs() - 1.0).abs() < 1e-6, "turned {turned:?}: {world} vs {want}");
+        let plain = turned_about_y(Quat::IDENTITY, [10.0, 0.0, 0.0], 30.0);
+        assert!((plain[0] - 40.0).abs() < 1e-3, "{plain:?}");
+    }
+
     /// A click answers with the nearest thing under it, a drawn entity within its projected sphere and
     /// a marker within a few points.
     #[test]
@@ -1269,6 +1356,7 @@ mod tests {
             moving: None,
             drag: None,
             adding: Adding::default(),
+            parents_awake: true,
             jobs: 0,
             loaded: HashMap::new(),
             owned: Vec::new(),
@@ -1367,6 +1455,12 @@ mod retail_tests {
         let at = pumps.entity_world(i, 0).expect("the model is there").unwrap_or_else(|e| panic!("{e}"));
         let (_, _, translation) = at.to_scale_rotation_translation();
         assert!(near(translation.to_array(), [1935.6718, -31.433954, 1498.9756]), "{translation}");
+        // Asleep, the light sits at the pump times the offset, its model loaded or not.
+        pumps.parents_awake = false;
+        let asleep = pumps.entity_world(i, 0).expect("needs no model asleep").unwrap_or_else(|e| panic!("{e}"));
+        let parent = pumps.entities[link.parent].matrix();
+        assert_eq!(asleep, parent * link.offset);
+        pumps.parents_awake = true;
 
         // Framed before the pump's model arrived, the light asks to be framed where it ended up, once.
         let (before, _) = pumps.frame_entity(i).expect("the entity");
