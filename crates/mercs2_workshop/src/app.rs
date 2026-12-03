@@ -2309,6 +2309,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     // The layer open in the viewport, and the world's templates it reads, built the first time one
     // opens.
     let mut layer_view: Option<crate::layerview::LayerView> = None;
+    // Layers shown beside the open one in the same 3D view, and those asked for beside it, being read.
+    let mut layer_beside: Vec<crate::layerview::LayerView> = Vec::new();
+    let mut level_beside_asked: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    // Layers shown beside to build again from the draft, after the job now running.
+    let mut level_rebuilds: Vec<String> = Vec::new();
     // The Level page's outliner and the worker that reads its level.
     let mut level_page = crate::levelpage::Page::default();
     if let Some(g) = cfg.level_group.as_deref() {
@@ -3887,6 +3892,20 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             level_ui_layer = true;
                         } else if level_ui_layer && layer_view.is_none() {
                             fail(status.clone());
+                        } else if !level_beside_asked.is_empty() || layer_view.as_ref().is_some_and(|v| v.is_loading()) {
+                            // A layer beside is being read, or the open one still loads.
+                        } else if let Some(name) = st.beside.as_mut().and_then(|b| (!b.is_empty()).then(|| b.remove(0))) {
+                            match level_page.named(&name).map(|l| l.hash) {
+                                Ok(h) => {
+                                    level_beside_asked.insert(h);
+                                    if let Err(e) = level_page.open(h) {
+                                        fail(e);
+                                    }
+                                }
+                                Err(e) => fail(e),
+                            }
+                        } else if layer_beside.iter().any(|b| b.is_loading()) {
+                            // The layers beside load.
                         } else if let Some(n) = st.entity.take() {
                             actions.push(Act::LayerEntity(n));
                         } else if level_page.map_ui.mode == crate::levelmap::Mode::View3d && layer_view.is_none() && !level_world.settled() {
@@ -4411,11 +4430,21 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             }
                             Workbench::Level => {
                                 let open = layer_view.as_ref().map(|v| v.hash);
+                                let shown: Vec<u32> = open.into_iter().chain(layer_beside.iter().map(|v| v.hash)).collect();
                                 let sources = crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels };
+                                let mut beside: Option<u32> = None;
                                 let acts = crate::levelpage::navigator(ui, &mut level_page, open, &sources, &mut |ui, l| {
+                                    if open.is_some() && !shown.contains(&l.hash) {
+                                        if ui.button("Show beside the open layer").clicked() {
+                                            beside = Some(l.hash);
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                    }
                                     layer_menu(ui, l.hash, &l.label, l.named, &mut actions)
                                 });
                                 level_acts.extend(acts);
+                                level_acts.extend(beside.map(crate::levelpage::LevelAct::OpenBeside));
                             }
                             Workbench::Inspect => {
                             let before = (kind, filter.clone(), lens);
@@ -5218,6 +5247,21 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                           let hash = v.hash;
                                           let head = |ui: &mut egui::Ui| crate::levelpage::tags(ui, &level_page, hash);
                                           let sources = crate::kindform::Sources { index: Some(&index), corpus: &lua_corpus, names: qm_names.as_ref(), levels: &levels };
+                                          if !layer_beside.is_empty() {
+                                              theme::card(ui, "Shown beside", Some(&layer_beside.len().to_string()), |ui| {
+                                                  ui.label(egui::RichText::new("In the same view; a click on one of their entities opens that layer").small().color(theme::DIM));
+                                                  for b in &layer_beside {
+                                                      ui.horizontal(|ui| {
+                                                          if ui.small_button("\u{d7}").on_hover_text("Take it out of the view").clicked() {
+                                                              level_acts.push(crate::levelpage::LevelAct::CloseBeside(b.hash));
+                                                          }
+                                                          let (done, all) = b.progress();
+                                                          let note = if done < all { format!("{}  {done} / {all}", b.label) } else { format!("{}  {}", b.label, b.entities.len()) };
+                                                          ui.add(egui::Label::new(egui::RichText::new(note).color(theme::TX)).truncate());
+                                                      });
+                                                  }
+                                              });
+                                          }
                                           layer_acts.extend(crate::layerview::inspector(ui, v, &index, &sources, head));
                                           crate::levelpage::block_and_scripts(ui, &level_page, hash);
                                       }
@@ -7639,6 +7683,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                 let eye = cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist;
                                 let aspect = layer_screen.x / layer_screen.y.max(1.0);
                                 crate::layerview::overlay(ctx, v, &level_show, crate::layerview::view_proj(eye, cam_target, aspect), vp);
+                                for b in &layer_beside {
+                                    crate::layerview::overlay(ctx, b, &level_show, crate::layerview::view_proj(eye, cam_target, aspect), vp);
+                                }
                             }
                         }
                         if let (Some(v), None, true) = (&mut layer_view, &tex_view, wb == Workbench::Level && !level_map) {
@@ -9061,9 +9108,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         })();
                                         match opened {
                                             Ok(v) => {
-                                                if let Some(old) = layer_view.take() {
-                                                    old.teardown(&mut scene, (&mut world, world_scope), &[]);
-                                                }
+                                                let open: Vec<_> = layer_view.take().into_iter().chain(layer_beside.drain(..)).collect();
+                                                crate::layerview::close_all(open, &mut scene, (&mut world, world_scope), &[]);
                                                 if let Some(p) = preview.take() {
                                                     world.despawn(p.entity).ok();
                                                     scene.forget_entity(p.scope, p.entity);
@@ -10102,6 +10148,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     for a in level_acts.drain(..) {
                         match a {
                             crate::levelpage::LevelAct::Open(hash) => {
+                                level_beside_asked.clear();
                                 if let Err(e) = level_page.open(hash) {
                                     status = format!("LAYER FAILED: {e}");
                                 }
@@ -10272,14 +10319,30 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             }
                             crate::levelpage::LevelAct::Board(b) => level_page.board = b,
                             crate::levelpage::LevelAct::CloseLayer => {
-                                if let Some(v) = layer_view.take() {
-                                    v.teardown(&mut scene, (&mut world, world_scope), &[]);
+                                let open: Vec<_> = layer_view.take().into_iter().chain(layer_beside.drain(..)).collect();
+                                crate::layerview::close_all(open, &mut scene, (&mut world, world_scope), &[]);
+                            }
+                            crate::levelpage::LevelAct::OpenBeside(hash) => {
+                                // The reader opens only the layer asked for last.
+                                level_beside_asked.clear();
+                                if layer_view.is_some() {
+                                    level_beside_asked.insert(hash);
+                                }
+                                if let Err(e) = level_page.open(hash) {
+                                    level_beside_asked.remove(&hash);
+                                    status = format!("LAYER FAILED: {e}");
+                                }
+                            }
+                            crate::levelpage::LevelAct::CloseBeside(hash) => {
+                                if let Some(i) = layer_beside.iter().position(|v| v.hash == hash) {
+                                    let v = layer_beside.remove(i);
+                                    let mut others: Vec<&mut crate::layerview::LayerView> = layer_view.iter_mut().chain(layer_beside.iter_mut()).collect();
+                                    crate::layerview::teardown_beside(v, &mut others, &mut scene, (&mut world, world_scope), &[]);
                                 }
                             }
                             crate::levelpage::LevelAct::Map(crate::levelmap::MapAct::Show3d(lo, hi)) => {
-                                if let Some(v) = layer_view.take() {
-                                    v.teardown(&mut scene, (&mut world, world_scope), &[]);
-                                }
+                                let open: Vec<_> = layer_view.take().into_iter().chain(layer_beside.drain(..)).collect();
+                                crate::layerview::close_all(open, &mut scene, (&mut world, world_scope), &[]);
                                 level_page.map_ui.mode = crate::levelmap::Mode::View3d;
                                 cam_target = Vec3::new((lo[0] + hi[0]) / 2.0, 0.0, (lo[1] + hi[1]) / 2.0);
                                 cam_dist = ((hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.2).clamp(50.0, 6000.0);
@@ -10316,6 +10379,11 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         }
                     }
                     // The draft's write or rebuild: its undo, and the layer as qm builds it.
+                    if let (None, Some(layer), Some(dir), Some(root)) = (&level_draft_job, level_rebuilds.first().cloned(), &level_draft.item, &cfg.depot_dir) {
+                        level_rebuilds.remove(0);
+                        let job = crate::leveldraft::Job::Rebuild { layer };
+                        level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                    }
                     if let Some(rx) = &level_draft_job {
                         match rx.try_recv() {
                             Ok(done) => {
@@ -10326,6 +10394,17 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     Ok(d) => {
                                         if let Some(s) = d.snapshot {
                                             level_draft.wrote(s);
+                                            // A write can move swap partners in layers shown beside: each the
+                                            // item writes is built again, one job after another.
+                                            if let (Some(dir), Some(root)) = (&level_draft.item, &cfg.depot_dir) {
+                                                let item = crate::leveldraft::read_item(root, dir);
+                                                level_rebuilds.extend(
+                                                    layer_beside
+                                                        .iter()
+                                                        .filter(|b| !b.label.eq_ignore_ascii_case(&d.layer) && crate::leveldraft::touches(&item, &b.label))
+                                                        .map(|b| b.label.clone()),
+                                                );
+                                            }
                                         }
                                         match d.container {
                                             Ok(Some(c)) => {
@@ -10335,9 +10414,12 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                 let template_block = d.new_layer.as_deref().and_then(|t| {
                                                     level_page.catalog().and_then(Result::ok).and_then(|c| c.block_named(t))
                                                 });
-                                                let (hash, block, key) = match (&layer_view, template_block) {
-                                                    (Some(v), _) if v.label.eq_ignore_ascii_case(&d.layer) => (Some(v.hash), v.block, v.selected.map(|i| v.entities[i].key)),
-                                                    (_, Some(block)) => (Some(mercs2_formats::hash::pandemic_hash_m2(&d.layer)), block, None),
+                                                // The view to rebuild: the open layer, or one shown beside it.
+                                                let beside_at = layer_beside.iter().position(|b| b.label.eq_ignore_ascii_case(&d.layer));
+                                                let (hash, block, key) = match (&layer_view, beside_at, template_block) {
+                                                    (Some(v), _, _) if v.label.eq_ignore_ascii_case(&d.layer) => (Some(v.hash), v.block, v.selected.map(|i| v.entities[i].key)),
+                                                    (_, Some(j), _) => (Some(layer_beside[j].hash), layer_beside[j].block, None),
+                                                    (_, None, Some(block)) => (Some(mercs2_formats::hash::pandemic_hash_m2(&d.layer)), block, None),
                                                     _ => (None, 0, None),
                                                 };
                                                 let read = match (templates, hash) {
@@ -10348,12 +10430,24 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                                 match read {
                                                     Some(Ok(mut nv)) => {
                                                         nv.selected = key.and_then(|k| nv.entities.iter().position(|e| e.key == k));
-                                                        if let Some(old) = layer_view.take() {
-                                                            let keep: Vec<u32> = nv.models.keys().copied().collect();
-                                                            old.teardown(&mut scene, (&mut world, world_scope), &keep);
+                                                        let old = match beside_at {
+                                                            Some(j) if layer_view.as_ref().is_none_or(|v| !v.label.eq_ignore_ascii_case(&d.layer)) => Some(layer_beside.remove(j)),
+                                                            _ => layer_view.take(),
+                                                        };
+                                                        let to_beside = old.as_ref().is_some_and(|o| layer_view.as_ref().is_some_and(|v| v.hash != o.hash));
+                                                        if let Some(old) = old {
+                                                            // The new view draws what the old one loaded: it stays, and the new
+                                                            // view unloads it.
+                                                            let mut others: Vec<&mut crate::layerview::LayerView> =
+                                                                std::iter::once(&mut nv).chain(layer_view.iter_mut()).chain(layer_beside.iter_mut()).collect();
+                                                            crate::layerview::teardown_beside(old, &mut others, &mut scene, (&mut world, world_scope), &[]);
                                                         }
                                                         status = format!("layer {} as the draft builds it", d.layer);
-                                                        layer_view = Some(nv);
+                                                        if to_beside {
+                                                            layer_beside.push(nv);
+                                                        } else {
+                                                            layer_view = Some(nv);
+                                                        }
                                                     }
                                                     Some(Err(e)) => status = format!("LAYER FAILED: {e}"),
                                                     None => {}
@@ -10376,15 +10470,31 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     // A layer read after the page was left does not take the viewport from the next one.
                     if let Some(read) = level_page.poll().filter(|_| wb == Workbench::Level) {
                         let templates = layer_templates.get_or_insert_with(|| crate::layerview::Templates::read(&mut w));
+                        let beside = read.as_ref().ok().is_some_and(|o| level_beside_asked.remove(&o.layer.hash)) && layer_view.is_some();
                         let opened = read.and_then(|o| match templates {
                             Ok(t) => crate::layerview::LayerView::read(o.layer.hash, o.layer.label.clone(), o.layer.block, &o.container, t)
                                 .map_err(|e| format!("{}: {e}", o.layer.label)),
                             Err(e) => Err(format!("the world's templates: {e}")),
                         });
                         match opened {
+                            // A layer asked for beside the open one joins the view; the camera stays.
+                            Ok(v) if beside => {
+                                status = format!("layer {} beside {}: {} entities", v.label, layer_view.as_ref().map_or("", |a| a.label.as_str()), v.entities.len());
+                                if !layer_beside.iter().any(|b| b.hash == v.hash) && layer_view.as_ref().is_none_or(|a| a.hash != v.hash) {
+                                    layer_beside.push(v);
+                                }
+                            }
                             Ok(mut v) => {
+                                // Another layer opened: the old one goes, the ones beside stay (or the
+                                // new one, if it was beside, takes its place).
+                                if let Some(i) = layer_beside.iter().position(|b| b.hash == v.hash) {
+                                    let dup = layer_beside.remove(i);
+                                    let mut others: Vec<&mut crate::layerview::LayerView> = layer_view.iter_mut().chain(layer_beside.iter_mut()).collect();
+                                    crate::layerview::teardown_beside(dup, &mut others, &mut scene, (&mut world, world_scope), &[]);
+                                }
                                 if let Some(old) = layer_view.take() {
-                                    old.teardown(&mut scene, (&mut world, world_scope), &[]);
+                                    let mut others: Vec<&mut crate::layerview::LayerView> = layer_beside.iter_mut().collect();
+                                    crate::layerview::teardown_beside(old, &mut others, &mut scene, (&mut world, world_scope), &[]);
                                 }
                                 if let Some(p) = preview.take() {
                                     world.despawn(p.entity).ok();
@@ -10417,11 +10527,10 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     }
                     // ── The open layer: a model opened since leaves it, its row's picks and framing
                     // apply, and its models load a few a frame. ──
-                    if preview.is_some() {
-                        if let Some(v) = layer_view.take() {
-                            let keep: Vec<u32> = preview.iter().map(|p| p.hash).chain(donor_ref.map(|(h, _)| h)).collect();
-                            v.teardown(&mut scene, (&mut world, world_scope), &keep);
-                        }
+                    if preview.is_some() && (layer_view.is_some() || !layer_beside.is_empty()) {
+                        let keep: Vec<u32> = preview.iter().map(|p| p.hash).chain(donor_ref.map(|(h, _)| h)).collect();
+                        let open: Vec<_> = layer_view.take().into_iter().chain(layer_beside.drain(..)).collect();
+                        crate::layerview::close_all(open, &mut scene, (&mut world, world_scope), &keep);
                     }
                     // ── The open effect: anything else opened since, or leaving its tab, closes it;
                     // its transport applies. ──
@@ -10448,6 +10557,28 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                     }
                     // The viewport's changes for the draft, each with what the status line says while it writes.
                     let mut draft_jobs: Vec<(crate::leveldraft::Job, String)> = Vec::new();
+                    // One loading budget this frame for the open layer and those beside it.
+                    let layer_until = std::time::Instant::now() + crate::layerview::STEP_BUDGET;
+                    // A click on an entity of a layer shown beside makes that layer the open one.
+                    if let (Some((x, y)), Some(active)) = (picked.filter(|_| wb == Workbench::Level && tex_view.is_none()), &layer_view) {
+                        let on_map = level_page.board != crate::levelpage::Board::World || level_page.map_ui.mode.flat();
+                        let aspect = scene.size.width as f32 / scene.size.height.max(1) as f32;
+                        let vp = crate::layerview::view_proj(cam_target - dir_from(cam_yaw, cam_pitch) * cam_dist, cam_target, aspect);
+                        let ppp = scene.size.width as f32 / layer_screen.x.max(1.0);
+                        let at = egui::pos2(x as f32 / ppp, y as f32 / ppp);
+                        let hit = (!on_map && crate::layerview::pick(&active.entities, &level_show, vp, layer_screen, at).is_none())
+                            .then(|| layer_beside.iter().enumerate().find_map(|(j, b)| crate::layerview::pick(&b.entities, &level_show, vp, layer_screen, at).map(|i| (j, i))))
+                            .flatten();
+                        if let Some((j, i)) = hit {
+                            let mut b = layer_beside.remove(j);
+                            b.selected = Some(i);
+                            b.follow = true;
+                            if let Some(mut old) = layer_view.replace(b) {
+                                old.selected = None;
+                                layer_beside.insert(j, old);
+                            }
+                        }
+                    }
                     if let Some(v) = &mut layer_view {
                         let fwd = dir_from(cam_yaw, cam_pitch);
                         let eye = cam_target - fwd * cam_dist;
@@ -10520,11 +10651,18 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                         }
                         v.set_show(level_show, &mut scene, world_scope);
                         if let Some(Ok(t)) = &layer_templates {
-                            v.step(&mut w, &mut scene, (&mut world, world_scope), t, &index);
+                            v.step_until(layer_until, &mut w, &mut scene, (&mut world, world_scope), t, &index);
                         }
                         if let Some((c, d)) = v.take_reframe() {
                             cam_target = c;
                             cam_dist = d;
+                        }
+                    }
+                    // The layers beside the open one load within what the frame's budget leaves.
+                    for b in &mut layer_beside {
+                        b.set_show(level_show, &mut scene, world_scope);
+                        if let Some(Ok(t)) = &layer_templates {
+                            b.step_until(layer_until, &mut w, &mut scene, (&mut world, world_scope), t, &index);
                         }
                     }
                     for (job, doing) in draft_jobs {
