@@ -75,9 +75,20 @@ pub struct Catalog {
     /// Layers whose slot gives one role and whose suffix another of the slots' roles: (layer, by slot,
     /// by name).
     pub disagree: Vec<(String, String, String)>,
-    /// The ECS pools of the capture beside the game's presizes ([`crate::levelchecks::pools`]); none until
+    /// The ECS pools of the capture beside the game's presizes ([`crate::levelchecks::pools`]); none before
     /// the page's worker reads `cdbsizes.ini`.
     pub pools: Option<Result<Vec<crate::levelchecks::PoolRow>, String>>,
+    /// Every place a script names each layer, by the layer's hash.
+    pub sites: HashMap<u32, Vec<mercs2_engine::level_scripts::Site>>,
+}
+
+impl Catalog {
+    /// How many layers of the level share layer `hash`'s block, with that block's path.
+    pub fn block_of(&self, hash: u32) -> Option<(usize, &str)> {
+        let home = &self.rows.iter().find(|r| r.hash == hash)?.home;
+        let n = self.rows.iter().filter(|r| r.home.archive == home.archive && r.home.block == home.block).count();
+        Some((n, home.path.as_str()))
+    }
 }
 
 impl Catalog {
@@ -172,6 +183,7 @@ impl Catalog {
             no_layer,
             disagree,
             pools: None,
+            sites: read.scripts.sites(&read.rows.iter().map(|r| r.hash).collect()),
         }
     }
 }
@@ -1130,6 +1142,27 @@ pub fn breadcrumb(page: &Page, open: Option<u32>) -> Option<&str> {
 }
 
 /// The open layer's role, lifecycle and mission, in its card's header.
+/// The open layer's block, how many layers share it, and every place a script names the layer.
+pub fn block_and_scripts(ui: &mut egui::Ui, page: &Page, open: u32) {
+    let Some(c) = page.catalog().and_then(Result::ok) else { return };
+    let sites = c.sites.get(&open).map(Vec::as_slice).unwrap_or_default();
+    theme::card(ui, "Block and scripts", Some(&sites.len().to_string()), |ui| {
+        if let Some((n, path)) = c.block_of(open) {
+            ui.add(egui::Label::new(egui::RichText::new(path).small().color(theme::DIM)).truncate());
+            theme::kv(ui, "layers in the block", egui::RichText::new(n.to_string()));
+        }
+        if sites.is_empty() {
+            ui.label(egui::RichText::new("No script names this layer").color(theme::DIM));
+        }
+        theme::scroll_vertical().id_salt("layer_sites").max_height(160.0).show(ui, |ui| {
+            for s in sites {
+                let at = s.line.map_or(format!("{}.lua", s.script), |l| format!("{}.lua:{l}", s.script));
+                ui.add(egui::Label::new(egui::RichText::new(at).small()).truncate());
+            }
+        });
+    });
+}
+
 pub fn tags(ui: &mut egui::Ui, page: &Page, open: u32) {
     let Some(layer) = page.catalog().and_then(Result::ok).and_then(|c| c.layers.iter().find(|l| l.hash == open)) else { return };
     ui.spacing_mut().item_spacing.x = 4.0;
@@ -1182,6 +1215,7 @@ mod tests {
             no_layer: Vec::new(),
             disagree: Vec::new(),
             pools: None,
+            sites: HashMap::new(),
         }
     }
 
@@ -1350,6 +1384,22 @@ mod retail {
             std::thread::sleep(Duration::from_millis(5));
         }
         None
+    }
+
+    /// The layer card's facts for `vz_state_mar_city_pristine`: the scripts that name it, at the source
+    /// lines the retail chunks carry (the original lines, not a decompile's), and the layers its block
+    /// holds.
+    #[test]
+    fn a_layer_card_names_its_scripts_and_its_blocks_layers() {
+        let vz = crate::app::retail_vz_wad();
+        let read = mercs2_engine::layers::LevelLayers::read(&vz, "vz", None, |_| None).unwrap();
+        let c = Catalog::of(&read);
+        let hash = mercs2_formats::hash::pandemic_hash_m2("vz_state_mar_city_pristine");
+        let at: Vec<String> = c.sites[&hash].iter().map(|s| format!("{}:{}", s.script, s.line.map_or("-".into(), |l| l.to_string()))).collect();
+        assert_eq!(at, ["chicon002:16", "vz:232", "wifmissionflow:489"]);
+        let (n, path) = c.block_of(hash).expect("its block");
+        eprintln!("{path}: {n} layers");
+        assert!(n >= 1);
     }
 
     #[test]
