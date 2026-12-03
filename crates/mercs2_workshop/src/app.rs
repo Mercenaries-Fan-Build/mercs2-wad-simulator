@@ -10336,11 +10336,14 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         cam_dist = d;
                                     }
                                 }
-                                crate::layerview::LayerAct::Edit { key, put } => match (&level_draft.item, &cfg.depot_dir) {
+                                crate::layerview::LayerAct::Edit { key, put, with } => match (&level_draft.item, &cfg.depot_dir) {
                                     (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, put };
+                                        status = match with.len() {
+                                            0 => format!("writing the move of 0x{key:08X} to the draft"),
+                                            n => format!("writing the move of 0x{key:08X} and {n} swap partner(s) to the draft"),
+                                        };
+                                        let job = crate::leveldraft::Job::Edit { layer: v.label.clone(), key, put, with };
                                         level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
-                                        status = format!("writing the move of 0x{key:08X} to the draft");
                                     }
                                     (Some(_), Some(_)) => status = "the draft is still writing the last move".into(),
                                     _ => {
@@ -10349,9 +10352,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     }
                                 },
                                 crate::layerview::LayerAct::ParentsAwake(on) => v.set_parents_awake(on, &mut scene, (&mut world, world_scope)),
-                                crate::layerview::LayerAct::Drop { key, pos, quat } => match (&level_draft.item, &cfg.depot_dir) {
+                                crate::layerview::LayerAct::Drop { key, pos, quat, with } => match (&level_draft.item, &cfg.depot_dir) {
                                     (Some(dir), Some(root)) if level_draft_job.is_none() => {
-                                        let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat };
+                                        let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat, with };
                                         level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
                                         status = format!("standing 0x{key:08X} on the ground in the draft");
                                     }
@@ -10378,6 +10381,31 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                     }
                                 },
                             }
+                        }
+                        // The selection's swap partners, from every layer the map read, found again when the
+                        // selection changes (and once the map has read, if it had not).
+                        if wb == Workbench::Level && v.partners.as_ref().map(|p| p.0) != v.selected {
+                            v.partners = match (v.selected, level_page.map().and_then(Result::ok), level_page.catalog().and_then(Result::ok)) {
+                                (Some(i), Some(m), Some(c)) => {
+                                    let list = m
+                                        .partners(v.hash, v.entities[i].key)
+                                        .into_iter()
+                                        .map(|(h, s)| {
+                                            let name = c.rows.iter().find(|r| r.hash == h).and_then(|r| r.name.clone());
+                                            crate::layerview::Partner {
+                                                named: name.is_some(),
+                                                layer: name.unwrap_or_else(|| format!("0x{h:08X}")),
+                                                key: s.key,
+                                                stored: s.stored,
+                                                quat: s.quat,
+                                                on: true,
+                                            }
+                                        })
+                                        .collect();
+                                    Some((i, list))
+                                }
+                                _ => None,
+                            };
                         }
                         if let Some(Ok(t)) = &layer_templates {
                             v.step(&mut w, &mut scene, (&mut world, world_scope), t, &index);
