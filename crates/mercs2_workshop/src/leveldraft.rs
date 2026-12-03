@@ -846,7 +846,7 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[Pat
                 Some(item) => {
                     ui.label(egui::RichText::new(&item.name).color(theme::TX));
                     ui.label(egui::RichText::new(item.dir.display().to_string()).small().color(theme::DIM));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.add_enabled(draft.can_undo(), egui::Button::new("Undo")).clicked() {
                             acts.push(DraftAct::Undo);
                         }
@@ -895,7 +895,8 @@ pub fn center(ui: &mut egui::Ui, draft: &Draft, root: Option<&Path>, wads: &[Pat
                             theme::eyebrow(ui, &c.block);
                             theme::kv(ui, "layers in the block", egui::RichText::new(c.layers.to_string()));
                             theme::kv(ui, "size", egui::RichText::new(format!("{:.2} MB", c.bytes as f64 / 1e6)));
-                            theme::kv(ui, "this item writes", egui::RichText::new(c.writes.join(", ")));
+                            ui.label(egui::RichText::new("this item writes").color(theme::DIM));
+                            ui.add(egui::Label::new(egui::RichText::new(c.writes.join(", ")).color(theme::TX)).wrap());
                         }
                     }
                 });
