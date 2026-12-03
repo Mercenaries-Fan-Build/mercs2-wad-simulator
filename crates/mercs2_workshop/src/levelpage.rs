@@ -1175,7 +1175,7 @@ pub fn tags(ui: &mut egui::Ui, page: &Page, open: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn layer(name: &str, role: Option<&str>, lifecycle: Lifecycle, entities: usize) -> Layer {
@@ -1193,7 +1193,7 @@ mod tests {
         }
     }
 
-    fn catalog() -> Catalog {
+    pub(crate) fn catalog() -> Catalog {
         Catalog {
             layers: vec![
                 layer("vz_car_city", Some("Area"), Lifecycle::Static, 5000),
