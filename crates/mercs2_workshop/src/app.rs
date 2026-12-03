@@ -10130,6 +10130,16 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         }
                                         Err(e) => status = e,
                                     },
+                                    DraftAct::NewLayerFrom { from, name, template } => match (&level_draft.item, &cfg.depot_dir) {
+                                        (Some(dir), Some(root)) if level_draft_job.is_none() => {
+                                            status = format!("putting the additions to {from} in the new layer {name}");
+                                            level_draft_ui.new_layer = None;
+                                            let job = crate::leveldraft::Job::NewLayerFrom { from, name, template };
+                                            level_draft_job = Some(crate::leveldraft::spawn(qm_stack.iter().map(PathBuf::from).collect(), root.clone(), dir.clone(), job));
+                                        }
+                                        (Some(_), Some(_)) => status = "the draft is still writing the last change".into(),
+                                        _ => status = "a new layer needs a World edit item and a Depot workspace".into(),
+                                    },
                                 }
                                 level_page.set_draft(draft_info(&level_draft, cfg.depot_dir.as_deref()));
                             }
