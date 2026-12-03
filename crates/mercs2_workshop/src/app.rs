@@ -10348,6 +10348,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         level_page.board = crate::levelpage::Board::Draft;
                                     }
                                 },
+                                crate::layerview::LayerAct::ParentsAwake(on) => v.set_parents_awake(on, &mut scene, (&mut world, world_scope)),
                                 crate::layerview::LayerAct::Drop { key, pos, quat } => match (&level_draft.item, &cfg.depot_dir) {
                                     (Some(dir), Some(root)) if level_draft_job.is_none() => {
                                         let job = crate::leveldraft::Job::Drop { layer: v.label.clone(), key, pos, quat };
