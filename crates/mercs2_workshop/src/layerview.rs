@@ -268,6 +268,8 @@ pub enum LayerAct {
     /// Add an entity of `model` at the view's centre: to this layer, or to a new layer of that name in
     /// this layer's block.
     Add { model: String, new_layer: Option<String> },
+    /// Stand entity `key` on the ground under `pos`, turned `quat`, in the draft.
+    Drop { key: u32, pos: [f32; 3], quat: [f32; 4] },
 }
 
 /// What the Add card is set to: the model, and the name of a new layer to add to (none: this layer).
@@ -1064,6 +1066,14 @@ fn edit_card(ui: &mut egui::Ui, view: &mut LayerView, i: usize, acts: &mut Vec<L
             }
             if ui.add_enabled(moved, egui::Button::new("Reset")).clicked() {
                 view.moving = None;
+            }
+            if link.is_none()
+                && ui
+                    .button("Drop to ground")
+                    .on_hover_text("Stand it on the terrain cell's surface under it, read from 2 m above where it is")
+                    .clicked()
+            {
+                acts.push(LayerAct::Drop { key, pos: p.pos, quat: crate::depotworld::quat_deg(p.turn) });
             }
         });
     });
