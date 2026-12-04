@@ -57,3 +57,6 @@ EXPORTS
     m2_render_display_mode_filter
     m2_render_pick_display_mode
     m2_render_last_error
+    m2_physics_group_filter_sites
+    m2_physics_group_filter_construct
+    m2_physics_last_error
