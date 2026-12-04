@@ -18,6 +18,7 @@ mod log;
 mod loghook;
 mod lua_host;
 mod luastack;
+mod physics;
 mod render;
 mod rt_log;
 mod shader;
