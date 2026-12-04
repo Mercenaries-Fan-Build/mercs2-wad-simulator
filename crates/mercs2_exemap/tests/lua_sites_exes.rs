@@ -346,6 +346,36 @@ fn display_mode_sites_resolve_in_every_reference_build() {
 }
 
 #[test]
+fn group_filter_sites_resolve_in_every_reference_build() {
+    use mercs2_formats::group_filter_sites::{resolve as resolve_filter, Body, GroupFilterSites};
+    let vtables = [0xb6cb7c, 0xb6cb70, 0xb6cb5c, 0xb6cb50, 0xb6cb44];
+    // Also the two builds players launch: the crack path's exe and the official v1.1.
+    let c = Catalogue::embedded().unwrap_or_else(|e| panic!("embedded catalogue: {e}"));
+    let dir: PathBuf = local_config_canonical_dir(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+    let files = builds_by_sha(&c, &dir).unwrap_or_else(|e| panic!("{e}"));
+    let launched = [("v10-cracked-pmcbb", false), ("v11-patched-securom", true)].map(|(id, v11)| {
+        let path = build_path(&c, &files, &dir, id).unwrap_or_else(|e| panic!("{e}"));
+        (id, v11, std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())))
+    });
+    for (id, v11, bytes) in images().into_iter().chain(launched) {
+        let s = resolve_filter(&Image::from_file(&bytes).unwrap_or_else(|e| panic!("{id}: {e}"))).unwrap_or_else(|e| panic!("{id}: {e}"));
+        // Read with Ghidra: the body, the thunk the three callers call and its slot (v1.0), the base
+        // constructor (`8b c1 ff 25 …`), and FUN_00A0D080 [FUN_00A0D0E0], which stores the same five vtables.
+        let want = if v11 {
+            GroupFilterSites { body: Body::Native(0x2500880), base_ctor: 0x8ce0f0, vtables, loaded_init: 0xa0d0e0 }
+        } else {
+            GroupFilterSites {
+                body: Body::Interpreted { body: 0x3490000, ctor: 0x6aef70, slot: 0x245e84c },
+                base_ctor: 0x8cde80,
+                vtables,
+                loaded_init: 0xa0d080,
+            }
+        };
+        assert_eq!(s, want, "{id} group-filter sites");
+    }
+}
+
+#[test]
 fn tree_sites_resolve_in_every_reference_build() {
     use mercs2_formats::tree_sites::{resolve as resolve_trees, TreeSites};
     for (id, v11, bytes) in images() {
