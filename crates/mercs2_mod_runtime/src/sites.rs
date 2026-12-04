@@ -7,6 +7,7 @@ use mercs2_formats::exe_image::{Image, parse_headers};
 use mercs2_formats::lua_sites::{LuaSites, resolve};
 use mercs2_formats::shader_sites::{self, ShaderSites};
 use mercs2_formats::display_mode_sites::{self, DisplayModeSites};
+use mercs2_formats::group_filter_sites::{self, Body, GroupFilterSites};
 use mercs2_formats::tree_sites::{self, TreeSites};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ static REFS: OnceLock<Result<mercs2_formats::lua_sites::RefSites, String>> = Onc
 static SHADERS: OnceLock<ShaderSites> = OnceLock::new();
 static TREES: OnceLock<TreeSites> = OnceLock::new();
 static MODES: OnceLock<DisplayModeSites> = OnceLock::new();
+static FILTERS: OnceLock<GroupFilterSites> = OnceLock::new();
 
 pub(crate) fn mapped() -> Result<Image<'static>, String> {
     let base = unsafe { GetModuleHandleA(core::ptr::null()) } as *const u8;
@@ -162,6 +164,40 @@ pub(crate) fn modes_wait() -> Result<&'static DisplayModeSites, String> {
 /// The display-mode sites if they have resolved; never waits.
 pub(crate) fn modes_resolved() -> Option<&'static DisplayModeSites> {
     MODES.get()
+}
+
+/// The `hkpGroupFilter` constructor's sites (`mercs2_formats::group_filter_sites`), retrying until they
+/// resolve or [`WAIT`] runs out. Never call it under the loader lock.
+pub(crate) fn group_filter_wait() -> Result<&'static GroupFilterSites, String> {
+    if let Some(s) = FILTERS.get() {
+        return Ok(s);
+    }
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match mapped().and_then(|img| group_filter_sites::resolve(&img).map_err(|e| e.to_string())) {
+            Ok(s) => {
+                let s = FILTERS.get_or_init(|| s);
+                let body = match s.body {
+                    Body::Interpreted { body, ctor, slot } => format!("interpreted body {body:#x}, thunk {ctor:#x}, slot {slot:#x}"),
+                    Body::Native(body) => format!("native body {body:#x}"),
+                };
+                rt_log::line(&format!(
+                    "group-filter sites: {body}, base constructor {:#x}, vtables {:#x?}, loaded-init {:#x}",
+                    s.base_ctor, s.vtables, s.loaded_init
+                ));
+                return Ok(s);
+            }
+            Err(e) if Instant::now() >= deadline => {
+                return Err(format!("the game's group-filter sites did not resolve within {}s: {e}", WAIT.as_secs()));
+            }
+            Err(_) => std::thread::sleep(RETRY),
+        }
+    }
+}
+
+/// The group-filter sites if they have resolved; never waits.
+pub(crate) fn group_filter_resolved() -> Option<&'static GroupFilterSites> {
+    FILTERS.get()
 }
 
 /// The sites, retrying until they resolve or [`WAIT`] runs out. Never call it under the loader lock.
