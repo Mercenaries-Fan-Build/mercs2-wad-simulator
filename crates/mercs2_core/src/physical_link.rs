@@ -31,21 +31,44 @@ const GROW_ADD: f32 = 64.0;
 const PAGE: i32 = 256;
 const EMPTY: i32 = -1;
 
-/// One 40-byte row: `+0` the hardpoint hash the child hangs from, `+4` the child, `+8` its local transform
-/// (position, then `+0x18` the rotation quaternion `x, y, z, w`). The transform's `+0x14` dword is a change
-/// serial (`0x00824790`: `max(dst, src) + 1`), not modelled.
+/// One 40-byte row: `+0` the hardpoint hash the child hangs from, `+4` a word its writer chooses, `+8` its
+/// local transform (position, `+0x14` the transform's serial, then `+0x18` the rotation quaternion
+/// `x, y, z, w`).
+///
+/// The two writers the port has write `+4` differently, so the field keeps its first name:
+/// - `Object.Attach` (`0x005D1060`) writes the child key (`0x005D11ED`), and the row's sub-key is the child;
+/// - the spawn worker's PhysicalLink loop (`FUN_00673070`, `0x0067323D`) copies the template row's `+4`,
+///   its `NAME` (the Carbine's magazine link: `0xC26AD8AB`), which is also the row's sub-key (`0x006732B6`).
+///
+/// No reader of `+4` is ported.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkRecord {
     pub hardpoint: u32,
     pub child: u32,
     pub position: [f32; 3],
+    /// `+0x14`, the transform's serial: every copy of a transform writes `max_u(dst, src) + 1`
+    /// (`0x00824790`; the spawn loop inlines it at `0x0067327F..0x0067328B`).
+    pub serial: u32,
     pub rotation: [f32; 4],
 }
 
 impl LinkRecord {
-    /// The record `Object.Attach` (`0x005D1060`) builds: the identity transform of `0x0042C1E0`.
+    /// The record `Object.Attach` (`0x005D1060`) builds for a child key it was given (`0x005D11DD`): the
+    /// identity transform of `0x0042C1E0`, copied by `0x00824790`. The serial is `max_u(R, I + 1) + 1` with
+    /// `R` the record's `+0x14` ([esp+0x3C]) and `I` the identity's `+0xC` ([esp+0x5C]), neither written on
+    /// this path before it is read: run from the bytes, FILL 0 / 0xA5A5A5A5 / 0x10 give 2 / 0xA5A5A5A7 / 0x12
+    /// (notes `weapons_damage/gates/run_object_attach_serial.py`). Uninitialised stack, taken as 0 (retail
+    /// defect catalog 65): 2.
     pub fn attached_at(hardpoint: u32, child: u32) -> LinkRecord {
-        LinkRecord { hardpoint, child, position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] }
+        LinkRecord { hardpoint, child, position: [0.0; 3], serial: 2, rotation: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    /// The record `Object.Attach` builds for a template it instanced first (`0x005D11AF`): `0x008244D0`
+    /// writes the identity's `+0xC` = 1 (`0x008244E6`), so the serial is `max_u(R, 2) + 1` with `R` the
+    /// record's unwritten `+0x14`, taken as 0 (catalog 65): 3. INFERRED from the bytes (this path was not
+    /// run).
+    pub fn attached_instance_at(hardpoint: u32, child: u32) -> LinkRecord {
+        LinkRecord { serial: 3, ..LinkRecord::attached_at(hardpoint, child) }
     }
 }
 
