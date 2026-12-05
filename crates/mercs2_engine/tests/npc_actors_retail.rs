@@ -123,10 +123,12 @@ fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
 }
 
 /// A runtime spawn answers its template's `Equipment` row (`FUN_005857E0` slow path `FUN_00649C00` through
-/// SceneObject `+0x14`; in the new-game capture the Carbine instance `0x40005256` has no row of its own
-/// and its template `0x80007212` has TYPE 0): the hero's three startup weapons (`vzacon001.lua:69`, Carbine,
-/// Grenade, C4) are Primary, Secondary, Secondary on the entity bound to each key, inside the call; a
-/// template without a row (the boat) binds none.
+/// SceneObject `+0x14`; the container's `[+0x08]` is 0 in both captures): the hero's three startup weapons
+/// (`vzacon001.lua:69`, Carbine, Grenade, C4) are Primary, Secondary, Secondary on the entity bound to each key,
+/// inside the call; a template without a row (the boat) binds none. The exe's answer, `FUN_005857E0` run from the
+/// bytes on the new-game capture's spawned instances 0x40005256 / 0x40005258 / 0x40005259
+/// ([`run_equipment_lookup_spawned.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/weapons_damage/gates/run_equipment_lookup_spawned.py)):
+/// each returns its template's row (the same pointer as the template key's lookup), TYPE 0 / 1 / 1.
 #[test]
 fn a_spawned_weapon_answers_its_template_equipment_row() {
     use mercs2_engine::combat::components::{Equipment, EquipmentType};
