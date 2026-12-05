@@ -2621,6 +2621,10 @@ impl Mercs2Game {
                         // Exit: leave the seat and step out beside the vehicle.
                         Some((vehicle, _)) => {
                             self.script_host.borrow_mut().vehicle_exit(hero);
+                            // The immediate exit `FUN_0053AD30` unseats within the call (its leave
+                            // `0x53AE84` → the unlink `0x534BE0`), so no link-tree pass places the hero
+                            // at the seat after it.
+                            self.apply_seat_changes(ctx.world);
                             let entity = u32::try_from(*vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
                             let mut w = ctx.world.borrow_mut();
                             // Nobody holds the controls any more: the vehicle state's leave posts
