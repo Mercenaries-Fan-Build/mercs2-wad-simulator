@@ -347,6 +347,22 @@ fn a_looping_clip_control_wraps() {
     assert!((rt.clips()[0].time - 1.0).abs() < 1e-3, "{}", rt.clips()[0].time);
 }
 
+/// The default `AnimationResponse` of the props of model `0x125512D6` (entity `0x0013C8C7`; a save boots
+/// its layer) names `0x75AEE840`, an animgroup entry with no transform track that no clip load decodes:
+/// it is a `MANM` material animation, which `FUN_00693BB0` starts in the material controller, not on
+/// the rig. The spotlight's swivel clip `0x68C0FEB2` is a Havok clip.
+#[test]
+fn a_default_response_of_model_125512d6_names_a_material_animation() {
+    let path = vz_wad_path();
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let ix = mercs2_engine::game_world::clip_index(&mut w);
+    assert!(ix.clips.iter().any(|c| c.name_hash == 0x75AE_E840 && c.num_transform_tracks == 0), "0x75AEE840 is not a trackless animgroup entry");
+    assert!(mercs2_engine::game_world::is_material_animation(&mut w, 0x75AE_E840).unwrap_or_else(|e| panic!("{e}")));
+    assert!(!mercs2_engine::game_world::is_material_animation(&mut w, 0x68C0_FEB2).unwrap_or_else(|e| panic!("{e}")));
+    let e = mercs2_engine::game_world::is_material_animation(&mut w, 0x1234_5678).unwrap_err();
+    assert!(e.contains("0x12345678"), "{e}");
+}
+
 /// G4b: the same for the retail clip of template `0x8000A166` (model `0x757EAE95`, one wavelet track on
 /// node 3), against the clean-load and Mattias-jacket captures of entity `0x000C7435` (notes
 /// `props_controllers.tsv`, copied to `gate_data/prop_behaviours/clip757_CL_MN.tsv`). Node 3's rotation
