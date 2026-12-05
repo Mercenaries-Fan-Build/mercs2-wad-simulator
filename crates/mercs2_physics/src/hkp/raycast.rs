@@ -1509,15 +1509,120 @@ fn game_ray_record<'s, H: Copy + Debug>(
 /// SSE, the w lanes as the phantom holds them).
 const PHANTOM_INSET: f32 = CLIP_PARALLEL_EPS;
 
-/// `hkpAabbPhantom::castRay` `0x8DE750(input, collector)` (ECX = the phantom, `ret 8`) over the
-/// collidables the phantom overlaps (`+0xC0`, count `+0xC4`), from the first: for each with a shape,
-/// from and to taken into the collidable's motion frame (x87, `0x8DE7DF`–`0x8DE8DA`) and its shape's
-/// castRayWithCollector (vtable `+0x10`) with the collidable as the root cdBody and the caller's
-/// collector. The overlap set (the phantom's add `0x8D7760` and the broadphase's overlap callbacks) is
-/// not ported, so the runtime's implementation (mercs2_engine's `havok::UnportedPhantomCast`) is an
-/// error naming it; a gate replays the exe's own calls through this trait.
+/// `hkpAabbPhantom::castRay` `0x8DE750(input, collector)` (ECX = the phantom, `ret 8`) as the owner
+/// raycast reaches it: [`aabb_phantom_cast_ray`] over the phantom's overlapping collidables. The world's
+/// AABB phantoms implement it ([`super::havok_world::WorldAabbPhantomCast`]); a gate may replay the
+/// exe's own calls through it.
 pub trait PhantomRayCast<H> {
     fn cast_ray(&mut self, input: &WorldRayCastInput, collector: &mut dyn WorldRayHitCollector<H>) -> Result<(), String>;
+}
+
+/// `p − T.t` turned into a collidable's motion frame as the AABB phantom's casts do it, in x87 at the
+/// main thread's precision ([`super::x87`]): d = (f32(p.x − T12), f32(p.y − T13), f32(p.z − T14))
+/// (`fsub`, `fstp dword`), then x = f32((T0·d.x + T1·d.y) + T2·d.z), y = f32((T4·d.x + T5·d.y) + T6·d.z),
+/// z = f32((T8·d.x + T9·d.y) + T10·d.z) on the stack, w = +0 (the loop's `fldz`, stored by `fst` /
+/// `fstp`). `0x8DE7DF`–`0x8DE858` for from and `0x8DE85C`–`0x8DE8DA` for to in `0x8DE750`;
+/// `0x8DE9D6`–`0x8DEA47` and `0x8DEA4B`–`0x8DEAC8` in `0x8DE940` (its stack order differs, its sums
+/// are these).
+fn into_motion_frame_x87(t: &Transform, p: &Vec4) -> Vec4 {
+    let d = [0, 1, 2].map(|k| ld(st(fsub(ld(p[k]), ld(t[12 + k])))));
+    let (dx, dy, dz) = (d[0], d[1], d[2]);
+    // x: fmulp st(2) (T1·dy), fmulp st(2) (T0·dx), faddp (T0·dx + T1·dy), then T2·dz + that.
+    let x = fadd(fmul(ld(t[2]), dz), fadd(fmul(ld(t[0]), dx), fmul(ld(t[1]), dy)));
+    // y: T4·dx, + dy·T5, + T6·dz.
+    let y = fadd(fadd(fmul(ld(t[4]), dx), fmul(dy, ld(t[5]))), fmul(ld(t[6]), dz));
+    // z: dx·T8 (fmulp st(3)), dy·T9 (fmulp st(2)), faddp after fxch st(2): dy·T9 + dx·T8; then
+    // dz·T10 (fmulp st(2)) + that.
+    let z = fadd(fmul(dz, ld(t[10])), fadd(fmul(dy, ld(t[9])), fmul(dx, ld(t[8]))));
+    [st(x), st(y), st(z), 0.0]
+}
+
+/// The AABB phantom's castRay `0x8DE750(input, collector)` over its overlap array `members` (`+0xC0`,
+/// count `+0xC4`), each member's collidable as `collidable` gives it:
+/// - the shape input's filterInfo is the input's (`+0x24`, `0x8DE790`); its rayShapeCollectionFilter is
+///   the world group filter's `+0x10` ([`ShapeRayFilter::Group`]) when the input's enable byte is set and
+///   the world `[phantom + 8]` holds a filter `+0x70`, else NULL (`0x8DE795`–`0x8DE7B5`). The world's
+///   filter is `world_filter` (`None`: the phantom is in no world, where the exe would read `+0x70`
+///   through a null world: an error when the enable byte asks for it);
+/// - the members from the first up (`0x8DE7B9`–`0x8DE8F5`): one without a shape is passed by
+///   (`0x8DE7D4`); for the others from and to go into the member's motion frame
+///   ([`into_motion_frame_x87`]) and its shape's castRayWithCollector (vtable `+0x10`) runs with the
+///   member as the root cdBody {its key, its motion, no parent} and the caller's collector.
+///
+/// No collidable filter is asked (unlike the world caster's `0x6B26D0`), and the collector's earlyOut is
+/// not read between members.
+pub fn aabb_phantom_cast_ray<'s, H: Copy>(
+    members: &[H],
+    input: &WorldRayCastInput,
+    world_filter: Option<&GroupFilter>,
+    collector: &mut dyn WorldRayHitCollector<H>,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+) -> Result<(), String> {
+    aabb_phantom_members(members, input, world_filter, collidable, &mut |h, shape, shape_input, root| {
+        let mut rooted = RootedCollector { root: h, inner: &mut *collector };
+        shape.cast_ray_with_collector(shape_input, root, &mut rooted, None)
+    })
+}
+
+/// What [`aabb_phantom_members`] hands each member with a shape to: the member, its shape, its shape
+/// input and its root cdBody.
+pub(crate) type MemberVisit<'a, 's, H> = dyn FnMut(H, &'s RootShape, &RayInput, &CdBody) -> Result<(), String> + 'a;
+
+/// The member walk both AABB phantom casts share (`0x8DE750`, `0x8DE940`): the shape input's filter
+/// (`0x8DE790`–`0x8DE7B5`, `0x8DE980`–`0x8DE9A5`), then from the first member up each member with a shape
+/// handed to `visit` with its shape, its shape input (from and to in its motion frame,
+/// [`into_motion_frame_x87`]; the input's filterInfo; the filter) and its root cdBody.
+pub(crate) fn aabb_phantom_members<'s, H: Copy>(
+    members: &[H],
+    input: &WorldRayCastInput,
+    world_filter: Option<&GroupFilter>,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+    visit: &mut MemberVisit<'_, 's, H>,
+) -> Result<(), String> {
+    let filter = if input.enable_shape_collection_filter {
+        Some(ShapeRayFilter::Group(world_filter.ok_or("0x8DE7A2: an AABB phantom's cast with the enable byte set reads the world of a phantom that is in none")?))
+    } else {
+        None
+    };
+    for &h in members {
+        let c = collidable(h)?;
+        let Some(shape) = c.shape else {
+            continue;
+        };
+        let shape_input = RayInput { from: into_motion_frame_x87(&c.motion, &input.from), to: into_motion_frame_x87(&c.motion, &input.to), filter_info: input.filter_info, filter };
+        let root = CdBody { key: c.key, motion: c.motion, parent: None };
+        visit(h, shape, &shape_input, &root)?;
+    }
+    Ok(())
+}
+
+/// The AABB phantom's closest cast `0x8DE940(input, output)` (ECX = the phantom, `ret 8`) over its
+/// overlap array `members`, into the caller's `hkpWorldRayCastOutput` (`out`, its root `+0x50` `root`):
+/// the member walk of [`aabb_phantom_cast_ray`], each member's shape castRay (vtable `+0x20`) into `out`
+/// (the output's hitFraction is the closest so far, as every castRay keeps it); a castRay that answers a
+/// hit sets the root to that member (`0x8DEAD3`–`0x8DEADC`). After the walk, with a root (the one the
+/// walk set, or the one `out` held before), the normal is turned by the root's motion (`0x8DEAF1`–
+/// `0x8DEAFF`, `0x88EB30`, [`rotate`]; w +0).
+pub fn aabb_phantom_cast_ray_closest<'s, H: Copy>(
+    members: &[H],
+    input: &WorldRayCastInput,
+    world_filter: Option<&GroupFilter>,
+    out: &mut RayOutput,
+    root: &mut Option<H>,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+) -> Result<(), String> {
+    aabb_phantom_members(members, input, world_filter, collidable, &mut |h, shape, shape_input, _| {
+        if shape.cast_ray_traced(shape_input, out, None)? {
+            *root = Some(h);
+        }
+        Ok(())
+    })?;
+    if let Some(r) = *root {
+        let m = collidable(r)?.motion;
+        let n = rotate(&m, &[out.normal[0], out.normal[1], out.normal[2]]);
+        out.normal = [n[0], n[1], n[2], 0.0];
+    }
+    Ok(())
 }
 
 /// The owner raycast `0x432A30(owner; from, out, guid)` (EAX = &to) past its phantom toggle `0x4327D0`,
@@ -1531,8 +1636,8 @@ pub trait PhantomRayCast<H> {
 /// - with `ignore` (the last argument; the cars pass their guid) not 0: the game collector `0x435190`
 ///   with that one ignore key and the any-hit byte clear ([`GameRayCollector`]), cast by the phantom's
 ///   `0x8DE750` ([`PhantomRayCast`]) and copied out (`0x415940`, its root `+0x50` with it); with 0 the
-///   phantom's closest cast `0x8DE940` instead, which is not ported (no car passes a guid of 0): an
-///   error;
+///   phantom's closest cast `0x8DE940` ([`aabb_phantom_cast_ray_closest`]) on the output this arm sets
+///   up at `0x432BE0`, which is not read (no car passes a guid of 0): an error;
 /// - `0x414530`'s record ([`game_ray_record`]) on the clipped input for the caller's segment.
 pub fn phantom_game_ray<'s, H: Copy + Debug>(
     phantom: &mut dyn PhantomRayCast<H>,
@@ -1555,7 +1660,7 @@ pub fn phantom_game_ray<'s, H: Copy + Debug>(
         return Ok(None);
     }
     if ignore == 0 {
-        return Err("the owner raycast 0x432A30 with no guid (0x432BE0): the phantom's closest-hit cast 0x8DE940 is not ported".into());
+        return Err("the owner raycast 0x432A30 with no guid (0x432BE0): its output for the phantom's closest-hit cast 0x8DE940 and that output's copy-out are not ported".into());
     }
     let keys = [ignore];
     let mut collector = GameRayCollector::new(&keys, false, owner_of)?;
