@@ -1151,7 +1151,12 @@ impl Mercs2Game {
         } else {
             println!("[audio] no output device — running headless (silent)");
         }
-        let runtime = mercs2_engine::runtime::GameRuntime::new(audio.clone(), script_host.borrow().ai_world(), script_host.borrow().population_world());
+        let runtime = mercs2_engine::runtime::GameRuntime::new(
+            audio.clone(),
+            script_host.borrow().ai_world(),
+            script_host.borrow().population_world(),
+            script_host.borrow().guids(),
+        );
         let view_distance = mercs2_engine::projection::view_distance(&wadpath).unwrap_or_else(|e| {
             eprintln!("mercs2_game: {e}");
             std::process::exit(1);
