@@ -1042,21 +1042,85 @@ const CAR_TYRE_REV_RATE: u32 = 0x3F7D_70A4;
 const TWO: u32 = 0x4000_0000;
 const FIVE: u32 = 0x40A0_0000;
 
+/// The gearbox block's record words (`0x44FC10`, the version-0x66 schema's names): `+0xA0`
+/// `GearRatioPrimary`, `+0xA4` `GearRatioReverse`, `+0xA8`..`+0xB8` `GearRatio1`..`5`, `+0xD4`
+/// `GearMaxRPM`, `+0xD8` `GearMinRPM`, `+0xDC` `GearOptRPM`, `+0xE0` `GearUpshiftRPM`, `+0xE4`
+/// `GearDownshiftRPM`, `+0xE8` `GearSlipRPM`, `+0xEC` `TorqueFactorAtMinRPM`, `+0xF0`
+/// `torqueFactorAtMaxRPM`, `+0xF4` `ClutchDelayTime`, `+0xF8` `RearToFrontTorqueDistrib`, `+0x44`
+/// `EngineTorque`.
+const CAR_GEAR_RATIO_PRIMARY: usize = 0x0A0;
+const CAR_GEAR_RATIO_REVERSE: usize = 0x0A4;
+const CAR_GEAR_RATIOS: usize = 0x0A8;
+const CAR_GEAR_MAX_RPM: usize = 0x0D4;
+const CAR_GEAR_MIN_RPM: usize = 0x0D8;
+const CAR_GEAR_OPT_RPM: usize = 0x0DC;
+const CAR_GEAR_UPSHIFT_RPM: usize = 0x0E0;
+const CAR_GEAR_DOWNSHIFT_RPM: usize = 0x0E4;
+const CAR_GEAR_SLIP_RPM: usize = 0x0E8;
+const CAR_TORQUE_FACTORS: usize = 0x0EC;
+const CAR_CLUTCH_DELAY_TIME: usize = 0x0F4;
+const CAR_REAR_TO_FRONT_TORQUE: usize = 0x0F8;
+const CAR_ENGINE_TORQUE: usize = 0x044;
+/// `+0x184` `ReverseMaxSpeed` (record `+0x4C`, `0x4495BE`); `+0x1E8` `DonutSidePower`, `+0x1EC`
+/// `DonutBoost` (record `+0xFC`, `+0x100`, `0x4495DC`–`0x4495EE`).
+const CAR_REVERSE_MAX_SPEED: usize = 0x04C;
+const CAR_DONUT_SIDE_POWER: usize = 0x0FC;
+const CAR_DONUT_BOOST: usize = 0x100;
+/// The gearbox's `[0xBEB430]` 9.5492964 (60 / 2π): a wheel's rad/s to rpm (`0x44D43C`).
+const CAR_RPM_PER_RAD: u32 = 0x4118_C9EB;
+/// `0x44FE20`'s friction curve: `[0xBEAD68]` −0.05 below the optimum, `[0xBEAD64]` 0.2 above it, both
+/// on `[0xB92B58]` 0.1 (`0x44FEEE`, `0x44FF5D`); `[0xB9B688]` 0.3 at and past the maximum (`0x44FF8B`).
+const CAR_FRICTION_LOW: u32 = 0xBD4C_CCCD;
+const CAR_FRICTION_HIGH: u32 = 0x3E4C_CCCE;
+const CAR_FRICTION_TOP: u32 = 0x3E99_999A;
+/// `0x44A620`'s bounds `[0xB92B58]` 0.1 and `[0xB984B8]` −0.1 of the reverse timer `+0x274`.
+const TENTH: u32 = 0x3DCC_CCCD;
+const MINUS_TENTH: u32 = 0xBDCC_CCCD;
+/// `[0xBB3E44]` 0.9: the drives' pedal threshold (`0x44A6D6`, `0x44AA7A`).
+const CAR_PEDAL_FULL: u32 = 0x3F66_6666;
+/// The drives' speed scales: `0x44A6A0`'s fade over `[0xB92B58]` 0.1 of `MaxSpeed`, `0x44A970`'s over
+/// `[0xB98748]` 0.05 of the gear's top speed; `[0xDFDDD4]` 0.025, `0x44A6A0`'s impulse factor;
+/// `[0xB92874]` 2 the km/h below which a car stands, also the push point's distance ahead.
+const CAR_DRIVE_FADE_PLAYER: u32 = 0x3D4C_CCCD;
+const CAR_DRIVE_AI_SCALE: u32 = 0x3CCC_CCCD;
+/// `0x44A970`'s wrong-way speeds along the body's third column: `[0xB9B700]` 5 m/s in reverse,
+/// `[0xDFDDCC]` −10 m/s forward.
+const CAR_WRONG_WAY_REVERSE: u32 = 0x40A0_0000;
+const CAR_WRONG_WAY_FORWARD: u32 = 0xC120_0000;
+/// `0x44A970`'s handbrake cut: drive only while `+0x50` is below `[0xD2D838]` 0.99.
+const CAR_HANDBRAKE_CUT: u32 = 0x3F7D_70A4;
+/// `0x44A970`'s donut: `[0xB97744]` 4 caps `+0x44`; `[0xB977D0]` 30 km/h; `[0xBA904C]` 0.125 the boost's
+/// ramp; `[0xBEA9A8]` 8192 / `[0xD69BA4]` 2π × the clock × `[0xBBC7EC]` 0.25 + 0.5 the sine index;
+/// `[0xB9854C]` 0.2 the wobble's size; `[0xDFDDE0]` 0.975 the steering lerp's rate.
+const CAR_DONUT_RAMP_CAP: u32 = 0x4080_0000;
+const CAR_DONUT_KMH: u32 = 0x41F0_0000;
+const CAR_DONUT_BOOST_RAMP: u32 = 0x3E00_0000;
+const CAR_DONUT_TABLE: u32 = 0x4600_0000;
+const CAR_TWO_PI: u32 = 0x40C9_0FDB;
+const CAR_DONUT_CLOCK_SCALE: u32 = 0x3E80_0000;
+const CAR_DONUT_WOBBLE: u32 = 0x3E4C_CCCD;
+const CAR_DONUT_STEER_RATE: u32 = 0x3F79_999A;
+
 /// The car actor (vtable [`CAR_ACTOR`], 0x284 bytes), as the action create `0x437080` and its ctor
 /// `0x449460` leave it, as far as this port holds it: its wheels, its box volume, the fields
 /// applyAction's frame (`0x44DB60` up to its call of `0x449DC0`, [`CarActor::apply_action`]) reads and
 /// writes, and its contact listener. Its entity (`+0x18`, `+0x260`) is the first link's body.
 ///
-/// Not held: the other record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) but
-/// its gear `+0x98`, and the constants `+0x270`, `+0x274` (`0x449C2D`–`0x449C39`), which only applyAction's
-/// parts after the suspension read (not ported).
+/// Not held: the other record copies (`0x4494A5`–`0x4497C4`) and `+0x270` (`0x449C31`), which only the
+/// attitude part of applyAction and the owner read (not ported).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarActor {
     /// `+0x54` (count `+0x208`): the wheels, in the ctor's walk of the `_CarWheel` container.
     pub wheels: Vec<CarActorWheel>,
     /// `+0x28`, `+0x2C`, `+0x30`, `+0x34`: the driver's steering, throttle, brake and handbrake; 0 from the
-    /// ctor (`0x4494A5`–`0x4494B4`). Their writers (the owner's input path, `0x437699`–`0x4376CB` among
-    /// them) are not ported.
+    /// ctor (`0x4494A5`–`0x4494B4`). Their writer is the owner's command slot `0x437300` (vtable
+    /// `+0x138`, delivered to a class-2 owner by `0x40F000`), by the command's hash with its value
+    /// (`+0x08`): `0x7D3B632C` the throttle in a forward gear and the brake in reverse, `0x0490757F` the
+    /// other way round, `0x460C5913` one axis for both (pedals by the gear and its sign), `0x3483DBF1`
+    /// the steering negated and clamped to [−1, 1] (then `0x436030` with the owner's `+0x40` set),
+    /// `0x37086E0A` the handbrake, `0x55B8E0A1` the brake, `0x6C5F1491` all of them and `+0x38` to 0;
+    /// any command whose value squared is above 1e-4 resets `+0x26C` (`0x437359`–`0x437368`). Not ported
+    /// (the senders are the player's and the AI's controls, not read).
     pub steer_input: f32,
     /// `+0x2C`.
     pub throttle: f32,
@@ -1067,8 +1131,25 @@ pub struct CarActor {
     /// `+0x50`: the handbrake's ramp, 1 while `+0x34` is not 0, then eased back to 0 by the suspension
     /// `0x449DC0`; 0 from the ctor (`0x4494C6`).
     pub handbrake_ramp: f32,
-    /// `+0x98`: the gearbox block's gear (`0x44FC10` sets 1, `0x44FD86`); 0 is reverse.
-    pub gear: i32,
+    /// `+0x3C`: the donut's steering, eased toward `+0x28` by the player's drive `0x44A970`; 0 from the
+    /// ctor (`0x4494DD`).
+    pub donut_steer: f32,
+    /// `+0x40`: the time the donut has run (`0x44A970`'s tail; 0 again when it is not running); 0 from
+    /// the ctor (`0x4494D8`).
+    pub donut_time: f32,
+    /// `+0x44`: the donut's ramp, up by dt while it runs and down by dt / 2 each step; 0 from the ctor
+    /// (`0x4494E2`).
+    pub donut_ramp: f32,
+    /// `+0x94`: the gearbox block (`0x44FC10`).
+    pub gearbox: CarGearbox,
+    /// `+0x184` `ReverseMaxSpeed` (km/h).
+    pub reverse_max_speed: f32,
+    /// `+0x1E8` `DonutSidePower`, `+0x1EC` `DonutBoost`.
+    pub donut_side_power: f32,
+    /// `+0x1EC`.
+    pub donut_boost: f32,
+    /// `+0x274`: the reverse timer `0x44A620` moves within [−0.1, 0.1]; 0 from the ctor (`0x449C39`).
+    pub reverse_timer: f32,
     /// `+0x188` `SteerSpeed`, `+0x18C` `SteeringInertia`, `+0x19C` `SteerNoInputInertia`, `+0x1A0`
     /// `SteerDiffSignInertia` (record `+0x0C`..`+0x18`, `0x449506`–`0x449524`).
     pub steer_speed: f32,
@@ -1233,6 +1314,57 @@ pub struct CarActorWheel {
     pub rev180_friction: f32,
     /// `+0x120`: the wheel steers: its `Axle` is 0 (`sete`, `0x44DF79`).
     pub steers: bool,
+}
+
+/// The car actor's gearbox block (`+0x94`, 0xD8 bytes) as `0x44FC10` fills it from the record (the
+/// actor ctor at `0x449A93`; the owner update's reload `0x449C70` calls it again, not ported), the
+/// shift `0x44FDA0` and the torque `0x44FE20` keep it. Every float copy is an x87 `fld`/`fstp`.
+///
+/// `0x44FC10` writes neither [`CarGearbox::drive`] nor [`CarGearbox::torques`]: the actor's allocator
+/// block keeps its old bytes there. Their readers (the drives) run `0x44FE20`, which writes both, first
+/// (`0x44A79C`, `0x44AB79`), and they read no torque past the block's count, which is the actor's wheel
+/// count: no read comes before a write, and the port starts them at 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarGearbox {
+    /// `+0x00`: the clutch timer, `ClutchDelayTime` after each shift; the drives count it down by dt
+    /// and drive only while it is below 0. 0 from `0x44FC10` (`0x44FD7C`).
+    pub clutch: f32,
+    /// `+0x04`: the gear, 0 reverse and 1..5 forward; 1 from `0x44FC10` (`0x44FD86`).
+    pub gear: i32,
+    /// `+0x08`: the engine's net torque signed by the gear's ratio (`0x45000A`).
+    pub drive: f32,
+    /// `+0x0C`: the engine's rpm (`0x44FE47`); `GearMinRPM` from `0x44FC10`.
+    pub rpm: f32,
+    /// `+0x10`: each wheel's drive torque, share × the gearbox's output (`0x44FFD9`); the first
+    /// [`CarGearbox::count`] are written.
+    pub torques: [f32; 16],
+    /// `+0x50`: the wheel count (actor `+0x208`) when `0x44FC10` ran.
+    pub count: u32,
+    /// `+0x54`: reverse (−0.0 − `GearRatioReverse`, SSE) and `GearRatio1`..`5`.
+    pub ratios: [f32; 6],
+    /// `+0x6C` `GearUpshiftRPM`, `+0x70` `GearDownshiftRPM`.
+    pub upshift_rpm: f32,
+    /// `+0x70`.
+    pub downshift_rpm: f32,
+    /// `+0x74` `GearMinRPM`, `+0x78` `GearOptRPM`, `+0x7C` `GearMaxRPM`.
+    pub min_rpm: f32,
+    /// `+0x78`.
+    pub opt_rpm: f32,
+    /// `+0x7C`.
+    pub max_rpm: f32,
+    /// `+0x80` `GearSlipRPM`.
+    pub slip_rpm: f32,
+    /// `+0x84` `ClutchDelayTime`.
+    pub clutch_delay: f32,
+    /// `+0x88` `GearRatioPrimary`.
+    pub primary: f32,
+    /// `+0x8C`: each wheel's share of the torque: `RearToFrontTorqueDistrib` × 2 over the rear wheels,
+    /// (1 − it) × 2 over the steered ones (SSE, `cvtsi2ss` of the count, `0x44FCAB`–`0x44FCD4`).
+    pub shares: [f32; 16],
+    /// `+0xCC` `EngineTorque`.
+    pub engine_torque: f32,
+    /// `+0xD0` `TorqueFactorAtMinRPM`, `+0xD4` `torqueFactorAtMaxRPM`.
+    pub torque_factors: [f32; 2],
 }
 
 /// The function static of the tyre coefficients `0x44F050` (`[0x19C6148]`, guard bit 0 of
@@ -1413,9 +1545,34 @@ impl CarContactListener {
 
 impl CarActor {
     /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
-    /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, with the tyres' process static `latch`, up to the
-    /// suspension `0x449DC0` ([`CarActor::suspension`]) included: then an error names the rest, which is not
-    /// ported.
+    /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, with the tyres' process static `latch` and the
+    /// published clock `clock` (`[0xDFBD84]`, the session snapshot `0x6CECF0` writes each tick: in a
+    /// single-player game the time at `[0x1175D34] + 0x18`), up to the drive included: the frame and the
+    /// suspension ([`CarActor::frame_suspension`]), then the player's drive `0x44A970`
+    /// ([`CarActor::drive_player`]) with the owner's `+0x40` set, else `0x44A6A0`
+    /// ([`CarActor::drive_ai`]); then an error names the rest (the attitude `0x44B4C0` / `0x44B430`,
+    /// `0x44BF00` and the listener's `+0x14` store), which is not ported.
+    ///
+    /// The owner's `+0x40` is written through its vtable `+0x2C` (`0x42C0A0`); the one caller read is the
+    /// owner's link event slot `0x433430` (vtable `+0xE8`; events 3, 7, 0xB), which sets it to whether
+    /// any object linked to the owner passes `0x6CD880` (equal to a player record's `+0x20`): a car a
+    /// player sits in. The other 235 indirect `+0x2C` calls of `.text` are not read.
+    pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, clock: f32, latch: &mut CarGripLatch) -> Result<(), String> {
+        self.frame_suspension(car, dt, latch)?;
+        if owner_flag_40 {
+            self.drive_player(car, dt, clock)?;
+        } else {
+            self.drive_ai(car, dt)?;
+        }
+        Err(format!(
+            "car actor applyAction 0x44DB60 (owner +0x40 {}): the attitude {} and 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
+            u8::from(owner_flag_40),
+            if owner_flag_40 { "0x44B4C0" } else { "0x44B430" }
+        ))
+    }
+
+    /// applyAction `0x44DB60`'s frame and its call of the suspension `0x449DC0`
+    /// ([`CarActor::suspension`]), up to its call of the drive:
     ///
     /// 1. Friction (`0x44DC41`–`0x44DC7C`): 0 when the body's up axis has a y above 0 (rotation column 1,
     ///    `+0xF4`; `comiss`/`ja`), else [`CAR_OVERTURNED_FRICTION`]; setFriction `0x8D4C30` (a store to
@@ -1433,7 +1590,7 @@ impl CarActor {
     ///
     /// The frame's rigid inverse of the body's matrix (`0x4017A0` into `[esp+0x60]`) is read by nothing:
     /// it is not ported.
-    pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, latch: &mut CarGripLatch) -> Result<(), String> {
+    fn frame_suspension(&mut self, car: &mut dyn CarBody, dt: f32, latch: &mut CarGripLatch) -> Result<(), String> {
         use mercs2_physics::hkp::sse;
         let body = car.body();
         let up_y = body.motion.rotation[1][1];
@@ -1457,11 +1614,277 @@ impl CarActor {
         let t = sse::sub(self.timer, dt);
         self.timer = if t > 0.0 { t } else { 0.0 };
         self.suspension(car, dt, latch);
-        Err(format!(
-            "car actor applyAction 0x44DB60 (owner +0x40 {}): the drive {} and attitude 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
-            u8::from(owner_flag_40),
-            if owner_flag_40 { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
-        ))
+        Ok(())
+    }
+
+    /// `0x44A620(eax = actor; dt, toward)` (`ret 8`): the reverse timer `+0x274` moved by dt, up toward
+    /// [`TENTH`] with `toward` (below 0 it is 0), else down toward [`MINUS_TENTH`] (above 0 it is 0)
+    /// (SSE, `comiss`). True once it is at 0.1 or above; else, above −0.1 (or a NaN), whether the gear
+    /// is reverse; else false.
+    fn reverse_latch(&mut self, dt: f32, toward: bool) -> bool {
+        use mercs2_physics::hkp::sse::{add, sub};
+        let (tenth, minus_tenth) = (f32::from_bits(TENTH), f32::from_bits(MINUS_TENTH));
+        let x = if toward {
+            let x = add(self.reverse_timer, dt);
+            if 0.0 > x {
+                0.0
+            } else if x > tenth {
+                tenth
+            } else {
+                x
+            }
+        } else {
+            let x = sub(self.reverse_timer, dt);
+            if minus_tenth > x {
+                minus_tenth
+            } else if x > 0.0 {
+                0.0
+            } else {
+                x
+            }
+        };
+        self.reverse_timer = x;
+        if x >= tenth {
+            true
+        } else if minus_tenth >= x {
+            false
+        } else {
+            self.gearbox.gear == 0
+        }
+    }
+
+    /// `0x44D430(edi = actor)`: the wheels' rpm summed in wheel order (SSE), each wheel's point velocity
+    /// at its bottom (`+0x54`: v + ω × (bottom − centre of mass)) along its forward axis (`+0x60`,
+    /// (z·z′ + y·y′) + x·x′) over its `Radius`, times [`CAR_RPM_PER_RAD`] and its torque share
+    /// ([`CarGearbox::shares`]). The listing unrolls the loop by four (`0x44D4E1`) with the same
+    /// arithmetic per wheel as its remainder loop (`0x44D8DA`).
+    fn wheel_rpm(&self, body: &mercs2_physics::hkp::RigidBody) -> f32 {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        let m = &body.motion;
+        let (v, w, c) = (m.linear_velocity, m.angular_velocity, m.com1);
+        let mut acc = 0.0f32;
+        for (wh, share) in self.wheels.iter().zip(self.gearbox.shares) {
+            let r = [sub(wh.contact[0], c[0]), sub(wh.contact[1], c[1]), sub(wh.contact[2], c[2])];
+            let p = [
+                add(v[0], sub(mul(w[1], r[2]), mul(w[2], r[1]))),
+                add(v[1], sub(mul(w[2], r[0]), mul(w[0], r[2]))),
+                add(v[2], sub(mul(w[0], r[1]), mul(w[1], r[0]))),
+            ];
+            let f = wh.forward;
+            let d = add(add(mul(f[2], p[2]), mul(f[1], p[1])), mul(f[0], p[0]));
+            acc = add(mul(mul(div(d, wh.radius), f32::from_bits(CAR_RPM_PER_RAD)), share), acc);
+        }
+        acc
+    }
+
+    /// The AI's drive `0x44A6A0(eax = actor; dt)` (owner `+0x40` clear), in its order:
+    ///
+    /// 1. n = `0x44A550` ([`car_contacts`]). The reverse timer [`CarActor::reverse_latch`] moves toward
+    ///    0.1 when the gear is reverse or the car stands (below 2 km/h with the brake above 0.9 and the
+    ///    throttle below 0.1), not both (`0x44A6B4`–`0x44A72E`).
+    /// 2. With n below half the wheels (`shr`, `jb`) nothing else.
+    /// 3. The wheels' rpm [`CarActor::wheel_rpm`]; the clutch timer less dt, and below 0 (or a NaN) the
+    ///    shift [`CarGearbox::shift`] with the latch; the torque [`CarGearbox::torque`] with the throttle
+    ///    as it was at the start of step 3.
+    /// 4. With the brake below 0.9: an impulse along the body's third column at the centre of mass plus
+    ///    twice that column, of slope × getMass × the gearbox's [`CarGearbox::drive`] × fade × dt ×
+    ///    0.025 (fade = (`MaxSpeed` − km/h) / (`MaxSpeed` · 0.1) clamped to [0, 1]), 0 while the pit
+    ///    timer `+0x27C` is above 1e-4; wake + applyPointImpulse.
+    fn drive_ai(&mut self, car: &mut dyn CarBody, dt: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::{div, mul, sub};
+        let n = car_contacts(&self.wheels);
+        let (p1, p9) = (f32::from_bits(TENTH), f32::from_bits(CAR_PEDAL_FULL));
+        let standing = f32::from_bits(TWO) > self.speed_kmh && self.brake > p9 && p1 > self.throttle;
+        let back = self.reverse_latch(dt, (self.gearbox.gear == 0) != standing);
+        if (n as u32) < (self.wheels.len() as u32) >> 1 {
+            return Ok(());
+        }
+        let throttle = self.throttle;
+        let rpm = self.wheel_rpm(car.body());
+        self.gearbox.clutch = sub(self.gearbox.clutch, dt);
+        if comiss_below(self.gearbox.clutch, 0.0) {
+            self.gearbox.shift(back, rpm)?;
+        }
+        self.gearbox.torque(rpm, throttle)?;
+        if comiss_not_above(p9, self.brake) {
+            return Ok(());
+        }
+        let two = f32::from_bits(TWO);
+        let m = &car.body().motion;
+        let col = m.rotation[2];
+        let point = [0, 1, 2].map(|k| mercs2_physics::hkp::sse::add(m.com1[k], mul(col[k], two)));
+        let r = div(sub(self.max_speed, self.speed_kmh), mul(self.max_speed, p1));
+        let fade = car_clamp01(r);
+        let mass = m.mass();
+        let f = mul(mul(mul(mul(mul(self.slope_factor, mass), self.gearbox.drive), fade), dt), f32::from_bits(CAR_DRIVE_AI_SCALE));
+        let k = mul(if self.timer > f32::from_bits(CAR_SMALL) { 0.0 } else { ONE }, f);
+        let impulse = [mul(k, col[0]), mul(col[1], k), mul(col[2], k), 0.0];
+        car.wake();
+        car.body().motion.apply_point_impulse(impulse, [point[0], point[1], point[2], 0.0]);
+        Ok(())
+    }
+
+    /// The player's drive `0x44A970(eax = actor; dt)` (owner `+0x40` set) with the published clock
+    /// `clock` (`[0xDFBD84]`), in its order:
+    ///
+    /// 1. n = `0x44A550` ([`car_contacts`]); the speed along the body's third column fs = (z·vz + y·vy) +
+    ///    x·vx. Wrong way: in reverse fs above 5, forward fs below −10; then the clutch timer is −1
+    ///    (`0x44AAD2`). The reverse timer [`CarActor::reverse_latch`] moves toward 0.1 unless the car
+    ///    rolls forward with neither pedal at 0.1, when the gear is reverse and the car does not want
+    ///    to stop, when it is forward and does, or when it rolls back with neither pedal (`0x44AAD8`–
+    ///    `0x44AAF8`); "wants to stop": standing (below 2 km/h) or wrong way with the brake above 0.9
+    ///    and the throttle below 0.1, or in reverse standing with both pedals above 0.9.
+    /// 2. With n below half the wheels: the tail (step 6) only.
+    /// 3. The rpm, clutch, shift and torque as the AI's drive does ([`CarActor::drive_ai`] step 3).
+    /// 4. Per axle (index 1 the steered wheels, `setne`), in wheel order: the wheels' bottoms, forward
+    ///    axes and count summed, and each wheel's torque × (`+0x04` when its contact time is 0.4, else 0)
+    ///    × (1 below the handbrake ramp 0.99, else 0) / `Radius`; an axle with a count takes the means
+    ///    and its forward axis over its length (`0x401740` at 53 bits; a zero length gives 0). Unless the
+    ///    brake equals 1: per axle an impulse along the axis of slope × (1 + clamp(`+0x44`, 0, 4) ·
+    ///    clamp(1 − 2 · `+0x16C`, 0, 1)) × fade × dt × the axle's torque (fade = (top − km/h) / (top ·
+    ///    0.05) clamped to [0, 1], top `MaxSpeed` or in reverse `ReverseMaxSpeed`; the impulse's w the
+    ///    factor × 0), wake + applyPointImpulse at the axle's mean bottom.
+    /// 5. The donut: with `DonutSidePower` above 0, n at least 3 or every wheel, and a forward gear,
+    ///    else `+0x3C` = 0 and the tail. With the brake and the throttle above 0.9, and below 30 km/h or
+    ///    `+0x40` above 1e-4 (else the tail): `+0x3C` eased toward the steering ([`car_lerp`] at 0.975),
+    ///    a side impulse along the body's first column (no y) of ((`+0x3C` + (1 − s²) · sine(i) · 0.2) ·
+    ///    clamp(`+0x40` / 2, 0, 1) · `DonutSidePower`) × getMass × dt, i = cvttss2si(8192 / 2π · clock ·
+    ///    0.25 + 0.5) & 0x1FFF in the image's sine table (`mercs2_core::sine`), and a boost along the
+    ///    third column (no y) of `DonutBoost` · throttle · clamp((`+0x40` − 1) / 8, 0, 1) × getMass × dt;
+    ///    their sum × slope, wake + applyPointImpulse at the body's origin less the third column; `+0x44`
+    ///    += dt clamped to [0, 1]; the tail adds dt to `+0x40`.
+    /// 6. The tail (`0x44B3EE`): `+0x40` += the donut's dt, else (−0.0 − `+0x40`) (back to 0); `+0x44` −=
+    ///    dt / 2, and 0 when below 0 or in reverse.
+    fn drive_player(&mut self, car: &mut dyn CarBody, dt: f32, clock: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        let n = car_contacts(&self.wheels);
+        let reverse = self.gearbox.gear == 0;
+        let back_out = sub(f32::from_bits(MINUS_ZERO), self.donut_time);
+        let fs = {
+            let m = &car.body().motion;
+            let (c, v) = (m.rotation[2], m.linear_velocity);
+            add(add(mul(c[2], v[2]), mul(c[1], v[1])), mul(c[0], v[0]))
+        };
+        let (p1, p9) = (f32::from_bits(TENTH), f32::from_bits(CAR_PEDAL_FULL));
+        let slow = f32::from_bits(TWO) > self.speed_kmh;
+        let wrong_way = if reverse { fs > f32::from_bits(CAR_WRONG_WAY_REVERSE) } else { f32::from_bits(CAR_WRONG_WAY_FORWARD) > fs };
+        let rolling_back = 0.0 > fs && p1 > self.brake && p1 > self.throttle;
+        let rolling_fwd = fs > 0.0 && p1 > self.brake && p1 > self.throttle;
+        let stop = ((slow || wrong_way) && self.brake > p9 && p1 > self.throttle) || (self.brake > p9 && self.throttle > p9 && reverse && slow);
+        if wrong_way {
+            self.gearbox.clutch = f32::from_bits(MINUS_ONE);
+        }
+        let toward = !rolling_fwd && ((reverse && !stop) || (!reverse && stop) || rolling_back);
+        let back = self.reverse_latch(dt, toward);
+        let n = n as u32;
+        if n < (self.wheels.len() as u32) >> 1 {
+            self.donut_tail(dt, back_out);
+            return Ok(());
+        }
+        let throttle = self.throttle;
+        let rpm = self.wheel_rpm(car.body());
+        self.gearbox.clutch = sub(self.gearbox.clutch, dt);
+        if comiss_below(self.gearbox.clutch, 0.0) {
+            self.gearbox.shift(back, rpm)?;
+        }
+        self.gearbox.torque(rpm, throttle)?;
+        let (origin, col0, col2) = {
+            let m = &car.body().motion;
+            (m.translation, m.rotation[0], m.rotation[2])
+        };
+        let top = if self.gearbox.gear == 0 { self.reverse_max_speed } else { self.max_speed };
+        let fade = car_clamp01(div(sub(top, self.speed_kmh), mul(top, f32::from_bits(CAR_DRIVE_FADE_PLAYER))));
+        let cut = if f32::from_bits(CAR_HANDBRAKE_CUT) > self.handbrake_ramp { ONE } else { 0.0 };
+        let (mut bottom, mut axis, mut torque, mut count) = ([[0.0f32; 3]; 2], [[0.0f32; 3]; 2], [0.0f32; 2], [0.0f32; 2]);
+        for (w, wheel_torque) in self.wheels.iter().zip(self.gearbox.torques) {
+            let k = usize::from(w.steers);
+            let held = if w.state_00 == f32::from_bits(CAR_CONTACT_TIME) { w.ramp_04 } else { 0.0 };
+            for j in 0..3 {
+                bottom[k][j] = add(w.contact[j], bottom[k][j]);
+                axis[k][j] = add(w.forward[j], axis[k][j]);
+            }
+            torque[k] = add(div(mul(mul(wheel_torque, held), cut), w.radius), torque[k]);
+            count[k] = add(count[k], ONE);
+        }
+        for k in 0..2 {
+            if comiss_not_above(count[k], 0.0) {
+                continue;
+            }
+            let inv = div(ONE, count[k]);
+            bottom[k] = bottom[k].map(|x| mul(inv, x));
+            axis[k] = axis[k].map(|x| mul(x, inv));
+            let a = axis[k];
+            let len = f64::from(add(add(mul(a[0], a[0]), mul(a[2], a[2])), mul(a[1], a[1]))).sqrt();
+            axis[k] = if len == 0.0 {
+                [0.0; 3]
+            } else {
+                let inv = div(ONE, len as f32);
+                a.map(|x| mul(x, inv))
+            };
+        }
+        // `ucomiss`/`jnp` on equal: only a brake of exactly 1 skips the drive.
+        if self.brake != ONE {
+            let ramp = self.donut_ramp;
+            let donut = if 0.0 > ramp {
+                0.0
+            } else if ramp > f32::from_bits(CAR_DONUT_RAMP_CAP) {
+                f32::from_bits(CAR_DONUT_RAMP_CAP)
+            } else {
+                ramp
+            };
+            let g = car_clamp01(sub(ONE, mul(self.speed_ratio, f32::from_bits(TWO))));
+            let mult = add(mul(donut, g), ONE);
+            for k in 0..2 {
+                let f = mul(mul(mul(mul(self.slope_factor, mult), fade), dt), torque[k]);
+                let impulse = [mul(axis[k][0], f), mul(axis[k][1], f), mul(axis[k][2], f), mul(f, 0.0)];
+                car.wake();
+                car.body().motion.apply_point_impulse(impulse, [bottom[k][0], bottom[k][1], bottom[k][2], 0.0]);
+            }
+        }
+        let enough = n >= 3 || self.wheels.len() as u32 == n;
+        if comiss_not_above(self.donut_side_power, 0.0) || !enough || self.gearbox.gear == 0 {
+            self.donut_steer = 0.0;
+            self.donut_tail(dt, back_out);
+            return Ok(());
+        }
+        if comiss_not_above(self.brake, p9)
+            || comiss_not_above(self.throttle, p9)
+            || (comiss_not_above(f32::from_bits(CAR_DONUT_KMH), self.speed_kmh) && comiss_not_above(self.donut_time, f32::from_bits(CAR_SMALL)))
+        {
+            self.donut_tail(dt, back_out);
+            return Ok(());
+        }
+        let a = self.donut_time;
+        let e1 = car_clamp01(mul(a, f32::from_bits(HALF)));
+        let e2 = car_clamp01(mul(sub(a, ONE), f32::from_bits(CAR_DONUT_BOOST_RAMP)));
+        let s = self.steer_input;
+        let phase = add(mul(mul(div(f32::from_bits(CAR_DONUT_TABLE), f32::from_bits(CAR_TWO_PI)), clock), f32::from_bits(CAR_DONUT_CLOCK_SCALE)), f32::from_bits(HALF));
+        let wobble = mul(mul(sub(ONE, mul(s, s)), mercs2_core::sine::sine(mercs2_core::x86::cvttss2si(phase) as u32 & 0x1FFF)), f32::from_bits(CAR_DONUT_WOBBLE));
+        self.donut_steer = car_lerp(f32::from_bits(CAR_DONUT_STEER_RATE), dt, self.donut_steer, s);
+        let mass = car.body().motion.mass();
+        let q = mul(mul(add(self.donut_steer, wobble), e1), self.donut_side_power);
+        let side = [mul(mul(mul(q, col0[0]), mass), dt), mul(mul(mul(q, 0.0), mass), dt), mul(mul(mul(col0[2], q), mass), dt)];
+        let mass = car.body().motion.mass();
+        let b = mul(mul(self.donut_boost, self.throttle), e2);
+        let boost = [mul(mul(mul(col2[0], b), mass), dt), mul(mul(mul(b, 0.0), mass), dt), mul(mul(mul(col2[2], b), mass), dt)];
+        let point = [sub(origin[0], col2[0]), sub(origin[1], col2[1]), sub(origin[2], col2[2]), 0.0];
+        let slope = self.slope_factor;
+        let impulse = [mul(add(boost[0], side[0]), slope), mul(add(boost[1], side[1]), slope), mul(add(boost[2], side[2]), slope), 0.0];
+        car.wake();
+        car.body().motion.apply_point_impulse(impulse, point);
+        let r = add(self.donut_ramp, dt);
+        self.donut_ramp = car_clamp01(r);
+        self.donut_tail(dt, dt);
+        Ok(())
+    }
+
+    /// `0x44A970`'s tail (`0x44B3EE`): `+0x40` = `add` + `+0x40` (SSE); `+0x44` −= dt · 0.5, then 0 when
+    /// below 0 or the gear is reverse.
+    fn donut_tail(&mut self, dt: f32, add: f32) {
+        use mercs2_physics::hkp::sse::{mul, sub};
+        let ramp = sub(self.donut_ramp, mul(dt, f32::from_bits(HALF)));
+        self.donut_time = mercs2_physics::hkp::sse::add(add, self.donut_time);
+        self.donut_ramp = if 0.0 > ramp || self.gearbox.gear == 0 { 0.0 } else { ramp };
     }
 
     /// The actor's slot 9, the wheel cast schedule `0x44D9B0(ecx = actor; dt, first)` (`ret 8`), on the
@@ -1913,7 +2336,7 @@ impl CarActor {
                 } else {
                     fwd = if f32::from_bits(CAR_TYRE_SLOW_KMH2) > mul(self.speed_kmh, self.speed_kmh) { w.brake } else { ov };
                 }
-                if self.gear == 0 {
+                if self.gearbox.gear == 0 {
                     let steering = st(ld(self.steer_input).abs());
                     target = if w.rev_blend > f32::from_bits(CAR_SMALL) { mul(moving, steering) } else { mul(mul(brake, moving), steering) };
                 }
@@ -2032,6 +2455,161 @@ impl CarActor {
 fn car_contacts(wheels: &[CarActorWheel]) -> i32 {
     let c = f32::from_bits(CAR_CONTACT_TIME);
     wheels.iter().filter(|w| w.state_00 == c).count() as i32
+}
+
+/// The drives' clamp to [0, 1] (`comiss`: 0 > x gives 0, else x > 1 gives 1; a NaN and −0 are kept:
+/// `f32::clamp`'s order).
+fn car_clamp01(x: f32) -> f32 {
+    x.clamp(0.0, ONE)
+}
+
+/// `comiss a, b` then `jb`: taken when a is below b or either is a NaN.
+fn comiss_below(a: f32, b: f32) -> bool {
+    matches!(a.partial_cmp(&b), None | Some(std::cmp::Ordering::Less))
+}
+
+/// `comiss a, b` then `jbe`: taken when a is not above b or either is a NaN.
+fn comiss_not_above(a: f32, b: f32) -> bool {
+    matches!(a.partial_cmp(&b), None | Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
+}
+
+/// The gearbox block `0x44FC10(eax = block, esi = actor, ecx = record)` on the actor's `wheels`: the
+/// wheel count; `EngineTorque` and the torque factors; the steered and the other wheels counted
+/// (`+0x120`), each wheel's share; `GearRatioPrimary`, the reverse ratio −0.0 − `GearRatioReverse`
+/// (SSE), `GearRatio1`..`5`, the rpm band, `GearSlipRPM`, `ClutchDelayTime`; the clutch 0, gear 1 and
+/// the rpm `GearMinRPM` (`0x44FC10`–`0x44FD90`).
+fn car_gearbox(record: &mercs2_formats::car_physics::CarPhysics, wheels: &[CarActorWheel]) -> CarGearbox {
+    use mercs2_physics::hkp::sse::{div, mul, sub};
+    use mercs2_physics::hkp::x87::{ld, st};
+    let c = |at: usize| st(ld(record.f32(at)));
+    let front = wheels.iter().filter(|w| w.steers).count() as i32;
+    let rear = wheels.len() as i32 - front;
+    let rtf = record.f32(CAR_REAR_TO_FRONT_TORQUE);
+    let mut shares = [0.0f32; 16];
+    for (s, w) in shares.iter_mut().zip(wheels) {
+        let (part, n) = if w.steers { (sub(ONE, rtf), front) } else { (rtf, rear) };
+        *s = div(mul(part, f32::from_bits(TWO)), n as f32);
+    }
+    let min_rpm = c(CAR_GEAR_MIN_RPM);
+    CarGearbox {
+        clutch: 0.0,
+        gear: 1,
+        drive: 0.0,
+        rpm: st(ld(min_rpm)),
+        torques: [0.0; 16],
+        count: wheels.len() as u32,
+        ratios: [
+            sub(f32::from_bits(MINUS_ZERO), record.f32(CAR_GEAR_RATIO_REVERSE)),
+            c(CAR_GEAR_RATIOS),
+            c(CAR_GEAR_RATIOS + 4),
+            c(CAR_GEAR_RATIOS + 8),
+            c(CAR_GEAR_RATIOS + 12),
+            c(CAR_GEAR_RATIOS + 16),
+        ],
+        upshift_rpm: c(CAR_GEAR_UPSHIFT_RPM),
+        downshift_rpm: c(CAR_GEAR_DOWNSHIFT_RPM),
+        min_rpm,
+        opt_rpm: c(CAR_GEAR_OPT_RPM),
+        max_rpm: c(CAR_GEAR_MAX_RPM),
+        slip_rpm: c(CAR_GEAR_SLIP_RPM),
+        clutch_delay: c(CAR_CLUTCH_DELAY_TIME),
+        primary: c(CAR_GEAR_RATIO_PRIMARY),
+        shares,
+        engine_torque: c(CAR_ENGINE_TORQUE),
+        torque_factors: [c(CAR_TORQUE_FACTORS), c(CAR_TORQUE_FACTORS + 4)],
+    }
+}
+
+impl CarGearbox {
+    /// The current gear's ratio, `[block + 0x54 + 4·gear]`. The gear's writers (`0x44FC10`, the shift)
+    /// keep it in 0..=5; another gear would read the block's next words: an error.
+    fn ratio(&self) -> Result<f32, String> {
+        usize::try_from(self.gear)
+            .ok()
+            .and_then(|g| self.ratios.get(g).copied())
+            .ok_or_else(|| format!("the car's gearbox reads the ratio of gear {} past its six ratios (0x44FDB7 / 0x44FE31)", self.gear))
+    }
+
+    /// The shift `0x44FDA0(eax = block, dl = back; rpm)` (`ret 4`): with `back` in first gear, reverse.
+    /// r = ratio × primary × rpm (SSE). In reverse: first gear unless `back`. Else below
+    /// `GearDownshiftRPM` (`comiss`) and above first (signed) one gear down, and above `GearUpshiftRPM`
+    /// and below fifth one up, each with the clutch timer at `ClutchDelayTime` (`fld`/`fstp`); the up test
+    /// takes the same r.
+    fn shift(&mut self, back: bool, rpm: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::mul;
+        use mercs2_physics::hkp::x87::{ld, st};
+        if back && self.gear == 1 {
+            self.gear = 0;
+        }
+        let r = mul(mul(self.ratio()?, self.primary), rpm);
+        if self.gear == 0 {
+            if !back {
+                self.gear = 1;
+            }
+            return Ok(());
+        }
+        if self.downshift_rpm > r && self.gear > 1 {
+            self.clutch = st(ld(self.clutch_delay));
+            self.gear -= 1;
+        }
+        if r > self.upshift_rpm && self.gear < 5 {
+            self.clutch = st(ld(self.clutch_delay));
+            self.gear += 1;
+        }
+        Ok(())
+    }
+
+    /// The torque `0x44FE20(eax = block; rpm, throttle)` (`ret 8`), SSE in the listing's order:
+    ///
+    /// 1. The engine's rpm e = primary × ratio × rpm; below `GearMinRPM` it is held up by the slip
+    ///    (`GearSlipRPM` × throttle): to min + slip below min / 2, else (e − min/2) · slip / (min −
+    ///    min/2) + min.
+    /// 2. With x = rpm − `GearOptRPM`: below the optimum (0 > x) the torque E · ((TFmin − 1) · x² /
+    ///    (min − opt)² + 1) and the friction E · (−0.05 · x / (min − opt) + 0.1), the friction times
+    ///    e / min when e is below min; below `GearMaxRPM` likewise with TFmax, max and 0.2; else no torque,
+    ///    the friction E · 0.3 and the rpm `GearMaxRPM`.
+    /// 3. net = torque × throttle − friction; the output primary × ratio × net while the clutch timer is
+    ///    below 0, else 0; each of the first [`CarGearbox::count`] wheels' torque its share × the output;
+    ///    [`CarGearbox::drive`] = net, negated when ratio × primary is below 0.
+    fn torque(&mut self, rpm: f32, throttle: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        let ratio = self.ratio()?;
+        let e = mul(mul(self.primary, ratio), rpm);
+        self.rpm = e;
+        let min = self.min_rpm;
+        if min > e {
+            let slip = mul(self.slip_rpm, throttle);
+            let half = mul(min, f32::from_bits(HALF));
+            self.rpm = if half > e { add(min, slip) } else { add(div(mul(sub(e, half), slip), sub(min, half)), min) };
+        }
+        let x = sub(self.rpm, self.opt_rpm);
+        let big = self.engine_torque;
+        let (torque, friction) = if 0.0 > x {
+            let k = div(ONE, sub(min, self.opt_rpm));
+            let t = mul(add(mul(mul(mul(mul(sub(self.torque_factors[0], ONE), k), k), x), x), ONE), big);
+            let fr = mul(add(mul(mul(k, f32::from_bits(CAR_FRICTION_LOW)), x), f32::from_bits(TENTH)), big);
+            (t, if min > e { mul(div(fr, min), e) } else { fr })
+        } else if self.max_rpm > self.rpm {
+            let k = div(ONE, sub(self.max_rpm, self.opt_rpm));
+            let t = mul(add(mul(mul(mul(mul(sub(self.torque_factors[1], ONE), k), k), x), x), ONE), big);
+            (t, mul(add(mul(mul(k, f32::from_bits(CAR_FRICTION_HIGH)), x), f32::from_bits(TENTH)), big))
+        } else {
+            self.rpm = self.max_rpm;
+            (0.0, mul(big, f32::from_bits(CAR_FRICTION_TOP)))
+        };
+        let net = sub(mul(torque, throttle), friction);
+        let out = if 0.0 > self.clutch { mul(mul(self.primary, ratio), net) } else { 0.0 };
+        let n = (self.count as usize).min(16);
+        if self.count as usize > 16 {
+            return Err(format!("the car's gearbox writes {} wheel torques past its 16 (0x44FFD9)", self.count));
+        }
+        for (t, s) in self.torques[..n].iter_mut().zip(self.shares) {
+            *t = mul(s, out);
+        }
+        let sign = if 0.0 > mul(ratio, self.primary) { f32::from_bits(MINUS_ONE) } else { ONE };
+        self.drive = mul(sign, net);
+        Ok(())
+    }
 }
 
 /// `0x714D90` (xmm0 = rate, xmm2 = dt; a and b on the stack, the result in xmm0): from `a` toward `b`
@@ -2229,7 +2807,7 @@ fn owner_mass(bodies: &[BuiltBody]) -> f32 {
 ///    With no wheel the loop is skipped (`0x4499DB`), 1/0 is +∞ (`0x449A30`) and each sum 0 · ∞ the
 ///    SSE default NaN `0xFFC00000`, which the offset's add keeps: retail carries on with that centre of
 ///    mass (catalog #39), and so does the port; the body's object radius then is a NaN too.
-/// 5. The gearbox block `0x44FC10` (not held, [`CarActor`]).
+/// 5. The gearbox block `0x44FC10` ([`car_gearbox`], [`CarActor::gearbox`]).
 /// 6. The contact listener (`0x449B04`–`0x449B6F`, [`CarContactListener`]: `PitAttack`, no points;
 ///    adding it to the body's listeners is the switch-on's); the body's processContactCallbackDelay
 ///    (`+0x96`) is set to 0 (`0x449B68`).
@@ -2291,6 +2869,8 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
     // 0x44952A–0x44957C: each of the three clamped to [0, 1] (`comiss`: 0 > x gives 0, x > 1 gives 1;
     // `f32::clamp`'s order, a NaN and −0 kept).
     let loss = [0, 4, 8].map(|k| record.f32(CAR_HIGH_SPEED_STEER_LOSS + k).clamp(0.0, ONE));
+    let gearbox = car_gearbox(record, &built);
+    let copy = |at: usize| mercs2_physics::hkp::x87::st(mercs2_physics::hkp::x87::ld(record.f32(at)));
     Ok(CarActor {
         wheels: built,
         steer_input: 0.0,
@@ -2298,7 +2878,14 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         brake: 0.0,
         handbrake: 0.0,
         handbrake_ramp: 0.0,
-        gear: 1,
+        donut_steer: 0.0,
+        donut_time: 0.0,
+        donut_ramp: 0.0,
+        gearbox,
+        reverse_max_speed: copy(CAR_REVERSE_MAX_SPEED),
+        donut_side_power: copy(CAR_DONUT_SIDE_POWER),
+        donut_boost: copy(CAR_DONUT_BOOST),
+        reverse_timer: 0.0,
         steer_speed: record.f32(CAR_STEER_SPEED),
         steering_inertia: record.f32(CAR_STEERING_INERTIA),
         steer_no_input_inertia: record.f32(CAR_STEER_NO_INPUT_INERTIA),
@@ -5423,8 +6010,8 @@ mod retail {
     /// - The frame: applyAction `0x44DB60` stopped at its call of `0x449DC0`, 12 variants per car (228
     ///   rows: the capture; dt 1/30 with the timer at 0.02; the timer at 0.5; friction 0.3; up y −0.25
     ///   and 0; friction NaN; fast; 65 m/s; a spin about an offset centre of mass; no wheel in contact;
-    ///   wheels on a slope): [`CarActor::apply_action`] runs on through the suspension, errs naming the
-    ///   drive `0x44A970` / `0x44A6A0` by the owner's `+0x40`, and leaves the body's friction and the
+    ///   wheels on a slope): `CarActor::frame_suspension` (applyAction up to its call of the drive
+    ///   `0x44A970` / `0x44A6A0`, which the owner's `+0x40` chooses) leaves the body's friction and the
     ///   actor's `+0x26C`, `+0x174`, `+0x16C`, `+0x178`, `+0x27C` as the exe's frame does, bit for bit
     ///   (the suspension writes none of them), and the exe reaches `0x449DC0` with bl = the owner's `+0x40`. The script
     ///   checks that the frame writes nothing else outside the stack.
@@ -5522,13 +6109,11 @@ mod retail {
                 cb.motion = body.motion.clone();
                 cb.material = body.material;
                 cb.motion.com1 = cb.motion.translation;
-                let _ = ctl.apply_action(&mut TestCarBody { body: cb, wakes: 0 }, r["flag40"] == "1", dt, &mut CarGripLatch::default());
+                ctl.frame_suspension(&mut TestCarBody { body: cb, wakes: 0 }, dt, &mut CarGripLatch::default()).unwrap_or_else(|e| panic!("car 0x{guid:08X} {}: {e}", r["variant"]));
                 ctl.speed_kmh.to_bits()
             };
             let mut car_body = TestCarBody { body, wakes: 0 };
-            let e = actor.apply_action(&mut car_body, r["flag40"] == "1", dt, &mut CarGripLatch::default()).expect_err("the frame goes on to the drive, which is not ported");
-            let drive = if r["flag40"] == "1" { "0x44A970" } else { "0x44A6A0" };
-            assert!(e.contains(drive), "car 0x{guid:08X} {}: {e}", r["variant"]);
+            actor.frame_suspension(&mut car_body, dt, &mut CarGripLatch::default()).unwrap_or_else(|e| panic!("car 0x{guid:08X} {}: {e}", r["variant"]));
             let body = car_body.body;
             let got = [body.material.friction, actor.age, actor.speed_kmh, actor.speed_ratio, actor.slope_factor, actor.timer].map(|x| format!("{:08X}", x.to_bits())).join(" ");
             let want = [&r["friction_out"], &r["age_out"], &r["kmh"], &r["speed_ratio"], &r["slope"], &r["timer_out"]].map(|s| s.as_str()).join(" ");
@@ -5688,7 +6273,14 @@ mod retail {
             0x30 => a.brake = f,
             0x34 => a.handbrake = f,
             0x50 => a.handbrake_ramp = f,
-            0x98 => a.gear = bits as i32,
+            0x3C => a.donut_steer = f,
+            0x40 => a.donut_time = f,
+            0x44 => a.donut_ramp = f,
+            0x94..=0x168 => set_gearbox_word(&mut a.gearbox, off - 0x94, bits),
+            0x184 => a.reverse_max_speed = f,
+            0x1E8 => a.donut_side_power = f,
+            0x1EC => a.donut_boost = f,
+            0x274 => a.reverse_timer = f,
             0x16C => a.speed_ratio = f,
             0x174 => a.speed_kmh = f,
             0x178 => a.slope_factor = f,
@@ -5713,6 +6305,56 @@ mod retail {
             0x204 => a.slope_range = f,
             0x26C => a.age = f,
             _ => panic!("actor word +0x{off:X}"),
+        }
+    }
+
+    /// The gearbox block's word at `off` (`0x44FC10`'s layout).
+    fn gearbox_word(g: &CarGearbox, off: usize) -> u32 {
+        match off {
+            0x00 => g.clutch.to_bits(),
+            0x04 => g.gear as u32,
+            0x08 => g.drive.to_bits(),
+            0x0C => g.rpm.to_bits(),
+            0x10..=0x4C => g.torques[(off - 0x10) / 4].to_bits(),
+            0x50 => g.count,
+            0x54..=0x68 => g.ratios[(off - 0x54) / 4].to_bits(),
+            0x6C => g.upshift_rpm.to_bits(),
+            0x70 => g.downshift_rpm.to_bits(),
+            0x74 => g.min_rpm.to_bits(),
+            0x78 => g.opt_rpm.to_bits(),
+            0x7C => g.max_rpm.to_bits(),
+            0x80 => g.slip_rpm.to_bits(),
+            0x84 => g.clutch_delay.to_bits(),
+            0x88 => g.primary.to_bits(),
+            0x8C..=0xC8 => g.shares[(off - 0x8C) / 4].to_bits(),
+            0xCC => g.engine_torque.to_bits(),
+            0xD0 | 0xD4 => g.torque_factors[(off - 0xD0) / 4].to_bits(),
+            _ => panic!("gearbox word +0x{off:X}"),
+        }
+    }
+
+    fn set_gearbox_word(g: &mut CarGearbox, off: usize, bits: u32) {
+        let f = f32::from_bits(bits);
+        match off {
+            0x00 => g.clutch = f,
+            0x04 => g.gear = bits as i32,
+            0x08 => g.drive = f,
+            0x0C => g.rpm = f,
+            0x10..=0x4C => g.torques[(off - 0x10) / 4] = f,
+            0x50 => g.count = bits,
+            0x54..=0x68 => g.ratios[(off - 0x54) / 4] = f,
+            0x6C => g.upshift_rpm = f,
+            0x70 => g.downshift_rpm = f,
+            0x74 => g.min_rpm = f,
+            0x78 => g.opt_rpm = f,
+            0x7C => g.max_rpm = f,
+            0x80 => g.slip_rpm = f,
+            0x84 => g.clutch_delay = f,
+            0x88 => g.primary = f,
+            0x8C..=0xC8 => g.shares[(off - 0x8C) / 4] = f,
+            0xCC => g.engine_torque = f,
+            0xD0 | 0xD4 => g.torque_factors[(off - 0xD0) / 4] = f,
+            _ => panic!("gearbox word +0x{off:X}"),
         }
     }
 
@@ -6331,11 +6973,11 @@ mod retail {
     /// [`vehicle_bodies/gate/car_frame_suspension.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_frame_suspension.py)
     /// (8 variants per car, 152 rows: the capture; dt 1/30 with the timer running; fast with a spin;
     /// upside down; throttle and steering; handbrake; no wheel in contact; the owner's `+0x40` set).
-    /// [`CarActor::apply_action`] leaves the body's friction (and whether setFriction ran), `+0x26C`,
+    /// `CarActor::frame_suspension` leaves the body's friction (and whether setFriction ran), `+0x26C`,
     /// `+0x174`, `+0x16C`, `+0x178`, `+0x27C`, `+0x50`, the body's velocities, `0x44F050`'s static, the wakes
-    /// and every wheel's out words as the exe does, bit for bit, and errs naming the drive the exe called
-    /// (`0x44A970` with the owner's `+0x40` set, else `0x44A6A0`): the frame's values reach the suspension as
-    /// the exe hands them over.
+    /// and every wheel's out words as the exe does, bit for bit, and the drive the exe called is the one
+    /// the owner's `+0x40` chooses (`0x44A970` set, else `0x44A6A0`): the frame's values reach the
+    /// suspension as the exe hands them over.
     ///
     /// Negative control (pinned count): the suspension run on the row's state without the frame before it
     /// (so with the row's own `+0x174`, `+0x16C`, `+0x178`, `+0x27C`) gives other velocities or wheel words
@@ -6427,10 +7069,10 @@ mod retail {
             let (mut actor, mut car, guard, value, flag40) = state(guid, &r["overrides"]);
             let friction_in = car.body.material.friction.to_bits();
             let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
-            let e = actor.apply_action(&mut car, flag40, dt, &mut latch).expect_err("applyAction goes on to the drive, which is not ported");
-            let drive = if r["drive"] == "A970" { "0x44A970" } else { "0x44A6A0" };
-            if !e.contains(drive) {
-                differ.push(format!("car 0x{guid:08X} {}: {e}, the exe called {drive}", r["variant"]));
+            actor.frame_suspension(&mut car, dt, &mut latch).unwrap_or_else(|e| panic!("car 0x{guid:08X} {}: {e}", r["variant"]));
+            // applyAction calls 0x44A970 with the owner's +0x40 set, else 0x44A6A0 (0x44DDD2).
+            if (r["drive"] == "A970") != flag40 {
+                differ.push(format!("car 0x{guid:08X} {}: the exe called {} with the owner's +0x40 {flag40}", r["variant"], r["drive"]));
             }
             let got = out(&actor, &car, friction_in, guard, value, latch);
             if got != want {
@@ -6451,6 +7093,205 @@ mod retail {
         assert_eq!(differ, Vec::<String>::new(), "applyAction's frame and suspension otherwise than the exe's");
         println!("[car-frame-susp] rows {}; control: the suspension alone changes the velocities or wheels of {alone}", rows.len());
         assert_eq!(alone, 132, "rows whose velocities or wheels the suspension alone changes");
+    }
+
+    /// applyAction part (c), the drives, on the car actors of `20261021_chris-jacobs-mid-mission`: the
+    /// tables `gate_data/car_drive/{base,rows,gearbox}_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_drive.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_drive.py):
+    ///
+    /// - The gearbox block `0x44FC10` run in the emulator on each car's record over a block of 0xA5 and
+    ///   of 0x5A bytes: [`car_gearbox`] (the ctor's [`CarActor::gearbox`]) holds every word it writes, bit
+    ///   for bit, on all 19 cars, and the words it leaves are exactly `+0x08`, the 16 torques and the
+    ///   shares past the wheel count. The ctor's `DonutSidePower` / `DonutBoost` copies equal the capture's
+    ///   `+0x1E8` / `+0x1EC` on all 19; its `ReverseMaxSpeed` equals the captured `+0x184` (which the
+    ///   owner's reload `0x449C70` rewrites) on a pinned count.
+    /// - applyAction `0x44DB60` from its entry through the frame, the suspension and the drive as one
+    ///   exe run, up to its call of the attitude (`0x44B4C0` after `0x44A970`, `0x44B430` after
+    ///   `0x44A6A0`): 40 variants per car each with the owner's `+0x40` clear and set (1520 rows: the
+    ///   capture, throttle, speed, up- and downshifts, top gear, the clutch held, a brake of exactly 1,
+    ///   into and out of reverse, the reverse timer at its bounds, past and near the top speed, the
+    ///   handbrake, no or half the wheels in contact, the pit timer, wrong way both ways, rolling with no
+    ///   pedal, the donut idle, starting, running, at its ramp's and time's bounds, with a clock past the
+    ///   int range, in reverse and off, no wheels, a gearbox count of 0, the third column zero, dt
+    ///   1/30). [`CarActor::apply_action`] leaves `+0x16C`, `+0x174`, `+0x178`, `+0x50`, `+0x3C`, `+0x40`,
+    ///   `+0x44`, `+0x274`, the gearbox's clutch, gear, drive, rpm and each wheel's torque, the body's
+    ///   velocities and the wakes as the exe does, bit for bit, and errs naming the attitude the exe
+    ///   reached. Every conditional jump of the drives' tree ran both ways but the null wheel pointers of
+    ///   `0x44A550` / `0x44AD0B`, the second pass of the unrolled loops (`0x44A5E3`, `0x44D849`: no MM car
+    ///   has eight wheels), `0x44AF92` (1 − 2·`+0x16C` above 1: the frame clamps `+0x16C` to [0, 1]) and the
+    ///   lerp's long dt (gated by the suspension's rows); `car_drive_branches.txt`.
+    ///
+    /// Negative controls (pinned counts): the clock one second later changes the running donut's rows;
+    /// `GearRatioPrimary` doubled changes the driving rows; the gearbox built with the steered and the
+    /// other wheels' roles swapped changes shares on the cars whose axles differ.
+    #[test]
+    fn the_mid_mission_cars_drives_are_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        let mut template_of: HashMap<u32, u32> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            template_of.insert(c.guid, c.template);
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+
+        // The gearbox block 0x44FC10.
+        let mut differ = Vec::new();
+        let (mut swapped, mut reverse_speed) = (0, [0, 0]);
+        let gear_rows = table_rows(include_str!("../gate_data/car_drive/gearbox_MM.tsv"));
+        assert_eq!(gear_rows.len(), 19, "the gearbox rows");
+        for r in &gear_rows {
+            let guid = hex(&r["guid"]);
+            let actor = built[&guid].actor.as_ref().expect("the car's actor");
+            let words: Vec<&str> = r["block"].split(',').collect();
+            assert_eq!(words.len(), 0xD8 / 4, "car 0x{guid:08X}: the block's words");
+            let nw = actor.wheels.len();
+            for (k, s) in words.iter().enumerate() {
+                let off = 4 * k;
+                let unwritten = off == 0x08 || (0x10..=0x4C).contains(&off) || ((0x8C..=0xC8).contains(&off) && (off - 0x8C) / 4 >= nw);
+                if *s == "-" {
+                    if !unwritten {
+                        differ.push(format!("car 0x{guid:08X}: 0x44FC10 leaves +0x{off:02X}, which the port holds as written"));
+                    }
+                    continue;
+                }
+                if unwritten {
+                    differ.push(format!("car 0x{guid:08X}: 0x44FC10 writes +0x{off:02X}"));
+                }
+                if gearbox_word(&actor.gearbox, off) != hex(s) {
+                    differ.push(format!("car 0x{guid:08X}: gearbox +0x{off:02X} {:08X}, the exe's {s}", gearbox_word(&actor.gearbox, off)));
+                }
+            }
+            let mut flipped = actor.wheels.clone();
+            flipped.iter_mut().for_each(|w| w.steers = !w.steers);
+            if car_gearbox(&cars[&template_of[&guid]], &flipped).shares != actor.gearbox.shares {
+                swapped += 1;
+            }
+        }
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_drive/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+        let actor_words: Vec<usize> = SUSP_ACTOR.iter().copied().chain([0x180, 0x200, 0x204, 0x26C]).collect();
+        let drive_words: Vec<usize> = [0x3C, 0x40, 0x44, 0x184, 0x1E8, 0x1EC, 0x274].into_iter().chain((0x94..0x16C).step_by(4)).collect();
+        for (guid, b) in &base {
+            let actor = built[guid].actor.as_ref().expect("the car's actor");
+            let held = hex_words(&b["drive"]);
+            let got = [actor.donut_side_power.to_bits(), actor.donut_boost.to_bits()];
+            if got != [held[4], held[5]] {
+                differ.push(format!("car 0x{guid:08X}: the ctor's +0x1E8, +0x1EC {got:08X?}, the capture's {:08X?}", [held[4], held[5]]));
+            }
+            reverse_speed[usize::from(actor.reverse_max_speed.to_bits() != held[3])] += 1;
+        }
+
+        // The drives.
+        let state = |guid: u32, over: &str| -> (CarActor, TestCarBody, u32, u32, bool, f32) {
+            let (b, base) = (&built[&guid], &base[&guid]);
+            let mut actor = b.actor.clone().expect("the car's actor");
+            for (off, w) in actor_words.iter().zip(hex_words(&base["actor"])) {
+                set_actor_word(&mut actor, *off, w);
+            }
+            for (off, w) in drive_words.iter().zip(hex_words(&base["drive"])) {
+                set_actor_word(&mut actor, *off, w);
+            }
+            actor.moving_forward = u8::from_str_radix(&base["byte280"], 16).expect("byte +0x280");
+            let wheels: Vec<&str> = base["wheels"].split(';').collect();
+            assert_eq!(wheels.len(), actor.wheels.len(), "the base row's wheels");
+            for (wh, s) in actor.wheels.iter_mut().zip(wheels) {
+                for (off, w) in susp_wheel_in().into_iter().zip(hex_words(s)) {
+                    set_wheel_word(wh, off, w);
+                }
+            }
+            let first = &b.bodies[0].body;
+            let mut body = mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+            let bw = hex_words(&base["body"]);
+            let (friction, motion) = bw.split_last().expect("the body's words");
+            for (off, w) in susp_body_words().into_iter().zip(motion.iter().copied()) {
+                set_body_word(&mut body, off, w);
+            }
+            body.material.friction = f32::from_bits(*friction);
+            let (mut flag40, mut clock) = (hex(&base["flag40"]) != 0, f32::from_bits(hex(&base["clock"])));
+            if over != "-" {
+                for o in over.split(',') {
+                    let (k, v) = o.split_once('=').expect("an override");
+                    let (kind, off) = k.split_once('+').expect("an override's offset");
+                    let (off, bits) = (usize::from_str_radix(off, 16).expect("offset"), hex(v));
+                    match kind {
+                        "a" => set_actor_word(&mut actor, off, bits),
+                        "b" => set_body_word(&mut body, off, bits),
+                        "w*" => actor.wheels.iter_mut().for_each(|w| set_wheel_word(w, off, bits)),
+                        "o8" if off == 0x40 => flag40 = bits != 0,
+                        "g" if off == 0xDF_BD84 => clock = f32::from_bits(bits),
+                        _ if kind.starts_with('w') => {
+                            let k: usize = kind[1..].parse().unwrap_or_else(|_| panic!("override {o}"));
+                            set_wheel_word(&mut actor.wheels[k], off, bits);
+                        }
+                        _ => panic!("override {o}"),
+                    }
+                }
+            }
+            (actor, TestCarBody { body, wakes: 0 }, hex(&base["guard"]), hex(&base["latch"]), flag40, clock)
+        };
+        let words = |xs: &[u32]| xs.iter().map(|x| format!("{x:08X}")).collect::<Vec<_>>().join(",");
+        let out = |actor: &CarActor, car: &TestCarBody| -> Vec<String> {
+            let m = &car.body.motion;
+            let g = &actor.gearbox;
+            let torques = words(&g.torques[..actor.wheels.len()].iter().map(|t| t.to_bits()).collect::<Vec<_>>());
+            vec![
+                words(&[actor.speed_ratio, actor.speed_kmh, actor.slope_factor, actor.handbrake_ramp].map(f32::to_bits)),
+                words(&[actor.donut_steer, actor.donut_time, actor.donut_ramp, actor.reverse_timer].map(f32::to_bits)),
+                words(&[g.clutch.to_bits(), g.gear as u32, g.drive.to_bits(), g.rpm.to_bits()]),
+                if torques.is_empty() { "-".into() } else { torques },
+                words(&m.linear_velocity.iter().chain(&m.angular_velocity).map(|x| x.to_bits()).collect::<Vec<_>>()),
+                car.wakes.to_string(),
+            ]
+        };
+        let run = |guid: u32, over: &str, dt: f32, tweak: &dyn Fn(&mut CarActor, &mut f32)| -> (Vec<String>, String) {
+            let (mut actor, mut car, guard, value, flag40, mut clock) = state(guid, over);
+            tweak(&mut actor, &mut clock);
+            let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
+            let e = actor.apply_action(&mut car, flag40, dt, clock, &mut latch).expect_err("applyAction goes on to the attitude, which is not ported");
+            (out(&actor, &car), e)
+        };
+        let rows = table_rows(include_str!("../gate_data/car_drive/rows_MM.tsv"));
+        assert_eq!(rows.len(), 1520, "the drive rows");
+        let (mut later_clock, mut doubled) = (0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let dt = f32::from_bits(hex(&r["dt"]));
+            let want: Vec<String> = ["frame", "actor_out", "gearbox", "torques", "velocities", "wakes"].iter().map(|k| r[*k].clone()).collect();
+            let (got, e) = run(guid, &r["overrides"], dt, &|_, _| {});
+            let attitude = if r["attitude"] == "B4C0" { "0x44B4C0" } else { "0x44B430" };
+            if !e.contains(attitude) {
+                differ.push(format!("car 0x{guid:08X} {}: {e}, the exe reached {attitude}", r["variant"]));
+            }
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
+            }
+            if run(guid, &r["overrides"], dt, &|_, c| *c = mercs2_physics::hkp::sse::add(*c, ONE)).0 != want {
+                later_clock += 1;
+            }
+            if run(guid, &r["overrides"], dt, &|a, _| a.gearbox.primary = mercs2_physics::hkp::sse::mul(a.gearbox.primary, f32::from_bits(TWO))).0 != want {
+                doubled += 1;
+            }
+        }
+        for d in &differ {
+            println!("[car-drive] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "the gearbox block or the drives otherwise than the exe's");
+        println!(
+            "[car-drive] rows {}; +0x184 as captured {} / rewritten {}; controls: clock + 1 s changes {later_clock}, primary doubled {doubled}, axles swapped {swapped} cars",
+            rows.len(),
+            reverse_speed[0],
+            reverse_speed[1]
+        );
+        assert_eq!((reverse_speed, later_clock, doubled, swapped), ([8, 11], 114, 1310, 15), "the pinned counts");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
