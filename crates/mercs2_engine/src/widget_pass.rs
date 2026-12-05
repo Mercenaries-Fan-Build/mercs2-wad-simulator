@@ -9,16 +9,43 @@
 //! `(x1,y1) (x1,y2) (x2,y1) (x2,y2)`, each with the colour in its vertex; a texture handle of 0 takes the
 //! branch at `0x00617D26` with no texture bound.
 //!
-//! Not drawn here: Text, Flash, Minimap (later parts of the HUD stream), and the Image forms that need
+//! Text is the widget pass's third drawn class: vtable `0x00BBCE68` entry 1 is `0x006226B0`, which
+//! returns when the segment list `+0x164` is empty and otherwise jumps to the draw `0x00625780`. That
+//! draw reads the corrected rect through vtable `+0x20` (`0x00974BA0`: `lea eax,[ecx+0x40]`) and walks
+//! the segments, handing each text run to `0x00617F60` (colour, string, x, y, font hash, x scale, y scale),
+//! which queues it on the font object found by hash. See [`text_quads`] for what is ported, and what is
+//! left loud.
+//!
+//! Not drawn here: Flash, Minimap (later parts of the HUD stream), and the Image forms that need
 //! code the port has no data for: a tiled Image (`+0x1B8`, `0x0061E6B0`) and a filled one
 //! (`+0x19C`/`+0x1A0`, `0x0061DB20`/`0x0061E0A0`). A tiled Image is a hard error.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use mercs2_formats::font::Font;
 use wgpu::util::DeviceExt;
 
-use crate::gfx_pass::GfxImages;
-use crate::widgets::{WidgetKind, WidgetTree};
+use crate::widgets::{DrawItem, TextData, WidgetKind, WidgetTree};
+
+/// The texture a quad samples: an Image or Sprite names it, a font page is known by its hash only
+/// (`Mtrl_Parse` builds `{hash, 0xF011157A}`, `docs/reverse_engineer/eighth_language_wiring.md` §10.2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TextureKey {
+    Name(String),
+    Hash(u32),
+}
+
+/// Where the pass gets its textures.
+pub trait WidgetImages {
+    fn image(&mut self, key: &TextureKey) -> Result<mercs2_formats::texture::TextureData, String>;
+}
+
+/// Where the text layout gets its fonts (type `0x99E77ACE`), by the hash the widget holds at `+0x138`.
+pub trait FontSource {
+    fn font(&mut self, hash: u32) -> Result<&Font, String>;
+    /// A text widget whose string needs code the port has not got: it is not drawn, and this says so.
+    fn not_ported(&mut self, widget: u64, what: String);
+}
 
 const SHADER: &str = r#"
 struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> }
@@ -37,8 +64,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @loc
 /// One widget's quad: what `0x006179A0` is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WidgetQuad {
-    /// The texture's name; `None` is the nil texture (handle 0).
-    pub texture: Option<String>,
+    /// The texture; `None` is the nil texture (handle 0).
+    pub texture: Option<TextureKey>,
     /// The corrected rect `[x1, y1, x2, y2]`, in pixels of the target.
     pub rect: [f32; 4],
     /// `+0x140..+0x14C`, `(u0, v0, u1, v1)`.
@@ -99,15 +126,100 @@ pub fn sprite_uv(frame: u32, frame_size: [f32; 2], texture_size: [f32; 2]) -> [f
     [iw * x, ih * y, (frame_size[0] + x) * iw, (frame_size[1] + y) * ih]
 }
 
-/// The quads of the widget pass for the viewports `0..viewports`, in draw order: every Image and Sprite
-/// [`WidgetTree::draw_items`] lists. Text, Flash, Minimap and Movie widgets are other passes' (Movie is
-/// [`crate::movie_pass`]); they are not in the list.
-pub fn quads(tree: &WidgetTree, viewports: i32) -> Result<Vec<WidgetQuad>, String> {
+/// The font hash a text widget holds when none was set (`0x00622397`'s constructor: `[+0x138] = 0x339761F4`).
+pub const DEFAULT_FONT: u32 = 0x3397_61F4;
+
+/// `[0x00BEAAC4]`: the 2/3 every text size is multiplied by (`0x00625822`; also `GetTextWidth`, `0x006226D0`).
+const TEXT_SIZE_FACTOR: f32 = f32::from_bits(0x3F2A_AAAB);
+
+/// The fonts a text widget's `+0x138` maps to another before the draw (`0x00626081..0x006260A8`, taken
+/// when `[[0x00ED3B1C]+0x3B4] != -1`): their targets depend on state the port has not read.
+const REMAPPED_FONTS: [u32; 3] = [0x9487_F0E7, 0x1C7E_3B7C, 0x6048_BB64];
+
+/// The glyph quads of one Text widget, appended to `out` in the order the exe queues them.
+///
+/// Ported (PROVEN from `0x00625780`): the plain path, a string that is one text run in the widget's own
+/// colour (segment kind 1, colour case 0 = the widget colour through vtable `+0x4C`, reveal mode
+/// `+0x154 == 0`). The run is placed at the rect's top left; a line wider than the rect is not wrapped
+/// here (wrapping builds the `+0x134` string, `0x00623500`). Justification (`+0x150`, `0x00625882`):
+/// right = `x1 + (width - run)`, centre = `x1 + (width - run) * 0.5`, where `run` is the sum of the
+/// glyph advances (byte 8 of the font's glyph record, `0x004ACE60`) times the x scale.
+/// The scales are `+0x144 * +0x148` (the second is 1.0 from the constructor, `0x0062239F`) times 2/3, the x
+/// one also times the viewport table's pixel aspect (`0x006257FE..0x00625826`).
+///
+/// INFERRED, not read: each glyph is a quad of `advance * x scale` by `height * y scale` whose top is
+/// `byte10 * y scale` below the run's top. The exe hands the run to `0x00617F60`, which queues it on a font
+/// object found by hash; that object's vtable `+4` places the glyphs and has not been read.
+///
+/// Not ported, so the widget is not drawn and [`FontSource::not_ported`] says why: a string holding `[`
+/// (the token classifier `0x00624C70` is a SecuROM VM thunk, `jmp [0x0245DD50]`), a newline, wrapping
+/// (`0x00623500`), and a font in [`REMAPPED_FONTS`] (`0x00626081`).
+pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn FontSource, out: &mut Vec<WidgetQuad>) -> Result<(), String> {
+    if t.text.is_empty() {
+        return Ok(());
+    }
+    if t.wrapping {
+        fonts.not_ported(item.handle, format!("{:?}: wrapping builds the string at 0x00623500", t.text));
+        return Ok(());
+    }
+    if t.text.contains('[') || t.text.contains('\n') {
+        fonts.not_ported(item.handle, format!("{:?}: tokens and newlines go through the classifier 0x00624C70 (SecuROM VM)", t.text));
+        return Ok(());
+    }
+    let hash = if t.font.is_empty() { DEFAULT_FONT } else { mercs2_formats::hash::pandemic_hash_m2(&t.font) };
+    if REMAPPED_FONTS.contains(&hash) {
+        fonts.not_ported(item.handle, format!("{:?}: font 0x{hash:08X} is remapped at 0x00626081 by state the port has not read", t.text));
+        return Ok(());
+    }
+    let font = fonts.font(hash)?;
+    let [x1, y1, x2, _] = item.rect;
+    let s = t.scale * 1.0;
+    let y_scale = s * TEXT_SIZE_FACTOR;
+    let x_scale = aspect * s * TEXT_SIZE_FACTOR;
+    let glyphs: Vec<Option<&mercs2_formats::font::Glyph>> = t.text.encode_utf16().map(|c| font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF)).collect();
+    let mut width = 0.0f32;
+    for g in &glyphs {
+        width += g.map_or(0.0, |g| g.advance as f32);
+    }
+    let run = width * x_scale + 0.0;
+    let mut pen = match t.justification {
+        1 => (x2 - x1 - run) + x1,
+        2 => (x2 - x1 - run) * 0.5 + x1,
+        _ => x1,
+    };
+    for g in glyphs {
+        let Some(g) = g else { continue };
+        let adv = g.advance as f32 * x_scale;
+        let top = y1 + g.byte10 as f32 * y_scale;
+        let page = *font.pages.get(g.page as usize).ok_or_else(|| format!("font 0x{hash:08X}: glyph U+{:04X} names page {} of {}", g.code, g.page, font.pages.len()))?;
+        let u = |v: u16| v as f32 / 65535.0;
+        out.push(WidgetQuad {
+            texture: Some(TextureKey::Hash(page)),
+            rect: [pen, top, pen + adv, top + g.height as f32 * y_scale],
+            uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)],
+            color: item.color,
+            rotation: 0.0,
+            aspect,
+        });
+        pen += adv;
+    }
+    Ok(())
+}
+
+/// The quads of the widget pass for the viewports `0..viewports`, in draw order: every Image, Sprite and
+/// Text [`WidgetTree::draw_items`] lists, interleaved as the pass draws them. Flash, Minimap and Movie
+/// widgets are other passes' (Movie is [`crate::movie_pass`]); they are not in the list.
+pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> Result<Vec<WidgetQuad>, String> {
     let aspect = tree.viewports().map_or(1.0, |t| t.aspect);
     let mut out = Vec::new();
     for viewport in 0..viewports {
         for item in tree.draw_items(viewport) {
             let w = tree.get(item.handle).ok_or_else(|| format!("widget {} left the tree under the pass", item.handle))?;
+            if item.kind == WidgetKind::Text {
+                let t = w.text.as_ref().ok_or_else(|| format!("Text widget {} has no text data", item.handle))?;
+                text_quads(&item, t, aspect, fonts, &mut out)?;
+                continue;
+            }
             let (texture, uv, rotation) = match item.kind {
                 WidgetKind::Image => {
                     let i = w.image.as_ref().ok_or_else(|| format!("Image widget {} has no image data", item.handle))?;
@@ -123,7 +235,7 @@ pub fn quads(tree: &WidgetTree, viewports: i32) -> Result<Vec<WidgetQuad>, Strin
                 _ => continue,
             };
             out.push(WidgetQuad {
-                texture: (!texture.is_empty()).then(|| texture.clone()),
+                texture: (!texture.is_empty()).then(|| TextureKey::Name(texture.clone())),
                 rect: item.rect,
                 uv,
                 color: item.color,
@@ -140,10 +252,40 @@ pub fn quads(tree: &WidgetTree, viewports: i32) -> Result<Vec<WidgetQuad>, Strin
 /// hi-res assembly when the stack holds one.
 pub struct AssetImages<'a>(pub &'a mut crate::asset::AssetSource);
 
-impl GfxImages for AssetImages<'_> {
-    fn image(&mut self, file_name: &str) -> Result<mercs2_formats::texture::TextureData, String> {
-        let hash = mercs2_formats::hash::pandemic_hash_m2(file_name);
-        self.0.extract_texture_hires(hash).map_err(|e| format!("widget texture {file_name}: {e}"))
+impl WidgetImages for AssetImages<'_> {
+    fn image(&mut self, key: &TextureKey) -> Result<mercs2_formats::texture::TextureData, String> {
+        let (hash, what) = match key {
+            TextureKey::Name(n) => (mercs2_formats::hash::pandemic_hash_m2(n), n.clone()),
+            TextureKey::Hash(h) => (*h, format!("0x{h:08X}")),
+        };
+        self.0.extract_texture_hires(hash).map_err(|e| format!("widget texture {what}: {e}"))
+    }
+}
+
+/// The fonts the mounted WADs hold, parsed once each.
+#[derive(Default)]
+pub struct FontCache {
+    fonts: HashMap<u32, Font>,
+    reported: HashSet<(u64, String)>,
+}
+
+/// [`FontSource`] over the mounted WADs; what it cannot draw it reports once on stderr.
+pub struct AssetFonts<'a>(pub &'a mut crate::asset::AssetSource, pub &'a mut FontCache);
+
+impl FontSource for AssetFonts<'_> {
+    fn font(&mut self, hash: u32) -> Result<&Font, String> {
+        if !self.1.fonts.contains_key(&hash) {
+            let container = self.0.extract_container_typed(hash, mercs2_formats::types::TYPE_HASH_FONT).map_err(|e| format!("font 0x{hash:08X}: {e}"))?;
+            let font = mercs2_formats::font::parse_font(&container).map_err(|e| format!("font 0x{hash:08X}: {e}"))?;
+            self.1.fonts.insert(hash, font);
+        }
+        Ok(&self.1.fonts[&hash])
+    }
+
+    fn not_ported(&mut self, widget: u64, what: String) {
+        if self.1.reported.insert((widget, what.clone())) {
+            eprintln!("[widgets] text widget {widget} not drawn, {what}");
+        }
     }
 }
 
@@ -152,10 +294,10 @@ pub struct WidgetPass {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
-    views: HashMap<String, wgpu::TextureView>,
-    groups: HashMap<Option<String>, wgpu::BindGroup>,
+    views: HashMap<TextureKey, wgpu::TextureView>,
+    groups: HashMap<Option<TextureKey>, wgpu::BindGroup>,
     /// This frame's quads' textures, in draw order.
-    textures: Vec<Option<String>>,
+    textures: Vec<Option<TextureKey>>,
     vertices: Option<wgpu::Buffer>,
 }
 
@@ -268,7 +410,7 @@ impl WidgetPass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         quads: &[WidgetQuad],
-        images: &mut dyn GfxImages,
+        images: &mut dyn WidgetImages,
         target: [u32; 2],
     ) -> Result<(), String> {
         self.textures.clear();
@@ -278,7 +420,7 @@ impl WidgetPass {
             if let Some(name) = &q.texture {
                 if !self.views.contains_key(name) {
                     let td = images.image(name)?;
-                    let view = crate::render::make_bc_view(device, queue, &td, false).ok_or_else(|| format!("widget texture {name} did not upload"))?;
+                    let view = crate::render::make_bc_view(device, queue, &td, false).ok_or_else(|| format!("widget texture {name:?} did not upload"))?;
                     self.views.insert(name.clone(), view);
                 }
             }
@@ -412,12 +554,92 @@ mod tests {
         s.texture = "global_gui_reticle_laser".into();
         s.frame_size = [58.0, 58.0];
         s.texture_size = [512.0, 256.0];
-        let got = quads(&t, 2).unwrap();
-        assert_eq!(got.len(), 3, "Text is not this pass's: {got:?}");
-        assert_eq!(got[0].texture.as_deref(), Some("global_gui_hud02"));
+        let got = quads(&t, 2, &mut NoFonts).unwrap();
+        assert_eq!(got.len(), 3, "an empty Text draws nothing: {got:?}");
+        assert_eq!(got[0].texture, Some(TextureKey::Name("global_gui_hud02".into())));
         assert_eq!((got[0].rect, got[0].uv, got[0].color), ([0.0, 0.0, 10.0, 10.0], [0.1, 0.2, 0.3, 0.4], [0.5, 0.25, 1.0, 0.75]));
-        assert_eq!(got[1].texture.as_deref(), Some("global_gui_reticle_laser"));
+        assert_eq!(got[1].texture, Some(TextureKey::Name("global_gui_reticle_laser".into())));
         assert_eq!(got[2].texture, None, "an Image with no texture is the nil texture");
+    }
+
+    /// A font that is never asked for.
+    struct NoFonts;
+    impl FontSource for NoFonts {
+        fn font(&mut self, hash: u32) -> Result<&Font, String> {
+            Err(format!("no font 0x{hash:08X} in this test"))
+        }
+        fn not_ported(&mut self, widget: u64, what: String) {
+            panic!("widget {widget} not ported: {what}");
+        }
+    }
+
+    /// One font whose glyphs are `0`, `2` and `9` (advances 13, 12 and 14), and what it was told was not ported.
+    struct OneFont(Font, Vec<(u64, String)>);
+    impl FontSource for OneFont {
+        fn font(&mut self, _: u32) -> Result<&Font, String> {
+            Ok(&self.0)
+        }
+        fn not_ported(&mut self, widget: u64, what: String) {
+            self.1.push((widget, what));
+        }
+    }
+    fn one_font() -> OneFont {
+        let g = |code: u16, advance: i8, byte10: u8| mercs2_formats::font::Glyph { code, u0: 0, u1: 32768, v0: 0, v1: 65535, advance, height: 20, byte10, page: 0 };
+        OneFont(Font { info_u32_4: 0, line_height: 20, max_height: 20, glyphs: vec![g(b'0' as u16, 13, 4), g(b'2' as u16, 12, 4), g(b'9' as u16, 14, 5)], pages: vec![0xAABB_CCDD] }, Vec::new())
+    }
+
+    fn text_item(rect: [f32; 4], justification: u8, text: &str) -> (DrawItem, TextData) {
+        let item = DrawItem { handle: 7, kind: WidgetKind::Text, rect, color: [0.5, 0.5, 0.5, 1.0] };
+        (item, TextData { text: text.into(), font: "english_20".into(), wrapping: false, justification, scale: 1.0 })
+    }
+
+    /// `0x00625882`: the run is `sum(advance) * x scale` wide, x scale = aspect * scale * 2/3; right
+    /// justification starts it at `x1 + (width - run)`, centre at `x1 + (width - run) * 0.5`.
+    #[test]
+    fn a_text_run_is_justified_by_its_advances_times_the_x_scale() {
+        let mut fonts = one_font();
+        let xs = 1.5f32 * 1.0 * TEXT_SIZE_FACTOR;
+        let run = (13.0 + 12.0 + 14.0) * xs;
+        for (just, first) in [(0u8, 100.0f32), (1, (200.0 - 100.0 - run) + 100.0), (2, (200.0 - 100.0 - run) * 0.5 + 100.0)] {
+            let (item, t) = text_item([100.0, 50.0, 200.0, 80.0], just, "029");
+            let mut out = Vec::new();
+            text_quads(&item, &t, 1.5, &mut fonts, &mut out).unwrap();
+            assert_eq!(out.len(), 3);
+            assert_eq!(out[0].rect[0], first, "justification {just}");
+            assert_eq!(out[1].rect[0], out[0].rect[2], "the pen steps by the advance times the x scale");
+            assert_eq!(out[0].rect[2] - out[0].rect[0], 13.0 * xs);
+            assert_eq!(out[0].texture, Some(TextureKey::Hash(0xAABB_CCDD)));
+            assert_eq!(out[0].color, [0.5, 0.5, 0.5, 1.0]);
+        }
+        assert!(fonts.1.is_empty());
+    }
+
+    #[test]
+    fn a_glyph_the_font_lacks_advances_nothing() {
+        let mut fonts = one_font();
+        let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "0?2");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].rect[0], out[0].rect[2], "the missing glyph takes no pen step (0x004ACE60 returns 0)");
+    }
+
+    #[test]
+    fn what_the_port_cannot_lay_out_is_reported_not_drawn() {
+        let mut fonts = one_font();
+        for text in ["[Tutorial.Helicopter]", "a\nb"] {
+            let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, text);
+            let mut out = Vec::new();
+            text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+            assert!(out.is_empty());
+        }
+        let (item, mut t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "029");
+        t.wrapping = true;
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert!(out.is_empty());
+        assert_eq!(fonts.1.len(), 3);
+        assert!(fonts.1[0].1.contains("0x00624C70") && fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
     }
 
     #[test]
@@ -432,6 +654,6 @@ mod tests {
         w.color = [1.0; 4];
         w.visible = true;
         w.image.as_mut().unwrap().tiling = true;
-        assert!(quads(&t, 2).unwrap_err().contains("0x0061E6B0"));
+        assert!(quads(&t, 2, &mut NoFonts).unwrap_err().contains("0x0061E6B0"));
     }
 }
