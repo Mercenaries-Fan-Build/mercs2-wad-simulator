@@ -67,8 +67,7 @@ impl mercs2_physics::hkp::buoyancy::BuoyancyWater for Waters<'_> {
 /// The link solve (`0x4FC470`) also writes a rider's RuntimeSceneObject record when it has one
 /// (`test ebx,ebx` at `0x4FCA33`; `0x4FCAAB`–`0x4FCAF1`): position, rotation, and the counter as
 /// `max(record, solve) + 1`. The solve's counter (`[esp+0x24]`, from the vehicle frame's at
-/// `0x4FC9EE`–`0x4FCA2F`) is not ported, so a rider with a record is an error; the port creates no
-/// record (the create site `0x6696A0` → `FUN_00649CB0` / `0x649F50` is not ported).
+/// `0x4FC9EE`–`0x4FCA2F`) is not ported, so a rider with a record is an error.
 pub fn seat_riders(world: &mut World, guids: &mut GuidMap, seated: &[(u64, u64, String)]) -> Result<(), String> {
     for (rider, vehicle, kind) in seated {
         let key = |guid: u64| u32::try_from(guid).map_err(|_| format!("seat of 0x{rider:X} in 0x{vehicle:X}: 0x{guid:X} is not an entity key"));
@@ -360,7 +359,15 @@ mod tests {
         seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap();
         assert!(guids.take_moved().is_empty());
         // A rider with a RuntimeSceneObject record: the solve's write of it needs its counter, not ported.
-        let rec = mercs2_core::RuntimeSceneObject { pos: [0.0; 3], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0], render_object: 0, render_countdown: 0 };
+        let rec = mercs2_core::RuntimeSceneObject {
+            pos: [0.0; 3],
+            stamp: 1,
+            quat: [0.0, 0.0, 0.0, 1.0],
+            wake_radius: 0,
+            model_instance: 0,
+            render_object: 0,
+            render_countdown: 0,
+        };
         guids.insert_runtime_scene(0x4000_4E98, rec);
         let err = seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap_err();
         assert!(err.contains("0x4FCAAB") && err.contains("[esp+0x24]"), "{err}");
