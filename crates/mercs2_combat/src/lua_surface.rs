@@ -14,7 +14,7 @@
 //!                       mercs2_combat::lua_surface::weapon_set_reserve_ammo(world, weapon, n)
 //! ```
 //!
-//! These are the **real bodies** (no stubs): they read/write the `RuntimeWeapon` pool (§2.2/§2.3). The
+//! These are the **real bodies** (no stubs): they read/write the `WeaponStatsStandIn` stand-in (§2.2/§2.3). The
 //! `mercs2_script` side supplies a thin `EngineHost`-style trait method per cfunc that forwards here;
 //! that trait method is the only seam, and it is named for its cfunc.
 //!
@@ -28,20 +28,20 @@
 
 use hecs::{Entity, World};
 
-use crate::components::{CheatInfiniteAmmo, RuntimeWeapon};
+use crate::components::{CheatInfiniteAmmo, WeaponStatsStandIn};
 
 // ---------------------------------------------------------------------------
-// Weapon.*  (RuntimeWeapon pool read/write — §2.2/§2.3)
+// Weapon.*  (WeaponStatsStandIn read/write — §2.2/§2.3)
 // ---------------------------------------------------------------------------
 
 /// `Weapon.GetClipAmmo` — rounds in the magazine (`nil`/None if the handle isn't a weapon).
 pub fn weapon_get_clip_ammo(world: &World, weapon: Entity) -> Option<i32> {
-    world.get::<&RuntimeWeapon>(weapon).ok().map(|w| w.clip_ammo)
+    world.get::<&WeaponStatsStandIn>(weapon).ok().map(|w| w.clip_ammo)
 }
 
 /// `Weapon.SetClipAmmo` — set the magazine (clamped to `[0, iClipSize]`). Returns `true` on success.
 pub fn weapon_set_clip_ammo(world: &mut World, weapon: Entity, n: i32) -> bool {
-    if let Ok(mut w) = world.get::<&mut RuntimeWeapon>(weapon) {
+    if let Ok(mut w) = world.get::<&mut WeaponStatsStandIn>(weapon) {
         let cap = w.stats.clip_size.max(0);
         w.clip_ammo = n.clamp(0, cap);
         true
@@ -52,13 +52,13 @@ pub fn weapon_set_clip_ammo(world: &mut World, weapon: Entity, n: i32) -> bool {
 
 /// `Weapon.GetReserveAmmo` — carried reserve rounds.
 pub fn weapon_get_reserve_ammo(world: &World, weapon: Entity) -> Option<i32> {
-    world.get::<&RuntimeWeapon>(weapon).ok().map(|w| w.reserve_ammo)
+    world.get::<&WeaponStatsStandIn>(weapon).ok().map(|w| w.reserve_ammo)
 }
 
 /// `Weapon.SetReserveAmmo` — set the reserve (clamped to `[0, MaxAmmoReserve]`). Returns `true` on
 /// success. This is the real body of the note's `SetReserveAmmo`.
 pub fn weapon_set_reserve_ammo(world: &mut World, weapon: Entity, n: i32) -> bool {
-    if let Ok(mut w) = world.get::<&mut RuntimeWeapon>(weapon) {
+    if let Ok(mut w) = world.get::<&mut WeaponStatsStandIn>(weapon) {
         let cap = w.stats.max_ammo_reserve.max(0);
         w.reserve_ammo = n.clamp(0, cap);
         true
@@ -69,12 +69,12 @@ pub fn weapon_set_reserve_ammo(world: &mut World, weapon: Entity, n: i32) -> boo
 
 /// `Weapon.IsDesignator` — is this a laser designator (paints airstrike targets, no direct damage)?
 pub fn weapon_is_designator(world: &World, weapon: Entity) -> bool {
-    world.get::<&RuntimeWeapon>(weapon).map(|w| w.stats.designator).unwrap_or(false)
+    world.get::<&WeaponStatsStandIn>(weapon).map(|w| w.stats.designator).unwrap_or(false)
 }
 
 /// `Weapon.IsPrimary` — is this equipped as the primary weapon?
 pub fn weapon_is_primary(world: &World, weapon: Entity) -> bool {
-    world.get::<&RuntimeWeapon>(weapon).map(|w| w.primary).unwrap_or(false)
+    world.get::<&WeaponStatsStandIn>(weapon).map(|w| w.primary).unwrap_or(false)
 }
 
 /// `Object.SetInfiniteAmmo(uChar, bEnable)` — the native infinite-ammo toggle (code map §7). The plain-bool
@@ -112,10 +112,10 @@ mod tests {
         let mut world = World::new();
         let ch = world.spawn(());
         let stats = WeaponStats::default(); // clip 30 / reserve 60
-        world.spawn((RuntimeWeapon::new(ch, stats),));
+        world.spawn((WeaponStatsStandIn::new(ch, stats),));
         let we = world.iter().find_map(|e| {
             let ent = e.entity();
-            world.get::<&RuntimeWeapon>(ent).ok().map(|_| ent)
+            world.get::<&WeaponStatsStandIn>(ent).ok().map(|_| ent)
         }).unwrap();
 
         assert_eq!(weapon_get_clip_ammo(&world, we), Some(30));
