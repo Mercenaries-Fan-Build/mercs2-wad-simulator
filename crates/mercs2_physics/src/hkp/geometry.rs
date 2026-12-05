@@ -23,6 +23,9 @@
 //! 3. The hull builder `0x93F190` ([`build`]): a divide and conquer over the x-sorted points, the two-point
 //!    base hull `0x93FF90` ([`base_hull`]) and the merge `0x93E560` ([`merge`]) with its callees. Its hull is
 //!    a half-edge list ([`Edge`]).
+//! 4. The rest of `0x93F630`'s loop ([`hull_loop`]): [`reduce`] `0x93D2B0` (the vertices cut down to the
+//!    hull's, the edges renumbered), [`keep_zero_w`] `0x9399E0`, and the second pass of the loop, which runs
+//!    the hull builder again on what is left (w zeroed again, `0x93F72F`).
 //!
 //! The quicksort `0x936AF0` has the control flow of [`super::sort::hoare_quicksort`] (pivot item
 //! `(lo + hi) >> 1` copied once per pass, `0x936B00`–`0x936B2E`; the exchange `0x936BCD`–`0x936C25`; the
@@ -40,13 +43,13 @@
 //! coverage, `vehicle_bodies/gate/car_hull_builder.py`): every branch the exe never takes there, in either
 //! direction, ends in an error naming the address ([`path`]). The hkArray growth arms (no array outgrows its
 //! inline storage there) are such errors too, at the exe's own capacity. Not modelled: the thread memory the
-//! merge takes its step lists (0x150 bytes each, `0x93E6D3`) and `0x93D6A0` its maps from; its overflow arms
-//! (`0x93E6F7`, `0x93D6EC`, `0x93D75C`) depend on the running thread's free stack area, which no gate input
-//! reaches.
+//! merge takes its step lists (0x150 bytes each, `0x93E6D3`), `0x93D6A0` its maps and `0x93D2B0` its map
+//! from; its overflow arms (`0x93E6F7`, `0x93D6EC`, `0x93D75C`, `0x93D314`) and `0x93D2B0`'s free arm
+//! (`0x93D3F2`) depend on the running thread's free stack area, which no gate input reaches.
 //!
-//! Not ported: the rest of `0x93F630`'s loop (`0x93D2B0`, `0x9399E0`, the second pass), the validity test
-//! `0x943290` with its retries and planar path, the triangles `0x93D550`, the planes `0x93D620`, and the
-//! ctor `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming them.
+//! Not ported: the validity test `0x943290` with its retries and planar path, the triangles `0x93D550`, the
+//! planes `0x93D620`, and the ctor `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming
+//! them.
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
@@ -82,6 +85,8 @@ const NEAR_NEG_ONE: u64 = 0xBFEF_FFFD_E721_0C00;
 const KEY_EIGHT: u32 = 0x4100_0000;
 /// The hull builder's edge array: an hkArray with 0x80 inline 8-byte edges (`0x940539`, `0x80000080`).
 const HULL_INLINE: usize = 0x80;
+/// `dword [0xB59528]` = 2.0: the mark `0x93D2B0` puts in the w lane of the hull's vertices.
+const HULL_MARK: u32 = 0x4000_0000;
 
 /// `0x938740(&out, a, b)`, the quicksort's comparator here (pushed at `0x93F6BE` and `0x93F8CA`): a.x < b.x,
 /// or x equal (`fucompp`, an unordered pair is not equal) and a.y < b.y, or x and y equal and a.z < b.z
@@ -465,7 +470,8 @@ fn base_hull(a: u16, b: u16) -> Vec<Edge> {
 fn build(verts: &[[f32; 4]], lo: i32, hi: i32, trace: &mut Trace) -> Result<Vec<Edge>, String> {
     let zero: Vec<u16> = (lo..=hi).filter(|&i| compare(0.0, ld(verts[i as usize][3])).0 == 0x40).map(|i| i as u16).collect();
     if zero.len() != (hi - lo + 1) as usize {
-        // the first pass zeroes every w (0x93F72F); no input leaves a w other than 0 here
+        // each pass of 0x93F630's loop zeroes every w before its call (0x93F72F, [`hull_loop`]); no input
+        // leaves a w other than 0 here
         return Err(path(0x93F1E8));
     }
     let out = if zero.len() > 3 {
@@ -2041,23 +2047,126 @@ fn merge(verts: &[[f32; 4]], left: &[Edge], right: &[Edge], steps: &mut Vec<Step
     }
 }
 
-/// The hull builder's first pass (`0x93F757`): [`build`] over all the welded vertices, with its [`Trace`].
+/// One top-level call of the hull builder (`0x93F757`): [`build`] over all the vertices, with its [`Trace`].
 fn hull(verts: &[[f32; 4]]) -> Result<(Vec<Edge>, Trace), String> {
     let mut trace = Trace::default();
     let h = build(verts, 0, verts.len() as i32 - 1, &mut trace)?;
     Ok((h, trace))
 }
 
+/// `0x93D2B0(hull, &vertices)`: the vertices cut down to the hull's, its edges renumbered.
+/// 1. Each edge's vertex gets w = [`HULL_MARK`] (`fld dword [0xB59528]`, `fst dword` per edge,
+///    `0x93D2B4`–`0x93D2DF`).
+/// 2. In order, a vertex whose w compares equal to the mark (`fcom`, `test ah, 0x44`, `jp`, `0x93D343`–
+///    `0x93D34C`; a NaN is unordered, not equal) is copied, all four lanes (`fld`/`fstp dword`), to the next
+///    kept place, and the map takes its new index (`0x93D34E`–`0x93D373`); another gets -1 in the map
+///    (`0x93D378`, only template rows drop a vertex). The count becomes the kept number (`0x93D3BB`).
+/// 3. Each edge's vertex is replaced by the low word of its map entry (`0x93D3C3`–`0x93D3DA`).
+/// 4. Each edge's (new) vertex gets w = 0 (`fldz`, `fst dword`, `0x93D42C`–`0x93D448`).
+///
+/// Every kept vertex is an edge's (no other w equals the mark: the loop zeroed every w before the hull
+/// builder, `0x93F72F`), so step 4 leaves every w 0, and no edge reads a -1. The map is thread memory
+/// (`0x93D2F4`–`0x93D312`, freed `0x93D3DC`–`0x93D3F0`); its overflow and free arms (`0x93D314`,
+/// `0x93D3F2`) depend on the running thread's free stack area and are not modelled (see the module doc).
+/// The growth arm `0x93D39D` (capacity below the kept number) cannot run: the kept number is at most the
+/// count. The free of the map's hkArray `0x93D404` cannot run: its capacity word has the
+/// "not owned" bit set (`or esi, 0x80000000`, `0x93D324`; `js` at `0x93D402`).
+fn reduce(hull: &mut [Edge], v: &mut Vec<[f32; 4]>) {
+    let mark = fb(HULL_MARK);
+    for e in hull.iter() {
+        v[e.v as usize][3] = mark;
+    }
+    let mut map = vec![u32::MAX; v.len()];
+    let mut kept = 0usize;
+    for (i, m) in map.iter_mut().enumerate() {
+        if compare(ld(mark), ld(v[i][3])).even(0x44) {
+            continue;
+        }
+        v[kept] = v[i];
+        *m = kept as u32;
+        kept += 1;
+    }
+    v.truncate(kept);
+    for e in hull.iter_mut() {
+        e.v = map[e.v as usize] as u16;
+    }
+    for e in hull.iter() {
+        v[e.v as usize][3] = 0.0;
+    }
+}
+
+/// `0x9399E0(&vertices)`: the vertices whose w compares equal to 0 (`fldz`, `fcom dword`, `test ah, 0x44`,
+/// `jp`; -0.0 is equal) kept in order, four at a time (`0x939A09`–`0x939AA6`), then the rest one at a time
+/// (`0x939AB1`–`0x939ADC`); the count becomes the kept number (`0x939B07`). After [`reduce`] every w is 0,
+/// so no input drops a vertex here (each of the four `jp`s at `0x939A11`, `0x939A36`, `0x939A5C`, `0x939A82`
+/// takes one direction); no input has fewer than four vertices (`0x9399F8`) or a count that is not a
+/// multiple of four (the rest loop `0x939AB1`). Those paths are errors. The growth arm `0x939AF3` cannot run
+/// (the kept number is at most the count).
+fn keep_zero_w(v: &[[f32; 4]]) -> Result<(), String> {
+    if v.len() < 4 {
+        return Err(path(0x9399F8));
+    }
+    const KEEP: [u32; 4] = [0x939A11, 0x939A36, 0x939A5C, 0x939A82];
+    let whole = v.len() / 4 * 4;
+    for (i, p) in v[..whole].iter().enumerate() {
+        if compare(0.0, ld(p[3])).even(0x44) {
+            return Err(path(KEEP[i % 4]));
+        }
+    }
+    if whole != v.len() {
+        return Err(path(0x939AB1));
+    }
+    Ok(())
+}
+
+/// One pass of [`hull_loop`]: the vertices the hull builder got, and its [`Trace`].
+type Pass = (Vec<[f32; 4]>, Trace);
+
+/// `0x93F630`'s loop (`0x93F70C`–`0x93F78F`) on the welded vertices: two passes, each one
+/// - every w zeroed (`fldz`, `fst dword` per vertex, `0x93F728`–`0x93F740`),
+/// - the hull's edge count set to 0 (`0x93F742`) and the hull builder over all the vertices ([`hull`],
+///   `0x93F757`),
+/// - [`reduce`] (`0x93F75E`), [`keep_zero_w`] (`0x93F764`), `0x93B890` (`0x93F779`), [`keep_zero_w`]
+///   (`0x93F77F`).
+///
+/// `0x93B890(hull, 0, n − 1, block, &out)` writes out = 0 and returns at once, because the tolerance
+/// block's byte 0 is 0 (`0x93B8A1`–`0x93B8A8`; `0x93F824`). Its out byte is `[esp+0x1A]` of the loop
+/// (`lea ecx, [esp+0x3A]` after 0x20 bytes of arguments, `0x93F76C`), which is `al` at the loop's test
+/// (`0x93F784`); `cl` is `[esp+0x1B]` = (`al` == 0) as it stood at the pass's start (`sete`, `0x93F723`).
+/// The first test has `al` = 1, `cl` = 0 (`0x93F70F`–`0x93F715`): a pass; the second `al` = 0, `cl` = 0: a
+/// pass; the third `al` = 0, `cl` = 1: out (`0x93F71D` → `0x93F791`). So the loop always runs twice. Then
+/// byte 1 = 0 skips `0x938BE0` (`0x93F797`).
+///
+/// Returns the second pass's hull, renumbered to the vertices left, and per pass the vertices the hull
+/// builder got and its [`Trace`].
+fn hull_loop(v: &mut Vec<[f32; 4]>) -> Result<(Vec<Edge>, [Pass; 2]), String> {
+    let mut run = || -> Result<(Vec<Edge>, Pass), String> {
+        for p in v.iter_mut() {
+            p[3] = 0.0;
+        }
+        let entry = v.clone();
+        let (mut h, trace) = hull(v)?;
+        reduce(&mut h, v);
+        keep_zero_w(v)?;
+        keep_zero_w(v)?;
+        Ok((h, (entry, trace)))
+    };
+    let (_, first) = run()?;
+    let (h, second) = run()?;
+    Ok((h, [first, second]))
+}
+
 /// The `hkpConvexVerticesShape` with convex radius `radius` that createConvexGeometry `0x906AD0` and the
 /// ctor `0x8BBAF0` build from `points` (the P2b hull `0x4363A0`'s call, `0x436B8D`–`0x436BE5`).
 ///
-/// The builder is ported through the first pass of the hull builder `0x93F190` ([`welded_points`],
-/// [`hull`]); from there on it is not, and every call ends in an error naming what is missing.
+/// The builder is ported through `0x93F630` ([`welded_points`], [`hull_loop`]); from there on it is not,
+/// and every call ends in an error naming what is missing.
 pub fn convex_vertices_shape(points: &[[f32; 4]], radius: f32) -> Result<ConvexVerticesShape, String> {
-    let v = welded_points(points);
-    let (h, _) = hull(&v)?;
+    let mut v = welded_points(points);
+    let welded = v.len();
+    let (h, _) = hull_loop(&mut v)?;
     Err(format!(
-        "createConvexGeometry 0x906AD0 on {} points (welded to {}, hull of {} edges, convex radius {radius}): what follows the hull builder 0x93F190's first pass (0x93D2B0, 0x9399E0, the second pass, the validity test 0x943290, the triangles 0x93D550, the planes 0x93D620) and the hkpConvexVerticesShape ctor 0x8BBAF0 are not ported",
+        "createConvexGeometry 0x906AD0 on {} points (welded to {welded}, {} on the hull, {} edges, convex radius {radius}): what follows 0x93F630's hull loop (the validity test 0x943290, the triangles 0x93D550, the planes 0x93D620) and the hkpConvexVerticesShape ctor 0x8BBAF0 are not ported",
         points.len(),
         v.len(),
         h.len()
@@ -2265,12 +2374,70 @@ mod tests {
         assert_eq!((entries, keyed), (2889, 16850), "wrap entries and candidate keys gated");
     }
 
-    /// [`convex_vertices_shape`] stops after the hull builder's first pass with an error naming what
-    /// follows.
+    /// `0x93F630`'s loop, bit for bit, on all 97 rows: the geometry's vertices as the loop leaves them
+    /// (`geo_vertices`; `car_hull_builder.py` checks at `0x93F939` that nothing after the loop changes
+    /// them) are [`hull_loop`]'s. The second pass: on the 5 template rows whose first [`reduce`] drops
+    /// vertices (16 to 8), its entry vertices and every call of `0x93F190` in it are the exe's (the
+    /// `--pass2` table); on the other 92 its entry is the first pass's and the emulator exits 1 unless its
+    /// calls hold the first pass's edges (vertex, twin, next), so there it is gated against `builds`.
+    /// Negative controls: no vertex dropped differs on exactly those 5 rows; the kept vertices in the order
+    /// the hull's edges first name them, not in index order, differs on all 97.
     #[test]
-    fn the_shape_is_refused_after_the_hull_builders_first_pass() {
+    fn the_hull_loop_leaves_the_exes_geometry_vertices() {
+        let pass2 = table(include_str!("gate_data/convex_geometry/car_hull_builder_pass2_templates.tsv"));
+        let pass2: std::collections::HashMap<&str, &std::collections::HashMap<String, String>> = pass2.iter().map(|r| (r["key"].as_str(), r)).collect();
+        let mut dropped = std::collections::BTreeMap::new();
+        let (mut own_pass2, mut same_pass2, mut kept_all_differs, mut edge_order_differs) = (0, 0, 0, 0);
+        for (name, r) in &rows() {
+            let welded = vec4s(&r["welded"]);
+            let want = vec4s(&r["geo_vertices"]);
+            let mut v = welded.clone();
+            let (_, [(entry1, trace1), (entry2, trace2)]) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            assert_eq!(bits(&v), bits(&want), "{name} {}: the geometry's vertices", r["key"]);
+            assert_eq!(bits(&entry1), bits(&welded), "{name} {}: the first pass's vertices", r["key"]);
+            *dropped.entry(*name).or_insert(0) += welded.len() - v.len();
+            let (want_entry, want_builds) = match pass2.get(r["key"].as_str()) {
+                Some(p) => {
+                    own_pass2 += 1;
+                    (vec4s(&p["entry"]), builds(&p["builds"]))
+                }
+                None => {
+                    same_pass2 += 1;
+                    (welded.clone(), builds(&r["builds"]))
+                }
+            };
+            assert_eq!(bits(&entry2), bits(&want_entry), "{name} {}: the second pass's vertices", r["key"]);
+            assert_eq!(trace2.builds.len(), want_builds.len(), "{name} {}: the second pass's calls of 0x93F190", r["key"]);
+            for (k, ((gl, gh, ge), (wl, wh, we))) in trace2.builds.iter().zip(&want_builds).enumerate() {
+                assert_eq!((gl, gh), (wl, wh), "{name} {} second pass call {k}: the range", r["key"]);
+                assert!(same_edges(ge, we), "{name} {} second pass call {k} ({gl}-{gh}): the edges\n port {ge:?}\n exe  {we:?}", r["key"]);
+            }
+            assert_eq!(trace1.builds.len(), builds(&r["builds"]).len(), "{name} {}: the first pass's calls", r["key"]);
+            // controls: no vertex dropped; the kept vertices in the order the first pass's hull names them
+            if bits(&welded) != bits(&want) {
+                kept_all_differs += 1;
+            }
+            let mut order = Vec::new();
+            for e in &trace1.builds.last().expect("the top-level call").2 {
+                if !order.contains(&e.v) {
+                    order.push(e.v);
+                }
+            }
+            let by_edges: Vec<[f32; 4]> = order.iter().map(|&i| welded[i as usize]).collect();
+            if bits(&by_edges) != bits(&want) {
+                edge_order_differs += 1;
+            }
+        }
+        assert_eq!(dropped.into_iter().collect::<Vec<_>>(), [("MM", 0), ("WI", 0), ("templates", 40), ("weld", 0)], "vertices dropped by 0x93D2B0, by table");
+        assert_eq!((own_pass2, same_pass2), (5, 92), "second passes gated on their own table / on the first pass's");
+        assert_eq!((kept_all_differs, edge_order_differs), (5, 97), "negative controls: no drop; edge order");
+    }
+
+    /// [`convex_vertices_shape`] stops after `0x93F630`'s hull loop with an error naming what follows.
+    #[test]
+    fn the_shape_is_refused_after_the_hull_loop() {
         let (_, r) = &rows()[0];
         let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the rest is not ported");
-        assert!(e.contains("0x93D2B0") && e.contains("0x8BBAF0"), "{e}");
+        assert!(e.contains("0x943290") && e.contains("0x93D550") && e.contains("0x8BBAF0"), "{e}");
     }
 }
