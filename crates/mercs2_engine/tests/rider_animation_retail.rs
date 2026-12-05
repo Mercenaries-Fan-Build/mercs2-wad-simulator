@@ -30,8 +30,8 @@ fn assets() -> AssetSource {
 #[test]
 fn the_speed_boats_driver_plays_the_captures_clip() {
     let mut assets = assets();
-    let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let anim = HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
 
     let identity = anim.vehicle_identity(SPEED_BOAT).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((identity.class, identity.name), (pandemic_hash_m2("Boat"), pandemic_hash_m2("Cigarette")));
@@ -129,8 +129,8 @@ fn the_seated_hero_sits_where_the_capture_holds_him() {
 #[test]
 fn the_driver_seats_of_every_vehicle() {
     let mut assets = assets();
-    let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let anim = HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
     let (mut seats, mut no_set, mut full, mut idle_only, mut placeholder, mut composite) = (0, 0, 0, 0, 0, 0);
     for (&template, list) in &templates.seats {
         for seat in list.iter().filter(|s| s.flags.is_some_and(|f| f.driver)) {
