@@ -1507,10 +1507,11 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         Ok(true)
     }
 
-    /// Waking → awake, link children first (`0x4F7CB9`, each a no-op unless waking); the `LineRegion`
-    /// complete places its asset ([`StreamingWorld::line_region_complete`]), the weapon listeners' completes
-    /// make the `RuntimeWeapon` ([`StreamingWorld::weapon_listeners_complete`]) and the EquipmentLink complete
-    /// makes the record ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
+    /// Waking → awake, link children first (`0x4F7CB9`, each a no-op unless waking); then the listeners in the
+    /// activation array's order: the weapon listeners' completes (24..26) make the `RuntimeWeapon`
+    /// ([`StreamingWorld::weapon_listeners_complete`]), the `LineRegion` complete (79) places its asset
+    /// ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete (81) makes the record
+    /// ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
     /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the
     /// ModelName listener made.
     ///
@@ -1529,7 +1530,6 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             }
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
-        self.sw.line_region_complete(key)?;
         if !self.sw.weapon_listeners(key).is_empty() {
             match &mut self.present {
                 Some((_, world)) => self.sw.weapon_listeners_complete(key, world)?,
@@ -1546,6 +1546,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                 }
             }
         }
+        self.sw.line_region_complete(key)?;
         if self.sw.has_equipment_link(key) {
             match &mut self.present {
                 Some((_, world)) => self.sw.equipment_link_complete(key, world)?,
