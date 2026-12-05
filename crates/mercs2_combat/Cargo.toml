@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 mercs2_core = { workspace = true }
 mercs2_formats = { workspace = true }
+mercs2_water = { workspace = true }   # the rounds' water test reads the waterline (FUN_00480440, [0xED56FC])
 glam = "0.27"        # same version mercs2_core pins; canonical game space (LH, +Y up)
 hecs = "0.11"        # same ECS substrate mercs2_core re-exports
 
