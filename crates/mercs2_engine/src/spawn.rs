@@ -578,7 +578,7 @@ mod tests {
         world.get::<&mut VehicleControls>(car).unwrap().accel = 1.0; // throttle
 
         let audio = Rc::new(RefCell::new(crate::audio::AudioEngine::default()));
-        let mut gp = GameplaySystems::new(audio);
+        let mut gp = GameplaySystems::new(audio, Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         let mut tris = Vec::new(); // tiled ground (small triangles, as real geometry streams)
         for xi in -15..15 {
             for zi in -15..15 {
