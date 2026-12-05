@@ -13,9 +13,6 @@ use crate::combat::components::WeaponFrame;
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 
-/// The RuntimeSceneObject create the activation does not run yet: a round path that needs a record names it.
-const RSO_CREATE: &str = "no RuntimeSceneObject record: the port makes records only in the activation complete's ModelName listener 0x6696A0 (StreamingWorld::model_name_complete), and a key without one is not taken as retail's none here";
-
 /// The engine's rounds host for one step.
 pub struct EngineRoundHost<'a> {
     /// The SceneObject rows `0x017C02D8` and RuntimeSceneObject records `0x00DF9C90`.
@@ -62,25 +59,34 @@ impl SceneHost for EngineRoundHost<'_> {
         Ok(self.guids.write_scene_row(guid, pos, quat))
     }
 
-    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]). The port makes records only at the activation
-    /// complete (the ModelName listener `0x6696A0`), so no record is an error naming it, not retail's "no record".
+    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]); none without one, as the exe's lookups
+    /// answer it: the handle refresh `FUN_004350E0` leaves the handle's record 0 (`0x004350FA`), which the
+    /// round's readers skip (`0x0052FD7A`, `0x0052FE4F`), and the getter `FUN_00649C60` answers 0 (`0x00649CA5`).
     fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
-        let r = self.guids.runtime_scene(guid).ok_or_else(|| format!("0x{guid:08X}: {RSO_CREATE}"))?;
-        Ok(Some(SceneRecord { frame: WeaponFrame { pos: r.pos, stamp: r.stamp, quat: r.quat }, instance: r.render_object }))
+        Ok(self
+            .guids
+            .runtime_scene(guid)
+            .map(|r| SceneRecord { frame: WeaponFrame { pos: r.pos, stamp: r.stamp, quat: r.quat }, instance: r.render_object }))
     }
 
+    /// The frame write through the record a [`scene_record`](SceneHost::scene_record) found (the exe writes through
+    /// that record's pointer); the record gone in between is an error.
     fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String> {
-        let r = self.guids.runtime_scene_mut(guid).ok_or_else(|| format!("0x{guid:08X}: {RSO_CREATE}"))?;
+        let r = self
+            .guids
+            .runtime_scene_mut(guid)
+            .ok_or_else(|| format!("0x{guid:08X}: the RuntimeSceneObject record the round's lookup found is gone before its frame write"))?;
         (r.pos, r.stamp, r.quat) = (frame.pos, frame.stamp, frame.quat);
         Ok(())
     }
 
-    /// The render object's `+0x30` dword minus 1 (`0x0052FDC5`, `0x005302B1`), on the record that holds it.
+    /// The render object's `+0x30` dword minus 1 (`0x0052FDC5`, `0x005302B1`), on the record that holds it. The
+    /// exe decrements through the render object a found record's `+0x34` gave; no record holding it is an error.
     fn instance_countdown(&mut self, instance: u32) -> Result<(), String> {
         let r = self
             .guids
             .runtime_scene_of_render_object_mut(instance)
-            .ok_or_else(|| format!("render object 0x{instance:08X}: no RuntimeSceneObject record holds it; {RSO_CREATE}"))?;
+            .ok_or_else(|| format!("render object 0x{instance:08X}: no RuntimeSceneObject record holds it"))?;
         r.render_countdown = r.render_countdown.wrapping_sub(1);
         Ok(())
     }
@@ -294,8 +300,9 @@ mod tests {
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
-    /// and the RuntimeSceneObject record with its render object's countdown; a guid without a row or record is
-    /// an error naming the null read or the create `0x6696A0`.
+    /// and the RuntimeSceneObject record with its render object's countdown. A guid without a row is an error
+    /// naming the null read; one without a record has none (`0x004350FA`, `0x00649CA5`), and a write or countdown
+    /// through a record that is not there is an error.
     #[test]
     fn the_scene_reads_answer_from_the_guid_map() {
         let (mut gm, mut q) = (GuidMap::new(), DeleteQueue::default());
@@ -305,7 +312,9 @@ mod tests {
         assert_eq!(h.scene_object(7), Ok(Some(SceneObjectRow { template: 0x8000_0042, state: 0x2000 })));
         assert_eq!(h.scene_object(8), Ok(None));
         assert!(h.scene_frame(8).unwrap_err().contains("0x00434F95"));
-        assert!(h.scene_record(7).unwrap_err().contains("0x6696A0"), "no record: the create is named");
+        assert_eq!(h.scene_record(7), Ok(None), "no record: the exe's lookups answer 0");
+        let f0 = WeaponFrame { pos: [5.0; 3], stamp: 9, quat: [0.0, 1.0, 0.0, 0.0] };
+        assert!(h.set_scene_record(7, &f0).unwrap_err().contains("is gone"));
         assert!(h.write_scene_row(7, [4.0; 3], [0, 0, 0, 32000]).unwrap());
         h.guids.insert_runtime_scene(
             7,
@@ -324,7 +333,7 @@ mod tests {
         assert_eq!(h.scene_record(7), Ok(Some(SceneRecord { frame: f, instance: 0x55 })));
         h.instance_countdown(0x55).unwrap();
         assert_eq!(h.guids.runtime_scene(7).unwrap().render_countdown, 1);
-        assert!(h.instance_countdown(0x56).unwrap_err().contains("0x6696A0"));
+        assert!(h.instance_countdown(0x56).unwrap_err().contains("no RuntimeSceneObject record holds it"));
     }
 
     /// The game's round pass through the engine host: a round whose SceneObject row the GuidMap lacks is refused
