@@ -519,8 +519,9 @@ fn physical_link(host: &impl RoundHost, guid: u32) -> bool {
 }
 
 /// `FUN_00824790`: copy a frame. The position goes through the x87 stack (`fld`/`fstp`), which quiets a
-/// signalling NaN (the x87 load's defined behaviour with the invalid exception masked; G22 feeds no NaN, so
-/// this is INFERRED); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
+/// signalling NaN keeping its payload (the x87 load's defined behaviour with the invalid exception masked;
+/// gated by G25's pose 5, both signs, through `FUN_0052FCF0`'s and `FUN_005300E0`'s copies run from the
+/// bytes); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
 pub(crate) fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
     let stamp = dst.stamp.max(src.stamp).wrapping_add(1);
     dst.pos = src.pos.map(x87);
