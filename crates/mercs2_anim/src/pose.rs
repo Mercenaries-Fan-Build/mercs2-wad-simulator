@@ -560,6 +560,69 @@ pub(crate) fn inv_length(n: f32) -> f32 {
     }
 }
 
+/// `0x88D4F0`: the quaternion of a rotation (`hkQuaternion::set(const hkRotation&)`), `r` its three columns
+/// (`r[c][i]` = row `i` of column `c`, the 16-byte column stride the exe reads). With the trace
+/// `(r00 + r11) + r22` (stored as a float) above 0 (`fcom; test ah, 0x41; jne`, so 0 and NaN take the other branch):
+/// `s` = sqrt(trace + 1) (`[0xBEA990]` = 1.0; the sum and the root `_CIsqrt` `0x9EE730` each stored as a float),
+/// `t` = 0.5 / s, `(x, y, z)` = `((r21 - r12) t, (r02 - r20) t, (r10 - r01) t)`, `w` = 0.5 s (`0x88D518`..`0x88D57B`).
+/// Else `i` = the largest diagonal (1 when `r00 < r11`, then 2 when `r(i,i) < r22`; NaN compares keep `i`), `j`, `k`
+/// the next two of `(1, 2, 0)`: `s` = sqrt((r_ii - (r_kk + r_jj)) + 1), `q[i]` = 0.5 s, `w` = (r_kj - r_jk) t,
+/// `q[j]` = (r_ij + r_ji) t, `q[k]` = (r_ik + r_ki) t (`0x88D584`..`0x88D65B`).
+pub fn quat_from_rotation(r: &[[f32; 4]; 3]) -> [f32; 4] {
+    let at = |row: usize, col: usize| ld(r[col][row]);
+    let trace = st((at(0, 0) + at(1, 1)) + at(2, 2));
+    let root = |a: f64| {
+        let s = st(ld(st(a + 1.0)).sqrt());
+        (s, st(HALF / ld(s)))
+    };
+    if trace > 0.0 {
+        let (s, t) = root(ld(trace));
+        let t = ld(t);
+        return [
+            st((at(2, 1) - at(1, 2)) * t),
+            st((at(0, 2) - at(2, 0)) * t),
+            st((at(1, 0) - at(0, 1)) * t),
+            st(ld(s) * HALF),
+        ];
+    }
+    let next = [1usize, 2, 0];
+    let mut i = 0usize;
+    if r[0][0] < r[1][1] {
+        i = 1;
+    }
+    if r[i][i] < r[2][2] {
+        i = 2;
+    }
+    let j = next[i];
+    let k = next[j];
+    let (s, t) = root(at(i, i) - (at(k, k) + at(j, j)));
+    let t = ld(t);
+    let mut q = [0.0f32; 4];
+    q[i] = st(ld(s) * HALF);
+    q[3] = st((at(k, j) - at(j, k)) * t);
+    q[j] = st((at(i, j) + at(j, i)) * t);
+    q[k] = st((at(i, k) + at(k, i)) * t);
+    q
+}
+
+/// STAND-IN for the skeleton builder (the writer of resource `+0x9C`, not read): the reference-pose record (local,
+/// `hkQsTransform`, 0x30 bytes, the skeleton's `+0x14`) of one skeleton bone, from the bone's HIER node local matrix
+/// `m` (row-major, row vectors): translation `(m30, m31, m32, 0)`, scale `(1, 1, 1, 0)`, rotation the conjugate
+/// `(-x, -y, -z, w)` of [`quat_from_rotation`] of the matrix whose columns are HIER's first three columns. The
+/// conjugate and `0x88D4F0` are the port's choice, not a read of the builder. Measured on the 5012 bones of the 452
+/// live skeletons (330 models) of the five captures (`handoff/parity/ws-weapons39/t6_probe53.log`): parents,
+/// counts, translation and scale match every bone, and the rotation matches word for word on 4104 bones (the
+/// identity's `-0` / `+0` pattern included); on the other 908 one to four lanes are 1 to 3 ulps off.
+pub fn skeleton_reference_local(m: &[f32; 16]) -> BonePose {
+    let cols = [0, 1, 2].map(|c| [m[c], m[4 + c], m[8 + c], 0.0]);
+    let q = quat_from_rotation(&cols);
+    BonePose {
+        translation: [m[12], m[13], m[14], 0.0],
+        rotation: [-q[0], -q[1], -q[2], q[3]],
+        scale: [1.0, 1.0, 1.0, 0.0],
+    }
+}
+
 /// `0x88D960`: a unit quaternion rotating by π about an axis perpendicular to `v` (`w` = 0). The axis puts `v`'s
 /// component `k` into lane `j` and `-v[j]` into lane `k`, where `j` and `k` are picked from the magnitudes
 /// (`fabs`, each stored as a float).
@@ -728,6 +791,29 @@ impl HkaPose {
             }
         }
         Ok(&self.model[bone])
+    }
+
+    /// `0x878AE0` (returned through `0x879550` as the model array `+0x10`): every model record brought up to date.
+    /// With `+0x28` set it returns at once; else each bone in order whose flags have [`HkaPose::MODEL_DIRTY`] takes
+    /// its local record when it is a root (`0x878CEE`), else the parent's stored model record times its local record
+    /// (`0x878B45`..`0x878CE5`, the same compose as `0x8783B0`'s: the two listings differ only in operand order of
+    /// commutative products and sums, registers and stack slots), and loses that bit only (`0x878D3D`); then `+0x28`
+    /// = 1.
+    pub fn sync_model_space(&mut self) -> &[BonePose] {
+        if !self.model_in_sync {
+            for b in 0..self.flags.len() {
+                if self.flags[b] & Self::MODEL_DIRTY == 0 {
+                    continue;
+                }
+                self.model[b] = match self.parents[b] {
+                    -1 => self.local[b],
+                    p => qs_set_mul(&self.model[p as usize], &self.local[b]),
+                };
+                self.flags[b] &= !Self::MODEL_DIRTY;
+            }
+            self.model_in_sync = true;
+        }
+        &self.model
     }
 
     /// `0x879E60(bone, propagate)`: the bone's model record for writing.
