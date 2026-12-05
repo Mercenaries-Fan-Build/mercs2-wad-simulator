@@ -200,8 +200,8 @@ pub fn classify(chunks: &[Chunk]) -> Result<AnimContainerKind, String> {
     }
 }
 
-/// The track count a `trnm` body declares: the low 16 bits of its first word. The high half is a
-/// flag retail sets to `0xFFFF` on a whole class of clips (see [`crate::animgroup`]).
+/// The track count a `trnm` body declares: the low 16 bits of its first word. The high half is the
+/// root track ([`trnm_root_track`]); retail sets it to `0xFFFF` (no root) on a whole class of clips.
 ///
 /// Errors unless the body is exactly `8 + 4·count` bytes — the identity every retail `trnm` holds.
 pub fn trnm_track_count(trnm: &[u8]) -> Result<u32, String> {
@@ -216,6 +216,15 @@ pub fn trnm_track_count(trnm: &[u8]) -> Result<u32, String> {
         ));
     }
     Ok(count)
+}
+
+/// The root track a `trnm` body names: the high half of its first word as an `s16` (the clip loader
+/// `FUN_0067A7F0` reads `movzx` + `movsx` at `0x67AA41..0x67AA6A` and samples the root only when it is not
+/// negative, `0x67AC3A`). `None` for a negative index (retail's `0xFFFF`). Errors as [`trnm_track_count`].
+pub fn trnm_root_track(trnm: &[u8]) -> Result<Option<u16>, String> {
+    trnm_track_count(trnm)?;
+    let root = (u32_at(trnm, 0).expect("the length is checked") >> 16) as u16 as i16;
+    Ok(u16::try_from(root).ok())
 }
 
 /// The per-track bone name-hashes of a `trnm` body: the `count` words after the count word and the
@@ -483,6 +492,22 @@ mod tests {
         }
         assert_eq!(trnm_bone_hashes(&t), Ok(vec![0x1111_1111, 0x2222_2222]));
         assert!(trnm_bone_hashes(&t[..t.len() - 1]).is_err());
+    }
+
+    /// The high half is the signed root track: `0xFFFF` (retail's no-root value) is none, any index below
+    /// `0x8000` names a track.
+    #[test]
+    fn trnm_root_track_is_the_signed_high_half() {
+        let body = |word: u32| {
+            let mut t = word.to_le_bytes().to_vec();
+            t.extend_from_slice(&[0; 4 + 8]);
+            t
+        };
+        assert_eq!(trnm_root_track(&body(2 | 0xFFFF_0000)), Ok(None));
+        assert_eq!(trnm_root_track(&body(2 | 0x8000_0000)), Ok(None));
+        assert_eq!(trnm_root_track(&body(2)), Ok(Some(0)));
+        assert_eq!(trnm_root_track(&body(2 | 0x0001_0000)), Ok(Some(1)));
+        assert!(trnm_root_track(&body(3)).is_err());
     }
 
     #[test]
