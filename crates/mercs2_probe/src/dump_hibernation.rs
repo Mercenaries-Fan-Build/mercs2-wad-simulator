@@ -361,7 +361,7 @@ mod tests {
                     NodeSource::Light(l, _) => format!("light type {}", l.light_type),
                 };
                 let node = spheres.sphere(&mut w, o.node).unwrap_or_else(|e| panic!("{name}: key 0x{:08X}: {e}", row.key));
-                let r = o.activated_registration(node);
+                let r = o.activated_registration(mercs2_core::hibernation::scene_object_quat(o.quat), node);
                 let e = node_rows.entry(kind).or_default();
                 if node.is_some() && quantize(r.position) == row.q && r.base == row.base {
                     e.0 += 1;
