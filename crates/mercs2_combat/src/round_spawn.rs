@@ -625,17 +625,21 @@ fn follow_links<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, link
 /// - `0x2000` is the spawn flags' `0x2`; `+0x80` is GravityScale; `+0x88` is the Distance as a float;
 ///   `0x400` is set.
 /// - `0x20` is set when the round has a FlightNoise; `0x80` is the spawn flags' `0x40`.
-/// - Then the insert `FUN_00532DE0` (`FUN_0064A600`).
-fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, key: u32, params: &RoundParams) -> Result<(), String> {
-    let pp = resolve(host, key, |g| host.projectile_physics_row(g));
-    let hc = resolve(host, key, |g| host.hibernation_row(g));
+/// - Then the insert `FUN_00532DE0` (`0x00531CAA`, `esi` = RuntimeProjectile `0x017BED48`): `FUN_0064A600`, and
+///   when the container's row count `+0x1C` moved (`0x00532DFA`, a row new to the round) the container's
+///   generation `+0x48` goes up by 1 (not held: the port's rows are hecs components) and, through the slot
+///   `[0x0244FE40]` (`0x0055153E` in both captures: `cmp byte [0x00CFB58A], 0`, back to `0x00532E07`), the row
+///   is reported with the container's own id `[+0x04]` = [`RUNTIME_PROJECTILE_ID`] ([`RoundHost::row_added`]).
+fn register(world: &mut World, state: &mut FlightState, host: &mut impl RoundHost, key: u32, params: &RoundParams) -> Result<(), String> {
+    let pp = resolve(&*host, key, |g| host.projectile_physics_row(g));
+    let hc = resolve(&*host, key, |g| host.hibernation_row(g));
     let (Some(pp), Some(hc)) = (pp, hc) else { return Ok(()) };
     let mut pose = host.scene_frame(key)?;
     pose.stamp = pose.stamp.max(1).wrapping_add(1);
     let mut flags = 0x140;
     flags = (flags & !0x2000) | ((params.flags << 12) & 0x2000);
     flags |= 0x400;
-    let noise = resolve(host, key, |g| host.flight_noise_row(g)).is_some();
+    let noise = resolve(&*host, key, |g| host.flight_noise_row(g)).is_some();
     flags = (flags & 0xFFFF_FF5F) | (u32::from(noise) << 5) | ((params.flags & 0x40) << 1);
     let rec = RuntimeProjectile {
         pose,
@@ -660,6 +664,7 @@ fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, k
         None => {
             let e = world.spawn((rec,));
             state.table.insert(key, e);
+            host.row_added(key, RUNTIME_PROJECTILE_ID);
         }
     }
     Ok(())
@@ -715,7 +720,9 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 ///    `t` = the SceneObject + its forward × `dist`; `n` = [`normalise`]`(t − b)`; the frame looking along `n`
 ///    from `t − n × dist`, counter 1, goes to [`place_flight`] with the SceneObject's pose, and
 ///    becomes the record's pose (`FUN_0052FFF0`). With `0x800` the round first gets a tracer
-///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`): not ported, an error.
+///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`, keyed by the round; its new row is reported with
+///    that container's id [`RUNTIME_FAKE_PROJECTILE_ID`], −1, which `FUN_00665590` drops, so it sets no id
+///    bit): not ported, an error.
 /// 6. The pre-advance, for an overshoot above 0 without `0x20` or spawn flag `0x10`: `d` = speed ×
 ///    overshoot = `+0x6C`; two poses from the SceneObject ([`pose_fetch`](crate::projectile::pose_fetch),
 ///    `FUN_0052FE70`), each moved `d` along its forward; both in the world box: they go to
@@ -1181,8 +1188,8 @@ mod tests {
         fn random_vector(&mut self) -> [f32; 3] {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn row_added(&mut self, _guid: u32, _id: i16) {
-            panic!("G22 runs FUN_00531850 only")
+        fn row_added(&mut self, guid: u32, id: i16) {
+            self.calls.borrow_mut().push(format!("X:0x{guid:08X}:{id}"));
         }
         fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
             panic!("G22 runs FUN_00531850 only")
@@ -1361,10 +1368,11 @@ mod tests {
                 Ok(())
             })
             .unwrap_or_else(|err| panic!("{line}: {err}"));
-            // the exe's order: W, I (a new round) or T, A (a relaunched one), C; the generator appends R and S
-            // after the run
+            // the exe's order: W, I and its row report X (a new round) or T, A (a relaunched one), C; the
+            // generator appends R and S after the run
             let mut ordered: Vec<String> = host.calls.borrow().iter().filter(|s| s.starts_with('W')).cloned().collect();
             ordered.extend(calls.borrow().iter().filter(|s| s.starts_with('I')).cloned());
+            ordered.extend(host.calls.borrow().iter().filter(|s| s.starts_with('X')).cloned());
             for s in host.calls.borrow().iter().filter(|s| *s == "T" || s.starts_with('A')) {
                 ordered.push(s.clone());
             }
