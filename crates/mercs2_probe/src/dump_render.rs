@@ -519,6 +519,15 @@ mod retail_tests {
     use mercs2_engine::anim::graph::BoneTable;
     use std::path::Path;
 
+    /// The five v1.0 captures of `updated-chris-exports`.
+    const CAPTURES: [&str; 5] = [
+        "20261021_chris-jacobs-flying-winch.dmp",
+        "20261021_chris-jacobs-mid-mission.dmp",
+        "20261021_clean-load-chris-jacobs-7-percent.dmp",
+        "20261021_mattias-nilson-jacket-skin.dmp",
+        "20261103_new-game-first-mission-start.dmp",
+    ];
+
     /// A skeleton as the capture holds it (`[p0 + 4]`, an hkaSkeleton: `+4` parents (i16), `+8` their count, `+0x10`
     /// the bone count, `+0x14` the reference pose (0x30 bytes per bone), `+0x18` its count).
     fn captured_skeleton(mem: &crate::dump::Mem<'_>, skel: u32) -> (Vec<i16>, Vec<mercs2_engine::anim::graph::BonePose>) {
@@ -581,6 +590,65 @@ mod retail_tests {
         }
     }
 
+    /// Every live model instance's skeleton (`[[inst] + 4]`) in the five captures against the port's
+    /// [`mercs2_engine::game_world::model_skeleton_reference`] of its model: the bone count, each bone's parent, and
+    /// each reference-pose record's translation and scale words. The rotation words are NOT compared: the port's
+    /// rotation is a stand-in for the unread skeleton builder and differs by 1 to 3 ulps on 908 of the 5012 live
+    /// bones (`handoff/parity/ws-weapons39/t6_ana.txt`; the support inventory, row 26); the count of bones whose
+    /// rotation differs is printed.
+    #[test]
+    fn every_live_skeleton_has_the_ports_parents_counts_translation_and_scale() {
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let words = |v: &[f32; 4]| v.map(f32::to_bits);
+        let mut ports = std::collections::HashMap::new();
+        let (mut skeletons, mut bones, mut rotation_differs) = (0usize, 0usize, 0usize);
+        let mut models = std::collections::BTreeSet::new();
+        for name in CAPTURES {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let rso = mem.container_named("RuntimeSceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut seen = std::collections::BTreeSet::new();
+            for r in mem.records(&rso).unwrap_or_else(|e| panic!("{name}: {e}")) {
+                let inst = mem.u32(r.va + 0x30).unwrap();
+                if inst == 0 {
+                    continue;
+                }
+                let p0 = mem.u32(inst).unwrap();
+                let skel = mem.u32(p0 + 4).unwrap();
+                if !seen.insert(skel) {
+                    continue;
+                }
+                let model = mem.u32(mem.u32(p0 + 8).unwrap() + 4).unwrap();
+                let what = format!("{name} key 0x{:08X} model 0x{model:08X} skeleton 0x{skel:08X}", r.key);
+                let (par, reference) = captured_skeleton(&mem, skel);
+                let (want_par, want_ref) = ports
+                    .entry(model)
+                    .or_insert_with(|| {
+                        let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                        mercs2_engine::game_world::model_skeleton_reference(&lods[0].container).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"))
+                    })
+                    .clone();
+                assert_eq!(reference.len(), want_ref.len(), "{what}: bones");
+                assert_eq!(par, want_par, "{what}: parents");
+                for (b, (got, want)) in reference.iter().zip(&want_ref).enumerate() {
+                    assert_eq!(words(&got.translation), words(&want.translation), "{what}: bone {b} translation");
+                    assert_eq!(words(&got.scale), words(&want.scale), "{what}: bone {b} scale");
+                    if words(&got.rotation) != words(&want.rotation) {
+                        rotation_differs += 1;
+                    }
+                }
+                skeletons += 1;
+                bones += reference.len();
+                models.insert(model);
+            }
+        }
+        eprintln!("{skeletons} live skeletons of {} models, {bones} bones; rotation words differ on {rotation_differs} (not compared)", models.len());
+        assert!(models.contains(&0x0BBA_3066) && models.contains(&0xA250_FA25), "the new-game hero and Carbine were compared");
+    }
+
     /// Every live model instance (a RuntimeSceneObject's `+0x30`, `0x2A8` bytes) of each capture, read as
     /// `FUN_00688770` → `0x02467440` → `0x68FB10` read it:
     /// - `[inst + 0]` is the model resource `+ 0x98` (`[p0 + 8]` is the resource, its `+4` the model hash);
@@ -603,13 +671,7 @@ mod retail_tests {
         let mut seen = std::collections::BTreeMap::new();
         let mut roots = std::collections::BTreeMap::new();
         let mut ng = Vec::new();
-        for name in [
-            "20261021_chris-jacobs-flying-winch.dmp",
-            "20261021_chris-jacobs-mid-mission.dmp",
-            "20261021_clean-load-chris-jacobs-7-percent.dmp",
-            "20261021_mattias-nilson-jacket-skin.dmp",
-            "20261103_new-game-first-mission-start.dmp",
-        ] {
+        for name in CAPTURES {
             let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
             let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
             let rso = mem.container_named("RuntimeSceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
