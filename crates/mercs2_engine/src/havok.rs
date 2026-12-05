@@ -110,9 +110,10 @@ pub struct ClassRecord {
     pub kind: i32,
     /// The two-pass flag the class's build slot passes CreatePhysics (`[ebp+0x20]`,
     /// `BuildArgs::two_pass`), read at the slot's push: boat `push ebx` = 1 at `0x4355E9`, car
-    /// `push 0x1` at `0x436F60`, static `push 0` at `0x435EF6`, dynamic prop `push 0` at `0x43CDD7`,
-    /// terrain `push 0` (`FUN_0041B0D0`'s eighth argument) at `0x441FB3`. `None` for a class whose
-    /// slot is not read; construction under it is an error.
+    /// `push 0x1` at `0x436F60`, aircraft (slot `0x4393C0`) `push 0x1` at `0x4394B1`, static `push 0` at
+    /// `0x435EF6`, dynamic prop `push 0` at `0x43CDD7`, terrain `push 0` (`FUN_0041B0D0`'s eighth
+    /// argument) at `0x441FB3`. `None` for the rope/hook, whose slot `+0x120` (`0x430E70`) does not call
+    /// CreatePhysics and whose builder is not read; construction under it is an error.
     pub two_pass: Option<bool>,
 }
 
@@ -139,7 +140,7 @@ pub const CLASS_RECORDS: [ClassRecord; 7] = [
     ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6, two_pass: Some(false) },
     ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: CAR_OWNER, name: "car", layer_record: CAR_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(CAR_QUALITY), attaches_buoyancy: true, kind: 2, two_pass: Some(true) },
-    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: None },
+    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: Some(true) },
     ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9, two_pass: None },
 ];
@@ -4634,7 +4635,7 @@ mod retail {
             assert_eq!(boat_body, body);
             assert_eq!(r.world.entry_kind(boat_body, fixed), (2, AGENT_LIST_LIST));
             let agents: Vec<(u32, u32, u8)> = r.world.child_entries(boat_body, fixed).into_iter().filter(|e| e.2 != 0).collect();
-            assert!(!agents.is_empty() && agents.iter().all(|a| a.2 == 2), "template 0x{template:08X}: hull-vs-MOPP child agents {agents:?}");
+            assert_eq!(agents, [(0, 0, 2), (1, 0, 2), (2, 0, 2)], "template 0x{template:08X}: a hull-vs-MOPP agent for each hull");
             let points = r.contact_points(e);
             let v = r.world.motion(body).linear_velocity();
             println!(
@@ -4643,7 +4644,8 @@ mod retail {
                 spot.y,
                 v.length(),
             );
-            assert!(points > 0 && b.drive.contacts > 0, "template 0x{template:08X}: {points} points");
+            assert_eq!(points, 8, "template 0x{template:08X}: this port's contact points at rest");
+            assert!(b.drive.contacts > 0, "template 0x{template:08X}: the actor counts its contacts");
             let manager = r.world.entry_manager(boat_body, fixed);
             assert_eq!(r.world.entities.managers[manager].atom.num_contact_points() as i32, r.contact_points(e));
             assert!(v.length() < 0.3, "template 0x{template:08X} at rest: {v:?}");
