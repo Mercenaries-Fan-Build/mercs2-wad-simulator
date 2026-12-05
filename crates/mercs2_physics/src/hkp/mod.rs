@@ -33,6 +33,7 @@
 //! | [`epa`] | the penetration-depth subtree `FUN_00941E10` |
 //! | [`manifold`] | the convex-vs-triangle manifold: refresh `FUN_00916360`, add `FUN_00918580`, reduction `FUN_00917A40`, match, removes |
 //! | [`convex_agent`] | agent3 #10, any convex against a triangle or a convex: create `FUN_00901380`, process `FUN_00901510`, removePoints `FUN_00901310`; agent2 #29's getPenetrations `0x8CE990` |
+//! | [`capsule_agent`] | the getClosestPoints of agent2 #38 capsule-capsule `0x8B7130` (with `FUN_00923C70`); #40 capsule-triangle `0x8B8390` is unported |
 //! | [`aabb`] | the post-integrate AABB update `FUN_008EF520` with the swept transforms `FUN_008CFDA0`: the entity's bounding-volume record and the child records |
 //! | [`broadphase`] | `hkp3AxisSweep` (16-bit): update, single and batch add, removal, re-query, the ray walk `0x933130`, the AABB cache `0x9361A0` and querySingleAabb `0x930780`, getExtents `0x92F690`, the float add `0x92FD00` and update `0x9317A0`; the typed broadphase handle; removeDuplicates `FUN_008CD850`; the deferred-pair order `FUN_008F7220` |
 //! | [`phantom`] | `hkpCachingShapePhantom` (vtable `0xB5988C`): its constructor `0x8E7D60`, calcAabb `0x8E78F0`, setPosition `0x8E7860` and the overlap add / remove / test `0x8E7BD0` / `0x8E7AA0` / `0x8E7A50` with its cached agents' agent2 types; `hkpAabbPhantom` (vtable `0xB594C8`): its constructor `0x8DEEA0`, calcAabb `0x8DE6B0`, setAabb `0x8DE700` and the overlap add / test / remove `0x8DEB80` / `0x8DEB40` / `0x8DEBD0` |
@@ -62,6 +63,7 @@ mod broadphase_gate;
 pub mod buoyancy;
 #[cfg(test)]
 mod buoyancy_gate_n10;
+pub mod capsule_agent;
 pub mod character;
 #[cfg(test)]
 mod bvtree_gate_n8;
