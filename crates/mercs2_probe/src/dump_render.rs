@@ -871,6 +871,73 @@ mod retail_tests {
         assert!(models.contains(&0x0BBA_3066) && models.contains(&0xA250_FA25), "the new-game hero and Carbine were compared");
     }
 
+    /// Every live render node (a RuntimeSceneObject's `+0x34`) of the five captures:
+    /// - with class word `0xBAB0F0` (Full, `FUN_00471FB0`) or `0xBAB160` (Tiny, `FUN_00477D10`), the two the ModelName
+    ///   complete makes (other classes come from other creators and are counted, not read),
+    /// - its `+0x1E0` is a model resource whose `+0x18` dword is the model's `INFO` `+0x1C`
+    ///   ([`mercs2_formats::model_cubeize::ModelHeader::flags`], stored by `FUN_00470D60` at `0x470E8C`), word for word;
+    /// - the new-game Carbine's, Grenade's and C4's `+0x10` word is [`mercs2_core::RenderNode::constructed`]'s
+    ///   (`0x0294`) with bit 0 set (`0x52721E`): `0x0295`.
+    ///
+    /// Printed, not compared: how many nodes' `+0x10` equal the constructors' write and the bits the rest differ in
+    /// (the exe's other writers of the word, not ported).
+    #[test]
+    fn every_live_render_nodes_resource_word_is_the_models_info_word() {
+        use mercs2_core::{RenderNode, RenderNodeClass};
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let mut info: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut weapons = Vec::new();
+        for name in CAPTURES {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let rso = mem.container_named("RuntimeSceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (mut nodes, mut equal) = (0usize, 0usize);
+            let mut differ: std::collections::BTreeMap<(&str, u16, u16), usize> = std::collections::BTreeMap::new();
+            let mut others = std::collections::BTreeMap::new();
+            for r in mem.records(&rso).unwrap_or_else(|e| panic!("{name}: {e}")) {
+                let ro = mem.u32(r.va + 0x34).unwrap();
+                if ro == 0 {
+                    continue;
+                }
+                let what = format!("{name} key 0x{:08X} render node 0x{ro:08X}", r.key);
+                let class = match mem.u32(ro).unwrap() {
+                    0x00BA_B0F0 => RenderNodeClass::Full,
+                    0x00BA_B160 => RenderNodeClass::Tiny,
+                    c => {
+                        *others.entry(c).or_insert(0usize) += 1;
+                        continue;
+                    }
+                };
+                let res = mem.u32(ro + 0x1E0).unwrap();
+                let model = mem.u32(res + 4).unwrap();
+                let flags = *info.entry(model).or_insert_with(|| {
+                    let c = mercs2_engine::wad::extract_container(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                    mercs2_formats::model_cubeize::parse_model_header(&c).unwrap_or_else(|| panic!("model 0x{model:08X}: no INFO leaf")).flags
+                });
+                assert_eq!(mem.u32(res + 0x18).unwrap(), flags, "{what}: model 0x{model:08X} resource 0x{res:08X} +0x18");
+                let ctor = RenderNode::constructed(class, model, flags).flags;
+                let word = mem.u16(ro + 0x10).unwrap();
+                nodes += 1;
+                if word == ctor {
+                    equal += 1;
+                } else {
+                    *differ.entry((if class == RenderNodeClass::Full { "Full" } else { "Tiny" }, word & !ctor, ctor & !word)).or_insert(0) += 1;
+                }
+                if name.starts_with("20261103") && [0x4000_5256, 0x4000_5258, 0x4000_5259].contains(&r.key) {
+                    assert_eq!((class, ctor, word), (RenderNodeClass::Full, 0x0294, 0x0295), "{what}: model 0x{model:08X}: the constructors' word, then the mark");
+                    weapons.push(r.key);
+                }
+            }
+            eprintln!("{name}: {nodes} render nodes, each resource +0x18 the model's INFO +0x1C; +0x10 equal to the constructors' write on {equal}; the rest (class, bits set, bits clear) -> count: {differ:04X?}; render objects of other classes (class -> count): {others:08X?}");
+            assert_ne!(nodes, 0, "{name}: no RuntimeSceneObject holds a render node");
+        }
+        weapons.sort_unstable();
+        assert_eq!(weapons, [0x4000_5256, 0x4000_5258, 0x4000_5259], "the new-game Carbine, Grenade and C4 were compared");
+    }
+
     /// Every live model instance (a RuntimeSceneObject's `+0x30`, `0x2A8` bytes) of each capture, read as
     /// `FUN_00688770` → `0x02467440` → `0x68FB10` read it:
     /// - `[inst + 0]` is the model resource `+ 0x98` (`[p0 + 8]` is the resource, its `+4` the model hash);
