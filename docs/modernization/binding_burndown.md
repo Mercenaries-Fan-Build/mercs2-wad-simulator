@@ -141,8 +141,9 @@ Residue (unbacked): asset-preload/streaming controls (`RequiredAsset`/`DisableAs
 profile fields. `time_scale` is stored but not yet read by the fixed-tick — wire that next.
 
 ### 10. Ai residue — perception subjects, spawn-list channels, exclusion zones, road/lane spawning (~20) — LOW
-`AddSubject`/`RemoveSubject`/`ThreatPerception` (perception subject list), `SetSpawnList`/spawn-list
-channel model, `SetExclusionZone`/road exceptions, `SetTrafficSpawning`/`SetRoadSpawning`/`SetLaneActive`.
+`AddSubject`/`RemoveSubject`/`ThreatPerception` (perception subject list), the spawn-list channel model
+(`ClearSpawnListChanges`/`ResetAllSpawnLists`; `SetSpawnList` is an error until the override chain is ported),
+`SetExclusionZone`/road exceptions, `SetTrafficSpawning`/`SetRoadSpawning`/`SetLaneActive`.
 Back as the perception + traffic/spawn-list models grow in `mercs2_ai`/`mercs2_population`.
 
 ## Genuinely-stripped (stub IS faithful — do not "fix")
