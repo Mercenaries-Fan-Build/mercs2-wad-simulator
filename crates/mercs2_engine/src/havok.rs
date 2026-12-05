@@ -952,19 +952,146 @@ const CAR_KMH_PER_MS: u32 = 0x4066_6666;
 const CAR_CONTACT_SPEED: u32 = 0x40A0_0000;
 /// `f32 [0xB9B664]` = 1.0.
 const ONE: f32 = 1.0;
+/// The record words the actor ctor copies for the steering and the tyres (`0x449506`–`0x4497B8`):
+/// `SteerMaxAngle` (to each wheel's `+0x10C`, `0x44E087`), `SteerSpeed`, `SteeringInertia`,
+/// `SteerNoInputInertia`, `SteerDiffSignInertia`, `LowSpeedSteerSpeed`, `LowSpeedLimit`,
+/// `HighSpeedSteerLoss` (and its two multipliers after it), `HiSpeedGrip`, `ExtraInvisibleSpringLength`,
+/// `SuspSteerSwayAmp`, `PitNearWheelFrictionMulit`, `PitFarWheelFrictionMulit`.
+const CAR_STEER_MAX_ANGLE: usize = 0x004;
+const CAR_STEER_SPEED: usize = 0x00C;
+const CAR_STEERING_INERTIA: usize = 0x010;
+const CAR_STEER_NO_INPUT_INERTIA: usize = 0x014;
+const CAR_STEER_DIFF_SIGN_INERTIA: usize = 0x018;
+const CAR_LOW_SPEED_STEER_SPEED: usize = 0x01C;
+const CAR_LOW_SPEED_LIMIT: usize = 0x020;
+const CAR_HIGH_SPEED_STEER_LOSS: usize = 0x024;
+const CAR_HI_SPEED_GRIP: usize = 0x048;
+const CAR_EXTRA_INVISIBLE_SPRING_LENGTH: usize = 0x10C;
+const CAR_SUSP_STEER_SWAY_AMP: usize = 0x110;
+const CAR_PIT_WHEEL_FRICTION: usize = 0x184;
+/// The front and rear wheel blocks (`Axle` 0 and other, `0x44DF82`), and in each `Radius`, `SuspStrength`,
+/// `SuspDamp`, `SuspExpLength`, `SuspCmpLength`, `FrictionFwd`, `FrictionSide`, `EmergencyBrake`, `Brake`,
+/// `Rev180FrictionMulti` at these offsets.
+const CAR_WHEEL_BLOCKS: [usize; 2] = [0x050, 0x078];
+const WHEEL_RADIUS: usize = 0x00;
+const WHEEL_SUSP_STRENGTH: usize = 0x04;
+const WHEEL_SUSP_DAMP: usize = 0x08;
+const WHEEL_SUSP_EXP_LENGTH: usize = 0x0C;
+const WHEEL_SUSP_CMP_LENGTH: usize = 0x10;
+const WHEEL_FRICTION_FWD: usize = 0x14;
+const WHEEL_FRICTION_SIDE: usize = 0x18;
+const WHEEL_EMERGENCY_BRAKE: usize = 0x1C;
+const WHEEL_BRAKE: usize = 0x20;
+const WHEEL_REV180_FRICTION: usize = 0x24;
+/// `f32 [0xBA8724]` = 0.4: a wheel's contact time on a hit (`0x44E7F4`), which `0x44A550` counts.
+const CAR_CONTACT_TIME: u32 = 0x3ECC_CCCD;
+/// `f32 [0xDFDB5C]` = −1 (a `.data` word; the exe file's and every capture's): the ctor's
+/// `+0x118` and the spring's down axis.
+const MINUS_ONE: u32 = 0xBF80_0000;
+/// `f32 [0xBEAA2C]` = −0.0, which the code negates by subtracting from.
+const MINUS_ZERO: u32 = 0x8000_0000;
+/// `f32 [0xBBB99C]` = 0.5.
+const HALF: u32 = 0x3F00_0000;
+/// `f32 [0xB977F8]` = 1e-4: the threshold of the spring's cast test, the pit timer test and the steering
+/// pedals' tests.
+const CAR_SMALL: u32 = 0x38D1_B717;
+/// The lerp `0x714D90`'s constants: `[0xB92B3C]` 1e-5 (the rate times it, squared, is its early-out
+/// distance), `[0xBEAA78]` 16.666668 (a longer dt jumps), `[0xBEAA74]` 0.9999 (the rate above which the
+/// jump keeps the start), `[0xBCD278]` 1/60 (its step), `[0xBEAA70]` 59.999996 (1 over the step).
+const LERP_EPS: u32 = 0x3727_C5AC;
+const LERP_LONG: u32 = 0x4185_5556;
+const LERP_HOLD: u32 = 0x3F7F_F972;
+const LERP_STEP: u32 = 0x3C88_8889;
+const LERP_RATE: u32 = 0x426F_FFFF;
+/// The handbrake ramp: `[0xB9B980]` 20 km/h, below which it eases at rate 0.5; `[0xBEAA88]` 0.925, above
+/// which it falls by dt · `[0xB92B58]` 0.1; else it eases at `[0xDFDDE0]` 0.975 with the throttle or the
+/// steering above 0.5 and `[0xDFDDC4]` 0.95 without (`0x449ED1`–`0x449F62`).
+const CAR_RAMP_SLOW_KMH: u32 = 0x41A0_0000;
+const CAR_RAMP_HIGH: u32 = 0x3F6C_CCCD;
+const CAR_RAMP_FALL: u32 = 0x3DCC_CCCD;
+const CAR_RAMP_RATES: [u32; 2] = [0x3F73_3333, 0x3F79_999A];
+/// The spring's `[0xBB3E44]` 0.9: the rate `+0x04` eases at while in contact; also the static's start
+/// without the brake.
+const CAR_RAMP_04_RATE: u32 = 0x3F66_6666;
+/// The tyres' `[0xBA8990]` 3: the lengthwise factor at a standstill (`0x44F10F`); `[0xB9C328]` 0.15:
+/// the side loss per steering of a braked wheel that does not steer (`0x44F1D4`); `[0xBD2154]` 25:
+/// the squared km/h under which a braked override wheel takes its `Brake` (`0x44F1FB`); `[0xB97EEC]`
+/// 0.01: the ramp above which the handbrake arm runs (`0x44F28E`); `[0xB9776C]` 0.75 and `[0xBEAD70]`
+/// 0.55: the steering's share of that arm for a wheel that does not steer and one that does;
+/// `[0xBEAD6C]` 0.67 and `[0xDFDD74]` 0.33: its scale and floor; `[0xD2D838]` 0.99: the reverse blend's
+/// rate unless the target is above it.
+const CAR_TYRE_STANDSTILL: u32 = 0x4040_0000;
+const CAR_TYRE_STEER_LOSS: u32 = 0x3E19_999A;
+const CAR_TYRE_SLOW_KMH2: u32 = 0x41C8_0000;
+const CAR_TYRE_RAMP_MIN: u32 = 0x3C23_D70A;
+const CAR_TYRE_EBRAKE_STEER: [u32; 2] = [0x3F40_0000, 0x3F0C_CCCD];
+const CAR_TYRE_EBRAKE_SCALE: u32 = 0x3F2B_851F;
+const CAR_TYRE_EBRAKE_FLOOR: u32 = 0x3EA8_F5C3;
+const CAR_TYRE_REV_RATE: u32 = 0x3F7D_70A4;
+/// The steering's `[0xB92874]` 2.0 (the rotated axis's factor, `0x44F895`) and `[0xB9B700]` 5 (the shown
+/// angle's rate, `0x44FB99`); the axle sums' 5 (the side roll's scale, `0x44F528`).
+const TWO: u32 = 0x4000_0000;
+const FIVE: u32 = 0x40A0_0000;
 
 /// The car actor (vtable [`CAR_ACTOR`], 0x284 bytes), as the action create `0x437080` and its ctor
 /// `0x449460` leave it, as far as this port holds it: its wheels, its box volume, the fields
 /// applyAction's frame (`0x44DB60` up to its call of `0x449DC0`, [`CarActor::apply_action`]) reads and
 /// writes, and its contact listener. Its entity (`+0x18`, `+0x260`) is the first link's body.
 ///
-/// Not held: the other record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) and
-/// the constants `+0x270`, `+0x274`, `+0x278` (`0x449C2D`–`0x449C52`), which only applyAction's parts after
-/// the frame read (not ported).
+/// Not held: the other record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) but
+/// its gear `+0x98`, and the constants `+0x270`, `+0x274` (`0x449C2D`–`0x449C39`), which only applyAction's
+/// parts after the suspension read (not ported).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarActor {
     /// `+0x54` (count `+0x208`): the wheels, in the ctor's walk of the `_CarWheel` container.
     pub wheels: Vec<CarActorWheel>,
+    /// `+0x28`, `+0x2C`, `+0x30`, `+0x34`: the driver's steering, throttle, brake and handbrake; 0 from the
+    /// ctor (`0x4494A5`–`0x4494B4`). Their writers (the owner's input path, `0x437699`–`0x4376CB` among
+    /// them) are not ported.
+    pub steer_input: f32,
+    /// `+0x2C`.
+    pub throttle: f32,
+    /// `+0x30`.
+    pub brake: f32,
+    /// `+0x34`.
+    pub handbrake: f32,
+    /// `+0x50`: the handbrake's ramp, 1 while `+0x34` is not 0, then eased back to 0 by the suspension
+    /// `0x449DC0`; 0 from the ctor (`0x4494C6`).
+    pub handbrake_ramp: f32,
+    /// `+0x98`: the gearbox block's gear (`0x44FC10` sets 1, `0x44FD86`); 0 is reverse.
+    pub gear: i32,
+    /// `+0x188` `SteerSpeed`, `+0x18C` `SteeringInertia`, `+0x19C` `SteerNoInputInertia`, `+0x1A0`
+    /// `SteerDiffSignInertia` (record `+0x0C`..`+0x18`, `0x449506`–`0x449524`).
+    pub steer_speed: f32,
+    /// `+0x18C`.
+    pub steering_inertia: f32,
+    /// `+0x19C`.
+    pub steer_no_input_inertia: f32,
+    /// `+0x1A0`.
+    pub steer_diff_sign_inertia: f32,
+    /// `+0x190`, `+0x194`, `+0x198`: `HighSpeedSteerLoss`, its `BrakeMulti` and `NoThrottleMulti`
+    /// (record `+0x24`..`+0x2C`), each clamped to [0, 1] (`comiss`, `0x44952A`–`0x449587`).
+    pub high_speed_steer_loss: [f32; 3],
+    /// `+0x1B0` `SuspSteerSwayAmp` (record `+0x110`, `0x4495D0`).
+    pub susp_steer_sway_amp: f32,
+    /// `+0x1B4` `HiSpeedGrip` (record `+0x48`, `0x4495C7`).
+    pub hi_speed_grip: f32,
+    /// `+0x1C8` `LowSpeedSteerSpeed`, `+0x1CC` `LowSpeedLimit` (km/h) (record `+0x1C`, `+0x20`,
+    /// `0x44971C`, `0x449725`).
+    pub low_speed_steer_speed: f32,
+    /// `+0x1CC`.
+    pub low_speed_limit: f32,
+    /// `+0x20C` `PitNearWheelFrictionMulit`, `+0x210` `PitFarWheelFrictionMulit` (record `+0x184`, `+0x188`,
+    /// `0x4497A6`, `0x4497B2`): the axles' friction multipliers while the pit blend runs.
+    pub pit_wheel_friction: [f32; 2],
+    /// `+0x278`: the span the pit blend's timer [`CarActor::timer`] is measured in; 1.0 from the ctor
+    /// (`0x449C52`). The pit message handler `0x44D3B0` copies it to the timer.
+    pub pit_blend_span: f32,
+    /// `+0x280`: whether the body moved along its third column (`0x44D3B0`, the owner's handler of
+    /// message `0x39D42118` at `0x43772A`, its only writer). The ctor does not write it, so until a pit
+    /// message the suspension reads the allocator block's old byte (retail-defect catalog #51; the
+    /// mid-mission capture holds 0x00, 0x0A, 0x14, 0x25, 0x55 and 0xE4 there): the port starts it at 0.
+    pub moving_forward: u8,
     /// `+0x25C`: the volume of the body shape's box (`0x449BE9`–`0x449C15`).
     pub volume: f32,
     /// `+0x16C`: the speed's share of `MaxSpeed`, clamped to [0, 1] (`0x44DD48`–`0x44DD8E`); 0 from the
@@ -986,6 +1113,8 @@ pub struct CarActor {
     /// `+0x26C`: the time the frame adds each step's dt to (`0x44DC84`–`0x44DC91`); 10000 from the ctor.
     pub age: f32,
     /// `+0x27C`: a timer the frame counts down to 0 (`0x44DD96`–`0x44DDB1`); 0 from the ctor (`0x449C41`).
+    /// The pit message handler `0x44D3B0` sets it to [`CarActor::pit_blend_span`]; the suspension blends
+    /// the axles' friction toward [`CarActor::pit_wheel_friction`] by 1 − (1 − timer / span)³.
     pub timer: f32,
     /// `+0x264`: the contact listener the ctor adds to the body (`0x449B32`, `0x449B3D`).
     pub listener: CarContactListener,
@@ -1001,13 +1130,117 @@ pub struct CarActorWheel {
     /// `SuspCmpLength`, row 3 + row 1·L per lane (`0x44E0FA`–`0x44E152`): the rotation through its
     /// quaternion, the translation (`+0xE0`) that point with w 0.
     pub transform: Transform,
-    /// `+0x00`: 0 from the ctor (`0x44E21B`); written by applyAction's later parts (not read). Its readers:
-    /// [`CarActor::ground_slope`] (`0x44CC90`) takes the wheels whose value is above 0, `0x44A550` counts the
-    /// wheels whose value equals `[0xBA8724]` 0.4. Every wheel of the mid-mission capture holds 0.4. That it
-    /// is a ground-contact state is INFERRED (from those readers), not read from its writers.
+    /// `+0x00`: the wheel's contact time; 0 from the ctor (`0x44E21B`). The spring `0x44E600` counts it
+    /// down by dt to 0 and sets it to [`CAR_CONTACT_TIME`] 0.4 when the cast's [`CarActorWheel::hit_guid`] is
+    /// above 0. [`CarActor::ground_slope`] (`0x44CC90`) takes the wheels whose value is above 0, `0x44A550`
+    /// counts the wheels whose value equals 0.4.
     pub state_00: f32,
+    /// `+0x04`: 1.0 from the ctor (`0x44E22F`); eased toward 1 at rate 0.9 while in contact, else counted
+    /// down by dt to 0 (`0x44E7D3`, `0x44EA0C`). A factor of both tyre coefficients (`0x44F3FB`).
+    pub ramp_04: f32,
+    /// `+0x08`: the suspension's extension over [`CarActorWheel::cast_length`]: `SuspCmpLength` / the cast
+    /// length from the ctor, 1 when that is not above 0 (`0x44E27C`–`0x44E2A6`); the spring's.
+    pub extension: f32,
+    /// `+0x0C`: the steering angle over [`CarActorWheel::steer_max_angle`] (`0x44FBE5`); 0 from the ctor.
+    pub steer_share: f32,
+    /// `+0x10`, `+0x14`: the tyre coefficients over [`CarActorWheel::grip`] (`0x44F4A3`, `0x44F4BE`); from the
+    /// ctor `FrictionFwd` / grip and `FrictionSide` / grip, 0 when grip is not above 0.
+    pub fwd_share: f32,
+    /// `+0x14`.
+    pub side_share: f32,
+    /// `+0x18`: the reverse-turn blend `0x44F050` eases (`0x44F361`); 0 from the ctor.
+    pub rev_blend: f32,
     /// `+0x1C`..`+0x24`: the ground normal under the wheel; (0, 1, 0) from the ctor (`0x44E1B2`–`0x44E1BC`).
+    /// The cast `0x44E2C0` writes it (not ported).
     pub normal: [f32; 3],
+    /// `+0x28`..`+0x30`: the cast's hit point; 0 from the ctor.
+    pub hit_point: [f32; 3],
+    /// `+0x34`: what the cast hit: word `+0x10` of the hit object's `+0x40` (`0x44E54C`), 0 for none (the
+    /// ctor's, and the spring's when it is not above 0). The spring tests it as a signed int
+    /// (`cmp`/`jle`, `0x44E7CD`).
+    pub hit_guid: u32,
+    /// `+0x48`..`+0x50`: the suspension's top, the wheel's transform taken into the world (the spring).
+    pub hardpoint: [f32; 3],
+    /// `+0x54`..`+0x5C`: the wheel's bottom along the body's down axis (the spring).
+    pub contact: [f32; 3],
+    /// `+0x60`..`+0x68`: the wheel's forward axis (the body's third column, turned by the steering on a
+    /// steered wheel, `0x44F680`).
+    pub forward: [f32; 3],
+    /// `+0x6C`..`+0x74`: the wheel's side axis (the body's first column, turned likewise).
+    pub side: [f32; 3],
+    /// `+0x84`: the steering angle shown (eased by min(5·dt, 1), `0x44FBD3`); 0 from the ctor.
+    pub shown_steer: f32,
+    /// `+0x90`: the steering angle (radians, `0x44F680`); 0 from the ctor.
+    pub steer_angle: f32,
+    /// `+0x94`, `+0x98`: the tyre's lengthwise and sideways coefficients (`0x44F050`); `FrictionFwd` and
+    /// `FrictionSide` from the ctor (`0x44E249`, `0x44E251`).
+    pub fwd_coef: f32,
+    /// `+0x98`.
+    pub side_coef: f32,
+    /// `+0xF0`: the cast length, (`ExtraInvisibleSpringLength` + `SuspExpLength`) + `SuspCmpLength` (SSE,
+    /// `0x44DFD9`–`0x44DFEB`).
+    pub cast_length: f32,
+    /// `+0xF4` `SuspStrength`.
+    pub strength: f32,
+    /// `+0xF8` `SuspDamp`.
+    pub damp: f32,
+    /// `+0xFC` `FrictionFwd`.
+    pub friction_fwd: f32,
+    /// `+0x100` `FrictionSide`.
+    pub friction_side: f32,
+    /// `+0x104`: the grip `0x44EAC0` (with `HiSpeedGrip`) gives (`0x44E166`).
+    pub grip: f32,
+    /// `+0x108` `Radius`.
+    pub radius: f32,
+    /// `+0x10C` `SteerMaxAngle` (record `+0x04`, `0x44E087`).
+    pub steer_max_angle: f32,
+    /// `+0x110` `EmergencyBrake`.
+    pub emergency_brake: f32,
+    /// `+0x114` `Brake`.
+    pub brake: f32,
+    /// `+0x118`: −1 from the ctor (`[0xDFDB5C]`, `0x44DF9E`); a value not below 0 replaces the braking
+    /// coefficient (`0x44F1EC`). Its writer is not read.
+    pub brake_override: f32,
+    /// `+0x11C` `Rev180FrictionMulti`.
+    pub rev180_friction: f32,
+    /// `+0x120`: the wheel steers: its `Axle` is 0 (`sete`, `0x44DF79`).
+    pub steers: bool,
+}
+
+/// The function static of the tyre coefficients `0x44F050` (`[0x19C6148]`, guard bit 0 of
+/// `[0x19C614C]`), one for the whole process: the share of each wheel's own coefficients kept against
+/// the new ones. `None` until the first wheel in contact sets it, to 0.5 when the actor's brake is above
+/// 0 and else 0.9 (`0x44F409`–`0x44F43B`); any wheel whose own sideways coefficient is above the new one
+/// sets it to 0 for good (`0x44F44B`–`0x44F453`). Retail-defect catalog #52; the mid-mission capture
+/// holds it at 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarGripLatch {
+    /// The static's value once its guard is set.
+    pub value: Option<f32>,
+}
+
+/// The body of a car's action (`+0x260`) as the suspension drives it.
+pub trait CarBody {
+    /// The rigid body.
+    fn body(&mut self) -> &mut mercs2_physics::hkp::RigidBody;
+    /// The wake `0x8DDA50(body)`, which the suspension calls before each applyPointImpulse.
+    fn wake(&mut self);
+}
+
+/// One axle's sums of the suspension `0x449DC0` (0x34 bytes on its stack, `[esp+0x40]` and
+/// `[esp+0x74]`; `0x44F4E0` adds each wheel): index 0 the steered wheels, 1 the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CarAxle {
+    /// `+0x00`: the wheels' sway points.
+    point: [f32; 3],
+    /// `+0x0C`: their forward axes.
+    forward: [f32; 3],
+    /// `+0x18`: their side axes.
+    side: [f32; 3],
+    /// `+0x24`, `+0x28`: the lengthwise and sideways coefficients of those in contact.
+    coef: [f32; 2],
+    /// `+0x2C`.
+    count: i32,
 }
 
 /// The car's contact listener (0x20 bytes, vtables `0xBAA338` and `0xBAA34C`), which the actor ctor
@@ -1089,8 +1322,9 @@ impl CarContactListener {
 
 impl CarActor {
     /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
-    /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, up to its call of the suspension `0x449DC0` (applyAction's part b), which is not ported:
-    /// the frame runs, then an error names the rest.
+    /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, with the tyres' process static `latch`, up to the
+    /// suspension `0x449DC0` ([`CarActor::suspension`]) included: then an error names the rest, which is not
+    /// ported.
     ///
     /// 1. Friction (`0x44DC41`–`0x44DC7C`): 0 when the body's up axis has a y above 0 (rotation column 1,
     ///    `+0xF4`; `comiss`/`ja`), else [`CAR_OVERTURNED_FRICTION`]; setFriction `0x8D4C30` (a store to
@@ -1108,8 +1342,9 @@ impl CarActor {
     ///
     /// The frame's rigid inverse of the body's matrix (`0x4017A0` into `[esp+0x60]`) is read by nothing:
     /// it is not ported.
-    pub fn apply_action(&mut self, body: &mut mercs2_physics::hkp::RigidBody, owner_flag_40: bool, dt: f32) -> Result<(), String> {
+    pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, latch: &mut CarGripLatch) -> Result<(), String> {
         use mercs2_physics::hkp::sse;
+        let body = car.body();
         let up_y = body.motion.rotation[1][1];
         let friction = if up_y > 0.0 { 0.0 } else { f32::from_bits(CAR_OVERTURNED_FRICTION) };
         if body.material.friction != friction {
@@ -1130,11 +1365,420 @@ impl CarActor {
         self.speed_ratio = sse::sub(ONE, sse::div(sse::sub(self.max_speed, kmh), self.max_speed)).clamp(0.0, ONE);
         let t = sse::sub(self.timer, dt);
         self.timer = if t > 0.0 { t } else { 0.0 };
+        self.suspension(car, dt, latch);
         Err(format!(
-            "car actor applyAction 0x44DB60 (owner +0x40 {}): the suspension and tyres 0x449DC0, the drive {} and attitude 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
+            "car actor applyAction 0x44DB60 (owner +0x40 {}): the drive {} and attitude 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
             u8::from(owner_flag_40),
             if owner_flag_40 { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
         ))
+    }
+
+    /// The suspension and tyres `0x449DC0(actor, dt)` on the actor's body `car`, with the tyres' process
+    /// static `latch`, in its order:
+    ///
+    /// 1. `0x44A550` ([`car_contacts`]): the wheels whose contact time is 0.4.
+    /// 2. The handbrake ramp `+0x50` (`0x449EA5`–`0x449F62`): 1 when `+0x34` is not 0 (`ucomiss`, a NaN
+    ///    not 0); else below [`CAR_RAMP_SLOW_KMH`] km/h eased toward 0 at rate 0.5 ([`car_lerp`]); else above
+    ///    [`CAR_RAMP_HIGH`] less dt · 0.1; else eased toward 0 at 0.975 with the throttle or the steering
+    ///    above 0.5, 0.95 without.
+    /// 3. The steering `0x44F680` ([`CarActor::steer`]) on each wheel that does not steer and on the first
+    ///    that does; each later steered wheel copies the last steered one's axes, angles and share
+    ///    (x87 `fld`/`fstp`, `0x44A0C5`–`0x44A112`) and becomes the one the next copies.
+    /// 4. On each wheel in order: the spring `0x44E600` ([`CarActor::spring`]) into its impulse record
+    ///    (zeroed, `0x449F6D`), the tyre coefficients `0x44F050` ([`CarActor::tyre`]) with the count of
+    ///    step 1, and its axle's sums `0x44F4E0` ([`CarActor::axle_sum`]).
+    /// 5. Each axle with a wheel: its sums times 1/count (`cvtsi2ss`, `divss`) when there are more than
+    ///    one, the axle friction `0x4571B0` ([`car_axle_friction`]) times dt and the pit blend
+    ///    (`PitNear…` for the steered axle unless `+0x280` is set, `0x44A37E`–`0x44A3B4`), and wake +
+    ///    applyPointImpulse at the axle's mean sway point.
+    /// 6. Each wheel's record: its impulse's x and z times 1 − `+0x178`, wake + applyPointImpulse at the
+    ///    wheel's hardpoint.
+    ///
+    /// The rigid inverse of the body's matrix at its start (`0x4017A0`) is read by nothing; each axle's
+    /// byte `+0x30`, cleared by `0x44F4E0` for a wheel whose `+0x118` is not below 0, is read by nothing.
+    fn suspension(&mut self, car: &mut dyn CarBody, dt: f32, latch: &mut CarGripLatch) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        let contacts = car_contacts(&self.wheels);
+        // `ucomiss`/`jnp` on equal: a NaN is not 0, as with `!=`.
+        if self.handbrake != 0.0 {
+            self.handbrake_ramp = ONE;
+        } else if f32::from_bits(CAR_RAMP_SLOW_KMH) > self.speed_kmh {
+            self.handbrake_ramp = car_lerp(f32::from_bits(HALF), dt, self.handbrake_ramp, 0.0);
+        } else if self.handbrake_ramp > f32::from_bits(CAR_RAMP_HIGH) {
+            self.handbrake_ramp = sub(self.handbrake_ramp, mul(dt, f32::from_bits(CAR_RAMP_FALL)));
+        } else {
+            let half = f32::from_bits(HALF);
+            let rate = f32::from_bits(CAR_RAMP_RATES[usize::from(self.throttle > half || self.steer_input > half)]);
+            self.handbrake_ramp = car_lerp(rate, dt, self.handbrake_ramp, 0.0);
+        }
+        let mut wheels = std::mem::take(&mut self.wheels);
+        let mut last: Option<usize> = None;
+        for i in 0..wheels.len() {
+            match (wheels[i].steers, last) {
+                (true, Some(f)) => {
+                    use mercs2_physics::hkp::x87::{ld, st};
+                    let from = wheels[f].clone();
+                    let w = &mut wheels[i];
+                    w.side = from.side.map(|x| st(ld(x)));
+                    w.forward = from.forward.map(|x| st(ld(x)));
+                    w.steer_angle = st(ld(from.steer_angle));
+                    w.shown_steer = st(ld(from.shown_steer));
+                    w.steer_share = st(ld(from.steer_share));
+                    last = Some(i);
+                }
+                (steers, _) => {
+                    self.steer(&mut wheels[i], car.body(), dt);
+                    if steers {
+                        last = Some(i);
+                    }
+                }
+            }
+        }
+        let mut records = vec![[0.0f32; 6]; wheels.len()];
+        let mut axles = [CarAxle::default(); 2];
+        let count = wheels.len() as u32;
+        for (w, r) in wheels.iter_mut().zip(records.iter_mut()) {
+            self.spring(w, car.body(), dt, r);
+            self.tyre(w, dt, contacts, count, latch);
+            self.axle_sum(w, car.body(), &mut axles);
+        }
+        let u = sub(ONE, div(self.timer, self.pit_blend_span));
+        let blend = sub(ONE, mul(mul(u, u), u));
+        for (j, ax) in axles.iter_mut().enumerate() {
+            if ax.count == 0 {
+                continue;
+            }
+            if ax.count > 1 {
+                let inv = div(ONE, ax.count as f32);
+                for k in 0..3 {
+                    ax.point[k] = mul(ax.point[k], inv);
+                    ax.forward[k] = mul(ax.forward[k], inv);
+                }
+                for k in 0..3 {
+                    ax.side[k] = mul(inv, ax.side[k]);
+                }
+                ax.coef = ax.coef.map(|c| mul(inv, c));
+                ax.count = 1;
+            }
+            let out = car_axle_friction(car.body(), ax);
+            let near = (j == 0) == (self.moving_forward == 0);
+            let f = add(mul(self.pit_wheel_friction[usize::from(!near)], blend), sub(ONE, blend));
+            let impulse = [mul(mul(out[0], dt), f), mul(mul(out[1], dt), f), mul(mul(out[2], dt), f), 0.0];
+            car.wake();
+            car.body().motion.apply_point_impulse(impulse, [ax.point[0], ax.point[1], ax.point[2], 0.0]);
+        }
+        let k = sub(ONE, self.slope_factor);
+        for r in &records {
+            car.wake();
+            car.body().motion.apply_point_impulse([mul(r[0], k), r[1], mul(r[2], k), 0.0], [r[3], r[4], r[5], 0.0]);
+        }
+        self.wheels = wheels;
+    }
+
+    /// The steering `0x44F680(dt, body, steering)` (edi = the actor, esi = the wheel; the steering is
+    /// `+0x28`). A wheel that does not steer takes the body's first column as its side axis and its third
+    /// as its forward axis, and nothing else. A steered wheel:
+    ///
+    /// 1. The side axis: (1, 0, 0) turned by the quaternion (s·q, s) with q = up · −(angle / 2) and
+    ///    s = f32(1 / √(1 + |q|²)) (x87, 53 bits; 0 when that sum compares equal to 0), as Havok's rotate
+    ///    gives it (each SSE operation in the listing's order, `0x44F7CC`–`0x44F8C6`), times 2, then
+    ///    turned by the body's rotation (`0x88EB30`); the forward axis side × up.
+    /// 2. The angle from the share: `+0x90` = `SteerMaxAngle` · `+0x0C`. The lock: `SteerMaxAngle` ·
+    ///    (1 − loss · `+0x16C`), the loss `HighSpeedSteerLoss`, times its `NoThrottleMulti` (brake not above
+    ///    1e-4) or `BrakeMulti` when the throttle is not above 1e-4.
+    /// 3. With `SteeringInertia` below 0 (rate mode): back toward 0 ([`car_lerp`]) at
+    ///    `SteerNoInputInertia` with no steering, at `SteerDiffSignInertia` against it; then toward
+    ///    lock · steering by at most (`SteerSpeed` + (`LowSpeedSteerSpeed` − `SteerSpeed`) · (1 −
+    ///    min(km/h / `LowSpeedLimit`, 1), or the limit itself when it compares equal to 0)) · (1 − loss) ·
+    ///    dt. Else eased toward lock · steering at `SteeringInertia`, `SteerNoInputInertia` with no
+    ///    steering, `SteerDiffSignInertia` against it.
+    /// 4. `+0x84` eased by min(5·dt, 1) toward `SteerMaxAngle` · angle / lock (0 for a lock equal to 0);
+    ///    `+0x0C` = angle / `SteerMaxAngle` (0 for one equal to 0).
+    fn steer(&self, w: &mut CarActorWheel, body: &mercs2_physics::hkp::RigidBody, dt: f32) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{fdiv, fsqrt, st};
+        let r = &body.motion.rotation;
+        if !w.steers {
+            w.side = [r[0][0], r[0][1], r[0][2]];
+            w.forward = [r[2][0], r[2][1], r[2][2]];
+            return;
+        }
+        let zero = 0.0f32;
+        let half = mul(w.steer_angle, f32::from_bits(HALF));
+        let up = [r[1][0], r[1][1], r[1][2]];
+        let nh = sub(f32::from_bits(MINUS_ZERO), half);
+        let (qx, qy, qz) = (mul(nh, up[0]), mul(up[1], nh), mul(up[2], nh));
+        let n = add(add(add(mul(qx, qx), mul(qz, qz)), mul(qy, qy)), ONE);
+        let s = if n == 0.0 { zero } else { st(fdiv(1.0, fsqrt(n))) };
+        let b = mul(qy, s);
+        let a = mul(s, qx);
+        let c = mul(qz, s);
+        let wv = sub(mul(s, s), f32::from_bits(HALF));
+        let w0 = mul(wv, zero);
+        let c0 = mul(c, zero);
+        let b0 = mul(b, zero);
+        let dot = add(add(a, b0), c0);
+        let x1 = add(mul(dot, a), wv);
+        let y1 = add(mul(b, dot), w0);
+        let a0 = mul(a, zero);
+        let z1 = add(mul(c, dot), w0);
+        let y2 = add(mul(sub(c, a0), s), y1);
+        let x2 = add(mul(s, sub(b0, c0)), x1);
+        let z2 = add(mul(sub(a0, b), s), z1);
+        let two = f32::from_bits(TWO);
+        let t = body_transform(body);
+        let side = mercs2_physics::hkp::shape::rotate(&t, &[mul(x2, two), mul(y2, two), mul(z2, two)]);
+        w.side = side;
+        w.forward = [sub(mul(side[1], up[2]), mul(side[2], up[1])), sub(mul(side[2], up[0]), mul(side[0], up[2])), sub(mul(side[0], up[1]), mul(side[1], up[0]))];
+        let max = w.steer_max_angle;
+        let angle = mul(max, w.steer_share);
+        w.steer_angle = angle;
+        let small = f32::from_bits(CAR_SMALL);
+        let [loss, brake_multi, no_throttle_multi] = self.high_speed_steer_loss;
+        let loss = if small > self.throttle { mul(if small > self.brake { no_throttle_multi } else { brake_multi }, loss) } else { loss };
+        let keep = sub(ONE, mul(loss, self.speed_ratio));
+        let lock = mul(max, keep);
+        let input = self.steer_input;
+        if zero > self.steering_inertia {
+            let back = if input == 0.0 {
+                Some(self.steer_no_input_inertia)
+            } else if zero > mul(angle, input) {
+                Some(self.steer_diff_sign_inertia)
+            } else {
+                None
+            };
+            if let Some(rate) = back {
+                w.steer_angle = car_lerp(rate, dt, angle, 0.0);
+            }
+            let lsl = self.low_speed_limit;
+            let low = if lsl == 0.0 {
+                lsl
+            } else {
+                let q = div(self.speed_kmh, lsl);
+                sub(ONE, if ONE > q { q } else { ONE })
+            };
+            let now = w.steer_angle;
+            let delta = sub(mul(lock, input), now);
+            let speed = add(mul(sub(self.low_speed_steer_speed, self.steer_speed), low), self.steer_speed);
+            let step = mul(mul(speed, keep), dt);
+            let neg = sub(f32::from_bits(MINUS_ZERO), step);
+            let d = if neg > delta {
+                neg
+            } else if delta > step {
+                step
+            } else {
+                delta
+            };
+            w.steer_angle = add(now, d);
+        } else {
+            let rate = if input == 0.0 {
+                self.steer_no_input_inertia
+            } else if zero > mul(angle, input) {
+                self.steer_diff_sign_inertia
+            } else {
+                self.steering_inertia
+            };
+            w.steer_angle = car_lerp(rate, dt, angle, mul(lock, input));
+        }
+        let ratio = if lock == 0.0 { zero } else { div(w.steer_angle, lock) };
+        let k = mul(dt, f32::from_bits(FIVE));
+        let k = if ONE > k { k } else { ONE };
+        w.shown_steer = add(mul(sub(mul(max, ratio), w.shown_steer), k), w.shown_steer);
+        w.steer_share = if max == 0.0 { zero } else { div(w.steer_angle, max) };
+    }
+
+    /// The spring `0x44E600(record, dt, actor)` (edi = the body, esi = the wheel), its impulse into
+    /// `record` (x, y, z, then the point):
+    ///
+    /// 1. The body's transform times the wheel's (`0x893550`, setMul in place): its translation is the
+    ///    hardpoint `+0x48`, its second column times −1 the down axis; `+0x54` = hardpoint + down ·
+    ///    (cast length + radius).
+    /// 2. `+0x00` −= dt, not below 0.
+    /// 3. With no hit (`+0x34` not above 0 as an int): `+0x04` −= dt, not below 0; `+0x34` = 0.
+    /// 4. With a hit: `+0x04` eased toward 1 at 0.9, `+0x00` = 0.4; the hit's fraction along the cast
+    ///    (n·hit − n·top) / (n·cast) clamped to [0, 1] (1 when (n·cast)² is not above 1e-4); x = (cast
+    ///    length + radius) · fraction − radius; `+0x54` = top + down · (radius + x); the force f =
+    ///    (`SuspStrength` · (cast length − x) − (x − `+0x08` · cast length) / dt · `SuspDamp`) · getMass;
+    ///    when f is above 0 or the actor's `+0x27C` above 1e-4 the record is (normal · f · dt, top).
+    /// 5. `+0x08` = x / cast length (the cast length itself with no hit), 1 when the cast length is not
+    ///    above 0.
+    fn spring(&self, w: &mut CarActorWheel, body: &mercs2_physics::hkp::RigidBody, dt: f32, record: &mut [f32; 6]) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{ld, st};
+        let t = mercs2_physics::hkp::shape::set_mul(&body_transform(body), &w.transform);
+        let m1 = f32::from_bits(MINUS_ONE);
+        let down = [mul(t[4], m1), mul(t[5], m1), mul(t[6], m1)];
+        w.hardpoint = [t[12], t[13], t[14]];
+        let reach = add(w.cast_length, w.radius);
+        let hp = w.hardpoint;
+        w.contact = [add(hp[0], mul(down[0], reach)), add(hp[1], mul(down[1], reach)), add(hp[2], mul(down[2], reach))];
+        let z = sub(w.state_00, dt);
+        w.state_00 = if z > 0.0 { z } else { 0.0 };
+        let len = w.cast_length;
+        let x = if (w.hit_guid as i32) > 0 {
+            w.ramp_04 = car_lerp(f32::from_bits(CAR_RAMP_04_RATE), dt, w.ramp_04, ONE);
+            w.state_00 = f32::from_bits(CAR_CONTACT_TIME);
+            let (n, c, h) = (w.normal, w.contact, w.hit_point);
+            let dn = add(add(mul(sub(c[1], hp[1]), n[1]), mul(sub(c[2], hp[2]), n[2])), mul(sub(c[0], hp[0]), n[0]));
+            let fraction = if mul(dn, dn) > f32::from_bits(CAR_SMALL) {
+                let hn = add(add(mul(h[2], n[2]), mul(h[1], n[1])), mul(h[0], n[0]));
+                // `comiss` 0 > t → 0, else t > 1 → 1, else t: `f32::clamp`'s order (a NaN and −0 kept).
+                div(sub(sub(sub(hn, mul(n[0], hp[0])), mul(n[1], hp[1])), mul(n[2], hp[2])), dn).clamp(0.0, ONE)
+            } else {
+                ONE
+            };
+            let x = sub(mul(add(len, w.radius), fraction), w.radius);
+            let prev = mul(w.extension, len);
+            let rx = add(w.radius, x);
+            w.contact = [add(hp[0], mul(rx, down[0])), add(hp[1], mul(down[1], rx)), add(hp[2], mul(down[2], rx))];
+            let compression = sub(w.cast_length, x);
+            let rate = mul(div(sub(x, prev), dt), w.damp);
+            let f = mul(sub(mul(w.strength, compression), rate), body.motion.mass());
+            if f > 0.0 || self.timer > f32::from_bits(CAR_SMALL) {
+                let j = mul(f, dt);
+                *record = [mul(n[0], j), mul(n[1], j), mul(n[2], j), st(ld(hp[0])), st(ld(hp[1])), st(ld(hp[2]))];
+            }
+            x
+        } else {
+            let r = sub(w.ramp_04, dt);
+            w.ramp_04 = if r > 0.0 { r } else { 0.0 };
+            w.hit_guid = 0;
+            len
+        };
+        w.extension = if w.cast_length > 0.0 { div(x, w.cast_length) } else { ONE };
+    }
+
+    /// The tyre coefficients `0x44F050(dt, contacts)` (esi = the wheel, edi = the actor), `contacts` the
+    /// count of `0x44A550` and `count` the actor's wheels (`+0x208`, `fild` taken unsigned):
+    ///
+    /// 1. f0 = grip · `+0x10`, s0 = grip · `+0x14`, stored as `+0x94`, `+0x98`.
+    /// 2. With the contact time above 0: low = 1 − min(km/h / `LowSpeedLimit`, 1) (0 for a limit equal
+    ///    to 0); fwd = (low · 3 + (1 − low)) · (1 − throttle) · `FrictionFwd`; side = `FrictionSide`.
+    ///    - Braking (brake above 0), r = min(km/h / limit, 1) (0 for a limit equal to 0): with `+0x118`
+    ///      below 0, fwd = (1 − brake) · fwd + `Brake` · brake, side = (1 − r) · fwd + r · `FrictionSide`,
+    ///      for a wheel that does not steer times 1 − |steering| · `+0x16C` · 0.15; else fwd = `Brake`
+    ///      under 25 (km/h)², else `+0x118`. In reverse (gear 0) the blend's target is
+    ///      (1 − low) · |steering| (x87 `fabs`), times the brake when `+0x18` is not above 1e-4.
+    ///    - Else with the handbrake ramp above 0.01: the side coefficient `EmergencyBrake` · `+0x34` when
+    ///      `EmergencyBrake` is above 1, else (ramp · ((1 − |steering| · (0.75 or 0.55 steered)) ·
+    ///      `EmergencyBrake` · 0.67 + 0.33) + (1 − ramp)) · `FrictionSide`; fwd = (1 − ramp) · fwd + ramp ·
+    ///      side.
+    /// 3. `+0x18` eased toward the target at 0.99, at 0 (a jump) when the target is above it; rev =
+    ///    `Rev180FrictionMulti` · `+0x18` + (1 − `+0x18`); share = f32(contacts / count) (x87);
+    ///    fwd' = rev · fwd · share · `+0x04`, side' = (`HiSpeedGrip` · ratio + (1 − ratio)) · rev · side ·
+    ///    share · `+0x04`; with the static L ([`CarGripLatch`]) `+0x94` = (1 − L) · fwd' + f0 · L,
+    ///    `+0x98` = (1 − L) · side' + s0 · L.
+    /// 4. `+0x10` = `+0x94` / grip, `+0x14` = `+0x98` / grip; 0 when grip is not above 0.
+    fn tyre(&self, w: &mut CarActorWheel, dt: f32, contacts: i32, count: u32, latch: &mut CarGripLatch) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{fdiv, ld, st};
+        let grip = w.grip;
+        let f0 = mul(grip, w.fwd_share);
+        w.fwd_coef = f0;
+        let s0 = mul(grip, w.side_share);
+        w.side_coef = s0;
+        if w.state_00 > 0.0 {
+            let lsl = self.low_speed_limit;
+            let fs = w.friction_side;
+            let q = mul(sub(ONE, self.throttle), w.friction_fwd);
+            let low = if lsl == 0.0 {
+                0.0
+            } else {
+                let r = div(self.speed_kmh, lsl);
+                sub(ONE, if ONE > r { r } else { ONE })
+            };
+            let moving = sub(ONE, low);
+            let mut fwd = mul(add(mul(low, f32::from_bits(CAR_TYRE_STANDSTILL)), moving), q);
+            let mut side = fs;
+            let mut target = 0.0f32;
+            let brake = self.brake;
+            if brake > 0.0 {
+                let r = if lsl == 0.0 {
+                    0.0
+                } else {
+                    let r = div(self.speed_kmh, lsl);
+                    if ONE > r {
+                        r
+                    } else {
+                        ONE
+                    }
+                };
+                let ov = w.brake_override;
+                if 0.0 > ov {
+                    fwd = add(mul(sub(ONE, brake), fwd), mul(w.brake, brake));
+                    side = add(mul(sub(ONE, r), fwd), mul(r, fs));
+                    if !w.steers {
+                        let k = mul(mul(self.steer_input.abs(), self.speed_ratio), f32::from_bits(CAR_TYRE_STEER_LOSS));
+                        side = mul(sub(ONE, k), side);
+                    }
+                } else {
+                    fwd = if f32::from_bits(CAR_TYRE_SLOW_KMH2) > mul(self.speed_kmh, self.speed_kmh) { w.brake } else { ov };
+                }
+                if self.gear == 0 {
+                    let steering = st(ld(self.steer_input).abs());
+                    target = if w.rev_blend > f32::from_bits(CAR_SMALL) { mul(moving, steering) } else { mul(mul(brake, moving), steering) };
+                }
+            } else if self.handbrake_ramp > f32::from_bits(CAR_TYRE_RAMP_MIN) {
+                let eb = w.emergency_brake;
+                let ramp = self.handbrake_ramp;
+                side = if eb > ONE {
+                    mul(self.handbrake, eb)
+                } else {
+                    let k = mul(self.steer_input.abs(), f32::from_bits(CAR_TYRE_EBRAKE_STEER[usize::from(w.steers)]));
+                    let t = add(mul(mul(sub(ONE, k), eb), f32::from_bits(CAR_TYRE_EBRAKE_SCALE)), f32::from_bits(CAR_TYRE_EBRAKE_FLOOR));
+                    mul(add(mul(ramp, t), sub(ONE, ramp)), fs)
+                };
+                fwd = add(mul(sub(ONE, ramp), fwd), mul(ramp, side));
+            }
+            let rate = if target > w.rev_blend { 0.0 } else { f32::from_bits(CAR_TYRE_REV_RATE) };
+            w.rev_blend = car_lerp(rate, dt, w.rev_blend, target);
+            let rb = w.rev_blend;
+            let rev = add(mul(w.rev180_friction, rb), sub(ONE, rb));
+            let share = st(fdiv(f64::from(contacts), f64::from(count)));
+            let ratio = self.speed_ratio;
+            let hg = add(mul(self.hi_speed_grip, ratio), sub(ONE, ratio));
+            let fw = mul(mul(mul(rev, fwd), share), w.ramp_04);
+            let sd = mul(hg, mul(mul(mul(rev, side), share), w.ramp_04));
+            let mut l = match latch.value {
+                Some(v) => v,
+                None => {
+                    let v = f32::from_bits(if self.brake > 0.0 { HALF } else { CAR_RAMP_04_RATE });
+                    latch.value = Some(v);
+                    v
+                }
+            };
+            if s0 > sd {
+                l = 0.0;
+                latch.value = Some(l);
+            }
+            let keep = sub(ONE, l);
+            w.fwd_coef = add(mul(keep, fw), mul(f0, l));
+            w.side_coef = add(mul(keep, sd), mul(s0, l));
+        }
+        w.fwd_share = if grip > 0.0 { div(w.fwd_coef, grip) } else { 0.0 };
+        w.side_share = if grip > 0.0 { div(w.side_coef, grip) } else { 0.0 };
+    }
+
+    /// The axle sums `0x44F4E0(axles)` (eax = the actor, ecx = the wheel): the sway point top + (bottom −
+    /// top) · k, k = ((1 − ratio) + 1) · 0.5 · `SuspSteerSwayAmp` · (1 − clamp(|first column y| · 5, 0,
+    /// 1)), the forward and side axes, and with the contact time above 0 the coefficients `+0x94`, `+0x98`,
+    /// added to axle 0 for a steered wheel and 1 for another; its count += 1.
+    fn axle_sum(&self, w: &CarActorWheel, body: &mercs2_physics::hkp::RigidBody, axles: &mut [CarAxle; 2]) {
+        use mercs2_physics::hkp::sse::{add, mul, sub};
+        // `comiss` 0 > x → 0, else x > 1 → 1, else x: `f32::clamp`'s order.
+        let roll = mul(body.motion.rotation[0][1].abs(), f32::from_bits(FIVE)).clamp(0.0, ONE);
+        let k = mul(mul(mul(add(sub(ONE, self.speed_ratio), ONE), f32::from_bits(HALF)), self.susp_steer_sway_amp), sub(ONE, roll));
+        let (hp, c) = (w.hardpoint, w.contact);
+        let ax = &mut axles[usize::from(!w.steers)];
+        ax.count += 1;
+        for i in 0..3 {
+            ax.point[i] = add(ax.point[i], add(hp[i], mul(sub(c[i], hp[i]), k)));
+            ax.forward[i] = add(w.forward[i], ax.forward[i]);
+            ax.side[i] = add(w.side[i], ax.side[i]);
+        }
+        if w.state_00 > 0.0 {
+            ax.coef = [add(w.fwd_coef, ax.coef[0]), add(w.side_coef, ax.coef[1])];
+        }
     }
 
     /// `0x44CC90` (edi = the actor): the ground slope's traction factor (`+0x178`).
@@ -1181,6 +1825,91 @@ impl CarActor {
         let t = sse::div(sse::sub(angle, sse::sub(self.slope_end, self.slope_range)), self.slope_range).clamp(0.0, ONE);
         Ok(sse::sub(ONE, t))
     }
+}
+
+/// `0x44A550(actor)`: the wheels whose contact time ([`CarActorWheel::state_00`]) compares equal to
+/// [`CAR_CONTACT_TIME`] 0.4 (`ucomiss`, `test ah, 0x44`, `jp`: a NaN is not), in fours then the rest; a
+/// null wheel pointer is skipped (the ctor fills every slot it counts, so the port holds none).
+fn car_contacts(wheels: &[CarActorWheel]) -> i32 {
+    let c = f32::from_bits(CAR_CONTACT_TIME);
+    wheels.iter().filter(|w| w.state_00 == c).count() as i32
+}
+
+/// `0x714D90` (xmm0 = rate, xmm2 = dt; a and b on the stack, the result in xmm0): from `a` toward `b`
+/// keeping `rate` of the gap per 1/60 s. A dt above [`LERP_LONG`] gives `a` for a rate above
+/// [`LERP_HOLD`], else `b`. Else while dt is above 1/60: done (b) once the gap's square is below
+/// (rate · 1e-5)², else x += (b − x) · (1 − rate) and dt −= 1/60; then the rest of a step, f = dt · 60:
+/// ((b − x) · (1 − rate) + x) · f + (1 − f) · x. All SSE, in the listing's operand order.
+fn car_lerp(rate: f32, dt: f32, a: f32, b: f32) -> f32 {
+    use mercs2_physics::hkp::sse::{add, mul, sub};
+    let eps = mul(rate, f32::from_bits(LERP_EPS));
+    if dt > f32::from_bits(LERP_LONG) {
+        return if rate > f32::from_bits(LERP_HOLD) { a } else { b };
+    }
+    let step = f32::from_bits(LERP_STEP);
+    let keep = sub(ONE, rate);
+    let (mut x, mut t) = (a, dt);
+    // The square is taken once before the loop (`0x714DDD`); the loop tests dt first and after each step.
+    let e2 = mul(eps, eps);
+    while t > step {
+        let d = sub(b, x);
+        if e2 > mul(d, d) {
+            return b;
+        }
+        x = add(mul(d, keep), x);
+        t = sub(t, step);
+    }
+    let f = mul(t, f32::from_bits(LERP_RATE));
+    let y = add(mul(sub(b, x), keep), x);
+    add(mul(y, f), mul(sub(ONE, f), x))
+}
+
+/// The body's transform (`+0xE0`..`+0x11C`: the motion's rotation columns and translation) as the
+/// suspension's callees read it.
+fn body_transform(body: &mercs2_physics::hkp::RigidBody) -> Transform {
+    let m = &body.motion;
+    let mut t = [0.0f32; 16];
+    for c in 0..3 {
+        t[4 * c..4 * c + 4].copy_from_slice(&m.rotation[c]);
+    }
+    t[12..16].copy_from_slice(&m.translation);
+    t
+}
+
+/// The axle friction `0x4571B0(point, forward, side, f, s)` (eax = the body, edi = out; cdecl) on an
+/// axle's means: the point's velocity v + ω × r, r = point − centre of mass (SSE); lengthwise speed
+/// (Z.z·v.z + Z.y·v.y) + v.x·Z.x clamped to [−1, 1] (`comiss`, a NaN kept); the sideways impulse
+/// J = ((X.z·v.z + v.x·X.x) + v.y·0) · getMass · s on the x87 stack (53 bits), stored once, its y lane
+/// that 53-bit value times −0.0; the lengthwise one f32(getMass · clamp · f). Out = −Z · that +
+/// (−X.x·J, ±0, −X.z·J).
+fn car_axle_friction(body: &mercs2_physics::hkp::RigidBody, ax: &CarAxle) -> [f32; 3] {
+    use mercs2_physics::hkp::sse::{add, mul, sub};
+    use mercs2_physics::hkp::x87::{fadd, fmul, ld, st};
+    let m = &body.motion;
+    let (p, z, x) = (ax.point, ax.forward, ax.side);
+    let r = [sub(p[0], m.com1[0]), sub(p[1], m.com1[1]), sub(p[2], m.com1[2])];
+    let (w, v) = (m.angular_velocity, m.linear_velocity);
+    let cx = sub(mul(w[1], r[2]), mul(w[2], r[1]));
+    let cy = sub(mul(w[2], r[0]), mul(w[0], r[2]));
+    let cz = sub(mul(w[0], r[1]), mul(w[1], r[0]));
+    let (vx, vy, vz) = (add(v[0], cx), add(v[1], cy), add(v[2], cz));
+    let along = add(add(mul(z[2], vz), mul(z[1], vy)), mul(vx, z[0]));
+    let mz = f32::from_bits(MINUS_ZERO);
+    let (nxx, nxz) = (sub(mz, x[0]), sub(mz, x[2]));
+    let mass = ld(m.mass());
+    let j = fmul(fmul(mass, fadd(fadd(fmul(ld(x[2]), ld(vz)), fmul(ld(vx), ld(x[0]))), fmul(ld(vy), 0.0))), ld(ax.coef[1]));
+    let js = st(j);
+    let (ix, iy, iz) = (mul(nxx, js), st(fmul(j, ld(mz))), mul(nxz, js));
+    let c = if f32::from_bits(MINUS_ONE) > along {
+        f32::from_bits(MINUS_ONE)
+    } else if along > ONE {
+        ONE
+    } else {
+        along
+    };
+    let nz = [sub(mz, z[0]), sub(mz, z[1]), sub(mz, z[2])];
+    let jf = st(fmul(fmul(mass, ld(c)), ld(ax.coef[0])));
+    [add(mul(nz[0], jf), ix), add(mul(nz[1], jf), iy), add(mul(nz[2], jf), iz)]
 }
 
 /// What the car owner's build slot `0x436CC0` leaves on a car's links and owner, and its actor.
@@ -1334,7 +2063,7 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         for k in 0..3 {
             matrix[12 + k] += matrix[4 + k] * l;
         }
-        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix), state_00: 0.0, normal: [0.0, ONE, 0.0] });
+        built.push(car_wheel(record, w, matrix_to_transform(&matrix)));
     }
     if body.body.motion.motion_type == MOTION_FIXED {
         return Err(format!("car 0x{guid:08X}: node {}: the actor ctor sets the mass of a fixed body (0x4499BB), whose motion's setMass is not ported", body.node));
@@ -1360,8 +2089,29 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
     let volume = ((b.max[2] - b.min[2]) * (b.max[1] - b.min[1])) * (b.max[0] - b.min[0]);
     let degree = f32::from_bits(CAR_DEGREE);
     let slope_end = sse::mul(degree, f32::from_bits(CAR_SLOPE_END_DEGREES[usize::from(record.i32(CAR_MAX_SLOPE) != 0)]));
+    // 0x44952A–0x44957C: each of the three clamped to [0, 1] (`comiss`: 0 > x gives 0, x > 1 gives 1;
+    // `f32::clamp`'s order, a NaN and −0 kept).
+    let loss = [0, 4, 8].map(|k| record.f32(CAR_HIGH_SPEED_STEER_LOSS + k).clamp(0.0, ONE));
     Ok(CarActor {
         wheels: built,
+        steer_input: 0.0,
+        throttle: 0.0,
+        brake: 0.0,
+        handbrake: 0.0,
+        handbrake_ramp: 0.0,
+        gear: 1,
+        steer_speed: record.f32(CAR_STEER_SPEED),
+        steering_inertia: record.f32(CAR_STEERING_INERTIA),
+        steer_no_input_inertia: record.f32(CAR_STEER_NO_INPUT_INERTIA),
+        steer_diff_sign_inertia: record.f32(CAR_STEER_DIFF_SIGN_INERTIA),
+        high_speed_steer_loss: loss,
+        susp_steer_sway_amp: record.f32(CAR_SUSP_STEER_SWAY_AMP),
+        hi_speed_grip: record.f32(CAR_HI_SPEED_GRIP),
+        low_speed_steer_speed: record.f32(CAR_LOW_SPEED_STEER_SPEED),
+        low_speed_limit: record.f32(CAR_LOW_SPEED_LIMIT),
+        pit_wheel_friction: [record.f32(CAR_PIT_WHEEL_FRICTION), record.f32(CAR_PIT_WHEEL_FRICTION + 4)],
+        pit_blend_span: ONE,
+        moving_forward: 0,
         volume,
         speed_ratio: 0.0,
         speed_kmh: 0.0,
@@ -1373,6 +2123,81 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         timer: 0.0,
         listener: CarContactListener { owner_flag_40: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
     })
+}
+
+/// The wheel ctor `0x44DF60` past its bone (the transform is the caller's): the axle's block of the
+/// record ([`CAR_WHEEL_BLOCKS`], `Axle` 0 the front) copied to `+0xF4`..`+0x11C` (x87 `fld`/`fstp`),
+/// `+0x118` = −1, the cast length (SSE), `SteerMaxAngle`; the grip `0x44EAC0` with `HiSpeedGrip`; the
+/// state zeroed with `+0x04` 1 and the normal (0, 1, 0) (`0x44E16B`–`0x44E259`); the shares and the
+/// extension (`0x44E25E`–`0x44E2A6`).
+fn car_wheel(record: &mercs2_formats::car_physics::CarPhysics, w: &CarWheel, transform: Transform) -> CarActorWheel {
+    use mercs2_physics::hkp::sse::{add, div};
+    let b = CAR_WHEEL_BLOCKS[usize::from(w.axle != 0)];
+    let f = |k: usize| record.f32(b + k);
+    let cmp = f(WHEEL_SUSP_CMP_LENGTH);
+    let cast_length = add(add(record.f32(CAR_EXTRA_INVISIBLE_SPRING_LENGTH), f(WHEEL_SUSP_EXP_LENGTH)), cmp);
+    let mut wheel = CarActorWheel {
+        record: *w,
+        transform,
+        state_00: 0.0,
+        ramp_04: ONE,
+        extension: 0.0,
+        steer_share: 0.0,
+        fwd_share: 0.0,
+        side_share: 0.0,
+        rev_blend: 0.0,
+        normal: [0.0, ONE, 0.0],
+        hit_point: [0.0; 3],
+        hit_guid: 0,
+        hardpoint: [0.0; 3],
+        contact: [0.0; 3],
+        forward: [0.0; 3],
+        side: [0.0; 3],
+        shown_steer: 0.0,
+        steer_angle: 0.0,
+        fwd_coef: f(WHEEL_FRICTION_FWD),
+        side_coef: f(WHEEL_FRICTION_SIDE),
+        cast_length,
+        strength: f(WHEEL_SUSP_STRENGTH),
+        damp: f(WHEEL_SUSP_DAMP),
+        friction_fwd: f(WHEEL_FRICTION_FWD),
+        friction_side: f(WHEEL_FRICTION_SIDE),
+        grip: 0.0,
+        radius: f(WHEEL_RADIUS),
+        steer_max_angle: record.f32(CAR_STEER_MAX_ANGLE),
+        emergency_brake: f(WHEEL_EMERGENCY_BRAKE),
+        brake: f(WHEEL_BRAKE),
+        brake_override: f32::from_bits(MINUS_ONE),
+        rev180_friction: f(WHEEL_REV180_FRICTION),
+        steers: w.axle == 0,
+    };
+    wheel.grip = car_wheel_grip(&wheel, record.f32(CAR_HI_SPEED_GRIP));
+    let g = wheel.grip;
+    wheel.fwd_share = if g > 0.0 { div(wheel.friction_fwd, g) } else { 0.0 };
+    wheel.side_share = if g > 0.0 { div(wheel.friction_side, g) } else { 0.0 };
+    wheel.extension = if cast_length > 0.0 { div(cmp, cast_length) } else { ONE };
+    wheel
+}
+
+/// `0x44EAC0(hiSpeedGrip)` (eax = the wheel): the largest of `FrictionSide`, `Brake`, `FrictionFwd`,
+/// `+0x118` and `EmergencyBrake` (each `comiss` in the listing's order), times max(hiSpeedGrip, 1) and
+/// max(`Rev180FrictionMulti`, 1) (SSE).
+fn car_wheel_grip(w: &CarActorWheel, hi_speed_grip: f32) -> f32 {
+    use mercs2_physics::hkp::sse::mul;
+    let mut x1 = w.friction_side;
+    if w.brake > x1 {
+        x1 = w.brake;
+    }
+    // `comiss`/`ja` keeps the register only when it is above (not for a NaN).
+    let x0 = if w.brake > w.friction_fwd { w.brake } else { w.friction_fwd };
+    let x0 = if x0 > w.brake_override { x0 } else { w.brake_override };
+    let rev = if ONE > w.rev180_friction { ONE } else { w.rev180_friction };
+    x1 = if x1 > x0 { x1 } else { x0 };
+    if w.emergency_brake > x1 {
+        x1 = w.emergency_brake;
+    }
+    let g = if hi_speed_grip > ONE { hi_speed_grip } else { ONE };
+    mul(mul(g, x1), rev)
 }
 
 /// The wheel ctor's bone lookup `0x470B00(res + 0x64; hash, 0)` (`0x44E0D1`; SecuROM slot `[0x24593E0]` →
@@ -4394,9 +5219,10 @@ mod retail {
     /// - The frame: applyAction `0x44DB60` stopped at its call of `0x449DC0`, 12 variants per car (228
     ///   rows: the capture; dt 1/30 with the timer at 0.02; the timer at 0.5; friction 0.3; up y −0.25
     ///   and 0; friction NaN; fast; 65 m/s; a spin about an offset centre of mass; no wheel in contact;
-    ///   wheels on a slope): [`CarActor::apply_action`] errs naming `0x449DC0` and leaves the body's
-    ///   friction and the actor's `+0x26C`, `+0x174`, `+0x16C`, `+0x178`, `+0x27C` as the exe's frame
-    ///   does, bit for bit, and the exe reaches `0x449DC0` with bl = the owner's `+0x40`. The script
+    ///   wheels on a slope): [`CarActor::apply_action`] runs on through the suspension, errs naming the
+    ///   drive `0x44A970` / `0x44A6A0` by the owner's `+0x40`, and leaves the body's friction and the
+    ///   actor's `+0x26C`, `+0x174`, `+0x16C`, `+0x178`, `+0x27C` as the exe's frame does, bit for bit
+    ///   (the suspension writes none of them), and the exe reaches `0x449DC0` with bl = the owner's `+0x40`. The script
     ///   checks that the frame writes nothing else outside the stack.
     /// - The ground slope `0x44CC90` alone on 760 random wheel states and normals:
     ///   [`CarActor::ground_slope`] gives each `+0x178` bit for bit.
@@ -4492,11 +5318,14 @@ mod retail {
                 cb.motion = body.motion.clone();
                 cb.material = body.material;
                 cb.motion.com1 = cb.motion.translation;
-                let _ = ctl.apply_action(&mut cb, r["flag40"] == "1", dt);
+                let _ = ctl.apply_action(&mut TestCarBody { body: cb, wakes: 0 }, r["flag40"] == "1", dt, &mut CarGripLatch::default());
                 ctl.speed_kmh.to_bits()
             };
-            let e = actor.apply_action(&mut body, r["flag40"] == "1", dt).expect_err("the frame goes on to 0x449DC0, which is not ported");
-            assert!(e.contains("0x449DC0"), "car 0x{guid:08X} {}: {e}", r["variant"]);
+            let mut car_body = TestCarBody { body, wakes: 0 };
+            let e = actor.apply_action(&mut car_body, r["flag40"] == "1", dt, &mut CarGripLatch::default()).expect_err("the frame goes on to the drive, which is not ported");
+            let drive = if r["flag40"] == "1" { "0x44A970" } else { "0x44A6A0" };
+            assert!(e.contains(drive), "car 0x{guid:08X} {}: {e}", r["variant"]);
+            let body = car_body.body;
             let got = [body.material.friction, actor.age, actor.speed_kmh, actor.speed_ratio, actor.slope_factor, actor.timer].map(|x| format!("{:08X}", x.to_bits())).join(" ");
             let want = [&r["friction_out"], &r["age_out"], &r["kmh"], &r["speed_ratio"], &r["slope"], &r["timer_out"]].map(|s| s.as_str()).join(" ");
             if got != want {
@@ -4610,6 +5439,325 @@ mod retail {
         }
         assert_eq!(differ, Vec::<String>::new(), "listener answers otherwise than the exe's");
         assert_eq!((no_test, at_least, ungated), (147, 93, 133),"rows the listener without its speed test changes; with ≥ 5; erring rows the control ignoring +0x14 lets through");
+    }
+
+    /// A car's body for the gates: the rigid body, and the wakes `0x8DDA50` counted.
+    struct TestCarBody {
+        body: mercs2_physics::hkp::RigidBody,
+        wakes: u32,
+    }
+
+    impl CarBody for TestCarBody {
+        fn body(&mut self) -> &mut mercs2_physics::hkp::RigidBody {
+            &mut self.body
+        }
+        fn wake(&mut self) {
+            self.wakes += 1;
+        }
+    }
+
+    /// The suspension gate's actor words, body words and wheel words in and out (the notes repo's
+    /// `car_suspension.py` `ACTOR`, `BODY`, `WHEEL_IN`, `WHEEL_OUT`).
+    const SUSP_ACTOR: [usize; 25] = [0x28, 0x2C, 0x30, 0x34, 0x50, 0x98, 0x16C, 0x174, 0x178, 0x188, 0x18C, 0x190, 0x194, 0x198, 0x19C, 0x1A0, 0x1B0, 0x1B4, 0x1C8, 0x1CC, 0x208, 0x20C, 0x210, 0x278, 0x27C];
+    fn susp_body_words() -> Vec<usize> {
+        (0xE0..0x140).step_by(4).chain((0x190..0x1C0).step_by(4)).collect()
+    }
+    fn susp_wheel_in() -> Vec<usize> {
+        [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34, 0x84, 0x90].into_iter().chain((0xB0..0x120).step_by(4)).chain([0x120]).collect()
+    }
+    fn susp_wheel_out() -> Vec<usize> {
+        [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x34].into_iter().chain((0x48..0x78).step_by(4)).chain([0x84, 0x90, 0x94, 0x98]).collect()
+    }
+    /// `0x44F050`'s static: its guard word and its value word.
+    const SUSP_GUARD: usize = 0x19C_614C;
+    const SUSP_LATCH: usize = 0x19C_6148;
+
+    fn hex_words(s: &str) -> Vec<u32> {
+        s.split(',').map(hex).collect()
+    }
+
+    fn set_actor_word(a: &mut CarActor, off: usize, bits: u32) {
+        let f = f32::from_bits(bits);
+        match off {
+            0x28 => a.steer_input = f,
+            0x2C => a.throttle = f,
+            0x30 => a.brake = f,
+            0x34 => a.handbrake = f,
+            0x50 => a.handbrake_ramp = f,
+            0x98 => a.gear = bits as i32,
+            0x16C => a.speed_ratio = f,
+            0x174 => a.speed_kmh = f,
+            0x178 => a.slope_factor = f,
+            0x188 => a.steer_speed = f,
+            0x18C => a.steering_inertia = f,
+            0x190 | 0x194 | 0x198 => a.high_speed_steer_loss[(off - 0x190) / 4] = f,
+            0x19C => a.steer_no_input_inertia = f,
+            0x1A0 => a.steer_diff_sign_inertia = f,
+            0x1B0 => a.susp_steer_sway_amp = f,
+            0x1B4 => a.hi_speed_grip = f,
+            0x1C8 => a.low_speed_steer_speed = f,
+            0x1CC => a.low_speed_limit = f,
+            0x208 => {
+                assert!(bits as usize <= a.wheels.len(), "+0x208 {bits} past the actor's {} wheels", a.wheels.len());
+                a.wheels.truncate(bits as usize);
+            }
+            0x20C | 0x210 => a.pit_wheel_friction[(off - 0x20C) / 4] = f,
+            0x278 => a.pit_blend_span = f,
+            0x27C => a.timer = f,
+            _ => panic!("actor word +0x{off:X}"),
+        }
+    }
+
+    fn set_wheel_word(w: &mut CarActorWheel, off: usize, bits: u32) {
+        let f = f32::from_bits(bits);
+        match off {
+            0x00 => w.state_00 = f,
+            0x04 => w.ramp_04 = f,
+            0x08 => w.extension = f,
+            0x0C => w.steer_share = f,
+            0x10 => w.fwd_share = f,
+            0x14 => w.side_share = f,
+            0x18 => w.rev_blend = f,
+            0x1C..=0x24 => w.normal[(off - 0x1C) / 4] = f,
+            0x28..=0x30 => w.hit_point[(off - 0x28) / 4] = f,
+            0x34 => w.hit_guid = bits,
+            0x84 => w.shown_steer = f,
+            0x90 => w.steer_angle = f,
+            0xB0..=0xEC => w.transform[(off - 0xB0) / 4] = f,
+            0xF0 => w.cast_length = f,
+            0xF4 => w.strength = f,
+            0xF8 => w.damp = f,
+            0xFC => w.friction_fwd = f,
+            0x100 => w.friction_side = f,
+            0x104 => w.grip = f,
+            0x108 => w.radius = f,
+            0x10C => w.steer_max_angle = f,
+            0x110 => w.emergency_brake = f,
+            0x114 => w.brake = f,
+            0x118 => w.brake_override = f,
+            0x11C => w.rev180_friction = f,
+            0x120 => w.steers = bits & 0xFF != 0,
+            _ => panic!("wheel word +0x{off:X}"),
+        }
+    }
+
+    fn wheel_word(w: &CarActorWheel, off: usize) -> u32 {
+        match off {
+            0x00 => w.state_00.to_bits(),
+            0x04 => w.ramp_04.to_bits(),
+            0x08 => w.extension.to_bits(),
+            0x0C => w.steer_share.to_bits(),
+            0x10 => w.fwd_share.to_bits(),
+            0x14 => w.side_share.to_bits(),
+            0x18 => w.rev_blend.to_bits(),
+            0x34 => w.hit_guid,
+            0x48..=0x50 => w.hardpoint[(off - 0x48) / 4].to_bits(),
+            0x54..=0x5C => w.contact[(off - 0x54) / 4].to_bits(),
+            0x60..=0x68 => w.forward[(off - 0x60) / 4].to_bits(),
+            0x6C..=0x74 => w.side[(off - 0x6C) / 4].to_bits(),
+            0x84 => w.shown_steer.to_bits(),
+            0x90 => w.steer_angle.to_bits(),
+            0x94 => w.fwd_coef.to_bits(),
+            0x98 => w.side_coef.to_bits(),
+            _ => panic!("wheel word +0x{off:X}"),
+        }
+    }
+
+    fn set_body_word(b: &mut mercs2_physics::hkp::RigidBody, off: usize, bits: u32) {
+        let (m, f) = (&mut b.motion, f32::from_bits(bits));
+        match off {
+            0xE0..=0x10C => m.rotation[(off - 0xE0) / 16][(off - 0xE0) % 16 / 4] = f,
+            0x110..=0x11C => m.translation[(off - 0x110) / 4] = f,
+            0x120..=0x12C => m.com0[(off - 0x120) / 4] = f,
+            0x130..=0x13C => m.com1[(off - 0x130) / 4] = f,
+            0x190..=0x19C => m.inertia_and_mass_inv[(off - 0x190) / 4] = f,
+            0x1A0..=0x1AC => m.linear_velocity[(off - 0x1A0) / 4] = f,
+            0x1B0..=0x1BC => m.angular_velocity[(off - 0x1B0) / 4] = f,
+            _ => panic!("body word +0x{off:X}"),
+        }
+    }
+
+    /// One suspension gate row's state: the actor, its body, and `0x44F050`'s static (guard, value).
+    struct SuspState {
+        actor: CarActor,
+        car: TestCarBody,
+        guard: u32,
+        value: u32,
+    }
+
+    /// The capture's state of car `guid` (the base table's row `base`) on the actor and body `b` builds,
+    /// with the row's overrides `over` written over it, as the script writes them.
+    fn susp_state(b: &CarBuild, base: &HashMap<String, String>, over: &str) -> SuspState {
+        let mut actor = b.actor.clone().expect("the car's actor");
+        for (off, w) in SUSP_ACTOR.iter().zip(hex_words(&base["actor"])) {
+            set_actor_word(&mut actor, *off, w);
+        }
+        actor.moving_forward = u8::from_str_radix(&base["byte280"], 16).expect("byte +0x280");
+        let wheels: Vec<&str> = base["wheels"].split(';').collect();
+        assert_eq!(wheels.len(), actor.wheels.len(), "the base row's wheels");
+        for (wh, s) in actor.wheels.iter_mut().zip(wheels) {
+            for (off, w) in susp_wheel_in().into_iter().zip(hex_words(s)) {
+                set_wheel_word(wh, off, w);
+            }
+        }
+        let first = &b.bodies[0].body;
+        let mut body = mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+        for (off, w) in susp_body_words().into_iter().zip(hex_words(&base["body"])) {
+            set_body_word(&mut body, off, w);
+        }
+        let (mut guard, mut value) = (hex(&base["guard"]), hex(&base["latch"]));
+        if over != "-" {
+            for o in over.split(',') {
+                let (k, v) = o.split_once('=').expect("an override");
+                let (kind, off) = k.split_once('+').expect("an override's offset");
+                let (off, bits) = (usize::from_str_radix(off, 16).expect("offset"), hex(v));
+                match kind {
+                    "a" if off == 0x280 => actor.moving_forward = bits as u8,
+                    "a" => set_actor_word(&mut actor, off, bits),
+                    "b" => set_body_word(&mut body, off, bits),
+                    "w*" => actor.wheels.iter_mut().for_each(|w| set_wheel_word(w, off, bits)),
+                    "g" if off == SUSP_GUARD => guard = bits,
+                    "g" if off == SUSP_LATCH => value = bits,
+                    w => set_wheel_word(&mut actor.wheels[w.trim_start_matches('w').parse::<usize>().expect("a wheel index")], off, bits),
+                }
+            }
+        }
+        SuspState { actor, car: TestCarBody { body, wakes: 0 }, guard, value }
+    }
+
+    /// What the suspension left, as the rows table words it: `+0x50`, the velocities, the static's
+    /// two words, the wakes and the wheels' out words.
+    fn susp_out(s: &SuspState, latch: CarGripLatch) -> [String; 6] {
+        let m = &s.car.body.motion;
+        let (guard, value) = match latch.value {
+            Some(v) => (s.guard | 1, v.to_bits()),
+            None => (s.guard, s.value),
+        };
+        [
+            format!("{:08X}", s.actor.handbrake_ramp.to_bits()),
+            m.linear_velocity.iter().chain(&m.angular_velocity).map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(","),
+            format!("{guard:08X}"),
+            format!("{value:08X}"),
+            s.car.wakes.to_string(),
+            s.actor.wheels.iter().map(|w| susp_wheel_out().into_iter().map(|o| format!("{:08X}", wheel_word(w, o))).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join(";"),
+        ]
+    }
+
+    /// applyAction part (b), the suspension and tyres `0x449DC0`, on the car actors of
+    /// `20261021_chris-jacobs-mid-mission`: the tables `gate_data/car_susp/{base,rows,counts}_MM.tsv`, made
+    /// by the notes repo's
+    /// [`vehicle_bodies/gate/car_suspension.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_suspension.py),
+    /// which runs the exe's `0x449DC0` and its whole tree in the emulator on the capture (the wake
+    /// `0x8DDA50` hooked and counted) with each row's overrides written over the capture's actor, body,
+    /// wheels and `0x44F050`'s static:
+    ///
+    /// - 45 variants per car (855 rows: the capture; throttle, brake, handbrake and their arms; the
+    ///   handbrake ramp's four arms; reverse; the pit blend; dt 1/30, 0.1 and 20; no hits, hits above,
+    ///   far below and across the cast, lapsed contacts; both steering modes and their arms; no low-speed
+    ///   limit, no steering lock; rebound with and without the pit timer; no grip, no cast length; two
+    ///   wheels, split axles, none; the static unset with and without the brake, and held at 0.5; the body
+    ///   rolled 30°): [`CarActor::suspension`] leaves `+0x50`, the body's velocities, the static, the
+    ///   number of wakes and every wheel's out words as the exe does, bit for bit. The script checks the
+    ///   exe writes nothing else outside the stack, and lists the branches: every conditional jump of the
+    ///   tree runs both ways but the null-wheel tests of `0x44A550`, the signed count `fild` of `0x44F39E`,
+    ///   `0 > |y|·5` (`0x44F53B`) and `1 + |q|² = 0` (`0x44F792`), none of which a held value can take.
+    /// - `0x44A550` alone on 247 rows (0 to 16 wheel slots, states 0.4, 0.2, 0.4 ± an ulp and a NaN):
+    ///   [`car_contacts`] gives each count.
+    /// - The ctor's copies that the owner update's reload `0x449C70` leaves alone (actor `+0x194`,
+    ///   `+0x198`, `+0x19C`, `+0x1A0`, `+0x1B0`, `+0x1C8`, `+0x1CC`, `+0x20C`, `+0x210`, `+0x278`; each
+    ///   wheel's `+0xF0`..`+0xF8`, `+0x108`, `+0x10C`, `+0x118`, `+0x11C`, `+0x120`) are the capture's on
+    ///   all 19 cars.
+    ///
+    /// Negative controls (pinned counts, each computed): every wheel's steering flag flipped changes
+    /// rows; the static held at 0.9 where the capture holds it at 0 changes rows.
+    #[test]
+    fn the_mid_mission_cars_suspension_is_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_susp/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+
+        // The ctor's copies the reload 0x449C70 leaves alone.
+        let mut copies = Vec::new();
+        for (guid, b) in &built {
+            let a = b.actor.as_ref().expect("the car's actor");
+            let got = [a.high_speed_steer_loss[1], a.high_speed_steer_loss[2], a.steer_no_input_inertia, a.steer_diff_sign_inertia, a.susp_steer_sway_amp, a.low_speed_steer_speed, a.low_speed_limit, a.pit_wheel_friction[0], a.pit_wheel_friction[1], a.pit_blend_span].map(f32::to_bits);
+            let want: Vec<u32> = SUSP_ACTOR.iter().zip(hex_words(&base[guid]["actor"])).filter(|(o, _)| [0x194, 0x198, 0x19C, 0x1A0, 0x1B0, 0x1C8, 0x1CC, 0x20C, 0x210, 0x278].contains(*o)).map(|(_, w)| w).collect();
+            if got.to_vec() != want {
+                copies.push(format!("car 0x{guid:08X}: actor copies {got:08X?}, the capture's {want:08X?}"));
+            }
+            for (k, (wh, s)) in a.wheels.iter().zip(base[guid]["wheels"].split(';')).enumerate() {
+                let held: HashMap<usize, u32> = susp_wheel_in().into_iter().zip(hex_words(s)).collect();
+                let got = [wh.cast_length, wh.strength, wh.damp, wh.radius, wh.steer_max_angle, wh.brake_override, wh.rev180_friction].map(f32::to_bits);
+                let want = [0xF0, 0xF4, 0xF8, 0x108, 0x10C, 0x118, 0x11C].map(|o| held[&o]);
+                if got != want || wh.steers != (held[&0x120] & 0xFF != 0) {
+                    copies.push(format!("car 0x{guid:08X} wheel {k}: {got:08X?} steers {}, the capture's {want:08X?} {:08X}", wh.steers, held[&0x120]));
+                }
+            }
+        }
+        assert_eq!(copies, Vec::<String>::new(), "ctor copies otherwise than the capture's");
+
+        // The suspension.
+        let rows = table_rows(include_str!("../gate_data/car_susp/rows_MM.tsv"));
+        assert_eq!(rows.len(), 855, "the suspension rows");
+        let (mut differ, mut flipped, mut held_latch) = (Vec::new(), 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let dt = f32::from_bits(hex(&r["dt"]));
+            let run = |s: &mut SuspState| {
+                let mut latch = CarGripLatch { value: (s.guard & 1 == 1).then_some(f32::from_bits(s.value)) };
+                s.actor.suspension(&mut s.car, dt, &mut latch);
+                susp_out(s, latch)
+            };
+            let want = [&r["a50"], &r["velocities"], &r["guard"], &r["latch"], &r["wakes"], &r["wheels"]].map(|s| s.to_string());
+            let mut s = susp_state(&built[&guid], &base[&guid], &r["overrides"]);
+            let got = run(&mut s);
+            if got != want {
+                let names = ["+0x50", "velocities", "guard", "static", "wakes", "wheels"];
+                let which: Vec<String> = names.iter().zip(got.iter().zip(&want)).filter(|(_, (g, w))| g != w).map(|(n, (g, w))| format!("{n} {g}, the exe's {w}")).collect();
+                differ.push(format!("car 0x{guid:08X} {}: {}", r["variant"], which.join("; ")));
+            }
+            // Controls.
+            let mut c = susp_state(&built[&guid], &base[&guid], &r["overrides"]);
+            c.actor.wheels.iter_mut().for_each(|w| w.steers = !w.steers);
+            if run(&mut c) != want {
+                flipped += 1;
+            }
+            let mut c = susp_state(&built[&guid], &base[&guid], &r["overrides"]);
+            if c.guard & 1 == 1 && c.value == 0 {
+                c.value = f32::from_bits(CAR_RAMP_04_RATE).to_bits();
+                if run(&mut c) != want {
+                    held_latch += 1;
+                }
+            }
+        }
+        assert_eq!(differ, Vec::<String>::new(), "suspensions otherwise than the exe's");
+        assert_eq!((flipped, held_latch), (833, 561), "rows the steering flags flipped change; rows the static held at 0.9 changes");
+
+        // 0x44A550 alone.
+        let rows = table_rows(include_str!("../gate_data/car_susp/counts_MM.tsv"));
+        assert_eq!(rows.len(), 247, "the count rows");
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let proto = built[&guid].actor.as_ref().expect("the car's actor").wheels[0].clone();
+            let states: Vec<CarActorWheel> = if r["states"] == "-" { Vec::new() } else { hex_words(&r["states"]) }
+                .into_iter()
+                .map(|s| CarActorWheel { state_00: f32::from_bits(s), ..proto.clone() })
+                .collect();
+            assert_eq!(car_contacts(&states).to_string(), r["count"], "car 0x{guid:08X} n {} states {}", r["n"], r["states"]);
+        }
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
