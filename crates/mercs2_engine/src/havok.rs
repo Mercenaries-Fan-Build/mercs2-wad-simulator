@@ -978,6 +978,63 @@ const CAR_HI_SPEED_GRIP: usize = 0x048;
 const CAR_EXTRA_INVISIBLE_SPRING_LENGTH: usize = 0x10C;
 const CAR_SUSP_STEER_SWAY_AMP: usize = 0x110;
 const CAR_PIT_WHEEL_FRICTION: usize = 0x184;
+/// `f32 [0xBA8990]` = 3.0: the ctor turns `SteerMaxAngle` from degrees into radians for its `+0x1A4` when it
+/// is above this (`comiss`/`jbe` at `0x449594`).
+const CAR_STEER_DEGREES_ABOVE: u32 = 0x4040_0000;
+/// The record words the AI's record `0x4360C0(eax = record)` writes over its copy of the template's
+/// (`0x4360C0`–`0x43625A`), each a `movss` of a constant (offset, bits): `.rdata` words, `+0x24` the `xorps` 0,
+/// `+0xD8` `[0xDFDDC8]` = 1000 and `+0x10` `[0xDFDB5C]` = −1, two `.data` words whose bytes in the exe file equal
+/// the mid-mission capture's and which no instruction of the image stores to (objdump scan for `ds:0xdfddc8` /
+/// `ds:0xdfdb5c` as a destination; block or indirect stores not searched). It leaves `+0x14`..`+0x20`,
+/// `+0x28`..`+0x3C`, `+0x50`, `+0x5C`, `+0x60`, `+0x74`, `+0x78`, `+0x84`, `+0x88`, `+0x9C`, `+0xBC`..`+0xD0`,
+/// `+0xF8` and on as the template's; of those the reload reads `+0xF8` (`RearToFrontTorqueDistrib`, by
+/// `0x44FC10`) only.
+const CAR_AI_RECORD: [(usize, u32); 38] = [
+    (0x000, 0x451C_4000), // 2500  [0xBEAB3C]
+    (0x004, 0x3F80_0000), // 1     [0xB9B664]
+    (0x008, 0x3F80_0000),
+    (0x00C, 0x3F80_0000),
+    (0x010, MINUS_ONE), //   −1    [0xDFDB5C]
+    (0x024, 0),         //   0     xorps
+    (0x040, 0x4348_0000), // 200   [0xB984A8]
+    (0x044, 0x4396_0000), // 300   [0xBAD270]
+    (0x048, 0x3FC0_0000), // 1.5   [0xB9C650]
+    (0x04C, 0x4248_0000), // 50    [0xB984AC]
+    (0x054, 0x4248_0000),
+    (0x058, TWO), //         2     [0xB92874]
+    (0x064, 0x3D4C_CCCD), // 0.05  [0xB98748]
+    (0x068, TWO),
+    (0x06C, 0x3F80_0000),
+    (0x070, 0x40A0_0000), // 5     [0xB9B700]
+    (0x07C, 0x4248_0000),
+    (0x080, TWO),
+    (0x08C, 0x3D4C_CCCD),
+    (0x090, TWO),
+    (0x094, 0x3F80_0000),
+    (0x098, 0x40A0_0000),
+    (0x0A0, 0x40A0_0000),
+    (0x0A4, 0x3F80_0000),
+    (0x0A8, TWO),
+    (0x0AC, 0x3FB3_3333), // 1.4   [0xBEAB38]
+    (0x0B0, 0x3F80_0000),
+    (0x0B4, 0x3F19_999A), // 0.6   [0xD2D840]
+    (0x0B8, CAR_CONTACT_TIME), // 0.4 [0xBA8724]
+    (0x0D4, 0x45FA_0000), // 8000  [0xBEAB34]
+    (0x0D8, 0x447A_0000), // 1000  [0xDFDDC8]
+    (0x0DC, 0x459C_4000), // 5000  [0xBEAB30]
+    (0x0E0, 0x45DA_C000), // 7000  [0xBEAB2C]
+    (0x0E4, 0x453B_8000), // 3000  [0xBEAAAC]
+    (0x0E8, 0x44FA_0000), // 2000  [0xD2D8BC]
+    (0x0EC, 0x3F80_0000),
+    (0x0F0, 0x3F80_0000),
+    (0x0F4, HALF), //        0.5   [0xBBB99C]
+];
+/// The record words `0x437F90` copies with integer moves (`0x43831E`–`0x43833C`); it copies every other word
+/// of `+0x000`..`+0x188` by an x87 `fld`/`fstp`, in offset order.
+const CAR_RECORD_INTEGER_WORDS: [usize; 3] = [0x170, 0x174, 0x178];
+/// The player table the owner update `0x437E90` scans: five entries (`cmp eax, 5; jl`) at `[0x11761B0]` + 0x200,
+/// 0x620 bytes apart, each a pointer whose `+0x20` it compares with the owner's guid (`0x437EA9`–`0x437EE3`).
+pub const CAR_PLAYER_SLOTS: usize = 5;
 /// The front and rear wheel blocks (`Axle` 0 and other, `0x44DF82`), and in each `Radius`, `SuspStrength`,
 /// `SuspDamp`, `SuspExpLength`, `SuspCmpLength`, `FrictionFwd`, `FrictionSide`, `EmergencyBrake`, `Brake`,
 /// `Rev180FrictionMulti` at these offsets.
@@ -1135,7 +1192,7 @@ const CAR_BIKE_STEER_RATE: u32 = 0x3F66_6666;
 /// applyAction (`0x44DB60`, [`CarActor::apply_action`]) reads and writes, and its contact listener.
 /// Its entity (`+0x18`, `+0x260`) is the first link's body.
 ///
-/// Not held: the record copies no ported code reads (`+0x1A4`, `+0x1A8`, `+0x1AC`, `+0x1D0`..`+0x1E4`,
+/// Not held: the record copies no ported code reads (`+0x1A8`, `+0x1AC`, `+0x1D0`..`+0x1E4`,
 /// `+0x1F0`, `+0x214`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarActor {
@@ -1188,6 +1245,10 @@ pub struct CarActor {
     pub steer_no_input_inertia: f32,
     /// `+0x1A0`.
     pub steer_diff_sign_inertia: f32,
+    /// `+0x1A4`: the record's `SteerMaxAngle` (`+0x04`); the ctor turns it from degrees to radians when it is
+    /// above [`CAR_STEER_DEGREES_ABOVE`] 3.0 (`comiss`/`jbe`, × π/180 by `mulss`, `0x44958F`–`0x4495A1`), the owner's
+    /// reload [`CarActor::reload`] copies the record's word as it is (`0x449CA8`). No reader is ported.
+    pub max_steer_angle: f32,
     /// `+0x190`, `+0x194`, `+0x198`: `HighSpeedSteerLoss`, its `BrakeMulti` and `NoThrottleMulti`
     /// (record `+0x24`..`+0x2C`), each clamped to [0, 1] (`comiss`, `0x44952A`–`0x449587`).
     pub high_speed_steer_loss: [f32; 3],
@@ -1459,7 +1520,7 @@ pub struct CarActorWheel {
 }
 
 /// The car actor's gearbox block (`+0x94`, 0xD8 bytes) as `0x44FC10` fills it from the record (the
-/// actor ctor at `0x449A93`; the owner update's reload `0x449C70` calls it again, not ported), the
+/// actor ctor at `0x449A93`; the owner update's reload `0x449C70` calls it again, [`CarActor::reload`]), the
 /// shift `0x44FDA0` and the torque `0x44FE20` keep it. Every float copy is an x87 `fld`/`fstp`.
 ///
 /// `0x44FC10` writes neither [`CarGearbox::drive`] nor [`CarGearbox::torques`]: the actor's allocator
@@ -1686,6 +1747,44 @@ impl CarContactListener {
 }
 
 impl CarActor {
+    /// The owner's reload `0x449C70(eax = actor, ecx = record)` (from [`CarBuild::owner_update`]), every copy an x87
+    /// `fld`/`fstp`:
+    /// - `+0x1B4` `HiSpeedGrip`, `+0x180` `MaxSpeed`, `+0x184` `ReverseMaxSpeed`, `+0x188` `SteerSpeed`, `+0x190`
+    ///   `HighSpeedSteerLoss` (unclamped, unlike the ctor's), `+0x1A4` `SteerMaxAngle` (unconverted, unlike the
+    ///   ctor's), `+0x18C` `SteeringInertia` (`0x449C70`–`0x449CB4`);
+    /// - each wheel (`+0x208` of them, `0x449CBA`–`0x449CD3`) by `0x44EA40`: from its axle's block (the front one
+    ///   with `+0x120` set) `Brake` → `+0x114`, `EmergencyBrake` → `+0x110`, `FrictionFwd` → `+0xFC`,
+    ///   `FrictionSide` → `+0x100`, then the grip `0x44EAC0` with the record's `HiSpeedGrip` → `+0x104`; its shares,
+    ///   coefficients, `+0x118` and `+0x11C` stay;
+    /// - the gearbox `0x44FC10` (`0x449CDC`): what it writes ([`car_gearbox`]; the clutch 0, gear 1, rpm
+    ///   `GearMinRPM`); `+0x08`, the torques and the shares past the wheel count stay.
+    pub fn reload(&mut self, record: &mercs2_formats::car_physics::CarPhysics) {
+        use mercs2_physics::hkp::x87::{ld, st};
+        let c = |at: usize| st(ld(record.f32(at)));
+        self.hi_speed_grip = c(CAR_HI_SPEED_GRIP);
+        self.max_speed = c(CAR_MAX_SPEED);
+        self.reverse_max_speed = c(CAR_REVERSE_MAX_SPEED);
+        self.steer_speed = c(CAR_STEER_SPEED);
+        self.high_speed_steer_loss[0] = c(CAR_HIGH_SPEED_STEER_LOSS);
+        self.max_steer_angle = c(CAR_STEER_MAX_ANGLE);
+        self.steering_inertia = c(CAR_STEERING_INERTIA);
+        for w in &mut self.wheels {
+            let b = CAR_WHEEL_BLOCKS[usize::from(!w.steers)];
+            w.brake = c(b + WHEEL_BRAKE);
+            w.emergency_brake = c(b + WHEEL_EMERGENCY_BRAKE);
+            w.friction_fwd = c(b + WHEEL_FRICTION_FWD);
+            w.friction_side = c(b + WHEEL_FRICTION_SIDE);
+            w.grip = car_wheel_grip(w, c(CAR_HI_SPEED_GRIP));
+        }
+        let old = &self.gearbox;
+        let mut g = car_gearbox(record, &self.wheels);
+        g.drive = old.drive;
+        g.torques = old.torques;
+        let n = self.wheels.len();
+        g.shares[n..].copy_from_slice(&old.shares[n..]);
+        self.gearbox = g;
+    }
+
     /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
     /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, with the tyres' process static `latch` and the
     /// published clock `clock` (`[0xDFBD84]`, the session snapshot `0x6CECF0` writes each tick: in a
@@ -3244,6 +3343,72 @@ pub struct CarBuild {
     /// action, then the actor. The owner's `+0x1D8` words are its wheels' `SuspBone`s, in order
     /// (`0x449960`).
     pub actor: Option<CarActor>,
+    /// Owner byte `+0x15C`: the actor holds the AI's record (set by [`CarBuild::owner_update`]'s AI arm, cleared by
+    /// its player arm); 0 from the owner ctor (`0x436297`).
+    pub ai_record: bool,
+}
+
+impl CarBuild {
+    /// The car owner's update `0x437E90` (owner vtable `+0xD0`; `ecx` = the owner, a stack argument it does not
+    /// read) up to its call of the phantom box move `0x432940`, which is not ported: that function sets the owner's
+    /// phantom's AABB (`0x8DE700`) and tail-jumps to the phantom's broadphase update `0x8FA060`, which belongs to the
+    /// world's phantom overlap sets (not ported). The caller runs this, then owes `0x432940`.
+    ///
+    /// - `driver` is `0x5362E0`'s answer for the owner's guid (`+0x10`; SecuROM slot `[0x245F464]` → `0x2466660` in
+    ///   the captures, a lookup through the tables at `0x17BD810` and `0xDF8428`, not ported). 0 returns at once
+    ///   (`0x437EA3`). Its meaning is not read; on the mid-mission capture it answers the hero `0x40005398` for the
+    ///   player's car, a guid a few above the car's own for 13 cars and 0 for 5 (INFERRED: the car's driver).
+    /// - `players`: the player table's entries' `+0x20` ([`CAR_PLAYER_SLOTS`]; `None` for a null entry). One equal
+    ///   to `guid` makes the car a player's (`bl`).
+    /// - With no actor (`+0x158`) nothing (`0x437EEC`).
+    /// - A player's car with [`CarBuild::ai_record`] set: [`CarActor::reload`] with `template` (`0x5857E0` on
+    ///   `0x17BC278`, `0x437F14`), then the byte cleared. Any other car with it clear: [`CarActor::reload`] with
+    ///   [`car_ai_record`] (`0x437F50`, `0x437F59`, `0x437F66`), then the byte set. Else nothing.
+    ///
+    /// `template` is the record the car was built from: the build slot found it by the same lookup (`0x5857E0` on
+    /// `0x17BC278`, `0x436CD9`), so its not-found arms here (the player arm reads through a null record; the AI
+    /// arm skips the copy and `0x44FC10` reads the stack record's unwritten `+0xF8`) have no case in the port
+    /// (INFERRED: nothing between the build and the update removes the record).
+    pub fn owner_update(&mut self, guid: u32, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS]) {
+        car_owner_update(self.actor.as_mut(), &mut self.ai_record, guid, template, driver, players);
+    }
+}
+
+/// [`CarBuild::owner_update`] on the owner's actor (`+0x158`) and byte `+0x15C`.
+fn car_owner_update(actor: Option<&mut CarActor>, ai_record: &mut bool, guid: u32, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS]) {
+    if driver == 0 {
+        return;
+    }
+    let player = players.contains(&Some(guid));
+    let Some(actor) = actor else {
+        return;
+    };
+    if player {
+        if *ai_record {
+            actor.reload(template);
+            *ai_record = false;
+        }
+    } else if !*ai_record {
+        actor.reload(&car_ai_record(template));
+        *ai_record = true;
+    }
+}
+
+/// The AI's record of the owner update `0x437E90`, a 0x18C-byte stack record: the template copied by `0x437F90`
+/// (every word of `+0x000`..`+0x188` by an x87 `fld`/`fstp`, which quiets a signalling NaN, but
+/// [`CAR_RECORD_INTEGER_WORDS`]), then [`CAR_AI_RECORD`] written over it by `0x4360C0`.
+pub fn car_ai_record(template: &mercs2_formats::car_physics::CarPhysics) -> mercs2_formats::car_physics::CarPhysics {
+    use mercs2_physics::hkp::x87::{ld, st};
+    let mut words = template.words;
+    for (k, w) in words.iter_mut().enumerate() {
+        if !CAR_RECORD_INTEGER_WORDS.contains(&(4 * k)) {
+            *w = st(ld(f32::from_bits(*w))).to_bits();
+        }
+    }
+    for (off, bits) in CAR_AI_RECORD {
+        words[off / 4] = bits;
+    }
+    mercs2_formats::car_physics::CarPhysics { words }
 }
 
 /// A car template's records: its `_CarPhysicsV2` record and its `_CarWheel` records in the order the
@@ -3423,6 +3588,14 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         steering_inertia: record.f32(CAR_STEERING_INERTIA),
         steer_no_input_inertia: record.f32(CAR_STEER_NO_INPUT_INERTIA),
         steer_diff_sign_inertia: record.f32(CAR_STEER_DIFF_SIGN_INERTIA),
+        max_steer_angle: {
+            let s = record.f32(CAR_STEER_MAX_ANGLE);
+            if s > f32::from_bits(CAR_STEER_DEGREES_ABOVE) {
+                sse::mul(s, degree)
+            } else {
+                s
+            }
+        },
         high_speed_steer_loss: loss,
         susp_steer_sway_amp: record.f32(CAR_SUSP_STEER_SWAY_AMP),
         hi_speed_grip: record.f32(CAR_HI_SPEED_GRIP),
@@ -3696,7 +3869,7 @@ fn car_links(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate:
     }
     let mass = owner_mass(&bodies);
     let suspension = CAR_SUSPENSION_COPIES.map(|at| record.f32(at));
-    Ok(CarBuild { bodies, groups: slots, buoyancy, owner, wake_on_add, mass, suspension, actor: None })
+    Ok(CarBuild { bodies, groups: slots, buoyancy, owner, wake_on_add, mass, suspension, actor: None, ai_record: false })
 }
 
 /// The 17 system-group slots of an instance: the ones it took before (the owner's copy, `owner+0x16`)
@@ -6673,7 +6846,7 @@ mod retail {
     /// - The ctor's copies: each of the 19 cars [`car`] builds holds the captured actor's `+0x200`,
     ///   `+0x204` and listener `+0x18` (`PitAttack`), bit for bit (`capture` rows). The captured `+0x180`
     ///   is the owner update's later copy (`0x437E90` → `0x449C70`): the record's `MaxSpeed` on 6 cars,
-    ///   the AI record's 200 (`0x4360C0`, not ported) on 13; the ctor's own copy is held by the bytes
+    ///   the AI record's 200 (`0x4360C0`, [`car_ai_record`]) on 13; the ctor's own copy is held by the bytes
     ///   (`0x4495B5`) only.
     /// - The frame: applyAction `0x44DB60` stopped at its call of `0x449DC0`, 12 variants per car (228
     ///   rows: the capture; dt 1/30 with the timer at 0.02; the timer at 0.5; friction 0.3; up y −0.25
@@ -6984,6 +7157,7 @@ mod retail {
             0x190 | 0x194 | 0x198 => a.high_speed_steer_loss[(off - 0x190) / 4] = f,
             0x19C => a.steer_no_input_inertia = f,
             0x1A0 => a.steer_diff_sign_inertia = f,
+            0x1A4 => a.max_steer_angle = f,
             0x1B0 => a.susp_steer_sway_amp = f,
             0x1B4 => a.hi_speed_grip = f,
             0x1C8 => a.low_speed_steer_speed = f,
@@ -7144,6 +7318,11 @@ mod retail {
             0x90 => w.steer_angle.to_bits(),
             0x94 => w.fwd_coef.to_bits(),
             0x98 => w.side_coef.to_bits(),
+            0xFC => w.friction_fwd.to_bits(),
+            0x100 => w.friction_side.to_bits(),
+            0x104 => w.grip.to_bits(),
+            0x110 => w.emergency_brake.to_bits(),
+            0x114 => w.brake.to_bits(),
             _ => panic!("wheel word +0x{off:X}"),
         }
     }
@@ -8186,6 +8365,193 @@ mod retail {
         assert_eq!(differ, Vec::<String>::new(), "applyAction otherwise than the exe's");
         println!("[car-attitude] rows {}; controls: AngDampening X/Z swapped {swapped}, a listener point {grounded}, GravityFactor + 1 ulp {heavier}", rows.len());
         assert_eq!((swapped, grounded, heavier), (787, 44, 1481), "the pinned counts");
+    }
+
+    /// The owner update `0x437E90` and its reload `0x449C70` on the car owners of
+    /// `20261021_chris-jacobs-mid-mission`: the tables `gate_data/car_reload/{base,rows}_MM.tsv`, made by the notes
+    /// repo's
+    /// [`vehicle_bodies/gate/car_reload.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_reload.py),
+    /// which runs the exe's `0x437E90` in the emulator (the reload's tree from the bytes; `0x5362E0` answered,
+    /// `0x5857E0` answered with the record its bytes find, `0x432940` counted):
+    ///
+    /// - Each car's record as the capture holds it is the template's `_CarPhysicsV2` record, word for word.
+    /// - The capture: the 13 cars whose `+0x15C` is set hold the AI reload's words ([`car_ai_record`]) and the 6
+    ///   whose byte is clear the template reload's, bit for bit on the actor's `+0x180`..`+0x1B4` words, each
+    ///   wheel's `+0xFC`, `+0x100`, `+0x104`, `+0x110`, `+0x114` and the gearbox's words `0x44FC10` writes but the
+    ///   clutch, gear and rpm: the port's ctor, updated as an AI's car (and then as a player's for the 6), gives
+    ///   them. On those 6 the ctor's own words are the same (their `SteerMaxAngle` is not above 3 and their
+    ///   `HighSpeedSteerLoss` is within [0, 1]), so the capture does not tell a template reload from none: the
+    ///   template arm is gated by the variant rows.
+    /// - 8 variants per car (152 rows: the capture; the AI arm; the player arm with the guid in entry 0 and in
+    ///   entry 4; each latched the other way; no actor; `0x5362E0` 0): [`car_owner_update`] leaves the byte, the
+    ///   actor words, the wheels' words and all 0x36 gearbox words as the exe does, and the exe calls `0x432940`
+    ///   once on every row.
+    ///
+    /// Negative controls (pinned counts): the ctor's words against the capture (13 cars); the AI arm reloading the
+    /// template (13); a scan of four entries (19 rows); the gearbox's `+0x08` and torques zeroed as a whole new
+    /// block would (62 rows); `+0x190` clamped as the ctor clamps it (0: no MM record's `HighSpeedSteerLoss` or the
+    /// AI's 0 lies outside [0, 1], so the clamp is not discriminated).
+    #[test]
+    fn the_mid_mission_cars_owner_update_reloads_as_the_exe_does() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, (CarActor, u32)> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            assert!(!b.ai_record, "car 0x{:08X}: the owner ctor's +0x15C", c.guid);
+            built.insert(c.guid, (b.actor.expect("the car's actor"), c.template));
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_reload/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+        const ACTOR: [usize; 7] = [0x180, 0x184, 0x188, 0x18C, 0x190, 0x1A4, 0x1B4];
+        const WHEEL_IN: [usize; 7] = [0xFC, 0x100, 0x104, 0x110, 0x114, 0x118, 0x11C];
+        const WHEEL_OUT: [usize; 5] = [0xFC, 0x100, 0x104, 0x110, 0x114];
+        let actor_word = |a: &CarActor, off: usize| -> u32 {
+            match off {
+                0x180 => a.max_speed,
+                0x184 => a.reverse_max_speed,
+                0x188 => a.steer_speed,
+                0x18C => a.steering_inertia,
+                0x190 => a.high_speed_steer_loss[0],
+                0x1A4 => a.max_steer_angle,
+                0x1B4 => a.hi_speed_grip,
+                _ => panic!("actor word +0x{off:X}"),
+            }
+            .to_bits()
+        };
+        // (actor words, each wheel's words, the gearbox's 0x36 words)
+        let words_of = |a: &CarActor| -> (Vec<u32>, Vec<Vec<u32>>, Vec<u32>) {
+            (
+                ACTOR.iter().map(|&o| actor_word(a, o)).collect(),
+                a.wheels.iter().map(|w| WHEEL_OUT.iter().map(|&o| wheel_word(w, o)).collect()).collect(),
+                (0..0xD8).step_by(4).map(|o| gearbox_word(&a.gearbox, o)).collect(),
+            )
+        };
+        let wheel_words = |s: &str| -> Vec<Vec<u32>> { s.split(';').map(|w| hex_words(w)[..WHEEL_OUT.len()].to_vec()).collect() };
+        // The gearbox words 0x44FC10 writes but the clutch, gear and rpm: +0x50..+0x88, the first n shares
+        // (+0x8C..; the rest is the allocator block's old bytes in the capture) and +0xCC..+0xD4.
+        let static_gear = |g: &[u32], n: usize| -> Vec<u32> { g[0x50 / 4..0x8C / 4 + n].iter().chain(&g[0xCC / 4..]).copied().collect() };
+
+        // The capture's records, and its static words against the port's ctor updated once (13) or twice (6).
+        let (mut arms, mut differ, mut ctor_differs, mut template_ai) = ([0, 0], Vec::new(), 0, 0);
+        for (guid, b) in &base {
+            let (ctor, template) = &built[guid];
+            let record = &cars[template];
+            assert_eq!(hex_words(&b["record_words"]), record.words.to_vec(), "car 0x{guid:08X}: the capture's record is the template's");
+            let n = ctor.wheels.len();
+            let want = (hex_words(&b["actor_words"]), wheel_words(&b["wheels"]), static_gear(&hex_words(&b["gearbox"]), n));
+            let held = |a: &CarActor| {
+                let (x, y, z) = words_of(a);
+                (x, y, static_gear(&z, n))
+            };
+            if held(ctor) != want {
+                ctor_differs += 1;
+            }
+            let latched = b["latch"] == "01";
+            let (mut actor, mut l) = (ctor.clone(), false);
+            car_owner_update(Some(&mut actor), &mut l, *guid, record, 1, &[None; CAR_PLAYER_SLOTS]);
+            assert!(l, "car 0x{guid:08X}: the AI arm sets +0x15C");
+            if !latched {
+                car_owner_update(Some(&mut actor), &mut l, *guid, record, 1, &[Some(*guid), None, None, None, None]);
+                assert!(!l, "car 0x{guid:08X}: the player arm clears +0x15C");
+            } else {
+                let mut t = ctor.clone();
+                t.reload(record);
+                if held(&t) != want {
+                    template_ai += 1;
+                }
+            }
+            arms[usize::from(!latched)] += 1;
+            if held(&actor) != want {
+                differ.push(format!("car 0x{guid:08X} latch {}: the reload's words {:?}, the capture's {want:?}", b["latch"], held(&actor)));
+            }
+        }
+        assert_eq!(differ, Vec::<String>::new(), "captured words otherwise than the port's reloads");
+        assert_eq!(arms, [13, 6], "cars holding the AI's record, and the template's");
+
+        // The exe's runs.
+        let rows = table_rows(include_str!("../gate_data/car_reload/rows_MM.tsv"));
+        assert_eq!(rows.len(), 19 * 8, "the owner update rows");
+        let (mut four, mut zeroed, mut clamped) = (0, 0, 0);
+        for r in &rows {
+            let (guid, variant) = (hex(&r["guid"]), r["variant"].as_str());
+            let (b, (ctor, template)) = (&base[&guid], &built[&guid]);
+            let record = &cars[template];
+            let mut start = ctor.clone();
+            for (off, bits) in ACTOR.iter().zip(hex_words(&b["actor_words"])) {
+                set_actor_word(&mut start, *off, bits);
+            }
+            let ws: Vec<&str> = b["wheels"].split(';').collect();
+            assert_eq!(ws.len(), start.wheels.len(), "car 0x{guid:08X}: the base row's wheels");
+            for (wh, s) in start.wheels.iter_mut().zip(ws) {
+                let v = hex_words(s);
+                for (off, bits) in WHEEL_IN.iter().zip(&v) {
+                    set_wheel_word(wh, *off, *bits);
+                }
+                assert_eq!(wh.steers, v[WHEEL_IN.len()] != 0, "car 0x{guid:08X}: a wheel's +0x120");
+            }
+            for (k, bits) in hex_words(&b["gearbox"]).into_iter().enumerate() {
+                set_gearbox_word(&mut start.gearbox, 4 * k, bits);
+            }
+            let latch = match variant {
+                "capture" => b["latch"] == "01",
+                "player" | "player_slot4" | "ai_latched" => true,
+                _ => false,
+            };
+            let mut players: [Option<u32>; CAR_PLAYER_SLOTS] = [None; CAR_PLAYER_SLOTS];
+            for (p, s) in players.iter_mut().zip(b["players"].split(',')) {
+                *p = (s != "-").then(|| hex(s));
+            }
+            if variant != "capture" {
+                players.iter_mut().filter(|p| **p == Some(guid)).for_each(|p| *p = None);
+                match variant {
+                    "player" | "player_unlatched" => players[0] = Some(guid),
+                    "player_slot4" => players[4] = Some(guid),
+                    _ => {}
+                }
+            }
+            let driver = hex(&r["live"]);
+            let run = |players: &[Option<u32>; CAR_PLAYER_SLOTS]| -> (CarActor, bool) {
+                let (mut a, mut l) = (start.clone(), latch);
+                car_owner_update((variant != "no_actor").then_some(&mut a), &mut l, guid, record, driver, players);
+                (a, l)
+            };
+            let want = (hex_words(&r["actor_words"]), wheel_words(&r["wheels"]), hex_words(&r["gearbox"]));
+            let (actor, l) = run(&players);
+            assert_eq!(r["moved"], "1", "car 0x{guid:08X} {variant}: the exe's calls of 0x432940");
+            assert_eq!(format!("{:02X}", u8::from(l)), r["latch"], "car 0x{guid:08X} {variant}: +0x15C");
+            assert_eq!(words_of(&actor), want, "car 0x{guid:08X} {variant}: the reload's words");
+            let mut four_players = players;
+            four_players[4] = None;
+            if words_of(&run(&four_players).0) != want {
+                four += 1;
+            }
+            let reloaded = actor != start;
+            let mut z = actor.clone();
+            if reloaded {
+                z.gearbox.drive = 0.0;
+                z.gearbox.torques = [0.0; 16];
+            }
+            if words_of(&z) != want {
+                zeroed += 1;
+            }
+            let mut c = actor.clone();
+            if reloaded {
+                c.high_speed_steer_loss[0] = c.high_speed_steer_loss[0].clamp(0.0, ONE);
+            }
+            if words_of(&c) != want {
+                clamped += 1;
+            }
+        }
+        println!("[car-reload] rows {}; controls: ctor words {ctor_differs}, AI arm on the template {template_ai}, four entries {four}, gearbox drive/torques zeroed {zeroed}, +0x190 clamped {clamped}", rows.len());
+        assert_eq!((ctor_differs, template_ai, four, zeroed, clamped), (13, 13, 19, 62, 0), "the pinned counts");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
