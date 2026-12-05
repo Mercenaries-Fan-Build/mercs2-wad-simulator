@@ -521,7 +521,7 @@ mod tests {
     fn shooting_a_vehicle_sparks_but_shooting_a_character_bleeds() {
         use crate::combat::firing::weapon_firing_system_impacts;
         use crate::combat::stats::WeaponStats;
-        use crate::combat::{components::RuntimeWeapon, ImpactKind};
+        use crate::combat::{components::WeaponStatsStandIn, ImpactKind};
         use mercs2_core::event::EventBus;
         use mercs2_core::physics_query::{ClosestPoint, RayHit};
         use mercs2_core::PhysicsQuery;
@@ -543,7 +543,7 @@ mod tests {
         /// Fire one shot at `target` and return the impact kind it produced.
         fn shoot_at(world: &mut World, target: Entity) -> ImpactKind {
             let shooter = world.spawn(());
-            let mut w = RuntimeWeapon::new(shooter, WeaponStats::default());
+            let mut w = WeaponStatsStandIn::new(shooter, WeaponStats::default());
             w.trigger_down = true;
             w.muzzle = Vec3::ZERO;
             w.aim_dir = Vec3::Z;
