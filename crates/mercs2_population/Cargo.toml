@@ -10,3 +10,4 @@ repository.workspace = true
 [dependencies]
 mercs2_core = { workspace = true }
 mercs2_formats = { workspace = true }
+mercs2_physics = { workspace = true }
