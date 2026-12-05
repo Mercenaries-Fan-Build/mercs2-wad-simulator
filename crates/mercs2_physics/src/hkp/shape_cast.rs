@@ -2,10 +2,11 @@
 //! stolen into the SecuROM VM: slot `0x2450000`, `0x56EC38` in the mid-mission capture: `sub esp, 0x1C4; jmp
 //! 0x414CDC`), the cast's set-up `0x415390`, the extents and the clip `0x4150E0`, `hkpWorldLinearCaster`
 //! `0x416810` over the broadphase's castAabb, the per-handle cast `0x8BF1B0` with the stack filter's world slot
-//! `0x724F10`, the agents' linearCasts the captured worlds reach but the MOPP's (the convex pairs' `0x8CF700`,
-//! the list's `0x8ACFB0` / `0x8AC740` with the flip collector `0x8CDF90` and the stack filter's collection slot
-//! `0x724FB0`; a list's MOPP child, `0x8AA780` → `0x8C82C0`, is a named error), the game cast collector (vtable `0xBA8B3C`, addCdPoint
-//! `0x412EC0`) over `hkpClosestCdPointCollector` `0x8BF4D0`, and the record `0x414610`.
+//! `0x724F10`, the agents' linearCasts the captured worlds reach (the convex pairs' `0x8CF700`, the list's
+//! `0x8ACFB0` / `0x8AC740` with the flip collector `0x8CDF90` and the stack filter's collection slot `0x724FB0`,
+//! and a list's MOPP child: `0x8AA780` → `0x8C82C0` → the AABB-cast VM `0x92A0C0` / `0x928E00`), the game cast
+//! collector (vtable `0xBA8B3C`, addCdPoint `0x412EC0`) over `hkpClosestCdPointCollector` `0x8BF4D0`, and the
+//! record `0x414610`.
 //!
 //! Sources: the notes page
 //! [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
@@ -21,11 +22,13 @@ use super::dispatch::{agent2_record, agent2_type};
 use super::input::AgentConfig;
 use super::narrowphase::CdShape;
 use super::penetrations::Side;
-use super::raycast::{clip_segment, record_point_fraction, Collidable, NO_KEY};
-use super::shape::{ChildShape, Convex, ConvexShape, Transform, Vec4};
+use super::raycast::{clip_segment, cut_segment, record_point_fraction, Collidable, NO_KEY};
+use super::shape::{a_inverse_times_b, ChildShape, Convex, ConvexShape, MoppBvTreeShape, Transform, TriangleShape, Vec4};
 use super::sphere_agent::sphere_triangle_closest_points;
 use super::sse;
-use super::x87::{fadd, fmul, fsqrt, fsub, ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
+use mercs2_formats::havok::MeshShape;
+use mercs2_formats::mopp::{instruction, Instruction};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -49,6 +52,19 @@ const LINEAR_CAST_SHAPE_LIST: u32 = 0x8ACFB0;
 const LINEAR_CAST_LIST: u32 = 0x8AC740;
 /// Agent #13's flip adapter (a MOPP A against a convex B): the [`Flip`] collector round `0x8C82C0(b, a)`.
 const LINEAR_CAST_MOPP_SHAPE_FLIPPED: u32 = 0x8AA780;
+/// f64 `[0xBEA940]` = 0.5: the AABB-cast input's centre and half extents (`0x8C8353`).
+const HALF_BEA940: f64 = 0.5;
+/// f64 `[0xB5A728]` = 2⁻¹⁶: the AABB-cast VM's root scale per codeInfo unit (`0x92A141`).
+const MOPP_ROOT_SCALE: f64 = 1.0 / 65536.0;
+/// f64 `[0xBEA9F8]` = 3.0: the root frame's diagonal extent factor (`0x92A188`).
+const DIAGONAL_EXTENT_FACTOR: f64 = 3.0;
+/// f64 `[0xBEA990]` = 1.0: the one-plane split's gap between its two planes (`0x9291C6`).
+const ONE_PLANE_GAP: f64 = 1.0;
+/// f64 `[0xBEA968]` = 0.0: the split clips' product tests (`0x92937D`, `0x929420`, `0x9295D3`, `0x929672`).
+const ZERO_BEA968: f64 = 0.0;
+/// The collisionFilterInfo `WpMeshShape16`'s container (vtable `0xBD2404`) answers for every key: slot `+0x10` is
+/// `0x811D30`, `xor eax, eax; ret 4`.
+const MESH_CHILD_FILTER_INFO: u32 = 0;
 /// The getClosestPoints `0x8CF700` asks for each pair ([`super::dispatch::AGENT2_RECORDS`] `+0x08`).
 const CLOSEST_CONVEX: u32 = 0x8CEB30;
 const CLOSEST_SPHERE_TRIANGLE: u32 = 0x8B4810;
@@ -202,7 +218,7 @@ impl<H: Copy> PointSink<H> for GameCastCollector<'_, H> {
     }
 }
 
-/// The flip collector (vtable `0xB57090`) of the swapping adapters `0x8ACFB0` / `0x8BEB50`: earlyOut `+0x04`
+/// The flip collector (vtable `0xB57090`) of the swapping adapters `0x8ACFB0` / `0x8BEB50` / `0x8AA780`: earlyOut `+0x04`
 /// (fresh, `[0xBEAB40]`), the path of the input the adapter was given (`+0x10`) and the inner collector
 /// (`+0x20`).
 struct Flip<'c, H> {
@@ -264,14 +280,14 @@ fn negated(input: &LinearCastInput) -> LinearCastInput {
 /// - `0x8CF700` ([`linear_cast`]) with the pair's getClosestPoints: #29's `0x8CEB30` ([`get_closest_points`])
 ///   or #35's `0x8B4810` ([`sphere_triangle_closest_points`]);
 /// - `0x8ACFB0`: a [`Flip`] round the collector and `0x8AC740(b, a)` ([`list_linear_cast`]) with the path
-///   negated; `0x8AC740`: the worker as given.
+///   negated; `0x8AC740`: the worker as given;
+/// - `0x8AA780` (agent #13, a list's MOPP child against the sphere): with startCollector NULL (`0x8AA809`), the
+///   arm at `0x8AA858`: the same [`Flip`] round the collector and `0x8C82C0(b, a)` ([`mopp_linear_cast`]) with
+///   the path negated (`rep movsd` of 0x70 bytes, then `fchs` on the four lanes of `+0x50`).
 ///
-/// Every other linearCast is an error naming it. A list's MOPP child against the sphere is agent #13, whose
-/// `0x8AA780` (the same flip adapter) calls `0x8C82C0(sphere, MOPP)`, the MOPP linear-cast machine `0x92A0C0`
-/// / `0x928E00`, which is not ported: the captures' lists hold MOPP children (`work/census_*.tsv`), so the
-/// car's cast reaches it, and G10b marks the rows that do. The captures reach no other unported linearCast:
-/// #14's `0x8C82C0` directly needs a MOPP root, which neither capture holds, and the symmetric convex adapter
-/// `0x8BCDD0` is the linearCast of no (child, sphere) or (sphere, leaf) pair of the shape types they hold.
+/// Every other linearCast is an error naming it. The captures reach no other: #14's `0x8C82C0` directly needs a
+/// MOPP root, which neither capture holds, and the symmetric convex adapter `0x8BCDD0` is the linearCast of no
+/// (child, sphere) or (sphere, leaf) pair of the shape types they hold.
 fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, sink: &mut dyn PointSink<H>) -> Result<(), String> {
     let (ta, tb) = (a.shape.shape_type(), b.shape.shape_type());
     let t = agent2_type(ta, tb);
@@ -305,9 +321,7 @@ fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, 
         }
         LINEAR_CAST_SHAPE_LIST => list_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         LINEAR_CAST_LIST => list_linear_cast(a, b, input, sink),
-        LINEAR_CAST_MOPP_SHAPE_FLIPPED => Err(format!(
-            "agent2 #{t} linearCast 0x8AA780 for shape types ({ta}, {tb}): its worker 0x8C82C0 runs the MOPP linear-cast machine 0x92A0C0 / 0x928E00, which is not ported"
-        )),
+        LINEAR_CAST_MOPP_SHAPE_FLIPPED => mopp_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         va => Err(format!("agent2 #{t} linearCast 0x{va:06X} for shape types ({ta}, {tb}) is not ported")),
     }
 }
@@ -361,6 +375,340 @@ fn list_linear_cast<H: Copy>(x: &Body<H>, y: &Body<H>, input: &LinearCastInput, 
         linear_cast_pair(&body, y, input, sink)?;
     }
     Ok(())
+}
+
+/// `0x41BC80(ECX = out, transform, v)`: v turned into the transform's frame (the transpose of its rotation), SSE
+/// scalar: out_i = f32(f32(f32(T[4i+2]·v.z) + f32(T[4i+1]·v.y)) + f32(T[4i]·v.x)), w = 0.
+fn into_frame(t: &Transform, v: &Vec4) -> Vec4 {
+    let lane = |i: usize| sse::add(sse::add(sse::mul(t[4 * i + 2], v[2]), sse::mul(t[4 * i + 1], v[1])), sse::mul(t[4 * i], v[0]));
+    [lane(0), lane(1), lane(2), 0.0]
+}
+
+/// `hkpMoppAgent::staticLinearCast` `0x8C82C0(a, b, input, castCollector, startCollector)`, a convex A against a
+/// MOPP B (its timer marks at `0x8C82D5` and `0x8C847E` left out):
+/// - T = `FUN_008933D0`(B's transform, A's) = B⁻¹·A ([`a_inverse_times_b`], `0x8C8301`..`0x8C8313`); A's AABB
+///   at T with the input's tolerance (vtable `+0x1C`, `0x8C831D`..`0x8C8336`); the path into B's frame
+///   ([`into_frame`], `0x8C8338`..`0x8C8344`);
+/// - the AABB-cast input on the x87 stack (`0x8C8349`..`0x8C846E`), four lanes each: from = f32(min·0.5 +
+///   max·0.5) (f64 [`HALF_BEA940`]), to = f32(path + from), half = f32(tolerance + f32(f32(max − min)·0.5));
+/// - `0x92A0C0` ([`AabbCastVm::cast`]) with the input as given, the collectors and both bodies.
+fn mopp_linear_cast<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, sink: &mut dyn PointSink<H>) -> Result<(), String> {
+    let CdShape::Mopp(mopp) = b.shape else {
+        return Err(format!("0x8C82C0 on a cdBodyB of shape type {}, which is not a MOPP", b.shape.shape_type()));
+    };
+    let a_in_b = a_inverse_times_b(&b.transform, &a.transform);
+    let aabb = a.shape.get_aabb(&a_in_b, input.tolerance);
+    let path = into_frame(&b.transform, &input.path);
+    let from: Vec4 = std::array::from_fn(|k| st(fadd(fmul(ld(aabb.min[k]), HALF_BEA940), fmul(ld(aabb.max[k]), HALF_BEA940))));
+    let to: Vec4 = std::array::from_fn(|k| st(fadd(ld(path[k]), ld(from[k]))));
+    let half: Vec4 = std::array::from_fn(|k| st(fadd(ld(input.tolerance), ld(st(fmul(ld(st(fsub(ld(aabb.max[k]), ld(aabb.min[k])))), HALF_BEA940))))));
+    AabbCastVm::cast(mopp, a, b, input, [from, to, half], sink)
+}
+
+/// The AABB-cast VM object `0x8C82C0` builds (`ecx` of `0x92A0C0` and `0x928E00`): `+0x10` the hkpMoppCode
+/// (codeInfo `+0x10`, data `+0x20`), `+0x14` 1/codeInfo.w, `+0x18` A's shape type, `+0x1C` the cast collector's
+/// earlyOut as the last terminal left it, `+0x20` the VM's fraction, `+0x24` / `+0x28` the collectors, `+0x2C`
+/// the AABB-cast input (from `+0x00`, to `+0x10`, half `+0x20`, the linear-cast input `+0x30`, A `+0x34`, B
+/// `+0x38`), `+0x30` the chunk mask.
+struct AabbCastVm<'v, 'b, H> {
+    info: [f32; 4],
+    code: &'v [u8],
+    mesh: &'v MeshShape,
+    inv_w: f32,
+    mask: u32,
+    early_out: f32,
+    fraction: f32,
+    from: Vec4,
+    to: Vec4,
+    a: &'v Body<'b, H>,
+    b: &'v Body<'b, H>,
+    input: &'v LinearCastInput,
+}
+
+/// One invocation's frame (0x34 bytes, copied by `0x928DA0` before an invocation first changes it): `+0x00` the
+/// offset, `+0x10` the half extents, `+0x20` the diagonal extent, `+0x28` the scale, `+0x2C` the primitive offset.
+/// Its `+0x24` shift and `+0x30` property are written and never read by this VM.
+#[derive(Clone, Copy)]
+struct CastFrame {
+    off: [f32; 4],
+    ext: [f32; 4],
+    diag: f32,
+    scale: f32,
+    prim: u32,
+}
+
+impl<'v, 'b, H: Copy> AabbCastVm<'v, 'b, H> {
+    /// `0x92A0C0(input, castCollector, startCollector)`, `ret 0xC`, with the AABB-cast input's from, to and half
+    /// extents in `aabb`:
+    /// - the Havok keycode check: with the byte `0xE74B61` 0, `FUN_00A3EA60(4)` caches its answer there and 0
+    ///   returns without a cast (`0x92A0C9`..`0x92A0E6`). Treated as passed: the byte holds 1 in both captures
+    ///   (`20261021_chris-jacobs-mid-mission`, `20261103_new-game-first-mission-start`), as the ray VM's
+    ///   `0xE78B7D` ([`super::raycast`]);
+    /// - `+0x1C` = `+0x20` = 1.0, 1/w (`fld1; fdivrp`), the chunk mask (`data[0] == 0x0D`);
+    /// - the root frame: offset 0, scale F(w·2⁻¹⁶) (f64 [`MOPP_ROOT_SCALE`]), extents F(half·scale) on four lanes,
+    ///   the diagonal extent F(F((half.y + half.x) + half.z)·3.0) of the unscaled half extents (f64
+    ///   [`DIAGONAL_EXTENT_FACTOR`], `0x92A177`..`0x92A18E`), primitive offset 0;
+    /// - the root segment r[k] = F(F(from[k] − info[k])·scale), r[4+k] the same of `to`;
+    /// - `0x928E00(frame, data, segment, chunk 0)` ([`Self::run`]).
+    fn cast(mopp: &'v MoppBvTreeShape, a: &'v Body<'b, H>, b: &'v Body<'b, H>, input: &'v LinearCastInput, aabb: [Vec4; 3], sink: &mut dyn PointSink<H>) -> Result<(), String> {
+        let [from, to, half] = aabb;
+        let info = [mopp.info.offset[0], mopp.info.offset[1], mopp.info.offset[2], mopp.info.ints_per_unit];
+        let mask = match mopp.code.first() {
+            Some(0x0D) => u32::MAX,
+            Some(_) => 0,
+            None => return Err("0x92A213: the AABB-cast VM on an empty hkpMoppCode".into()),
+        };
+        let scale = st(fmul(ld(info[3]), MOPP_ROOT_SCALE));
+        let frame = CastFrame {
+            off: [0.0; 4],
+            ext: half.map(|h| st(fmul(ld(h), ld(scale)))),
+            diag: st(fmul(ld(st(fadd(fadd(ld(half[1]), ld(half[0])), ld(half[2])))), DIAGONAL_EXTENT_FACTOR)),
+            scale,
+            prim: 0,
+        };
+        let mut seg = [0.0f32; 8];
+        for k in 0..4 {
+            seg[k] = st(fmul(ld(st(fsub(ld(from[k]), ld(info[k])))), ld(scale)));
+            seg[4 + k] = st(fmul(ld(st(fsub(ld(to[k]), ld(info[k])))), ld(scale)));
+        }
+        let mut vm = AabbCastVm { info, code: &mopp.code, mesh: &mopp.mesh, inv_w: st(fdiv(1.0, ld(info[3]))), mask, early_out: 1.0, fraction: 1.0, from, to, a, b, input };
+        vm.run(sink, frame, 0, seg, 0)
+    }
+
+    /// `0x929487`..`0x92959B` / `0x9296DB`..`0x9297EB`: the segment's end moved back to the fraction f just taken
+    /// from the earlyOut, from the AABB-cast input, in frame `q`: p = F(f·to + F(1 − f)·from), then
+    /// F(F(F(p − info)·scale) − offset), four lanes.
+    fn reclip(&self, seg: &mut [f32; 8], q: &CastFrame) {
+        let f = ld(self.fraction);
+        let u = ld(st(fsub(1.0, f)));
+        for k in 0..4 {
+            let p = st(fadd(fmul(f, ld(self.to[k])), fmul(u, ld(self.from[k]))));
+            let v = st(fmul(ld(q.scale), ld(st(fsub(ld(p), ld(self.info[k]))))));
+            seg[4 + k] = st(fsub(ld(v), ld(q.off[k])));
+        }
+    }
+
+    /// One invocation of `0x928E00(frame, pc, segment, chunk)`, `ret 0x10`: runs until a RETURN, a terminal, a cut
+    /// that leaves nothing or a pulled-back end that no longer reaches a split's second child. The split planes are
+    /// the ray VM's widened by the frame's extents; a child visited first is a recursion with the same frame, the
+    /// other the continuation of this invocation.
+    fn run(&mut self, sink: &mut dyn PointSink<H>, mut q: CastFrame, mut pc: usize, mut seg: [f32; 8], mut chunk: u32) -> Result<(), String> {
+        loop {
+            let (ins, next) = instruction(self.code, pc)?;
+            // A split's planes (H the inline child's upper, L the offset child's lower), the segment's coordinate
+            // along its direction at the start and the end, its axis (none for a diagonal: `+0x34` = 999) and its
+            // two children.
+            let (h, l, vf, vt, axis, lo_pc, hi_pc) = match ins {
+                Instruction::Return => return Ok(()),
+                // 0x929B67: the segment moved by the byte offsets (w by 0) and scaled by m = 1 << shift; the new
+                // frame's offset F(F(b + offset)·m), extents, diagonal extent and scale times m.
+                Instruction::Rescale { shift, offset } => {
+                    let b = [f64::from(offset[0]), f64::from(offset[1]), f64::from(offset[2]), 0.0];
+                    let m = f64::from(1u32 << shift);
+                    for k in 0..4 {
+                        seg[k] = st(fsub(ld(seg[k]), b[k]));
+                        seg[4 + k] = st(fsub(ld(seg[4 + k]), b[k]));
+                    }
+                    for s in &mut seg {
+                        *s = st(fmul(m, ld(*s)));
+                    }
+                    q = CastFrame {
+                        off: std::array::from_fn(|k| st(fmul(ld(st(fadd(b[k], ld(q.off[k])))), m))),
+                        ext: q.ext.map(|e| st(fmul(ld(e), m))),
+                        diag: st(fmul(m, ld(q.diag))),
+                        scale: st(fmul(ld(q.scale), m)),
+                        prim: q.prim,
+                    };
+                    pc = next;
+                    continue;
+                }
+                // 0x929B06, 0x929B13, 0x929B29
+                Instruction::Jump { target } => {
+                    pc = target;
+                    continue;
+                }
+                // 0x929CF7, 0x929D24, 0x929D5C
+                Instruction::AddPrimitive(v) => {
+                    q.prim = q.prim.wrapping_add(v);
+                    pc = next;
+                    continue;
+                }
+                Instruction::SetPrimitive(v) => {
+                    q.prim = v;
+                    pc = next;
+                    continue;
+                }
+                // 0x929B48: the chunk argument rewritten.
+                Instruction::JumpChunk { chunk: c } => {
+                    chunk = c;
+                    pc = (c as usize) << 9;
+                    continue;
+                }
+                // 0x929D9E; 0x929DA6..0x929E20
+                Instruction::ChunkHeader | Instruction::Property { .. } => {
+                    pc = next;
+                    continue;
+                }
+                // 0x929259 (0x10..0x12), 0x9291FC (0x23..0x25): L = F(hi − e), H = F(lo + e), e the axis' extent.
+                Instruction::Split { axis, lo, hi, inline, offset } => {
+                    let e = ld(q.ext[axis]);
+                    (st(fadd(f64::from(lo), e)), st(fsub(f64::from(hi), e)), seg[axis], seg[4 + axis], Some(axis), inline, offset)
+                }
+                // 0x9291A0: L = F(v − e), H = F(e + F(1.0 + v)).
+                Instruction::SplitOne { axis, value, inline, offset } => {
+                    let v = f64::from(value);
+                    let e = ld(q.ext[axis]);
+                    (st(fadd(e, ld(st(fadd(ONE_PLANE_GAP, v))))), st(fsub(v, e)), seg[axis], seg[4 + axis], Some(axis), inline, offset)
+                }
+                // 0x928E52..0x9291A0: E = F(2·(e_a + e_b)) of the two axes the direction mixes, or the frame's
+                // diagonal extent for the three-axis directions; L = F(plane(hi) − E), H = F(E + plane(lo)); the
+                // direction's coordinate of the start and the end, each rounded.
+                Instruction::Diagonal { op, lo, hi, inline, offset } => {
+                    let [ex, ey, ez] = [0, 1, 2].map(|k| ld(q.ext[k]));
+                    let twice = |s: f64| st(fadd(s, s));
+                    let e = ld(match op {
+                        0x13 | 0x14 => twice(fadd(ez, ey)),
+                        0x15 | 0x16 => twice(fadd(ez, ex)),
+                        0x17 | 0x18 => twice(fadd(ey, ex)),
+                        _ => q.diag,
+                    });
+                    let along = |p: &[f32]| -> f32 {
+                        let (x, y, z) = (ld(p[0]), ld(p[1]), ld(p[2]));
+                        st(match op {
+                            0x13 => fadd(z, y),
+                            0x14 => fsub(y, z),
+                            0x15 => fadd(z, x),
+                            0x16 => fsub(x, z),
+                            0x17 => fadd(y, x),
+                            0x18 => fsub(x, y),
+                            0x19 => fadd(fadd(y, x), z),
+                            0x1A => fsub(fadd(y, x), z),
+                            0x1B => fadd(fsub(x, y), z),
+                            _ => fsub(fsub(x, y), z),
+                        })
+                    };
+                    let plane = |b: u8| -> f64 {
+                        let b = i32::from(b);
+                        f64::from(match op {
+                            0x13 | 0x15 | 0x17 => 2 * b,
+                            0x14 | 0x16 | 0x18 => 2 * b - 255,
+                            0x19 => 3 * b,
+                            0x1A | 0x1B => 3 * (b - 0x55),
+                            _ => 3 * (b - 0xAA),
+                        })
+                    };
+                    (st(fadd(e, plane(lo))), st(fsub(plane(hi), e)), along(&seg[0..3]), along(&seg[4..7]), None, inline, offset)
+                }
+                // 0x9298AE (0x26..0x28) and 0x929811 (0x29..0x2B): the ray VM's cut on the bounds widened by the
+                // axis' extent, lo F(b_lo − e) and hi F(b_hi + e).
+                Instruction::Cut { axis, lo, hi } => {
+                    let e = ld(q.ext[axis]);
+                    if !cut_segment(&mut seg, axis, st(fsub(f64::from(lo), e)), st(fadd(f64::from(hi), e))) {
+                        return Ok(());
+                    }
+                    pc = next;
+                    continue;
+                }
+                Instruction::Cut24 { axis, lo, hi } => {
+                    let bound = |v: u32| ld(st(fsub(ld(st(fmul(ld(st(fmul(f64::from(v), ld(self.inv_w)))), ld(q.scale)))), ld(q.off[axis]))));
+                    let e = ld(q.ext[axis]);
+                    if !cut_segment(&mut seg, axis, st(fsub(bound(lo), e)), st(fadd(bound(hi), e))) {
+                        return Ok(());
+                    }
+                    pc = next;
+                    continue;
+                }
+                // 0x929E86..0x929FAE: the key (mask & chunk << 8) | (prim + value); the triangle the MOPP's container
+                // builds for it (getChildShape `0x725600`); the linear-cast input's collection filter `0x724FB0`
+                // (input, A, B, container, key) with the container's info for the key ([`MESH_CHILD_FILTER_INFO`]),
+                // whose refusal ends the invocation; the triangle's cdBody {the triangle, the key, B's transform,
+                // parent B} and the linearCast of (A, triangle) with the same input and collectors; `+0x1C` = the
+                // cast collector's earlyOut.
+                Instruction::Terminal(v) => {
+                    let key = (self.mask & (chunk << 8)) | q.prim.wrapping_add(v);
+                    let triangle = TriangleShape::try_of_key(self.mesh, key)?;
+                    if !collection_filter(self.a, self.b, MESH_CHILD_FILTER_INFO)? {
+                        return Ok(());
+                    }
+                    let child = Body { shape: CdShape::Triangle(&triangle), key, transform: self.b.transform, parent: Some(self.b), root: None };
+                    linear_cast_pair(self.a, &child, self.input, sink)?;
+                    self.early_out = sink.early_out();
+                    return Ok(());
+                }
+                Instruction::Invalid(op) => {
+                    return Err(format!("MOPP opcode 0x{op:02x} at pc {pc}: the AABB-cast VM 0x928E00 sends it to its error handler 0x929E25, which reports it and re-dispatches the same byte"));
+                }
+            };
+            // 0x9292AA..0x9292F1: a segment wholly below L takes the inline child only, one wholly above H the
+            // offset child only.
+            if vt < l && vf < l {
+                pc = lo_pc;
+                continue;
+            }
+            if h < vf && h < vt {
+                pc = hi_pc;
+                continue;
+            }
+            let (df1, df2, dt1, dt2) = (st(fsub(ld(vf), ld(h))), st(fsub(ld(vf), ld(l))), st(fsub(ld(vt), ld(h))), st(fsub(ld(vt), ld(l))));
+            // A clip where the product of the two distances is below 0: t = F(d_from / (d_from − d_to)), the
+            // difference unrounded, and u = F(1 − t).
+            let fraction = |d_from: f32, d_to: f32| {
+                let t = st(fdiv(ld(d_from), fsub(ld(d_from), ld(d_to))));
+                (ld(t), ld(st(fsub(1.0, ld(t)))))
+            };
+            let mut first = seg;
+            if dt1 > df1 {
+                // 0x929379: rising along the split, the inline child first.
+                if fmul(ld(dt1), ld(df1)) < ZERO_BEA968 {
+                    let (t, u) = fraction(df1, dt1);
+                    for k in 0..4 {
+                        first[4 + k] = st(fadd(fmul(t, ld(seg[4 + k])), fmul(u, ld(seg[k]))));
+                    }
+                }
+                self.run(sink, q, lo_pc, first, chunk)?;
+                if fmul(ld(dt2), ld(df2)) < ZERO_BEA968 {
+                    let (t, u) = fraction(df2, dt2);
+                    for k in 0..4 {
+                        seg[k] = st(fadd(fmul(u, ld(seg[k])), fmul(t, ld(seg[4 + k]))));
+                    }
+                }
+                // 0x929487: an earlyOut below the VM's fraction becomes it and pulls the end back; an axis split
+                // skips its second child when the end no longer reaches L (0x9295A1).
+                if self.fraction > self.early_out {
+                    self.fraction = self.early_out;
+                    self.reclip(&mut seg, &q);
+                    if axis.is_some_and(|a| l > seg[4 + a]) {
+                        return Ok(());
+                    }
+                }
+                pc = hi_pc;
+            } else {
+                // 0x9295BF: falling or level, the offset child first.
+                if fmul(ld(dt2), ld(df2)) < ZERO_BEA968 {
+                    let (t, u) = fraction(df2, dt2);
+                    for k in 0..4 {
+                        first[4 + k] = st(fadd(fmul(u, ld(seg[k])), fmul(t, ld(seg[4 + k]))));
+                    }
+                }
+                self.run(sink, q, hi_pc, first, chunk)?;
+                if fmul(ld(dt1), ld(df1)) < ZERO_BEA968 {
+                    let (t, u) = fraction(df1, dt1);
+                    for k in 0..4 {
+                        seg[k] = st(fadd(fmul(t, ld(seg[4 + k])), fmul(u, ld(seg[k]))));
+                    }
+                }
+                // 0x9296DB, 0x9297ED: the second child is skipped when the end lies above H.
+                if self.fraction > self.early_out {
+                    self.fraction = self.early_out;
+                    self.reclip(&mut seg, &q);
+                    if axis.is_some_and(|a| h < seg[4 + a]) {
+                        return Ok(());
+                    }
+                }
+                pc = lo_pc;
+            }
+        }
+    }
 }
 
 /// The car's world shape cast, `0x414CD0` as `0x44CE10` calls it, over the broadphase `bp`, each handle's
