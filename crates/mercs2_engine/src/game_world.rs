@@ -1696,7 +1696,7 @@ fn join_visual(
     let e = join_bound(guids, world, key, built)?;
     if let Some(row) = object.and_then(|o| o.equipment) {
         world
-            .insert_one(e, crate::combat::components::Equipment { class: row.slot_class() })
+            .insert_one(e, row.component())
             .map_err(|_| format!("0x{key:08X}: its entity {e:?} is not in the world"))?;
     }
     Ok(e)
@@ -3398,7 +3398,6 @@ impl StreamingWorld {
     /// record's row ([`crate::worldutil::PlacedObject::equipment`]). A template without a row binds nothing.
     fn bind_equipment(&mut self, key: u32, template: u32) -> Result<(), String> {
         let Some(row) = self.catalog.get(key).and_then(|o| o.equipment) else { return Ok(()) };
-        let class = row.slot_class();
         let world = self
             .world
             .clone()
@@ -3416,8 +3415,28 @@ impl StreamingWorld {
             }
         };
         world
-            .insert_one(e, crate::combat::components::Equipment { class })
+            .insert_one(e, row.component())
             .map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
+    }
+
+    /// The dock pick's cursor over `key`'s `EquipmentDock` rows (container `0x00DF7988`, `FUN_006499F0(.., 1, 1)`
+    /// at `0x526C8C`): its own rows, then its SceneObject template's (`+0x14`). Only the COMP loaders write the
+    /// container, so a runtime spawn has no own rows: its template's. A key a layer placed may have own rows,
+    /// which the port does not read: an error naming them. No SceneObject row: an error.
+    pub(crate) fn equipment_docks(&self, key: u32) -> Result<Vec<crate::combat::stats::EquipmentDock>, String> {
+        let object = self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: FUN_00526C70's EquipmentDock cursor on a key the catalog does not hold"))?;
+        if !object.runtime {
+            return Err(format!(
+                "0x{key:08X}: FUN_00526C70's EquipmentDock cursor (0x00DF7988) reads a placed key's own rows first; the placement blocks' EquipmentDock rows are not read"
+            ));
+        }
+        let template = self
+            .guids
+            .borrow()
+            .scene(key)
+            .map(|r| r.template)
+            .ok_or_else(|| format!("0x{key:08X}: FUN_00526C70's EquipmentDock cursor needs its SceneObject row's template (+0x14)"))?;
+        Ok(self.templates.equipment_docks.get(&template).cloned().unwrap_or_default())
     }
 
     /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on, with the
@@ -5115,14 +5134,15 @@ mod stream_collision_tests {
         use mercs2_core::{ModelRef, Transform};
         const KEY: u32 = 0x4000_5256;
         let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
-        let e = world.spawn((Equipment { class: EquipmentType::Secondary },));
+        let row = Equipment { class: EquipmentType::Secondary, local_hardpoint: 0, remote_hardpoint: 0 };
+        let e = world.spawn((row,));
         guids.bind(KEY, e);
         let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
         assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
         release_visual(&mut guids, &mut world, KEY, e);
         assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the row's entity stays bound");
         assert!(world.get::<&ModelRef>(e).is_err(), "the visual's components went");
-        assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: EquipmentType::Secondary });
+        assert_eq!(*world.get::<&Equipment>(e).unwrap(), row);
     }
 
     /// A carried weapon's `CarriedBy` edge (container `0xDF9510`) outlives its visual: its hibernate leaves the
@@ -5134,7 +5154,7 @@ mod stream_collision_tests {
         const KEY: u32 = 0x4000_5256;
         let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
         let holder = world.spawn(());
-        let edge = CarriedBy { holder, flags: CarriedBy::EQUIPPED, seq: 3 };
+        let edge = CarriedBy { holder, flags: CarriedBy::EQUIPPED, seq: 3, hardpoint: 0xF450_ED0D };
         let e = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }, edge));
         guids.bind(KEY, e);
         release_visual(&mut guids, &mut world, KEY, e);
@@ -5270,10 +5290,10 @@ mod stream_collision_tests {
             let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
             let e = join_visual(&guids, Some(&o), &mut world, o.key, built).unwrap_or_else(|err| panic!("{err}"));
             guids.bind(o.key, e);
-            assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: row.slot_class() });
+            assert_eq!(*world.get::<&Equipment>(e).unwrap(), row.component());
             release_visual(&mut guids, &mut world, o.key, e);
             assert!(world.contains(e) && guids.entity_of(o.key) == Some(e), "the row's entity stays bound");
-            assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: row.slot_class() });
+            assert_eq!(*world.get::<&Equipment>(e).unwrap(), row.component());
 
             let bare = *catalog.iter().find(|o| o.equipment.is_none()).expect("a placed entity without a row");
             let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
