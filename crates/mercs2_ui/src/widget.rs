@@ -483,10 +483,17 @@ pub fn rescale(i: &RescaleInputs) -> [f32; 4] {
                 left = 0.0;
             }
             let half_h = h * 0.5;
-            let mut top = half_h - half_h;
-            if top > 0.0 {
-                top = 0.0;
-            }
+            // `0x00627FA2..0x00627FAF`: the exe subtracts `h * 0.5` from `h * 0.5` (both read from the
+            // viewport height), so the top edge is +0.0 for a finite height; `subss` on an infinity
+            // gives the default NaN `0xFFC00000`, on a NaN the quieted operand. The `comiss` clamp
+            // at `0x00627FB3` keeps a NaN and cannot raise +0.0.
+            let top = if half_h.is_finite() {
+                0.0
+            } else if half_h.is_nan() {
+                f32::from_bits(half_h.to_bits() | 0x0040_0000)
+            } else {
+                f32::from_bits(0xFFC0_0000)
+            };
             let span = half_span + half_w;
             let right = if w > span { w } else { span };
             let height = half_h + half_h;
@@ -1690,6 +1697,28 @@ pub struct DrawItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mode 3 (`0x00627F73`): the exe's top edge is `h*0.5 - h*0.5`, +0.0 for a finite height, the
+    /// default NaN for an infinite one; left/right/bottom follow the aspect span.
+    #[test]
+    fn rescale_mode3_top_edge_is_the_exes_zero() {
+        let inputs = |h: f32| RescaleInputs {
+            viewport: Some([1280.0, h]),
+            aspect: 2.0,
+            rect: [0.0; 4],
+            mode: 3,
+            h_anchor: 0,
+            v_anchor: 0,
+            resolution_correction: false,
+            parent_frames: None,
+        };
+        let r = rescale(&inputs(720.0));
+        assert_eq!(r[1].to_bits(), 0, "top is +0.0");
+        assert_eq!(r[0], -640.0, "left = 640 - 1280, clamped only when above 0");
+        assert_eq!(r[2], 1920.0, "right = 1280 + 640");
+        assert_eq!(r[3], 720.0, "bottom = max(h, h)");
+        assert_eq!(rescale(&inputs(f32::INFINITY))[1].to_bits(), 0xFFC0_0000, "inf - inf");
+    }
 
     #[test]
     fn create_set_get_roundtrip() {
