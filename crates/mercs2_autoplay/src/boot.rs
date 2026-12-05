@@ -126,7 +126,10 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
     // Stepped headless: no scene draws this world, so its scope is its own and unused.
     let scope = mercs2_engine::scene::WorldScope::new();
     // No Havok world either: the system-group counter is the one the streamer's builds draw from.
-    let stream = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Rc::new(RefCell::new(0)), scope).1));
+    // The host has no ECS world here; the streamer's records (a listener's complete inside `Pg.Spawn`)
+    // go to a world of their own.
+    let records = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let stream = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Some(records), Rc::new(RefCell::new(0)), scope).1));
     host.borrow_mut().attach_stream(stream.clone());
     // The atmosphere regions the opening mission's `ChangeLineRegionSetting` names.
     let (_, layers_static) = worldutil::find_terrain_blocks(assets.base_mut()).map_err(BootError::Wad)?;
