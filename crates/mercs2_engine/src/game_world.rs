@@ -1028,6 +1028,176 @@ pub fn model_instance_init(parents: Vec<i16>, reference: &[mercs2_anim::graph::B
         .collect())
 }
 
+/// One node of a model resource's node array (`[resource + 0x60]`, `0xB0` bytes a node, `[resource + 0x5C]` of
+/// them) as the hardpoint lookups read it: its name hash (`+0x00`), its parent (`+0x04`, an i16, -1 for a root) and
+/// its local matrix (`+0x10`, row-major, row vectors: `model = local × model[parent]`). The loader writes them from the
+/// model's HIER nodes in order (the HIER file holds the parent at `+0x08`; the resource at `+0x04`), and the local
+/// matrix is the HIER node's `+0x10` word for word (probe gate `every_live_resource_node_array_is_the_models_hier`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResourceNode {
+    pub hash: u32,
+    pub parent: i16,
+    pub local: [f32; 16],
+}
+
+/// A model resource's node array ([`ResourceNode`]), from the model's HIER.
+pub fn model_resource_nodes(container: &[u8]) -> Result<Vec<ResourceNode>, String> {
+    mercs2_formats::orchestrator::parse_hier(container)
+        .into_iter()
+        .map(|h| {
+            let parent = match h.parent {
+                None => -1,
+                Some(p) => i16::try_from(p).map_err(|_| format!("HIER node {} has parent {p}, past an i16", h.index))?,
+            };
+            Ok(ResourceNode { hash: h.hash, parent, local: h.local })
+        })
+        .collect()
+}
+
+/// `0x470520` (`ecx` = the resource; slot `[0x0245982C]` = `0x006BFBA0`, which looks the hash up in the resource's
+/// node map at `+0x64` through `0x470B00` and answers the entry's `+4`): the index of the node named `hash`, -1 for
+/// none. Run from the bytes on the new-game hero, Carbine and boat resources it answers each node's own index and -1
+/// for two hashes no node holds (`handoff/parity/ws-weapons40/x1_res.txt`). The map of every live resource holds one
+/// `(hash, node)` entry per node in ascending hash order (probe gate `every_live_resource_node_array_is_the_models_hier`),
+/// so a hash named once answers its node under any search. A hash a HIER names more than once has an entry per node,
+/// and which one `0x470520` answers depends on the map's order among them (the builder's) and on the search
+/// `0x470B00` (slot `[0x024593E0]`, SecuROM VM code), neither read: run from the bytes on the eight live cases it is
+/// neither always the first nor always the last node, and no plain binary search over the map gives all eight
+/// (`handoff/parity/ws-weapons40/x2_dup.txt`). Such a hash is an error naming the address.
+pub fn resource_node_find(nodes: &[ResourceNode], hash: u32) -> Result<i32, String> {
+    let mut found = nodes.iter().enumerate().filter(|(_, n)| n.hash == hash).map(|(i, _)| i as i32);
+    match (found.next(), found.next()) {
+        (None, _) => Ok(-1),
+        (Some(i), None) => Ok(i),
+        (Some(i), Some(j)) => Err(format!(
+            "0x00470520: the resource names 0x{hash:08X} at nodes {i} and {j}; which node its map search 0x470B00 (SecuROM VM, slot [0x024593E0]) answers for a repeated hash is not read"
+        )),
+    }
+}
+
+/// `FUN_0068FBC0` (`eax` = index, `ecx` = instance; the record matrix of `FUN_0068FB10` too): the matrix of a pose
+/// record: `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(quat))` (the imports `0x96BC7C`, `0x96BC82`) with row 3
+/// the record's position and `[15]` = `[0xB9B664]` = 1.0, copied out (`0x835E80`).
+pub fn pose_record_matrix(r: &mercs2_core::PoseRecord) -> [f32; 16] {
+    use mercs2_core::d3dx::{matrix_rotation_quaternion, quaternion_normalize};
+    let m = matrix_rotation_quaternion(quaternion_normalize(r.quat));
+    [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, r.pos[0], r.pos[1], r.pos[2], 1.0]
+}
+
+/// Which hardpoint lookup [`find_transforms`] is: the two differ only for an instance whose root node index `+0x2A4`
+/// is above 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardpointLookup {
+    /// `0x688770` → slot `[0x0245F684]` = `0x02467440` (PgHardpoints::FindTransforms), which the dock pick
+    /// (`0x526EAB`) and `0x688720` → `0x004C0E30` call: `+0x2A4` above 0 logs "-- PgHardpoints::FindTransforms(): Pose
+    /// has no root node index!!!" and answers 0 (`0x246745C`..`0x2467495`).
+    FindTransforms,
+    /// `FUN_006889F0`, the link solve's: `+0x2A4` above 0 multiplies the answer by the rigid inverse (`0x4017A0`) of
+    /// the root record's matrix (`0x688A20`..`0x688AB5`, `0x688BAE`..`0x688C43`).
+    LinkSolve,
+}
+
+/// A model instance as the hardpoint lookups read it: its pose records (`[inst + 4]`; their count is the skeleton's
+/// bone count `[[p0 + 4] + 0x10]`), its root node index `+0x2A4`, and its resource's skeleton table (`p0 + 0x14` ..
+/// `+0x24`, [`mercs2_anim::graph::BoneTable::of_skeleton`]).
+#[derive(Clone, Copy)]
+pub struct InstancePose<'a> {
+    pub records: &'a [mercs2_core::PoseRecord],
+    pub root_node: i32,
+    pub table: &'a mercs2_anim::graph::BoneTable,
+}
+
+impl InstancePose<'_> {
+    fn record(&self, index: i32, at: &str) -> Result<&mercs2_core::PoseRecord, String> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.records.get(i))
+            .ok_or_else(|| format!("{at}: pose record {index} of an instance of {} records; retail reads past the array", self.records.len()))
+    }
+}
+
+/// The hardpoint lookups `0x02467440` and `FUN_006889F0` (`eax` = `hash`; `out`, `p0`, `elem`, `p`, resource), for
+/// the `elem` of 0 that every caller the port reaches passes (`0x526EA3`, `0x4C0E87`, the link solve), so the final
+/// `× world(elem)` (`0x8247D0`, `0x96BC94`) is never taken and is not ported. `instance` is `p` (and its `p0`), `nodes`
+/// the resource's node array ([`model_resource_nodes`]); `Some(out)` for an answer of 1, `None` for 0. In the exe's
+/// order:
+/// 1. With an instance, `HardpointLookup::FindTransforms` and `+0x2A4` above 0: none.
+/// 2. With an instance, `FUN_0068FB10`: the skeleton table's value for `hash` ([`mercs2_anim::graph::BoneTable::lookup`],
+///    `0x8242B0`, a miss the table's `+0x24`); a value not below 0 answers its record's matrix ([`pose_record_matrix`]),
+///    then for `HardpointLookup::LinkSolve` with `+0x2A4` above 0 that matrix × rigid inverse (`0x4017A0`) of the
+///    root record's. A value below 0 goes on to the fallback.
+/// 3. The fallback: no resource, or no node named `hash` ([`resource_node_find`]), answers none. Else `out` = the
+///    node's local matrix (`0x835E80`); with an instance, while the current node's parent is not below the skeleton's
+///    bone count, `out` = `out` × the parent's local (`0x96BC94`) and the parent becomes current (`0x688B12`..`0x688B6C`;
+///    signed compares). Then a parent not below 0 multiplies in its record's matrix when there is an instance
+///    (`0x688B7F`..`0x688BA1`); for `HardpointLookup::LinkSolve`, an instance with `+0x2A4` above 0 multiplies in the
+///    rigid inverse of the root record's matrix (`0x688BA6`..`0x688C43`). The answer is 1 (FindTransforms' return is
+///    the SecuROM constant tree `0x2457E63` = 1, hardpoint_family.md §D).
+///
+/// Without an instance the caller passes `p0` = 0 too, so the bind chain is not walked: the answer is the node's own
+/// local matrix (the new-game run of the link solve with the boat's instance zeroed: `handoff/parity/ws-weapons35/
+/// explore_noinst.txt`).
+pub fn find_transforms(lookup: HardpointLookup, hash: u32, instance: Option<InstancePose<'_>>, nodes: Option<&[ResourceNode]>) -> Result<Option<[f32; 16]>, String> {
+    use mercs2_core::d3dx::matrix_multiply;
+    let at = match lookup {
+        HardpointLookup::FindTransforms => "0x02467440",
+        HardpointLookup::LinkSolve => "FUN_006889F0",
+    };
+    let root_inverse = |inst: &InstancePose<'_>| -> Result<[f32; 16], String> {
+        Ok(mercs2_physics::hkp::raycast::matrix_rigid_inverse(&pose_record_matrix(inst.record(inst.root_node, at)?)))
+    };
+    if let Some(inst) = &instance {
+        if lookup == HardpointLookup::FindTransforms && inst.root_node > 0 {
+            // the string 0xBCDA48 (its own "\n") through the logger 0x74D310 (0x2467468..0x2467481)
+            println!("-- PgHardpoints::FindTransforms(): Pose has no root node index!!!");
+            return Ok(None);
+        }
+        let value = inst.table.lookup(hash) as i32;
+        if value >= 0 {
+            let mut out = pose_record_matrix(inst.record(value, "FUN_0068FB10")?);
+            if lookup == HardpointLookup::LinkSolve && inst.root_node > 0 {
+                out = matrix_multiply(&out, &root_inverse(inst)?);
+            }
+            return Ok(Some(out));
+        }
+    }
+    let Some(nodes) = nodes else { return Ok(None) };
+    let index = resource_node_find(nodes, hash)?;
+    if index < 0 {
+        return Ok(None);
+    }
+    let node = |i: i32| -> Result<&ResourceNode, String> {
+        usize::try_from(i).ok().and_then(|i| nodes.get(i)).ok_or_else(|| format!("{at}: node {i} of a resource of {} nodes; retail reads past the array", nodes.len()))
+    };
+    let mut current = index;
+    let mut out = node(current)?.local;
+    if let Some(inst) = &instance {
+        let bones = inst.records.len() as i32;
+        while i32::from(node(current)?.parent) >= bones {
+            current = i32::from(node(current)?.parent);
+            out = matrix_multiply(&out, &node(current)?.local);
+        }
+    }
+    let parent = i32::from(node(current)?.parent);
+    if let Some(inst) = &instance {
+        if parent >= 0 {
+            out = matrix_multiply(&out, &pose_record_matrix(inst.record(parent, "FUN_0068FBC0")?));
+        }
+        if lookup == HardpointLookup::LinkSolve && inst.root_node > 0 {
+            out = matrix_multiply(&out, &root_inverse(inst)?);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The RuntimePhysicalLink record transform the attach `FUN_00527030` takes from a weapon hardpoint's matrix `m`
+/// (the answer of `0x688720` → `0x004C0E30`): the rigid inverse of `m` (`0x4017A0` at `0x527101`), its row 3 the
+/// position (`0x527106`..`0x527120`) and `FUN_008231D0` of it the quaternion `(x, y, z, w)` (`0x527128`).
+pub fn hardpoint_record_frame(m: &[f32; 16]) -> ([f32; 3], [f32; 4]) {
+    let inverse = mercs2_physics::hkp::raycast::matrix_rigid_inverse(m);
+    ([inverse[12], inverse[13], inverse[14]], mercs2_core::d3dx::matrix_to_quaternion(&inverse))
+}
+
 /// Whether the `animation` asset `hash` is a `MANM` material animation, not a Havok clip
 /// ([`mercs2_formats::manm`]). An error when the archive has no such asset or its container has an
 /// unknown chunk sequence.
@@ -2263,8 +2433,9 @@ pub struct StreamingWorld {
     /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
     /// attached: a pending owner other than 0 is then an error.
     players: Option<std::rc::Rc<std::cell::RefCell<mercs2_player::PlayerWorld>>>,
-    /// The models whose `FUN_006889F0` instance-path `[stand-in]` line the link solve printed ([`Self::link_pass`]).
-    instance_pose_stand_ins: std::collections::HashSet<u32>,
+    /// Each model's resource node array ([`model_resource_nodes`]) for the hardpoint lookups
+    /// ([`Self::instance_hardpoint`], [`Self::link_pass`]), read once per model hash.
+    resource_nodes: std::collections::HashMap<u32, std::sync::Arc<Vec<ResourceNode>>>,
     /// The models whose state-machine `[stand-in]` line the ModelName complete / deactivate printed
     /// ([`Self::model_name_complete`], [`Self::model_name_deactivate`]), by site.
     machine_stand_ins: std::collections::HashSet<(u32, &'static str)>,
@@ -2324,7 +2495,8 @@ pub struct StreamingWorld {
     tiny_init: bool,
     /// Each model's state machine, read with [`Self::model_states`] (what `GetState` answers a door).
     model_machines: std::collections::HashMap<u32, Option<mercs2_formats::orchestrator::StateMachine>>,
-    /// Each human model's skeleton table ([`Self::human_animation_controller`]), read once per model hash.
+    /// Each model's skeleton table ([`Self::skeleton_table`]: a human's animation controller, the hardpoint lookups),
+    /// read once per model hash.
     skeletons: std::collections::HashMap<u32, std::sync::Arc<mercs2_anim::graph::BoneTable>>,
     /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
     /// the instances the ModelName complete makes.
@@ -2458,7 +2630,7 @@ impl StreamingWorld {
             world,
             links: None,
             players: None,
-            instance_pose_stand_ins: std::collections::HashSet::new(),
+            resource_nodes: std::collections::HashMap::new(),
             machine_stand_ins: std::collections::HashSet::new(),
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
@@ -3640,12 +3812,12 @@ impl StreamingWorld {
     /// The solve's questions:
     /// - the children: `links`' rows under the root in the relation's walk order
     ///   ([`mercs2_core::RuntimePhysicalLinks::records_under`]);
-    /// - a hardpoint's matrix: the root's ModelName model (own, else its template's), loaded (INFERRED to be
-    ///   `FUN_004352B0`'s type 2 or 4), and its node of that name in model space at rest ([`node_places`]).
-    ///   `FUN_006889F0` answers so for a root with no model instance (its `+0x30` 0: the NG run with the boat's
-    ///   instance zeroed gave the same node matrices from the resource `0x1F23B800`, `explore_noinst.txt`, and
-    ///   the same hero frame); for a root with one, its instance path is not read: a STAND-IN with one
-    ///   `[stand-in]` line per model; a model without the node, or not loaded, answers none;
+    /// - a hardpoint's matrix: `FUN_006889F0` ([`find_transforms`], `HardpointLookup::LinkSolve`, gated by G30): for
+    ///   a root with a model instance, on that instance ([`Self::instance_hardpoint`]); for a root without one, on the
+    ///   resource of its ModelName model (own, else its template's) with `p` and `p0` 0, which answers the node's own
+    ///   local matrix (the NG run with the boat's instance zeroed, `handoff/parity/ws-weapons35/explore_noinst.txt`),
+    ///   when that model is loaded (INFERRED to be `FUN_004352B0`'s type 2 or 4); a model without the node, or not
+    ///   loaded, answers none;
     /// - a row: the key's SceneObject row;
     /// - the write: the row (position, and the rotation stored as i16s, [`mercs2_core::GuidMap::set_scene`]: in
     ///   place, no listener and no re-cell, as `0x4FCA4F`..`0x4FCAA4`), the record's position, rotation and
@@ -3668,21 +3840,15 @@ impl StreamingWorld {
                 Ok(keys.into_iter().zip(self.links.records_under(root).into_iter().copied()).collect())
             }
             fn hardpoint(&mut self, root: u32, hardpoint: u32) -> Result<Option<[f32; 16]>, String> {
-                let Some(model) = self.sw.catalog.get(root).and_then(|o| o.model).filter(|&m| m != 0) else { return Ok(None) };
-                let Some(nodes) = self.sw.model_nodes.get(&model) else { return Ok(None) };
-                let instance = self.sw.guids.borrow().runtime_scene(root).map_or(0, |r| r.model_instance);
-                if instance != 0 && self.sw.instance_pose_stand_ins.insert(model) {
-                    println!(
-                        "[stand-in] model 0x{model:08X} (first root 0x{root:08X}): the link solve's FUN_006889F0 on a root with a model instance answers from the model at rest; its instance path is not read"
-                    );
+                if self.sw.guids.borrow().runtime_scene(root).is_some_and(|r| r.model_instance != 0) {
+                    return self.sw.instance_hardpoint(HardpointLookup::LinkSolve, root, hardpoint);
                 }
-                Ok(nodes.iter().find(|(hash, _)| *hash == hardpoint).map(|(_, m)| {
-                    let mut out = [0.0f32; 16];
-                    for (i, row) in m.iter().enumerate() {
-                        out[4 * i..4 * i + 4].copy_from_slice(row);
-                    }
-                    out
-                }))
+                let Some(model) = self.sw.catalog.get(root).and_then(|o| o.model).filter(|&m| m != 0) else { return Ok(None) };
+                if !self.sw.model_nodes.contains_key(&model) {
+                    return Ok(None);
+                }
+                let nodes = self.sw.resource_node_array(model)?;
+                find_transforms(HardpointLookup::LinkSolve, hardpoint, None, Some(&nodes)).map_err(|e| format!("0x{root:08X} (model 0x{model:08X}): {e}"))
             }
             fn has_row(&self, child: u32) -> Result<bool, String> {
                 Ok(self.sw.guids.borrow().scene(child).is_some())
@@ -4625,22 +4791,60 @@ impl StreamingWorld {
         if !civ {
             return Ok(HumanAnimationControllerNEW::spawned(key, false, None));
         }
-        let bones = match self.skeletons.get(&model) {
-            Some(b) => std::sync::Arc::clone(b),
-            None => {
-                let lods = wad::extract_model_lods(&mut self.wad, model)?;
-                let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
-                let b = std::sync::Arc::new(mercs2_anim::graph::BoneTable::of_skeleton(&hashes).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
-                self.skeletons.insert(model, std::sync::Arc::clone(&b));
-                b
-            }
-        };
+        let bones = self.skeleton_table(model)?;
         let identity = self.templates.animation_sets.get(&template).copied();
         let lookup_key = mercs2_formats::anim_select::LookupKey::of_human(identity, None, |_| None);
         let selector = self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?;
         let wad = &mut self.wad;
         let inputs = CivInputs::read(selector, &lookup_key, CIV_HANDLES, bones, |clip| load_clip_asset(wad, clip))?;
         Ok(HumanAnimationControllerNEW::spawned(key, true, Some(inputs)))
+    }
+
+    /// `model`'s skeleton table (the resource's `p0 + 0x14`..`+0x24`, [`mercs2_anim::graph::BoneTable::of_skeleton`] of
+    /// its skeleton-flag prefix), read from the archive once per model.
+    fn skeleton_table(&mut self, model: u32) -> Result<std::sync::Arc<mercs2_anim::graph::BoneTable>, String> {
+        if let Some(b) = self.skeletons.get(&model) {
+            return Ok(std::sync::Arc::clone(b));
+        }
+        let lods = wad::extract_model_lods(&mut self.wad, model)?;
+        let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        let b = std::sync::Arc::new(mercs2_anim::graph::BoneTable::of_skeleton(&hashes).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
+        self.skeletons.insert(model, std::sync::Arc::clone(&b));
+        Ok(b)
+    }
+
+    /// `model`'s resource node array ([`model_resource_nodes`]), read from the archive once per model.
+    fn resource_node_array(&mut self, model: u32) -> Result<std::sync::Arc<Vec<ResourceNode>>, String> {
+        if let Some(n) = self.resource_nodes.get(&model) {
+            return Ok(std::sync::Arc::clone(n));
+        }
+        let lods = wad::extract_model_lods(&mut self.wad, model)?;
+        let n = std::sync::Arc::new(model_resource_nodes(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
+        self.resource_nodes.insert(model, std::sync::Arc::clone(&n));
+        Ok(n)
+    }
+
+    /// The hardpoint lookup `lookup` ([`find_transforms`]) for `hash` on `key`'s model instance (its RuntimeSceneObject
+    /// `+0x30`, as the dock pick reads it at `0x526E00`..`0x526E9D` and `0x004C0E30` through `FUN_00649F00`), the
+    /// instance's resource giving the skeleton table and the node array. A key without a record, or a record without
+    /// an instance, passes `p`, `p0` and the resource as 0: the answer is 0 (`0x2467501`: no resource).
+    ///
+    /// STAND-IN (inventory row 26): the instance's pose records hold the init `0x690190`'s pose, so a hardpoint's
+    /// matrix is the one at rest where retail's follows the pose job `FUN_00695D10`; whether a hardpoint is found
+    /// does not depend on the records.
+    pub fn instance_hardpoint(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+        let instance = {
+            let guids = self.guids.borrow();
+            match guids.runtime_scene(key).map_or(0, |r| r.model_instance) {
+                0 => None,
+                h => Some(guids.model_instance(h).cloned().ok_or_else(|| format!("0x{key:08X}'s RuntimeSceneObject +0x30 names the model instance {h}, which the GuidMap does not hold"))?),
+            }
+        };
+        let Some(inst) = instance else { return Ok(None) };
+        let table = self.skeleton_table(inst.model)?;
+        let nodes = self.resource_node_array(inst.model)?;
+        find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
+            .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))
     }
 
     /// The controllers and clips `key`'s records give it as its activation completes
