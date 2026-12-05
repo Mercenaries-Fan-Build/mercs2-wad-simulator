@@ -26,6 +26,9 @@
 //! 4. The rest of `0x93F630`'s loop ([`hull_loop`]): [`reduce`] `0x93D2B0` (the vertices cut down to the
 //!    hull's, the edges renumbered), [`keep_zero_w`] `0x9399E0`, and the second pass of the loop, which runs
 //!    the hull builder again on what is left (w zeroed again, `0x93F72F`).
+//! 5. The validity test `0x943290` ([`validity`], with the planes `0x93C0B0`, `0x942FE0`, `0x942DD0`,
+//!    `0x942D00`), back in `0x906AD0` the triangles `0x93D550` ([`triangles`]) and the planes `0x93D620`
+//!    ([`planes`]) ([`convex_geometry`]).
 //!
 //! The quicksort `0x936AF0` has the control flow of [`super::sort::hoare_quicksort`] (pivot item
 //! `(lo + hi) >> 1` copied once per pass, `0x936B00`–`0x936B2E`; the exchange `0x936BCD`–`0x936C25`; the
@@ -47,9 +50,9 @@
 //! from; its overflow arms (`0x93E6F7`, `0x93D6EC`, `0x93D75C`, `0x93D314`) and `0x93D2B0`'s free arm
 //! (`0x93D3F2`) depend on the running thread's free stack area, which no gate input reaches.
 //!
-//! Not ported: the validity test `0x943290` with its retries and planar path, the triangles `0x93D550`, the
-//! planes `0x93D620`, and the ctor `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming
-//! them.
+//! Not ported: what `0x93F7C0` does when the validity test fails (its planar path `0x93F96B`, its retries
+//! `0x93FADF`; every input passes, so every way to fail is an error, [`invalid`]), and the ctor
+//! `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming it.
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
@@ -87,6 +90,15 @@ const KEY_EIGHT: u32 = 0x4100_0000;
 const HULL_INLINE: usize = 0x80;
 /// `dword [0xB59528]` = 2.0: the mark `0x93D2B0` puts in the w lane of the hull's vertices.
 const HULL_MARK: u32 = 0x4000_0000;
+/// The tolerance block's `+0x10` (`[0xB59D30]`, 1e-5): the planes' weld tolerance (`0x93CAC2`,
+/// `0x93D280`).
+const TOL_10: u32 = 0x3727_C5AC;
+/// The tolerance block's `+0x14` (`[0xB58A24]`, 0.05): how far outside a plane the validity test lets a
+/// point lie (`0x9432A7`).
+const TOL_14: u32 = 0x3D4C_CCCD;
+/// The tolerance block's `+0x18` (`[0xBEAB0C]`, 1e-6): `0x93C0B0`'s bound for two faces whose planes
+/// cancel (`0x93C63A`).
+const TOL_18: u32 = 0x3586_37BD;
 
 /// `0x938740(&out, a, b)`, the quicksort's comparator here (pushed at `0x93F6BE` and `0x93F8CA`): a.x < b.x,
 /// or x equal (`fucompp`, an unordered pair is not equal) and a.y < b.y, or x and y equal and a.z < b.z
@@ -159,13 +171,20 @@ fn sort_and_weld(v: &mut Vec<[f32; 4]>, tolerance: f32) {
     weld(tolerance, v);
 }
 
-/// The vertices the hull builder `0x93F190` gets at its first call (`0x93F757`): the points sorted and
-/// welded by `0x93F7C0`, copied into the geometry and sorted and welded again by `0x93F630`, every w lane
-/// 0 (`0x93F72F`–`0x93F740`).
+/// `0x93F7C0`'s own copy of the points (`[esp+0x60]`, `0x93F832`–`0x93F8BF`), sorted and welded
+/// (`0x93F8C5`–`0x93F8F3`). The validity test `0x943290` gets this array (`0x93F939`–`0x93F955`).
+fn sorted_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let mut v = points.to_vec();
+    sort_and_weld(&mut v, fb(WELD_TOLERANCE));
+    v
+}
+
+/// The vertices the hull builder `0x93F190` gets at its first call (`0x93F757`): [`sorted_points`],
+/// copied into the geometry and sorted and welded again by `0x93F630`, every w lane 0
+/// (`0x93F72F`–`0x93F740`).
 fn welded_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
     let tolerance = f32::from_bits(WELD_TOLERANCE);
-    let mut v = points.to_vec();
-    sort_and_weld(&mut v, tolerance);
+    let mut v = sorted_points(points);
     sort_and_weld(&mut v, tolerance);
     for p in &mut v {
         p[3] = 0.0;
@@ -173,10 +192,10 @@ fn welded_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
     v
 }
 
-/// The error for a path of the hull builder no car input takes (see the module doc): `addr` is the first
-/// instruction of an arm no input runs, or the conditional jump whose other direction no input takes.
+/// The error for a path of createConvexGeometry no car input takes (see the module doc): `addr` is the
+/// first instruction of an arm no input runs, or the conditional jump whose other direction no input takes.
 fn path(addr: u32) -> String {
-    format!("createConvexGeometry 0x906AD0: the hull builder's path at {addr:#X} is not ported (no car's points take it)")
+    format!("createConvexGeometry 0x906AD0: the path at {addr:#X} is not ported (no car's points take it)")
 }
 
 fn fb(bits: u32) -> f32 {
@@ -2156,20 +2175,536 @@ fn hull_loop(v: &mut Vec<[f32; 4]>) -> Result<(Vec<Edge>, [Pass; 2]), String> {
     Ok((h, [first, second]))
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// The planes 0x93C0B0, the validity test 0x943290, the triangles 0x93D550
+// ---------------------------------------------------------------------------------------------------------
+
+/// A record of `0x93C0B0`'s face array (`[ebp+0x24]`, 32 bytes, `0x93C4EC`–`0x93C531`): the face's plane
+/// (`+0`) and its three edges (`+0x10`, `+0x14`, `+0x18`: pointers to the hull's edges e, next(e),
+/// next(next(e))), which `0x939410` orders by the vertex they leave (the u16 at `+0`: swapped when the
+/// first is above the second, `jbe`; pairs (0, 1), (1, 2), (0, 1)). Every executed reader of the edges
+/// (`0x942FE0`, `0x942D00`) reads only that vertex, so the record holds the three vertices in that order.
+struct Face {
+    plane: [f32; 4],
+    v: [u16; 3],
+}
+
+/// `0x939410` (ecx = the record): the three vertices in order.
+fn order3(mut v: [u16; 3]) -> [u16; 3] {
+    if v[0] > v[1] {
+        v.swap(0, 1);
+    }
+    if v[1] > v[2] {
+        v.swap(1, 2);
+    }
+    if v[0] > v[1] {
+        v.swap(0, 1);
+    }
+    v
+}
+
+/// The plane of the face (p0, p1, p2) (`0x93C16F`–`0x93C4BC`): a = p0 − p1 and b = p2 − p1, each
+/// normalized; n = a × b (floats); the plane's w 0 (`0x93C3A0`); |n|² against the tolerance block's `+8`
+/// ([`TOL_8`]; a smaller one drops the face, `0x93C3CD`, which no input takes); n normalized, w = n·p0 · 0
+/// (`qword [0xBEA968]`), then w = −(n·p0). The x87 stack starts with the zero `0x93C0BF` pushes; the
+/// growth arm of the plane array pops it and pushes it again (`0x93C132`/`0x93C143`).
+fn face_plane(p0: &[f32; 4], p1: &[f32; 4], p2: &[f32; 4]) -> Result<[f32; 4], String> {
+    let mut f = Fpu::new();
+    let mut plane = [0.0f32; 4];
+    f.fldz();
+    // 0x93C16F: a = p0 − p1, [esp+0x30]
+    f.fld(p0[0]);
+    f.fsub(p1[0]);
+    let mut a0 = f.fstp();
+    f.fld(p0[1]);
+    f.fsub(p1[1]);
+    let mut a1 = f.fstp();
+    f.fld(p0[2]);
+    f.fsub(p1[2]);
+    let mut a2 = f.fstp();
+    f.sumsq(a0, a1, a2);
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93C26D));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fldz();
+    // 0x93C273
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(a0);
+    a0 = f.fstp();
+    f.fld(a1);
+    f.fmul_st(1);
+    a1 = f.fstp();
+    f.fmul(a2);
+    a2 = f.fstp();
+    // 0x93C293: b = p2 − p1, [esp+0x50]
+    f.fld(p2[0]);
+    f.fsub(p1[0]);
+    let mut b0 = f.fstp();
+    f.fld(p2[1]);
+    f.fsub(p1[1]);
+    let mut b1 = f.fstp();
+    f.fld(p2[2]);
+    f.fsub(p1[2]);
+    let mut b2 = f.fstp();
+    f.fld(b0);
+    f.fld(b1);
+    f.fld(b2);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fxch(2);
+    f.faddp(1);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.faddp(1);
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93C311));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    // 0x93C313
+    let inv = f.fstp();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(b0);
+    b0 = f.fstp();
+    f.fld(b1);
+    f.fmul_st(1);
+    b1 = f.fstp();
+    f.fmul(b2);
+    b2 = f.fstp();
+    // 0x93C33A: n = a × b
+    f.fld(b2);
+    f.fld_st(0);
+    f.fld(a1);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(b1);
+    f.fld_st(0);
+    f.fld(a2);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(4);
+    f.fsubrp(1);
+    let n0 = f.fstp();
+    f.fld(n0);
+    plane[0] = f.fst();
+    f.fld(b0);
+    f.fld_st(0);
+    f.fmulp(5);
+    f.fld(a0);
+    f.fld_st(0);
+    f.fmulp(7);
+    f.fxch(5);
+    f.fsubrp(6);
+    f.fxch(5);
+    let n1 = f.fstp();
+    f.fld(n1);
+    plane[1] = f.fst();
+    f.fxch(2);
+    f.fmulp(4);
+    f.fxch(2);
+    f.fmulp(4);
+    f.fxch(2);
+    f.fsubrp(3);
+    f.fxch(2);
+    let n2 = f.fstp();
+    f.fld(n2);
+    plane[2] = f.fst();
+    f.fldz();
+    plane[3] = f.fst();
+    // 0x93C3A3: |n|²
+    f.fld_st(2);
+    f.fld_st(4);
+    f.fld_st(3);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(1);
+    f.faddp(2);
+    f.fmul_st(0);
+    f.faddp(1);
+    let l = f.fstp();
+    f.fld(l);
+    f.fld(fb(TOL_8));
+    if !f.fcomp_st(1).any(0x41) {
+        return Err(path(0x93C3CD));
+    }
+    // 0x93C40A
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93C44C));
+    }
+    f.fstp_st(4);
+    f.fstp_st(2);
+    f.fstp_st(0);
+    f.fstp_st(0);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fld(n2);
+    f.fld(n1);
+    f.fld(n0);
+    f.fldz();
+    // 0x93C458
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmulp(3);
+    f.fxch(2);
+    let x = f.fstp();
+    f.fld(x);
+    plane[0] = f.fst();
+    f.fld_st(2);
+    f.fmulp(4);
+    f.fxch(3);
+    let y = f.fstp();
+    f.fld(y);
+    plane[1] = f.fst();
+    f.fld_st(2);
+    f.fmulp(5);
+    f.fxch(4);
+    let z = f.fstp();
+    f.fld(z);
+    plane[2] = f.fst();
+    f.fxch(2);
+    f.fmulq(0.0);
+    plane[3] = f.fstp();
+    // 0x93C49C: w = −(n·p0)
+    f.fld(p0[1]);
+    f.fmulp(4);
+    f.fld(p0[0]);
+    f.fmulp(3);
+    f.fxch(3);
+    f.faddp(2);
+    f.fmul(p0[2]);
+    f.faddp(1);
+    let d = f.fstp();
+    f.fld(d);
+    f.fchs();
+    plane[3] = f.fstp();
+    Ok(plane)
+}
+
+/// `0x93C0B0`'s check of every pair of faces i < j (`0x93C54D`–`0x93C911`): the four lanes of their
+/// planes added, the sum's square length (`0x93C60E`–`0x93C632`) against the tolerance block's `+0x18`
+/// ([`TOL_18`]); a smaller one (two faces back to back: a flat hull) sets the planar flag and builds other
+/// planes (`0x93C64A`–`0x93CA9B`, with `0x938520` and `0x939750`), which no input takes. The face array is
+/// never empty (`0x93C55C`).
+fn opposite_faces(faces: &[Face]) -> Result<(), String> {
+    if faces.is_empty() {
+        return Err(path(0x93C55C));
+    }
+    for (i, a) in faces.iter().enumerate() {
+        for b in &faces[i + 1..] {
+            let (a, b) = (a.plane, b.plane);
+            let mut f = Fpu::new();
+            f.fld(b[0]);
+            f.fld_st(0);
+            f.fadd(a[0]);
+            let s0 = f.fstp();
+            f.fld(b[1]);
+            f.fld_st(0);
+            f.fadd(a[1]);
+            let s1 = f.fstp();
+            f.fld(b[2]);
+            f.fld_st(0);
+            f.fadd(a[2]);
+            let s2 = f.fstp();
+            f.fld(b[3]);
+            f.fadd(a[3]);
+            let s3 = f.fstp();
+            f.fld(s0);
+            f.fld(s1);
+            f.fld(s2);
+            f.fld(s3);
+            f.fld_st(2);
+            f.fmulp(3);
+            f.fld_st(3);
+            f.fmulp(4);
+            f.fxch(2);
+            f.faddp(3);
+            f.fmul_st(0);
+            f.faddp(2);
+            f.fmul_st(0);
+            f.faddp(1);
+            let l = f.fstp();
+            f.fld(l);
+            f.fld(fb(TOL_18));
+            if !f.fcompp().any(0x41) {
+                return Err(path(0x93C64A));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `0x93C0B0(&done, block, builder, geometry, &out, &planar, &planes, &faces)`: the planes of the hull
+/// (the builder's, edges `+4`, its vertices through `+0` = the geometry's vertex array) and its face
+/// records. Called twice with the same hull, vertices and floats: by the validity test `0x943290`
+/// (`0x94339F`, `0x93F7C0`'s tolerance block) and by `0x93D620` (`0x93D660`, the block `0x906AD0` builds at
+/// `0x906B76`–`0x906BF5`, whose byte 1 is never written). The executed path reads only the blocks'
+/// `+8`, `+0x10` and `+0x18`, which the two blocks hold alike; byte 2 only on the planar arm
+/// (`0x93D1EB`).
+/// 1. Per edge e in order whose index is below next(e)'s and next(next(e))'s (`0x93C0F2`–`0x93C115`):
+///    [`face_plane`] of the vertices of e, next(e) and next(next(e)), appended to the planes
+///    (`0x93C11B`–`0x93C156`), and the [`Face`] record (`0x93C4EC`–`0x93C531`).
+/// 2. [`opposite_faces`]; the planar flag stays 0 (`0x93C555`, `0x93C91D`).
+/// 3. Twice (`0x93CA9E`–`0x93CAD4`, `0x93D262`–`0x93D292`): the planes sorted by [`less_xyz`] with the
+///    quicksort `0x936AF0` and welded ([`weld`], tolerance [`TOL_10`]; on x, y and z: of a run of faces in
+///    one plane the first in sorted order stays, with its own w). Fewer than two planes after the first
+///    weld (`0x93CAE7`) take a path no input takes.
+fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>), String> {
+    if hull.is_empty() {
+        return Err(path(0x93C0DD));
+    }
+    let mut planes = Vec::new();
+    let mut faces = Vec::new();
+    for (i, e) in hull.iter().enumerate() {
+        let n = e.next as usize;
+        if i >= n {
+            continue;
+        }
+        let nn = hull[n].next as usize;
+        if i >= nn {
+            continue;
+        }
+        let tri = [e.v, hull[n].v, hull[nn].v];
+        let plane = face_plane(&verts[tri[0] as usize], &verts[tri[1] as usize], &verts[tri[2] as usize])?;
+        planes.push(plane);
+        faces.push(Face { plane, v: order3(tri) });
+    }
+    opposite_faces(&faces)?;
+    if planes.len() <= 1 {
+        return Err(path(0x93CAA7));
+    }
+    let tolerance = fb(TOL_10);
+    sort_and_weld(&mut planes, tolerance);
+    if planes.len() < 2 {
+        return Err(path(0x93CAE7));
+    }
+    sort_and_weld(&mut planes, tolerance);
+    Ok((planes, faces))
+}
+
+/// The error for a path of the validity test `0x943290` no car input takes where the exe's test fails:
+/// `0x93F7C0` then takes its planar path (`0x93F96B`) or its retries (`0x93FADF`), not ported.
+fn invalid(addr: u32) -> String {
+    format!("createConvexGeometry 0x906AD0: the validity test 0x943290 fails at {addr:#X} (no car's points do); the planar path 0x93F96B and the retries 0x93FADF are not ported")
+}
+
+/// `0x942DD0(&ok, &points, geometry, &planes, tolerance)`: every point and then every geometry vertex
+/// p has the f32 n·p + w below `tolerance` for every plane (`fcomp`, `test ah, 5`, `jp`:
+/// `0x942E25`–`0x942E4B`, `0x942E87`–`0x942EB4`); the first that does not fails the test (`0x942E51`,
+/// `0x942EBA`).
+fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], tolerance: f32) -> Result<(), String> {
+    let mut f = Fpu::new();
+    f.fld(tolerance);
+    for pl in planes {
+        for p in points {
+            f.fld(p[1]);
+            f.fmul(pl[1]);
+            f.fld(p[0]);
+            f.fmul(pl[0]);
+            f.faddp(1);
+            f.fld(p[2]);
+            f.fmul(pl[2]);
+            f.faddp(1);
+            f.fadd(pl[3]);
+            let d = f.fstp();
+            f.fld(d);
+            if f.fcomp_st(1).even(0x5) {
+                return Err(invalid(0x942E51));
+            }
+        }
+        for v in verts {
+            f.fld(v[1]);
+            f.fmul(pl[1]);
+            f.fld(pl[0]);
+            f.fmul(v[0]);
+            f.faddp(1);
+            f.fld(v[2]);
+            f.fmul(pl[2]);
+            f.faddp(1);
+            f.fadd(pl[3]);
+            let d = f.fstp();
+            f.fld(d);
+            if f.fcomp_st(1).even(0x5) {
+                return Err(invalid(0x942EBA));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `0x942D00(&ok, a, b, &e01, &e02, &e12)`: the edges of face a (vertices a0 < a1 < a2, [`order3`]) that
+/// face b shares, each marked; an edge marked twice fails the test (`0x942D51`, `0x942D6E`, `0x942D8A`,
+/// `0x942D9D`, `0x942DC0`). a0–a1: a0 = b0 and a1 is b1 or b2 (`0x942D3D`–`0x942D45`), or a0 = b1 and
+/// a1 = b2 (`0x942D79`–`0x942D7F`); a0–a2: a0 = b0 and a2 is b1 or b2 (`0x942D5C`–`0x942D62`), or a0 = b1
+/// and a2 = b2 (`0x942D90`); a1–a2: a1 = b0 and a2 is b1 or b2, or a1 = b1 and a2 = b2
+/// (`0x942DA3`–`0x942DB5`).
+fn shared_edges(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Result<(), String> {
+    let mut mark = |k: usize, twice: u32| -> Result<(), String> {
+        if seen[k] {
+            return Err(invalid(twice));
+        }
+        seen[k] = true;
+        Ok(())
+    };
+    if a[0] == b[0] {
+        if a[1] == b[1] || a[1] == b[2] {
+            mark(0, 0x942D51)?;
+        }
+        if a[2] == b[1] || a[2] == b[2] {
+            mark(1, 0x942D6E)?;
+        }
+    }
+    if a[0] == b[1] {
+        if a[1] == b[2] {
+            mark(0, 0x942D8A)?;
+        }
+        if a[2] == b[2] {
+            mark(1, 0x942D9D)?;
+        }
+    }
+    if (a[1] == b[0] && (a[2] == b[1] || a[2] == b[2])) || (a[1] == b[1] && a[2] == b[2]) {
+        mark(2, 0x942DC0)?;
+    }
+    Ok(())
+}
+
+/// The validity test `0x943290(&ok, block, &points, n, builder, geometry)` (`0x93F955`): `points` is
+/// [`sorted_points`] (copied, `0x9432E0`–`0x94333F`); the block's byte 1 is 0, so `0x9389C0` and
+/// `0x938BE0` are skipped (`0x943348`, `0x943400`). [`planes`] into its own arrays (`0x94339F`; the planar
+/// flag stays 0, so `0x942EF0` is skipped, `0x9433B4`), then `0x942FE0(&ok, &points, builder, geometry,
+/// &planes, &faces, block +0x14)`:
+/// 1. [`inside`] with [`TOL_14`] (`0x94300A`).
+/// 2. Per face: its three vertices differ (`0x943046`–`0x94305A`); per other face, not the same three
+///    vertices (`0x9430A9`–`0x9430D1`; the same three take `0x9430D7`, which no input does) and
+///    [`shared_edges`] (`0x9431D9`); then all three of its edges shared (`0x94320A`–`0x943222`).
+/// 3. Euler: faces − edges / 2 (`cdq`, `sar`) + vertices − 2 = 0 (`0x943244`–`0x943267`); two or fewer
+///    vertices skip it (`0x94324D`, a path no input takes).
+///
+/// Every input passes (`0x93F965` takes one direction), so every way to fail is an error ([`invalid`]).
+fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]]) -> Result<(), String> {
+    if points.is_empty() {
+        return Err(path(0x9432DE));
+    }
+    let (planes, faces) = planes(hull, verts)?;
+    inside(points, verts, &planes, fb(TOL_14))?;
+    for (i, a) in faces.iter().enumerate() {
+        if a.v[0] == a.v[1] || a.v[1] == a.v[2] {
+            return Err(invalid(0x943060));
+        }
+        let mut seen = [false; 3];
+        for (j, b) in faces.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            if a.v == b.v {
+                return Err(path(0x9430D7));
+            }
+            shared_edges(a.v, b.v, &mut seen)?;
+        }
+        if !seen.iter().all(|&s| s) {
+            return Err(invalid(0x943228));
+        }
+    }
+    if verts.len() <= 2 {
+        return Err(path(0x94327A));
+    }
+    if faces.len() as i32 - hull.len() as i32 / 2 + verts.len() as i32 - 2 != 0 {
+        return Err(invalid(0x943276));
+    }
+    Ok(())
+}
+
+/// `0x93D550(builder, geometry)`: per edge e in order whose index is below next(e)'s and
+/// next(next(e))'s (`0x93D57B`–`0x93D58E`), the triangle (v(e), v(next(next(e))), v(next(e))) appended to
+/// the geometry's triangles (`+0xC`, 12 bytes each, `0x93D5DD`–`0x93D5FD`).
+fn triangles(hull: &[Edge]) -> Result<Vec<[u32; 3]>, String> {
+    if hull.is_empty() {
+        return Err(path(0x93D565));
+    }
+    let mut out = Vec::new();
+    for (i, e) in hull.iter().enumerate() {
+        let n = e.next as usize;
+        if i >= n {
+            continue;
+        }
+        let nn = hull[n].next as usize;
+        if i >= nn {
+            continue;
+        }
+        out.push([u32::from(e.v), u32::from(hull[nn].v), u32::from(hull[n].v)]);
+    }
+    Ok(out)
+}
+
+/// What createConvexGeometry `0x906AD0` leaves: the geometry's vertices (`+0`) and triangles (`+0xC`),
+/// and the planes (its third argument).
+struct ConvexGeometry {
+    vertices: Vec<[f32; 4]>,
+    triangles: Vec<[u32; 3]>,
+    planes: Vec<[f32; 4]>,
+}
+
+/// createConvexGeometry `0x906AD0` on `points`: `0x905C00` → `0x93F7C0` ([`sorted_points`],
+/// [`welded_points`], [`hull_loop`], [`validity`]), then [`triangles`] (`0x906B43`) and `0x93D620`
+/// (`0x906BF9`: [`planes`] into the third argument; its face records are freed).
+fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
+    let sorted = sorted_points(points);
+    let mut v = welded_points(points);
+    let (h, _) = hull_loop(&mut v)?;
+    validity(&sorted, &h, &v)?;
+    let triangles = triangles(&h)?;
+    let (planes, _) = planes(&h, &v)?;
+    Ok(ConvexGeometry { vertices: v, triangles, planes })
+}
+
 /// The `hkpConvexVerticesShape` with convex radius `radius` that createConvexGeometry `0x906AD0` and the
 /// ctor `0x8BBAF0` build from `points` (the P2b hull `0x4363A0`'s call, `0x436B8D`–`0x436BE5`).
 ///
-/// The builder is ported through `0x93F630` ([`welded_points`], [`hull_loop`]); from there on it is not,
-/// and every call ends in an error naming what is missing.
+/// createConvexGeometry is ported ([`convex_geometry`]); the ctor is not, and every call ends in an error
+/// naming it.
 pub fn convex_vertices_shape(points: &[[f32; 4]], radius: f32) -> Result<ConvexVerticesShape, String> {
-    let mut v = welded_points(points);
-    let welded = v.len();
-    let (h, _) = hull_loop(&mut v)?;
+    let g = convex_geometry(points)?;
     Err(format!(
-        "createConvexGeometry 0x906AD0 on {} points (welded to {welded}, {} on the hull, {} edges, convex radius {radius}): what follows 0x93F630's hull loop (the validity test 0x943290, the triangles 0x93D550, the planes 0x93D620) and the hkpConvexVerticesShape ctor 0x8BBAF0 are not ported",
+        "createConvexGeometry 0x906AD0 on {} points ({} vertices, {} triangles, {} planes, convex radius {radius}): the hkpConvexVerticesShape ctor 0x8BBAF0 is not ported",
         points.len(),
-        v.len(),
-        h.len()
+        g.vertices.len(),
+        g.triangles.len(),
+        g.planes.len()
     ))
 }
 
@@ -2464,11 +2999,108 @@ mod tests {
         assert_eq!((rows, control_differs), (5, 5), "rows gated; negative control (no renumbering) differs");
     }
 
-    /// [`convex_vertices_shape`] stops after `0x93F630`'s hull loop with an error naming what follows.
+    /// The planes `0x93C0B0` as `0x93D620` leaves them in createConvexGeometry's third argument, bit for
+    /// bit on all 97 rows (`planes`: 10 planes on a 16-vertex row, 6 on an 8-vertex one, from 28 and 12
+    /// faces). The validity test's own call of `0x93C0B0` gets the same hull, vertices and floats, so its
+    /// planes are these too. Negative controls: without the two sorts and welds (one plane per face)
+    /// differs on all 97; the face's w as f32 arithmetic (n·p0 rounded at each step) differs on 76.
     #[test]
-    fn the_shape_is_refused_after_the_hull_loop() {
+    fn the_planes_are_the_exes() {
+        let (mut unwelded_differs, mut f32_differs, mut faces_n) = (0, 0, 0);
+        for (name, r) in &rows() {
+            let mut v = vec4s(&r["welded"]);
+            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (got, faces) = planes(&h, &v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let want = vec4s(&r["planes"]);
+            assert_eq!(bits(&got), bits(&want), "{name} {}: the planes", r["key"]);
+            faces_n += faces.len();
+            let unwelded: Vec<[f32; 4]> = faces.iter().map(|x| x.plane).collect();
+            if bits(&unwelded) != bits(&want) {
+                unwelded_differs += 1;
+            }
+            let mut by_f32: Vec<[f32; 4]> = faces
+                .iter()
+                .zip(h.iter().enumerate().filter(|(i, e)| *i < e.next as usize && *i < h[e.next as usize].next as usize))
+                .map(|(x, (_, e))| {
+                    let p0 = v[e.v as usize];
+                    let n = x.plane;
+                    [n[0], n[1], n[2], -(n[0] * p0[0] + n[1] * p0[1] + n[2] * p0[2])]
+                })
+                .collect();
+            sort_and_weld(&mut by_f32, fb(TOL_10));
+            sort_and_weld(&mut by_f32, fb(TOL_10));
+            if bits(&by_f32) != bits(&want) {
+                f32_differs += 1;
+            }
+        }
+        assert_eq!(faces_n, 68 * 28 + 5 * 12 + 24 * 28, "faces of the 97 rows");
+        assert_eq!(unwelded_differs, 97, "negative control: no sort and weld");
+        assert_eq!(f32_differs, 76, "negative control: w in f32 arithmetic");
+    }
+
+    /// The triangles `0x93D550` on the hull `0x93F630`'s loop leaves, bit for bit on all 97 rows
+    /// (`geo_triangles`, every index). Negative control: (v(e), v(next(e)), v(next(next(e)))), the other
+    /// winding, differs on all 97.
+    #[test]
+    fn the_triangles_are_the_exes() {
+        let mut control_differs = 0;
+        for (name, r) in &rows() {
+            let mut v = vec4s(&r["welded"]);
+            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let got = triangles(&h).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let want: Vec<[u32; 3]> = r["geo_triangles"]
+                .split(';')
+                .map(|t| {
+                    let w: Vec<u32> = t.split(',').map(|x| x.parse().expect("an index")).collect();
+                    [w[0], w[1], w[2]]
+                })
+                .collect();
+            assert_eq!(got, want, "{name} {}: the triangles", r["key"]);
+            let other: Vec<[u32; 3]> = got.iter().map(|t| [t[0], t[2], t[1]]).collect();
+            if other != want {
+                control_differs += 1;
+            }
+        }
+        assert_eq!(control_differs, 97, "negative control: the other winding");
+    }
+
+    /// The validity test `0x943290` passes on all 97 rows, as the exe's does (`0x93F965` takes one
+    /// direction on every row), and createConvexGeometry leaves the exe's geometry and planes. Negative
+    /// control: one of `0x93F7C0`'s points moved 0.06 out along the first plane's normal (the test's bound
+    /// is 0.05) fails it at `0x942E51` on every row.
+    #[test]
+    fn the_validity_test_passes_as_the_exes_does() {
+        let mut failed = 0;
+        for (name, r) in &rows() {
+            let points = vec4s(&r["points"]);
+            let g = convex_geometry(&points).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            assert_eq!(bits(&g.vertices), bits(&vec4s(&r["geo_vertices"])), "{name} {}: the geometry's vertices", r["key"]);
+            assert_eq!(bits(&g.planes), bits(&vec4s(&r["planes"])), "{name} {}: the planes", r["key"]);
+            let mut sorted = sorted_points(&points);
+            let mut v = welded_points(&points);
+            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let n = g.planes[0];
+            let far = (0..sorted.len())
+                .max_by(|&a, &b| {
+                    let d = |p: &[f32; 4]| n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
+                    d(&sorted[a]).total_cmp(&d(&sorted[b]))
+                })
+                .expect("a point");
+            for k in 0..3 {
+                sorted[far][k] += 0.06 * n[k];
+            }
+            let e = validity(&sorted, &h, &v).expect_err("a point outside a plane");
+            assert!(e.contains("0x942E51") && e.contains("0x93F96B") && e.contains("0x93FADF"), "{name} {}: {e}", r["key"]);
+            failed += 1;
+        }
+        assert_eq!(failed, 97, "negative control: a point outside");
+    }
+
+    /// [`convex_vertices_shape`] stops after createConvexGeometry with an error naming the ctor.
+    #[test]
+    fn the_shape_is_refused_at_the_ctor() {
         let (_, r) = &rows()[0];
-        let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the rest is not ported");
-        assert!(e.contains("0x943290") && e.contains("0x93D550") && e.contains("0x8BBAF0"), "{e}");
+        let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the ctor is not ported");
+        assert!(e.contains("0x8BBAF0") && e.contains("28 triangles") && e.contains("10 planes"), "{e}");
     }
 }
