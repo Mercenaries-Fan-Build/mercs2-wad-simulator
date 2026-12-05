@@ -936,7 +936,14 @@ mod tests {
         #[test]
         fn the_shipped_material_params_load_the_matrix_and_hold_the_siblings() {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
-            let p = AssetSource::open(&path, &[]).expect("mount vz.wad").load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            // The archive's own index: six distinct materialparam assets (type_id 14), the matrix and five.
+            let mut named: Vec<u32> = wad::aset_entries(src.base()).iter().filter(|a| a.type_id == 14).map(|a| a.asset_hash).collect();
+            named.sort_unstable();
+            named.dedup();
+            assert_eq!(named.len(), 6, "materialparam ASET names {named:08X?}");
+            let p = src.load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(1 + p.unported().len(), named.len(), "every indexed materialparam loads once");
             assert_eq!(p.matrix.cell(0xED05_7225, 0x5DA4_C94E), Some(1000.0), "row 0, the water column");
             let got: Vec<(u32, &str, u32, u32, usize)> =
                 p.unported().iter().map(|t| (t.table_type, t.loader, t.n_rows, t.n_cols, t.len())).collect();
