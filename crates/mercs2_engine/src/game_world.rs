@@ -2812,6 +2812,7 @@ impl StreamingWorld {
         let moved = self.guids.borrow_mut().take_moved();
         for k in moved {
             let Some(row) = self.guids.borrow().scene(k).copied() else { continue };
+            let rot = self.guids.borrow().scene_rotation(k).ok_or_else(|| format!("0x{k:08X}: a row without its rotation"))?;
             self.catalog.set_transform(k, row.pos, row.quat);
             if !self.grid.contains(k) {
                 continue;
@@ -2821,7 +2822,7 @@ impl StreamingWorld {
                 2 => self.node_spheres.sphere(&mut self.wad, o.node).map_err(|e| format!("0x{k:08X}: {e}"))?,
                 _ => None,
             };
-            self.grid.moved(&o.activated_registration(node));
+            self.grid.moved(&o.activated_registration(rot, node));
         }
         Ok(())
     }
@@ -2966,8 +2967,9 @@ impl StreamingWorld {
     /// 0. Mask, state and rings stay.
     fn recell(&mut self, key: u32) -> Result<(), String> {
         let o = *self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        let rot = self.guids.borrow().scene_rotation(key).ok_or_else(|| format!("0x{key:08X}: activated without a SceneObject row"))?;
         let node = self.node_spheres.sphere(&mut self.wad, o.node).map_err(|e| format!("0x{key:08X}: {e}"))?;
-        self.grid.moved(&o.activated_registration(node));
+        self.grid.moved(&o.activated_registration(rot, node));
         Ok(())
     }
 
