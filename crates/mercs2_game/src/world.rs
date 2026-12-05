@@ -162,6 +162,8 @@ struct SceneData {
     watermap: Option<mercs2_engine::water_sim::Watermap>,
     /// The `materialparam` tables (the ModifierKey matrix and the unported sibling tables).
     material_params: mercs2_engine::combat::MaterialParams,
+    /// The worldentity's weapon and ammo template records, the rows the rounds' host reads.
+    weapon_templates: mercs2_engine::combat::WeaponTemplates,
     /// Authored `global_particle_*` FX placements: the effect and where it stands, run by
     /// `mercs2_engine::fx_sim`. Static environmental *glows* (god-ray light shafts) are split out into
     /// `glow_cards` at load, where the WAD is open to read their effect template.
@@ -519,6 +521,13 @@ pub(crate) fn load_world_data(
         material_params.unported().len(),
         material_params.unported().iter().map(|t| t.table_type).collect::<Vec<_>>()
     );
+    let weapon_templates = assets.load_weapon_templates()?;
+    println!(
+        "[world] weapon templates: {} ProjectilePhysics, {} ControllerVelocity, {} DamageKey row(s)",
+        weapon_templates.projectile_physics.len(),
+        weapon_templates.controller_velocity.len(),
+        weapon_templates.damage_key.len()
+    );
     progress.step("watermap");
 
     // Streaming world (K2 unification): `setup` uploads its terrain and drives the executor, which
@@ -534,7 +543,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, props, hmap, watermap, material_params, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -2315,6 +2324,7 @@ impl Mercs2Game {
             self.runtime.water.set_watermap(wm.clone());
         }
         self.runtime.gameplay.set_material_params(data.material_params);
+        self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
 
 
         // The water surface (render-graph node).
