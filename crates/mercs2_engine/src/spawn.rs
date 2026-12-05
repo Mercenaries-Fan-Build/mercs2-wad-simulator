@@ -129,6 +129,227 @@ pub fn spawn_character(world: &mut World, human: &HumanTemplate, model: u32, tra
     e
 }
 
+/// `pandemic_hash_m2("Civ")`: the label `0x689790` looks for over the entity's and its template's `Label` records (the
+/// inherit walk `0x6499F0(0xDF8108, 1, 1)`, compare at `0x689803`); found, the controller's `+0xC2` is set.
+pub const LABEL_CIV: u32 = 0xDCC8_B14D;
+
+/// The four AnimationLookup handles the stance dispatcher hands the civilian node's Init (`push 0x00CFFECC` at `0x689C9D`):
+/// S0 run, S1 jog, S2 walk, S3 idle.
+pub const CIV_HANDLES: [u32; 4] = [0xF71C_4238, 0xB99A_D3B3, 0x695F_945A, 0x5AAC_9B8D];
+
+/// `[0xB9854C]`: the fade-in time of the top track that carries an Upright stance node (`0x689BED`), seconds.
+const UPRIGHT_TRACK_FADE: f32 = f32::from_bits(0x3E4C_CCCD);
+
+/// The stances `0x689B90` builds a `0x1610`-byte node for, none of them ported: `(stance, branch, vtable)`.
+const STANCES_1610: [(u32, u32, u32); 4] = [
+    (0x4BE8_214B, 0x0068_9C2E, 0x00BD_3160),
+    (0x614D_B965, 0x0068_9CE5, 0x00BD_3100),
+    (0xE7B6_4876, 0x0068_9D1D, 0x00BD_3040),
+    (0xC888_6020, 0x0068_9D47, 0x00BD_30A0),
+];
+
+/// What the civilian node's Init (`0x738E00`) reads of the world, read when the human is spawned: its skeleton's bone
+/// table, the AnimationLookup row each handle's query keeps, and the clip assets those rows can bind.
+#[derive(Clone, Debug)]
+pub struct CivInputs {
+    /// The skeleton argument `[[0x649F00(guid)]]` (`0x689BCD`): the bone table of the model's skeleton
+    /// ([`mercs2_formats::render_node::skeleton_bones`], [`mercs2_anim::graph::BoneTable::of_skeleton`]).
+    pub bones: std::sync::Arc<mercs2_anim::graph::BoneTable>,
+    /// The handles Init binds S0..S3 to ([`CIV_HANDLES`]).
+    pub handles: [u32; 4],
+    /// Per handle, the row `0x743CD0`'s query keeps ([`mercs2_formats::anim_select::AnimSelector::query`]), `None` when
+    /// none survives.
+    pub rows: [Option<mercs2_formats::anim_select::LookupRow>; 4],
+    /// Every clip those rows list and the "no clip" placeholder (`0x9D886544`, which `0x743D80` finds for a handle without a
+    /// row), as the resource find `0x874150` answers them: the clip assets
+    /// [`crate::game_world::load_clip_asset`] builds.
+    pub assets: std::collections::HashMap<u32, mercs2_anim::graph::AnimAsset>,
+}
+
+impl CivInputs {
+    /// The reads for a human keyed `key` (`0x743B20`'s key) whose skeleton table is `bones`: each handle's query, and
+    /// `load` of every clip the surviving rows list and of the placeholder.
+    pub fn read(
+        selector: &mercs2_formats::anim_select::AnimSelector,
+        key: &mercs2_formats::anim_select::LookupKey,
+        handles: [u32; 4],
+        bones: std::sync::Arc<mercs2_anim::graph::BoneTable>,
+        mut load: impl FnMut(u32) -> Result<mercs2_anim::graph::AnimAsset, String>,
+    ) -> Result<CivInputs, String> {
+        let rows = handles.map(|h| selector.query(h, key));
+        let mut assets = std::collections::HashMap::new();
+        let clips = rows.iter().flatten().flat_map(|r| r.clips.iter().copied()).chain([mercs2_anim::graph::NO_CLIP]);
+        for clip in clips {
+            if let std::collections::hash_map::Entry::Vacant(v) = assets.entry(clip) {
+                v.insert(load(clip)?);
+            }
+        }
+        Ok(CivInputs { bones, handles, rows, assets })
+    }
+}
+
+/// `0x743CD0`'s answer for one handle: with no surviving row the "no clip" lookup and no draw (`0x743D08`, `0x743D1E`);
+/// with one, two steps of the game LCG pick a clip of the row's list ([`mercs2_anim::graph::pick_row_clip`]). A row
+/// with an empty list is an error: the exe divides by its zero count (`div edi` at `0x743D53`).
+fn civ_lookup(row: Option<&mercs2_formats::anim_select::LookupRow>, rng: &mut mercs2_core::random::Lcg) -> Result<mercs2_anim::graph::ClipLookup, String> {
+    use mercs2_anim::graph::ClipLookup;
+    let Some(row) = row else { return Ok(ClipLookup::NONE) };
+    if row.clips.is_empty() {
+        return Err(format!("0x743D53: AnimationLookup row of handle 0x{:08X} lists no clip; the exe divides by its zero count", row.handle));
+    }
+    let (clip, min, max) = mercs2_anim::graph::pick_row_clip(row, rng.next_draw());
+    Ok(ClipLookup { clip, min, max })
+}
+
+/// The stance locomotion node a controller holds at `+0x94`.
+#[derive(Clone, Debug)]
+pub enum StanceNode {
+    /// `CivLandMovement` (`0x738A60`, vtable `0xBD2ED0`): an Upright human with the Civ label.
+    Civ(Box<mercs2_anim::civ::CivLandMovement>),
+    /// STAND-IN: an Upright human without the Civ label gets the soldier node `0x68BFB0` (`[[0x1176114]+0x48]`, the
+    /// handle table `0xCFFE58`, `0x689CB3..0x689CDC`; also held at `+0x98`), which is not ported. Nothing reads a node yet;
+    /// its Update and Evaluate must refuse this one.
+    SoldierUnported,
+}
+
+/// `HumanAnimationControllerNEW` (`0xD0` bytes, vtable `0xBCDA90`, ctor `0x689620`), the controller the HumanAnimationSystem
+/// listener's complete builds for every human (`0x667CB0`, `0x668149`): the guid (`+0xB8`), the Civ flag (`+0xC2`), the top
+/// Blend (`+0x84`) with the track that carries the stance node (`+0x88`), and the stance node (`+0x94`). Spawned with what
+/// its build reads of the world ([`CivInputs`] for a Civ human); built by [`Self::activate`].
+#[derive(Clone, Debug)]
+pub struct HumanAnimationControllerNEW {
+    /// `+0xB8`.
+    pub guid: u32,
+    /// `+0xC2`: the entity or its template carries the label [`LABEL_CIV`].
+    pub civ: bool,
+    /// `+0x84`: the top Blend (`0x738420`, at most 10 tracks, owner 0: `push ebx` at `0x689888`).
+    pub top: mercs2_anim::graph::Blend,
+    /// `+0x88`: the top Blend's track that carries the stance node.
+    pub track: Option<usize>,
+    /// `+0x94`.
+    pub node: Option<StanceNode>,
+    /// The civilian node's reads; `None` for a human without the Civ label.
+    pub civ_inputs: Option<CivInputs>,
+}
+
+impl HumanAnimationControllerNEW {
+    /// The controller of the human `guid` as spawned: nothing built yet.
+    pub fn spawned(guid: u32, civ: bool, civ_inputs: Option<CivInputs>) -> HumanAnimationControllerNEW {
+        HumanAnimationControllerNEW { guid, civ, top: mercs2_anim::graph::Blend::new(10, 0), track: None, node: None, civ_inputs }
+    }
+
+    /// `0x689790`'s build from the top Blend on (`0x68986F..0x689969`) for a human in `stance`, whose `_HumanPhysics` upright
+    /// walk, jog and run speeds (`+0x20`, `+0x24`, `+0x28`) are `speeds` and whose orientation (`0x665AF0`) is
+    /// `orientation`, drawing from the game LCG `rng`:
+    ///
+    /// - the top Blend and the Result it feeds, no track (`+0x88` = 0, `0x6898A5`);
+    /// - the stance dispatch `0x689B90`: Upright (`0x12C07B18`) with the Civ flag builds `CivLandMovement` (ctor
+    ///   `0x738A60`, Init `0x738E00` through the vtable `+0x50` with [`CIV_HANDLES`], `0x689C67..0x689CA6`); Upright without
+    ///   it the soldier node ([`StanceNode::SoldierUnported`]); InVehicle (`0x5E2CD838`) and any stance the dispatcher does
+    ///   not list build nothing (`0x689C20`, `0x689C1A`); the four `0x1610`-byte classes are an error naming their branch;
+    /// - with a node, a track of weight 1.0 on the top Blend (`0x738500`) fed by it, reset (flag 8 clear, rate 0, progress
+    ///   1, eased 0) and faded in over [`UPRIGHT_TRACK_FADE`] (`0x689E3D..0x689F05`).
+    ///
+    /// Not done here: the label walk (read at spawn into [`Self::civ`]); the BoneControllerRuntime record's `+0x49` write
+    /// (`0x689E6E`), whose record `0x6682F0` creates later in the same activation (`0x6686DF`), so none exists yet; the
+    /// RTHuman flag write `0x689BAF` ([`human_animation_complete`]). STAND-IN, unported: the event `0x416C2F99` that
+    /// `0x689964` posts (`0x4F2280`, `{guid, 0x416C2F99, 1.0, -1.0, 1}`; its consumer is not read).
+    pub fn activate(&mut self, stance: u32, speeds: [f32; 3], orientation: [f32; 4], rng: &mut mercs2_core::random::Lcg) -> Result<(), String> {
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        self.top = mercs2_anim::graph::Blend::new(10, 0);
+        self.track = None;
+        self.node = None;
+        if let Some(&(_, branch, vtable)) = STANCES_1610.iter().find(|(s, ..)| *s == stance) {
+            return Err(format!(
+                "0x{branch:08X}: human 0x{:08X} in stance 0x{stance:08X} gets the 0x1610-byte node of vtable 0x{vtable:08X}, which is not ported",
+                self.guid
+            ));
+        }
+        let node = match stance {
+            DEFAULT_STANCE if self.civ => Some(StanceNode::Civ(self.civ_node(speeds, orientation, rng)?)),
+            DEFAULT_STANCE => Some(StanceNode::SoldierUnported),
+            STANCE_IN_VEHICLE => None,
+            _ => None,
+        };
+        if node.is_some() {
+            let slot = self.top.add_track(1.0)?;
+            let t = &mut self.top.slots_mut()[slot];
+            // fed by the stance node (`0x7369E0` at `0x689E78`), the top Blend's one input: source 0
+            t.source = Some(0);
+            t.flags &= !mercs2_anim::graph::TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+            t.fade_in(UPRIGHT_TRACK_FADE);
+            self.track = Some(slot);
+        }
+        self.node = node;
+        Ok(())
+    }
+
+    /// The civilian node: the constructor `0x738A60` and Init `0x738E00`, its four lookups `0x743CD0` drawing from `rng` in
+    /// handle order. The constructor's owner argument is the controller's `+0x20` address (`0x689C7E`), which nothing in the
+    /// port reads; it is passed as 0. Init reads only the orientation of `0x665AF0`'s answer (`0x738FD0..`), so the position
+    /// and stamp are passed as 0.
+    fn civ_node(&self, speeds: [f32; 3], orientation: [f32; 4], rng: &mut mercs2_core::random::Lcg) -> Result<Box<mercs2_anim::civ::CivLandMovement>, String> {
+        use mercs2_anim::civ::{CivInit, CivLandMovement};
+        let inputs = self.civ_inputs.as_ref().ok_or_else(|| format!("human 0x{:08X} carries the Civ label and was spawned without its civ node's reads", self.guid))?;
+        let mut lookups = [mercs2_anim::graph::ClipLookup::NONE; 4];
+        for (l, row) in lookups.iter_mut().zip(&inputs.rows) {
+            *l = civ_lookup(row.as_ref(), rng)?;
+        }
+        let mut node = CivLandMovement::new(0)?;
+        let input = CivInit {
+            guid: self.guid,
+            bones: &inputs.bones,
+            handles: inputs.handles,
+            lookups,
+            speeds,
+            transform: mercs2_anim::foot_placement::EntityTransform { position: [0.0; 3], stamp: 0, orientation },
+        };
+        node.init(&input, |clip| inputs.assets.get(&clip).cloned());
+        Ok(Box::new(node))
+    }
+}
+
+/// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its controller part, for the human `entity`
+/// whose `_HumanPhysics` record is `physics`, riding as `riding`: the stance is the one the HumanStateMachine is created in
+/// (`0x667E26`: Upright; a rider's own RiderLink makes it InVehicle, `0x667E03..`), the controller is built
+/// ([`HumanAnimationControllerNEW::activate`]) from the entity's `Transform` rotation, and the RTHuman record's `+0x3C` loses
+/// bits 8 and 15 (`and word [eax+0x3C], 0x7EFF` at `0x689BAF`). Called right after the Ai complete (idx21) in the
+/// activation window ([`crate::locomotion::apply_human_ops`]).
+///
+/// STAND-IN: a human spawned outside [`crate::game_world::StreamingWorld`]'s runtime-Character arm (the hero, which the boot
+/// builds) carries no controller; its build is not run and a line says so.
+pub fn human_animation_complete(
+    ecs: &mut World,
+    entity: Entity,
+    physics: &mercs2_formats::human_physics::HumanPhysics,
+    riding: crate::locomotion::Riding,
+    rng: &mut mercs2_core::random::Lcg,
+) -> Result<(), String> {
+    let stance = match riding {
+        crate::locomotion::Riding::OnFoot => DEFAULT_STANCE,
+        crate::locomotion::Riding::Seated(_) => mercs2_formats::anim_select::STANCE_IN_VEHICLE,
+    };
+    let Ok(mut c) = ecs.get::<&mut HumanAnimationControllerNEW>(entity) else {
+        println!("[npc] idx42 human {entity:?}: no HumanAnimationControllerNEW (not spawned by the streaming world), its controller build is not run (stand-in)");
+        return Ok(());
+    };
+    let orientation = ecs.get::<&Transform>(entity).map_err(|e| format!("0x665AF0: human 0x{:08X} has no transform: {e}", c.guid))?.rotation.to_array();
+    let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
+    c.activate(stance, speeds, orientation, rng)?;
+    if let Some(StanceNode::Civ(n)) = &c.node {
+        let clips: Vec<String> = n.samplers.iter().map(|s| s.clip.as_ref().map_or("none".to_string(), |k| format!("0x{:08X}", k.hash))).collect();
+        println!("[npc] idx42 0x{:08X}: CivLandMovement built, S0..S3 {}, bound {}, lcg 0x{:08X}", c.guid, clips.join(" "), n.bound, rng.state);
+    }
+    drop(c);
+    if let Ok(mut rt) = ecs.get::<&mut mercs2_core::RtHuman>(entity) {
+        rt.flags_3c &= 0x7EFF;
+    }
+    Ok(())
+}
+
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
 /// `drive_step_system`'s per-axle raycasts use.
 fn car_wheels() -> WheelSet {
@@ -205,6 +426,63 @@ mod tests {
             world.get::<&PlayerControlled>(npc).is_err(),
             "possession is applied on attach, not at spawn"
         );
+    }
+
+    /// The stance dispatch `0x689B90` past the civilian node (gate A6, `tests/civ_build_retail.rs`, covers that one): an
+    /// Upright human without the Civ label holds the unported soldier node on a top track faded in over 0.2 s; InVehicle
+    /// builds nothing and draws nothing; the `0x1610`-byte stances are refused naming their branch; a Civ human spawned
+    /// without its reads is refused.
+    #[test]
+    fn the_stance_dispatch_builds_what_the_exe_builds() {
+        use mercs2_core::random::Lcg;
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        let speeds = [1.2, 2.5, 5.0];
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let mut rng = Lcg::new(7);
+
+        let mut soldier = HumanAnimationControllerNEW::spawned(0x4004_08AA, false, None);
+        soldier.activate(DEFAULT_STANCE, speeds, q, &mut rng).unwrap();
+        assert!(matches!(soldier.node, Some(StanceNode::SoldierUnported)));
+        let t = &soldier.top.slots()[soldier.track.unwrap()];
+        assert_eq!((t.progress, t.rate, t.eased, t.weight, t.flags), (0.0, 5.0, 0.0, 1.0, 0x28));
+        assert_eq!(rng.state, 7, "no draw without the civ node");
+
+        let mut rider = HumanAnimationControllerNEW::spawned(0x4004_B452, true, None);
+        rider.activate(STANCE_IN_VEHICLE, speeds, q, &mut rng).unwrap();
+        assert!(rider.node.is_none() && rider.track.is_none() && rider.top.active().is_empty());
+        assert_eq!(rng.state, 7);
+
+        let e = soldier.activate(0x614D_B965, speeds, q, &mut rng).unwrap_err();
+        assert!(e.starts_with("0x00689CE5:"), "{e}");
+        let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, speeds, q, &mut rng).unwrap_err();
+        assert!(e.contains("without its civ node's reads"), "{e}");
+    }
+
+    /// `0x743CD0`: no row, no draw; a row draws twice; a row with an empty clip list is the exe's divide by zero.
+    #[test]
+    fn a_civ_lookup_draws_twice_per_row_and_refuses_an_empty_list() {
+        use mercs2_core::random::Lcg;
+        let row = |clips: Vec<u32>| mercs2_formats::anim_select::LookupRow {
+            handle: 0xF71C_4238,
+            character: 0,
+            gender: 0,
+            primary_equipment_class: 0,
+            primary_equipment_name: 0,
+            in_use_equipment_class: 0,
+            in_use_equipment_name: 0,
+            clips,
+            min_time_scale: 0.9,
+            max_time_scale: 1.0,
+        };
+        let mut rng = Lcg::new(1);
+        assert_eq!(civ_lookup(None, &mut rng).unwrap(), mercs2_anim::graph::ClipLookup::NONE);
+        assert_eq!(rng.state, 1);
+        let mut twice = Lcg::new(1);
+        let d = twice.next_draw();
+        let got = civ_lookup(Some(&row(vec![10, 11, 12])), &mut rng).unwrap();
+        assert_eq!((got.clip, got.min, got.max, rng.state), ([10, 11, 12][(d % 3) as usize], 0.9, 1.0, twice.state));
+        let e = civ_lookup(Some(&row(Vec::new())), &mut rng).unwrap_err();
+        assert!(e.starts_with("0x743D53:"), "{e}");
     }
 
     /// Cross-system: a vehicle is damageable. Bullets lower its pool and a big enough hit destroys it —
