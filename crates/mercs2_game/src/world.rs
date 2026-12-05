@@ -1725,7 +1725,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // terrain peak and the exterior would occlude it, so that boot keeps the exterior out of the
         // scene: its world steps headless during the boot and is not kept.
         let interior_only = std::env::args().any(|a| a == "--interior");
-        let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), self.runtime.havok_game.system_groups(), ctx.scope);
+        let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), Some(ctx.world.clone()), self.runtime.havok_game.system_groups(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
         if !interior_only {
@@ -2253,21 +2253,40 @@ impl Mercs2Game {
             let npc_bind = if self.test_world { bind.clone() } else { Vec::new() };
             let mut t = Transform::from_translation(self.player.pos);
             t.rotation = Quat::from_rotation_y(0.0);
-            self.player.entity = Some(ctx.world.borrow_mut().spawn((t, ModelRef { model: p.hash }, anim, SkinPalette { mats: bind })));
             // The hero entity is the character the local player possesses: the boot flow's spawned hero
             // (`CreatePlayerCharacter` → `Player.AttachToCharacter`), or the construction-time hero
-            // when no boot flow ran.
+            // when no boot flow ran. The entity its activation's listeners made (the EquipmentLink
+            // complete's `RuntimeInventory`) takes the player's components; with none, one is made here.
+            let character = self
+                .script_host
+                .borrow()
+                .player()
+                .roster
+                .local()
+                .map(|p| p.character)
+                .filter(|&c| c != 0)
+                .expect("the local player possesses a character after the boot");
+            let key = u32::try_from(character).unwrap_or_else(|_| panic!("the hero's character 0x{character:X} is not a 32-bit key"));
+            let bound = self.guids.borrow().entity_of(key).filter(|&e| ctx.world.borrow().contains(e));
+            let player = (t, ModelRef { model: p.hash }, anim, SkinPalette { mats: bind });
+            self.player.entity = Some(match bound {
+                Some(e) => {
+                    ctx.world.borrow_mut().insert(e, player).expect("contains checked");
+                    e
+                }
+                None => ctx.world.borrow_mut().spawn(player),
+            });
+            println!("[world] hero 0x{key:08X} entity {:?} (made at its activation: {})", self.player.entity, bound.is_some());
             if let Some(pe) = self.player.entity {
-                let host = self.script_host.borrow();
-                let character = host
-                    .player()
-                    .roster
-                    .local()
-                    .map(|p| p.character)
-                    .filter(|&c| c != 0)
-                    .expect("the local player possesses a character after the boot");
-                host.bind_entity(character, pe);
-                drop(host);
+                let w = ctx.world.borrow();
+                let inventory = w.get::<&mercs2_engine::combat::components::RuntimeInventory>(pe).ok().map(|i| (*i).clone());
+                println!(
+                    "[world] hero held weapon: {:?} (RuntimeInventory {inventory:?})",
+                    mercs2_engine::combat::inventory::primary_weapon(&w, pe)
+                );
+            }
+            if let Some(pe) = self.player.entity {
+                self.script_host.borrow().bind_entity(character, pe);
                 // `HumanPhysics::Activate`: the hero's physics actor, its phantom in the Havok world
                 // unless the seat the boot put it in keeps it out. The seat changes made before are
                 // the seat map the activation reads.
