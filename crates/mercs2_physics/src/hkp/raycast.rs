@@ -2038,7 +2038,7 @@ impl<'a> RayVm<'a> {
                 }
                 // 0xA4A4BE (0x26..0x28) and 0xA4A43E (0x29..0x2B): the cut.
                 Instruction::Cut { axis, lo, hi } => {
-                    if !self.cut(&mut seg, axis, f32::from(lo), f32::from(hi)) {
+                    if !cut_segment(&mut seg, axis, f32::from(lo), f32::from(hi)) {
                         return Ok(());
                     }
                     pc = next;
@@ -2046,7 +2046,7 @@ impl<'a> RayVm<'a> {
                 }
                 Instruction::Cut24 { axis, lo, hi } => {
                     let bound = |v: u32| st(fsub(ld(st(fmul(ld(st(fmul(f64::from(v), ld(self.inv_w)))), ld(q.scale)))), ld(q.off[axis])));
-                    if !self.cut(&mut seg, axis, bound(lo), bound(hi)) {
+                    if !cut_segment(&mut seg, axis, bound(lo), bound(hi)) {
                         return Ok(());
                     }
                     pc = next;
@@ -2163,35 +2163,37 @@ impl<'a> RayVm<'a> {
             }
         }
     }
+}
 
-    /// The cut `0xA4A4E0`..`0xA4A700` on `axis` between `lo` and `hi`: false when the segment lies
-    /// wholly outside (the invocation returns); else the segment clipped to the slab, each clip
-    /// interpolating the segment as it was before either (`0xA4A5D4`, `0xA4A695`).
-    fn cut(&self, seg: &mut [f32; 8], axis: usize, lo: f32, hi: f32) -> bool {
-        let (vf, vt) = (seg[axis], seg[4 + axis]);
-        let ascending = if vt > vf {
-            if lo > vt || hi < vf {
-                return false;
-            }
-            true
-        } else {
-            if lo > vf || hi < vt {
-                return false;
-            }
-            false
-        };
-        let s = *seg;
-        let clip = |seg: &mut [f32; 8], d_from: f32, d_to: f32, base: usize| {
-            if fmul(ld(d_to), ld(d_from)) < ZERO_BEA968 {
-                let t = st(fdiv(ld(d_from), fsub(ld(d_from), ld(d_to))));
-                let u = st(fsub(1.0, ld(t)));
-                for k in 0..4 {
-                    seg[base + k] = st(fadd(fmul(ld(t), ld(s[4 + k])), fmul(ld(u), ld(s[k]))));
-                }
-            }
-        };
-        clip(seg, st(fsub(ld(vf), ld(hi))), st(fsub(ld(vt), ld(hi))), if ascending { 4 } else { 0 });
-        clip(seg, st(fsub(ld(vf), ld(lo))), st(fsub(ld(vt), ld(lo))), if ascending { 0 } else { 4 });
+/// The cut `0xA4A4E0`..`0xA4A700` on `axis` between `lo` and `hi`: false when the segment lies
+/// wholly outside (the invocation returns); else the segment clipped to the slab, each clip
+/// interpolating the segment as it was before either (`0xA4A5D4`, `0xA4A695`). The AABB-cast VM's
+/// cuts run the same tests and clips on their widened bounds (`0x9298EF`..`0x929AF8`,
+/// [`super::shape_cast`]).
+pub(super) fn cut_segment(seg: &mut [f32; 8], axis: usize, lo: f32, hi: f32) -> bool {
+    let (vf, vt) = (seg[axis], seg[4 + axis]);
+    let ascending = if vt > vf {
+        if lo > vt || hi < vf {
+            return false;
+        }
         true
-    }
+    } else {
+        if lo > vf || hi < vt {
+            return false;
+        }
+        false
+    };
+    let s = *seg;
+    let clip = |seg: &mut [f32; 8], d_from: f32, d_to: f32, base: usize| {
+        if fmul(ld(d_to), ld(d_from)) < ZERO_BEA968 {
+            let t = st(fdiv(ld(d_from), fsub(ld(d_from), ld(d_to))));
+            let u = st(fsub(1.0, ld(t)));
+            for k in 0..4 {
+                seg[base + k] = st(fadd(fmul(ld(t), ld(s[4 + k])), fmul(ld(u), ld(s[k]))));
+            }
+        }
+    };
+    clip(seg, st(fsub(ld(vf), ld(hi))), st(fsub(ld(vt), ld(hi))), if ascending { 4 } else { 0 });
+    clip(seg, st(fsub(ld(vf), ld(lo))), st(fsub(ld(vt), ld(lo))), if ascending { 0 } else { 4 });
+    true
 }
