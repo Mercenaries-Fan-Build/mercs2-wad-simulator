@@ -34,7 +34,11 @@ gate P8; `TableLookup` is the placer's `RoadLookup`): the runtime road table `0x
 `0x506220` builds (the road's matrix and its box on the ground), the `Road` / `LaneData` /
 `LaneZeroDirection` rows through `0x649C00`'s template fallback, and the `path` asset's arc lengths
 (`PathSpline`, the loader `0x460F50` with its Hermite segment length `0x463896`), over the `RoadSource`
-trait the engine has yet to implement. `PopulationWorld::tick` does not call `density_update` yet: the
+trait the engine has yet to implement. It also ports the `Road` handler's deactivate `0x67BB40`
+(`RoadTable::deactivate`, gate P9): an idle road's entry goes back to the free list (`0x633100`, the
+table's remove reinserting the run after it) and the road leaves `ActiveRoads`, the list `0xDCF030` and
+its index the lists' fill walks (`0x602CD0`; the add is `0x56F060`). Nothing in the engine calls it
+yet. `PopulationWorld::tick` does not call `density_update` yet: the
 route lists come from `FUN_00503020`, which is not ported.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
