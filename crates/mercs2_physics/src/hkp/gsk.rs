@@ -1154,7 +1154,7 @@ fn tet_tie(p: &Vec4, mut s: [f32; 4], tv: &[Vec4; 4]) -> i32 {
 /// `FUN_009219B0` (cdecl P0, d1, Q0, d2, out): the closest points of segments P0 + s·d1 and
 /// Q0 + t·d2. out = (P(s), P(s) − Q(t), |P(s) − Q(t)|²), all four lanes; the code has bit 1 for s = 1,
 /// 2 for s = 0, 4 for t = 1, 8 for t = 0.
-fn segment_segment(p0: &Vec4, d1: &Vec4, q0: &Vec4, d2: &Vec4) -> (i32, [f32; 9]) {
+pub(crate) fn segment_segment(p0: &Vec4, d1: &Vec4, q0: &Vec4, d2: &Vec4) -> (i32, [f32; 9]) {
     let r = d3(q0, p0);
     let b = st((ld(d1[1]) * ld(d2[1]) + ld(d1[0]) * ld(d2[0])) + ld(d1[2]) * ld(d2[2]));
     let c = st((ld(d1[0]) * ld(r[0]) + ld(r[1]) * ld(d1[1])) + ld(d1[2]) * ld(r[2]));
