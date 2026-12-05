@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use hecs::World;
 
 use mercs2_core::d3dx::{look_at, matrix_to_quaternion};
+use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord, DELETE_CONSUMER};
 use mercs2_core::RuntimePhysicalLinks;
 
 use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_DYING, PF_LAUNCHED, PF_TRACER};
@@ -280,7 +281,7 @@ impl RoundPool {
         let e = &mut self.entries[i];
         if e.flags & 2 != 0 {
             if e.instance != 0 {
-                host.instance_free(e.instance);
+                host.instance_free(e.instance)?;
             }
             e.flags &= 0xFFFD;
             e.instance = 0;
@@ -398,25 +399,26 @@ pub(crate) fn tracer_row<H: SceneHost + ?Sized>(host: &H, guid: u32, at: &str) -
 }
 
 /// What the spawn reads and calls outside the crate. The row queries answer a guid's OWN row only. The
-/// fallback to the template is the exe's, in [`resolve`] and its siblings.
+/// fallback to the template is the exe's, in [`resolve`] and its siblings. Every method answers `Err` when the
+/// host does not hold the exe container it reads, naming that container; never a silent false or `None`.
 pub trait RoundHost: SceneHost {
     /// Whether the PhysicalLink iterator (`FUN_006499F0` on container `0x00DF6D88`) yields a first row
     /// of `guid`'s own (`FUN_00648D80`, then the iterator's skip test `0x00649B29`–`0x00649B78`).
-    fn physical_link_row(&self, guid: u32) -> bool;
+    fn physical_link_row(&self, guid: u32) -> Result<bool, String>;
     /// Whether `guid` has its own `_PropPhysics` row (container `0x017BC138`).
-    fn prop_physics_row(&self, guid: u32) -> bool;
+    fn prop_physics_row(&self, guid: u32) -> Result<bool, String>;
     /// `guid`'s own ModelName row (container `0x00DF6C08`): its word.
-    fn model_name_row(&self, guid: u32) -> Option<u32>;
+    fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String>;
     /// `guid`'s own ProjectilePhysics row (`0x017BCB88`).
-    fn projectile_physics_row(&self, guid: u32) -> Option<ProjectilePhysics>;
+    fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String>;
     /// `guid`'s own HibernationControl row (`0x017BD178`): its first u16, the Distance.
-    fn hibernation_row(&self, guid: u32) -> Option<u16>;
+    fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String>;
     /// `guid`'s own FlightNoise row (`0x017BCBD8`).
-    fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise>;
+    fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String>;
     /// `guid`'s own ControllerVelocity row (`0x017BCB38`).
-    fn controller_velocity_row(&self, guid: u32) -> Option<ControllerVelocity>;
+    fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String>;
     /// `guid`'s SceneObject.
-    fn scene_object(&self, guid: u32) -> Option<SceneObjectRow>;
+    fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String>;
     /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the new
     /// entity's key, 0 when the spawn fails.
     fn spawn(&mut self, template: u32, xf: &WeaponFrame) -> Result<u32, String>;
@@ -427,7 +429,7 @@ pub trait RoundHost: SceneHost {
     /// `FUN_004F8DA0(guid, 0, 1, 1)` (`0x00531B7E`).
     fn activate(&mut self, guid: u32) -> Result<(), String>;
     /// RuntimeSoundEffect (`0x017BF068`) of `guid`, when it has one: `+0x16 = 1` (`0x00531B9C`).
-    fn mark_sound(&mut self, guid: u32);
+    fn mark_sound(&mut self, guid: u32) -> Result<(), String>;
 
     /// `0x00531CEE`: `guid`'s SceneObject `+0x1A |= 2`. The exe writes through the record's cached handle
     /// without a check; the spawn only reaches [`init_round`] for a round with a SceneObject.
@@ -440,7 +442,7 @@ pub trait RoundHost: SceneHost {
     fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String>;
     /// `FUN_00432740(guid)` then its object's vtable `+0x4C` (`0x00531FA6`–`0x00531FBB`): the body velocity of
     /// `guid`, `None` when `FUN_00432740` gives no object.
-    fn body_velocity(&mut self, guid: u32) -> Option<[f32; 3]>;
+    fn body_velocity(&mut self, guid: u32) -> Result<Option<[f32; 3]>, String>;
     /// `FUN_00432740(guid)` then its object's vtable `+0x90(&v)` (`0x00531FEF`–`0x00532006`): set the body's
     /// velocity. False when `FUN_00432740` gives no object (the exe dereferences it unchecked).
     fn set_body_velocity(&mut self, guid: u32, v: [f32; 3]) -> Result<bool, String>;
@@ -448,21 +450,21 @@ pub trait RoundHost: SceneHost {
     /// bit 3 set, so no template), else the default row `0x00DF9C0C`, holds a record pointer: its
     /// `+0x124`..`+0x12C` and `+0x130`..`+0x138` (`0x0053207D`–`0x005320FC`). `None` when that pointer is 0
     /// (`[0x00DF9C0C]` is 0 in both captures, so a key with no row is `None`).
-    fn player_aim(&self, player: u32) -> Option<([f32; 3], [f32; 3])>;
+    fn player_aim(&self, player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String>;
     /// `FUN_00432740(guid)`'s object `+0x414` (`0x0053268E`–`0x005326A1`), `None` for no object.
-    fn owner_stance(&mut self, guid: u32) -> Option<u32>;
+    fn owner_stance(&mut self, guid: u32) -> Result<Option<u32>, String>;
     /// `0x005326E2`–`0x00532724`: a random vector, `FUN_006C2000` when `[0x01176154]` is set (both captures),
     /// else `FUN_0040DD70(0x00DFCBAC)`.
-    fn random_vector(&mut self) -> [f32; 3];
+    fn random_vector(&mut self) -> Result<[f32; 3], String>;
     /// `0x00532787`–`0x005327A8`: a row new to a container: `FUN_00665590(guid, id)` when `[0x00CFB58A]` is
     /// set (both captures). A negative id returns at once (`0x006655A1`).
-    fn row_added(&mut self, guid: u32, id: i16);
+    fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String>;
     /// `weapon`'s own RuntimeWeapon row (`0x017BEC08`; its `[+0x08]` bit 3 is set in both captures, so the
     /// own-row index `FUN_0064A090`, no template): `+0x18` and `+0x1C`.
-    fn weapon_row(&self, weapon: u32) -> Option<(u32, u32)>;
+    fn weapon_row(&self, weapon: u32) -> Result<Option<(u32, u32)>, String>;
     /// `guid`'s own Association row (`0x00DF7F88`): its word. The template fallback of `FUN_006496B0` on
     /// that container (`[+0x08]` = 0 in both captures) is [`init_round`]'s.
-    fn association_row(&self, guid: u32) -> Option<u32>;
+    fn association_row(&self, guid: u32) -> Result<Option<u32>, String>;
 
     /// `0x0247A164`–`0x0247A1B8` in the pool return: `FUN_00649C60(key)` (`key`'s RuntimeSceneObject `0x00DF9C90`
     /// row's `+0x34`, 0 for no row), then `0x00649DE0` (`jmp [0x0245DF30]`, `0x004C2900` in the mid-mission
@@ -475,7 +477,7 @@ pub trait RoundHost: SceneHost {
     fn instance_drop(&mut self, key: u32, instance: u32) -> Result<(), String>;
     /// `0x005317B7`–`0x005317DC` in the pool tick: the instance onto the free list `[[0x00E7ADFC]+0x104]`
     /// (`+0x410 + [+0x40C] × 4`, linked through the instance's `+0x1BC`).
-    fn instance_free(&mut self, instance: u32);
+    fn instance_free(&mut self, instance: u32) -> Result<(), String>;
     /// `FUN_004F30D0` with the record `{guid, 0}`: the deferred delete queue `0x016E9778` (nothing is queued while
     /// `[0x01711778]` is set, 0 in both captures; the 0x4000th record and later are dropped). The pool tick's
     /// eviction pushes it directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`,
@@ -496,15 +498,15 @@ pub trait RoundHost: SceneHost {
     /// `FUN_006656D0(guid, id)` (`0x005E05BE`) when `[0x00CFB58A]` is set (both captures): a container's remove
     /// `0x005E0580` clears the id's bit in `guid`'s `0x00DF6D08` row whether or not a row went. A negative id
     /// returns at once (`0x006656E0`).
-    fn row_removed(&mut self, guid: u32, id: i16);
+    fn row_removed(&mut self, guid: u32, id: i16) -> Result<(), String>;
     /// RuntimeSoundEffect (`0x017BF068`) of `guid`, when it has one: `+0x16 = 0` (`0x004724C9`).
-    fn unmark_sound(&mut self, guid: u32);
+    fn unmark_sound(&mut self, guid: u32) -> Result<(), String>;
     /// `FUN_004F2980` (`jmp [0x0245DC54]`, `0x00471D40` in both captures), `eax` = the guid, the record's bytes
     /// `+4`, `+6`, `+5` as its three words (cdecl): whether [`delete_record`] goes on.
     fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String>;
     /// Whether `guid` has an id bitset row: `FUN_006496B0` on `0x00DF6D08` gives an index and its row pointer
     /// is not null (`0x004F2AD3`–`0x004F2B14`).
-    fn id_row(&self, guid: u32) -> bool;
+    fn id_row(&self, guid: u32) -> Result<bool, String>;
     /// Each function of the delete listener table `0x00DCEB80` (count `[0x00DCEBC4]`: 4 in both captures,
     /// `0x006B7720`, `0x006C4EB0`, `0x00540460`, `0x00501ED0`), in order, with `guid` (cdecl).
     fn delete_listeners(&mut self, guid: u32) -> Result<(), String>;
@@ -523,100 +525,6 @@ pub trait RoundHost: SceneHost {
     /// record to the queue `0x017117E0` (count `0x01711798`, tags `0x017317E0`), under the same tag scheme as
     /// `0x016E9778`.
     fn queue_freed(&mut self, record: &DeleteRecord) -> Result<(), String>;
-}
-
-/// The 8-byte record of the delete queue `0x016E9778` (`FUN_004F30D0`): the guid, then the bytes `+4`..`+7`.
-/// The round destroy and the pool tick's eviction queue `{guid, 0}`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeleteRecord {
-    pub guid: u32,
-    pub bytes: [u8; 4],
-}
-
-/// `0x004F30FF`: the delete queue holds at most this many records; the producer drops the rest.
-pub const DELETE_QUEUE_CAP: usize = 0x4000;
-/// The delete queue's one registered consumer (`[0x01175D2C]` = `~0` in both captures; `FUN_004F2910` registers it
-/// through `0x004F3170`): bit 0 of the tags.
-pub const DELETE_CONSUMER: usize = 0;
-
-/// The deferred delete queue `0x016E9778`: the records with their u16 tags (`0x01709778`), the count `[0x016E9730]`
-/// being their number. The engine's: 36 producers write it through `FUN_004F30D0` ([`DeleteQueue::push`]); the
-/// frame's consumer `FUN_004F2BB0` is [`consume`]. Gate G29 (`gen_g29_delete_queue.py`) runs the producer, the
-/// drain, the compaction and the consumer from the mid-mission capture's bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeleteQueue {
-    /// The records in order, each with its tag: the consumer bits that have yet to take it.
-    pub records: Vec<(DeleteRecord, u16)>,
-    /// `[0x016E9734]`: the registered consumers' bits, a new record's tag.
-    pub mask: u16,
-    /// `[0x016E9738 + 4i]`: consumer `i`'s count of records to take (signed: the drain's `jle`).
-    pub pending: [i32; 16],
-    /// The byte `[0x01711778]`: while set nothing is queued (`0x00477221`, `FUN_004F30D0`'s head in both captures'
-    /// slot `[0x02450014]`) and the drain gives nothing (`0x02461AF3`). 0 in both captures.
-    pub disabled: bool,
-}
-
-impl Default for DeleteQueue {
-    /// The queue both captures hold before anything is queued: [`DELETE_CONSUMER`] registered (mask `0x0001`), no
-    /// records. What calls the registration `FUN_004F2910` (the dword `0x00BB145C`, a table entry beside its
-    /// unregister `0x004F2970`) is unread; the new-game capture already has it.
-    fn default() -> Self {
-        DeleteQueue { records: Vec::new(), mask: 1 << DELETE_CONSUMER, pending: [0; 16], disabled: false }
-    }
-}
-
-impl DeleteQueue {
-    /// `FUN_004F30D0` (`esi` = the record): unless [`DeleteQueue::disabled`] or the queue holds
-    /// [`DELETE_QUEUE_CAP`] records (both silent drops), append the record with [`DeleteQueue::mask`] as its tag and
-    /// raise the pending count of each consumer in the mask (`0x004F30DE`–`0x004F315F`).
-    pub fn push(&mut self, record: DeleteRecord) {
-        if self.disabled || self.records.len() >= DELETE_QUEUE_CAP {
-            return;
-        }
-        self.records.push((record, self.mask));
-        for (i, p) in self.pending.iter_mut().enumerate() {
-            if self.mask >> i & 1 != 0 {
-                *p = p.wrapping_add(1);
-            }
-        }
-    }
-
-    /// The drain `FUN_004F2FA0` (`jmp [0x0245EA28]`, `0x02461AF0` in both captures) for `consumer`: at most one record
-    /// (the end bound `arg + 8`, `0x02461BAB`). Nothing while [`DeleteQueue::disabled`] or the consumer's pending
-    /// count is not above 0. Otherwise the walk starts at the first record every call and takes the first whose tag
-    /// has the consumer's bit (`[0x0245FE2C]` = 1 shifted by the consumer), clearing the bit; a tag that became 0
-    /// runs the compaction [`DeleteQueue::compact`] (`0x02461C0B`); then the pending count goes down by one, or to 0
-    /// when nothing was taken (`0x02461C24`–`0x02461C5B`).
-    pub fn drain(&mut self, consumer: usize) -> Option<DeleteRecord> {
-        if self.disabled || self.pending[consumer] <= 0 {
-            return None;
-        }
-        let bit = 1u16 << consumer;
-        let mut taken = None;
-        let mut emptied = false;
-        for (record, tag) in &mut self.records {
-            if *tag & bit != 0 {
-                *tag &= !bit;
-                emptied = *tag == 0;
-                taken = Some(*record);
-                break;
-            }
-        }
-        if emptied {
-            self.compact();
-        }
-        match taken {
-            Some(_) => self.pending[consumer] -= 1,
-            None => self.pending[consumer] = 0,
-        }
-        taken
-    }
-
-    /// The compaction `0x004F3310` (`jmp [0x0245A174]`, `0x006C74B0` in both captures): the records whose tag is not 0
-    /// stay, in order.
-    pub fn compact(&mut self) {
-        self.records.retain(|&(_, tag)| tag != 0);
-    }
 }
 
 /// `FUN_004F2BB0` (`jmp [0x0245A060]`, `0x0248ACC0` in both captures), once a frame at `0x004C9B7D`: while the drain
@@ -666,7 +574,7 @@ pub fn delete_record(
 ) -> Result<bool, String> {
     let guid = record.guid;
     let [b4, b5, b6, b7] = record.bytes;
-    if !host.delete_check(guid, b4, b6, b5)? || !host.id_row(guid) {
+    if !host.delete_check(guid, b4, b6, b5)? || !host.id_row(guid)? {
         return Ok(false);
     }
     if b7 & 0xF == 0 {
@@ -718,40 +626,40 @@ fn remove_round_row<T: hecs::Component>(world: &mut World, spawn: &mut RoundSpaw
 
 /// `FUN_006654B0`: `guid`'s SceneObject template, 0 for a guid that is not above 0 as a signed word (every
 /// template key) or has no SceneObject.
-fn scene_template(host: &impl RoundHost, guid: u32) -> u32 {
+fn scene_template<H: RoundHost + ?Sized>(host: &H, guid: u32) -> Result<u32, String> {
     if (guid as i32) <= 0 {
-        return 0;
+        return Ok(0);
     }
-    host.scene_object(guid).map_or(0, |s| s.template)
+    Ok(host.scene_object(guid)?.map_or(0, |s| s.template))
 }
 
 /// `FUN_005857E0` on a container whose `[+0x08]` bit 3 is clear: the slow path `FUN_00649C00`. Own row,
 /// else, when [`scene_template`] gives a template, the template's own row (`0x0064A5C0` →
 /// `0x00533C20`, a plain probe: one hop). ProjectilePhysics, DamageKey, HibernationControl,
 /// FlightNoise, `_PropPhysics` and ControllerVelocity all have the bit clear in both captures.
-pub fn resolve<T>(host: &impl RoundHost, guid: u32, row: impl Fn(u32) -> Option<T>) -> Option<T> {
-    if let Some(r) = row(guid) {
-        return Some(r);
+pub fn resolve<T, H: RoundHost + ?Sized>(host: &H, guid: u32, row: impl Fn(u32) -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    if let Some(r) = row(guid)? {
+        return Ok(Some(r));
     }
-    match scene_template(host, guid) {
-        0 => None,
+    match scene_template(host, guid)? {
+        0 => Ok(None),
         t => row(t),
     }
 }
 
 /// `FUN_006496B0` on a container whose `[+0x08]` bit 3 is clear: own row, else for a guid not below 0 the
 /// same lookup on its [`scene_template`] (recursive; a template key is below 0, so it stops there).
-fn template_row<T>(host: &impl RoundHost, guid: u32, row: impl Fn(u32) -> Option<T>) -> Option<T> {
+fn template_row<T, H: RoundHost + ?Sized>(host: &H, guid: u32, row: impl Fn(u32) -> Result<Option<T>, String>) -> Result<Option<T>, String> {
     let mut g = guid;
     loop {
-        if let Some(r) = row(g) {
-            return Some(r);
+        if let Some(r) = row(g)? {
+            return Ok(Some(r));
         }
         if (g as i32) < 0 {
-            return None;
+            return Ok(None);
         }
-        match scene_template(host, g) {
-            0 => return None,
+        match scene_template(host, g)? {
+            0 => return Ok(None),
             t => g = t,
         }
     }
@@ -759,21 +667,21 @@ fn template_row<T>(host: &impl RoundHost, guid: u32, row: impl Fn(u32) -> Option
 
 /// [`template_row`] on the ModelName container (`[+0x08]` = 0 in both captures). The spawn then reads
 /// the row's word, or `[0x00DF6C84]` = 0 for no row (`0x005318F0`).
-fn model_name(host: &impl RoundHost, guid: u32) -> u32 {
-    template_row(host, guid, |g| host.model_name_row(g)).unwrap_or(0)
+fn model_name(host: &impl RoundHost, guid: u32) -> Result<u32, String> {
+    Ok(template_row(host, guid, |g| host.model_name_row(g))?.unwrap_or(0))
 }
 
 /// `FUN_006499F0(it, 0x00DF6D88, 1, 1)` (`0x0053185B`–`0x00531876`): the PhysicalLink iterator, falling
 /// back once to the template for a guid above 0 (`0x00649AE8`–`0x00649B20`).
-fn physical_link(host: &impl RoundHost, guid: u32) -> bool {
-    if host.physical_link_row(guid) {
-        return true;
+fn physical_link(host: &impl RoundHost, guid: u32) -> Result<bool, String> {
+    if host.physical_link_row(guid)? {
+        return Ok(true);
     }
     if (guid as i32) <= 0 {
-        return false;
+        return Ok(false);
     }
-    match host.scene_object(guid).map_or(0, |s| s.template) {
-        0 => false,
+    match host.scene_object(guid)?.map_or(0, |s| s.template) {
+        0 => Ok(false),
         t => host.physical_link_row(t),
     }
 }
@@ -919,15 +827,15 @@ fn follow_links<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, link
 ///   `[0x0244FE40]` (`0x0055153E` in both captures: `cmp byte [0x00CFB58A], 0`, back to `0x00532E07`), the row
 ///   is reported with the container's own id `[+0x04]` = [`RUNTIME_PROJECTILE_ID`] ([`RoundHost::row_added`]).
 fn register(world: &mut World, state: &mut FlightState, host: &mut impl RoundHost, key: u32, params: &RoundParams) -> Result<(), String> {
-    let pp = resolve(&*host, key, |g| host.projectile_physics_row(g));
-    let hc = resolve(&*host, key, |g| host.hibernation_row(g));
+    let pp = resolve(&*host, key, |g| host.projectile_physics_row(g))?;
+    let hc = resolve(&*host, key, |g| host.hibernation_row(g))?;
     let (Some(pp), Some(hc)) = (pp, hc) else { return Ok(()) };
     let mut pose = host.scene_frame(key)?;
     pose.stamp = pose.stamp.max(1).wrapping_add(1);
     let mut flags = 0x140;
     flags = (flags & !0x2000) | ((params.flags << 12) & 0x2000);
     flags |= 0x400;
-    let noise = resolve(&*host, key, |g| host.flight_noise_row(g)).is_some();
+    let noise = resolve(&*host, key, |g| host.flight_noise_row(g))?.is_some();
     flags = (flags & 0xFFFF_FF5F) | (u32::from(noise) << 5) | ((params.flags & 0x40) << 1);
     let rec = RuntimeProjectile {
         pose,
@@ -952,7 +860,7 @@ fn register(world: &mut World, state: &mut FlightState, host: &mut impl RoundHos
         None => {
             let e = world.spawn((rec,));
             state.table.insert(key, e);
-            host.row_added(key, RUNTIME_PROJECTILE_ID);
+            host.row_added(key, RUNTIME_PROJECTILE_ID)?;
         }
     }
     Ok(())
@@ -984,7 +892,7 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
     let new = world.get::<&T>(e).is_err();
     world.insert_one(e, row).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} is gone"))?;
     if new {
-        host.row_added(key, id);
+        host.row_added(key, id)?;
     }
     Ok(())
 }
@@ -1066,11 +974,11 @@ pub fn init_round(
         let frame = host.scene_frame(key)?;
         let fwd = forward(frame.quat);
         let mut v = ZERO;
-        if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g)) {
+        if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g))? {
             let boost = if params.player != 0 { cv.human_boost } else { ONE };
             v = [0, 1, 2].map(|i| fwd[i] * cv.velocity * boost + v[i]);
         }
-        if let Some(b) = host.body_velocity(params.shooter) {
+        if let Some(b) = host.body_velocity(params.shooter)? {
             v = [b[0] + v[0], b[1] + v[1], b[2] + v[2]];
         }
         if !host.set_body_velocity(key, v)? {
@@ -1080,7 +988,7 @@ pub fn init_round(
         }
     } else if params.speed > 0.0 {
         rec.speed = params.speed;
-    } else if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g)) {
+    } else if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g))? {
         rec.speed = cv.velocity;
         if params.player != 0 {
             rec.speed = cv.human_boost * cv.velocity;
@@ -1091,7 +999,7 @@ pub fn init_round(
     // with 0x40 and four links the fourth link row's address; the port holds 0 (retail defect catalog).
     let (mut s38, mut s58) = (0u32, 0u32);
     if f & 0x1000 != 0 && params.owner == params.shooter && params.flags & 1 != 0 {
-        let (a, b) = host.player_aim(params.player).ok_or_else(|| {
+        let (a, b) = host.player_aim(params.player)?.ok_or_else(|| {
             format!("round 0x{key:08X}: FUN_00531CC0 0x005320C6: Players key 0x{:08X} has no record, which retail dereferences", params.player)
         })?;
         let s = scene_pose(&*host, key)?.pos;
@@ -1117,7 +1025,7 @@ pub fn init_round(
                 recorded: WeaponFrame { pos: [w(9), w(10), w(11)], stamp: w(12).to_bits(), quat: [w(13), w(14), w(15), 0.0] },
             };
             if host.set_fake_row(key, &row)? {
-                host.row_added(key, RUNTIME_FAKE_PROJECTILE_ID);
+                host.row_added(key, RUNTIME_FAKE_PROJECTILE_ID)?;
             }
             f |= PF_TRACER;
         }
@@ -1139,27 +1047,27 @@ pub fn init_round(
         }
     }
     if f & 0x20 != 0 {
-        let row = resolve(&*host, key, |g| host.flight_noise_row(g)).ok_or_else(|| {
+        let row = resolve(&*host, key, |g| host.flight_noise_row(g))?.ok_or_else(|| {
             format!("round 0x{key:08X}: FUN_00531CC0 0x005325F0: flag 0x20 with no FlightNoise row, which retail dereferences")
         })?;
         let mut amplitude = row.angles.map(|a| a * DEG_TO_RAD);
-        if f & 0x1000 != 0 && !(row.crouch_modifier == 0.0) && host.owner_stance(params.owner) == Some(1) {
+        if f & 0x1000 != 0 && !(row.crouch_modifier == 0.0) && host.owner_stance(params.owner)? == Some(1) {
             amplitude = amplitude.map(|a| row.crouch_modifier * a);
         }
         let mut offset = ZERO;
         if row.self_correcting == 0 {
-            let r = host.random_vector();
+            let r = host.random_vector()?;
             offset = [0, 1, 2].map(|i| r[i] * HALF * amplitude[i]);
         }
         let noise = RuntimeFlightNoise { offset, amplitude, rate: row.damping, mode: u8::from(row.self_correcting != 0) };
         insert_row(world, host, e, key, RUNTIME_FLIGHT_NOISE_ID, noise)?;
     }
     insert_row(world, host, e, key, RUNTIME_OWNER_GUID_ID, RuntimeOwnerGuid(params.shooter))?;
-    if let Some((owner, player)) = host.weapon_row(params.weapon) {
+    if let Some((owner, player)) = host.weapon_row(params.weapon)? {
         if owner != 0 {
             if player != 0 {
                 rec.association = u32::MAX;
-            } else if let Some(a) = template_row(&*host, owner, |g| host.association_row(g)) {
+            } else if let Some(a) = template_row(&*host, owner, |g| host.association_row(g))? {
                 rec.association = a;
             }
         }
@@ -1203,10 +1111,10 @@ pub fn spawn_round<H: RoundHost>(
     params: &mut RoundParams,
     init: impl FnOnce(&mut World, &mut FlightState, &mut H, u32, &RoundParams) -> Result<(), String>,
 ) -> Result<u32, String> {
-    let linked = physical_link(host, template);
-    let prop = resolve(&*host, template, |g| host.prop_physics_row(g).then_some(())).is_some();
+    let linked = physical_link(host, template)?;
+    let prop = resolve(&*host, template, |g| host.prop_physics_row(g).map(|b| b.then_some(())))?.is_some();
     let pooled = !linked && !prop && params.flags & 2 != 0;
-    if model_name(host, template) == 0 {
+    if model_name(host, template)? == 0 {
         params.flags &= !4;
     }
     if params.flags & 2 != 0 && params.player == 0 {
@@ -1245,7 +1153,7 @@ pub fn spawn_round<H: RoundHost>(
         | (u32::from(prop) << 4)
         | (u32::from(linked) << 3);
     params.template = template;
-    if host.scene_object(key).is_none() {
+    if host.scene_object(key)?.is_none() {
         return Ok(0);
     }
     if !reused {
@@ -1259,11 +1167,11 @@ pub fn spawn_round<H: RoundHost>(
         rec.pull_back = 0.0;
         copy_frame(&mut rec.pose, xf);
         host.place(key, xf)?;
-        let state_word = host.scene_object(key).map_or(0, |s| s.state);
+        let state_word = host.scene_object(key)?.map_or(0, |s| s.state);
         if state_word & 0x3000 != 0x2000 {
             host.activate(key)?;
         }
-        host.mark_sound(key);
+        host.mark_sound(key)?;
         *world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} has no RuntimeProjectile"))? = rec;
     }
     init(world, state, host, key, params)?;
@@ -1302,17 +1210,17 @@ pub fn destroy_round(
     let Some(e) = table.entity(guid) else { return Ok(()) };
     let flags = world.get::<&RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags;
     host.remove_fake_row(guid)?;
-    host.row_removed(guid, RUNTIME_FAKE_PROJECTILE_ID);
+    host.row_removed(guid, RUNTIME_FAKE_PROJECTILE_ID)?;
     remove_row::<RuntimeFlightNoise>(world, e, guid)?;
-    host.row_removed(guid, RUNTIME_FLIGHT_NOISE_ID);
-    host.row_removed(guid, RUNTIME_HOMING_PROJECTILE_ID);
+    host.row_removed(guid, RUNTIME_FLIGHT_NOISE_ID)?;
+    host.row_removed(guid, RUNTIME_HOMING_PROJECTILE_ID)?;
     if spawn.pool.release(host, guid)? {
         if host.deactivate(guid)?.contains(&RUNTIME_OWNER_GUID_ID) {
             remove_row::<RuntimeOwnerGuid>(world, e, guid)?;
         }
         world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags &= !PF_LAUNCHED;
         spawn.pooled = spawn.pooled.wrapping_sub(1).max(0);
-        host.unmark_sound(guid);
+        host.unmark_sound(guid)?;
         return Ok(());
     }
     if flags & 0x80 != 0 {
@@ -1323,7 +1231,7 @@ pub fn destroy_round(
     }
     table.remove(guid);
     remove_row::<RuntimeProjectile>(world, e, guid)?;
-    host.row_removed(guid, RUNTIME_PROJECTILE_ID);
+    host.row_removed(guid, RUNTIME_PROJECTILE_ID)?;
     spawn.deleted.insert(guid, e);
     host.queue_delete(guid);
     Ok(())
@@ -1360,15 +1268,15 @@ pub trait KillHost: RoundHost {
     fn kill_ignored(&mut self, guid: u32) -> Result<bool, String>;
     /// Whether `guid` has a LightObject (`0x017BEB18`) or else a FlareObject (`0x017BE4D8`) row (`FUN_005857E0`,
     /// `0x0052352C`, `0x0052353C`).
-    fn light_or_flare_row(&self, guid: u32) -> bool;
+    fn light_or_flare_row(&self, guid: u32) -> Result<bool, String>;
     /// Whether `guid` has a HumanStateMachine record: `FUN_006496B0` on `0x00DF9990` gives an index and the
     /// record's chunk address is not 0 (`0x0052354F`–`0x00523594`).
-    fn human_state_row(&self, guid: u32) -> bool;
+    fn human_state_row(&self, guid: u32) -> Result<bool, String>;
     /// `0x005235A6`–`0x005235C1`, run for a guid without bit `0x40000000`: `guid`'s RuntimeLayerId row
     /// (`0x017BF478`), `FUN_0045E3F0` on its word, and that object's `+0x18 |= 8`.
     fn mark_layer(&mut self, guid: u32) -> Result<(), String>;
     /// `guid`'s RuntimeHealth row (`0x017BEF78`): `[max +0x00, cur +0x04]`.
-    fn health_row(&self, guid: u32) -> Option<[f32; 2]>;
+    fn health_row(&self, guid: u32) -> Result<Option<[f32; 2]>, String>;
     /// Write `+0x04` of `guid`'s RuntimeHealth row, one [`health_row`](Self::health_row) found (`0x00523605`).
     fn set_health(&mut self, guid: u32, cur: f32) -> Result<(), String>;
     /// `0x0052360A`–`0x00523697`: `guid`'s RuntimeNodeHealth row (`0x017BEFC8`) and the nodes of its object
@@ -1435,12 +1343,12 @@ pub fn kill(
     if record.byte_c == 0 && host.kill_ignored(guid)? {
         return Ok(true);
     }
-    let lit = host.light_or_flare_row(guid);
-    let human = host.human_state_row(guid);
+    let lit = host.light_or_flare_row(guid)?;
+    let human = host.human_state_row(guid)?;
     if guid & 0x4000_0000 == 0 {
         host.mark_layer(guid)?;
     }
-    let health = host.health_row(guid);
+    let health = host.health_row(guid)?;
     if let Some([max, cur]) = health {
         if KILL_HEALTH > cur {
             return Ok(false);
@@ -1599,29 +1507,29 @@ mod tests {
     }
 
     impl RoundHost for Host {
-        fn physical_link_row(&self, guid: u32) -> bool {
-            guid == self.template && self.linked
+        fn physical_link_row(&self, guid: u32) -> Result<bool, String> {
+            Ok(guid == self.template && self.linked)
         }
-        fn prop_physics_row(&self, guid: u32) -> bool {
-            guid == self.template && self.prop
+        fn prop_physics_row(&self, guid: u32) -> Result<bool, String> {
+            Ok(guid == self.template && self.prop)
         }
-        fn model_name_row(&self, guid: u32) -> Option<u32> {
-            (guid == self.template).then_some(self.model)
+        fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String> {
+            Ok((guid == self.template).then_some(self.model))
         }
-        fn projectile_physics_row(&self, guid: u32) -> Option<ProjectilePhysics> {
-            if guid == self.worker { self.pp } else { None }
+        fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
+            Ok(if guid == self.worker { self.pp } else { None })
         }
-        fn hibernation_row(&self, guid: u32) -> Option<u16> {
-            if guid == self.worker { self.hc } else { None }
+        fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
+            Ok(if guid == self.worker { self.hc } else { None })
         }
-        fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise> {
-            (guid == self.worker && self.noise).then(FlightNoise::default)
+        fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String> {
+            Ok((guid == self.worker && self.noise).then(FlightNoise::default))
         }
-        fn controller_velocity_row(&self, _guid: u32) -> Option<ControllerVelocity> {
+        fn controller_velocity_row(&self, _guid: u32) -> Result<Option<ControllerVelocity>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
-            self.scenes.get(&guid).copied()
+        fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
+            Ok(self.scenes.get(&guid).copied())
         }
         fn spawn(&mut self, template: u32, xf: &WeaponFrame) -> Result<u32, String> {
             assert_eq!(*xf, frame(&XF));
@@ -1637,10 +1545,11 @@ mod tests {
             self.calls.borrow_mut().push(format!("A:0x{guid:08X}:0:1:1"));
             Ok(())
         }
-        fn mark_sound(&mut self, guid: u32) {
+        fn mark_sound(&mut self, guid: u32) -> Result<(), String> {
             if self.sounds.contains(&guid) {
                 self.marked.push(guid);
             }
+            Ok(())
         }
         fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
@@ -1648,28 +1557,29 @@ mod tests {
         fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn body_velocity(&mut self, _guid: u32) -> Option<[f32; 3]> {
+        fn body_velocity(&mut self, _guid: u32) -> Result<Option<[f32; 3]>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn set_body_velocity(&mut self, _guid: u32, _v: [f32; 3]) -> Result<bool, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
+        fn player_aim(&self, _player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn owner_stance(&mut self, _guid: u32) -> Option<u32> {
+        fn owner_stance(&mut self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn random_vector(&mut self) -> [f32; 3] {
+        fn random_vector(&mut self) -> Result<[f32; 3], String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn row_added(&mut self, guid: u32, id: i16) {
+        fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("X:0x{guid:08X}:{id}"));
+            Ok(())
         }
-        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
+        fn weapon_row(&self, _weapon: u32) -> Result<Option<(u32, u32)>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn association_row(&self, _guid: u32) -> Option<u32> {
+        fn association_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
@@ -1681,7 +1591,7 @@ mod tests {
         fn instance_drop(&mut self, _key: u32, _instance: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn instance_free(&mut self, _instance: u32) {
+        fn instance_free(&mut self, _instance: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn queue_delete(&mut self, _guid: u32) {
@@ -1693,16 +1603,16 @@ mod tests {
         fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn row_removed(&mut self, _guid: u32, _id: i16) {
+        fn row_removed(&mut self, _guid: u32, _id: i16) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn unmark_sound(&mut self, _guid: u32) {
+        fn unmark_sound(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn delete_check(&mut self, _guid: u32, _b4: u8, _b6: u8, _b5: u8) -> Result<bool, String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn id_row(&self, _guid: u32) -> bool {
+        fn id_row(&self, _guid: u32) -> Result<bool, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn delete_listeners(&mut self, _guid: u32) -> Result<(), String> {
@@ -1754,7 +1664,7 @@ mod tests {
                 .map(|r| hex(r[2]))
                 .collect();
             assert_eq!(owners.contains(&key), own, "{line}");
-            let got = resolve(&host, key, |g| owners.contains(&g).then_some(g));
+            let got = resolve(&host, key, |g| Ok(owners.contains(&g).then_some(g))).unwrap_or_else(|e| panic!("{e}"));
             let port = match got {
                 None => "0",
                 Some(g) if g == key => "own",
@@ -2109,32 +2019,32 @@ mod tests {
     }
 
     impl RoundHost for InitHost {
-        fn physical_link_row(&self, _guid: u32) -> bool {
-            false
+        fn physical_link_row(&self, _guid: u32) -> Result<bool, String> {
+            Ok(false)
         }
-        fn prop_physics_row(&self, _guid: u32) -> bool {
-            false
+        fn prop_physics_row(&self, _guid: u32) -> Result<bool, String> {
+            Ok(false)
         }
-        fn model_name_row(&self, guid: u32) -> Option<u32> {
-            (guid == self.template).then_some(1)
+        fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String> {
+            Ok((guid == self.template).then_some(1))
         }
-        fn projectile_physics_row(&self, guid: u32) -> Option<ProjectilePhysics> {
-            if guid == self.key { self.pp } else { None }
+        fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
+            Ok(if guid == self.key { self.pp } else { None })
         }
-        fn hibernation_row(&self, guid: u32) -> Option<u16> {
-            if guid == self.key { self.hc } else { None }
+        fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
+            Ok(if guid == self.key { self.hc } else { None })
         }
-        fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise> {
-            if guid == self.key { self.noise } else { None }
+        fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String> {
+            Ok(if guid == self.key { self.noise } else { None })
         }
-        fn controller_velocity_row(&self, guid: u32) -> Option<ControllerVelocity> {
-            if guid == self.key { self.cv } else { None }
+        fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String> {
+            Ok(if guid == self.key { self.cv } else { None })
         }
-        fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
+        fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
             if let Some(&template) = self.templates.get(&guid) {
-                return Some(SceneObjectRow { template, state: 0 });
+                return Ok(Some(SceneObjectRow { template, state: 0 }));
             }
-            (self.template != 0 && guid == self.key).then_some(SceneObjectRow { template: self.template, state: 0 })
+            Ok((self.template != 0 && guid == self.key).then_some(SceneObjectRow { template: self.template, state: 0 }))
         }
         fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
             Ok(self.key)
@@ -2145,7 +2055,7 @@ mod tests {
         fn activate(&mut self, _guid: u32) -> Result<(), String> {
             panic!("a new round is not relaunched")
         }
-        fn mark_sound(&mut self, _guid: u32) {
+        fn mark_sound(&mut self, _guid: u32) -> Result<(), String> {
             panic!("a new round is not relaunched")
         }
         fn mark_scene(&mut self, guid: u32) -> Result<(), String> {
@@ -2158,9 +2068,9 @@ mod tests {
             self.calls.push("Q".into());
             Ok(self.model)
         }
-        fn body_velocity(&mut self, guid: u32) -> Option<[f32; 3]> {
+        fn body_velocity(&mut self, guid: u32) -> Result<Option<[f32; 3]>, String> {
             assert_eq!(guid, self.shooter);
-            self.shooter_body
+            Ok(self.shooter_body)
         }
         fn set_body_velocity(&mut self, guid: u32, v: [f32; 3]) -> Result<bool, String> {
             assert_eq!(guid, self.key);
@@ -2169,26 +2079,27 @@ mod tests {
             }
             Ok(self.key_body)
         }
-        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
-            self.player
+        fn player_aim(&self, _player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+            Ok(self.player)
         }
-        fn owner_stance(&mut self, guid: u32) -> Option<u32> {
+        fn owner_stance(&mut self, guid: u32) -> Result<Option<u32>, String> {
             assert_eq!(guid, self.owner);
-            self.owner_word
+            Ok(self.owner_word)
         }
-        fn random_vector(&mut self) -> [f32; 3] {
-            self.random
+        fn random_vector(&mut self) -> Result<[f32; 3], String> {
+            Ok(self.random)
         }
-        fn row_added(&mut self, guid: u32, id: i16) {
+        fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String> {
             if self.notify {
                 self.calls.push(format!("X:0x{guid:08X}:{id}"));
             }
+            Ok(())
         }
-        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
-            self.weapon
+        fn weapon_row(&self, _weapon: u32) -> Result<Option<(u32, u32)>, String> {
+            Ok(self.weapon)
         }
-        fn association_row(&self, guid: u32) -> Option<u32> {
-            self.assoc_rows.get(&guid).copied()
+        fn association_row(&self, guid: u32) -> Result<Option<u32>, String> {
+            Ok(self.assoc_rows.get(&guid).copied())
         }
         fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
             panic!("G23 runs FUN_00531CC0 only")
@@ -2199,7 +2110,7 @@ mod tests {
         fn instance_drop(&mut self, _key: u32, _instance: u32) -> Result<(), String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn instance_free(&mut self, _instance: u32) {
+        fn instance_free(&mut self, _instance: u32) -> Result<(), String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn queue_delete(&mut self, _guid: u32) {
@@ -2211,16 +2122,16 @@ mod tests {
         fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn row_removed(&mut self, _guid: u32, _id: i16) {
+        fn row_removed(&mut self, _guid: u32, _id: i16) -> Result<(), String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn unmark_sound(&mut self, _guid: u32) {
+        fn unmark_sound(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn delete_check(&mut self, _guid: u32, _b4: u8, _b6: u8, _b5: u8) -> Result<bool, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn id_row(&self, _guid: u32) -> bool {
+        fn id_row(&self, _guid: u32) -> Result<bool, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn delete_listeners(&mut self, _guid: u32) -> Result<(), String> {
@@ -2538,28 +2449,28 @@ mod tests {
     }
 
     impl RoundHost for PoolHost {
-        fn physical_link_row(&self, _guid: u32) -> bool {
+        fn physical_link_row(&self, _guid: u32) -> Result<bool, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn prop_physics_row(&self, _guid: u32) -> bool {
+        fn prop_physics_row(&self, _guid: u32) -> Result<bool, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn model_name_row(&self, _guid: u32) -> Option<u32> {
+        fn model_name_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn projectile_physics_row(&self, _guid: u32) -> Option<ProjectilePhysics> {
+        fn projectile_physics_row(&self, _guid: u32) -> Result<Option<ProjectilePhysics>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn hibernation_row(&self, _guid: u32) -> Option<u16> {
+        fn hibernation_row(&self, _guid: u32) -> Result<Option<u16>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn flight_noise_row(&self, _guid: u32) -> Option<FlightNoise> {
+        fn flight_noise_row(&self, _guid: u32) -> Result<Option<FlightNoise>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn controller_velocity_row(&self, _guid: u32) -> Option<ControllerVelocity> {
+        fn controller_velocity_row(&self, _guid: u32) -> Result<Option<ControllerVelocity>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn scene_object(&self, _guid: u32) -> Option<SceneObjectRow> {
+        fn scene_object(&self, _guid: u32) -> Result<Option<SceneObjectRow>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
@@ -2571,7 +2482,7 @@ mod tests {
         fn activate(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn mark_sound(&mut self, _guid: u32) {
+        fn mark_sound(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
@@ -2580,28 +2491,28 @@ mod tests {
         fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn body_velocity(&mut self, _guid: u32) -> Option<[f32; 3]> {
+        fn body_velocity(&mut self, _guid: u32) -> Result<Option<[f32; 3]>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn set_body_velocity(&mut self, _guid: u32, _v: [f32; 3]) -> Result<bool, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
+        fn player_aim(&self, _player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn owner_stance(&mut self, _guid: u32) -> Option<u32> {
+        fn owner_stance(&mut self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn random_vector(&mut self) -> [f32; 3] {
+        fn random_vector(&mut self) -> Result<[f32; 3], String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn row_added(&mut self, _guid: u32, _id: i16) {
+        fn row_added(&mut self, _guid: u32, _id: i16) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
+        fn weapon_row(&self, _weapon: u32) -> Result<Option<(u32, u32)>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
-        fn association_row(&self, _guid: u32) -> Option<u32> {
+        fn association_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
@@ -2618,8 +2529,9 @@ mod tests {
             self.calls.push(format!("D:0x{key:08X}:0x{instance:08X}"));
             Ok(())
         }
-        fn instance_free(&mut self, instance: u32) {
+        fn instance_free(&mut self, instance: u32) -> Result<(), String> {
             assert!(self.freed.replace(instance).is_none(), "one eviction a tick");
+            Ok(())
         }
         fn queue_delete(&mut self, guid: u32) {
             self.calls.push(format!("Q:0x{guid:08X}:0x00000000"));
@@ -2635,20 +2547,22 @@ mod tests {
             }
             Ok(self.swept.clone())
         }
-        fn row_removed(&mut self, guid: u32, id: i16) {
+        fn row_removed(&mut self, guid: u32, id: i16) -> Result<(), String> {
             self.calls.push(format!("X:0x{guid:08X}:{id}"));
+            Ok(())
         }
-        fn unmark_sound(&mut self, guid: u32) {
+        fn unmark_sound(&mut self, guid: u32) -> Result<(), String> {
             if self.sound {
                 self.calls.push(format!("S:0x{guid:08X}"));
             }
+            Ok(())
         }
         fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
             self.calls.push(format!("C:0x{guid:08X}:{b4}:{b6}:{b5}"));
             Ok(self.check)
         }
-        fn id_row(&self, guid: u32) -> bool {
-            self.id_rows.contains(&guid)
+        fn id_row(&self, guid: u32) -> Result<bool, String> {
+            Ok(self.id_rows.contains(&guid))
         }
         /// The captured table's four listeners, logged `L<i>` as G27's hooks do.
         fn delete_listeners(&mut self, guid: u32) -> Result<(), String> {
@@ -2677,18 +2591,18 @@ mod tests {
             self.kill_log.borrow_mut().push("I".into());
             Ok(self.ignore)
         }
-        fn light_or_flare_row(&self, _guid: u32) -> bool {
-            self.lit
+        fn light_or_flare_row(&self, _guid: u32) -> Result<bool, String> {
+            Ok(self.lit)
         }
-        fn human_state_row(&self, _guid: u32) -> bool {
-            self.human
+        fn human_state_row(&self, _guid: u32) -> Result<bool, String> {
+            Ok(self.human)
         }
         fn mark_layer(&mut self, _guid: u32) -> Result<(), String> {
             self.kill_log.borrow_mut().push("Y".into());
             Ok(())
         }
-        fn health_row(&self, _guid: u32) -> Option<[f32; 2]> {
-            self.health
+        fn health_row(&self, _guid: u32) -> Result<Option<[f32; 2]>, String> {
+            Ok(self.health)
         }
         fn set_health(&mut self, _guid: u32, cur: f32) -> Result<(), String> {
             self.health.as_mut().expect("a RuntimeHealth row")[1] = cur;
