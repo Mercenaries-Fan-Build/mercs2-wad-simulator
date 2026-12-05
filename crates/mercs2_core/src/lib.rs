@@ -56,7 +56,7 @@ pub use components::{RtHuman, RT_HUMAN_FLAGS_3E_LIVE};
 /// addresses — the `Name` index `Pg.GetGuidByName` reads, the SceneObject rows with their activation
 /// state, the key ↔ ECS-entity link and the runtime key counter.
 pub mod guidmap;
-pub use guidmap::{GuidMap, LayerOp, LayerRecord, SceneRow, TransformWrite, RUNTIME_KEY_BASE};
+pub use guidmap::{GuidMap, LayerOp, LayerRecord, RuntimeSceneObject, SceneRow, TransformWrite, RUNTIME_KEY_BASE};
 
 /// The `RuntimePhysicalLink` relation `0x00DF9110` (see `physical_link.rs`): owner → attached rows in the
 /// exe's bucket order, written by `Object.Attach`, read by the attachment bindings and the ray expander.
