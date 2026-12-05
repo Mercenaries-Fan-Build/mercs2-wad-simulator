@@ -28,11 +28,11 @@ use crate::stats::ProjectilePhysics;
 /// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
 const SUB_STEP: f32 = f32::from_bits(0x3DA3_D70A);
 /// `[0x00DFCB9C]`: the up axis of the gravity branch's look-at.
-const UP: [f32; 3] = [0.0, 1.0, 0.0];
+pub(crate) const UP: [f32; 3] = [0.0, 1.0, 0.0];
 /// `[0x00B92874]`.
 const TWO: f32 = 2.0;
 /// `[0x00B9B664]`.
-const ONE: f32 = 1.0;
+pub(crate) const ONE: f32 = 1.0;
 
 /// `[0x00BB903C]` = `0x45800000`: the world's half extent. `0x00516607` loads it into all three inputs
 /// of `FUN_005168B0`, which writes the world box `0x0179C7BC`–`0x0179C7D0` as ±that value rounded up to
@@ -64,7 +64,7 @@ pub struct Flown {
 
 /// The forward axis of a quaternion as the exe writes it: `s = 2 / (((x² + y²) + z²) + w²)`,
 /// `(y·(w·s) + x·(z·s), y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`.
-fn forward(q: [f32; 4]) -> [f32; 3] {
+pub(crate) fn forward(q: [f32; 4]) -> [f32; 3] {
     let [qx, qy, qz, qw] = q;
     let s = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
     let (zs, ws) = (qz * s, qw * s);
@@ -73,7 +73,7 @@ fn forward(q: [f32; 4]) -> [f32; 3] {
 
 /// The world-box test of `FUN_0052F450` and `FUN_00530340`: `max >= p` then `p >= min` on each axis
 /// (`comiss`, so a NaN is outside).
-fn inside_box(p: [f32; 3]) -> bool {
+pub(crate) fn inside_box(p: [f32; 3]) -> bool {
     (0..3).all(|i| BOX_MAX[i] >= p[i]) && (0..3).all(|i| p[i] >= BOX_MIN[i])
 }
 
@@ -1238,9 +1238,11 @@ mod tests {
                 penetrated: 0,
                 weapon: 0,
                 ignore: 0,
+                association: 0,
                 gravity_scale: 0.0,
                 speed: 0.0,
                 hibernation: hexf(c[4], line),
+                linked: [0; 4],
                 flags: hex(c[5], line),
             };
             let got = bounds(&mut rec, &sets[set]);
@@ -1332,9 +1334,11 @@ mod tests {
                     penetrated: 0,
                     weapon: 0,
                     ignore: 0,
+                    association: 0,
                     gravity_scale: 0.0,
                     speed: 0.0,
                     hibernation: 0.0,
+                    linked: [0; 4],
                     flags: hex(c[3], &line),
                 };
                 let e = world.spawn((rec,));
@@ -1393,9 +1397,11 @@ mod tests {
                 penetrated: hex(c[4], line),
                 weapon,
                 ignore: hex(c[5], line),
+                association: 0,
                 gravity_scale: hexf(c[0], line),
                 speed: hexf(c[1], line),
                 hibernation: 0.0,
+                linked: [0; 4],
                 flags,
             };
             let mut jobs = RayJobs { generation: 7, ..Default::default() };
@@ -1432,9 +1438,11 @@ mod tests {
             penetrated: 0,
             weapon: 0x4000_0002,
             ignore: 0,
+            association: 0,
             gravity_scale: 0.0,
             speed: 42.5,
             hibernation: 0.0,
+            linked: [0; 4],
             flags: PF_LAUNCHED | PF_REGISTERED,
         };
         let world = FlightWorld { gravity: [0.0, -9.0, 0.0] };
@@ -1536,9 +1544,11 @@ mod tests {
             penetrated: 0,
             weapon: 0,
             ignore: 0,
+            association: 0,
             gravity_scale: 0.0,
             speed: 42.5,
             hibernation: 0.0,
+            linked: [0; 4],
             flags: PF_LAUNCHED | PF_REGISTERED | PF_EVERY_FRAME,
         }
     }
