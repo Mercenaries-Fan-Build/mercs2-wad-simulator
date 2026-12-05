@@ -217,7 +217,7 @@ fn pmc_sites_resolve_in_every_reference_build() {
 }
 
 /// `(site, v1.0 VA, v1.1 VA)`, read with objdump.
-const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 10] = [
+const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 12] = [
     (mercs2_formats::profiler_sites::Site::RunFrame, 0x630ef0, 0x630e10),
     (mercs2_formats::profiler_sites::Site::BindDevice, 0x749060, 0x749270),
     (mercs2_formats::profiler_sites::Site::JobRegister, 0x84b230, 0x84b4a0),
@@ -228,6 +228,8 @@ const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 10] 
     (mercs2_formats::profiler_sites::Site::FrameBegin, 0x853fbd, 0x85422d),
     (mercs2_formats::profiler_sites::Site::StoreAlloc, 0x853cee, 0x853f5e),
     (mercs2_formats::profiler_sites::Site::MatrixIndex, 0x477e20, 0x477f00),
+    (mercs2_formats::profiler_sites::Site::SqrtF32, 0x401740, 0x401740),
+    (mercs2_formats::profiler_sites::Site::CopyVec3, 0x401780, 0x4017b0),
 ];
 
 #[test]
