@@ -748,8 +748,8 @@ fn boot_config_from(sel: Option<&std::path::Path>) -> Result<BootConfig, String>
 
 /// The control-driven streaming world with a free-fly camera (the no-arg default boot; also
 /// `--stream`). Mirrors the original engine's ONE streaming system (spec §10): a background loader
-/// builds the block index + Layer-2 decision catalog, then each frame the pure `StreamingManager`
-/// turns the camera position into a load/unload/wake/hibernate diff, and this executor performs the
+/// builds the block index + Layer-2 decision catalog, then each frame the hibernation grid turns
+/// the camera position into wake/hibernate events, and this executor performs the
 /// GPU work — LOAD c3-cell geometry + WAKE `ModelName` props (via the proven recipes), and the
 /// net-new UNLOAD path (despawn + free GPU). Free-fly camera reuses the Shadow-PC dual-source mouse
 /// input (CursorMoved+recentre fallback, never DeviceEvent on absolute-coordinate streams).
