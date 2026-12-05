@@ -2116,19 +2116,21 @@ impl CarContactListener {
         if partner.owner_flag_40 {
             return None;
         }
+        use std::cmp::Ordering::{Equal, Greater};
         let k = partner.pit_defence.unwrap_or(f32::from_bits(MINUS_ONE));
         let a = self.pit_attack;
-        if !(a >= 0.0) || !(k >= 0.0) {
+        let not_below_zero = |x: f32| matches!(x.partial_cmp(&0.0), Some(Greater | Equal));
+        if !not_below_zero(a) || !not_below_zero(k) {
             return None;
         }
         let [x, y, z, _] = v;
-        if !(add(add(mul(z, z), mul(y, y)), mul(x, x)) > f32::from_bits(CAR_PIT_SPEED_SQUARED)) {
+        if add(add(mul(z, z), mul(y, y)), mul(x, x)).partial_cmp(&f32::from_bits(CAR_PIT_SPEED_SQUARED)) != Some(Greater) {
             return None;
         }
         let p = partner.velocity;
         let (pz, px, py) = (mul(p[2], k), mul(p[0], k), mul(p[1], k));
         let r = [sub(mul(a, x), px), sub(mul(y, a), py), sub(mul(z, a), pz)];
-        if !(add(add(mul(r[2], z), mul(r[1], y)), mul(r[0], x)) > f32::from_bits(CAR_SMALL)) {
+        if add(add(mul(r[2], z), mul(r[1], y)), mul(r[0], x)).partial_cmp(&f32::from_bits(CAR_SMALL)) != Some(Greater) {
             return None;
         }
         let t = partner.translation;
@@ -3156,15 +3158,16 @@ impl CarActor {
         let Some(hit) = forward.cast(&query)? else {
             return Ok(CarForwardExit::Miss);
         };
-        if !(hit.property_2003 > 0.0) {
+        use std::cmp::Ordering::{Equal, Greater};
+        if hit.property_2003.partial_cmp(&0.0) != Some(Greater) {
             return Ok(CarForwardExit::Property2003);
         }
         let mass = ld(m.mass());
         let energy = fmul(fmul(fmul(mass, ld(speed)), ld(speed)), ld(half));
-        if !(energy >= ld(hit.property_2003)) {
+        if !matches!(energy.partial_cmp(&ld(hit.property_2003)), Some(Greater | Equal)) {
             return Ok(CarForwardExit::Energy);
         }
-        if !(mass > ld(hit.property_2007)) {
+        if mass.partial_cmp(&ld(hit.property_2007)) != Some(Greater) {
             return Ok(CarForwardExit::Mass);
         }
         match hit.link {
@@ -5024,7 +5027,8 @@ struct CarContactShared {
 /// The queue `0x12359B0` the pit test's push `0x450020` writes: 32 records of 0x14 bytes (count `[0x1235988]`). A
 /// push to a full queue is dropped (`0x45004E`, `jge`), as is one while `[0x1235C50]` is set (the head SecuROM moved
 /// to the slot `[0x2455704]`, `cmp byte [0x1235C50], 0`, goes on at `0x450027`, `jne` to the return; the byte is 0 in
-/// all five captures and its setter is not read, so the port never sets it). Each record takes the readers' mask
+/// all five captures, and the only direct store to it in the image is the queue's init at `0x459E31`, which writes
+/// the BL it also writes as the count at `0x459E2B`; the port never sets it). Each record takes the readers' mask
 /// `[0x123598C]`, 1 in all five captures: one reader, the pump's (`0x406AA0` from `0x4048C0`), which drains the
 /// records in order ([`HavokGame::pump_pits`]).
 #[derive(Default)]
@@ -5807,8 +5811,10 @@ impl HavokGame {
         CarContactShared::lock(&self.car_contacts).pits.records().to_vec()
     }
 
-    /// The pump `0x404930`'s arm for the pit queue (`0x404E42`–`0x40503C`; the pump runs in `0x403630`, at
-    /// `0x403675`, which the game frame calls at `0x4C987B` before the substeps `0x4036F0` at `0x4C988F`): each
+    /// The pump `0x404930`'s arm for the pit queue (`0x404E42`–`0x40503C`). The master tick `0x4C9740` runs the
+    /// pump twice a frame: in `0x403630` (`0x403675`, called at `0x4C987B`) before the substeps `0x4036F0`
+    /// (`0x4C988F`), and at `0x4C9C5B` after them and the owner updates (`0x4039A0` at `0x4C98AA`), with no jump
+    /// around either; [`step`] calls it at both places, so a record the substeps push is taken in their frame. Each
     /// record in order (`0x406970` hands over one a call) to its owner, found by guid in the owners' map
     /// `0x17BF888`, whose message slot vtable `+0xEC` takes it. The car owner's is `0x437710`: a
     /// [`CAR_PIT_MESSAGE`] record to an owner with an actor goes to [`CarActor::pit_message`] on link 0's body
@@ -6067,6 +6073,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
         substep(world, game, ecs, around, sub, index == 0)?;
     }
     game.owner_updates(world, dt)?;
+    game.pump_pits(world)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     Ok(())
 }
@@ -10612,6 +10619,13 @@ mod retail {
             let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
             let records = CarRecords { physics: &cars[&c.template], wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
             built.insert(c.guid, car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid)));
+        }
+        // Each car's first rows (36 a car: 18 variants on both sides) hold its partner's captured +0x214: the
+        // ctor's copy of `PitDefence` on the built actor is it, so the pit test reads the capture's value.
+        for r in rows.iter().step_by(36) {
+            let partner = hex(&r["partner"]);
+            let a = built[&partner].actor.as_ref().expect("the partner's actor");
+            assert_eq!(format!("{:08X}", a.pit_defence.to_bits()), r["pdef"], "car 0x{partner:08X}: PitDefence against the capture's +0x214");
         }
         let messages = table_rows(include_str!("../gate_data/car_listener_arms/message_MM.tsv"));
         assert_eq!(messages.len(), 266, "the message rows");
