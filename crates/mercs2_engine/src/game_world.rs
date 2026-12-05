@@ -1508,7 +1508,8 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     }
 
     /// Waking → awake, link children first (`0x4F7CB9`, each a no-op unless waking); the `LineRegion`
-    /// complete places its asset ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete
+    /// complete places its asset ([`StreamingWorld::line_region_complete`]), the weapon listeners' completes
+    /// make the `RuntimeWeapon` ([`StreamingWorld::weapon_listeners_complete`]) and the EquipmentLink complete
     /// makes the record ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
     /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the
     /// ModelName listener made.
@@ -1529,6 +1530,22 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
         self.sw.line_region_complete(key)?;
+        if !self.sw.weapon_listeners(key).is_empty() {
+            match &mut self.present {
+                Some((_, world)) => self.sw.weapon_listeners_complete(key, world)?,
+                None => {
+                    let world = self
+                        .sw
+                        .world
+                        .clone()
+                        .ok_or_else(|| format!("0x{key:08X}: the weapon listeners' completes ran headless with no ECS world attached"))?;
+                    let mut world = world
+                        .try_borrow_mut()
+                        .map_err(|_| format!("0x{key:08X}: the weapon listeners' completes ran while the ECS world is borrowed"))?;
+                    self.sw.weapon_listeners_complete(key, &mut world)?;
+                }
+            }
+        }
         if self.sw.has_equipment_link(key) {
             match &mut self.present {
                 Some((_, world)) => self.sw.equipment_link_complete(key, world)?,
@@ -1553,12 +1570,28 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     }
 
     /// The deactivate listeners run only for an entity whose state is not 0 (`0x4F6B1D`, slot `+0x1C`
-    /// at `0x4F6B77`): the `PopulationDensity` region remove
-    /// ([`StreamingWorld::population_density_deactivate`]). Then each link child is deactivated whatever
-    /// the entity's state (`0x4F6C8F`), a child not asleep leaving the pending queue first.
+    /// at `0x4F6B77`): the weapon listeners' deactivates (listeners 24..26: the weapon's `RuntimeWeapon` and
+    /// `RuntimeOwnerGuid` rows go, [`crate::combat::inventory::weapon_listener_deactivate`]) and the
+    /// `PopulationDensity` region remove ([`StreamingWorld::population_density_deactivate`]). Then each link
+    /// child is deactivated whatever the entity's state (`0x4F6C8F`), a child not asleep leaving the pending
+    /// queue first.
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
+            if !self.sw.weapon_listeners(key).is_empty() {
+                match &mut self.present {
+                    Some((_, world)) => self.sw.weapon_listeners_deactivate(key, world),
+                    None => {
+                        let Some(world) = self.sw.world.clone() else {
+                            panic!("0x{key:08X}: the weapon listeners' deactivates ran headless with no ECS world attached")
+                        };
+                        let Ok(mut world) = world.try_borrow_mut() else {
+                            panic!("0x{key:08X}: the weapon listeners' deactivates ran while the ECS world is borrowed")
+                        };
+                        self.sw.weapon_listeners_deactivate(key, &mut world);
+                    }
+                }
+            }
             self.sw.population_density_deactivate(key);
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
@@ -1579,6 +1612,28 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     /// The asset thread has work out: an entity waiting on it is not stalled.
     fn io_busy(&mut self) -> bool {
         self.sw.assets.as_ref().is_some_and(|a| !a.pending.is_empty())
+    }
+}
+
+/// The weapon owner's relations as the streaming world holds them, for a pending owner the WeaponTrigger
+/// complete applies (`FUN_0051FEE0` at `0x006671B0`): the RuntimePhysicalLink relation the script host lends
+/// the stream. The Players relation is the script host's player roster, which the stream does not see, so a
+/// pending owner other than 0 is an error naming it.
+struct StreamOwners<'a> {
+    links: Option<&'a mercs2_core::RuntimePhysicalLinks>,
+}
+
+impl crate::combat::inventory::OwnerHost for StreamOwners<'_> {
+    fn player_of(&self, character: u32) -> Result<u32, String> {
+        Err(format!(
+            "0x006671B0: the pending owner 0x{character:08X} at the WeaponTrigger complete needs the Players relation 0x00DF9B90, which is the script host's roster, not the streaming world's"
+        ))
+    }
+    fn link_parent(&self, key: u32) -> Result<u32, String> {
+        match self.links {
+            Some(links) => Ok(links.owner_of(key).unwrap_or(0)),
+            None => Err(format!("0x0051FF5C: the link parent of 0x{key:08X} needs the RuntimePhysicalLink relation, not attached to the streaming world")),
+        }
     }
 }
 
@@ -1643,12 +1698,16 @@ fn join_visual(
 /// touches; and a carried weapon's `CarriedBy` edge (its `RuntimeEquipmentLink` row of container `0xDF9510`, made
 /// by `FUN_00527450` through `FUN_00649180`): the EquipmentLink listener's deactivate is `ret 4` and the
 /// WeaponTrigger listener's (vtable `0xBCC4B0` `+0x1C`, `0x6671D0`) drops only the weapon's `0x17BEC08` and
-/// `0x17BF158` rows.
+/// `0x17BF158` rows; and the weapon's `RuntimeWeapon` (`0x17BEC08`), which only that deactivate drops
+/// ([`Activator`]'s deactivate runs it before the visual goes). A pending owner (`0x17BF158`) exists only
+/// before the complete, so never beside a visual, and is not kept here (a round's `RuntimeOwnerGuid` is not a
+/// record past its visual).
 fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Option<mercs2_core::hecs::EntityBuilder> {
     let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok();
     let equipment = world.remove_one::<crate::combat::components::Equipment>(e).ok();
     let carried = world.remove_one::<crate::combat::components::CarriedBy>(e).ok();
-    if inventory.is_none() && equipment.is_none() && carried.is_none() {
+    let weapon = world.remove_one::<crate::combat::components::RuntimeWeapon>(e).ok();
+    if inventory.is_none() && equipment.is_none() && carried.is_none() && weapon.is_none() {
         return None;
     }
     let mut records = mercs2_core::hecs::EntityBuilder::new();
@@ -1660,6 +1719,9 @@ fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Optio
     }
     if let Some(carried) = carried {
         records.add(carried);
+    }
+    if let Some(weapon) = weapon {
+        records.add(weapon);
     }
     Some(records)
 }
@@ -1683,6 +1745,7 @@ pub(crate) fn carries_records(world: &mercs2_core::World, e: mercs2_core::Entity
     world.get::<&crate::combat::components::RuntimeInventory>(e).is_ok()
         || world.get::<&crate::combat::components::Equipment>(e).is_ok()
         || world.get::<&crate::combat::components::CarriedBy>(e).is_ok()
+        || world.get::<&crate::combat::components::RuntimeWeapon>(e).is_ok()
 }
 
 /// The visual entity `e` of an activated human `key` goes, its physics `actor` already taken off it. The
@@ -3212,6 +3275,53 @@ impl StreamingWorld {
             }
         };
         crate::combat::inventory::equipment_link_complete(world, e).map_err(|err| format!("0x{key:08X}: {err}"))
+    }
+
+    /// The weapon listeners in `key`'s component signature (WeaponProjectileBase, WeaponThrown, WeaponTrigger:
+    /// bits 189, 193, 194), in the activation array's order, read as [`Self::has_equipment_link`] reads
+    /// EquipmentLink's: its own key's template records, else its catalog parent's.
+    fn weapon_listeners(&self, key: u32) -> Vec<crate::combat::inventory::WeaponListener> {
+        let table = &self.templates.weapon_listeners;
+        table.get(&key).or_else(|| self.catalog.get(key).and_then(|o| table.get(&o.parent))).cloned().unwrap_or_default()
+    }
+
+    /// The weapon listeners' completes ([`crate::combat::inventory::weapon_listener_complete`]) on `key`'s entity:
+    /// the one bound to it, or a new one bound to it here (as [`Self::equipment_link_complete`]), which the
+    /// visual joins and which keeps the row past the visual ([`take_records`]) until a deactivate drops it.
+    /// WeaponProjectileBase's complete `0x00666220` goes on to build the weapon's RuntimeWeaponProjectile
+    /// (`0x006662B3..`): STAND-IN, not ported (listed in the support inventory).
+    fn weapon_listeners_complete(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
+        let listeners = self.weapon_listeners(key);
+        if listeners.is_empty() {
+            return Ok(());
+        }
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        let e = match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        };
+        let links = self.links.clone();
+        let links = links.as_ref().map(|l| l.borrow());
+        let host = StreamOwners { links: links.as_deref() };
+        for l in listeners {
+            crate::combat::inventory::weapon_listener_complete(world, &host, e, key, l).map_err(|err| format!("0x{key:08X}: {err}"))?;
+        }
+        Ok(())
+    }
+
+    /// The weapon listeners' deactivates ([`crate::combat::inventory::weapon_listener_deactivate`]) on `key`'s
+    /// bound entity, when it has one.
+    fn weapon_listeners_deactivate(&mut self, key: u32, world: &mut mercs2_core::World) {
+        let listeners = self.weapon_listeners(key);
+        if let Some(e) = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e)) {
+            for l in listeners {
+                crate::combat::inventory::weapon_listener_deactivate(world, e, l);
+            }
+        }
     }
 
     /// The `Equipment` row (`0x017BCDB8`) the spawned `key` answers, kept as the `Equipment` component of its
