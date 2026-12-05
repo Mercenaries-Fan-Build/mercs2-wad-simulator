@@ -1744,42 +1744,51 @@ impl CarRayOwner {
     }
 }
 
-/// What the wheel cast `0x44E2C0` and its record `0x414530` read of the root collidable a ray hits:
-/// its `0x2001` link's owner's guid (`[link + 0x40] + 0x10`, `None` for a root without a link, which the
-/// game collector `0x412D70` refuses), the link's `+0x54` (its index in its owner's list) and its shape
-/// (the surface `0x40E240`).
-pub trait CarRayLinks<H> {
+/// The world as the owner raycast reaches it: the Havok world that holds the owner's phantom (and the
+/// listener of the pair reports its add makes), the castRay `0x8DE750` of a phantom there, and what the
+/// wheel cast `0x44E2C0` and its record `0x414530` read of the root collidable a ray hits: its `0x2001`
+/// link's owner's guid (`[link + 0x40] + 0x10`, `None` for a root without a link, which the game
+/// collector `0x412D70` refuses), the link's `+0x54` (its index in its owner's list) and its shape (the
+/// surface `0x40E240`). The cast and the three reads take the world shared: the cast reads the phantom's
+/// overlap array and its members while the collector asks for the roots' links and shapes.
+pub trait CarRayWorld<H> {
+    fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener);
+    fn cast_ray(&self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String>;
     fn owner_of(&self, root: H) -> Option<u32>;
     fn link_index(&self, root: H) -> Result<u32, String>;
     fn shape(&self, root: H) -> Result<&RootShape, String>;
 }
 
-/// The world as the owner raycast reaches it: the Havok world that holds the owner's phantom (and the
-/// listener of the pair reports its add makes), and the castRay `0x8DE750` of a phantom there.
-pub trait CarRayWorld<H> {
-    fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener);
-    fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String>;
-}
-
 /// The game's [`CarRayWorld`]: the world's AABB phantom cast ([`WorldAabbPhantomCast`]: `0x8DE750` over
-/// the phantom's overlap array `+0xC0`, each member as the world holds it).
+/// the phantom's overlap array `+0xC0`, each member as the world holds it), the game's links as the
+/// listener and as the roots' links ([`Links::get_handle`], [`Links::link_index`]), and each root's
+/// collidable shape as the world holds it ([`HavokWorld::collidable`]).
 pub struct CarRayHavok<'a> {
     pub world: &'a mut HavokWorld,
-    pub listener: &'a mut dyn EntityListener,
+    pub links: &'a mut Links,
 }
 
 impl CarRayWorld<BroadphaseHandle> for CarRayHavok<'_> {
     fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
-        (&mut *self.world, &mut *self.listener)
+        (&mut *self.world, &mut *self.links)
     }
-    fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+    fn cast_ray(&self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
         WorldAabbPhantomCast { world: &*self.world, phantom }.cast_ray(input, collector)
+    }
+    fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
+        self.links.get_handle(root).map(|l| l.owner.guid)
+    }
+    fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
+        self.links.link_index(root)
+    }
+    fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
+        self.world.collidable(root).shape.ok_or_else(|| format!("the wheel cast's hit root {root:?} has no shape"))
     }
 }
 
 /// The castRay of phantom `phantom` of `world`, as the owner raycast hands it to the game ray.
 struct CarPhantomCast<'a, H> {
-    world: &'a mut dyn CarRayWorld<H>,
+    world: &'a dyn CarRayWorld<H>,
     phantom: usize,
 }
 
@@ -1790,12 +1799,11 @@ impl<H> PhantomRayCast<H> for CarPhantomCast<'_, H> {
 }
 
 /// The world as the wheel casts see it: the car's owner, its main link (for the phantom's create arm),
-/// the world of its phantom and the hit roots' links.
+/// and the world of its phantom with the hit roots' links.
 pub struct CarRays<'a, H> {
     pub owner: &'a mut CarRayOwner,
     pub main_link: Option<CarMainLink<'a>>,
     pub world: &'a mut dyn CarRayWorld<H>,
-    pub links: &'a dyn CarRayLinks<H>,
 }
 
 /// One axle's sums of the suspension `0x449DC0` (0x34 bytes on its stack, `[esp+0x40]` and
@@ -1916,6 +1924,13 @@ const CAR_MASS_CHANGER_OWN: u32 = 0x3F80_0000;
 const CAR_MASS_CHANGER_PARTNER: u32 = 0x4000_0000;
 
 impl CarActor {
+    /// The actor's "may the body sleep" answer, vtable slot `+0x20` (`0xBAA380` = `0x449440`): no while
+    /// `[0xB9B664]` 1.0 is above [`CarActor::age`] (`comiss`/`jbe`, so a NaN age answers yes). A command whose
+    /// value counts resets the age (`0x437359`–`0x437368`), which keeps the body awake for a second.
+    pub fn may_sleep(&self) -> bool {
+        ONE.partial_cmp(&self.age) != Some(std::cmp::Ordering::Greater)
+    }
+
     /// The owner's reload `0x449C70(eax = actor, ecx = record)` (from [`CarBuild::owner_update`]), every copy an x87
     /// `fld`/`fstp`:
     /// - `+0x1B4` `HiSpeedGrip`, `+0x180` `MaxSpeed`, `+0x184` `ReverseMaxSpeed`, `+0x188` `SteerSpeed`, `+0x190`
@@ -2773,8 +2788,8 @@ impl CarActor {
             let b = &rays.world.havok().0.aabb_phantom(p).aabb;
             [b.min, b.max]
         };
-        let links = rays.links;
-        let hit = phantom_game_ray(&mut CarPhantomCast { world: &mut *rays.world, phantom: p }, &aabb, from, to, rays.owner.guid, &|r| links.owner_of(r), &mut |r| links.shape(r))?;
+        let links: &dyn CarRayWorld<H> = &*rays.world;
+        let hit = phantom_game_ray(&mut CarPhantomCast { world: links, phantom: p }, &aabb, from, to, rays.owner.guid, &|r| links.owner_of(r), &mut |r| links.shape(r))?;
         let w = &mut self.wheels[k];
         let Some(h) = hit else {
             w.hit_guid = 0;
@@ -4213,11 +4228,24 @@ pub struct Link {
 /// - **Activated** (`0x41C3A0`, slot 2): `link + 0x58` = 1, the link and its owner onto those two
 ///   lists. No wake.
 ///
-/// Their readers (read by ws-vehicles21): the walker list `[0x117504C] + 0x24C` (list object `+0x244`) is the
-/// substep walker `0x416AD0`'s (each listed link's actions' slot 9, the boats' and cars' pre-steps) and the
-/// post-physics `0x4039A0`'s (`0x41EA20` per link, `0x403A78`); the owner list `+0x38AC` is `0x403BF0`'s (owner
-/// vtable `+0xD0`, the car's owner update `0x437E90`, once per frame after the substeps). The port keeps neither
-/// list nor `link + 0x58` yet: its boat pre-step runs for every boat, awake or not.
+/// Their readers: the walker list `[0x117504C] + 0x24C` (list object `+0x244`) is the substep walker
+/// `0x416AD0`'s (each listed link's actions' slot 9, the boats' and cars' pre-steps, [`step`]) and the
+/// post-physics `0x4039A0`'s (`0x41EA20` per link, `0x403A78`, not ported); the owner list `+0x38AC` is
+/// `0x403BF0`'s (owner vtable `+0xD0`, the car's owner update `0x437E90`, once per frame after the substeps).
+/// The port keeps both ([`Links::walker`], [`Links::owners`]):
+/// - Both lists append at their tail and hold an entry once: the activation tests the walker list from its head
+///   (`0x41C3AE`–`0x41C3C1`) before `0x499790` (SecuROM slot `[0x245E220]` → `0x4E4470` in the mid-mission
+///   capture: object `+0` count, `+4` tail, `+8` head; nodes `{+0 link, +4 next, +8 previous}`; a new node goes
+///   after the tail, `0x4E4502`–`0x4E4536`), and the owner list (`0x41C3E7`–`0x41C3FA`) before `0x4077F0`
+///   (`[0x24586DC]` → `0x567BF0`: `+0` count, `+4` head, `+8` tail; the node after the tail, `0x567C34`–`0x567C3E`).
+/// - Removal keeps the others' order: the walker list's `0x416B80` (`[0x2459198]` → `0x656930`, a doubly linked
+///   unlink) and the owner list's inline unlink (`0x41C362`–`0x41C392`).
+/// - `link + 0x58` is set and cleared with the walker list's entry, so the port holds the entry alone.
+/// - The link's teardown takes its link off the walker list after the physics off (`0x41E5B6` → `0x41E611` /
+///   `0x41E61C`), and the owner's teardown `0x42F340` takes the owner off the owner list after its links
+///   (`0x42F407`–`0x42F44B`): [`Links::remove_body`], which takes the owner off with its last link. The physics
+///   off alone (`0x41D630` → `0x51DA80`) touches neither list, and the world's removal `0x8D75D0` calls no
+///   deactivation, so a body taken out of the world while awake keeps its link on the walker list.
 ///
 /// A phantom's link (the human's, made in the actor's virtual `FUN_00426590`) is the same class with
 /// its `+0x34` the phantom; phantoms have no entity listener, so only its owner is read.
@@ -4236,8 +4264,15 @@ pub struct Links {
     by_phantom: HashMap<usize, Link>,
     /// Each owner's list, by the owner's guid ([`LinkOwner::guid`]).
     by_owner: HashMap<u32, Vec<BroadphaseHandle>>,
-    /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`).
+    /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`, the car actor's
+    /// `0x449440`).
     may_sleep: HashMap<usize, bool>,
+    /// The walker list `[0x117504C] + 0x24C`: the links of the bodies the activation put on it, by body, in
+    /// the list's order.
+    walker: Vec<usize>,
+    /// The owner list `[0x117504C] + 0x38AC`: the owners the activation put on it, by guid, in the list's
+    /// order.
+    owners: Vec<u32>,
 }
 
 impl Links {
@@ -4290,6 +4325,16 @@ impl Links {
         u32::try_from(i).map_err(|_| format!("owner 0x{:08X}'s link index {i} is past u32", link.owner.guid))
     }
 
+    /// The walker list `[0x117504C] + 0x24C` by the bodies of its links, head first.
+    pub fn walker(&self) -> &[usize] {
+        &self.walker
+    }
+
+    /// The owner list `[0x117504C] + 0x38AC` by the owners' guids, head first.
+    pub fn owners(&self) -> &[u32] {
+        &self.owners
+    }
+
     /// Put `link` on `body`, at the end of its owner's list.
     fn insert_body(&mut self, body: usize, link: Link) {
         self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Entity(body));
@@ -4298,20 +4343,24 @@ impl Links {
         }
     }
 
-    /// Take the link off `body` and out of its owner's list.
+    /// Take the link off `body` (its teardown: off the walker list, `0x41E611` / `0x41E61C`) and out of its
+    /// owner's list.
     fn remove_body(&mut self, body: usize) -> Option<Link> {
         let link = self.by_body.remove(&body)?;
+        self.walker.retain(|&b| b != body);
         self.leave_owner(link.owner.guid, BroadphaseHandle::Entity(body));
         Some(link)
     }
 
-    /// `0x41EED0`: `handle`'s link out of the list of owner `guid`, the last link into its place.
+    /// `0x41EED0`: `handle`'s link out of the list of owner `guid`, the last link into its place. With the
+    /// last link gone the owner is torn down, which takes it off the owner list (`0x42F407`).
     fn leave_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
         let list = self.by_owner.get_mut(&guid).unwrap_or_else(|| panic!("owner 0x{guid:08X} has no link list to take {handle:?} out of"));
         let k = list.iter().position(|&h| h == handle).unwrap_or_else(|| panic!("owner 0x{guid:08X}'s link list does not hold {handle:?}"));
         list.swap_remove(k);
         if list.is_empty() {
             self.by_owner.remove(&guid);
+            self.owners.retain(|&g| g != guid);
         }
     }
 
@@ -4337,14 +4386,38 @@ impl EntityListener for Links {
 
     fn entity_removed(&mut self, _world: &mut HavokWorld, _entity: usize) {}
 
-    fn entity_activated(&mut self, _world: &mut HavokWorld, _entity: usize) {}
+    /// `0x41C3A0`: the link onto the walker list and its owner onto the owner list, each unless it is on it
+    /// already.
+    fn entity_activated(&mut self, _world: &mut HavokWorld, entity: usize) {
+        let guid = self.of(entity, "activated").owner.guid;
+        if !self.walker.contains(&entity) {
+            self.walker.push(entity);
+        }
+        if !self.owners.contains(&guid) {
+            self.owners.push(guid);
+        }
+    }
 
+    /// `0x41C270`: the link off the walker list; each action's "may sleep" answer, a no waking the body
+    /// (`0x41C2C0`–`0x41C2CD`); then the owner off the owner list unless another of its links has a body whose
+    /// island is marked active (`0x41C2ED`–`0x41C328`: `0x8DD630` answers the island's `+0x26` bits 2–3, 0
+    /// for a body in no island; a link without a body, `+0x38` 0, is passed over).
     fn entity_deactivated(&mut self, world: &mut HavokWorld, entity: usize) {
-        for action in self.of(entity, "put to sleep").actions.clone() {
+        self.walker.retain(|&b| b != entity);
+        let link = self.of(entity, "put to sleep");
+        let (actions, guid) = (link.actions.clone(), link.owner.guid);
+        for action in actions {
             let may_sleep = *self.may_sleep.get(&action).unwrap_or_else(|| panic!("0x41C2C0: action {action} on entity {entity} has no answer to its slot +0x20 (may the body sleep)"));
             if !may_sleep {
                 world.activate(entity);
             }
+        }
+        let awake = self.owner_links(guid).iter().any(|&h| match h {
+            BroadphaseHandle::Entity(b) if b != entity => world.entities.bodies[b].island().is_some_and(|i| world.island(i).is_marked_active()),
+            _ => false,
+        });
+        if !awake {
+            self.owners.retain(|&g| g != guid);
         }
     }
 }
@@ -4397,6 +4470,161 @@ impl WorldBoxQuery for WorldBoxes<'_> {
         Ok(BoxPenetrations { owners: a.owners, pairs })
     }
 }
+
+/// The car's contact listener on its body (the actor ctor adds it to the body's contact listeners,
+/// `0x8DD9E0`, and its entity listeners, `0x8DDDD0`, at `0x449B32`–`0x449B3D`): its contact interface
+/// (vtable `0xBAA338`) is added [`CarContactListener::point_added`] (`0x448FE0`), confirmed `0x848E30` (`ret 4`),
+/// removed [`CarContactListener::point_removed`] (`0x449120`) and process `0x848E30`; its entity interface
+/// (`0xBAA34C`) is the destructor thunk `0x440B40`, added and removed `0x848E30`, `0x4027B0` (which calls those
+/// two) and the deleted slot `0x42EE50` (the listener off the body), so nothing there to port.
+///
+/// The listener is one object in the exe, which applyAction (its `+0x14`) and the contact slots (`+0x1C`) share:
+/// the body holds this one, and the car's step copies it into [`CarActor::listener`] before applyAction and
+/// back after (nothing else runs between). An error of the added slot (an arm that is not ported) waits here
+/// until the step ends.
+#[derive(Clone)]
+struct CarContacts {
+    state: std::sync::Arc<std::sync::Mutex<CarContactsState>>,
+}
+
+struct CarContactsState {
+    /// `+0x10`: the body the listener is on (its world handle, set once the body is an entity).
+    body: Option<usize>,
+    listener: CarContactListener,
+    failed: Option<String>,
+}
+
+impl CarContacts {
+    fn new(listener: CarContactListener) -> CarContacts {
+        CarContacts { state: std::sync::Arc::new(std::sync::Mutex::new(CarContactsState { body: None, listener, failed: None })) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CarContactsState> {
+        self.state.lock().unwrap_or_else(|e| panic!("the car's contact listener's lock was poisoned: {e}"))
+    }
+}
+
+impl mercs2_physics::hkp::entity::ContactListener for CarContacts {
+    fn contact_point_added(&mut self, event: &mut mercs2_physics::hkp::contact::ContactPointAddedEvent<'_>) {
+        let mut s = self.lock();
+        let body = s.body.unwrap_or_else(|| panic!("the car's contact listener runs on a body that is no entity"));
+        // `0x44903D`: the other body is the event's A unless A is the listener's.
+        let (own, other) = if event.body_a == body { (0, 1) } else { (1, 0) };
+        let partner = CarContactPartner::Entity { motion_type: event.motion_types[other] };
+        if let Err(e) = s.listener.point_added(event.linear_velocities[own], partner, &mut event.properties.restitution) {
+            s.failed.get_or_insert(format!("entity {body}: {e}"));
+        }
+    }
+
+    fn contact_point_confirmed(&mut self, _event: &mut mercs2_physics::hkp::contact::ContactPointConfirmedEvent<'_>) {}
+
+    fn contact_point_removed(&mut self, _event: &mercs2_physics::hkp::contact::ContactPointRemovedEvent<'_>) {
+        self.lock().listener.point_removed();
+    }
+
+    fn contact_process(&mut self, _event: &mercs2_physics::hkp::contact::ContactProcessEvent<'_>) {}
+}
+
+/// A car in the Havok world ([`HavokGame::insert_car`]): what the car owner (vtable [`CAR_OWNER`]) holds once
+/// its build slot `0x436CC0` has run, with its links' bodies as entities of the world.
+pub struct CarHavok {
+    /// The `_CarPhysicsV2` record the car was built from: the owner update's template record (`0x5857E0`).
+    pub template: mercs2_formats::car_physics::CarPhysics,
+    /// The links' bodies, in link order.
+    pub bodies: Vec<usize>,
+    /// The actor (`+0x158`), an action on link 0's body; `None` without one.
+    pub actor: Option<CarActor>,
+    /// The owner as the wheel casts and the box move read it.
+    pub owner: CarRayOwner,
+    /// Owner byte `+0x15C` ([`CarBuild::ai_record`]).
+    pub ai_record: bool,
+    /// Owner byte `+0x40` (vtable `+0x30` = `0x42C090`): 0 from the base ctor (`0x42F063`). Its writer, the link
+    /// event slot `0x433430` (through `+0x2C` = `0x42C0A0`), is not ported, so a car the player sits in keeps 0.
+    pub owner_flag_40: bool,
+    contacts: CarContacts,
+}
+
+impl CarHavok {
+    /// The actor's applyAction `0x44DB60` in the world's step: the body's listener into the actor's, the
+    /// actor on link 0's body ([`WorldCarBody`]) with the step's `delta_time` (stepInfo `+8`, `0x44DC84`), the
+    /// clock and the game's grip latch, then the actor's listener back on the body.
+    fn apply_action(&mut self, world: &mut HavokWorld, dt: f32, clock: Option<f32>, latch: &mut CarGripLatch) -> Result<(), String> {
+        let guid = self.owner.guid;
+        let clock = clock.ok_or_else(|| format!("car 0x{guid:08X}: applyAction 0x44DB60 needs the clock [0xDFBD84], which the frame has not supplied (HavokGame::car_inputs)"))?;
+        let actor = self.actor.as_mut().unwrap_or_else(|| panic!("car 0x{guid:08X}: an actor action without an actor"));
+        actor.listener = self.contacts.lock().listener.clone();
+        let r = actor.apply_action(&mut WorldCarBody { world, body: self.bodies[0] }, self.owner_flag_40, dt, clock, latch);
+        self.contacts.lock().listener = actor.listener.clone();
+        r.map_err(|e| format!("car 0x{guid:08X}: {e}"))
+    }
+}
+
+/// What the cars' step reads from outside the physics, which the frame supplies (the runtime does not yet:
+/// the cars' switch-on wires it). A car's step that needs one the frame has not given is an error naming it.
+#[derive(Default)]
+pub struct CarFrameInputs {
+    /// `[0xDFBD84]`: the clock the player's drive reads (the session snapshot `0x6CECF0` publishes it each
+    /// tick; in a single-player game the time at `[0x1175D34] + 0x18`, INFERRED from the decomp).
+    pub clock: Option<f32>,
+    /// The player table `[0x11761B0] + 0x200`: each entry's `+0x20`, `None` for a null entry (the owner
+    /// update's player test, [`CarBuild::owner_update`]).
+    pub players: Option<[Option<u32>; CAR_PLAYER_SLOTS]>,
+    /// The seats the driver lookup `0x5362E0` walks ([`car_driver`]).
+    pub seats: Option<ScriptSeats>,
+}
+
+/// **STAND-IN** for the `SeatLink` / `SeatParameters` / `RiderLink` relations the driver lookup `0x5362E0`
+/// walks ([`CarSeatLinks`]): the port holds no seat objects and no such relations, only the script host's seat
+/// map (rider → vehicle and seat code, `GameScriptHost::seated`). Each rider of a vehicle is one seat, in rider
+/// order; the code `"d"` (the host's driver seat) stands for `bIsDriverSeat`; every rider's `RiderLink` record
+/// word 0 is 0. It cannot answer where the exe's `SeatLink` cursor order would decide: two riders in a
+/// vehicle's driver seat are refused when the map is taken ([`ScriptSeats::new`]). Listed in the support
+/// inventory; real seat objects are their own part.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptSeats {
+    /// (vehicle, rider, driver seat) in rider order.
+    seats: Vec<(u32, u32, bool)>,
+}
+
+impl ScriptSeats {
+    /// The stand-in over the script host's `seated()` rows (rider, vehicle, seat code). A guid past 32 bits
+    /// is an error, and so is a vehicle with more than one rider in its driver seat.
+    pub fn new(seated: &[(u64, u64, String)]) -> Result<ScriptSeats, String> {
+        let mut seats = Vec::with_capacity(seated.len());
+        for (rider, vehicle, code) in seated {
+            let r = u32::try_from(*rider).map_err(|_| format!("the seat map's rider 0x{rider:X} is no 32-bit guid"))?;
+            let v = u32::try_from(*vehicle).map_err(|_| format!("the seat map's vehicle 0x{vehicle:X} is no 32-bit guid"))?;
+            let driver = code == "d";
+            if driver && seats.iter().any(|&(w, _, d)| w == v && d) {
+                return Err(format!(
+                    "vehicle 0x{v:08X} has two riders in its driver seat: which one 0x5362E0 answers is the SeatLink cursor's order, which the seat-map stand-in does not hold"
+                ));
+            }
+            seats.push((v, r, driver));
+        }
+        Ok(ScriptSeats { seats })
+    }
+}
+
+impl CarSeatLinks for ScriptSeats {
+    fn seat(&mut self, vehicle: u32, k: usize) -> Option<u32> {
+        let i = self.seats.iter().enumerate().filter(|(_, s)| s.0 == vehicle).nth(k)?.0;
+        Some(u32::try_from(i).expect("the seat map's length fits a u32"))
+    }
+    fn seat_parameters(&mut self, seat: u32) -> Option<u32> {
+        Some(if self.seats[seat as usize].2 { SEAT_IS_DRIVER } else { 0 })
+    }
+    fn rider_state(&mut self, _seat: u32) -> Option<u32> {
+        Some(0)
+    }
+    fn rider(&mut self, seat: u32) -> u32 {
+        self.seats[seat as usize].1
+    }
+}
+
+/// `f32 [0xB977F8]` = 1e-4: a frame shorter than this stores 0 as `[mgr + 0x23A8]` (`0x403630`, `comiss`/`jbe`
+/// at `0x40363F`), and `0x4039A0` runs the owner updates only when that word is above 0.0 (`0x4039AE`).
+const OWNER_UPDATE_MIN_FRAME: u32 = 0x38D1_B717;
 
 /// One streamed unit's bodies in the world.
 struct Unit {
@@ -4452,6 +4680,14 @@ pub struct HavokGame {
     /// construction (the streamer's builds hold this same counter, [`Self::system_groups`]) and every
     /// human's activation draw from it.
     system_groups: Rc<RefCell<u16>>,
+    /// The cars in the world, by their owners' guids ([`Self::insert_car`]).
+    cars: std::collections::BTreeMap<u32, CarHavok>,
+    /// Each car actor's action, with its car's guid.
+    car_actions: HashMap<usize, u32>,
+    /// The tyres' process static `0x44F050` ([`CarGripLatch`]): one for the game.
+    pub car_grip: CarGripLatch,
+    /// What the cars' step reads from outside the physics.
+    pub car_inputs: CarFrameInputs,
 }
 
 impl HavokGame {
@@ -4885,6 +5121,169 @@ impl HavokGame {
         Ok(())
     }
 
+    /// The car `build` (built by [`car`] from `template`) becomes the car owner's links in `world`, as the
+    /// build slot `0x436CC0` leaves them, and the owner's physics goes on as the slot's caller turns it on:
+    ///
+    /// 1. Each link's body an entity of `world` with its link to the build's owner (vtable [`CAR_OWNER`]) and
+    ///    its `+0x5A` ([`CarBuild::wake_on_add`]: the main link's, `0x43700C`); its actions the body's buoyancy
+    ///    action (`0x431080`) and, on link 0, then the actor (`0x437146`–`0x437165`). Link 0's body carries the
+    ///    actor's contact listener ([`CarContacts`]), as the actor ctor added it.
+    /// 2. The owner's physics on (`0x4301A0`) for each link in link order ([`Self::physics_on`]): the bodies
+    ///    wait in the add queue for the next flush.
+    ///
+    /// A guid already in the world, a body without a shape (no collidable), or a buoyancy list that is not one
+    /// action per body is an error.
+    pub fn insert_car(&mut self, world: &mut HavokWorld, build: CarBuild, template: mercs2_formats::car_physics::CarPhysics) -> Result<(), String> {
+        let CarBuild { bodies, groups, buoyancy, owner, wake_on_add, actor, ai_record, .. } = build;
+        let guid = owner.guid;
+        if self.cars.contains_key(&guid) {
+            return Err(format!("car 0x{guid:08X} is put in the Havok world twice"));
+        }
+        if wake_on_add.len() != bodies.len() || (!buoyancy.is_empty() && buoyancy.len() != bodies.len()) {
+            return Err(format!("car 0x{guid:08X}: {} bodies, {} link +0x5A bytes and {} buoyancy actions", bodies.len(), wake_on_add.len(), buoyancy.len()));
+        }
+        let contacts = actor.as_ref().map(|a| CarContacts::new(a.listener.clone()));
+        let mut buoyancy = buoyancy.into_iter();
+        let mut handles = Vec::with_capacity(bodies.len());
+        for (k, b) in bodies.into_iter().enumerate() {
+            let WorldBody { mut body, shape, collision_filter_info, quality_type } = b.into_world_body().map_err(|e| format!("car 0x{guid:08X} link {k}: {e}"))?.ok_or_else(|| format!("car 0x{guid:08X} link {k}: its body has no shape, so no collidable to put in the world"))?;
+            if let (0, Some(c)) = (k, &contacts) {
+                body.contact_listeners.push(Box::new(c.clone()));
+            }
+            let e = world.create_entity(body, shape, collision_filter_info, quality_type);
+            let mut actions = Vec::new();
+            if let Some(action) = buoyancy.next() {
+                let h = world.create_action(vec![e]);
+                self.buoyancy.insert(h, LinkedBuoyancy { action, body: e, submerged: 0.0 });
+                actions.push(h);
+            }
+            if let (0, Some(c)) = (k, &contacts) {
+                c.lock().body = Some(e);
+                let h = world.create_action(vec![e]);
+                self.car_actions.insert(h, guid);
+                actions.push(h);
+            }
+            self.links.insert_body(e, Link { owner, actions, wake_on_add: wake_on_add[k], physics_on: false });
+            handles.push(e);
+        }
+        let contacts = contacts.unwrap_or_else(|| CarContacts::new(CarContactListener { owner_flag_40: false, pit_attack: 0.0, points: 0 }));
+        let car = CarHavok { template, bodies: handles.clone(), actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, owner_flag_40: false, contacts };
+        self.cars.insert(guid, car);
+        for e in handles {
+            self.physics_on(world, e);
+        }
+        Ok(())
+    }
+
+    /// The car owner `guid`'s teardown `0x42F340`: each link's teardown in link order (the owner's physics
+    /// off, `0x41D630`; the link off the walker list; the link, its actions and its body released), then the
+    /// phantom off (`0x4327D0(0)` at `0x42F3FC`, [`CarRayOwner::phantom_off`]) and the owner off the owner list
+    /// (`0x42F407`, with its last link). A car that is not in the world is an error.
+    pub fn remove_car(&mut self, world: &mut HavokWorld, guid: u32) -> Result<(), String> {
+        let mut car = self.cars.remove(&guid).ok_or_else(|| format!("car 0x{guid:08X} is taken out of the Havok world without being in it"))?;
+        for e in car.bodies {
+            self.physics_off(world, e);
+            if let Some(link) = self.links.remove_body(e) {
+                for action in link.actions {
+                    self.buoyancy.remove(&action);
+                    self.car_actions.remove(&action);
+                    world.release_action(action);
+                }
+            }
+            world.release_entity(e);
+        }
+        car.owner.phantom_off(world, &mut self.links);
+        Ok(())
+    }
+
+    /// The car of owner `guid` in the world.
+    pub fn car(&self, guid: u32) -> Option<&CarHavok> {
+        self.cars.get(&guid)
+    }
+
+    /// The car of owner `guid` in the world, to write (its actor's inputs `+0x28`..`+0x34`, its owner's
+    /// `+0x40`).
+    pub fn car_mut(&mut self, guid: u32) -> Option<&mut CarHavok> {
+        self.cars.get_mut(&guid)
+    }
+
+    /// The car actor's slot 9, the wheel casts `0x44D9B0` ([`CarActor::wheel_casts`]), of car `guid` as the
+    /// substep walker calls it: on link 0's body as the world holds it, its owner's `+0x40`, the game's world
+    /// and links ([`CarRayHavok`]) with the main link (`0x42C040`: link 0's body's shape and transform).
+    fn car_wheel_casts(&mut self, world: &mut HavokWorld, guid: u32, dt: f32, first: bool) -> Result<(), String> {
+        let HavokGame { cars, links, .. } = self;
+        let car = cars.get_mut(&guid).unwrap_or_else(|| panic!("the walker reaches car 0x{guid:08X}'s actor, which is not in the world"));
+        let actor = car.actor.as_mut().unwrap_or_else(|| panic!("car 0x{guid:08X}: an actor action without an actor"));
+        let b0 = car.bodies[0];
+        let body = {
+            let b = &world.entities.bodies[b0];
+            mercs2_physics::hkp::RigidBody::new(b.motion.clone(), b.material, b.uid, b.process_contact_callback_delay)
+        };
+        let shape = world.narrowphase.body(b0).shape.clone();
+        let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
+        actor.wheel_casts(&body, car.owner_flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, dt, first).map_err(|e| format!("car 0x{guid:08X}: {e}"))
+    }
+
+    /// The substep walker `0x416AD0(dt, first)` (from the substep `0x413F90` at `0x41405E`, before the world's
+    /// step): for each link on the walker list from its head, each of its actions' slot 9 in the action list's
+    /// order (`0x416AF3`–`0x416B1C`) with the substep time and (substep index == 0):
+    /// - a buoyancy action or gravity scaler: `0x9AB820`, `ret 8` (slot 9 of `0xBAA4EC` and `0xBA91C4`);
+    /// - a boat's action: the boat's pre-step `0x446BD0` (`mercs2_vehicle::boat_pre_step_system`) on `around`'s
+    ///   water and the ground query through the terrain cells ([`HavokGame::ground`]);
+    /// - a car's actor: its wheel casts ([`Self::car_wheel_casts`]);
+    /// - any other: an error naming it.
+    fn walk<W: BuoyancyWater>(&mut self, world: &mut HavokWorld, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
+        let boat_actions: HashMap<usize, usize> = self.boats.values().map(|&(body, action)| (action, body)).collect();
+        for body in self.links.walker.clone() {
+            for action in self.links.of(body, "walked").actions.clone() {
+                if self.buoyancy.contains_key(&action) || self.gravity.contains_key(&action) {
+                    continue;
+                }
+                if let Some(&b) = boat_actions.get(&action) {
+                    mercs2_vehicle::boat_pre_step_system(ecs, &crate::riding::BoatAround { water: around, terrain: &*self, world }, world, b, dt, first)?;
+                    continue;
+                }
+                if let Some(&guid) = self.car_actions.get(&action) {
+                    self.car_wheel_casts(world, guid, dt, first)?;
+                    continue;
+                }
+                return Err(format!("the substep walker 0x416AD0 reaches action {action} on entity {body}, which is no boat's, car's, buoyancy action or gravity scaler: its slot 9 is not ported"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner updates of a frame of `t` seconds, after its physics substeps: `0x403630` stores `t` as
+    /// `[mgr + 0x23A8]`, 0 when below [`OWNER_UPDATE_MIN_FRAME`]; with that above 0.0 `0x4039A0` calls
+    /// `0x403BF0`, which calls each owner's vtable `+0xD0` on the owner list from its head (`0x403C02`–`0x403C27`):
+    /// - a car's `0x437E90` ([`CarBuild::owner_update`]) with its driver ([`car_driver`] over the frame's seats),
+    ///   the frame's player table, its template record and its phantom's world ([`CarRayHavok`]);
+    /// - every other owner class on the list (boat, prop, static and terrain owners: `+0xD0` = `0x42F910`) the
+    ///   box move `0x432940` alone, which returns at once without a phantom (`+0x68`): only the car owner's
+    ///   raycast makes one.
+    ///
+    /// Not ported: `0x403BF0`'s count `[mgr + 0x23FC]` += 1 and its second list `0x198D768` (no car owner was
+    /// read on it), and `0x4039A0`'s other calls.
+    fn owner_updates(&mut self, world: &mut HavokWorld, t: f32) -> Result<(), String> {
+        let stored = if f32::from_bits(OWNER_UPDATE_MIN_FRAME) > t { 0.0 } else { t };
+        if stored.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return Ok(());
+        }
+        for guid in self.links.owners.clone() {
+            let HavokGame { cars, links, car_inputs, .. } = self;
+            let Some(car) = cars.get_mut(&guid) else { continue };
+            let seats = car_inputs.seats.as_mut().ok_or_else(|| format!("car 0x{guid:08X}: the owner update 0x437E90 walks the seats (0x5362E0), which the frame has not supplied (HavokGame::car_inputs)"))?;
+            let driver = car_driver(guid, seats);
+            let players = car_inputs.players.as_ref().ok_or_else(|| format!("car 0x{guid:08X}: the owner update 0x437E90 reads the player table [0x11761B0] + 0x200, which the frame has not supplied (HavokGame::car_inputs)"))?;
+            let b0 = car.bodies[0];
+            let shape = world.narrowphase.body(b0).shape.clone();
+            let transform = body_transform(&world.entities.bodies[b0]);
+            let main_link = Some(CarMainLink { shape: &shape, transform });
+            car_owner_update(car.actor.as_mut(), &mut car.ai_record, &car.template, driver, players, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } });
+        }
+        Ok(())
+    }
+
     /// Where each unit whose first link's body is not fixed and is in the world stands: the unit, and the
     /// translation and rotation of its entity that put the body where the world has it (the body's
     /// place in the entity's frame is the one it was built with). In the units' order.
@@ -4955,15 +5354,16 @@ pub fn substeps(t: f32) -> u32 {
 /// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
 /// 4. the add queue's flush (`0x403694`: the frame function flushes before its job loop);
 /// 5. [`substeps`]`(dt)` substeps of `dt / n` (`divss` at `0x4037B2`), each (`0x4037F1`–`0x40398F`):
-///    the walker `FUN_00416AD0` (from `FUN_00413F90`), which runs each action's slot 9 with the
-///    substep time and (substep index == 0) — each boat's pre-step (`FUN_00446BD0`) on `around`'s
-///    water and the ground query through the terrain cells of the world ([`HavokGame::ground`],
-///    `crate::riding::BoatAround`) — and each boat action's "may sleep" answer taken for the links
+///    the walker `FUN_00416AD0` (from `FUN_00413F90`, [`HavokGame::walk`]) over the links on the walker
+///    list, which runs each action's slot 9 with the substep time and (substep index == 0): the boats'
+///    pre-steps and the cars' wheel casts; each action's "may sleep" answer taken for the links
 ///    ([`Links`]); then the world's step by the substep time with the links as its listeners; each
 ///    action the world applies is a buoyancy action (`mercs2_physics::hkp::buoyancy`, on `around`'s
 ///    two waterline queries; what it sends the game goes to its link's fraction and to
-///    [`HavokGame::buoyancy_events`]) or a boat's, and any other is an error;
-/// 6. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
+///    [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
+///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
+/// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]);
+/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
@@ -4976,14 +5376,15 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     for index in 0..n {
         substep(world, game, ecs, around, sub, index == 0)?;
     }
+    game.owner_updates(world, dt)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     Ok(())
 }
 
 /// One substep of [`step`]: the walker's pre-steps, then the world's step by `dt`.
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
-    mercs2_vehicle::boat_pre_step_system(ecs, &crate::riding::BoatAround { water: around, terrain: &*game, world }, world, dt, first)?;
-    let HavokGame { links, buoyancy, gravity, buoyancy_events, .. } = game;
+    game.walk(world, ecs, around, dt, first)?;
+    let HavokGame { links, buoyancy, gravity, buoyancy_events, cars, car_actions, car_grip, car_inputs, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
         links.may_sleep.insert(havok.action, boat.may_sleep());
@@ -4991,6 +5392,10 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     // The buoyancy action's and the gravity scaler's slot `+0x20` is `0x772570` (`mov al, 1; ret`):
     // the body may sleep.
     links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).map(|&a| (a, true)));
+    for (&action, guid) in car_actions.iter() {
+        links.may_sleep.insert(action, cars[guid].actor.as_ref().expect("a car action's actor").may_sleep());
+    }
+    let clock = car_inputs.clock;
     // The owner each buoyancy action reads through its body's link (the step's listener holds the
     // links; no link changes owner inside the step).
     let owners: HashMap<usize, LinkOwner> = buoyancy.values().map(|b| (b.body, links.of(b.body, "stepped with a buoyancy action").owner)).collect();
@@ -5022,16 +5427,29 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
             }
             return;
         }
+        if let Some(guid) = car_actions.get(&action) {
+            let car = cars.get_mut(guid).expect("a car action's car");
+            if let Err(e) = car.apply_action(w, step.info.delta_time, clock, car_grip) {
+                failed.get_or_insert(e);
+            }
+            return;
+        }
         match mercs2_vehicle::boat_action_system(ecs, w, action, &step.info) {
             Ok(true) => {}
             Ok(false) => {
-                failed.get_or_insert(format!("the Havok world applies action {action}, which is no boat's, buoyancy action or gravity scaler: no other action is ported"));
+                failed.get_or_insert(format!("the Havok world applies action {action}, which is no boat's, car's, buoyancy action or gravity scaler: no other action is ported"));
             }
             Err(e) => {
                 failed.get_or_insert(e);
             }
         }
     });
+    // The car contact listeners' unported arms, met in the step's collide.
+    for car in cars.values() {
+        if let Some(e) = car.contacts.lock().failed.take() {
+            failed.get_or_insert(format!("car 0x{:08X}: {e}", car.owner.guid));
+        }
+    }
     match failed {
         Some(e) => Err(e),
         None => Ok(()),
@@ -6120,6 +6538,69 @@ mod tests {
         assert!(r.world.motion(cubes[3]).translation[2] > 0.0, "the sliding cube moved");
     }
 
+    /// The walker list and the owner list ([`Links::walker`], [`Links::owners`]) as the link's activation
+    /// listener keeps them (`0x41C3A0` / `0x41C270`): on a slab, owner 1 holds a still cube and two sliding
+    /// ones far apart (three islands), owner 2 one sliding cube. After the first step the woken bodies'
+    /// links are on the walker list once each, the still cube's is not, and both owners are listed. While
+    /// one of owner 1's sliding cubes sleeps and the other is still awake, owner 1 stays listed; once every
+    /// body sleeps both lists are empty. A woken body taken out of the world by the physics off keeps its
+    /// link on the walker list (`0x51DA80` touches neither list), its return does not list it twice, and its
+    /// unit's removal takes the link and the owner off. No retail gate: the lists' order is the port's
+    /// activation order (the cleanup's), which no capture's list was compared with here.
+    #[test]
+    fn the_activation_keeps_the_walker_and_owner_lists() {
+        let mut r = Rig::default();
+        r.unit(100, vec![slab()], ORIGIN);
+        let at = |x: f32| Vec3::new(x, 0.52, 0.0);
+        let one = r.unit(1, vec![cube(at(-20.0), Vec3::ZERO), cube(at(-10.0), Vec3::new(0.0, 0.0, 0.4)), cube(at(10.0), Vec3::new(0.0, 0.0, 3.0))], ORIGIN);
+        let two = r.unit(2, vec![cube(at(20.0), Vec3::new(0.0, 0.0, 1.0))], ORIGIN)[0];
+        r.step(&Dry);
+        let mut walker = r.game.links.walker().to_vec();
+        walker.sort_unstable();
+        let mut want = vec![one[1], one[2], two];
+        want.sort_unstable();
+        assert_eq!(walker, want, "the woken bodies' links, once each");
+        let mut owners = r.game.links.owners().to_vec();
+        owners.sort_unstable();
+        assert_eq!(owners, [1, 2]);
+        // A body's link is listed exactly while its island is in the active array (the activation and
+        // deactivation listeners run as the island moves between the arrays); its mark can already be off
+        // with the deactivation pending for the next stepBegin.
+        let placed = |r: &Rig, e: usize| r.world.island(r.island_of(e)).is_active();
+        let mut one_awake_seen = false;
+        for _ in 0..1200 {
+            r.step(&Dry);
+            for &e in one.iter().chain([&two]) {
+                assert_eq!(r.game.links.walker().contains(&e), placed(&r, e), "entity {e}: listed exactly while its island is active");
+            }
+            let listed: Vec<usize> = one[1..].iter().copied().filter(|e| r.game.links.walker().contains(e)).collect();
+            if listed.len() == 1 {
+                one_awake_seen = true;
+                assert!(r.game.links.owners().contains(&1), "owner 1 stays listed while one of its bodies is awake");
+            }
+            if r.world.active_islands().is_empty() {
+                break;
+            }
+        }
+        assert!(one_awake_seen, "owner 1's sliding cubes slept on different steps");
+        assert!(r.world.active_islands().is_empty(), "every body slept");
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[][..], &[][..]), "both lists empty once every body sleeps");
+
+        // The physics off of a woken body, its return, and its unit's removal.
+        r.world.motion_mut(two).set_linear_velocity([0.0, 0.0, 1.0, 0.0]);
+        r.world.activate(two);
+        r.step(&Dry);
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[two][..], &[2][..]));
+        r.game.physics_off(&mut r.world, two);
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[two][..], &[2][..]), "the physics off touches neither list");
+        r.game.physics_on(&mut r.world, two);
+        r.step(&Dry);
+        assert!(placed(&r, two), "the moving body woke on its return");
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[two][..], &[2][..]), "listed once");
+        r.game.remove_unit(&mut r.world, 2).unwrap();
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[][..], &[][..]), "the unit's teardown takes its link and owner off");
+    }
+
     /// An owner's bodies with their actions ([`HavokGame::insert_owner`]): the link's list holds the
     /// buoyancy action and then the gravity scaler, the link's entity-added callback adds both to the
     /// world, and the scaler makes its body fall by its scale: over ten steps in the air, a cube under
@@ -6427,6 +6908,21 @@ mod tests {
         r.step(&Dry);
         assert!(r.world.island(r.island_of(body)).is_active());
         assert!(r.world.motion(body).translation[1] < 0.0, "the woken body falls");
+    }
+
+    /// The seat-map stand-in ([`ScriptSeats`]) through the driver lookup ([`car_driver`]): the rider in a
+    /// vehicle's `"d"` seat is its driver whatever the other riders' order; a vehicle with riders but none in
+    /// `"d"`, and one with no rider, answer 0. Two riders in one vehicle's `"d"` seat, and a guid past 32 bits,
+    /// are refused when the map is taken.
+    #[test]
+    fn the_seat_map_stand_in_answers_the_driver_seats_rider() {
+        let seated = |rows: &[(u64, u64, &str)]| rows.iter().map(|&(r, v, s)| (r, v, s.to_string())).collect::<Vec<_>>();
+        let mut s = ScriptSeats::new(&seated(&[(0x4000_0001, 0x10, "g"), (0x4000_0002, 0x10, "d"), (0x4000_0003, 0x20, "p")])).unwrap();
+        assert_eq!([0x10, 0x20, 0x30].map(|v| car_driver(v, &mut s)), [0x4000_0002, 0, 0]);
+        let e = ScriptSeats::new(&seated(&[(1, 0x10, "d"), (2, 0x10, "d")])).unwrap_err();
+        assert!(e.contains("SeatLink"), "{e}");
+        assert!(ScriptSeats::new(&seated(&[(1 << 32, 0x10, "d")])).is_err());
+        assert!(ScriptSeats::new(&seated(&[(1, 1 << 32, "d")])).is_err());
     }
 }
 
@@ -8079,32 +8575,30 @@ mod retail {
         roots: HashMap<u32, (u32, u32, RootShape)>,
     }
 
-    impl CarRayLinks<u32> for CastLinks {
-        fn owner_of(&self, root: u32) -> Option<u32> {
-            self.roots.get(&root).map(|r| r.0)
-        }
-        fn link_index(&self, root: u32) -> Result<u32, String> {
-            self.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
-        }
-        fn shape(&self, root: u32) -> Result<&RootShape, String> {
-            self.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
-        }
-    }
-
     /// The phantom casts of a wheel-cast gate row ([`CastReplay`]) on a world that holds the owner's
-    /// phantom: the replay stands in for its castRay `0x8DE750`.
+    /// phantom: the replay stands in for its castRay `0x8DE750`, and `links` answers the hit roots.
     struct CastReplayWorld<'a> {
         world: &'a mut HavokWorld,
         listener: mercs2_physics::hkp::NoListener,
-        replay: CastReplay,
+        replay: std::cell::RefCell<CastReplay>,
+        links: &'a CastLinks,
     }
 
     impl CarRayWorld<u32> for CastReplayWorld<'_> {
         fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
             (&mut *self.world, &mut self.listener)
         }
-        fn cast_ray(&mut self, _phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<u32>) -> Result<(), String> {
-            self.replay.cast_ray(input, collector)
+        fn cast_ray(&self, _phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<u32>) -> Result<(), String> {
+            self.replay.borrow_mut().cast_ray(input, collector)
+        }
+        fn owner_of(&self, root: u32) -> Option<u32> {
+            self.links.roots.get(&root).map(|r| r.0)
+        }
+        fn link_index(&self, root: u32) -> Result<u32, String> {
+            self.links.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
+        }
+        fn shape(&self, root: u32) -> Result<&RootShape, String> {
+            self.links.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
         }
     }
 
@@ -8207,10 +8701,10 @@ mod retail {
     /// the crush `0x412710`), each counted wheel's words `+0x1C`..`+0x40` (`+0x3C` as its byte), and what
     /// the replay counted.
     fn cast_run(s: &mut CastState, links: &CastLinks, casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>, dt: f32, first: bool) -> (String, String, String, Vec<String>) {
-        let mut rw = CastReplayWorld { world: &mut s.world, listener: mercs2_physics::hkp::NoListener, replay: CastReplay { casts, differ: Vec::new() } };
+        let mut rw = CastReplayWorld { world: &mut s.world, listener: mercs2_physics::hkp::NoListener, replay: std::cell::RefCell::new(CastReplay { casts, differ: Vec::new() }), links };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
-        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw, links }, dt, first);
-        let mut replay = rw.replay;
+        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw }, dt, first);
+        let mut replay = rw.replay.into_inner();
         let stop = match &r {
             Ok(()) => "0".to_string(),
             Err(e) if e.contains("0x44CE10") => "1".to_string(),
@@ -8479,41 +8973,40 @@ mod retail {
         }
     }
 
-    /// The game's world ([`CarRayHavok`]) with each phantom cast recorded.
+    /// The game's world ([`CarRayHavok`]) with each phantom cast recorded, and the hit roots answered by
+    /// `links`.
     struct RecordedCasts<'a> {
         havok: CarRayHavok<'a>,
         roots: &'a HashMap<BroadphaseHandle, u32>,
-        casts: Vec<CastCall>,
+        casts: std::cell::RefCell<Vec<CastCall>>,
+        links: &'a WorldCastLinks,
     }
 
     impl CarRayWorld<BroadphaseHandle> for RecordedCasts<'_> {
         fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
             self.havok.havok()
         }
-        fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+        fn cast_ray(&self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
             let request = input.from.iter().chain(&input.to).map(|x| x.to_bits()).chain([u32::from(input.enable_shape_collection_filter), input.filter_info]).collect();
             let mut rc = RecordingCollector { inner: collector, roots: self.roots, adds: Vec::new() };
             let r = self.havok.cast_ray(phantom, input, &mut rc);
-            self.casts.push((request, rc.adds));
+            self.casts.borrow_mut().push((request, rc.adds));
             r
+        }
+        fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
+            self.links.roots.get(&root).map(|r| r.0)
+        }
+        fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
+            self.links.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root {root:?} is no member"))
+        }
+        fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
+            self.links.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root {root:?} is no member"))
         }
     }
 
     /// The hit roots of the port-built world: each member's link owner, link index and shape.
     struct WorldCastLinks {
         roots: HashMap<BroadphaseHandle, (u32, u32, RootShape)>,
-    }
-
-    impl CarRayLinks<BroadphaseHandle> for WorldCastLinks {
-        fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
-            self.roots.get(&root).map(|r| r.0)
-        }
-        fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
-            self.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root {root:?} is no member"))
-        }
-        fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
-            self.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root {root:?} is no member"))
-        }
     }
 
     /// The row's stop as the rows table words it (0 none, 1 `0x44CE10`, 2 the crush `0x412710`).
@@ -8545,10 +9038,9 @@ mod retail {
         }
         let mut owner = CarRayOwner { phantom: Some(p), ..s.owner };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
-        let mut listener = mercs2_physics::hkp::NoListener;
-        let mut rec = RecordedCasts { havok: CarRayHavok { world: &mut cw.world, listener: &mut listener }, roots: &cw.roots, casts: Vec::new() };
-        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec, links }, f32::from_bits(hex(&r["dt"])), first);
-        let casts = rec.casts;
+        let mut rec = RecordedCasts { havok: CarRayHavok { world: &mut cw.world, links: &mut cw.game.links }, roots: &cw.roots, casts: std::cell::RefCell::new(Vec::new()), links };
+        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec }, f32::from_bits(hex(&r["dt"])), first);
+        let casts = rec.casts.into_inner();
         if raw {
             cw.world.store_aabb_phantom_box(p, &held);
         }
@@ -9092,9 +9584,15 @@ mod retail {
         let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
         let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
         let base = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().find(|r| hex(&r["guid"]) == c.guid).expect("the car's base row");
-        /// The links of a world whose casts hit nothing: never asked.
-        struct NoRoots;
-        impl CarRayLinks<BroadphaseHandle> for NoRoots {
+        /// The game's world whose casts hit nothing: its roots are never asked.
+        struct NoRoots<'a>(CarRayHavok<'a>);
+        impl CarRayWorld<BroadphaseHandle> for NoRoots<'_> {
+            fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
+                self.0.havok()
+            }
+            fn cast_ray(&self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+                self.0.cast_ray(phantom, input, collector)
+            }
             fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
                 panic!("a hit on {root:?}")
             }
@@ -9106,11 +9604,13 @@ mod retail {
             }
         }
         let dt = f32::from_bits(0x3C88_8889);
-        // On the game's world (CarRayHavok): the state's world and its captured-box phantom (not in the
-        // broadphase) moved into a world where the owner's phantom is added as the create arm adds it.
+        // On the game's world (CarRayHavok, whose casts hit nothing: its roots are never asked): the
+        // state's world and its captured-box phantom (not in the broadphase) moved into a world where the
+        // owner's phantom is added as the create arm adds it.
         let run = |s: &mut CastState| {
             let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
-            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut CarRayHavok { world: &mut s.world, listener: &mut NoListener }, links: &NoRoots }, dt, false)
+            let mut links = Links::default();
+            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut s.world, links: &mut links }) }, dt, false)
         };
         let all = |s: &mut CastState| s.actor.cast_index = -1;
 
@@ -9151,8 +9651,9 @@ mod retail {
         let main_link = Some(CarMainLink { shape: &root, transform: body_transform(body) });
         let mut owner = CarRayOwner::new(template, b.groups[0]);
         owner.phantom_on(&mut world, main_link, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
+        let mut links = Links::default();
         let mut cast = |actor: &mut CarActor, first: bool| {
-            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut CarRayHavok { world: &mut world, listener: &mut NoListener }, links: &NoRoots }, dt, first)
+            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut world, links: &mut links }) }, dt, first)
         };
         cast(&mut actor, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(actor.cast_index, 0, "the index after casting no wheel");
@@ -9732,18 +10233,6 @@ mod retail {
         let (box_base, box_rows) = phantom_box_rows();
         let moved: HashMap<u32, String> = box_rows.iter().filter(|f| f[2] == "move" && f[3] == "capture").map(|f| (hex(&f[1]), f[5].clone())).collect();
         assert_eq!(moved.len(), 19, "the boxes table's move rows");
-        struct NoRoots;
-        impl CarRayLinks<BroadphaseHandle> for NoRoots {
-            fn owner_of(&self, _: BroadphaseHandle) -> Option<u32> {
-                None
-            }
-            fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
-                Err(format!("the owner update reads no root's link ({root:?})"))
-            }
-            fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
-                Err(format!("the owner update reads no root's shape ({root:?})"))
-            }
-        }
         assert_eq!(built.len(), 19, "the capture's cars");
         let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_reload/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
         assert_eq!(base.len(), 19, "the base rows");
@@ -9866,9 +10355,9 @@ mod retail {
                 let main_link = Some(CarMainLink { shape, transform });
                 let p = owner.phantom_on(&mut world, main_link, &mut mercs2_physics::hkp::NoListener).unwrap_or_else(|e| panic!("{e}"));
                 if update {
-                    let mut listener = mercs2_physics::hkp::NoListener;
-                    let mut havok = CarRayHavok { world: &mut world, listener: &mut listener };
-                    car_owner_update((variant != "no_actor").then_some(&mut a), &mut l, record, driver, players, &mut CarRays { owner: &mut owner, main_link, world: &mut havok, links: &NoRoots });
+                    let mut links = Links::default();
+                    let mut havok = CarRayHavok { world: &mut world, links: &mut links };
+                    car_owner_update((variant != "no_actor").then_some(&mut a), &mut l, record, driver, players, &mut CarRays { owner: &mut owner, main_link, world: &mut havok });
                 }
                 (a, l, box_words(&world.aabb_phantom(p).aabb))
             };
@@ -11387,13 +11876,16 @@ mod retail {
         r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
         let shore = |r: &mut Rig, water: &mut crate::water_sim::WaterWorld| r.frame(water);
         let (e, body, _) = r.boat(speed_boat(&mut w), (spot + Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY));
-        let slept_at = (0..(60.0 / STEP) as usize).find(|_| {
+        shore(&mut r, &mut water);
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[body][..], &[super::rig::OPENING_BOAT_GUID][..]), "the woken boat's link and owner listed (0x41C3A0)");
+        let slept_at = (1..(60.0 / STEP) as usize).find(|_| {
             shore(&mut r, &mut water);
             !r.world.island(r.island_of(body)).is_active()
         });
         println!("the beached boat slept at step {slept_at:?}, {} contact points, in contact for {} s", r.contact_points(e), r.actor(e).in_contact);
         assert!(slept_at.is_some_and(|n| n > 60), "asleep at step {slept_at:?}");
         assert!(r.actor(e).may_sleep() && r.contact_points(e) > 0);
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[][..], &[][..]), "the sleeping boat's link and owner off the lists (0x41C270): its pre-step no longer runs");
         let m = r.world.motion(body);
         assert_eq!((m.linear_velocity, m.angular_velocity), ([0.0; 4], [0.0; 4]));
         let command = |r: &mut Rig, payload: f32| {
@@ -11406,6 +11898,129 @@ mod retail {
         command(&mut r, 1.0);
         shore(&mut r, &mut water);
         assert!(r.world.island(r.island_of(body)).is_active(), "the handler's wake");
+        assert_eq!((r.game.links.walker(), r.game.links.owners()), (&[body][..], &[super::rig::OPENING_BOAT_GUID][..]), "listed again on its wake");
+    }
+
+    /// The mid-mission player's car (`0x40049FBC`, template `0x800063D8`) built by [`car`] from
+    /// `TemplateRecords.cars` and put in the world by [`HavokGame::insert_car`] 1 m over the dry flat spot of
+    /// `the_opening_boat_set_on_dry_terrain_rests_on_hull_11`'s tile, with an AI rider in its driver seat
+    /// (the seat-map stand-in) and no player in the table, driven through [`step`] by its actor's inputs
+    /// alone: two seconds idle, then three with the throttle (`+0x2C`) at 1, then three with the brake
+    /// (`+0x30`) at 1. Its motion is printed every half second. Asserted: no step errs; after the idle
+    /// seconds it stands on the ground upright and still, asleep, its link off the walker list and its owner
+    /// off the owner list, and the owner update took the AI arm (`+0x15C` set) and moved the phantom over the
+    /// car; the throttle (delivered with the wake and the age reset of the command slot `0x437300`'s head,
+    /// which the test does by hand: the slot is not ported) carries it more than 5 m along its third column
+    /// (the drive's axis) across the ground plane and less than a quarter of that sideways, on its wheels,
+    /// its link and owner listed again; the brake slows it below half its top speed; the teardown leaves no
+    /// list entry and no phantom.
+    ///
+    /// No retail gate for the motion: no capture holds a car driven for seconds; the numbers are the
+    /// port's. The order the step runs the car's parts in (the walker's wheel casts before the world's
+    /// step, applyAction in it, the owner update after the substeps) is the exe's by the addresses cited
+    /// at [`step`].
+    #[test]
+    fn a_car_driven_by_its_inputs_moves_through_the_havok_step() {
+        const GUID: u32 = 0x4004_9FBC;
+        const TEMPLATE: u32 = 0x8000_63D8;
+        const DRIVER: u32 = 0x4000_1234;
+        let mut w = open_vz_wad();
+        let mut water = level_water();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let start = captured_at().0;
+        let mut placed = tiles();
+        placed.sort_by(|a, b| Vec3::from(a.pos).distance(start).total_cmp(&Vec3::from(b.pos).distance(start)));
+        let (tile, model, spot) = placed
+            .into_iter()
+            .take(16)
+            .find_map(|t| {
+                let m = tile_model(&mut w, t.terrainmesh_hash);
+                dry_flat_spot(&m, &t, &water).map(|s| (t, m, s))
+            })
+            .expect("a dry flat spot among the 16 tiles nearest the opening boat");
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        let template = &templates.cars[&TEMPLATE];
+        let m = unit(&mut w, templates.models[&TEMPLATE]);
+        let physics = templates.physics.get(&TEMPLATE).copied().unwrap_or_default();
+        let at = spot + Vec3::new(0.0, 1.0, 0.0);
+        let b = car(template.records(), &m, GUID, &physics, entity_matrix(at.to_array(), [0.0, 0.0, 0.0, 1.0]), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        r.game.insert_car(&mut r.world, b, template.physics).unwrap_or_else(|e| panic!("{e}"));
+        r.game.car_inputs = CarFrameInputs { clock: Some(0.0), players: Some([None; CAR_PLAYER_SLOTS]), seats: Some(ScriptSeats::new(&[(u64::from(DRIVER), u64::from(GUID), "d".to_string())]).unwrap()) };
+        let body = r.game.car(GUID).expect("the car is in the world").bodies[0];
+        let forward = |r: &Rig| Vec3::from_slice(&r.world.motion(body).rotation[2][..3]);
+        let place = |r: &Rig| Vec3::from_slice(&r.world.motion(body).translation[..3]);
+        let up_y = |r: &Rig| r.world.motion(body).rotation[1][1];
+        let mut clock = 0.0f32;
+        let mut run = |r: &mut Rig, water: &mut crate::water_sim::WaterWorld, frames: usize, label: &str| {
+            for k in 0..frames {
+                clock += STEP;
+                r.game.car_inputs.clock = Some(clock);
+                r.frame(water);
+                if k % 30 == 29 {
+                    let a = r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+                    println!(
+                        "[car-drive] {label} {:>3}: at {:?} v {:?} up.y {:.3} km/h {:.2} gear {} contacts {} rpm {:.1}",
+                        k + 1,
+                        place(r),
+                        r.world.motion(body).linear_velocity(),
+                        up_y(r),
+                        a.speed_kmh,
+                        a.gearbox.gear,
+                        car_contacts(&a.wheels),
+                        a.gearbox.rpm
+                    );
+                }
+            }
+        };
+        run(&mut r, &mut water, 120, "idle");
+        let rest = place(&r);
+        assert!(r.world.motion(body).linear_velocity().length() < 0.5, "nearly still after two idle seconds: {:?}", r.world.motion(body).linear_velocity());
+        assert!(up_y(&r) > 0.95 && rest.y > spot.y - 0.5 && rest.y < spot.y + 1.5, "upright on the ground at {rest:?} over the triangle at {}", spot.y);
+        let car_state = r.game.car(GUID).expect("the car");
+        assert!(car_state.ai_record, "the owner update's AI arm (+0x15C) for a rider who is no player");
+        let ph = r.world.aabb_phantom(car_state.owner.phantom.expect("the wheel casts made the phantom"));
+        assert!((0..3).all(|k| ph.aabb.min[k] <= rest[k] && rest[k] <= ph.aabb.max[k]), "the phantom's box {:?} holds the car at {rest:?}", ph.aabb);
+        assert!(!r.world.island(r.island_of(body)).is_active(), "the idle car slept");
+        assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the sleeping car's link and owner are off the lists: no wheel cast, no owner update");
+        let dir = forward(&r);
+        // The throttle as the command slot `0x437300` (not ported) delivers it: a value that is not 0 wakes
+        // the actor's body unless its island is marked active (`0x437327`–`0x437345`), and one whose square
+        // is above 1e-4 sets the age `+0x26C` to 0 (`0x437352`–`0x437368`); then the input.
+        r.world.activate(body);
+        {
+            let a = r.game.car_mut(GUID).expect("the car").actor.as_mut().expect("the actor");
+            a.age = 0.0;
+            a.throttle = 1.0;
+        }
+        run(&mut r, &mut water, 180, "throttle");
+        assert_eq!((r.game.links.walker(), r.game.links.owners().contains(&GUID)), (&[body][..], true), "the moving car's link and owner listed");
+        // Across the ground plane: the terrain past the flat spot falls away.
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let (moved, dir) = (flat(place(&r) - rest), flat(dir).normalize());
+        let along = moved.dot(dir);
+        let side = (moved - dir * along).length();
+        let top = r.world.motion(body).linear_velocity().length();
+        println!("[car-drive] throttle: moved {moved:?} across the ground plane, {along:.2} m along its third column, {side:.2} m off it, {top:.2} m/s");
+        assert!(along > 5.0 && side < 0.25 * along, "{along} m along, {side} m off");
+        let wheels_down = |r: &Rig| {
+            let a = r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+            car_contacts(&a.wheels) as usize == a.wheels.len()
+        };
+        assert!(up_y(&r) > 0.5 && wheels_down(&r), "on its wheels: up.y {}", up_y(&r));
+        {
+            let a = r.game.car_mut(GUID).expect("the car").actor.as_mut().expect("the actor");
+            a.throttle = 0.0;
+            a.brake = 1.0;
+        }
+        run(&mut r, &mut water, 180, "brake");
+        let slow = r.world.motion(body).linear_velocity().length();
+        assert!(slow < 0.5 * top, "the brake slows the car: {slow} m/s from {top}");
+        r.game.remove_car(&mut r.world, GUID).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the teardown takes the car off both lists");
+        assert!(r.world.world_phantoms().is_empty(), "the teardown's phantom off");
     }
 
     // ---- N11: the ground query and the shape ray cast through the port's own terrain cells ----------
