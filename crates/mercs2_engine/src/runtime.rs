@@ -177,6 +177,12 @@ impl GameRuntime {
         crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }
     }
 
+    /// The game's world shape cast over [`Self::havok`] ([`crate::havok::WorldShapeCasts`], `0x414CD0` as the
+    /// car's `0x44CE10` calls it).
+    pub fn world_shape_casts(&self) -> crate::havok::WorldShapeCasts<'_> {
+        crate::havok::WorldShapeCasts { world: &self.havok, game: &self.havok_game }
+    }
+
     /// The game's box query over [`Self::havok`] ([`crate::havok::WorldBoxes`], `0x404630`).
     pub fn world_boxes(&mut self) -> crate::havok::WorldBoxes<'_> {
         crate::havok::WorldBoxes { world: &mut self.havok, game: &self.havok_game }
