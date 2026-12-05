@@ -2700,8 +2700,9 @@ impl StreamingWorld {
         self.removed.remove(&key);
         let bound = self.guids.borrow().entity_of(key);
         self.guids.borrow_mut().remove(key);
-        // An entity with records and no visual goes at the next presented step.
-        if let Some(e) = bound.filter(|e| self.prop_ents.get(&key) != Some(e)) {
+        // An entity with records and no visual goes at the next presented step; an adopted key's entity is
+        // its caller's ([`Self::adopt`]) and stays.
+        if let Some(e) = bound.filter(|e| self.prop_ents.get(&key) != Some(e) && !self.external.contains(&key)) {
             self.destroyed_records.push(e);
         }
         // A visual's despawn reads the entity's catalog record, so the record goes with the visual.
