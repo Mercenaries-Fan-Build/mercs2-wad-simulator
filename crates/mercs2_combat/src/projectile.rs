@@ -792,8 +792,16 @@ pub enum HitOutcome {
 /// - A hit that stops: true. A pass-through: `+0x6C` = `sqrt((dz² + dy²) + dx²)` from the hit position
 ///   to the first pose of [`pose_fetch`] on the round's SceneObject (`0x00531012`; the poses' old
 ///   counters are check's stack `[esp+0x2C]` / `[esp+0x4C]`, 0 here, and only the position is read),
-///   `+0x70` = the hit guid; false. A miss: the tracer cut with flag 8 (`0x0053107F`, not ported: an
-///   error); false.
+///   `+0x70` = the hit guid; false. A miss: false, after the tracer cut with flag 8 (`0x0053107F`): when
+///   `+0x64` (the distance flown) is not below the RuntimeFakeProjectile row's range (`comiss; jb`, so a NaN
+///   on either side keeps it), the row goes ([`SceneHost::remove_fake_row`], `0x005E0580`; the id it
+///   reports, −1, returns at once in `FUN_006656D0`) and flag 8 is cleared. With flag 8 and no row the exe
+///   reads through null at `0x00531095`: an error.
+///
+/// The byte the exe returns and tests at `0x00531000` / `0x0053107B` (`bl`, `[esp+0x64]` at `0x00530FFA`) is
+/// the stop byte: `FUN_005305E0`'s third argument (`lea eax,[esp+0x70]` at `0x00530FCA`) is the check's own
+/// argument slot, which it writes 0 at `0x00530741` and the stop verdict at `0x00530F4A` (G20's peeks).
+/// A miss has it 0, so the cut always runs there.
 pub fn check<H: SceneHost + ?Sized>(
     rec: &mut RuntimeProjectile,
     guid: u32,
@@ -821,7 +829,11 @@ pub fn check<H: SceneHost + ?Sized>(
         }
         HitOutcome::Miss => {
             if rec.flags & PF_TRACER != 0 {
-                return Err("FUN_00530FA0 0x00531088: the tracer cut (FUN_00520ED0, RuntimeFakeProjectile removal FUN_005E0580) is not ported".to_string());
+                let row = crate::round_spawn::tracer_row(&*scene, guid, "FUN_00530FA0 0x00531095")?;
+                if rec.travelled >= row.range {
+                    scene.remove_fake_row(guid)?;
+                    rec.flags &= !PF_TRACER;
+                }
             }
             Ok(false)
         }
@@ -2200,7 +2212,11 @@ mod tests {
     /// 0, so the bounds are the world box), the resolve `FUN_005305E0` hooked by the row's outcome on both
     /// sides, the render write `FUN_0052FCA0` logged (W), the pose fetch `FUN_0052FE70` and `FUN_00434F10` run
     /// from the bytes with `FUN_00434F80` answering the row's SceneObject frame on both sides (logged P): the
-    /// result, the callees reached, `+0x6C`, `+0x70`, `+0x60` and `+0x9C`, bit for bit.
+    /// result, the callees reached, `+0x6C`, `+0x70`, `+0x60` and `+0x9C`, bit for bit. Tracer rounds (flag 8,
+    /// `0x2000` clear): a RuntimeFakeProjectile row inserted into the capture's container from the bytes, its
+    /// range 0, one ulp below / equal to / one ulp above `+0x64`, or a NaN, `+0x64` as captured or a NaN, each
+    /// outcome; the cut `0x0053107F` from the bytes, and the row after (gone or as it was) matches. The
+    /// generator's peeks assert the byte the check returns is the stop byte the resolve wrote.
     #[test]
     fn check_matches_fun_00530fa0() {
         let table = include_str!("../gate_data/weapons/g20_hit_check.tsv");
@@ -2209,15 +2225,24 @@ mod tests {
         let quat = [hexf(head[6], head[6]), hexf(head[7], head[7]), hexf(head[8], head[8]), hexf(head[9], head[9])];
         let scenes = scene_rows(table);
         assert_eq!(scenes.len(), 2);
-        let mut rows = 0;
+        let fakes: Vec<Vec<u32>> = table.lines().filter(|l| l.starts_with("#fake\t")).map(|l| words_of(l.split('\t').nth(2).unwrap(), l)).collect();
+        assert_eq!(fakes.len(), 5);
+        let fake_of = |w: &[u32]| FakeProjectileRow { range: f32::from_bits(w[0]), placed: frame_of(&w[1..9]), recorded: frame_of(&w[9..17]) };
+        let (mut rows, mut tracers, mut cuts) = (0, 0, 0);
         for (line, mut c) in hit_rows(table) {
-            assert_eq!(c.len(), 16, "{line}");
+            // a tracer round's row has 4 more columns: +0x64 in, its '#fake' row, +0x9C in, the row after
+            assert!(c.len() == 16 || c.len() == 20, "{line}");
             let scene = scenes[c.remove(9).parse::<usize>().unwrap()];
             let mut rec = round(hex(c[0], line));
             rec.flags = flags0;
             rec.pose = WeaponFrame { pos: [hexf(c[6], line), hexf(c[7], line), hexf(c[8], line)], stamp: head[4].parse().unwrap(), quat };
             let calls_cell = std::cell::RefCell::new(Vec::new());
             let mut host = G20Host { scene, calls: &calls_cell, fake: Default::default() };
+            if c.len() == 19 {
+                rec.travelled = hexf(c[15], line);
+                host.fake.insert(0x4004_9F9B, fake_of(&fakes[c[16].parse::<usize>().unwrap()]));
+                rec.flags = hex(c[17], line);
+            }
             let outcome = match c[1] {
                 "stale" => None,
                 "miss" => Some(HitOutcome::Miss),
@@ -2236,13 +2261,21 @@ mod tests {
                 &mut host,
             )
             .unwrap_or_else(|e| panic!("{line}: {e}"));
-            let calls = calls_cell.into_inner();
-            let calls = if calls.is_empty() { "-".to_string() } else { calls.join(",") };
+            let calls = calls_cell.borrow().join(",");
+            let calls = if calls.is_empty() { "-".to_string() } else { calls };
             assert_eq!((u8::from(got).to_string(), calls), (c[9].to_string(), c[10].to_string()), "{line}");
             assert_eq!([rec.pull_back.to_bits(), rec.penetrated, rec.ray, rec.flags], [11, 12, 13, 14].map(|i| hex(c[i], line)), "{line}: the record");
+            if c.len() == 19 {
+                let after = host.fake.get(&0x4004_9F9B).map_or("-".to_string(), |r| {
+                    [r.range.to_bits()].into_iter().chain(frame_words(&r.placed)).chain(frame_words(&r.recorded)).map(|w| format!("0x{w:08X}")).collect::<Vec<_>>().join(",")
+                });
+                assert_eq!(after, c[18], "{line}: the RuntimeFakeProjectile row");
+                tracers += 1;
+                cuts += usize::from(after == "-");
+            }
             rows += 1;
         }
-        assert_eq!(rows, 84, "G20 rows");
+        assert_eq!((rows, tracers, cuts), (125, 41, 3), "G20 rows, tracer rows, cuts");
     }
 
     fn words_of(s: &str, line: &str) -> Vec<u32> {
@@ -2376,6 +2409,11 @@ mod tests {
         let f = rec.pose;
         let err = crate::round_spawn::place_flight(&mut Scenes::default(), 0x4000_0001, PF_TRACER, &[0; 4], &f, &f).unwrap_err();
         assert!(err.contains("0x0052FE00") && err.contains("no RuntimeFakeProjectile row"), "{err}");
+        let mut rec = RuntimeProjectile { flags: PF_TRACER | PF_HALF_RATE, ray: 1, ..round(0) };
+        let mut host = Scenes::default();
+        host.so.insert(0x4000_0001, [0; 5]);
+        let err = check(&mut rec, 0x4000_0001, &[None; MAX_VIEWERS], |_| Ok(Some(HitOutcome::Miss)), &mut host).unwrap_err();
+        assert!(err.contains("0x00530114") && err.contains("no RuntimeFakeProjectile row"), "the render reads the row first: {err}");
     }
 
     /// Gate G26: frames of a round, [`step`] and [`check`] in the exe's order on MM's record `0x20BC9130`
