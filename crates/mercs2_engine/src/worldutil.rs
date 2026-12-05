@@ -401,6 +401,12 @@ pub struct TemplateRecords {
     /// Templates with an `EquipmentLink` record: the signature bit (word `[0xDF7A0C]`) of the listener whose
     /// complete `FUN_00667210` makes the `RuntimeInventory` (vtable `0xBCC4D4`, registered at `0x671411`).
     pub equipment_links: std::collections::BTreeSet<u32>,
+    /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
+    /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
+    /// complete makes the `RuntimeWeapon` and each deactivate drops it
+    /// ([`crate::combat::inventory::WeaponListener`]). WeaponProjectileBase's carries its row's
+    /// `SpecialCaseType` and `iClipSize`.
+    pub weapon_listeners: std::collections::BTreeMap<u32, Vec<crate::combat::inventory::WeaponListener>>,
     /// `Equipment` (container `0x017BCDB8`): a template's carry record, which a runtime spawn of it answers
     /// ([`crate::game_world::StreamingWorld::spawn_unit`]).
     pub equipment: std::collections::BTreeMap<u32, crate::combat::stats::EquipmentRecord>,
@@ -564,6 +570,20 @@ impl TemplateRecords {
         for (k, v) in pc::template_building_physics(we)? {
             physics.entry(k).or_default().building = Some(v);
         }
+        use crate::combat::inventory::WeaponListener;
+        let mut weapon_listeners: BTreeMap<u32, Vec<WeaponListener>> = BTreeMap::new();
+        for (k, row) in crate::combat::stats::read_projectile_base(we)? {
+            weapon_listeners
+                .entry(k)
+                .or_default()
+                .push(WeaponListener::ProjectileBase { special_case_type: row.special_case_type, clip_size: row.clip_size });
+        }
+        for k in keys_of("WeaponThrown") {
+            weapon_listeners.entry(k).or_default().push(WeaponListener::Thrown);
+        }
+        for k in keys_of("WeaponTrigger") {
+            weapon_listeners.entry(k).or_default().push(WeaponListener::Trigger);
+        }
         Ok(TemplateRecords {
             keys: classes.keys().copied().collect(),
             names,
@@ -601,6 +621,7 @@ impl TemplateRecords {
             labels,
             animation_lookup: None,
             equipment_links: keys_of("EquipmentLink"),
+            weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?
                 .into_iter()
