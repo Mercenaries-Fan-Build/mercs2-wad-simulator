@@ -556,15 +556,34 @@ const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
 ];
 
 /// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
-/// queue; the port holds none of the other containers these calls need, so each answers an error naming its
-/// container, and the binding stops the game with it.
+/// queue, the owner's Players relation is the host's player roster and its link parent the host's
+/// RuntimePhysicalLink relation; the port holds none of the other containers these calls need, so each
+/// answers an error naming its container, and the binding stops the game with it.
 struct ScriptLoadout<'a> {
     guids: &'a GuidMap,
     events: &'a mut WeaponEventQueue,
     full_logged: &'a mut bool,
+    players: &'a mercs2_player::PlayerWorld,
+    links: &'a mercs2_core::RuntimePhysicalLinks,
+}
+
+impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
+    /// The roster player possessing `character`: the possession attach `FUN_006A4060` writes the player's
+    /// `+0x20` (`0x006A422E`) and inserts the Players row naming the character (`0x006A42BA`) together, and
+    /// the roster's `character` is that `+0x20`.
+    fn player_of(&self, character: u32) -> Result<u32, String> {
+        let player = self.players.roster.iter().find(|p| p.character == u64::from(character)).map_or(0, |p| p.guid);
+        u32::try_from(player).map_err(|_| format!("FUN_0051FEE0: the player 0x{player:X} of 0x{character:08X} is not a 32-bit key"))
+    }
+    fn link_parent(&self, key: u32) -> Result<u32, String> {
+        Ok(self.links.owner_of(key).unwrap_or(0))
+    }
 }
 
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
+    fn key_of(&self, e: Entity) -> Result<u32, String> {
+        self.guids.key_of(e).ok_or_else(|| format!("the loadout's {e:?} has no key"))
+    }
     fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
         Err(format!("the mounted weapon {mounted:?} needs its RuntimeWeapon 0x017BEC08 row (+0x26, +0x32) and FUN_0051DFA0, not ported"))
     }
@@ -579,9 +598,6 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
             println!("[stand-in] weapon event queue 0x01271990 full (0x400 records, no reader ported): dropped {rec:08X?}");
         }
         Ok(())
-    }
-    fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String> {
-        Err(format!("the owner {character:?} of {weapon:?} needs FUN_0051FEE0 (RuntimeWeapon 0x017BEC08 +0x18 / +0x1C), not ported"))
     }
     fn physics_notify(&mut self, weapon: Entity) -> Result<(), String> {
         Err(format!("{weapon:?} needs FUN_00432740's object and its vtable +0x20 (0x5274A5), not ported"))
@@ -600,9 +616,6 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     }
     fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
         Err(format!("the relation 0xDF8108 record (0xCAF30DA8, {weapon:?}) at 0x527D80 is not ported"))
-    }
-    fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String> {
-        Err(format!("the RuntimeWeapon 0x017BEC08 row of {weapon:?} (+0x26, 0x527DEC) is not ported"))
     }
     fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
         Err(format!("the dismount FUN_0051DFA0({mounted:?}, [0xDFDB5C], 0) at 0x5BF374 is not ported"))
@@ -2066,9 +2079,15 @@ impl EngineHost for GameScriptHost {
             }
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
-        let guids = self.guids.clone();
-        let guids = guids.borrow();
-        let mut host = ScriptLoadout { guids: &guids, events: &mut self.weapon_events, full_logged: &mut self.weapon_events_full_logged };
+        let (guids, links) = (self.guids.clone(), self.links.clone());
+        let (guids, links) = (guids.borrow(), links.borrow());
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            players: &self.player,
+            links: &links,
+        };
         mercs2_combat::inventory::set_all_weapons(&mut wd, &mut host, ch, slots)
             .unwrap_or_else(|e| panic!("[inventory] SetAllWeapons(0x{character:X}): {e}"))
     }
@@ -2112,9 +2131,15 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        let guids = self.guids.clone();
-        let guids = guids.borrow();
-        let mut host = ScriptLoadout { guids: &guids, events: &mut self.weapon_events, full_logged: &mut self.weapon_events_full_logged };
+        let (guids, links) = (self.guids.clone(), self.links.clone());
+        let (guids, links) = (guids.borrow(), links.borrow());
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            players: &self.player,
+            links: &links,
+        };
         mercs2_combat::inventory::equip(&mut wd, &mut host, ch, w)
             .unwrap_or_else(|e| panic!("[inventory] EquipWeapon(0x{character:X}, 0x{weapon:X}): {e}"))
     }
@@ -4194,30 +4219,51 @@ mod tests {
 
     /// A weapon instance handed to `SetAllWeapons` reaches FUN_00527450's weapon event (`0x527496`): the
     /// record `{weapon key, 0x8602E37D, 0, character key}` goes into the queue `0x01271990` with the port's
-    /// subscribed set (none) as its mask, and the give stops at the owner `FUN_0051FEE0`, not ported.
+    /// subscribed set (none) as its mask; then the owner `FUN_0051FEE0`: a weapon without a RuntimeWeapon
+    /// keeps the character as its pending owner (RuntimeOwnerGuid), one with a RuntimeWeapon takes the
+    /// character and, for the possessed hero, the roster player that possesses it (the Players relation);
+    /// and the give stops at the physics notify `FUN_00432740` (`0x5274A5`), not ported.
     #[test]
-    fn set_all_weapons_with_an_instance_posts_the_give_and_stops_at_the_owner() {
-        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
-        let world = Rc::new(RefCell::new(World::new()));
-        {
-            use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory};
-            let mut w = world.borrow_mut();
-            let ch = w.spawn((RuntimeInventory::default(),));
-            let rifle = w.spawn((Equipment { class: EquipmentType::Primary },));
-            host.borrow().bind_entity(0x1000, ch);
-            host.borrow().bind_entity(0x10, rifle);
-        }
-        host.borrow_mut().attach_world(world);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host.borrow_mut().inventory_set_weapons(0x1000, vec![0x10]);
-        }))
-        .expect_err("the give stops at the owner");
-        let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-        assert!(msg.contains("FUN_0051FEE0"), "{msg}");
-        let h = host.borrow();
-        assert_eq!(h.weapon_events.subscribed(), 0);
-        assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, 0x1000], 0)]);
-        assert!(h.weapon_events.pending().iter().all(|&p| p == 0));
+    fn set_all_weapons_with_an_instance_posts_the_give_and_stops_at_the_physics_notify() {
+        use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon};
+        let give = |character: u64, row: bool| {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let world = Rc::new(RefCell::new(World::new()));
+            let character = if character == 0 { host.borrow().hero } else { character };
+            let rifle = {
+                let mut w = world.borrow_mut();
+                let ch = w.spawn((RuntimeInventory::default(),));
+                let rifle = w.spawn((Equipment { class: EquipmentType::Primary },));
+                if row {
+                    w.insert_one(rifle, mercs2_combat::inventory::WeaponListener::Thrown.record()).unwrap();
+                }
+                host.borrow().bind_entity(character, ch);
+                host.borrow().bind_entity(0x10, rifle);
+                rifle
+            };
+            host.borrow_mut().attach_world(world.clone());
+            let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.borrow_mut().inventory_set_weapons(character, vec![0x10]);
+            }))
+            .expect_err("the give stops at the physics notify");
+            let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(msg.contains("FUN_00432740"), "{msg}");
+            let h = host.borrow();
+            assert_eq!(h.weapon_events.subscribed(), 0);
+            assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 0)]);
+            assert!(h.weapon_events.pending().iter().all(|&p| p == 0));
+            let player = h.player.roster.iter().find(|p| p.character == character).map_or(0, |p| p.guid as u32);
+            let w = world.borrow();
+            let row = w.get::<&RuntimeWeapon>(rifle).ok().map(|r| *r);
+            let pending = w.get::<&RuntimeOwnerGuid>(rifle).ok().map(|o| *o);
+            (character as u32, player, row, pending)
+        };
+        let (ch, player, row, pending) = give(0x1000, false);
+        assert_eq!((player, row, pending), (0, None, Some(RuntimeOwnerGuid(ch))));
+        let (ch, player, row, pending) = give(0, true);
+        assert_ne!(player, 0, "the hero is possessed by the roster's slot-0 player");
+        assert_eq!(row, Some(RuntimeWeapon { owner: ch, player, ..mercs2_combat::inventory::WeaponListener::Thrown.record() }));
+        assert_eq!(pending, None);
     }
 
     /// Weapon ammo, Fire burning state, and Object health/SendDamage are REAL host state driven through
