@@ -3371,9 +3371,9 @@ mod retail {
 
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by link count. The 24
     /// with more than one link take the slot's mass rule for links after the first (`0x436FAD`), which
-    /// no capture gates: the car owners of the five captures (19 in the mid-mission one, 3 in the
-    /// flying-winch one, none in the other three) each have one link, and the actor touches no link
-    /// but the first.
+    /// no capture gates: every dword `0xBA94A0` (the car owner's vtable) in the memory of the five
+    /// captures is one of 22 owners (19 in the mid-mission one, 3 in the flying-winch one, none in the
+    /// other three), each with one link, and the actor touches no link but the first.
     const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 341), (2, 18), (3, 6)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by their actor's wheel
     /// count: none without a wheel (the ctor's NaN centre of mass) or with more than
