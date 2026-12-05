@@ -285,6 +285,8 @@ const LOAD: f64 = 0.8;
 /// `(int)(capacity · 0.8)`, the table grows by 128 first. Remove and grow are VM on PC; their rules are
 /// the PS3 twins' (`FUN_0031FDF8`: empty the slot, then take out and re-insert each following entry up
 /// to the first empty slot, in chain order; `FUN_0031F428`: re-insert the old slots in ascending order).
+/// The remove's rule holds on PC: G10's walk runs remove rounds through the destroy `0x004723C0` from the bytes
+/// (a cluster across the wrap and past another key) and the slots after match, records moving with their keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileTable {
     slots: Vec<u32>,
@@ -426,8 +428,10 @@ fn set_record(world: &mut World, e: Entity, guid: u32, f: impl FnOnce(&mut Runti
 ///
 /// A destroyed round is not counted, and the walk goes on from the next slot. The destroy takes a round out of
 /// `table` only when it deletes it: a round the pool takes back keeps its record
-/// ([`crate::round_spawn::destroy_round`]). Returns the count `[0x01175DF4]` of rounds that were processed and
-/// kept.
+/// ([`crate::round_spawn::destroy_round`]). The remove's backward shift then moves later entries of the round's
+/// cluster: one that lands at or before the walk's slot is not reached this frame, one that crosses the wrap
+/// behind it is reached again (G10's walk runs, the destroy run from the bytes). Returns the count `[0x01175DF4]`
+/// of rounds that were processed and kept.
 pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8, dt: f32, calls: &mut impl FlightCalls) -> Result<u32, String> {
     let bl = u8::from(*parity == 0);
     *parity = bl;
@@ -1476,12 +1480,15 @@ mod tests {
     /// (generator `weapons_damage/gates/gen_g10_schedule.py`), its four callees hooked by the same rules on
     /// both sides: per dt × parity, which callees each record gets in what order, the step's dt, `+0x68`
     /// and the flags after, the parity byte after and the processed count, bit for bit. The walk runs over
-    /// a [`ProjectileTable`] built from the capture's guids, so the order is the table's.
+    /// a [`ProjectileTable`] built from the capture's guids, so the order is the table's. The exe's destroy runs
+    /// from the bytes and leaves each of MM's records as it is (an idle pool entry, flag `0x80`), as this test's
+    /// hook does; the table's '#walk' section, where it deletes rounds during the walk, is
+    /// `round_spawn`'s `schedule_with_the_destroy_matches_fun_005329e0`.
     #[test]
     fn schedule_matches_fun_005329e0() {
         let table = include_str!("../gate_data/weapons/g10_schedule.tsv");
         let mut runs: Vec<(Vec<&str>, Vec<Vec<&str>>)> = Vec::new();
-        for line in table.lines().skip(1) {
+        for line in table.lines().skip(1).take_while(|l| !l.starts_with("#mm\t")) {
             if line.starts_with('#') {
                 runs.push((line.split_whitespace().collect(), Vec::new()));
             } else {
