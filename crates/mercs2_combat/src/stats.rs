@@ -225,6 +225,19 @@ pub struct EquipmentRecord {
     pub dual_wield: bool,
 }
 
+impl EquipmentRecord {
+    /// `TYPE` as the slot class: `EquipmentTypeEnum` has exactly the members 0 Primary and 1 Secondary
+    /// (registered in `FUN_0064AC50`, `0x0064C44A` / `0x0064C470`, count 2 at `0x0064C454`). Any other value
+    /// is an error naming it: the port has no third class to give it.
+    pub fn slot_class(&self) -> Result<crate::components::EquipmentType, String> {
+        match self.equipment_type {
+            0 => Ok(crate::components::EquipmentType::Primary),
+            1 => Ok(crate::components::EquipmentType::Secondary),
+            t => Err(format!("Equipment TYPE {t} is not an EquipmentTypeEnum member (0 Primary, 1 Secondary; FUN_0064AC50)")),
+        }
+    }
+}
+
 /// `ProjectilePhysics` (container `0x017BCB88`, stride 0x28): the round's damage and ballistics.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectilePhysics {
@@ -324,18 +337,7 @@ impl WeaponTemplates {
             recoil_vehicle: read_class(we, "WeaponRecoilVehicle", |f| {
                 Ok(WeaponRecoilVehicle { physical_recoil: f.f32("PhysicalRecoil")?, controller_name: f.word("ControllerName")? })
             })?,
-            equipment: read_class(we, "Equipment", |f| {
-                Ok(EquipmentRecord {
-                    equipment_type: f.word("TYPE")?,
-                    equipment_class: f.word("EquipmentClass")?,
-                    equipment_name: f.word("EquipmentName")?,
-                    equip_local_hardpoint: f.word("EquipLocalHardpoint")?,
-                    equip_remote_hardpoint: f.word("EquipRemoteHardpoint")?,
-                    offhand_equip_local_hardpoint: f.word("OffhandEquipLocalHardpoint")?,
-                    offhand_equip_remote_hardpoint: f.word("OffhandEquipRemoteHardpoint")?,
-                    dual_wield: f.bit("bDualWield")?,
-                })
-            })?,
+            equipment: read_equipment(we)?,
             projectile_physics: read_class(we, "ProjectilePhysics", |f| {
                 Ok(ProjectilePhysics {
                     mass: f.f32("Mass")?,
@@ -362,6 +364,23 @@ impl WeaponTemplates {
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
         })
     }
+}
+
+/// Every `Equipment` record of `we` by template key (the one reader of the class, for [`WeaponTemplates`]
+/// and the streaming world's spawns).
+pub fn read_equipment(we: &WorldEntity) -> Result<BTreeMap<u32, EquipmentRecord>, String> {
+    read_class(we, "Equipment", |f| {
+        Ok(EquipmentRecord {
+            equipment_type: f.word("TYPE")?,
+            equipment_class: f.word("EquipmentClass")?,
+            equipment_name: f.word("EquipmentName")?,
+            equip_local_hardpoint: f.word("EquipLocalHardpoint")?,
+            equip_remote_hardpoint: f.word("EquipRemoteHardpoint")?,
+            offhand_equip_local_hardpoint: f.word("OffhandEquipLocalHardpoint")?,
+            offhand_equip_remote_hardpoint: f.word("OffhandEquipRemoteHardpoint")?,
+            dual_wield: f.bit("bDualWield")?,
+        })
+    })
 }
 
 /// The per-round interval `FUN_00666220` stores at RuntimeWeaponProjectile+0x3C from RateOfFire:
