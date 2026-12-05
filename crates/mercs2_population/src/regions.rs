@@ -11,11 +11,12 @@
 //! placed; the containment test is that asset's polygon (`0x28F1000` -> `0x45EBB0`).
 //!
 //! Each frame `0x4D60E0` (players `[0x1175D80]` > 0) runs the list pass `0x2460960` (through the SecuROM thunk
-//! `0x4D5AF0`): a pending region whose padded rect holds a player's anchor A becomes active (acquiring its two name
-//! references the first time), an active one no anchor A is inside goes back to pending (releasing them). Then, per
-//! player, it keeps the active region of the highest priority whose rect and polygon hold the player's anchor (A or B,
-//! by `[0xED5598 + 4p]`), the smaller edge margin breaking a tie, and writes its counts, or 2 / 2 when none holds it
-//! (`0x4D62CD` / `0x4D62E2`).
+//! `0x4D5AF0`): a pending region whose padded rect holds a player's look-ahead point becomes active (acquiring its two
+//! name references the first time), an active one no look-ahead point is inside goes back to pending (releasing them).
+//! Then, per player, it keeps the active region of the highest priority whose rect and polygon hold the player's camera
+//! eye (or its look-ahead point, by `[0xED5598 + 4p]`), the smaller edge margin breaking a tie, and writes its counts,
+//! or 2 / 2 when none holds it (`0x4D62CD` / `0x4D62E2`). The eye and look-ahead arrays are the population anchors
+//! (notes `population_spawner/anchors.md`: eye `0x1796530`, look-ahead `0x179650C` = eye + the flat forward × 15 or 5).
 //!
 //! Not ported (the stop of this part): the pass's tail `0x2460C77`, which, when a region changed list, requeues the
 //! entries of the pool `[0x17BFE48]` for a containing-region lookup (`0x4DEC10` -> `0x4D5FB0`) and drains that queue
@@ -46,7 +47,8 @@ pub const STATE_ACTIVE: u32 = 3;
 /// One region slot, the exe's 0x48 bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Region {
-    /// `+0x00..+0x0C`: the rect widened by the margin (min X, min Z, max X, max Z); the list pass tests anchor A in it.
+    /// `+0x00..+0x0C`: the rect widened by the margin (min X, min Z, max X, max Z); the list pass tests the look-ahead
+    /// points in it.
     pub pad: [f32; 4],
     /// `+0x10..+0x1C`: the `LineRegion` asset's bounds (min X, min Z, max X, max Z).
     pub rect: [f32; 4],
@@ -147,12 +149,12 @@ pub enum RegionOp {
 pub struct RegionInputs {
     /// `[0x1175D80]`: the players.
     pub players: i32,
-    /// `[0xED5598 + 4p]`: non-zero reads anchor A for the select instead of anchor B.
-    pub use_a: [u32; MAX_PLAYERS],
-    /// `0x179650C + 12p`: anchor A (x, y, z). The list pass always tests this one.
-    pub anchor_a: [[f32; 3]; MAX_PLAYERS],
-    /// `0x1796530 + 12p`: anchor B.
-    pub anchor_b: [[f32; 3]; MAX_PLAYERS],
+    /// `[0xED5598 + 4p]`: non-zero makes the select read the look-ahead point instead of the eye.
+    pub use_look_ahead: [u32; MAX_PLAYERS],
+    /// `0x179650C + 12p`: the look-ahead point (x, y, z). The list pass always tests this one.
+    pub look_ahead: [[f32; 3]; MAX_PLAYERS],
+    /// `0x1796530 + 12p`: the camera eye.
+    pub eye: [[f32; 3]; MAX_PLAYERS],
 }
 
 /// What one `0x4D60E0` did besides writing the desired counts.
@@ -274,7 +276,7 @@ impl RegionPool {
         for &slot in self.active.iter().rev() {
             let r = &self.slots[slot];
             for p in 0..players {
-                let [x, _, z] = if inp.use_a[p] != 0 { inp.anchor_a[p] } else { inp.anchor_b[p] };
+                let [x, _, z] = if inp.use_look_ahead[p] != 0 { inp.look_ahead[p] } else { inp.eye[p] };
                 if r.priority < best_priority[p] {
                     continue;
                 }
@@ -338,7 +340,7 @@ impl RegionPool {
             }
             changed = true;
         }
-        // active, from the end: a region no anchor A is inside goes back to pending
+        // active, from the end: a region no look-ahead point is inside goes back to pending
         let mut j = self.active.len();
         while j > 0 {
             j -= 1;
@@ -392,7 +394,8 @@ fn init(r: &mut Region, rec: &PopulationDensity, owner: u32, lines: &dyn LineReg
 
 /// `0x4D6410` (`eax` = the slot): an active region fails; the entity must still have its `LineRegion`; a region at
 /// [`STATE_INIT`] copies its asset's bounds once the asset is loaded, of kind 2 / 4 and placed, and widens them by its
-/// margin; a region at [`STATE_RESOLVED`] then passes when a player's anchor A is inside the widened rect (`0x4D6790`).
+/// margin; a region at [`STATE_RESOLVED`] then passes when a player's look-ahead point is inside the widened rect
+/// (`0x4D6790`).
 fn activation_test(r: &mut Region, inp: &RegionInputs, players: usize, lines: &dyn LineRegions) -> bool {
     if r.state == STATE_ACTIVE {
         return false;
@@ -419,10 +422,10 @@ fn activation_test(r: &mut Region, inp: &RegionInputs, players: usize, lines: &d
     r.state == STATE_RESOLVED && any_inside(r, inp, players)
 }
 
-/// `0x4D6790` (`esi` = the slot): a player whose anchor A is inside the widened rect (bounds inclusive, a NaN fails)
-/// makes the region [`STATE_ACTIVE`]; none makes it [`STATE_RESOLVED`].
+/// `0x4D6790` (`esi` = the slot): a player whose look-ahead point is inside the widened rect (bounds inclusive, a NaN
+/// fails) makes the region [`STATE_ACTIVE`]; none makes it [`STATE_RESOLVED`].
 fn any_inside(r: &mut Region, inp: &RegionInputs, players: usize) -> bool {
-    for a in inp.anchor_a.iter().take(players) {
+    for a in inp.look_ahead.iter().take(players) {
         let (x, z) = (a[0], a[2]);
         if x >= r.pad[0] && r.pad[2] >= x && z >= r.pad[1] && r.pad[3] >= z {
             r.state = STATE_ACTIVE;
