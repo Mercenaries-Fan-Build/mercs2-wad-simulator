@@ -23,7 +23,7 @@ use crate::components::{
 };
 use crate::damage::ModifierMatrix;
 use crate::impact::Impact;
-use crate::round_spawn::{FakeProjectileRow, SceneHost, SceneRecord};
+use crate::round_spawn::{RoundHost, SceneHost};
 use crate::stats::ProjectilePhysics;
 
 /// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
@@ -1011,8 +1011,11 @@ struct Flight<'a> {
     matrix: &'a ModifierMatrix,
     /// The hit ring `0x01532FC0`.
     hits: &'a mut Vec<HitMessage>,
-    /// The rounds' SceneObject and RuntimeSceneObject rows: [`pose_fetch`] reads them, [`render`] writes them.
-    scene: &'a mut dyn SceneHost,
+    /// The round spawn's pool and counters, which the destroy returns rounds to.
+    spawn: &'a mut crate::round_spawn::RoundSpawn,
+    /// Everything outside the crate: the rounds' SceneObject and RuntimeSceneObject rows ([`pose_fetch`] reads
+    /// them, [`render`] writes them) and the rest of the destroy's world.
+    host: &'a mut dyn RoundHost,
 }
 
 impl FlightCalls for Flight<'_> {
@@ -1023,7 +1026,7 @@ impl FlightCalls for Flight<'_> {
     fn check(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<bool, String> {
         let viewers = self.frame.viewers;
         let (jobs, level, water, matrix) = (&*self.jobs, self.level, self.water, self.matrix);
-        let scene = &mut *self.scene;
+        let scene: &mut dyn SceneHost = &mut *self.host;
         let hits = &mut *self.hits;
         let key = world.get::<&DamageKeyComponent>(e).ok().map(|k| *k);
         let physics = world.get::<&ProjectilePhysics>(e).ok().map(|p| *p);
@@ -1056,26 +1059,18 @@ impl FlightCalls for Flight<'_> {
         let owner = world.get::<&RuntimeOwnerGuid>(e).ok().map(|o| *o);
         let flight = FlightWorld { gravity: self.frame.gravity, mask: self.mask };
         let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
-        step(&mut r, guid, owner, dt, &flight, self.jobs, &mut *self.scene)
+        step(&mut r, guid, owner, dt, &flight, self.jobs, &mut *self.host)
     }
 
-    /// `0x00532910` is [`crate::round_spawn::destroy_round`], which needs the
-    /// [`RoundHost`](crate::round_spawn::RoundHost) and the spawn's pool. The engine has no `RoundHost` yet (it
-    /// lands with the fire path, and nothing spawns a round before that): an error.
-    fn destroy(&mut self, _world: &mut World, _table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
-        Err(format!(
-            "projectile 0x{guid:08X}: the round destroy 0x00532910 (round_spawn::destroy_round) needs the RoundHost engine side, which is not implemented"
-        ))
+    /// `0x00532910`: [`crate::round_spawn::destroy_round`] with the spawn's pool and the host.
+    fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
+        crate::round_spawn::destroy_round(world, table, self.spawn, &mut *self.host, guid).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))
     }
 }
 
 /// One frame of every round: the frame's [`water_level`], then [`schedule`] with the game's callees,
-/// which queue their hit messages on [`FlightState::hits`]. Returns `[0x01175DF4]`.
-///
-/// A round's SceneObject and RuntimeSceneObject rows ([`pose_fetch`], [`render`]) are the
-/// [`SceneHost`] of the [`RoundHost`](crate::round_spawn::RoundHost), whose engine side is not implemented:
-/// a step, or a check that reaches the render-transform write, is an error naming the method (nothing
-/// inserts a round into the table in the game yet).
+/// which queue their hit messages on [`FlightState::hits`]. Returns `[0x01175DF4]`. `host` is everything
+/// outside the crate the rounds read and write: the engine's [`RoundHost`].
 pub fn projectile_pass(
     world: &mut World,
     dt: f32,
@@ -1083,63 +1078,12 @@ pub fn projectile_pass(
     water: &mercs2_water::Waterline,
     matrix: &ModifierMatrix,
     state: &mut FlightState,
-) -> Result<u32, String> {
-    pass(world, dt, frame, water, matrix, state, &mut NoSceneHost)
-}
-
-/// The game's [`SceneHost`] until the engine implements the [`RoundHost`](crate::round_spawn::RoundHost): every
-/// call is an error naming it.
-struct NoSceneHost;
-
-fn no_scene_host(guid: u32, exe: &str, method: &str) -> String {
-    format!("round 0x{guid:08X}: {exe} needs the RoundHost engine side (SceneHost::{method}), which is not implemented")
-}
-
-impl SceneHost for NoSceneHost {
-    fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
-        Err(no_scene_host(guid, "FUN_0052FE70 -> FUN_00434F80 (the SceneObject frame)", "scene_frame"))
-    }
-    fn set_transform(&mut self, guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
-        Err(no_scene_host(guid, "SetTransform FUN_006658B0", "set_transform"))
-    }
-    fn write_scene_row(&mut self, guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
-        Err(no_scene_host(guid, "the SceneObject row write (FUN_0052FCF0, FUN_00530200)", "write_scene_row"))
-    }
-    fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
-        Err(no_scene_host(guid, "the RuntimeSceneObject row (FUN_004350E0)", "scene_record"))
-    }
-    fn set_scene_record(&mut self, guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
-        Err(no_scene_host(guid, "the RuntimeSceneObject frame write (FUN_0052FCF0, FUN_00530200)", "set_scene_record"))
-    }
-    fn instance_countdown(&mut self, instance: u32) -> Result<(), String> {
-        Err(format!(
-            "instance 0x{instance:08X}: the instance +0x30 countdown (0x0052FDC5, 0x005302B1) needs the RoundHost engine side (SceneHost::instance_countdown), which is not implemented"
-        ))
-    }
-    fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
-        Err(no_scene_host(guid, "the RuntimeFakeProjectile row (FUN_005857E0 on 0x017BED98)", "fake_row"))
-    }
-    fn set_fake_row(&mut self, guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
-        Err(no_scene_host(guid, "the RuntimeFakeProjectile row write (FUN_0064A600, FUN_0052FDD0, FUN_0052FFF0)", "set_fake_row"))
-    }
-    fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
-        Err(no_scene_host(guid, "the RuntimeFakeProjectile row removal (0x005E0580 on 0x017BED98)", "remove_fake_row"))
-    }
-}
-
-/// [`projectile_pass`] with the SceneObject rows `scene` holds.
-fn pass(
-    world: &mut World,
-    dt: f32,
-    frame: &GameplayFrame,
-    water: &mercs2_water::Waterline,
-    matrix: &ModifierMatrix,
-    state: &mut FlightState,
-    scene: &mut dyn SceneHost,
+    host: &mut dyn RoundHost,
 ) -> Result<u32, String> {
     state.water_level = water_level(water)?;
     let mask = if state.mask_flag_cd { BULLET_MASK_CD } else { BULLET_MASK };
-    let mut calls = Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level, matrix, hits: &mut state.hits, scene };
+    let mut calls =
+        Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level, matrix, hits: &mut state.hits, spawn: &mut state.spawn, host };
     schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
 }
 
@@ -1229,13 +1173,166 @@ pub fn explosion_system_impacts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mercs2_core::Health;
     use crate::stats::ExplosiveStats;
     use crate::damage::DamageKey;
     use mercs2_core::physics_query::{ClosestPoint, RayHit};
     use mercs2_core::Transform;
+    use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+    use crate::round_spawn::{FakeProjectileRow, FlightNoise, SceneObjectRow, SceneRecord};
+    use crate::stats::ControllerVelocity;
+
+    /// A test's [`SceneHost`] as the pass's [`RoundHost`]: the scene calls go to it; these tests reach no other
+    /// round method, so one is a test failure.
+    pub(crate) struct SceneOnly<'s, S: SceneHost>(pub(crate) &'s mut S);
+
+    impl<S: SceneHost> SceneHost for SceneOnly<'_, S> {
+        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
+            self.0.scene_frame(guid)
+        }
+        fn set_transform(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String> {
+            self.0.set_transform(guid, frame)
+        }
+        fn write_scene_row(&mut self, guid: u32, pos: [f32; 3], quat: [i16; 4]) -> Result<bool, String> {
+            self.0.write_scene_row(guid, pos, quat)
+        }
+        fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
+            self.0.scene_record(guid)
+        }
+        fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String> {
+            self.0.set_scene_record(guid, frame)
+        }
+        fn instance_countdown(&mut self, instance: u32) -> Result<(), String> {
+            self.0.instance_countdown(instance)
+        }
+        fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            self.0.fake_row(guid)
+        }
+        fn set_fake_row(&mut self, guid: u32, row: &FakeProjectileRow) -> Result<bool, String> {
+            self.0.set_fake_row(guid, row)
+        }
+        fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
+            self.0.remove_fake_row(guid)
+        }
+    }
+
+    const NO_ROUND_CALL: &str = "the pass's tests reach no RoundHost method beyond the SceneHost";
+
+    impl<S: SceneHost> RoundHost for SceneOnly<'_, S> {
+        fn physical_link_row(&self, _: u32) -> Result<bool, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn prop_physics_row(&self, _: u32) -> Result<bool, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn model_name_row(&self, _: u32) -> Result<Option<u32>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn projectile_physics_row(&self, _: u32) -> Result<Option<ProjectilePhysics>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn hibernation_row(&self, _: u32) -> Result<Option<u16>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn flight_noise_row(&self, _: u32) -> Result<Option<FlightNoise>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn controller_velocity_row(&self, _: u32) -> Result<Option<ControllerVelocity>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn scene_object(&self, _: u32) -> Result<Option<SceneObjectRow>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn spawn(&mut self, _: u32, _: &WeaponFrame) -> Result<u32, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn place(&mut self, _: u32, _: &WeaponFrame) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn activate(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn mark_sound(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn mark_scene(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn model_test(&mut self, _: u32) -> Result<(bool, bool), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn body_velocity(&mut self, _: u32) -> Result<Option<[f32; 3]>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn set_body_velocity(&mut self, _: u32, _: [f32; 3]) -> Result<bool, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn player_aim(&self, _: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn owner_stance(&mut self, _: u32) -> Result<Option<u32>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn random_vector(&mut self) -> Result<[f32; 3], String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn row_added(&mut self, _: u32, _: i16) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn weapon_row(&self, _: u32) -> Result<Option<(u32, u32)>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn association_row(&self, _: u32) -> Result<Option<u32>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn instance_acquire(&mut self, _: u32) -> Result<u32, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn instance_park(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn instance_drop(&mut self, _: u32, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn instance_free(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn queue_delete(&mut self, _: u32) {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn delete_queue(&mut self) -> &mut DeleteQueue {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn deactivate(&mut self, _: u32) -> Result<Vec<i16>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn row_removed(&mut self, _: u32, _: i16) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn unmark_sound(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn delete_check(&mut self, _: u32, _: u8, _: u8, _: u8) -> Result<bool, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn id_row(&self, _: u32) -> Result<bool, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn delete_listeners(&mut self, _: u32) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn set_deleting(&mut self, _: bool) {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn delete_notify(&mut self, _: u32, _: u8, _: u8, _: u8, _: u8) -> Result<Vec<i16>, String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+        fn queue_freed(&mut self, _: &DeleteRecord) -> Result<(), String> {
+            panic!("{NO_ROUND_CALL}")
+        }
+    }
 
     fn hex(s: &str, line: &str) -> u32 {
         u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{line}: {s}: {e}"))
@@ -1794,7 +1891,7 @@ mod tests {
     /// SceneObject rows as the exe stores them (5 words), RuntimeSceneObject rows (frame, instance), the
     /// instances' `+0x30` words and the SetTransform calls.
     #[derive(Default)]
-    struct Scenes {
+    pub(crate) struct Scenes {
         so: std::collections::BTreeMap<u32, [u32; 5]>,
         rso: std::collections::BTreeMap<u32, SceneRecord>,
         inst: std::collections::BTreeMap<u32, u32>,
@@ -1846,10 +1943,10 @@ mod tests {
         }
     }
 
-    /// One frame of one round through [`pass`] on generation 7's two flushed slots (slot 1 no hit, slot 2 a
-    /// body) and no watermap, its SceneObject at the origin; with `game`, through [`projectile_pass`]. Also
-    /// the SetTransform calls the test host saw.
-    fn pass_one(ray: u32, game: bool) -> (Result<u32, String>, RuntimeProjectile, Vec<(u32, WeaponFrame)>) {
+    /// One frame of one round through [`projectile_pass`] on generation 7's two flushed slots (slot 1 no hit,
+    /// slot 2 a body) and no watermap, its SceneObject at the origin. Also the SetTransform calls the test host
+    /// saw.
+    fn pass_one(ray: u32) -> (Result<u32, String>, RuntimeProjectile, Vec<(u32, WeaponFrame)>) {
         let mut state = FlightState::default();
         state.jobs.generation = 7;
         state.jobs.submit(request(1.0, 0, 0));
@@ -1864,11 +1961,7 @@ mod tests {
         let matrix = ModifierMatrix::new();
         let mut scenes = Scenes::default();
         scenes.so.insert(0x4000_0001, [0, 0, 0, 0, 32000 << 16]);
-        let got = if game {
-            projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state)
-        } else {
-            pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut scenes)
-        };
+        let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut SceneOnly(&mut scenes));
         let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
         (got, rec, scenes.sets)
     }
@@ -1876,33 +1969,19 @@ mod tests {
     /// A stale handle is not finished and the round steps on; a miss in play goes through the
     /// render-transform write (a round without `0x2000`: SetTransform with the record's pose, counter 1)
     /// and steps on; a body hit reaches the object path, not ported: refused by name, with `+0x60` already
-    /// cleared. Through the game's pass the render-transform write is refused by name.
+    /// cleared. (The engine host's refusals of a round without its rows are `mercs2_engine::round_host`'s.)
     #[test]
     fn a_resolved_ray_reaches_the_render_write_and_stops_at_a_body_hit() {
-        let (got, rec, sets) = pass_one(0x0006_0001, false);
+        let (got, rec, sets) = pass_one(0x0006_0001);
         assert_eq!((got, sets.len()), (Ok(1), 0));
         assert_eq!(rec.ray, 0x0008_0001, "the step submitted the next ray");
-        let (got, rec, sets) = pass_one(0x0007_0001, false);
+        let (got, rec, sets) = pass_one(0x0007_0001);
         assert_eq!(got, Ok(1));
         assert_eq!(sets, vec![(0x4000_0001, WeaponFrame { pos: [0.0; 3], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] })]);
         assert_eq!(rec.ray, 0x0008_0001, "the step after the check submitted the next ray");
-        let (got, rec, _) = pass_one(0x0007_0002, false);
+        let (got, rec, _) = pass_one(0x0007_0002);
         assert!(got.as_ref().unwrap_err().contains("0x00530A03") && got.as_ref().unwrap_err().contains("0x40000007"), "{got:?}");
         assert_eq!((rec.ray, rec.flags & PF_WATER), (0, 0));
-        let (got, rec, _) = pass_one(0x0007_0001, true);
-        let err = got.unwrap_err();
-        assert!(err.contains("FUN_0052FCA0") && err.contains("SceneHost::set_transform") && err.contains("0x40000001"), "{err}");
-        assert_eq!(rec.ray, 0);
-    }
-
-    /// The game's pass has no SceneObject frame to give the step's pose fetch: the step is refused,
-    /// naming `FUN_00434F80` and the missing engine side, before it submits a ray.
-    #[test]
-    fn the_game_pass_refuses_a_step_without_the_scene_frame() {
-        let (got, rec, _) = pass_one(0x0006_0001, true);
-        let err = got.unwrap_err();
-        assert!(err.contains("FUN_005310C0") && err.contains("FUN_00434F80") && err.contains("SceneHost::scene_frame") && err.contains("0x40000001"), "{err}");
-        assert_eq!(rec.ray, 0, "no ray submitted");
     }
 
     /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
@@ -1946,9 +2025,9 @@ mod tests {
     }
 
     /// The game's check on a water hit: the round's DamageKey and ProjectilePhysics components feed
-    /// [`water_hit`], its message is queued on the flight state, and the check then stops at the
-    /// render-transform write, which the game's scene host refuses; [`hit_pass`] refuses the queued message
-    /// by its consumer's name.
+    /// [`water_hit`], its message is queued on the flight state, and the check then goes through the
+    /// render-transform write (one SetTransform); [`hit_pass`] refuses the queued message by its consumer's
+    /// name.
     #[test]
     fn a_water_hit_queues_its_message_for_the_unported_consumer() {
         let mut jobs = RayJobs { generation: 3, ..Default::default() };
@@ -1975,10 +2054,14 @@ mod tests {
         let links = RuntimePhysicalLinks::new();
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
         let mut hits = Vec::new();
+        let (mut scenes, mut spawn) = (Scenes::default(), crate::round_spawn::RoundSpawn::default());
+        scenes.so.insert(0x4000_0001, [0, 0, 0, 0, 32000 << 16]);
+        let mut host = SceneOnly(&mut scenes);
         let mut flight =
-            Flight { frame: &frame, jobs: &mut jobs, mask: BULLET_MASK, water: &water, level: 0.0, matrix: &matrix, hits: &mut hits, scene: &mut NoSceneHost };
+            Flight { frame: &frame, jobs: &mut jobs, mask: BULLET_MASK, water: &water, level: 0.0, matrix: &matrix, hits: &mut hits, spawn: &mut spawn, host: &mut host };
         let got = flight.check(&mut world, e, 0x4000_0001);
-        assert!(got.as_ref().unwrap_err().contains("FUN_0052FCA0"), "{got:?}");
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(scenes.sets.len(), 1, "the render-transform write's SetTransform");
         assert_eq!(hits.len(), 1, "one message queued");
         let m = hits[0];
         assert_eq!((m.round, m.damage_key, m.surface_key, m.amount, m.no_decal), (0x4000_0001, 0x19FC_10AC, WaterHit::SURFACE_KEY, 9.0, true));
