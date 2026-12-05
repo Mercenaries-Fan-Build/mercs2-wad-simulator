@@ -28,7 +28,7 @@
 //!   `worldentity` templates by schema field name ([`stats::WeaponTemplates::read`]).
 //!
 //! # Module map
-//! - [`components`] — the live ECS instances ([`RuntimeWeapon`], [`RuntimeProjectile`],
+//! - [`components`] — the live ECS instances ([`WeaponStatsStandIn`], [`RuntimeProjectile`],
 //!   [`RuntimeHomingWeapon`], [`RuntimeExplosion`], [`HomingState`], [`RuntimeInventory`]).
 //! - [`stats`] — the weapon and ammo template records ([`WeaponTemplates`]) and the stat structs the
 //!   firing / projectile / homing / damage passes read ([`WeaponStats`], [`ExplosiveStats`],
@@ -69,7 +69,7 @@ pub mod stats;
 pub use components::{
     CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy,
     RuntimeExplosion, RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
-    RuntimeWeapon, WeaponVisibility,
+    WeaponStatsStandIn, WeaponVisibility,
 };
 pub use projectile::GameplayFrame;
 pub use damage::{
@@ -158,7 +158,7 @@ impl WeaponSystem {
     ) -> Result<(), String> {
         // §4 homing sub-update (lock FSM) runs first (exe: FUN_0052e730 before the pooled passes).
         homing::homing_lock_system(world, dt, bus);
-        // Pooled RuntimeWeapon leaf: trigger → shot / reload / rate-of-fire (a homing launch is an error).
+        // Pooled WeaponStatsStandIn leaf: trigger → shot / reload / rate-of-fire (a homing launch is an error).
         firing::weapon_firing_system_impacts(world, dt, bus, physics, impacts)?;
         // Guided-missile flight (the code map's reading of FUN_0052e1f0, a stand-in) — detonations spawn
         // RuntimeExplosions whose impacts are emitted by the explosion pass below.
@@ -224,7 +224,7 @@ mod tests {
 
         let mut stats = WeaponStats::rocket_launcher();
         stats.homing.as_mut().unwrap().lock_on_time = 0.05;
-        let mut w = RuntimeWeapon::new(shooter, stats);
+        let mut w = WeaponStatsStandIn::new(shooter, stats);
         w.aim_dir = Vec3::new(5.0, 0.0, 40.0).normalize();
         w.trigger_down = true;
         let we = world.spawn((w,));
@@ -240,11 +240,11 @@ mod tests {
         }
         let err = refused.expect("the locked shot reaches the guided launch");
         assert!(err.contains("FUN_0052D120"), "{err}");
-        assert_eq!(world.get::<&RuntimeWeapon>(we).unwrap().lock.target(), Some(target), "locked on the target");
+        assert_eq!(world.get::<&WeaponStatsStandIn>(we).unwrap().lock.target(), Some(target), "locked on the target");
 
         let blast = WeaponStats::rocket_launcher().explosive.unwrap();
         world.spawn((RuntimeExplosion::new(Some(shooter), Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
-        world.get::<&mut RuntimeWeapon>(we).unwrap().trigger_down = false;
+        world.get::<&mut WeaponStatsStandIn>(we).unwrap().trigger_down = false;
         for _ in 0..16 {
             tick(&mut sys, &mut world, &mut bus, &phys).unwrap();
         }
@@ -263,15 +263,15 @@ mod tests {
         let marked = world.spawn((CheatInfiniteAmmo,));
         let plain = world.spawn(());
         let mut spawn_weapon = |owner| {
-            let mut w = RuntimeWeapon::new(owner, WeaponStats::default());
+            let mut w = WeaponStatsStandIn::new(owner, WeaponStats::default());
             w.trigger_down = true;
             world.spawn((w,))
         };
         let (wm, wp) = (spawn_weapon(marked), spawn_weapon(plain));
-        let (clip_m, clip_p) = (world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo);
+        let (clip_m, clip_p) = (world.get::<&WeaponStatsStandIn>(wm).unwrap().clip_ammo, world.get::<&WeaponStatsStandIn>(wp).unwrap().clip_ammo);
         tick(&mut WeaponSystem::default(), &mut world, &mut bus, &NoPhysics).unwrap();
-        assert_eq!(world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, clip_m);
-        assert_eq!(world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo, clip_p - 1);
+        assert_eq!(world.get::<&WeaponStatsStandIn>(wm).unwrap().clip_ammo, clip_m);
+        assert_eq!(world.get::<&WeaponStatsStandIn>(wp).unwrap().clip_ammo, clip_p - 1);
     }
 
     /// The tick captures the impact channel: a blast flows through the explosion pass and lands one
