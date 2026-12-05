@@ -12,7 +12,7 @@
 //! and the export multiply by as stored. The goto record (opcode 2, written when the exe's buffer
 //! fills) and the header's float residue are buffer artefacts that no number reads, and are not kept.
 
-use super::contact::{ContactAtom, ContactManager, ContactPointConfirmedEvent, ContactPointProperties, FLAG_NEW, FLAG_PAIRED, INFO_RADIUS_DIRTY};
+use super::contact::{ConstraintModifier, ContactAtom, ContactManager, ContactPointConfirmedEvent, ContactPointProperties, FLAG_NEW, FLAG_PAIRED, INFO_RADIUS_DIRTY};
 use super::entity::{ContactListener, RigidBody};
 use super::slab::Slab;
 use super::ufloat8;
@@ -178,9 +178,20 @@ impl Accumulator {
 /// One record of the solver schema stream.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SchemaRecord {
-    /// Opcode 1 (16 B): the two accumulators the rows after it act on, and the manager whose
-    /// properties the export writes (the header's `+8` &properties[0]).
+    /// Opcode 1 (16 B) as the contact builder writes it (`0xA20A48`–`0xA20A7F`): byte 1 the atom's properties
+    /// stride, `+4`/`+6` the two accumulators the rows after it act on, `+8` &properties[0] (the manager whose
+    /// properties the export writes), `+0xC` the instance.
     Header { acc_a: usize, acc_b: usize, manager: usize },
+    /// Opcode 1 as `FUN_00A1C030(q, &w, props, stride)` writes it for the mass changer with props 0 and stride 0
+    /// (`0xA202E5`–`0xA202F4`): byte 1 = 0 and `+8` = 0 where [`SchemaRecord::Header`] holds the stride and
+    /// &properties[0]; the accumulators and the instance as there. A row after it before the next header would
+    /// write its properties through null; none comes (the next records are [`SchemaRecord::InvMasses`] and the
+    /// child's own header).
+    ModifierHeader { acc_a: usize, acc_b: usize, manager: usize },
+    /// Solver opcode 0x17 (32 B, `FUN_00A22200`): the inverse inertia (x, y, z) and inverse mass the solver copies
+    /// (`fld`/`fstp`) into the current header's accumulator A (`a`) and B (`b`) `+0x30..+0x3C` every walk
+    /// (`0xA35262`–`0xA35294`). `a[0]` is the tagged word (FLT_EPSILON added, low byte 0x17, as stored).
+    InvMasses { a: [f32; 4], b: [f32; 4] },
     /// Opcode 0x0F (or 0x11 with a maxImpulse), 48 B: [0..3] n (tagged), [3] rhs, [4..7] angA,
     /// [7] effMass, [8..11] angB, [0xB] K (0x11: the maxImpulse).
     Single { opcode: u8, row: [f32; 12] },
@@ -197,10 +208,10 @@ pub enum SchemaRecord {
 }
 
 impl SchemaRecord {
-    /// The elemTemp floats the record takes (`DAT_00CE0444`).
+    /// The elemTemp floats the record takes (`DAT_00CE0444`, a byte an opcode; byte 0x17 = 0).
     pub fn elem_temps(&self) -> usize {
         match self {
-            SchemaRecord::Header { .. } => 0,
+            SchemaRecord::Header { .. } | SchemaRecord::ModifierHeader { .. } | SchemaRecord::InvMasses { .. } => 0,
             SchemaRecord::Single { .. } => 1,
             SchemaRecord::Pair(_) => 2,
             SchemaRecord::Friction { .. } => 3,
@@ -303,14 +314,15 @@ struct PointSums {
 /// `FUN_00A209B0(atom, q, writeHeader, &w)` (`0xA209B0`–`0xA221F0`) with writeHeader 1, as
 /// `FUN_008FD040` calls it for a contact atom: the header, one row a point (single, maxImpulse or
 /// paired with the point before), and the 2-D friction record, with the rolling row when there is
-/// more than one point. It also writes each point's dataA and the atom's friction axis and radius.
-pub fn build_contact_jacobian(atom: &mut ContactAtom, q: &QueryIn, acc: &[Accumulator], acc_ab: (usize, usize), manager: usize, schema: &mut Vec<SchemaRecord>) {
+/// more than one point. It also writes each point's dataA and the atom's friction axis and radius. `a` and `b`
+/// are the accumulators the query's `+0x30` / `+0x34` point at (the island's, or a mass changer's copies);
+/// `acc_ab` their indices (`+0x50` / `+0x54`), which the header carries.
+pub fn build_contact_jacobian(atom: &mut ContactAtom, q: &QueryIn, (a, b): (&Accumulator, &Accumulator), acc_ab: (usize, usize), manager: usize, schema: &mut Vec<SchemaRecord>) {
     let n = atom.points.len();
     if n == 0 {
         panic!("FUN_00A209B0: a contact atom with no points runs its loop once on stale memory (do-while at 0xA20A90); the island never holds one");
     }
     let (acc_a, acc_b) = acc_ab;
-    let (a, b) = (&acc[acc_a], &acc[acc_b]);
     let mut sums = PointSums { inv_n: st(1.0 / n as f64), friction: 0.0, impulse: 0.0, position: [0.0; 3], normal: [0.0; 4] };
     schema.push(SchemaRecord::Header { acc_a, acc_b, manager });
     let vmf = ld(q.virt_mass_factor);
@@ -359,6 +371,74 @@ pub fn build_contact_jacobian(atom: &mut ContactAtom, q: &QueryIn, acc: &[Accumu
         }
     }
     build_friction(atom, q, (a, b), manager, &sums, schema);
+}
+
+/// `FUN_008FD040`'s Jacobian dispatch for one constraint (`0x8FD4E0`, and `0x8FD5E7` for priority 3 and up): the
+/// internal record's atoms, the head of the manager's modifier chain or else its contact atom, go to the
+/// contact builder `FUN_00A209B0` when of type 0x16 and to `FUN_00A1C940(atoms, size, q, &w)` otherwise, with q
+/// the island step's query (`+0x30`/`+0x34` the accumulators `acc[acc_ab.0]`, `acc[acc_ab.1]`).
+///
+/// `FUN_00A1C940` first writes an opcode-1 header (`0xA1CC9E`–`0xA1CCC7`); a modifier case takes it back (w −= 16)
+/// and builds its child (`+0x14`): the contact atom by `FUN_00A209B0(child, q', 1, w)`, another modifier by
+/// `FUN_00A1C940(child, +0x12, q', w)`; then it steps past its own size (0x30), which ends the loop
+/// (`0xA2081D`). So a chain leaves no record of `FUN_00A1C940`'s own; see [`ConstraintModifier`] for the two
+/// cases.
+pub fn build_constraint(m: &mut ContactManager, mi: usize, q: &QueryIn, acc: &[Accumulator], acc_ab: (usize, usize), schema: &mut Vec<SchemaRecord>) {
+    let ContactManager { atom, modifiers, .. } = m;
+    build_chain(modifiers, atom, q, (&acc[acc_ab.0], &acc[acc_ab.1]), acc_ab, mi, schema);
+}
+
+/// The chain from its head: a soft contact (`0xA1FFC4`–`0xA2020A`) or a mass changer (`0xA202AB`–`0xA20533`) over
+/// the rest, the contact atom last.
+///
+/// - Soft contact (A, B): q' = q with virtMassFactor `+0x20`, tau `+0x40` and damping `+0x44` each f32(A·x)
+///   (A loaded and stored as f32 first); for every point of the contact atom (unrolled by four at `0xA20070`,
+///   the rest at `0xA20174`, the same arithmetic): t = f32(((B·q`+0x04`)·q`+0x00`)/A) with this call's q, v =
+///   t + distance unrounded, and dataA = f32(v) when dataA > v (`fcomp`; `test ah, 0x41`; `jne`: kept when less,
+///   equal or unordered); then the child with q'.
+/// - Mass changer (A, B): the header ([`SchemaRecord::ModifierHeader`]); copies of both accumulators (0x80 bytes,
+///   `rep movsd`) whose inverse inertia and mass are f32(A·x) for A and f32(B·x) for B; a
+///   [`SchemaRecord::InvMasses`] of those scaled values (the first tagged); the child against the copies (q' =
+///   q with `+0x30`/`+0x34` at the copies); and an [`SchemaRecord::InvMasses`] of the original values, tagged the
+///   same way. So once the solver has walked the restore record, accumulator A's inverse inertia x is
+///   tag(x, 0x17) = f32(x + FLT_EPSILON) with its low byte 0x17 until the scaled record runs again, and every
+///   later row on that accumulator reads it: defined behaviour, ported as it is.
+fn build_chain(chain: &[ConstraintModifier], atom: &mut ContactAtom, q: &QueryIn, (a, b): (&Accumulator, &Accumulator), acc_ab: (usize, usize), manager: usize, schema: &mut Vec<SchemaRecord>) {
+    match chain.split_first() {
+        None => build_contact_jacobian(atom, q, (a, b), acc_ab, manager, schema),
+        Some((&ConstraintModifier::SoftContact { factor_a, factor_b }, rest)) => {
+            let fa = ld(factor_a);
+            let mut q2 = *q;
+            q2.virt_mass_factor = st(fa * ld(q.virt_mass_factor));
+            q2.tau = st(ld(q.tau) * fa);
+            q2.damping = st(fa * ld(q.damping));
+            for (p, cp) in atom.properties.iter_mut().zip(&atom.points) {
+                let t = st(((ld(factor_b) * ld(q.micro_sub_delta_time)) * ld(q.sub_delta_time)) / fa);
+                let v = ld(t) + ld(cp.distance());
+                if ld(p.data_a) > v {
+                    p.data_a = st(v);
+                }
+            }
+            build_chain(rest, atom, &q2, (a, b), acc_ab, manager, schema);
+        }
+        Some((&ConstraintModifier::MassChanger { factor_a, factor_b }, rest)) => {
+            let (acc_a, acc_b) = acc_ab;
+            schema.push(SchemaRecord::ModifierHeader { acc_a, acc_b, manager });
+            let (fa, fb) = (ld(factor_a), ld(factor_b));
+            let (orig_a, orig_b) = (a.inv_inertia_and_mass, b.inv_inertia_and_mass);
+            let scaled_a = orig_a.map(|x| st(fa * ld(x)));
+            let scaled_b = orig_b.map(|x| st(fb * ld(x)));
+            let ca = Accumulator { inv_inertia_and_mass: scaled_a, ..a.clone() };
+            let cb = Accumulator { inv_inertia_and_mass: scaled_b, ..b.clone() };
+            let inv_masses = |mut a: [f32; 4], b: [f32; 4]| {
+                a[0] = tag(a[0], 0x17);
+                SchemaRecord::InvMasses { a, b }
+            };
+            schema.push(inv_masses(scaled_a, scaled_b));
+            build_chain(rest, atom, q, (&ca, &cb), acc_ab, manager, schema);
+            schema.push(inv_masses(orig_a, orig_b));
+        }
+    }
 }
 
 /// K before its FLT_EPSILON (`0xA20CC0`–`0xA20D7C`): q_j = f32(ang_j²), s_j = f32(f32(invI_Bj·qB_j) +
@@ -710,8 +790,12 @@ fn walk(schema: &[SchemaRecord], acc: &mut [Accumulator], elem: &mut [f32]) {
     let mut e = 0;
     for record in schema {
         match record {
-            SchemaRecord::Header { acc_a, acc_b, .. } => {
+            SchemaRecord::Header { acc_a, acc_b, .. } | SchemaRecord::ModifierHeader { acc_a, acc_b, .. } => {
                 (ia, ib) = (*acc_a, *acc_b);
+            }
+            SchemaRecord::InvMasses { a, b } => {
+                acc[ia].inv_inertia_and_mass = *a;
+                acc[ib].inv_inertia_and_mass = *b;
             }
             SchemaRecord::Single { opcode, row } => {
                 let (a, b) = pair_mut(acc, ia, ib);
@@ -923,21 +1007,29 @@ fn row_memory(rhs: f32, k: f32, jsum: f32, t4: f32) -> f32 {
 /// results at its atom's info.data[1..] = (λ0, s·f32(rhs0·kF − Jsum0·T4), λ1, s·…, λroll,
 /// s·f32(s·f32(rhs2·kF − Jsum2·T4))) with kF = f32(dampDivFrictionTau·dt) and s the last walk's scale
 /// (the rolling difference unrounded until its store, `0xA3E023`–`0xA3E04A`). A 0x11 row whose
-/// f32(max·0.99) is under its impulse is a breach (`0xA3D266`–`0xA3D2B9`).
+/// f32(max·0.99) is under its impulse is a breach (`0xA3D266`–`0xA3D2B9`). The mass changer's records (solver
+/// opcode 0x17) export nothing (`0xA3CF24`).
 pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>) -> Vec<ImpulseLimitBreach> {
     let dt = ld(step.substep_delta_time);
     let kn = st(ld(si.damp_div_tau) * dt);
     let kf = st(ld(si.damp_div_friction_tau) * dt);
     let t4 = st(f64::from(si.num_steps) * dt);
     let mut breaches = Vec::new();
-    let (mut ia, mut ib, mut manager, mut point) = (usize::MAX, usize::MAX, usize::MAX, 0usize);
+    // The header's `+8` properties: `None` after a mass changer's header, whose `+8` is 0.
+    let (mut ia, mut ib, mut props_of, mut point) = (usize::MAX, usize::MAX, None, 0usize);
+    let props_null = || -> usize { panic!("FUN_00A3CE20: a contact row after the mass changer's header (0xA1C030 with props 0) writes its properties through null") };
     let mut e = 0;
     for record in schema {
         match record {
             SchemaRecord::Header { acc_a, acc_b, manager: m } => {
-                (ia, ib, manager, point) = (*acc_a, *acc_b, *m, 0);
+                (ia, ib, props_of, point) = (*acc_a, *acc_b, Some(*m), 0);
             }
+            SchemaRecord::ModifierHeader { acc_a, acc_b, .. } => {
+                (ia, ib, props_of, point) = (*acc_a, *acc_b, None, 0);
+            }
+            SchemaRecord::InvMasses { .. } => {}
             SchemaRecord::Single { opcode, row } => {
+                let manager = props_of.unwrap_or_else(props_null);
                 if *opcode == 0x11 {
                     let t = st(ld(row[11]) * PAIR_COUPLING);
                     if t < elem[e] {
@@ -951,6 +1043,7 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
                 point += 1;
             }
             SchemaRecord::Pair(r) => {
+                let manager = props_of.unwrap_or_else(props_null);
                 let (a, b) = (&acc[ia], &acc[ib]);
                 let j0 = jsum(a, b, Some(&r[0..3]), &r[4..7], &r[8..11]);
                 let j1 = jsum(a, b, Some(&r[0xC..0xF]), &r[0x10..0x13], &r[0x14..0x17]);
@@ -1065,7 +1158,7 @@ mod tests {
         let (_, step) = captured_step();
         let q = QueryIn::new(&World::default().solver_info, &step);
         let mut schema = Vec::new();
-        build_contact_jacobian(&mut m.atom, &q, acc, (1, 0), 0, &mut schema);
+        build_contact_jacobian(&mut m.atom, &q, (&acc[1], &acc[0]), (1, 0), 0, &mut schema);
         schema
     }
 
@@ -1110,7 +1203,7 @@ mod tests {
             let acc = [Accumulator::fixed(), body([0.0, 0.5, 0.0], a_identity), body([1.0, 0.0, 1.0], b_identity)];
             let mut m = atom(&[[2.0, 0.0, 3.0]], 0.0);
             let mut schema = Vec::new();
-            build_contact_jacobian(&mut m.atom, &q, &acc, (1, 2), 0, &mut schema);
+            build_contact_jacobian(&mut m.atom, &q, (&acc[1], &acc[2]), (1, 2), 0, &mut schema);
             let SchemaRecord::Single { row, .. } = &schema[1] else { panic!("{:?}", schema[1]) };
             assert_eq!(row[4..7], if a_identity { xa } else { permuted(xa) }, "A, identity {a_identity}");
             assert_eq!(row[8..11], if b_identity { xb } else { permuted(xb) }, "B, identity {b_identity}");
