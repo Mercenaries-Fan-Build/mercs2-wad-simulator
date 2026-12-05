@@ -43,6 +43,6 @@ mod tests {
         let q = axis_angle([1.0, 0.0, 0.0], std::f32::consts::FRAC_PI_2);
         assert_eq!(q[0], sine(0x400));
         assert_eq!(q[3], -sine(0x400u32.wrapping_sub(0x800)));
-        assert!((q[0] - 0.707_106_8).abs() < 1e-3 && (q[3] - 0.707_106_8).abs() < 1e-3, "{q:?}");
+        assert!((q[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (q[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{q:?}");
     }
 }
