@@ -3484,7 +3484,7 @@ impl StreamingWorld {
     /// cursor `FUN_006499F0(&0xDF6D88, 1, 1)` walks the key's own rows, then its SceneObject template's
     /// (`0x649AF5..0x649B20`; a template key, negative, does not hop again), skipping a sub-key it has seen
     /// (`0x649B3E..0x649B67`). A runtime key has no rows of its own (INFERRED: only the COMP loaders fill
-    /// the container), so the walk is the template's rows ([`crate::worldutil::template_link_rows`]). Per row:
+    /// the container), so the walk is the template's rows ([`crate::worldutil::TemplateRecords::physical_links`]). Per row:
     /// - a child template (negative) is spawned by `FUN_00674660` at the owner's transform (`0x6731FF`,
     ///   [`Self::spawn_link_child`]); a non-negative child is taken as it is;
     /// - the record copies the row (`+0` HardPoint, `+4` NAME, `+8` position, `+0x18` quaternion) with
