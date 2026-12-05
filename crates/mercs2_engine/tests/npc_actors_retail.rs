@@ -158,6 +158,69 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     assert_eq!(guids.borrow().entity_of(boat), None, "a template without an Equipment row binds no entity");
 }
 
+/// The weapon listeners on the hero's startup weapons: the Carbine has a WeaponProjectileBase record
+/// (SpecialCaseType 0, iClipSize 30), the Grenade and the C4 a WeaponThrown record, the C4 Detonator a
+/// WeaponTrigger record (`mercs2_probe we-template --class …`, `handoff/parity/ws-weapons31/we_*.txt`). Each
+/// complete gives the spawned weapon's entity its `RuntimeWeapon` inside the call: `+0x18` / `+0x1C` 0, `+0x24` 0,
+/// `+0x26` 0 and `+0x30` 30 (`0x00666220` / `FUN_00671CB0`), `+0x26` 1 (`0x00666F00`), `+0x24` 1 and `+0x26` 2
+/// (`0x006670E0`): each the exe's complete run from the bytes on the new-game capture with the stack zeroed
+/// (`run_weapon_owner.py`, `handoff/parity/ws-weapons31/emu_owner_0x0.txt`); each deactivate drops it when the
+/// viewer leaves. The Carbine's link child (template `0x8000844E`) has none of the three and gets no row: the
+/// new-game capture's RuntimeWeapon `0x017BEC08` holds exactly the three weapons `0x40005256`, `0x40005258`,
+/// `0x40005259`, not the child `0x40005257` (`mercs2_probe dump-pool <NG> 0x017BEC08`,
+/// `handoff/parity/ws-weapons31/NG_rw.txt`).
+#[test]
+fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
+    use mercs2_engine::combat::components::{Equipment, RuntimeWeapon};
+    use mercs2_engine::combat::inventory::WeaponListener;
+    use std::{cell::RefCell, rc::Rc};
+    const DETONATOR: u32 = 0x8000_5FD5;
+    const MAGAZINE: u32 = 0x8000_844E;
+    let rw = |reserve, flags, clip| RuntimeWeapon { owner: 0, player: 0, reserve, flags, clip };
+    let weapons = [(0x8000_7212u32, rw(0, 0, 30)), (0x8000_2331, rw(0, 1, 0)), (0x8000_5FD3, rw(0, 1, 0)), (DETONATOR, rw(1, 2, 0))];
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let listeners = |t: u32| templates.weapon_listeners.get(&t).cloned().unwrap_or_default();
+    assert_eq!(listeners(0x8000_7212), vec![WeaponListener::ProjectileBase { special_case_type: 0, clip_size: 30 }]);
+    assert_eq!(listeners(0x8000_2331), vec![WeaponListener::Thrown]);
+    assert_eq!(listeners(0x8000_5FD3), vec![WeaponListener::Thrown]);
+    assert_eq!(listeners(DETONATOR), vec![WeaponListener::Trigger]);
+    assert_eq!(listeners(MAGAZINE), vec![]);
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let mut keys = Vec::new();
+    for (template, row) in weapons {
+        let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        let e = guids.borrow().entity_of(key).expect("bound");
+        assert_eq!(ecs.borrow().get::<&RuntimeWeapon>(e).ok().map(|r| *r), Some(row), "0x{template:08X}");
+        let equipped = ecs.borrow().get::<&Equipment>(e).is_ok();
+        keys.push((key, e, equipped));
+    }
+    let child = keys[0].0 + 1;
+    assert_eq!(guids.borrow().scene(child).map(|r| r.template), Some(MAGAZINE));
+    let child_row = guids.borrow().entity_of(child).and_then(|e| ecs.borrow().get::<&RuntimeWeapon>(e).ok().map(|r| *r));
+    assert_eq!(child_row, None, "the link child has no WeaponTrigger");
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    for _ in 0..4 {
+        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (key, e, equipped) in keys {
+        assert_eq!(guids.borrow().state(key), Some(0));
+        let w = ecs.borrow();
+        assert!(w.get::<&RuntimeWeapon>(e).is_err(), "0x{key:08X}: the deactivate dropped the row");
+        assert_eq!(w.get::<&Equipment>(e).is_ok(), equipped, "0x{key:08X}: its other records stay");
+    }
+}
+
 /// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
 /// (`0x80007212`, `vzacon001.lua:69`): its one template row (`0x8000844E`, NAME `0xC26AD8AB`) spawns the child
 /// as the next key, at the Carbine's transform, and adds the RuntimePhysicalLink row
