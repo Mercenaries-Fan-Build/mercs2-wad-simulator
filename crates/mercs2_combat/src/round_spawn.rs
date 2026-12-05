@@ -12,17 +12,22 @@
 //!
 //! Everything outside this crate goes through [`RoundHost`]. The record init that makes the round fly,
 //! `FUN_00531CC0`, is [`init_round`], which the spawn calls through a closure.
+//!
+//! The pool's frame tick `FUN_005316B0` is [`RoundPool::tick`]; the round destroy `0x00532910` (the schedule's
+//! callee) is [`destroy_round`], with the pool return `FUN_00531570` ([`RoundPool::release`]).
+//!
 //! Gate G22 (`docs/reverse_engineer/weapons_damage/gates/gen_g22_round_spawn.py` in the notes repository)
 //! runs `FUN_00531850` from the exe's bytes on the mid-mission capture; gate G23
-//! (`gen_g23_round_init.py`) runs `FUN_00531CC0` the same way.
+//! (`gen_g23_round_init.py`) runs `FUN_00531CC0` the same way, and gate G24 (`gen_g24_round_pool.py`) the tick
+//! and the destroy.
 
 use hecs::World;
 
 use mercs2_core::d3dx::{look_at, matrix_to_quaternion};
 use mercs2_core::RuntimePhysicalLinks;
 
-use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame};
-use crate::projectile::{forward, inside_box, FlightState, ONE, UP};
+use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_LAUNCHED};
+use crate::projectile::{forward, inside_box, FlightState, ProjectileTable, ONE, UP};
 use crate::stats::{ControllerVelocity, ProjectilePhysics};
 
 /// `0x00531626`: the pool holds at most this many rounds.
@@ -32,12 +37,22 @@ pub const POOLED_CAP: i32 = 0x4B;
 /// `[0x00D1BE1C]` = 30 (static `.data`, the same in both captures): the cap on [`RoundSpawn::unpooled`].
 pub const UNPOOLED_CAP: i32 = 0x1E;
 
-/// The VM fragment at `0x006BC350` (`call 0x01A53CE0`) yields the mask the take ANDs into a reused
-/// round's pool flags, then ORs `0x4` in. The X360 twin `FUN_82297730` writes `w & 0xCFFF | 0xA000` there:
-/// in use, bit 2 set, bits 2 and 3 of the PC layout cleared first (its bitfields are the PC's bit-reversed).
-/// The mask value is INFERRED from that twin; bits 2 and 3 are the only bits the two choices that agree with the
-/// `or ecx,4` (`0xFFF3`, `0xFFF7`) differ on, and the OR sets bit 2 either way.
-const TAKE_MASK: u16 = 0xFFF3;
+/// The VM fragment at `0x006BC350` (`call 0x01A53CE0` with the descriptor `0x02457E38`) yields the mask the take
+/// ANDs into a reused round's pool flags, then ORs `0x4` in. Run from both captures' bytes (the wrapper's
+/// `[0x021FA030]` → `0x02CF0000` → the interpreter `0x01E68C18`), it is `0x0000FFF7` for any register input: bit 3
+/// cleared. The `or ecx,4` after it sets bit 2, so the stored word is the same as with `0xFFF3`, and no gate can
+/// tell the two apart from the take's output.
+const TAKE_MASK: u16 = 0xFFF7;
+/// `0x005316B9`: with more than this many rounds in the pool, the tick evicts one long-idle round.
+pub const EVICT_ABOVE: u32 = 0x32;
+/// `0x00531707`: an idle round's age must be above this for the tick to evict it.
+pub const EVICT_AGE: u16 = 0xC8;
+/// `[0x017BED4C]`: RuntimeProjectile's id for `FUN_006656D0` (236 in both captures).
+pub const RUNTIME_PROJECTILE_ID: i16 = 236;
+/// `[0x017BED9C]`: RuntimeFakeProjectile's id (-1 in both captures).
+pub const RUNTIME_FAKE_PROJECTILE_ID: i16 = -1;
+/// `[0x017BF6FC]`: RuntimeHomingProjectile's id (-1 in both captures).
+pub const RUNTIME_HOMING_PROJECTILE_ID: i16 = -1;
 
 /// The spawn parameters, the 0x20-byte record `FUN_0051E550` builds at `[esp+0x48]` and passes as the second
 /// argument. The spawn reads `+0x14` and `+0x1C` and writes `+0x18` and `+0x1C`; [`init_round`] reads the
@@ -94,18 +109,22 @@ pub const RUNTIME_FLIGHT_NOISE_ID: i16 = -1;
 /// `[0x017BF15C]`: RuntimeOwnerGuid's id for `FUN_00665590` (217 in both captures).
 pub const RUNTIME_OWNER_GUID_ID: i16 = 217;
 
-/// One entry of the pool table `0x00ED9718` (stride `0x10`). `+0x08` (a pointer the pool tick
-/// `FUN_005316B0` links into a list; the add writes 0) is not held.
+/// One entry of the pool table `0x00ED9718` (stride `0x10`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolEntry {
     /// `+0x00`: the AmmoTemplate.
     pub template: u32,
     /// `+0x04`: the round's guid.
     pub key: u32,
-    /// `+0x0C`: bit 0 in flight, bit 1 with a model, bit 2 relaunched with a model; bits 3–15 the add
-    /// keeps from what the slot held.
+    /// `+0x08`: the model instance an idle round with a model keeps ([`RoundHost::instance_acquire`]), the
+    /// host's handle (the exe's pointer); 0 for none. The add writes 0.
+    pub instance: u32,
+    /// `+0x0C`: bit 0 in flight, bit 1 with a model, bit 2 relaunched with a model (the tick drops the
+    /// instance), bit 3 back in the pool with a new instance (the tick parks it); bits 4–15 the add keeps
+    /// from what the slot held.
     pub flags: u16,
-    /// `+0x0E`: frames idle, counted by the pool tick. The add leaves it as the slot held it.
+    /// `+0x0E`: frames idle, counted by the pool tick. The add leaves it as the slot held it; the return
+    /// zeroes it.
     pub age: u16,
 }
 
@@ -180,7 +199,98 @@ impl RoundPool {
         e.template = template;
         e.flags = (((e.flags & 0xFFFD) | (u16::from(model) << 1)) & 0xFFF3) | 1;
         e.key = key;
+        e.instance = 0;
         true
+    }
+
+    /// `FUN_00531570` (`jmp [0x02459118]`; the mid-mission capture's slot holds the x86 body `0x0247A0C0`), the
+    /// key in `eax`: a round in flight comes back to the pool. False for a key above [`RoundPool::next_key`]
+    /// (unsigned), a key not in the pool, or a round not in flight (bit 0 clear). Otherwise the flags lose bits
+    /// 0, 2 and 3 and the age is 0; a round with a model (bit 1) and no instance acquires one
+    /// ([`RoundHost::instance_acquire`], `FUN_00649C60` and `0x00649DE0`) and takes bit 3, even when the answer
+    /// is 0. The static guard `[0x0198E180]` (bit 0 set in both captures) is not held.
+    pub fn release(&mut self, host: &mut impl RoundHost, key: u32) -> Result<bool, String> {
+        if key > self.next_key {
+            return Ok(false);
+        }
+        let n = self.count as usize;
+        let Some(e) = self.entries[..n].iter_mut().find(|e| e.key == key) else { return Ok(false) };
+        if e.flags & 1 == 0 {
+            return Ok(false);
+        }
+        e.flags &= 0xFFF2;
+        e.age = 0;
+        if e.flags & 2 != 0 && e.instance == 0 {
+            e.instance = host.instance_acquire(key)?;
+            e.flags = (e.flags & 0xFFFB) | 8;
+        }
+        Ok(true)
+    }
+
+    /// `FUN_005316B0`, once a frame (`FUN_004C9740` at `0x004C9C22`, after `FUN_0050EFA0`). Not called yet: it
+    /// needs the [`RoundHost`] engine side, which lands with the fire path. Per entry, with its flags `w` read
+    /// once:
+    /// - an idle entry (`w` bit 0 clear) ages by 1 (16-bit wrap, then at most `0xFFFE`); with more than
+    ///   [`EVICT_ABOVE`] entries at the tick's start and an age above [`EVICT_AGE`] it becomes the candidate (the
+    ///   last such entry wins);
+    /// - `w` bit 3: with an instance it is parked ([`RoundHost::instance_park`]), without one the entry loses
+    ///   bit 1; else `w` bit 2: with an instance it is dropped ([`RoundHost::instance_drop`]) and the entry's
+    ///   instance is 0, without one the entry loses bit 1;
+    /// - bits 2 and 3 are cleared.
+    ///
+    /// Then a candidate other than entry 0 (`test ax,ax`: entry 0 is never evicted, retail defect catalog 36) is
+    /// evicted: with bit 1 its
+    /// instance (if any) goes to the free list ([`RoundHost::instance_free`]) and it loses bit 1 and the
+    /// instance; the last entry moves into its slot (the last slot keeps its bytes) and its key goes on the
+    /// deferred delete queue ([`RoundHost::queue_delete`]).
+    pub fn tick(&mut self, host: &mut impl RoundHost) -> Result<(), String> {
+        let crowded = self.count > EVICT_ABOVE;
+        let mut candidate: u16 = 0;
+        for i in 0..self.count as usize {
+            let e = &mut self.entries[i];
+            let w = e.flags;
+            if w & 1 == 0 {
+                e.age = e.age.wrapping_add(1).min(0xFFFE);
+                if crowded && e.age > EVICT_AGE {
+                    candidate = i as u16;
+                }
+            }
+            if w & 8 != 0 {
+                if e.instance == 0 {
+                    e.flags = w & 0xFFFD;
+                } else {
+                    host.instance_park(e.instance)?;
+                }
+            } else if w & 4 != 0 {
+                if e.instance == 0 {
+                    e.flags = w & 0xFFFD;
+                } else {
+                    host.instance_drop(e.key, e.instance)?;
+                    e.instance = 0;
+                }
+            }
+            e.flags &= 0xFFF3;
+        }
+        if candidate == 0 {
+            return Ok(());
+        }
+        let i = usize::from(candidate);
+        let e = &mut self.entries[i];
+        if e.flags & 2 != 0 {
+            if e.instance != 0 {
+                host.instance_free(e.instance);
+            }
+            e.flags &= 0xFFFD;
+            e.instance = 0;
+        }
+        let key = e.key;
+        self.count -= 1;
+        let last = self.count as usize;
+        if last != i {
+            self.entries[i] = self.entries[last];
+        }
+        host.queue_delete(key);
+        Ok(())
     }
 }
 
@@ -188,11 +298,15 @@ impl RoundPool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoundSpawn {
     pub pool: RoundPool,
-    /// `[0x01175DF8]`: counted pooled spawns, capped by [`POOLED_CAP`]. Nothing in `FUN_00531850` lowers
-    /// it, and its other writers have not been read. 4 in the mid-mission capture, which holds 37 pooled rounds.
+    /// `[0x01175DF8]`: counted pooled spawns, capped by [`POOLED_CAP`]. The spawn raises it (`0x00531A3C`);
+    /// [`destroy_round`] lowers it for every round the pool takes back, counted or not, and a VM fragment stores 0
+    /// when that goes below 0 (`0x0047248B`). These are its only writers the exe's bytes name (the VM fragments
+    /// carry addresses in their own encoding, so others are not excluded). 4 in the mid-mission capture, whose 37
+    /// pooled rounds are all idle.
     pub pooled: i32,
     /// `[0x01175DFC]`: counted spawns outside the pool without a `_PropPhysics`, capped by
-    /// [`UNPOOLED_CAP`].
+    /// [`UNPOOLED_CAP`]. The spawn raises it (`0x00531A49`); [`destroy_round`] lowers it for a round it deletes
+    /// whose record has `0x2000` and not `0x10`, with the same store of 0 below 0 (`0x004724EB`).
     pub unpooled: i32,
     /// `[0x00CFC0F7]`: the spawn parity, the record's bit 0; [`init_round`] flips it after each round (0 in
     /// the mid-mission capture, 1 in the new-game one).
@@ -282,6 +396,37 @@ pub trait RoundHost {
     /// `FUN_0052FDD0(record, b)` with `eax` = `a`: the round's tracer takes `a` (flag 8), its SceneObject and
     /// RuntimeSceneObject take `b` (`FUN_0052FCF0`), and its linked objects follow (`FUN_00530200`).
     fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String>;
+
+    /// `0x0247A164`–`0x0247A1B8` in the pool return: `FUN_00649C60(key)` (`key`'s RuntimeSceneObject `0x00DF9C90`
+    /// row's `+0x34`, 0 for no row), then `0x00649DE0` (`jmp [0x0245DF30]`, `0x004C2900` in the mid-mission
+    /// capture) with that instance in `eax` and the key in `edi`: the instance the idle round keeps.
+    fn instance_acquire(&mut self, key: u32) -> Result<u32, String>;
+    /// `0x0053172A`–`0x00531737` in the pool tick: the instance's vtable `+0x30`, then its `+0x10 |= 1`.
+    fn instance_park(&mut self, instance: u32) -> Result<(), String>;
+    /// `0x0053174E`–`0x0053176D` in the pool tick: the instance's `+0x10 &= !1`, then `FUN_00649CB0(instance)` (VM,
+    /// `jmp [0x0245DE44]`) with the key in `edi`.
+    fn instance_drop(&mut self, key: u32, instance: u32) -> Result<(), String>;
+    /// `0x005317B7`–`0x005317DC` in the pool tick: the instance onto the free list `[[0x00E7ADFC]+0x104]`
+    /// (`+0x410 + [+0x40C] × 4`, linked through the instance's `+0x1BC`).
+    fn instance_free(&mut self, instance: u32);
+    /// `FUN_004F30D0` with the record `{guid, 0}`: the deferred delete queue `0x016E9778` (its consumer is not
+    /// read; nothing is queued while `[0x01711778]` is set, 0 in both captures). The pool tick's eviction pushes it
+    /// directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`, `0x00475460` in the
+    /// mid-mission capture), which builds the same record.
+    fn queue_delete(&mut self, guid: u32);
+    /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. Among what it does, its sweep
+    /// (`0x004F6B92`–`0x004F6BF2`) removes `guid`'s row from each runtime container whose id in
+    /// `[0x01176060]`.. + `[0x01176064]` (215..235 in both captures) has its bit set in `guid`'s `0x00DF6D08` row,
+    /// through the table `0x00EDBAC8` (vtable `+0x1C`, `0x00645C80` = `0x005E0580`). Returns those ids; 217 is
+    /// RuntimeOwnerGuid, whose row is this crate's. With no `0x00DF6D08` row the exe reads through a null row
+    /// pointer (`0x004F6BC6`, retail defect catalog 37): the host must refuse that with an error naming it.
+    fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String>;
+    /// `FUN_006656D0(guid, id)` (`0x005E05BE`) when `[0x00CFB58A]` is set (both captures): a container's remove
+    /// `0x005E0580` clears the id's bit in `guid`'s `0x00DF6D08` row whether or not a row went. A negative id
+    /// returns at once (`0x006656E0`).
+    fn row_removed(&mut self, guid: u32, id: i16);
+    /// RuntimeSoundEffect (`0x017BF068`) of `guid`, when it has one: `+0x16 = 0` (`0x004724C9`).
+    fn unmark_sound(&mut self, guid: u32);
 }
 
 /// `FUN_006654B0`: `guid`'s SceneObject template, 0 for a guid that is not above 0 as a signed word (every
@@ -725,6 +870,61 @@ pub fn spawn_round<H: RoundHost>(
     Ok(key)
 }
 
+/// `0x00532910` (`jmp [0x0245DB7C]`; the mid-mission capture's slot holds the x86 body `0x004723C0`), the key in
+/// `esi`: the schedule's destroy of a round.
+/// 1. No RuntimeProjectile row: nothing.
+/// 2. The round's rows go from RuntimeFakeProjectile `0x017BED98`, RuntimeFlightNoise `0x017BEDE8` and
+///    RuntimeHomingProjectile `0x017BF6F8`, in that order (`0x005E0580` each, which reports the id to
+///    [`RoundHost::row_removed`] whether or not a row went). Of the three, this crate holds only RuntimeFlightNoise.
+/// 3. A round the pool takes back ([`RoundPool::release`]) leaves the world ([`RoundHost::deactivate`]; its
+///    RuntimeOwnerGuid row goes when the sweep reports id 217), loses [`PF_LAUNCHED`], lowers
+///    [`RoundSpawn::pooled`] (0 below 0) and has its sound mark cleared. Its RuntimeProjectile row stays.
+/// 4. Any other round with record flag `0x80` (spawned into the pool) is left as it is.
+/// 5. Otherwise a round with `0x2000` and not `0x10` lowers [`RoundSpawn::unpooled`] (0 below 0), its
+///    RuntimeProjectile row goes, and its guid goes on the deferred delete queue ([`RoundHost::queue_delete`]).
+///    Its other rows (RuntimeOwnerGuid) stay until that queue's consumer, which is not read, deletes them.
+pub fn destroy_round(
+    world: &mut World,
+    table: &mut ProjectileTable,
+    spawn: &mut RoundSpawn,
+    host: &mut impl RoundHost,
+    guid: u32,
+) -> Result<(), String> {
+    /// `0x005E0580`'s remove on the round's entity: a row it does not have stays absent.
+    fn remove_row<T: hecs::Component>(world: &mut World, e: hecs::Entity, guid: u32) -> Result<(), String> {
+        match world.remove_one::<T>(e) {
+            Ok(_) | Err(hecs::ComponentError::MissingComponent(_)) => Ok(()),
+            Err(hecs::ComponentError::NoSuchEntity) => Err(format!("round 0x{guid:08X}: its entity {e:?} is gone")),
+        }
+    }
+    let Some(e) = table.entity(guid) else { return Ok(()) };
+    let flags = world.get::<&RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags;
+    host.row_removed(guid, RUNTIME_FAKE_PROJECTILE_ID);
+    remove_row::<RuntimeFlightNoise>(world, e, guid)?;
+    host.row_removed(guid, RUNTIME_FLIGHT_NOISE_ID);
+    host.row_removed(guid, RUNTIME_HOMING_PROJECTILE_ID);
+    if spawn.pool.release(host, guid)? {
+        if host.deactivate(guid)?.contains(&RUNTIME_OWNER_GUID_ID) {
+            remove_row::<RuntimeOwnerGuid>(world, e, guid)?;
+        }
+        world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags &= !PF_LAUNCHED;
+        spawn.pooled = spawn.pooled.wrapping_sub(1).max(0);
+        host.unmark_sound(guid);
+        return Ok(());
+    }
+    if flags & 0x80 != 0 {
+        return Ok(());
+    }
+    if flags & 0x2000 != 0 && flags & 0x10 == 0 {
+        spawn.unpooled = spawn.unpooled.wrapping_sub(1).max(0);
+    }
+    table.remove(guid);
+    remove_row::<RuntimeProjectile>(world, e, guid)?;
+    host.row_removed(guid, RUNTIME_PROJECTILE_ID);
+    host.queue_delete(guid);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -886,6 +1086,30 @@ mod tests {
         fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
+        fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn instance_park(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn instance_drop(&mut self, _key: u32, _instance: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn instance_free(&mut self, _instance: u32) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn queue_delete(&mut self, _guid: u32) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn row_removed(&mut self, _guid: u32, _id: i16) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn unmark_sound(&mut self, _guid: u32) {
+            panic!("G22 runs FUN_00531850 only")
+        }
     }
 
     fn pp(gravity: u32) -> ProjectilePhysics {
@@ -952,7 +1176,8 @@ mod tests {
             match c[0] {
                 "#pool" => {
                     let i: usize = c[1].parse().unwrap();
-                    pool0.entries[i] = PoolEntry { template: hex(c[2]), key: hex(c[3]), flags: hex(c[4]) as u16, age: hex(c[5]) as u16 };
+                    pool0.entries[i] =
+                        PoolEntry { template: hex(c[2]), key: hex(c[3]), instance: 0, flags: hex(c[4]) as u16, age: hex(c[5]) as u16 };
                 }
                 "#poolhead" => {
                     pool0.count = c[1].parse().unwrap();
@@ -1059,7 +1284,7 @@ mod tests {
             for d in pool_parts.next().unwrap_or("").split(';').filter(|d| !d.is_empty()) {
                 let f: Vec<&str> = d.split(':').collect();
                 exe_pool.entries[f[0].parse::<usize>().unwrap()] =
-                    PoolEntry { template: hex(f[1]), key: hex(f[2]), flags: hex(f[3]) as u16, age: hex(f[4]) as u16 };
+                    PoolEntry { template: hex(f[1]), key: hex(f[2]), instance: 0, flags: hex(f[3]) as u16, age: hex(f[4]) as u16 };
             }
             assert_eq!(state.spawn.pool, exe_pool, "{line}: the pool");
             match (c[24], *at_init.borrow()) {
@@ -1253,6 +1478,30 @@ mod tests {
             self.calls.push(format!("D:0x{flags:08X}:{}:{}", pose_words(a), pose_words(b)));
             Ok(())
         }
+        fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn instance_park(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn instance_drop(&mut self, _key: u32, _instance: u32) -> Result<(), String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn instance_free(&mut self, _instance: u32) {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn queue_delete(&mut self, _guid: u32) {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn row_removed(&mut self, _guid: u32, _id: i16) {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn unmark_sound(&mut self, _guid: u32) {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
     }
 
     /// Gate G23: [`init_round`] against `FUN_00531CC0` run from the exe's bytes from its entry to its return
@@ -1444,5 +1693,274 @@ mod tests {
         assert_eq!((rec.speed, rec.ignore, rec.weapon, rec.flags & 0x1001), (288.0, 0x4000_5398, 0x4004_A8C0, 0x1000));
         assert_eq!(world.get::<&RuntimeOwnerGuid>(e).unwrap().0, 0x4000_5398);
         assert_eq!(state.spawn.parity, 1);
+    }
+
+    /// The pool tick's and the destroy's host as G24's hooks answer, logging the calls in the generator's form.
+    /// The calls the generator reads from memory after the run come last: `F` (the free list's new head) and `W`
+    /// (each instance whose `+0x10` word, 0x5A5A before, changed), in address order.
+    #[derive(Default)]
+    struct PoolHost {
+        calls: Vec<String>,
+        words: BTreeMap<u32, u16>,
+        freed: Option<u32>,
+        acquire: u32,
+        swept: Vec<i16>,
+        sound: bool,
+    }
+
+    impl PoolHost {
+        fn word(&mut self, instance: u32) -> &mut u16 {
+            self.words.entry(instance).or_insert(0x5A5A)
+        }
+
+        fn finish(&mut self) -> String {
+            if let Some(f) = self.freed {
+                self.calls.push(format!("F:0x{f:08X}"));
+            }
+            for (i, w) in &self.words {
+                if *w != 0x5A5A {
+                    self.calls.push(format!("W:0x{i:08X}:0x{w:04X}"));
+                }
+            }
+            if self.calls.is_empty() { "-".into() } else { self.calls.join("|") }
+        }
+    }
+
+    impl RoundHost for PoolHost {
+        fn physical_link_row(&self, _guid: u32) -> bool {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn prop_physics_row(&self, _guid: u32) -> bool {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn model_name_row(&self, _guid: u32) -> Option<u32> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn projectile_physics_row(&self, _guid: u32) -> Option<ProjectilePhysics> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn hibernation_row(&self, _guid: u32) -> Option<u16> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn flight_noise_row(&self, _guid: u32) -> Option<FlightNoise> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn controller_velocity_row(&self, _guid: u32) -> Option<ControllerVelocity> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn scene_object(&self, _guid: u32) -> Option<SceneObjectRow> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn scene_frame(&self, _guid: u32) -> Result<WeaponFrame, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn place(&mut self, _guid: u32, _xf: &WeaponFrame) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn activate(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn mark_sound(&mut self, _guid: u32) {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn scene_record_active(&mut self, _guid: u32) -> bool {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn body_velocity(&mut self, _guid: u32) -> Option<[f32; 3]> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn set_body_velocity(&mut self, _guid: u32, _v: [f32; 3]) -> Result<bool, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn owner_stance(&mut self, _guid: u32) -> Option<u32> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn random_vector(&mut self) -> [f32; 3] {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn row_added(&mut self, _guid: u32, _id: i16) {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn association_row(&self, _guid: u32) -> Option<u32> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
+            self.calls.push(format!("A:0x{key:08X}"));
+            Ok(self.acquire)
+        }
+        fn instance_park(&mut self, instance: u32) -> Result<(), String> {
+            self.calls.push(format!("P:0x{instance:08X}"));
+            *self.word(instance) |= 1;
+            Ok(())
+        }
+        fn instance_drop(&mut self, key: u32, instance: u32) -> Result<(), String> {
+            *self.word(instance) &= !1;
+            self.calls.push(format!("D:0x{key:08X}:0x{instance:08X}"));
+            Ok(())
+        }
+        fn instance_free(&mut self, instance: u32) {
+            assert!(self.freed.replace(instance).is_none(), "one eviction a tick");
+        }
+        fn queue_delete(&mut self, guid: u32) {
+            self.calls.push(format!("Q:0x{guid:08X}:0x00000000"));
+        }
+        fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
+            self.calls.push(format!("V:0x{guid:08X}"));
+            Ok(self.swept.clone())
+        }
+        fn row_removed(&mut self, guid: u32, id: i16) {
+            self.calls.push(format!("X:0x{guid:08X}:{id}"));
+        }
+        fn unmark_sound(&mut self, guid: u32) {
+            if self.sound {
+                self.calls.push(format!("S:0x{guid:08X}"));
+            }
+        }
+    }
+
+    fn pool_entry(s: &str) -> PoolEntry {
+        let f: Vec<&str> = s.split(':').collect();
+        assert_eq!(f.len(), 5, "{s}");
+        PoolEntry { template: hex(f[0]), key: hex(f[1]), instance: hex(f[2]), flags: hex(f[3]) as u16, age: hex(f[4]) as u16 }
+    }
+
+    fn pool_entry_text(e: &PoolEntry) -> String {
+        format!("0x{:08X}:0x{:08X}:0x{:08X}:0x{:04X}:0x{:04X}", e.template, e.key, e.instance, e.flags, e.age)
+    }
+
+    /// Gate G24 (`gen_g24_round_pool.py`): the pool tick [`RoundPool::tick`] against `FUN_005316B0`, and
+    /// [`destroy_round`] with [`RoundPool::release`] against `0x00532910` → `0x004723C0` and `0x00531570` →
+    /// `0x0247A0C0`, each run from the exe's bytes on the mid-mission capture with its VM fragments (the counters'
+    /// stores of 0) through the interpreter. The tick: every slot it changes, the count and the host calls (the
+    /// instances parked, dropped and freed, the deferred delete), on MM's pool and on 108 seeded ones (counts
+    /// around [`EVICT_ABOVE`], ages around [`EVICT_AGE`] and the 16-bit ends, every flag shape). The destroy, on
+    /// four of MM's pool keys and a key with no record: the counters, the pool entry, the record's flags or its
+    /// removal, the RuntimeFlightNoise row and the host calls, across in flight or idle, with or without an
+    /// instance, the record flags `0x80`, `0x2000` and `0x10`, the counters at 0 and 1, the RuntimeOwnerGuid bit
+    /// and a sound row. The port's RuntimeOwnerGuid goes exactly when the sweep reports id 217; the 'o' rows show
+    /// that sweep's remove taking the row and its bit, run from the bytes.
+    #[test]
+    fn pool_tick_and_destroy_match_the_exe() {
+        let table = include_str!("../gate_data/weapons/g24_round_pool.tsv");
+        let mut mm = RoundPool::default();
+        let mut recs: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+        let (mut ticks, mut evicted, mut destroys, mut kept, mut deleted, mut left, mut sweeps) = (0, 0, 0, 0, 0, 0, 0);
+        for line in table.lines().skip(1) {
+            let c: Vec<&str> = line.split('\t').collect();
+            match c[0] {
+                "#count" => {
+                    mm.count = c[1].parse().unwrap();
+                    mm.next_key = hex(c[2]);
+                }
+                "#pool" => {
+                    mm.entries[c[1].parse::<usize>().unwrap()] = pool_entry(&c[2..7].join(":"));
+                }
+                "#rec" => {
+                    recs.insert(hex(c[1]), (c[2] != "-").then(|| hex(c[2])));
+                }
+                "t" => {
+                    ticks += 1;
+                    let n: u32 = c[2].parse().unwrap();
+                    let mut pool = RoundPool { count: n, ..RoundPool::default() };
+                    if c[3] != "-" {
+                        for (i, s) in c[3].split(';').enumerate() {
+                            pool.entries[i] = pool_entry(s);
+                        }
+                    }
+                    let before = pool.clone();
+                    let mut host = PoolHost::default();
+                    pool.tick(&mut host).unwrap();
+                    let diffs: Vec<String> = (0..POOL_CAP)
+                        .filter(|&i| pool.entries[i] != before.entries[i])
+                        .map(|i| format!("{i}:{}", pool_entry_text(&pool.entries[i])))
+                        .collect();
+                    assert_eq!(pool.count.to_string(), c[4], "{line}: the count");
+                    assert_eq!(if diffs.is_empty() { "-".into() } else { diffs.join(";") }, c[5], "{line}: the slots");
+                    assert_eq!(host.finish(), c[6], "{line}: the calls");
+                    evicted += usize::from(pool.count != n);
+                }
+                "d" => {
+                    destroys += 1;
+                    let key = hex(c[1]);
+                    let mut pool = mm.clone();
+                    pool.next_key = hex(c[12]);
+                    if c[2] != "-" {
+                        let e = &mut pool.entries[c[2].parse::<usize>().unwrap()];
+                        e.flags = (e.flags & !1) | c[3].parse::<u16>().unwrap();
+                        if c[4] == "0" {
+                            e.instance = 0;
+                        }
+                    }
+                    let mut spawn = RoundSpawn { pool, pooled: c[7].parse().unwrap(), unpooled: c[8].parse().unwrap(), parity: 0 };
+                    let (mut world, mut t) = (World::new(), ProjectileTable::default());
+                    assert_eq!(recs[&key].is_some(), c[6] != "-", "{line}");
+                    let ent = (c[6] != "-").then(|| {
+                        let mut r = record(&["0"; 19].join(","));
+                        r.flags = hex(c[6]);
+                        let e = world.spawn((r, RuntimeOwnerGuid(0x4000_1234)));
+                        if c[9] == "1" {
+                            world.insert_one(e, RuntimeFlightNoise { offset: [1.0; 3], amplitude: [2.0; 3], rate: 3.0, mode: 1 }).unwrap();
+                        }
+                        t.insert(key, e);
+                        e
+                    });
+                    let swept: Vec<i16> = if c[10] == "-" { Vec::new() } else { c[10].split(',').map(|s| s.parse().unwrap()).collect() };
+                    let mut host = PoolHost { acquire: hex(c[5]), swept: swept.clone(), sound: c[11] == "1", ..PoolHost::default() };
+                    destroy_round(&mut world, &mut t, &mut spawn, &mut host, key).unwrap();
+                    let calls = host.finish();
+                    assert_eq!((spawn.pooled.to_string(), spawn.unpooled.to_string()), (c[13].to_string(), c[14].to_string()), "{line}: the counters");
+                    let entry = match c[2] {
+                        "-" => "-".to_string(),
+                        i => {
+                            let e = spawn.pool.entries[i.parse::<usize>().unwrap()];
+                            format!("0x{:04X}:0x{:04X}:0x{:08X}", e.flags, e.age, e.instance)
+                        }
+                    };
+                    assert_eq!(entry, c[15], "{line}: the pool entry");
+                    let rec = t.entity(key).map(|e| format!("0x{:08X}", world.get::<&RuntimeProjectile>(e).unwrap().flags));
+                    assert_eq!(rec.as_deref().unwrap_or("-"), c[16], "{line}: the record");
+                    let fn_after = ent.is_some_and(|e| world.get::<&RuntimeFlightNoise>(e).is_ok());
+                    assert_eq!(u8::from(fn_after).to_string(), c[17], "{line}: RuntimeFlightNoise");
+                    assert_eq!(calls, c[18], "{line}: the calls");
+                    if let Some(e) = ent {
+                        let returned = calls.contains("V:");
+                        let owner_gone = world.get::<&RuntimeOwnerGuid>(e).is_err();
+                        assert_eq!(owner_gone, returned && swept.contains(&RUNTIME_OWNER_GUID_ID), "{line}: RuntimeOwnerGuid");
+                        assert_eq!(world.get::<&RuntimeProjectile>(e).is_ok(), rec.is_some(), "{line}: the record and the table");
+                        sweeps += usize::from(owner_gone);
+                        match (returned, rec.is_some()) {
+                            (true, true) => kept += 1,
+                            (false, false) => deleted += 1,
+                            (false, true) => left += 1,
+                            (true, false) => panic!("{line}: a returned round lost its record"),
+                        }
+                    }
+                }
+                "o" => {
+                    assert_eq!(&c[2..6], &["1", "1", "0", "0"], "{line}: the sweep's remove takes the RuntimeOwnerGuid row and its bit");
+                }
+                k => panic!("unknown row kind {k}"),
+            }
+        }
+        assert_eq!((ticks, evicted), (109, 58), "G24 tick rows, evictions");
+        assert_eq!((destroys, kept, deleted, left, sweeps), (1553, 768, 392, 392, 384), "G24 destroy rows, returned, deleted, left, OwnerGuid sweeps");
     }
 }
