@@ -235,6 +235,50 @@ impl EquipmentRecord {
             _ => crate::components::EquipmentType::Secondary,
         }
     }
+
+    /// The row as the carried item's [`crate::components::Equipment`]: the slot class and the hand attach's
+    /// two hardpoints (`+0x0C`, `+0x10`).
+    pub fn component(&self) -> crate::components::Equipment {
+        crate::components::Equipment {
+            class: self.slot_class(),
+            local_hardpoint: self.equip_local_hardpoint,
+            remote_hardpoint: self.equip_remote_hardpoint,
+        }
+    }
+}
+
+/// One `EquipmentDock` row (container `0x00DF7988`, id 76, stride 28): a node of the carrier an item can be
+/// stowed at. The dock pick `FUN_00526C70` reads `+0x08` (`0x526DF0`) and the attach `FUN_00527030` reads
+/// `+0x04` and `+0x08` of the row it returns (`0x5270D6`, `0x5270D9`). The row's other fields (`+0x00`
+/// `Priority`, `+0x0C..+0x18` the stow / equip human actions) have no ported reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EquipmentDock {
+    /// `+0x04` `LocalHardpoint`: the item's own node (`hp_dock_left` `0x8EE9CC77`).
+    pub local_hardpoint: u32,
+    /// `+0x08` `RemoteHardpoint`: the carrier's node (`bone_attach_backleft` `0xDF2D0826`).
+    pub remote_hardpoint: u32,
+}
+
+/// Every template's `EquipmentDock` rows, in record order, by template key (a template holds several). The
+/// dock pick's cursor (`FUN_006499F0(.., 1, 1)` from the split `0x4B2D96`) walks the Carbine's four rows in
+/// that order on the new-game capture (notes `weapons_damage/gates/run_holster_attach.py`, `no_model`:
+/// `0x84FDD93A`, `0xDF2D0826`, `0x3846CB35`, `0x1627E091`); other templates' order is INFERRED to be the same.
+pub fn read_equipment_docks(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<EquipmentDock>>, String> {
+    const CLASS: &str = "EquipmentDock";
+    let mut out: BTreeMap<u32, Vec<EquipmentDock>> = BTreeMap::new();
+    for c in we.groups_of(CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let f = Fields { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
+            let dock = EquipmentDock { local_hardpoint: f.word("LocalHardpoint")?, remote_hardpoint: f.word("RemoteHardpoint")? };
+            for &k in &r.keys {
+                out.entry(k).or_default().push(dock);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `ProjectilePhysics` (container `0x017BCB88`, stride 0x28): the round's damage and ballistics.
@@ -733,6 +777,27 @@ mod retail {
         assert_eq!((v.velocity, v.max_velocity, v.human_boost), (42.5, 300.0, 8.0));
         assert_eq!(t.damage_key[&0x8000_AF92], pandemic_hash_m2("Bullet"));
         assert_eq!(t.projectile_base.len(), 277, "template keys with a WeaponProjectileBase record");
+    }
+
+    /// The dock rows the holster attach's dock pick walked on the new-game capture (notes
+    /// `weapons_damage/gates/run_holster_attach.py`, `no_model`): the Carbine template's four
+    /// `{LocalHardpoint, RemoteHardpoint}` in that order; the Grenade (`0x80002331`) and C4 (`0x80005FD3`)
+    /// templates have none (the dock pick answers none, so their holster records hang at hardpoint 0, as the
+    /// capture's do).
+    #[test]
+    fn the_carbine_docks_are_the_rows_the_dock_pick_walked() {
+        let docks = read_equipment_docks(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let pairs: Vec<(u32, u32)> = docks[&0x8000_7212].iter().map(|d| (d.local_hardpoint, d.remote_hardpoint)).collect();
+        assert_eq!(
+            pairs,
+            [
+                (pandemic_hash_m2("hp_dock_left"), 0x84FD_D93A),
+                (pandemic_hash_m2("hp_dock_left"), pandemic_hash_m2("bone_attach_backleft")),
+                (pandemic_hash_m2("hp_dock_right"), pandemic_hash_m2("bone_attach_backright")),
+                (pandemic_hash_m2("hp_dock_right"), 0x1627_E091),
+            ]
+        );
+        assert!(!docks.contains_key(&0x8000_2331) && !docks.contains_key(&0x8000_5FD3), "Grenade / C4 have no dock rows");
     }
 
     /// `RuntimeWeaponProjectile::build` (`FUN_00666220`) on the Carbine equals the hero carbine's live
