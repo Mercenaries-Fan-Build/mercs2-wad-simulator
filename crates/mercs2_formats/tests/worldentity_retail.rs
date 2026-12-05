@@ -233,7 +233,7 @@ fn template_spawner_records_read_by_name() {
 
 /// The shipped templates' `PhysicalLink` records against the container `0xDF6D88`'s sub-key, the record's
 /// `NAME`: a template with two records of one `NAME` is the only case where the add `FUN_00649180` finds the
-/// (owner, sub-key) row and rewrites it instead of adding one (`mercs2_engine::worldutil::template_link_rows`).
+/// (owner, sub-key) row and rewrites it instead of adding one (`mercs2_formats::physical_link::template_physical_links`).
 /// Counted per template key after a record group is fanned out to every key it names, as the loader adds it.
 ///
 /// Vanilla has 150 such (template, NAME) pairs, each named twice, because two record groups list the same
