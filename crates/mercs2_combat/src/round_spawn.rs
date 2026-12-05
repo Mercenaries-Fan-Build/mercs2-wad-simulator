@@ -398,6 +398,9 @@ pub(crate) fn tracer_row<H: SceneHost + ?Sized>(host: &H, guid: u32, at: &str) -
     })
 }
 
+/// A Players record's aim points ([`RoundHost::player_aim`]): `+0x124`..`+0x12C`, then `+0x130`..`+0x138`.
+pub type PlayerAim = ([f32; 3], [f32; 3]);
+
 /// What the spawn reads and calls outside the crate. The row queries answer a guid's OWN row only. The
 /// fallback to the template is the exe's, in [`resolve`] and its siblings. Every method answers `Err` when the
 /// host does not hold the exe container it reads, naming that container; never a silent false or `None`.
@@ -417,6 +420,8 @@ pub trait RoundHost: SceneHost {
     fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String>;
     /// `guid`'s own ControllerVelocity row (`0x017BCB38`).
     fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String>;
+    /// `guid`'s own DamageKey row (`0x017BDF38`): the `DamageKeyEnum` value hash.
+    fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String>;
     /// `guid`'s SceneObject.
     fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String>;
     /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the new
@@ -450,7 +455,7 @@ pub trait RoundHost: SceneHost {
     /// bit 3 set, so no template), else the default row `0x00DF9C0C`, holds a record pointer: its
     /// `+0x124`..`+0x12C` and `+0x130`..`+0x138` (`0x0053207D`–`0x005320FC`). `None` when that pointer is 0
     /// (`[0x00DF9C0C]` is 0 in both captures, so a key with no row is `None`).
-    fn player_aim(&self, player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String>;
+    fn player_aim(&self, player: u32) -> Result<Option<PlayerAim>, String>;
     /// `FUN_00432740(guid)`'s object `+0x414` (`0x0053268E`–`0x005326A1`), `None` for no object.
     fn owner_stance(&mut self, guid: u32) -> Result<Option<u32>, String>;
     /// `0x005326E2`–`0x00532724`: a random vector, `FUN_006C2000` when `[0x01176154]` is set (both captures),
@@ -1528,6 +1533,9 @@ mod tests {
         fn controller_velocity_row(&self, _guid: u32) -> Result<Option<ControllerVelocity>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
+        fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
         fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
             Ok(self.scenes.get(&guid).copied())
         }
@@ -2040,6 +2048,9 @@ mod tests {
         fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String> {
             Ok(if guid == self.key { self.cv } else { None })
         }
+        fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
         fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
             if let Some(&template) = self.templates.get(&guid) {
                 return Ok(Some(SceneObjectRow { template, state: 0 }));
@@ -2468,6 +2479,9 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn controller_velocity_row(&self, _guid: u32) -> Result<Option<ControllerVelocity>, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn scene_object(&self, _guid: u32) -> Result<Option<SceneObjectRow>, String> {
