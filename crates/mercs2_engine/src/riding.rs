@@ -159,6 +159,31 @@ pub fn apply_seat_changes(
     Ok(())
 }
 
+/// One drain of the seat changes `host`'s bindings made since the last drain, in their order: each
+/// change's seat link `RuntimePhysicalLink` row first
+/// ([`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change), `FUN_00534A50`), then the
+/// riders' physics actors ([`apply_seat_changes`]) with the seats of the streaming world attached to `host`.
+/// Answers how many changes it applied; changes with no streaming world attached are an error.
+pub fn drain_seat_changes(
+    host: &std::cell::RefCell<crate::script_host::GameScriptHost>,
+    world: &std::cell::RefCell<World>,
+    guids: &std::cell::RefCell<GuidMap>,
+    game: &mut crate::havok::HavokGame,
+    havok: &mut mercs2_physics::hkp::HavokWorld,
+) -> Result<usize, String> {
+    let changes = host.borrow_mut().take_seat_changes();
+    if changes.is_empty() {
+        return Ok(0);
+    }
+    let stream = host.borrow().stream().ok_or_else(|| format!("{} seat changes and no streaming world attached", changes.len()))?;
+    for c in &changes {
+        stream.borrow_mut().seat_change(c)?;
+    }
+    let templates = stream.borrow();
+    apply_seat_changes(&mut world.borrow_mut(), &guids.borrow(), templates.template_seats(), game, havok, &changes)?;
+    Ok(changes.len())
+}
+
 /// A driver's steering state: what each Turn command (`0x3483DBF1`) posts to its vehicle's driver
 /// (`FUN_005402B0` on the car ring, `FUN_00540370` on the boat ring → `FUN_00535590`). Each state
 /// plays its own looping clip; `Zero` is the `InVehicle` stance's `Idle`.
