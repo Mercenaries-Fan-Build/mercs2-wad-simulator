@@ -7,7 +7,13 @@ Weapons and combat for the Mercenaries 2 reimplementation: `wpn_*` gun stats, th
 A leaf simulation crate holding the whole per-frame combat pipeline as ECS components plus systems over a `hecs::World`:
 
 * `WeaponSystem` — the per-frame driver. One `tick` runs the rounds in flight first (`FUN_005329E0` at the head of `FUN_0051CFF0`), then **homing lock FSM → firing → guided flight → explosions**.
-* Firing: fire-rate cooldown, `iClipSize` magazine / reload gating, `iBulletsPerShot`, the hitscan stand-in; a projectile round from a stand-in `WeaponStats` is an error (no template; the round spawn `FUN_00531850` is not ported).
+* Firing: fire-rate cooldown, `iClipSize` magazine / reload gating, `iBulletsPerShot`, the hitscan stand-in; a projectile round from a stand-in `WeaponStats` is an error (no template, and the fire path does not call the round spawn yet).
+* The round spawn `FUN_00531850` (`round_spawn::spawn_round`, G22). It covers:
+  * the round pool `0x00ED9718`: take `0x006BC2B0`, add `FUN_00531620`;
+  * the caps, the parameter flags, and the register `FUN_00531BE0`;
+  * the own-else-template component read `FUN_00649C00` (`resolve`). A round owns no ProjectilePhysics, HibernationControl or FlightNoise row; each read reaches its AmmoTemplate's.
+
+  Everything outside the crate (template rows, the spawn worker, the SceneObject) is the `RoundHost` trait, which the engine does not implement yet. The record init `FUN_00531CC0` is an error by name (`unported_init`).
 * Homing: the lock-on FSM (acquire / hold / lose); the guided launch `FUN_0052D120` is an error (its spawn path and speed are unread); the guided flight is the code map's reading of `FUN_0052E1F0`, which the asm does not support (a stand-in).
 * Rounds in flight: the RuntimeProjectile record (`0xA0`), the container `0x017BED48` (`ProjectileTable`), the schedule `FUN_005329E0`, the step `FUN_005310C0` with the integrator `FUN_0052F450`, the bounds test `FUN_00530340`, and the frame's world-ray requests (`RayJobs`). The hit check `FUN_00530FA0` and the head of its resolve `FUN_005305E0` (the slot read, the water branch `0x00530762`–`0x005309ED`, the miss) are ported (G19, G20), and so is a water hit's continuation `0x00530BC5`–`0x00530F8C` (`water_hit`: the round's `DamageKeyComponent` and `ProjectilePhysics`, the matrix cells, the dropoff, the 0x5C `HitMessage` of `FUN_00526860` queued on `FlightState::hits` as the post `0x00532D60` does, the stop cell; G21). A body hit, the render-transform write `FUN_0052FCA0` (VM, reached by every in-play result) and the hit consumer `FUN_00525CE0` (`hit_pass`, pass C of `FUN_0051CFF0`) are errors by name.
 * `MaterialParams` (`WeaponSystem::material`): every `materialparam` asset loaded through the exe's `FUN_00631C90` dispatch. Type 1 is the ModifierKey matrix; types 2–6 are held as shipped, with no reader, because their loaders are not ported.
