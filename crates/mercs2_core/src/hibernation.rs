@@ -28,6 +28,11 @@ pub const Y_MAX: i32 = 512;
 pub const MARGIN: f32 = 7.0;
 /// The radius multiplier (`[0xBAAB38]` = 0x3F99999A).
 pub const RADIUS_SCALE: f32 = f32::from_bits(0x3F99_999A);
+/// The multiplier `FUN_00517590` reads at `[0x179C7E4]` (`0x517674`): 0x3F99999A in the new-game capture. Its
+/// writer is not read; the value is the capture's.
+pub const RECORD_RADIUS_SCALE: f32 = f32::from_bits(0x3F99_999A);
+/// The distance `FUN_00517590` takes without a `HibernationControl` row (`[0xB92870]` = 100.0, `0x517642`).
+pub const RECORD_DEFAULT_DISTANCE: f32 = 100.0;
 /// `HibernationControl` defaults when neither the entity nor its template has one.
 pub const DEFAULT_DISTANCE: u16 = 100;
 pub const DEFAULT_RINGS: [u8; 3] = [0xA0, 0x3C, 0x14];
@@ -70,6 +75,32 @@ impl HibernationScale {
         } else {
             (cvtt(d * self.radius_factor).clamp(0, 0x3FFF)) as u16
         }
+    }
+
+    /// `FUN_00517590` on a link root (the walk up the RuntimePhysicalLink owners is the caller's): the radius a new
+    /// RuntimeSceneObject record holds at `+0x22` (the init `0x671BBA` stores the low 16 bits). `dist0` is the
+    /// root's `HibernationControl` `Distance` (own, else its template's), else [`RECORD_DEFAULT_DISTANCE`];
+    /// `non_static` is the root's SceneObject `+0x1A` bit 2.
+    /// - bit set (`0x517686`–`0x517695`): `cvtt(dist0 · [0x1175DC8])`;
+    /// - bit clear (`0x517650`–`0x517680`): `m = max(dist0, [0x1175DC4])` (`comiss; jbe`), then `min(dist0 ·
+    ///   [0xD1BF34], m)` (`comiss; ja`), then `cvtt([0x179C7E4] · that)`.
+    ///
+    /// No clamp and no mask, unlike the grid's [`radius`](Self::radius).
+    pub fn record_radius(&self, dist0: Option<u16>, non_static: bool) -> u16 {
+        let d = dist0.map_or(RECORD_DEFAULT_DISTANCE, f32::from);
+        let r = if non_static {
+            cvtt(d * self.radius_factor)
+        } else {
+            let mut m = self.min_distance;
+            if d > m {
+                m = d;
+            }
+            let scaled = self.inv_k * d;
+            // `comiss; ja`: the scaled distance replaces m unless it is above it (an unordered compare replaces it).
+            let m = if scaled > m { m } else { scaled };
+            cvtt(RECORD_RADIUS_SCALE * m)
+        };
+        r as u16
     }
 }
 
@@ -595,6 +626,25 @@ mod tests {
 
     fn one_viewer(pos: [f32; 3]) -> [Option<Viewer>; MAX_VIEWERS] {
         [Some(Viewer { position: pos, local: true }), None, None, None]
+    }
+
+    /// `FUN_00517590` as the NG bytes ran it (`handoff/parity/ws-weapons34/explore5.txt`: single player, its
+    /// constants `[0x1175DC4]` 0, `[0xD1BF34]` 1.0, `[0x179C7E4]` = `[0x1175DC8]` = 0x3F99999A, `[0xB92870]` 100.0):
+    /// the hero `0x40004E98` and its weapons, whose link root is the hero, give `0x12C` (what a Distance of 250
+    /// gives; the engine's retail gate reads the hero's row) and key `0x4000525A` gives `0x90` (120). The two
+    /// branches and the default, and the multiplayer scale's min / max.
+    #[test]
+    fn record_radius_is_the_exes() {
+        let sp = HibernationScale::single_player();
+        assert_eq!(sp.record_radius(Some(250), false), 0x12C);
+        assert_eq!(sp.record_radius(Some(250), true), 0x12C);
+        assert_eq!(sp.record_radius(Some(120), false), 0x90);
+        assert_eq!(sp.record_radius(None, false), 120, "no row: [0xB92870] 100.0");
+        assert_eq!(sp.record_radius(Some(65535), true), 13106, "1.2·65535 = 78642, its low 16 bits; no clamp");
+        let mp = HibernationScale::new(0.5, 50.0);
+        // bit clear: 1.2·min(2·d, max(d, 100)): d 40 → 1.2·80 = 96, d 200 → 1.2·200 = 240; bit set: 2.4·d.
+        assert_eq!((mp.record_radius(Some(40), false), mp.record_radius(Some(200), false)), (96, 240));
+        assert_eq!(mp.record_radius(Some(200), true), 480);
     }
 
     #[test]
