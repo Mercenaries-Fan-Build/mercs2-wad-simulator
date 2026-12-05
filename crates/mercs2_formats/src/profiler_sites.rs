@@ -15,6 +15,8 @@
 //! | [`Site::FrameBegin`] | `0x00853FBD` | Inside the begin-frame `FUN_00853E00` (`+0x1BD`), `void __cdecl (void)`: flips the frame's buffers and zeroes the packet count, the display-list cursor (dwords) and the constant sidecar's cursor (bytes); `+0x64C` resets the world-matrix counter to 2. Its function is detoured: at its entry every counter still holds the finished frame's total ([`FrameStores::begin`]) |
 //! | [`Site::StoreAlloc`] | `0x00853CEE` | The frame stores' allocator (`FUN_00853C70`), per buffer parity: the display list (`0x50000` bytes) and the constant sidecar (`0x20000` bytes). Read, not detoured: its immediates are the two capacities |
 //! | [`Site::MatrixIndex`] | `0x00477E20` | A world-matrix push (`FUN_00477E20`): `i = counter++`, the entry at `(parity · 0x1400 + i) · 0x40`. Read, not detoured: it must use the counter the begin-frame resets, and its multiplier is the table's capacity per parity |
+//! | [`Site::SqrtF32`] | `0x00401740` | `float __cdecl (float)` returning in `ST0` (`FUN_00401740`): `push ebp; mov ebp,esp; and esp,-8; fld dword [ebp+8]; fsqrt; mov esp,ebp; pop ebp; ret`. `fsqrt` rounds to the calling thread's x87 precision control. It writes no general-purpose or XMM register |
+//! | [`Site::CopyVec3`] | `0x00401780` | three floats from `[ECX]` to `[EAX]` (`FUN_00401780`), each `fld dword [ecx+k]; fstp dword [eax+k]` in order `k = 0, 4, 8`, then `ret`. Through the x87 stack, so a signaling NaN arrives quieted. It writes no general-purpose or XMM register |
 //!
 //! Nothing that writes the display list, the sidecar or the matrix table checks its capacity
 //! (`docs/reverse_engineer/render_frame_stores.md`).
@@ -40,6 +42,8 @@ pub enum Site {
     FrameBegin,
     StoreAlloc,
     MatrixIndex,
+    SqrtF32,
+    CopyVec3,
 }
 
 /// The Pimp per-CPU control block's size.
@@ -192,7 +196,7 @@ const BIND_RENDER_SYSTEM_AT: usize = 35;
 const BIND_DEVICE_FIELD_AT: usize = 45;
 
 impl Site {
-    pub const ALL: [Site; 10] = [
+    pub const ALL: [Site; 12] = [
         Site::RunFrame,
         Site::BindDevice,
         Site::JobRegister,
@@ -203,6 +207,8 @@ impl Site {
         Site::FrameBegin,
         Site::StoreAlloc,
         Site::MatrixIndex,
+        Site::SqrtF32,
+        Site::CopyVec3,
     ];
 
     pub fn name(self) -> &'static str {
@@ -217,6 +223,8 @@ impl Site {
             Site::FrameBegin => "FrameBegin",
             Site::StoreAlloc => "StoreAlloc",
             Site::MatrixIndex => "MatrixIndex",
+            Site::SqrtF32 => "SqrtF32",
+            Site::CopyVec3 => "CopyVec3",
         }
     }
 
@@ -301,6 +309,11 @@ impl Site {
                  66 05 01 00 66 a3 ?? ?? ?? ?? a1 ?? ?? ?? ?? 69 c0 ?? ?? ?? ?? 0f b7 d7 03 c2 c1 e0 06 \
                  66 89 0d ?? ?? ?? ?? 8d 4e 40 05 ?? ?? ?? ??"
             }
+            // push ebp; mov ebp,esp; and esp,-8; fld dword [ebp+8]; fsqrt; mov esp,ebp; pop ebp; ret
+            Site::SqrtF32 => "55 8b ec 83 e4 f8 d9 45 08 d9 fa 8b e5 5d c3",
+            // fld dword [ecx]; fstp dword [eax]; fld dword [ecx+4]; fstp dword [eax+4]; fld dword [ecx+8];
+            // fstp dword [eax+8]; ret
+            Site::CopyVec3 => "d9 01 d9 18 d9 41 04 d9 58 04 d9 41 08 d9 58 08 c3",
         }
     }
 }
@@ -308,7 +321,7 @@ impl Site {
 /// Where every site was found, and the globals read out of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfilerSites {
-    va: [u32; 10],
+    va: [u32; Site::ALL.len()],
     render_system: u32,
     jobs: JobTables,
     cells_change: CellsChangeRing,
@@ -421,7 +434,7 @@ pub fn resolve(img: &Image) -> Result<ProfilerSites, ProfilerSitesError> {
     if !found.iter().all(|(_, v)| v.len() == 1) {
         return Err(ProfilerSitesError::Matches(found.iter().map(|(s, v)| (*s, v.len())).collect()));
     }
-    let mut va = [0u32; 10];
+    let mut va = [0u32; Site::ALL.len()];
     for (s, v) in &found {
         va[*s as usize] = v[0];
     }
@@ -467,7 +480,7 @@ pub fn resolve(img: &Image) -> Result<ProfilerSites, ProfilerSitesError> {
 /// others: the producer adds to the count it compares, the hand-off reads it and calls the function the
 /// begin-frame site sits in, that function zeroes it and resets the matrix counter the matrix push uses,
 /// and each allocation path of the allocator names one size.
-fn frame_stores(img: &Image, text_va: u32, text: &[u8], va: &[u32; 10]) -> Result<FrameStores, ProfilerSitesError> {
+fn frame_stores(img: &Image, text_va: u32, text: &[u8], va: &[u32; Site::ALL.len()]) -> Result<FrameStores, ProfilerSitesError> {
     let at = |s: Site| va[s as usize];
     let bytes = |v: u32, n: usize| text.get((v.wrapping_sub(text_va)) as usize..).and_then(|b| b.get(..n));
     let producer = at(Site::PacketProducer);
@@ -841,8 +854,9 @@ mod tests {
     }
 
     /// `.text` holding RunFrame at +0x40, BindDevice at +0x100 reading the globals `d3d` and `rs`,
-    /// JobRegister at +0x200 (`reg`), JobWait at +0x300 (`wait`), CellsChangeRing at +0x400 (`ring`) and
-    /// the frame-store sites of [`stores`]; a `.data` at 0x403000 of 0x400 bytes.
+    /// JobRegister at +0x200 (`reg`), JobWait at +0x300 (`wait`), CellsChangeRing at +0x400 (`ring`),
+    /// the frame-store sites of [`stores`], SqrtF32 at +0x1B00 and CopyVec3 at +0x1B20; a `.data` at
+    /// 0x403000 of 0x400 bytes.
     fn image_with(d3d: u32, rs: u32, reg: Vec<u8>, wait: Vec<u8>, ring: Vec<u8>) -> Vec<u8> {
         image_with_stores(d3d, rs, reg, wait, ring, &stores())
     }
@@ -863,6 +877,9 @@ mod tests {
         text.extend(ring);
         text.resize(0x1B00, 0xcc);
         place_stores(&mut text, s);
+        text.extend(concrete(Site::SqrtF32, 0));
+        text.resize(0x1B20, 0xcc);
+        text.extend(concrete(Site::CopyVec3, 0));
         // `.frame` holds both parities of the packet array (0x1400000) and of the matrix table (0x1570000), clear
         // of the addresses the other tests use as outside the image.
         synth::pe(0x400000, &[(".text", 0x1000, text), (".data", 0x3000, vec![0; 0x400]), (".frame", 0x1000000, vec![0; 0x300000])])
@@ -896,6 +913,8 @@ mod tests {
         assert_eq!(s.va(Site::FrameBegin), 0x402200 + BEGIN_SITE_IN_FUNCTION);
         assert_eq!(s.va(Site::StoreAlloc), 0x402900);
         assert_eq!(s.va(Site::MatrixIndex), 0x402a00);
+        assert_eq!(s.va(Site::SqrtF32), 0x402b00);
+        assert_eq!(s.va(Site::CopyVec3), 0x402b20);
         assert_eq!(
             s.frame_stores(),
             FrameStores {
@@ -1043,7 +1062,9 @@ mod tests {
                 (Site::PacketFrameEnd, 0),
                 (Site::FrameBegin, 0),
                 (Site::StoreAlloc, 0),
-                (Site::MatrixIndex, 0)
+                (Site::MatrixIndex, 0),
+                (Site::SqrtF32, 0),
+                (Site::CopyVec3, 0)
             ])
         );
         assert!(e.to_string().contains("RunFrame=0 match(es)"), "{e}");
@@ -1067,7 +1088,9 @@ mod tests {
                 (Site::PacketFrameEnd, 1),
                 (Site::FrameBegin, 1),
                 (Site::StoreAlloc, 1),
-                (Site::MatrixIndex, 1)
+                (Site::MatrixIndex, 1),
+                (Site::SqrtF32, 1),
+                (Site::CopyVec3, 1)
             ])
         );
     }
