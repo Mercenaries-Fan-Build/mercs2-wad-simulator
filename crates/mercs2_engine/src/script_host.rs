@@ -4428,6 +4428,15 @@ mod tests {
             boot_as(sh, host, sw, character, CORPUS_VZ_MASTER_SCRIPT)
         }
 
+        /// The script host the game runs, over the scripts `vz.wad` ships ([`level_script_host`], no
+        /// auto-stub layer), and the level's name, which the master script loads as.
+        fn shipped_scripts(host: &Rc<RefCell<GameScriptHost>>) -> (ScriptHost, String) {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let assets = crate::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let level = host.borrow().get_level_name();
+            (level_script_host(host.clone(), assets).unwrap_or_else(|e| panic!("{e}")), level)
+        }
+
         /// [`boot`], with the module the master script loads as.
         fn boot_as(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, character: &str, master: &str) {
             // The size the retail captures were taken at (`Mercs2.ini` `[Render]` 1600x900).
@@ -4573,10 +4582,9 @@ mod tests {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
 
-            let sh = resident_script_host(host.clone())
-                .expect("the resident script host starts over the vendored Lua corpus");
+            let (sh, level) = shipped_scripts(&host);
             host.borrow_mut().set_boot_context("chris");
-            boot(&sh, &host, &sw, "chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
 
             let (lines, complete, layers) = {
                 let h = host.borrow();
@@ -4705,8 +4713,14 @@ mod tests {
             // The capture's display (`[0x00DFC328]`, 1600×900).
             host.borrow_mut().set_display([1600, 900]).unwrap();
             let (sw, _) = retail_world(&host);
-            let sh = resident_script_host(host.clone())
-                .expect("the resident script host starts over the vendored Lua corpus");
+            // The scripts `vz.wad` ships on the host the game runs (no auto-stub layer: a name no
+            // module defines reads nil, as in retail).
+            let level = host.borrow().get_level_name();
+            let sh = {
+                let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+                let assets = crate::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+                level_script_host(host.clone(), assets).unwrap_or_else(|e| panic!("{e}"))
+            };
             // Note each step as it runs, through the engine's own surface only: the modules run in the
             // master's pass, inside the boot, so the notes wrap the bindings before it. The callbacks
             // the scripts store by value are noted where they reach the engine (`OnPlayerJoined`,
@@ -4774,7 +4788,7 @@ mod tests {
             )
             .expect("the G5 notes install");
             host.borrow_mut().set_boot_context("chris");
-            boot(&sh, &host, &sw, "chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
 
             let order: String = sh.eval("return table.concat(__order, '\\n')").expect("the notes read back");
             let want = [
@@ -4830,7 +4844,7 @@ mod tests {
                 .split(',')
                 .map(|r| {
                     let (name, pass) = r.split_once(' ').expect("name pass");
-                    (if name == "vz" { CORPUS_VZ_MASTER_SCRIPT } else { name }, pass.parse().expect("pass"))
+                    (name, pass.parse().expect("pass"))
                 })
                 .collect();
             rows.sort_by_key(|r| r.1);
@@ -5168,9 +5182,9 @@ mod tests {
             use std::collections::{BTreeMap, BTreeSet};
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
-            let sh = resident_script_host(host.clone()).expect("the resident script host starts over the vendored Lua corpus");
+            let (sh, level) = shipped_scripts(&host);
             host.borrow_mut().set_boot_context("chris");
-            boot(&sh, &host, &sw, "chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
             assert!(host.borrow().world_load_complete, "the new-game boot did not complete");
             let hero = host.borrow().hero_position().expect("the boot spawned the hero");
             let models = sw.borrow().wanted_models();
@@ -5267,10 +5281,9 @@ mod tests {
                 .len();
             host.borrow_mut().set_boot_save_state(Some(save));
 
-            let sh = resident_script_host(host.clone())
-                .expect("the resident script host starts over the vendored Lua corpus");
+            let (sh, level) = shipped_scripts(&host);
             host.borrow_mut().set_boot_context("chris");
-            boot(&sh, &host, &sw, "chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
 
             // The mid-contract resume branch was taken. `xQ!L.LoadSingleton` (`:645-652`) picks the save's
             // `tRetryLocations` checkpoint marker when the save carries them, rather than
@@ -5574,10 +5587,9 @@ mod tests {
                 let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
                 let (sw, _) = retail_world(&host);
                 host.borrow_mut().set_boot_save_state(save);
-                let sh = resident_script_host(host.clone())
-                    .expect("the resident script host starts over the vendored Lua corpus");
+                let (sh, level) = shipped_scripts(&host);
                 host.borrow_mut().set_boot_context("mattias");
-                boot(&sh, &host, &sw, "mattias");
+                boot_as(&sh, &host, &sw, "mattias", &level);
                 sh.exec(
                     "__test_marker = _MODULES.mrxplayer and _MODULES.mrxplayer._tSpawnLocations and _MODULES.mrxplayer._tSpawnLocations[1]",
                     "@probe",
@@ -5641,25 +5653,13 @@ mod tests {
         /// teleport puts the hero at Y 450.7505 (`MrxUtil._TeleportHero: Teleporting to
         /// 3794.043,450.7505,-3911.032` in both the retail `pmc_bb` trace and this boot), and retail's
         /// character then settles 0.057 m higher onto the interior floor.
+        ///
+        /// The scripts are the ones `vz.wad` ships, each module's LuaQ chunk read out of the archive
+        /// ([`level_script_host`], no auto-stub layer) and the master script loaded under the level's
+        /// name. The archive is mounted alone, so no patch beside it changes what runs.
         #[test]
         fn the_boot_ends_where_retail_put_the_hero() {
-            let failures = boot_ends(&|host| {
-                (resident_script_host(host).expect("the resident script host starts"), CORPUS_VZ_MASTER_SCRIPT.to_string())
-            });
-            assert!(failures.is_empty(), "{failures:#?}");
-        }
-
-        /// The same three starts on the scripts `vz.wad` ships, each module's LuaQ chunk read out of
-        /// the archive ([`level_script_host`]) and the master script loaded under the level's name, end
-        /// in the same places. The archive is mounted alone, so no patch beside it changes what runs.
-        #[test]
-        fn the_shipped_scripts_boot_to_where_retail_put_the_hero() {
-            let failures = boot_ends(&|host| {
-                let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
-                let assets = crate::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
-                let level = host.borrow().get_level_name();
-                (level_script_host(host, assets).unwrap_or_else(|e| panic!("{e}")), level)
-            });
+            let failures = boot_ends(&|host| shipped_scripts(&host));
             assert!(failures.is_empty(), "{failures:#?}");
         }
 
