@@ -85,6 +85,7 @@ pub use mercs2_mesh as mesh;
 pub mod model;
 pub mod movie;
 pub mod movie_pass;
+pub mod widget_pass;
 pub mod onfoot;
 pub mod options;
 pub mod particles;
