@@ -2309,9 +2309,15 @@ impl StreamingWorld {
     /// The fade range of each adopted entity ([`Self::adopt`]) whose model has its LOD fields and that
     /// has none yet: the caller built the entity, but the character is a spawned human with a grid row
     /// like any other, and retail's realisation of a LOD model's entity (`0x669854`–`0x66989A`) gives
-    /// it the range (INFERRED for the player's character: the realisation is the ModelName listener's,
-    /// which the spawn runs). The model's LOD fields arrive with whichever entity of it the streamer
-    /// loads first.
+    /// it the range. The model's LOD fields arrive with whichever entity of it the streamer loads first.
+    ///
+    /// The player's character takes that path (`ada55455_disc/pmc` capture, Jen's hub save): hero
+    /// 0x4000543C's render object is class `0xBAB0F0`, the node the ModelName complete slot
+    /// (`0xBCC7B4 + 0x18` = `0x6696A0`) builds when the entity has no `TinyGeometryObject`; its `+0x1B0`
+    /// 121.49273 and `+0x1B4` 18.58125 are `(D − r)·0.85` and `(D − r)·0.98 − (D − r)·0.85` with
+    /// `D − r` = 142.9326, which with its node radius near 1.067 (`+0x90` 1.06675 now, re-posed since)
+    /// is `D` = 144: its grid row's r14 at scale 1, the runtime-spawn radius (SceneObject `+0x1B` 0x39,
+    /// bit 6 clear), where a placed entity at the viewer would have had `0.5·R` = 72.
     fn gate_adopted(&mut self, scene: &mut crate::scene::Scene, world: &mercs2_core::World) -> Result<(), String> {
         let keys: Vec<u32> = self.external.iter().copied().collect();
         for key in keys {
@@ -4243,6 +4249,17 @@ mod stream_collision_tests {
                 hull_tris <= render_tris,
                 "authored hull collision ({hull_tris}) should not exceed the render mesh ({render_tris})"
             );
+        }
+
+        /// Live: the PMC hall `pmcoutpost_interior_hq` (the placed entity a hub resume's hero stands in)
+        /// collides with all four of its PHY2 meshes, 3,328 + 393 + 302 + 29 triangles; the first is the
+        /// floor.
+        #[test]
+        fn the_pmc_hall_collides_with_its_whole_phy2() {
+            let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let hall = mercs2_formats::hash::pandemic_hash_m2("pmcoutpost_interior_hq");
+            let tris = load_authored_collision(&mut w, hall).expect("the hall has a complete authored collider");
+            assert_eq!(tris.len(), 3328 + 393 + 302 + 29);
         }
     }
 }
