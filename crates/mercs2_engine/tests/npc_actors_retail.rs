@@ -316,6 +316,85 @@ fn a_pending_weapon_owner_without_the_roster_is_an_error() {
     assert!(err.contains("FUN_0051FEE0") && err.contains("0x00DF9BE0"), "{err}");
 }
 
+/// The Havok and collision ops a step left for `unit`: `I` an owner's bodies in, `R` out; `C` / `c` its
+/// collision copy in / out.
+fn unit_ops(sw: &mut mercs2_engine::game_world::StreamingWorld, unit: u32) -> String {
+    use mercs2_engine::game_world::{CollisionOp, HavokOp};
+    let unit = u64::from(unit);
+    let mut s = String::new();
+    for op in sw.take_havok_ops() {
+        match op {
+            HavokOp::Insert(u, ..) | HavokOp::InsertOwner(u, ..) if u == unit => s.push('I'),
+            HavokOp::Remove(u) if u == unit => s.push('R'),
+            _ => {}
+        }
+    }
+    for op in sw.take_collision_ops() {
+        match op {
+            CollisionOp::Insert(u, _) if u == unit => s.push('C'),
+            CollisionOp::Remove(u) if u == unit => s.push('c'),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The give's physics notify (`0x5274A5`): `FUN_00432740` answers the weapon's PhysicsActor (`0x017BF888`) and
+/// its vtable `+0x20`, `FUN_00430280` for the dynamic prop owner `0xBA9C28`, clears the in-world byte `+0x130` and
+/// takes the actor's bodies out of the Havok world; a second give finds it out and does nothing. The new-game
+/// capture's held Carbine and Grenade: PhysicsActor objects of vtable `0xBA9C28` with `+0x130` = 0
+/// (`handoff/parity/ws-weapons32/NG_carbine_pa_obj.txt`, `NG_grenade_c4_pa_obj.txt`). In the port an awake
+/// Carbine (`_PropPhysics`) gets its owner's bodies and collision copy at its visual; given, they go out and stay
+/// out; an asleep one has no actor and the notify does nothing.
+#[test]
+fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let held = |sw: &mut mercs2_engine::game_world::StreamingWorld| {
+        sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
+        sw.collision_headless().unwrap_or_else(|e| panic!("{e}"));
+    };
+    held(&mut sw);
+    let _ = (sw.take_havok_ops(), sw.take_collision_ops());
+    let key = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().state(key), Some(2));
+    held(&mut sw);
+    assert_eq!(unit_ops(&mut sw, key), "IC", "awake: the owner's bodies and their collision copy go in");
+    sw.physics_actor_given(key).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(unit_ops(&mut sw, key), "Rc", "the give takes them out");
+    held(&mut sw);
+    assert_eq!(unit_ops(&mut sw, key), "", "and they stay out");
+    sw.physics_actor_given(key).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(unit_ops(&mut sw, key), "", "a second give finds the actor out");
+    // An asleep weapon has no PhysicsActor: the notify does nothing, and its bodies go in when it wakes.
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    for _ in 0..4 {
+        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let asleep = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().state(asleep), Some(0));
+    sw.physics_actor_given(asleep).unwrap_or_else(|e| panic!("{e}"));
+    for _ in 0..4 {
+        sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let _ = unit_ops(&mut sw, asleep);
+    held(&mut sw);
+    assert_eq!(unit_ops(&mut sw, asleep), "IC", "given asleep: the actor made at its activation is in the world");
+}
+
 /// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
 /// (`0x80007212`, `vzacon001.lua:69`): its one template row (`0x8000844E`, NAME `0xC26AD8AB`) spawns the child
 /// as the next key, at the Carbine's transform, and adds the RuntimePhysicalLink row
