@@ -6,7 +6,9 @@
 //!   u16 masks, the reads under the critical section `DAT_0124AEF8`;
 //! - the entity command queue (movement and facing): post `FUN_004BDEE0`, consume `FUN_00406F20`, compact
 //!   `FUN_00407510`, subscribe `FUN_00407040`; 24-byte records, u8 masks;
-//! - the damage mailbox (post `FUN_00406170`, 64-byte records, u8 masks).
+//! - the damage mailbox (post `FUN_00406170`, 64-byte records, u8 masks);
+//! - the weapon event queue `0x01271990`: post `FUN_00520DB0`, consume `FUN_004F4050`, compact `FUN_004F42B0`,
+//!   subscribe `FUN_004F4190`; 16-byte records, u16 masks, guard byte `0x01276190`.
 //!
 //! Each queue holds up to [`CAPACITY`] records, a mask per record (the subscribed set at post time), the
 //! subscribed set, a pending count per consumer and a "closed" guard byte. The read semantics are gated against
@@ -214,6 +216,21 @@ mod tests {
         q.open();
         assert_eq!(q.consume(Channel(0), &mut out), 4);
         assert_eq!(out, [0, 1, 2, 3]);
+    }
+
+    /// With no channel subscribed a post still stores its record, with an empty mask (`FUN_00520DB0`
+    /// 0x520DE6..0x520E1B stores and counts whatever the mask); only a read that empties a mask compacts, so
+    /// nothing frees them and the queue fills.
+    #[test]
+    fn with_no_channel_the_queue_keeps_its_records_and_fills() {
+        let mut q = BroadcastQueue::<[u32; 4], u16>::new();
+        for i in 0..CAPACITY as u32 {
+            assert_eq!(q.post([i, 0, 0, 0]), Posted::Queued);
+        }
+        assert_eq!(q.post([0; 4]), Posted::Full);
+        assert_eq!(q.len(), CAPACITY);
+        assert!(q.records().iter().all(|(_, m)| *m == 0));
+        assert!(q.pending().iter().all(|&p| p == 0));
     }
 
     #[test]
