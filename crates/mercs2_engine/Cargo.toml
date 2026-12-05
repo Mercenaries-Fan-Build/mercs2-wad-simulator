@@ -156,5 +156,9 @@ name = "sampler_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "clip_asset_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "mercs2_ini_retail"
 required-features = ["retail"]
