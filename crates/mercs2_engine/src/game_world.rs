@@ -2611,7 +2611,7 @@ impl StreamingWorld {
         let Some(model) = model else { return Ok(()) };
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
-        let matrix = crate::havok::entity_matrix(pos, quat);
+        let matrix = crate::havok::placed_entity_matrix(pos, quat);
         let built = crate::havok::fixed_unit(&model, &record, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
         match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
             crate::havok::FixedUnit::Bodies { bodies, groups } => {
@@ -2656,7 +2656,7 @@ impl StreamingWorld {
                 let Some(model) = model else { return Ok(()) };
                 let enable = model.enable_bits(&model.intact);
                 let held = self.unit_groups.get(&unit).copied();
-                let matrix = crate::havok::entity_matrix(pos, quat);
+                let matrix = crate::havok::placed_entity_matrix(pos, quat);
                 let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
                 match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
                     crate::havok::PropUnit::Built(build) => {
@@ -3984,7 +3984,7 @@ impl StreamingWorld {
             let counter = self.group_counter.clone();
             let mut counter = counter.borrow_mut();
             let groups = crate::havok::groups(held, &mut counter);
-            crate::havok::boat(physics, &m, crate::havok::entity_matrix(pos, quat), enable, groups, &mut slots)
+            crate::havok::boat(physics, &m, crate::havok::placed_entity_matrix(pos, quat), enable, groups, &mut slots)
         };
         if let Some(s) = slots {
             self.unit_groups.insert(unit, s);
