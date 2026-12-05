@@ -441,7 +441,8 @@ pub fn load_model_props(
 /// Selection is `(handle, template identity, equipment) → AnimationLookup row → ASTO → clip`
 /// (`docs/modernization/human_animation_selection.md`); every miss is an error naming what failed.
 pub struct HumanAnimData {
-    pub selector: mercs2_formats::anim_select::AnimSelector,
+    /// The template records' parse ([`crate::worldutil::TemplateRecords::animation_lookup`]), shared.
+    pub selector: std::sync::Arc<mercs2_formats::anim_select::AnimSelector>,
     identities: std::collections::BTreeMap<u32, mercs2_formats::anim_select::AnimIdentity>,
     /// `VehicleAnimationSet`: what a seated rider's clips are keyed on, by vehicle template.
     vehicles: std::collections::BTreeMap<u32, mercs2_formats::anim_select::VehicleAnimIdentity>,
@@ -463,21 +464,14 @@ pub enum SeatedNode {
 }
 
 impl HumanAnimData {
-    pub fn load(assets: &mut crate::asset::AssetSource) -> Result<HumanAnimData, String> {
-        use mercs2_formats::anim_select::{
-            human_animation_sets, vehicle_animation_sets, AnimSelector, ACTIONTABLE, ANIMLOOKUP, TYPE_ANIMTABLE, VEHICLE_LOOKUP,
-        };
+    /// With the AnimationLookup `templates` read ([`crate::worldutil::TemplateRecords::load`]); an error when they were
+    /// read without it.
+    pub fn load(assets: &mut crate::asset::AssetSource, templates: &crate::worldutil::TemplateRecords) -> Result<HumanAnimData, String> {
+        use mercs2_formats::anim_select::{human_animation_sets, vehicle_animation_sets};
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
-        let lookup = assets
-            .resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?
-            .ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
-        let actions = assets
-            .resolve(TYPE_ANIMTABLE, ACTIONTABLE)?
-            .ok_or("ActionTable 0x6802C321: in no open wad")?;
-        let vehicle_lookup = assets
-            .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)?
-            .ok_or("VehicleAnimationLookup 0x182624E1: in no open wad")?;
-        let selector = AnimSelector::from_containers(&lookup, Some(&actions))?.with_vehicle_lookup(&vehicle_lookup)?;
+        let selector = std::sync::Arc::clone(
+            templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?,
+        );
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
@@ -2199,6 +2193,14 @@ impl StreamingWorld {
         let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
         let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
         Ok(HavokOp::ActivateHuman { entity, guid, physics, position, ai_record: self.templates.ai_words.get(&template).copied() })
+    }
+
+    /// The `HumanAnimationControllerNEW` of the human of GUID `guid` drawn with `model`, from the template its SceneObject row
+    /// names ([`Self::human_animation_controller`]): what a human the boot builds (the hero) carries into its activation, as
+    /// the exe builds every human's controller at idx42. A GUID without a row is an error.
+    pub fn human_controller(&mut self, guid: u32, model: u32) -> Result<crate::spawn::HumanAnimationControllerNEW, String> {
+        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
+        self.human_animation_controller(guid, template, model)
     }
 
     /// The `Anchor` record the agent constructor reads for `guid` (`FUN_822D7310`; own else template,
@@ -3974,7 +3976,13 @@ mod prop_anim_tests {
                 &[],
             )
             .expect("asset source");
-            let data = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
+            // One owner: the AnimationLookup is the template records' one parse, not a second one.
+            assert!(std::sync::Arc::ptr_eq(&data.selector, templates.animation_lookup.as_ref().expect("load reads the AnimationLookup")));
+            let records_only = crate::worldutil::TemplateRecords { animation_lookup: None, ..templates };
+            let e = HumanAnimData::load(&mut assets, &records_only).err().expect("no AnimationLookup is an error");
+            assert!(e.contains("without the AnimationLookup"), "{e}");
             for (template, idle, walk, run) in [
                 ("mattias", 0x6EA8_8E00u32, 0xBBA4_7DC4u32, 0x1938_79ADu32),
                 ("chris", 0x835D_A06A, 0x3EFF_5F5B, 0xB567_9590),
@@ -4005,8 +4013,8 @@ mod prop_anim_tests {
                 &[],
             )
             .expect("asset source");
-            let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let anim = HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
             let pop = PopulationData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
             use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
             let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap().expect("the worldentity");
