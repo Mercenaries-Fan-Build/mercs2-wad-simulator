@@ -459,16 +459,49 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
     Ok(count)
 }
 
-/// `FUN_005310C0(guid, dt)` (`eax` = the record): one step of a round, submitting its next ray.
+/// `FUN_0052FE70(rec, &p2)` with `eax` = `&p1`: a round's two poses. Its first instruction jumps through
+/// `[0x02454F60]`, `0x00501E9D` in both captures: plain x86 that tests the record's flag 8 and jumps back to
+/// `0x0052FE7F`. `old` is what `p1` and `p2` hold at `+0x0C` before the call, which it reads (`0x0052FF75`,
+/// `0x0052FFB1`); `scene` is `FUN_00434F80` on the round's SceneObject
+/// ([`RoundHost::scene_frame`](crate::round_spawn::RoundHost::scene_frame)): the record's handle `+0x30` is
+/// the SceneObject container `0x017C02D8` with the round's own guid at `+0x34` (`0x0052FBFB`–`0x0052FC02`),
+/// refreshed through `FUN_005857E0` when the container's generation moved. A round with no SceneObject
+/// reads through a null row in `FUN_00434F80`: the host refuses it.
 ///
-/// 1. The start pose: the record's (`FUN_0052FE70`, VM; its readable twin `FUN_005300E0` copies the pose
-///    and sets the copy's counter to `max(copy's, record's) + 1`, the copy being uninitialised stack in
-///    `FUN_005310C0`: the port takes the record's counter + 1, INFERRED). A tracer (flag 8, a
-///    RuntimeFakeProjectile pose) is an error: not ported.
+/// - Without a tracer (`0x0052FF4E`): the frame is `FUN_00434F10`'s (the word at `+0x0C`, or 1 for 0, plus
+///   1); `p1` takes it and `p2` takes `p1`, each the way [`copy_frame`](crate::round_spawn::copy_frame) copies
+///   (positions through the x87 stack, rotations by `movq`, counter `max(old, source) + 1`).
+/// - With a tracer (flag 8, `0x0052FE8E`): `p1` is the RuntimeFakeProjectile row's frame at `+0x04` and `p2`
+///   the SceneObject's: not ported, an error.
+pub fn pose_fetch(
+    flags: u32,
+    old: (u32, u32),
+    scene: impl FnOnce() -> Result<WeaponFrame, String>,
+) -> Result<(WeaponFrame, WeaponFrame), String> {
+    if flags & PF_TRACER != 0 {
+        return Err("FUN_0052FE70 0x0052FE8E: a tracer round's pose (the RuntimeFakeProjectile row's frame) is not ported".to_string());
+    }
+    let mut frame = scene()?;
+    frame.stamp = frame.stamp.max(1).wrapping_add(1);
+    let mut p1 = WeaponFrame { stamp: old.0, ..frame };
+    crate::round_spawn::copy_frame(&mut p1, &frame);
+    let mut p2 = WeaponFrame { stamp: old.1, ..p1 };
+    crate::round_spawn::copy_frame(&mut p2, &p1);
+    Ok((p1, p2))
+}
+
+/// `FUN_005310C0(guid, dt)` (`eax` = the record): one step of a round, submitting its next ray. `scene` is
+/// the SceneObject frame [`pose_fetch`] reads.
+///
+/// 1. The start pose `p1` from the round's SceneObject ([`pose_fetch`]). The poses' old counters are the
+///    step's own stack, `[esp+0x44]` and `[esp+0x24]`, which it never writes: the port holds 0 there
+///    (retail defect catalog 40). The second pose is moved along its forward by the distance flown and
+///    handed to `FUN_0052FFF0`, which reads it only with a tracer: the port does not build it.
 /// 2. `from` = the start position, pulled back along [`forward`] by `+0x6C` when that is above 0
 ///    (`comiss; jbe`), then `+0x6C = 0` (`0x005310E6`–`0x005311CC`).
-/// 3. [`integrate`] the pose through `dt` (flag 2 when it leaves the world box); the record takes the
-///    new position and orientation and its counter becomes `max(record's, pose's) + 1` (`FUN_0052FFF0`).
+/// 3. [`integrate`] the pose through `dt` (flag 2 when it leaves the world box); the record takes it
+///    (`FUN_0052FFF0` without a tracer, `0x00530097`: positions through the x87 stack, the counter
+///    `max(record's, pose's) + 1`).
 /// 4. `+0x64 += distance`.
 /// 5. The ignore guid: `+0x70` with flag 0 after a pass-through, else `+0x78` with flag 1, `+0x78`
 ///    first set from the round's RuntimeOwnerGuid when that is non-zero, else from `+0x74`
@@ -482,11 +515,9 @@ pub fn step(
     world: &FlightWorld,
     mask: u32,
     jobs: &mut RayJobs,
+    scene: impl FnOnce() -> Result<WeaponFrame, String>,
 ) -> Result<(), String> {
-    if rec.flags & PF_TRACER != 0 {
-        return Err("FUN_005310C0: a round with a tracer (flag 8, RuntimeFakeProjectile, FUN_0052FE70 / FUN_0052FFF0) is not ported".to_string());
-    }
-    let mut p1 = WeaponFrame { stamp: rec.pose.stamp.wrapping_add(1), ..rec.pose };
+    let (mut p1, _) = pose_fetch(rec.flags, (0, 0), scene).map_err(|e| format!("FUN_005310C0 0x005310D1: {e}"))?;
     let mut from = p1.pos;
     if rec.pull_back > 0.0 {
         let fwd = forward(p1.quat);
@@ -498,9 +529,7 @@ pub fn step(
     if flown.out_of_world {
         rec.flags |= PF_OUT;
     }
-    rec.pose.pos = p1.pos;
-    rec.pose.quat = p1.quat;
-    rec.pose.stamp = rec.pose.stamp.max(p1.stamp).wrapping_add(1);
+    crate::round_spawn::copy_frame(&mut rec.pose, &p1);
     rec.travelled = rec.travelled + flown.distance;
     let (ignore, ignore_flag) = if rec.penetrated != 0 {
         (rec.penetrated, 0)
@@ -692,14 +721,16 @@ pub enum HitOutcome {
 /// - [`bounds`] (`FUN_00530340`) false: true.
 /// - `render` (`FUN_0052FCA0`, VM: the round's render-transform write).
 /// - A hit that stops: true. A pass-through: `+0x6C` = `sqrt((dz² + dy²) + dx²)` from the hit position
-///   to the round's pose (`FUN_0052FE70`, VM: the record's own pose, the rule [`step`] takes; a tracer is
-///   an error), `+0x70` = the hit guid; false. A miss: the tracer cut with flag 8 (`0x0053107F`, not
-///   ported: an error); false.
+///   to the first pose of [`pose_fetch`] on `scene` (`0x00531012`: the round's SceneObject; the poses' old
+///   counters are check's stack `[esp+0x2C]` / `[esp+0x4C]`, 0 here, and only the position is read),
+///   `+0x70` = the hit guid; false. A miss: the tracer cut with flag 8 (`0x0053107F`, not ported: an
+///   error); false.
 pub fn check(
     rec: &mut RuntimeProjectile,
     viewers: &[Option<Viewer>; MAX_VIEWERS],
     resolve: impl FnOnce(&mut RuntimeProjectile) -> Result<Option<HitOutcome>, String>,
     render: impl FnOnce(&RuntimeProjectile) -> Result<(), String>,
+    scene: impl FnOnce() -> Result<WeaponFrame, String>,
 ) -> Result<bool, String> {
     if rec.ray == 0 {
         return Ok(false);
@@ -712,10 +743,8 @@ pub fn check(
     match outcome {
         HitOutcome::Stop => Ok(true),
         HitOutcome::PassThrough { guid, pos } => {
-            if rec.flags & PF_TRACER != 0 {
-                return Err("FUN_00530FA0 0x00531012: a tracer round's pose (FUN_0052FE70, RuntimeFakeProjectile) is not ported".to_string());
-            }
-            let p = rec.pose.pos;
+            let (p1, _) = pose_fetch(rec.flags, (0, 0), scene).map_err(|e| format!("FUN_00530FA0 0x00531012: {e}"))?;
+            let p = p1.pos;
             let d = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]];
             rec.pull_back = ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt();
             rec.penetrated = guid;
@@ -896,6 +925,8 @@ struct Flight<'a> {
     matrix: &'a ModifierMatrix,
     /// The hit ring `0x01532FC0`.
     hits: &'a mut Vec<HitMessage>,
+    /// `FUN_00434F80` on a round's SceneObject, which [`pose_fetch`] reads.
+    scene: &'a dyn Fn(u32) -> Result<WeaponFrame, String>,
 }
 
 impl FlightCalls for Flight<'_> {
@@ -905,7 +936,7 @@ impl FlightCalls for Flight<'_> {
     /// hit message) is not ported, nor the render-transform write `FUN_0052FCA0`: each an error.
     fn check(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<bool, String> {
         let viewers = self.frame.viewers;
-        let (jobs, level, water, matrix) = (&*self.jobs, self.level, self.water, self.matrix);
+        let (jobs, level, water, matrix, scene) = (&*self.jobs, self.level, self.water, self.matrix, self.scene);
         let hits = &mut *self.hits;
         let key = world.get::<&DamageKeyComponent>(e).ok().map(|k| *k);
         let physics = world.get::<&ProjectilePhysics>(e).ok().map(|p| *p);
@@ -923,6 +954,7 @@ impl FlightCalls for Flight<'_> {
                 )),
             },
             |_| Err(format!("projectile 0x{guid:08X}: FUN_00530FA0 0x00530FF0: the render-transform write FUN_0052FCA0 (VM) is not ported")),
+            || scene(guid),
         )
     }
 
@@ -935,8 +967,9 @@ impl FlightCalls for Flight<'_> {
     fn step(&mut self, world: &mut World, e: Entity, guid: u32, dt: f32) -> Result<(), String> {
         let owner = world.get::<&RuntimeOwnerGuid>(e).ok().map(|o| *o);
         let flight = FlightWorld { gravity: self.frame.gravity };
+        let scene = self.scene;
         let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
-        step(&mut r, owner, dt, &flight, self.mask, self.jobs)
+        step(&mut r, owner, dt, &flight, self.mask, self.jobs, || scene(guid))
     }
 
     /// `0x00532910` is [`crate::round_spawn::destroy_round`], which needs the
@@ -951,6 +984,10 @@ impl FlightCalls for Flight<'_> {
 
 /// One frame of every round: the frame's [`water_level`], then [`schedule`] with the game's callees,
 /// which queue their hit messages on [`FlightState::hits`]. Returns `[0x01175DF4]`.
+///
+/// A round's SceneObject frame ([`pose_fetch`]) is [`RoundHost::scene_frame`](crate::round_spawn::RoundHost::scene_frame),
+/// whose engine side is not implemented: a step, or a check that passes through, is an error naming it
+/// (nothing inserts a round into the table in the game yet).
 pub fn projectile_pass(
     world: &mut World,
     dt: f32,
@@ -959,9 +996,26 @@ pub fn projectile_pass(
     matrix: &ModifierMatrix,
     state: &mut FlightState,
 ) -> Result<u32, String> {
+    pass(world, dt, frame, water, matrix, state, &|guid| {
+        Err(format!(
+            "projectile 0x{guid:08X}: FUN_0052FE70 -> FUN_00434F80: the round's SceneObject frame needs the RoundHost engine side (RoundHost::scene_frame), which is not implemented"
+        ))
+    })
+}
+
+/// [`projectile_pass`] with the SceneObject frames `scene` answers.
+fn pass(
+    world: &mut World,
+    dt: f32,
+    frame: &GameplayFrame,
+    water: &mercs2_water::Waterline,
+    matrix: &ModifierMatrix,
+    state: &mut FlightState,
+    scene: &dyn Fn(u32) -> Result<WeaponFrame, String>,
+) -> Result<u32, String> {
     state.water_level = water_level(water)?;
     let mask = if state.mask_flag_cd { BULLET_MASK_CD } else { BULLET_MASK };
-    let mut calls = Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level, matrix, hits: &mut state.hits };
+    let mut calls = Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level, matrix, hits: &mut state.hits, scene };
     schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
 }
 
@@ -1370,10 +1424,30 @@ mod tests {
         assert_eq!(called, 28, "G10 records that got a call");
     }
 
+    /// The `#scene` rows of G15 / G20: index, then the frame `FUN_00434F80` writes (position, the word at
+    /// `+0x0C`, rotation).
+    fn scene_rows(table: &str) -> Vec<WeaponFrame> {
+        let mut out = Vec::new();
+        for line in table.lines().filter(|l| l.starts_with("#scene\t")) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c[1].parse::<usize>().unwrap(), out.len(), "{line}");
+            let w: Vec<&str> = c[2].split(',').collect();
+            assert_eq!(w.len(), 8, "{line}");
+            out.push(WeaponFrame {
+                pos: [hexf(w[0], line), hexf(w[1], line), hexf(w[2], line)],
+                stamp: hex(w[3], line),
+                quat: [hexf(w[4], line), hexf(w[5], line), hexf(w[6], line), hexf(w[7], line)],
+            });
+        }
+        out
+    }
+
     /// Gate G15: [`step`] against `FUN_005310C0` executed from the exe's bytes on MM's record `0x20BC9130`
-    /// (generator `weapons_damage/gates/gen_g15_step.py`; the VM pose fetch `FUN_0052FE70` hooked with the
-    /// port's rule): GravityScale × speed × dt × pull-back × penetrated × ignore × position × counter; the
-    /// record after and the ray request, bit for bit (the flag argument's low byte).
+    /// (generator `weapons_damage/gates/gen_g15_step.py`; the pose fetch `FUN_0052FE70`, its handle refresh
+    /// and `FUN_00434F10` run from the bytes, `FUN_00434F80` answering the row's SceneObject frame on both
+    /// sides, the poses' old counters 0): GravityScale × speed × dt × pull-back × penetrated × ignore ×
+    /// counter × (record position, SceneObject frame); the record after and the ray request, bit for bit
+    /// (the flag argument's low byte).
     #[test]
     fn step_matches_fun_005310c0() {
         let table = include_str!("../gate_data/weapons/g15_step.tsv");
@@ -1386,11 +1460,14 @@ mod tests {
         let travelled = hexf(h[12], head_line);
         let flags = hex(h[14], head_line);
         let quat = [hexf(h[16], head_line), hexf(h[17], head_line), hexf(h[18], head_line), hexf(h[19], head_line)];
+        let scenes = scene_rows(table);
+        assert_eq!(scenes.len(), 5);
         let world = FlightWorld { gravity };
         let mut rows = 0;
-        for line in table.lines().skip(2) {
-            let c: Vec<&str> = line.split('\t').collect();
-            assert_eq!(c.len(), 35, "{line}");
+        for line in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
+            let mut c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 36, "{line}");
+            let scene = scenes[c.remove(10).parse::<usize>().unwrap()];
             let mut rec = RuntimeProjectile {
                 pose: WeaponFrame { pos: [hexf(c[6], line), hexf(c[7], line), hexf(c[8], line)], stamp: c[9].parse().unwrap(), quat },
                 ray: 0,
@@ -1410,7 +1487,7 @@ mod tests {
             let mut jobs = RayJobs { generation: 7, ..Default::default() };
             jobs.requests.extend(std::iter::repeat(RayRequest { from: [0.0; 3], to: [0.0; 3], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 }).take(4));
             let own = (owner != 0).then_some(RuntimeOwnerGuid(owner));
-            step(&mut rec, own, hexf(c[2], line), &world, BULLET_MASK, &mut jobs).unwrap_or_else(|e| panic!("{line}: {e}"));
+            step(&mut rec, own, hexf(c[2], line), &world, BULLET_MASK, &mut jobs, || Ok(scene)).unwrap_or_else(|e| panic!("{line}: {e}"));
             let got: Vec<u32> = rec.pose.pos.iter().map(|v| v.to_bits()).chain([rec.pose.stamp]).chain(rec.pose.quat.iter().map(|v| v.to_bits())).collect();
             let want: Vec<u32> = (10..18).map(|i| if i == 13 { c[i].parse().unwrap() } else { hex(c[i], line) }).collect();
             assert_eq!(got, want, "{line}: the pose");
@@ -1425,7 +1502,7 @@ mod tests {
             assert_eq!(got, want, "{line}: the request");
             rows += 1;
         }
-        assert_eq!(rows, 512, "G15 rows");
+        assert_eq!(rows, 1280, "G15 rows");
     }
 
     /// The step takes the shooter from RuntimeOwnerGuid when it has one (`0x005312FF`), and keeps `+0x78`
@@ -1450,10 +1527,11 @@ mod tests {
         };
         let world = FlightWorld { gravity: [0.0, -9.0, 0.0] };
         let mut jobs = RayJobs::default();
-        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0001)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs).unwrap();
+        let scene = || Ok(WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] });
+        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0001)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs, scene).unwrap();
         assert_eq!((rec.ignore, jobs.requests()[0].ignore, jobs.requests()[0].ignore_flag), (0x4000_0001, 0x4000_0001, 1));
         assert_eq!(rec.ray, 1, "generation 0, slot 0");
-        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs).unwrap();
+        step(&mut rec, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, BULLET_MASK, &mut jobs, scene).unwrap();
         assert_eq!(rec.ignore, 0x4000_0001, "+0x78 is set once");
     }
 
@@ -1556,9 +1634,9 @@ mod tests {
         }
     }
 
-    /// One frame of one round through [`projectile_pass`] on generation 7's two flushed slots (slot 1 no
-    /// hit, slot 2 a body) and no watermap.
-    fn pass_one(ray: u32) -> (Result<u32, String>, RuntimeProjectile) {
+    /// One frame of one round through [`pass`] on generation 7's two flushed slots (slot 1 no hit, slot 2 a
+    /// body) and no watermap, its SceneObject at the origin; with `game`, through [`projectile_pass`].
+    fn pass_one(ray: u32, game: bool) -> (Result<u32, String>, RuntimeProjectile) {
         let mut state = FlightState::default();
         state.jobs.generation = 7;
         state.jobs.submit(request(1.0, 0, 0));
@@ -1570,7 +1648,13 @@ mod tests {
         let links = RuntimePhysicalLinks::new();
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
         let water = mercs2_water::WaterWorld::new();
-        let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &ModifierMatrix::new(), &mut state);
+        let matrix = ModifierMatrix::new();
+        let got = if game {
+            projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state)
+        } else {
+            let origin = |_: u32| -> Result<WeaponFrame, String> { Ok(WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] }) };
+            pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &origin)
+        };
         let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
         (got, rec)
     }
@@ -1580,15 +1664,38 @@ mod tests {
     /// `+0x60` already cleared.
     #[test]
     fn a_resolved_ray_stops_at_the_unported_callees() {
-        let (got, rec) = pass_one(0x0006_0001);
+        let (got, rec) = pass_one(0x0006_0001, false);
         assert_eq!(got, Ok(1));
         assert_eq!(rec.ray, 0x0008_0001, "the step submitted the next ray");
-        let (got, rec) = pass_one(0x0007_0001);
+        let (got, rec) = pass_one(0x0007_0001, false);
         assert!(got.as_ref().unwrap_err().contains("FUN_0052FCA0"), "{got:?}");
         assert_eq!(rec.ray, 0);
-        let (got, rec) = pass_one(0x0007_0002);
+        let (got, rec) = pass_one(0x0007_0002, false);
         assert!(got.as_ref().unwrap_err().contains("0x00530A03") && got.as_ref().unwrap_err().contains("0x40000007"), "{got:?}");
         assert_eq!((rec.ray, rec.flags & PF_WATER), (0, 0));
+    }
+
+    /// The game's pass has no SceneObject frame to give the step's pose fetch: the step is refused,
+    /// naming `FUN_00434F80` and the missing engine side, before it submits a ray.
+    #[test]
+    fn the_game_pass_refuses_a_step_without_the_scene_frame() {
+        let (got, rec) = pass_one(0x0006_0001, true);
+        let err = got.unwrap_err();
+        assert!(err.contains("FUN_005310C0") && err.contains("FUN_00434F80") && err.contains("RoundHost::scene_frame") && err.contains("0x40000001"), "{err}");
+        assert_eq!(rec.ray, 0, "no ray submitted");
+    }
+
+    /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
+    /// `max(old, max(word, 1) + 1) + 1`, the second `max(old, first) + 1`, a signalling NaN position quieted
+    /// by the x87 copies; with a tracer it is refused.
+    #[test]
+    fn pose_fetch_reads_the_scene_object_frame() {
+        let frame = WeaponFrame { pos: [f32::from_bits(0x7F80_0001), 2.0, 3.0], stamp: 0, quat: [0.0, 0.6, 0.0, 0.8] };
+        let (p1, p2) = pose_fetch(PF_LAUNCHED, (0, 9), || Ok(frame)).unwrap();
+        assert_eq!((p1.stamp, p2.stamp), (3, 10));
+        assert_eq!((p1.pos[0].to_bits(), p1.pos[1], p1.quat, p2.pos[0].to_bits()), (0x7FC0_0001, 2.0, frame.quat, 0x7FC0_0001));
+        let err = pose_fetch(PF_TRACER, (0, 0), || Ok(frame)).unwrap_err();
+        assert!(err.contains("0x0052FE8E"), "{err}");
     }
 
     /// A water hit sets flag 4 and comes back as the water point, its distance and the ray's direction.
@@ -1636,7 +1743,9 @@ mod tests {
         let links = RuntimePhysicalLinks::new();
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
         let mut hits = Vec::new();
-        let mut flight = Flight { frame: &frame, jobs: &mut jobs, mask: BULLET_MASK, water: &water, level: 0.0, matrix: &matrix, hits: &mut hits };
+        let no_scene = |_: u32| -> Result<WeaponFrame, String> { Err("the water stop reads no SceneObject frame".to_string()) };
+        let mut flight =
+            Flight { frame: &frame, jobs: &mut jobs, mask: BULLET_MASK, water: &water, level: 0.0, matrix: &matrix, hits: &mut hits, scene: &no_scene };
         let got = flight.check(&mut world, e, 0x4000_0001);
         assert!(got.as_ref().unwrap_err().contains("FUN_0052FCA0"), "{got:?}");
         assert_eq!(hits.len(), 1, "one message queued");
@@ -1757,7 +1866,7 @@ mod tests {
 
     /// The `#`-headed gate tables of the notes repo's `weapons_damage/gates/gen_g19_hit_check.py`.
     fn hit_rows(table: &str) -> impl Iterator<Item = (&str, Vec<&str>)> {
-        table.lines().skip(2).map(|l| (l, l.split('\t').collect()))
+        table.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| (l, l.split('\t').collect()))
     }
 
     /// Gate G19: [`resolve`] (and so [`RayJobs::slot`] and [`water_branch`]) against `FUN_005305E0` run
@@ -1841,17 +1950,21 @@ mod tests {
 
     /// Gate G20: [`check`] against `FUN_00530FA0` run from the exe's bytes on MM's record `0x20BC9130` (+0x88
     /// 0, so the bounds are the world box), the resolve `FUN_005305E0` hooked by the row's outcome on both
-    /// sides, the VM render write `FUN_0052FCA0` and pose fetch `FUN_0052FE70` logged: the result, the
-    /// callees reached, `+0x6C`, `+0x70`, `+0x60` and `+0x9C`, bit for bit.
+    /// sides, the VM render write `FUN_0052FCA0` logged, the pose fetch `FUN_0052FE70` and `FUN_00434F10` run
+    /// from the bytes with `FUN_00434F80` answering the row's SceneObject frame on both sides (logged P): the
+    /// result, the callees reached, `+0x6C`, `+0x70`, `+0x60` and `+0x9C`, bit for bit.
     #[test]
     fn check_matches_fun_00530fa0() {
         let table = include_str!("../gate_data/weapons/g20_hit_check.tsv");
         let head: Vec<&str> = table.lines().next().unwrap().split_whitespace().collect();
         let flags0 = hex(head[2], head[2]);
         let quat = [hexf(head[6], head[6]), hexf(head[7], head[7]), hexf(head[8], head[8]), hexf(head[9], head[9])];
+        let scenes = scene_rows(table);
+        assert_eq!(scenes.len(), 2);
         let mut rows = 0;
-        for (line, c) in hit_rows(table) {
-            assert_eq!(c.len(), 15, "{line}");
+        for (line, mut c) in hit_rows(table) {
+            assert_eq!(c.len(), 16, "{line}");
+            let scene = scenes[c.remove(9).parse::<usize>().unwrap()];
             let mut rec = round(hex(c[0], line));
             rec.flags = flags0;
             rec.pose = WeaponFrame { pos: [hexf(c[6], line), hexf(c[7], line), hexf(c[8], line)], stamp: head[4].parse().unwrap(), quat };
@@ -1874,18 +1987,19 @@ mod tests {
                     calls_cell.borrow_mut().push("W");
                     Ok(())
                 },
+                || {
+                    calls_cell.borrow_mut().push("P");
+                    Ok(scene)
+                },
             )
             .unwrap_or_else(|e| panic!("{line}: {e}"));
-            let mut calls = calls_cell.into_inner();
-            if matches!(outcome, Some(HitOutcome::PassThrough { .. })) && calls.contains(&"W") {
-                calls.push("P");
-            }
+            let calls = calls_cell.into_inner();
             let calls = if calls.is_empty() { "-".to_string() } else { calls.join(",") };
             assert_eq!((u8::from(got).to_string(), calls), (c[9].to_string(), c[10].to_string()), "{line}");
             assert_eq!([rec.pull_back.to_bits(), rec.penetrated, rec.ray, rec.flags], [11, 12, 13, 14].map(|i| hex(c[i], line)), "{line}: the record");
             rows += 1;
         }
-        assert_eq!(rows, 42, "G20 rows");
+        assert_eq!(rows, 84, "G20 rows");
     }
 
     /// `[0x00ED56FC]` from `0x005329E9`–`0x00532A30`: with no watermap, `[0x00BEB658]` (`0xC61C4000` in
