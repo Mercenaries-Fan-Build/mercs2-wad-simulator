@@ -509,6 +509,25 @@ pub struct FlightState {
     /// `FUN_004C2C20`, takes it from config key `0xAD831DC7`, which no key of the shipped `Mercs2.ini`
     /// hashes to (INFERRED: a development setting, 0 in the shipped game; 0 in the mid-mission capture).
     pub mask_flag_cd: bool,
+    /// `[0x00ED56FC]`: this frame's water level, [`water_level`] at the head of `FUN_005329E0`.
+    pub water_level: f32,
+}
+
+/// `[0x00BEB658]`: the water level with no watermap.
+pub const NO_WATER_LEVEL: f32 = -10000.0;
+
+/// `FUN_005329E0` `0x005329E9`–`0x00532A30`: the frame's water level `[0x00ED56FC]`. `[0x01175A00] == 0`
+/// gives `[0x00BEB658]` ([`NO_WATER_LEVEL`]); else `[0x00D6AF84] == 0` gives `[0x00D6AF10]` (the wave
+/// amplitude sum, [`WaveTable::offset`](mercs2_water::WaveTable::offset)); else the watermap's `+0x5C`
+/// (its highest height, [`WatrTail::highest`](mercs2_water::watermap::WatrTail::highest)) `+ [0x00D6AF10]`.
+/// Both pointers are the watermap: equal in every capture and cleared together at level teardown
+/// (`0x004BBCD6`), so the port has the one [`Waterline::watermap`](mercs2_water::Waterline::watermap)
+/// and the middle case does not occur. A watermap built in code has no `watr` tail to read `+0x5C` from:
+/// an error.
+pub fn water_level(water: &mercs2_water::Waterline) -> Result<f32, String> {
+    let Some(map) = water.watermap else { return Ok(NO_WATER_LEVEL) };
+    let tail = map.tail().ok_or("FUN_005329E0: the watermap was not read from a watr chunk, so it has no +0x5C highest height")?;
+    Ok(tail.highest + water.waves.offset)
 }
 
 /// The schedule's callees as the game runs them.
@@ -549,8 +568,16 @@ impl FlightCalls for Flight<'_> {
     }
 }
 
-/// One frame of every round: [`schedule`] with the game's callees. Returns `[0x01175DF4]`.
-pub fn projectile_pass(world: &mut World, dt: f32, frame: &GameplayFrame, state: &mut FlightState) -> Result<u32, String> {
+/// One frame of every round: the frame's [`water_level`], then [`schedule`] with the game's callees.
+/// Returns `[0x01175DF4]`.
+pub fn projectile_pass(
+    world: &mut World,
+    dt: f32,
+    frame: &GameplayFrame,
+    water: &mercs2_water::Waterline,
+    state: &mut FlightState,
+) -> Result<u32, String> {
+    state.water_level = water_level(water)?;
     let mask = if state.mask_flag_cd { BULLET_MASK_CD } else { BULLET_MASK };
     let mut calls = Flight { frame, jobs: &mut state.jobs, mask };
     schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
@@ -1137,8 +1164,27 @@ mod tests {
         let mut state = FlightState::default();
         state.table.insert(0x4000_0001, e);
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &RuntimePhysicalLinks::new() };
-        let err = projectile_pass(&mut world, 1.0 / 60.0, &frame, &mut state).unwrap_err();
+        let water = mercs2_water::WaterWorld::new();
+        let err = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &mut state).unwrap_err();
         assert!(err.contains("FUN_005305E0"), "{err}");
+    }
+
+    /// `[0x00ED56FC]` from `0x005329E9`–`0x00532A30`: with no watermap, `[0x00BEB658]` (`0xC61C4000` in
+    /// the exe); with the mid-mission capture's watermap `+0x5C` (`0x43A2A0C7`) and `[0x00D6AF10]`
+    /// (`0x3F4D5CF9`), the captured `0x43A30775` (`mercs2_probe dump-read`); a map with no `watr` tail fails.
+    #[test]
+    fn the_water_level_is_the_captured_one() {
+        let none = mercs2_water::WaterWorld::new();
+        assert_eq!(water_level(&none.waterline()).unwrap().to_bits(), 0xC61C_4000);
+        assert_eq!(mercs2_water::WaveTable::shared().offset.to_bits(), 0x3F4D_5CF9);
+        let words: [u32; 11] = [5, 1, 1, 32.0f32.to_bits(), 0, 0x43A2_A0C7, 64.0f32.to_bits(), 1, 1, 0, 0];
+        let mut watr: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        watr.extend([0u8; 4 + 3 + 2]); // Layer 0 (one f32), Layers 1–3 (one byte each), the coarse u16
+        let map = mercs2_water::Watermap::from_watr_bytes(&watr).unwrap_or_else(|e| panic!("watr: {e:?}"));
+        let line = mercs2_water::Waterline { watermap: Some(&map), ..none.waterline() };
+        assert_eq!(water_level(&line).unwrap().to_bits(), 0x43A3_0775);
+        let built = mercs2_water::Watermap::uniform(5, 32.0, 0.0, true);
+        assert!(water_level(&mercs2_water::Waterline { watermap: Some(&built), ..none.waterline() }).is_err());
     }
 
     /// A blast placed on a victim damages it through the explosion pass and emits one Explosion impact
