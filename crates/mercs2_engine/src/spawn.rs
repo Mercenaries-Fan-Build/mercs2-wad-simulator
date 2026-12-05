@@ -319,8 +319,8 @@ impl HumanAnimationControllerNEW {
 /// bits 8 and 15 (`and word [eax+0x3C], 0x7EFF` at `0x689BAF`). Called right after the Ai complete (idx21) in the
 /// activation window ([`crate::locomotion::apply_human_ops`]).
 ///
-/// STAND-IN: a human spawned outside [`crate::game_world::StreamingWorld`]'s runtime-Character arm (the hero, which the boot
-/// builds) carries no controller; its build is not run and a line says so.
+/// Every human carries its controller into the activation (the streaming world's runtime-Character arm and the boot's hero,
+/// [`crate::game_world::StreamingWorld::human_controller`]); a human without one is an error naming idx42.
 pub fn human_animation_complete(
     ecs: &mut World,
     entity: Entity,
@@ -332,10 +332,9 @@ pub fn human_animation_complete(
         crate::locomotion::Riding::OnFoot => DEFAULT_STANCE,
         crate::locomotion::Riding::Seated(_) => mercs2_formats::anim_select::STANCE_IN_VEHICLE,
     };
-    let Ok(mut c) = ecs.get::<&mut HumanAnimationControllerNEW>(entity) else {
-        println!("[npc] idx42 human {entity:?}: no HumanAnimationControllerNEW (not spawned by the streaming world), its controller build is not run (stand-in)");
-        return Ok(());
-    };
+    let mut c = ecs
+        .get::<&mut HumanAnimationControllerNEW>(entity)
+        .map_err(|e| format!("idx42 (0x667CB0): human {entity:?} reached its activation without a HumanAnimationControllerNEW: {e}"))?;
     let orientation = ecs.get::<&Transform>(entity).map_err(|e| format!("0x665AF0: human 0x{:08X} has no transform: {e}", c.guid))?.rotation.to_array();
     let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
     c.activate(stance, speeds, orientation, rng)?;
