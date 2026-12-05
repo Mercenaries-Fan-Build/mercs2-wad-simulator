@@ -1,0 +1,200 @@
+//! The getClosestPoints of agent2 #35 `hkpSphereTriangleAgent` (`0x8B4810`), the one sphere pair the game's
+//! sphere cast reaches on the captured worlds besides the convex agent #29: the dispatcher's agent2 row of a
+//! sphere (type 2, `0x8A92C6`) names #35 for a triangle (type 4, [`super::dispatch::AGENT2_TABLE`]`[2][4]`), the
+//! leaves under the terrain and static MOPPs. Like the capsule pairs ([`super::capsule_agent`]) it hands the one
+//! point it finds to the collector [`super::convex_agent::linear_cast`] (`0x8CF700`) reads.
+//!
+//! Gated bit for bit against the exe's bytes run on the mid-mission capture (`world_cast_gate_n12.rs`, G10d).
+
+use super::convex_agent::CastPoint;
+use super::shape::{transform_position, SphereShape, Transform, TriangleShape, Vec4};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
+
+/// `f64 [0xB12A58]` (bits `0x3F50624DE0000000`, the float 0.001 widened): the margin `0x9227B0` adds to the two
+/// outer barycentric terms.
+const BARY_MARGIN: f64 = f64::from_bits(0x3F50_624D_E000_0000);
+/// `f64 [0xB5A578]` (bits `0x3FF0041893780000`, 1 + the margin): the start of the middle barycentric term.
+const BARY_ONE: f64 = f64::from_bits(0x3FF0_0418_9378_0000);
+/// `f32 [0xB132F0]`, `[0xB132F4]`, `[0xB132F8]`: the three thresholds the terms must be above, all +0.
+const BARY_THRESHOLD: [f32; 3] = [0.0, 0.0, 0.0];
+/// `f64 [0xBEA968]` = +0: the factor of the cache's `+0x0C` that gives the face normal's w lane.
+const FACE_W_FACTOR: f64 = 0.0;
+/// `0x922925`..`0x92293D`: bit 1 of the region code, `f32 [0xB126E0]` (0.001) above `f32 [0xB132FC]` (+0), a
+/// constant 1 that the `& 0xE` drops.
+const REGION_BIT1: u32 = 1;
+/// `i8 [0xB5A560 + code]` for the codes 0..15: ≥ 0 a vertex (the two edges at it), < 0 an edge (`0x922A55`).
+const REGION: [i8; 16] = [-1, -1, 2, -1, 1, -1, -8, -1, 0, -1, -7, -1, -6, -1, -1, -1];
+/// `i8 [0xB5A570..0xB5A579]`: the vertex numbers the region table points into. A vertex region v reads
+/// `[0xB5A570 + v]` and `[0xB5A572 + v]`; an edge region e < 0 reads `[0xB5A578 + e]` and `[0xB5A57A + e]`, whose
+/// last two bytes are the low bytes of the double `[0xB5A578]` (code 0 reads them: the segment V0..V0).
+const REGION_VERTS: [i8; 10] = [2, 0, 1, 2, 0, 0, 0, 0, 0, 0];
+
+/// The byte of [`REGION_VERTS`] at `0xB5A570 + base + i` (`movsx`).
+fn region_vert(base: i32, i: i32) -> usize {
+    let at = base + i;
+    usize::try_from(REGION_VERTS[usize::try_from(at).expect("0x9227B0 reads below 0xB5A570")]).expect("a vertex number")
+}
+
+/// f32(p − q) in the first `n` lanes (`fld; fsub; fstp` each), the rest +0.
+fn sub(p: &Vec4, q: &Vec4, n: usize) -> Vec4 {
+    let mut d = [0.0f32; 4];
+    for k in 0..n {
+        d[k] = st(fsub(ld(p[k]), ld(q[k])));
+    }
+    d
+}
+
+/// f32((x² + y²) + z²) of the first three lanes.
+fn len2(d: &Vec4) -> f32 {
+    let x = d.map(ld);
+    st(fadd(fadd(fmul(x[0], x[0]), fmul(x[1], x[1])), fmul(x[2], x[2])))
+}
+
+/// `FUN_00921DF0` (cdecl vertices, out): a triangle's cache from a = V0 − V1 and b = V2 − V1 (three lanes each):
+/// aa = f32((ax² + ay²) + az²), bb likewise, ab = f32((ay·by + ax·bx) + az·bz), inv = f32(1 / f32(f32(bb·aa) −
+/// f32(ab²))); out = (f32(inv·aa), f32(inv·bb), f32(inv·ab), f32(1 / f32(√|n|²))) with n = b × a
+/// (nx = f32(bz·ay − by·az), ny = f32(az·bx − bz·ax), nz = f32(ax·by − bx·ay)) and |n|² = f32((nx² + ny²) + nz²).
+fn triangle_cache(v: &[Vec4; 3]) -> [f32; 4] {
+    let a = sub(&v[0], &v[1], 3).map(ld);
+    let b = sub(&v[2], &v[1], 3).map(ld);
+    let aa = st(fadd(fadd(fmul(a[0], a[0]), fmul(a[1], a[1])), fmul(a[2], a[2])));
+    let bb = st(fadd(fadd(fmul(b[0], b[0]), fmul(b[1], b[1])), fmul(b[2], b[2])));
+    let ab = st(fadd(fadd(fmul(b[1], a[1]), fmul(b[0], a[0])), fmul(b[2], a[2])));
+    let p = st(fmul(ld(bb), ld(aa)));
+    let q = st(fmul(ld(ab), ld(ab)));
+    let det = st(fsub(ld(p), ld(q)));
+    let inv = ld(st(fdiv(1.0, ld(det))));
+    let n = [st(fsub(fmul(b[2], a[1]), fmul(b[1], a[2]))), st(fsub(fmul(a[2], b[0]), fmul(b[2], a[0]))), st(fsub(fmul(a[0], b[1]), fmul(b[0], a[1])))];
+    let l = st(fsqrt(len2(&[n[0], n[1], n[2], 0.0])));
+    [st(fmul(inv, ld(aa))), st(fmul(inv, ld(bb))), st(fmul(inv, ld(ab))), st(fdiv(1.0, ld(l)))]
+}
+
+/// `FUN_00921C90` (cdecl P, A, B, out): the closest point to P on the segment A..B, with r = f32(P − A) (three
+/// lanes), d = f32(B − A) (four), t = f32((dx·rx + dy·ry) + dz·rz) and L = f32((dx² + dy²) + dz²):
+/// - t ≤ 0 (ordered): A, code 8;
+/// - else, L ≤ t (ordered): f32(A + d) in every lane, code 4;
+/// - else (L > t, or a NaN): s = f32(t / L), f32(d·s + A) in every lane, code 0.
+fn point_segment(p: &Vec4, a: &Vec4, b: &Vec4) -> (u32, Vec4) {
+    let r = sub(p, a, 3).map(ld);
+    let d = sub(b, a, 4);
+    let dd = d.map(ld);
+    let t = st(fadd(fadd(fmul(dd[0], r[0]), fmul(dd[1], r[1])), fmul(dd[2], r[2])));
+    let l = len2(&d);
+    let (t, l) = (ld(t), ld(l));
+    if t <= 0.0 {
+        return (8, *a);
+    }
+    if !t.is_nan() && l <= t {
+        return (4, [0, 1, 2, 3].map(|k| st(fadd(ld(a[k]), dd[k]))));
+    }
+    let s = ld(st(fdiv(t, l)));
+    (0, [0, 1, 2, 3].map(|k| st(fadd(fmul(dd[k], s), ld(a[k])))))
+}
+
+/// The answer of [`point_triangle`]: its EAX (0 the face, 1 an edge or a vertex), the unit normal from the
+/// triangle towards P (four lanes, out `+0x00`) and the distance (out `+0x10`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TriangleClosest {
+    pub(crate) eax: u32,
+    pub(crate) normal: Vec4,
+    pub(crate) distance: f32,
+}
+
+/// The normal and distance from the segment point `q` to P (`0x922A96`..`0x922B28`): diff = f32(P − q) (four
+/// lanes), l = f32(√f32((x² + y²) + z²)), inv = f32(1 / l), normal = f32(diff·inv) each lane, distance l.
+fn from_edge(p: &Vec4, q: &Vec4) -> TriangleClosest {
+    let diff = sub(p, q, 4);
+    let l = st(fsqrt(len2(&diff)));
+    let inv = ld(st(fdiv(1.0, ld(l))));
+    TriangleClosest { eax: 1, normal: diff.map(|x| st(fmul(ld(x), inv))), distance: l }
+}
+
+/// The nearer of the two edge points at a vertex (`0x922B6A`..`0x922CB8`): diff_i = f32(P − q_i) (four lanes),
+/// d_i = f32((x² + y²) + z²); the first when d₂ > d₁ (ordered), else the second; with l = f32(√d), inv =
+/// f32(1 / l): normal = f32(diff·inv) each lane, distance f32(inv·d).
+fn from_vertex(p: &Vec4, q1: &Vec4, q2: &Vec4) -> TriangleClosest {
+    let (diff1, diff2) = (sub(p, q1, 4), sub(p, q2, 4));
+    let (d1, d2) = (len2(&diff1), len2(&diff2));
+    let (diff, d) = if ld(d2) > ld(d1) { (diff1, d1) } else { (diff2, d2) };
+    let inv = ld(st(fdiv(1.0, ld(st(fsqrt(d))))));
+    TriangleClosest { eax: 1, normal: diff.map(|x| st(fmul(ld(x), inv))), distance: st(fmul(inv, ld(d))) }
+}
+
+/// `FUN_009227B0` (cdecl P, vertices, cache, out): the closest feature of a triangle to the point P. With
+/// q = f32(V1 − P), e0 = f32(V0 − V1), e1 = f32(V2 − V1) (three lanes), d0 = f32((e0x·qx + e0y·qy) + e0z·qz),
+/// d1 = f32((qx·e1x + qy·e1y) + e1z·qz), u = f32(c.z·d1 − c.y·d0), v = f32(c.z·d0 − c.x·d1) (c the
+/// [`triangle_cache`]), the region code has bit 8 for f32(u + m) > 0, bit 4 for f32((1 + m − u) − v) > 0, bit 2
+/// for f32(v + m) > 0 (m [`BARY_MARGIN`], each ordered) and the constant bit 1, `& 0xE`:
+/// - 0xE, the face (EAX 0): n = (f32(e1z·e0y − e1y·e0z), f32(e0z·e1x − e1z·e0x), f32(e0x·e1y − e1x·e0y)) scaled
+///   by c.w (f32 each), w = f32(c.w·0); dist = f32((n.y·qy + n.x·qx) + n.z·qz); when dist > 0 (ordered) the
+///   normal −n (all four lanes) and the distance dist, else n and −dist;
+/// - an edge region (EAX 1): the segment point of [`point_segment`] on the edge [`REGION`] names, [`from_edge`];
+/// - a vertex region (EAX 1): the segment points on the two edges at the vertex, [`from_vertex`].
+fn point_triangle(p: &Vec4, v: &[Vec4; 3], c: &[f32; 4]) -> TriangleClosest {
+    let q = sub(&v[1], p, 3).map(ld);
+    let e0 = sub(&v[0], &v[1], 3).map(ld);
+    let e1 = sub(&v[2], &v[1], 3).map(ld);
+    let d0 = ld(st(fadd(fadd(fmul(e0[0], q[0]), fmul(e0[1], q[1])), fmul(e0[2], q[2]))));
+    let d1 = ld(st(fadd(fadd(fmul(q[0], e1[0]), fmul(q[1], e1[1])), fmul(e1[2], q[2]))));
+    let cc = c.map(ld);
+    let u = ld(st(fsub(fmul(cc[2], d1), fmul(cc[1], d0))));
+    let w = ld(st(fsub(fmul(cc[2], d0), fmul(cc[0], d1))));
+    let terms = [st(fadd(u, BARY_MARGIN)), st(fsub(fsub(BARY_ONE, u), w)), st(fadd(w, BARY_MARGIN))];
+    let mut code = REGION_BIT1;
+    for (bit, (t, th)) in [8u32, 4, 2].into_iter().zip(terms.into_iter().zip(BARY_THRESHOLD)) {
+        if ld(t) > ld(th) {
+            code |= bit;
+        }
+    }
+    let code = code & 0xE;
+    if code == 0xE {
+        let n = [st(fsub(fmul(e1[2], e0[1]), fmul(e1[1], e0[2]))), st(fsub(fmul(e0[2], e1[0]), fmul(e1[2], e0[0]))), st(fsub(fmul(e0[0], e1[1]), fmul(e1[0], e0[1])))];
+        let cw = cc[3];
+        let n = [st(fmul(ld(n[0]), cw)), st(fmul(ld(n[1]), cw)), st(fmul(ld(n[2]), cw)), st(fmul(cw, FACE_W_FACTOR))];
+        let nn = n.map(ld);
+        let dist = st(fadd(fadd(fmul(nn[1], q[1]), fmul(nn[0], q[0])), fmul(nn[2], q[2])));
+        let neg = |x: f32| f32::from_bits(x.to_bits() ^ 0x8000_0000);
+        return if ld(dist) > 0.0 { TriangleClosest { eax: 0, normal: n.map(neg), distance: dist } } else { TriangleClosest { eax: 0, normal: n, distance: neg(dist) } };
+    }
+    let region = i32::from(REGION[code as usize]);
+    if region < 0 {
+        let (a, b) = (region_vert(0xA, region), region_vert(0x8, region));
+        from_edge(p, &point_segment(p, &v[a], &v[b]).1)
+    } else {
+        let i = usize::try_from(region).expect("a vertex region");
+        let q1 = point_segment(p, &v[i], &v[region_vert(2, region)]).1;
+        let q2 = point_segment(p, &v[region_vert(0, region)], &v[i]).1;
+        from_vertex(p, &q1, &q2)
+    }
+}
+
+/// `0x8B4810` up to its test (`0x8B485C`..`0x8B49B1`): the [`point_triangle`] answer for A's translation against
+/// the triangle B in the world, its cache made from B's local vertices.
+pub(crate) fn sphere_triangle_feature(b: &TriangleShape, world_from_a: &Transform, world_from_b: &Transform) -> TriangleClosest {
+    let cache = triangle_cache(&b.vertices);
+    let world = b.vertices.map(|v| transform_position(world_from_b, &v));
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    point_triangle(&p, &world, &cache)
+}
+
+/// agent2 #35's getClosestPoints `0x8B4810(cdBodyA, cdBodyB, input, collector)`: the sphere A's centre P is A's
+/// translation (`TA[12..15]`, `0x8B48F8`); the triangle's cache is made from its local vertices (`0x8B485C`) and
+/// its vertices taken to the world by B's transform ([`transform_position`]'s grouping, w +0; `0x8B490E`); then
+/// [`point_triangle`]. sumR = f32(rA + rB) and lim = f32(sumR + tolerance): a point only when lim > dist
+/// (ordered, `0x8B49E3`), with k = f32(rB − dist), position = f32(n·k + P) (four lanes) and normal =
+/// (n.xyz, f32(dist − sumR)); it goes to the collector's addCdPoint (`0x8B4A7E`), its bodies the call's own.
+pub fn sphere_triangle_closest_points(a: &SphereShape, b: &TriangleShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32) -> Option<CastPoint> {
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    let found = sphere_triangle_feature(b, world_from_a, world_from_b);
+    let sum_r = st(fadd(ld(a.radius), ld(b.radius)));
+    let lim = st(fadd(ld(sum_r), ld(tolerance)));
+    let dist = ld(found.distance);
+    // `fcomp; test ah, 0x41; jne`: no point when lim < dist, lim = dist or either is a NaN
+    let within = ld(lim) > dist;
+    within.then(|| {
+        let k = ld(st(fsub(ld(b.radius), dist)));
+        let n = found.normal;
+        let position = [0, 1, 2, 3].map(|j| st(fadd(fmul(ld(n[j]), k), ld(p[j]))));
+        CastPoint { position, normal: [n[0], n[1], n[2], st(fsub(dist, ld(sum_r)))] }
+    })
+}
