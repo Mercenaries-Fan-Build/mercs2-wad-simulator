@@ -2501,6 +2501,9 @@ pub struct StreamingWorld {
     /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
     /// the instances the ModelName complete makes.
     skeleton_references: std::collections::HashMap<u32, std::sync::Arc<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>)>>,
+    /// Each model's resource `+0x18` dword (its `INFO` `+0x1C`, [`mercs2_formats::model_cubeize::ModelHeader::flags`]),
+    /// read once per model hash for the render nodes the ModelName complete makes.
+    resource_flags: std::collections::HashMap<u32, u32>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -2662,6 +2665,7 @@ impl StreamingWorld {
             model_machines: std::collections::HashMap::new(),
             skeletons: std::collections::HashMap::new(),
             skeleton_references: std::collections::HashMap::new(),
+            resource_flags: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -4214,6 +4218,8 @@ impl StreamingWorld {
     /// 5. `0x6697C0`–`0x669836`: else a full node becomes `+0x34`; the instance is the record's `+0x30`
     ///    (`FUN_00649F00`) when set, else a new instance of the model, which the node holds at `+0x1E4`
     ///    (`0x66982A`); either way `+0x30` is set to it (`FUN_00649F50`, `0x669836`).
+    ///    Either node's `+0x10` word is the model resource's `+0x18` word or 4 (the resource `0x4352B0` answers at
+    ///    `0x669754`, whose `+0x18` is the model's `INFO` `+0x1C`; [`mercs2_core::RenderNode::constructed`]).
     /// 6. `0x66983B`–`0x66984A`: with a state machine (the resource's `+0xC4`, the CHDR/NODE/STAT tree, vtable
     ///    `0xBB12B4`), `FUN_004CFED0(key)`. A STAND-IN: the port runs the machine from `InitState` at the visual
     ///    build (`read_model_machine`); `FUN_004CFED0`'s Health-driven start is not ported. One
@@ -4242,14 +4248,25 @@ impl StreamingWorld {
         }
         let tiny = matches!(o.node, crate::worldutil::NodeSource::Model { tiny_geometry: true, .. });
         let wake = self.record_radius(key)?;
+        let resource_flags = match self.resource_flags.get(&model) {
+            Some(&f) => f,
+            None => {
+                let c = wad::extract_container(&mut self.wad, model)?;
+                let f = mercs2_formats::model_cubeize::parse_model_header(&c)
+                    .ok_or_else(|| format!("0x00470D60: model 0x{model:08X} has no INFO leaf for its resource's +0x18"))?
+                    .flags;
+                self.resource_flags.insert(model, f);
+                f
+            }
+        };
         if tiny {
             let mut guids = self.guids.borrow_mut();
-            let node = guids.new_render_node(mercs2_core::RenderNode { class: mercs2_core::RenderNodeClass::Tiny, model, instance: 0 });
+            let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags));
             return guids.set_render_object(key, node, || Ok(wake));
         }
         {
             let mut guids = self.guids.borrow_mut();
-            let node = guids.new_render_node(mercs2_core::RenderNode { class: mercs2_core::RenderNodeClass::Full, model, instance: 0 });
+            let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Full, model, resource_flags));
             guids.set_render_object(key, node, || Ok(wake))?;
             let held = guids.runtime_scene(key).map_or(0, |r| r.model_instance);
             let instance = if held != 0 {
