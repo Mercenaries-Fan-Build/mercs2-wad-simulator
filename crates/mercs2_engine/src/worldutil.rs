@@ -1708,7 +1708,8 @@ pub(crate) mod schema_wire_tests {
         /// four): owner `+0x20`, the record words the init copied (`+0x24`, `+0x28`, `+0x2C`, `+0x30`, `+0x38`, read
         /// with the record's `+0x14` / `+0x18` from the PopulationDensity pool `0x17BDAD8` in gate P2's table), the
         /// asset `+0x40`, the rect `+0x10..+0x1C` (min X, min Z, max X, max Z bits). Each comes from a layer's
-        /// `PopulationDensity` record, its entity's `LineRegion`, and that asset's bounds placed at the entity's X / Z.
+        /// `PopulationDensity` record, its entity's `LineRegion`, and that asset's bounds placed at the entity's X / Z;
+        /// every placed point equals the capture's asset point (gate P2's table), and no key has a second record.
         #[test]
         fn population_regions_come_from_the_layers() {
             const CAPTURE: [(u32, [u32; 7], u32, [u32; 4]); 9] = [
@@ -1734,14 +1735,29 @@ pub(crate) mod schema_wire_tests {
                 })
                 .map(|(i, p)| (i as u16, p.clone()))
                 .collect();
+            // the capture's runtime points of each asset, from gate P2's table (`line` rows of case `mm`)
+            let p2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mercs2_population/gate_data/p2_region_select.tsv");
+            let p2 = std::fs::read_to_string(&p2).unwrap_or_else(|e| panic!("{}: {e}", p2.display()));
+            let mut runtime: std::collections::HashMap<u32, Vec<[u32; 2]>> = std::collections::HashMap::new();
+            for f in p2.lines().map(|l| l.split('\t').collect::<Vec<&str>>()).filter(|f| f[0] == "line" && f[1] == "mm" && f[3] != "-") {
+                let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+                let n: usize = f[4].parse().unwrap();
+                runtime.insert(hex(f[2]), (0..n).map(|i| [hex(f[10 + 2 * i]), hex(f[11 + 2 * i])]).collect());
+            }
             let mut found: std::collections::HashMap<u32, (PopulationRegionSource, String)> = std::collections::HashMap::new();
             let mut records = 0;
+            let mut repeats = 0;
             for (block, path) in &blocks {
                 let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
                 for s in population_region_sources(&data).unwrap_or_else(|e| panic!("{path}: {e}")) {
                     records += 1;
                     if CAPTURE.iter().any(|c| c.0 == s.key) {
-                        found.entry(s.key).or_insert((s, path.clone()));
+                        if let Some((first, at)) = found.get(&s.key) {
+                            repeats += 1;
+                            assert_eq!(first, &s, "0x{:08X}: {at} and {path} differ", s.key);
+                        } else {
+                            found.insert(s.key, (s, path.clone()));
+                        }
                     }
                 }
             }
@@ -1757,9 +1773,14 @@ pub(crate) mod schema_wire_tests {
                 let shape = mercs2_formats::lineregion::LineShape::place(mercs2_formats::lineregion::KIND_POLYGON, &local, at[0], at[2]);
                 let got = [shape.min_x.to_bits(), shape.min_z.to_bits(), shape.max_x.to_bits(), shape.max_z.to_bits()];
                 assert_eq!(got, rect, "0x{owner:08X} ({path}): the rect");
+                let placed: Vec<[u32; 2]> = shape.points.iter().map(|p| [p[0].to_bits(), p[1].to_bits()]).collect();
+                assert_eq!(Some(&placed), runtime.get(&line), "0x{owner:08X} ({path}): the placed points against the capture's");
                 println!("0x{owner:08X}: {path}, {} points", local.len());
             }
-            println!("{records} PopulationDensity records in {} layer blocks; the capture's nine regions all match", blocks.len());
+            println!(
+                "{records} PopulationDensity records in {} layer blocks ({repeats} repeats of the nine keys, all equal); the capture's nine regions all match",
+                blocks.len()
+            );
         }
 
         /// Every retail layer block catalogues, and no entity carrying ground cover carries another
