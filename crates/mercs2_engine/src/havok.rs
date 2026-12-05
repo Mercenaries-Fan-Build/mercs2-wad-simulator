@@ -5226,6 +5226,95 @@ mod tests {
         assert!(e.starts_with("idx42 (0x667CB0):"), "{e}");
     }
 
+    /// A human's `RuntimeInventory` survives a hibernate → wake: the EquipmentLink listener's deactivate is
+    /// `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`) and `_HumanPhysics`' (`0x66A3C0`) destroys only the actor,
+    /// so the hibernate ([`crate::game_world::release_human`]) leaves the record entity bound with the actor
+    /// alone beside the record, the drain takes the actor out and keeps the entity, and the next wake's visual
+    /// and activation land on the same handle. A wake before the drain joins the new visual beside the old
+    /// actor, which the drain removes before the new activation. A human without records is unbound at the
+    /// hibernate and despawned by the drain.
+    #[test]
+    fn a_human_keeps_its_inventory_through_a_hibernate_and_wake() {
+        use crate::combat::components::{InventoryFlags, RuntimeInventory};
+        use crate::game_world::{join_bound, release_human, HavokOp};
+        use crate::locomotion::{apply_human_ops, Riding};
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        const KEY: u32 = 0x4004_B470;
+        let mut r = Rig::default();
+        let mut ai = crate::ai::AiWorld::new();
+        let mut guids = mercs2_core::GuidMap::new();
+        let mut rng = mercs2_core::random::Lcg::game();
+        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
+        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world };
+        let no_seat = |_: u32| Ok(None);
+        let visual = |ecs: &mut mercs2_core::World, guid| ecs.spawn((crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None), mercs2_core::Transform::IDENTITY));
+        let activate = |entity, guid| HavokOp::ActivateHuman { entity, guid, physics: mattias(), position: Vec3::ZERO, ai_record: None };
+        let locked = RuntimeInventory { flags: InventoryFlags(InventoryFlags::LOCKED), ..RuntimeInventory::default() };
+
+        // The EquipmentLink complete made the record entity before any visual; the visual joins it.
+        let e = r.ecs.spawn(());
+        guids.bind(KEY, e);
+        crate::combat::inventory::equipment_link_complete(&mut r.ecs, e).unwrap_or_else(|err| panic!("{err}"));
+        *r.ecs.get::<&mut RuntimeInventory>(e).unwrap() = locked.clone();
+        let built = visual(&mut r.ecs, KEY);
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, KEY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let first = r.ecs.get::<&HumanPhysicsActor>(e).expect("activated").phantom();
+        assert!(r.world.phantom(first).in_world());
+        let links = r.game.links.owner_links(KEY).len();
+        assert!(links > 0);
+
+        // Hibernated: the visual goes, the actor waits for the drain beside the record, the key stays bound.
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
+        let op = release_human(&mut guids, &mut r.ecs, KEY, e, actor);
+        assert_eq!(guids.entity_of(KEY), Some(e), "the record entity stays bound");
+        assert!(r.ecs.get::<&mercs2_core::Transform>(e).is_err() && r.ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(e).is_err(), "the visual's components went");
+        assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the actor waits for the drain");
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(n.removed, 1);
+        assert!(r.ecs.contains(e) && r.ecs.get::<&HumanPhysicsActor>(e).is_err(), "the drain took the actor and kept the entity");
+        assert!(r.world.world_phantoms().is_empty() && r.game.links.owner_links(KEY).is_empty(), "the phantom {first} went");
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
+
+        // Awake again: the visual and the activation land on the same handle, the record unchanged.
+        let built = visual(&mut r.ecs, KEY);
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, KEY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok() && r.ecs.get::<&mercs2_core::Transform>(e).is_ok());
+        assert_eq!(r.game.links.owner_links(KEY).len(), links);
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
+
+        // A wake before the drain: the old actor goes first, the new activation follows on the same handle.
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
+        let op = release_human(&mut guids, &mut r.ecs, KEY, e, actor);
+        let built = visual(&mut r.ecs, KEY);
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op, activate(e, KEY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!((n.removed, n.activated), (1, 1));
+        let new = r.ecs.get::<&HumanPhysicsActor>(e).expect("the new activation").phantom();
+        assert_eq!(r.world.world_phantoms(), [new], "only the new actor's phantom is in the world");
+        assert!(r.ecs.get::<&mercs2_core::Transform>(e).is_ok());
+        assert_eq!(r.game.links.owner_links(KEY).len(), links);
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
+
+        // A human without records: unbound at the hibernate, despawned by the drain.
+        const BARE: u32 = 0x4004_B471;
+        let bare = visual(&mut r.ecs, BARE);
+        guids.bind(BARE, bare);
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(bare, BARE)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(bare).expect("activated");
+        let op = release_human(&mut guids, &mut r.ecs, BARE, bare, actor);
+        assert_eq!(guids.entity_of(BARE), None);
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(!r.ecs.contains(bare));
+    }
+
     /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
     /// it (the opening boat's driver seat `0x8000A01D`, word 0x1021) has its phantom out of the world
     /// with three references (the new-game capture: phantom `+0x08` = 0, no cached agents) and is
