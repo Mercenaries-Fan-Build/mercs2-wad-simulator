@@ -926,22 +926,69 @@ const CAR_ACTOR_WHEELS: usize = 16;
 const CAR_VOLUME_TRANSFORM: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// The car actor's vtable (`CarPhysicsV2`, written at `0x437125`; applyAction `0x44DB60`).
 pub const CAR_ACTOR: u32 = 0x00BA_A360;
+/// `MaxSpeed` (km/h), which the ctor copies to the actor's `+0x180` (`fld`/`fstp` at `0x4495B5`).
+const CAR_MAX_SPEED: usize = 0x040;
+/// `MaxSlope` (an enum): 0 gives the actor's `+0x200` 45°, anything else 60° (`cmp [eax+0x178], 0` at
+/// `0x449624`).
+const CAR_MAX_SLOPE: usize = 0x178;
+/// `PitAttack`, which the ctor copies to the contact listener's `+0x18` (`movss` at `0x449B0D`, `0x449B5D`).
+const CAR_PIT_ATTACK: usize = 0x17C;
+/// `f32 [0xD69C00]` = π/180 (`0x3C8EFA35`): the degree the ctor's slope angles are multiplied from
+/// (`0x44957F`).
+const CAR_DEGREE: u32 = 0x3C8E_FA35;
+/// `f32 [0xD1E430]` = 45 and `f32 [0xD2D898]` = 60: the slope at which the traction factor reaches 0, for
+/// `MaxSlope` 0 and otherwise (`0x44962D`, `0x449637`).
+const CAR_SLOPE_END_DEGREES: [u32; 2] = [0x4234_0000, 0x4270_0000];
+/// `f32 [0xB9B980]` = 20: the span over which the traction factor falls (`0x449647`).
+const CAR_SLOPE_RANGE_DEGREES: u32 = 0x41A0_0000;
+/// `f32 [0xBEA9B0]` = 10000: the ctor's `+0x26C` (`0x449C1D`).
+const CAR_AGE_START: u32 = 0x461C_4000;
+/// `f32 [0xB9B688]` = 0.3: the body's friction while its up axis does not point up (`0x44DC4F`).
+const CAR_OVERTURNED_FRICTION: u32 = 0x3E99_999A;
+/// `f32 [0xBA8734]` = 3.6: m/s to km/h (`fmul` at `0x44DD42`).
+const CAR_KMH_PER_MS: u32 = 0x4066_6666;
+/// `f32 [0xB9B700]` = 5: the body speed (m/s) above which the contact listener zeroes a new point's
+/// restitution (`0x4490DE`).
+const CAR_CONTACT_SPEED: u32 = 0x40A0_0000;
+/// `f32 [0xB9B664]` = 1.0.
+const ONE: f32 = 1.0;
 
 /// The car actor (vtable [`CAR_ACTOR`], 0x284 bytes), as the action create `0x437080` and its ctor
-/// `0x449460` leave it, as far as this port holds it: its wheels and its box volume. Its entity
-/// (`+0x18`, `+0x260`) is the first link's body.
+/// `0x449460` leave it, as far as this port holds it: its wheels, its box volume, the fields
+/// applyAction's frame (`0x44DB60` up to its call of `0x449DC0`, [`CarActor::apply_action`]) reads and
+/// writes, and its contact listener. Its entity (`+0x18`, `+0x260`) is the first link's body.
 ///
-/// Not held: the record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) and the
-/// constants `0x449C1D`–`0x449C52`, which only applyAction `0x44DB60` reads (not ported), and the
-/// contact listener `+0x264` (vtables `0xBAA338`/`0xBAA34C`; added `0x448FE0`, removed `0x449120`; `+0x18`
-/// the record's `PitAttack` `+0x17C`), which `0x449B32`/`0x449B3D` add to the body and which is not
-/// ported.
+/// Not held: the other record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) and
+/// the constants `+0x270`, `+0x274`, `+0x278` (`0x449C2D`–`0x449C52`), which only applyAction's parts after
+/// the frame read (not ported).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarActor {
     /// `+0x54` (count `+0x208`): the wheels, in the ctor's walk of the `_CarWheel` container.
     pub wheels: Vec<CarActorWheel>,
     /// `+0x25C`: the volume of the body shape's box (`0x449BE9`–`0x449C15`).
     pub volume: f32,
+    /// `+0x16C`: the speed's share of `MaxSpeed`, clamped to [0, 1] (`0x44DD48`–`0x44DD8E`); 0 from the
+    /// ctor (`0x4494CB`).
+    pub speed_ratio: f32,
+    /// `+0x174`: the speed in km/h at the body's origin, across the ground plane (`0x44DD65`); 0 from the
+    /// ctor (`0x4494BE`).
+    pub speed_kmh: f32,
+    /// `+0x178`: the ground slope's traction factor (`0x44CC90`, [`CarActor::ground_slope`]). The ctor
+    /// leaves it unwritten; applyAction's frame writes it before any reader, so the port starts it at 0.
+    pub slope_factor: f32,
+    /// `+0x180`: `MaxSpeed` (km/h).
+    pub max_speed: f32,
+    /// `+0x200`: the slope (radians) at which the traction factor reaches 0: π/180 × 45 or × 60 by
+    /// `MaxSlope` (SSE, `0x44962D`/`0x449637`).
+    pub slope_end: f32,
+    /// `+0x204`: the span (radians) over which it falls, π/180 × 20 (`0x449647`).
+    pub slope_range: f32,
+    /// `+0x26C`: the time the frame adds each step's dt to (`0x44DC84`–`0x44DC91`); 10000 from the ctor.
+    pub age: f32,
+    /// `+0x27C`: a timer the frame counts down to 0 (`0x44DD96`–`0x44DDB1`); 0 from the ctor (`0x449C41`).
+    pub timer: f32,
+    /// `+0x264`: the contact listener the ctor adds to the body (`0x449B32`, `0x449B3D`).
+    pub listener: CarContactListener,
 }
 
 /// One wheel of [`CarActor`] (0x130 bytes, ctor `0x44DF60`).
@@ -954,6 +1001,182 @@ pub struct CarActorWheel {
     /// `SuspCmpLength`, row 3 + row 1·L per lane (`0x44E0FA`–`0x44E152`): the rotation through its
     /// quaternion, the translation (`+0xE0`) that point with w 0.
     pub transform: Transform,
+    /// `+0x00`: the wheel's ground contact, above 0 while it touches (the casts of applyAction's part b
+    /// write it; [`CarActor::ground_slope`] reads it); 0 from the ctor (`0x44E21B`).
+    pub contact: f32,
+    /// `+0x1C`..`+0x24`: the ground normal under the wheel; (0, 1, 0) from the ctor (`0x44E1B2`–`0x44E1BC`).
+    pub normal: [f32; 3],
+}
+
+/// The car's contact listener (0x20 bytes, vtables `0xBAA338` and `0xBAA34C`), which the actor ctor
+/// builds and adds to its body as a contact listener (`0x8DD9E0`) and an entity listener (`0x8DDDD0`)
+/// (`0x449B04`–`0x449B6F`): `+0x8` 0, `+0xC` and `+0x10` the body, `+0x18` [`CarContactListener::pit_attack`],
+/// `+0x1C` 0. Its contact slots are added [`CarContactListener::point_added`] (`0x448FE0`) and removed
+/// [`CarContactListener::point_removed`] (`0x449120`); confirmed and process are `0x848E30` (`ret 4`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarContactListener {
+    /// `+0x14`: the owner's `+0x40` (vtable `+0x30` = `0x42C090`) as applyAction stores it after the
+    /// frame and its parts (`0x44DE03`, `0x44DE38`). The ctor does not write it, so a point added before
+    /// the actor's first applyAction reads the allocator block's old byte (`0x84DCE0` pops a free-list
+    /// block without clearing it): an undefined read (retail-defect catalog #48); the port starts it at 0.
+    pub driven: bool,
+    /// `+0x18`: the record's `PitAttack` (`+0x17C`).
+    pub pit_attack: f32,
+    /// `+0x1C`: added points less removed ones.
+    pub points: i32,
+}
+
+/// The other body of a new contact point as the added slot `0x448FE0` reads it: each event body walked
+/// to its root (`+0xC`), whose broadphase type byte (`+0x18`) 1 gives its entity (`+0x10`, signed); the
+/// other is the event's A unless A is the listener's body (`0x44903D`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarContactPartner {
+    /// A root whose type byte is not 1: the slot then reads `+0xD8` of a null entity (`0x449044`).
+    NotAnEntity,
+    /// An entity, with its motion's type (`+0xD8`).
+    Entity { motion_type: u8 },
+}
+
+impl CarContactListener {
+    /// The added slot `0x448FE0` on a new point of the listener's body, whose linear velocity is
+    /// `velocity` (`+0x1A0`), against `partner`, with the point's restitution byte (the event's
+    /// properties `+0x18`, byte `+0xD`):
+    ///
+    /// 1. With [`CarContactListener::driven`] set: a partner that is no entity is the null read at
+    ///    `0x449044`, a retail crash: an error. A fixed or keyframed partner (motion type 7 or 6,
+    ///    `0x44904A`/`0x44904E`) is let be. Any other partner goes to its `0x2001` link (`0x407BC0`) and
+    ///    the link's owner: a car (vtable `+0xE0` = 2) to `0x4491F0` (the pit test, which may queue a
+    ///    `0x39D42118` record at `0x450020`), anything else to `0x449130` (a mass-changer modifier, atom
+    ///    type 0x18, on the contact's constraint, `0x8E0EC0`/`0x8E0F20`): neither is ported, an error.
+    /// 2. The body's speed √((x² + y²) + z²) (SSE squares and sums, the root `0x401740` at 53 bits) above
+    ///    5 m/s ([`CAR_CONTACT_SPEED`], `fcomip`/`jbe`) sets the restitution byte to `fistp(0.0)` = 0
+    ///    (`0x4490EF`–`0x44910A`).
+    /// 3. `+0x1C` += 1 (`0x44910D`).
+    pub fn point_added(&mut self, velocity: [f32; 4], partner: CarContactPartner, restitution: &mut u8) -> Result<(), String> {
+        use mercs2_physics::hkp::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
+        use mercs2_physics::hkp::sse;
+        if self.driven {
+            match partner {
+                CarContactPartner::NotAnEntity => {
+                    return Err("the car's contact listener 0x448FE0 reads the motion type of a partner that is no entity (a null read at 0x449044, a retail crash)".into());
+                }
+                CarContactPartner::Entity { motion_type } if motion_type == MOTION_FIXED || motion_type == MOTION_KEYFRAMED => {}
+                CarContactPartner::Entity { motion_type } => {
+                    return Err(format!(
+                        "the car's contact listener 0x448FE0 against a partner of motion type {motion_type}: its link (0x407BC0), the car-against-car pit test 0x4491F0 (queue 0x450020) and the mass-changer modifier 0x449130 (0x8E0F20) are not ported"
+                    ));
+                }
+            }
+        }
+        let [x, y, z, _] = velocity;
+        let s = sse::add(sse::add(sse::mul(x, x), sse::mul(y, y)), sse::mul(z, z));
+        if f64::from(s).sqrt() > f64::from(f32::from_bits(CAR_CONTACT_SPEED)) {
+            *restitution = 0;
+        }
+        self.points = self.points.wrapping_add(1);
+        Ok(())
+    }
+
+    /// The removed slot `0x449120`: `+0x1C` −= 1.
+    pub fn point_removed(&mut self) {
+        self.points = self.points.wrapping_sub(1);
+    }
+}
+
+impl CarActor {
+    /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's `+0x40` is
+    /// `driven`, up to its call of the suspension `0x449DC0` (applyAction's part b), which is not ported:
+    /// the frame runs, then an error names the rest.
+    ///
+    /// 1. Friction (`0x44DC41`–`0x44DC7C`): 0 when the body's up axis has a y above 0 (rotation column 1,
+    ///    `+0xF4`; `comiss`/`ja`), else [`CAR_OVERTURNED_FRICTION`]; setFriction `0x8D4C30` (a store to
+    ///    `+0x84`) unless the body's friction compares equal (`ucomiss`, `test ah, 0x44`, `jnp`: a NaN
+    ///    is set over).
+    /// 2. `+0x26C` = dt + `+0x26C` (SSE).
+    /// 3. `+0x178` = [`CarActor::ground_slope`] (`0x44CC90`).
+    /// 4. The speed at the body's origin across the ground plane: r = origin (`+0x110`) − centre of mass
+    ///    (`+0x130`), v + ω × r in x and z (SSE, `0x44DC9E`–`0x44DD21`), √(vz² + vx²) at 53 bits × 3.6
+    ///    (`fmul` of the float), stored as a float to `+0x174`; `+0x16C` = 1 − (`MaxSpeed` − km/h) /
+    ///    `MaxSpeed`, clamped to [0, 1] (`comiss`, a NaN kept).
+    /// 5. `+0x27C` = `+0x27C` − dt when that is above 0, else 0.
+    /// 6. Then `0x449DC0(actor, dt)`; with the owner's `+0x40` set the drive `0x44A970` and `0x44B4C0`,
+    ///    else `0x44A6A0` and `0x44B430`; `0x44BF00`; and the listener's `+0x14` = the owner's `+0x40`.
+    ///
+    /// The frame's rigid inverse of the body's matrix (`0x4017A0` into `[esp+0x60]`) is read by nothing:
+    /// it is not ported.
+    pub fn apply_action(&mut self, body: &mut mercs2_physics::hkp::RigidBody, driven: bool, dt: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse;
+        let up_y = body.motion.rotation[1][1];
+        let friction = if up_y > 0.0 { 0.0 } else { f32::from_bits(CAR_OVERTURNED_FRICTION) };
+        if body.material.friction != friction {
+            body.material.friction = friction;
+        }
+        self.age = sse::add(dt, self.age);
+        self.slope_factor = self.ground_slope()?;
+        let m = &body.motion;
+        let r = [sse::sub(m.translation[0], m.com1[0]), sse::sub(m.translation[1], m.com1[1]), sse::sub(m.translation[2], m.com1[2])];
+        let (v, w) = (m.linear_velocity, m.angular_velocity);
+        let cx = sse::sub(sse::mul(w[1], r[2]), sse::mul(w[2], r[1]));
+        let cz = sse::sub(sse::mul(w[0], r[1]), sse::mul(w[1], r[0]));
+        let (vx, vz) = (sse::add(v[0], cx), sse::add(v[2], cz));
+        let s = sse::add(sse::mul(vz, vz), sse::mul(vx, vx));
+        let kmh = (f64::from(s).sqrt() * f64::from(f32::from_bits(CAR_KMH_PER_MS))) as f32;
+        self.speed_kmh = kmh;
+        // `comiss` 0 > r → 0, else r > 1 → 1, else r: `f32::clamp`'s order (a NaN and −0 kept).
+        self.speed_ratio = sse::sub(ONE, sse::div(sse::sub(self.max_speed, kmh), self.max_speed)).clamp(0.0, ONE);
+        let t = sse::sub(self.timer, dt);
+        self.timer = if t > 0.0 { t } else { 0.0 };
+        Err(format!(
+            "car actor applyAction 0x44DB60 (owner +0x40 {}): the suspension and tyres 0x449DC0, the drive {} and attitude 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
+            u8::from(driven),
+            if driven { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
+        ))
+    }
+
+    /// `0x44CC90` (edi = the actor): the ground slope's traction factor (`+0x178`).
+    ///
+    /// - The wheels whose contact (`+0x00`) is above 0 (`comiss`/`jbe`): their normals summed in wheel
+    ///   order (SSE), each lane times 1/n (`cvtsi2ss`, `divss`); none gives 0 (`0x44CDF5`).
+    /// - Their mean's length √((y² + z²) + x²) (SSE, the root at 53 bits) and, when above 0
+    ///   (`fcomip`/`jbe` on the 53-bit root), the angle from the vertical asin(√(z² + x²) / length),
+    ///   the root at 53 bits over the length stored as a float, through MSVCR80's `_CIasin`
+    ///   (`0x9EE902`; on the main thread its SSE2 path, the CRT flag `0x6CD95944` = 1, MXCSR 0x1F80,
+    ///   FCW 0x027F), the result stored as a float; else 0. A quotient above 1 (asin's domain error,
+    ///   which no gate input takes) is an error.
+    /// - t = (angle − (`+0x200` − `+0x204`)) / `+0x204` (SSE), clamped to [0, 1] (`comiss`), and
+    ///   1 − t.
+    fn ground_slope(&self) -> Result<f32, String> {
+        use mercs2_physics::hkp::sse;
+        let mut s = [0.0f32; 3];
+        let mut n = 0i32;
+        for w in &self.wheels {
+            if w.contact > 0.0 {
+                for (k, sum) in s.iter_mut().enumerate() {
+                    *sum = sse::add(w.normal[k], *sum);
+                }
+                n += 1;
+            }
+        }
+        if n <= 0 {
+            return Ok(0.0);
+        }
+        let inv = sse::div(ONE, n as f32);
+        let (ax, ay, az) = (sse::mul(inv, s[0]), sse::mul(inv, s[1]), sse::mul(inv, s[2]));
+        let (z2, y2, x2) = (sse::mul(az, az), sse::mul(ay, ay), sse::mul(ax, ax));
+        let len = f64::from(sse::add(sse::add(y2, z2), x2)).sqrt();
+        let angle = if len > 0.0 {
+            let q = f64::from(sse::add(z2, x2)).sqrt() / f64::from(len as f32);
+            if q > 1.0 {
+                return Err(format!("the car's ground slope 0x44CC90: asin of {q} (0x44CD85), the CRT's domain-error path, is not ported"));
+            }
+            q.asin() as f32
+        } else {
+            0.0
+        };
+        // `comiss` 0 > t → 0, else t > 1 → 1, else t: `f32::clamp`'s order (a NaN and −0 kept).
+        let t = sse::div(sse::sub(angle, sse::sub(self.slope_end, self.slope_range)), self.slope_range).clamp(0.0, ONE);
+        Ok(sse::sub(ONE, t))
+    }
 }
 
 /// What the car owner's build slot `0x436CC0` leaves on a car's links and owner, and its actor.
@@ -1075,9 +1298,13 @@ fn owner_mass(bodies: &[BuiltBody]) -> f32 {
 ///    SSE default NaN `0xFFC00000`, which the offset's add keeps: retail carries on with that centre of
 ///    mass (catalog #39), and so does the port; the body's object radius then is a NaN too.
 /// 5. The gearbox block `0x44FC10` (not held, [`CarActor`]).
-/// 6. The contact listener (`0x449B04`–`0x449B6F`), not ported; the body's processContactCallbackDelay
+/// 6. The contact listener (`0x449B04`–`0x449B6F`, [`CarContactListener`]: `PitAttack`, no points;
+///    adding it to the body's listeners is the switch-on's); the body's processContactCallbackDelay
 ///    (`+0x96`) is set to 0 (`0x449B68`).
-/// 7. `+0x25C`: ((max.z − min.z)·(max.y − min.y))·(max.x − min.x) of the body shape's getAabb with
+/// 7. Of the record copies before step 1, those applyAction's frame reads: `+0x180` `MaxSpeed`, `+0x200` π/180 × (45 or 60 by
+///    `MaxSlope`), `+0x204` π/180 × 20 (SSE, `0x44957F`–`0x44964F`); `+0x16C`, `+0x174` 0; `+0x26C`
+///    10000, `+0x27C` 0 (`0x449C1D`–`0x449C41`).
+/// 8. `+0x25C`: ((max.z − min.z)·(max.y − min.y))·(max.x − min.x) of the body shape's getAabb with
 ///    [`CAR_VOLUME_TRANSFORM`] and tolerance 0 (SSE); a body without a shape is a hard error (the
 ///    virtual call on its null shape).
 ///
@@ -1103,7 +1330,7 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         for k in 0..3 {
             matrix[12 + k] += matrix[4 + k] * l;
         }
-        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix) });
+        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix), contact: 0.0, normal: [0.0, ONE, 0.0] });
     }
     if body.body.motion.motion_type == MOTION_FIXED {
         return Err(format!("car 0x{guid:08X}: node {}: the actor ctor sets the mass of a fixed body (0x4499BB), whose motion's setMass is not ported", body.node));
@@ -1127,7 +1354,21 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
     let shape = body.shape.as_ref().ok_or_else(|| format!("car 0x{guid:08X}: node {}: the actor ctor takes the box of the body's shape (0x449BE7), and the body has none", body.node))?;
     let b = shape.get_aabb(&CAR_VOLUME_TRANSFORM, 0.0).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
     let volume = ((b.max[2] - b.min[2]) * (b.max[1] - b.min[1])) * (b.max[0] - b.min[0]);
-    Ok(CarActor { wheels: built, volume })
+    let degree = f32::from_bits(CAR_DEGREE);
+    let slope_end = sse::mul(degree, f32::from_bits(CAR_SLOPE_END_DEGREES[usize::from(record.i32(CAR_MAX_SLOPE) != 0)]));
+    Ok(CarActor {
+        wheels: built,
+        volume,
+        speed_ratio: 0.0,
+        speed_kmh: 0.0,
+        slope_factor: 0.0,
+        max_speed: record.f32(CAR_MAX_SPEED),
+        slope_end,
+        slope_range: sse::mul(degree, f32::from_bits(CAR_SLOPE_RANGE_DEGREES)),
+        age: f32::from_bits(CAR_AGE_START),
+        timer: 0.0,
+        listener: CarContactListener { driven: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
+    })
 }
 
 /// The wheel ctor's bone lookup `0x470B00(res + 0x64; hash, 0)` (`0x44E0D1`; SecuROM slot `[0x24593E0]` →
@@ -4133,6 +4374,223 @@ mod retail {
         assert_eq!(differ, Vec::<u32>::new(), "car actors created otherwise than the capture holds them");
         assert_eq!((same, hulls), (19, 2), "car actors compared, of them with the extra hull");
         assert_eq!(swapped_tested, 19, "cars whose InertiaTensorX and Y differ");
+    }
+
+    /// applyAction part (a) on the car actors of `20261021_chris-jacobs-mid-mission`: the tables
+    /// `gate_data/car_apply/{frame,slope,listener}_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_apply_frame.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_apply_frame.py),
+    /// which runs the exe's own functions in the emulator on the capture with each row's inputs written
+    /// over it (MSVCR80's `_CIasin` from the capture's module):
+    ///
+    /// - The ctor's copies: each of the 19 cars [`car`] builds holds the captured actor's `+0x200`,
+    ///   `+0x204` and listener `+0x18` (`PitAttack`), bit for bit (`capture` rows). The captured `+0x180`
+    ///   is the owner update's later copy (`0x437E90` → `0x449C70`): the record's `MaxSpeed` on 6 cars,
+    ///   the AI record's 200 (`0x4360C0`, not ported) on 13; the ctor's own copy is held by the bytes
+    ///   (`0x4495B5`) only.
+    /// - The frame: applyAction `0x44DB60` stopped at its call of `0x449DC0`, 12 variants per car (228
+    ///   rows: the capture; dt 1/30 with the timer at 0.02; the timer at 0.5; friction 0.3; up y −0.25
+    ///   and 0; friction NaN; fast; 65 m/s; a spin about an offset centre of mass; no wheel in contact;
+    ///   wheels on a slope): [`CarActor::apply_action`] errs naming `0x449DC0` and leaves the body's
+    ///   friction and the actor's `+0x26C`, `+0x174`, `+0x16C`, `+0x178`, `+0x27C` as the exe's frame
+    ///   does, bit for bit. The script checks that the frame writes nothing else outside the stack.
+    /// - The ground slope `0x44CC90` alone on 760 random wheel contacts and normals:
+    ///   [`CarActor::ground_slope`] gives each `+0x178` bit for bit.
+    /// - The listener: the added slot `0x448FE0` on 456 events (the listener's `+0x14` 0 and 1, the
+    ///   partner fixed, keyframed or another car's dynamic body, speeds around 5 m/s) and the removed
+    ///   slot `0x449120` on 57: [`CarContactListener::point_added`] gives each restitution byte and
+    ///   count, and errs exactly on the rows where the exe goes on to the partner's link `0x407BC0`.
+    ///
+    /// Negative controls (pinned counts): the speed at the centre of mass (ω × r left out) differs on
+    /// the spin rows; the slope's length summed (x² + y²) + z² differs on sweep rows; the listener
+    /// without its speed test differs on every row whose restitution the exe zeroed, and with `+0x14`
+    /// ignored it does not err where the exe reaches `0x407BC0`.
+    #[test]
+    fn the_mid_mission_cars_apply_action_part_a_is_the_exes() {
+        use mercs2_physics::hkp::sse;
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let f = |s: &str| f32::from_bits(hex(s));
+        let v3 = |s: &str| words::<3>(s).map(f32::from_bits);
+        let wheel_state = |s: &str| -> Vec<(f32, [f32; 3])> {
+            s.split(';')
+                .map(|w| {
+                    let [c, x, y, z]: [u32; 4] = words(w);
+                    (f32::from_bits(c), [x, y, z].map(f32::from_bits))
+                })
+                .collect()
+        };
+        let set_wheels = |actor: &mut CarActor, s: &str| {
+            let st = wheel_state(s);
+            assert_eq!(st.len(), actor.wheels.len(), "the row's wheels");
+            for (wh, (c, n)) in actor.wheels.iter_mut().zip(st) {
+                wh.contact = c;
+                wh.normal = n;
+            }
+        };
+
+        // The frame.
+        let rows = table_rows(include_str!("../gate_data/car_apply/frame_MM.tsv"));
+        assert_eq!(rows.len(), 228, "the frame rows");
+        let (mut copies, mut differ, mut no_spin) = ([0, 0], Vec::new(), 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let b = &built[&guid];
+            let mut actor = b.actor.clone().expect("the car's actor");
+            if r["variant"] == "capture" {
+                let got = format!("{:08X} {:08X} {:08X}", actor.slope_end.to_bits(), actor.slope_range.to_bits(), actor.listener.pit_attack.to_bits());
+                let pit = format!("{:08X}", cars[&captured_cars().into_iter().find(|c| c.guid == guid).expect("a G1 car").template].f32(CAR_PIT_ATTACK).to_bits());
+                assert_eq!(got, format!("{} {} {pit}", r["slope_start"], r["slope_range"]), "car 0x{guid:08X}: the ctor's copies +0x200, +0x204, listener +0x18");
+                // +0x180 is rewritten after the ctor by the owner's update 0x437E90 through 0x449C70: with the
+                // template's record for a car in a player slot, else with the record 0x437F90 / 0x4360C0 make,
+                // whose MaxSpeed is f32 [0xB984A8] = 200 (0x4360D0); the capture holds one or the other.
+                let held = hex(&r["max_speed"]);
+                if held == actor.max_speed.to_bits() {
+                    copies[0] += 1;
+                } else {
+                    assert_eq!(held, 0x4348_0000, "car 0x{guid:08X}: +0x180 is neither the record's MaxSpeed nor 0x4360C0's 200");
+                    copies[1] += 1;
+                }
+            }
+            let first = &b.bodies[0].body;
+            let fresh = || mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+            let mut body = fresh();
+            body.motion.rotation[1][1] = f(&r["up_y"]);
+            body.material.friction = f(&r["friction"]);
+            let [p, c, l, a] = [v3(&r["position"]), v3(&r["com"]), v3(&r["linear"]), v3(&r["angular"])];
+            body.motion.translation[..3].copy_from_slice(&p);
+            body.motion.com1[..3].copy_from_slice(&c);
+            body.motion.linear_velocity[..3].copy_from_slice(&l);
+            body.motion.angular_velocity[..3].copy_from_slice(&a);
+            actor.max_speed = f(&r["max_speed"]);
+            actor.slope_end = f(&r["slope_start"]);
+            actor.slope_range = f(&r["slope_range"]);
+            actor.age = f(&r["age"]);
+            actor.timer = f(&r["timer"]);
+            set_wheels(&mut actor, &r["wheels"]);
+            let dt = f(&r["dt"]);
+            let control = {
+                let mut ctl = actor.clone();
+                let mut cb = fresh();
+                cb.motion = body.motion.clone();
+                cb.material = body.material;
+                cb.motion.com1 = cb.motion.translation;
+                let _ = ctl.apply_action(&mut cb, r["flag40"] == "1", dt);
+                ctl.speed_kmh.to_bits()
+            };
+            let e = actor.apply_action(&mut body, r["flag40"] == "1", dt).expect_err("the frame goes on to 0x449DC0, which is not ported");
+            assert!(e.contains("0x449DC0"), "car 0x{guid:08X} {}: {e}", r["variant"]);
+            let got = [body.material.friction, actor.age, actor.speed_kmh, actor.speed_ratio, actor.slope_factor, actor.timer].map(|x| format!("{:08X}", x.to_bits())).join(" ");
+            let want = [&r["friction_out"], &r["age_out"], &r["kmh"], &r["speed_ratio"], &r["slope"], &r["timer_out"]].map(|s| s.as_str()).join(" ");
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: friction, +0x26C, +0x174, +0x16C, +0x178, +0x27C {got}, the exe's {want}", r["variant"]));
+            }
+            if control != hex(&r["kmh"]) {
+                no_spin += 1;
+            }
+        }
+        assert_eq!(differ, Vec::<String>::new(), "frames otherwise than the exe's");
+        assert_eq!(copies, [6, 13], "cars whose +0x180 is the record's MaxSpeed, and 0x4360C0's 200");
+        assert_eq!(no_spin, 188, "rows whose km/h the speed at the centre of mass changes");
+
+        // The ground slope alone.
+        let rows = table_rows(include_str!("../gate_data/car_apply/slope_MM.tsv"));
+        assert_eq!(rows.len(), 760, "the slope rows");
+        let (mut differ, mut reordered, mut mid) = (Vec::new(), 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let mut actor = built[&guid].actor.clone().expect("the car's actor");
+            actor.slope_end = f(&r["slope_start"]);
+            actor.slope_range = f(&r["slope_range"]);
+            set_wheels(&mut actor, &r["wheels"]);
+            let got = actor.ground_slope().unwrap_or_else(|e| panic!("car 0x{guid:08X}: {e}"));
+            if got.to_bits() != hex(&r["slope"]) {
+                differ.push(format!("car 0x{guid:08X} wheels {}: {:08X}, the exe's {}", r["wheels"], got.to_bits(), r["slope"]));
+            }
+            if got != 0.0 && got != 1.0 {
+                mid += 1;
+            }
+            // Control: the length's squares summed (x² + y²) + z².
+            let on: Vec<_> = actor.wheels.iter().filter(|w| w.contact > 0.0).collect();
+            if !on.is_empty() {
+                let inv = sse::div(ONE, on.len() as f32);
+                let mut s = [0.0f32; 3];
+                for wh in &on {
+                    for (k, x) in s.iter_mut().enumerate() {
+                        *x = sse::add(wh.normal[k], *x);
+                    }
+                }
+                let a = s.map(|x| sse::mul(inv, x));
+                let (x2, y2, z2) = (sse::mul(a[0], a[0]), sse::mul(a[1], a[1]), sse::mul(a[2], a[2]));
+                let len = f64::from(sse::add(sse::add(x2, y2), z2)).sqrt();
+                let angle = (f64::from(sse::add(z2, x2)).sqrt() / f64::from(len as f32)).asin() as f32;
+                let t = sse::div(sse::sub(angle, sse::sub(actor.slope_end, actor.slope_range)), actor.slope_range).clamp(0.0, 1.0);
+                if sse::sub(ONE, t).to_bits() != hex(&r["slope"]) {
+                    reordered += 1;
+                }
+            }
+        }
+        assert_eq!(differ, Vec::<String>::new(), "ground slopes otherwise than the exe's");
+        assert_eq!((mid, reordered), (175, 21),"rows strictly between 0 and 1; rows the (x² + y²) + z² length changes");
+
+        // The listener.
+        let rows = table_rows(include_str!("../gate_data/car_apply/listener_MM.tsv"));
+        assert_eq!(rows.len(), 513, "the listener rows");
+        let (mut differ, mut zeroed, mut ungated) = (Vec::new(), 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let mut l = built[&guid].actor.clone().expect("the car's actor").listener;
+            l.points = hex(&r["count_in"]) as i32;
+            if r["slot"] == "removed" {
+                l.point_removed();
+                if format!("{:08X}", l.points as u32) != r["count_out"] {
+                    differ.push(format!("car 0x{guid:08X} removed from {}: {:08X}, the exe's {}", r["count_in"], l.points as u32, r["count_out"]));
+                }
+                continue;
+            }
+            l.driven = r["gate14"] == "1";
+            let partner = match r["partner"].as_str() {
+                "fixed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::MOTION_FIXED },
+                "keyframed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::motion::MOTION_KEYFRAMED },
+                "dynamic" => CarContactPartner::Entity { motion_type: built[&guid].bodies[0].body.motion.motion_type },
+                p => panic!("partner {p}"),
+            };
+            let v = v3(&r["velocity"]);
+            let velocity = [v[0], v[1], v[2], 0.0];
+            let mut restitution = u8::from_str_radix(&r["restitution_in"], 16).expect("restitution");
+            let got = l.point_added(velocity, partner, &mut restitution);
+            let what = format!("car 0x{guid:08X} +0x14 {} {} partner, velocity {}", r["gate14"], r["partner"], r["velocity"]);
+            match (got, r["reached_407BC0"].as_str()) {
+                (Err(e), "1") => assert!(e.contains("0x407BC0"), "{what}: {e}"),
+                (Ok(()), "0") => {
+                    let g = format!("{restitution:02X} {:08X}", l.points as u32);
+                    if g != format!("{} {}", r["restitution_out"], r["count_out"]) {
+                        differ.push(format!("{what}: restitution, count {g}, the exe's {} {}", r["restitution_out"], r["count_out"]));
+                    }
+                }
+                (g, reached) => differ.push(format!("{what}: {g:?}, the exe reached 0x407BC0 {reached} times")),
+            }
+            if r["restitution_out"] != r["restitution_in"] {
+                zeroed += 1;
+            }
+            let mut ctl = built[&guid].actor.clone().expect("the car's actor").listener;
+            if r["reached_407BC0"] == "1" && ctl.point_added(velocity, partner, &mut 0x33).is_ok() {
+                ungated += 1;
+            }
+        }
+        assert_eq!(differ, Vec::<String>::new(), "listener answers otherwise than the exe's");
+        assert_eq!((zeroed, ungated), (196, 114), "rows whose restitution the exe zeroed (the control without the speed test differs on each); erring rows the control ignoring +0x14 lets through");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
