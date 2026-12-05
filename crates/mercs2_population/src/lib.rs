@@ -44,7 +44,8 @@
 //! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`]: `FUN_00503E20`'s local-player anchors (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5. |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]. |
 //! | [`lists`] | [`PopulationLists`] / [`ListTable`] / [`ListRecord`] / [`UnitRecord`] / [`KeySet`] / [`UnitAssets`]: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20` and the unit records (gate P4; not yet called by the tick). |
-//! | [`placer`] | [`RoutePlacer`] (the placer `FUN_00508D90`, gate P7) over [`RouteList`] / [`RouteEntry`]: [`route_candidates`] `0x4DFF10`, [`lane_bounds`] `0x4DF3B0`, [`sidewalk_lane`] `0x500090`, [`road_lane`] `0x500100`; seams [`RoadLookup`] (`0x4DF720`) and [`AmbientSpawner`] (`0x50AEC0`, [`AmbientSpawn`]); not yet called by the tick (the lists' fill under `FUN_00503020` and the road lookup are not ported). |
+//! | [`placer`] | [`RoutePlacer`] (the placer `FUN_00508D90`, gate P7) over [`RouteList`] / [`RouteEntry`]: [`route_candidates`] `0x4DFF10`, [`lane_bounds`] `0x4DF3B0`, [`sidewalk_lane`] `0x500090`, [`road_lane`] `0x500100`; seams [`RoadLookup`] (`0x4DF720`) and [`AmbientSpawner`] (`0x50AEC0`, [`AmbientSpawn`]); not yet called by the tick (the lists' fill under `FUN_00503020` is not ported). |
+//! | [`roads`] | [`RoadTable`] (the runtime road table `0x1794908`, entries [`RoadEntry`] built by `FUN_00506220`) with the road lookup `FUN_004DF720` ([`RoadTable::lookup`], [`TableLookup`] the placer's [`RoadLookup`], gate P8) over [`RoadSource`] ([`RoadContainer`] rows through [`component_row`], `0x649C00`'s template fallback), and [`PathSpline`] (a `path` asset's arc lengths, `0x460F50` / `0x463896`). |
 //! | [`regions`] | [`RegionPool`] / [`Region`] / [`RegionInputs`] / [`RegionFrame`] / [`RegionOp`] / [`LineRegions`], [`REGION_POOL`] 128, [`DEFAULT_DESIRED`] 2; the pass's tail `0x2460C77` [`road_region_tail`] / [`arm_regions`] over [`RoadIntersections`] / [`RoadArms`] (gate P6), [`ROAD_QUEUE`] 256, [`ROAD_DRAIN`] 10. |
 //! | [`spawner`] | [`SimpleSpawnerManager`] / [`SimpleSpawner`] / [`SpawnQueue`] / [`SpawnRequest`] / [`SpawnerAdjust`] / [`SpawnerFamily`] + [`SIMPLE_SPAWNER_POOL`] 768, [`SPAWN_QUEUE_CAP`], [`SPAWNER_GROUP_COUNT`] 8, [`SPAWNER_STATE_TERMINAL`] 5. |
 //! | [`components`] | [`PopulationDensity`], [`PopulationDynamicRoad`], [`PopulationFlow`], [`SkirmishZone`], [`SkirmishSpawnList`], [`SocialUse`], [`RtPopMembership`], [`RuntimeTravelGroup`] + the [`TrafficControl`] / [`DynamicRoadType`] / [`FlowControlType`] / [`NeedType`] enums and the [`SpawnFaction`] spawn-list channels. |
@@ -63,6 +64,7 @@ pub mod density;
 pub mod lists;
 pub mod placer;
 pub mod regions;
+pub mod roads;
 pub mod runtime_spawner;
 pub mod slot_table;
 pub mod spawner;
@@ -86,6 +88,9 @@ pub use placer::{
 pub use regions::{
     arm_regions, road_region_tail, LineRegions, Region, RegionFrame, RegionInputs, RegionOp, RegionPool, RoadArms,
     RoadIntersections, DEFAULT_DESIRED, REGION_POOL, ROAD_DRAIN, ROAD_QUEUE,
+};
+pub use roads::{
+    component_row, PathSpline, RoadContainer, RoadEntry, RoadSource, RoadTable, TableLookup, ROAD_POOL, ROAD_TABLE_SLOTS,
 };
 pub use spawner::{
     SimpleSpawner, SimpleSpawnerManager, SpawnQueue, SpawnRequest, SpawnerAdjust, SpawnerFamily,
