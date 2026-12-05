@@ -1590,7 +1590,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
         }
         // `--render-rider "<vehicle template name|0xKEY>,<seat type>,<rider name|0xHASH>"` seats a rider
         // in the rendered vehicle the way the game does: the template's `SeatLink` seat of that type
-        // (`Seats::of_type`), at the model node its `HardPoint` names (`riding::seat_riders`), in the
+        // (`Seats::of_type`), at the model node its `HardPoint` names (`link_tree::solve`), in the
         // clip the seat's `InVehicle` `Idle` resolves to (`riding::SeatedClips`), sampled at
         // `--render-t`.
         let mut indices = md.indices.clone();
