@@ -1617,18 +1617,23 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
 }
 
 /// The weapon owner's relations as the streaming world holds them, for a pending owner the WeaponTrigger
-/// complete applies (`FUN_0051FEE0` at `0x006671B0`): the RuntimePhysicalLink relation the script host lends
-/// the stream. The Players relation is the script host's player roster, which the stream does not see, so a
-/// pending owner other than 0 is an error naming it.
+/// complete applies (`FUN_0051FEE0` at `0x006671B0`): the RuntimePhysicalLink relation and the player roster
+/// (the Players relation) the script host shares with the stream. The roster is borrowed only when a pending
+/// owner is applied, so a complete with none never touches it.
 struct StreamOwners<'a> {
     links: Option<&'a mercs2_core::RuntimePhysicalLinks>,
+    players: Option<&'a std::cell::RefCell<mercs2_player::PlayerWorld>>,
 }
 
 impl crate::combat::inventory::OwnerHost for StreamOwners<'_> {
     fn player_of(&self, character: u32) -> Result<u32, String> {
-        Err(format!(
-            "0x006671B0: the pending owner 0x{character:08X} at the WeaponTrigger complete needs the Players relation 0x00DF9B90, which is the script host's roster, not the streaming world's"
-        ))
+        let players = self.players.ok_or_else(|| {
+            format!("FUN_0051FEE0: the owner 0x{character:08X}'s player needs the Players relation 0x00DF9BE0 (the script host's roster), not attached to the streaming world")
+        })?;
+        let players = players
+            .try_borrow()
+            .map_err(|_| format!("FUN_0051FEE0: the owner 0x{character:08X}'s player: the roster (Players relation 0x00DF9BE0) is mutably borrowed during the activation"))?;
+        crate::script_host::players_relation_owner(&players, character)
     }
     fn link_parent(&self, key: u32) -> Result<u32, String> {
         match self.links {
@@ -2202,6 +2207,10 @@ pub struct StreamingWorld {
     /// worker's link loop adds to it and activation walks its children. `None` until attached: a spawn whose
     /// template has PhysicalLink rows is then an error.
     links: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>>,
+    /// The script host's player concern ([`Self::attach_players`]): its roster is the Players relation
+    /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
+    /// attached: a pending owner other than 0 is then an error.
+    players: Option<std::rc::Rc<std::cell::RefCell<mercs2_player::PlayerWorld>>>,
     /// The link-child templates whose `[stand-in]` line was printed ([`Self::link_child_stand_in`]).
     link_stand_ins: std::collections::HashSet<u32>,
     /// Destroyed entities' record entities (their key gone, no visual), despawned at the next presented step.
@@ -2380,6 +2389,7 @@ impl StreamingWorld {
             guids,
             world,
             links: None,
+            players: None,
             link_stand_ins: std::collections::HashSet::new(),
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
@@ -2438,6 +2448,12 @@ impl StreamingWorld {
     /// the spawn worker's link loop adds its rows there, and activation walks its children.
     pub fn attach_links(&mut self, links: std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>) {
         self.links = Some(links);
+    }
+
+    /// Share the script host's player concern: its roster is the Players relation (`0x00DF9BE0`, index 2 of
+    /// `0x00DF9B90`) the weapon listeners' completes resolve a pending owner through (`FUN_0051FEE0`).
+    pub fn attach_players(&mut self, players: std::rc::Rc<std::cell::RefCell<mercs2_player::PlayerWorld>>) {
+        self.players = Some(players);
     }
 
     /// The baked hi-res terrain heightfield (retail `hkpHeightFieldShape`). The ground query samples this
@@ -3305,9 +3321,9 @@ impl StreamingWorld {
                 e
             }
         };
-        let links = self.links.clone();
+        let (links, players) = (self.links.clone(), self.players.clone());
         let links = links.as_ref().map(|l| l.borrow());
-        let host = StreamOwners { links: links.as_deref() };
+        let host = StreamOwners { links: links.as_deref(), players: players.as_deref() };
         for l in listeners {
             crate::combat::inventory::weapon_listener_complete(world, &host, e, key, l).map_err(|err| format!("0x{key:08X}: {err}"))?;
         }
