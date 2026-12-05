@@ -87,7 +87,8 @@ A leaf library crate. It owns everything a drivable vehicle is in the reimplemen
 - **The ECS glue** (`system.rs`) — `pump_car_ring` / `pump_boat_heli_ring` / `pump_helicopter_ring`
   then `drive_step_system`
   (cars, bikes, tanks), and the boats' parts of the Havok world's step, which the engine runs in
-  order: `boat_wake_system`, `boat_place_system`, `boat_pre_step_system`, `boat_action_system` (the
+  order: `boat_wake_system`, `boat_place_system`, `boat_pre_step_system` (one boat at a time, as the
+  engine's walk of its walker list reaches it), `boat_action_system` (the
   world's action callback) and `boat_transform_system`.
 
 Wheel raycasts go through `mercs2_core::PhysicsQuery`. The one physics crate the vehicle crate
