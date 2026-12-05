@@ -414,7 +414,9 @@ pub struct TemplateRecords {
 /// owner already has rewrites that row in its place, keeping the row's child (the second key), as the add
 /// `FUN_00649180` does to an (owner, sub-key) row it finds (`mercs2_core::RuntimePhysicalLinks::insert`).
 /// INFERRED that the COMP loader adds the records through `FUN_00649180` (the mechanism `mercs2_formats`'
-/// `unit_bundle` names as inferred; its outcome on the shipped units is gated there). With no erase, one
+/// `unit_bundle` names as inferred; its outcome on the shipped units is gated there). The outcome is the
+/// captures': vanilla names 150 (template, NAME) pairs twice, and the NG / MM container holds one row for
+/// each, the later record's where they differ (`template_link_rows_are_the_captured_container_rows`). With no erase, one
 /// owner's rows are walked in the order they were added: the add places a row at the first empty bucket on
 /// the owner's probe path, past every row the owner already has, and a grow re-places the rows in dense
 /// order (`FUN_00648E70`).
