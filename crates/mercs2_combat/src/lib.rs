@@ -66,12 +66,14 @@ pub mod ragdoll;
 pub mod stats;
 
 pub use components::{
-    CarriedBy, CheatInfiniteAmmo, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy, RuntimeExplosion,
+    CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy,
+    RuntimeExplosion,
     RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile, RuntimeWeapon, WeaponVisibility,
 };
 pub use projectile::GameplayFrame;
 pub use damage::{
-    Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, NodeHealth, PendingBlastVictim,
+    Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, MaterialParams, ModifierMatrix, NodeHealth,
+    PendingBlastVictim, UnportedTable,
 };
 pub use impact::{Impact, ImpactKind};
 pub use ragdoll::{Ragdoll, Ragdollable, RagdollState};
@@ -98,6 +100,8 @@ pub struct WeaponSystem {
     impacts: Vec<impact::Impact>,
     /// The projectile pass's state.
     pub flight: projectile::FlightState,
+    /// The `materialparam` tables, the ModifierKey matrix among them; empty until the level's assets load.
+    pub material: damage::MaterialParams,
 }
 
 impl WeaponSystem {
@@ -116,8 +120,11 @@ impl WeaponSystem {
         water: &mercs2_water::Waterline,
     ) -> Result<(), String> {
         // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037).
-        projectile::projectile_pass(world, dt, frame, water, &mut self.flight)?;
-        Self::run(world, dt, bus, physics, &mut self.impacts)
+        projectile::projectile_pass(world, dt, frame, water, &self.material.matrix, &mut self.flight)?;
+        Self::run(world, dt, bus, physics, &mut self.impacts)?;
+        // Pass C drains the hit ring at 0x0051D156, after the homing driver (0x0051D055) and FUN_0052C730
+        // (0x0051D064).
+        projectile::hit_pass(&self.flight.hits)
     }
 
     /// Drain and return this frame's accumulated impacts (drain-then-clear); the buffer is left empty
