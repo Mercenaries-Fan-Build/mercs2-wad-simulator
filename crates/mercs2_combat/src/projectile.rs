@@ -17,10 +17,13 @@ use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
 use mercs2_core::{PhysicsQuery, RuntimePhysicalLinks, WorldRay, WorldRayHit, WorldRayQuery};
 
 use crate::components::{
-    RuntimeExplosion, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_DYING, PF_EVERY_FRAME, PF_FLIGHT_NOISE,
-    PF_HALF_RATE, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP, PF_TRACER, PF_WATER,
+    DamageKeyComponent, RuntimeExplosion, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, DEFAULT_DAMAGE_KEY, PF_DYING,
+    PF_EVERY_FRAME, PF_FLIGHT_NOISE, PF_HALF_RATE, PF_HERO, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP,
+    PF_TRACER, PF_WATER,
 };
+use crate::damage::ModifierMatrix;
 use crate::impact::Impact;
+use crate::stats::ProjectilePhysics;
 
 /// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
 const SUB_STEP: f32 = f32::from_bits(0x3DA3_D70A);
@@ -530,6 +533,8 @@ pub struct FlightState {
     pub mask_flag_cd: bool,
     /// `[0x00ED56FC]`: this frame's water level, [`water_level`] at the head of `FUN_005329E0`.
     pub water_level: f32,
+    /// The hit ring `0x01532FC0` the rounds' hit messages are posted to, drained by [`hit_pass`].
+    pub hits: Vec<HitMessage>,
 }
 
 /// `[0x00BEB658]`: the water level with no watermap.
@@ -557,12 +562,14 @@ const WATER_DIR_Y: f32 = f32::from_bits(0xB8D1_B717);
 /// the slot's result: the normal `[0x00DFCB9C]` = (0, 1, 0), the position [`point`](Self::point), the
 /// fraction slot `+0x60` holding [`distance`](Self::distance) in metres (where a body hit holds its 0..1
 /// fraction), the shape key `+0x64` = [`SHAPE_KEY`](Self::SHAPE_KEY), the low byte of `+0x68` 0 (its
-/// high byte is the caller's stack, carried by nothing the port reads), guid `+0x6C` 0, and `ebx` =
-/// [`SURFACE_KEY`](Self::SURFACE_KEY).
+/// high byte is the caller's stack: see [`HitMessage::shape_sub`]), guid `+0x6C` 0, and `ebx` =
+/// [`SURFACE_KEY`](Self::SURFACE_KEY). [`dir`](Self::dir) is the ray's unit direction the branch leaves
+/// at `[esp+0x44]` (`0x00530858`–`0x00530864`), the hit message's shot direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterHit {
     pub point: [f32; 3],
     pub distance: f32,
+    pub dir: [f32; 3],
 }
 
 impl WaterHit {
@@ -621,7 +628,7 @@ pub fn water_branch(
             return None;
         }
     }
-    Some(WaterHit { point, distance: t })
+    Some(WaterHit { point, distance: t, dir })
 }
 
 /// What `FUN_005305E0` made of a round's ray: [`Stale`](Self::Stale) when it returns 0 (the handle's
@@ -710,6 +717,159 @@ pub fn check(
     }
 }
 
+/// `[0x00B92870]`: a hit's damage when the first matrix cell is not above 0 (`0x00530C53`).
+const DAMAGE_NO_CELL: f32 = 100.0;
+
+/// The 0x5C-byte hit message `FUN_00526860` builds (buffer in `esi`, 16 stack arguments, `ret 0x40`) and
+/// the post `0x00532D60` (VM) queues to the ring `0x01532FC0`, which `FUN_0051CFF0` drains to
+/// `FUN_00525CE0` at `0x0051D156`. The bytes are [`bytes`](Self::bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitMessage {
+    /// `+0x00`: the round's guid (`[ebp+0xC]` of `FUN_005305E0`).
+    pub round: u32,
+    /// `+0x04`: the hit object's guid (`[esp+0x2C]`; 0 for water).
+    pub hit: u32,
+    /// `+0x0C`: the hit body's id (`[esp+0x30]`; 0 for water).
+    pub body: u32,
+    /// `+0x16`: the slot's shape key (`+0x64`).
+    pub shape_key: u32,
+    /// `+0x1A`: the slot's `+0x68` u16. Only its low byte is set: for water it is 0 and the high byte is
+    /// `[esp+0x29]`, stack `FUN_005305E0` never writes (`0x00530997`), here 0 (retail-defect catalog 28).
+    pub shape_sub: u16,
+    /// `+0x20`: the hit node id (`[esp+0x40]`; 0 for water).
+    pub node: u32,
+    /// `+0x24`: the hit position.
+    pub pos: [f32; 3],
+    /// `+0x30`: the shot's unit direction.
+    pub dir: [f32; 3],
+    /// `+0x3C`: the hit normal.
+    pub normal: [f32; 3],
+    /// `+0x48`: the damage.
+    pub amount: f32,
+    /// `+0x4C`: the hit multiplier `[esp+0x20]` (`FUN_00632050` / `FUN_006320A0` on a body; 0 for water),
+    /// as its bits.
+    pub multiplier: u32,
+    /// `+0x50`: the round's DamageKey.
+    pub damage_key: u32,
+    /// `+0x54`: the surface / ModifierKey of the hit.
+    pub surface_key: u32,
+    /// `+0x58`: the decal call `FUN_00497180` did not run for this hit (`[esp+0x16] == 0`, `0x00530D23`).
+    pub no_decal: bool,
+}
+
+impl HitMessage {
+    /// The record: the fields at their offsets, `+0x08` −1, `+0x10` {−1 u16, −1 u16} and `+0x14` the low
+    /// byte 0 (the call site's by-value `{0xFFFF, 0xFFFF, 0}`, `0x00530D79`–`0x00530D84`), `+0x1C` 0.
+    /// Three kinds of byte the exe never writes are 0 here: `+0x15` (the by-value argument's padding,
+    /// the caller's outgoing stack), `+0x1B` ([`shape_sub`](Self::shape_sub)'s high byte for water) and
+    /// `+0x59`–`+0x5B` (the buffer `[esp+0x180]` past the `+0x58` byte); retail-defect catalog 28.
+    pub fn bytes(&self) -> [u8; 0x5C] {
+        let mut b = [0u8; 0x5C];
+        let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+        put(0x00, &self.round.to_le_bytes());
+        put(0x04, &self.hit.to_le_bytes());
+        put(0x08, &u32::MAX.to_le_bytes());
+        put(0x0C, &self.body.to_le_bytes());
+        put(0x10, &u32::MAX.to_le_bytes());
+        put(0x16, &self.shape_key.to_le_bytes());
+        put(0x1A, &self.shape_sub.to_le_bytes());
+        put(0x20, &self.node.to_le_bytes());
+        for (o, v) in [(0x24, self.pos), (0x30, self.dir), (0x3C, self.normal)] {
+            for (i, x) in v.iter().enumerate() {
+                put(o + 4 * i, &x.to_bits().to_le_bytes());
+            }
+        }
+        put(0x48, &self.amount.to_bits().to_le_bytes());
+        put(0x4C, &self.multiplier.to_le_bytes());
+        put(0x50, &self.damage_key.to_le_bytes());
+        put(0x54, &self.surface_key.to_le_bytes());
+        put(0x58, &[u8::from(self.no_decal)]);
+        b
+    }
+}
+
+/// The water hit's continuation of `FUN_005305E0`, `0x00530BC5`–`0x00530F8C`, for round `guid` with its
+/// DamageKey and ProjectilePhysics components and the ModifierKey matrix:
+///
+/// 1. `key` = the DamageKey, else [`DEFAULT_DAMAGE_KEY`] (`0x00530BCB`).
+/// 2. `m` = 0.0, then the cell (row [`WaterHit::SURFACE_KEY`], column `key`) when the matrix writes one
+///    (`0x00530BF3`); the hit deals damage when `m > 0`. The decal call `FUN_00497180` is skipped: the
+///    water branch set flag 4.
+/// 3. The damage is 100.0. Dealing damage: no ProjectilePhysics returns finished with no hit
+///    ([`HitOutcome::Miss`], `0x00530C78`, nothing posted). Else the damage is `+0x04`; when `+0x08` is
+///    not 0.0 (a NaN counts) and `+0x64 > +0x0C`, `x = min((+0x64 + distance) − +0x0C, +0x10)` (`+0x10`
+///    when not below) is written to `+0x64` and the damage is `max(+0x04 − x · +0x08, +0x14)` (`+0x14`
+///    when not above); with flag `0x1000` it is `+0x1C · damage`.
+/// 4. The [`HitMessage`] is posted (`0x00530D88`, `0x00530D8E`). The character-hit camera post is
+///    skipped (`[esp+0xF]` is 0 for water).
+/// 5. `m` = the cell (row `key`, column water) when written, else the first cell (`0x00530F28`); `m > 0`
+///    stops the round ([`HitOutcome::Stop`]); else it passes through with guid 0 at the water point.
+pub fn water_hit(
+    rec: &mut RuntimeProjectile,
+    guid: u32,
+    w: &WaterHit,
+    damage_key: Option<DamageKeyComponent>,
+    physics: Option<&ProjectilePhysics>,
+    matrix: &ModifierMatrix,
+    hits: &mut Vec<HitMessage>,
+) -> HitOutcome {
+    let key = damage_key.map_or(DEFAULT_DAMAGE_KEY, |k| k.0);
+    let mut m = matrix.cell(WaterHit::SURFACE_KEY, key).unwrap_or(0.0);
+    let mut amount = DAMAGE_NO_CELL;
+    if m > 0.0 {
+        let Some(pp) = physics else { return HitOutcome::Miss };
+        amount = pp.damage;
+        if pp.damage_dropoff != 0.0 && rec.travelled > pp.damage_dropoff_start {
+            let x = (rec.travelled + w.distance) - pp.damage_dropoff_start;
+            let x = if pp.damage_dropoff_stop > x { x } else { pp.damage_dropoff_stop };
+            rec.travelled = x;
+            let a = pp.damage - x * pp.damage_dropoff;
+            amount = if a > pp.damage_minimum { a } else { pp.damage_minimum };
+        }
+        if rec.flags & PF_HERO != 0 {
+            amount *= pp.hero_multiplier;
+        }
+    }
+    hits.push(HitMessage {
+        round: guid,
+        hit: 0,
+        body: 0,
+        shape_key: WaterHit::SHAPE_KEY,
+        shape_sub: 0,
+        node: 0,
+        pos: w.point,
+        dir: w.dir,
+        normal: WaterHit::NORMAL,
+        amount,
+        multiplier: 0,
+        damage_key: key,
+        surface_key: WaterHit::SURFACE_KEY,
+        no_decal: true,
+    });
+    if let Some(stop) = matrix.cell(key, WaterHit::SURFACE_KEY) {
+        m = stop;
+    }
+    if m > 0.0 {
+        HitOutcome::Stop
+    } else {
+        HitOutcome::PassThrough { guid: 0, pos: w.point }
+    }
+}
+
+/// `FUN_0051CFF0` pass C (`0x0051D156`): every queued [`HitMessage`] goes to the hit consumer
+/// `FUN_00525CE0`, which is not ported: a queued message is an error.
+pub fn hit_pass(hits: &[HitMessage]) -> Result<(), String> {
+    match hits.first() {
+        None => Ok(()),
+        Some(m) => Err(format!(
+            "FUN_0051CFF0 0x0051D156: {} hit message(s) queued (the first from round 0x{:08X} on surface 0x{:08X}); the hit consumer FUN_00525CE0 is not ported",
+            hits.len(),
+            m.round,
+            m.surface_key
+        )),
+    }
+}
+
 /// The schedule's callees as the game runs them.
 struct Flight<'a> {
     frame: &'a GameplayFrame<'a>,
@@ -719,17 +879,23 @@ struct Flight<'a> {
     water: &'a mercs2_water::Waterline<'a>,
     /// `[0x00ED56FC]`, the frame's [`water_level`].
     level: f32,
+    /// The ModifierKey matrix `0x017BBD30`.
+    matrix: &'a ModifierMatrix,
+    /// The hit ring `0x01532FC0`.
+    hits: &'a mut Vec<HitMessage>,
 }
 
 impl FlightCalls for Flight<'_> {
-    /// [`check`] with [`resolve`] on the frame's rays and waterline. A body hit (`0x00530A03` on:
-    /// `FUN_00407CD0`, `FUN_00530410`, `0x0051DA70`, the surface key `0x00631FB0`, the cells, the hit
-    /// message) and a water hit's continuation (`0x00530BC5` on: the DamageKey, the cells, the dropoff,
-    /// the hit message `0x00526860` and its post `0x00532D60`, the stop cell `0x00530F28`) are not
-    /// ported, nor the render-transform write `FUN_0052FCA0`: each an error.
+    /// [`check`] with [`resolve`] on the frame's rays and waterline, and a water hit's continuation
+    /// [`water_hit`] on the round's DamageKey and ProjectilePhysics components. A body hit (`0x00530A03`
+    /// on: `FUN_00407CD0`, `FUN_00530410`, `0x0051DA70`, the surface key `0x00631FB0`, the cells, the
+    /// hit message) is not ported, nor the render-transform write `FUN_0052FCA0`: each an error.
     fn check(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<bool, String> {
         let viewers = self.frame.viewers;
-        let (jobs, level, water) = (&*self.jobs, self.level, self.water);
+        let (jobs, level, water, matrix) = (&*self.jobs, self.level, self.water, self.matrix);
+        let hits = &mut *self.hits;
+        let key = world.get::<&DamageKeyComponent>(e).ok().map(|k| *k);
+        let physics = world.get::<&ProjectilePhysics>(e).ok().map(|p| *p);
         let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
         check(
             &mut r,
@@ -737,9 +903,7 @@ impl FlightCalls for Flight<'_> {
             |rec| match resolve(rec, jobs, level, &mut |p, flag| water.query_480440(p, flag))? {
                 RayResult::Stale => Ok(None),
                 RayResult::Miss => Ok(Some(HitOutcome::Miss)),
-                RayResult::Water(_) => Err(format!(
-                    "projectile 0x{guid:08X}: FUN_005305E0 0x00530BC5: the water hit's DamageKey, cells, dropoff, hit message 0x00526860 / post 0x00532D60 and stop cell 0x00530F28 are not ported"
-                )),
+                RayResult::Water(w) => Ok(Some(water_hit(rec, guid, &w, key, physics.as_ref(), matrix, hits))),
                 RayResult::Object(h) => Err(format!(
                     "projectile 0x{guid:08X}: FUN_005305E0 0x00530A03: the hit on 0x{:08X} (FUN_00407CD0, FUN_00530410, 0x0051DA70, surface key 0x00631FB0, the cells, the hit message) is not ported",
                     h.owner_guid
@@ -770,18 +934,19 @@ impl FlightCalls for Flight<'_> {
     }
 }
 
-/// One frame of every round: the frame's [`water_level`], then [`schedule`] with the game's callees.
-/// Returns `[0x01175DF4]`.
+/// One frame of every round: the frame's [`water_level`], then [`schedule`] with the game's callees,
+/// which queue their hit messages on [`FlightState::hits`]. Returns `[0x01175DF4]`.
 pub fn projectile_pass(
     world: &mut World,
     dt: f32,
     frame: &GameplayFrame,
     water: &mercs2_water::Waterline,
+    matrix: &ModifierMatrix,
     state: &mut FlightState,
 ) -> Result<u32, String> {
     state.water_level = water_level(water)?;
     let mask = if state.mask_flag_cd { BULLET_MASK_CD } else { BULLET_MASK };
-    let mut calls = Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level };
+    let mut calls = Flight { frame, jobs: &mut state.jobs, mask, water, level: state.water_level, matrix, hits: &mut state.hits };
     schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
 }
 
@@ -1380,7 +1545,7 @@ mod tests {
         let links = RuntimePhysicalLinks::new();
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
         let water = mercs2_water::WaterWorld::new();
-        let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &mut state);
+        let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &ModifierMatrix::new(), &mut state);
         let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
         (got, rec)
     }
@@ -1401,7 +1566,7 @@ mod tests {
         assert_eq!((rec.ray, rec.flags & PF_WATER), (0, 0));
     }
 
-    /// A water hit sets flag 4 and comes back as the water point; the game's pass refuses its continuation.
+    /// A water hit sets flag 4 and comes back as the water point, its distance and the ray's direction.
     #[test]
     fn a_water_hit_sets_flag_4() {
         let mut jobs = RayJobs { generation: 3, ..Default::default() };
@@ -1413,8 +1578,156 @@ mod tests {
             assert_eq!((p, flag), ([0.0, -4.0, 0.0], 1));
             (true, Some(-1.0))
         });
-        assert_eq!(got, Ok(RayResult::Water(WaterHit { point: [0.0, -1.0, 0.0], distance: 5.0 })));
+        assert_eq!(got, Ok(RayResult::Water(WaterHit { point: [0.0, -1.0, 0.0], distance: 5.0, dir: [0.0, -1.0, 0.0] })));
         assert_eq!((rec.ray, rec.flags & PF_WATER), (0, PF_WATER));
+    }
+
+    /// The game's check on a water hit: the round's DamageKey and ProjectilePhysics components feed
+    /// [`water_hit`], its message is queued on the flight state, and the check then stops at the
+    /// unported render-transform write; [`hit_pass`] refuses the queued message by its consumer's name.
+    #[test]
+    fn a_water_hit_queues_its_message_for_the_unported_consumer() {
+        let mut jobs = RayJobs { generation: 3, ..Default::default() };
+        let handle = jobs.submit(RayRequest { from: [8.0, 4.0, 8.0], to: [8.0, -4.0, 8.0], mask: BULLET_MASK, ignore: 0, ignore_flag: 1, tag: 0 });
+        jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new()).unwrap();
+        let mut ww = mercs2_water::WaterWorld::new();
+        ww.set_watermap(mercs2_water::Watermap::uniform(4, 8.0, 0.0, true));
+        let water = ww.waterline();
+        let t = crate::damage::tests::g18_table();
+        let matrix = crate::damage::tests::g18_matrix(&t);
+        let pp = ProjectilePhysics {
+            mass: 0.0,
+            damage: 9.0,
+            damage_dropoff: 0.15,
+            damage_dropoff_start: 15.0,
+            damage_dropoff_stop: 50.0,
+            damage_minimum: 4.5,
+            gravity_scale: 0.0,
+            hero_multiplier: 3.0,
+            fired_from_weapon: 0,
+        };
+        let mut world = World::new();
+        let e = world.spawn((round(handle), DamageKeyComponent(0x19FC_10AC), pp));
+        let links = RuntimePhysicalLinks::new();
+        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
+        let mut hits = Vec::new();
+        let mut flight = Flight { frame: &frame, jobs: &mut jobs, mask: BULLET_MASK, water: &water, level: 0.0, matrix: &matrix, hits: &mut hits };
+        let got = flight.check(&mut world, e, 0x4000_0001);
+        assert!(got.as_ref().unwrap_err().contains("FUN_0052FCA0"), "{got:?}");
+        assert_eq!(hits.len(), 1, "one message queued");
+        let m = hits[0];
+        assert_eq!((m.round, m.damage_key, m.surface_key, m.amount, m.no_decal), (0x4000_0001, 0x19FC_10AC, WaterHit::SURFACE_KEY, 9.0, true));
+        assert_eq!(world.get::<&RuntimeProjectile>(e).unwrap().flags & PF_WATER, PF_WATER);
+        let err = hit_pass(&hits).unwrap_err();
+        assert!(err.contains("FUN_00525CE0") && err.contains("0x40000001"), "{err}");
+        assert_eq!(hit_pass(&[]), Ok(()));
+    }
+
+    /// Gate G21: [`resolve`] then [`water_hit`] against `FUN_005305E0` run from the exe's bytes from its
+    /// entry to its return on MM's record `0x20BC9130` (the notes repo's
+    /// `weapons_damage/gates/gen_g21_water_hit.py`): two geometries (one clamped to `to`), the capture's
+    /// matrix (G18's) and an empty one, no DamageKey and four keys, no ProjectilePhysics and six (a zero
+    /// and a NaN dropoff, a NaN stop, a NaN minimum), five travelled values (one NaN) and the hero flag. The port asks the same queries, and returns the same
+    /// verdict, hit guid and position, `+0x64`, `+0x9C`, and posts the same 0x5C bytes, except the five the
+    /// exe never writes (`+0x15`, `+0x1B`, `+0x59`–`+0x5B`), which the generator's stack fill shows as
+    /// `0xA5` and the port writes 0.
+    #[test]
+    fn water_hit_matches_fun_005305e0() {
+        let table = include_str!("../gate_data/weapons/g21_water_hit.tsv");
+        let head: Vec<&str> = table.lines().next().unwrap().split_whitespace().collect();
+        let gen: u16 = head[2].parse().unwrap();
+        let flags0 = hex(head[4], head[4]);
+        let guid = hex(head[6], head[6]);
+        let level = hexf(head[8], head[8]);
+        let t = crate::damage::tests::g18_table();
+        let (mm, empty) = (crate::damage::tests::g18_matrix(&t), ModifierMatrix::new());
+        const UNWRITTEN: [usize; 5] = [0x15, 0x1B, 0x59, 0x5A, 0x5B];
+        let (mut rows, mut posted, mut physics_read, mut stops, mut misses) = (0, 0, 0, 0, 0);
+        for (line, c) in hit_rows(table) {
+            assert_eq!(c.len(), 20, "{line}");
+            let ft: Vec<f32> = c[2].split(',').map(|v| hexf(v, line)).collect();
+            let request = RayRequest { from: [ft[0], ft[1], ft[2]], to: [ft[3], ft[4], ft[5]], mask: BULLET_MASK, ignore: 0, ignore_flag: 1, tag: 0 };
+            let hit = WorldRayHit {
+                point: Vec3::new(101.5, -2.0, 202.0),
+                normal: Vec3::new(0.6, 0.8, 0.0),
+                fraction: 0.25,
+                owner_guid: 0,
+                owner_kind: 0,
+                owner_flag_15: false,
+                link_index: 0,
+                surface: [4, 3],
+                surface_flag: 2,
+                shape_keys: [0; 8],
+            };
+            let jobs = RayJobs { generation: gen, flushed: vec![request; 5], results: vec![Some(hit); 5], requests: Vec::new() };
+            let mut rec = round((u32::from(gen.wrapping_sub(1)) << 16) | 5);
+            rec.flags = flags0 | hex(c[7], line);
+            rec.travelled = hexf(c[6], line);
+            let matrix = match c[3] {
+                "mm" => &mm,
+                "empty" => &empty,
+                m => panic!("{line}: matrix {m}"),
+            };
+            let key = (c[4] != "-").then(|| DamageKeyComponent(hex(c[4], line)));
+            let pp = (c[5] != "-").then(|| {
+                let w: Vec<f32> = c[5].split(',').map(|v| hexf(v, line)).collect();
+                ProjectilePhysics {
+                    mass: 0.0,
+                    damage: w[0],
+                    damage_dropoff: w[1],
+                    damage_dropoff_start: w[2],
+                    damage_dropoff_stop: w[3],
+                    damage_minimum: w[4],
+                    gravity_scale: 0.0,
+                    hero_multiplier: w[5],
+                    fired_from_weapon: 0,
+                }
+            });
+            let queries: Vec<Vec<u32>> =
+                c[18].split(';').map(|q| q.split(',').map(|v| if v.starts_with("0x") { hex(v, line) } else { v.parse().unwrap() }).collect()).collect();
+            let mut asked = 0;
+            let got = resolve(&mut rec, &jobs, level, &mut |p, flag| {
+                let q = &queries[asked];
+                asked += 1;
+                assert_eq!((p.map(f32::to_bits), u32::from(flag)), ([q[0], q[1], q[2]], q[3]), "{line}: query {asked}");
+                (q[4] == 1, (q[5] == 1).then_some(f32::from_bits(q[6])))
+            })
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert_eq!(asked, queries.len(), "{line}: the queries");
+            let RayResult::Water(w) = got else { panic!("{line}: not a water hit: {got:?}") };
+            let mut hits = Vec::new();
+            let outcome = water_hit(&mut rec, guid, &w, key, pp.as_ref(), matrix, &mut hits);
+            let seed = 0xDEAD_BEEF;
+            let (stop, hit_b, hguid, hpos) = match outcome {
+                HitOutcome::Miss => (0, 0, seed, [seed; 3]),
+                HitOutcome::Stop => (1, 1, seed, [seed; 3]),
+                HitOutcome::PassThrough { guid, pos } => (0, 1, guid, pos.map(f32::to_bits)),
+            };
+            let exe_out: Vec<u32> = (8..17).map(|i| if i < 11 { c[i].parse().unwrap() } else { hex(c[i], line) }).collect();
+            let port_out = vec![1, stop, hit_b, hguid, hpos[0], hpos[1], hpos[2], rec.travelled.to_bits(), rec.flags];
+            assert_eq!(port_out, exe_out, "{line}: al, stop, hit, guid, pos, +0x64, +0x9C");
+            let calls: Vec<&str> = c[17].split(',').collect();
+            assert_eq!(calls.contains(&"P"), matrix.cell(WaterHit::SURFACE_KEY, key.map_or(DEFAULT_DAMAGE_KEY, |k| k.0)).is_some_and(|m| m > 0.0), "{line}: the ProjectilePhysics read");
+            match (c[19], hits.as_slice()) {
+                ("-", []) => misses += 1,
+                (exe, [m]) => {
+                    let mut port = m.bytes().to_vec();
+                    let exe: Vec<u8> = (0..exe.len()).step_by(2).map(|i| u8::from_str_radix(&exe[i..i + 2], 16).unwrap()).collect();
+                    assert_eq!(exe.len(), 0x5C, "{line}");
+                    for &o in &UNWRITTEN {
+                        assert_eq!((exe[o], port[o]), (0xA5, 0), "{line}: message +0x{o:02X} is unwritten stack");
+                        port[o] = 0xA5;
+                    }
+                    assert_eq!(port, exe, "{line}: the message");
+                    posted += 1;
+                }
+                (exe, port) => panic!("{line}: exe posted {exe}, port {port:?}"),
+            }
+            physics_read += usize::from(calls.contains(&"P"));
+            stops += stop as usize;
+            rows += 1;
+        }
+        assert_eq!((rows, posted, misses, physics_read, stops), (1830, 1827, 3, 183, 549), "G21 rows, posts, no-physics returns, physics reads, stops");
     }
 
     /// The `#`-headed gate tables of the notes repo's `weapons_damage/gates/gen_g19_hit_check.py`.
