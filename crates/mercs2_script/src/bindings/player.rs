@@ -175,19 +175,15 @@ pub const REQUIRED: &[Required] = &[
 /// Read from the player world, or yield `dflt` when the host owns none (smoke/example hosts).
 fn wr<T>(h: &SharedHost, dflt: T, f: impl FnOnce(&PlayerWorld) -> T) -> T {
     let g = h.borrow();
-    match g.player_world_ref() {
-        Some(w) => f(w),
-        None => dflt,
-    }
+    let Some(w) = g.player_world_ref() else { return dflt };
+    f(&w)
 }
 
 /// Mutate the player world, or yield `dflt` when the host owns none.
 fn wm<T>(h: &SharedHost, dflt: T, f: impl FnOnce(&mut PlayerWorld) -> T) -> T {
     let mut g = h.borrow_mut();
-    match g.player_world() {
-        Some(w) => f(w),
-        None => dflt,
-    }
+    let Some(mut w) = g.player_world() else { return dflt };
+    f(&mut w)
 }
 
 /// `0` → Lua `nil`. The GUID contract for every handle-returning body.
@@ -211,7 +207,8 @@ fn on_player<T>(
     f: impl FnOnce(&mercs2_player::PlayerObject) -> T,
 ) -> T {
     let g = h.borrow();
-    match g.player_world_ref().and_then(|w| w.roster.by_guid(player.raw())) {
+    let Some(w) = g.player_world_ref() else { return dflt };
+    match w.roster.by_guid(player.raw()) {
         Some(p) => f(p),
         None => dflt,
     }
