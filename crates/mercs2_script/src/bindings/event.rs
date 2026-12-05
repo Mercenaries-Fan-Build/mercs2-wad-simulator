@@ -166,9 +166,55 @@ impl GuiEvent {
         match self {
             GuiEvent::HealthUpdate => Some(vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0]),
             GuiEvent::AmmoUpdate => Some(vec![0; 7]),
+            GuiEvent::ReticleUpdate => Some(RETICLE_INITIAL.to_vec()),
             _ => None,
         }
     }
+}
+
+/// The `GuiReticleUpdate` checker's record as words, from record `+0x20` (the exe's 0x50-byte record,
+/// `0x5EF940`): `[+0x20 owner, +0x24 character, +0x28 last target, +0x2C..+0x2F flag bytes,
+/// +0x30 relation, +0x34 screen x, +0x38 screen y, +0x3C spread x, +0x40 spread y, +0x44 health,
+/// +0x48 max health, +0x4C seconds on the target]`. The flag word holds `+0x2C` (a target is locked),
+/// `+0x2D` (screen position posted) and `+0x2E` (spread posted) in its three low bytes.
+pub const RETICLE_WORDS: usize = 12;
+/// The parse (`0x5EF000`, it also stores `+0x20`/`+0x24`) leaves the record at: `+0x28 = 0`, `+0x2C = 1`,
+/// `+0x2D = +0x2E = 0`, `+0x30..+0x40 = 0.0`, `+0x44 = +0x48 = [0xDFDB5C]` (-1.0), `+0x4C = 0.0`
+/// (`0x5EF0F7..0x5EF127`). The owner and character words stay 0 until the host parses them.
+pub const RETICLE_INITIAL: [u32; RETICLE_WORDS] = [
+    0,
+    0,
+    0,
+    0x0000_0001,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0xBF80_0000,
+    0xBF80_0000,
+    0,
+];
+
+/// The arguments `0x5EF750` pushes for a reticle record: relation, then screen x and y, or two nils
+/// when `+0x2D` is clear (`0x5EF800`), then spread x and y, or two nils when `+0x2E` is clear
+/// (`0x5EF89B`), then health and max health.
+pub fn reticle_payload(record: &[u32]) -> Vec<GuiArg> {
+    let num = |i: usize| GuiArg::Num(f32::from_bits(record[i]));
+    let flags = record[3];
+    let mut args = vec![num(4)];
+    if (flags >> 8) & 0xFF != 0 {
+        args.extend([num(5), num(6)]);
+    } else {
+        args.extend([GuiArg::Nil, GuiArg::Nil]);
+    }
+    if (flags >> 16) & 0xFF != 0 {
+        args.extend([num(7), num(8)]);
+    } else {
+        args.extend([GuiArg::Nil, GuiArg::Nil]);
+    }
+    args.extend([num(9), num(10)]);
+    args
 }
 
 /// One argument a GUI event hands its handlers, after the registration's own callback args.
@@ -177,6 +223,8 @@ pub enum GuiArg {
     /// A Lua number (the exe pushes single floats).
     Num(f32),
     Bool(bool),
+    /// A pushed nil (a slot the exe's push writes with type 0, `0x5EF800`).
+    Nil,
     Str(String),
     /// A table of named fields; a field holding `None` is absent, as the exe's nil-typed pushes are.
     Table(Vec<(&'static str, Option<f32>)>),
@@ -215,6 +263,7 @@ fn checker_args(event: GuiEvent, stored: &[u32]) -> LuaResult<Vec<GuiArg>> {
                 ("HolsteredPrimaryStoredAmmo", Some(int(4))),
             ])])
         }
+        GuiEvent::ReticleUpdate => Ok(reticle_payload(stored)),
         other => Err(mercs2_luac::rt::Error::RuntimeError(format!(
             "{}: no checker is modelled for this GUI event",
             other.name()
@@ -734,6 +783,7 @@ fn gui_arg_value(lua: &Lua, arg: &GuiArg) -> LuaResult<Value> {
     Ok(match arg {
         GuiArg::Num(n) => Value::Number(*n),
         GuiArg::Bool(b) => Value::Boolean(*b),
+        GuiArg::Nil => Value::Nil,
         GuiArg::Str(s) => Value::String(lua.create_string(s)?),
         GuiArg::Table(fields) => {
             let t = lua.create_table()?;
@@ -834,6 +884,62 @@ pub fn check_gui_event(
         }
         call_gui_handler(lua, &mgr, h, &args)?;
         posted += 1;
+    }
+    Ok(posted)
+}
+
+/// What a checker whose update mutates its own record decided this tick (`GuiReticleUpdate`,
+/// `FUN_005EF140`: it returns whether to post, and writes the record on ticks that do not post).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuiTick {
+    /// The record changed or not, nothing is posted.
+    Idle,
+    /// Post the record's arguments to the handler.
+    Post,
+    /// The registration's parse failed (`0x5EF000` returned false with an error string), so the exe
+    /// never had the registration: drop it.
+    Drop,
+}
+
+/// Run the update of GUI `event` for every handler registered for `owner`: `update` is given that
+/// handler's record to change in place and says whether to post. The record is kept after every tick,
+/// posted or not.
+pub fn check_gui_update(
+    lua: &Lua,
+    event: GuiEvent,
+    owner: u64,
+    update: &mut dyn FnMut(&mut Vec<u32>) -> Result<GuiTick, String>,
+) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let Some(initial) = event.initial_state() else {
+        return Err(mercs2_luac::rt::Error::RuntimeError(format!(
+            "{}: no checker is modelled for this GUI event",
+            event.name()
+        )));
+    };
+    let mut posted = 0;
+    for h in gui_handlers(&mgr, event, Some(owner)) {
+        let mut record = mgr.borrow().regs.get(&h.0).and_then(|r| r.gui_state.clone()).unwrap_or_else(|| initial.clone());
+        let tick = update(&mut record).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        match tick {
+            GuiTick::Drop => {
+                mgr.borrow_mut().regs.remove(&h.0);
+                continue;
+            }
+            GuiTick::Idle | GuiTick::Post => {
+                if let Some(r) = mgr.borrow_mut().regs.get_mut(&h.0) {
+                    r.gui_state = Some(record.clone());
+                }
+            }
+        }
+        if tick == GuiTick::Post {
+            let args = checker_args(event, &record)?;
+            call_gui_handler(lua, &mgr, h, &args)?;
+            posted += 1;
+        }
     }
     Ok(posted)
 }
