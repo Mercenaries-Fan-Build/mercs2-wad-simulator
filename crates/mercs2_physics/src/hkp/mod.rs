@@ -45,7 +45,7 @@
 //! | [`penetrations`] | the world's penetration query `0x8DBA60` with the all-pairs collector `0x8A90D0` and the agents' getPenetrations dispatch, and the game's box query `0x404630` / `0x403EC0` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, `hkpTriangleShape` `0x8ABD80` and the convex leaves and wrappers; castRayWithCollector (vtable `+0x10`) of the same shapes; the world caster `0x6B2890` / `0x6B26D0` with the layer-mask filter and the closest-hit collector `0x8BF450`; the game's clip `0x414090`; the followed-object cast `0x41C960` and the body box cast `0x41CCF0` |
 //! | [`character`] | the game's `hkpCharacterProxy` (`CharacterController`) and the human physics actor (`HumanPhysicsActor`, `FUN_004255C0`) |
-//! | [`geometry`] | createConvexGeometry `0x906AD0` and the `hkpConvexVerticesShape` ctor `0x8BBAF0` (the P2b car hull's): the points' sorts and welds up to the hull builder `0x93F190` |
+//! | [`geometry`] | createConvexGeometry `0x906AD0` and the `hkpConvexVerticesShape` ctor `0x8BBAF0` (the P2b car hull's): the points' sorts and welds and the hull builder `0x93F190`'s first pass (base hulls and merges) |
 //! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
 //!
 //! One step of the world is [`havok_world::HavokWorld::step`]: stepBegin with the dirty-island
