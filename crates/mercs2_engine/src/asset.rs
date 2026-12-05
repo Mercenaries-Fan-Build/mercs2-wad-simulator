@@ -969,11 +969,13 @@ mod tests {
             );
         }
 
-        /// Gate for the rounds' template reads: a round with no row of its own (the spawn copies none,
-        /// `FUN_00531850`) whose SceneObject names the shipped "Carbine Bullet" (`0x8000AF92`) resolves
-        /// (`FUN_00649C00`, one hop through `+0x14`) to that template's ProjectilePhysics and DamageKey rows as
-        /// `vz.wad` ships them, bit for bit (the values `mercs2_probe weapon-configs` exports, combat's
-        /// `the_carbine_and_its_bullet_read_their_authored_records`); a guid whose SceneObject names no
+        /// Gate for the rounds' template reads against the mid-mission capture's containers
+        /// (`mercs2_probe dump-pool 20261021_chris-jacobs-mid-mission.dmp ProjectilePhysics|DamageKey --key
+        /// 0x8000AF92`): the loaded templates hold as many rows as the live containers (ProjectilePhysics
+        /// `0x017BCB88` 109, DamageKey `0x017BDF38` 1039), and a round with no row of its own (the spawn copies
+        /// none, `FUN_00531850`) whose SceneObject names the "Carbine Bullet" (`0x8000AF92`) resolves
+        /// (`FUN_00649C00`, one hop through `+0x14`) to that key's captured records, bit for bit (ProjectilePhysics
+        /// at `0x214388E0`, `+0x00`..`+0x20`; DamageKey at `0x21582D5C`); a guid whose SceneObject names no
         /// template resolves to nothing.
         #[test]
         fn a_round_resolves_its_ammo_templates_shipped_rows() {
@@ -981,18 +983,28 @@ mod tests {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
             let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
             let t = src.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!((t.projectile_physics.len(), t.damage_key.len()), (109, 1039), "the capture's live record counts");
             let mut gm = mercs2_core::GuidMap::new();
             gm.set_scene(0x4000_0001, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_AF92, state: 2 });
             gm.set_scene(0x4000_0002, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
             let mut q = mercs2_core::delete_queue::DeleteQueue::default();
             let host = crate::round_host::EngineRoundHost { guids: &mut gm, queue: &mut q, templates: Some(&t), deleting: false };
             let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
-            assert_eq!(
-                [p.damage, p.damage_dropoff, p.damage_dropoff_start, p.damage_dropoff_stop, p.damage_minimum, p.gravity_scale, p.hero_multiplier].map(f32::to_bits),
-                [6.0f32, 0.1, 15.0, 50.0, 3.0, 0.0, 3.0].map(f32::to_bits)
-            );
+            let f = |v: f32| v.to_bits();
+            let words = [
+                f(p.mass),
+                f(p.damage),
+                f(p.damage_dropoff),
+                f(p.damage_dropoff_start),
+                f(p.damage_dropoff_stop),
+                f(p.damage_minimum),
+                f(p.gravity_scale),
+                f(p.hero_multiplier),
+                p.fired_from_weapon,
+            ];
+            assert_eq!(words, [0x3DCC_CCCD, 0x40C0_0000, 0x3DCC_CCCD, 0x4170_0000, 0x4248_0000, 0x4040_0000, 0, 0x4040_0000, 1], "the captured record 0x214388E0");
             let k = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap();
-            assert_eq!(k, Some(mercs2_formats::hash::pandemic_hash_m2("Bullet")));
+            assert_eq!(k, Some(0x74FD_1BA9), "the captured DamageKey 0x21582D5C");
             assert_eq!(resolve(&host, 0x4000_0002, |g| host.damage_key_row(g)), Ok(None));
         }
 
