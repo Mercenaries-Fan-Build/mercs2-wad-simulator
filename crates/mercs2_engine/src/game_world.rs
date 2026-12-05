@@ -1542,7 +1542,7 @@ pub struct StreamStats {
 /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on (a listener's
 /// complete made it, [`StreamingWorld::equipment_link_complete`]): that entity takes `built`'s components
 /// and `built` goes. With none bound, `built` is the entity.
-fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::World, key: u32, built: mercs2_core::Entity) -> Result<mercs2_core::Entity, String> {
+pub(crate) fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::World, key: u32, built: mercs2_core::Entity) -> Result<mercs2_core::Entity, String> {
     let Some(bound) = guids.entity_of(key).filter(|&b| b != built && world.contains(b)) else { return Ok(built) };
     let mut components = mercs2_core::hecs::EntityBuilder::new();
     components.add_bundle(world.take(built).map_err(|_| format!("0x{key:08X}: its visual entity {built:?} is not in the world"))?);
@@ -1584,6 +1584,41 @@ fn release_visual(guids: &mut mercs2_core::GuidMap, world: &mut mercs2_core::Wor
             let _ = world.despawn(e);
         }
     }
+}
+
+/// Whether `e` carries any of the records [`take_records`] keeps past a visual.
+pub(crate) fn carries_records(world: &mercs2_core::World, e: mercs2_core::Entity) -> bool {
+    world.get::<&crate::combat::components::RuntimeInventory>(e).is_ok() || world.get::<&crate::combat::components::Equipment>(e).is_ok()
+}
+
+/// The visual entity `e` of an activated human `key` goes, its physics `actor` already taken off it. The
+/// exe's deactivate listeners (slot `+0x1C`, `0x4F6B77`) each drop only their own record: `_HumanPhysics`
+/// (vtable `0xBCC8D4`) `0x66A3C0` destroys the actor of container `0x17BF888` (its `+0xE0` is `0x63EF20`,
+/// `return 1`, so always) and the animation's (vtable `0xBCC598`) `0x6686F0` its tables and controllers, while
+/// EquipmentLink's is `ret 4`, so the records outlive the human. As [`release_visual`]: one still bound that
+/// carries records keeps them under the same handle and stays bound, any other is unbound; either way the visual's
+/// components go now and the actor stays on the entity for the drain ([`crate::locomotion::apply_human_ops`]),
+/// which takes it out of the Havok world. Departure: the exe destroys the actor in the deactivate itself; the port
+/// defers that to the activation window's drain, so a wake before the drain joins its new visual onto the bound
+/// entity beside the old actor, which the drain then removes.
+pub(crate) fn release_human(
+    guids: &mut mercs2_core::GuidMap,
+    world: &mut mercs2_core::World,
+    key: u32,
+    e: mercs2_core::Entity,
+    actor: mercs2_physics::hkp::character::HumanPhysicsActor,
+) -> HavokOp {
+    let live = guids.entity_of(key) == Some(e);
+    let mut kept = match take_records(world, e).filter(|_| live) {
+        Some(records) => records,
+        None => {
+            guids.unbind(e);
+            mercs2_core::hecs::EntityBuilder::new()
+        }
+    };
+    kept.add(actor);
+    world.spawn_at(e, kept.build());
+    HavokOp::RemoveHuman { entity: e }
 }
 
 /// Map a world XZ to the 20×20 low-res terrain grid cell (`row*20+col`); tiles are 400 m from -3800.
@@ -1641,8 +1676,9 @@ pub enum HavokOp {
         position: mercs2_core::glam::Vec3,
         ai_record: Option<i32>,
     },
-    /// A human's destruction: its physics actor out of the Havok world, then the entity despawned
-    /// ([`crate::locomotion::remove_human`]).
+    /// A human's destruction: its physics actor out of the Havok world
+    /// ([`crate::locomotion::remove_human`]), then the entity despawned unless it carries records
+    /// ([`release_human`]).
     RemoveHuman { entity: mercs2_core::Entity },
 }
 
@@ -3738,12 +3774,12 @@ impl StreamingWorld {
         if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
         }
-        // A human's physics actor leaves the Havok world before its entity goes, in the drain. A human
+        // A human's physics actor leaves the Havok world in the drain ([`release_human`]). A human
         // whose activation has not been drained yet leaves the queue unactivated (INFERRED: the exe's
         // queue removal on a deactivation before the drain is not read).
-        if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
-            self.guids.borrow_mut().unbind(e);
-            self.human_ops.push(HavokOp::RemoveHuman { entity: e });
+        if let Ok(actor) = world.remove_one::<mercs2_physics::hkp::character::HumanPhysicsActor>(e) {
+            let op = release_human(&mut self.guids.borrow_mut(), world, key, e, actor);
+            self.human_ops.push(op);
         } else {
             self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
             release_visual(&mut self.guids.borrow_mut(), world, key, e);
