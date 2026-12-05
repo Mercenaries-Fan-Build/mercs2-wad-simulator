@@ -1844,6 +1844,15 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     };
                     let now = std::time::Instant::now();
                     let idle = flow.round(&self.script, &self.script_host, ctx.dt, &mut service);
+                    // The frame's link-tree pass `FUN_004FCD20` (`0x4C9A10`), which `FUN_004C9740` runs after
+                    // the grid step (`0x4C998F`) and the scripts' pump (`0x4C99A9`): the roots the frame
+                    // posted, the scripts' SetTransforms among them, have their children placed in it.
+                    {
+                        let writes = mercs2_engine::locomotion::humans_take_row_writes(&world.borrow(), &mut guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+                        let mut stream = stream.borrow_mut();
+                        stream.link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
+                        stream.link_pass(&mut world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
+                    }
                     // The scripts dismiss the loading screen when the load is over
                     // (`Gui.OnGlobalExit` in `MrxState._GlobalExit`, `mrxstate.lua:121`); what
                     // they do next is play.
@@ -1911,6 +1920,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     let viewer = self.player.pos.to_array();
                     let settled = loop {
                         sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
+                        // The link-tree pass after the grid step, as each frame `FUN_004C9740` runs it
+                        // (`0x4C998F`, then `0x4C9A10`): the roots the step's activations posted are solved.
+                        sw.link_pass(&mut ctx.world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
                         // Each pre-warm step's Havok deltas go to the add queue, which the enqueue
                         // flushes when it is full and the first physics step otherwise; a unit that
                         // wakes and hibernates before its flush has its pending add cancelled.
