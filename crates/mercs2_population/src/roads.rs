@@ -54,6 +54,9 @@ pub enum RoadContainer {
     /// `RoadIntersection` `0x17BE9D8`: 31 words (124 bytes); the `RtRoadIntersection` build `0x4DE3C0` answers false
     /// without one (`0x4DE3E6`). Its flags `[0x17BE9E0]` are 0 in the mid-mission capture: the template fallback.
     RoadIntersection,
+    /// `Health` `0x17BBF58`: 2 words (stride 8); the build reads word 0 of a link child's row as a float
+    /// (`0x4DEB8D`). Its flags `[0x17BBF60]` are 0 in both captures: the template fallback (inline at `0x4DEA7B`).
+    Health,
 }
 
 impl RoadContainer {
@@ -64,6 +67,7 @@ impl RoadContainer {
             RoadContainer::LaneData => 16,
             RoadContainer::LaneZeroDirection => 1,
             RoadContainer::RoadIntersection => 31,
+            RoadContainer::Health => 2,
         }
     }
 }
@@ -257,14 +261,14 @@ pub(crate) fn x87_copy(v: f32) -> f32 {
 
 /// `0x824D90` (`edi` = the transform, `esi` = out): `pos + D3DXVec3TransformNormal(v, rotation(normalise(q)))`, the
 /// sums `addss`.
-fn transform_point(pos: [f32; 3], rot: &[f32; 16], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn transform_point(pos: [f32; 3], rot: &[f32; 16], v: [f32; 3]) -> [f32; 3] {
     let r = d3dx::vec3_transform_normal(v, rot);
     [sse::add(pos[0], r[0]), sse::add(pos[1], r[1]), sse::add(pos[2], r[2])]
 }
 
 /// The rotation `D3DXQuaternionNormalize` then `D3DXMatrixRotationQuaternion` (imports `0x96BC7C`, `0x96BC82`) make, as
 /// the full 4×4 (column 3 and row 3 of the identity).
-fn rotation(q: [f32; 4]) -> [f32; 16] {
+pub(crate) fn rotation(q: [f32; 4]) -> [f32; 16] {
     let m = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(q));
     [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, ONE]
 }
