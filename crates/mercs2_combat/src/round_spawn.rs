@@ -512,8 +512,13 @@ pub trait RoundHost: SceneHost {
     /// one reader, `0x0066AF34`, queues no delete (`FUN_004F2A00(guid, 0)`) for a row removal while it is set.
     fn set_deleting(&mut self, on: bool);
     /// `FUN_006748C0`, thiscall on `[0x01176108]` (`0x00D8A41C` in both captures), five words: the guid and the
-    /// record's bytes `+7`, `+4`, `+6`, `+5` (`ret 0x14`).
-    fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<(), String>;
+    /// record's bytes `+7`, `+4`, `+6`, `+5` (`ret 0x14`). Among what it does, its second sweep
+    /// (`0x0067588F`–`0x006758EE`) removes `guid`'s row from each runtime container whose id, from `[0x01176060]` + 21
+    /// for `[0x01176068]` ids (236..250 in the mid-mission capture), has its bit set in `guid`'s `0x00DF6D08` row, through
+    /// the table `0x00EDBAC8` (vtable `+0x1C`), each remove clearing its bit as [`RoundHost::row_removed`] does.
+    /// Returns those ids; 236 is RuntimeProjectile (`0x017BED48`), whose row is this crate's. That the record's
+    /// `+7 & 0xF == 0` path (`0x006748E5`) reaches the sweep is read from the bytes, not run.
+    fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String>;
     /// `FUN_004F2C70` (`jmp [0x0245F61C]`, `0x006B1C90` in both captures) with `esi` = the record: it appends the
     /// record to the queue `0x017117E0` (count `0x01711798`, tags `0x017317E0`), under the same tag scheme as
     /// `0x016E9778`.
@@ -620,7 +625,7 @@ impl DeleteQueue {
 /// call. Then the exe drains a second queue (`FUN_004F2D10`: guids only, counts `0x01739808`, CS `0x01751850`) into
 /// `{guid, 0}` records for [`delete_record`]; that queue's producers are unread and none is ported, so it is empty
 /// in the port (empty in both captures as well); it is listed in the support inventory.
-pub fn consume<H: RoundHost>(world: &mut World, table: &ProjectileTable, spawn: &mut RoundSpawn, host: &mut H) -> Result<(), String> {
+pub fn consume<H: RoundHost>(world: &mut World, table: &mut ProjectileTable, spawn: &mut RoundSpawn, host: &mut H) -> Result<(), String> {
     drain_each(host, H::delete_queue, |host, record| delete_record(world, table, spawn, host, &record).map(|_| ()))
 }
 
@@ -644,16 +649,17 @@ fn drain_each<T: ?Sized>(
 /// 4. `+7 & 0x80 == 0` (`0x004F2B58`): [`RoundHost::set_deleting`] around [`RoundHost::deactivate`]
 ///    (`FUN_004F6AB0`); when its sweep reports id 217 the round's RuntimeOwnerGuid row goes, as in
 ///    [`destroy_round`].
-/// 5. [`RoundHost::delete_notify`].
+/// 5. [`RoundHost::delete_notify`]; when its second sweep reports id 236 the round's RuntimeProjectile row goes
+///    and with it its [`ProjectileTable`] entry (a pooled round the pool tick evicted still has both).
 /// 6. `+7 & 0xF == 0` (`0x004F2B99`): [`RoundHost::queue_freed`].
 /// 7. true.
 ///
 /// The round is the one [`destroy_round`] deleted ([`RoundSpawn::deleted`]) or one still in `table` (the pool
-/// tick's eviction). A deleted round's entity holds no component once its last row goes: it is despawned then
-/// (the exe has rows only, no entity). A guid the crate holds no round for changes nothing in `world`.
+/// tick's eviction). A round's entity holding no component once a row goes is despawned then (the exe has rows
+/// only, no entity). A guid the crate holds no round for changes nothing in `world`.
 pub fn delete_record(
     world: &mut World,
-    table: &ProjectileTable,
+    table: &mut ProjectileTable,
     spawn: &mut RoundSpawn,
     host: &mut impl RoundHost,
     record: &DeleteRecord,
@@ -671,26 +677,43 @@ pub fn delete_record(
         let ids = host.deactivate(guid);
         host.set_deleting(false);
         if ids?.contains(&RUNTIME_OWNER_GUID_ID) {
-            let deleted = spawn.deleted.get(&guid).copied();
-            if let Some(e) = deleted.or_else(|| table.entity(guid)) {
-                match world.remove_one::<RuntimeOwnerGuid>(e) {
-                    Ok(_) | Err(hecs::ComponentError::MissingComponent(_)) => {}
-                    Err(hecs::ComponentError::NoSuchEntity) => return Err(format!("round 0x{guid:08X}: its entity {e:?} is gone")),
-                }
-            }
-            if let Some(e) = deleted {
-                if world.entity(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} is gone"))?.component_types().next().is_none() {
-                    world.despawn(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} is gone"))?;
-                    spawn.deleted.remove(&guid);
-                }
+            if let Some(e) = round_entity(table, spawn, guid) {
+                remove_round_row::<RuntimeOwnerGuid>(world, spawn, guid, e)?;
             }
         }
     }
-    host.delete_notify(guid, b7, b4, b6, b5)?;
+    if host.delete_notify(guid, b7, b4, b6, b5)?.contains(&RUNTIME_PROJECTILE_ID) {
+        if let Some(e) = round_entity(table, spawn, guid) {
+            if table.entity(guid) == Some(e) {
+                table.remove(guid);
+            }
+            remove_round_row::<RuntimeProjectile>(world, spawn, guid, e)?;
+        }
+    }
     if b7 & 0xF == 0 {
         host.queue_freed(record)?;
     }
     Ok(true)
+}
+
+/// The round [`delete_record`] acts on: the one [`destroy_round`] deleted, else the one in `table`.
+fn round_entity(table: &ProjectileTable, spawn: &RoundSpawn, guid: u32) -> Option<hecs::Entity> {
+    spawn.deleted.get(&guid).copied().or_else(|| table.entity(guid))
+}
+
+/// A sweep's remove of `guid`'s row `T` (`0x005E0580`: a row it does not have stays absent) on its round's entity
+/// `e`. An entity left with no component is despawned and its deleted link goes.
+fn remove_round_row<T: hecs::Component>(world: &mut World, spawn: &mut RoundSpawn, guid: u32, e: hecs::Entity) -> Result<(), String> {
+    let gone = || format!("round 0x{guid:08X}: its entity {e:?} is gone");
+    match world.remove_one::<T>(e) {
+        Ok(_) | Err(hecs::ComponentError::MissingComponent(_)) => {}
+        Err(hecs::ComponentError::NoSuchEntity) => return Err(gone()),
+    }
+    if world.entity(e).map_err(|_| gone())?.component_types().next().is_none() {
+        world.despawn(e).map_err(|_| gone())?;
+        spawn.deleted.remove(&guid);
+    }
+    Ok(())
 }
 
 /// `FUN_006654B0`: `guid`'s SceneObject template, 0 for a guid that is not above 0 as a signed word (every
@@ -1688,7 +1711,7 @@ mod tests {
         fn set_deleting(&mut self, _on: bool) {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<(), String> {
+        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
@@ -2206,7 +2229,7 @@ mod tests {
         fn set_deleting(&mut self, _on: bool) {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<(), String> {
+        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
@@ -2455,6 +2478,8 @@ mod tests {
         scene_instance: u32,
         /// The queue [`RoundHost::queue_delete`] writes besides logging `Q`.
         queue: DeleteQueue,
+        /// The ids [`RoundHost::delete_notify`]'s second sweep reports (G27 hooks it: none).
+        notified: Vec<i16>,
     }
 
     impl PoolHost {
@@ -2635,10 +2660,10 @@ mod tests {
         fn set_deleting(&mut self, on: bool) {
             self.deleting = on;
         }
-        fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<(), String> {
+        fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String> {
             let ecx = self.g27.expect("only G27 reaches FUN_006748C0");
             self.calls.push(format!("N:0x{ecx:08X}:0x{guid:08X}:0x{b7:08X}:0x{b4:08X}:0x{b6:08X}:0x{b5:08X}"));
-            Ok(())
+            Ok(self.notified.clone())
         }
         fn queue_freed(&mut self, record: &DeleteRecord) -> Result<(), String> {
             self.calls.push(format!("Q:0x{:08X}:0x{:08X}", record.guid, u32::from_le_bytes(record.bytes)));
@@ -3033,7 +3058,7 @@ mod tests {
             let e = world.spawn((RuntimeOwnerGuid(0x4000_1234),));
             let mut spawn = RoundSpawn::default();
             spawn.deleted.insert(guid, e);
-            let got = delete_record(&mut world, &ProjectileTable::default(), &mut spawn, &mut host, &DeleteRecord { guid, bytes }).unwrap();
+            let got = delete_record(&mut world, &mut ProjectileTable::default(), &mut spawn, &mut host, &DeleteRecord { guid, bytes }).unwrap();
             assert_eq!(u8::from(got).to_string(), c[7], "{line}: the result");
             assert_eq!(u8::from(host.deleting).to_string(), c[8], "{line}: [0x01175D29] after");
             let calls = host.finish();
@@ -3058,7 +3083,7 @@ mod tests {
         let mut spawn = RoundSpawn::default();
         spawn.deleted.insert(0x4000_0001, e);
         let rec = DeleteRecord { guid: 0x4000_0001, bytes: [0; 4] };
-        assert!(delete_record(&mut world, &ProjectileTable::default(), &mut spawn, &mut host, &rec).unwrap());
+        assert!(delete_record(&mut world, &mut ProjectileTable::default(), &mut spawn, &mut host, &rec).unwrap());
         assert!(world.get::<&RuntimeOwnerGuid>(e).is_ok() && spawn.deleted.contains_key(&0x4000_0001));
         let mut r = record(&["0"; 19].join(","));
         r.flags = PF_LAUNCHED;
@@ -3067,8 +3092,46 @@ mod tests {
         table.insert(0x4000_0002, pooled);
         host.swept = vec![RUNTIME_OWNER_GUID_ID];
         let rec = DeleteRecord { guid: 0x4000_0002, bytes: [0; 4] };
-        assert!(delete_record(&mut world, &table, &mut spawn, &mut host, &rec).unwrap());
+        assert!(delete_record(&mut world, &mut table, &mut spawn, &mut host, &rec).unwrap());
         assert!(world.get::<&RuntimeOwnerGuid>(pooled).is_err() && world.get::<&RuntimeProjectile>(pooled).is_ok());
+        assert_eq!(table.entity(0x4000_0002), Some(pooled), "no id 236 reported: the table entry stays");
+    }
+
+    /// A pooled round the pool tick evicts still has its RuntimeProjectile row and table entry: they go when
+    /// [`RoundHost::delete_notify`]'s second sweep reports id 236 (`FUN_006748C0` `0x0067588F`–`0x006758EE`), its
+    /// RuntimeOwnerGuid when `FUN_004F6AB0`'s sweep reports 217, and the emptied entity with them.
+    #[test]
+    fn an_evicted_round_goes_when_the_second_sweep_reports_236() {
+        let key = 0x4000_0003;
+        let mut host = PoolHost {
+            check: true,
+            id_rows: [key].into(),
+            swept: vec![RUNTIME_OWNER_GUID_ID],
+            notified: vec![RUNTIME_PROJECTILE_ID],
+            g27: Some(0),
+            ..PoolHost::default()
+        };
+        let mut world = World::new();
+        let e = world.spawn((record(&["0"; 19].join(",")), RuntimeOwnerGuid(7)));
+        let mut table = ProjectileTable::default();
+        table.insert(key, e);
+        let mut spawn = RoundSpawn::default();
+        spawn.pool.count = EVICT_ABOVE + 1;
+        for (i, p) in spawn.pool.entries.iter_mut().enumerate().take(spawn.pool.count as usize) {
+            *p = PoolEntry { template: 0x8000_0001, key: 0x4000_1000 + i as u32, instance: 0, flags: 0, age: 0 };
+        }
+        spawn.pool.entries[1] = PoolEntry { template: 0x8000_0001, key, instance: 0, flags: 0, age: EVICT_AGE };
+        spawn.pool.tick(&mut host).unwrap();
+        assert_eq!(host.queue.records, [(DeleteRecord { guid: key, bytes: [0; 4] }, 1)], "the eviction queues the key");
+        consume(&mut world, &mut table, &mut spawn, &mut host).unwrap();
+        assert!(!world.contains(e) && table.entity(key).is_none() && host.queue.records.is_empty());
+        // Without 236 reported the row and the entry stay (the exe keeps the row).
+        let e = world.spawn((record(&["0"; 19].join(",")), RuntimeOwnerGuid(7)));
+        table.insert(key, e);
+        host.notified.clear();
+        host.queue_delete(key);
+        consume(&mut world, &mut table, &mut spawn, &mut host).unwrap();
+        assert!(world.get::<&RuntimeProjectile>(e).is_ok() && table.entity(key) == Some(e));
     }
 
     /// G29's queue state: the count, the mask, pending 0 and 1 (as the u32s the generator reads), then the records
@@ -3180,7 +3243,7 @@ mod tests {
         }
         assert_eq!(host.queue.records.len(), 2);
         host.calls.clear();
-        consume(&mut world, &table, &mut spawn, &mut host).unwrap();
+        consume(&mut world, &mut table, &mut spawn, &mut host).unwrap();
         assert!(host.queue.records.is_empty() && host.queue.pending[DELETE_CONSUMER] == 0);
         assert!(rounds.iter().all(|&e| !world.contains(e)) && spawn.deleted.is_empty());
         let order: Vec<&String> = host.calls.iter().filter(|c| c.starts_with("C:")).collect();
