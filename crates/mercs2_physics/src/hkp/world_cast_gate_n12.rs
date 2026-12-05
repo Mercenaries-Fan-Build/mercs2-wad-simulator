@@ -2051,12 +2051,15 @@ fn the_box_query_filter_rewrite_keeps_its_mask() {
 // point). Each row holds the pair's getClosestPoints VA as the dispatcher names it, the exit 0x8CF700 took and the
 // points it added. `linear_cast_neg_*.bin` hold, for one changed exe instruction each, the rows whose points change.
 
+use super::capsule_agent::capsule_capsule_closest_points;
 use super::convex_agent::{get_closest_points, linear_cast, CastCollector, CastPoint, LinearCastInput, ShapeB};
 use super::input::AgentConfig;
 use super::shape::TriangleShape;
 
-/// agent2 #29's getClosestPoints, the one the port answers; every other VA of the table is unported.
+/// agent2 #29's and #38's getClosestPoints, the ones the port answers; every other VA of the table is unported.
 const G10_CONVEX_CLOSEST: u32 = 0x8CEB30;
+const G10_CAPSULE_CAPSULE: u32 = 0x8B7130;
+const G10_PORTED: [u32; 2] = [G10_CONVEX_CLOSEST, G10_CAPSULE_CAPSULE];
 const G10_TAGS: [&str; 12] = ["away", "count", "end", "eoc", "hit", "imm", "imm0", "mep", "nofirst", "noloop", "reach", "x"];
 
 enum G10Shape {
@@ -2174,46 +2177,52 @@ fn g10_cast(row: &G10Row) -> Result<Vec<[u32; 8]>, String> {
         G10Shape::Triangle(t) => ShapeB::Triangle(t),
     };
     let mut closest = |ta: &[f32; 16], tol: f32| -> Result<Option<CastPoint>, String> {
-        if row.closest != G10_CONVEX_CLOSEST {
-            return Err(format!("getClosestPoints 0x{:X} is not ported", row.closest));
+        match (row.closest, &row.a, &row.b) {
+            (G10_CONVEX_CLOSEST, _, _) => Ok(get_closest_points(&row.a, shape_b, ta, &row.tb, tol)),
+            (G10_CAPSULE_CAPSULE, Convex::Capsule(a), G10Shape::Convex(Convex::Capsule(b))) => Ok(capsule_capsule_closest_points(a, b, ta, &row.tb, tol)),
+            _ => Err(format!("getClosestPoints 0x{:X} is not ported", row.closest)),
         }
-        Ok(get_closest_points(&row.a, shape_b, ta, &row.tb, tol))
     };
     let mut c = G10Collector { early_out: row.early_out, points: Vec::new() };
     linear_cast(&row.input, &row.ta, &mut closest, &mut c)?;
     Ok(c.points)
 }
 
-/// G10a: on every row whose pair is agent2 #29 the port's linear cast adds the exe's points (position, normal and
-/// the fraction in w, bit for bit), or none where the exe adds none; the other pairs' rows (box-box `0x8B1860`, the
-/// capsule pairs the dispatcher sends elsewhere) are exactly the rows the port refuses. Every exit of 0x8CF700 is
-/// among the rows.
+/// G10a: on every row whose pair's getClosestPoints is ported (agent2 #29 `0x8CEB30`, #38 `0x8B7130`) the port's
+/// linear cast adds the exe's points (position, normal and the fraction in w, bit for bit), or none where the exe
+/// adds none; the other pairs' rows (box-box `0x8B1860`, capsule-triangle `0x8B8390`) are exactly the rows the port
+/// refuses. Every exit of 0x8CF700 is among the rows.
 #[test]
 fn the_linear_cast_equals_the_executable() {
     let rows = g10_table();
     let (mut bad, mut refused, mut points) = (Vec::new(), 0usize, 0usize);
     let mut tags = std::collections::BTreeMap::new();
+    let mut ported = std::collections::BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         *tags.entry(row.tag).or_insert(0usize) += 1;
         match g10_cast(row) {
-            Ok(got) if row.closest == G10_CONVEX_CLOSEST => {
+            Ok(got) if G10_PORTED.contains(&row.closest) => {
+                *ported.entry(row.closest).or_insert(0usize) += 1;
                 points += got.len();
                 if got != row.points {
                     bad.push(format!("row {i} (category {}, exit {}): port {got:08X?}\n  exe {:08X?}", row.category, row.tag, row.points));
                 }
             }
             Ok(got) => bad.push(format!("row {i}: getClosestPoints 0x{:X} is unported, yet the port answered {got:08X?}", row.closest)),
-            Err(e) if row.closest != G10_CONVEX_CLOSEST => {
+            Err(e) if !G10_PORTED.contains(&row.closest) => {
                 assert!(e.contains("not ported"), "row {i}: {e}");
                 refused += 1;
             }
             Err(e) => bad.push(format!("row {i}: {e}")),
         }
     }
-    println!("[n12-linear] {} rows, {points} points, {refused} on unported pairs, exits {tags:?}, {} differ", rows.len(), bad.len());
+    println!("[n12-linear] {} rows, {points} points, {refused} on unported pairs, ported rows by getClosestPoints {ported:X?}, exits {tags:?}, {} differ", rows.len(), bad.len());
     assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
     for t in G10_TAGS {
         assert!(tags.get(t).copied().unwrap_or(0) > 0, "no row leaves 0x8CF700 by exit {t}");
+    }
+    for f in G10_PORTED {
+        assert!(ported.get(&f).copied().unwrap_or(0) > 0, "no row runs the ported getClosestPoints 0x{f:X}");
     }
     assert!(refused > 0 && points > 0, "the gate needs rows on unported pairs and rows with points");
 }
@@ -2234,7 +2243,7 @@ fn the_linear_cast_fails_each_negative_control() {
         for _ in 0..n {
             let i = r.u32() as usize;
             let mutated = g10_points(&mut r);
-            if rows[i].closest != G10_CONVEX_CLOSEST {
+            if !G10_PORTED.contains(&rows[i].closest) {
                 assert!(g10_cast(&rows[i]).is_err(), "{name}: row {i} is on an unported pair");
                 continue;
             }
@@ -2243,5 +2252,136 @@ fn the_linear_cast_fails_each_negative_control() {
             assert_eq!(got, rows[i].points, "{name}: row {i}");
         }
         assert!(r.0.is_empty(), "{name}: bytes left");
+    }
+}
+
+// ---- G10c: the capsule pairs' getClosestPoints 0x8B7130 (capsule-capsule) and 0x8B8390 (capsule-triangle) ----
+//
+// `capsule_closest.bin` is made by the notes repo's
+// [`havok_contact/n12_world_raycast/gates/gate_capsule_closest.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_capsule_closest.py)
+// on the capture `20261021_chris-jacobs-mid-mission` (seed 3001, 3000 rows): each function called directly on a
+// capsule A and a capsule or triangle B with their transforms and the input's tolerance, a stub collector recording
+// the point it adds. The triangle rows also hold the two points of 0x923FF0 and its EAX.
+// `capsule_closest_neg_*.bin` hold, for one changed exe instruction each, the rows whose points change.
+
+enum G10cB {
+    Capsule(CapsuleShape),
+    Triangle(TriangleShape),
+}
+
+struct G10cRow {
+    category: u8,
+    a: CapsuleShape,
+    b: G10cB,
+    ta: [f32; 16],
+    tb: [f32; 16],
+    tolerance: f32,
+    points: Vec<[u32; 8]>,
+}
+
+fn g10c_table() -> Vec<G10cRow> {
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/capsule_closest.bin"));
+    let n = r.header(b"N12C");
+    let rows = (0..n)
+        .map(|_| {
+            let (pair, category) = (r.u8(), r.u8());
+            let a = CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) };
+            let b = match pair {
+                0 => G10cB::Capsule(CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) }),
+                1 => {
+                    let (radius, welding_info, welding_type, is_extruded) = (r.f32(), r.u16(), r.u8(), r.u8() != 0);
+                    let vertices = [v4(r.u32s()), v4(r.u32s()), v4(r.u32s())];
+                    G10cB::Triangle(TriangleShape { radius, welding_info, welding_type, is_extruded, vertices, extrusion: v4(r.u32s()) })
+                }
+                p => panic!("G10c pair {p}"),
+            };
+            let (ta, tb) = (r.u32s::<16>().map(f32::from_bits), r.u32s::<16>().map(f32::from_bits));
+            let tolerance = r.f32();
+            let points = g10_points(&mut r);
+            if pair == 1 {
+                r.u32s::<17>();
+            }
+            G10cRow { category, a, b, ta, tb, tolerance, points }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in capsule_closest.bin", r.0.len());
+    rows
+}
+
+fn g10c_words(p: &CastPoint) -> [u32; 8] {
+    let mut w = [0u32; 8];
+    for k in 0..4 {
+        w[k] = p.position[k].to_bits();
+        w[4 + k] = p.normal[k].to_bits();
+    }
+    w
+}
+
+/// The port's point for one row: [`capsule_capsule_closest_points`] for a capsule B, an error for a triangle B
+/// (`0x8B8390`, unported).
+fn g10c_closest(row: &G10cRow) -> Result<Vec<[u32; 8]>, String> {
+    match &row.b {
+        G10cB::Capsule(b) => Ok(capsule_capsule_closest_points(&row.a, b, &row.ta, &row.tb, row.tolerance).iter().map(g10c_words).collect()),
+        G10cB::Triangle(t) => Err(format!("getClosestPoints 0x8B8390 is not ported (triangle {:08X?})", t.vertices.map(|v| v.map(f32::to_bits)))),
+    }
+}
+
+/// G10c: on every capsule-capsule row the port adds the exe's point (position and normal with the distance in w, bit
+/// for bit), or none where the exe adds none; the capsule-triangle rows are refused.
+#[test]
+fn the_capsule_closest_points_equal_the_executable() {
+    let rows = g10c_table();
+    let (mut bad, mut checked, mut refused, mut points) = (Vec::new(), 0usize, 0usize, 0usize);
+    for (i, row) in rows.iter().enumerate() {
+        match g10c_closest(row) {
+            Ok(got) => {
+                checked += 1;
+                points += got.len();
+                if got != row.points {
+                    bad.push(format!("row {i} (category {}): port {got:08X?}\n  exe {:08X?}", row.category, row.points));
+                }
+            }
+            Err(e) => {
+                assert!(matches!(row.b, G10cB::Triangle(_)) && e.contains("not ported"), "row {i}: {e}");
+                refused += 1;
+            }
+        }
+    }
+    println!("[n12-capsule] {} rows, {checked} checked with {points} points, {refused} refused, {} differ", rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {checked} rows differ from the exe:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(checked > 0 && points > 0 && points < checked, "the gate needs rows with and without a point");
+}
+
+/// G10c's negative controls: for each changed exe instruction (`0x923E35` jne → jmp, the cross product never turned
+/// to −c; `0x923F98` fld [ebp+0x14] → [ebp+0x0c], k from radius A), the port differs from the changed exe on every
+/// capsule-capsule row whose point it changes; a changed capsule-triangle row stays refused.
+#[test]
+fn the_capsule_closest_points_fail_each_negative_control() {
+    let rows = g10c_table();
+    for (table, name) in [
+        (&include_bytes!("gate_data/n12_world_raycast/capsule_closest_neg_no_cross_flip.bin")[..], "no_cross_flip"),
+        (include_bytes!("gate_data/n12_world_raycast/capsule_closest_neg_k_from_radius_a.bin"), "k_from_radius_a"),
+    ] {
+        let mut r = Reader(table);
+        let n = r.header(b"N12M");
+        assert_eq!(r.name(), name);
+        let mut capsule_rows = 0usize;
+        for _ in 0..n {
+            let i = r.u32() as usize;
+            let mutated = g10_points(&mut r);
+            match &rows[i].b {
+                G10cB::Triangle(_) => assert!(g10c_closest(&rows[i]).is_err(), "{name}: row {i} is a capsule-triangle row"),
+                G10cB::Capsule(_) => {
+                    capsule_rows += 1;
+                    let got = g10c_closest(&rows[i]).unwrap_or_else(|e| panic!("{name} row {i}: {e}"));
+                    assert_ne!(got, mutated, "{name}: row {i} answers as the changed exe");
+                    assert_eq!(got, rows[i].points, "{name}: row {i}");
+                }
+            }
+        }
+        assert!(r.0.is_empty(), "{name}: bytes left");
+        assert!(capsule_rows > 0, "{name}: no capsule-capsule row changes");
+        println!("[n12-capsule] negative {name}: {n} rows, {capsule_rows} capsule-capsule");
     }
 }
