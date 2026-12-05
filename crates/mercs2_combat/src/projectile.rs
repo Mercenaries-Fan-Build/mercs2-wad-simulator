@@ -331,6 +331,16 @@ impl ProjectileTable {
         self.entities[s] = Some(entity);
     }
 
+    /// `guid`'s entity, if it is in the table (`FUN_005857E0` on `0x017BED48`).
+    pub fn entity(&self, guid: u32) -> Option<Entity> {
+        let s = self.probe(guid);
+        if self.slots[s] == guid {
+            self.entities[s]
+        } else {
+            None
+        }
+    }
+
     /// The table's remove (PS3 `FUN_0031FDF8`): a guid not in the table is left alone.
     pub fn remove(&mut self, guid: u32) {
         let cap = self.slots.len();
@@ -535,6 +545,8 @@ pub struct FlightState {
     pub water_level: f32,
     /// The hit ring `0x01532FC0` the rounds' hit messages are posted to, drained by [`hit_pass`].
     pub hits: Vec<HitMessage>,
+    /// The round spawn's pool and counters ([`crate::round_spawn::spawn_round`]).
+    pub spawn: crate::round_spawn::RoundSpawn,
 }
 
 /// `[0x00BEB658]`: the water level with no watermap.
