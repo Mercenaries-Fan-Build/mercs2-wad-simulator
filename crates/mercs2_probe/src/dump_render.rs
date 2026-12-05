@@ -649,6 +649,221 @@ mod retail_tests {
         assert!(models.contains(&0x0BBA_3066) && models.contains(&0xA250_FA25), "the new-game hero and Carbine were compared");
     }
 
+    /// GATE G30 (`weapons_damage/gates/gen_g30_find_transforms.py`, the exe's bytes under FILL 0 and 0xA5A5A5A5):
+    /// `0x02467440` and `FUN_006889F0` on five live instances (the new-game hero, Carbine and boat; flying-winch
+    /// `0x1DF59600`, whose nodes chain under nodes outside the skeleton; mid-mission `0x1E4318C0`, `+0x2A4` = 30), for
+    /// every node hash its HIER names once and two hashes none holds, against
+    /// [`mercs2_engine::game_world::find_transforms`] fed the captured pose records and `+0x2A4`, and the model's
+    /// skeleton table and node array as the port builds them: the answer and all 16 words of the matrix.
+    #[test]
+    fn g30_the_hardpoint_lookups_are_the_exes() {
+        use mercs2_engine::game_world::{find_transforms, model_resource_nodes, HardpointLookup, InstancePose};
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let table = include_str!("../../mercs2_combat/gate_data/weapons/g30_find_transforms.tsv");
+        let mut caps = std::collections::HashMap::new();
+        let mut models = std::collections::HashMap::new();
+        let (mut rows, mut found, mut fallback, mut chained) = (0usize, 0usize, 0usize, 0usize);
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 21, "{line}");
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+            let (name, inst, hash, answer) = (f[0], hex(f[1]), hex(f[3]), f[4]);
+            let lookup = match f[2] {
+                "2467440" => HardpointLookup::FindTransforms,
+                "6889F0" => HardpointLookup::LinkSolve,
+                other => panic!("{other}"),
+            };
+            let cap = caps.entry(name).or_insert_with(|| Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}")));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let p0 = mem.u32(inst).unwrap();
+            let model = mem.u32(mem.u32(p0 + 8).unwrap() + 4).unwrap();
+            let bones = mem.u32(mem.u32(p0 + 4).unwrap() + 0x10).unwrap();
+            let records: Vec<mercs2_core::PoseRecord> = (0..bones)
+                .map(|b| {
+                    let va = mem.u32(inst + 4).unwrap() + 0x20 * b;
+                    let fl = |o: u32| f32::from_bits(mem.u32(va + o).unwrap());
+                    mercs2_core::PoseRecord { pos: [fl(0), fl(4), fl(8)], counter: mem.u32(va + 0xC).unwrap(), quat: [fl(0x10), fl(0x14), fl(0x18), fl(0x1C)] }
+                })
+                .collect();
+            let root_node = mem.u32(inst + 0x2A4).unwrap() as i32;
+            let (bone_table, nodes) = models.entry(model).or_insert_with(|| {
+                let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                let c = &lods[0].container;
+                let hashes = mercs2_formats::render_node::skeleton_bones(c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                (BoneTable::of_skeleton(&hashes).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")), model_resource_nodes(c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")))
+            });
+            let what = format!("{name} instance 0x{inst:08X} model 0x{model:08X} {} 0x{hash:08X}", f[2]);
+            let pose = InstancePose { records: &records, root_node, table: bone_table };
+            let got = find_transforms(lookup, hash, Some(pose), Some(nodes)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            match answer {
+                "0" => assert_eq!(got, None, "{what}: the exe answers 0"),
+                "1" => {
+                    let want: Vec<u32> = f[5..].iter().map(|s| hex(s)).collect();
+                    let m = got.unwrap_or_else(|| panic!("{what}: the exe answers 1, the port none"));
+                    assert_eq!(m.map(f32::to_bits).to_vec(), want, "{what}: out");
+                    found += 1;
+                    let i = nodes.iter().position(|n| n.hash == hash).unwrap();
+                    if (bone_table.lookup(hash) as i32) < 0 {
+                        if i32::from(nodes[i].parent) >= bones as i32 {
+                            chained += 1;
+                        } else {
+                            fallback += 1;
+                        }
+                    }
+                }
+                other => panic!("{what}: answer {other}"),
+            }
+            rows += 1;
+        }
+        eprintln!("{rows} rows: {found} answered 1 ({fallback} through the fallback, {chained} through the bind chain), the rest 0");
+        assert!(chained > 0 && fallback > 0 && found > fallback + chained, "each path reached");
+    }
+
+    /// The attach's record frames from the bytes (`weapons_damage/gates/run_holster_attach.py` on the new-game capture,
+    /// `handoff/parity/ws-weapons33/emu_attach_*.txt`): `0x688720` → `0x004C0E30` on the Carbine's instance
+    /// `0x1EBC0B00` for `hp_dock_left` (`0x8EE9CC77`) and `hp_dock_right` (`0xE03385F6`), then `0x4017A0` and
+    /// `0x8231D0`, gave the records' position and quaternion words below; the port's
+    /// [`mercs2_engine::game_world::find_transforms`] on the captured records and
+    /// [`mercs2_engine::game_world::hardpoint_record_frame`] give the same words. The hero's instance `0x1EBC0840`
+    /// answers `0x688770` with 0 for `0x84FDD93A` and 1 for `0xDF2D0826` / `0x3846CB35`, as the dock pick's calls did.
+    #[test]
+    fn the_attach_frames_of_the_new_game_carbine_are_the_exes() {
+        use mercs2_engine::game_world::{find_transforms, hardpoint_record_frame, model_resource_nodes, HardpointLookup, InstancePose};
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let cap = Capture::open(&dir.join("20261103_new-game-first-mission-start.dmp")).unwrap_or_else(|e| panic!("{e}"));
+        let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+        let mut lookup = |inst: u32, hash: u32| {
+            let p0 = mem.u32(inst).unwrap();
+            let model = mem.u32(mem.u32(p0 + 8).unwrap() + 4).unwrap();
+            let bones = mem.u32(mem.u32(p0 + 4).unwrap() + 0x10).unwrap();
+            let records: Vec<mercs2_core::PoseRecord> = (0..bones)
+                .map(|b| {
+                    let va = mem.u32(inst + 4).unwrap() + 0x20 * b;
+                    let fl = |o: u32| f32::from_bits(mem.u32(va + o).unwrap());
+                    mercs2_core::PoseRecord { pos: [fl(0), fl(4), fl(8)], counter: 0, quat: [fl(0x10), fl(0x14), fl(0x18), fl(0x1C)] }
+                })
+                .collect();
+            let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+            let table = BoneTable::of_skeleton(&mercs2_formats::render_node::skeleton_bones(&lods[0].container).unwrap()).unwrap();
+            let nodes = model_resource_nodes(&lods[0].container).unwrap();
+            let pose = InstancePose { records: &records, root_node: mem.u32(inst + 0x2A4).unwrap() as i32, table: &table };
+            find_transforms(HardpointLookup::FindTransforms, hash, Some(pose), Some(&nodes)).unwrap()
+        };
+        for (hash, want) in [(0x84FD_D93Au32, false), (0xDF2D_0826, true), (0x3846_CB35, true)] {
+            assert_eq!(lookup(0x1EBC_0840, hash).is_some(), want, "the hero's 0x688770(0x{hash:08X})");
+        }
+        for (hash, pos, quat) in [
+            (0x8EE9_CC77u32, [0x3DA9_4023u32, 0xBE51_9C62, 0x3CF9_1004], [0xBF01_8CF3u32, 0x3F02_6CE9, 0x3ED2_E51C, 0x3F0F_9B24]),
+            (0xE033_85F6, [0xBDA8_DE78, 0xBE53_6AED, 0x3CF8_B5C4], [0xBEFE_137F, 0xBF06_6DBD, 0xBEDF_E4C9, 0x3F09_1780]),
+        ] {
+            let m = lookup(0x1EBC_0B00, hash).unwrap_or_else(|| panic!("the Carbine's 0x688720(0x{hash:08X}) answers 1"));
+            let (p, q) = hardpoint_record_frame(&m);
+            assert_eq!((p.map(f32::to_bits), q.map(f32::to_bits)), (pos, quat), "the Carbine's 0x{hash:08X} record frame");
+        }
+    }
+
+    /// Every live model resource (`[[inst] + 8]` of each RuntimeSceneObject's instance `+0x30`) in the five captures
+    /// against the port's [`mercs2_engine::game_world::model_resource_nodes`] of its model:
+    /// - `+0x5C` the node count, `+0x60` the nodes (`0xB0` bytes each): `+0x00` the hash, `+0x04` the parent (i16)
+    ///   and `+0x10` the local matrix, word for word;
+    /// - `+0x64` the node map `0x470520` reads (`0x6BFBA0` → `0x470B00`), `+0x68` its count: one `(hash, node)` pair
+    ///   per node in ascending hash order, each node the one [`mercs2_engine::game_world::resource_node_find`] answers;
+    ///   a hash the HIER names more than once is the find's error (its entries are printed).
+    ///
+    /// Printed for the hardpoint gates: the instances whose resource has a node outside the skeleton under a parent
+    /// outside it (the bind chain of `0x6889F0`'s fallback), and those with `+0x2A4` above 0.
+    #[test]
+    fn every_live_resource_node_array_is_the_models_hier() {
+        use mercs2_engine::game_world::{model_resource_nodes, resource_node_find};
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let mut ports = std::collections::HashMap::new();
+        let (mut resources, mut nodes_compared) = (0usize, 0usize);
+        let mut models = std::collections::BTreeSet::new();
+        let mut chains = Vec::new();
+        let mut rooted = Vec::new();
+        let mut repeated = Vec::new();
+        for name in CAPTURES {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let rso = mem.container_named("RuntimeSceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut seen = std::collections::BTreeSet::new();
+            for r in mem.records(&rso).unwrap_or_else(|e| panic!("{name}: {e}")) {
+                let inst = mem.u32(r.va + 0x30).unwrap();
+                if inst == 0 {
+                    continue;
+                }
+                let p0 = mem.u32(inst).unwrap();
+                let res = mem.u32(p0 + 8).unwrap();
+                let model = mem.u32(res + 4).unwrap();
+                let bones = mem.u32(mem.u32(p0 + 4).unwrap() + 0x10).unwrap() as i32;
+                let root = mem.u32(inst + 0x2A4).unwrap() as i32;
+                if root > 0 {
+                    rooted.push(format!("{name} key 0x{:08X} instance 0x{inst:08X} model 0x{model:08X} +0x2A4 {root}", r.key));
+                }
+                if !seen.insert(res) {
+                    continue;
+                }
+                let what = format!("{name} key 0x{:08X} model 0x{model:08X} resource 0x{res:08X}", r.key);
+                let port = ports
+                    .entry(model)
+                    .or_insert_with(|| {
+                        let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                        model_resource_nodes(&lods[0].container).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"))
+                    })
+                    .clone();
+                let n = mem.u32(res + 0x5C).unwrap() as usize;
+                assert_eq!(n, port.len(), "{what}: node count +0x5C");
+                let array = mem.u32(res + 0x60).unwrap();
+                for (i, node) in port.iter().enumerate() {
+                    let va = array + 0xB0 * i as u32;
+                    assert_eq!(mem.u32(va).unwrap(), node.hash, "{what}: node {i} hash");
+                    assert_eq!(mem.u32(va + 4).unwrap() as u16 as i16, node.parent, "{what}: node {i} parent");
+                    let local: Vec<u32> = (0..16).map(|k| mem.u32(va + 0x10 + 4 * k).unwrap()).collect();
+                    assert_eq!(local, node.local.map(f32::to_bits), "{what}: node {i} local matrix");
+                    if i32::from(node.parent) >= bones && i as i32 >= bones {
+                        chains.push(format!("{what} instance 0x{inst:08X}: node {i} 0x{:08X} under node {} (skeleton {bones})", node.hash, node.parent));
+                    }
+                }
+                let (map, count) = (mem.u32(res + 0x64).unwrap(), mem.u32(res + 0x68).unwrap() as usize);
+                assert_eq!(count, port.len(), "{what}: map count +0x68 (one entry per node)");
+                let mut last = None;
+                let mut values = std::collections::BTreeSet::new();
+                for k in 0..count {
+                    let (key, value) = (mem.u32(map + 8 * k as u32).unwrap(), mem.u32(map + 8 * k as u32 + 4).unwrap());
+                    assert!(last.is_none_or(|l| l <= key), "{what}: map entry {k} 0x{key:08X} after 0x{:08X}", last.unwrap_or(0));
+                    last = Some(key);
+                    assert_eq!(port.get(value as usize).map(|n| n.hash), Some(key), "{what}: map entry {k} (0x{key:08X}, {value})");
+                    values.insert(value);
+                    match resource_node_find(&port, key) {
+                        Ok(find) => assert_eq!(find, value as i32, "{what}: map entry {k} 0x{key:08X}"),
+                        Err(e) => {
+                            assert!(port.iter().filter(|n| n.hash == key).count() > 1, "{what}: {e}");
+                            repeated.push(format!("{what}: 0x{key:08X} map entry {k} node {value}"));
+                        }
+                    }
+                }
+                assert_eq!(values.len(), count, "{what}: the map names every node once");
+                resources += 1;
+                nodes_compared += n;
+                models.insert(model);
+            }
+        }
+        eprintln!("{resources} live resources of {} models, {nodes_compared} nodes, each the model's HIER; every map entry the port's find", models.len());
+        eprintln!("bind chains ({}):\n{}", chains.len(), chains.join("\n"));
+        eprintln!("instances with +0x2A4 above 0 ({}):\n{}", rooted.len(), rooted.join("\n"));
+        eprintln!("map entries of a repeated hash ({}):\n{}", repeated.len(), repeated.join("\n"));
+        assert!(models.contains(&0x0BBA_3066) && models.contains(&0xA250_FA25), "the new-game hero and Carbine were compared");
+    }
+
     /// Every live model instance (a RuntimeSceneObject's `+0x30`, `0x2A8` bytes) of each capture, read as
     /// `FUN_00688770` → `0x02467440` → `0x68FB10` read it:
     /// - `[inst + 0]` is the model resource `+ 0x98` (`[p0 + 8]` is the resource, its `+4` the model hash);
