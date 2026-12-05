@@ -1588,6 +1588,14 @@ impl HavokWorld {
         self.set_phantom_aabb(p, &stored, l);
     }
 
+    /// The AABB phantom `p`'s box words `+0xA0`..`+0xBC` written as they are, with no broadphase
+    /// update: a memory write, not an exe routine (no exe code stores the box without `0x8FA060`). It
+    /// is the store of the wheel-cast gate's clip rows (the notes repo's `car_wheel_cast.py` writes
+    /// `+0xA0` over the capture), which the owner raycast `0x432A30` reads; the overlap array stays.
+    pub fn store_aabb_phantom_box(&mut self, p: usize, aabb: &FloatAabb) {
+        self.aabb_phantom_mut(p).aabb = *aabb;
+    }
+
     /// The store the game's setLayerAndGroup `FUN_0041ECC0` makes for a phantom's single shape: the
     /// collidable's filter info `+0x1C`, phantom `+0x2C`. Nothing else changes; the world re-filters
     /// the phantom only through [`Self::update_collision_filter_on_phantom`].
