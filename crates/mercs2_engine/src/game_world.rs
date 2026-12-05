@@ -4182,7 +4182,7 @@ mod prop_anim_tests {
             let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap().expect("the worldentity");
             let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("worldentity: {e}"));
             let lists = mercs2_formats::unit_list::unit_lists(&we).unwrap_or_else(|e| panic!("{e}"));
-            let (mut negative, mut inline, mut longest, mut unwritten) = (0, 0, 0, 0);
+            let (mut negative, mut inline, mut longest) = (0, 0, 0);
             for (&key, e) in &lists {
                 assert!(e.len() <= MAX_LIST_ENTRIES, "PopulationList 0x{key:08X}: {} entries", e.len());
                 let l = RuntimeUnitList::build(e).unwrap_or_else(|err| panic!("0x{key:08X}: {err}"));
@@ -4195,12 +4195,12 @@ mod prop_anim_tests {
                 if n - first <= INLINE_UNITS {
                     inline += 1;
                     assert!(n <= 8, "PopulationList 0x{key:08X}: inline from {first} of {n}: its status bytes run past the record");
-                    // the driver 0x4EA260 reads bytes +0x2C.. up to the first unit, which nothing wrote (defect #51)
-                    unwritten += (first > 4) as usize;
+                    // the driver 0x4EA260 would read bytes +0x2C.. up to the first unit, which nothing wrote (defect #51)
+                    assert!(first <= 4, "PopulationList 0x{key:08X}: inline from {first} of {n}: the driver reads unwritten status bytes");
                 }
                 longest = longest.max(n);
             }
-            println!("[population] {} PopulationLists, {inline} start inline, {negative} with a negative weight, longest {longest}, {unwritten} inline from past index 4", lists.len());
+            println!("[population] {} PopulationLists, {inline} start inline, {negative} with a negative weight, longest {longest}", lists.len());
             assert!(lists.len() > 30, "only {} lists", lists.len());
         }
 
