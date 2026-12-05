@@ -36,7 +36,7 @@
 use hecs::Entity;
 use mercs2_core::{HumanState, World};
 
-use crate::components::{CarriedBy, Equipment, EquipmentType, PendingDestroy, RuntimeInventory};
+use crate::components::{CarriedBy, Equipment, EquipmentType, InventoryFlags, PendingDestroy, RuntimeInventory};
 
 /// The per-class cap `GetAllWeapons` reports.
 ///
@@ -386,6 +386,43 @@ pub fn apply_loadout(world: &mut World, holder: Entity, weapons: &[Entity]) -> b
 pub fn set_all_weapons(world: &mut World, holder: Entity, weapons: &[Entity]) -> bool {
     destroy_all_weapons(world, holder);
     apply_loadout(world, holder, weapons)
+}
+
+/// `FUN_00667210`, the complete (`+0x18`) of the `EquipmentLink` listener (vtable `0xBCC4D4`, registered at
+/// `0x671411`): the `RuntimeInventory` record of `holder`. The listener's begin and deactivate are `ret 4`
+/// (`0x848E30`), so the record outlives a deactivation and the next complete finds it.
+/// 1. No record (`0x667233`): a new record, its eleven dwords `+0x00..+0x28` zero (`0x66724A..0x667272`).
+///    Its flags dword `+0x2C` is the stack's: only `& 0xE0` on its low byte is written (`0x66723A`), so
+///    bits 0..4 are 0 and bits 5..31 are uninitialised stack (the mid-mission capture holds `0x006686E0`
+///    in 76 of its 78 records, the new-game capture's one record `0x1FFDC7C0`). The port writes 0 there.
+/// 2. A record (`0x6672AD`): flags `&= !7` on the low byte, `+0x00..+0x24` zero, and `+0x28` = 1 when
+///    the record is locked (`+0x2C & 8`), else 3 (`0x6672B1..0x6672E5`).
+/// 3. Then the walk of the holder's `0xDF9510` children (`FUN_006499F0`, `0x6672F6`: `FUN_0052A3B0` /
+///    `FUN_0052A1B0` per edge, the RuntimeSceneObject `+0x10` mark) and `FUN_00527E70`, which rebuilds the
+///    slots from the edges. Neither is ported: a holder that carries anything is an error naming them.
+///    With nothing carried, `FUN_00527E70` writes zero over slots that are zero already
+///    (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the Xbox body `0x8228EB50`).
+pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), String> {
+    let reset = world.get::<&mut RuntimeInventory>(holder).map(|mut inv| {
+        let flags = inv.flags.0 & !7;
+        *inv = RuntimeInventory {
+            weapon_visibility: crate::components::WeaponVisibility(if flags & InventoryFlags::LOCKED != 0 { 1 } else { 3 }),
+            flags: InventoryFlags(flags),
+            ..RuntimeInventory::default()
+        };
+    });
+    if reset.is_err() {
+        world
+            .insert_one(holder, RuntimeInventory::default())
+            .map_err(|_| format!("FUN_00667210: the holder {holder:?} is not in the world"))?;
+    }
+    if let Some((w, _)) = carried(world, holder).first() {
+        return Err(format!(
+            "FUN_00667210 0x6672F6: {holder:?} carries {w:?}; the walk of its 0xDF9510 children (FUN_0052A3B0 / \
+             FUN_0052A1B0, the RuntimeSceneObject +0x10 mark) and FUN_00527E70 are not ported"
+        ));
+    }
+    Ok(())
 }
 
 /// `Human.Inventory.DestroyAllWeapons(uChar)` `0x005BF630` — queue every carried weapon for destruction.
@@ -753,5 +790,49 @@ mod tests {
         assert!(!equip(&mut w, h, g));
         assert!(!drop_weapon(&mut w, h, g));
         assert!(!weapon_visibility_tick(&mut w, h), "gate site 2");
+    }
+
+    /// `FUN_00667210` on a holder with no record: eleven zero dwords, flags 0 (bits 5..31 are the stack's
+    /// in retail), `+0x28` 0.
+    #[test]
+    fn the_equipment_link_complete_makes_a_zeroed_record() {
+        let mut w = World::new();
+        let h = w.spawn(());
+        equipment_link_complete(&mut w, h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(*w.get::<&RuntimeInventory>(h).expect("made"), RuntimeInventory::default());
+    }
+
+    /// `FUN_00667210` on a holder with a record (`0x6672AD..0x6672E5`): the low flag bits 0..2 cleared, the
+    /// rest kept, `+0x00..+0x24` zero, and `+0x28` 1 when locked, else 3.
+    #[test]
+    fn the_equipment_link_complete_resets_a_record() {
+        let mut w = World::new();
+        let g = weapon(&mut w, EquipmentType::Primary);
+        for (flags, kept, visibility) in [(0x0000_00FFu32, 0x0000_00F8u32, 1u32), (0x1FFD_C7C7, 0x1FFD_C7C0, 3)] {
+            let h = w.spawn((RuntimeInventory {
+                equipped_primary: Some(g),
+                equipped_secondary: Some(g),
+                last_last_secondary: Some(g),
+                weapon_in_use: Some(g),
+                current_equip_action: 7,
+                weapon_visibility: WeaponVisibility(2),
+                flags: InventoryFlags(flags),
+                ..RuntimeInventory::default()
+            },));
+            equipment_link_complete(&mut w, h).unwrap_or_else(|e| panic!("{e}"));
+            let want = RuntimeInventory { weapon_visibility: WeaponVisibility(visibility), flags: InventoryFlags(kept), ..RuntimeInventory::default() };
+            assert_eq!(*w.get::<&RuntimeInventory>(h).expect("kept"), want, "flags 0x{flags:08X}");
+        }
+    }
+
+    /// A holder that carries a weapon needs the children walk and `FUN_00527E70`, which are not ported.
+    #[test]
+    fn the_equipment_link_complete_refuses_a_holder_that_carries() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let g = weapon(&mut w, EquipmentType::Primary);
+        assert!(give(&mut w, h, g));
+        let e = equipment_link_complete(&mut w, h).expect_err("the walk is not ported");
+        assert!(e.contains("0x6672F6"), "{e}");
     }
 }
