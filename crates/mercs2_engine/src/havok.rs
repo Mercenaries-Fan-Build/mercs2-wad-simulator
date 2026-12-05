@@ -296,12 +296,30 @@ impl UnitModel {
     }
 }
 
-/// The D3DX matrix of an entity at `pos` turned by the unit quaternion `quat` (x, y, z, w): its rotation
-/// rows and the translation in row 3.
+/// The D3DX matrix the owners' build slots form for an entity whose transform read `0x433C90` answers
+/// `pos` and the quaternion `quat` (x, y, z, w): D3DXQuaternionNormalize (thunk `0x96BC7C`), then
+/// D3DXMatrixRotationQuaternion (`0x96BC82`) in rows 0–2, the translation in row 3 and `[0xB9B664]` 1.0.
+/// The same calls in the static owner's slot (`0x435E66`–`0x435EB7`), the boat's (`0x435559`–
+/// `0x435574`), the car's (`0x436E4A`–`0x436E65`), the dynamic prop's (`0x43CCE6`–`0x43CD04`) and the
+/// terrain owner's (`0x441ED6`–`0x441EF1`).
 pub fn entity_matrix(pos: [f32; 3], quat: [f32; 4]) -> Matrix {
-    let mut m = d3dx_matrix_rotation_quaternion(quat);
+    let mut m = d3dx_matrix_rotation_quaternion(mercs2_physics::hkp::body::d3dx_quaternion_normalize(quat));
     m[12..15].copy_from_slice(&pos);
     m
+}
+
+/// [`entity_matrix`] of a placed entity at `pos` whose placement's quaternion is `quat`: the turn the
+/// transform read `0x433C90` answers from the entity's SceneObject row (`0x665AF0`: no RuntimeSceneObject
+/// row (`0xDF9C90`) → the SceneObject container `0x17C02D8`, read back by `0x434F80`), which stores the
+/// placement's quaternion × 32000 truncated to i16s
+/// ([`mercs2_core::hibernation::scene_object_quat`], [`mercs2_core::hibernation::scene_object_rotation`]).
+/// PROVEN on the six static bodies of `20261021_chris-jacobs-mid-mission` whose owners are on the car
+/// phantoms' arrays (their motion transforms bit for bit; the placement's f32 quaternion gives other
+/// rotation words on all six); the arms of `0x433C90` that read the owner's pose record (`owner + 0xA4`)
+/// or a RuntimeSceneObject row are INFERRED not taken at a placed entity's first wake.
+pub fn placed_entity_matrix(pos: [f32; 3], quat: [f32; 4]) -> Matrix {
+    use mercs2_core::hibernation::{scene_object_quat, scene_object_rotation};
+    entity_matrix(pos, scene_object_rotation(scene_object_quat(quat)))
 }
 
 /// CreatePhysics' arguments for an owner of class `record`: the entity matrix. CreatePhysics passes
@@ -8046,6 +8064,474 @@ mod retail {
         assert_eq!((flipped, ignored, moved), (145, 19, casting), "rows first flipped changes; the ignore key moved changes (one ignore_ground row a car); the body 0.01 m higher changes");
     }
 
+    /// The members of the 19 mid-mission car phantoms' overlap arrays (`+0xC0`), as the scratch reader
+    /// `handoff/parity/ws-vehicles18/members.py` read them from `20261021_chris-jacobs-mid-mission`
+    /// (`members_MM.txt`): the broadphase handle (`collidable + 0x14`, the address the `mercs2_physics`
+    /// tables `car_phantom/{overlaps,casts}_MM.tsv` and `bp_f32_MM_pre.txt` key them by), the collidable
+    /// (the root the wheel-cast table's addRayHit rows name), its `0x2001` link's owner (guid, owner
+    /// vtable), the link's index in its owner's list (`link + 0x54`) and the collidable's filter info
+    /// (`+0x1C`).
+    const CAST_MEMBERS: [(u32, u32, u32, u32, u32, u32); 12] = [
+        (0x1D3D_AE24, 0x1D3D_AE10, 0x0012_329E, STATIC_OWNER, 0, 0xF8BF_0003),
+        (0x1D4A_E224, 0x1D4A_E210, 0x4004_B00B, CAR_OWNER, 0, 0x01B5_0000),
+        (0x1D95_3224, 0x1D95_3210, 0x0007_46B9, TERRAIN_OWNER, 0, 0x82A3_0001),
+        (0x1D95_3424, 0x1D95_3410, 0x000D_6C4C, STATIC_OWNER, 0, 0xF9F3_0003),
+        (0x1D99_5224, 0x1D99_5210, 0x000D_6BD5, STATIC_OWNER, 2, 0xF727_0003),
+        (0x1E06_F424, 0x1E06_F410, 0x4004_9FBC, CAR_OWNER, 0, 0xFBC1_0008),
+        (0x1E23_5024, 0x1E23_5010, 0x4004_AA0B, CAR_OWNER, 0, 0x0149_0000),
+        (0x1E39_B024, 0x1E39_B010, 0x000D_3F3C, STATIC_OWNER, 0, 0x81FF_0003),
+        (0x1E39_B824, 0x1E39_B810, 0x0012_329E, STATIC_OWNER, 1, 0xF8BF_0003),
+        (0x1E45_F224, 0x1E45_F210, 0x0012_24EE, STATIC_OWNER, 0, 0x022B_0003),
+        (0x1E71_2424, 0x1E71_2410, 0x0007_46BA, TERRAIN_OWNER, 0, 0x54C9_0001),
+        (0x1ED4_D224, 0x1ED4_D210, 0x000D_4ECE, CAR_OWNER, 0, 0xFB5D_0000),
+    ];
+
+    /// The layer each static member's owner is placed in: `mercs2_probe layer --near <x> <z> 15` at each
+    /// one's captured translation lists one placement of the key in `vz.wad`'s 925 layers
+    /// (`handoff/parity/ws-vehicles20/near_*.txt`).
+    const CAST_STATIC_LAYERS: [(u32, u32); 5] = [(0x0012_329E, 0xC9DC_992F), (0x000D_6BD5, 0xC9DC_992F), (0x000D_6C4C, 0x535C_3517), (0x000D_3F3C, 0x8708_017F), (0x0012_24EE, 0x50B3_FC92)];
+
+    /// One body of the phantom-cast world, in parts (a built body holds no contact listener): its entity
+    /// (motion, material, uid, delay), shape, filter info and quality type.
+    #[derive(Clone)]
+    struct CastPartBody {
+        motion: mercs2_physics::hkp::Motion,
+        material: mercs2_physics::hkp::Material,
+        uid: u32,
+        delay: u16,
+        shape: RootShape,
+        filter: u32,
+        quality: u16,
+    }
+
+    impl CastPartBody {
+        fn of(b: &WorldBody) -> CastPartBody {
+            let e = &b.body;
+            CastPartBody { motion: e.motion.clone(), material: e.material, uid: e.uid, delay: e.process_contact_callback_delay, shape: b.shape.clone(), filter: b.collision_filter_info, quality: b.quality_type }
+        }
+        fn world_body(&self) -> WorldBody {
+            WorldBody { body: mercs2_physics::hkp::RigidBody::new(self.motion.clone(), self.material, self.uid, self.delay), shape: self.shape.clone(), collision_filter_info: self.filter, quality_type: self.quality }
+        }
+    }
+
+    /// One owner of the phantom-cast world: its guid, owner vtable, entity place and its links' bodies
+    /// in link order.
+    #[derive(Clone)]
+    struct CastPartUnit {
+        guid: u32,
+        owner_vtable: u32,
+        at: (Vec3, Quat),
+        bodies: Vec<CastPartBody>,
+    }
+
+    /// The port-built world of the phantom-cast gate: the world and the game's side of it, each member's
+    /// broadphase handle by its captured handle address, each member's root (its collidable address) by
+    /// its handle, and each car's phantom by the car's guid.
+    struct CastWorld {
+        world: HavokWorld,
+        game: HavokGame,
+        member: HashMap<u32, BroadphaseHandle>,
+        roots: HashMap<BroadphaseHandle, u32>,
+        phantoms: HashMap<u32, usize>,
+    }
+
+    /// The world of `units` (each one's bodies woken under its owner as the streamer wakes them,
+    /// [`HavokGame::insert_unit`] or [`HavokGame::insert_terrain_unit`], then one flush), in `units`'
+    /// order, then each car's phantom of `boxes` (guid, box, filter info) as the create arm makes it
+    /// (`AabbPhantom::new(box, 0)`, the filter store, addPhantom), in `boxes`' order.
+    fn cast_world(units: &[CastPartUnit], boxes: &[(u32, FloatAabb, u32)]) -> CastWorld {
+        let mut cw = CastWorld { world: HavokWorld::default(), game: HavokGame::default(), member: HashMap::new(), roots: HashMap::new(), phantoms: HashMap::new() };
+        for u in units {
+            let owner = link_owner(u.guid, u.owner_vtable).unwrap_or_else(|e| panic!("{e}"));
+            let bodies: Vec<WorldBody> = u.bodies.iter().map(CastPartBody::world_body).collect();
+            let r = if u.owner_vtable == TERRAIN_OWNER { cw.game.insert_terrain_unit(&mut cw.world, u64::from(u.guid), owner, bodies, u.at) } else { cw.game.insert_unit(&mut cw.world, u64::from(u.guid), owner, bodies, u.at) };
+            r.unwrap_or_else(|e| panic!("owner 0x{:08X}: {e}", u.guid));
+            let handles = cw.game.unit_bodies(u64::from(u.guid)).expect("the unit was inserted").to_vec();
+            for &(addr, root, guid, _, link, _) in &CAST_MEMBERS {
+                if guid == u.guid {
+                    let h = BroadphaseHandle::Entity(handles[link as usize]);
+                    cw.member.insert(addr, h);
+                    cw.roots.insert(h, root);
+                }
+            }
+        }
+        cw.game.flush(&mut cw.world);
+        for (guid, aabb, filter) in boxes {
+            let p = cw.world.create_aabb_phantom(AabbPhantom::new(aabb, 0));
+            cw.world.set_phantom_filter_info(p, *filter);
+            assert!(cw.world.add_phantom(p, &mut mercs2_physics::hkp::NoListener), "car 0x{guid:08X}: the world is unlocked");
+            cw.phantoms.insert(*guid, p);
+        }
+        cw
+    }
+
+    /// The overlap array of phantom `p` of `cw`, each entry its captured handle address (a collidable
+    /// that is no member of the capture's arrays as `?` and its handle).
+    fn cast_array(cw: &CastWorld, p: usize) -> String {
+        let addr: HashMap<BroadphaseHandle, u32> = cw.member.iter().map(|(a, h)| (*h, *a)).collect();
+        let l: Vec<String> = cw.world.aabb_phantom(p).overlapping_collidables().iter().map(|h| addr.get(h).map_or(format!("?{h:?}"), |a| format!("{a:08X}"))).collect();
+        if l.is_empty() { "-".into() } else { l.join(",") }
+    }
+
+    /// One phantom cast's request (from, to, the enable byte, filterInfo) and its addRayHit calls (the
+    /// root's address, the cdBody chain's keys from the leaf up, and the output's normal, hitFraction,
+    /// extraInfo and the collector's earlyOut as the call found it).
+    type CastCall = (Vec<u32>, Vec<(u32, Vec<u32>, Vec<u32>)>);
+
+    /// The game collector as the phantom cast hands it its hits, each call recorded.
+    struct RecordingCollector<'c, 'r> {
+        inner: &'c mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>,
+        roots: &'r HashMap<BroadphaseHandle, u32>,
+        adds: Vec<(u32, Vec<u32>, Vec<u32>)>,
+    }
+
+    impl mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle> for RecordingCollector<'_, '_> {
+        fn early_out(&self) -> f32 {
+            self.inner.early_out()
+        }
+        fn add_ray_hit(&mut self, root: BroadphaseHandle, body: &mercs2_physics::hkp::raycast::CdBody, out: &mercs2_physics::hkp::raycast::RayOutput) -> Result<(), String> {
+            let r = *self.roots.get(&root).ok_or_else(|| format!("an addRayHit on {root:?}, which is no member of the capture's arrays"))?;
+            let mut chain = Vec::new();
+            let mut b = Some(body);
+            while let Some(c) = b {
+                chain.push(c.key);
+                b = c.parent;
+            }
+            let words = out.normal.iter().map(|x| x.to_bits()).chain([out.hit_fraction.to_bits(), out.extra_info, self.inner.early_out().to_bits()]).collect();
+            self.adds.push((r, chain, words));
+            self.inner.add_ray_hit(root, body, out)
+        }
+    }
+
+    /// The game's world ([`CarRayHavok`]) with each phantom cast recorded.
+    struct RecordedCasts<'a> {
+        havok: CarRayHavok<'a>,
+        roots: &'a HashMap<BroadphaseHandle, u32>,
+        casts: Vec<CastCall>,
+    }
+
+    impl CarRayWorld<BroadphaseHandle> for RecordedCasts<'_> {
+        fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
+            self.havok.havok()
+        }
+        fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+            let request = input.from.iter().chain(&input.to).map(|x| x.to_bits()).chain([u32::from(input.enable_shape_collection_filter), input.filter_info]).collect();
+            let mut rc = RecordingCollector { inner: collector, roots: self.roots, adds: Vec::new() };
+            let r = self.havok.cast_ray(phantom, input, &mut rc);
+            self.casts.push((request, rc.adds));
+            r
+        }
+    }
+
+    /// The hit roots of the port-built world: each member's link owner, link index and shape.
+    struct WorldCastLinks {
+        roots: HashMap<BroadphaseHandle, (u32, u32, RootShape)>,
+    }
+
+    impl CarRayLinks<BroadphaseHandle> for WorldCastLinks {
+        fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
+            self.roots.get(&root).map(|r| r.0)
+        }
+        fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
+            self.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root {root:?} is no member"))
+        }
+        fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
+            self.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root {root:?} is no member"))
+        }
+    }
+
+    /// The row's stop as the rows table words it (0 none, 1 `0x44CE10`, 2 the crush `0x412710`).
+    fn cast_stop(r: &Result<(), String>) -> String {
+        match r {
+            Ok(()) => "0".to_string(),
+            Err(e) if e.contains("0x44CE10") => "1".to_string(),
+            Err(e) if e.contains("0x412710") => "2".to_string(),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    /// One wheel-cast gate row `r` of car build `b` (base row `base`) on the port-built world `cw`: the
+    /// row's state ([`cast_state`]) with the owner's phantom the world's, its box the row's (stored as the
+    /// words are, no broadphase update, when `raw`, else through setAabb `0x8DE700`), `first` the
+    /// schedule's flag, the casts through the game's world ([`CarRayHavok`]) recorded; then, when `raw`,
+    /// the box back. The cast index, the stop, every wheel's `+0x1C`..`+0x40` and the casts.
+    fn cast_on_world(cw: &mut CastWorld, links: &WorldCastLinks, b: &CarBuild, base: &HashMap<String, String>, r: &HashMap<String, String>, first: bool, raw: bool) -> (String, String, String, Vec<CastCall>) {
+        let guid = hex(&r["guid"]);
+        let mut s = cast_state(b, guid, base, &r["overrides"]);
+        let local = s.owner.phantom.expect("every base row's phantom is on");
+        let row_box = s.world.aabb_phantom(local).aabb;
+        let p = cw.phantoms[&guid];
+        let held = cw.world.aabb_phantom(p).aabb;
+        if raw {
+            cw.world.store_aabb_phantom_box(p, &row_box);
+        } else {
+            cw.world.set_aabb_phantom_aabb(p, &row_box, &mut mercs2_physics::hkp::NoListener);
+        }
+        let mut owner = CarRayOwner { phantom: Some(p), ..s.owner };
+        let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
+        let mut listener = mercs2_physics::hkp::NoListener;
+        let mut rec = RecordedCasts { havok: CarRayHavok { world: &mut cw.world, listener: &mut listener }, roots: &cw.roots, casts: Vec::new() };
+        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec, links }, f32::from_bits(hex(&r["dt"])), first);
+        let casts = rec.casts;
+        if raw {
+            cw.world.store_aabb_phantom_box(p, &held);
+        }
+        (format!("{:08X}", s.actor.cast_index as u32), cast_stop(&result), cast_wheel_words(&s.actor), casts)
+    }
+
+    /// Every wheel's `+0x1C`..`+0x40` as the rows table words them (`+0x3C` its byte).
+    fn cast_wheel_words(actor: &CarActor) -> String {
+        let wheels = actor
+            .wheels
+            .iter()
+            .map(|w| (0x1C..0x44).step_by(4).map(|o| if o == 0x3C { format!("{:02X}", w.surface_flag) } else { format!("{:08X}", wheel_word(w, o)) }).collect::<Vec<_>>().join(","))
+            .collect::<Vec<_>>()
+            .join(";");
+        if wheels.is_empty() { "-".into() } else { wheels }
+    }
+
+    /// The wheel-cast gate re-run end to end on the port's own world: the rows of
+    /// [`the_mid_mission_cars_wheel_casts_are_the_exes`] (`gate_data/car_cast/rows_MM.tsv`, the exe's
+    /// `0x44D9B0` and its whole tree on the capture, `0x8DE750` over the capture's own arrays), with
+    /// nothing replayed: the port builds the members of the 19 car phantoms' arrays ([`CAST_MEMBERS`]) as
+    /// the streamer builds them (the 2 terrain cells from their tiles as terrain owners'; the 6 bodies of
+    /// the 5 static owners from their placement ([`CAST_STATIC_LAYERS`], [`static_record`],
+    /// [`fixed_unit`]); the 19 cars' bodies ([`car`]) at the base rows' body words), each with its
+    /// captured system group (the counter's state; the layer bits are the port's), wakes them into a
+    /// world, adds each car's phantom at its captured box and filter info, and casts through
+    /// [`CarRayHavok`] (`0x8DE750` over the phantom's array as the port's broadphase made it, each
+    /// member's own shape and the game collector). Each row's requests, every addRayHit (root, cdBody
+    /// keys, normal, fraction, extraInfo, the earlyOut before it), cast index, stop and wheel words are
+    /// the exe's, bit for bit.
+    ///
+    /// Also gated: each member's motion transform is its `casts_MM.tsv` `M` row and its filter info the
+    /// capture's; each car's phantom filter info is its `overlaps_MM.tsv` `C` row's; each port-built
+    /// array holds the captured array's members. The order: a fresh add's array is in the broadphase's
+    /// order, the capture's is its history's (a box move appends, a removal swaps the last in): the
+    /// arrays whose order differs are pinned, and each car's array after the toggle's recreate (the
+    /// exe's addPhantom on the capture's world with its create box, `overlaps_MM.tsv`'s `recreate` rows)
+    /// is the exe's in order. No castRay of the table hands hits from two roots, so a member order
+    /// cannot change a row.
+    ///
+    /// The clip rows write the box `+0xA0` with no broadphase update; the port stores them with
+    /// [`HavokWorld::store_aabb_phantom_box`] (no exe routine: a departure). Negative controls (pinned
+    /// counts, each computed): `first` flipped changes 145 rows; the terrain cells left out of the world
+    /// change 250. Not discriminated: the clip rows' boxes through setAabb instead (the array following
+    /// the box) change none of the 57.
+    #[test]
+    fn the_mid_mission_cars_wheel_casts_on_the_ports_world_are_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        let group_of = |guid: u32| -> u16 { (CAST_MEMBERS.iter().find(|m| m.2 == guid).expect("a member's owner").5 >> 16) as u16 };
+
+        // The members' captured node order (`bp_f32_MM_pre.txt`'s `N` rows: node index, then handle).
+        let node: HashMap<u32, usize> = include_str!("../../mercs2_physics/src/hkp/gate_data/broadphase/bp_f32_MM_pre.txt")
+            .lines()
+            .filter(|l| l.starts_with("N "))
+            .map(|l| {
+                let t: Vec<&str> = l.split_whitespace().collect();
+                (hex(t[8]), t[1].parse().expect("node index"))
+            })
+            .collect();
+        // The members' captured motions (`casts_MM.tsv`'s `M` rows: handle, motion, its 16 words).
+        let motions: HashMap<u32, Vec<u32>> =
+            include_str!("../../mercs2_physics/src/hkp/gate_data/car_phantom/casts_MM.tsv").lines().filter(|l| l.starts_with("M\t")).map(|l| l.split('\t').collect::<Vec<_>>()).map(|t| (hex(t[1]), hex_words(t[3]))).collect();
+        // The car phantoms (`overlaps_MM.tsv`'s `C` rows: guid, handle, box, filter info, array) and the
+        // recreate rows' box, array and filter info.
+        let overlaps = include_str!("../../mercs2_physics/src/hkp/gate_data/car_phantom/overlaps_MM.tsv");
+        let phantom_rows: Vec<Vec<&str>> = overlaps.lines().filter(|l| l.starts_with("C\t")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(phantom_rows.len(), 19, "the capture's car phantoms");
+        let recreate: HashMap<u32, (String, String, u32)> = overlaps
+            .lines()
+            .filter(|l| l.starts_with("R\t"))
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .filter(|t| t[2] == "recreate")
+            .map(|t| {
+                let (bx, list) = t[4].split_once('|').expect("box|array");
+                (hex(t[1]), (bx.to_string(), list.to_string(), hex(t[5])))
+            })
+            .collect();
+        assert_eq!(recreate.len(), 19, "the recreate rows");
+        let aabb_of = |s: &str| -> FloatAabb {
+            let b = hex_words(s);
+            FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(b[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(b[k])) }
+        };
+
+        // The units: the terrain cells, the static owners, the cars.
+        let mut units: Vec<CastPartUnit> = Vec::new();
+        let placed = tiles();
+        for guid in [0x0007_46B9, 0x0007_46BA] {
+            let tile = placed.iter().find(|t| t.key == guid).unwrap_or_else(|| panic!("terrain owner 0x{guid:08X} is no placed tile"));
+            let model = tile_model(&mut w, tile.terrainmesh_hash);
+            let g = group_of(guid);
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("{e}")) else {
+                panic!("terrain owner 0x{guid:08X} is refused by the interim check")
+            };
+            units.push(CastPartUnit { guid, owner_vtable: TERRAIN_OWNER, at: (Vec3::from(tile.pos), Quat::from_array(tile.quat)), bodies: bodies.iter().map(CastPartBody::of).collect() });
+        }
+        let mut raw_turns = 0;
+        for (guid, layer) in CAST_STATIC_LAYERS {
+            let mut catalog = crate::worldutil::PlacedCatalog::default();
+            let held = crate::worldutil::layer_container(&mut w, layer).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("vz.wad carries no layer 0x{layer:08X}"));
+            catalog.add_block(&held, &templates).unwrap_or_else(|e| panic!("layer 0x{layer:08X}: {e}"));
+            let o = catalog.get(guid).unwrap_or_else(|| panic!("layer 0x{layer:08X} places no 0x{guid:08X}"));
+            assert!(matches!(placed_owner(&o.physics), PlacedOwner::Static), "0x{guid:08X}: a static owner's entity");
+            let model = o.model.unwrap_or_else(|| panic!("0x{guid:08X} has no model"));
+            let m = unit(&mut w, model);
+            let record = static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("{e}"));
+            let g = group_of(guid);
+            // Control: the placement's f32 quaternion instead of the SceneObject row's.
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) {
+                for &(addr, _, _, _, link, _) in CAST_MEMBERS.iter().filter(|mm| mm.2 == guid) {
+                    let t: Vec<u32> = motion_transform(&bodies[link as usize].body.motion).iter().map(|x| x.to_bits()).collect();
+                    raw_turns += usize::from(t != motions[&addr]);
+                }
+            }
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, placed_entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) else {
+                panic!("static owner 0x{guid:08X} (model 0x{model:08X}) is refused by the interim check")
+            };
+            units.push(CastPartUnit { guid, owner_vtable: STATIC_OWNER, at: (Vec3::from(o.pos), Quat::from_array(o.quat)), bodies: bodies.iter().map(CastPartBody::of).collect() });
+        }
+        assert_eq!(raw_turns, 6, "static member bodies the placement's f32 quaternion turns otherwise than the capture");
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            let first = &b.bodies[0];
+            let mut body = mercs2_physics::hkp::RigidBody::new(first.body.motion.clone(), first.body.material, first.body.uid, first.body.process_contact_callback_delay);
+            for (off, word) in susp_body_words().into_iter().zip(hex_words(&base[&c.guid]["body"])) {
+                set_body_word(&mut body, off, word);
+            }
+            let shape = first.shape.as_ref().expect("the car's body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"));
+            let wb = WorldBody { body, shape, collision_filter_info: first.collision_filter_info, quality_type: first.quality_type };
+            let at = wb.body.motion.transform();
+            units.push(CastPartUnit { guid: c.guid, owner_vtable: CAR_OWNER, at, bodies: vec![CastPartBody::of(&wb)] });
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        // Each unit with members in its first member's captured node order; the other cars after them.
+        let first_node = |u: &CastPartUnit| CAST_MEMBERS.iter().filter(|m| m.2 == u.guid).map(|m| node[&m.0]).min().unwrap_or(usize::MAX);
+        units.sort_by_key(first_node);
+        let boxes: Vec<(u32, FloatAabb, u32)> = {
+            let mut rows: Vec<&Vec<&str>> = phantom_rows.iter().collect();
+            rows.sort_by_key(|t| node[&hex(t[2])]);
+            rows.iter().map(|t| (hex(t[1]), aabb_of(t[3]), (u32::from(built[&hex(t[1])].groups[0]) << 16) | CAR_PHANTOM_LAYER)).collect()
+        };
+        let mut cw = cast_world(&units, &boxes);
+        let mut links = WorldCastLinks { roots: HashMap::new() };
+        for &(addr, _, guid, _, link, _) in &CAST_MEMBERS {
+            let u = units.iter().find(|u| u.guid == guid).expect("the member's owner");
+            links.roots.insert(cw.member[&addr], (guid, link, u.bodies[link as usize].shape.clone()));
+        }
+
+        // The members as built: motion transforms and filter infos.
+        let mut built_differ = Vec::new();
+        for &(addr, _, guid, _, link, filter) in &CAST_MEMBERS {
+            let c = cw.world.collidable(cw.member[&addr]);
+            let got: Vec<u32> = c.motion.iter().map(|x| x.to_bits()).collect();
+            if got != motions[&addr] {
+                built_differ.push(format!("member {addr:08X} (0x{guid:08X} link {link}): transform {got:08X?}, the capture's {:08X?}", motions[&addr]));
+            }
+            if c.filter_info != filter {
+                built_differ.push(format!("member {addr:08X} (0x{guid:08X} link {link}): filter info {:08X}, the capture's {filter:08X}", c.filter_info));
+            }
+        }
+        for t in &phantom_rows {
+            let got = cw.world.aabb_phantom(cw.phantoms[&hex(t[1])]).collision_filter_info;
+            if got != hex(t[4]) {
+                built_differ.push(format!("car {}: phantom filter info {got:08X}, the capture's {}", t[1], t[4]));
+            }
+        }
+        for d in &built_differ {
+            println!("[car-cast-world] {d}");
+        }
+        assert_eq!(built_differ, Vec::<String>::new(), "members built otherwise than the capture holds them");
+
+        // The arrays: the port's fresh adds against the capture's history.
+        let (mut sets_differ, mut order_differs) = (Vec::new(), Vec::new());
+        for t in &phantom_rows {
+            let got = cast_array(&cw, cw.phantoms[&hex(t[1])]);
+            let mut g: Vec<&str> = got.split(',').collect();
+            let mut c: Vec<&str> = t[5].split(',').collect();
+            if got != t[5] {
+                order_differs.push(hex(t[1]));
+            }
+            g.sort_unstable();
+            c.sort_unstable();
+            if g != c {
+                sets_differ.push(format!("car {}: the port's array {got}, the capture's {}", t[1], t[5]));
+            }
+        }
+        for d in &sets_differ {
+            println!("[car-cast-world] {d}");
+        }
+        assert_eq!(sets_differ, Vec::<String>::new(), "port-built arrays holding other members than the capture's");
+        order_differs.sort_unstable();
+        println!("[car-cast-world] arrays in another order than the capture's: {order_differs:08X?}");
+        // The three whose captured array is not in node order (`handoff/parity/ws-vehicles18/survey_MM.txt`).
+        assert_eq!(order_differs, [0x4004_9FBC, 0x4004_AA0B, 0x4004_B00B], "the arrays whose captured order is history's");
+        // The recreate rows: each car's phantom taken out and released, then a new one at its create box.
+        let mut re = cast_world(&units, &boxes);
+        let mut recreate_differ = Vec::new();
+        for t in &phantom_rows {
+            let guid = hex(t[1]);
+            let (bx, list, filter) = &recreate[&guid];
+            let p = re.phantoms[&guid];
+            re.world.remove_phantom(p, &mut mercs2_physics::hkp::NoListener);
+            re.world.release_phantom(p);
+            let q = re.world.create_aabb_phantom(AabbPhantom::new(&aabb_of(bx), 0));
+            re.world.set_phantom_filter_info(q, *filter);
+            assert!(re.world.add_phantom(q, &mut mercs2_physics::hkp::NoListener), "unlocked");
+            re.phantoms.insert(guid, q);
+            let got = cast_array(&re, q);
+            if got != *list {
+                recreate_differ.push(format!("car {}: the port's array {got}, the exe's {list}", t[1]));
+            }
+        }
+        for d in &recreate_differ {
+            println!("[car-cast-world] recreate {d}");
+        }
+        assert_eq!(recreate_differ, Vec::<String>::new(), "recreated arrays otherwise than the exe's");
+
+        // The rows.
+        let without_terrain: Vec<CastPartUnit> = units.iter().filter(|u| u.owner_vtable != TERRAIN_OWNER).cloned().collect();
+        let mut no_terrain = cast_world(&without_terrain, &boxes);
+        let rows = table_rows(include_str!("../gate_data/car_cast/rows_MM.tsv"));
+        assert_eq!(rows.len(), 380, "the wheel cast rows");
+        let (mut differ, mut hits, mut flipped, mut terrain_out, mut clip_rows, mut clip_moved) = (Vec::new(), 0, 0, 0, 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let first = r["first"] == "1";
+            let want = (r["cast_index"].clone(), r["stopped"].clone(), r["wheels"].clone(), cast_script(&r["casts"]).into_iter().map(|(q, adds)| (q, adds.into_iter().map(|a| (a.root, a.chain, a.out)).collect())).collect::<Vec<CastCall>>());
+            let (b, bs) = (&built[&guid], &base[&guid]);
+            let got = cast_on_world(&mut cw, &links, b, bs, r, first, true);
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}\n  the exe's {want:?}", r["variant"]));
+            }
+            hits += want.3.iter().map(|c| c.1.len()).sum::<usize>();
+            // Controls.
+            flipped += usize::from(cast_on_world(&mut cw, &links, b, bs, r, !first, true) != want);
+            terrain_out += usize::from(cast_on_world(&mut no_terrain, &links, b, bs, r, first, true) != want);
+            if r["overrides"].split(',').any(|o| o.starts_with("p+")) {
+                clip_rows += 1;
+                let mut fresh = cast_world(&units, &boxes);
+                clip_moved += usize::from(cast_on_world(&mut fresh, &links, b, bs, r, first, false) != want);
+            }
+        }
+        for d in &differ {
+            println!("[car-cast-world] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "wheel casts on the port's world otherwise than the exe's");
+        println!("[car-cast-world] rows {}, addRayHit calls {hits}; controls: first flipped {flipped}, terrain left out {terrain_out}, clip rows through setAabb {clip_moved} of {clip_rows}", rows.len());
+        assert_eq!((flipped, terrain_out, clip_moved, clip_rows), (145, 250, 0, 57), "rows the controls change");
+    }
+
     /// The phantom box rows of `gate_data/car_phantom/boxes_MM.tsv`: per car the base (`B`: owner `+0x16`,
     /// `+0x50`, `+0x54`, `+0x70`..`+0x8C`, the main link body's `+0xE0`..`+0x11C`), and the rows (`R`: arm,
     /// variant, overrides, the exe's result).
@@ -9144,7 +9630,7 @@ mod retail {
 
     /// A tile's fixed bodies as the streamer builds them: a terrain owner's at the tile's transform.
     fn tile_bodies(model: &UnitModel, tile: &mercs2_formats::placement::TerrainTile, counter: &mut u16) -> (Vec<WorldBody>, [u16; GROUP_SLOTS]) {
-        match fixed_unit(model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
+        match fixed_unit(model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
             FixedUnit::Bodies { bodies, groups } => (bodies, groups),
             FixedUnit::Interim(r) => panic!("terrainmesh 0x{:08X} is refused by the interim check: {r}", tile.terrainmesh_hash),
         }
@@ -9306,7 +9792,7 @@ mod retail {
         let mut reasons: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
         let mut instances: std::collections::BTreeMap<String, usize> = Default::default();
         for (hash, kind, owner, m, pos, quat) in &units {
-            match fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            match fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 FixedUnit::Bodies { .. } => built += 1,
                 FixedUnit::Interim(r) => {
                     // The reason without its node, so models group by cause.
@@ -9393,7 +9879,7 @@ mod retail {
     /// The dynamic prop `prop` built as the streamer builds it, with its entity at `pos`.
     fn build_prop(prop: &AreaProp, pos: [f32; 3], counter: &mut u16) -> UnitBuild {
         let (key, model, m, physics, _, quat) = prop;
-        match prop_unit(m, *key, physics, entity_matrix(pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
+        match prop_unit(m, *key, physics, placed_entity_matrix(pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
             PropUnit::Built(b) => b,
             PropUnit::Interim(why) => panic!("the prop 0x{key:08X} of model 0x{model:08X} is refused: {why}"),
         }
@@ -9404,7 +9890,7 @@ mod retail {
     fn fixed_area(w: &mut crate::wad::Wad, at: Vec3, radius: f32, counter: &mut u16) -> Rig {
         let mut r = Rig::default();
         for (i, (hash, kind, owner, m, pos, quat)) in area_units(w, at, radius).iter().enumerate() {
-            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 let at = (Vec3::from(*pos), Quat::from_array(*quat));
                 if owner.owner_vtable == TERRAIN_OWNER {
                     r.terrain(i as u64, bodies, at);
@@ -9691,7 +10177,7 @@ mod retail {
         let put_in = |r: &mut Rig, counter: &mut u16| -> Vec<(u64, u32, Vec<usize>)> {
             let mut units = Vec::new();
             for p in &props {
-                let PropUnit::Built(b) = prop_unit(&p.2, p.0, &p.3, entity_matrix(p.4, p.5), p.2.enable_bits(&p.2.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+                let PropUnit::Built(b) = prop_unit(&p.2, p.0, &p.3, placed_entity_matrix(p.4, p.5), p.2.enable_bits(&p.2.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
                 r.game.insert_owner(&mut r.world, u64::from(p.0), b, (Vec3::from(p.4), Quat::from_array(p.5))).unwrap_or_else(|e| panic!("{e}"));
                 units.push((u64::from(p.0), p.0, r.game.unit_bodies(u64::from(p.0)).expect("the unit is in").to_vec()));
             }
@@ -9799,7 +10285,7 @@ mod retail {
         let mut counter = 0;
         let mut best: Option<(f32, u64, usize, u32, &str)> = None;
         for (i, (hash, kind, owner, m, pos, quat)) in units.iter().enumerate() {
-            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
             if owner.owner_vtable != TERRAIN_OWNER {
                 for (j, b) in bodies.iter().enumerate() {
                     let a = b.shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
