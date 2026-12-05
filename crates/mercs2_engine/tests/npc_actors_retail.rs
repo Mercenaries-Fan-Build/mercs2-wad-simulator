@@ -214,6 +214,94 @@ fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
     assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(0), Some(0)), "the deactivate walked the child");
 }
 
+/// The template PhysicalLink rows the port holds ([`mercs2_engine::worldutil::template_link_rows`]) are the
+/// container `0xDF6D88`'s rows in the NG and MM captures, in dense order (`ws-weapons29/pl_dups2.txt`,
+/// `pl_dups3.txt`): one row per NAME where vanilla names a NAME twice (`0x8000769A`, 7 NAMEs each named
+/// twice), and for `0x800085EE`, whose two records of each NAME differ in `HardPoint`, the later record's.
+/// Each row: child template (the index-2 key), then the 40 bytes `HardPoint, NAME, position, serial, quat`.
+#[test]
+fn template_link_rows_are_the_captured_container_rows() {
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets()).unwrap_or_else(|e| panic!("{e}"));
+    let words = |l: &mercs2_formats::physical_link::PhysicalLink| {
+        [l.child, l.hard_point, l.name, l.pos[0].to_bits(), l.pos[1].to_bits(), l.pos[2].to_bits(), l.serial, l.quat[0].to_bits(), l.quat[1].to_bits(), l.quat[2].to_bits(), l.quat[3].to_bits()]
+    };
+    let rows = |k: u32| templates.physical_links.get(&k).unwrap_or_else(|| panic!("0x{k:08X}'s rows")).iter().map(words).collect::<Vec<_>>();
+    const ONE: u32 = 0x3F80_0000;
+    const HALF: u32 = 0x3F35_04F3;
+    let row = |child: u32, hp: u32, name: u32, qz: u32, qw: u32| [child, hp, name, 0, 0, 0, 0, 0, 0, qz, qw];
+    assert_eq!(
+        rows(0x8000_85EE),
+        vec![
+            row(0x8000_8C08, 0, 0xC256_41DF, 0, ONE),
+            row(0x8000_9201, 0, 0x014B_C12C, 0, ONE),
+            row(0x8000_9201, 0, 0x5768_56E6, HALF, HALF),
+        ]
+    );
+    assert_eq!(
+        rows(0x8000_769A),
+        vec![
+            row(0x8000_56B6, 0xB73B_AC72, 0x1E1E_05B8, 0, ONE),
+            row(0x8000_5FB6, 0x2166_9A59, 0x87C3_B8EB, 0, ONE),
+            row(0x8000_5FB6, 0xBF5F_444E, 0xADC6_3354, 0, ONE),
+            row(0x8000_5FB6, 0x61E7_820A, 0x6866_AE00, 0, ONE),
+            row(0x8000_5FB6, 0x03EF_3CD5, 0x9264_B187, 0, ONE),
+            row(0x8000_56B6, 0x3772_8FEC, 0xBDFA_DC56, 0, ONE),
+            row(0x8000_9B0B, 0x2F54_6E40, 0x2B6A_5C3D, 0, ONE),
+        ]
+    );
+}
+
+/// `Object.Attach` (`0x5D11DD` → `FUN_00649180(&0xDF9110, …)`) runs the container's listeners as the spawn
+/// worker's link loop does. On a new row the add listeners (`+0x58` `0x640870`, the NG / MM list: vtable
+/// `0xBB32E4` then `0xBB3834`): `0x4FD4C0` activates an asleep child under an awake parent (`0x4FD510`), and
+/// `0x5182C0` takes the child out of the grid (`0x517010`). On the row the parent already has, the record is
+/// rewritten and the update listeners run (`+0x5C` `0x63E1E0`): `0x4FD540`, whose transform queue is not
+/// ported, and `0x8C1FA0` (`ret`).
+#[test]
+fn object_attach_runs_the_link_add_listeners_on_a_new_row_only() {
+    use mercs2_engine::script::EngineHost;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    let quat = [0.0, 0.0, 0.0, 1.0];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let parent = sw.borrow_mut().spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key in range");
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    let child = sw.borrow_mut().spawn_unit(CARBINE, far, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key out of range");
+    let state = |k: u32| guids.borrow().state(k);
+    assert_eq!((state(parent), state(child)), (Some(2), Some(0)), "the parent awake, the child asleep");
+    assert!(sw.borrow().in_grid(child), "the child is in the grid before the attach");
+
+    let got = host.borrow_mut().object_attach(u64::from(parent), 0, u64::from(child)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, Some(u64::from(child)));
+    assert_eq!(state(child), Some(2), "0x4FD4C0 woke the child under its awake parent");
+    let magazine = child + 1;
+    assert_eq!(state(magazine), Some(2), "the child's own link child woke with it");
+    assert!(!sw.borrow().in_grid(child), "0x5182C0 took the child out of the grid");
+
+    // The second attach of the pair finds the row (sub-key = child): its record is rewritten in place.
+    let links = host.borrow().physical_links();
+    let rows = links.borrow().attached_under(parent);
+    host.borrow_mut().object_attach(u64::from(parent), 7, u64::from(child)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(links.borrow().attached_under(parent), rows, "no row is added");
+    assert_eq!(links.borrow().record(parent, child).expect("the row").hardpoint, 7, "the record is rewritten");
+    assert_eq!((state(child), sw.borrow().in_grid(child)), (Some(2), false));
+}
+
 /// The spawn worker `FUN_006746D0` as the population calls it (`flags` 5, `0x4E42E2`) registers the
 /// unit non-static and with `SceneObject+0x1B` bit 7 set (the 0.75 s activation fade-in); as
 /// `Pg.Spawn` calls it without the net flag, neither.
