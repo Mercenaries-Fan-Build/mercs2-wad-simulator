@@ -1957,6 +1957,9 @@ impl EngineHost for GameScriptHost {
         let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(character)) else {
             return false;
         };
+        // STAND-IN: FUN_006F8EF0 spawns each negative (template) key through the spawn worker at the
+        // character's transform (0x6F8F40..0x6F8F54) and hands the instances to FUN_005283F0; neither is
+        // ported, so a template key has no entity here and is dropped (listed in the support inventory).
         let ws: Vec<Entity> = weapons.iter().filter_map(|&g| self.entity_of(g)).collect();
         let mut wd = world.borrow_mut();
         mercs2_combat::inventory::set_all_weapons(&mut wd, ch, &ws)
