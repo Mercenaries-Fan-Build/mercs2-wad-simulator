@@ -91,6 +91,37 @@ fn population_humans_spawn_their_template_records() {
     }
 }
 
+/// A runtime spawn of a template with an `EquipmentLink` record (the OC Soldier's, `mercs2_probe
+/// we-template --class EquipmentLink`) completes inside the call, and the EquipmentLink listener's complete
+/// `FUN_00667210` (vtable `0xBCC4D4`) gives the entity bound to its key a zeroed `RuntimeInventory` there,
+/// before any visual is built; a template without one (the hero's starting boat) gets none.
+#[test]
+fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
+    use mercs2_engine::combat::components::RuntimeInventory;
+    use std::{cell::RefCell, rc::Rc};
+    const BOAT: u32 = 0x8000_6A22;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    assert!(templates.equipment_links.contains(&OC_SOLDIER) && !templates.equipment_links.contains(&BOAT));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let pos = [2305.8, -33.7, 1516.1];
+    // A viewer at the spawn, so the spawn is in range and activates inside the call.
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().state(soldier), Some(2), "activated inside the call");
+    let e = guids.borrow().entity_of(soldier).expect("the complete bound an entity to the soldier");
+    assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
+    let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
+}
+
 /// The spawn worker `FUN_006746D0` as the population calls it (`flags` 5, `0x4E42E2`) registers the
 /// unit non-static and with `SceneObject+0x1B` bit 7 set (the 0.75 s activation fade-in); as
 /// `Pg.Spawn` calls it without the net flag, neither.
@@ -109,7 +140,8 @@ fn the_population_spawn_flags_give_the_fade_in() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-    let (_, mut sw) = data.into_streaming_world(guids, std::rc::Rc::new(std::cell::RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let ecs = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids, Some(ecs), std::rc::Rc::new(std::cell::RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     let pos = [2305.8, -33.7, 1516.1];
     let pop = sw.spawn_unit(OC_SOLDIER, pos, [0.0, 0.0, 0.0, 1.0], POPULATION_SPAWN_FLAGS).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let o = sw.placed(pop).expect("catalogued");
