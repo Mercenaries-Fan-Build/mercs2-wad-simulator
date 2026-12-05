@@ -578,9 +578,17 @@ struct ScriptLoadout<'a> {
     events: &'a mut WeaponEventQueue,
     full_logged: &'a mut bool,
     players: &'a mercs2_player::PlayerWorld,
-    links: &'a mercs2_core::RuntimePhysicalLinks,
-    /// The streaming world: its PhysicsActor rows answer the give's physics notify.
+    /// Borrowed per call: the attach's insert goes through the streaming world, which borrows it mutably.
+    links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    /// The streaming world: its PhysicsActor rows answer the give's physics notify, its catalog the dock rows,
+    /// and its insert runs the RuntimePhysicalLink add listeners.
     stream: Option<&'a RefCell<crate::game_world::StreamingWorld>>,
+}
+
+impl ScriptLoadout<'_> {
+    fn links(&self) -> Result<std::cell::Ref<'_, mercs2_core::RuntimePhysicalLinks>, String> {
+        self.links.try_borrow().map_err(|_| "the RuntimePhysicalLink relation 0xDF9110 is borrowed during a loadout call".to_string())
+    }
 }
 
 impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
@@ -588,9 +596,13 @@ impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
         players_relation_owner(self.players, character)
     }
     fn link_parent(&self, key: u32) -> Result<u32, String> {
-        Ok(self.links.owner_of(key).unwrap_or(0))
+        Ok(self.links()?.owner_of(key).unwrap_or(0))
     }
 }
+
+/// The RuntimeSceneObject create (`0x6696A0`, through `FUN_00649CB0` / `0x649F50`) is not ported, so the port holds
+/// no record's `+0x30` model instance or `+0x34` render object.
+const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, whose create (0x6696A0, FUN_00649CB0 / 0x649F50) is not ported";
 
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
@@ -623,8 +635,52 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
             .map_err(|_| format!("0x5274A5: FUN_00432740(0x{key:08X}): the streaming world is borrowed during the give"))?;
         stream.physics_actor_given(key)
     }
-    fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String> {
-        Err(format!("the attach of {weapon:?} on {character:?} (stow {stow}) needs FUN_00527030 (RuntimePhysicalLink 0xDF9110, the hardpoints), not ported"))
+    /// The streaming world's catalog ([`crate::game_world::StreamingWorld::equipment_docks`]).
+    fn equipment_docks(&self, weapon: Entity) -> Result<Vec<mercs2_combat::stats::EquipmentDock>, String> {
+        let key = self.key_of(weapon)?;
+        let stream = self
+            .stream
+            .ok_or_else(|| format!("FUN_00526C70(0x{key:08X}): the EquipmentDock rows are the streaming world's, and none is attached"))?;
+        let stream = stream
+            .try_borrow()
+            .map_err(|_| format!("FUN_00526C70(0x{key:08X}): the streaming world is borrowed during the attach"))?;
+        stream.equipment_docks(key)
+    }
+    fn link_hardpoints(&self, character: Entity) -> Result<Vec<u32>, String> {
+        let key = self.key_of(character)?;
+        Ok(self.links()?.records_under(key).into_iter().map(|r| r.hardpoint).collect())
+    }
+    fn character_has_hardpoint(&mut self, character: Entity, hardpoint: u32) -> Result<bool, String> {
+        let key = self.key_of(character)?;
+        Err(format!("0x00526EAB: 0x688770 (slot 0x0245F684 -> 0x02467440) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (+0x30 of {RSO_NOT_CREATED}), not ported"))
+    }
+    fn weapon_hardpoint_frame(&mut self, weapon: Entity, hardpoint: u32) -> Result<Option<mercs2_combat::inventory::HardpointFrame>, String> {
+        let key = self.key_of(weapon)?;
+        Err(format!(
+            "0x005270EA: 0x688720 (slot 0x0245E668 -> 0x004C0E30) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (+0x30 of {RSO_NOT_CREATED}), and 0x4017A0 / 0x8231D0 turn its matrix into the record's transform; not ported"
+        ))
+    }
+    /// The streaming world's insert, which runs the add listeners on a new row
+    /// ([`crate::game_world::StreamingWorld::physical_link_insert`]).
+    fn link_insert(&mut self, character: Entity, weapon: Entity, record: mercs2_core::LinkRecord) -> Result<(), String> {
+        let (owner, child) = (self.key_of(character)?, self.key_of(weapon)?);
+        let stream = self
+            .stream
+            .ok_or_else(|| format!("0x005271ED: FUN_00649180(0xDF9110, 0x{owner:08X}, 0x{child:08X}) runs the add listeners, which need the streaming world, and none is attached"))?;
+        let mut stream = stream
+            .try_borrow_mut()
+            .map_err(|_| format!("0x005271ED: FUN_00649180(0xDF9110, 0x{owner:08X}, 0x{child:08X}): the streaming world is borrowed during the attach"))?;
+        stream.physical_link_insert(owner, child, child, record)
+    }
+    /// `FUN_00649C60`: the record's `+0x34` ([`mercs2_core::RuntimeSceneObject::render_object`]); a key without a
+    /// record is an error naming the create, which the port does not run (retail's "no record" answers 0).
+    fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String> {
+        let key = self.key_of(weapon)?;
+        let r = self.guids.runtime_scene(key).ok_or_else(|| format!("0x00527203: FUN_00649C60(0x{key:08X}) reads {RSO_NOT_CREATED}"))?;
+        Ok((r.render_object != 0).then_some(r.render_object))
+    }
+    fn mark_render_object(&mut self, render_object: u32) -> Result<(), String> {
+        Err(format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10 word is not held (the render object of {RSO_NOT_CREATED})"))
     }
     fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
         Err(format!("FUN_00526F30({character:?}; {a}, {b}, {c:?}) (VM slot 0x245F860) is not ported"))
@@ -2106,7 +2162,7 @@ impl EngineHost for GameScriptHost {
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
         let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
-        let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
+        let (guids, players) = (guids.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
@@ -2159,7 +2215,7 @@ impl EngineHost for GameScriptHost {
         };
         let mut wd = world.borrow_mut();
         let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
-        let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
+        let (guids, players) = (guids.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
@@ -4170,9 +4226,10 @@ mod tests {
             let mut w = world.borrow_mut();
             use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory};
             let ch = w.spawn((RuntimeInventory::default(), mercs2_core::HumanState::default()));
-            let rifle = w.spawn((Equipment { class: EquipmentType::Primary },));
-            let carbine = w.spawn((Equipment { class: EquipmentType::Primary },));
-            let pistol = w.spawn((Equipment { class: EquipmentType::Secondary },));
+            let row = |class| Equipment { class, local_hardpoint: 0, remote_hardpoint: 0 };
+            let rifle = w.spawn((row(EquipmentType::Primary),));
+            let carbine = w.spawn((row(EquipmentType::Primary),));
+            let pistol = w.spawn((row(EquipmentType::Secondary),));
             for (e, guid) in [(ch, 0x1000u64), (rifle, 0x10), (carbine, 0x20), (pistol, 0x30)] {
                 host.borrow().bind_entity(guid, e);
             }
@@ -4197,7 +4254,7 @@ mod tests {
             use mercs2_combat::components::{CarriedBy, RuntimeInventory};
             let mut w = world.borrow_mut();
             for (seq, (e, flags)) in [(carbine, 1), (rifle, 0), (pistol, 1)].into_iter().enumerate() {
-                w.insert_one(e, CarriedBy { holder: ch, flags, seq: seq as u32 }).unwrap();
+                w.insert_one(e, CarriedBy { holder: ch, flags, seq: seq as u32, hardpoint: 0 }).unwrap();
             }
             let mut inv = w.get::<&mut RuntimeInventory>(ch).unwrap();
             inv.equipped_primary = Some(carbine);
@@ -4263,7 +4320,7 @@ mod tests {
             let rifle = {
                 let mut w = world.borrow_mut();
                 let ch = w.spawn((RuntimeInventory::default(),));
-                let rifle = w.spawn((Equipment { class: EquipmentType::Primary },));
+                let rifle = w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: 0 },));
                 if row {
                     w.insert_one(rifle, mercs2_combat::inventory::WeaponListener::Thrown.record()).unwrap();
                 }
