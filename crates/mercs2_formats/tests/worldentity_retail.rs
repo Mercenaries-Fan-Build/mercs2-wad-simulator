@@ -310,7 +310,7 @@ fn link_rows_one_per_owner_and_sub_key() {
     let (_, c) = retail_worldentity();
     let we = WorldEntity::parse(&c).expect("typed parse");
     let links = template_physical_links(&we).unwrap_or_else(|e| panic!("{e}"));
-    let unit = |child: u32, hard_point: u32, name: u32| PhysicalLink { child, hard_point, name, pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0] };
+    let unit = |child: u32, hard_point: u32, name: u32| PhysicalLink { child, hard_point, name, pos: [0.0; 3], serial: 0, quat: [0.0, 0.0, 0.0, 1.0] };
     assert_eq!(
         links[&0x8000_822C],
         [unit(0x8000_6EB4, 0xEC96_D882, 0xEC96_D882), unit(0x8000_38E6, 0xB9A0_C454, 0xB9A0_C454), unit(0x8000_85EF, 0x7839_3CDD, 0xA62D_C8CD)]
