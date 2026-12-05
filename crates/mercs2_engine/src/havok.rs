@@ -2755,13 +2755,18 @@ mod tests {
     /// The activation window's drain (`crate::locomotion::apply_human_ops`): an activation makes the
     /// actor and runs the Ai complete; a labelled rider whose vehicle has no links stays pending until
     /// the sweep (`crate::locomotion::retry_pending_agents`) finds the vehicle with its links; a removal
-    /// takes the phantom out and despawns the entity; a body op is refused.
+    /// takes the phantom out and despawns the entity; a body op is refused, and so is a human that reaches its activation
+    /// without its animation controller (idx42).
     #[test]
     fn the_human_drain_activates_defers_and_removes() {
         use crate::locomotion::{apply_human_ops, retry_pending_agents, Riding, SeatedIn};
         let mut r = Rig::default();
         let mut ai = crate::ai::AiWorld::new();
-        let (a, b) = (r.ecs.spawn(()), r.ecs.spawn(()));
+        // what every human carries into its activation: its controller and its transform
+        let human = |ecs: &mut mercs2_core::World, guid| {
+            ecs.spawn((crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None), mercs2_core::Transform::IDENTITY))
+        };
+        let (a, b) = (human(&mut r.ecs, 0x4004_B451), human(&mut r.ecs, 0x4004_B452));
         let op = |entity, guid| crate::game_world::HavokOp::ActivateHuman { entity, guid, physics: mattias(), position: Vec3::ZERO, ai_record: Some(1) };
         let seat = |guid: u32| Ok(if guid == 0x4004_B452 { Some(SeatedIn { vehicle: 5, vehicle_label: true }) } else { None });
         let mut rng = mercs2_core::random::Lcg::game();
@@ -2775,8 +2780,8 @@ mod tests {
         assert!(r.ecs.get::<&crate::combat::CheatInfiniteAmmo>(b).is_ok());
         // A rider of a seat without bIsRiderVulnerable has its phantom out of the world and its link
         // all the same (the new-game hero: one link, phantom out): A holds.
-        let c = r.ecs.spawn(());
-        let shut = mercs2_formats::seat_link::SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
+        let c = human(&mut r.ecs, 0x4004_B453);
+        let shut =mercs2_formats::seat_link::SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
         let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(c, 0x4004_B453)], &mut |_| Ok(Riding::Seated(Some(shut))), &seat, &mut aw)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((n.activated, n.pending), (1, 0));
@@ -2805,6 +2810,10 @@ mod tests {
         assert!(r.game.links.owner_links(0x4004_B451).is_empty());
         let refused = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![crate::game_world::HavokOp::Remove(9)], &mut |_| Ok(Riding::OnFoot), &seat, &mut aw);
         assert!(refused.unwrap_err().contains("body op reached the human drain"));
+        let bare = r.ecs.spawn(());
+        let e = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(bare, 0x4004_B454)], &mut |_| Ok(Riding::OnFoot), &seat, &mut aw)
+            .unwrap_err();
+        assert!(e.starts_with("idx42 (0x667CB0):"), "{e}");
     }
 
     /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
