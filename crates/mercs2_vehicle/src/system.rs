@@ -83,18 +83,21 @@ pub fn boat_place_system(world: &mut World, physics: &mut mercs2_physics::hkp::H
     }
 }
 
-/// Each boat's pre-step (`FUN_00446BD0`, which the game runs before the Havok world's step) on the
-/// water and terrain of `around`, for the boats whose body is in the world `physics`.
+/// The pre-step (`FUN_00446BD0`, which the game runs before the Havok world's step) of the boat whose
+/// body is `body` in the world `physics`, on the water and terrain of `around`.
 ///
 /// The game's walker `FUN_00416AD0` runs it once per physics substep with the substep time `dt` and
-/// the byte `full` = (substep index == 0) (`0x416AD7`–`0x416B0C`).
-pub fn boat_pre_step_system(world: &mut World, around: &dyn crate::boat::BoatWorld, physics: &mercs2_physics::hkp::HavokWorld, dt: f32, full: bool) -> Result<(), String> {
-    for (ctrl, boat, havok) in world.query::<(&VehicleControls, &mut crate::boat::Boat, &crate::boat_havok::BoatHavok)>().without::<&crate::components::Dormant>().iter() {
-        if physics.entities.bodies[havok.body].in_world() {
-            boat.pre_step(physics.motion(havok.body), &boat_input(ctrl), around, dt, full)?;
+/// the byte `full` = (substep index == 0) (`0x416AD7`–`0x416B0C`), for each boat whose body's link is on
+/// its walker list (the body woke and has not slept since; a body taken out of the world while awake
+/// keeps its link there), in that list's order: the caller walks the list. A body that is no boat's is
+/// an error.
+pub fn boat_pre_step_system(world: &mut World, around: &dyn crate::boat::BoatWorld, physics: &mercs2_physics::hkp::HavokWorld, body: usize, dt: f32, full: bool) -> Result<(), String> {
+    for (ctrl, boat, havok) in world.query::<(&VehicleControls, &mut crate::boat::Boat, &crate::boat_havok::BoatHavok)>().iter() {
+        if havok.body == body {
+            return boat.pre_step(physics.motion(havok.body), &boat_input(ctrl), around, dt, full);
         }
     }
-    Ok(())
+    Err(format!("the walker reaches the boat pre-step of entity {body}, which is no boat's body with controls"))
 }
 
 /// The world's action `action` applied on the step `info`, when it is a boat's
