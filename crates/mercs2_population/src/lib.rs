@@ -14,6 +14,8 @@
 //! - [`density`] — `DensityUpdate` `FUN_005051A0` and its dispatchers down to the placer `FUN_00508D90` (ported from
 //!   the bytes, gate P1; not yet called by the tick), the `>>1 & 0x7f7f7f7f` spawn-history decay + the
 //!   `TrafficControlEnum` gate;
+//! - [`regions`] — the population region pool, its list pass `0x2460960` and the region select `FUN_004D60E0` that
+//!   writes the desired counts `density_update` reads (gate P2; not yet called by the tick);
 //! - [`spawner`] — the four-family `UpdateSimpleSpawners` mechanism over a 768-cap instance pool with
 //!   per-family request queues, emitting [`SpawnRequest`]s, plus `TweakAttachedSpawners` apply (§6, H);
 //! - [`components`] — the population reflection components (hashes/strides/defaults/enums, §9).
@@ -29,9 +31,10 @@
 //! script-facing lever (`Ai.TweakAttachedSpawners`). `mercs2_engine` re-exports this crate as
 //! `mercs2_engine::population` and holds a `PopulationWorld` in its runtime and script host.
 //!
-//! The ambient-density half ([`density_update`]) is ported but **not ticked**: its desired counts come from the
-//! region select `FUN_004D60E0` and its placer `FUN_00508D90` reads the lists `FUN_00503020` fills, none of which
-//! is ported.
+//! The ambient-density half ([`density_update`]) and the region select that feeds it
+//! ([`RegionPool::region_select`]) are ported but **not ticked**: the placer `FUN_00508D90` reads the lists
+//! `FUN_00503020` fills, which is not ported, and regions join the pool when their entity goes live, which the host
+//! does not drive yet.
 //!
 //! # Module map
 //!
@@ -39,13 +42,12 @@
 //! | --- | --- |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]. |
+//! | [`regions`] | [`RegionPool`] / [`Region`] / [`RegionInputs`] / [`RegionFrame`] / [`RegionOp`] / [`LineRegions`], [`REGION_POOL`] 128, [`DEFAULT_DESIRED`] 2. |
 //! | [`spawner`] | [`SimpleSpawnerManager`] / [`SimpleSpawner`] / [`SpawnQueue`] / [`SpawnRequest`] / [`SpawnerAdjust`] / [`SpawnerFamily`] + [`SIMPLE_SPAWNER_POOL`] 768, [`SPAWN_QUEUE_CAP`], [`SPAWNER_GROUP_COUNT`] 8, [`SPAWNER_STATE_TERMINAL`] 5. |
 //! | [`components`] | [`PopulationDensity`], [`PopulationDynamicRoad`], [`PopulationFlow`], [`SkirmishZone`], [`SkirmishSpawnList`], [`SocialUse`], [`RtPopMembership`], [`RuntimeTravelGroup`] + the [`TrafficControl`] / [`DynamicRoadType`] / [`FlowControlType`] / [`NeedType`] enums and the [`SpawnFaction`] spawn-list channels. |
 //!
 //! **What this crate deliberately does NOT build** (data / Lua / unrecovered per the code map):
-//! the main ambient driver body `FUN_00503020` (unread) and the per-player "best-priority containing
-//! region" spatial select (a data query) — a zone's density counters are consumed as caps, region
-//! containment is the caller's; the **terminal spawn worker** `0x24F3200` (SecuROM-VM dispatched — the
+//! the main ambient driver body `FUN_00503020` (unread); the **terminal spawn worker** `0x24F3200` (SecuROM-VM dispatched — the
 //! seam that turns a [`SpawnRequest`] into an entity, handled outside this crate); the 9 binding-table-
 //! only cfunc bodies (§7, undecompiled); the CacheIn/CacheOut kept-ring (streaming-coupled, capacity
 //! 64-vs-8 confirm-live §5). Those are represented as inputs/seams, never as invented bodies.
@@ -54,6 +56,7 @@ pub mod adjust;
 pub mod components;
 pub mod death;
 pub mod density;
+pub mod regions;
 pub mod runtime_spawner;
 pub mod slot_table;
 pub mod spawner;
@@ -67,6 +70,9 @@ pub use components::{
 pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE_SQ_TABLE};
 pub use density::{
     decay_spawn_history, density_update, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
+};
+pub use regions::{
+    LineRegions, Region, RegionFrame, RegionInputs, RegionOp, RegionPool, DEFAULT_DESIRED, REGION_POOL,
 };
 pub use spawner::{
     SimpleSpawner, SimpleSpawnerManager, SpawnQueue, SpawnRequest, SpawnerAdjust, SpawnerFamily,
