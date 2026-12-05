@@ -4168,6 +4168,36 @@ mod prop_anim_tests {
             assert_eq!(characters, 122, "the lists name 122 human unit templates");
         }
 
+        /// No shipped `PopulationList` reaches the list layer's silent limits: every list has at most 64 entries
+        /// (`0x4E83F0` collects no more), and none starts inline with a unit past index 7 (an inline list's status
+        /// byte for unit `i` is at record `+0x28 + i`, `0x4EA693`, past the 0x30-byte record from `i` = 8).
+        #[test]
+        fn population_lists_stay_inside_the_list_records() {
+            use mercs2_formats::unit_list::{RuntimeUnitList, MAX_LIST_ENTRIES};
+            use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+            use crate::population::lists::INLINE_UNITS;
+            let mut assets = crate::asset::AssetSource::discover(&crate::worldutil::schema_wire_tests::retail::vz_wad_path(), &[])
+                .expect("asset source");
+            let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap().expect("the worldentity");
+            let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("worldentity: {e}"));
+            let lists = mercs2_formats::unit_list::unit_lists(&we).unwrap_or_else(|e| panic!("{e}"));
+            let (mut negative, mut inline, mut longest) = (0, 0, 0);
+            for (&key, e) in &lists {
+                assert!(e.len() <= MAX_LIST_ENTRIES, "PopulationList 0x{key:08X}: {} entries", e.len());
+                let l = RuntimeUnitList::build(e).unwrap_or_else(|err| panic!("0x{key:08X}: {err}"));
+                let n = l.units.len() as i32;
+                let first = l.weights.iter().position(|&w| w >= 0).unwrap_or(0) as i32;
+                negative += (first > 0 || l.weights.iter().all(|&w| w < 0)) as usize;
+                if n - first <= INLINE_UNITS {
+                    inline += 1;
+                    assert!(n <= 8, "PopulationList 0x{key:08X}: inline from {first} of {n}: its status bytes run past the record");
+                }
+                longest = longest.max(n);
+            }
+            println!("[population] {} PopulationLists, {inline} start inline, {negative} with a negative weight, longest {longest}", lists.len());
+            assert!(lists.len() > 30, "only {} lists", lists.len());
+        }
+
         /// The skin does not tear under animation. For each hero and its own Bare-class idle and walk
         /// (AnimationLookup rows, `human_animation_selection.md`), pose the palette the way the game
         /// does (`pose::havok_palette_in_place`) and check JOINT CONTINUITY: for every parent→child
