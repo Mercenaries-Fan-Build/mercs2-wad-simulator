@@ -418,6 +418,29 @@ fn a_gui_event_reaches_its_owners_handlers_with_the_posted_args() {
     assert_eq!((n, w.as_str(), name.as_str(), v, flag, f, absent, wrong), (2, "widget", "Truck", 2.5, true, 7.0, true, false));
 }
 
+/// A callable table is a callback (the auto-stub layer hands a layout one for a handler no module
+/// defines): it is called when the event fires. A table with no `__call` errors then, not at
+/// registration, and a non-function non-table is refused at registration.
+#[test]
+fn a_callable_table_is_an_event_callback() {
+    use mercs2_script::{GuiArg, GuiEvent};
+    let (sh, _h) = setup();
+    sh.exec(
+        r#"_a = Player.GetAnyCharacter()
+           _hits = 0
+           Event.CreatePersistent(Event.GuiVehicleNameUpdate, {_a}, setmetatable({}, {__call = function(_, w, name) _hits = _hits + 1 end}), {1})"#,
+        "callable",
+    )
+    .unwrap();
+    let owner: u64 = sh.eval::<mercs2_script::Guid>("return _a").unwrap().raw();
+    assert_eq!(sh.fire_gui_event(GuiEvent::VehicleNameUpdate, Some(owner), &[GuiArg::Str("x".into())]).unwrap(), 1);
+    assert_eq!(sh.eval::<i64>("return _hits").unwrap(), 1);
+    sh.exec("Event.CreatePersistent(Event.GuiVehicleNameUpdate, {_a}, {}, {1})", "uncallable").unwrap();
+    assert!(sh.fire_gui_event(GuiEvent::VehicleNameUpdate, Some(owner), &[]).is_err(), "a table with no __call fails when fired");
+    let refused = sh.exec("Event.CreatePersistent(Event.GuiVehicleNameUpdate, {_a}, 5, {1})", "number").unwrap_err().to_string();
+    assert!(refused.contains("not a function"), "{refused}");
+}
+
 /// The checkers post only on change, per registration: an unchanged observation posts nothing, a
 /// second registration starts from its own initial record, and ammo's raw-vs-stored compare is kept.
 #[test]
