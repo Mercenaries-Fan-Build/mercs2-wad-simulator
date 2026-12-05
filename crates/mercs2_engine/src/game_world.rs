@@ -1512,12 +1512,20 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     /// makes the record ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
     /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the
     /// ModelName listener made.
+    ///
+    /// A link child this headless complete wakes has its visual follow at the next presented step, as the
+    /// caller queues the entity's own ([`StreamingWorld::activate_spawned`]); a presented complete builds it in
+    /// the child's own complete. It is drawn at its own SceneObject row ([`StreamingWorld::link_child_stand_in`]).
     fn complete(&mut self, key: u32) -> Result<(), String> {
         if self.sw.state(key) != 1 {
             return Ok(());
         }
         for c in self.link_children(key) {
+            let waking = self.sw.state(c) == 1;
             self.complete(c)?;
+            if waking && self.present.is_none() {
+                self.sw.pending_visuals.push(c);
+            }
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
         self.sw.line_region_complete(key)?;
@@ -2130,6 +2138,8 @@ pub struct StreamingWorld {
     /// worker's link loop adds to it and activation walks its children. `None` until attached: a spawn whose
     /// template has PhysicalLink rows is then an error.
     links: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>>,
+    /// The link-child templates whose `[stand-in]` line was printed ([`Self::link_child_stand_in`]).
+    link_stand_ins: std::collections::HashSet<u32>,
     /// Destroyed entities' record entities (their key gone, no visual), despawned at the next presented step.
     destroyed_records: Vec<mercs2_core::Entity>,
     /// The point and spot lights each loaded layer's `LightObject`s make.
@@ -2306,6 +2316,7 @@ impl StreamingWorld {
             guids,
             world,
             links: None,
+            link_stand_ins: std::collections::HashSet::new(),
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
@@ -3237,8 +3248,8 @@ impl StreamingWorld {
     /// - the record copies the row (`+0` HardPoint, `+4` NAME, `+8` position, `+0x18` quaternion) with
     ///   `+0x14` = `max_u(serial, row +0x14) + 1`, the serial running on from the previous row's and starting
     ///   at the SceneObject row's template on this new-row path (`0x67311A`, `0x67327F..0x67328B`);
-    /// - `FUN_00649180(&0xDF9110, owner, child, NAME, &record)` (`0x67338E`), then the container's add
-    ///   listeners ([`Self::physical_link_added`]).
+    /// - `FUN_00649180(&0xDF9110, owner, child, NAME, &record)` (`0x67338E`) with its listeners
+    ///   ([`Self::physical_link_insert`]).
     ///
     /// Gated from the bytes (notes `weapons_damage/gates/run_physical_link_loop.py new`: the new-game Carbine
     /// template's child is key + 1, record `00000000 C26AD8AB 0 0 0 80007213 0 0 0 3F800000`). The existing-row
@@ -3246,19 +3257,44 @@ impl StreamingWorld {
     /// port caller takes it.
     fn spawn_links(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
         let Some(rows) = self.templates.physical_links.get(&template).cloned() else { return Ok(()) };
-        let links = self
-            .links
-            .clone()
-            .ok_or_else(|| format!("spawn 0x{owner:08X} of 0x{template:08X}: its PhysicalLink rows need the RuntimePhysicalLink relation attached"))?;
+        if self.links.is_none() {
+            return Err(format!("spawn 0x{owner:08X} of 0x{template:08X}: its PhysicalLink rows need the RuntimePhysicalLink relation attached"));
+        }
         let mut serial = template;
         for row in rows {
             let child = if (row.child as i32) < 0 { self.spawn_link_child(row.child, pos, quat)? } else { row.child };
             serial = serial.max(row.serial).wrapping_add(1);
             let record = mercs2_core::LinkRecord { hardpoint: row.hard_point, child: row.name, position: row.pos, serial, rotation: row.quat };
-            links
+            self.physical_link_insert(owner, child, row.name, record)?;
+        }
+        Ok(())
+    }
+
+    /// `FUN_00649180(&0xDF9110, owner, child, sub_key, &record)` and the notify it ends with, over the
+    /// container's listener list (`+0x74`; in the NG and MM captures: `0xDCEBFC` with vtable `0xBB32E4`, then
+    /// `0x019C6104` with vtable `0xBB3834`, nothing else):
+    /// - a new (owner, sub-key) row: `+0x58` (`0x640870`) calls each listener's `+4`, the add listeners
+    ///   ([`Self::physical_link_added`]);
+    /// - a row the owner already has under `sub_key` (`0x64938E`): its record is rewritten (`+0x54`), then
+    ///   `+0x5C` (`0x63E1E0`) calls each listener's `+8`: `0x4FD540` (the link tree's transform queue, NOT
+    ///   PORTED, see [`Self::physical_link_added`]) and `0x8C1FA0` (`ret 0x10`). The port does nothing more.
+    ///
+    /// `0x649344`'s call `0x665590` is not reached: the container's `+4` word is `-1` (`0xDF9114` =
+    /// `0x00DBFFFF`), which `0x649354` skips.
+    pub(crate) fn physical_link_insert(&mut self, owner: u32, child: u32, sub_key: u32, record: mercs2_core::LinkRecord) -> Result<(), String> {
+        let links = self
+            .links
+            .clone()
+            .ok_or_else(|| format!("FUN_00649180 (0x{owner:08X}, 0x{child:08X}): no RuntimePhysicalLink relation is attached"))?;
+        let added = {
+            let mut links = links
                 .try_borrow_mut()
-                .map_err(|_| format!("spawn 0x{owner:08X}: the RuntimePhysicalLink relation is borrowed"))?
-                .insert(owner, child, row.name, record);
+                .map_err(|_| format!("FUN_00649180 (0x{owner:08X}, 0x{child:08X}): the RuntimePhysicalLink relation is borrowed"))?;
+            let added = links.record(owner, sub_key).is_none();
+            links.insert(owner, child, sub_key, record);
+            added
+        };
+        if added {
             self.physical_link_added(owner, child)?;
         }
         Ok(())
@@ -3306,7 +3342,12 @@ impl StreamingWorld {
 
     /// The RuntimePhysicalLink container's add listeners on a new (`owner`, `child`) row, in chain order:
     /// - `0x4FD4C0`: an awake owner (state 2) with an asleep child (state 0) activates the child,
-    ///   `FUN_004F8DA0(child, 0, 1, 1)` (`0x4FD510`);
+    ///   `FUN_004F8DA0(child, 0, 1, 1)` (`0x4FD510`); then it calls its own update slot `0x4FD540`
+    ///   (`0x4FD52B`), which walks to the owner's link root and, when `0x665AF0` gives the root a transform
+    ///   (its RuntimeSceneObject `0xDF9C90` row, else its SceneObject row), queues the root with it in the
+    ///   link-tree transform table `FUN_004FC2B0` (`0x17518A0` / keys `0xED4578`, 1024 roots). NOT PORTED,
+    ///   nor its consumer (not read): a link child is drawn at its own SceneObject row
+    ///   ([`Self::link_child_stand_in`], inventory row 26);
     /// - `0x5182C0`: nothing for a negative owner or child, a child without a SceneObject row or one not in
     ///   the grid (`+0x18 & 0xFFF == 0xFFF`). Otherwise, with the root of the owner's tree
     ///   ([`Self::link_root`]):
@@ -3355,6 +3396,21 @@ impl StreamingWorld {
         }
         self.grid.remove(child);
         Ok(())
+    }
+
+    /// STAND-IN (inventory row 26): a RuntimePhysicalLink child's visual is drawn at its own SceneObject
+    /// row, where its spawn or `Object.Attach` put it, and does not follow its owner. Retail places the link
+    /// tree through the transform table `FUN_004FC2B0` fills (from the add / update listener `0x4FD540`), whose
+    /// consumer is not read. The `[stand-in]` line, the first time a child of its template is drawn; `None`
+    /// for a key that is no link child, or a template already reported.
+    fn link_child_stand_in(&mut self, key: u32) -> Option<String> {
+        let owner = self.links.as_ref()?.borrow().owner_of(key).filter(|&o| o != 0)?;
+        let template = self.guids.borrow().scene(key).map(|r| r.template)?;
+        self.link_stand_ins.insert(template).then(|| {
+            format!(
+                "[stand-in] link child template 0x{template:08X} (first 0x{key:08X}, owner 0x{owner:08X}): drawn at its own SceneObject row; the link-tree transform table FUN_004FC2B0 (0x4FD540) that places it at its owner's hardpoint is not ported"
+            )
+        })
     }
 
     /// `Object.SetVisible` (`0x5D03B0`): show or hide `key`. Its visual follows at the next presented
@@ -3676,6 +3732,9 @@ impl StreamingWorld {
         match (want, self.prop_ents.contains_key(&key) || self.scrub_placed.contains(&key)) {
             (true, false) => {
                 if self.load_assets(key, scene)? {
+                    if let Some(line) = self.link_child_stand_in(key) {
+                        println!("{line}");
+                    }
                     self.spawn_visual(key, scene, world)?;
                 } else if self.asset_pending(key) {
                     self.pending_visuals.push(key);
@@ -4982,6 +5041,35 @@ mod stream_collision_tests {
                 own.len(),
                 by_template.len()
             );
+        }
+
+        /// A Carbine spawned in range wakes inside the call with its PhysicalLink child (`0x8000844E`); both
+        /// visuals wait for the next presented step, the child's too ([`Activator::complete`]). The child is a
+        /// link child, so its first draw prints the `[stand-in]` line once for its template; the Carbine is
+        /// none, and a second Carbine's child prints nothing more.
+        #[test]
+        fn a_headless_spawn_queues_its_link_childs_visual_and_one_stand_in_line() {
+            use std::{cell::RefCell, rc::Rc};
+            const CARBINE: u32 = 0x8000_7212;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            let pos = [2305.8, -33.7, 1516.1];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let key = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let child = key + 1;
+            assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(2), Some(2)));
+            assert!(sw.pending_visuals.contains(&key) && sw.pending_visuals.contains(&child), "both visuals queued: {:08X?}", sw.pending_visuals);
+            assert_eq!(sw.link_child_stand_in(key), None, "the Carbine is no link child");
+            let line = sw.link_child_stand_in(child).expect("the child's first draw reports the stand-in");
+            assert!(line.starts_with("[stand-in] link child template 0x8000844E"), "{line}");
+            let second = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            assert_eq!(sw.link_child_stand_in(second + 1), None, "one line per child template");
         }
 
         /// Live: authored PHY2 convex collision loads for a real streamed prop, triangulates to a SANE,
