@@ -7,6 +7,9 @@
 //!   `FUN_004CEBA0` / `FUN_00423D10` steps: u16 masks, 12-byte records.
 //! - `cmd`: the entity command queue (empty, channel 0 subscribed), then `FUN_004BDEE0` / `FUN_00406F20` /
 //!   `FUN_00407040` steps: u8 masks, 24-byte records. `FUN_00406F20` copies one record per call.
+//! - `wev`: the weapon event queue `0x01271990` (empty, channels 0..8 subscribed), then `FUN_00520DB0` /
+//!   `FUN_004F4050` / `FUN_004F4190` steps: u16 masks, 16-byte records `{weapon, hash, 0, character}`;
+//!   `guard` rows set or clear its guard byte `0x01276190` and the exe's post and read run under it.
 //!
 //! Every step's return value, copied records and the full state after it must match.
 
@@ -94,9 +97,21 @@ where
     )
     .unwrap_or_else(|e| panic!("{e}"));
     check(&q, init, 0);
+    let mut guarded = false;
     for (i, r) in ops.iter().enumerate().skip(1) {
         match r.op.as_str() {
-            "post" => assert_eq!(q.post(rec(&words(&r.args))), Posted::Queued, "{name} step {i}"),
+            "post" => {
+                let want = if guarded { Posted::Closed } else { Posted::Queued };
+                assert_eq!(q.post(rec(&words(&r.args))), want, "{name} step {i}");
+            }
+            "guard" => {
+                guarded = r.args == "1";
+                if guarded {
+                    q.close();
+                } else {
+                    q.open();
+                }
+            }
             "consume" => {
                 let mut a = r.args.split(' ');
                 assert_eq!(a.next(), Some("ch"));
@@ -138,4 +153,12 @@ fn the_command_queue_reads_as_the_exe_does() {
     let ops: Vec<Row> = all.into_iter().filter(|r| r.queue == "cmd").collect();
     assert_eq!(ops.len(), 11);
     run::<6, u8>("cmd", &ops);
+}
+
+#[test]
+fn the_weapon_event_queue_reads_as_the_exe_does() {
+    let all = rows();
+    let ops: Vec<Row> = all.into_iter().filter(|r| r.queue == "wev").collect();
+    assert_eq!(ops.len(), 22);
+    run::<4, u16>("wev", &ops);
 }
