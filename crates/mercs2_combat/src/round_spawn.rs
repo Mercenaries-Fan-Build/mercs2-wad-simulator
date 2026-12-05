@@ -495,7 +495,7 @@ fn physical_link(host: &impl RoundHost, guid: u32) -> bool {
 /// `FUN_00824790`: copy a frame. The position goes through the x87 stack (`fld`/`fstp`), which quiets a
 /// signalling NaN (the x87 load's defined behaviour with the invalid exception masked; G22 feeds no NaN, so
 /// this is INFERRED); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
-fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
+pub(crate) fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
     fn x87(v: f32) -> f32 {
         let b = v.to_bits();
         if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
@@ -562,15 +562,6 @@ fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, k
     Ok(())
 }
 
-/// The x87 load of a position (`fld`/`fstp`), which quiets a signalling NaN.
-fn x87(v: f32) -> f32 {
-    let b = v.to_bits();
-    if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
-        f32::from_bits(b | 0x0040_0000)
-    } else {
-        v
-    }
-}
 
 /// `FUN_00434F10`: the SceneObject's frame (`FUN_00434F80`), its counter the read word, or 1 for 0, plus 1.
 fn scene_pose(host: &impl RoundHost, guid: u32) -> Result<WeaponFrame, String> {
@@ -622,8 +613,8 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 ///    becomes the record's pose (`FUN_0052FFF0`). With `0x800` the round first gets a tracer
 ///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`): not ported, an error.
 /// 6. The pre-advance, for an overshoot above 0 without `0x20` or spawn flag `0x10`: `d` = speed ×
-///    overshoot = `+0x6C`; two poses from the SceneObject (`FUN_0052FE70`, whose slot `[0x02454F60]` is
-///    `0x00501E9D` in the capture), each moved `d` along its forward; both in the world box: they go to
+///    overshoot = `+0x6C`; two poses from the SceneObject ([`pose_fetch`](crate::projectile::pose_fetch),
+///    `FUN_0052FE70`), each moved `d` along its forward; both in the world box: they go to
 ///    [`RoundHost::place_flight`], else flag 2.
 /// 7. With `0x20`: the RuntimeFlightNoise row (amplitude = the FlightNoise angles in radians, × the
 ///    CrouchModifier for a hero round whose owner's `+0x414` is 1 and a CrouchModifier not equal to 0; with
@@ -723,12 +714,7 @@ pub fn init_round(
     if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
         let d = rec.speed * params.overshoot;
         rec.pull_back = d;
-        if f & 8 != 0 {
-            return Err(format!("round 0x{key:08X}: FUN_0052FE70 0x00501E9D: a tracer round's pose is not ported"));
-        }
-        let scene = scene_pose(&*host, key)?;
-        let mut p1 = WeaponFrame { pos: scene.pos.map(x87), stamp: s58.max(scene.stamp).wrapping_add(1), quat: scene.quat };
-        let mut p2 = WeaponFrame { pos: p1.pos.map(x87), stamp: s38.max(p1.stamp).wrapping_add(1), quat: p1.quat };
+        let (mut p1, mut p2) = crate::projectile::pose_fetch(f, (s58, s38), || host.scene_frame(key)).map_err(|e| format!("round 0x{key:08X}: {e}"))?;
         for p in [&mut p1, &mut p2] {
             let fwd = forward(p.quat);
             p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
