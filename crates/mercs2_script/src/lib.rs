@@ -265,11 +265,14 @@ pub trait EngineHost {
     /// The real game host does; smoke and example hosts return `None`, and the `Player.*` surface then
     /// degrades to nil/neutral — which is also what retail does for an unresolved handle
     /// (`FUN_004B2A50` is `push nil; return 1`, and shipped scripts rely on `if Player.X(u) then`).
-    fn player_world(&mut self) -> Option<&mut mercs2_player::PlayerWorld> {
+    ///
+    /// A borrow of the host's cell: the engine host shares the one roster with its streaming world (the
+    /// Players relation a weapon's pending owner resolves through at a later activation).
+    fn player_world(&mut self) -> Option<std::cell::RefMut<'_, mercs2_player::PlayerWorld>> {
         None
     }
     /// Read-only view, for the `Get*` / `Is*` queries.
-    fn player_world_ref(&self) -> Option<&mercs2_player::PlayerWorld> {
+    fn player_world_ref(&self) -> Option<std::cell::Ref<'_, mercs2_player::PlayerWorld>> {
         None
     }
 
