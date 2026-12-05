@@ -37,7 +37,7 @@
 use super::aabb::Aabb32;
 use super::activation::{collapse_motion_state, final_energy_test, set_time_words};
 use super::broadphase::{finish_deferred, remove_duplicates, AabbCache, Broadphase, BroadphaseHandle, FloatAabb};
-use super::contact::ContactPoint;
+use super::contact::{chain_callback_flags, ContactPoint};
 use super::entities::{Entities, OwnerCall};
 use super::entity::{stamp_world_select_flags, RigidBody};
 use super::input::{CollisionInput, QualityInputs};
@@ -828,7 +828,8 @@ impl HavokWorld {
     /// than 7 in different islands are merged first or the merge is queued (`FUN_006B1200` at
     /// `0x8E10BD`); the instance's owner is the master's island, whose `+0x1C` counts it
     /// (`0x8E10DD`–`0x8E10E6`); the record's callback request starts at 0 (`0x8E10F0`: a contact
-    /// atom, type 0x16, takes neither special case); the record is inserted in the master's list
+    /// atom, type 0x16, takes neither special case) and takes the modifier chain's flags when the instance's
+    /// `+0x10` is set (`0x8FB1D0`, `0x8E1140`–`0x8E1155`, [`chain_callback_flags`]); the record is inserted in the master's list
     /// before the first record whose key (priority, uid of A, uid of B, each unsigned) is greater, so
     /// after its equals (`0x8E117D`–`0x8E120E`); the slave's list gets the instance at its end and the
     /// record that index (`0x8E1383`–`0x8E13C2`).
@@ -854,7 +855,7 @@ impl HavokWorld {
         m.island = Some(island);
         m.master_is_b = master_is_b;
         m.slave_index = u16::try_from(slave_index).unwrap_or_else(|_| panic!("0x8E1391: {slave_index} slave constraints do not fit the u16 record +0x22"));
-        m.callback_request_flags = 0;
+        m.callback_request_flags = chain_callback_flags(&m.modifiers);
     }
 
     /// `FUN_008E0BF0(instance)` for contact manager `c`: the split request on its island
@@ -1784,7 +1785,9 @@ impl HavokWorld {
         let mut commands = Vec::new();
         let mut flags = 0u8;
         for e in &mut track {
+            self.entities.counting_owner = true;
             self.narrowphase.process_entry(&mut self.entities, e);
+            self.entities.counting_owner = false;
             let (mut count, mut constraint) = (0i32, None);
             for call in std::mem::take(&mut self.entities.owner_calls) {
                 match call {
