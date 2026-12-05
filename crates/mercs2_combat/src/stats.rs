@@ -387,19 +387,7 @@ impl WeaponTemplates {
                 Ok(WeaponRecoilVehicle { physical_recoil: f.f32("PhysicalRecoil")?, controller_name: f.word("ControllerName")? })
             })?,
             equipment: read_equipment(we)?,
-            projectile_physics: read_class(we, "ProjectilePhysics", |f| {
-                Ok(ProjectilePhysics {
-                    mass: f.f32("Mass")?,
-                    damage: f.f32("DAMAGE")?,
-                    damage_dropoff: f.f32("DamageDropoff")?,
-                    damage_dropoff_start: f.f32("DamageDropoffStart")?,
-                    damage_dropoff_stop: f.f32("DamageDropoffStop")?,
-                    damage_minimum: f.f32("DamageMinimum")?,
-                    gravity_scale: f.f32("GravityScale")?,
-                    hero_multiplier: f.f32("HeroMultiplier")?,
-                    fired_from_weapon: f.word("FiredFromWeapon")?,
-                })
-            })?,
+            projectile_physics: read_projectile_physics(we)?,
             controller_velocity: read_class(we, "ControllerVelocity", |f| {
                 Ok(ControllerVelocity {
                     min_velocity: f.f32("MinVelocity")?,
@@ -419,6 +407,24 @@ impl WeaponTemplates {
 /// and the streaming world's spawns).
 pub fn read_equipment(we: &WorldEntity) -> Result<BTreeMap<u32, EquipmentRecord>, String> {
     read_class(we, "Equipment", equipment_record)
+}
+
+/// Every `ProjectilePhysics` record of `we` by template key (the one reader of the class, for [`WeaponTemplates`]
+/// and the streaming world's ModelName complete, which tests `+0x20`).
+pub fn read_projectile_physics(we: &WorldEntity) -> Result<BTreeMap<u32, ProjectilePhysics>, String> {
+    read_class(we, "ProjectilePhysics", |f| {
+        Ok(ProjectilePhysics {
+            mass: f.f32("Mass")?,
+            damage: f.f32("DAMAGE")?,
+            damage_dropoff: f.f32("DamageDropoff")?,
+            damage_dropoff_start: f.f32("DamageDropoffStart")?,
+            damage_dropoff_stop: f.f32("DamageDropoffStop")?,
+            damage_minimum: f.f32("DamageMinimum")?,
+            gravity_scale: f.f32("GravityScale")?,
+            hero_multiplier: f.f32("HeroMultiplier")?,
+            fired_from_weapon: f.word("FiredFromWeapon")?,
+        })
+    })
 }
 
 /// Every placed entity's own `Equipment` record in a decompressed placement block or a layer container
