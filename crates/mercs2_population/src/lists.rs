@@ -24,6 +24,11 @@
 //! (`0x4E8080` -> `0x4EA510` -> `0x2468EF0`) and, with no byte-1 hold left, unloads it: every unit loses its list
 //! reference (`0x4E9230` -> `0x6D5350`), the record leaves the array `0x16E4FE8` and the set (`0x4E80E0`).
 //!
+//! The per-frame driver `FUN_004E9030(dt)` ([`PopulationLists::tick`], called at `0x5025C2` before the region select)
+//! walks the loaded lists in array order (`0x4EA260`): every started list re-reads its units' readiness into their
+//! status bytes, and a long list turns its working set over: one member every few seconds is unloaded (`0x4EA470`) and
+//! the next unit loaded in its place (`0x4EA4C0`), the third by a draw from the game LCG `[0xDFCBAC]` (`0x4EA400`).
+//!
 //! The asset side (`0x4E9570` request, `0x4E97A0` release, `0x4E9450` ready, the bundle lookup `0x4FBC70`) is the
 //! resource manager's: [`UnitAssets`].
 //!
@@ -31,8 +36,10 @@
 //! cap refused it): the port stops there with an error naming the address. A list of at most 4 started units whose
 //! first non-negative weight is past index 3 writes its status bytes past the record (`0x4EA693`): an error too.
 
+use mercs2_core::random::Lcg;
 use mercs2_formats::shader_registry::pool_find;
 use mercs2_formats::unit_list::{RuntimeUnitList, UnitListEntry, MAX_LIST_ENTRIES};
+use mercs2_physics::hkp::sse;
 use std::collections::BTreeMap;
 
 /// Slots of the list table (`0x16E79F8`).
@@ -55,6 +62,13 @@ pub const WORKING_SET: usize = 3;
 pub const STATE_INLINE: u32 = 2;
 /// `+0x04` of a started long list (`0x247BFCB`).
 pub const STATE_LONG: u32 = 1;
+/// `[0xB9B664]`: the progress at which a long list's working set takes its next turn (1.0).
+pub const TURN_PROGRESS: f32 = 1.0;
+/// `[0xB9854C]`: the most of a frame's `dt` the progress takes (0.2).
+pub const MAX_STEP: f32 = 0.2;
+/// The turn counts at which the working set's `+0x2C`, `+0x2D` and `+0x2E` member is replaced (`0x4EA36A`,
+/// `0x4EA3AB`, `0x4EA3E8`); the last one starts the count again.
+pub const TURNS: [i32; 3] = [10, 15, 30];
 
 /// One probe table: keys, the value word of each slot and the count word.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,7 +164,8 @@ pub struct ListRecord {
     pub inline: u32,
     /// `+0x04`: 0, [`STATE_LONG`] or [`STATE_INLINE`].
     pub state: u32,
-    /// `+0x08`, `+0x0C`: the per-frame driver's tick count and progress (`0x4EA260`, not ported here); 0 at load.
+    /// `+0x08`, `+0x0C`: a long list's turn count and its progress towards the next turn ([`PopulationLists::tick`]);
+    /// 0 at load.
     pub ticks: i32,
     pub progress: f32,
     /// `+0x10`: the list key.
@@ -578,6 +593,177 @@ impl PopulationLists {
         r.state = 0;
         Ok(())
     }
+
+    /// The per-frame driver `FUN_004E9030(dt)`: [`PopulationLists::drive`] on each loaded list in the array's order
+    /// (`0x16E4FE8`, the count re-read each pass). `dt` reaches it through `fld` / `fstp` (`0x4E9047`), which quiets a
+    /// signalling NaN.
+    pub fn tick(&mut self, dt: f32, entries: &BTreeMap<u32, Vec<UnitListEntry>>, assets: &mut dyn UnitAssets, rng: &mut Lcg) -> Result<(), String> {
+        let dt = if dt.is_nan() { f32::from_bits(dt.to_bits() | 0x0040_0000) } else { dt };
+        let mut i = 0;
+        while i < self.order.len() {
+            let id = self.order[i];
+            self.drive(id, dt, entries, assets, rng)?;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// A status byte of a started list: an inline list's at `+0x28 + i`, a long list's in its array `[+0x28]`.
+    fn status_byte(&self, id: usize, i: i32, at: &str) -> Result<u8, String> {
+        let r = self.records[id].as_ref().expect("a loaded list");
+        if r.state == STATE_INLINE {
+            if !(0..8).contains(&i) {
+                return Err(format!("{at}: list 0x{:08X} reads unit {i}'s status byte at +0x{:X}, past its 0x30-byte record", r.key, 0x28 + i));
+            }
+            // An inline list started from a first non-negative weight past index 4 never wrote the bytes from +0x2C to
+            // its first unit: retail reads the allocator's memory there (retail defect #51); the port reads 0.
+            return Ok(r.tail[i as usize].unwrap_or(0));
+        }
+        let s = r.status.as_ref().ok_or_else(|| format!("{at}: long list 0x{:08X} has no status array; retail reads through a null pointer", r.key))?;
+        usize::try_from(i).ok().and_then(|i| s.get(i)).copied().ok_or_else(|| format!("{at}: list 0x{:08X} reads status byte {i} outside its {} bytes", r.key, s.len()))
+    }
+
+    fn set_status_byte(&mut self, id: usize, i: i32, v: u8) {
+        let r = self.rec(id);
+        if r.state == STATE_INLINE {
+            r.tail[i as usize] = Some(v);
+        } else {
+            r.status.as_mut().expect("checked by status_byte")[i as usize] = v;
+        }
+    }
+
+    /// `0x4EA260(record, dt)`. A started list sets each unit's status byte from its bundle's readiness (`0x4E9450`):
+    /// 1 (loading) becomes 2 once ready; 0 and 3 become 3 when ready, else 0; 2 stays. A long list then adds
+    /// `min(dt, 0.2)` to its progress until it reaches 1.0; the frame after, it counts a turn and starts the progress
+    /// again, and at turns 10, 15 and 30 swaps one working-set member for the next unit that no other member holds.
+    fn drive(&mut self, id: usize, dt: f32, entries: &BTreeMap<u32, Vec<UnitListEntry>>, assets: &mut dyn UnitAssets, rng: &mut Lcg) -> Result<(), String> {
+        let state = self.rec(id).state;
+        if state != STATE_LONG && state != STATE_INLINE {
+            return Ok(());
+        }
+        let key = self.rec(id).key;
+        let li = self.table.find_or_build(key, entries)?.ok_or_else(|| format!("0x4EA28D: loaded list 0x{key:08X} has no runtime list; retail reads through a null list"))?;
+        let units = self.table.list(li).units.clone();
+        let n = self.rec(id).units;
+        for i in 0..n {
+            let u = *units.get(i as usize).ok_or_else(|| format!("0x4EA2A2: list 0x{key:08X} has {} units, its record {n}", units.len()))?;
+            // 0x4EA2AF: a unit missing from the table reads the word [0x16E4B34] (0) as its record; the record is
+            // read only by the 0 / 1 / 3 branches
+            let b = self.status_byte(id, i, "0x4EA2CB")?;
+            match b {
+                1 => {
+                    let bundle = self.unit_mut(u, "0x4EA2D2")?.bundle;
+                    if bundle && assets.ready(u)? {
+                        self.set_status_byte(id, i, 2);
+                    }
+                }
+                0 | 3 => {
+                    let bundle = self.unit_mut(u, "0x4EA2F1")?.bundle;
+                    let ready = bundle && assets.ready(u)?;
+                    self.set_status_byte(id, i, if ready { 3 } else { 0 });
+                }
+                _ => {}
+            }
+        }
+        if self.rec(id).state != STATE_LONG {
+            return Ok(());
+        }
+        let r = self.rec(id);
+        // 0x4EA32F: comiss 1.0, progress; jbe: a NaN progress turns
+        if r.progress < TURN_PROGRESS {
+            // 0x4EA342: comiss dt, 0.2; jbe: a NaN dt is added as it is
+            let step = if dt > MAX_STEP { MAX_STEP } else { dt };
+            r.progress = sse::add(r.progress, step);
+            return Ok(());
+        }
+        r.ticks = r.ticks.wrapping_add(1);
+        r.progress = 0.0;
+        // 0x4EA367: [esp+0x18] = units − 2; its low byte is where a walk down from the first unit wraps to
+        let top = r.units.wrapping_sub(2);
+        let first = r.first;
+        if self.rec(id).ticks == TURNS[0] {
+            let mut b = self.member(id, 0)?;
+            self.turn_unload(id, b as i8 as i32, entries, assets)?;
+            let (o1, o2) = (self.member(id, 1)?, self.member(id, 2)?);
+            b = walk(b, o1, o2, |b| if (b as i8 as i32) >= top { first as u8 } else { b.wrapping_add(1) }, "0x4EA387")?;
+            self.turn_load(id, b as i8 as i32, entries, assets)?;
+            self.rec(id).tail[4] = Some(b);
+        }
+        if self.rec(id).ticks == TURNS[1] {
+            let mut b = self.member(id, 1)?;
+            self.turn_unload(id, b as i8 as i32, entries, assets)?;
+            let (o0, o2) = (self.member(id, 0)?, self.member(id, 2)?);
+            b = walk(b, o0, o2, |b| if (b as i8 as i32) == first { top as u8 } else { b.wrapping_sub(1) }, "0x4EA3C3")?;
+            self.turn_load(id, b as i8 as i32, entries, assets)?;
+            self.rec(id).tail[5] = Some(b);
+        }
+        if self.rec(id).ticks == TURNS[2] {
+            let old = self.member(id, 2)?;
+            self.turn_unload(id, old as i8 as i32, entries, assets)?;
+            // 0x4EA3F8: one game-LCG draw, taken modulo the units from the first non-negative weight less one
+            let draw = rng.next_draw();
+            let m = self.rec(id).count.wrapping_sub(1) as u32;
+            if m == 0 {
+                return Err(format!("0x4EA42C: list 0x{key:08X} draws modulo 0; retail faults on the divide"));
+            }
+            let mut b = ((draw % m) as u8).wrapping_add(first as u8);
+            let (o0, o1) = (self.member(id, 0)?, self.member(id, 1)?);
+            // the draw itself is checked against the other two members only, so it may be the member just unloaded
+            if b == o0 || b == o1 {
+                b = walk(b, o0, o1, |b| if (b as i8 as i32) == first { top as u8 } else { b.wrapping_sub(1) }, "0x4EA43F")?;
+            }
+            self.turn_load(id, b as i8 as i32, entries, assets)?;
+            let r = self.rec(id);
+            r.tail[6] = Some(b);
+            r.ticks = 0;
+        }
+        Ok(())
+    }
+
+    /// The working set's `k`-th member (`+0x2C + k`), which the long start always writes.
+    fn member(&self, id: usize, k: usize) -> Result<u8, String> {
+        let r = self.records[id].as_ref().expect("a loaded list");
+        r.tail[4 + k].ok_or_else(|| format!("0x4EA260: long list 0x{:08X} has no working-set member +0x{:X}", r.key, 0x2C + k))
+    }
+
+    /// `0x4EA470` = `0x248D330` (`edi` = the index): a unit whose byte is 1 or 2 loses one asset reference (the last
+    /// releases, `0x4E97A0`; none left: nothing) and its byte becomes 0.
+    fn turn_unload(&mut self, id: usize, i: i32, entries: &BTreeMap<u32, Vec<UnitListEntry>>, assets: &mut dyn UnitAssets) -> Result<(), String> {
+        let b = self.status_byte(id, i, "0x248D338")?;
+        if b != 1 && b != 2 {
+            return Ok(());
+        }
+        // the record through 0x4EA210 (a push / ret to [0x245ABE8] + [0x248D232] = 0x4EA210)
+        let u = self.unit_of(id, i, entries, "0x248D374")?;
+        self.unload(u, "0x248D382", assets)?;
+        self.set_status_byte(id, i, 0);
+        Ok(())
+    }
+
+    /// `0x4EA4C0` = `0x4E5500` (`edi` = the index): a unit whose byte is 0 or 3 gains one asset reference (the first
+    /// requests, `0x4E9570`) and its byte becomes 1.
+    fn turn_load(&mut self, id: usize, i: i32, entries: &BTreeMap<u32, Vec<UnitListEntry>>, assets: &mut dyn UnitAssets) -> Result<(), String> {
+        let b = self.status_byte(id, i, "0x4E5508")?;
+        if b != 0 && b != 3 {
+            return Ok(());
+        }
+        let u = self.unit_of(id, i, entries, "0x4E552D")?;
+        self.load(u, "0x4E552F", assets)?;
+        self.set_status_byte(id, i, 1);
+        Ok(())
+    }
+}
+
+/// A working-set walk: step `b` until it is neither `a` nor `c` (bytes, as the exe compares them). Retail walks
+/// forever when every index of the walk is taken; the port stops after a whole byte's worth of steps.
+fn walk(mut b: u8, a: u8, c: u8, step: impl Fn(u8) -> u8, at: &str) -> Result<u8, String> {
+    for _ in 0..=u8::MAX as usize {
+        b = step(b);
+        if b != a && b != c {
+            return Ok(b);
+        }
+    }
+    Err(format!("{at}: the working-set walk finds no free unit; retail loops forever"))
 }
 
 #[cfg(test)]
