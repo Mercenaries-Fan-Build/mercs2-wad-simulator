@@ -23,11 +23,15 @@ code map records for `PgSysPopulation::Update` (PC `FUN_00502510`):
 
 `density` supplies the ambient half: `density_update`, the exe's `DensityUpdate` (`FUN_005051A0`)
 with its people / vehicle batch (at most 10 a frame) and trickle (at most 2) dispatchers, their
-timers and draws, down to the call of the placer `FUN_00508D90` (the `AmbientPlacer` seam, not
-ported); the `>>1 & 0x7f7f7f7f` per-byte spawn-history decay; and the `TrafficControlEnum` gate
+timers and draws, down to the call of the placer `FUN_00508D90` (the `AmbientPlacer` seam); the
+`>>1 & 0x7f7f7f7f` per-byte spawn-history decay; and the `TrafficControlEnum` gate
 (`Default` / `NoTraffic` / `NoVehicles` / `NoPeds` / `BanFaction` / `SingleFaction`) that decides
-whether a given faction channel may spawn in a zone. `PopulationWorld::tick` does not call
-`density_update` yet: its placer's lists come from `FUN_00503020`, not ported.
+whether a given faction channel may spawn in a zone. `placer` is that placer (`RoutePlacer`, gate P7):
+the route scan `0x4DFF10`, the lane bounds and pickers, one person per sidewalk lane or a group of one
+or two vehicles on the first road lane, over two seams it does not port, the road lookup `0x4DF720`
+(`RoadLookup`) and the spawn `0x50AEC0` (`AmbientSpawner`). `PopulationWorld::tick` does not call
+`density_update` yet: the route lists come from `FUN_00503020`, and neither it nor the road lookup is
+ported.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
 region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
@@ -171,6 +175,7 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 | (crate root) | `PopulationWorld` — the host-owned bundle (`deaths` / `spawners` / `units`), the `tick` fan-out, the `take_requests` / `take_retired` drains, `tweak_attached_spawners`, and `SPAWN_EVENT_HASH`. |
 | `death` | `DeathQueue` / `PendingDeath` + `DEATH_BUDGET_PER_FRAME` (20) and `DEATH_DISTANCE_SQ_TABLE` (9 squared radii) — the round-robin, distance-gated retirement of aged-out bodies. |
 | `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
+| `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `sidewalk_lane` / `road_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
 | `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
 | `lists` | `PopulationLists` / `ListTable` / `ListRecord` / `UnitRecord` / `KeySet` / `UnitAssets` — the population-list layer: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20`, the unit records. |
