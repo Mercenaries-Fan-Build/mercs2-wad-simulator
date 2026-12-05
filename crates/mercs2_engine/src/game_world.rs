@@ -1439,13 +1439,19 @@ struct Activator<'a> {
 }
 
 impl mercs2_core::activation::ActivationHost for Activator<'_> {
-    /// From asleep → waking; an asset the archive does not carry cancels it (`0xED3B18`).
+    /// From asleep → waking; an asset the archive does not carry cancels it (`0xED3B18`). The begin
+    /// listeners run here, as the begin walk `0x4F7210` runs them (slot `+0xC`, `0x4F72D2`) only for
+    /// an entity whose state is 0 (`0x4F7237`): the `PopulationDensity` region add and the
+    /// `LineRegion` asset request ([`StreamingWorld::population_density_begin`],
+    /// [`StreamingWorld::line_region_begin`]). Both run whatever the other answers.
     fn begin(&mut self, key: u32) -> Result<bool, String> {
         if self.sw.state(key) != 0 {
             return Ok(true);
         }
         self.sw.guids.borrow_mut().set_state(key, 1);
-        Ok(self.sw.assets_present(key))
+        self.sw.population_density_begin(key)?;
+        let line = self.sw.line_region_begin(key)?;
+        Ok(self.sw.assets_present(key) && line)
     }
 
     /// The model is resident: the first poll asks the asset thread for it, later ones find it uploaded.
@@ -1456,13 +1462,16 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         }
     }
 
-    /// Waking → awake; then, as retail's complete calls SetTransform after the listeners
-    /// (`0x4F8171`), the grid entry is re-celled with the render node the ModelName listener made.
+    /// Waking → awake; the `LineRegion` complete places its asset
+    /// ([`StreamingWorld::line_region_complete`]); then, as retail's complete calls SetTransform after
+    /// the listeners (`0x4F8171`), the grid entry is re-celled with the render node the ModelName
+    /// listener made.
     fn complete(&mut self, key: u32) -> Result<(), String> {
         if self.sw.state(key) != 1 {
             return Ok(());
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
+        self.sw.line_region_complete(key)?;
         self.sw.recell(key)?;
         match &mut self.present {
             Some((scene, world)) => self.sw.sync_visual(key, scene, world),
@@ -1470,9 +1479,13 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         }
     }
 
+    /// The deactivate listeners run only for an entity whose state is not 0 (`0x4F6B1D`, slot `+0x1C`
+    /// at `0x4F6B77`): the `PopulationDensity` region remove
+    /// ([`StreamingWorld::population_density_deactivate`]).
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
+            self.sw.population_density_deactivate(key);
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
             }
@@ -2017,6 +2030,35 @@ pub struct StreamingWorld {
     havok_props: usize,
     /// Boats placed whose body could not be built, with the reason: boarding one is refused.
     unbuilt_boats: std::collections::HashMap<u32, String>,
+    // --- the population regions (`mercs2_population::regions`) ---
+    /// The loaded entities' `PopulationDensity` records (the pool `0x17BDAD8` the activate `0x66B3A0`
+    /// looks the entity up in), set or overwritten by each layer load, dropped when the entity is
+    /// destroyed.
+    density_records: std::collections::HashMap<u32, crate::population::PopulationDensity>,
+    /// The loaded entities' `LineRegion` records (the pool `0x17BDC68`): the `lineregion` asset each
+    /// names, kept like [`Self::density_records`].
+    line_records: std::collections::HashMap<u32, u32>,
+    /// The `lineregion` assets a `LineRegion` begin loaded, by name hash; placed by the first
+    /// `LineRegion` complete ([`Self::line_region_complete`]).
+    line_assets: std::collections::HashMap<u32, mercs2_formats::lineregion::LineShape>,
+    /// The region slots and lists the `PopulationDensity` activate and deactivate fill and empty.
+    regions: crate::population::RegionPool,
+}
+
+/// The regions' view of the `LineRegion` records and the loaded `lineregion` assets.
+struct LineRegionView<'a> {
+    records: &'a std::collections::HashMap<u32, u32>,
+    assets: &'a std::collections::HashMap<u32, mercs2_formats::lineregion::LineShape>,
+}
+
+impl crate::population::LineRegions for LineRegionView<'_> {
+    fn owner_line(&self, owner: u32) -> Option<u32> {
+        self.records.get(&owner).copied()
+    }
+
+    fn shape(&self, hash: u32) -> Option<&mercs2_formats::lineregion::LineShape> {
+        self.assets.get(&hash)
+    }
 }
 
 impl StreamingWorld {
@@ -2095,6 +2137,10 @@ impl StreamingWorld {
             havok_interim: 0,
             havok_props: 0,
             unbuilt_boats: std::collections::HashMap::new(),
+            density_records: std::collections::HashMap::new(),
+            line_records: std::collections::HashMap::new(),
+            line_assets: std::collections::HashMap::new(),
+            regions: crate::population::RegionPool::new(),
         }
     }
 
@@ -2529,7 +2575,13 @@ impl StreamingWorld {
         let keys = self.catalog.add_block(&c, &self.templates).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         let names = mercs2_formats::placement::placed_names(&c);
         let pads = mercs2_formats::placement::load_landing_zones(&c);
-        register_population_regions(&c, &mut self.manager);
+        // The container's records enter the component pools set-or-overwrite, as the catalog's do.
+        for s in crate::worldutil::population_region_sources(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            self.density_records.insert(s.key, crate::population::PopulationDensity::from_words(&s.words));
+        }
+        for (k, asset) in mercs2_formats::placement::component_words(&c, "LineRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            self.line_records.insert(k, asset);
+        }
         let inventory = mercs2_formats::placement::light_inventory(&c);
         self.layer_lights.insert(layer, (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory)));
         self.lights_dirty = true;
@@ -2584,7 +2636,10 @@ impl StreamingWorld {
     fn destroy(&mut self, key: u32) {
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
+            self.population_density_deactivate(key);
         }
+        self.density_records.remove(&key);
+        self.line_records.remove(&key);
         self.queue.remove(key);
         self.grid.remove(key);
         self.removed.remove(&key);
@@ -2947,6 +3002,103 @@ impl StreamingWorld {
             Some(o) => o.model.is_none_or(|m| wad::has_model(&self.wad, m)) && o.scrub.is_none_or(|s| wad::has_scrub(&self.wad, s)),
             None => false,
         }
+    }
+
+    /// The `PopulationDensity` begin `0x66B3A0` (vtable `0xBCCAA8` slot `+0xC` = `0xBCCAB4`): the
+    /// entity's own record (`0x5857E0` on the pool `0x17BDAD8`, by the entity's key), and with one the
+    /// region add `0x4D6730` -> `0x2478250` ([`crate::population::RegionPool::add`]). A full pool is
+    /// an error.
+    fn population_density_begin(&mut self, key: u32) -> Result<(), String> {
+        let Some(rec) = self.density_records.get(&key).copied() else { return Ok(()) };
+        let lines = LineRegionView { records: &self.line_records, assets: &self.line_assets };
+        let pending = self.regions.pending.len();
+        self.regions.add(key, Some(&rec), &lines).map_err(|e| format!("0x{key:08X}: {e}"))?;
+        let joined = if self.regions.pending.len() > pending { "pending" } else { "free (the init failed: no LineRegion)" };
+        println!(
+            "[regions] add 0x{key:08X} (people {} vehicles {} priority {}) -> {joined}; free {} pending {} active {}",
+            rec.people, rec.vehicles, rec.priority, self.regions.free.len(), self.regions.pending.len(), self.regions.active.len()
+        );
+        Ok(())
+    }
+
+    /// The `PopulationDensity` deactivate `0x66B3C0` (slot `+0x1C` = `0xBCCAC4`): with a record, the
+    /// region remove `0x4D6590` -> `0x2465E50` ([`crate::population::RegionPool::remove`]). A region
+    /// that holds its two name references releases them through the population lists
+    /// (`0x4E8510` / `0x4E9330`), which are not ported: that release is a hard stop. No region the
+    /// port has made holds them, since nothing runs the select `0x4D60E0` that acquires them yet.
+    fn population_density_deactivate(&mut self, key: u32) {
+        let has_record = self.density_records.contains_key(&key);
+        if !has_record {
+            return;
+        }
+        let ops = self.regions.remove(key, has_record);
+        if !ops.is_empty() {
+            panic!("0x2465E50: the region of 0x{key:08X} releases {ops:?}; the population-list release 0x4E8510 / 0x4E9330 is not ported");
+        }
+        println!(
+            "[regions] remove 0x{key:08X}; free {} pending {} active {}",
+            self.regions.free.len(), self.regions.pending.len(), self.regions.active.len()
+        );
+    }
+
+    /// The `LineRegion` begin `0x45E6B0` (vtable `0xBAA918` slot `+0xC`): an entity whose record names
+    /// a non-zero asset requests that `lineregion`; an asset the archive does not carry cancels the
+    /// activation (`0x45E712`, the latch `0xED3B18`), `Ok(false)`. The asset is read from the archive
+    /// here, whole: retail requests it (`0x873F20`, priority 3) and its poll `0x45E740` holds the
+    /// activation until it is loaded (`+0x14` = 2), so it is loaded before any complete runs either way.
+    fn line_region_begin(&mut self, key: u32) -> Result<bool, String> {
+        let Some(&hash) = self.line_records.get(&key) else { return Ok(true) };
+        if hash == 0 || self.line_assets.contains_key(&hash) {
+            return Ok(true);
+        }
+        let ty = mercs2_formats::types::type_id_for_type_hash(mercs2_formats::types::TYPE_HASH_LINEREGION)
+            .ok_or("the lineregion type has no ASET type id")?;
+        if !wad::archive_and_file(&mut self.wad).0.aset.iter().any(|e| e.asset_hash == hash && e.type_id == ty) {
+            return Ok(false);
+        }
+        let c = wad::extract_container_typed(&mut self.wad, hash, mercs2_formats::types::TYPE_HASH_LINEREGION)
+            .map_err(|e| format!("lineregion 0x{hash:08X} of 0x{key:08X}: {e}"))?;
+        let body = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("lineregion 0x{hash:08X}: no data chunk"))?;
+        let local = mercs2_formats::lineregion::points(&body).map_err(|e| format!("lineregion 0x{hash:08X}: {e}"))?;
+        // Unplaced: the points local, the bounds not yet computed (nothing reads them before `placed`).
+        let shape = mercs2_formats::lineregion::LineShape {
+            kind: mercs2_formats::lineregion::KIND_POLYGON,
+            points: local,
+            min_x: 0.0,
+            max_x: 0.0,
+            min_z: 0.0,
+            max_z: 0.0,
+            placed: false,
+        };
+        self.line_assets.insert(hash, shape);
+        Ok(true)
+    }
+
+    /// The `LineRegion` complete `0x45E680` (slot `+0x18`): the entity's asset is placed once
+    /// (`0x45E970`, skipped when `+0x44` is set) at the X / Z of the first entity of the `LineRegion`
+    /// pool whose record names it (`0x45E9E0..0x45EA2F`, its transform by `0x665AF0`). The pool's
+    /// order is not ported, so an asset that two loaded entities name is an error.
+    fn line_region_complete(&mut self, key: u32) -> Result<(), String> {
+        let Some(&hash) = self.line_records.get(&key) else { return Ok(()) };
+        if hash == 0 {
+            return Ok(());
+        }
+        let shape = self.line_assets.get(&hash).ok_or_else(|| format!("0x{key:08X}: its lineregion 0x{hash:08X} completes unloaded"))?;
+        if shape.placed {
+            return Ok(());
+        }
+        let mut owners: Vec<u32> = self.line_records.iter().filter(|(_, &h)| h == hash).map(|(&k, _)| k).collect();
+        owners.sort_unstable();
+        if owners.len() != 1 {
+            return Err(format!(
+                "0x45E9E0: lineregion 0x{hash:08X} is named by {} loaded entities ({owners:08X?}); the LineRegion pool order the placement walks is not ported",
+                owners.len()
+            ));
+        }
+        let at = self.catalog.get(owners[0]).ok_or_else(|| format!("lineregion 0x{hash:08X}: its entity 0x{:08X} is not catalogued", owners[0]))?.pos;
+        let placed = mercs2_formats::lineregion::LineShape::place(shape.kind, &shape.points, at[0], at[2]);
+        self.line_assets.insert(hash, placed);
+        Ok(())
     }
 
     /// Whether an entity's model (or terrainmesh) is resident in the scene, asking the asset thread for
@@ -4366,6 +4518,46 @@ mod terrain_texture_tests {
                 assert!(rec.keys.iter().all(|&k| gm.scene(k).is_some()), "{name}: a SceneObject row per entity");
             }
             assert_eq!(gm.layer(requested).unwrap().keys.len(), 3013, "vz_amazon_base entities");
+        }
+
+        /// The population region of `vz_state_staging_oildepot`'s `PopulationDensity` entity
+        /// `0x000FF60E` (one of the mid-mission capture's nine): its activation's begin adds the region
+        /// with the record's words (the pending list, state 1), its complete places the `lineregion`
+        /// `0xF537B67E` at the entity, whose bounds are the capture's region rect bit for bit, and its
+        /// deactivate returns the slot to the free list. Before the activation the pool is empty.
+        #[test]
+        fn a_population_density_entity_adds_its_region_at_begin_and_removes_it_at_deactivate() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            const OWNER: u32 = 0x000F_F60E;
+            const LINE: u32 = 0xF537_B67E;
+            const RECT: [u32; 4] = [0x44F3_DB11, 0x44B4_2BF3, 0x450D_A026, 0x44CE_2A8D];
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_state_staging_oildepot"), false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.catalog.get(OWNER).is_some(), "the layer places 0x{OWNER:08X}");
+            assert_eq!(sw.line_records.get(&OWNER), Some(&LINE), "its LineRegion");
+            assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "a layer load adds no region");
+
+            let mut queue = std::mem::take(&mut sw.queue);
+            let done = queue.activate(&mut Activator { sw: &mut sw, present: None }, OWNER, false, true, true).unwrap_or_else(|e| panic!("{e}"));
+            assert!(done, "the activation completes headless");
+            assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (127, 1, 0));
+            let r = sw.regions.slots[sw.regions.pending[0]];
+            assert_eq!((r.owner, r.people, r.vehicles, r.refs, r.priority, r.state), (OWNER, 4, 1, [0x8000_9CFF, 0x8000_8387], 0x32, crate::population::regions::STATE_INIT));
+            let shape = sw.line_assets.get(&LINE).expect("the begin loaded the lineregion");
+            assert!(shape.placed, "the complete placed it");
+            assert_eq!([shape.min_x.to_bits(), shape.min_z.to_bits(), shape.max_x.to_bits(), shape.max_z.to_bits()], RECT, "the capture's rect");
+
+            queue.deactivate(&mut Activator { sw: &mut sw, present: None }, OWNER);
+            sw.queue = queue;
+            assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "the deactivate removed it");
         }
 
         /// The two pixel shaders ground cover blends with read `COLOR0.a` into their output alpha, where
