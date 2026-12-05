@@ -90,3 +90,15 @@ fn every_required_binding_is_callable() {
         broken.join("\n")
     );
 }
+
+/// `Ai.SetSpawnList` is an error naming the unported override chain, not a recorded no-op.
+#[test]
+fn set_spawn_list_is_a_named_error() {
+    let host: SharedHost = Rc::new(RefCell::new(SmokeHost::default()));
+    let sh = ScriptHost::bare().expect("bare host");
+    sh.register_engine_reported(host).expect("register engine");
+    let out: String = sh
+        .eval("local ok, e = pcall(Ai.SetSpawnList, \"Spawnlist (A)\", nil, true, {}) return tostring(ok) .. \" \" .. tostring(e)")
+        .expect("eval");
+    assert!(out.starts_with("false ") && out.contains("0x005A5180"), "{out}");
+}
