@@ -368,17 +368,53 @@ impl WeaponTemplates {
 /// Every `Equipment` record of `we` by template key (the one reader of the class, for [`WeaponTemplates`]
 /// and the streaming world's spawns).
 pub fn read_equipment(we: &WorldEntity) -> Result<BTreeMap<u32, EquipmentRecord>, String> {
-    read_class(we, "Equipment", |f| {
-        Ok(EquipmentRecord {
-            equipment_type: f.word("TYPE")?,
-            equipment_class: f.word("EquipmentClass")?,
-            equipment_name: f.word("EquipmentName")?,
-            equip_local_hardpoint: f.word("EquipLocalHardpoint")?,
-            equip_remote_hardpoint: f.word("EquipRemoteHardpoint")?,
-            offhand_equip_local_hardpoint: f.word("OffhandEquipLocalHardpoint")?,
-            offhand_equip_remote_hardpoint: f.word("OffhandEquipRemoteHardpoint")?,
-            dual_wield: f.bit("bDualWield")?,
-        })
+    read_class(we, "Equipment", equipment_record)
+}
+
+/// Every placed entity's own `Equipment` record in a decompressed placement block or a layer container
+/// (`mercs2_formats::ucfx::placement_containers`), by entity key, decoded as [`read_equipment`] decodes a
+/// template's. A malformed block, a group without a readable `schm` or whose data does not divide into
+/// records, or a key with two records is an error.
+pub fn read_placed_equipment(block: &[u8]) -> Result<BTreeMap<u32, EquipmentRecord>, String> {
+    const CLASS: &str = "Equipment";
+    let (containers, issues) = mercs2_formats::ucfx::placement_containers(block, CLASS);
+    if !issues.is_empty() {
+        return Err(format!("{CLASS}: the UCFX walk reported {issues:?}"));
+    }
+    let mut out = BTreeMap::new();
+    for c in &containers {
+        for g in mercs2_formats::schema::parse_comp_groups(c) {
+            if g.name.as_deref() != Some(CLASS) {
+                continue;
+            }
+            let schema = g.schema().ok_or_else(|| format!("{CLASS}: a COMP group has no readable schm"))?;
+            let Some(data) = g.data.as_deref() else { continue };
+            let recs = schema
+                .deserialize_records(data)
+                .ok_or_else(|| format!("{CLASS}: {} data bytes do not divide into {}-byte records", data.len(), schema.record_stride()))?;
+            for r in recs {
+                let keys = [r.entity_key];
+                let v = equipment_record(&Fields { class: CLASS, keys: &keys, values: r.fields, schema: &schema })?;
+                if out.insert(r.entity_key, v).is_some() {
+                    return Err(format!("{CLASS}: placed entity 0x{:08X} has two records", r.entity_key));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One `Equipment` record by field name.
+fn equipment_record(f: &Fields) -> Result<EquipmentRecord, String> {
+    Ok(EquipmentRecord {
+        equipment_type: f.word("TYPE")?,
+        equipment_class: f.word("EquipmentClass")?,
+        equipment_name: f.word("EquipmentName")?,
+        equip_local_hardpoint: f.word("EquipLocalHardpoint")?,
+        equip_remote_hardpoint: f.word("EquipRemoteHardpoint")?,
+        offhand_equip_local_hardpoint: f.word("OffhandEquipLocalHardpoint")?,
+        offhand_equip_remote_hardpoint: f.word("OffhandEquipRemoteHardpoint")?,
+        dual_wield: f.bit("bDualWield")?,
     })
 }
 
