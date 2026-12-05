@@ -398,6 +398,9 @@ pub struct TemplateRecords {
     /// reader shares ([`crate::game_world::HumanAnimData`] holds the same `Arc`); `None` from
     /// [`Self::from_worldentity`] alone.
     pub animation_lookup: Option<std::sync::Arc<mercs2_formats::anim_select::AnimSelector>>,
+    /// Templates with an `EquipmentLink` record: the signature bit (word `[0xDF7A0C]`) of the listener whose
+    /// complete `FUN_00667210` makes the `RuntimeInventory` (vtable `0xBCC4D4`, registered at `0x671411`).
+    pub equipment_links: std::collections::BTreeSet<u32>,
 }
 
 impl TemplateRecords {
@@ -569,6 +572,7 @@ impl TemplateRecords {
             anchors,
             labels,
             animation_lookup: None,
+            equipment_links: keys_of("EquipmentLink"),
         })
     }
 }
