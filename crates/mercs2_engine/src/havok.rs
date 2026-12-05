@@ -1088,6 +1088,63 @@ const HALF: u32 = 0x3F00_0000;
 /// `f32 [0xB977F8]` = 1e-4: the threshold of the spring's cast test, the pit timer test and the steering
 /// pedals' tests.
 const CAR_SMALL: u32 = 0x38D1_B717;
+/// The car owner's command hashes its slot `0x437300` takes ([`CarActor::command`]), by the word it writes. The
+/// names are this port's (none of the hashes is in the rainbow table).
+pub const CAR_COMMAND_THROTTLE: u32 = 0x7D3B_632C;
+/// `0x0490757F`: the brake in a forward gear, the throttle in reverse.
+pub const CAR_COMMAND_BRAKE: u32 = 0x0490_757F;
+/// `0x460C5913`: one signed axis for both pedals.
+pub const CAR_COMMAND_PEDALS: u32 = 0x460C_5913;
+/// `0x3483DBF1`: the steering `+0x28`.
+pub const CAR_COMMAND_STEER: u32 = 0x3483_DBF1;
+/// `0x37086E0A`: the handbrake `+0x34`.
+pub const CAR_COMMAND_HANDBRAKE: u32 = 0x3708_6E0A;
+/// `0x55B8E0A1`: the brake `+0x30` whatever the gear.
+pub const CAR_COMMAND_BRAKE_ONLY: u32 = 0x55B8_E0A1;
+/// `0x574220AC`: `+0x38`, which the bike attitude reads.
+pub const CAR_COMMAND_PITCH: u32 = 0x5742_20AC;
+/// `0x6C5F1491`: every input to 0.
+pub const CAR_COMMAND_RELEASE: u32 = 0x6C5F_1491;
+/// `0x262E1E47`: link 0's body set upright about its heading and lifted (`0x4373A0`–`0x4374C2`).
+pub const CAR_COMMAND_UPRIGHT: u32 = 0x262E_1E47;
+/// `f32 [0xBEAF3C]` = −0.01: the pedal axis below which it brakes (forward) or drives (reverse) (`0x437580`).
+const CAR_PEDAL_DEAD: u32 = 0xBC23_D70A;
+/// The steering shaping `0x436030`'s constants: `[0xBEAD7C]` 0.36 (below this square the steering is halved),
+/// `[0xD2D840]` 0.6 and `[0xDFDDD8]` 0.7 (`.data` words; the exe file's and the mid-mission capture's, which the
+/// gate's rows read), `[0xBEAD78]` 2.5000002, `[0xB9B688]` 0.3.
+const CAR_STEER_SHAPE_KNEE: u32 = 0x3EB8_51EC;
+const CAR_STEER_SHAPE_START: u32 = 0x3F19_999A;
+const CAR_STEER_SHAPE_SCALE: u32 = 0x4020_0001;
+const CAR_STEER_SHAPE_SLOPE: u32 = 0x3F33_3333;
+const CAR_STEER_SHAPE_BASE: u32 = 0x3E99_999A;
+
+/// What the car owner's command slot `0x437300` asks of the world after the actor's words
+/// ([`CarActor::command`]); [`HavokGame::car_command`] does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarCommand {
+    /// The wake `0x8DDA50` of the actor's entity (`0x437345`).
+    pub wake: bool,
+    /// Command `0x262E1E47`: when the owner has a link (`+0x50` > 0), link 0's body (`+0x38`) gets the rotation
+    /// about the world's y axis by its current heading (`0x823BC0`, which reads the quaternion `+0x150` and
+    /// calls MSVCR80's `atan2` `0xA74B6C`, then `0x823980` through the sine table `0xCF2900`) by its motion's
+    /// setRotation (`0x8D5BA0`: vtable `+0x34`, then `0x8D5AA0`), then its position `+0x110` with y + 2.0
+    /// (`[0xB92874]`) by setPosition (`0x8D5B70`: vtable `+0x30`, then `0x8D5AA0`). Not ported.
+    pub upright: bool,
+}
+
+/// The steering shaping `0x436030(s)` (the command slot's steering with the owner's `+0x40` set): s · 0.5 when
+/// 0.36 is above s² (`comiss`, strict; a NaN is not), else ((|s| − 0.6) · 2.5000002 on the x87 at 53 bits, stored
+/// as a float: `0x401750` is `fld; fabs`) · 0.7 + 0.3, times −1 when 0 is above s (a NaN takes 1).
+pub fn car_steer_shaping(s: f32) -> f32 {
+    use mercs2_physics::hkp::sse::{add, mul};
+    use mercs2_physics::hkp::x87::{fmul, fsub, ld, st};
+    if f32::from_bits(CAR_STEER_SHAPE_KNEE) > mul(s, s) {
+        return mul(s, f32::from_bits(HALF));
+    }
+    let t = st(fmul(fsub(ld(s).abs(), ld(f32::from_bits(CAR_STEER_SHAPE_START))), ld(f32::from_bits(CAR_STEER_SHAPE_SCALE))));
+    let sign = if 0.0 > s { f32::from_bits(MINUS_ONE) } else { ONE };
+    mul(add(mul(t, f32::from_bits(CAR_STEER_SHAPE_SLOPE)), f32::from_bits(CAR_STEER_SHAPE_BASE)), sign)
+}
 /// The lerp `0x714D90`'s constants: `[0xB92B3C]` 1e-5 (the rate times it, squared, is its early-out
 /// distance), `[0xBEAA78]` 16.666668 (a longer dt jumps), `[0xBEAA74]` 0.9999 (the rate above which the
 /// jump keeps the start), `[0xBCD278]` 1/60 (its step), `[0xBEAA70]` 59.999996 (1 over the step).
@@ -1232,8 +1289,9 @@ pub struct CarActor {
     /// other way round, `0x460C5913` one axis for both (pedals by the gear and its sign), `0x3483DBF1`
     /// the steering negated and clamped to [−1, 1] (then `0x436030` with the owner's `+0x40` set),
     /// `0x37086E0A` the handbrake, `0x55B8E0A1` the brake, `0x6C5F1491` all of them and `+0x38` to 0;
-    /// any command whose value squared is above 1e-4 resets `+0x26C` (`0x437359`–`0x437368`). Not ported
-    /// (the senders are the player's and the AI's controls, not read).
+    /// any command whose value squared is above 1e-4 resets `+0x26C` (`0x437359`–`0x437368`):
+    /// [`CarActor::command`], [`HavokGame::car_command`] (the senders, the player's and the AI's controls, are
+    /// not read).
     pub steer_input: f32,
     /// `+0x2C`.
     pub throttle: f32,
@@ -1967,6 +2025,89 @@ impl CarActor {
         let n = self.wheels.len();
         g.shares[n..].copy_from_slice(&old.shares[n..]);
         self.gearbox = g;
+    }
+
+    /// The actor's part of the car owner's command slot `0x437300` (owner vtable [`CAR_OWNER`] `+0x138`) for a
+    /// command of hash `hash` and value `value` (command `+0x04`, `+0x08`), with the owner's byte `+0x40` (vtable
+    /// `+0x30` = `0x42C090`) `owner_flag_40` and whether the actor's entity (`+0x18`, link 0's body) is in an
+    /// island marked active (`0x8DD630`: the entity's island `+0xB8`, none → 0, else its `+0x26` bits 2–3)
+    /// `body_marked`. All SSE unless said, in the listing's operand order; the value's copies by `fld`/`fstp`
+    /// are x87 ([`ld`](mercs2_physics::hkp::x87::ld) / [`st`](mercs2_physics::hkp::x87::st)).
+    ///
+    /// The head, for every command: a value that does not compare equal to 0 (`ucomiss`, `test ah, 0x44`, `jnp`:
+    /// a NaN wakes) wakes the body unless `body_marked` (`0x437327`–`0x437345`, the wake `0x8DDA50`:
+    /// [`CarCommand::wake`]); a value whose square is above `[0xB977F8]` 1e-4 (`comiss`/`jbe`: a NaN does not)
+    /// sets `+0x26C` to 0 (`0x437352`–`0x437368`). Then by the hash (`0x437370`–`0x4376D9`, `+0x98` the gear,
+    /// 0 reverse):
+    /// - `0x7D3B632C`: the value to `+0x2C` (throttle) in a forward gear, to `+0x30` (brake) in reverse;
+    /// - `0x0490757F`: the other way round;
+    /// - `0x460C5913`: below `[0xBEAF3C]` −0.01 (`comiss`, strict, a NaN is not), in a forward gear `+0x2C` = 0
+    ///   and `+0x30` = 1, in reverse `+0x2C` = −0.0 − value and `+0x30` = 0; else in reverse `+0x2C` = 0 and
+    ///   `+0x30` = 1, in a forward gear `+0x2C` = the value (`movss`) and `+0x30` = 0;
+    /// - `0x3483DBF1`: `+0x28` = −0.0 − value, −1 when −1 is above it, else 1 when it is above 1 (a NaN kept);
+    ///   then, with the owner's `+0x40` set, `+0x28` = [`car_steer_shaping`] of its x87 copy (`0x437529`–
+    ///   `0x43754D`);
+    /// - `0x37086E0A`: `+0x34` (handbrake) = the value; `0x55B8E0A1`: `+0x30` = the value;
+    /// - `0x574220AC`: `+0x38` = the value clamped as the steering is (`movss`);
+    /// - `0x6C5F1491`: `+0x2C`, `+0x34`, `+0x30`, `+0x28`, `+0x38` = 0;
+    /// - `0x262E1E47`: when the owner has a link (`+0x50` > 0), link 0's body set upright about its heading and
+    ///   lifted ([`CarCommand::upright`]; done by the caller);
+    /// - any other: nothing more.
+    ///
+    /// The commands' senders (the player's and the AI's controls through `0x40F000`) are not read; none of the
+    /// hashes is in the rainbow table.
+    pub fn command(&mut self, hash: u32, value: f32, owner_flag_40: bool, body_marked: bool) -> CarCommand {
+        use mercs2_physics::hkp::sse::{mul, sub};
+        use mercs2_physics::hkp::x87::{ld, st};
+        // `value != 0.0` holds for a NaN, as the `ucomiss` test's unordered arm.
+        let wake = value != 0.0 && !body_marked;
+        if mul(value, value) > f32::from_bits(CAR_SMALL) {
+            self.age = 0.0;
+        }
+        let forward = self.gearbox.gear != 0;
+        let clamp = |x: f32| {
+            if f32::from_bits(MINUS_ONE) > x {
+                f32::from_bits(MINUS_ONE)
+            } else if x > ONE {
+                ONE
+            } else {
+                x
+            }
+        };
+        let mut upright = false;
+        match hash {
+            CAR_COMMAND_THROTTLE => *(if forward { &mut self.throttle } else { &mut self.brake }) = st(ld(value)),
+            CAR_COMMAND_BRAKE => *(if forward { &mut self.brake } else { &mut self.throttle }) = st(ld(value)),
+            CAR_COMMAND_PEDALS => {
+                let (t, b) = match (f32::from_bits(CAR_PEDAL_DEAD) > value, forward) {
+                    (true, true) => (0.0, ONE),
+                    (true, false) => (sub(f32::from_bits(MINUS_ZERO), value), 0.0),
+                    (false, false) => (0.0, ONE),
+                    (false, true) => (value, 0.0),
+                };
+                self.throttle = t;
+                self.brake = b;
+            }
+            CAR_COMMAND_STEER => {
+                self.steer_input = clamp(sub(f32::from_bits(MINUS_ZERO), value));
+                if owner_flag_40 {
+                    self.steer_input = car_steer_shaping(st(ld(self.steer_input)));
+                }
+            }
+            CAR_COMMAND_HANDBRAKE => self.handbrake = st(ld(value)),
+            CAR_COMMAND_BRAKE_ONLY => self.brake = st(ld(value)),
+            CAR_COMMAND_PITCH => self.pitch_input = clamp(value),
+            CAR_COMMAND_RELEASE => {
+                self.throttle = 0.0;
+                self.handbrake = 0.0;
+                self.brake = 0.0;
+                self.steer_input = 0.0;
+                self.pitch_input = 0.0;
+            }
+            CAR_COMMAND_UPRIGHT => upright = true,
+            _ => {}
+        }
+        CarCommand { wake, upright }
     }
 
     /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
@@ -5205,6 +5346,31 @@ impl HavokGame {
     /// `+0x40`).
     pub fn car_mut(&mut self, guid: u32) -> Option<&mut CarHavok> {
         self.cars.get_mut(&guid)
+    }
+
+    /// The car owner's command slot `0x437300` (vtable [`CAR_OWNER`] `+0x138`) on car `guid` with a command of
+    /// hash `hash` and value `value`: nothing when the owner has no actor (`+0x158` null, `0x437316`); else the
+    /// actor's words by [`CarActor::command`], with whether link 0's body is in an island marked active
+    /// (`0x8DD630`), and the wake it asks for by [`HavokWorld::activate`] (`0x8DDA50`). Errors: a guid that is no
+    /// car in the world; command `0x262E1E47` ([`CarCommand::upright`]), whose body moves are not ported (the
+    /// actor's words and the wake are done first, as the exe's head runs before it).
+    pub fn car_command(&mut self, world: &mut HavokWorld, guid: u32, hash: u32, value: f32) -> Result<(), String> {
+        let car = self.cars.get_mut(&guid).ok_or_else(|| format!("the command slot 0x437300 on car 0x{guid:08X}, which is not in the world"))?;
+        let Some(actor) = car.actor.as_mut() else {
+            return Ok(());
+        };
+        let body = car.bodies[0];
+        let marked = world.entities.bodies[body].island().is_some_and(|i| world.island(i).is_marked_active());
+        let c = actor.command(hash, value, car.owner_flag_40, marked);
+        if c.wake {
+            world.activate(body);
+        }
+        if c.upright {
+            return Err(format!(
+                "car 0x{guid:08X}: command 0x{hash:08X} (0x4373A0): setting link 0's body upright (0x823BC0 with MSVCR80's atan2 0xA74B6C, 0x823980, setRotation 0x8D5BA0, setPosition 0x8D5B70) is not ported"
+            ));
+        }
+        Ok(())
     }
 
     /// The car actor's slot 9, the wheel casts `0x44D9B0` ([`CarActor::wheel_casts`]), of car `guid` as the
@@ -9993,6 +10159,99 @@ mod retail {
         assert_eq!((reverse_speed, later_clock, doubled, swapped), ([8, 11], 114, 1310, 15), "the pinned counts");
     }
 
+    /// The car owner's command slot `0x437300` on the car owners of `20261021_chris-jacobs-mid-mission`: the
+    /// tables `gate_data/car_command/{rows,shaping}_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_command.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_command.py),
+    /// which runs the slot in the emulator from its entry with the island test `0x8DD630`, the owner's vtable
+    /// `+0x30` and the shaping `0x436030` from their bytes, the wake `0x8DDA50` counted, the upright arm stopped at
+    /// its first call, and checks it writes nothing but the actor's `+0x28`..`+0x38` and `+0x26C`:
+    ///
+    /// - 3486 rows: 14 hashes (the nine the slot takes, five it does not, one in each of its compare tree's
+    ///   fall-through arms) × 24 values (0, −0, the 1e-4 square's and the −0.01 dead zone's neighbours, 0.6's
+    ///   neighbours for the shaping's knee, ±1, ±1.5, ±∞, both default NaNs, a signalling NaN) × the owner's
+    ///   `+0x40` × reverse or first gear × the island marked or not on one car, gear 3, no island and no actor
+    ///   (`+0x158` 0: the slot returns at `0x437316`, nothing written) per hash, and three values per hash on
+    ///   the other 18 cars. [`CarActor::command`] over the sentinel inputs leaves the six words, the wake and the
+    ///   upright arm as the exe does, bit for bit.
+    /// - `0x436030` alone on 231 values (the rows' and a seeded sweep): [`car_steer_shaping`] bit for bit.
+    /// - 29 of the two functions' 31 conditional jumps ran both ways; not the owner without a link
+    ///   (`0x4373B0`) and the link array's other form (`0x4373BA`), neither of which a port car has.
+    ///
+    /// Negative controls (pinned counts): the island test ignored (every body woken); the owner's `+0x40`
+    /// ignored (no shaping); the gear read the other way; the shaping as s · 0.5 throughout.
+    #[test]
+    fn the_mid_mission_cars_command_slot_is_the_exes() {
+        const SENTINEL: [u32; 6] = [0x3E00_0001, 0x3E00_0002, 0x3E00_0003, 0x3E00_0004, 0x3E00_0005, 0x4020_0000];
+        const WORDS: [usize; 6] = [0x28, 0x2C, 0x30, 0x34, 0x38, 0x26C];
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let c = captured_cars().into_iter().next().expect("a captured car");
+        let m = unit(&mut w, c.model);
+        let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+        let records = CarRecords { physics: &cars[&c.template], wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+        let built = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("{e}"));
+        let actor = built.actor.expect("the car's actor");
+        let text = include_str!("../gate_data/car_command/rows_MM.tsv");
+        assert!(text.lines().next().is_some_and(|l| l.ends_with("sentinels=3E000001,3E000002,3E000003,3E000004,3E000005,40200000")), "the table's sentinels");
+        let rows = table_rows(text);
+        assert_eq!(rows.len(), 3486, "the command rows");
+        let run = |gear: i32, hash: u32, value: f32, o40: bool, marked: bool| -> (Vec<u32>, u32, u32) {
+            let mut a = actor.clone();
+            for (off, s) in WORDS.iter().zip(SENTINEL) {
+                set_actor_word(&mut a, *off, s);
+            }
+            a.gearbox.gear = gear;
+            let c = a.command(hash, value, o40, marked);
+            ([a.steer_input, a.throttle, a.brake, a.handbrake, a.pitch_input, a.age].iter().map(|f| f.to_bits()).collect(), u32::from(c.wake), u32::from(c.upright))
+        };
+        let (mut differ, mut no_actor) = (Vec::new(), 0);
+        let (mut unmarked, mut unshaped, mut gear_flipped) = (0, 0, 0);
+        for r in &rows {
+            let (hash, value, gear) = (hex(&r["hash"]), f32::from_bits(hex(&r["value"])), hex(&r["gear"]) as i32);
+            let o40 = r["o40"] == "1";
+            let want = (hex_words(&r["words"]), r["wakes"].parse::<u32>().expect("wakes"), r["upright"].parse::<u32>().expect("upright"));
+            let marked = match r["island"].as_str() {
+                "m" => true,
+                "u" | "n" => false,
+                "-" => {
+                    // No actor: HavokGame::car_command returns before CarActor::command, as the slot at 0x437316.
+                    if want != (SENTINEL.to_vec(), 0, 0) {
+                        differ.push(format!("{} 0x{hash:08X}: with no actor the exe left {want:?}", r["guid"]));
+                    }
+                    no_actor += 1;
+                    continue;
+                }
+                other => panic!("island {other}"),
+            };
+            let got = run(gear, hash, value, o40, marked);
+            if got != want {
+                differ.push(format!("{} 0x{hash:08X} {:08X} o40 {o40} gear {gear} island {}: got {got:08X?}, the exe's {want:08X?}", r["guid"], value.to_bits(), r["island"]));
+            }
+            unmarked += usize::from(run(gear, hash, value, o40, false) != want);
+            unshaped += usize::from(run(gear, hash, value, false, marked) != want);
+            gear_flipped += usize::from(run(i32::from(gear == 0), hash, value, o40, marked) != want);
+        }
+        let shaping = table_rows(include_str!("../gate_data/car_command/shaping_MM.tsv"));
+        assert_eq!(shaping.len(), 231, "the shaping rows");
+        let mut halved = 0;
+        for r in &shaping {
+            let (s, want) = (f32::from_bits(hex(&r["s"])), hex(&r["result"]));
+            let got = car_steer_shaping(s).to_bits();
+            if got != want {
+                differ.push(format!("0x436030({:08X}): got {got:08X}, the exe's {want:08X}", s.to_bits()));
+            }
+            halved += usize::from(mercs2_physics::hkp::sse::mul(s, f32::from_bits(HALF)).to_bits() != want);
+        }
+        for d in &differ {
+            println!("[car-command] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "the command slot or the shaping otherwise than the exe's");
+        println!("[car-command] rows {}, no actor {no_actor}; controls: island ignored {unmarked}, +0x40 ignored {unshaped}, gear flipped {gear_flipped}, shaping halved {halved}", rows.len());
+        assert_eq!((no_actor, unmarked, unshaped, gear_flipped, halved), (14, 1612, 74, 744, 89), "the pinned counts");
+    }
+
     /// applyAction part (d), the whole of `0x44DB60`, on the car actors of
     /// `20261021_chris-jacobs-mid-mission`: the tables `gate_data/car_attitude/{base,rows}_MM.tsv`, made by
     /// the notes repo's
@@ -11904,23 +12163,27 @@ mod retail {
     /// The mid-mission player's car (`0x40049FBC`, template `0x800063D8`) built by [`car`] from
     /// `TemplateRecords.cars` and put in the world by [`HavokGame::insert_car`] 1 m over the dry flat spot of
     /// `the_opening_boat_set_on_dry_terrain_rests_on_hull_11`'s tile, with an AI rider in its driver seat
-    /// (the seat-map stand-in) and no player in the table, driven through [`step`] by its actor's inputs
-    /// alone: two seconds idle, then three with the throttle (`+0x2C`) at 1, then three with the brake
-    /// (`+0x30`) at 1. Its motion is printed every half second. Asserted: no step errs; after the idle
+    /// (the seat-map stand-in) and no player in the table, driven through [`step`] by commands to its owner's
+    /// slot `0x437300` ([`HavokGame::car_command`]) alone: two seconds idle, then three after the throttle
+    /// command `0x7D3B632C` at 1, then three after the release `0x6C5F1491` and the brake `0x0490757F` at 1 (a
+    /// forward gear). Its motion is printed every half second. Asserted: no step errs; after the idle
     /// seconds it stands on the ground upright and still, asleep, its link off the walker list and its owner
     /// off the owner list, and the owner update took the AI arm (`+0x15C` set) and moved the phantom over the
-    /// car; the throttle (delivered with the wake and the age reset of the command slot `0x437300`'s head,
-    /// which the test does by hand: the slot is not ported) carries it more than 5 m along its third column
-    /// (the drive's axis) across the ground plane and less than a quarter of that sideways, on its wheels,
-    /// its link and owner listed again; the brake slows it below half its top speed; the teardown leaves no
-    /// list entry and no phantom.
+    /// car; the throttle command writes `+0x2C`, zeroes the age and wakes the sleeping body (the slot's head),
+    /// and carries it more than 5 m along its third column (the drive's axis) across the ground plane and less
+    /// than a quarter of that sideways, on its wheels, its link and owner listed again; the release and the
+    /// brake leave only `+0x30` at 1, and the brake slows it below half its top speed; the upright command
+    /// `0x262E1E47` and a guid that is no car are errors; the teardown leaves no list entry and no phantom.
+    ///
+    /// The owner's `+0x40` stays clear (the AI's drive): with it set the wheel casts stop at the unported
+    /// `0x44CE10`.
     ///
     /// No retail gate for the motion: no capture holds a car driven for seconds; the numbers are the
     /// port's. The order the step runs the car's parts in (the walker's wheel casts before the world's
     /// step, applyAction in it, the owner update after the substeps) is the exe's by the addresses cited
     /// at [`step`].
     #[test]
-    fn a_car_driven_by_its_inputs_moves_through_the_havok_step() {
+    fn a_car_driven_by_commands_moves_through_the_havok_step() {
         const GUID: u32 = 0x4004_9FBC;
         const TEMPLATE: u32 = 0x8000_63D8;
         const DRIVER: u32 = 0x4000_1234;
@@ -11986,15 +12249,13 @@ mod retail {
         assert!(!r.world.island(r.island_of(body)).is_active(), "the idle car slept");
         assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the sleeping car's link and owner are off the lists: no wheel cast, no owner update");
         let dir = forward(&r);
-        // The throttle as the command slot `0x437300` (not ported) delivers it: a value that is not 0 wakes
-        // the actor's body unless its island is marked active (`0x437327`–`0x437345`), and one whose square
-        // is above 1e-4 sets the age `+0x26C` to 0 (`0x437352`–`0x437368`); then the input.
-        r.world.activate(body);
+        // The throttle by the command slot `0x437300`: its head wakes the sleeping body and zeroes the age.
+        r.game.car_command(&mut r.world, GUID, CAR_COMMAND_THROTTLE, 1.0).unwrap_or_else(|e| panic!("{e}"));
         {
-            let a = r.game.car_mut(GUID).expect("the car").actor.as_mut().expect("the actor");
-            a.age = 0.0;
-            a.throttle = 1.0;
+            let a = r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+            assert_eq!((a.gearbox.gear, a.throttle, a.brake, a.age), (1, 1.0, 0.0, 0.0), "first gear: the command is the throttle, the age reset");
         }
+        assert!(r.world.island(r.island_of(body)).is_marked_active(), "the command's head woke the sleeping car's island");
         run(&mut r, &mut water, 180, "throttle");
         assert_eq!((r.game.links.walker(), r.game.links.owners().contains(&GUID)), (&[body][..], true), "the moving car's link and owner listed");
         // Across the ground plane: the terrain past the flat spot falls away.
@@ -12010,14 +12271,21 @@ mod retail {
             car_contacts(&a.wheels) as usize == a.wheels.len()
         };
         assert!(up_y(&r) > 0.5 && wheels_down(&r), "on its wheels: up.y {}", up_y(&r));
+        // Release every input, then the brake (a forward gear: `0x0490757F` is the brake).
+        r.game.car_command(&mut r.world, GUID, CAR_COMMAND_RELEASE, 0.0).unwrap_or_else(|e| panic!("{e}"));
+        r.game.car_command(&mut r.world, GUID, CAR_COMMAND_BRAKE, 1.0).unwrap_or_else(|e| panic!("{e}"));
         {
-            let a = r.game.car_mut(GUID).expect("the car").actor.as_mut().expect("the actor");
-            a.throttle = 0.0;
-            a.brake = 1.0;
+            let a = r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+            assert!(a.gearbox.gear != 0, "a forward gear");
+            assert_eq!((a.throttle, a.brake, a.steer_input, a.handbrake), (0.0, 1.0, 0.0, 0.0), "released, then the brake");
         }
         run(&mut r, &mut water, 180, "brake");
         let slow = r.world.motion(body).linear_velocity().length();
         assert!(slow < 0.5 * top, "the brake slows the car: {slow} m/s from {top}");
+        let e = r.game.car_command(&mut r.world, GUID, CAR_COMMAND_UPRIGHT, 1.0).expect_err("the upright command is not ported");
+        assert!(e.contains("0x4373A0"), "{e}");
+        let e = r.game.car_command(&mut r.world, GUID ^ 1, CAR_COMMAND_THROTTLE, 1.0).expect_err("no such car");
+        assert!(e.contains("0x437300"), "{e}");
         r.game.remove_car(&mut r.world, GUID).unwrap_or_else(|e| panic!("{e}"));
         assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the teardown takes the car off both lists");
         assert!(r.world.world_phantoms().is_empty(), "the teardown's phantom off");
