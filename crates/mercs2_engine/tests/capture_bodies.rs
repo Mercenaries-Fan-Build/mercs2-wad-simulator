@@ -531,6 +531,7 @@ fn the_mid_mission_rifles_first_link_is_the_fixed_base() {
         Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default())),
         Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())),
         Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())),
+        Rc::new(RefCell::new(mercs2_core::GuidMap::new())),
     );
     let mut units = Vec::new();
     for key in [0x0012_2502u32, 0x0013_C2C4] {
@@ -696,7 +697,7 @@ impl CameraCasts for PortRays<'_> {
 fn camera_rays_through_the_port(name: &str, capture: &str) -> usize {
     let CaptureRun { ops, .. } = run(name);
     let audio = Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default()));
-    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())));
+    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
     rt.apply_havok_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
     rt.havok_game.flush(&mut rt.havok);
     let bodies = rt.havok.broadphase().nodes().iter().skip(1).filter(|n| n.handle.is_some()).count();
