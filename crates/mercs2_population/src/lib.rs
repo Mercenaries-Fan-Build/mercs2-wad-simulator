@@ -11,8 +11,9 @@
 //! actually recovered as native code:
 //!
 //! - [`death`] — the budgeted `DeathCheck`/`DeathCompute` retirement of aged-out bodies (§4, H);
-//! - [`density`] — the `>>1 & 0x7f7f7f7f` spawn-history decay + the `10/10/2/2` ambient budgets +
-//!   the `TrafficControlEnum` gate (§3/§9, H constants);
+//! - [`density`] — `DensityUpdate` `FUN_005051A0` and its dispatchers down to the placer `FUN_00508D90` (ported from
+//!   the bytes, gate P1; not yet called by the tick), the `>>1 & 0x7f7f7f7f` spawn-history decay + the
+//!   `TrafficControlEnum` gate;
 //! - [`spawner`] — the four-family `UpdateSimpleSpawners` mechanism over a 768-cap instance pool with
 //!   per-family request queues, emitting [`SpawnRequest`]s, plus `TweakAttachedSpawners` apply (§6, H);
 //! - [`components`] — the population reflection components (hashes/strides/defaults/enums, §9).
@@ -28,16 +29,16 @@
 //! script-facing lever (`Ai.TweakAttachedSpawners`). `mercs2_engine` re-exports this crate as
 //! `mercs2_engine::population` and holds a `PopulationWorld` in its runtime and script host.
 //!
-//! The ambient-density half is **queried, not ticked**: [`DensityController`] answers *how many* units
-//! of a class a zone may emit this frame (`min(headroom, per-tick budget)`, traffic-gated), because
-//! that is the granularity the code map actually recovered.
+//! The ambient-density half ([`density_update`]) is ported but **not ticked**: its desired counts come from the
+//! region select `FUN_004D60E0` and its placer `FUN_00508D90` reads the lists `FUN_00503020` fills, none of which
+//! is ported.
 //!
 //! # Module map
 //!
 //! | Module | Owns |
 //! | --- | --- |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
-//! | [`density`] | [`DensityController`] / [`DensityBudget`] (`10/10/2/2`), [`decay_spawn_history`], [`traffic_allows`], [`density_faction_participates`]. |
+//! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]. |
 //! | [`spawner`] | [`SimpleSpawnerManager`] / [`SimpleSpawner`] / [`SpawnQueue`] / [`SpawnRequest`] / [`SpawnerAdjust`] / [`SpawnerFamily`] + [`SIMPLE_SPAWNER_POOL`] 768, [`SPAWN_QUEUE_CAP`], [`SPAWNER_GROUP_COUNT`] 8, [`SPAWNER_STATE_TERMINAL`] 5. |
 //! | [`components`] | [`PopulationDensity`], [`PopulationDynamicRoad`], [`PopulationFlow`], [`SkirmishZone`], [`SkirmishSpawnList`], [`SocialUse`], [`RtPopMembership`], [`RuntimeTravelGroup`] + the [`TrafficControl`] / [`DynamicRoadType`] / [`FlowControlType`] / [`NeedType`] enums and the [`SpawnFaction`] spawn-list channels. |
 //!
@@ -65,8 +66,7 @@ pub use components::{
 };
 pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE_SQ_TABLE};
 pub use density::{
-    decay_spawn_history, density_faction_participates, traffic_allows, DensityBudget,
-    DensityController,
+    decay_spawn_history, density_update, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
 };
 pub use spawner::{
     SimpleSpawner, SimpleSpawnerManager, SpawnQueue, SpawnRequest, SpawnerAdjust, SpawnerFamily,
@@ -98,7 +98,7 @@ pub const SPAWN_EVENT_HASH: u32 = 0x7962_caf5;
 /// count** the game stores per player in `DAT_00ed55c8[]` / `DAT_00ed55b0[]`, written by region-select
 /// (`FUN_004d8490`→`FUN_004d60e0`) from the `PopulationDensity` COMP records
 /// ([`docs/reverse_engineer/render_distance_and_density_levers.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance_and_density_levers.md) §1–2: the ambient rule is literally
-/// `desired − live > 0 → spawn`, and the `10/10/2/2` per-tick budgets only fill that deficit *faster*,
+/// `desired − live > 0 → spawn`, and `DensityUpdate`'s 10 / 2 batch / trickle caps only fill that deficit *faster*,
 /// they do not raise the ceiling). That desired-count data is not statically recoverable (it ships in
 /// the vz_state overlays; COMP extraction is unimplemented). Until that feed exists, bound live ambient
 /// actors by the recovered `PopulationSimpleSpawner` pool ceiling ([`SIMPLE_SPAWNER_POOL`] = 768,
@@ -107,15 +107,13 @@ pub const SPAWN_EVENT_HASH: u32 = 0x7962_caf5;
 pub const POP_LIVE_CAP: u32 = SIMPLE_SPAWNER_POOL; // CONFIRM-LIVE: exact per-region cap = WAD desired count
 
 /// The host-owned population mechanism — the `PgSysPopulation` state the fixed schedule ticks. Bundles
-/// the three recovered sub-mechanisms (death retirement, ambient density budgeting, simple spawners)
+/// the three recovered sub-mechanisms (death retirement, the spawn-history decay, simple spawners)
 /// the way [`crate`]'s doc describes the `FUN_00502510` fan-out. The game's `EngineHost` forwards the
 /// population Lua verbs here; [`tick`](Self::tick) runs the per-frame update, and the resolver seam
 /// drains [`take_requests`](Self::take_requests).
 pub struct PopulationWorld {
     /// The budgeted death-retirement queue (`DeathCheck`/`DeathCompute`).
     pub deaths: DeathQueue,
-    /// The ambient-density budget + spawn-history decay + traffic gate.
-    pub density: DensityController,
     /// The 768-cap simple-spawner pool + four family request queues.
     pub spawners: SimpleSpawnerManager,
     /// The unit lists fired spawners choose from (empty until the host loads the `PopulationList`
@@ -154,7 +152,6 @@ impl Default for PopulationWorld {
     fn default() -> Self {
         PopulationWorld {
             deaths: DeathQueue::default(),
-            density: DensityController::default(),
             spawners: SimpleSpawnerManager::default(),
             units: UnitCatalog::default(),
             live_cap: POP_LIVE_CAP,
@@ -181,8 +178,8 @@ impl PopulationWorld {
     }
 
     /// `PgSysPopulation::Update` (PC `FUN_00502510`) — the per-fixed-step population tick, mirroring the
-    /// recovered fan-out order (§3): **death check/compute → (density decay, folded into the density
-    /// controller) → simple-spawner families → spawn-queue drain**. `viewports` are the camera anchors
+    /// recovered fan-out order (§3): **death check/compute → spawn-history decay → simple-spawner
+    /// families → spawn-queue drain** (`DensityUpdate`, the fan-out's last call, is not run here). `viewports` are the camera anchors
     /// the death distance gate measures against. Each drained request's unit is chosen by its spawner's
     /// [`UnitChoice`] ([`UnitCatalog::pick`]) with `next` — the game's random draw — and, for the
     /// `Health*` rules, `owner_health(world, owner)`. Retired entities and chosen units are staged for the
@@ -237,17 +234,12 @@ impl PopulationWorld {
                 );
             }
         }
-        // 4. Density-gated drain — THE anti-runaway gate. The recovered ambient rule is spawn-toward-
-        //    desired (`render_distance_and_density_levers.md` §2: `desired − live > 0 → spawn`): emit at
-        //    most `min(per-tick budget, headroom)`, where headroom = `live_cap − live` (the WAD desired
-        //    count minus the live count) and the per-tick budget is the recovered `10 people / 2
-        //    vehicles` fill RATE (§"Spawn PLACEMENT + density", Xbox `FUN_82367d28` = 10/10/2/2) — which
-        //    only fills the deficit faster, it does NOT raise the ceiling. A saturated population
-        //    (`live ≥ live_cap`) emits 0 → no runaway; requests over the gate are refused this tick
-        //    (they are not realized), the same way the game's spawn-budget gate declines them.
+        // 4. Headroom-gated drain — the anti-runaway gate: emit at most `live_cap − live` requests. A
+        //    saturated population (`live ≥ live_cap`) emits 0 → no runaway; requests over the gate are
+        //    refused this tick (they are not realized). No per-class per-tick budget applies here: the
+        //    10 / 2 of `DensityUpdate` (`density::density_update`) bound the ambient placer's calls, not
+        //    the simple-spawner requests.
         let mut headroom = self.live_cap.saturating_sub(self.live); // hard desired-count ceiling
-        let mut ped_left = self.density.per_tick_emit_budget(false); // 10 people/tick fill rate
-        let mut veh_left = self.density.per_tick_emit_budget(true); //  2 vehicles/tick fill rate
         let mut emitted = 0u32;
         for req in self.spawners.drain_requests() {
             if headroom == 0 {
@@ -258,11 +250,6 @@ impl PopulationWorld {
             let Some(template) = self.units.pick(&req.choice, || owner_health(world, owner), next) else {
                 continue;
             };
-            let class_left = if self.units.is_vehicle(template) { &mut veh_left } else { &mut ped_left };
-            if *class_left == 0 {
-                continue; // this class's per-tick fill rate is spent; a later tick may emit it
-            }
-            *class_left -= 1;
             headroom -= 1;
             // Record the emission into the decaying spawn-history accumulator (saturating; the low byte
             // is what `decay_spawn_history` halves back down over subsequent ticks).
