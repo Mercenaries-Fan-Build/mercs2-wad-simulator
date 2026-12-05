@@ -3501,8 +3501,9 @@ pub struct CarBuild {
 
 impl CarBuild {
     /// The car owner's update `0x437E90` (owner vtable `+0xD0`; `ecx` = the owner, a stack argument it does not
-    /// read) up to its call of the phantom box move `0x432940`, which every path of it ends in (`0x437F21`,
-    /// `0x437F73`): the caller runs this, then [`CarRayOwner::move_phantom`] on the owner's phantom.
+    /// read) on the owner `rays.owner` (its guid `+0x10`), its main link and the world of its phantom: the reload
+    /// below, then on every path (`0x437EA3`, `0x437EEC`, `0x437F21`, `0x437F73`) the phantom box move `0x432940`
+    /// ([`CarRayOwner::move_phantom`]).
     ///
     /// - `driver` is `0x5362E0`'s answer for the owner's guid (`+0x10`; SecuROM slot `[0x245F464]` → `0x2466660` in
     ///   the captures, a lookup through the tables at `0x17BD810` and `0xDF8428`, not ported). 0 returns at once
@@ -3519,13 +3520,21 @@ impl CarBuild {
     /// `0x17BC278`, `0x436CD9`), so its not-found arms here (the player arm reads through a null record; the AI
     /// arm skips the copy and `0x44FC10` reads the stack record's unwritten `+0xF8`) have no case in the port
     /// (INFERRED: nothing between the build and the update removes the record).
-    pub fn owner_update(&mut self, guid: u32, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS]) {
-        car_owner_update(self.actor.as_mut(), &mut self.ai_record, guid, template, driver, players);
+    pub fn owner_update<H>(&mut self, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS], rays: &mut CarRays<H>) {
+        car_owner_update(self.actor.as_mut(), &mut self.ai_record, template, driver, players, rays);
     }
 }
 
-/// [`CarBuild::owner_update`] on the owner's actor (`+0x158`) and byte `+0x15C`.
-fn car_owner_update(actor: Option<&mut CarActor>, ai_record: &mut bool, guid: u32, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS]) {
+/// [`CarBuild::owner_update`] on the owner's actor (`+0x158`) and byte `+0x15C`: [`car_owner_reload`], then
+/// the box move `0x432940`.
+fn car_owner_update<H>(actor: Option<&mut CarActor>, ai_record: &mut bool, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS], rays: &mut CarRays<H>) {
+    car_owner_reload(actor, ai_record, rays.owner.guid, template, driver, players);
+    let (world, listener) = rays.world.havok();
+    rays.owner.move_phantom(world, rays.main_link, listener);
+}
+
+/// [`CarBuild::owner_update`] before its box move: the driver and player tests and the reload.
+fn car_owner_reload(actor: Option<&mut CarActor>, ai_record: &mut bool, guid: u32, template: &mercs2_formats::car_physics::CarPhysics, driver: u32, players: &[Option<u32>; CAR_PLAYER_SLOTS]) {
     if driver == 0 {
         return;
     }
@@ -9436,7 +9445,10 @@ mod retail {
     /// - 8 variants per car (152 rows: the capture; the AI arm; the player arm with the guid in entry 0 and in
     ///   entry 4; each latched the other way; no actor; `0x5362E0` 0): [`car_owner_update`] leaves the byte, the
     ///   actor words, the wheels' words and all 0x36 gearbox words as the exe does, and the exe calls `0x432940`
-    ///   once on every row.
+    ///   once on every row. The port's update runs on a world holding the owner's phantom (the create arm at
+    ///   the main link's captured transform, the boxes table's base row): after it the phantom's box is the
+    ///   exe's box move's (the boxes table's `move` `capture` row) on every row; control: without the move
+    ///   the box (the create arm's) differs on all 152.
     ///
     /// Negative controls (pinned counts): the ctor's words against the capture (13 cars); the AI arm reloading the
     /// template (13); a scan of four entries (19 rows); the gearbox's `+0x08` and torques zeroed as a whole new
@@ -9449,6 +9461,8 @@ mod retail {
         let cars = car_records();
         let wheels = car_wheels();
         let mut built: HashMap<u32, (CarActor, u32)> = HashMap::new();
+        // Each car's main link body shape and system group (owner +0x16), for its phantom.
+        let mut phantom_parts: HashMap<u32, (RootShape, u16)> = HashMap::new();
         for c in captured_cars() {
             let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
             let m = unit(&mut w, c.model);
@@ -9456,7 +9470,26 @@ mod retail {
             let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
             let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
             assert!(!b.ai_record, "car 0x{:08X}: the owner ctor's +0x15C", c.guid);
+            let shape = b.bodies[0].shape.as_ref().expect("the car's body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"));
+            phantom_parts.insert(c.guid, (shape, b.groups[0]));
             built.insert(c.guid, (b.actor.expect("the car's actor"), c.template));
+        }
+        // The phantom box move's input (the boxes table's base rows: the main link body's +0xE0..+0x11C) and
+        // the exe's box from it (the `move` `capture` rows).
+        let (box_base, box_rows) = phantom_box_rows();
+        let moved: HashMap<u32, String> = box_rows.iter().filter(|f| f[2] == "move" && f[3] == "capture").map(|f| (hex(&f[1]), f[5].clone())).collect();
+        assert_eq!(moved.len(), 19, "the boxes table's move rows");
+        struct NoRoots;
+        impl CarRayLinks<BroadphaseHandle> for NoRoots {
+            fn owner_of(&self, _: BroadphaseHandle) -> Option<u32> {
+                None
+            }
+            fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
+                Err(format!("the owner update reads no root's link ({root:?})"))
+            }
+            fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
+                Err(format!("the owner update reads no root's shape ({root:?})"))
+            }
         }
         assert_eq!(built.len(), 19, "the capture's cars");
         let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_reload/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
@@ -9507,10 +9540,10 @@ mod retail {
             }
             let latched = b["latch"] == "01";
             let (mut actor, mut l) = (ctor.clone(), false);
-            car_owner_update(Some(&mut actor), &mut l, *guid, record, 1, &[None; CAR_PLAYER_SLOTS]);
+            car_owner_reload(Some(&mut actor), &mut l, *guid, record, 1, &[None; CAR_PLAYER_SLOTS]);
             assert!(l, "car 0x{guid:08X}: the AI arm sets +0x15C");
             if !latched {
-                car_owner_update(Some(&mut actor), &mut l, *guid, record, 1, &[Some(*guid), None, None, None, None]);
+                car_owner_reload(Some(&mut actor), &mut l, *guid, record, 1, &[Some(*guid), None, None, None, None]);
                 assert!(!l, "car 0x{guid:08X}: the player arm clears +0x15C");
             } else {
                 let mut t = ctor.clone();
@@ -9530,7 +9563,7 @@ mod retail {
         // The exe's runs.
         let rows = table_rows(include_str!("../gate_data/car_reload/rows_MM.tsv"));
         assert_eq!(rows.len(), 19 * 8, "the owner update rows");
-        let (mut four, mut zeroed, mut clamped) = (0, 0, 0);
+        let (mut four, mut zeroed, mut clamped, mut unmoved) = (0, 0, 0, 0);
         for r in &rows {
             let (guid, variant) = (hex(&r["guid"]), r["variant"].as_str());
             let (b, (ctor, template)) = (&base[&guid], &built[&guid]);
@@ -9569,14 +9602,32 @@ mod retail {
                 }
             }
             let driver = hex(&r["live"]);
-            let run = |players: &[Option<u32>; CAR_PLAYER_SLOTS]| -> (CarActor, bool) {
+            // The owner's phantom on (the create arm, tolerance 0) in a world, the main link at its captured
+            // transform; the update, then the phantom's box words.
+            let (shape, group) = &phantom_parts[&guid];
+            let transform: Transform = hex_words(&box_base[&guid][6]).into_iter().map(f32::from_bits).collect::<Vec<_>>().try_into().expect("16 words");
+            let run_moving = |players: &[Option<u32>; CAR_PLAYER_SLOTS], update: bool| -> (CarActor, bool, String) {
                 let (mut a, mut l) = (start.clone(), latch);
-                car_owner_update((variant != "no_actor").then_some(&mut a), &mut l, guid, record, driver, players);
+                let mut world = HavokWorld::default();
+                let mut owner = CarRayOwner::new(guid, *group);
+                let main_link = Some(CarMainLink { shape, transform });
+                let p = owner.phantom_on(&mut world, main_link, &mut mercs2_physics::hkp::NoListener).unwrap_or_else(|e| panic!("{e}"));
+                if update {
+                    let mut listener = mercs2_physics::hkp::NoListener;
+                    let mut havok = CarRayHavok { world: &mut world, listener: &mut listener };
+                    car_owner_update((variant != "no_actor").then_some(&mut a), &mut l, record, driver, players, &mut CarRays { owner: &mut owner, main_link, world: &mut havok, links: &NoRoots });
+                }
+                (a, l, box_words(&world.aabb_phantom(p).aabb))
+            };
+            let run = |players: &[Option<u32>; CAR_PLAYER_SLOTS]| -> (CarActor, bool) {
+                let (a, l, _) = run_moving(players, true);
                 (a, l)
             };
             let want = (hex_words(&r["actor_words"]), wheel_words(&r["wheels"]), hex_words(&r["gearbox"]));
-            let (actor, l) = run(&players);
+            let (actor, l, phantom_box) = run_moving(&players, true);
             assert_eq!(r["moved"], "1", "car 0x{guid:08X} {variant}: the exe's calls of 0x432940");
+            assert_eq!(phantom_box, moved[&guid], "car 0x{guid:08X} {variant}: the phantom's box after the update (the exe's box move)");
+            unmoved += usize::from(run_moving(&players, false).2 != moved[&guid]);
             assert_eq!(format!("{:02X}", u8::from(l)), r["latch"], "car 0x{guid:08X} {variant}: +0x15C");
             assert_eq!(words_of(&actor), want, "car 0x{guid:08X} {variant}: the reload's words");
             let mut four_players = players;
@@ -9601,8 +9652,9 @@ mod retail {
                 clamped += 1;
             }
         }
-        println!("[car-reload] rows {}; controls: ctor words {ctor_differs}, AI arm on the template {template_ai}, four entries {four}, gearbox drive/torques zeroed {zeroed}, +0x190 clamped {clamped}", rows.len());
+        println!("[car-reload] rows {}; controls: ctor words {ctor_differs}, AI arm on the template {template_ai}, four entries {four}, gearbox drive/torques zeroed {zeroed}, +0x190 clamped {clamped}, no box move {unmoved}", rows.len());
         assert_eq!((ctor_differs, template_ai, four, zeroed, clamped), (13, 13, 19, 62, 0), "the pinned counts");
+        assert_eq!(unmoved, 152, "rows whose phantom box the update's move changes");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
