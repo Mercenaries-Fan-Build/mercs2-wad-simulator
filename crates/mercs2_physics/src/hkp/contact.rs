@@ -434,6 +434,11 @@ pub(crate) fn setup_properties(props: &mut ContactPointProperties, a: &RigidBody
 pub struct ContactPointAddedEvent<'a> {
     pub body_a: usize,
     pub body_b: usize,
+    /// The linear velocity (`+0x1A0`) and the motion type (`+0xD8`) of `body_a` and `body_b`, in that
+    /// order, as the listeners find them: what the car's added slot `0x448FE0` reads of its own body and
+    /// of the other.
+    pub linear_velocities: [[f32; 4]; 2],
+    pub motion_types: [u8; 2],
     pub id: u16,
     pub point: ContactPoint,
     pub properties: &'a mut ContactPointProperties,
