@@ -1607,7 +1607,7 @@ exported {ok} bundle(s), {fail} failed -> {}", outroot.display());
             let hex = |s: &str| s.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok());
             let mut assets = mercs2_engine::asset::AssetSource::discover(&wadpath, &[]).unwrap_or_else(|e| die(e));
             let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| die(e));
-            let anim = mercs2_engine::game_world::HumanAnimData::load(&mut assets).unwrap_or_else(|e| die(e));
+            let anim = mercs2_engine::game_world::HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| die(e));
             let key = hex(template)
                 .or_else(|| templates.names.iter().find(|(_, n)| n == template).map(|(k, _)| *k))
                 .unwrap_or_else(|| die(format!("no worldentity template is named {template:?}")));
