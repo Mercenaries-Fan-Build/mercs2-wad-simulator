@@ -22,6 +22,7 @@
 //! | [`broadcast`] | The per-consumer-mask message queue the exe instantiates per record type (AI ring, entity command queue, damage mailbox): records delivered to every consumer subscribed at post time. |
 //! | [`frame`] | **Keystone C** — the master frame spine: the 5-slot application-[`LayerStack`](frame::LayerStack) the engine's master tick climbs 0→4. |
 //! | [`hibernation`] | Retail's hibernation grid: every entity's wake/sleep (viewer mask) and ring tier, the registration radius and quantisation, the event consumer's wake order. |
+//! | [`delete_queue`] | The deferred delete queue `0x016E9778`: its producer, its drain and its compaction. |
 //! | [`activation`] | Retail's entity activation (`FUN_004F8DA0`) and its pending queue: begin, the readiness poll, complete within a time budget, the stall breaker. |
 //! | [`guidmap`] | Name-hash → `Entity` and guid ↔ `Entity` (the engine's resident guidmap singleton). |
 //! | [`object_filter`] | The `ObjectFilter.*` script query: label boolean-expression + include/exclude sets. |
@@ -64,6 +65,8 @@ pub use physical_link::{LinkRecord, RuntimePhysicalLinks};
 
 pub mod activation;
 pub mod d3dx;
+/// The deferred delete queue `0x016E9778` (see `delete_queue.rs`): the engine's, written by 36 producers.
+pub mod delete_queue;
 pub mod hibernation;
 
 /// The `PhysicsQuery` seam (see `physics_query.rs`): the collision-query interface the sim systems
