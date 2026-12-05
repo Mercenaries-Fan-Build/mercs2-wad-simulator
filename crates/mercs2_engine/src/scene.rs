@@ -1911,7 +1911,7 @@ impl Scene {
     }
 
     /// Build this frame's widget quads ([`crate::widget_pass::quads`]) for [`FrontLayer::Widgets`].
-    pub fn prepare_widgets(&mut self, quads: &[crate::widget_pass::WidgetQuad], images: &mut dyn crate::gfx_pass::GfxImages) -> Result<(), String> {
+    pub fn prepare_widgets(&mut self, quads: &[crate::widget_pass::WidgetQuad], images: &mut dyn crate::widget_pass::WidgetImages) -> Result<(), String> {
         let format = self.config.format.remove_srgb_suffix();
         let pass = self
             .widget_pass
