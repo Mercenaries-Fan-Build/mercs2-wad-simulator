@@ -1552,6 +1552,27 @@ pub(crate) fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::
     Ok(bound)
 }
 
+/// `key`'s visual entity `built` joined onto its bound entity ([`join_bound`]), which then carries the
+/// `Equipment` row `object` answers ([`crate::worldutil::PlacedObject::equipment`], own row else the
+/// template's): an entity a layer placed answers it from its first visual on and keeps it past the visual
+/// ([`take_records`]); a never-woken placed key has no entity, as for every other hibernated key. A key with
+/// no row gets none.
+fn join_visual(
+    guids: &mercs2_core::GuidMap,
+    object: Option<&crate::worldutil::PlacedObject>,
+    world: &mut mercs2_core::World,
+    key: u32,
+    built: mercs2_core::Entity,
+) -> Result<mercs2_core::Entity, String> {
+    let e = join_bound(guids, world, key, built)?;
+    if let Some(row) = object.and_then(|o| o.equipment) {
+        world
+            .insert_one(e, crate::combat::components::Equipment { class: row.slot_class() })
+            .map_err(|_| format!("0x{key:08X}: its entity {e:?} is not in the world"))?;
+    }
+    Ok(e)
+}
+
 /// The records an entity carries beyond its visual, taken off it: the `RuntimeInventory`, whose
 /// listener's deactivate is `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`), so it outlives the visual; and
 /// the `Equipment` row a spawn answers ([`StreamingWorld::bind_equipment`]), a data row no deactivate
@@ -3067,10 +3088,10 @@ impl StreamingWorld {
     /// takes the slow path `FUN_00649C00`: the key's own row, else its SceneObject template's (`+0x14`,
     /// which `FUN_00673070` has just written). Only the COMP loaders write the container (`FUN_0064A600` at
     /// `0x0063A213` and `0x0065B1B6`), so a runtime key has no row of its own: the template's row it is (the
-    /// new-game Carbine `0x40005256` has no Equipment row; its template `0x80007212` has TYPE 0). A template
-    /// without a row binds nothing.
+    /// new-game Carbine `0x40005256` has no Equipment row; its template `0x80007212` has TYPE 0): its catalog
+    /// record's row ([`crate::worldutil::PlacedObject::equipment`]). A template without a row binds nothing.
     fn bind_equipment(&mut self, key: u32, template: u32) -> Result<(), String> {
-        let Some(row) = self.templates.equipment.get(&template) else { return Ok(()) };
+        let Some(row) = self.catalog.get(key).and_then(|o| o.equipment) else { return Ok(()) };
         let class = row.slot_class();
         let world = self
             .world
@@ -3093,10 +3114,10 @@ impl StreamingWorld {
             .map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
     }
 
-    /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on: that entity
-    /// takes `built`'s components and `built` goes. With none bound, `built` is the entity.
+    /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on, with the
+    /// `Equipment` row its catalog record answers ([`join_visual`]).
     fn onto_bound(&self, world: &mut mercs2_core::World, key: u32, built: mercs2_core::Entity) -> Result<mercs2_core::Entity, String> {
-        join_bound(&self.guids.borrow(), world, key, built)
+        join_visual(&self.guids.borrow(), self.catalog.get(key), world, key, built)
     }
 
     /// `FUN_004F8DA0(key, deferred, 1, allowed)` on a runtime spawn, headless inside the call; its
@@ -4685,6 +4706,48 @@ mod stream_collision_tests {
     #[cfg(feature = "retail")]
     mod retail {
         use super::*;
+
+        /// A placed entity of the retail `layers_static` block that carries no `Equipment` row of its own
+        /// answers its template's (`FUN_005857E0` slow path `FUN_00649C00`): its first visual's entity
+        /// ([`join_visual`]) carries the template row's slot class, the row the catalog holds is the template's,
+        /// and its hibernate keeps it under the same handle. A placed entity whose template has no row gets none.
+        #[test]
+        fn a_woken_placed_key_answers_its_template_equipment_row() {
+            use crate::combat::components::Equipment;
+            use crate::worldutil::{PlacedCatalog, TemplateRecords};
+            use mercs2_core::{ModelRef, Transform};
+            let ls = crate::worldutil::schema_wire_tests::retail::retail_layers_static();
+            let path = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(wad::path(&path), &[]).unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let own = crate::combat::stats::read_placed_equipment(&ls).unwrap_or_else(|e| panic!("{e}"));
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&ls, &templates).unwrap_or_else(|e| panic!("{e}"));
+            let by_template: Vec<_> = catalog.iter().filter(|o| !own.contains_key(&o.key) && templates.equipment.contains_key(&o.parent)).copied().collect();
+            let o = *by_template.first().expect("layers_static places an entity whose template has an Equipment row");
+            let row = templates.equipment[&o.parent];
+            assert_eq!(o.equipment, Some(row), "0x{:08X}: the catalog holds its template 0x{:08X}'s row", o.key, o.parent);
+
+            let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+            let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+            let e = join_visual(&guids, Some(&o), &mut world, o.key, built).unwrap_or_else(|err| panic!("{err}"));
+            guids.bind(o.key, e);
+            assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: row.slot_class() });
+            release_visual(&mut guids, &mut world, o.key, e);
+            assert!(world.contains(e) && guids.entity_of(o.key) == Some(e), "the row's entity stays bound");
+            assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: row.slot_class() });
+
+            let bare = *catalog.iter().find(|o| o.equipment.is_none()).expect("a placed entity without a row");
+            let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+            let e = join_visual(&guids, Some(&bare), &mut world, bare.key, built).unwrap_or_else(|err| panic!("{err}"));
+            assert!(world.get::<&Equipment>(e).is_err());
+            eprintln!(
+                "[equipment] layers_static: {} placed entities answer an Equipment row ({} their own, {} their template's)",
+                catalog.iter().filter(|o| o.equipment.is_some()).count(),
+                own.len(),
+                by_template.len()
+            );
+        }
 
         /// Live: authored PHY2 convex collision loads for a real streamed prop, triangulates to a SANE,
         /// LOW tri count, and is lower-poly than the render mesh. Also proves the model→PHY2 linkage end to
