@@ -357,6 +357,75 @@ fn build_args(record: &ClassRecord, matrix: Matrix, enable: EnableBits) -> Resul
     })
 }
 
+/// The world object property the crash test reads as the object's energy (`0x412DE1`, `0x44D147`).
+pub const PROPERTY_CRASH_ENERGY: u32 = 0x2003;
+/// The world object property the crash test reads as the least mass that crashes the object (`0x44D173`).
+pub const PROPERTY_CRASH_MASS: u32 = 0x2007;
+/// `f32 [0xBEB4C0]` 30000.0, `[0xDFDDC8]` 1000.0 and `[0xB9C5D0]` 20000.0: the [`PROPERTY_CRASH_ENERGY`] value
+/// `0x432060` gives a `CrashResistivity` of 1, of 2, and of any other value (`0x4320DD`–`0x432105`). `.data`
+/// words, equal in the image and in all five captures (`ws-vehicles26/crash_consts.txt`), as is `[0xB9B690]` 0.0,
+/// the bound `MinMassForCrashing` is compared with.
+const CRASH_ENERGY_RESISTIVITY_1: f32 = 30000.0;
+const CRASH_ENERGY_RESISTIVITY_2: f32 = 1000.0;
+const CRASH_ENERGY_OTHER: f32 = 20000.0;
+
+/// The `PhysicsPropertyCrashable` row `0x432060` takes for a link whose body's root node is named `root` (link
+/// `+0x4C`, the root node `0x41AB23` stores; its `+0x20`): `0x649440(root, 0xDF7408, guid)`, the first row of
+/// `rows` whose `NAME` is `root`, else (`0x4320CF`) the first whose `NAME` is 0 (looked up once, `0x432076`).
+/// `rows` are the guid's rows in the cursor `0x6499F0`'s order: its own, then its template's (the cursor's climb
+/// byte is `~([0xDF7410] >> 3) & [0x245D7FC]` = 1 in all five captures: `0x64944E` and its SecuROM slot
+/// `[0x244FA08]` → `0x50026C`); the cursor skips a template row whose `NAME` an earlier row had
+/// (`0x649B44`–`0x649B76`), which changes no first match.
+pub fn crashable_row(rows: &[mercs2_formats::physics_components::Crashable], root: u32) -> Option<&mercs2_formats::physics_components::Crashable> {
+    rows.iter().find(|r| r.name == root).or_else(|| rows.iter().find(|r| r.name == 0))
+}
+
+/// The property writer `0x432060(owner)` of the common owner setup `0x431760` (called at `0x4318B9`, after the
+/// class's build slot `+0x120` has built the owner's links): for every link with a body, in the owner's link
+/// order, the row [`crashable_row`] picks by the body's root node name, and with one:
+/// - [`PROPERTY_CRASH_ENERGY`] = 30000.0 / 1000.0 / 20000.0 for a `CrashResistivity` of 1 / 2 / other, as an f32 in
+///   the low dword, the high dword 0: setProperty `0x8DC8B0` when the body has the key (`0x432112`), else
+///   addProperty `0x8DC7A0`;
+/// - when `MinMassForCrashing` is above 0.0 (`comiss`/`jbe` `0x432143`: not for a NaN), [`PROPERTY_CRASH_MASS`] =
+///   it, by setProperty or addProperty as `0x407660` answers whether the key is there.
+///
+/// `bodies` are the owner's built bodies with their roots' names; the next call of the setup, `0x4321E0`, writes
+/// property `0x200A` alone (its body `0x248E530`, SecuROM slot `[0x245A330]`), not ported.
+pub fn crash_properties<'a>(bodies: impl IntoIterator<Item = (&'a mut mercs2_physics::hkp::RigidBody, u32)>, rows: &[mercs2_formats::physics_components::Crashable]) {
+    for (body, root) in bodies {
+        let Some(row) = crashable_row(rows, root) else { continue };
+        let energy = match row.resistivity {
+            1 => CRASH_ENERGY_RESISTIVITY_1,
+            2 => CRASH_ENERGY_RESISTIVITY_2,
+            _ => CRASH_ENERGY_OTHER,
+        };
+        let put = |body: &mut mercs2_physics::hkp::RigidBody, key: u32, value: f32| {
+            if body.has_property(key) {
+                body.set_property(key, u64::from(value.to_bits()));
+            } else {
+                body.add_property(key, u64::from(value.to_bits()));
+            }
+        };
+        put(body, PROPERTY_CRASH_ENERGY, energy);
+        if row.min_mass_for_crashing > 0.0 {
+            put(body, PROPERTY_CRASH_MASS, row.min_mass_for_crashing);
+        }
+    }
+}
+
+/// [`crash_properties`] on the bodies body construction built from `model`, each named by its root node
+/// ([`BuiltBody::node`]'s hash). [`fixed_unit`], [`prop_unit`] and [`boat`] call it; a car's caller calls it on
+/// [`CarBuild::bodies`] after [`car`] (the slot), as the setup does.
+pub fn built_crash_properties(model: &ModelPhysics, built: &mut [mercs2_physics::hkp::body::BuiltBody], rows: &[mercs2_formats::physics_components::Crashable]) -> Result<(), String> {
+    let mut named = Vec::with_capacity(built.len());
+    for b in built.iter_mut() {
+        let root = model.records.nodes.get(b.node).ok_or_else(|| format!("built body of node {}, which the model's PHY2 does not hold", b.node))?.hash;
+        named.push((&mut b.body, root));
+    }
+    crash_properties(named, rows);
+    Ok(())
+}
+
 /// What a unit's model gives the Havok world.
 pub enum FixedUnit {
     /// Its bodies (a body without a shape has no collidable and is not among them) and the instance's
@@ -386,12 +455,16 @@ const STATIC_MASS: f32 = -1.0;
 /// than one body that moves, or a body that moves and could meet another in a pair the port does not
 /// collide ([`interim_unsupported_prop`]). A fixed body's pairs with the boats are the boats' to answer
 /// for ([`interim_unsupported_boat`]).
-pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<FixedUnit, String> {
+///
+/// The common owner setup `0x431760` then writes the bodies' crash properties from the entity's
+/// `PhysicsPropertyCrashable` rows `crashable` ([`crash_properties`]).
+pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enable: EnableBits, groups: SystemGroups, crashable: &[mercs2_formats::physics_components::Crashable]) -> Result<FixedUnit, String> {
     if let Some(reason) = interim_unsupported(&model.physics, record, &enable)? {
         return Ok(FixedUnit::Interim(reason));
     }
     let args = build_args(record, matrix, enable)?;
-    let (built, slots) = if record.owner_vtable == TERRAIN_OWNER { build_bodies(&model.physics, &args, groups)? } else { create_physics(&model.physics, &args, groups, STATIC_MASS)? };
+    let (mut built, slots) = if record.owner_vtable == TERRAIN_OWNER { build_bodies(&model.physics, &args, groups)? } else { create_physics(&model.physics, &args, groups, STATIC_MASS)? };
+    built_crash_properties(&model.physics, &mut built, crashable)?;
     if let Some(reason) = interim_transform_shape(&built) {
         return Ok(FixedUnit::Interim(reason));
     }
@@ -499,13 +572,14 @@ pub enum PropUnit {
 ///   guid's row in the container `0xDF9C10`, is not read and taken as clear, as on every prop link
 ///   of the two captures); an entity with a `PhysicsPropertyGravityScaler` row gets a gravity scaler
 ///   of that scale on every link whose body is neither fixed nor keyframed (`0x4318C4`–`0x431A37`,
-///   [`GravityScalerAction`]), after the buoyancy action on the link's list.
+///   [`GravityScalerAction`]), after the buoyancy action on the link's list; and the bodies' crash properties
+///   from the entity's `PhysicsPropertyCrashable` rows `crashable` ([`crash_properties`], `0x4318B9`).
 ///
 /// The interim refusals of [`interim_unsupported`], [`interim_transform_shape`] and
 /// [`interim_shapeless_first_link`] apply, and one of its own: a body that could meet another in a pair
 /// whose agent is not ported ([`interim_unsupported_prop`]). The first link's body places the unit's
 /// entity ([`HavokGame::insert_unit`]).
-pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<PropUnit, String> {
+pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups, crashable: &[mercs2_formats::physics_components::Crashable]) -> Result<PropUnit, String> {
     let row = physics.prop.ok_or_else(|| format!("entity 0x{guid:08X} is built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)"))?;
     let record = prop_record(&row)?;
     if let Some(reason) = interim_unsupported(&model.physics, &record, &enable)? {
@@ -526,6 +600,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
     for b in &mut built {
         b.body.motion.max_linear_velocity = mercs2_physics::hkp::ufloat8::encode(PROP_MAX_LINEAR_VELOCITY);
     }
+    built_crash_properties(&model.physics, &mut built, crashable)?;
     for b in built {
         bodies.extend(b.into_world_body()?);
     }
@@ -886,19 +961,21 @@ fn gather(model: &ModelPhysics, n: usize, top: bool, out: &mut Vec<usize>) {
 /// `enable` and the system groups `groups` (the slots it took are left in `slots`); then the hull setup
 /// ([`Boat::from_body`]). A boat model that builds other than one body is an error, and so is a body
 /// that could meet a fixed body of the world in a pair whose agent is not ported
-/// ([`interim_unsupported_boat`], the first such pair named).
-pub fn boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>) -> Result<(Boat, WorldBody), String> {
-    let (b, body) = build_boat(physics, model, matrix, enable, groups, slots)?;
+/// ([`interim_unsupported_boat`], the first such pair named). The common owner setup `0x431760` writes the body's
+/// crash properties from the entity's `PhysicsPropertyCrashable` rows `crashable` ([`crash_properties`]).
+pub fn boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>, crashable: &[mercs2_formats::physics_components::Crashable]) -> Result<(Boat, WorldBody), String> {
+    let (b, body) = build_boat(physics, model, matrix, enable, groups, slots, crashable)?;
     if let Some(why) = interim_unsupported_boat(&body).first() {
         return Err(format!("the boat's body could meet a fixed body of the world in a pair the port does not collide: {why}"));
     }
     Ok((b, body))
 }
 
-/// [`boat`] before its interim check: CreatePhysics and the hull setup.
-fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>) -> Result<(Boat, WorldBody), String> {
+/// [`boat`] before its interim check: CreatePhysics, the crash properties and the hull setup.
+fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitModel, matrix: Matrix, enable: EnableBits, groups: SystemGroups, slots: &mut Option<[u16; GROUP_SLOTS]>, crashable: &[mercs2_formats::physics_components::Crashable]) -> Result<(Boat, WorldBody), String> {
     let record = class_record(BOAT_OWNER)?;
-    let (bodies, taken) = create_physics(&model.physics, &build_args(record, matrix, enable)?, groups, physics.mass)?;
+    let (mut bodies, taken) = create_physics(&model.physics, &build_args(record, matrix, enable)?, groups, physics.mass)?;
+    built_crash_properties(&model.physics, &mut bodies, crashable)?;
     *slots = Some(taken);
     let n = bodies.len();
     let [built]: [_; 1] = bodies.try_into().map_err(|_| format!("the boat's model builds {n} bodies"))?;
@@ -4197,7 +4274,8 @@ pub fn car_templates(we: &mercs2_formats::worldentity::WorldEntity) -> Result<st
 ///   stored as an `f32`), 0 as soon as one is 0 (`0x430C5A`–`0x430C62`); `+0x1C8`..`+0x1D4` the
 ///   record copies.
 ///
-/// The entity matrix is the caller's, as for [`boat`].
+/// The entity matrix is the caller's, as for [`boat`]. After the slot the common owner setup `0x431760` writes
+/// the bodies' crash properties: the caller's [`built_crash_properties`] on [`CarBuild::bodies`].
 pub fn car(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<CarBuild, String> {
     build_car(records, model, guid, physics, &build_args(class_record(CAR_OWNER)?, matrix, enable)?, groups)
 }
@@ -7932,7 +8010,7 @@ mod retail {
         let (p, q) = captured_at();
         let mut counter = 182;
         let mut slots = None;
-        boat(speed_boat_physics(), &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots).unwrap_or_else(|e| panic!("{e}"))
+        boat(speed_boat_physics(), &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots, &[]).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// The Speed Boat as the streamer builds it, against body `0x1EBB8000`: its inverse inertia and mass
@@ -7989,7 +8067,7 @@ mod retail {
                 }
                 let mut counter = 0;
                 let mut slots = None;
-                boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots).map(|(_, body)| {
+                boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots, &[]).map(|(_, body)| {
                     // Every kind a boat's body holds is one the dynamic props' interim check tests
                     // against ([`world_moving_sides`]).
                     let (moving, side) = (world_moving_sides(), side_of(&body));
@@ -10082,7 +10160,7 @@ mod retail {
             let tile = placed.iter().find(|t| t.key == guid).unwrap_or_else(|| panic!("terrain owner 0x{guid:08X} is no placed tile"));
             let model = tile_model(&mut w, tile.terrainmesh_hash);
             let g = group_of(guid);
-            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("{e}")) else {
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), SystemGroups::Owner([g; GROUP_SLOTS]), &[]).unwrap_or_else(|e| panic!("{e}")) else {
                 panic!("terrain owner 0x{guid:08X} is refused by the interim check")
             };
             units.push(CastPartUnit { guid, owner_vtable: TERRAIN_OWNER, at: (Vec3::from(tile.pos), Quat::from_array(tile.quat)), bodies: bodies.iter().map(CastPartBody::of).collect() });
@@ -10099,13 +10177,13 @@ mod retail {
             let record = static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("{e}"));
             let g = group_of(guid);
             // Control: the placement's f32 quaternion instead of the SceneObject row's.
-            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) {
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS]), &[]).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) {
                 for &(addr, _, _, _, link, _) in CAST_MEMBERS.iter().filter(|mm| mm.2 == guid) {
                     let t: Vec<u32> = motion_transform(&bodies[link as usize].body.motion).iter().map(|x| x.to_bits()).collect();
                     raw_turns += usize::from(t != motions[&addr]);
                 }
             }
-            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, placed_entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS])).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) else {
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(&m, &record, placed_entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), SystemGroups::Owner([g; GROUP_SLOTS]), &[]).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) else {
                 panic!("static owner 0x{guid:08X} (model 0x{model:08X}) is refused by the interim check")
             };
             units.push(CastPartUnit { guid, owner_vtable: STATIC_OWNER, at: (Vec3::from(o.pos), Quat::from_array(o.quat)), bodies: bodies.iter().map(CastPartBody::of).collect() });
@@ -11794,7 +11872,7 @@ mod retail {
             let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else { continue };
             let Ok(Some(m)) = crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)) else { continue };
             let mut counter = 0;
-            let Ok((_, h)) = build_boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut None) else { continue };
+            let Ok((_, h)) = build_boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]) else { continue };
             let c = &h;
             by.entry(("root", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(model);
             if let RootShape::List(l) = &c.shape {
@@ -11830,7 +11908,7 @@ mod retail {
 
     /// A tile's fixed bodies as the streamer builds them: a terrain owner's at the tile's transform.
     fn tile_bodies(model: &UnitModel, tile: &mercs2_formats::placement::TerrainTile, counter: &mut u16) -> (Vec<WorldBody>, [u16; GROUP_SLOTS]) {
-        match fixed_unit(model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) {
+        match fixed_unit(model, class_record(TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), placed_entity_matrix(tile.pos, tile.quat), model.enable_bits(&model.intact), groups(None, counter), &[]).unwrap_or_else(|e| panic!("{e}")) {
             FixedUnit::Bodies { bodies, groups } => (bodies, groups),
             FixedUnit::Interim(r) => panic!("terrainmesh 0x{:08X} is refused by the interim check: {r}", tile.terrainmesh_hash),
         }
@@ -11951,6 +12029,153 @@ mod retail {
     /// static owner 0x000C73EF), in the clean-load one): its guid is the placement's entity key, and
     /// the owner the streamer would give its links has the captured kind and `+0x15`. An owner the
     /// port does not catalogue is an error naming it.
+    /// The crash properties `0x2003` / `0x2007` ([`crash_properties`], the writer `0x432060`) against the
+    /// mid-mission capture's world objects, bit for bit. `gate_data/crash_properties/links_MM.tsv` is every world
+    /// object of `20261021_chris-jacobs-mid-mission` with a `0x2001` link (`ws-vehicles26/props_links.py`): its
+    /// owner's vtable and guid, the link's `+0x38` (the object for a body's link) and `+0x4C` → `+0x20` (the
+    /// body's root node name), the object's `0x2003` / `0x2007` entries in array order, and the guid's
+    /// `SceneObject` parent (container `0x17C02D8` `+0x14`, its template). Each guid's rows are the port's
+    /// ([`crate::worldutil::PlacedCatalog::crashable`]) from every block of vz.wad that places it (the static
+    /// placements and the 923 layers: they agree, and each placement's parent is the capture's), or, for the
+    /// 102 runtime spawns no block places, from a spawn of the capture's parent
+    /// ([`crate::worldutil::PlacedCatalog::add_spawn`]). For all 999 body links [`crash_properties`] on a body
+    /// without properties gives exactly the capture's entries (378 links carry some); the 41 phantom links (the
+    /// humans': `+0x38` is not the object) carry none. Controls (pinned): the `CrashResistivity` values 1 and 2
+    /// swapped, the root name ignored (every lookup by `NAME` 0), and `0x2007` written without the `> 0.0` test.
+    /// Then the builder's own root names ([`built_crash_properties`]): the 170 placed static owners whose capture
+    /// links carry a property, built by [`fixed_unit`] with their rows, give their bodies the capture's
+    /// properties (as multisets: link order aside).
+    #[test]
+    fn the_mid_mission_crash_properties_are_the_captures() {
+        use mercs2_formats::physics_components::Crashable;
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let rows: Vec<Vec<&str>> = include_str!("../gate_data/crash_properties/links_MM.tsv").lines().skip(1).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 1040, "the capture's linked objects");
+        // Each guid's rows by every block that places it: the static placements and every layer of vz.wad.
+        let wanted: std::collections::HashSet<u32> = rows.iter().map(|r| hex(r[2])).collect();
+        let mut w = open_vz_wad();
+        let layers: Vec<u32> = crate::wad::all_asets(&w).into_iter().filter(|a| a.1 == 9).map(|a| a.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let parent_of: HashMap<u32, u32> = rows.iter().map(|r| (hex(r[2]), hex(r[7]))).collect();
+        let mut placed: HashMap<u32, Vec<(String, Vec<Crashable>)>> = HashMap::new();
+        let mut objects: HashMap<u32, crate::worldutil::PlacedObject> = HashMap::new();
+        let mut add = |block: &[u8], from: String| {
+            let mut catalog = crate::worldutil::PlacedCatalog::default();
+            let keys = catalog.add_block(block, &templates).unwrap_or_else(|e| panic!("{from}: {e}"));
+            for k in keys.into_iter().filter(|k| wanted.contains(k)) {
+                let o = *catalog.get(k).expect("add_block catalogued it");
+                assert_eq!(o.parent, parent_of[&k], "0x{k:08X} in {from}: the placement's parent is the capture's SceneObject +0x14");
+                objects.entry(k).or_insert(o);
+                placed.entry(k).or_default().push((from.clone(), catalog.crashable(k, &templates).unwrap_or_else(|e| panic!("{e}"))));
+            }
+        };
+        add(&crate::worldutil::schema_wire_tests::retail::retail_layers_static(), "the static placements".to_string());
+        for &layer in &layers {
+            let held = crate::worldutil::layer_container(&mut w, layer).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("vz.wad carries no layer 0x{layer:08X}"));
+            add(&held, format!("layer 0x{layer:08X}"));
+        }
+        let mut ambiguous = 0;
+        let mut catalog: HashMap<u32, Vec<Crashable>> = placed
+            .into_iter()
+            .filter_map(|(k, v)| {
+                if v.iter().all(|(_, c)| *c == v[0].1) {
+                    Some((k, v[0].1.clone()))
+                } else {
+                    ambiguous += 1;
+                    println!("[crash-properties] 0x{k:08X}: its blocks give different rows: {:?}", v.iter().map(|x| &x.0).collect::<Vec<_>>());
+                    None
+                }
+            })
+            .collect();
+        println!("[crash-properties] {} layers; {} capture guids placed, {ambiguous} with blocks that disagree", layers.len(), catalog.len());
+        assert_eq!(ambiguous, 0, "every capture guid's blocks give it one set of rows");
+        // The guids no block places are runtime spawns: their template is the capture's SceneObject parent.
+        let mut spawns = crate::worldutil::PlacedCatalog::default();
+        let mut spawned = 0;
+        for (&guid, &parent) in &parent_of {
+            if catalog.contains_key(&guid) {
+                continue;
+            }
+            spawns.add_spawn(guid, parent, [0.0; 3], [0.0, 0.0, 0.0, 1.0], false, false, &templates).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}"));
+            catalog.insert(guid, spawns.crashable(guid, &templates).unwrap_or_else(|e| panic!("{e}")));
+            spawned += 1;
+        }
+        println!("[crash-properties] {spawned} capture guids are runtime spawns");
+        let shown = |b: &mercs2_physics::hkp::RigidBody| {
+            let s: Vec<String> = b.properties.iter().map(|p| format!("{:X}={:08X},{:08X}", p.key, p.value as u32, (p.value >> 32) as u32)).collect();
+            if s.is_empty() {
+                "-".to_string()
+            } else {
+                s.join(" ")
+            }
+        };
+        let fresh = || mercs2_physics::hkp::RigidBody::new(mercs2_physics::hkp::Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), mercs2_physics::hkp::Material { response_type: 0, friction: 0.0, restitution: 0.0 }, 0xFFFF_FFFF, 0xFFFF);
+        let run = |crash: &[Crashable], root: u32| {
+            let mut b = fresh();
+            crash_properties([(&mut b, root)], crash);
+            b
+        };
+        let (mut compared, mut with_props, mut phantoms) = (0, 0, 0);
+        let (mut swapped, mut nameless, mut untested) = (0, 0, 0);
+        let mut failures = Vec::new();
+        for r in &rows {
+            let (guid, sub, want) = (hex(r[2]), hex(r[5]), r[6]);
+            if r[3] != r[0] {
+                phantoms += 1;
+                assert_eq!(want, "-", "object {}: a phantom's link carries no crash property", r[0]);
+                continue;
+            }
+            let crash = &catalog[&guid];
+            compared += 1;
+            with_props += usize::from(want != "-");
+            let got = shown(&run(crash, sub));
+            if got != want {
+                failures.push(format!("object {} guid 0x{guid:08X} root 0x{sub:08X}: the port's {got}, the capture's {want}", r[0]));
+            }
+            let flipped: Vec<Crashable> = crash.iter().map(|c| Crashable { resistivity: match c.resistivity { 1 => 2, 2 => 1, v => v }, ..*c }).collect();
+            swapped += usize::from(shown(&run(&flipped, sub)) != want);
+            nameless += usize::from(shown(&run(crash, 0)) != want);
+            let mut always = run(crash, sub);
+            if let Some(row) = crashable_row(crash, sub).filter(|row| row.min_mass_for_crashing <= 0.0 || row.min_mass_for_crashing.is_nan()) {
+                always.add_property(PROPERTY_CRASH_MASS, u64::from(row.min_mass_for_crashing.to_bits()));
+            }
+            untested += usize::from(shown(&always) != want);
+        }
+        println!("[crash-properties] {compared} body links compared ({with_props} with properties), {phantoms} phantom links; controls: resistivity swapped {swapped}, root name ignored {nameless}, 0x2007 untested {untested}");
+        assert!(failures.is_empty(), "{} of {compared} body links differ:\n{}", failures.len(), failures.join("\n"));
+        assert_eq!((compared, with_props, phantoms), (999, 378, 41), "the capture's body links, those with properties, its phantom links");
+        assert_eq!((swapped, nameless, untested), (133, 85, 289), "the body links each control gets wrong");
+        // The builder's own root names: every placed static owner whose capture links carry a property, built by
+        // `fixed_unit` with its rows; its bodies' properties are the capture's, as multisets (link order aside).
+        let mut by_guid: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+        for r in rows.iter().filter(|r| r[1] == "00BA9368" && r[3] == r[0]) {
+            by_guid.entry(hex(r[2])).or_default().push(r[6].to_string());
+        }
+        let (mut built, mut refused, mut same) = (0, 0, 0);
+        let mut counter = 0u16;
+        for (guid, mut want) in by_guid.into_iter().filter(|(_, p)| p.iter().any(|s| s != "-")) {
+            let Some(o) = objects.get(&guid) else { continue };
+            let m = unit(&mut w, o.model.unwrap_or_else(|| panic!("0x{guid:08X} has no model")));
+            let record = static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("{e}"));
+            match fixed_unit(&m, &record, placed_entity_matrix(o.pos, o.quat), m.enable_bits(&m.intact), groups(None, &mut counter), &catalog[&guid]).unwrap_or_else(|e| panic!("0x{guid:08X}: {e}")) {
+                FixedUnit::Bodies { bodies, .. } => {
+                    built += 1;
+                    let mut got: Vec<String> = bodies.iter().map(|b| shown(&b.body)).collect();
+                    got.sort();
+                    want.sort();
+                    if got == want {
+                        same += 1;
+                    } else {
+                        failures.push(format!("built 0x{guid:08X}: the port's {got:?}, the capture's {want:?}"));
+                    }
+                }
+                FixedUnit::Interim(_) => refused += 1,
+            }
+        }
+        println!("[crash-properties] built static owners with properties: {built} built ({same} as the capture), {refused} refused by the interim check");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!((built, same, refused), (170, 170, 0), "the static owners built through fixed_unit");
+    }
+
     #[test]
     fn the_captured_body_owners_are_the_streamed_entities_owners() {
         let mut w = open_vz_wad();
@@ -11992,7 +12217,7 @@ mod retail {
         let mut reasons: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
         let mut instances: std::collections::BTreeMap<String, usize> = Default::default();
         for (hash, kind, owner, m, pos, quat) in &units {
-            match fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            match fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter), &[]).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 FixedUnit::Bodies { .. } => built += 1,
                 FixedUnit::Interim(r) => {
                     // The reason without its node, so models group by cause.
@@ -12079,7 +12304,7 @@ mod retail {
     /// The dynamic prop `prop` built as the streamer builds it, with its entity at `pos`.
     fn build_prop(prop: &AreaProp, pos: [f32; 3], counter: &mut u16) -> UnitBuild {
         let (key, model, m, physics, _, quat) = prop;
-        match prop_unit(m, *key, physics, placed_entity_matrix(pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
+        match prop_unit(m, *key, physics, placed_entity_matrix(pos, *quat), m.enable_bits(&m.intact), groups(None, counter), &[]).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) {
             PropUnit::Built(b) => b,
             PropUnit::Interim(why) => panic!("the prop 0x{key:08X} of model 0x{model:08X} is refused: {why}"),
         }
@@ -12090,7 +12315,7 @@ mod retail {
     fn fixed_area(w: &mut crate::wad::Wad, at: Vec3, radius: f32, counter: &mut u16) -> Rig {
         let mut r = Rig::default();
         for (i, (hash, kind, owner, m, pos, quat)) in area_units(w, at, radius).iter().enumerate() {
-            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
+            if let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, counter), &[]).unwrap_or_else(|e| panic!("{kind} 0x{hash:08X}: {e}")) {
                 let at = (Vec3::from(*pos), Quat::from_array(*quat));
                 if owner.owner_vtable == TERRAIN_OWNER {
                     r.terrain(i as u64, bodies, at);
@@ -12377,7 +12602,7 @@ mod retail {
         let put_in = |r: &mut Rig, counter: &mut u16| -> Vec<(u64, u32, Vec<usize>)> {
             let mut units = Vec::new();
             for p in &props {
-                let PropUnit::Built(b) = prop_unit(&p.2, p.0, &p.3, placed_entity_matrix(p.4, p.5), p.2.enable_bits(&p.2.intact), groups(None, counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+                let PropUnit::Built(b) = prop_unit(&p.2, p.0, &p.3, placed_entity_matrix(p.4, p.5), p.2.enable_bits(&p.2.intact), groups(None, counter), &[]).unwrap_or_else(|e| panic!("{e}")) else { continue };
                 r.game.insert_owner(&mut r.world, u64::from(p.0), b, (Vec3::from(p.4), Quat::from_array(p.5))).unwrap_or_else(|e| panic!("{e}"));
                 units.push((u64::from(p.0), p.0, r.game.unit_bodies(u64::from(p.0)).expect("the unit is in").to_vec()));
             }
@@ -12438,7 +12663,7 @@ mod retail {
         let m = unit(&mut w, MODEL);
         let (p, q) = captured_at();
         let mut counter = 182;
-        let built = boat(templates.boats[&TEMPLATE], &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None).unwrap_or_else(|e| panic!("{e}"));
+        let built = boat(templates.boats[&TEMPLATE], &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]).unwrap_or_else(|e| panic!("{e}"));
         assert!(matches!(built.1.shape, RootShape::Convex(_)), "a bare hull");
         let surface = water.water_surface_height(p.x, p.z).expect("water at the captured place");
         let (e, body, _) = r.boat(built, (Vec3::new(p.x, surface, p.z), q));
@@ -12485,7 +12710,7 @@ mod retail {
         let mut counter = 0;
         let mut best: Option<(f32, u64, usize, u32, &str)> = None;
         for (i, (hash, kind, owner, m, pos, quat)) in units.iter().enumerate() {
-            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+            let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter), &[]).unwrap_or_else(|e| panic!("{e}")) else { continue };
             if owner.owner_vtable != TERRAIN_OWNER {
                 for (j, b) in bodies.iter().enumerate() {
                     let a = b.shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
@@ -12616,12 +12841,12 @@ mod retail {
         let massless = crate::worldutil::EntityPhysics { prop: Some(mercs2_formats::physics_components::PropPhysics { mass: 0.0, ..row }), ..entity };
         let unit = UnitModel { physics, intact, hier };
         let mut counter = 0;
-        let as_is = prop_unit(&unit, key, &massless, IDENTITY_MATRIX, unit.enable_bits(&unit.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        let as_is = prop_unit(&unit, key, &massless, IDENTITY_MATRIX, unit.enable_bits(&unit.intact), groups(None, &mut counter), &[]).unwrap_or_else(|e| panic!("{e}"));
         assert!(!matches!(&as_is, PropUnit::Interim(r) if r.contains("Mass is 0")), "the first link is the fixed body: no mass-0 refusal");
         let mut front = UnitModel { physics: unit.physics.clone(), intact: unit.intact.clone(), hier: unit.hier.clone() };
         front.physics.records.nodes[root].hash = 0x255E_AB53;
         let mut counter = 0;
-        match prop_unit(&front, key, &massless, IDENTITY_MATRIX, front.enable_bits(&front.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) {
+        match prop_unit(&front, key, &massless, IDENTITY_MATRIX, front.enable_bits(&front.intact), groups(None, &mut counter), &[]).unwrap_or_else(|e| panic!("{e}")) {
             PropUnit::Interim(r) => assert!(r.starts_with(&format!("node {node}: the _PropPhysics Mass is 0 on the first link's body")), "{r}"),
             PropUnit::Built(_) => panic!("the moving body is the first link with Mass 0: refused"),
         }
@@ -12701,7 +12926,7 @@ mod retail {
             let Ok(Some(u)) = &models[&(*model, "dynamic prop")] else { unreachable!("only models with a PHY2 are listed") };
             let outcome = cache.entry((*model, format!("{physics:?}"))).or_insert_with(|| {
                 let mut counter = 0;
-                Ok(match prop_unit(u, *key, physics, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter))? {
+                Ok(match prop_unit(u, *key, physics, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter), &[])? {
                     PropUnit::Built(b) => {
                         let (n, moved) = links_reordered(u, &prop_record(&physics.prop.expect("a built dynamic prop has its _PropPhysics row"))?)?;
                         if n > 1 {
@@ -12805,7 +13030,7 @@ mod retail {
                 Ok(None) => format!("{kind}: no PHY2"),
                 Ok(Some(u)) => {
                     let mut counter = 0;
-                    match fixed_unit(u, class_record(owner).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter)) {
+                    match fixed_unit(u, class_record(owner).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter), &[]) {
                         Err(e) => {
                             errors.push(format!("{kind} 0x{hash:08X}: {e}"));
                             continue;
@@ -12986,7 +13211,7 @@ mod retail {
             };
             assert_eq!(link, [(SHAPE_MOPP, 8)], "template 0x{template:08X}: the link's second shape");
             let mut counter = 182;
-            let built = boat(templates.boats[&template], &m, entity_matrix(start.0.to_array(), start.1.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None).unwrap_or_else(|e| panic!("template 0x{template:08X}: {e}"));
+            let built = boat(templates.boats[&template], &m, entity_matrix(start.0.to_array(), start.1.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]).unwrap_or_else(|e| panic!("template 0x{template:08X}: {e}"));
             let (e, body, _) = r.boat(built, start);
             let c = r.world.narrowphase.body(body);
             let RootShape::List(list) = &c.shape else { panic!("template 0x{template:08X}: the root is not a list") };
