@@ -422,6 +422,9 @@ pub struct TemplateRecords {
     /// order the spawn worker's cursor walks one owner's rows
     /// ([`mercs2_formats::physical_link::template_physical_links`]).
     pub physical_links: std::collections::BTreeMap<u32, Vec<mercs2_formats::physical_link::PhysicalLink>>,
+    /// `PhysicsPropertyCrashable` (container `0xDF7408`): a template's rows in the records' order, which the
+    /// property writer `0x432060` looks up by row name ([`crate::havok::crash_properties`]).
+    pub crashable: std::collections::BTreeMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
 }
 
 impl TemplateRecords {
@@ -614,6 +617,7 @@ impl TemplateRecords {
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
             projectile_physics: crate::combat::stats::read_projectile_physics(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
+            crashable: mercs2_formats::physics_components::template_crashable(we)?,
         })
     }
 }
@@ -845,6 +849,8 @@ pub struct PlacedCatalog {
     order: Vec<u32>,
     /// The bone-controller and AnimationResponse records a placed entity carries itself.
     own_records: std::collections::HashMap<u32, mercs2_formats::bone_controllers::OwnRecords>,
+    /// The `PhysicsPropertyCrashable` rows a placed entity carries itself, in data order.
+    own_crashable: std::collections::HashMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
 }
 
 impl PlacedCatalog {
@@ -871,6 +877,7 @@ impl PlacedCatalog {
         let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
         let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
+        let mut own_crashable = pc::placed_crashable(block)?;
         let own_health = mercs2_formats::health::placed_health(block)?;
         let own_equipment = crate::combat::stats::read_placed_equipment(block)?;
         let ents = placed_entities(block)?;
@@ -878,6 +885,10 @@ impl PlacedCatalog {
             match own_records.remove(&e.key) {
                 Some(r) => self.own_records.insert(e.key, r),
                 None => self.own_records.remove(&e.key),
+            };
+            match own_crashable.remove(&e.key) {
+                Some(r) => self.own_crashable.insert(e.key, r),
+                None => self.own_crashable.remove(&e.key),
             };
             let own_physics = EntityPhysics {
                 owner_components: own_owner.iter().enumerate().fold(0, |m, (k, keys)| if keys.contains(&e.key) { m | 1 << k } else { m }),
@@ -978,6 +989,24 @@ impl PlacedCatalog {
         let gone: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| self.objects.remove(k).is_some()).collect();
         self.order.retain(|k| !gone.contains(k));
         self.own_records.retain(|k, _| !gone.contains(k));
+        self.own_crashable.retain(|k, _| !gone.contains(k));
+    }
+
+    /// The `PhysicsPropertyCrashable` rows of `key` in the order the cursor `0x6499F0` with its climb byte set
+    /// walks them (the property writer `0x432060`'s lookup `0x649440`): `key`'s own rows, then, at their end
+    /// (`0x649AF5`–`0x649B20`: the row's `SceneObject` parent, container `0x17C02D8` `+0x14`), its template's
+    /// rows whose `NAME` no earlier row had (`0x649B44`–`0x649B76`). The template's rows are the worldentity's
+    /// records of that key ([`TemplateRecords::crashable`]); a climb past the template is not modelled (the
+    /// MM capture's gate, `havok::tests`, holds with one). A key the catalog does not hold is an error.
+    pub fn crashable(&self, key: u32, templates: &TemplateRecords) -> Result<Vec<mercs2_formats::physics_components::Crashable>, String> {
+        let o = self.objects.get(&key).ok_or_else(|| format!("0x{key:08X}: its PhysicsPropertyCrashable rows are asked for, but it is not catalogued"))?;
+        let mut rows = self.own_crashable.get(&key).cloned().unwrap_or_default();
+        for r in templates.crashable.get(&o.parent).map_or(&[][..], Vec::as_slice) {
+            if !rows.iter().any(|s| s.name == r.name) {
+                rows.push(*r);
+            }
+        }
+        Ok(rows)
     }
 
     /// The records `key`'s bone controllers and clip responses are built from
