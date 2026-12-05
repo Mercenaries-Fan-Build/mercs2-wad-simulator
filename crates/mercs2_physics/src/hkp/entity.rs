@@ -117,6 +117,20 @@ pub struct RigidBody {
     /// `+0x06` the reference count: the owner's, the world's while the body is in it
     /// (`FUN_008DC740` in both adds) and one per queued operation that names it (`0x8F8530`).
     pub(crate) references: u16,
+    /// `+0x74` the world object's properties (count `+0x78`, capacity `+0x7C`), in array order: written by
+    /// addProperty `0x8DC7A0` ([`Self::add_property`]) and setProperty `0x8DC8B0` ([`Self::set_property`]),
+    /// read by `0x407BC0` ([`Self::property`]) and `0x40E910` ([`Self::has_property`]). The game's link
+    /// (key `0x2001`) is not held here: the engine keeps the links by body.
+    pub properties: Vec<EntityProperty>,
+}
+
+/// One entry of a world object's property array (16 bytes: the key at `+0`, the value at `+8`; `+4` is not
+/// written by addProperty).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntityProperty {
+    pub key: u32,
+    /// `+8` low dword, `+0xC` high dword.
+    pub value: u64,
 }
 
 /// `+0x94` of a body outside an island (`0x8EB56F`).
@@ -137,6 +151,7 @@ impl std::fmt::Debug for RigidBody {
             .field("island", &self.island)
             .field("storage_index", &self.storage_index)
             .field("references", &self.references)
+            .field("properties", &self.properties)
             .finish()
     }
 }
@@ -158,7 +173,36 @@ impl RigidBody {
             island: None,
             storage_index: NO_STORAGE_INDEX,
             references: 1,
+            properties: Vec::new(),
         }
+    }
+
+    /// hkpWorldObject::addProperty `0x8DC7A0(key, lo, hi)`: nothing when an entry of `key` is there already
+    /// (`0x8DC7B4`); else the entry at the array's end (grown by `0x88CF20` when full).
+    pub fn add_property(&mut self, key: u32, value: u64) {
+        if self.properties.iter().any(|p| p.key == key) {
+            return;
+        }
+        self.properties.push(EntityProperty { key, value });
+    }
+
+    /// hkpWorldObject::setProperty `0x8DC8B0(key, lo, hi)`: the first entry of `key` takes the value; nothing
+    /// without one (`0x8DC8D2`).
+    pub fn set_property(&mut self, key: u32, value: u64) {
+        if let Some(p) = self.properties.iter_mut().find(|p| p.key == key) {
+            p.value = value;
+        }
+    }
+
+    /// `0x407BC0`: the value of the first entry of `key`, 0 without one.
+    pub fn property(&self, key: u32) -> u64 {
+        self.properties.iter().find(|p| p.key == key).map_or(0, |p| p.value)
+    }
+
+    /// `0x407660` (SecuROM slot `[0x245DBC8]` → `0x40E910` in all five captures): whether an entry of `key` is
+    /// there.
+    pub fn has_property(&self, key: u32) -> bool {
+        self.properties.iter().any(|p| p.key == key)
     }
 
     /// `+0x08`: whether the body is in the world.
@@ -255,6 +299,23 @@ mod tests {
     fn body(uid: u32) -> RigidBody {
         let motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
         RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.3, restitution: 0.0 }, uid, 0)
+    }
+
+    /// The property array as `0x8DC7A0` / `0x8DC8B0` / `0x407BC0` / `0x40E910` keep it: addProperty appends a key
+    /// once and leaves a present key's value alone; setProperty changes a present key and adds none; a missing key
+    /// reads 0 and is not there.
+    #[test]
+    fn properties_add_once_and_set_only_what_is_there() {
+        let mut b = body(1);
+        assert_eq!((b.property(0x2003), b.has_property(0x2003)), (0, false));
+        b.set_property(0x2003, 5);
+        assert!(b.properties.is_empty(), "setProperty adds nothing");
+        b.add_property(0x2003, 7);
+        b.add_property(0x2007, 9);
+        b.add_property(0x2003, 8);
+        assert_eq!(b.properties, vec![EntityProperty { key: 0x2003, value: 7 }, EntityProperty { key: 0x2007, value: 9 }], "addProperty keeps the first value");
+        b.set_property(0x2003, 0x1_0000_0002);
+        assert_eq!((b.property(0x2003), b.property(0x2007), b.has_property(0x2007), b.property(0x2001)), (0x1_0000_0002, 9, true, 0));
     }
 
     /// The motion constructor leaves a body that never samples; switching spatial deactivation on
