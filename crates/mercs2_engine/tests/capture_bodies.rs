@@ -314,7 +314,7 @@ fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key:
         None => mercs2_engine::wad::extract_container(wad, o.model?),
     };
     let model = havok::UnitModel::from_container(&container.unwrap_or_else(|e| panic!("0x{key:08X}: {e}"))).unwrap_or_else(|e| panic!("0x{key:08X}: {e}"))?;
-    let (matrix, enable, mut counter) = (havok::entity_matrix(o.pos, o.quat), model.enable_bits(&model.intact), 0u16);
+    let (matrix, enable, mut counter) = (havok::placed_entity_matrix(o.pos, o.quat), model.enable_bits(&model.intact), 0u16);
     let groups = havok::groups(None, &mut counter);
     let refusal = match (o.terrain_mesh, havok::placed_owner(&o.physics)) {
         (Some(_), _) => match havok::fixed_unit(&model, havok::class_record(havok::TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), matrix, enable, groups) {
