@@ -243,20 +243,28 @@ fn template_spawner_records_read_by_name() {
 /// (`ws-weapons29/pl_dups2.txt`), so the rule decides how many children those templates spawn.
 #[test]
 fn shipped_template_physical_links_and_their_duplicate_names() {
-    use mercs2_formats::physical_link::{template_physical_links, PhysicalLink};
     let (_, c) = retail_worldentity();
     let we = WorldEntity::parse(&c).expect("typed parse");
-    let links = template_physical_links(&we).unwrap_or_else(|e| panic!("{e}"));
+    // The records as stored, in record order and fanned out to every key they name: `template_physical_links`
+    // keeps one row per NAME (`link_rows_one_per_owner_and_sub_key`), so the duplicates are counted here.
+    let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    // (child, HardPoint, NAME, x, y, z, serial, qx, qy, qz, qw)
+    let mut links: BTreeMap<u32, Vec<[u32; 11]>> = BTreeMap::new();
+    for g in we.groups_of("PhysicalLink") {
+        for r in &g.records {
+            let Payload::Fixed(b) = &r.payload else { panic!("PhysicalLink: not fixed-size") };
+            for &k in &r.keys {
+                links.entry(k).or_default().push(std::array::from_fn(|i| word(b, i)));
+            }
+        }
+    }
     let records: usize = links.values().map(Vec::len).sum();
     assert_eq!((links.len(), records), (694, 2217), "templates with PhysicalLink records, and their records");
-    let words = |l: &PhysicalLink| {
-        [l.child, l.hard_point, l.name, l.pos[0].to_bits(), l.pos[1].to_bits(), l.pos[2].to_bits(), l.serial, l.quat[0].to_bits(), l.quat[1].to_bits(), l.quat[2].to_bits(), l.quat[3].to_bits()]
-    };
     let (mut pairs, mut same, mut differ) = (0usize, 0usize, Vec::new());
     for (&k, rows) in &links {
         let mut names: BTreeMap<u32, Vec<[u32; 11]>> = BTreeMap::new();
         for r in rows {
-            names.entry(r.name).or_default().push(words(r));
+            names.entry(r[2]).or_default().push(*r);
         }
         for (name, recs) in names.into_iter().filter(|(_, v)| v.len() > 1) {
             assert_eq!(recs.len(), 2, "0x{k:08X} NAME 0x{name:08X}: {} records", recs.len());
