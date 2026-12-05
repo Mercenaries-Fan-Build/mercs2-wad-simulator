@@ -11,15 +11,19 @@
 //! template's ([`resolve`], `FUN_00649C00`).
 //!
 //! Everything outside this crate goes through [`RoundHost`]. The record init that makes the round fly,
-//! `FUN_00531CC0`, comes in as a closure ([`unported_init`] until it is ported).
+//! `FUN_00531CC0`, is [`init_round`], which the spawn calls through a closure.
 //! Gate G22 (`docs/reverse_engineer/weapons_damage/gates/gen_g22_round_spawn.py` in the notes repository)
-//! runs `FUN_00531850` from the exe's bytes on the mid-mission capture.
+//! runs `FUN_00531850` from the exe's bytes on the mid-mission capture; gate G23
+//! (`gen_g23_round_init.py`) runs `FUN_00531CC0` the same way.
 
 use hecs::World;
 
-use crate::components::{RuntimeProjectile, WeaponFrame};
-use crate::projectile::FlightState;
-use crate::stats::ProjectilePhysics;
+use mercs2_core::d3dx::{look_at, matrix_to_quaternion};
+use mercs2_core::RuntimePhysicalLinks;
+
+use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame};
+use crate::projectile::{forward, inside_box, FlightState, ONE, UP};
+use crate::stats::{ControllerVelocity, ProjectilePhysics};
 
 /// `0x00531626`: the pool holds at most this many rounds.
 pub const POOL_CAP: usize = 0x50;
@@ -36,29 +40,59 @@ pub const UNPOOLED_CAP: i32 = 0x1E;
 const TAKE_MASK: u16 = 0xFFF3;
 
 /// The spawn parameters, the 0x20-byte record `FUN_0051E550` builds at `[esp+0x48]` and passes as the second
-/// argument. The spawn reads `+0x14` and `+0x1C` and writes `+0x18` and `+0x1C`. The other fields are
-/// `FUN_00531CC0`'s (`notes_projectile.md` §1.4).
+/// argument. The spawn reads `+0x14` and `+0x1C` and writes `+0x18` and `+0x1C`; [`init_round`] reads the
+/// rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoundParams {
-    /// `+0x00`: the fire delay's overshoot, seconds (the round is advanced by speed × this).
+    /// `+0x00`: the fire delay's overshoot, seconds. Above 0, the round starts `speed × overshoot` ahead.
     pub overshoot: f32,
     /// `+0x04`: the speed, when above 0.
     pub speed: f32,
-    /// `+0x08`: the shooter.
+    /// `+0x08`: the shooter: the record's `+0x78`, its RuntimeOwnerGuid, and the body whose velocity a
+    /// physical projectile adds.
     pub shooter: u32,
-    /// `+0x0C`: compared with the shooter by `FUN_00531CC0`.
+    /// `+0x0C`: the aim converge needs it equal to the shooter; the FlightNoise CrouchModifier reads its
+    /// object's `+0x414`.
     pub owner: u32,
-    /// `+0x10`: the guid `FUN_00531CC0` stores at the record's `+0x74`.
+    /// `+0x10`: the weapon: the record's `+0x74`, and the RuntimeWeapon row the association comes from.
     pub weapon: u32,
-    /// `+0x14`: nonzero for a hero-fired round. The caps are not applied when it is set (`0x00531925`).
+    /// `+0x14`: the Players key of a hero-fired round, else 0. The caps are not applied when it is set
+    /// (`0x00531925`); it sets the record's `0x1000`, HumanBoost applies, and the aim converge reads its
+    /// Players record.
     pub player: u32,
     /// `+0x18`: the AmmoTemplate, written by the spawn (`0x00531A9D`).
     pub template: u32,
-    /// `+0x1C`: the flags. In: `0x2` poolable and counted, `0x4` with a model. Out: `0x8` the template
-    /// has a PhysicalLink, `0x10` a `_PropPhysics`, `0x40` the round is in the pool, `0x80` the pool
-    /// entry's model bit (`0x00531A55`–`0x00531AA0`).
+    /// `+0x1C`: the flags. In: `0x1` the aim converge, `0x2` poolable and counted, `0x4` with a model. Out:
+    /// `0x8` the template has a PhysicalLink, `0x10` a `_PropPhysics`, `0x40` the round is in the pool,
+    /// `0x80` the pool entry's model bit (`0x00531A55`–`0x00531AA0`).
     pub flags: u32,
 }
+
+/// A FlightNoise row (container `0x017BCBD8`, stride `0x18`). The names are the schema reader
+/// `FUN_0065DD50`'s, placed by where it stores each value in its default record (`[esp+0x10]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlightNoise {
+    /// `+0x00` Pitch, `+0x04` Yaw, `+0x08` Roll, degrees.
+    pub angles: [f32; 3],
+    /// `+0x0C` Damping.
+    pub damping: f32,
+    /// `+0x10` CrouchModifier.
+    pub crouch_modifier: f32,
+    /// `+0x14` SelfCorrecting.
+    pub self_correcting: u32,
+}
+
+/// `[0x00DF57C4]` (`0x3C8EFA35`): degrees to radians.
+const DEG_TO_RAD: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0x00BBB99C]`.
+const HALF: f32 = 0.5;
+/// `[0x011766F0]`–`[0x011766F8]`: 0 in both captures. That nothing writes it is INFERRED: the readers the
+/// corpus documents take it as the zero vector.
+const ZERO: [f32; 3] = [0.0; 3];
+/// `[0x017BEDEC]`: RuntimeFlightNoise's id for `FUN_00665590` (-1 in both captures, so the call does nothing).
+pub const RUNTIME_FLIGHT_NOISE_ID: i16 = -1;
+/// `[0x017BF15C]`: RuntimeOwnerGuid's id for `FUN_00665590` (217 in both captures).
+pub const RUNTIME_OWNER_GUID_ID: i16 = 217;
 
 /// One entry of the pool table `0x00ED9718` (stride `0x10`). `+0x08` (a pointer the pool tick
 /// `FUN_005316B0` links into a list; the add writes 0) is not held.
@@ -160,6 +194,9 @@ pub struct RoundSpawn {
     /// `[0x01175DFC]`: counted spawns outside the pool without a `_PropPhysics`, capped by
     /// [`UNPOOLED_CAP`].
     pub unpooled: i32,
+    /// `[0x00CFC0F7]`: the spawn parity, the record's bit 0; [`init_round`] flips it after each round (0 in
+    /// the mid-mission capture, 1 in the new-game one).
+    pub parity: u8,
 }
 
 /// A SceneObject row (container `0x017C02D8`) as the spawn reads it.
@@ -185,8 +222,10 @@ pub trait RoundHost {
     fn projectile_physics_row(&self, guid: u32) -> Option<ProjectilePhysics>;
     /// `guid`'s own HibernationControl row (`0x017BD178`): its first u16, the Distance.
     fn hibernation_row(&self, guid: u32) -> Option<u16>;
-    /// Whether `guid` has its own FlightNoise row (`0x017BCBD8`).
-    fn flight_noise_row(&self, guid: u32) -> bool;
+    /// `guid`'s own FlightNoise row (`0x017BCBD8`).
+    fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise>;
+    /// `guid`'s own ControllerVelocity row (`0x017BCB38`).
+    fn controller_velocity_row(&self, guid: u32) -> Option<ControllerVelocity>;
     /// `guid`'s SceneObject.
     fn scene_object(&self, guid: u32) -> Option<SceneObjectRow>;
     /// `FUN_00434F80`: the SceneObject's frame as it writes it: position, the word at `+0x0C`, rotation.
@@ -202,6 +241,45 @@ pub trait RoundHost {
     fn activate(&mut self, guid: u32) -> Result<(), String>;
     /// RuntimeSoundEffect (`0x017BF068`) of `guid`, when it has one: `+0x16 = 1` (`0x00531B9C`).
     fn mark_sound(&mut self, guid: u32);
+
+    /// `0x00531CEE`: `guid`'s SceneObject `+0x1A |= 2`. The exe writes through the record's cached handle
+    /// without a check; the spawn only reaches [`init_round`] for a round with a SceneObject.
+    fn mark_scene(&mut self, guid: u32) -> Result<(), String>;
+    /// `0x00531DBD`–`0x00531DDE`: `guid`'s RuntimeSceneObject (`0x00DF9C90`, `FUN_004350E0` on the record's
+    /// `+0x20` handle) resolves and its `+0x34` is non-zero.
+    fn scene_record_active(&mut self, guid: u32) -> bool;
+    /// `FUN_0052F390` (`jmp [0x0245F504]`, the capture's slot `0x02466DB0`): `guid`'s model test, its byte
+    /// and its out byte. The body reads `guid`'s ModelName row (`FUN_006496B0` on `0x00DF6C08`, with a VM
+    /// fragment `0x01A54030` in the row address), the MESH resource behind it (`FUN_004352B0`, type
+    /// `0x5B724250`) and that resource's `+0x14` word: none, false; a word other than 2 and 4, true with the
+    /// out byte 1; 2 or 4 go on through `0x0084AC20` / `0x00471FB0`, not read.
+    fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String>;
+    /// `FUN_00432740(guid)` then its object's vtable `+0x4C` (`0x00531FA6`–`0x00531FBB`): the body velocity of
+    /// `guid`, `None` when `FUN_00432740` gives no object.
+    fn body_velocity(&mut self, guid: u32) -> Option<[f32; 3]>;
+    /// `FUN_00432740(guid)` then its object's vtable `+0x90(&v)` (`0x00531FEF`–`0x00532006`): set the body's
+    /// velocity. False when `FUN_00432740` gives no object (the exe dereferences it unchecked).
+    fn set_body_velocity(&mut self, guid: u32, v: [f32; 3]) -> Result<bool, String>;
+    /// `player`'s Players row (`FUN_006496B0` on `0x00DF9B90`, else the default row `0x00DF9C0C`) holds a
+    /// record pointer: its `+0x124`..`+0x12C` and `+0x130`..`+0x138` (`0x0053207D`–`0x005320FC`). `None`
+    /// when that pointer is 0 (`[0x00DF9C0C]` is 0 in both captures, so a key with no row is `None`).
+    fn player_aim(&self, player: u32) -> Option<([f32; 3], [f32; 3])>;
+    /// `FUN_00432740(guid)`'s object `+0x414` (`0x0053268E`–`0x005326A1`), `None` for no object.
+    fn owner_stance(&mut self, guid: u32) -> Option<u32>;
+    /// `0x005326E2`–`0x00532724`: a random vector, `FUN_006C2000` when `[0x01176154]` is set (both captures),
+    /// else `FUN_0040DD70(0x00DFCBAC)`.
+    fn random_vector(&mut self) -> [f32; 3];
+    /// `0x00532787`–`0x005327A8`: a row new to a container: `FUN_00665590(guid, id)` when `[0x00CFB58A]` is
+    /// set (both captures). A negative id returns at once (`0x006655A1`).
+    fn row_added(&mut self, guid: u32, id: i16);
+    /// `weapon`'s own RuntimeWeapon row (`0x017BEC08`; its `[+0x08]` bit 3 is set in both captures, so the
+    /// own-row index `FUN_0064A090`, no template): `+0x18` and `+0x1C`.
+    fn weapon_row(&self, weapon: u32) -> Option<(u32, u32)>;
+    /// `guid`'s Association row (`FUN_006496B0` on `0x00DF7F88`): its word.
+    fn association(&self, guid: u32) -> Option<u32>;
+    /// `FUN_0052FDD0(record, b)` with `eax` = `a`: the round's tracer takes `a` (flag 8), its SceneObject and
+    /// RuntimeSceneObject take `b` (`FUN_0052FCF0`), and its linked objects follow (`FUN_00530200`).
+    fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String>;
 }
 
 /// `FUN_006654B0`: `guid`'s SceneObject template, 0 for a guid that is not above 0 as a signed word (every
@@ -285,7 +363,9 @@ fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
 /// - `FUN_0052FB80` zeroes the record and reads the SceneObject's frame (`FUN_00434F10`: its counter is
 ///   the read word, or 1 for 0, plus 1). The flags become `(flags & 0xFFFFC140) | 0x140`.
 /// - The record is built on the stack, so the bits that AND keeps are the stack's bytes. In the exe,
-///   bits 14–31 of `+0x9C` carry them for the round's life (catalogued). The port holds 0 there.
+///   bits 14–31 of `+0x9C` carry them for the round's life (catalogued). The port holds 0 there. Nothing
+///   writes `+0x7C` before [`init_round`] or `+0x8C`–`+0x98` without flag `0x40` either: stack bytes in
+///   the exe, 0 in the port.
 /// - `0x2000` is the spawn flags' `0x2`; `+0x80` is GravityScale; `+0x88` is the Distance as a float;
 ///   `0x400` is set.
 /// - `0x20` is set when the round has a FlightNoise; `0x80` is the spawn flags' `0x40`.
@@ -299,7 +379,7 @@ fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, k
     let mut flags = 0x140;
     flags = (flags & !0x2000) | ((params.flags << 12) & 0x2000);
     flags |= 0x400;
-    let noise = resolve(host, key, |g| host.flight_noise_row(g).then_some(())).is_some();
+    let noise = resolve(host, key, |g| host.flight_noise_row(g)).is_some();
     flags = (flags & 0xFFFF_FF5F) | (u32::from(noise) << 5) | ((params.flags & 0x40) << 1);
     let rec = RuntimeProjectile {
         pose,
@@ -310,9 +390,11 @@ fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, k
         penetrated: 0,
         weapon: 0,
         ignore: 0,
+        association: 0,
         gravity_scale: pp.gravity_scale,
         speed: 0.0,
         hibernation: f32::from(hc),
+        linked: [0; 4],
         flags,
     };
     match state.table.entity(key) {
@@ -327,12 +409,220 @@ fn register(world: &mut World, state: &mut FlightState, host: &impl RoundHost, k
     Ok(())
 }
 
-/// `FUN_00531CC0` as an argument of [`spawn_round`] while it is unported: an error by name.
-pub fn unported_init(key: u32, _rec: &mut RuntimeProjectile, _params: &RoundParams) -> Result<(), String> {
-    Err(format!(
-        "round 0x{key:08X}: FUN_00531850 0x00531BA3: the record init FUN_00531CC0 (speed, shooter, hero bit, FlightNoise, \
-         physical projectile, below-water kill) is not ported"
-    ))
+/// The x87 load of a position (`fld`/`fstp`), which quiets a signalling NaN.
+fn x87(v: f32) -> f32 {
+    let b = v.to_bits();
+    if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+        f32::from_bits(b | 0x0040_0000)
+    } else {
+        v
+    }
+}
+
+/// `FUN_00434F10`: the SceneObject's frame (`FUN_00434F80`), its counter the read word, or 1 for 0, plus 1.
+fn scene_pose(host: &impl RoundHost, guid: u32) -> Result<WeaponFrame, String> {
+    let mut f = host.scene_frame(guid)?;
+    f.stamp = f.stamp.max(1).wrapping_add(1);
+    Ok(f)
+}
+
+/// `FUN_00401630`: `len = sqrt((x² + y²) + z²)` (`fsqrt`, stored single); `(0, 0, 0)` when the root is 0
+/// (`fucomip`, so a NaN divides), else each component × `1 / len`.
+fn normalise(v: [f32; 3]) -> [f32; 3] {
+    let len = ((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt();
+    if len == 0.0 {
+        return [0.0; 3];
+    }
+    let inv = ONE / len;
+    [v[0] * inv, v[1] * inv, v[2] * inv]
+}
+
+/// Insert `row` on the round's entity, as `FUN_0064A600` inserts into its container: a row the round did
+/// not have is new, and a new row is reported ([`RoundHost::row_added`]). The container's `+0x30`
+/// counter the exe raises with it (`0x00532787`, `0x005327D2`) is not held.
+fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, e: hecs::Entity, key: u32, id: i16, row: T) -> Result<(), String> {
+    let new = world.get::<&T>(e).is_err();
+    world.insert_one(e, row).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} is gone"))?;
+    if new {
+        host.row_added(key, id);
+    }
+    Ok(())
+}
+
+/// `FUN_00531CC0(key, rec, params)`: finish a spawned round's record. In order:
+/// 1. The SceneObject is marked ([`RoundHost::mark_scene`]). `+0x78` = the shooter, `+0x74` = the weapon,
+///    `+0x7C` = 0, `+0x68` = 0.
+/// 2. The flags: bit 0 = the spawn parity ([`RoundSpawn::parity`]), `0x1000` = a Players key, `0x800` =
+///    spawn flag `0x4`, `0x40` = spawn flag `0x8`. With `0x40`, `+0x8C`–`+0x98` = the first four keys
+///    attached under the round (`FUN_004FD600` on `0x00DF9110`, its body `0x0248F960`), the rest 0.
+/// 3. A round outside the counted spawns (spawn flag `0x2` clear) gets `0x800`, and `0x400` follows
+///    [`RoundHost::scene_record_active`]. A counted round with spawn flag `0x80` and no `0x10` takes
+///    `0x800` from [`RoundHost::model_test`] and drops `0x400` when its out byte is set too.
+/// 4. A physical projectile (spawn flag `0x10`) gets `0x810`; its body's velocity is the zero vector, plus
+///    the SceneObject frame's [`forward`] × Velocity × (HumanBoost for a Players key, else 1) with a
+///    ControllerVelocity, plus the shooter's body velocity. Any other round: `+0x84` = the spawn speed
+///    when above 0, else Velocity (× HumanBoost for a Players key) with a ControllerVelocity, else kept.
+/// 5. The aim converge, for a hero round whose owner is its shooter, with spawn flag `0x1`: the Players
+///    record's `+0x124` point `a` and `+0x130` point `b`; `dist` = the SceneObject from `a`; the target
+///    `t` = the SceneObject + its forward × `dist`; `n` = [`normalise`]`(t − b)`; the frame looking along `n`
+///    from `t − n × dist`, counter 1, goes to [`RoundHost::place_flight`] with the SceneObject's pose, and
+///    becomes the record's pose (`FUN_0052FFF0`). With `0x800` the round first gets a tracer
+///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`): not ported, an error.
+/// 6. The pre-advance, for an overshoot above 0 without `0x20` or spawn flag `0x10`: `d` = speed ×
+///    overshoot = `+0x6C`; two poses from the SceneObject (`FUN_0052FE70`, whose slot `[0x02454F60]` is
+///    `0x00501E9D` in the capture), each moved `d` along its forward; both in the world box: they go to
+///    [`RoundHost::place_flight`], else flag 2.
+/// 7. With `0x20`: the RuntimeFlightNoise row (amplitude = the FlightNoise angles in radians, × the
+///    CrouchModifier for a hero round whose owner's `+0x414` is 1 and a CrouchModifier not equal to 0; with
+///    SelfCorrecting 0 the offset is a random vector × 0.5 × amplitude, else 0; rate = Damping).
+/// 8. The RuntimeOwnerGuid row = the shooter. `+0x7C` = the Association of the weapon's RuntimeWeapon
+///    `+0x18`, or `0xFFFFFFFF` when its `+0x1C` is set.
+/// 9. The below-water kill: `water(pos, 0)` (`FUN_00480440`) true with a level above the record's
+///    position: flag 2 (`comiss; jbe`, so equal or a NaN does not kill). The parity flips.
+pub fn init_round(
+    world: &mut World,
+    state: &mut FlightState,
+    host: &mut impl RoundHost,
+    links: &RuntimePhysicalLinks,
+    water: &mut impl FnMut([f32; 3], u8) -> (bool, Option<f32>),
+    key: u32,
+    params: &RoundParams,
+) -> Result<(), String> {
+    let e = state.table.entity(key).ok_or_else(|| format!("round 0x{key:08X}: FUN_00531CC0 on a round with no record"))?;
+    let mut record = *world.get::<&RuntimeProjectile>(e).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} has no RuntimeProjectile"))?;
+    let rec = &mut record;
+    host.mark_scene(key)?;
+    rec.ignore = params.shooter;
+    rec.weapon = params.weapon;
+    rec.association = 0;
+    rec.dt_acc = 0.0;
+    let mut f = (rec.flags & 0xFFFF_EFFE) | u32::from(state.spawn.parity & 1) | (u32::from(params.player != 0) << 12);
+    f = (f & !0x800) | ((params.flags << 9) & 0x800);
+    f = (f & !0x40) | ((params.flags << 3) & 0x40);
+    if f & 0x40 != 0 {
+        let under = links.attached_under(key);
+        for (i, slot) in rec.linked.iter_mut().enumerate() {
+            *slot = under.get(i).copied().unwrap_or(0);
+        }
+    }
+    if params.flags & 2 == 0 {
+        f |= 0x800;
+        f = (f & !0x400) | (u32::from(host.scene_record_active(key)) << 10);
+    } else if params.flags & 0x80 != 0 && params.flags & 0x10 == 0 {
+        let (tracer, out) = host.model_test(key)?;
+        f = (f & !0x800) | (u32::from(tracer) << 11);
+        if f & 0x800 != 0 && out {
+            f &= !0x400;
+        }
+    }
+    if params.flags & 0x10 != 0 {
+        f |= 0x810;
+        let frame = host.scene_frame(key)?;
+        let fwd = forward(frame.quat);
+        let mut v = ZERO;
+        if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g)) {
+            let boost = if params.player != 0 { cv.human_boost } else { ONE };
+            v = [0, 1, 2].map(|i| fwd[i] * cv.velocity * boost + v[i]);
+        }
+        if let Some(b) = host.body_velocity(params.shooter) {
+            v = [b[0] + v[0], b[1] + v[1], b[2] + v[2]];
+        }
+        if !host.set_body_velocity(key, v)? {
+            return Err(format!(
+                "round 0x{key:08X}: FUN_00531CC0 0x00531FF7: FUN_00432740 gives the round no object, which retail dereferences"
+            ));
+        }
+    } else if params.speed > 0.0 {
+        rec.speed = params.speed;
+    } else if let Some(cv) = resolve(&*host, key, |g| host.controller_velocity_row(g)) {
+        rec.speed = cv.velocity;
+        if params.player != 0 {
+            rec.speed = cv.human_boost * cv.velocity;
+        }
+    }
+    // FUN_0052FE70 reads its two out-poses' counters before writing them: [esp+0x38] and [esp+0x58], which
+    // only the aim converge writes (1 and the SceneObject pose's). Otherwise they are the stack's bytes, or
+    // with 0x40 and four links the fourth link row's address; the port holds 0 (retail defect catalog).
+    let (mut s38, mut s58) = (0u32, 0u32);
+    if f & 0x1000 != 0 && params.owner == params.shooter && params.flags & 1 != 0 {
+        let (a, b) = host.player_aim(params.player).ok_or_else(|| {
+            format!("round 0x{key:08X}: FUN_00531CC0 0x005320C6: Players key 0x{:08X} has no record, which retail dereferences", params.player)
+        })?;
+        let s = scene_pose(&*host, key)?.pos;
+        let d = [s[0] - a[0], s[1] - a[1], s[2] - a[2]];
+        let dist = ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt();
+        let fwd = forward(scene_pose(&*host, key)?.quat);
+        let t = [fwd[0] * dist + s[0], fwd[1] * dist + s[1], fwd[2] * dist + s[2]];
+        let n = normalise([t[0] - b[0], t[1] - b[1], t[2] - b[2]]);
+        let from = [t[0] - n[0] * dist, t[1] - n[1] * dist, t[2] - n[2] * dist];
+        let m = look_at(n, UP, from);
+        let aimed = WeaponFrame { pos: [m[12], m[13], m[14]], stamp: 1, quat: matrix_to_quaternion(&m) };
+        let scene = scene_pose(&*host, key)?;
+        (s38, s58) = (aimed.stamp, scene.stamp);
+        if f & 0x800 != 0 {
+            return Err(format!(
+                "round 0x{key:08X}: FUN_00531CC0 0x0053232E: the tracer insert FUN_00532DE0 into RuntimeFakeProjectile 0x017BED98 is not ported"
+            ));
+        }
+        host.place_flight(key, f, &aimed, &scene)?;
+        copy_frame(&mut rec.pose, &aimed);
+    }
+    if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
+        let d = rec.speed * params.overshoot;
+        rec.pull_back = d;
+        if f & 8 != 0 {
+            return Err(format!("round 0x{key:08X}: FUN_0052FE70 0x00501E9D: a tracer round's pose is not ported"));
+        }
+        let scene = scene_pose(&*host, key)?;
+        let mut p1 = WeaponFrame { pos: scene.pos.map(x87), stamp: s58.max(scene.stamp).wrapping_add(1), quat: scene.quat };
+        let mut p2 = WeaponFrame { pos: p1.pos.map(x87), stamp: s38.max(p1.stamp).wrapping_add(1), quat: p1.quat };
+        for p in [&mut p1, &mut p2] {
+            let fwd = forward(p.quat);
+            p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
+        }
+        if inside_box(p1.pos) && inside_box(p2.pos) {
+            host.place_flight(key, f, &p1, &p2)?;
+        } else {
+            f |= 2;
+        }
+    }
+    if f & 0x20 != 0 {
+        let row = resolve(&*host, key, |g| host.flight_noise_row(g)).ok_or_else(|| {
+            format!("round 0x{key:08X}: FUN_00531CC0 0x005325F0: flag 0x20 with no FlightNoise row, which retail dereferences")
+        })?;
+        let mut amplitude = row.angles.map(|a| a * DEG_TO_RAD);
+        if f & 0x1000 != 0 && !(row.crouch_modifier == 0.0) && host.owner_stance(params.owner) == Some(1) {
+            amplitude = amplitude.map(|a| row.crouch_modifier * a);
+        }
+        let mut offset = ZERO;
+        if row.self_correcting == 0 {
+            let r = host.random_vector();
+            offset = [0, 1, 2].map(|i| r[i] * HALF * amplitude[i]);
+        }
+        let noise = RuntimeFlightNoise { offset, amplitude, rate: row.damping, mode: u8::from(row.self_correcting != 0) };
+        insert_row(world, host, e, key, RUNTIME_FLIGHT_NOISE_ID, noise)?;
+    }
+    insert_row(world, host, e, key, RUNTIME_OWNER_GUID_ID, RuntimeOwnerGuid(params.shooter))?;
+    if let Some((owner, player)) = host.weapon_row(params.weapon) {
+        if owner != 0 {
+            if player != 0 {
+                rec.association = u32::MAX;
+            } else if let Some(a) = host.association(owner) {
+                rec.association = a;
+            }
+        }
+    }
+    let p = rec.pose.pos;
+    if let (true, out) = water(p, 0) {
+        let h = out.ok_or_else(|| format!("round 0x{key:08X}: FUN_00531CC0 0x005328D4: the waterline query is wet with no level"))?;
+        if h > p[1] {
+            f |= 2;
+        }
+    }
+    rec.flags = f;
+    *world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} has no RuntimeProjectile"))? = record;
+    state.spawn.parity = u8::from(state.spawn.parity == 0);
+    Ok(())
 }
 
 /// `FUN_00531850` (eax = `template`, the shot frame `xf`, `params`): spawn a round. Returns its key, 0
@@ -351,15 +641,15 @@ pub fn unported_init(key: u32, _rec: &mut RuntimeProjectile, _params: &RoundPara
 ///    - its frame becomes `xf` ([`copy_frame`]) and the host places it;
 ///    - it is activated unless its SceneObject's `+0x18 & 0x3000` reads `0x2000` at `0x00531B64`;
 ///    - its sound effect is marked.
-/// 7. `init` (`FUN_00531CC0`) finishes the record, and the key is returned.
-pub fn spawn_round(
+/// 7. `init` (`FUN_00531CC0`, [`init_round`]) finishes the record, and the key is returned.
+pub fn spawn_round<H: RoundHost>(
     world: &mut World,
     state: &mut FlightState,
-    host: &mut impl RoundHost,
+    host: &mut H,
     template: u32,
     xf: &WeaponFrame,
     params: &mut RoundParams,
-    init: impl FnOnce(u32, &mut RuntimeProjectile, &RoundParams) -> Result<(), String>,
+    init: impl FnOnce(&mut World, &mut FlightState, &mut H, u32, &RoundParams) -> Result<(), String>,
 ) -> Result<u32, String> {
     let linked = physical_link(host, template);
     let prop = resolve(&*host, template, |g| host.prop_physics_row(g).then_some(())).is_some();
@@ -422,9 +712,9 @@ pub fn spawn_round(
             host.activate(key)?;
         }
         host.mark_sound(key);
+        *world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} has no RuntimeProjectile"))? = rec;
     }
-    init(key, &mut rec, params)?;
-    *world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} has no RuntimeProjectile"))? = rec;
+    init(world, state, host, key, params)?;
     Ok(key)
 }
 
@@ -467,9 +757,11 @@ mod tests {
             penetrated: w[12],
             weapon: w[13],
             ignore: w[14],
+            association: 0,
             gravity_scale: f(w[15]),
             speed: f(w[16]),
             hibernation: f(w[17]),
+            linked: [0; 4],
             flags: w[18],
         }
     }
@@ -517,8 +809,11 @@ mod tests {
         fn hibernation_row(&self, guid: u32) -> Option<u16> {
             if guid == self.worker { self.hc } else { None }
         }
-        fn flight_noise_row(&self, guid: u32) -> bool {
-            guid == self.worker && self.noise
+        fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise> {
+            (guid == self.worker && self.noise).then(FlightNoise::default)
+        }
+        fn controller_velocity_row(&self, _guid: u32) -> Option<ControllerVelocity> {
+            panic!("G22 runs FUN_00531850 only")
         }
         fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
             self.scenes.get(&guid).copied()
@@ -547,6 +842,42 @@ mod tests {
             if self.sounds.contains(&guid) {
                 self.marked.push(guid);
             }
+        }
+        fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn scene_record_active(&mut self, _guid: u32) -> bool {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn body_velocity(&mut self, _guid: u32) -> Option<[f32; 3]> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn set_body_velocity(&mut self, _guid: u32, _v: [f32; 3]) -> Result<bool, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn owner_stance(&mut self, _guid: u32) -> Option<u32> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn random_vector(&mut self) -> [f32; 3] {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn row_added(&mut self, _guid: u32, _id: i16) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn association(&self, _guid: u32) -> Option<u32> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
         }
     }
 
@@ -683,13 +1014,14 @@ mod tests {
             let calls = RefCell::new(Vec::new());
             let at_init = RefCell::new(None);
             let table_before: BTreeSet<u32> = recs.keys().copied().collect();
-            let got = spawn_round(&mut world, &mut state, &mut host, template, &frame(&XF), &mut params, |key, rec, _| {
+            let got = spawn_round(&mut world, &mut state, &mut host, template, &frame(&XF), &mut params, |w, s, _, key, _| {
                 // a new round reaches the init only through the insert
                 if !table_before.contains(&key) {
                     calls.borrow_mut().push(format!("I:0x{key:08X}"));
                 }
                 calls.borrow_mut().push(format!("C:0x{key:08X}"));
-                *at_init.borrow_mut() = Some(*rec);
+                let e = s.table.entity(key).expect("the record FUN_00531CC0 gets");
+                *at_init.borrow_mut() = Some(*w.get::<&RuntimeProjectile>(e).unwrap());
                 Ok(())
             })
             .unwrap_or_else(|err| panic!("{line}: {err}"));
@@ -743,14 +1075,354 @@ mod tests {
         assert_eq!((rows, spawned, reused), (3040, 1151, 263), "G22 rows, new rounds, relaunched rounds");
     }
 
-    /// While `FUN_00531CC0` is unported, a spawn that reaches it is an error naming it.
+    const G23: &str = include_str!("../gate_data/weapons/g23_round_record.tsv");
+
+    fn words_of(s: &str) -> Vec<u32> {
+        s.split(',').map(hex).collect()
+    }
+
+    fn vec3(w: &[u32]) -> [f32; 3] {
+        [f32::from_bits(w[0]), f32::from_bits(w[1]), f32::from_bits(w[2])]
+    }
+
+    /// G23's record columns: `+0x40`..`+0x78`, `+0x7C`, `+0x80`, `+0x84`, `+0x88`, `+0x8C`..`+0x98`, `+0x9C`.
+    fn full_record(s: &str) -> RuntimeProjectile {
+        let w = words_of(s);
+        assert_eq!(w.len(), 24, "{s}");
+        let f = f32::from_bits;
+        RuntimeProjectile {
+            pose: frame(&w[..8]),
+            ray: w[8],
+            travelled: f(w[9]),
+            dt_acc: f(w[10]),
+            pull_back: f(w[11]),
+            penetrated: w[12],
+            weapon: w[13],
+            ignore: w[14],
+            association: w[15],
+            gravity_scale: f(w[16]),
+            speed: f(w[17]),
+            hibernation: f(w[18]),
+            linked: [w[19], w[20], w[21], w[22]],
+            flags: w[23],
+        }
+    }
+
+    fn full_words(r: &RuntimeProjectile) -> Vec<u32> {
+        let mut w = words(r);
+        w.insert(15, r.association);
+        w.splice(19..19, r.linked);
+        w
+    }
+
+    fn pose_words(p: &WeaponFrame) -> String {
+        [p.pos[0].to_bits(), p.pos[1].to_bits(), p.pos[2].to_bits(), p.stamp, p.quat[0].to_bits(), p.quat[1].to_bits(), p.quat[2].to_bits(), p.quat[3].to_bits()]
+            .iter()
+            .map(|w| format!("0x{w:08X}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// One G23 row's world, answering as the generator's hooks did and logging the calls it logs.
+    #[derive(Default)]
+    struct InitHost {
+        key: u32,
+        scene: Vec<u32>,
+        scene_1a: u8,
+        rso: Option<u32>,
+        model: (bool, bool),
+        cv: Option<ControllerVelocity>,
+        shooter: u32,
+        shooter_body: Option<[f32; 3]>,
+        key_body: bool,
+        owner: u32,
+        owner_word: Option<u32>,
+        player: Option<([f32; 3], [f32; 3])>,
+        noise: Option<FlightNoise>,
+        random: [f32; 3],
+        notify: bool,
+        weapon: Option<(u32, u32)>,
+        assoc: Option<u32>,
+        calls: Vec<String>,
+        // the spawn's side, for the end-to-end test
+        template: u32,
+        pp: Option<ProjectilePhysics>,
+        hc: Option<u16>,
+    }
+
+    impl RoundHost for InitHost {
+        fn physical_link_row(&self, _guid: u32) -> bool {
+            false
+        }
+        fn prop_physics_row(&self, _guid: u32) -> bool {
+            false
+        }
+        fn model_name_row(&self, guid: u32) -> Option<u32> {
+            (guid == self.template).then_some(1)
+        }
+        fn projectile_physics_row(&self, guid: u32) -> Option<ProjectilePhysics> {
+            if guid == self.key { self.pp } else { None }
+        }
+        fn hibernation_row(&self, guid: u32) -> Option<u16> {
+            if guid == self.key { self.hc } else { None }
+        }
+        fn flight_noise_row(&self, guid: u32) -> Option<FlightNoise> {
+            if guid == self.key { self.noise } else { None }
+        }
+        fn controller_velocity_row(&self, guid: u32) -> Option<ControllerVelocity> {
+            if guid == self.key { self.cv } else { None }
+        }
+        fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
+            (self.template != 0 && guid == self.key).then_some(SceneObjectRow { template: self.template, state: 0 })
+        }
+        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
+            assert_eq!(guid, self.key);
+            Ok(frame(&self.scene))
+        }
+        fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
+            Ok(self.key)
+        }
+        fn place(&mut self, _guid: u32, _xf: &WeaponFrame) -> Result<(), String> {
+            panic!("a new round is not relaunched")
+        }
+        fn activate(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("a new round is not relaunched")
+        }
+        fn mark_sound(&mut self, _guid: u32) {
+            panic!("a new round is not relaunched")
+        }
+        fn mark_scene(&mut self, guid: u32) -> Result<(), String> {
+            assert_eq!(guid, self.key);
+            self.scene_1a |= 2;
+            Ok(())
+        }
+        fn scene_record_active(&mut self, guid: u32) -> bool {
+            assert_eq!(guid, self.key);
+            self.rso.is_some_and(|w| w != 0)
+        }
+        fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String> {
+            assert_eq!(guid, self.key);
+            self.calls.push("Q".into());
+            Ok(self.model)
+        }
+        fn body_velocity(&mut self, guid: u32) -> Option<[f32; 3]> {
+            assert_eq!(guid, self.shooter);
+            self.shooter_body
+        }
+        fn set_body_velocity(&mut self, guid: u32, v: [f32; 3]) -> Result<bool, String> {
+            assert_eq!(guid, self.key);
+            if self.key_body {
+                self.calls.push(format!("V:0x{:08X},0x{:08X},0x{:08X}", v[0].to_bits(), v[1].to_bits(), v[2].to_bits()));
+            }
+            Ok(self.key_body)
+        }
+        fn player_aim(&self, _player: u32) -> Option<([f32; 3], [f32; 3])> {
+            self.player
+        }
+        fn owner_stance(&mut self, guid: u32) -> Option<u32> {
+            assert_eq!(guid, self.owner);
+            self.owner_word
+        }
+        fn random_vector(&mut self) -> [f32; 3] {
+            self.random
+        }
+        fn row_added(&mut self, guid: u32, id: i16) {
+            if self.notify {
+                self.calls.push(format!("X:0x{guid:08X}:{id}"));
+            }
+        }
+        fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
+            self.weapon
+        }
+        fn association(&self, guid: u32) -> Option<u32> {
+            assert_eq!(Some(guid), self.weapon.map(|w| w.0));
+            self.assoc
+        }
+        fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
+            assert_eq!(guid, self.key);
+            self.calls.push(format!("D:0x{flags:08X}:{}:{}", pose_words(a), pose_words(b)));
+            Ok(())
+        }
+    }
+
+    /// Gate G23: [`init_round`] against `FUN_00531CC0` run from the exe's bytes from its entry to its return
+    /// on the mid-mission capture (`gen_g23_round_init.py`): the spawn flag bits, the hero word, the parity,
+    /// the speed, the physical projectile, the aim converge, the pre-advance, the FlightNoise row, the
+    /// association, the below-water kill and the links. The record, the parity, the SceneObject byte, the
+    /// host calls in order, the RuntimeFlightNoise and RuntimeOwnerGuid rows and every crash match. A tracer
+    /// insert (`F`) is the port's named error. RuntimeFlightNoise `+0x1D`–`+0x1F` are the exe's stack bytes
+    /// (catalogued) and are counted, not compared.
     #[test]
-    fn a_spawn_stops_at_the_unported_record_init() {
-        let mut host = Host { template: 0x8000_569F, worker: 0x4004_B001, pp: Some(pp(0)), hc: Some(300), ..Host::default() };
-        host.scenes.insert(0x4004_B001, SceneObjectRow { template: 0x8000_569F, state: 0 });
+    fn init_round_matches_fun_00531cc0() {
+        let mut links = RuntimePhysicalLinks::new();
+        let (mut rec0, mut cv0, mut fn0, mut scenes) = ("", "", "", Vec::new());
+        for line in G23.lines().filter(|l| l.starts_with('#')) {
+            let c: Vec<&str> = line.split('\t').collect();
+            match c[0] {
+                "#links" => {
+                    for a in words_of(c[2]) {
+                        links.insert(hex(c[1]), a, a, mercs2_core::LinkRecord::attached_at(0, a));
+                    }
+                }
+                "#rec" => rec0 = c[1],
+                "#cv" => cv0 = c[1],
+                "#fn" => fn0 = c[1],
+                "#scene" => scenes.push(words_of(c[2])),
+                k => panic!("G23: unknown row kind {k}"),
+            }
+        }
+        let or = |s: &'static str, d: &'static str| if s == "*" { d } else { s };
+        let (mut rows, mut crashes, mut tracers, mut placed, mut stack_tails) = (0, 0, 0, 0, BTreeMap::new());
+        for line in G23.lines().filter(|l| l.starts_with("c\t")) {
+            let c: Vec<&str> = line.split('\t').collect();
+            let key = hex(c[1]);
+            let p = words_of(c[2]);
+            let params = RoundParams {
+                overshoot: f32::from_bits(p[0]),
+                speed: f32::from_bits(p[1]),
+                shooter: p[2],
+                owner: p[3],
+                weapon: p[4],
+                player: p[5],
+                template: p[6],
+                flags: p[7],
+            };
+            let opt = |s: &str| (s != "-").then(|| words_of(s));
+            let model: Vec<&str> = c[7].split(',').collect();
+            let weapon: Vec<&str> = c[17].split(',').collect();
+            let mut host = InitHost {
+                key,
+                scene: scenes[c[5].parse::<usize>().unwrap()].clone(),
+                rso: (c[6] != "-").then(|| hex(c[6])),
+                model: (model[0] == "1", model[1] == "1"),
+                cv: opt(or(c[8], cv0)).map(|w| {
+                    let f = |i: usize| f32::from_bits(w[i]);
+                    ControllerVelocity { min_velocity: f(0), max_velocity: f(1), velocity: f(2), accel: f(3), accel_time: f(4), human_boost: f(5) }
+                }),
+                shooter: params.shooter,
+                shooter_body: opt(c[9]).map(|w| vec3(&w)),
+                key_body: c[10] == "1",
+                owner: params.owner,
+                owner_word: (c[11] != "-").then(|| hex(c[11])),
+                player: opt(c[12]).map(|w| (vec3(&w[..3]), vec3(&w[3..]))),
+                noise: opt(or(c[13], fn0)).map(|w| FlightNoise {
+                    angles: vec3(&w),
+                    damping: f32::from_bits(w[3]),
+                    crouch_modifier: f32::from_bits(w[4]),
+                    self_correcting: w[5],
+                }),
+                random: vec3(&words_of(c[14])),
+                notify: c[16] == "1",
+                weapon: (weapon[0] != "-").then(|| (hex(weapon[0]), hex(weapon[1]))),
+                assoc: weapon.get(2).filter(|a| **a != "-").map(|a| hex(a)),
+                ..InitHost::default()
+            };
+            let mut world = World::new();
+            let mut state = FlightState::default();
+            state.spawn.parity = c[4].parse().unwrap();
+            let rec_in = full_record(or(c[3], rec0));
+            let e = world.spawn((rec_in,));
+            state.table.insert(key, e);
+            let exists: Vec<&str> = c[15].split(',').collect();
+            if exists[0] == "1" {
+                world.insert_one(e, RuntimeFlightNoise { offset: [9.0; 3], amplitude: [9.0; 3], rate: 9.0, mode: 9 }).unwrap();
+            }
+            if exists[1] == "1" {
+                world.insert_one(e, RuntimeOwnerGuid(0x1234_5678)).unwrap();
+            }
+            let water = (c[18] != "-").then(|| f32::from_bits(hex(c[18])));
+            let mut wlog = Vec::new();
+            let got = init_round(&mut world, &mut state, &mut host, &links, &mut |pt: [f32; 3], flag: u8| {
+                wlog.push(format!("W:0x{:08X},0x{:08X},0x{:08X}:{flag}", pt[0].to_bits(), pt[1].to_bits(), pt[2].to_bits()));
+                (water.is_some(), water)
+            }, key, &params);
+            let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
+            let exe_calls: Vec<&str> = if c[23] == "-" { Vec::new() } else { c[23].split('|').collect() };
+            rows += 1;
+            if let Some(tracer) = exe_calls.iter().position(|s| s.starts_with('F')) {
+                let err = got.expect_err(line);
+                assert!(err.contains("0x0053232E"), "{line}: {err}");
+                let port: Vec<&str> = host.calls.iter().map(String::as_str).collect();
+                assert_eq!(port, exe_calls[..tracer].iter().filter(|s| !s.starts_with('J')).copied().collect::<Vec<_>>(), "{line}: calls before the tracer");
+                tracers += 1;
+                continue;
+            }
+            if let Some(at) = c[19].strip_prefix("crash:") {
+                let err = got.expect_err(line);
+                assert!(err.contains(at), "{line}: {err}");
+                crashes += 1;
+                continue;
+            }
+            assert_eq!(c[19], "ok", "{line}");
+            got.unwrap_or_else(|err| panic!("{line}: {err}"));
+            let mut exe_rec = full_words(&rec_in);
+            for d in c[20].split(',').filter(|d| *d != "=") {
+                let (i, w) = d.split_once(':').unwrap();
+                exe_rec[i.parse::<usize>().unwrap()] = hex(w);
+            }
+            assert_eq!(full_words(&rec), exe_rec, "{line}: the record");
+            assert_eq!(state.spawn.parity.to_string(), c[21], "{line}: the parity");
+            assert_eq!(format!("0x{:02X}", host.scene_1a), c[22], "{line}: SceneObject +0x1A");
+            // the waterline query is the last call
+            let mut port = host.calls.clone();
+            port.extend(wlog);
+            let exe: Vec<String> = exe_calls.iter().filter(|s| !s.starts_with(['J', 'N', 'O'])).map(|s| s.to_string()).collect();
+            assert_eq!(port, exe, "{line}: calls");
+            placed += exe.iter().filter(|s| s.starts_with('D')).count();
+            // the inserted rows
+            let n: Vec<&str> = exe_calls.iter().filter(|s| s.starts_with('N')).copied().collect();
+            match (n.as_slice(), world.get::<&RuntimeFlightNoise>(e).ok().map(|r| *r)) {
+                ([], Some(r)) => assert_eq!(exists[0], "1", "{line}: {r:?}"),
+                ([], None) => {}
+                ([s], Some(r)) => {
+                    let bytes = s.split(':').nth(2).unwrap();
+                    let mut port = Vec::new();
+                    for v in r.offset.iter().chain(&r.amplitude).chain([&r.rate]) {
+                        port.extend(v.to_le_bytes());
+                    }
+                    port.push(r.mode);
+                    let hexed: String = port.iter().map(|b| format!("{b:02x}")).collect();
+                    assert_eq!(hexed, bytes[..58], "{line}: RuntimeFlightNoise");
+                    *stack_tails.entry(bytes[58..].to_string()).or_insert(0) += 1;
+                }
+                (n, r) => panic!("{line}: exe {n:?}, port {r:?}"),
+            }
+            let o: Vec<&str> = exe_calls.iter().filter(|s| s.starts_with('O')).copied().collect();
+            assert_eq!(o.len(), 1, "{line}");
+            assert_eq!(o[0].split(':').nth(2).unwrap(), format!("0x{:08X}", world.get::<&RuntimeOwnerGuid>(e).unwrap().0), "{line}: RuntimeOwnerGuid");
+        }
+        assert_eq!((rows, crashes, tracers, placed), (1757, 141, 96, 184), "G23 rows, crashes, tracers, FUN_0052FDD0 calls");
+        // the 0xA5 fill, or the upper bytes of a quaternion w an earlier frame read left at [esp+0x48]
+        let tails = [("00003f", 8), ("00803f", 8), ("04353f", 16), ("a5a5a5", 538), ("cc4c3f", 82), ("cccc3e", 8)];
+        assert_eq!(stack_tails, tails.map(|(t, n)| (t.to_string(), n)).into(), "RuntimeFlightNoise +0x1D..+0x1F");
+    }
+
+    /// A pooled spawn reaches [`init_round`] through the spawn: the record flies at ControllerVelocity ×
+    /// HumanBoost for a hero round and carries its shooter.
+    #[test]
+    fn a_spawned_round_is_initialised() {
+        let key = 0x4004_B001;
+        let mut host = InitHost {
+            key,
+            template: 0x8000_569F,
+            pp: Some(pp(0)),
+            hc: Some(300),
+            scene: XF.to_vec(),
+            cv: Some(ControllerVelocity { min_velocity: 0.0, max_velocity: 300.0, velocity: 36.0, accel: 0.0, accel_time: 0.0, human_boost: 8.0 }),
+            ..InitHost::default()
+        };
         let (mut world, mut state) = (World::new(), FlightState::default());
-        let mut params = RoundParams { flags: 0x6, ..RoundParams::default() };
-        let err = spawn_round(&mut world, &mut state, &mut host, 0x8000_569F, &frame(&XF), &mut params, unported_init).unwrap_err();
-        assert!(err.contains("FUN_00531CC0"), "{err}");
+        let links = RuntimePhysicalLinks::new();
+        let mut params = RoundParams { shooter: 0x4000_5398, weapon: 0x4004_A8C0, player: 0x4000_0014, flags: 0x6, ..RoundParams::default() };
+        let got = spawn_round(&mut world, &mut state, &mut host, 0x8000_569F, &frame(&XF), &mut params, |w, s, h, k, p| {
+            init_round(w, s, h, &links, &mut |_, _| (false, None), k, p)
+        })
+        .unwrap();
+        assert_eq!(got, key);
+        let e = state.table.entity(key).unwrap();
+        let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
+        assert_eq!((rec.speed, rec.ignore, rec.weapon, rec.flags & 0x1001), (288.0, 0x4000_5398, 0x4004_A8C0, 0x1000));
+        assert_eq!(world.get::<&RuntimeOwnerGuid>(e).unwrap().0, 0x4000_5398);
+        assert_eq!(state.spawn.parity, 1);
     }
 }
