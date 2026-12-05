@@ -197,7 +197,7 @@ mod tests {
         let water = mercs2_water::WaterWorld::new();
         let (f, wl) = (frame(), water.waterline());
         let mut scenes = crate::projectile::tests::Scenes::default();
-        let host = &mut crate::projectile::tests::SceneOnly(&mut scenes);
+        let host = &mut crate::projectile::tests::SceneOnly::new(&mut scenes);
         sys.tick(world, 1.0 / 60.0, bus, Some(phys), RoundPass { frame: &f, water: &wl, host })
     }
 
