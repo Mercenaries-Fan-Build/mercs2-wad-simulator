@@ -149,7 +149,11 @@ pub struct GameScriptHost {
     /// Replaces the former inline `cash`/`fuel`/`fuel_capacity` scalars, the `player_character` map and
     /// the untyped `player_modes`/`player_scalars` HashMaps. The script host owns it (rather than
     /// `GameplaySystems`) because Lua is its primary driver; the tick reaches it by reference.
-    player: mercs2_player::PlayerWorld,
+    ///
+    /// One cell, shared with the streaming world ([`attach_stream`](Self::attach_stream)): its roster is the
+    /// Players relation (`0x00DF9BE0`, index 2 of `0x00DF9B90`) a weapon's pending owner resolves through
+    /// when the weapon activates later (`FUN_0051FEE0` from the weapon listeners' completes).
+    player: Rc<RefCell<mercs2_player::PlayerWorld>>,
     /// `Human.SetState`/`DoAction` driven state per humanoid GUID: `(stance, action)`. The boot teleport
     /// (`mrxutil.lua:314`) records `("upright","idle")`; civ/hijack scripts record their stance+anim.
     human_states: HashMap<u64, (String, String)>,
@@ -555,6 +559,16 @@ const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
     (8, "subscribe 0x58B582 into 0xED9C6C, reader FUN_0058A800"),
 ];
 
+/// `FUN_0051FEE0`'s Players relation lookup (`0x00DF9BE0`, index 2 of `0x00DF9B90`): the owner of `character`'s
+/// row, which is the roster player possessing it. The possession attach `FUN_006A4060` writes the player's
+/// `+0x20` (`0x006A422E`) and inserts the row naming the character (`0x006A42BA`) together, and the roster's
+/// `character` is that `+0x20`. Character 0, or no row: 0. Both loadout hosts answer through this one lookup:
+/// the script host's ([`ScriptLoadout`]) and the streaming world's, at a weapon's later activation.
+pub(crate) fn players_relation_owner(players: &mercs2_player::PlayerWorld, character: u32) -> Result<u32, String> {
+    let player = players.roster.by_character(u64::from(character)).map_or(0, |p| p.guid);
+    u32::try_from(player).map_err(|_| format!("FUN_0051FEE0: the player 0x{player:X} of 0x{character:08X} is not a 32-bit key"))
+}
+
 /// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
 /// queue, the owner's Players relation is the host's player roster and its link parent the host's
 /// RuntimePhysicalLink relation; the port holds none of the other containers these calls need, so each
@@ -568,12 +582,8 @@ struct ScriptLoadout<'a> {
 }
 
 impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
-    /// The roster player possessing `character`: the possession attach `FUN_006A4060` writes the player's
-    /// `+0x20` (`0x006A422E`) and inserts the Players row naming the character (`0x006A42BA`) together, and
-    /// the roster's `character` is that `+0x20`.
     fn player_of(&self, character: u32) -> Result<u32, String> {
-        let player = self.players.roster.iter().find(|p| p.character == u64::from(character)).map_or(0, |p| p.guid);
-        u32::try_from(player).map_err(|_| format!("FUN_0051FEE0: the player 0x{player:X} of 0x{character:08X} is not a 32-bit key"))
+        players_relation_owner(self.players, character)
     }
     fn link_parent(&self, key: u32) -> Result<u32, String> {
         Ok(self.links.owner_of(key).unwrap_or(0))
@@ -679,7 +689,7 @@ impl GameScriptHost {
                     hero,
                     mercs2_player::CheatFlags::default(),
                 );
-                w
+                Rc::new(RefCell::new(w))
             },
             human_states: HashMap::new(),
             hijacks: HashMap::new(),
@@ -743,18 +753,18 @@ impl GameScriptHost {
     /// Seeding deliberately goes through the faithful setter, which means it does **not** arm the
     /// autosave — `SetCash` is one of the five profile setters that never OR the dirty flag.
     pub fn set_cash(&mut self, cash: i64) {
-        self.player.profile.set_cash(cash.clamp(i32::MIN as i64, i32::MAX as i64) as i32, false);
+        self.player.borrow_mut().profile.set_cash(cash.clamp(i32::MIN as i64, i32::MAX as i64) as i32, false);
     }
 
     /// The player concern this host owns, for the tick and the engine-side consumers (the camera
-    /// teleport queue, the seat/ride control-source seam).
-    pub fn player(&self) -> &mercs2_player::PlayerWorld {
-        &self.player
+    /// teleport queue, the seat/ride control-source seam). A borrow of the cell the streaming world shares.
+    pub fn player(&self) -> std::cell::Ref<'_, mercs2_player::PlayerWorld> {
+        self.player.borrow()
     }
 
     /// Mutable [`player`](Self::player).
-    pub fn player_mut(&mut self) -> &mut mercs2_player::PlayerWorld {
-        &mut self.player
+    pub fn player_mut(&mut self) -> std::cell::RefMut<'_, mercs2_player::PlayerWorld> {
+        self.player.borrow_mut()
     }
 
     /// Attach the live ECS World the frame loop owns, so this host's `Object.*` bodies resolve against
@@ -768,9 +778,11 @@ impl GameScriptHost {
     /// host's [`guids`](Self::guids). The executor must not be borrowed while Lua runs: a `Pg.Spawn`
     /// then is an error.
     /// The executor shares this host's RuntimePhysicalLink relation (`0xDF9110`): its spawn worker adds the
-    /// template links there, as `Object.Attach` adds its own.
+    /// template links there, as `Object.Attach` adds its own. It shares this host's player concern too: its
+    /// roster is the Players relation a weapon's pending owner resolves through at the weapon's activation.
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
         stream.borrow_mut().attach_links(self.links.clone());
+        stream.borrow_mut().attach_players(self.player.clone());
         self.stream = Some(stream);
     }
 
@@ -831,7 +843,7 @@ impl GameScriptHost {
     /// Anything that is not the sentinel passes through untouched.
     fn resolve_guid(&self, guid: u64) -> u64 {
         if guid == mercs2_player::ANY_CHARACTER_SENTINEL {
-            let c = self.player.resolve_any_character();
+            let c = self.player.borrow().resolve_any_character();
             if c != 0 {
                 return c;
             }
@@ -916,8 +928,10 @@ impl GameScriptHost {
     /// the hero [`BootFlow::start`] is given.
     pub fn set_boot_save_state(&mut self, save: Option<BootSaveState>) {
         let (upgrade, costume) = save.as_ref().map_or((0, 0), |s| (s.upgrade, s.costume));
-        self.player.profile.upgrade = upgrade;
-        self.player.profile.costume = costume;
+        let mut player = self.player.borrow_mut();
+        player.profile.upgrade = upgrade;
+        player.profile.costume = costume;
+        drop(player);
         self.boot_save_state = save;
     }
 
@@ -1193,7 +1207,8 @@ impl GameScriptHost {
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
         use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
         use mercs2_script::GuiTick;
-        let player = self.player.roster.by_guid(owner);
+        let players = self.player.borrow();
+        let player = players.roster.by_guid(owner);
         let character = u64::from(record[1]);
         let seated = player.is_some_and(|p| p.control_source != 0 || self.seats.contains_key(&p.character));
         let facts = player.map(|p| reticle::Player {
@@ -1302,7 +1317,7 @@ impl GameScriptHost {
                 ));
             }
         }
-        let rows = crate::gui_equipped::PushRows { ui: Vec::new(), homing: Vec::new(), player: self.player.roster.by_guid(owner).is_some() };
+        let rows = crate::gui_equipped::PushRows { ui: Vec::new(), homing: Vec::new(), player: self.player.borrow().roster.by_guid(owner).is_some() };
         match crate::gui_equipped::push(record, &rows) {
             Ok(fields) => Ok(vec![mercs2_script::GuiArg::Record(fields)]),
             Err(_) => Err("GuiWeaponEquippedUpdate: the Stinger reticle's size (0x5F0378..0x5F04C2: 0x491040, 0x5EFD70, 0x96BCA0) is not ported".to_string()),
@@ -1312,7 +1327,7 @@ impl GameScriptHost {
     /// The character the local player controls: the construction-time hero until
     /// `CreatePlayerCharacter` attaches the player to the spawned one.
     pub fn local_character(&self) -> Option<u64> {
-        self.player.roster.local().map(|p| p.character).filter(|&c| c != 0)
+        self.player.borrow().roster.local().map(|p| p.character).filter(|&c| c != 0)
     }
 
     /// `guid`'s position: its live entity's `Transform`, else its SceneObject row (an entity that is
@@ -1328,7 +1343,7 @@ impl GameScriptHost {
     /// Whether `Player.SetPlayerJoinedCallback` has a callback bound (and no
     /// `RemovePlayerJoinedCallback` cleared it since).
     pub fn player_joined_callback_bound(&self) -> bool {
-        self.player.callbacks.bound_to(mercs2_player::callbacks::CallbackSlot::PlayerJoined(0)).is_some()
+        self.player.borrow().callbacks.bound_to(mercs2_player::callbacks::CallbackSlot::PlayerJoined(0)).is_some()
     }
 
     /// The engine's loading screen: `Some(true)` from the scripts' request for the `loading` game
@@ -1625,11 +1640,11 @@ impl EngineHost for GameScriptHost {
     //   * clamping fuel to capacity — `mrxpmc.lua:114-115`'s job, not the engine's;
     //   * `player_any_character` returning the hero — retail pushes a constant sentinel and lets
     //     `Object.*`/`Human.*` resolve it.
-    fn player_world(&mut self) -> Option<&mut mercs2_player::PlayerWorld> {
-        Some(&mut self.player)
+    fn player_world(&mut self) -> Option<std::cell::RefMut<'_, mercs2_player::PlayerWorld>> {
+        Some(self.player.borrow_mut())
     }
-    fn player_world_ref(&self) -> Option<&mercs2_player::PlayerWorld> {
-        Some(&self.player)
+    fn player_world_ref(&self) -> Option<std::cell::Ref<'_, mercs2_player::PlayerWorld>> {
+        Some(self.player.borrow())
     }
 
     /// `Object.SetYaw` (`0x5CD6A0`): the yaw is degrees (`× [0xBEAB18]` = π/180), then SetTransform.
@@ -2079,13 +2094,13 @@ impl EngineHost for GameScriptHost {
             }
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
-        let (guids, links) = (self.guids.clone(), self.links.clone());
-        let (guids, links) = (guids.borrow(), links.borrow());
+        let (guids, links, players) = (self.guids.clone(), self.links.clone(), self.player.clone());
+        let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            players: &self.player,
+            players: &players,
             links: &links,
         };
         mercs2_combat::inventory::set_all_weapons(&mut wd, &mut host, ch, slots)
@@ -2131,13 +2146,13 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        let (guids, links) = (self.guids.clone(), self.links.clone());
-        let (guids, links) = (guids.borrow(), links.borrow());
+        let (guids, links, players) = (self.guids.clone(), self.links.clone(), self.player.clone());
+        let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            players: &self.player,
+            players: &players,
             links: &links,
         };
         mercs2_combat::inventory::equip(&mut wd, &mut host, ch, w)
@@ -2458,7 +2473,7 @@ impl EngineHost for GameScriptHost {
     /// Returns the controlling player's GUID, `0` for none — **not** a predicate. See the trait docs;
     /// the shipped Lua binds the result and passes it to `Player.*`.
     fn object_is_player_controlled(&self, guid: u64) -> u64 {
-        self.player.player_for_controlled_object(guid)
+        self.player.borrow().player_for_controlled_object(guid)
     }
     fn object_is_valid(&self, guid: u64) -> bool {
         let guid = self.resolve_guid(guid);
@@ -2900,7 +2915,7 @@ impl BootFlow {
     /// `character` is the hero the front end chose (or the save's): it becomes the profile's character
     /// byte (`+0x61`), which the join hands `OnPlayerJoined` as `iIndex` ([`player_joined`]).
     pub fn start(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str) -> BootFlow {
-        host.borrow_mut().player.profile.character =
+        host.borrow().player.borrow_mut().profile.character =
             hero_index(character).unwrap_or_else(|| lua_fatal(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
         // The world loads after the front end: `Sys.FinishedShell` answers true (`[0x1175A72]` = 1 in
         // the new-game capture), so `GameBootstrap.Init` returns before the intro movies.
@@ -3182,8 +3197,9 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
 /// The callback is queued on the player's join sink 0 and runs at the next pump's callback dispatch.
 fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
     use mercs2_player::callbacks::{CallbackArg, CallbackSlot};
-    let mut h = host.borrow_mut();
-    let p = h.player.profile;
+    let h = host.borrow();
+    let mut players = h.player.borrow_mut();
+    let p = players.profile;
     let config = vec![
         ("iIndex".to_string(), CallbackArg::Number(f64::from(p.character))),
         ("iUpgrade".to_string(), CallbackArg::Number(f64::from(p.upgrade))),
@@ -3196,7 +3212,7 @@ fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
         CallbackArg::Bool(true),
         CallbackArg::Number(0.0),
     ];
-    if !h.player.callbacks.fire(CallbackSlot::PlayerJoined(0), args) {
+    if !players.callbacks.fire(CallbackSlot::PlayerJoined(0), args) {
         lua_fatal(format_args!("the player joined with no join callback bound"));
     }
 }
@@ -4252,7 +4268,7 @@ mod tests {
             assert_eq!(h.weapon_events.subscribed(), 0);
             assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 0)]);
             assert!(h.weapon_events.pending().iter().all(|&p| p == 0));
-            let player = h.player.roster.iter().find(|p| p.character == character).map_or(0, |p| p.guid as u32);
+            let player = h.player.borrow().roster.iter().find(|p| p.character == character).map_or(0, |p| p.guid as u32);
             let w = world.borrow();
             let row = w.get::<&RuntimeWeapon>(rifle).ok().map(|r| *r);
             let pending = w.get::<&RuntimeOwnerGuid>(rifle).ok().map(|o| *o);
@@ -4439,7 +4455,8 @@ mod tests {
 
         {
             let h = host.borrow();
-            let p = h.player().roster.local().expect("a local player");
+            let players = h.player();
+            let p = players.roster.local().expect("a local player");
             assert!(!p.input_enabled, "SetInputEnabled(p, false) must DISABLE input");
             assert!(p.in_cinematic_mode(), "cinematic on");
             assert!(p.health_clamp);
@@ -4491,7 +4508,8 @@ mod tests {
         .expect("a nil handle is a silent no-op, not a Lua error");
 
         let h = host.borrow();
-        let p = h.player().roster.local().unwrap();
+        let players = h.player();
+        let p = players.roster.local().unwrap();
         // The primary keeps the constructor's aim mode (1, `0x006A01C3`).
         assert_eq!(p.aim_mode, 1, "the absent player's write must not land on the primary");
         assert!(!p.health_clamp);
