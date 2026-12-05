@@ -454,6 +454,15 @@ impl AssetSource {
         }
         Ok(params)
     }
+
+    /// The weapon and ammo template records of the `worldentity` the stack resolves
+    /// ([`crate::combat::WeaponTemplates::read`]): the rows the rounds' host answers ProjectilePhysics,
+    /// ControllerVelocity and DamageKey from.
+    pub fn load_weapon_templates(&mut self) -> Result<crate::combat::WeaponTemplates, String> {
+        use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+        let we = self.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?.ok_or("worldentity 0x50075B3B: in no open wad")?;
+        crate::combat::WeaponTemplates::read(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)
+    }
 }
 
 /// The standard patch-WAD path for a base: `vz-patch.wad` alongside `vz.wad`. Kept separate so the
@@ -958,6 +967,33 @@ mod tests {
                 ],
                 "the sibling tables: (type, loader, rows, columns, DATA bytes) in load order"
             );
+        }
+
+        /// Gate for the rounds' template reads: a round with no row of its own (the spawn copies none,
+        /// `FUN_00531850`) whose SceneObject names the shipped "Carbine Bullet" (`0x8000AF92`) resolves
+        /// (`FUN_00649C00`, one hop through `+0x14`) to that template's ProjectilePhysics and DamageKey rows as
+        /// `vz.wad` ships them, bit for bit (the values `mercs2_probe weapon-configs` exports, combat's
+        /// `the_carbine_and_its_bullet_read_their_authored_records`); a guid whose SceneObject names no
+        /// template resolves to nothing.
+        #[test]
+        fn a_round_resolves_its_ammo_templates_shipped_rows() {
+            use crate::combat::round_spawn::{resolve, RoundHost};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            let t = src.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
+            let mut gm = mercs2_core::GuidMap::new();
+            gm.set_scene(0x4000_0001, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_AF92, state: 2 });
+            gm.set_scene(0x4000_0002, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            let mut q = mercs2_core::delete_queue::DeleteQueue::default();
+            let host = crate::round_host::EngineRoundHost { guids: &mut gm, queue: &mut q, templates: Some(&t), deleting: false };
+            let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
+            assert_eq!(
+                [p.damage, p.damage_dropoff, p.damage_dropoff_start, p.damage_dropoff_stop, p.damage_minimum, p.gravity_scale, p.hero_multiplier].map(f32::to_bits),
+                [6.0f32, 0.1, 15.0, 50.0, 3.0, 0.0, 3.0].map(f32::to_bits)
+            );
+            let k = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap();
+            assert_eq!(k, Some(mercs2_formats::hash::pandemic_hash_m2("Bullet")));
+            assert_eq!(resolve(&host, 0x4000_0002, |g| host.damage_key_row(g)), Ok(None));
         }
 
         /// `discover` (the sibling `<level>-patch.wad`) and `open` (a named overlay). The level is a
