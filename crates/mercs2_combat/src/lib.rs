@@ -68,8 +68,8 @@ pub mod stats;
 
 pub use components::{
     CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy,
-    RuntimeExplosion,
-    RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile, RuntimeWeapon, WeaponVisibility,
+    RuntimeExplosion, RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
+    RuntimeWeapon, WeaponVisibility,
 };
 pub use projectile::GameplayFrame;
 pub use damage::{
