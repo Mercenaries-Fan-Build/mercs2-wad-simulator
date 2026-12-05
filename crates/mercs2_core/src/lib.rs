@@ -86,6 +86,10 @@ pub mod sine;
 /// The x86 truncating conversions `cvttss2si` / `cvttsd2si` (see `x86.rs`).
 pub mod x86;
 
+/// The MSVCR80 math entries the game calls, as the DLL computes them (see `math.rs`): `__libm_sse2_asin`,
+/// `_CIasin`, `floor`.
+pub mod math;
+
 /// The engine's per-1/60 s retention smoother `FUN_00714D90` and its vector form `FUN_0070EE10` (see
 /// `retention.rs`), which the vehicle, the on-foot controller and the cameras all ease through.
 pub mod retention;
