@@ -360,6 +360,8 @@ pub struct TemplateRecords {
     pub seats: std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
     /// `_BoatPhysics`: a boat template's handling record.
     pub boats: std::collections::BTreeMap<u32, mercs2_formats::boat_physics::BoatPhysics>,
+    /// `_CarPhysicsV2` with `_CarWheel`: a car template's records ([`crate::havok::car_templates`]).
+    pub cars: std::collections::BTreeMap<u32, crate::havok::CarTemplate>,
     /// The physics components a template carries ([`EntityPhysics`]), for the templates with any.
     pub physics: std::collections::BTreeMap<u32, EntityPhysics>,
     /// `CameraCarPresetLink`: a vehicle template's car-camera preset per seat name, in record order
@@ -606,6 +608,7 @@ impl TemplateRecords {
             terrain_fade,
             seats: mercs2_formats::seat_link::template_seats(we)?,
             boats: mercs2_formats::boat_physics::template_boat_physics(we)?,
+            cars: crate::havok::car_templates(we)?,
             physics,
             camera_presets: mercs2_formats::camera_car_preset::template_camera_car_presets(we)?,
             humans: mercs2_formats::human_physics::template_human_physics(we)?,
