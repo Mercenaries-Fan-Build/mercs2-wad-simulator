@@ -134,7 +134,8 @@ impl GameRuntime {
     ///
     /// `frame` is what the weapon tick reads from the rest of the game ([`Self::frame`]).
     pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, dt: f32) {
-        self.gameplay.tick(world, player, frame, dt);
+        // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
+        self.gameplay.tick(world, player, frame, &self.water.waterline(), dt);
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
         // The water clock the waterline queries read, then the physics step, in the master tick's
