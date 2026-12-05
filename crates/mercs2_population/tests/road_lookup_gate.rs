@@ -167,16 +167,16 @@ fn run(text: &str) -> (usize, usize, usize, usize) {
             at += 1;
             looks += 1;
             let key = hex(r[2]);
-            let got = table.lookup(&src, key);
+            let held = table.len();
+            let got = table.lookup(&src, key).unwrap_or_else(|e| panic!("{name}: 0x{key:08X}: {e}"));
+            let exe_free: usize = r[4].parse().unwrap();
             if empty_pool {
-                // retail answers false (0x506277); the port, which never releases an entry, stops
-                assert_eq!(r[3], "0", "{name}: the exe answers false on an empty pool");
-                let e = got.expect_err("the port stops on an empty pool");
-                assert!(e.contains("0x633100"), "{name}: {e}");
+                // the drained pool builds no entry (0x506278 answers [0xDD1270] = 0): false, nothing taken, no key
+                // added (the exe's case starts from a cleared table, the port's from the keys that drained the pool)
+                assert_eq!((r[3], exe_free, r[5]), ("0", 0, "0"), "{name}: the exe answers false on an empty pool");
+                assert_eq!((got, table.free(), table.len(), table.entry(key).is_none()), (None, 0, held, true), "{name}: 0x{key:08X}");
                 continue;
             }
-            let got = got.unwrap_or_else(|e| panic!("{name}: 0x{key:08X}: {e}"));
-            let exe_free: usize = r[4].parse().unwrap();
             assert_eq!(ROAD_POOL - table.free(), CAPTURE_FREE - exe_free, "{name}: 0x{key:08X}: entries taken");
             assert_eq!(table.len().to_string(), r[5], "{name}: 0x{key:08X}: table count");
             // the helper runs when the LaneZeroDirection path finds a row (0x247C75C)
