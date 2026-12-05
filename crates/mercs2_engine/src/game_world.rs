@@ -984,6 +984,50 @@ pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::
     Ok(AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } })
 }
 
+/// A model's skeleton (`[resource + 0x9C]`) as the instance init reads it: the parent index of each bone (`+4`, -1 for
+/// a root) and its reference pose (`+0x14`), one bone per HIER node of the skeleton-flag prefix
+/// ([`mercs2_formats::render_node::skeleton_bones`]), each record [`mercs2_anim::pose::skeleton_reference_local`] of
+/// the node's local matrix. A STAND-IN: the builder (the writer of resource `+0x9C`) is not read, and the rotations
+/// are not the exe's on every bone (1 to 3 ulps off on 908 of the 5012 live bones of the five captures, see
+/// [`mercs2_anim::pose::skeleton_reference_local`]); parents, counts, translations and scales match every live bone.
+pub fn model_skeleton_reference(container: &[u8]) -> Result<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>), String> {
+    let n = mercs2_formats::render_node::skeleton_bones(container)?.len();
+    let hier = mercs2_formats::orchestrator::parse_hier(container);
+    let parents = hier[..n]
+        .iter()
+        .map(|h| match h.parent {
+            None => Ok(-1),
+            Some(p) if p < h.index => Ok(p as i16),
+            Some(p) => Err(format!("skeleton bone {} has parent {p}, not a lower index", h.index)),
+        })
+        .collect::<Result<Vec<i16>, String>>()?;
+    Ok((parents, hier[..n].iter().map(|h| mercs2_anim::pose::skeleton_reference_local(&h.local)).collect()))
+}
+
+/// The model instance's pose records from its init `0x690190` (`d_690190.asm` in `handoff/parity/ws-weapons38/`):
+/// an hkaPose set to the skeleton's reference (`0x878340`: the local records copied, every flags word 2), its model
+/// records brought up to date (`0x879550` → `0x878AE0`, [`mercs2_anim::HkaPose::sync_model_space`]), then `0x68FC30`:
+/// each record takes the model record's translation `+0..+8` and rotation, and its counter `+0xC` gains 1 twice.
+///
+/// The counters start from 0. The constructor `0x68F750` (its body in the SecuROM VM, slot `[0x245A1A0]`) is not
+/// read; the NG capture's at-rest boat holds counters like `0xA992ABE1` / `0x24D8B2ED` after the init, the marks of
+/// words the constructor leaves unwritten (retail-defect catalog #79). The init's float slots (resource `+0x74` /
+/// `+0x78` into `[inst + 8]`, `0x6902A1`..`0x690311`) are not ported: nothing in the port reads them.
+///
+/// The per-frame pose job `FUN_00695D10` is the NPC animation stream's (not ported): the records keep the init pose.
+pub fn model_instance_init(parents: Vec<i16>, reference: &[mercs2_anim::graph::BonePose]) -> Result<Vec<mercs2_core::PoseRecord>, String> {
+    let mut pose = mercs2_anim::HkaPose::from_local(parents, reference)?;
+    Ok(pose
+        .sync_model_space()
+        .iter()
+        .map(|m| mercs2_core::PoseRecord {
+            pos: [m.translation[0], m.translation[1], m.translation[2]],
+            counter: 2,
+            quat: m.rotation,
+        })
+        .collect())
+}
+
 /// Whether the `animation` asset `hash` is a `MANM` material animation, not a Havok clip
 /// ([`mercs2_formats::manm`]). An error when the archive has no such asset or its container has an
 /// unknown chunk sequence.
@@ -2282,6 +2326,9 @@ pub struct StreamingWorld {
     model_machines: std::collections::HashMap<u32, Option<mercs2_formats::orchestrator::StateMachine>>,
     /// Each human model's skeleton table ([`Self::human_animation_controller`]), read once per model hash.
     skeletons: std::collections::HashMap<u32, std::sync::Arc<mercs2_anim::graph::BoneTable>>,
+    /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
+    /// the instances the ModelName complete makes.
+    skeleton_references: std::collections::HashMap<u32, std::sync::Arc<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>)>>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -2442,6 +2489,7 @@ impl StreamingWorld {
             tiny_init: false,
             model_machines: std::collections::HashMap::new(),
             skeletons: std::collections::HashMap::new(),
+            skeleton_references: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -4041,7 +4089,24 @@ impl StreamingWorld {
             let instance = if held != 0 {
                 held
             } else {
-                let i = guids.new_model_instance(mercs2_core::ModelInstance { model });
+                let (parents, reference) = match self.skeleton_references.get(&model) {
+                    Some(s) => std::sync::Arc::clone(s),
+                    None => {
+                        let lods = wad::extract_model_lods(&mut self.wad, model)?;
+                        let s = std::sync::Arc::new(model_skeleton_reference(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
+                        self.skeleton_references.insert(model, std::sync::Arc::clone(&s));
+                        s
+                    }
+                }
+                .as_ref()
+                .clone();
+                let pose = model_instance_init(parents, &reference).map_err(|e| format!("0x00690190 (model 0x{model:08X}): {e}"))?;
+                if self.machine_stand_ins.insert((model, "FUN_00695D10")) {
+                    println!(
+                        "[stand-in] model 0x{model:08X} (first 0x{key:08X}): the instance's pose records hold the init 0x00690190's pose (the per-frame pose job FUN_00695D10 is not ported) from a reference pose derived from HIER (the skeleton builder is not read)"
+                    );
+                }
+                let i = guids.new_model_instance(mercs2_core::ModelInstance { model, pose, root_node: 0 });
                 guids.render_node_mut(node).expect("the node just made").instance = i;
                 i
             };
