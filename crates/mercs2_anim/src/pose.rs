@@ -336,6 +336,41 @@ pub fn quat_axis_angle(axis: [f32; 4], angle: f32) -> [f32; 4] {
     [st(ld(axis[0]) * ld(s)), st(ld(axis[1]) * ld(s)), st(ld(axis[2]) * ld(s)), c]
 }
 
+/// The rotation matrix `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(q))` as the exe builds it before
+/// `D3DXVec3TransformNormal` (the imports `0x96BC7C`, `0x96BC82`, `0x96BC76`).
+fn d3dx_rotation(q: [f32; 4]) -> [f32; 16] {
+    use mercs2_core::d3dx::{matrix_rotation_quaternion, quaternion_normalize};
+    let m = matrix_rotation_quaternion(quaternion_normalize(q));
+    [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `FUN_00824FF0(out, a, edi = b)`: the rigid transform `a * b`: translation `a.t + R(a.q)·b.t` with `R` the D3DX
+/// rotation of the normalised `a.q` (`0x825001..0x82507D`), rotation `a.q ⊗ b.q` (`0x82507E..0x82515E`, explicit
+/// SSE). The record's counter word (`+0xC`) is the caller's.
+pub fn rigid_mul(a_t: [f32; 3], a_q: [f32; 4], b_t: [f32; 3], b_q: [f32; 4]) -> ([f32; 3], [f32; 4]) {
+    let moved = mercs2_core::d3dx::vec3_transform_normal(b_t, &d3dx_rotation(a_q));
+    let (p, q, r, s) = (a_q[0], a_q[1], a_q[2], a_q[3]);
+    let (a, b, c, d) = (b_q[0], b_q[1], b_q[2], b_q[3]);
+    let w = s * d - p * a - q * b - r * c;
+    let x = a * s + p * d - r * b + c * q;
+    let y = r * a + b * s + q * d - c * p;
+    let z = r * d - q * a + b * p + c * s;
+    ([a_t[0] + moved[0], a_t[1] + moved[1], a_t[2] + moved[2]], [x, y, z, w])
+}
+
+/// `FUN_00824A00(esi = out, ecx = in)`: the inverse of a rigid transform. Its head is a SecuROM jump through
+/// `[0x24554F4]`; in the mid-mission capture that slot holds `0x41EA0D` (`mov [esi+0xC], 1; jmp 0x824A0D`), and
+/// `0x824A0D` copies `in` to `out` (`0x824A0D..0x824A46`, the counter word becoming `max(in.counter, 1) + 1`, the
+/// caller's). The rotation becomes the conjugate `([0xBEAA2C] - x, [0xBEAA2C] - y, [0xBEAA2C] - z, w)` with
+/// `[0xBEAA2C]` = `-0.0` (capture word `0x80000000`); the translation becomes `-0.0 - R(conjugate)·t`
+/// (`0x824A49..0x824B06`).
+pub fn rigid_inverse(t: [f32; 3], q: [f32; 4]) -> ([f32; 3], [f32; 4]) {
+    const NEG_ZERO: f32 = -0.0;
+    let conj = [NEG_ZERO - q[0], NEG_ZERO - q[1], NEG_ZERO - q[2], q[3]];
+    let r = mercs2_core::d3dx::vec3_transform_normal(t, &d3dx_rotation(conj));
+    ([NEG_ZERO - r[0], NEG_ZERO - r[1], NEG_ZERO - r[2]], conj)
+}
+
 /// The x87 rotation block every hkQsTransform routine of the exe inlines (`0x88EC30`, `0x8783B0`, `0x879E60`,
 /// `0x886240`, `0x9EFD00`): `2 * ((w² - ½) v + (q·v) q + w (q × v))` over all four lanes (the fourth takes
 /// `q.w (q·v)` and `w * 0`), with every partial sum stored as a float where the exe stores it.
