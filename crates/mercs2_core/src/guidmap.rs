@@ -26,6 +26,9 @@ pub const RUNTIME_KEY_BASE: u32 = 0x4000_0000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneRow {
     pub pos: [f32; 3],
+    /// The float rotation last set. The exe's row holds i16s ([`GuidMap::scene_rotation`],
+    /// [`GuidMap::scene_frame`]); this float stands in for the RuntimeSceneObject record's (`0xDF9C90`
+    /// `+0x10`), which no crate models: the seated-human follow reads it (`0x4FCAAB..0x4FCAF1`).
     pub quat: [f32; 4],
     /// `+0x14`: the template it was placed or spawned from, 0 for none.
     pub template: u32,
@@ -75,6 +78,9 @@ pub struct GuidMap {
     names: HashMap<u32, u32>,
     names_of: HashMap<u32, Vec<u32>>,
     scene: HashMap<u32, SceneRow>,
+    /// Each live row's rotation as the exe stores it (`+0x0C`–`+0x12`, cvtt(q × 32000) as i16), beside
+    /// [`SceneRow::quat`]'s float.
+    rot: HashMap<u32, [i16; 4]>,
     entity: HashMap<u32, Entity>,
     key_of: HashMap<Entity, u32>,
     next_runtime: u32,
@@ -104,6 +110,7 @@ impl GuidMap {
             names: HashMap::new(),
             names_of: HashMap::new(),
             scene: HashMap::new(),
+            rot: HashMap::new(),
             entity: HashMap::new(),
             key_of: HashMap::new(),
             next_runtime: RUNTIME_KEY_BASE,
@@ -244,8 +251,10 @@ impl GuidMap {
         self.names.get(&name_hash).copied()
     }
 
-    /// Add or replace `key`'s SceneObject row.
+    /// Add or replace `key`'s SceneObject row. Its stored rotation is the float's i16s, as the Transform
+    /// reader (`0x63D7F0..0x63D837`) and SetTransform (`0x665921..0x665990`) store them.
     pub fn set_scene(&mut self, key: u32, row: SceneRow) {
+        self.rot.insert(key, crate::hibernation::scene_object_quat(row.quat));
         self.scene.insert(key, row);
     }
 
@@ -254,9 +263,33 @@ impl GuidMap {
         self.scene.get(&key)
     }
 
-    /// SetTransform (`0x6658B0`) on a live row: write the transform and queue the grid re-cell its
-    /// change listener runs (`0x518140`), which the streaming executor performs at its next step,
-    /// and the physics listener's push (`0x434EA0`), which [`take_transform_writes`](Self::take_transform_writes)
+    /// `key`'s stored rotation, the i16s at `+0x0C`–`+0x12`; `None` without a row.
+    pub fn scene_rotation(&self, key: u32) -> Option<[i16; 4]> {
+        self.rot.get(&key).copied()
+    }
+
+    /// `FUN_00434F80` on `key`'s row: the position as is and the stored i16s read back by
+    /// [`scene_object_rotation`](crate::hibernation::scene_object_rotation); `None` without a row.
+    pub fn scene_frame(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+        let row = self.scene.get(&key)?;
+        Some((row.pos, crate::hibernation::scene_object_rotation(self.rot[&key])))
+    }
+
+    /// A raw row write (`FUN_0052FCF0` `0x0052FD0F`–`0x0052FD6E`, `FUN_00530200` `0x005302C3`–`0x0053031C`):
+    /// the position and the i16 rotation go straight into the row, with no container Set, so no change
+    /// listener runs and no re-cell is queued. The float [`SceneRow::quat`] is left as it is. False without a
+    /// row.
+    pub fn write_scene_row(&mut self, key: u32, pos: [f32; 3], rot: [i16; 4]) -> bool {
+        let Some(r) = self.scene.get_mut(&key) else { return false };
+        r.pos = pos;
+        self.rot.insert(key, rot);
+        true
+    }
+
+    /// SetTransform (`0x6658B0`) on a live row: write the transform (the rotation stored as cvtt(q ×
+    /// `[0xBEACCC]` = 32000) i16s, `0x665921..0x665990`) and queue the grid re-cell its change listener
+    /// runs (`0x518140`), which the streaming executor performs at its next step, and the physics
+    /// listener's push (`0x434EA0`), which [`take_transform_writes`](Self::take_transform_writes)
     /// drains. False without a row.
     pub fn set_transform(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
         if !self.set_transform_skipping_physics(key, pos, quat) {
@@ -273,6 +306,7 @@ impl GuidMap {
         let Some(r) = self.scene.get_mut(&key) else { return false };
         r.pos = pos;
         r.quat = quat;
+        self.rot.insert(key, crate::hibernation::scene_object_quat(quat));
         if !self.moved.contains(&key) {
             self.moved.push(key);
         }
@@ -330,6 +364,7 @@ impl GuidMap {
     /// Remove `key` entirely: its row, its names, its layer link and its entity link.
     pub fn remove(&mut self, key: u32) {
         self.scene.remove(&key);
+        self.rot.remove(&key);
         self.moved.retain(|&k| k != key);
         self.runtime_layer.remove(&key);
         self.landing_zones.remove(&key);
@@ -469,6 +504,27 @@ mod tests {
         assert!(gm.take_transform_writes().is_empty());
         assert_eq!(gm.take_moved(), vec![7]);
         assert!(!gm.set_transform_skipping_physics(8, [0.0; 3], q), "no row");
+    }
+
+    /// The row keeps the exe's i16s: set_scene and SetTransform store cvtt(q × 32000); the raw write stores
+    /// the words it is given, leaves the float, and queues no re-cell; `scene_frame` reads the words back.
+    #[test]
+    fn the_row_stores_the_exes_i16_rotation() {
+        let mut gm = GuidMap::new();
+        gm.set_scene(7, row(0));
+        assert_eq!(gm.scene_rotation(7), Some([0, 0, 0, 32000]));
+        assert!(gm.set_transform(7, [1.0; 3], [0.0, 0.5, 0.0, -0.5]));
+        assert_eq!(gm.scene_rotation(7), Some([0, 16000, 0, -16000]));
+        gm.take_moved();
+        assert!(gm.write_scene_row(7, [2.0; 3], [-3, 0, 0, 1]));
+        assert!(!gm.write_scene_row(8, [2.0; 3], [0; 4]), "no row");
+        assert!(gm.take_moved().is_empty(), "a raw write runs no listener");
+        assert_eq!(gm.scene(7).unwrap().quat, [0.0, 0.5, 0.0, -0.5], "the float is not the row's");
+        let (pos, rot) = gm.scene_frame(7).unwrap();
+        assert_eq!((pos, rot), ([2.0; 3], crate::hibernation::scene_object_rotation([-3, 0, 0, 1])));
+        assert_eq!(rot, [0.0, 0.0, 0.0, 1.0], "s under [0x00B977F8] reads as the identity");
+        gm.remove(7);
+        assert_eq!((gm.scene_rotation(7), gm.scene_frame(7)), (None, None));
     }
 
     /// Runtime keys are in the 0x40000000 class and never repeat; an entity link is per key.
