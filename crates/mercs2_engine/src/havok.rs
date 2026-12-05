@@ -549,11 +549,14 @@ fn world_fixed_sides() -> Vec<Side> {
 }
 
 /// What a body that moves can bring to a pair with another body of the world, by the same rules as
-/// [`world_fixed_sides`]: the sides of the dynamic prop's two layer records ([`PROP_LAYER_RECORDS`])
-/// and of the boat's.
+/// [`world_fixed_sides`]: the sides of the dynamic prop's two layer records ([`PROP_LAYER_RECORDS`]),
+/// of the boat's and of the car's ([`CAR_LAYER_RECORD`], `0x417A10(0)`). The world filter decides a
+/// car's pairs as any body's (`0x6AF0B0`, `0x6AF0D0`, `0x6AF110` → `FUN_006AF040`), from the car's
+/// filter infos; G4 (`the_mid_mission_cars_pairs_are_filtered_as_the_exe_filters_them`) gates them.
 fn world_moving_sides() -> Vec<Side> {
     let mut sides = Vec::new();
-    for record in PROP_LAYER_RECORDS.iter().chain([&class_record(BOAT_OWNER).unwrap_or_else(|e| panic!("{e}")).layer_record]) {
+    let class = |owner| &class_record(owner).unwrap_or_else(|e| panic!("{e}")).layer_record;
+    for record in PROP_LAYER_RECORDS.iter().chain([class(BOAT_OWNER), class(CAR_OWNER)]) {
         record_sides(record, &mut sides);
     }
     sides
@@ -602,7 +605,7 @@ pub fn interim_unsupported_boat(c: &WorldBody) -> Vec<String> {
 /// **INTERIM, with [`interim_unsupported`].** Whether the port can collide a dynamic prop's body `c`
 /// with what it can meet: every unported pair, or none, by [`interim_unsupported_boat`]'s walk. A
 /// body that moves is tested against the world's fixed bodies ([`world_fixed_sides`]) and against
-/// the bodies that move ([`world_moving_sides`]: other props and the boats); a prop's fixed body
+/// the bodies that move ([`world_moving_sides`]: other props, the boats and the cars); a prop's fixed body
 /// against the bodies that move only.
 pub fn interim_unsupported_prop(c: &WorldBody) -> Vec<String> {
     let mut against = world_moving_sides();
@@ -623,11 +626,15 @@ fn side_of(c: &WorldBody) -> Side {
 
 /// Every pair of the body `c` with a side of `against`, in either order, that [`walk_top`] refuses.
 fn unported_pairs(c: &WorldBody, against: &[Side]) -> Vec<String> {
+    unported_side_pairs(&side_of(c), against)
+}
+
+/// [`unported_pairs`] of the side `body`.
+fn unported_side_pairs(body: &Side, against: &[Side]) -> Vec<String> {
     let filter = opening_level_filter();
-    let body = side_of(c);
     let mut out = BTreeSet::new();
     for other in against {
-        for (a, b) in [(other, &body), (&body, other)] {
+        for (a, b) in [(other, body), (body, other)] {
             if let Err(why) = walk_top(a, b, &filter) {
                 out.insert(why);
             }
@@ -3440,6 +3447,9 @@ mod retail {
         let mut hull = 0;
         let mut no_wheels = Vec::new();
         let mut first_built = None;
+        let moving = world_moving_sides();
+        let against: Vec<Side> = world_fixed_sides().into_iter().chain(world_moving_sides()).collect();
+        let mut unported: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
         for (&template, record) in &cars {
             let template_wheels = wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]);
             let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else {
@@ -3462,6 +3472,17 @@ mod retail {
             match car(CarRecords { physics: record, wheels: template_wheels }, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)) {
                 Ok(b) => {
                     *built.entry(b.bodies.len()).or_default() += 1;
+                    for body in &b.bodies {
+                        let Some(side) = built_side(body) else { continue };
+                        // Every kind a car's body holds is one the props' interim check tests against.
+                        assert!(moving.iter().any(|s| (s.ty, s.info & 31) == (side.ty, side.info & 31)), "template 0x{template:08X}: root type {} layer {}", side.ty, side.info & 31);
+                        for c in &side.children {
+                            assert!(moving.iter().any(|s| s.children.iter().any(|k| (k.0, k.1 & 31) == (c.0, c.1 & 31))), "template 0x{template:08X}: child type {} layer {}", c.0, c.1 & 31);
+                        }
+                        for why in unported_side_pairs(&side, &against) {
+                            unported.entry(why).or_default().insert(template);
+                        }
+                    }
                     let n = b.actor.as_ref().expect("every built car has its actor").wheels.len();
                     *by_wheels.entry(n).or_default() += 1;
                     if n == 0 {
@@ -3487,6 +3508,11 @@ mod retail {
         assert_eq!(no_wheels, CAR_CENSUS_NO_WHEELS, "templates built without a wheel, with their UseIkarugaShape");
         assert_eq!(hull, CAR_CENSUS_HULL, "templates built with the UseIkarugaShape hull");
         assert_eq!(refused, CAR_CENSUS_REFUSED, "templates refused");
+        for (why, t) in &unported {
+            println!("[car-census] {} templates' bodies could meet a world body in a pair the port does not collide: {why}", t.len());
+        }
+        let unported: Vec<(&str, usize)> = unported.iter().map(|(why, t)| (why.as_str(), t.len())).collect();
+        assert_eq!(unported, CAR_CENSUS_UNPORTED_PAIRS, "the built car bodies' unported pairs with the world's sides");
         let (template, mut record, model) = first_built.expect("a template that builds");
         record.words[CAR_USE_IKARUGA_SHAPE / 4] = 1;
         let m = unit(&mut w, model);
@@ -3548,6 +3574,22 @@ mod retail {
         "0x8000933C: no model",
         "0x800099A1: model 0x20197359: no model ASET for 0x20197359",
     ];
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built car bodies against every side a
+    /// fixed or a moving body of the world can bring ([`world_fixed_sides`], [`world_moving_sides`]) by
+    /// [`walk_top`]: each pair the port does not collide, with how many templates' bodies could meet it.
+    /// What the switch-on's narrowphase meets as its own hard errors; not a refusal.
+    const CAR_CENSUS_UNPORTED_PAIRS: [(&str, usize); 0] = [];
+
+    /// A built body as a [`Side`]: its root shape's type and its filter info, and a list's children;
+    /// `None` for a body without a shape (no collidable).
+    fn built_side(b: &BuiltBody) -> Option<Side> {
+        let shape = b.shape.as_ref()?.to_root_shape().unwrap_or_else(|e| panic!("node {}: {e}", b.node));
+        let children = match &shape {
+            RootShape::List(l) => l.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info)).collect(),
+            RootShape::Convex(_) => Vec::new(),
+        };
+        Some(Side { ty: shape.shape_type(), info: b.collision_filter_info, children })
+    }
 
     /// One car of the G1 table (`gate_data/car_bodies/car_bodies_MM.tsv`, made by the notes repo's
     /// [`vehicle_bodies/gate/car_bodies.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_bodies.py)
@@ -3772,6 +3814,182 @@ mod retail {
         assert_eq!(differ, Vec::<u32>::new(), "cars built otherwise than the capture holds them");
         assert_eq!((same, hulls), (19, 2), "cars compared, of them with the extra hull");
     }
+
+    /// The owner class of a G4 object, by its owner's vtable.
+    fn owner_class(owner: u32) -> &'static str {
+        match owner {
+            TERRAIN_OWNER => "terrain",
+            STATIC_OWNER => "static",
+            DYNAMIC_PROP_OWNER => "prop",
+            CAR_OWNER => "car",
+            BOAT_OWNER => "boat",
+            HUMAN_OWNER => "character",
+            0x00BA_9720 => "aircraft",
+            0 => "no owner",
+            _ => "other",
+        }
+    }
+
+    /// The answers of one G4 row by the decision `d(a, b)` (`FUN_006AF040`'s ECX and pushed info), in
+    /// the order and with the arguments each exe entry passes it (`car_pair_filter.py`):
+    /// - `T`, the broadphase's `0x6AF0B0(collA, collB)` = `d(collB, collA)`, as the port's addPairs
+    ///   ([`mercs2_physics::hkp::HavokWorld`]'s `add_pairs`): per object, the car as A, then as B;
+    /// - `C`, `0x6AF0D0(contA, contB, keyA, keyB)` = `d(info B, info A)`, as [`walk_top`]'s list-vs-list
+    ///   and the narrowphase's child entries: per (car child, other child), the car as A, then as B;
+    /// - `S`, `0x6AF110` with a parentless cdBodyA = `d(the car list's child info, A's info)`, as
+    ///   [`walk_top`]'s shape-vs-list;
+    /// - `M`, `0x6AF110` with the car child as cdBodyA and a MOPP's triangle container =
+    ///   `d(0, the car child's info)` ([`TRIANGLE_COLLISION_FILTER_INFO`]), as [`triangles`].
+    fn g4_answers(kind: &str, car: (u32, &[u32]), car_index: usize, other: &[(usize, u32, &[u32])], d: &dyn Fn(u32, u32) -> bool) -> (String, String) {
+        let bit = |x: bool| if x { '1' } else { '0' };
+        let (info, children) = car;
+        match kind {
+            "T" => (
+                other.iter().map(|&(k, o, _)| if k == car_index { '-' } else { bit(d(o, info)) }).collect(),
+                other.iter().map(|&(k, o, _)| if k == car_index { '-' } else { bit(d(info, o)) }).collect(),
+            ),
+            "C" => {
+                let oc = other[0].2;
+                (
+                    children.iter().flat_map(|&c| oc.iter().map(move |&o| (o, c))).map(|(o, c)| bit(d(o, c))).collect(),
+                    children.iter().flat_map(|&c| oc.iter().map(move |&o| (c, o))).map(|(c, o)| bit(d(c, o))).collect(),
+                )
+            }
+            "S" => (children.iter().map(|&c| bit(d(c, other[0].1))).collect(), "-".into()),
+            "M" => (children.iter().map(|&c| bit(d(TRIANGLE_COLLISION_FILTER_INFO, c))).collect(), "-".into()),
+            k => panic!("G4 row kind {k}"),
+        }
+    }
+
+    /// G4: the pair filtering of the 19 cars of `20261021_chris-jacobs-mid-mission`
+    /// (`gate_data/car_pair_filter/pairs_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_pair_filter.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_pair_filter.py),
+    /// which calls the world filter's own vtable slots `0x6AF0B0`, `0x6AF0D0` and `0x6AF110` in the
+    /// emulator on the capture's objects). The capture's layer table is the world's
+    /// ([`opening_level_filter`]). Each car is built by [`car`] as G1 builds it; with its body's and
+    /// children's filter infos, the world filter answers every pair as the exe did, bit for bit
+    /// ([`g4_answers`]): against every other object of the broadphase (terrain, statics, props, cars,
+    /// boats, the aircraft, the characters' phantoms and the rest), each child pair with the lists of
+    /// terrain, props, cars, boats and the aircraft, each convex root against the car's children, and
+    /// each car child against the terrain MOPP's triangles. The shared-group rejections are the exe's
+    /// count (each car against the phantom of its own group, both orders). Negative controls: without
+    /// the shared-group rule, and with layer 11's word admitting layer 1 (a car's layer-11 hull against
+    /// the terrain's layer-1 child), the pinned numbers of answers differ.
+    #[test]
+    fn the_mid_mission_cars_pairs_are_filtered_as_the_exe_filters_them() {
+        let text = include_str!("../gate_data/car_pair_filter/pairs_MM.tsv");
+        let (mut table, mut exe_group) = (None, None);
+        let mut objs: Vec<(usize, u8, u32, u32, Vec<u32>)> = Vec::new();
+        let mut rows = Vec::new();
+        for l in text.lines() {
+            if let Some(p) = l.strip_prefix("# paths group 0x6AF059=") {
+                exe_group = Some(p.split(' ').next().expect("a count").parse::<usize>().expect("a count"));
+                continue;
+            }
+            if l.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = l.split('\t').collect();
+            match f[0] {
+                "table" => table = Some(words::<32>(f[1])),
+                "obj" => {
+                    let children = if f[6] == "-" { Vec::new() } else { f[6].split(';').map(|c| hex(c.split(':').nth(1).expect("a child's info"))).collect() };
+                    objs.push((f[1].parse().expect("an index"), f[2].parse().expect("a type"), hex(f[3]), hex(f[4]), children));
+                }
+                k => rows.push((k.to_string(), f[1].parse::<usize>().expect("a car index"), f[2].to_string(), f[3].to_string(), f[4].to_string())),
+            }
+        }
+        let table = table.expect("the table row");
+        assert_eq!(table, opening_level_filter().layer_table, "the capture's layer table against the world's");
+        assert_eq!(objs.len(), 1065, "the broadphase's objects");
+
+        // The port's cars, as G1 builds them, by their object's index.
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let records = car_records();
+        let wheels = car_wheels();
+        let mut cars: HashMap<usize, (u32, Vec<u32>)> = HashMap::new();
+        for c in captured_cars() {
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let r = CarRecords { physics: &records[&c.template], wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(r, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            let side = built_side(&b.bodies[0]).expect("a car body with a shape");
+            let o = objs.iter().find(|o| o.2 == CAR_OWNER && o.3 == c.filter).unwrap_or_else(|| panic!("car 0x{:08X}: no object with its filter info", c.guid));
+            assert_eq!((side.info, side.children.iter().map(|k| k.1).collect::<Vec<_>>()), (o.3, o.4.clone()), "car 0x{:08X}: built infos against the object's", c.guid);
+            cars.insert(o.0, (side.info, side.children.into_iter().map(|k| k.1).collect()));
+        }
+        assert_eq!(cars.len(), 19, "the capture's cars");
+
+        let all: Vec<(usize, u32, &[u32])> = objs.iter().map(|o| (o.0, o.3, o.4.as_slice())).collect();
+        let class_of: HashMap<usize, &str> = objs.iter().map(|o| (o.0, owner_class(o.2))).collect();
+        let run = |d: &dyn Fn(u32, u32) -> bool| -> Vec<(String, String)> {
+            rows.iter()
+                .map(|(k, car, other, _, _)| {
+                    let (info, children) = &cars[car];
+                    let other: Vec<(usize, u32, &[u32])> = if k == "T" { all.clone() } else { all.iter().copied().filter(|o| o.0.to_string() == *other).collect() };
+                    g4_answers(k, (*info, children), *car, &other, d)
+                })
+                .collect()
+        };
+        let differing = |got: &[(String, String)]| -> usize { got.iter().zip(&rows).map(|((ab, ba), r)| ab.chars().zip(r.3.chars()).chain(ba.chars().zip(r.4.chars())).filter(|(g, w)| g != w).count()).sum() };
+
+        let filter = opening_level_filter();
+        let groups = std::cell::Cell::new(0usize);
+        let port = run(&|a, b| {
+            if (b ^ a) & 0xFFFF_0000 == 0 && b & 0xFFFF_0000 != 0 {
+                groups.set(groups.get() + 1);
+            }
+            filter.is_collision_enabled(a, b)
+        });
+        let mut tally: std::collections::BTreeMap<(String, &str), (usize, usize)> = Default::default();
+        for ((ab, ba), (k, _, other, want_ab, want_ba)) in port.iter().zip(&rows) {
+            assert_eq!((ab.len(), ba.len()), (want_ab.len(), want_ba.len()), "row {k} against {other}: answer counts");
+            if k == "T" {
+                for (o, (g, w)) in all.iter().zip(ab.chars().zip(want_ab.chars())).chain(all.iter().zip(ba.chars().zip(want_ba.chars()))) {
+                    if g != '-' {
+                        let e = tally.entry((k.clone(), class_of[&o.0])).or_default();
+                        e.0 += usize::from(g == '1');
+                        e.1 += 1;
+                    }
+                    assert_eq!(g, w, "T: the car against object {}", o.0);
+                }
+            } else {
+                assert_eq!((ab, ba), (want_ab, want_ba), "row {k} against object {other}");
+                let e = tally.entry((k.clone(), class_of[&other.parse::<usize>().expect("an index")])).or_default();
+                e.0 += ab.chars().chain(ba.chars()).filter(|&c| c == '1').count();
+                e.1 += ab.chars().chain(ba.chars()).filter(|&c| c != '-').count();
+            }
+        }
+        for ((k, class), (on, n)) in &tally {
+            println!("[car-g4] {k} against {class}: {on} of {n} answers collide");
+        }
+        let kinds = ["T", "C", "S", "M"].map(|k| rows.iter().filter(|r| r.0 == k).count());
+        let answers: usize = tally.values().map(|t| t.1).sum();
+        println!("[car-g4] rows T/C/S/M {kinds:?}, {answers} answers, {} shared-group rejections", groups.get());
+        assert_eq!(kinds, [19, 1026, 4674, 19], "rows by kind");
+        assert_eq!(answers, G4_ANSWERS, "answers compared");
+        assert_eq!(Some(groups.get()), exe_group, "the port's shared-group rejections against the exe's");
+
+        let t = filter.layer_table;
+        let no_group = run(&|a, b| {
+            let (sb, sa) = ((b >> 5) & 31, (a >> 5) & 31);
+            !(sb != 0 && sa != 0 && sb != sa) && t[(b & 31) as usize] & (1 << (a & 31)) != 0
+        });
+        let mut wide = t;
+        wide[11] |= 1 << 1;
+        let wide = GroupFilter { layer_table: wide };
+        let hull_on_terrain = run(&|a, b| wide.is_collision_enabled(a, b));
+        let controls = [differing(&no_group), differing(&hull_on_terrain)];
+        println!("[car-g4] controls: without the shared-group rule {} answers differ, layer 11 admitting layer 1 {}", controls[0], controls[1]);
+        assert_eq!(controls, G4_CONTROLS, "answers the negative controls change");
+    }
+
+    /// G4's compared answers.
+    const G4_ANSWERS: usize = 81_824;
+    /// The answers G4's two negative controls change: without the shared-group rule, and with layer
+    /// 11's word admitting layer 1.
+    const G4_CONTROLS: [usize; 2] = [38, 140];
 
     /// `_CarWheel` records written as five hex words each, `;` between records.
     fn captured_wheels(s: &str) -> Vec<CarWheel> {
