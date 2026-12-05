@@ -1955,6 +1955,8 @@ pub struct StreamingWorld {
     tiny_init: bool,
     /// Each model's state machine, read with [`Self::model_states`] (what `GetState` answers a door).
     model_machines: std::collections::HashMap<u32, Option<mercs2_formats::orchestrator::StateMachine>>,
+    /// Each human model's skeleton table ([`Self::human_animation_controller`]), read once per model hash.
+    skeletons: std::collections::HashMap<u32, std::sync::Arc<mercs2_anim::graph::BoneTable>>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -2071,6 +2073,7 @@ impl StreamingWorld {
             tiny_seen: std::collections::HashMap::new(),
             tiny_init: false,
             model_machines: std::collections::HashMap::new(),
+            skeletons: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -3074,6 +3077,8 @@ impl StreamingWorld {
                 let human = crate::spawn::HumanTemplate::of(&self.templates, o.parent).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
                 let e = crate::spawn::spawn_character(world, &human, model, t);
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
+                let controller = self.human_animation_controller(key, o.parent, model).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
+                world.insert_one(e, controller).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
@@ -3165,6 +3170,41 @@ impl StreamingWorld {
             Some(&clip) => mercs2_core::AnimState::playing(clip),
             None => mercs2_core::AnimState::default(),
         }
+    }
+
+    /// The `HumanAnimationControllerNEW` of the spawned human `key` of template `template` and model `model`, with what its
+    /// activation's build reads of the world ([`crate::spawn::HumanAnimationControllerNEW::activate`]):
+    ///
+    /// - the Civ flag: a [`crate::spawn::LABEL_CIV`] among the template's `Label` records. The exe walks the entity's own
+    ///   records then its template's (`0x6499F0(0xDF8108, 1, 1)`); a runtime spawn holds no own `Label` record when it
+    ///   activates in the port (the scripts' labels are added later, by its `OnActivate`, idx89), INFERRED to hold for the
+    ///   exe's spawn worker too (its own-record writes are not read).
+    /// - for a Civ human, the civilian node's reads ([`crate::spawn::CivInputs::read`]): the model's skeleton table, the
+    ///   AnimationLookup rows of [`crate::spawn::CIV_HANDLES`] under the key `0x743B20` builds (the template's
+    ///   `HumanAnimationSet`, and no `RuntimeInventory`: the idx81 listener makes it after idx42, `0x667210`), and the clip
+    ///   assets of those rows ([`load_clip_asset`]).
+    fn human_animation_controller(&mut self, key: u32, template: u32, model: u32) -> Result<crate::spawn::HumanAnimationControllerNEW, String> {
+        use crate::spawn::{CivInputs, HumanAnimationControllerNEW, CIV_HANDLES, LABEL_CIV};
+        let civ = self.templates.labels.get(&template).is_some_and(|l| l.contains(&LABEL_CIV));
+        if !civ {
+            return Ok(HumanAnimationControllerNEW::spawned(key, false, None));
+        }
+        let bones = match self.skeletons.get(&model) {
+            Some(b) => std::sync::Arc::clone(b),
+            None => {
+                let lods = wad::extract_model_lods(&mut self.wad, model)?;
+                let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+                let b = std::sync::Arc::new(mercs2_anim::graph::BoneTable::of_skeleton(&hashes).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
+                self.skeletons.insert(model, std::sync::Arc::clone(&b));
+                b
+            }
+        };
+        let identity = self.templates.animation_sets.get(&template).copied();
+        let lookup_key = mercs2_formats::anim_select::LookupKey::of_human(identity, None, |_| None);
+        let selector = self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?;
+        let wad = &mut self.wad;
+        let inputs = CivInputs::read(selector, &lookup_key, CIV_HANDLES, bones, |clip| load_clip_asset(wad, clip))?;
+        Ok(HumanAnimationControllerNEW::spawned(key, true, Some(inputs)))
     }
 
     /// The controllers and clips `key`'s records give it as its activation completes
