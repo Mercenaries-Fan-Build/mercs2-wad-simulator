@@ -4898,7 +4898,14 @@ mod tests {
                     .collect();
                 let h = host.borrow();
                 let tree = h.widgets_ref();
-                let quads = crate::widget_pass::quads(tree, 2).expect("the boot's quads");
+                let vz = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+                let mut assets = crate::asset::AssetSource::discover(&vz, &[]).unwrap_or_else(|e| panic!("{e}"));
+                let mut cache = crate::widget_pass::FontCache::default();
+                let all = crate::widget_pass::quads(tree, 2, &mut crate::widget_pass::AssetFonts(&mut assets, &mut cache)).expect("the boot's quads");
+                let glyphs = all.iter().filter(|q| matches!(q.texture, Some(crate::widget_pass::TextureKey::Hash(_)))).count();
+                assert!(glyphs > 0, "the HUD's counters are drawn as glyph quads");
+                let quads: Vec<crate::widget_pass::WidgetQuad> =
+                    all.into_iter().filter(|q| !matches!(q.texture, Some(crate::widget_pass::TextureKey::Hash(_)))).collect();
                 let items: Vec<crate::widgets::DrawItem> = (0..2)
                     .flat_map(|vp| tree.draw_items(vp))
                     .filter(|i| matches!(i.kind, crate::widgets::WidgetKind::Image | crate::widgets::WidgetKind::Sprite))
@@ -4925,6 +4932,30 @@ mod tests {
                 }
                 println!("[widget pass] {} quads: {rect_compared} rects and {compared} colours compared with the capture's", quads.len());
                 assert!(rect_compared >= 10 && compared >= 1, "the capture has quads to compare");
+                // Text widget 90 (`MrxGuiHudAmmoCountersNew`, "200" in `english_20`, right-justified in
+                // `[1271.875, 93.75, 1328.125, 129.375]`): the layout of `0x00625780`, from the font's own
+                // advances. The expected values are the exe's formula (`0x00625882`) written out here from the
+                // font's glyph table, not read back from `text_quads`.
+                {
+                    let item = tree.draw_items(1).into_iter().chain(tree.draw_items(0)).find(|i| i.handle == 90).expect("widget 90 is in the pass");
+                    let t = tree.get(90).unwrap().text.as_ref().unwrap();
+                    assert_eq!((t.text.as_str(), t.font.as_str(), t.justification), ("200", "english_20", 1));
+                    let container = assets.extract_container_typed(mercs2_formats::hash::pandemic_hash_m2("english_20"), mercs2_formats::types::TYPE_HASH_FONT).unwrap();
+                    let font = mercs2_formats::font::parse_font(&container).unwrap();
+                    let adv = |c: char| font.glyphs.iter().find(|g| g.code == c as u16).unwrap().advance as f32;
+                    let aspect = tree.viewports().unwrap().aspect;
+                    let xs = aspect * 1.0 * f32::from_bits(0x3F2A_AAAB);
+                    let run = (adv('2') + adv('0') + adv('0')) * xs;
+                    let x0 = (item.rect[2] - item.rect[0] - run) + item.rect[0];
+                    let mut fonts = crate::widget_pass::AssetFonts(&mut assets, &mut cache);
+                    let mut out = Vec::new();
+                    crate::widget_pass::text_quads(&item, t, aspect, &mut fonts, &mut out).unwrap();
+                    assert_eq!(out.len(), 3);
+                    assert_eq!(out[0].rect[0].to_bits(), x0.to_bits(), "the first glyph's x");
+                    assert_eq!(out[1].rect[0].to_bits(), (x0 + adv('2') * xs).to_bits(), "the second glyph's x");
+                    assert_eq!(out[2].rect[0].to_bits(), (x0 + adv('2') * xs + adv('0') * xs).to_bits(), "the third glyph's x");
+                    println!("[text layout] slot 90 \"200\": run {run}, first glyph x {x0}, rect {:?}", item.rect);
+                }
             }
 
             // The releases the boot makes, against the same capture. `_SetupMasterLayouts`
