@@ -354,6 +354,41 @@ pub trait SceneHost {
     fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String>;
     /// `instance`'s `+0x30` word minus 1 (`0x0052FDC5`, `0x005302B1`).
     fn instance_countdown(&mut self, instance: u32) -> Result<(), String>;
+    /// `guid`'s RuntimeFakeProjectile row (container `0x017BED98`): the record's handle `+0x10`–`+0x1C`,
+    /// refreshed through `FUN_005857E0` when the container's generation `+0x48` moved (`0x0052FDE2`,
+    /// `0x00530005`, `0x0052FE8E`, `0x005300F8`).
+    fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String>;
+    /// `FUN_0064A600` on RuntimeFakeProjectile (`edi` = `0x017BEDB0`): `guid`'s row takes `row`'s `0x44` bytes,
+    /// a new row when it has none (true; the container's count `+0x1C` and generation `+0x48` go up). The
+    /// frame writes through the record's cached row are the same copy into a row that exists (false).
+    fn set_fake_row(&mut self, guid: u32, row: &FakeProjectileRow) -> Result<bool, String>;
+    /// `0x005E0580` on RuntimeFakeProjectile `0x017BED98`: `guid`'s row goes; a row it does not have stays
+    /// absent. The id it reports is [`RoundHost::row_removed`]'s.
+    fn remove_fake_row(&mut self, guid: u32) -> Result<(), String>;
+}
+
+/// A RuntimeFakeProjectile row (container `0x017BED98`, stride `0x44`: `[0x017BEDBC]`, set by its ctor at
+/// `0x0063DF63`): a tracer round's. [`init_round`] inserts it (`0x0053232E`); the flight code reads and writes its
+/// two frames through the record's handle `+0x10`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FakeProjectileRow {
+    /// `+0x00`: the aim converge's distance from the Players aim point to the SceneObject. The check
+    /// compares the record's `+0x64` with it (`0x00531095`).
+    pub range: f32,
+    /// `+0x04`–`+0x23`: the frame [`place_flight`] (`FUN_0052FDD0`, `0x0052FDFE`) writes and
+    /// [`pose_fetch`](crate::projectile::pose_fetch) (`0x0052FEAA`) reads.
+    pub placed: WeaponFrame,
+    /// `+0x24`–`+0x43`: the frame [`record_write`] (`FUN_0052FFF0`, `0x00530021`) writes and
+    /// [`record_poses`](crate::projectile::record_poses) (`0x00530114`) reads.
+    pub recorded: WeaponFrame,
+}
+
+/// `guid`'s RuntimeFakeProjectile row for a record with flag 8. The exe reads through the row its handle
+/// gives without a check; with none that is a read through null at `at` (retail defect catalog): an error.
+pub(crate) fn tracer_row<H: SceneHost + ?Sized>(host: &H, guid: u32, at: &str) -> Result<FakeProjectileRow, String> {
+    host.fake_row(guid)?.ok_or_else(|| {
+        format!("round 0x{guid:08X}: {at}: flag 8 with no RuntimeFakeProjectile row, which retail reads through null")
+    })
 }
 
 /// What the spawn reads and calls outside the crate. The row queries answer a guid's OWN row only. The
@@ -541,20 +576,48 @@ fn x87(v: f32) -> f32 {
 
 /// `FUN_0052FDD0(record, b)` with `eax` = `a` (the render-transform write's `0x2000` branch, and
 /// [`init_round`]'s aim converge and pre-advance): place a round in flight.
-/// 1. With a tracer (flag 8, `0x0052FDE2`): its RuntimeFakeProjectile row's frame takes `a` and the rest
-///    takes `b`. Not ported: an error.
-/// 2. [`scene_place`] (`FUN_0052FCF0`) with `a`.
+/// 1. With a tracer (flag 8, `0x0052FDE2`): its RuntimeFakeProjectile row's frame at `+0x04` takes `a`
+///    ([`copy_frame`], `0x0052FDFE`–`0x0052FE35`), and [`scene_place`] (`FUN_0052FCF0`) takes `b`.
+/// 2. Without: [`scene_place`] with `a`.
 /// 3. When the round has a RuntimeSceneObject row (`0x0052FE4B`), [`follow_links`] (`FUN_00530200`).
-pub fn place_flight<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, linked: &[u32; 4], a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
+pub fn place_flight<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, linked: &[u32; 4], a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
     if flags & PF_TRACER != 0 {
-        return Err(format!(
-            "round 0x{guid:08X}: FUN_0052FDD0 0x0052FDE2: a tracer round's RuntimeFakeProjectile row frame is not ported"
-        ));
+        let mut row = tracer_row(&*host, guid, "FUN_0052FDD0 0x0052FE00")?;
+        copy_frame(&mut row.placed, a);
+        host.set_fake_row(guid, &row)?;
+        scene_place(host, guid, b)?;
+    } else {
+        scene_place(host, guid, a)?;
     }
-    scene_place(host, guid, a)?;
     if host.scene_record(guid)?.is_some() {
         follow_links(host, guid, flags, linked)?;
     }
+    Ok(())
+}
+
+/// `FUN_0052FFF0(record, b)` with `eax` = `a` and `esi` = the record: the record's pose write.
+/// - With a tracer (flag 8, `0x00530005`): the RuntimeFakeProjectile row's frame at `+0x24` takes `a`
+///   (`0x00530021`–`0x00530058`) and the record's pose (`+0x40`) takes `b`.
+/// - Without (`0x00530097`): the record's pose takes `a`.
+///
+/// Each the way [`copy_frame`] copies. Its callers: the aim converge in [`init_round`] (`0x00532354`) and the
+/// step `FUN_005310C0` (`0x005312C4`).
+pub(crate) fn record_write<H: SceneHost + ?Sized>(
+    host: &mut H,
+    guid: u32,
+    flags: u32,
+    pose: &mut WeaponFrame,
+    a: &WeaponFrame,
+    b: &WeaponFrame,
+) -> Result<(), String> {
+    if flags & PF_TRACER == 0 {
+        copy_frame(pose, a);
+        return Ok(());
+    }
+    let mut row = tracer_row(&*host, guid, "FUN_0052FFF0 0x00530023")?;
+    copy_frame(&mut row.recorded, a);
+    host.set_fake_row(guid, &row)?;
+    copy_frame(pose, b);
     Ok(())
 }
 
@@ -718,11 +781,13 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 /// 5. The aim converge, for a hero round whose owner is its shooter, with spawn flag `0x1`: the Players
 ///    record's `+0x124` point `a` and `+0x130` point `b`; `dist` = the SceneObject from `a`; the target
 ///    `t` = the SceneObject + its forward × `dist`; `n` = [`normalise`]`(t − b)`; the frame looking along `n`
-///    from `t − n × dist`, counter 1, goes to [`place_flight`] with the SceneObject's pose, and
-///    becomes the record's pose (`FUN_0052FFF0`). With `0x800` the round first gets a tracer
-///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`, keyed by the round; its new row is reported with
+///    from `t − n × dist`, counter 1, goes to [`place_flight`] with the SceneObject's pose, then to
+///    [`record_write`] (`FUN_0052FFF0`) with it. With `0x800` the round first gets a tracer: `FUN_00532DE0`
+///    into RuntimeFakeProjectile `0x017BED98` ([`SceneHost::set_fake_row`]), keyed by the round, the row
+///    `dist` and the look-at matrix's elements 1..15 ([`FakeProjectileRow`]); a new row is reported with
 ///    that container's id [`RUNTIME_FAKE_PROJECTILE_ID`], −1, which `FUN_00665590` drops, so it sets no id
-///    bit): not ported, an error.
+///    bit; then flag 8 (`0x00532333`). So a tracer round's row frames take the aimed frame and its
+///    SceneObject and record pose keep the SceneObject's pose.
 /// 6. The pre-advance, for an overshoot above 0 without `0x20` or spawn flag `0x10`: `d` = speed ×
 ///    overshoot = `+0x6C`; two poses from the SceneObject ([`pose_fetch`](crate::projectile::pose_fetch),
 ///    `FUN_0052FE70`), each moved `d` along its forward; both in the world box: they go to
@@ -816,17 +881,31 @@ pub fn init_round(
         let scene = scene_pose(&*host, key)?;
         (s38, s58) = (aimed.stamp, scene.stamp);
         if f & 0x800 != 0 {
-            return Err(format!(
-                "round 0x{key:08X}: FUN_00531CC0 0x0053232E: the tracer insert FUN_00532DE0 into RuntimeFakeProjectile 0x017BED98 is not ported"
-            ));
+            // The insert's source is CC0's [esp+0x70] (0x0053231F): `dist` (0x00532328) over element 0 of the
+            // look-at matrix FUN_005211A0 wrote there (0x005322B2), then elements 1..15, then the stack dword
+            // after the matrix, which CC0 never writes (G23: the 0xA5 fill in every row). That dword is frame
+            // B's rotation w, which record_write below overwrites before anything reads it; the port inserts 0.
+            let w = |i: usize| m[i];
+            let row = FakeProjectileRow {
+                range: dist,
+                placed: WeaponFrame { pos: [w(1), w(2), w(3)], stamp: w(4).to_bits(), quat: [w(5), w(6), w(7), w(8)] },
+                recorded: WeaponFrame { pos: [w(9), w(10), w(11)], stamp: w(12).to_bits(), quat: [w(13), w(14), w(15), 0.0] },
+            };
+            if host.set_fake_row(key, &row)? {
+                host.row_added(key, RUNTIME_FAKE_PROJECTILE_ID);
+            }
+            f |= PF_TRACER;
         }
         place_flight(host, key, f, &rec.linked, &aimed, &scene)?;
-        copy_frame(&mut rec.pose, &aimed);
+        record_write(host, key, f, &mut rec.pose, &aimed, &scene)?;
     }
     if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
         let d = rec.speed * params.overshoot;
         rec.pull_back = d;
-        let (mut p1, mut p2) = crate::projectile::pose_fetch(f, (s58, s38), || host.scene_frame(key)).map_err(|e| format!("round 0x{key:08X}: {e}"))?;
+        let (mut p1, mut p2) = crate::projectile::pose_fetch(f, (s58, s38), || host.scene_frame(key), || {
+            tracer_row(&*host, key, "FUN_0052FE70 0x0052FEAA").map(|r| r.placed)
+        })
+        .map_err(|e| format!("round 0x{key:08X}: {e}"))?;
         for p in [&mut p1, &mut p2] {
             let fwd = forward(p.quat);
             p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
@@ -974,7 +1053,8 @@ pub fn spawn_round<H: RoundHost>(
 /// 1. No RuntimeProjectile row: nothing.
 /// 2. The round's rows go from RuntimeFakeProjectile `0x017BED98`, RuntimeFlightNoise `0x017BEDE8` and
 ///    RuntimeHomingProjectile `0x017BF6F8`, in that order (`0x005E0580` each, which reports the id to
-///    [`RoundHost::row_removed`] whether or not a row went). Of the three, this crate holds only RuntimeFlightNoise.
+///    [`RoundHost::row_removed`] whether or not a row went). This crate holds RuntimeFlightNoise; the host
+///    holds RuntimeFakeProjectile ([`SceneHost::remove_fake_row`]); RuntimeHomingProjectile is not held.
 /// 3. A round the pool takes back ([`RoundPool::release`]) leaves the world ([`RoundHost::deactivate`]; its
 ///    RuntimeOwnerGuid row goes when the sweep reports id 217), loses [`PF_LAUNCHED`], lowers
 ///    [`RoundSpawn::pooled`] (0 below 0) and has its sound mark cleared. Its RuntimeProjectile row stays.
@@ -998,6 +1078,7 @@ pub fn destroy_round(
     }
     let Some(e) = table.entity(guid) else { return Ok(()) };
     let flags = world.get::<&RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags;
+    host.remove_fake_row(guid)?;
     host.row_removed(guid, RUNTIME_FAKE_PROJECTILE_ID);
     remove_row::<RuntimeFlightNoise>(world, e, guid)?;
     host.row_removed(guid, RUNTIME_FLIGHT_NOISE_ID);
@@ -1119,6 +1200,15 @@ mod tests {
             panic!("G22 runs FUN_00531850 only")
         }
         fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn fake_row(&self, _guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn set_fake_row(&mut self, _guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn remove_fake_row(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
     }
@@ -1495,6 +1585,9 @@ mod tests {
         inst_count: u32,
         /// The `calls` index of the last place's `D` entry, which its record frame and countdown complete.
         place: Option<usize>,
+        /// The round's RuntimeFakeProjectile row (G23 runs the insert and the row's reads and writes from
+        /// the bytes on MM's container, which holds no row before).
+        fake: Option<FakeProjectileRow>,
         // the spawn's side, for the end-to-end test
         template: u32,
         pp: Option<ProjectilePhysics>,
@@ -1525,16 +1618,30 @@ mod tests {
             panic!("FUN_00531CC0 never reaches SetTransform")
         }
         fn write_scene_row(&mut self, guid: u32, pos: [f32; 3], quat: [i16; 4]) -> Result<bool, String> {
-            assert_eq!(guid, self.key, "G23's non-tracer rows place no links");
-            let q = |a: i16, b: i16| u32::from(a as u16) | (u32::from(b as u16) << 16);
+            if guid != self.key {
+                // a tracer round's links (FUN_00530200): their SceneObject rows are the capture's, which G23
+                // writes without logging; every such row in G23 has one (no crash at 0x005302D8)
+                assert!(self.fake.is_some(), "G23's non-tracer rows place no links");
+                return Ok(true);
+            }
+            let q =|a: i16, b: i16| u32::from(a as u16) | (u32::from(b as u16) << 16);
             let so = [pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits(), q(quat[0], quat[1]), q(quat[2], quat[3])];
             self.place = Some(self.calls.len());
             let entry = self.place_entry(&so);
             self.calls.push(entry);
+            // G23 logs the tracer row after each place of a round with one (its frame A is written first)
+            if let Some(row) = self.fake {
+                self.calls.push(fake_entry(&row));
+            }
             Ok(true)
         }
         fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
-            assert_eq!(guid, self.key, "G23's non-tracer rows place no links");
+            if guid != self.key {
+                // the links' RuntimeSceneObject rows: FUN_006496B0 on the capture's 0x00DF9C90, where only the
+                // hero 0x40005398 has one (ws-weapons15)
+                assert!(self.fake.is_some(), "G23's non-tracer rows place no links");
+                return Ok(None);
+            }
             Ok(self.rso.map(|instance| SceneRecord { frame: self.record_frame(), instance }))
         }
         fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String> {
@@ -1549,6 +1656,38 @@ mod tests {
             self.refresh_place();
             Ok(())
         }
+        fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            assert_eq!(guid, self.key);
+            Ok(self.fake)
+        }
+        /// The insert (no row yet) logs its row as G23's `F` does.
+        fn set_fake_row(&mut self, guid: u32, row: &FakeProjectileRow) -> Result<bool, String> {
+            assert_eq!(guid, self.key);
+            let new = self.fake.is_none();
+            if new {
+                let bytes: String = fake_words(row).iter().flat_map(|w| w.to_le_bytes()).map(|b| format!("{b:02x}")).collect();
+                self.calls.push(format!("F:{bytes}"));
+            }
+            self.fake = Some(*row);
+            Ok(new)
+        }
+        fn remove_fake_row(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("FUN_00531CC0 removes no row")
+        }
+    }
+
+    /// A RuntimeFakeProjectile row's 17 words in the exe's layout.
+    fn fake_words(r: &FakeProjectileRow) -> Vec<u32> {
+        let frame = |f: &WeaponFrame| [f.pos[0].to_bits(), f.pos[1].to_bits(), f.pos[2].to_bits(), f.stamp, f.quat[0].to_bits(), f.quat[1].to_bits(), f.quat[2].to_bits(), f.quat[3].to_bits()];
+        let mut w = vec![r.range.to_bits()];
+        w.extend(frame(&r.placed));
+        w.extend(frame(&r.recorded));
+        w
+    }
+
+    /// G23's `T` entry: the row's 17 words.
+    fn fake_entry(r: &FakeProjectileRow) -> String {
+        format!("T:{}", fake_words(r).iter().map(|w| format!("0x{w:08X}")).collect::<Vec<_>>().join(","))
     }
 
     impl InitHost {
@@ -1678,7 +1817,10 @@ mod tests {
     /// [`place_flight`] runs here, through the SceneHost methods: each place's `D` entry is the SceneObject row,
     /// the RuntimeSceneObject frame and the instance counter it leaves. The record, the parity, the SceneObject
     /// byte, the host calls in order, the RuntimeFlightNoise and RuntimeOwnerGuid rows and every crash match. A
-    /// tracer insert (`F`) is the port's named error, and the calls before it match. RuntimeFlightNoise `+0x1D`–`+0x1F` are the exe's stack bytes
+    /// tracer round's RuntimeFakeProjectile row matches as inserted (`F`, `FUN_00532DE0` and `FUN_0064A600`
+    /// run from the bytes on MM's container), after each place (`T`) and at the return (`T`): the place's
+    /// tracer branch `0x0052FDE2`, `FUN_0052FFF0`'s `0x00530005` and the pre-advance's pose fetch `0x0052FE8E`.
+    /// The row's `+0x40` at the insert and RuntimeFlightNoise `+0x1D`–`+0x1F` are the exe's stack bytes
     /// (catalogued) and are counted, not compared.
     #[test]
     fn init_round_matches_fun_00531cc0() {
@@ -1712,6 +1854,7 @@ mod tests {
         }
         let or = |s: &'static str, d: &'static str| if s == "*" { d } else { s };
         let (mut rows, mut crashes, mut tracers, mut placed, mut stack_tails) = (0, 0, 0, 0, BTreeMap::new());
+        let mut fake_tails = BTreeMap::new();
         for line in G23.lines().filter(|l| l.starts_with("c\t")) {
             let c: Vec<&str> = line.split('\t').collect();
             let key = hex(c[1]);
@@ -1780,14 +1923,7 @@ mod tests {
             let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
             let exe_calls: Vec<&str> = if c[23] == "-" { Vec::new() } else { c[23].split('|').collect() };
             rows += 1;
-            if let Some(tracer) = exe_calls.iter().position(|s| s.starts_with('F')) {
-                let err = got.expect_err(line);
-                assert!(err.contains("0x0053232E"), "{line}: {err}");
-                let port: Vec<&str> = host.calls.iter().map(String::as_str).collect();
-                assert_eq!(port, exe_calls[..tracer].iter().filter(|s| !s.starts_with('J')).copied().collect::<Vec<_>>(), "{line}: calls before the tracer");
-                tracers += 1;
-                continue;
-            }
+            tracers += usize::from(exe_calls.iter().any(|s| s.starts_with('F')));
             if let Some(at) = c[19].strip_prefix("crash:") {
                 let err = got.expect_err(line);
                 assert!(err.contains(at), "{line}: {err}");
@@ -1804,10 +1940,29 @@ mod tests {
             assert_eq!(full_words(&rec), exe_rec, "{line}: the record");
             assert_eq!(state.spawn.parity.to_string(), c[21], "{line}: the parity");
             assert_eq!(format!("0x{:02X}", host.scene_1a), c[22], "{line}: SceneObject +0x1A");
-            // the waterline query is the last call
+            // the waterline query is the last call; then G23's last T, the tracer row at the return
             let mut port = host.calls.clone();
             port.extend(wlog);
-            let exe: Vec<String> = exe_calls.iter().filter(|s| !s.starts_with(['J', 'N', 'O'])).map(|s| s.to_string()).collect();
+            port.extend(host.fake.as_ref().map(fake_entry));
+            // the inserted tracer row's last word is CC0's stack dword after the look-at matrix (the 0xA5
+            // fill): counted, not compared; record_write overwrites it before anything reads it
+            // (frame B's rotation w), so the aim place's T (before record_write) carries it too
+            let mut exe: Vec<String> = exe_calls.iter().filter(|s| !s.starts_with(['J', 'N', 'O'])).map(|s| s.to_string()).collect();
+            let mut tail = None;
+            for (s, p) in exe.iter_mut().zip(port.iter_mut()) {
+                if s.starts_with('F') {
+                    let t = s.split_off(s.len() - 8);
+                    *fake_tails.entry(t.clone()).or_insert(0) += 1;
+                    p.truncate(p.len().saturating_sub(8));
+                    tail = Some(format!(",0x{}", t.to_uppercase()));
+                } else if s.starts_with('T') {
+                    if let Some(t) = tail.take() {
+                        let cut = s.strip_suffix(t.as_str()).unwrap_or_else(|| panic!("{line}: the first T after the F keeps the stack dword")).len();
+                        s.truncate(cut);
+                        p.truncate(cut);
+                    }
+                }
+            }
             assert_eq!(port, exe, "{line}: calls");
             placed += exe.iter().filter(|s| s.starts_with('D')).count();
             // the inserted rows
@@ -1832,9 +1987,11 @@ mod tests {
             assert_eq!(o.len(), 1, "{line}");
             assert_eq!(o[0].split(':').nth(2).unwrap(), format!("0x{:08X}", world.get::<&RuntimeOwnerGuid>(e).unwrap().0), "{line}: RuntimeOwnerGuid");
         }
-        assert_eq!((rows, crashes, tracers, placed), (1757, 141, 96, 184), "G23 rows, crashes, tracers, FUN_0052FDD0 calls");
+        assert_eq!((rows, crashes, tracers, placed), (1757, 149, 96, 296), "G23 rows, crashes, tracers, FUN_0052FDD0 calls");
+        assert_eq!(fake_tails, [("a5a5a5a5".to_string(), 88)].into(), "RuntimeFakeProjectile +0x40 at the insert");
         // the 0xA5 fill, or the upper bytes of a quaternion w an earlier frame read left at [esp+0x48]
-        let tails = [("00003f", 8), ("00803f", 8), ("04353f", 16), ("a5a5a5", 538), ("cc4c3f", 82), ("cccc3e", 8)];
+        // ("7f683f": the tracer rows' aimed frame, w 0x3F687F32)
+        let tails = [("00003f", 8), ("00803f", 8), ("04353f", 16), ("7f683f", 8), ("a5a5a5", 538), ("cc4c3f", 82), ("cccc3e", 8)];
         assert_eq!(stack_tails, tails.map(|(t, n)| (t.to_string(), n)).into(), "RuntimeFlightNoise +0x1D..+0x1F");
     }
 
@@ -1916,6 +2073,17 @@ mod tests {
         }
         fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn fake_row(&self, _guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn set_fake_row(&mut self, _guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        /// MM's RuntimeFakeProjectile container holds no row (`[0x017BEDB4]` = 0, ws-weapons17
+        /// fake_container.log): the destroy's remove finds none.
+        fn remove_fake_row(&mut self, _guid: u32) -> Result<(), String> {
+            Ok(())
         }
     }
 
