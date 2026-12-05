@@ -539,10 +539,12 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
 /// into RuntimePhysicalLink `0xDF9110` under the hero through the streaming world's insert (`0x5271ED`, with the guid
 /// map, the roster and the ECS world borrowed by the binding) and whose edge `+0x04` is 0, as the new-game capture's
 /// Grenade row and edge are (`handoff/parity/ws-weapons33/explore.txt`); the attach then reads the render object
-/// `FUN_00649C60` (the record the Grenade's activation made, `0x6696A0`) and stops at its `+0x10` mark (`0x52721E`), a
-/// word `mercs2_core::RenderNode` does not hold.
+/// `FUN_00649C60` (the record the Grenade's activation made, `0x6696A0`) and sets bit 0 of its `+0x10` (`0x52721E`):
+/// the node's word goes from the constructor's `0x0294` (the Grenade model's INFO `+0x1C` `0x0290`, or 4) to `0x0295`,
+/// as the exe's attach run from the bytes on the new-game capture does (`run_holster_attach.py`, holster_grenade,
+/// `handoff/parity/ws-weapons33/emu_attach_*.txt`), and the binding answers the apply's true.
 #[test]
-fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_render_objects_mark() {
+fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_marks_its_render_object() {
     use mercs2_engine::combat::components::{CarriedBy, RuntimeInventory};
     use mercs2_engine::script::EngineHost;
     use mercs2_engine::script_host::GameScriptHost;
@@ -570,13 +572,10 @@ fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_rend
     guids.borrow_mut().set_scene(hero as u32, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
     let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
     host.borrow().bind_entity(hero, ch);
-    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(grenade)]);
-    }))
-    .expect_err("the attach stops at the render object's mark");
-    let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
     let ro = guids.borrow().runtime_scene(grenade).expect("the Grenade's activation made its record").render_object;
-    assert!(ro != 0 && msg.contains("0x0052721E") && msg.contains(&format!("0x{ro:08X}")), "{msg}");
+    assert_eq!(guids.borrow().render_node(ro).map(|n| n.flags), Some(0x0294), "the constructor's +0x10: INFO +0x1C 0x0290, or 4");
+    assert!(host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(grenade)]), "the loadout applied");
+    assert_eq!(guids.borrow().render_node(ro).map(|n| n.flags), Some(0x0295), "the mark 0x52721E (run_holster_attach holster_grenade)");
     let links = host.borrow().physical_links();
     let r = *links.borrow().record(hero as u32, grenade).expect("the hero's row of the Grenade");
     assert_eq!((r.hardpoint, r.child, r.position, r.rotation, r.serial), (0, grenade, [0.0; 3], [0.0, 0.0, 0.0, 1.0], 2));
