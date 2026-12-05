@@ -1555,11 +1555,15 @@ pub(crate) fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::
 /// The records an entity carries beyond its visual, taken off it: the `RuntimeInventory`, whose
 /// listener's deactivate is `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`), so it outlives the visual; and
 /// the `Equipment` row a spawn answers ([`StreamingWorld::bind_equipment`]), a data row no deactivate
-/// touches.
+/// touches; and a carried weapon's `CarriedBy` edge (its `RuntimeEquipmentLink` row of container `0xDF9510`, made
+/// by `FUN_00527450` through `FUN_00649180`): the EquipmentLink listener's deactivate is `ret 4` and the
+/// WeaponTrigger listener's (vtable `0xBCC4B0` `+0x1C`, `0x6671D0`) drops only the weapon's `0x17BEC08` and
+/// `0x17BF158` rows.
 fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Option<mercs2_core::hecs::EntityBuilder> {
     let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok();
     let equipment = world.remove_one::<crate::combat::components::Equipment>(e).ok();
-    if inventory.is_none() && equipment.is_none() {
+    let carried = world.remove_one::<crate::combat::components::CarriedBy>(e).ok();
+    if inventory.is_none() && equipment.is_none() && carried.is_none() {
         return None;
     }
     let mut records = mercs2_core::hecs::EntityBuilder::new();
@@ -1568,6 +1572,9 @@ fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Optio
     }
     if let Some(equipment) = equipment {
         records.add(equipment);
+    }
+    if let Some(carried) = carried {
+        records.add(carried);
     }
     Some(records)
 }
@@ -1588,7 +1595,9 @@ fn release_visual(guids: &mut mercs2_core::GuidMap, world: &mut mercs2_core::Wor
 
 /// Whether `e` carries any of the records [`take_records`] keeps past a visual.
 pub(crate) fn carries_records(world: &mercs2_core::World, e: mercs2_core::Entity) -> bool {
-    world.get::<&crate::combat::components::RuntimeInventory>(e).is_ok() || world.get::<&crate::combat::components::Equipment>(e).is_ok()
+    world.get::<&crate::combat::components::RuntimeInventory>(e).is_ok()
+        || world.get::<&crate::combat::components::Equipment>(e).is_ok()
+        || world.get::<&crate::combat::components::CarriedBy>(e).is_ok()
 }
 
 /// The visual entity `e` of an activated human `key` goes, its physics `actor` already taken off it. The
@@ -3062,7 +3071,7 @@ impl StreamingWorld {
     /// without a row binds nothing.
     fn bind_equipment(&mut self, key: u32, template: u32) -> Result<(), String> {
         let Some(row) = self.templates.equipment.get(&template) else { return Ok(()) };
-        let class = row.slot_class().map_err(|e| format!("spawn 0x{key:08X} of 0x{template:08X}: {e}"))?;
+        let class = row.slot_class();
         let world = self
             .world
             .clone()
@@ -4555,6 +4564,24 @@ mod stream_collision_tests {
         assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the row's entity stays bound");
         assert!(world.get::<&ModelRef>(e).is_err(), "the visual's components went");
         assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: EquipmentType::Secondary });
+    }
+
+    /// A carried weapon's `CarriedBy` edge (container `0xDF9510`) outlives its visual: its hibernate leaves the
+    /// edge on the same handle, still bound, with the visual's components gone.
+    #[test]
+    fn a_carry_edge_outlives_a_hibernate() {
+        use crate::combat::components::CarriedBy;
+        use mercs2_core::{ModelRef, Transform};
+        const KEY: u32 = 0x4000_5256;
+        let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+        let holder = world.spawn(());
+        let edge = CarriedBy { holder, flags: CarriedBy::EQUIPPED, seq: 3 };
+        let e = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }, edge));
+        guids.bind(KEY, e);
+        release_visual(&mut guids, &mut world, KEY, e);
+        assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the edge's entity stays bound");
+        assert!(world.get::<&ModelRef>(e).is_err() && world.get::<&Transform>(e).is_err(), "the visual's components went");
+        assert_eq!(*world.get::<&CarriedBy>(e).unwrap(), edge);
     }
 
     /// A visual with no records, and any visual of a destroyed (unbound) key, goes whole.
