@@ -10,7 +10,7 @@
 //! world holds, so the calls are recorded here in order ([`Entities::owner_calls`]) and the world
 //! plays them as the owner in charge ([`super::havok_world::HavokWorld`]).
 
-use super::contact::{ContactManager, ContactPoint, ContactPointAddedEvent, ContactPointRemovedEvent, ContactProcessEvent, ProcessEntry};
+use super::contact::{ConstraintAccess, ContactManager, ContactPoint, ContactPointAddedEvent, ContactPointRemovedEvent, ContactProcessEvent, ProcessEntry};
 use super::entity::{ContactListener, RigidBody, RESPONSE_SIMPLE_CONTACT};
 use super::slab::Slab;
 use super::x87::{ld, st};
@@ -43,6 +43,10 @@ pub struct Entities {
     pub world_contact_listeners: Vec<Box<dyn ContactListener>>,
     /// The constraint owner calls of the manager calls made since the world last played them.
     pub(crate) owner_calls: Vec<OwnerCall>,
+    /// Whether the owner in charge is the narrowphase job's counting owner (vtable `0xB5A058`), which defers the
+    /// constraint's add to the commands after its walk, rather than the island (vtable `0xB59BB8`), which adds it
+    /// at once (`0x8EB4C0`), before addContactPoint's listeners run.
+    pub(crate) counting_owner: bool,
 }
 
 impl Entities {
@@ -92,6 +96,7 @@ impl Entities {
         if m.atom.points.is_empty() {
             self.owner_calls.push(OwnerCall::Add(manager));
         }
+        let in_island = self.listener_in_island(manager);
         let Entities { bodies, managers, world_contact_listeners, .. } = &mut *self;
         let m = &mut managers[manager];
         let id = m.allocate_contact_point(point);
@@ -102,10 +107,12 @@ impl Entities {
         let d = [0, 1, 2].map(|k| ld(st(ld(vx[k]) - ld(vy[k]))));
         let n = point.separating_normal.map(ld);
         let projected = st((n[1] * d[1] + n[0] * d[0]) + n[2] * d[2]);
-        let props = &mut m.atom.properties[index];
+        let ContactManager { atom, modifiers, callback_request_flags, body_a, body_b, .. } = m;
+        let props = &mut atom.properties[index];
         props.impulse = 0.0;
         props.user_data = 0;
-        let mut event = ContactPointAddedEvent { body_a: x, body_b: y, id, point, properties: props, projected_velocity: projected, reject: false, delay: 0 };
+        let constraint = ConstraintAccess { modifiers, callback_request_flags, in_island, body_a: *body_a, body_b: *body_b };
+        let mut event = ContactPointAddedEvent { body_a: x, body_b: y, id, point, properties: props, projected_velocity: projected, reject: false, delay: 0, constraint };
         for l in world_contact_listeners.iter_mut().rev() {
             l.contact_point_added(&mut event);
         }
@@ -138,11 +145,30 @@ impl Entities {
         Some(id)
     }
 
+    /// Whether the manager's constraint has its internal record when addContactPoint's listeners run in the exe.
+    /// The island as owner adds a first point's constraint before them (`0x8D3DCD` → `0x8EB4C0` → `0x8E1030`)
+    /// and takes a last point's out at once, where the port records the calls and the world plays them after
+    /// ([`super::havok_world::HavokWorld`]): so the manager's state with the recorded calls for it applied in
+    /// order. The counting owner defers both to its commands, so the manager's state as it is.
+    fn listener_in_island(&self, manager: usize) -> bool {
+        let mut in_island = self.managers[manager].in_island();
+        if !self.counting_owner {
+            for call in &self.owner_calls {
+                match *call {
+                    OwnerCall::Add(c) if c == manager => in_island = true,
+                    OwnerCall::Remove(c) if c == manager => in_island = false,
+                    _ => {}
+                }
+            }
+        }
+        in_island
+    }
+
     /// removeContactPoint `0x8D4180` (manager slot 5): the removed callbacks (world, then the
     /// instance's A and B), the atom's removal (`0x8D4070`), and with no point left the owner's remove
     /// (`+0x10`).
     pub fn remove_contact_point(&mut self, manager: usize, id: u16) {
-        let Entities { bodies, managers, world_contact_listeners, owner_calls } = &mut *self;
+        let Entities { bodies, managers, world_contact_listeners, owner_calls, .. } = &mut *self;
         let m = &managers[manager];
         let (a, b) = (m.body_a, m.body_b);
         let index = m.point_index(id);
