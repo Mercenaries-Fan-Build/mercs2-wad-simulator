@@ -229,8 +229,8 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
 
 /// The player's Use exit, through the calls `mercs2_game`'s world loop makes for it, in its order (the world loop
 /// itself is in the game binary, which has no library target to test it through): `EngineHost::vehicle_exit` of
-/// the seated hero; the seat changes drained at once (`StreamingWorld::seat_change` per change, then
-/// `riding::apply_seat_changes`), as the immediate exit `FUN_0053AD30` unseats within the call (its leave
+/// the seated hero; the seat changes drained at once (`riding::drain_seat_changes`, the function the loop's
+/// `Mercs2Game::apply_seat_changes` calls), as the immediate exit `FUN_0053AD30` unseats within the call (its leave
 /// `0x53AE84` → the unlink `0x534BE0`); the hero placed beside the boat (`PlayerController::place`); then a pass
 /// over the boat (its SetTransform heard, then the link-tree pass). The hero stays where he was placed.
 ///
@@ -273,16 +273,10 @@ fn the_use_exit_leaves_the_hero_where_it_places_him() {
     sh.lua().globals().set("uBoat", Guid(u64::from(boat))).unwrap_or_else(|e| panic!("{e}"));
     sh.lua().globals().set("uHero", Guid(u64::from(hero))).unwrap_or_else(|e| panic!("{e}"));
     let (mut game, mut havok) = (mercs2_engine::havok::HavokGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
-    // `Mercs2Game::apply_seat_changes`' body.
+    // The drain `Mercs2Game::apply_seat_changes` makes.
     let mut drain = || {
-        let changes = host.borrow_mut().take_seat_changes();
-        assert!(!changes.is_empty(), "the script changed a seat");
-        for c in &changes {
-            sw.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("{e}"));
-        }
-        let templates = sw.borrow();
-        mercs2_engine::riding::apply_seat_changes(&mut ecs.borrow_mut(), &guids.borrow(), templates.template_seats(), &mut game, &mut havok, &changes)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let n = mercs2_engine::riding::drain_seat_changes(&host, &ecs, &guids, &mut game, &mut havok).unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(n, 0, "the script changed a seat");
     };
     let pass = || {
         let b = *guids.borrow().scene(boat).expect("the boat's row");
