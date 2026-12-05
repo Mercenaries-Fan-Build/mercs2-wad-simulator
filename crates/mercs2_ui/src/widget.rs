@@ -1640,6 +1640,51 @@ impl WidgetTree {
         let flash = self.widgets.get(&handle)?.kind == WidgetKind::Flash;
         Some((place + if flash { self.active.len() } else { 0 }) as i32)
     }
+
+    /// What the widget pass (`FUN_00619760`, `0x0061980B..0x00619B30`) draws on `viewport`, in draw order:
+    /// every widget on the draw list whose viewport is `viewport` and that is visible, has a colour alpha
+    /// above 0, is not a plain container (tag 0), is awake, is not skipped (`+0xE0`) and is not being
+    /// deactivated (`+0x64`). Flash widgets are the pass's deferred list and go last, in list order, as
+    /// [`Self::draw_rank`] ranks them. A widget the pass draws is a [`DrawItem`] of its kind.
+    ///
+    /// Image and Sprite widgets whose rect is degenerate (`x1 >= x2` or `y1 >= y2`) issue no quad (Q4 of
+    /// `gui_widgets/README.md`); the rect is the corrected one `+0x40..+0x4C`. INFERRED: Text uses the
+    /// same corrected rect; its draw (`0x00622380` class) is not read here.
+    pub fn draw_items(&self, viewport: i32) -> Vec<DrawItem> {
+        let mut ranked: Vec<(i32, DrawItem)> = Vec::new();
+        for &handle in &self.active {
+            let Some(w) = self.widgets.get(&handle) else { continue };
+            if w.viewport != viewport
+                || !w.visible
+                || !(w.color[3] > 0.0)
+                || w.kind == WidgetKind::Container
+                || w.sleep
+                || w.no_update
+                || w.deactivating
+            {
+                continue;
+            }
+            let rect = w.corrected_location;
+            if matches!(w.kind, WidgetKind::Image | WidgetKind::Sprite) && (rect[0] >= rect[2] || rect[1] >= rect[3]) {
+                continue;
+            }
+            let Some(rank) = self.draw_rank(handle) else { continue };
+            ranked.push((rank, DrawItem { handle, kind: w.kind, rect, color: w.color }));
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+/// One widget the widget pass draws: see [`WidgetTree::draw_items`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawItem {
+    pub handle: u64,
+    pub kind: WidgetKind,
+    /// The corrected rect `[x1, y1, x2, y2]`.
+    pub rect: [f32; 4],
+    /// The widget's own RGBA, 0..1.
+    pub color: [f32; 4],
 }
 
 #[cfg(test)]
@@ -1763,6 +1808,41 @@ mod tests {
             t.create(WidgetKind::Container);
         }
         assert_eq!(t.slot_capacity(), (0x180, 0x100));
+    }
+
+    /// The widget pass draws, in list order, only visible, non-container, non-transparent widgets on its
+    /// viewport with a non-degenerate image rect, and every Flash widget after all of them (`0x0061980B`,
+    /// `0x00619ACB`).
+    #[test]
+    fn the_widget_pass_picks_and_orders_what_it_draws() {
+        let mut t = placed();
+        let flash = t.create(WidgetKind::Flash);
+        let container = t.create(WidgetKind::Container);
+        let image = t.create(WidgetKind::Image);
+        let degenerate = t.create(WidgetKind::Image);
+        let clear = t.create(WidgetKind::Text);
+        let other_vp = t.create(WidgetKind::Text);
+        let text = t.create(WidgetKind::Text);
+        for h in [flash, container, image, degenerate, clear, other_vp, text] {
+            t.activate(h, true).unwrap();
+        }
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        for h in [image, text, flash] {
+            t.get_mut(h).unwrap().corrected_location = [10.0, 20.0, 30.0, 40.0];
+        }
+        t.get_mut(degenerate).unwrap().corrected_location = [10.0, 20.0, 10.0, 40.0];
+        t.get_mut(clear).unwrap().color[3] = 0.0;
+        t.get_mut(other_vp).unwrap().viewport = 1;
+        t.get_mut(image).unwrap().color = [0.5, 0.25, 1.0, 0.75];
+        let items = t.draw_items(0);
+        let got: Vec<u64> = items.iter().map(|i| i.handle).collect();
+        assert_eq!(got, [image, text, flash]);
+        assert_eq!(items[0].rect, [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(items[0].color, [0.5, 0.25, 1.0, 0.75]);
+        t.get_mut(text).unwrap().visible = false;
+        let got: Vec<u64> = t.draw_items(0).iter().map(|i| i.handle).collect();
+        assert_eq!(got, [image, flash]);
     }
 
     /// An interpolation moves the rect and colour by velocity × dt each tick, additively, and its completion
