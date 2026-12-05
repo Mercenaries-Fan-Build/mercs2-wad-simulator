@@ -316,6 +316,27 @@ impl AssetSource {
         Ok(out)
     }
 
+    /// Hold an asset at `priority` ([`AssetRegistry::request`]): `Ok(false)` when no open archive carries it.
+    pub fn request_asset(&mut self, type_hash: u32, name_hash: u32, priority: usize) -> Result<bool, String> {
+        let AssetSource { wads, registry, .. } = self;
+        registry.request(wads, type_hash, name_hash, priority)
+    }
+
+    /// Drop one hold ([`AssetRegistry::release`]).
+    pub fn release_asset(&mut self, type_hash: u32, name_hash: u32, priority: usize) -> Result<(), String> {
+        self.registry.release(type_hash, name_hash, priority)
+    }
+
+    /// The outstanding holds of an asset by priority ([`AssetRegistry::held`]).
+    pub fn held_asset(&self, type_hash: u32, name_hash: u32) -> [u32; crate::registry::ASSET_PRIORITIES] {
+        self.registry.held(type_hash, name_hash)
+    }
+
+    /// Whether the asset's chunk is registered (its block resident). No I/O.
+    pub fn asset_resident(&self, type_hash: u32, name_hash: u32) -> bool {
+        self.registry.lookup(type_hash, name_hash).is_some()
+    }
+
     /// Residency + registry counters (resident blocks, registered chunks, first-wins shadowed, evicted).
     pub fn registry_stats(&self) -> RegistryStats {
         self.registry.stats()
