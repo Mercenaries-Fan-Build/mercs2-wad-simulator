@@ -260,9 +260,10 @@ pub trait RoundHost {
     /// `FUN_00432740(guid)` then its object's vtable `+0x90(&v)` (`0x00531FEF`–`0x00532006`): set the body's
     /// velocity. False when `FUN_00432740` gives no object (the exe dereferences it unchecked).
     fn set_body_velocity(&mut self, guid: u32, v: [f32; 3]) -> Result<bool, String>;
-    /// `player`'s Players row (`FUN_006496B0` on `0x00DF9B90`, else the default row `0x00DF9C0C`) holds a
-    /// record pointer: its `+0x124`..`+0x12C` and `+0x130`..`+0x138` (`0x0053207D`–`0x005320FC`). `None`
-    /// when that pointer is 0 (`[0x00DF9C0C]` is 0 in both captures, so a key with no row is `None`).
+    /// `player`'s own Players row (`FUN_006496B0` on `0x00DF9B90`, whose `[+0x08]` is `0xB` in both captures:
+    /// bit 3 set, so no template), else the default row `0x00DF9C0C`, holds a record pointer: its
+    /// `+0x124`..`+0x12C` and `+0x130`..`+0x138` (`0x0053207D`–`0x005320FC`). `None` when that pointer is 0
+    /// (`[0x00DF9C0C]` is 0 in both captures, so a key with no row is `None`).
     fn player_aim(&self, player: u32) -> Option<([f32; 3], [f32; 3])>;
     /// `FUN_00432740(guid)`'s object `+0x414` (`0x0053268E`–`0x005326A1`), `None` for no object.
     fn owner_stance(&mut self, guid: u32) -> Option<u32>;
@@ -275,8 +276,9 @@ pub trait RoundHost {
     /// `weapon`'s own RuntimeWeapon row (`0x017BEC08`; its `[+0x08]` bit 3 is set in both captures, so the
     /// own-row index `FUN_0064A090`, no template): `+0x18` and `+0x1C`.
     fn weapon_row(&self, weapon: u32) -> Option<(u32, u32)>;
-    /// `guid`'s Association row (`FUN_006496B0` on `0x00DF7F88`): its word.
-    fn association(&self, guid: u32) -> Option<u32>;
+    /// `guid`'s own Association row (`0x00DF7F88`): its word. The template fallback of `FUN_006496B0` on
+    /// that container (`[+0x08]` = 0 in both captures) is [`init_round`]'s.
+    fn association_row(&self, guid: u32) -> Option<u32>;
     /// `FUN_0052FDD0(record, b)` with `eax` = `a`: the round's tracer takes `a` (flag 8), its SceneObject and
     /// RuntimeSceneObject take `b` (`FUN_0052FCF0`), and its linked objects follow (`FUN_00530200`).
     fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String>;
@@ -305,23 +307,28 @@ pub fn resolve<T>(host: &impl RoundHost, guid: u32, row: impl Fn(u32) -> Option<
     }
 }
 
-/// `FUN_006496B0` on the ModelName container (`[+0x08]` bit 3 clear): own row, else for a guid not below
-/// 0 the same lookup on its [`scene_template`] (recursive; a template key is below 0, so it stops
-/// there). The spawn then reads the row's word, or `[0x00DF6C84]` = 0 for no row (`0x005318F0`).
-fn model_name(host: &impl RoundHost, guid: u32) -> u32 {
+/// `FUN_006496B0` on a container whose `[+0x08]` bit 3 is clear: own row, else for a guid not below 0 the
+/// same lookup on its [`scene_template`] (recursive; a template key is below 0, so it stops there).
+fn template_row<T>(host: &impl RoundHost, guid: u32, row: impl Fn(u32) -> Option<T>) -> Option<T> {
     let mut g = guid;
     loop {
-        if let Some(w) = host.model_name_row(g) {
-            return w;
+        if let Some(r) = row(g) {
+            return Some(r);
         }
         if (g as i32) < 0 {
-            return 0;
+            return None;
         }
         match scene_template(host, g) {
-            0 => return 0,
+            0 => return None,
             t => g = t,
         }
     }
+}
+
+/// [`template_row`] on the ModelName container (`[+0x08]` = 0 in both captures). The spawn then reads
+/// the row's word, or `[0x00DF6C84]` = 0 for no row (`0x005318F0`).
+fn model_name(host: &impl RoundHost, guid: u32) -> u32 {
+    template_row(host, guid, |g| host.model_name_row(g)).unwrap_or(0)
 }
 
 /// `FUN_006499F0(it, 0x00DF6D88, 1, 1)` (`0x0053185B`–`0x00531876`): the PhysicalLink iterator, falling
@@ -475,8 +482,8 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 /// 7. With `0x20`: the RuntimeFlightNoise row (amplitude = the FlightNoise angles in radians, × the
 ///    CrouchModifier for a hero round whose owner's `+0x414` is 1 and a CrouchModifier not equal to 0; with
 ///    SelfCorrecting 0 the offset is a random vector × 0.5 × amplitude, else 0; rate = Damping).
-/// 8. The RuntimeOwnerGuid row = the shooter. `+0x7C` = the Association of the weapon's RuntimeWeapon
-///    `+0x18`, or `0xFFFFFFFF` when its `+0x1C` is set.
+/// 8. The RuntimeOwnerGuid row = the shooter. `+0x7C` = the Association ([`template_row`]) of the weapon's
+///    RuntimeWeapon `+0x18`, or `0xFFFFFFFF` when its `+0x1C` is set.
 /// 9. The below-water kill: `water(pos, 0)` (`FUN_00480440`) true with a level above the record's
 ///    position: flag 2 (`comiss; jbe`, so equal or a NaN does not kill). The parity flips.
 pub fn init_round(
@@ -607,7 +614,7 @@ pub fn init_round(
         if owner != 0 {
             if player != 0 {
                 rec.association = u32::MAX;
-            } else if let Some(a) = host.association(owner) {
+            } else if let Some(a) = template_row(&*host, owner, |g| host.association_row(g)) {
                 rec.association = a;
             }
         }
@@ -873,7 +880,7 @@ mod tests {
         fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn association(&self, _guid: u32) -> Option<u32> {
+        fn association_row(&self, _guid: u32) -> Option<u32> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
@@ -1142,7 +1149,8 @@ mod tests {
         random: [f32; 3],
         notify: bool,
         weapon: Option<(u32, u32)>,
-        assoc: Option<u32>,
+        assoc_rows: BTreeMap<u32, u32>,
+        templates: BTreeMap<u32, u32>,
         calls: Vec<String>,
         // the spawn's side, for the end-to-end test
         template: u32,
@@ -1173,6 +1181,9 @@ mod tests {
             if guid == self.key { self.cv } else { None }
         }
         fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
+            if let Some(&template) = self.templates.get(&guid) {
+                return Some(SceneObjectRow { template, state: 0 });
+            }
             (self.template != 0 && guid == self.key).then_some(SceneObjectRow { template: self.template, state: 0 })
         }
         fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
@@ -1234,9 +1245,8 @@ mod tests {
         fn weapon_row(&self, _weapon: u32) -> Option<(u32, u32)> {
             self.weapon
         }
-        fn association(&self, guid: u32) -> Option<u32> {
-            assert_eq!(Some(guid), self.weapon.map(|w| w.0));
-            self.assoc
+        fn association_row(&self, guid: u32) -> Option<u32> {
+            self.assoc_rows.get(&guid).copied()
         }
         fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
             assert_eq!(guid, self.key);
@@ -1256,6 +1266,7 @@ mod tests {
     fn init_round_matches_fun_00531cc0() {
         let mut links = RuntimePhysicalLinks::new();
         let (mut rec0, mut cv0, mut fn0, mut scenes) = ("", "", "", Vec::new());
+        let (mut assoc_rows, mut templates) = (BTreeMap::new(), BTreeMap::new());
         for line in G23.lines().filter(|l| l.starts_with('#')) {
             let c: Vec<&str> = line.split('\t').collect();
             match c[0] {
@@ -1268,6 +1279,14 @@ mod tests {
                 "#cv" => cv0 = c[1],
                 "#fn" => fn0 = c[1],
                 "#scene" => scenes.push(words_of(c[2])),
+                "#assoc" => {
+                    if c[2] != "-" {
+                        assoc_rows.insert(hex(c[1]), hex(c[2]));
+                    }
+                }
+                "#tmpl" => {
+                    templates.insert(hex(c[1]), hex(c[2]));
+                }
                 k => panic!("G23: unknown row kind {k}"),
             }
         }
@@ -1314,7 +1333,8 @@ mod tests {
                 random: vec3(&words_of(c[14])),
                 notify: c[16] == "1",
                 weapon: (weapon[0] != "-").then(|| (hex(weapon[0]), hex(weapon[1]))),
-                assoc: weapon.get(2).filter(|a| **a != "-").map(|a| hex(a)),
+                assoc_rows: assoc_rows.clone(),
+                templates: templates.clone(),
                 ..InitHost::default()
             };
             let mut world = World::new();
