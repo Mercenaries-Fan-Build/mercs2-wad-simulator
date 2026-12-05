@@ -122,6 +122,38 @@ fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
     assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
 }
 
+/// A runtime spawn answers its template's `Equipment` row (`FUN_005857E0` slow path `FUN_00649C00` through
+/// SceneObject `+0x14`; in the new-game capture the Carbine instance `0x40005256` has no row of its own
+/// and its template `0x80007212` has TYPE 0): the hero's three startup weapons (`vzacon001.lua:69`, Carbine,
+/// Grenade, C4) are Primary, Secondary, Secondary on the entity bound to each key, inside the call; a
+/// template without a row (the boat) binds none.
+#[test]
+fn a_spawned_weapon_answers_its_template_equipment_row() {
+    use mercs2_engine::combat::components::{Equipment, EquipmentType};
+    use std::{cell::RefCell, rc::Rc};
+    const BOAT: u32 = 0x8000_6A22;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    for (template, class) in [(0x8000_7212, EquipmentType::Primary), (0x8000_2331, EquipmentType::Secondary), (0x8000_5FD3, EquipmentType::Secondary)] {
+        let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        assert_eq!(guids.borrow().scene(key).map(|r| r.template), Some(template), "SceneObject +0x14");
+        let e = guids.borrow().entity_of(key).unwrap_or_else(|| panic!("0x{template:08X}: no entity bound to 0x{key:08X}"));
+        assert_eq!(ecs.borrow().get::<&Equipment>(e).ok().map(|q| *q), Some(Equipment { class }), "0x{template:08X}");
+    }
+    let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().entity_of(boat), None, "a template without an Equipment row binds no entity");
+}
+
 /// The spawn worker `FUN_006746D0` as the population calls it (`flags` 5, `0x4E42E2`) registers the
 /// unit non-static and with `SceneObject+0x1B` bit 7 set (the 0.75 s activation fade-in); as
 /// `Pg.Spawn` calls it without the net flag, neither.
