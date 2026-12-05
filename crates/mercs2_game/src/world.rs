@@ -170,6 +170,8 @@ struct SceneData {
     /// Drives the player's swim-state FSM (wade/swim/submerge) and buoyant float. `None` if the WAD has
     /// no watermap (e.g. the interior-only boot).
     watermap: Option<mercs2_engine::water_sim::Watermap>,
+    /// The `materialparam` tables (the ModifierKey matrix and the unported sibling tables).
+    material_params: mercs2_engine::combat::MaterialParams,
     /// Authored `global_particle_*` FX placements: the effect and where it stands, run by
     /// `mercs2_engine::fx_sim`. Static environmental *glows* (god-ray light shafts) are split out into
     /// `glow_cards` at load, where the WAD is open to read their effect template.
@@ -541,6 +543,12 @@ pub(crate) fn load_world_data(
         }
         None => println!("[world] no watermap in WAD (swim disabled)"),
     }
+    let material_params = assets.load_material_params()?;
+    println!(
+        "[world] materialparam: the ModifierKey matrix and {} sibling table(s) whose loaders are not ported (types {:?})",
+        material_params.unported().len(),
+        material_params.unported().iter().map(|t| t.table_type).collect::<Vec<_>>()
+    );
     progress.step("watermap");
 
     // HQ-interior hero spawn, derived the base-game way (actor position + hp_playerA_enter hardpoint) so
@@ -567,7 +575,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, material_params, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { interior_spawn, streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -2380,6 +2388,7 @@ impl Mercs2Game {
         if let Some(wm) = &self.watermap {
             self.runtime.water.set_watermap(wm.clone());
         }
+        self.runtime.gameplay.set_material_params(data.material_params);
 
 
         // The water surface (render-graph node).
