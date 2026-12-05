@@ -414,7 +414,8 @@ pub trait RoundHost {
     /// directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`, `0x00475460` in the
     /// mid-mission capture), which builds the same record.
     fn queue_delete(&mut self, guid: u32);
-    /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. Among what it does, its sweep
+    /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. With no SceneObject row (`0x017C02D8`)
+    /// it returns at once (`0x004F6AD3`), sweeping nothing: no ids. Among what it does otherwise, its sweep
     /// (`0x004F6B92`–`0x004F6BF2`) removes `guid`'s row from each runtime container whose id in
     /// `[0x01176060]`.. + `[0x01176064]` (215..235 in both captures) has its bit set in `guid`'s `0x00DF6D08` row,
     /// through the table `0x00EDBAC8` (vtable `+0x1C`, `0x00645C80` = `0x005E0580`). Returns those ids; 217 is
