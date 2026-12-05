@@ -3704,7 +3704,9 @@ impl StreamingWorld {
     ///
     /// `0x53A5E4` skips the rewrite when the EntranceParameters record (`0x017BD858`) of the rider's RiderLink
     /// record `+8` has `+0x18` bit 2 (`bLadder`). The port seats a rider as the immediate seat does, whose seat
-    /// link writes that word as 0 (`FUN_00534A50` with `ecx = 0` at `0x53A14B`, stored at `0x534A79`), and key 0
+    /// link writes that word as 0 (`FUN_00534A50` with `ecx = 0` at `0x53A14B`, stored at `0x534A79`; run from the
+    /// bytes through its SecuROM split on the new-game capture, the hero's `+8` goes from the entrance `0x400052A4`
+    /// to 0: `handoff/parity/ws-weapons37/complete_seatlink_*.txt`), and key 0
     /// has no EntranceParameters record (`FUN_005857E0(0x017BD858, 0)` = 0, run from the bytes on the new-game
     /// capture: `handoff/parity/ws-weapons37/explore_ep_*.txt`): the rewrite runs. A seat through an entrance
     /// (`FUN_00538FE0`, which the port does not model) keeps the entrance there, and a ladder entrance skips the
