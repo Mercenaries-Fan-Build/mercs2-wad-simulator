@@ -64,6 +64,10 @@ pub struct DensityInputs {
 
 /// The exe's own state of the density update: the flag `[0x1175D70]` and the 45 words `0x198D910..0x198D9C3`.
 /// Timers are per player (index `p`); a timer reset to a negative draw waits that long before it can fire again.
+///
+/// Retail starts it all zero, which is [`Default`]: in the on-disk v1.0 image (`archived-2-disk-dump`, sha256
+/// `ada55455…`) both the flag and the 45 words lie past `.data`'s raw size (0x209000 of 0xE032B4 bytes), in the part the
+/// loader zero-fills, and no code outside the dispatchers `0x509269..0x509C94` addresses the range (no reset).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DensityState {
     /// `[0x1175D70]`: set when player 0's mode is 7 / 8, when desired people < 10 and vehicles < 5, or when
@@ -694,5 +698,12 @@ mod tests {
         w[9] = 3;
         w[10] = u32::MAX;
         assert_eq!(DensityState::from_words(&w, true).to_words(), w);
+    }
+
+    /// Retail's start state (zero-filled `.data`, see [`DensityState`]) is the default.
+    #[test]
+    fn the_start_state_is_retail_zero() {
+        assert_eq!(DensityState::default(), DensityState::from_words(&[0; 45], false));
+        assert_eq!(DensityState::default().to_words(), [0; 45]);
     }
 }
