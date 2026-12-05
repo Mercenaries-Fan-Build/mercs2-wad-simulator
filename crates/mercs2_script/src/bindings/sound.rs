@@ -308,7 +308,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // (`xor eax, eax` at `0x005E0E5A`).
     let h = host.clone();
     b.real("TestCueSound", lua.create_function(move |_, cue: String| {
-        let character = h.borrow().player_world_ref().and_then(|w| w.roster.local()).map(|p| p.character);
+        let character = h.borrow().player_world_ref().and_then(|w| w.roster.local().map(|p| p.character));
         if let Some(character) = character.filter(|&c| c != 0) {
             h.borrow_mut().sound_cue(character, &cue);
         }
