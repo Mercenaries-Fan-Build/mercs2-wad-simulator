@@ -6,7 +6,7 @@
 //! Record, 44 bytes after its keys: `+0` child template, `+4` `HardPoint`, `+8` `NAME`, `+0x0C` the
 //! `Position` blob of 32 bytes: x, y, z, a padding word, then the quaternion xyzw.
 
-use crate::worldentity::{Payload, WorldEntity};
+use crate::worldentity::{SubKey, WorldEntity};
 use std::collections::{BTreeMap, HashMap};
 
 const CLASS: &str = "PhysicalLink";
@@ -37,19 +37,21 @@ fn parse(b: &[u8]) -> Result<PhysicalLink, String> {
     })
 }
 
-/// Every template's links, in record order, by template key. An error for a record of another shape.
+/// Every template's links, by template key, one per `NAME` as the container `0xDF6D88` keeps them
+/// ([`WorldEntity::link_rows`]: the reader `0x6387D0` adds each record under its `NAME`; a later record
+/// with the same `NAME` rewrites the row and keeps its child), in the order the rows were added. An
+/// error for a record of another shape or a group not keyed by the child.
 pub fn template_physical_links(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<PhysicalLink>>, String> {
+    if let Some(c) = we.groups_of(CLASS).find(|c| !c.keyed) {
+        return Err(format!("{CLASS}: a group of {} records not keyed by the child (the reader 0x6387D0 reads 0x28 bytes after it)", c.records.len()));
+    }
     let mut out: BTreeMap<u32, Vec<PhysicalLink>> = BTreeMap::new();
-    for c in we.groups_of(CLASS) {
-        for r in &c.records {
-            let Payload::Fixed(b) = &r.payload else {
-                return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
-            };
-            let link = parse(b).map_err(|e| format!("keys {:08X?}: {e}", r.keys))?;
-            for &k in &r.keys {
-                out.entry(k).or_default().push(link);
-            }
-        }
+    for (k, rows) in we.link_rows(CLASS, SubKey::Word(2))? {
+        let links = rows
+            .into_iter()
+            .map(|r| parse(r.record).map(|l| PhysicalLink { child: r.secondary, ..l }).map_err(|e| format!("template 0x{k:08X}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.insert(k, links);
     }
     Ok(out)
 }
