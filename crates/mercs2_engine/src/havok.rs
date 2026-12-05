@@ -40,7 +40,7 @@ use std::rc::Rc;
 use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::{BoxOwner, BoxPenetrations, Entity, World, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery};
 use mercs2_physics::hkp::penetrations::BoxQuery;
-use mercs2_physics::hkp::raycast::{GameRay, GameRayHit};
+use mercs2_physics::hkp::raycast::{phantom_game_ray, GameRay, GameRayHit, PhantomRayCast};
 use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_multiply, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, matrix_to_transform, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix,
     ModelPhysics, Selected, SystemGroups, WorldBody, ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_MATRIX, IDENTITY_TRANSFORM, OWNER_LAYER_RECORDS,
@@ -933,6 +933,15 @@ const CAR_MAX_SPEED: usize = 0x040;
 const CAR_MAX_SLOPE: usize = 0x178;
 /// `PitAttack`, which the ctor copies to the contact listener's `+0x18` (`movss` at `0x449B0D`, `0x449B5D`).
 const CAR_PIT_ATTACK: usize = 0x17C;
+/// `CanCrush` (an enum): the actor's byte `+0x258` is whether it equals 1 (`cmp [eax+0x170], 1; sete` at
+/// `0x4494F6`).
+const CAR_CAN_CRUSH: usize = 0x170;
+/// `f32 [0xBEB5DC]` = 625: the body's squared speed (m²/s²) above which the wheel cast schedule `0x44D9B0`
+/// casts a wheel (`comiss`/`ja` at `0x44DA1C`).
+const CAR_CAST_SPEED_SQUARED: u32 = 0x441C_4000;
+/// `f32 [0xDFDDC4]` = 0.95: the cosine between a wheel's ground normal and the first wheel's below which
+/// the schedule casts a wheel (`comiss`/`jbe` at `0x44DA76`).
+const CAR_CAST_NORMAL_COS: u32 = 0x3F73_3333;
 /// `f32 [0xD69C00]` = π/180 (`0x3C8EFA35`): the degree the ctor's slope angles are multiplied from
 /// (`0x44957F`).
 const CAR_DEGREE: u32 = 0x3C8E_FA35;
@@ -1119,6 +1128,12 @@ pub struct CarActor {
     pub timer: f32,
     /// `+0x264`: the contact listener the ctor adds to the body (`0x449B32`, `0x449B3D`).
     pub listener: CarContactListener,
+    /// `+0x170`: the wheel the cast schedule [`CarActor::wheel_casts`] casts next, −1 for every wheel
+    /// (the ctor's, `0x4494EC`).
+    pub cast_index: i32,
+    /// `+0x258`: the record's `CanCrush` is 1 ([`CAR_CAN_CRUSH`], `0x4494F6`–`0x449500`); a wheel cast that
+    /// hits then goes on to the crush `0x412710` / `0x4339D0` (`0x44E558`).
+    pub can_crush: bool,
 }
 
 /// One wheel of [`CarActor`] (0x130 bytes, ctor `0x44DF60`).
@@ -1152,14 +1167,26 @@ pub struct CarActorWheel {
     /// `+0x18`: the reverse-turn blend `0x44F050` eases (`0x44F361`); 0 from the ctor.
     pub rev_blend: f32,
     /// `+0x1C`..`+0x24`: the ground normal under the wheel; (0, 1, 0) from the ctor (`0x44E1B2`–`0x44E1BC`).
-    /// The cast `0x44E2C0` writes it (not ported).
+    /// The cast `0x44E2C0` ([`CarActor::wheel_casts`]) writes it on a hit.
     pub normal: [f32; 3],
     /// `+0x28`..`+0x30`: the cast's hit point; 0 from the ctor.
     pub hit_point: [f32; 3],
-    /// `+0x34`: what the cast hit: word `+0x10` of the hit object's `+0x40` (`0x44E54C`), 0 for none (the
-    /// ctor's, and the spring's when it is not above 0). The spring tests it as a signed int
-    /// (`cmp`/`jle`, `0x44E7CD`).
+    /// `+0x34`: the guid of the owner the cast hit (word `+0x10` of the hit's `0x2001` link's `+0x40`,
+    /// `0x44E54C`), 0 for none (the ctor's, the cast's on a miss, and the spring's when it is not above 0).
+    /// The spring tests it as a signed int (`cmp`/`jle`, `0x44E7CD`).
     pub hit_guid: u32,
+    /// `+0x38`: the hit's surface, the record's two u16 (`0x40E240`, `0x44E53F`); 0xFFFF, 0xFFFF from the
+    /// ctor (`0x44E1F2`–`0x44E209`).
+    pub surface: [u16; 2],
+    /// `+0x3C`: the record's byte `+0x28` (the surface's byte 4, 0 on every hit the cast records), stored as
+    /// a word with the record's byte `+0x29` (`0x44E542`); 0 from the ctor. That second byte, the wheel's
+    /// `+0x3D`, is a byte of `0x414530`'s stack the record's writers never write (the ctor's likewise a
+    /// byte of its own stack, `0x44E204`): an undefined value (retail-defect catalog #56) that no read of
+    /// the car code (`0x449000`–`0x451FFF`) takes; it is not held.
+    pub surface_flag: u8,
+    /// `+0x40`: link `+0x54` of the hit's `0x2001` link, its index in its owner's list (`0x44E555`); 0
+    /// from the ctor.
+    pub link_index: u32,
     /// `+0x48`..`+0x50`: the suspension's top, the wheel's transform taken into the world (the spring).
     pub hardpoint: [f32; 3],
     /// `+0x54`..`+0x5C`: the wheel's bottom along the body's down axis (the spring).
@@ -1226,6 +1253,58 @@ pub trait CarBody {
     fn body(&mut self) -> &mut mercs2_physics::hkp::RigidBody;
     /// The wake `0x8DDA50(body)`, which the suspension calls before each applyPointImpulse.
     fn wake(&mut self);
+}
+
+/// The car owner's layer-26 phantom (owner `+0x6C`, an `hkpAabbPhantom`, vtable `0xB594C8`) as the owner
+/// raycast `0x432A30` reads it: its AABB (`+0xA0`..`+0xBC`, min then max, w lanes carried). The box is
+/// moved by `0x432940` from the owner's update (`0x437F21`, `0x437F73`; not ported).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarPhantom {
+    pub aabb: [[f32; 4]; 2],
+}
+
+/// What the wheel casts read of the car's owner (vtable [`CAR_OWNER`]): its guid (`+0x10`), the owner
+/// raycast's ignore key, and its phantom: `Some` while the owner's `+0x68` is set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarRayOwner {
+    pub guid: u32,
+    pub phantom: Option<CarPhantom>,
+}
+
+impl CarRayOwner {
+    /// The phantom toggle `0x4327D0(esi = owner; on)` as the owner raycast calls it (`0x432A49`, on): with
+    /// the phantom on (`+0x68` equal to the argument, `0x4327E3`) it returns at once. Else it creates one:
+    /// the main link's (vtable `+0xF4`) body shape's getAabb at the body's transform (tolerance 0,
+    /// `0x432828`), each of its eight words plus owner `+0x70`..`+0x8C`, a 0xD0-byte phantom (`0x88CB70`,
+    /// ctor `0x8DEEA0`) with info owner `+0x16` << 16 | 0x1A, added to the world (`0x8D7760`). The world's
+    /// phantoms and their overlap sets are not ported (nor is the writer of owner `+0x70`..`+0x8C` read):
+    /// an error.
+    fn phantom_on(&self) -> Result<&CarPhantom, String> {
+        self.phantom.as_ref().ok_or_else(|| {
+            format!(
+                "car 0x{:08X}: the phantom toggle 0x4327D0 creates the owner's phantom (0x43281C: ctor 0x8DEEA0, the world's add 0x8D7760 and its overlap set), which is not ported",
+                self.guid
+            )
+        })
+    }
+}
+
+/// What the wheel cast `0x44E2C0` and its record `0x414530` read of the root collidable a ray hits:
+/// its `0x2001` link's owner's guid (`[link + 0x40] + 0x10`, `None` for a root without a link, which the
+/// game collector `0x412D70` refuses), the link's `+0x54` (its index in its owner's list) and its shape
+/// (the surface `0x40E240`).
+pub trait CarRayLinks<H> {
+    fn owner_of(&self, root: H) -> Option<u32>;
+    fn link_index(&self, root: H) -> Result<u32, String>;
+    fn shape(&self, root: H) -> Result<&RootShape, String>;
+}
+
+/// The world as the wheel casts see it: the car's owner, its phantom's cast `0x8DE750` and the hit roots'
+/// links.
+pub struct CarRays<'a, H> {
+    pub owner: &'a CarRayOwner,
+    pub phantom: &'a mut dyn PhantomRayCast<H>,
+    pub links: &'a dyn CarRayLinks<H>,
 }
 
 /// One axle's sums of the suspension `0x449DC0` (0x34 bytes on its stack, `[esp+0x40]` and
@@ -1372,6 +1451,114 @@ impl CarActor {
             u8::from(owner_flag_40),
             if owner_flag_40 { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
         ))
+    }
+
+    /// The actor's slot 9, the wheel cast schedule `0x44D9B0(ecx = actor; dt, first)` (`ret 8`), on the
+    /// actor's body `body`, whose owner's byte `+0x40` (vtable `+0x30` = `0x42C090`, asked at `0x44D9C7` and
+    /// again at `0x44DB42`) is `owner_flag_40`, through `rays` (the owner, its phantom's cast and the hit
+    /// roots' links). Its caller is the substep walker `0x416AD0` (`0x416B0C`, from `0x41405E` in the
+    /// substep `0x413F90`), which runs slot 9 of each action on the list at `[0x117504C] + 0x24C` with the
+    /// substep time and `first` = (the substep's index is 0), before the world's step.
+    ///
+    /// 1. With the owner's `+0x40` set or [`CarActor::cast_index`] −1 (`0x44D9CB`, `0x44D9DA`): every wheel
+    ///    in order is cast ([`CarActor::wheel_cast`], `0x44DAF8`–`0x44DB29`).
+    /// 2. Else a wheel is cast when `first` is set, or the body's squared speed ((x² + y²) + z², SSE) is
+    ///    above [`CAR_CAST_SPEED_SQUARED`], or, with more than one wheel (`jbe`, unsigned), some wheel after
+    ///    the first has a normal whose cosine with the first's ((z·z′ + y·y′) + x·x′, SSE) is below
+    ///    [`CAR_CAST_NORMAL_COS`] (`0x44DA38`–`0x44DA89`); that wheel is the one [`CarActor::cast_index`]
+    ///    names (`0x44DA93`–`0x44DAA4`). Without one nothing is cast and nothing changes.
+    /// 3. After a cast (`0x44DAB1`): the index + 1, 0 once it equals the wheel count, and −1 when any
+    ///    wheel's [`CarActorWheel::hit_guid`] is 0 (`0x44DAE2`, `0x44DB2D`).
+    /// 4. With the owner's `+0x40` set, `0x44CE10(actor, dt)` (`0x44DB50`), which is not ported: an error.
+    ///
+    /// An index the round robin reaches past the wheels (a car without wheels: step 1 leaves the index 0,
+    /// and the next cast reads the actor's first wheel slot, which the ctor never filled) is a retail read
+    /// of an unwritten pointer (`0x44DA9C`): an error (retail-defect catalog #57).
+    pub fn wheel_casts<H: Copy + std::fmt::Debug>(&mut self, body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &mut CarRays<H>, dt: f32, first: bool) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::{add, mul};
+        let n = self.wheels.len();
+        if owner_flag_40 || self.cast_index == -1 {
+            for k in 0..n {
+                self.wheel_cast(k, body, rays, dt)?;
+            }
+        } else {
+            let v = body.motion.linear_velocity;
+            let mut cast = first || add(add(mul(v[0], v[0]), mul(v[1], v[1])), mul(v[2], v[2])) > f32::from_bits(CAR_CAST_SPEED_SQUARED);
+            if !cast && n > 1 {
+                let w0 = self.wheels[0].normal;
+                let cos = f32::from_bits(CAR_CAST_NORMAL_COS);
+                cast = self.wheels[1..].iter().any(|w| cos > add(add(mul(w.normal[2], w0[2]), mul(w.normal[1], w0[1])), mul(w.normal[0], w0[0])));
+            }
+            if !cast {
+                return Self::after_casts(owner_flag_40);
+            }
+            let k = usize::try_from(self.cast_index).ok().filter(|&k| k < n).ok_or_else(|| {
+                format!("the wheel cast schedule 0x44D9B0 casts wheel {} of {n}: the actor's wheel slot at 0x44DA9C was never written (retail-defect catalog #57)", self.cast_index)
+            })?;
+            self.wheel_cast(k, body, rays, dt)?;
+        }
+        self.cast_index = self.cast_index.wrapping_add(1);
+        if self.cast_index as u32 == n as u32 {
+            self.cast_index = 0;
+        }
+        if self.wheels.iter().any(|w| w.hit_guid == 0) {
+            self.cast_index = -1;
+        }
+        Self::after_casts(owner_flag_40)
+    }
+
+    /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`): with the owner's `+0x40` set, `0x44CE10`.
+    fn after_casts(owner_flag_40: bool) -> Result<(), String> {
+        if owner_flag_40 {
+            return Err("the wheel cast schedule 0x44D9B0 with the owner's +0x40 set: 0x44CE10 (0x44DB50) is not ported".into());
+        }
+        Ok(())
+    }
+
+    /// The per-wheel cast `0x44E2C0(dt)` (esi = wheel `k`, edi = the actor; `ret 4`):
+    ///
+    /// 1. T = the body's transform times the wheel's [`CarActorWheel::transform`] (setMul `0x893550`); the
+    ///    ray from T's translation down T's second column times −1 ([`MINUS_ONE`]) by `Radius` + the cast
+    ///    length (SSE, `0x44E416`–`0x44E496`).
+    /// 2. The owner raycast `0x432A30(owner; from, out, owner +0x10)` (EAX = &to): the phantom on
+    ///    ([`CarRayOwner::phantom_on`], `0x4327D0`), then
+    ///    [`mercs2_physics::hkp::raycast::phantom_game_ray`] on its AABB with the owner's guid as the ignore
+    ///    key.
+    /// 3. No link in the record (no hit, `0x44E4DA`): `+0x34` = 0 and nothing else (`0x44E5F2`).
+    /// 4. Else the normal `+0x1C`, the point `+0x28`, the surface `+0x38` and its byte `+0x3C` (`0x44E50C`–
+    ///    `0x44E542`); then, the link's owner being set (`0x44E546`; a hit root without one is refused by
+    ///    the collector, so the port has none: an error), `+0x34` = its guid and `+0x40` = the link's
+    ///    `+0x54` (`0x44E54C`–`0x44E555`). With [`CarActor::can_crush`] the crush `0x412710` / `0x4339D0`
+    ///    follows (`0x44E565`–`0x44E5E3`), which is not ported: an error.
+    ///
+    /// `dt` is read only by the crush.
+    fn wheel_cast<H: Copy + std::fmt::Debug>(&mut self, k: usize, body: &mercs2_physics::hkp::RigidBody, rays: &mut CarRays<H>, dt: f32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse::{add, mul};
+        let w = &self.wheels[k];
+        let t = mercs2_physics::hkp::shape::set_mul(&body_transform(body), &w.transform);
+        let m1 = f32::from_bits(MINUS_ONE);
+        let reach = add(w.radius, w.cast_length);
+        let from = [t[12], t[13], t[14]];
+        let to = [0, 1, 2].map(|i| add(t[12 + i], mul(mul(t[4 + i], m1), reach)));
+        let aabb = rays.owner.phantom_on()?.aabb;
+        let links = rays.links;
+        let hit = phantom_game_ray(&mut *rays.phantom, &aabb, from, to, rays.owner.guid, &|r| links.owner_of(r), &mut |r| links.shape(r))?;
+        let w = &mut self.wheels[k];
+        let Some(h) = hit else {
+            w.hit_guid = 0;
+            return Ok(());
+        };
+        w.normal = h.normal;
+        w.hit_point = h.point;
+        w.surface = h.surface;
+        w.surface_flag = h.surface_flag;
+        let guid = links.owner_of(h.root).ok_or_else(|| format!("the wheel cast 0x44E2C0: the hit root {:?} has no link owner (0x44E546)", h.root))?;
+        w.hit_guid = guid;
+        w.link_index = links.link_index(h.root)?;
+        if self.can_crush {
+            return Err(format!("the wheel cast 0x44E2C0 of a car whose CanCrush is 1 hit owner 0x{guid:08X} (dt {dt}): the crush 0x412710 / 0x4339D0 (0x44E565) is not ported"));
+        }
+        Ok(())
     }
 
     /// The suspension and tyres `0x449DC0(actor, dt)` on the actor's body `car`, with the tyres' process
@@ -2123,6 +2310,8 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         age: f32::from_bits(CAR_AGE_START),
         timer: 0.0,
         listener: CarContactListener { owner_flag_40: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
+        cast_index: -1,
+        can_crush: record.i32(CAR_CAN_CRUSH) == 1,
     })
 }
 
@@ -2150,6 +2339,9 @@ fn car_wheel(record: &mercs2_formats::car_physics::CarPhysics, w: &CarWheel, tra
         normal: [0.0, ONE, 0.0],
         hit_point: [0.0; 3],
         hit_guid: 0,
+        surface: [0xFFFF, 0xFFFF],
+        surface_flag: 0,
+        link_index: 0,
         hardpoint: [0.0; 3],
         contact: [0.0; 3],
         forward: [0.0; 3],
@@ -5505,6 +5697,10 @@ mod retail {
             0x20C | 0x210 => a.pit_wheel_friction[(off - 0x20C) / 4] = f,
             0x278 => a.pit_blend_span = f,
             0x27C => a.timer = f,
+            0x180 => a.max_speed = f,
+            0x200 => a.slope_end = f,
+            0x204 => a.slope_range = f,
+            0x26C => a.age = f,
             _ => panic!("actor word +0x{off:X}"),
         }
     }
@@ -5522,6 +5718,9 @@ mod retail {
             0x1C..=0x24 => w.normal[(off - 0x1C) / 4] = f,
             0x28..=0x30 => w.hit_point[(off - 0x28) / 4] = f,
             0x34 => w.hit_guid = bits,
+            0x38 => w.surface = [bits as u16, (bits >> 16) as u16],
+            0x3C => w.surface_flag = bits as u8,
+            0x40 => w.link_index = bits,
             0x84 => w.shown_steer = f,
             0x90 => w.steer_angle = f,
             0xB0..=0xEC => w.transform[(off - 0xB0) / 4] = f,
@@ -5551,7 +5750,11 @@ mod retail {
             0x10 => w.fwd_share.to_bits(),
             0x14 => w.side_share.to_bits(),
             0x18 => w.rev_blend.to_bits(),
+            0x1C..=0x24 => w.normal[(off - 0x1C) / 4].to_bits(),
+            0x28..=0x30 => w.hit_point[(off - 0x28) / 4].to_bits(),
             0x34 => w.hit_guid,
+            0x38 => u32::from(w.surface[0]) | u32::from(w.surface[1]) << 16,
+            0x40 => w.link_index,
             0x48..=0x50 => w.hardpoint[(off - 0x48) / 4].to_bits(),
             0x54..=0x5C => w.contact[(off - 0x54) / 4].to_bits(),
             0x60..=0x68 => w.forward[(off - 0x60) / 4].to_bits(),
@@ -5759,6 +5962,422 @@ mod retail {
                 .collect();
             assert_eq!(car_contacts(&states).to_string(), r["count"], "car 0x{guid:08X} n {} states {}", r["n"], r["states"]);
         }
+    }
+
+    /// One addRayHit `0x412D70` of the exe's phantom cast: the root collidable, the cdBody chain's keys
+    /// from the leaf up to the root, and the output's normal, hitFraction and extraInfo words.
+    struct CastAdd {
+        root: u32,
+        chain: Vec<u32>,
+        out: Vec<u32>,
+    }
+
+    /// The phantom casts `0x8DE750` of one wheel-cast gate row, replayed in order: each request (from, to,
+    /// the enable byte, filterInfo) is compared with the exe's, and the addRayHit calls the exe's cast made
+    /// are fed to the port's collector in the exe's order. A request otherwise than the exe's, or a cast the
+    /// exe did not make, is counted in `differ` (the controls count it).
+    struct CastReplay {
+        casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>,
+        differ: Vec<String>,
+    }
+
+    /// `f` on the cdBody chain whose keys, root first, are `keys` (the leaf the last). The collectors read
+    /// the keys and the parents alone, so the transforms are zero.
+    fn cd_chain<R>(keys: &[u32], parent: Option<&mercs2_physics::hkp::raycast::CdBody>, f: &mut dyn FnMut(&mercs2_physics::hkp::raycast::CdBody) -> R) -> R {
+        let b = mercs2_physics::hkp::raycast::CdBody { key: keys[0], motion: [0.0; 16], parent };
+        if keys.len() == 1 {
+            f(&b)
+        } else {
+            cd_chain(&keys[1..], Some(&b), f)
+        }
+    }
+
+    impl PhantomRayCast<u32> for CastReplay {
+        fn cast_ray(&mut self, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<u32>) -> Result<(), String> {
+            let Some((want, adds)) = self.casts.pop_front() else {
+                self.differ.push("a castRay the exe did not make".into());
+                return Ok(());
+            };
+            let got: Vec<u32> = input.from.iter().chain(&input.to).map(|x| x.to_bits()).chain([u32::from(input.enable_shape_collection_filter), input.filter_info]).collect();
+            if got != want {
+                self.differ.push(format!("castRay request {got:08X?}, the exe's {want:08X?}"));
+            }
+            for a in adds {
+                let mut out = mercs2_physics::hkp::raycast::RayOutput::new();
+                out.normal = [0, 1, 2, 3].map(|k| f32::from_bits(a.out[k]));
+                out.hit_fraction = f32::from_bits(a.out[4]);
+                out.extra_info = a.out[5];
+                let root_first: Vec<u32> = a.chain.iter().rev().copied().collect();
+                cd_chain(&root_first, None, &mut |leaf| collector.add_ray_hit(a.root, leaf, &out))?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The hit roots of the wheel-cast gate: each one's link owner and link index as the capture holds
+    /// them, and its shape: the port's terrain tile at the root's place, built as the streamer builds it.
+    struct CastLinks {
+        roots: HashMap<u32, (u32, u32, RootShape)>,
+    }
+
+    impl CarRayLinks<u32> for CastLinks {
+        fn owner_of(&self, root: u32) -> Option<u32> {
+            self.roots.get(&root).map(|r| r.0)
+        }
+        fn link_index(&self, root: u32) -> Result<u32, String> {
+            self.roots.get(&root).map(|r| r.1).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
+        }
+        fn shape(&self, root: u32) -> Result<&RootShape, String> {
+            self.roots.get(&root).map(|r| &r.2).ok_or_else(|| format!("root 0x{root:08X} is not in the roots table"))
+        }
+    }
+
+    /// One wheel-cast gate row's state: the actor, its body, the owner and its byte `+0x40`.
+    struct CastState {
+        actor: CarActor,
+        body: mercs2_physics::hkp::RigidBody,
+        owner: CarRayOwner,
+        flag40: bool,
+    }
+
+    /// The wheel words the wheel-cast tables hold in (the notes repo's `car_wheel_cast.py` `WHEEL_IN`).
+    fn cast_wheel_in() -> Vec<usize> {
+        (0x00..0x44).step_by(4).chain((0xB0..0xF4).step_by(4)).chain([0x108]).collect()
+    }
+
+    /// The capture's state of car `guid` (the base row `base`) on the actor `b` builds, with the row's
+    /// overrides `over` written over it, as `car_wheel_cast.py` writes them.
+    fn cast_state(b: &CarBuild, guid: u32, base: &HashMap<String, String>, over: &str) -> CastState {
+        let mut actor = b.actor.clone().expect("the car's actor");
+        actor.cast_index = hex(&base["cast_index"]) as i32;
+        actor.can_crush = hex(&base["can_crush"]) != 0;
+        let wheels: Vec<&str> = base["wheels"].split(';').collect();
+        assert_eq!(wheels.len(), actor.wheels.len(), "the base row's wheels");
+        for (wh, s) in actor.wheels.iter_mut().zip(wheels) {
+            for (off, w) in cast_wheel_in().into_iter().zip(hex_words(s)) {
+                set_wheel_word(wh, off, w);
+            }
+        }
+        let first = &b.bodies[0].body;
+        let mut body = mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+        for (off, w) in susp_body_words().into_iter().zip(hex_words(&base["body"])) {
+            set_body_word(&mut body, off, w);
+        }
+        let p = hex_words(&base["phantom"]);
+        let mut aabb = [[0.0f32; 4]; 2];
+        for (k, w) in p.iter().enumerate() {
+            aabb[k / 4][k % 4] = f32::from_bits(*w);
+        }
+        let mut owner = CarRayOwner { guid, phantom: (hex(&base["phantom_on"]) != 0).then_some(CarPhantom { aabb }) };
+        let mut flag40 = hex(&base["flag40"]) != 0;
+        if over != "-" {
+            for o in over.split(',') {
+                let (k, v) = o.split_once('=').expect("an override");
+                let (kind, off) = k.split_once('+').expect("an override's offset");
+                let (off, bits) = (usize::from_str_radix(off, 16).expect("offset"), hex(v));
+                match kind {
+                    "a" if off == 0x170 => actor.cast_index = bits as i32,
+                    "a" => set_actor_word(&mut actor, off, bits),
+                    "a8" if off == 0x258 => actor.can_crush = bits != 0,
+                    "b" => set_body_word(&mut body, off, bits),
+                    "w*" => actor.wheels.iter_mut().for_each(|w| set_wheel_word(w, off, bits)),
+                    "o" if off == 0x10 => owner.guid = bits,
+                    "o8" if off == 0x40 => flag40 = bits != 0,
+                    "p" => {
+                        let k = (off - 0xA0) / 4;
+                        owner.phantom.as_mut().expect("the owner's phantom").aabb[k / 4][k % 4] = f32::from_bits(bits);
+                    }
+                    w if w.starts_with('w') => set_wheel_word(&mut actor.wheels[w.trim_start_matches('w').parse::<usize>().expect("a wheel index")], off, bits),
+                    _ => panic!("override {o}"),
+                }
+            }
+        }
+        CastState { actor, body, owner, flag40 }
+    }
+
+    /// The exe's casts of a row's `casts` column.
+    fn cast_script(text: &str) -> std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)> {
+        if text == "-" {
+            return Default::default();
+        }
+        text.split(';')
+            .map(|c| {
+                let mut parts = c.split('|');
+                let request = hex_words(parts.next().expect("a request"));
+                let adds = parts
+                    .filter(|a| *a != "-")
+                    .map(|a| {
+                        let f: Vec<&str> = a.split(':').collect();
+                        CastAdd { root: hex(f[0]), chain: f[1].split('.').map(hex).collect(), out: f[2].split('.').map(hex).collect() }
+                    })
+                    .collect();
+                (request, adds)
+            })
+            .collect()
+    }
+
+    /// The row's outcome as the rows table words it: the cast index, the stop (0 none, 1 `0x44CE10`, 2
+    /// the crush `0x412710`), each counted wheel's words `+0x1C`..`+0x40` (`+0x3C` as its byte), and what
+    /// the replay counted.
+    fn cast_run(s: &mut CastState, links: &CastLinks, casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>, dt: f32, first: bool) -> (String, String, String, Vec<String>) {
+        let mut replay = CastReplay { casts, differ: Vec::new() };
+        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &s.owner, phantom: &mut replay, links }, dt, first);
+        let stop = match &r {
+            Ok(()) => "0".to_string(),
+            Err(e) if e.contains("0x44CE10") => "1".to_string(),
+            Err(e) if e.contains("0x412710") => "2".to_string(),
+            Err(e) => format!("error: {e}"),
+        };
+        if !replay.casts.is_empty() {
+            replay.differ.push(format!("{} castRay calls of the exe not made", replay.casts.len()));
+        }
+        let wheels = s
+            .actor
+            .wheels
+            .iter()
+            .map(|w| {
+                (0x1C..0x44)
+                    .step_by(4)
+                    .map(|o| if o == 0x3C { format!("{:02X}", w.surface_flag) } else { format!("{:08X}", wheel_word(w, o)) })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        (format!("{:08X}", s.actor.cast_index as u32), stop, if wheels.is_empty() { "-".into() } else { wheels }, replay.differ)
+    }
+
+    /// applyAction's companion in part (b): the wheel cast schedule `0x44D9B0` (the actor's slot 9, which
+    /// the substep walker `0x416AD0` runs), the per-wheel cast `0x44E2C0`, the owner raycast `0x432A30` and
+    /// the phantom toggle `0x4327D0` on the car actors of `20261021_chris-jacobs-mid-mission`: the tables
+    /// `gate_data/car_cast/{base,roots,rows}_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_wheel_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_wheel_cast.py),
+    /// which runs the exe's `0x44D9B0` and its whole tree in the emulator on the capture, the phantom's
+    /// castRay `0x8DE750` included over the capture's own overlap lists (`+0xC0`, `+0xC4`), and records each
+    /// `0x8DE750` request and each addRayHit its collidables made. The port's phantom cast is the replay of
+    /// those calls ([`CastReplay`]); the rest is the port's: the schedule, the ray, the phantom box's
+    /// inset and the clip `0x414090`, the game collector `0x435190` with the owner's guid as its ignore key
+    /// and Havok's closest hit, the record `0x414530` (its point and fraction on the caller's segment, the
+    /// surface `0x40E240` on the port's terrain tile at the root's place) and the wheel's stores.
+    ///
+    /// 20 variants per car (380 rows: the capture with `first` 1 and 0; every wheel with `first` 0 and 1;
+    /// fast, a squared speed of exactly 625, a diverging normal, a cosine of exactly 0.95; the round robin's
+    /// last index; the owner's `+0x40` set (stopped at `0x44CE10`) and clear; the body moved out of the
+    /// phantom's box; the box's top and bottom cut into the rays, and the box above them; the owner's
+    /// ignore key set to the ground's owner; no wheels, one wheel; `CanCrush` (stopped at `0x412710`); a
+    /// wheel's lapsed hit resetting the round robin): each row's requests, cast index, stop and every
+    /// wheel's `+0x1C`..`+0x40` (`+0x3C` its byte; `+0x3D` is the exe's undefined stack byte, catalog #56)
+    /// are the exe's, bit for bit.
+    ///
+    /// Negative controls (pinned counts, each computed): `first` flipped changes 145 rows; the ignore key
+    /// one above the owner's guid changes the 19 rows whose key is the ground's owner; the body 0.01 m
+    /// higher changes every one of the 269 rows with a cast (its requests).
+    #[test]
+    fn the_mid_mission_cars_wheel_casts_are_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+        for (guid, r) in &base {
+            let a = built[guid].actor.as_ref().expect("the car's actor");
+            assert_eq!(a.can_crush, hex(&r["can_crush"]) != 0, "car 0x{guid:08X}: CanCrush against the capture's +0x258");
+        }
+
+        // The roots: the port's terrain tile placed where the capture's root body is.
+        let placed = tiles();
+        let mut roots = HashMap::new();
+        for r in table_rows(include_str!("../gate_data/car_cast/roots_MM.tsv")) {
+            let at = hex_words(&r["position"]);
+            let here: Vec<&mercs2_formats::placement::TerrainTile> = placed.iter().filter(|t| t.pos.map(f32::to_bits).to_vec() == at).collect();
+            let [tile] = here[..] else { panic!("root {}: {} placed tiles at {at:08X?}", r["root"], here.len()) };
+            let model = tile_model(&mut w, tile.terrainmesh_hash);
+            let mut counter = 0;
+            let (bodies, _) = tile_bodies(&model, tile, &mut counter);
+            let [body] = <[WorldBody; 1]>::try_from(bodies).unwrap_or_else(|b| panic!("root {}: the tile builds {} bodies", r["root"], b.len()));
+            assert_eq!(body.shape.shape_type().to_string(), r["shape_type"], "root {}: the shape's type", r["root"]);
+            roots.insert(hex(&r["root"]), (hex(&r["owner_guid"]), hex(&r["link_index"]), body.shape));
+        }
+        assert_eq!(roots.len(), 2, "the roots the casts hit");
+        let links = CastLinks { roots };
+
+        let rows = table_rows(include_str!("../gate_data/car_cast/rows_MM.tsv"));
+        assert_eq!(rows.len(), 380, "the wheel cast rows");
+        let (mut differ, mut flipped, mut ignored, mut moved, mut casting) = (Vec::new(), 0, 0, 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let (dt, first) = (f32::from_bits(hex(&r["dt"])), r["first"] == "1");
+            let state = || cast_state(&built[&guid], guid, &base[&guid], &r["overrides"]);
+            let want = (r["cast_index"].clone(), r["stopped"].clone(), r["wheels"].clone(), Vec::<String>::new());
+            let got = cast_run(&mut state(), &links, cast_script(&r["casts"]), dt, first);
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
+            }
+            if r["casts"] != "-" {
+                casting += 1;
+            }
+            // Controls.
+            if cast_run(&mut state(), &links, cast_script(&r["casts"]), dt, !first) != want {
+                flipped += 1;
+            }
+            let mut s = state();
+            s.owner.guid = s.owner.guid.wrapping_add(1);
+            if cast_run(&mut s, &links, cast_script(&r["casts"]), dt, first) != want {
+                ignored += 1;
+            }
+            let mut s = state();
+            s.body.motion.translation[1] += 0.01;
+            if cast_run(&mut s, &links, cast_script(&r["casts"]), dt, first) != want {
+                moved += 1;
+            }
+        }
+        for d in &differ {
+            println!("[car-cast] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "wheel casts otherwise than the exe's");
+        println!("[car-cast] rows {}, with a cast {casting}; controls: first flipped {flipped}, ignore key moved {ignored}, body moved {moved}", rows.len());
+        assert_eq!(casting, 269, "rows with a cast");
+        assert_eq!((flipped, ignored, moved), (145, 19, casting), "rows first flipped changes; the ignore key moved changes (one ignore_ground row a car); the body 0.01 m higher changes");
+    }
+
+    /// applyAction `0x44DB60` from its entry through the frame (part a) and the suspension `0x449DC0`
+    /// (part b) as one exe run, up to its call of the drive, on the car actors of
+    /// `20261021_chris-jacobs-mid-mission`: the tables `gate_data/car_frame_susp/{base,rows}_MM.tsv`, made
+    /// by the notes repo's
+    /// [`vehicle_bodies/gate/car_frame_suspension.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_frame_suspension.py)
+    /// (8 variants per car, 152 rows: the capture; dt 1/30 with the timer running; fast with a spin;
+    /// upside down; throttle and steering; handbrake; no wheel in contact; the owner's `+0x40` set).
+    /// [`CarActor::apply_action`] leaves the body's friction (and whether setFriction ran), `+0x26C`,
+    /// `+0x174`, `+0x16C`, `+0x178`, `+0x27C`, `+0x50`, the body's velocities, `0x44F050`'s static, the wakes
+    /// and every wheel's out words as the exe does, bit for bit, and errs naming the drive the exe called
+    /// (`0x44A970` with the owner's `+0x40` set, else `0x44A6A0`): the frame's values reach the suspension as
+    /// the exe hands them over.
+    ///
+    /// Negative control (pinned count): the suspension run on the row's state without the frame before it
+    /// (so with the row's own `+0x174`, `+0x16C`, `+0x178`, `+0x27C`) gives other velocities or wheel words
+    /// on 132 rows.
+    #[test]
+    fn the_mid_mission_cars_frame_then_suspension_is_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_frame_susp/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+        let actor_words: Vec<usize> = SUSP_ACTOR.iter().copied().chain([0x180, 0x200, 0x204, 0x26C]).collect();
+        // The row's state: the actor, the body (its friction the base's last word), the static and the
+        // owner's +0x40.
+        let state = |guid: u32, over: &str| -> (CarActor, TestCarBody, u32, u32, bool) {
+            let (b, base) = (&built[&guid], &base[&guid]);
+            let mut actor = b.actor.clone().expect("the car's actor");
+            for (off, w) in actor_words.iter().zip(hex_words(&base["actor"])) {
+                set_actor_word(&mut actor, *off, w);
+            }
+            actor.moving_forward = u8::from_str_radix(&base["byte280"], 16).expect("byte +0x280");
+            let wheels: Vec<&str> = base["wheels"].split(';').collect();
+            assert_eq!(wheels.len(), actor.wheels.len(), "the base row's wheels");
+            for (wh, s) in actor.wheels.iter_mut().zip(wheels) {
+                for (off, w) in susp_wheel_in().into_iter().zip(hex_words(s)) {
+                    set_wheel_word(wh, off, w);
+                }
+            }
+            let first = &b.bodies[0].body;
+            let mut body = mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+            let bw = hex_words(&base["body"]);
+            let (friction, motion) = bw.split_last().expect("the body's words");
+            for (off, w) in susp_body_words().into_iter().zip(motion.iter().copied()) {
+                set_body_word(&mut body, off, w);
+            }
+            body.material.friction = f32::from_bits(*friction);
+            let mut flag40 = hex(&base["flag40"]) != 0;
+            if over != "-" {
+                for o in over.split(',') {
+                    let (k, v) = o.split_once('=').expect("an override");
+                    let (kind, off) = k.split_once('+').expect("an override's offset");
+                    let (off, bits) = (usize::from_str_radix(off, 16).expect("offset"), hex(v));
+                    match kind {
+                        "a" => set_actor_word(&mut actor, off, bits),
+                        "b" => set_body_word(&mut body, off, bits),
+                        "w*" => actor.wheels.iter_mut().for_each(|w| set_wheel_word(w, off, bits)),
+                        "o8" if off == 0x40 => flag40 = bits != 0,
+                        _ => panic!("override {o}"),
+                    }
+                }
+            }
+            (actor, TestCarBody { body, wakes: 0 }, hex(&base["guard"]), hex(&base["latch"]), flag40)
+        };
+        let out = |actor: &CarActor, car: &TestCarBody, friction_in: u32, guard: u32, value: u32, latch: CarGripLatch| -> Vec<String> {
+            let m = &car.body.motion;
+            let (guard, value) = match latch.value {
+                Some(v) => (guard | 1, v.to_bits()),
+                None => (guard, value),
+            };
+            vec![
+                format!("{:08X}", car.body.material.friction.to_bits()),
+                u8::from(car.body.material.friction.to_bits() != friction_in).to_string(),
+                [actor.age, actor.speed_kmh, actor.speed_ratio, actor.slope_factor, actor.timer, actor.handbrake_ramp].map(|x| format!("{:08X}", x.to_bits())).join(","),
+                m.linear_velocity.iter().chain(&m.angular_velocity).map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(","),
+                format!("{guard:08X}"),
+                format!("{value:08X}"),
+                car.wakes.to_string(),
+                actor.wheels.iter().map(|w| susp_wheel_out().into_iter().map(|o| format!("{:08X}", wheel_word(w, o))).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join(";"),
+            ]
+        };
+        let rows = table_rows(include_str!("../gate_data/car_frame_susp/rows_MM.tsv"));
+        assert_eq!(rows.len(), 152, "the frame and suspension rows");
+        let (mut differ, mut alone) = (Vec::new(), 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let dt = f32::from_bits(hex(&r["dt"]));
+            let want: Vec<String> = ["friction", "set_friction", "actor_out", "velocities", "guard", "latch", "wakes", "wheels"].iter().map(|k| r[*k].clone()).collect();
+            let (mut actor, mut car, guard, value, flag40) = state(guid, &r["overrides"]);
+            let friction_in = car.body.material.friction.to_bits();
+            let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
+            let e = actor.apply_action(&mut car, flag40, dt, &mut latch).expect_err("applyAction goes on to the drive, which is not ported");
+            let drive = if r["drive"] == "A970" { "0x44A970" } else { "0x44A6A0" };
+            if !e.contains(drive) {
+                differ.push(format!("car 0x{guid:08X} {}: {e}, the exe called {drive}", r["variant"]));
+            }
+            let got = out(&actor, &car, friction_in, guard, value, latch);
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
+            }
+            // Control: the suspension alone on the row's state, without the frame's hand-off.
+            let (mut actor, mut car, guard, value, _) = state(guid, &r["overrides"]);
+            let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
+            actor.suspension(&mut car, dt, &mut latch);
+            let o = out(&actor, &car, friction_in, guard, value, latch);
+            if (&o[3], &o[7]) != (&want[3], &want[7]) {
+                alone += 1;
+            }
+        }
+        for d in &differ {
+            println!("[car-frame-susp] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "applyAction's frame and suspension otherwise than the exe's");
+        println!("[car-frame-susp] rows {}; control: the suspension alone changes the velocities or wheels of {alone}", rows.len());
+        assert_eq!(alone, 132, "rows whose velocities or wheels the suspension alone changes");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
