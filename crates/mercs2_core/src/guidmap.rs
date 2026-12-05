@@ -79,12 +79,33 @@ pub struct RuntimeSceneObject {
 
 /// A model instance (`0x2A8` bytes, `FUN_0068F750(resource + 0x98)` then `FUN_00690190`, made by the ModelName
 /// complete at `0x6697FF`–`0x66982A`) as the port holds it. The exe's other words are not held.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelInstance {
     /// The model hash of the resource it was made from: its `+0x00` is the resource `+0x98`, and the resource's
     /// `+0x04` is the hash (`FUN_004352B0`; the NG capture's hero instance `0x1EBC0840` holds `0x1F23F338` =
     /// resource `0x1F23F2A0` + `0x98`, whose `+0x04` is `0x0BBA3066`).
     pub model: u32,
+    /// `[+0x04]`: one record per bone of the model's skeleton (`[[+0] + 4] + 0x10`), read by `0x690410` /
+    /// `0x690490` and `0x68FBC0`, written by `0x690340` / `0x6903C0` and by `0x68FC30` (from the init `0x690190` and
+    /// the per-frame pose job `FUN_00695D10`).
+    pub pose: Vec<PoseRecord>,
+    /// `+0x2A4`: the root node index `0x02467440` and `0x6889F0` test (`> 0`: "Pose has no root node index", the
+    /// lookup answers 0). The constructor `0x68F750` runs in the SecuROM VM (slot `[0x245A1A0]`) and is not read;
+    /// 0 is the value the NG capture holds on the hero, the Carbine and the boat.
+    pub root_node: i32,
+}
+
+/// One record of a model instance's pose array, 32 bytes (`0x690340`..`0x6904D7`, `0x68FC30`): a model-space
+/// position, a change counter and a rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoseRecord {
+    /// `+0x00`..`+0x08`.
+    pub pos: [f32; 3],
+    /// `+0x0C`: `0x68FC30` adds 1 twice per record (`0x68FCB7`, `0x68FCDB`); the setters write
+    /// `max_u(record, source) + 1` (`0x6903A3`..`0x6903AC`).
+    pub counter: u32,
+    /// `+0x10`..`+0x1C`: `(x, y, z, w)`.
+    pub quat: [f32; 4],
 }
 
 /// The class of the render node the ModelName complete makes (`0x669767`–`0x6697E8`).
@@ -840,7 +861,7 @@ mod tests {
     #[test]
     fn instance_and_node_handles() {
         let mut gm = GuidMap::new();
-        let i = gm.new_model_instance(ModelInstance { model: 0x0BBA_3066 });
+        let i = gm.new_model_instance(ModelInstance { model: 0x0BBA_3066, pose: Vec::new(), root_node: 0 });
         let n = gm.new_render_node(RenderNode { class: RenderNodeClass::Full, model: 0x0BBA_3066, instance: i });
         assert!(i != 0 && n != 0 && i != n);
         gm.set_render_object(9, n, || Ok(0)).unwrap();
