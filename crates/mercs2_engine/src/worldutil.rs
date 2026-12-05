@@ -693,6 +693,10 @@ pub struct PlacedObject {
     pub physics: EntityPhysics,
     /// Its own `Health` `+0`, else its template's ([`mercs2_formats::health`]).
     pub health: Option<f32>,
+    /// The `Equipment` row (`0x017BCDB8`) it answers: its own, else its template's (`FUN_005857E0`'s slow path
+    /// `FUN_00649C00`, the container's `[+0x08]` bit 3 clear). A runtime spawn has no own row (only the COMP
+    /// loaders write the container), so its template's.
+    pub equipment: Option<crate::combat::stats::EquipmentRecord>,
 }
 
 /// The one render-node source an entity has ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md) §2): its
@@ -831,6 +835,7 @@ impl PlacedCatalog {
         let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let own_health = mercs2_formats::health::placed_health(block)?;
+        let own_equipment = crate::combat::stats::read_placed_equipment(block)?;
         let ents = placed_entities(block)?;
         for e in &ents {
             match own_records.remove(&e.key) {
@@ -875,6 +880,7 @@ impl PlacedCatalog {
                 fade_in: false,
                 physics: own_physics.over(templates.physics.get(&e.parent)),
                 health: own_health.get(&e.key).or_else(|| templates.health.get(&e.parent)).copied(),
+                equipment: own_equipment.get(&e.key).or_else(|| templates.equipment.get(&e.parent)).copied(),
             });
             if replaced.is_none() {
                 self.order.push(e.key);
@@ -913,6 +919,7 @@ impl PlacedCatalog {
             fade_in,
             physics: templates.physics.get(&template).copied().unwrap_or_default(),
             health: templates.health.get(&template).copied(),
+            equipment: templates.equipment.get(&template).copied(),
         };
         if self.objects.insert(key, o).is_some() {
             return Err(format!("spawn key 0x{key:08X} is already catalogued"));
