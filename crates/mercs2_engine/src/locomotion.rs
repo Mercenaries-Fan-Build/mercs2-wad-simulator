@@ -299,7 +299,9 @@ pub struct HumanOpCounts {
 /// One drain of the human ops ([`crate::game_world::StreamingWorld::take_human_ops`]), in order, in the
 /// activation window (`FUN_004F8460` at `0x4C998F`, after the population update `0x4C9970`). An
 /// activation runs the completes in the exe's listener order: `_HumanPhysics` (idx16,
-/// [`activate_human`]) then `Ai` (idx21, [`ai_listener_complete`]), with the human's seat read when the
+/// [`activate_human`]), `Ai` (idx21, [`ai_listener_complete`]), then the HumanAnimationSystem's
+/// controller (idx42, [`crate::spawn::human_animation_complete`]; idx29 Stimulus between them is not
+/// ported), with the human's seat read when the
 /// drain runs: `riding_of(guid)` for the actor, `seated_in(guid)` for the readiness. STAND-IN: the
 /// dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows; a human
 /// in its activation is passed as not dead. A removal
@@ -323,6 +325,7 @@ pub fn apply_human_ops(
                 let riding = riding_of(guid)?;
                 activate_human(ecs, game, world, entity, guid, &physics, position, riding)?;
                 ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents)?;
+                crate::spawn::human_animation_complete(ecs, entity, &physics, riding, agents.rng)?;
                 n.activated += 1;
                 if ai_record.is_some_and(|w| w > 0) {
                     if matches!(riding, Riding::Seated(_)) {
