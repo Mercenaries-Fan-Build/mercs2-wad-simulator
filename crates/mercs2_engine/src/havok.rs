@@ -1692,6 +1692,20 @@ impl CarRayOwner {
         Ok(p)
     }
 
+    /// The phantom toggle `0x4327D0(esi = owner; 0)`, as the owner teardown `0x42F340` calls it (`push 0`,
+    /// `0x42F3F8`–`0x42F3FC`, after the links' loop): with the phantom off (`+0x68` equal to the argument,
+    /// `0x4327E3`) nothing. Else removePhantom `0x8D66D0` on the world `[[0x117504C] + 0x23C]` (which drops
+    /// the world's reference; with the world locked it queues the removal), removeReference `0x8DC750` (the
+    /// maker's: at 0 the phantom is deleted), `+0x6C` = 0 and `+0x68` = 0 (`0x4327ED`–`0x432811`).
+    /// `listener` takes the removal's pair reports.
+    pub fn phantom_off(&mut self, world: &mut HavokWorld, listener: &mut dyn EntityListener) {
+        let Some(p) = self.phantom.take() else {
+            return;
+        };
+        world.remove_phantom(p, listener);
+        world.release_phantom(p);
+    }
+
     /// The box move `0x432940(esi = owner)` (the owner update's last call, [`CarBuild::owner_update`]):
     /// nothing with `+0x68` clear (`0x43294E`) or without a main link (`0x432962`); else the box at
     /// tolerance 1.0 ([`car_phantom_box`]) to the phantom's setAabb `0x8DE700`
@@ -8290,36 +8304,34 @@ mod retail {
         if wheels.is_empty() { "-".into() } else { wheels }
     }
 
-    /// The wheel-cast gate re-run end to end on the port's own world: the rows of
-    /// [`the_mid_mission_cars_wheel_casts_are_the_exes`] (`gate_data/car_cast/rows_MM.tsv`, the exe's
-    /// `0x44D9B0` and its whole tree on the capture, `0x8DE750` over the capture's own arrays), with
-    /// nothing replayed: the port builds the members of the 19 car phantoms' arrays ([`CAST_MEMBERS`]) as
-    /// the streamer builds them (the 2 terrain cells from their tiles as terrain owners'; the 6 bodies of
-    /// the 5 static owners from their placement ([`CAST_STATIC_LAYERS`], [`static_record`],
-    /// [`fixed_unit`]); the 19 cars' bodies ([`car`]) at the base rows' body words), each with its
-    /// captured system group (the counter's state; the layer bits are the port's), wakes them into a
-    /// world, adds each car's phantom at its captured box and filter info, and casts through
-    /// [`CarRayHavok`] (`0x8DE750` over the phantom's array as the port's broadphase made it, each
-    /// member's own shape and the game collector). Each row's requests, every addRayHit (root, cdBody
-    /// keys, normal, fraction, extraInfo, the earlyOut before it), cast index, stop and wheel words are
-    /// the exe's, bit for bit.
-    ///
-    /// Also gated: each member's motion transform is its `casts_MM.tsv` `M` row and its filter info the
-    /// capture's; each car's phantom filter info is its `overlaps_MM.tsv` `C` row's; each port-built
-    /// array holds the captured array's members. The order: a fresh add's array is in the broadphase's
-    /// order, the capture's is its history's (a box move appends, a removal swaps the last in): the
-    /// arrays whose order differs are pinned, and each car's array after the toggle's recreate (the
-    /// exe's addPhantom on the capture's world with its create box, `overlaps_MM.tsv`'s `recreate` rows)
-    /// is the exe's in order. No castRay of the table hands hits from two roots, so a member order
-    /// cannot change a row.
-    ///
-    /// The clip rows write the box `+0xA0` with no broadphase update; the port stores them with
-    /// [`HavokWorld::store_aabb_phantom_box`] (no exe routine: a departure). Negative controls (pinned
-    /// counts, each computed): `first` flipped changes 145 rows; the terrain cells left out of the world
-    /// change 250. Not discriminated: the clip rows' boxes through setAabb instead (the array following
-    /// the box) change none of the 57.
-    #[test]
-    fn the_mid_mission_cars_wheel_casts_on_the_ports_world_are_the_exes() {
+    /// The parts of the port-built world of the mid-mission car phantoms' gates, and the tables they
+    /// are checked against: the units (in the members' captured node order, then the other cars), the
+    /// car builds, each car's phantom (guid, captured box, filter info) in its captured node order, the
+    /// wheel-cast base rows, the members' captured motions, the `C` rows and the recreate rows (box,
+    /// array, filter info).
+    struct CastGate {
+        units: Vec<CastPartUnit>,
+        built: HashMap<u32, CarBuild>,
+        boxes: Vec<(u32, FloatAabb, u32)>,
+        base: HashMap<u32, HashMap<String, String>>,
+        motions: HashMap<u32, Vec<u32>>,
+        phantom_rows: Vec<Vec<&'static str>>,
+        recreate: HashMap<u32, (String, String, u32)>,
+    }
+
+    /// The box of eight hex words.
+    fn cast_aabb(s: &str) -> FloatAabb {
+        let b = hex_words(s);
+        FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(b[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(b[k])) }
+    }
+
+    /// [`CastGate`]: the members built as the streamer builds them (the 2 terrain cells from their tiles
+    /// as terrain owners'; the 6 bodies of the 5 static owners from their placement
+    /// ([`CAST_STATIC_LAYERS`], [`static_record`], [`fixed_unit`] at [`placed_entity_matrix`]); the 19
+    /// cars' bodies ([`car`]) at the base rows' body words), each with its captured system group (the
+    /// counter's state; the layer bits are the port's). Checks that the placement's f32 quaternion
+    /// ([`entity_matrix`] alone) turns all six static member bodies otherwise than the capture.
+    fn cast_gate() -> CastGate {
         let mut w = open_vz_wad();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let cars = car_records();
@@ -8355,10 +8367,6 @@ mod retail {
             })
             .collect();
         assert_eq!(recreate.len(), 19, "the recreate rows");
-        let aabb_of = |s: &str| -> FloatAabb {
-            let b = hex_words(s);
-            FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(b[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(b[k])) }
-        };
 
         // The units: the terrain cells, the static owners, the cars.
         let mut units: Vec<CastPartUnit> = Vec::new();
@@ -8421,14 +8429,52 @@ mod retail {
         let boxes: Vec<(u32, FloatAabb, u32)> = {
             let mut rows: Vec<&Vec<&str>> = phantom_rows.iter().collect();
             rows.sort_by_key(|t| node[&hex(t[2])]);
-            rows.iter().map(|t| (hex(t[1]), aabb_of(t[3]), (u32::from(built[&hex(t[1])].groups[0]) << 16) | CAR_PHANTOM_LAYER)).collect()
+            rows.iter().map(|t| (hex(t[1]), cast_aabb(t[3]), (u32::from(built[&hex(t[1])].groups[0]) << 16) | CAR_PHANTOM_LAYER)).collect()
         };
-        let mut cw = cast_world(&units, &boxes);
+        CastGate { units, built, boxes, base, motions, phantom_rows, recreate }
+    }
+
+    /// The hit roots of world `cw` (built of `units`): each member it holds, with its link owner, link
+    /// index and shape.
+    fn cast_links(cw: &CastWorld, units: &[CastPartUnit]) -> WorldCastLinks {
         let mut links = WorldCastLinks { roots: HashMap::new() };
         for &(addr, _, guid, _, link, _) in &CAST_MEMBERS {
-            let u = units.iter().find(|u| u.guid == guid).expect("the member's owner");
-            links.roots.insert(cw.member[&addr], (guid, link, u.bodies[link as usize].shape.clone()));
+            if let (Some(&h), Some(u)) = (cw.member.get(&addr), units.iter().find(|u| u.guid == guid)) {
+                links.roots.insert(h, (guid, link, u.bodies[link as usize].shape.clone()));
+            }
         }
+        links
+    }
+
+    /// The wheel-cast gate re-run end to end on the port's own world: the rows of
+    /// [`the_mid_mission_cars_wheel_casts_are_the_exes`] (`gate_data/car_cast/rows_MM.tsv`, the exe's
+    /// `0x44D9B0` and its whole tree on the capture, `0x8DE750` over the capture's own arrays), with
+    /// nothing replayed: the port builds the members of the 19 car phantoms' arrays ([`CAST_MEMBERS`],
+    /// [`cast_gate`]), wakes them into a world, adds each car's phantom at its captured box and filter
+    /// info, and casts through [`CarRayHavok`] (`0x8DE750` over the phantom's array as the port's
+    /// broadphase made it, each member's own shape and the game collector). Each row's requests, every
+    /// addRayHit (root, cdBody keys, normal, fraction, extraInfo, the earlyOut before it), cast index,
+    /// stop and wheel words are the exe's, bit for bit.
+    ///
+    /// Also gated: each member's motion transform is its `casts_MM.tsv` `M` row and its filter info the
+    /// capture's; each car's phantom filter info is its `overlaps_MM.tsv` `C` row's; each port-built
+    /// array holds the captured array's members. The order: a fresh add's array is in the broadphase's
+    /// order, the capture's is its history's (a box move appends, a removal swaps the last in): the
+    /// arrays whose order differs are pinned, and each car's array after the toggle's recreate (the
+    /// exe's addPhantom on the capture's world with its create box, `overlaps_MM.tsv`'s `recreate` rows)
+    /// is the exe's in order. No castRay of the table hands hits from two roots, so a member order
+    /// cannot change a row.
+    ///
+    /// The clip rows write the box `+0xA0` with no broadphase update; the port stores them with
+    /// [`HavokWorld::store_aabb_phantom_box`] (no exe routine: a departure). Negative controls (pinned
+    /// counts, each computed): `first` flipped changes 145 rows; the terrain cells left out of the world
+    /// change 250. Not discriminated: the clip rows' boxes through setAabb instead (the array following
+    /// the box) change none of the 57.
+    #[test]
+    fn the_mid_mission_cars_wheel_casts_on_the_ports_world_are_the_exes() {
+        let CastGate { units, built, boxes, base, motions, phantom_rows, recreate } = cast_gate();
+        let mut cw = cast_world(&units, &boxes);
+        let links = cast_links(&cw, &units);
 
         // The members as built: motion transforms and filter infos.
         let mut built_differ = Vec::new();
@@ -8485,7 +8531,7 @@ mod retail {
             let p = re.phantoms[&guid];
             re.world.remove_phantom(p, &mut mercs2_physics::hkp::NoListener);
             re.world.release_phantom(p);
-            let q = re.world.create_aabb_phantom(AabbPhantom::new(&aabb_of(bx), 0));
+            let q = re.world.create_aabb_phantom(AabbPhantom::new(&cast_aabb(bx), 0));
             re.world.set_phantom_filter_info(q, *filter);
             assert!(re.world.add_phantom(q, &mut mercs2_physics::hkp::NoListener), "unlocked");
             re.phantoms.insert(guid, q);
@@ -8502,6 +8548,7 @@ mod retail {
         // The rows.
         let without_terrain: Vec<CastPartUnit> = units.iter().filter(|u| u.owner_vtable != TERRAIN_OWNER).cloned().collect();
         let mut no_terrain = cast_world(&without_terrain, &boxes);
+        let no_terrain_links = cast_links(&no_terrain, &without_terrain);
         let rows = table_rows(include_str!("../gate_data/car_cast/rows_MM.tsv"));
         assert_eq!(rows.len(), 380, "the wheel cast rows");
         let (mut differ, mut hits, mut flipped, mut terrain_out, mut clip_rows, mut clip_moved) = (Vec::new(), 0, 0, 0, 0, 0);
@@ -8517,7 +8564,7 @@ mod retail {
             hits += want.3.iter().map(|c| c.1.len()).sum::<usize>();
             // Controls.
             flipped += usize::from(cast_on_world(&mut cw, &links, b, bs, r, !first, true) != want);
-            terrain_out += usize::from(cast_on_world(&mut no_terrain, &links, b, bs, r, first, true) != want);
+            terrain_out += usize::from(cast_on_world(&mut no_terrain, &no_terrain_links, b, bs, r, first, true) != want);
             if r["overrides"].split(',').any(|o| o.starts_with("p+")) {
                 clip_rows += 1;
                 let mut fresh = cast_world(&units, &boxes);
@@ -8530,6 +8577,80 @@ mod retail {
         assert_eq!(differ, Vec::<String>::new(), "wheel casts on the port's world otherwise than the exe's");
         println!("[car-cast-world] rows {}, addRayHit calls {hits}; controls: first flipped {flipped}, terrain left out {terrain_out}, clip rows through setAabb {clip_moved} of {clip_rows}", rows.len());
         assert_eq!((flipped, terrain_out, clip_moved, clip_rows), (145, 250, 0, 57), "rows the controls change");
+    }
+
+    /// The phantom toggle's off arm `0x4327D0(0)` ([`CarRayOwner::phantom_off`]) on the port-built world of
+    /// [`the_mid_mission_cars_wheel_casts_on_the_ports_world_are_the_exes`]: the table
+    /// `gate_data/car_phantom/off_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_phantom.py off`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_phantom.py),
+    /// which runs `0x4327D0(0)` from the exe's bytes on each of the 19 car owners of
+    /// `20261021_chris-jacobs-mid-mission` (removePhantom `0x8D66D0` run from its bytes with its world and
+    /// phantom recorded; each removeReference `0x8DC750` recorded with its caller, the phantom's
+    /// references and world; the toggle's own not run): `capture` (`+0x68` set) and `clear` (`+0x68`
+    /// cleared: the equal arm, no call). Per row the exe's `+0x68`, whether the world's array `+0xE4` still
+    /// holds the phantom and the phantom's array length; for `capture` its `+0x6C` is 0, removePhantom
+    /// finds the phantom with 2 references (the maker's and the world's) and drops the world's, and the
+    /// toggle's removeReference finds 1, its last: the port's phantom is no longer in the world, its
+    /// references before the arm are the exe's and it is deleted after. For `clear` the port's owner has
+    /// no phantom (its `phantom` is `+0x68` and `+0x6C` together; the exe's stale `+0x6C` is not held):
+    /// the world's phantom stays with the port's array of the exe's length.
+    ///
+    /// Negative control (pinned, computed): removeReference left out changes the 19 `capture` rows.
+    #[test]
+    fn the_mid_mission_cars_phantom_off_arm_is_the_exes() {
+        use mercs2_physics::hkp::NoListener;
+        let gate = cast_gate();
+        let rows: Vec<Vec<&str>> = include_str!("../gate_data/car_phantom/off_MM.tsv").lines().filter(|l| l.starts_with("R\t")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 38, "the off-arm rows (19 cars, 2 variants)");
+        let run = |r: &[&str], release: bool| -> String {
+            let mut cw = cast_world(&gate.units, &gate.boxes);
+            let guid = hex(r[1]);
+            let p = cw.phantoms[&guid];
+            let mut owner = CarRayOwner::new(guid, gate.built[&guid].groups[0]);
+            let refs = cw.world.aabb_phantom(p).references();
+            let array = cw.world.aabb_phantom(p).overlapping_collidables().len();
+            if r[2] == "capture" {
+                owner.phantom = Some(p);
+            }
+            if release {
+                owner.phantom_off(&mut cw.world, &mut NoListener);
+            } else if let Some(q) = owner.phantom.take() {
+                cw.world.remove_phantom(q, &mut NoListener);
+            }
+            let held = usize::from(cw.world.world_phantoms().contains(&p));
+            let exists = cw.world.phantom_exists(p);
+            let len = if exists { cw.world.aabb_phantom(p).overlapping_collidables().len() } else { 0 };
+            if r[2] == "capture" {
+                format!("{:02X}|{}|{held}|{len}|refs {refs:04X} deleted {}", u8::from(owner.phantom.is_some()), if owner.phantom.is_some() { "set" } else { "00000000" }, !exists)
+            } else {
+                assert_eq!(array, len, "car {}: the equal arm leaves the array", r[1]);
+                format!("{:02X}|{held}|{len}", u8::from(owner.phantom.is_some()))
+            }
+        };
+        let (mut differ, mut kept) = (Vec::new(), 0);
+        for r in &rows {
+            let after: Vec<&str> = r[4].split('|').collect();
+            let want = if r[2] == "capture" {
+                let calls: Vec<Vec<&str>> = r[3].split(';').map(|c| c.split(':').collect()).collect();
+                assert_eq!(calls.len(), 3, "car {}: removePhantom and two removeReference calls", r[1]);
+                assert_eq!((calls[0][0], calls[1][1], calls[2][1]), ("remove", "008D6789", "0043280A"), "car {}: removePhantom's own removeReference, then the toggle's", r[1]);
+                assert_eq!(calls[2][3], "0001", "car {}: the toggle's removeReference finds the last reference", r[1]);
+                format!("{}|{}|{}|{}|refs {} deleted true", after[0], after[1], after[2], after[3], calls[1][3])
+            } else {
+                assert_eq!(r[3], "-", "car {}: the equal arm makes no call", r[1]);
+                format!("{}|{}|{}", after[0], after[2], after[3])
+            };
+            let got = run(r, true);
+            if got != want {
+                differ.push(format!("car {} {}: port {got}, the exe's {want}", r[1], r[2]));
+            }
+            kept += usize::from(run(r, false) != want);
+        }
+        for d in &differ {
+            println!("[car-phantom-off] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "off arms otherwise than the exe's");
+        assert_eq!(kept, 19, "rows removeReference left out changes");
     }
 
     /// The phantom box rows of `gate_data/car_phantom/boxes_MM.tsv`: per car the base (`B`: owner `+0x16`,
