@@ -123,9 +123,24 @@ pub struct RenderNode {
     pub class: RenderNodeClass,
     /// The model hash it was made from.
     pub model: u32,
+    /// `+0x10`: a flag word. The base constructor `0x46E3F0` zeroes it (`0x46E3FC`, after its SecuROM split
+    /// `[0x2455DC4]` = `0x518AE6`, which writes only the class word); both constructors then or in the model
+    /// resource's `+0x18` word with 4 (Full `FUN_00471FB0` at `0x472127`..`0x472135`, its split `[0x245581C]` =
+    /// `0x56F1A6` writing only `+0x1E0`; Tiny `FUN_00477D10` at `0x477DCD`..`0x477DDB`). The weapon attach sets
+    /// bit 0 for a weapon hung at hardpoint 0 (`or word [ro+0x10], 1`, `0x52721E`). The exe's other writers of the
+    /// word are not ported.
+    pub flags: u16,
     /// `+0x1E4`: the model instance the complete made with it (`0x66982A`), 0 when it made none (a tiny node, or
     /// a record whose `+0x30` was already set).
     pub instance: u32,
+}
+
+impl RenderNode {
+    /// The node a constructor makes from a model resource whose `+0x18` dword is `resource_flags` (the model's
+    /// `INFO` `+0x1C`): `+0x10` = its low word or 4, `+0x1E4` = 0 ([`Self::flags`]).
+    pub fn constructed(class: RenderNodeClass, model: u32, resource_flags: u32) -> Self {
+        Self { class, model, flags: resource_flags as u16 | 4, instance: 0 }
+    }
 }
 
 /// A layer record ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §1).
@@ -862,8 +877,9 @@ mod tests {
     fn instance_and_node_handles() {
         let mut gm = GuidMap::new();
         let i = gm.new_model_instance(ModelInstance { model: 0x0BBA_3066, pose: Vec::new(), root_node: 0 });
-        let n = gm.new_render_node(RenderNode { class: RenderNodeClass::Full, model: 0x0BBA_3066, instance: i });
+        let n = gm.new_render_node(RenderNode { instance: i, ..RenderNode::constructed(RenderNodeClass::Full, 0x0BBA_3066, 0x0890) });
         assert!(i != 0 && n != 0 && i != n);
+        assert_eq!(gm.render_node(n).unwrap().flags, 0x0894, "the NG hero's node: resource +0x18 0x0890, or 4");
         gm.set_render_object(9, n, || Ok(0)).unwrap();
         gm.set_model_instance(9, i, || Ok(0)).unwrap();
         assert_eq!(gm.render_node(n).unwrap().instance, i);
