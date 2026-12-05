@@ -1477,8 +1477,8 @@ pub struct CarContactListener {
     /// frame and its parts (`0x44DE03`, `0x44DE38`). The ctor does not write it, so a point added before
     /// the actor's first applyAction reads the allocator block's old byte (`0x84DCE0` pops a free-list
     /// block without clearing it): an undefined read (retail-defect catalog #48); the port starts it at 0.
-    /// What the owner's `+0x40` means is not read (its setter is `0x42C0A0`, vtable `+0x34`; its callers are
-    /// not read).
+    /// The owner's `+0x40` is set through vtable `+0x2C` (`0x42C0A0`) by its link event slot `0x433430`
+    /// ([`CarActor::apply_action`]).
     pub owner_flag_40: bool,
     /// `+0x18`: the record's `PitAttack` (`+0x17C`).
     pub pit_attack: f32,
