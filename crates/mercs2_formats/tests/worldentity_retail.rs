@@ -302,7 +302,8 @@ fn template_seats_read_by_name() {
 /// `NAME` (`mercs2_probe we-template 0x8000822C`), which make one child: in the mid-mission capture its
 /// links walk to 8 units with `0x80006EB4` once (gate P5's emulator child list, `kids 159`). Over every
 /// template, the records each reader collapses, and that no collapsed pair names two different secondary
-/// keys or units (so which one a row keeps is not discriminated by shipped data).
+/// keys or units (so which one a row keeps is not discriminated by shipped data); 112 pairs differ in their
+/// other fields, where the later record's win (the row copy `0x649040`).
 #[test]
 fn link_rows_one_per_owner_and_sub_key() {
     use mercs2_formats::physical_link::{template_physical_links, PhysicalLink};
@@ -314,8 +315,37 @@ fn link_rows_one_per_owner_and_sub_key() {
         links[&0x8000_822C],
         [unit(0x8000_6EB4, 0xEC96_D882, 0xEC96_D882), unit(0x8000_38E6, 0xB9A0_C454, 0xB9A0_C454), unit(0x8000_85EF, 0x7839_3CDD, 0xA62D_C8CD)]
     );
-    // Per class: (records, owners with a collapsed pair, collapsed records, pairs whose first words differ).
+    // Every template's links are, per NAME in first-seen order, the last record that names it.
     let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    // (child, HardPoint, NAME, x, y, z, qx, qy, qz, qw): the record's words but its padding word 6
+    let fields = |b: &[u8]| [0, 1, 2, 3, 4, 5, 7, 8, 9, 10].map(|i| word(b, i));
+    let mut raw: BTreeMap<u32, Vec<[u32; 10]>> = BTreeMap::new();
+    for g in we.groups_of("PhysicalLink") {
+        for r in &g.records {
+            let Payload::Fixed(b) = &r.payload else { panic!("PhysicalLink: not fixed-size") };
+            for &k in &r.keys {
+                let rows = raw.entry(k).or_default();
+                match rows.iter().position(|w| w[2] == word(b, 2)) {
+                    Some(i) => rows[i] = [[rows[i][0]].as_slice(), &fields(b)[1..]].concat().try_into().expect("ten words"),
+                    None => rows.push(fields(b)),
+                }
+            }
+        }
+    }
+    let ported: BTreeMap<u32, Vec<[u32; 10]>> = links
+        .iter()
+        .map(|(&k, l)| {
+            let row = |l: &PhysicalLink| {
+                let [x, y, z] = l.pos.map(f32::to_bits);
+                let [qx, qy, qz, qw] = l.quat.map(f32::to_bits);
+                [l.child, l.hard_point, l.name, x, y, z, qx, qy, qz, qw]
+            };
+            (k, l.iter().map(row).collect())
+        })
+        .collect();
+    assert_eq!(ported, raw, "PhysicalLink rows: the last record per NAME");
+    // Per class: (records, owners with a collapsed pair, collapsed records, pairs whose first words differ,
+    // pairs whose bytes differ at all).
     let mut census = Vec::new();
     for (class, sub) in [("PhysicalLink", Some(2)), ("RiderLink", None), ("SeatLink", Some(2)), ("EntranceLink", Some(2)), ("Rider", Some(0))] {
         let mut by_owner: BTreeMap<u32, Vec<&[u8]>> = BTreeMap::new();
@@ -327,8 +357,9 @@ fn link_rows_one_per_owner_and_sub_key() {
                 }
             }
         }
-        let (mut records, mut owners, mut collapsed, mut differ) = (0, 0, 0, 0);
-        for recs in by_owner.values() {
+        let (mut records, mut owners, mut collapsed, mut differ, mut rewritten) = (0, 0, 0, 0, 0);
+        let mut moved = std::collections::BTreeSet::new();
+        for (&owner, recs) in &by_owner {
             records += recs.len();
             let key = |b: &[u8]| sub.map_or(word(b, 0), |i| word(b, i));
             let mut seen: BTreeMap<u32, &[u8]> = BTreeMap::new();
@@ -341,6 +372,11 @@ fn link_rows_one_per_owner_and_sub_key() {
                         // the secondary key (or, for `Rider`, the unit at +4) a row keeps against the one dropped
                         let linked = |b: &[u8]| if class == "Rider" { word(b, 1) } else { word(b, 0) };
                         differ += usize::from(linked(first) != linked(b));
+                        // a later record whose bytes differ from the row's first: its fields win
+                        rewritten += usize::from(*first != b);
+                        if *first != b {
+                            moved.insert(owner);
+                        }
                     }
                     None => {
                         seen.insert(key(b), b);
@@ -349,17 +385,18 @@ fn link_rows_one_per_owner_and_sub_key() {
             }
             owners += usize::from(hit);
         }
-        census.push((class, records, owners, collapsed, differ));
+        println!("[link rows] {class}: templates whose later record rewrites a row with other bytes: {moved:08X?}");
+        census.push((class, records, owners, collapsed, differ, rewritten));
     }
     println!("[link rows] {census:?}");
     assert_eq!(
         census,
         [
-            ("PhysicalLink", 2217, 43, 150, 0),
-            ("RiderLink", 38, 0, 0, 0),
-            ("SeatLink", 3670, 95, 248, 0),
-            ("EntranceLink", 4022, 163, 304, 0),
-            ("Rider", 914, 0, 0, 0)
+            ("PhysicalLink", 2217, 43, 150, 0, 3),
+            ("RiderLink", 38, 0, 0, 0, 0),
+            ("SeatLink", 3670, 95, 248, 0, 10),
+            ("EntranceLink", 4022, 163, 304, 0, 99),
+            ("Rider", 914, 0, 0, 0, 0)
         ]
     );
 }
