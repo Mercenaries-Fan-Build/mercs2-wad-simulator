@@ -1247,7 +1247,8 @@ pub struct CarActor {
     pub steer_diff_sign_inertia: f32,
     /// `+0x1A4`: the record's `SteerMaxAngle` (`+0x04`); the ctor turns it from degrees to radians when it is
     /// above [`CAR_STEER_DEGREES_ABOVE`] 3.0 (`comiss`/`jbe`, × π/180 by `mulss`, `0x44958F`–`0x4495A1`), the owner's
-    /// reload [`CarActor::reload`] copies the record's word as it is (`0x449CA8`). No reader is ported.
+    /// reload [`CarActor::reload`] copies the record's word as it is (`0x449CA8`). No reader is ported. The
+    /// conversion arm is from the bytes only: no mid-mission record's `SteerMaxAngle` is above 3 (0.7, 0.75).
     pub max_steer_angle: f32,
     /// `+0x190`, `+0x194`, `+0x198`: `HighSpeedSteerLoss`, its `BrakeMulti` and `NoThrottleMulti`
     /// (record `+0x24`..`+0x2C`), each clamped to [0, 1] (`comiss`, `0x44952A`–`0x449587`).
