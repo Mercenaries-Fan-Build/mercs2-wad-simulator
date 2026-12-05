@@ -101,6 +101,12 @@ impl GameplaySystems {
         &mut self.destruction
     }
 
+    /// Install the level's `materialparam` tables ([`AssetSource::load_material_params`](crate::asset::AssetSource::load_material_params)),
+    /// the ModifierKey matrix the rounds' hits read among them.
+    pub fn set_material_params(&mut self, params: crate::combat::MaterialParams) {
+        self.weapons.material = params;
+    }
+
     /// Drain this step's destruction intents — `CreateObject` (debris) and `StartEmitter` (fire).
     /// The runtime turns each into a spawn / FX request; ignoring them yields correct geometry and
     /// no effects. Drain-then-clear, mirroring [`take_impacts`](GameplaySystems::take_impacts).
