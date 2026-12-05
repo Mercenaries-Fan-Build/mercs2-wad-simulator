@@ -22,8 +22,6 @@ use mercs2_engine::worldutil::*;
 use mercs2_engine::{mesh, pose, wad};
 use winit::keyboard::KeyCode;
 
-use crate::pmc::load_pmc_interior;
-
 // ---------------------------------------------------------------------------
 //   Restored render/boot code (verbatim from the deleted engine bin, path-adapted via the `use`
 //   prelude above). See git 78944ed:crates/mercs2_engine/src/main.rs.
@@ -104,9 +102,6 @@ impl mercs2_engine::anim::AnimAssets for StoreAnimAssets<'_> {
 /// Everything `--world` needs loaded before play: plain CPU data (Send), so it can be produced
 /// on a background thread while the window shows the loading spinner.
 pub struct WorldData {
-    /// The HQ-interior hero spawn, derived the base-game way (actor position + `hp_playerA_enter`
-    /// hardpoint) when `spawn_interior`. `None` for the exterior boot (the hero uses a named marker).
-    interior_spawn: Option<[f32; 3]>,
     /// The streaming-world runtime (K2 unification): block index, template records and WAD handle,
     /// built on this load thread (it is `Send`). `setup` uploads its terrain and takes ownership of the
     /// [`StreamingWorld`] executor, which loads the layers the scripts request — the world's placed
@@ -158,13 +153,8 @@ struct SceneData {
     placements: Option<LoadedModel>,
     /// PMC-subset real-geometry models resolved by name→mesh (currently none — see report).
     pmc_models: Vec<(LoadedModel, [f32; 3], f32)>,
-    /// PMC interior instances (`--interior`): resolved interior geometry + authored world Transform
-    /// (position + full quaternion, native game space, no flip).
-    interior: Vec<(LoadedModel, [f32; 3], [f32; 4])>,
     /// Exterior `ModelName` props near the spawn (`--props`): distinct mesh + its placement instances.
     props: Vec<(u32, LoadedModel, Vec<PropInstance>)>,
-    /// Interior `ModelName` furniture (`--interior`): distinct mesh + its placement instances (all).
-    interior_props: Vec<(u32, LoadedModel, Vec<PropInstance>)>,
     hmap: HeightMap,
     /// Static watermap (the `watr` singleton) — surface height + wet mask over the Maracaibo XZ grid.
     /// Drives the player's swim-state FSM (wade/swim/submerge) and buoyant float. `None` if the WAD has
@@ -192,8 +182,8 @@ struct SceneData {
 /// (and its matching `progress.step`) keeps the bar honest automatically. These cover the WHOLE load,
 /// including the tail (watermap / hero spawn) that used to run AFTER the bar hit 100%.
 const LOAD_PHASES: &[&str] = &[
-    "terrain", "heightmap", "vertices", "player", "clips", "population units", "cells", "placements", "interior", "props",
-    "interior props", "lights + fx", "watermap", "hero spawn",
+    "terrain", "heightmap", "vertices", "player", "clips", "population units", "cells", "placements", "props",
+    "lights + fx", "watermap",
     // The streaming-world build (`load_streaming_world_data`) steps these four itself — the K2
     // executor's Layer-2 catalog and the trees, produced on this same load thread.
     "stream blocks", "stream terrain", "stream catalog", "stream foliage",
@@ -258,8 +248,6 @@ pub(crate) fn load_world_data(
     load_placements: bool,
     spawn_interior: bool,
     load_props: bool,
-    recruits: crate::pmc::RecruitUnlocks,
-    stockpile: &crate::pmc::Stockpile,
     player_models: &[String],
     hero_template: &str,
     progress: &LoadProgress,
@@ -457,37 +445,18 @@ pub(crate) fn load_world_data(
     };
     progress.step(if load_placements { "placements" } else { "placements (skipped)" });
 
-    // PMC interior (`--interior`): placement-driven interior geometry from state block 667, placed
-    // at authored world coords (floor Y≈450.8) so the spawn drops the player inside the room.
-    let interior = if spawn_interior {
-        load_pmc_interior(assets.base_mut(), recruits, stockpile).map_err(|e| format!("PMC interior: {e}"))?
-    } else {
-        Vec::new()
-    };
-    progress.step(if spawn_interior { "interior" } else { "interior (skipped)" });
-
+    // The PMC interior is no stand-in: its hall, rooms and furniture are the placed entities of the
+    // `vz_state_pmcinterior*` layers the scripts load on a hub resume, realised and given their authored collision by the streaming world like any layer's. In retail
+    // the hall `pmcoutpost_interior_hq` is the placed entity 0x000C73AD (render object class
+    // `0xBAB0F0`, `ada55455_disc/pmc` capture), not a scripted actor.
+    //
     // Static exterior props REMOVED (K2 unification): the `StreamingWorld` executor now WAKEs
     // `ModelName` props by proximity (its per-entity hibernation distances), replacing the capped
-    // near-spawn bubble this used to load. Interior FURNITURE (below) stays static — the streamer does
-    // not own the interior overlay. Empty vec keeps the `WorldData` shape + setup's prop loop unchanged.
+    // near-spawn bubble this used to load. Empty vec keeps the `WorldData` shape + setup's prop loop
+    // unchanged.
     let _ = load_props;
     let props: Vec<(u32, LoadedModel, Vec<PropInstance>)> = Vec::new();
     progress.step("props (streaming)");
-
-    // Interior props (`--interior`): ALL ModelName furniture placements in state block 667, at
-    // their authored world transforms (the same anchor the shells are centred on).
-    let interior_props = if spawn_interior {
-        match wad::decompress_block_index(assets.base_mut(), PMC_INTERIOR_STATE_BLOCK) {
-            Ok(dec) => load_model_props(assets.base_mut(), &dec, None, 0.0, usize::MAX),
-            Err(e) => {
-                println!("[interior props] state block {PMC_INTERIOR_STATE_BLOCK} decompress failed: {e}");
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    progress.step(if spawn_interior { "interior props" } else { "interior props (skipped)" });
 
     // Placed lights are not harvested here: the streaming world sets the scene's lights from each
     // loaded layer's `LightObject`s. Environmental FX placements (Name-keyed `global_particle_*`
@@ -551,17 +520,6 @@ pub(crate) fn load_world_data(
     );
     progress.step("watermap");
 
-    // HQ-interior hero spawn, derived the base-game way (actor position + hp_playerA_enter hardpoint) so
-    // the hero lands ON the interior floor (where the collision is), not at an exterior marker.
-    let interior_spawn = if spawn_interior {
-        let sp = crate::pmc::derive_interior_spawn(assets.base_mut());
-        println!("[world] interior spawn derived (actor + hp_playerA_enter): ({:.1}, {:.1}, {:.1})", sp[0], sp[1], sp[2]);
-        Some(sp)
-    } else {
-        None
-    };
-    progress.step("hero spawn");
-
     // Streaming world (K2 unification): `setup` uploads its terrain and drives the executor, which
     // loads the layers the boot scripts request (`vz_base`, the static list, the save's layers). Its
     // four `progress.step`s are the last four `LOAD_PHASES` ("stream …") — the bar stays honest.
@@ -575,8 +533,8 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, interior, props, interior_props, hmap, watermap, material_params, effects, fx_atlas, particle_fx, glow_cards };
-    Ok(WorldData { interior_spawn, streaming, population_block: ls, population, atmosphere, scene })
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, props, hmap, watermap, material_params, effects, fx_atlas, particle_fx, glow_cards };
+    Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
 /// Whether a `global_particle_*` name is a static environmental light-shaft ("god ray") FX. These are
@@ -695,8 +653,7 @@ fn resolve_pmc_geometry(
 /// single model, spawn ONE static entity (identity transform / palette), and run
 /// an elevated bird's-eye camera framing the whole grid.
 /// Resolve a shell-menu selection into the boot configuration. `Some(path)` = parse that save
-/// (recruit unlocks from the save's unlocked starters, stockpile cash from the header, and the
-/// PLAYER MODEL from the saved hero + wardrobe outfit) — the same derivation `main.rs` uses for
+/// (the PLAYER MODEL from the saved hero + wardrobe outfit) — the same derivation `main.rs` uses for
 /// direct boots. `None`, or an unreadable save, = new-game defaults (Mattias, Original outfit).
 /// Hero template name (`Pg.Spawn`/`CreatePlayerCharacter` character) for the 1-based header hero index
 /// (`@0x4D`: 1 Mattias / 2 Chris / 3 Jen) — matches the vanilla trace's `type = chris/jen/mattias`.
@@ -721,8 +678,6 @@ fn atmosphere_for(interior: bool) -> Option<(f32, f32)> {
 
 /// Everything a shell selection resolves into before the world loads.
 pub(crate) struct BootConfig {
-    pub recruits: crate::pmc::RecruitUnlocks,
-    pub stockpile: crate::pmc::Stockpile,
     pub models: Vec<String>,
     /// Human-readable one-liner for the `[shell] boot:` log.
     pub label: String,
@@ -747,8 +702,6 @@ fn boot_config_from(sel: Option<&std::path::Path>) -> Result<BootConfig, String>
     // opening contract, before the player owns the PMC. `contract` below is a display label for the
     // shell; it is deliberately not consulted when placing the hero.
     let new_game = |label: &str| BootConfig {
-        recruits: Default::default(),
-        stockpile: Default::default(),
         models: crate::hero::player_model_candidates(1, 0),
         label: label.into(),
         contract: "VzaCon001".into(),
@@ -761,12 +714,6 @@ fn boot_config_from(sel: Option<&std::path::Path>) -> Result<BootConfig, String>
         .and_then(|b| mercs2_formats::save::parse(&b));
     match parsed {
         Ok(prof) => {
-            let state = prof.save_state().ok();
-            let recruits = state
-                .as_ref()
-                .map(|s| crate::pmc::RecruitUnlocks::from_starters(&s.unlocked_starters))
-                .unwrap_or_default();
-            let stockpile = crate::pmc::Stockpile { cash: prof.cash as i64, ..Default::default() };
             let hero_idx = prof.character_index; // header @0x4D, 1-based
             // The look is the save's costume (header @0x4F) over the hero's base model.
             let models = crate::hero::player_model_candidates(hero_idx, prof.costume_index);
@@ -783,8 +730,6 @@ fn boot_config_from(sel: Option<&std::path::Path>) -> Result<BootConfig, String>
             let save = mercs2_engine::script_host::BootSaveState::from_profile(&prof)
                 .map_err(|e| format!("save {}: {e}", path.display()))?;
             Ok(BootConfig {
-                recruits,
-                stockpile,
                 models,
                 label,
                 contract: prof.active_contract().to_string(),
@@ -1003,8 +948,6 @@ pub struct Mercs2Game {
     interior_orbit: bool,
     // Shell menu + the selected (or direct-boot default) save parameters.
     menu: Option<crate::menu::Menu>,
-    recruits: crate::pmc::RecruitUnlocks,
-    stockpile: crate::pmc::Stockpile,
     player_models: Vec<String>,
     hero_character: String,
     test_world: bool,
@@ -1178,7 +1121,6 @@ impl Mercs2Game {
         spawn_interior: bool,
         load_props: bool,
         interior_orbit: bool,
-        recruits: crate::pmc::RecruitUnlocks,
         stockpile: crate::pmc::Stockpile,
         player_models: Vec<String>,
         menu: Option<crate::menu::Menu>,
@@ -1228,8 +1170,6 @@ impl Mercs2Game {
             load_props,
             interior_orbit,
             menu,
-            recruits,
-            stockpile,
             player_models,
             hero_character: String::from("mattias"),
             test_world: false,
@@ -1363,8 +1303,6 @@ impl Mercs2Game {
         // under them (the terrain heightmap is only consulted when `interior == false`) → fell through
         // the world, under dark indoor fog. `spawn_interior` must track the HUB resume, not any save.
         self.spawn_interior = cfg.save.as_ref().map_or(false, |s| s.retry_locations.is_empty());
-        self.recruits = cfg.recruits;
-        self.stockpile = cfg.stockpile;
         self.player_models = cfg.models;
         self.hero_character = cfg.hero_character;
         // Hand the save (or nothing) to the script host BEFORE the boot flow runs — `run_boot_flow`
@@ -1720,13 +1658,11 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let (tx, rx) = std::sync::mpsc::channel();
         let wadpath = self.wadpath.clone();
         let (lc, lp, si, lpr) = (self.load_cells, self.load_placements, self.spawn_interior, self.load_props);
-        let recruits = self.recruits.clone();
-        let stockpile = self.stockpile.clone();
         let models = self.player_models.clone();
         let hero = self.hero_character.clone();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
-            let r = load_world_data(&wadpath, lc, lp, si, lpr, recruits, &stockpile, &models, &hero, &progress);
+            let r = load_world_data(&wadpath, lc, lp, si, lpr, &models, &hero, &progress);
             if r.is_ok() {
                 println!("[load] done in {:.1}s", t0.elapsed().as_secs_f64());
             }
@@ -1736,7 +1672,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
     }
 
     fn setup(&mut self, ctx: &mut mercs2_engine::app::Ctx, data: WorldData) {
-        let WorldData { interior_spawn, streaming, population_block, population, atmosphere, scene: scene_data } = data;
+        let WorldData { streaming, population_block, population, atmosphere, scene: scene_data } = data;
         // Marry the Lua host to the engine's live World (the one the renderer draws): now `Object.*` and
         // every spawn below land in the World that actually renders.
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
@@ -1762,15 +1698,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
             .load_population_spawners(&population_block)
             .unwrap_or_else(|e| panic!("[population] {e}"));
         println!("[world] population: registered {pop_spawners} ambient spawners from layers_static");
-        // ---- Provisional hero spawn ----
-        // The AUTHORITATIVE spawn comes from the boot Lua flow `settle` runs (the master script picks the
-        // start marker; `CreatePlayerCharacter` resolves it through `Pg.GetGuidByName` against the live
-        // world). This is NOT the game's answer, so it is deliberately overwritten, not consulted, once
-        // the flow has run.
-        if let Some(sp) = interior_spawn {
-            self.player.pos = Vec3::new(sp[0], sp[1] + 2.0, sp[2]);
-            println!("[world] provisional spawn: HQ interior (actor + hardpoint) -> ({:.1}, {:.1}, {:.1})", self.player.pos.x, self.player.pos.y, self.player.pos.z);
-        }
+        // The hero's spawn is the boot Lua flow's alone (`settle`): the master script picks the start
+        // marker, `CreatePlayerCharacter` resolves it through `Pg.GetGuidByName` against the live world,
+        // and a hub resume then moves the hero into the HQ interior with `MrxUtil._TeleportHero`.
+        // `realize` reads where the flow left it.
 
         // The streaming world over the host's entity-key registry (K2 unification). It starts empty:
         // placed entities, their names, the landing pads and the lights arrive by the layers the boot
@@ -2154,8 +2085,7 @@ impl Mercs2Game {
         {
             // The game's own answer, unconditionally: where the boot left the hero — spawned at its
             // start marker, then wherever the scripts moved it (the HQ's `_TeleportHero` into the
-            // interior), or the vehicle they seated it in (a New Game's opening boat). It wins over the
-            // provisional guess `setup` made.
+            // interior), or the vehicle they seated it in (a New Game's opening boat).
             let host = self.script_host.borrow();
             let p = host.hero_position().unwrap_or_else(|| {
                 panic!("the boot settled without placing the hero: CreatePlayerCharacter never reached Pg.Spawn")
@@ -2211,24 +2141,11 @@ impl Mercs2Game {
             ));
         }
 
-        // PMC interior geometry (`--interior`) — shells are walls → collision.
-        for (m, pos, quat) in data.interior {
-            scene.load_model(scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
-            let tr = Vec3::new(pos[0], pos[1], pos[2]);
-            let q = Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]);
-            let mut t = Transform::from_translation(tr);
-            t.rotation = q;
-            self.collision_tris.extend(mercs2_engine::worldutil::mesh_collision_tris(
-                &m.verts, &m.indices, pos, quat,
-            ));
-            ctx.world.borrow_mut().spawn((t, ModelRef { model: m.hash }, AnimState::default(), SkinPalette { mats: scene.model_rest_palette(scope, m.hash) }));
-        }
-
-        // ModelName props (exterior + interior furniture) — each non-water instance blocks → collision.
+        // ModelName props — each non-water instance blocks → collision.
         let mut prop_meshes = 0usize;
         let mut prop_instances = 0usize;
         let mut prop_destructibles = 0usize;
-        for (hash, m, instances) in data.props.into_iter().chain(data.interior_props) {
+        for (hash, m, instances) in data.props {
             scene.load_model(scope, hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
             prop_meshes += 1;
             // Destruction: hand this model's state machine + HIER to the store, then give every
