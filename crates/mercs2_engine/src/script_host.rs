@@ -2302,12 +2302,29 @@ impl EngineHost for GameScriptHost {
         let (Ok(owner), Ok(attached)) = (u32::try_from(parent), u32::try_from(child)) else {
             return Err(format!("Object.Detach: guid 0x{parent:X} / 0x{child:X} is not a u32 key"));
         };
-        let mut links = self.links.borrow_mut();
         // `0x005D1310`: the child's owner (0 for none) against the parent; a mismatch pushes nil (`0x004B2A50`).
-        if links.owner_of(attached).unwrap_or(0) != owner {
+        if self.links.borrow().owner_of(attached).unwrap_or(0) != owner {
             return Ok(None);
         }
-        links.remove(owner, attached)?;
+        // The erase runs the container's remove listeners (`StreamingWorld::physical_link_remove`).
+        match self.stream.clone() {
+            Some(stream) => {
+                stream
+                    .try_borrow_mut()
+                    .map_err(|_| "Object.Detach while the streaming world is borrowed".to_string())?
+                    .physical_link_remove(owner, attached)?;
+            }
+            None => {
+                // Without the streaming world the remove listener `0x5181E0` is answered only for a child without
+                // a SceneObject row (`0x51820F` returns).
+                if self.guids.borrow().scene(attached).is_some() {
+                    return Err(format!(
+                        "Object.Detach(0x{owner:08X}, 0x{attached:08X}): the RuntimePhysicalLink remove listener (0x5181E0) needs the streaming world"
+                    ));
+                }
+                self.links.borrow_mut().remove(owner, attached)?;
+            }
+        }
         Ok(Some(true))
     }
     fn object_parent(&self, guid: u64) -> u64 {
