@@ -83,6 +83,36 @@ impl WeaponStatsStandIn {
     }
 }
 
+/// `RuntimeWeapon` (container `0x017BEC08`, stride `0x34`, hash `0xEC62E3A3`): the exe's per-weapon record, on
+/// the weapon key's entity. Three activation listeners make it, each building the record on its stack and
+/// inserting all `0x34` bytes (`FUN_0064A600` copies the stride, replacing a row the key has), and each one's
+/// deactivate drops it ([`crate::inventory::WeaponListener`]). The container's `[+0x08]` bit 3 is set in both
+/// captures, so `FUN_005857E0` answers the key's own row only. Every builder writes `+0x00` and `+0x0C` the
+/// vector `[0x011766F0]` (0, 0, 0 in the new-game capture), `+0x18..+0x20` 0 and the `+0x24` word; each leaves
+/// stack residue in some bytes (catalog 68: run from the bytes under two stack fills, notes
+/// `weapons_damage/gates/run_weapon_owner.py`), which the port takes as 0. `+0x28` (WeaponThrown: the float
+/// `[0x00DFDB5C]`, -1.0; WeaponProjectileBase: 0) and `+0x2C` are not held, as no ported code reads them. The
+/// fields held:
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeWeapon {
+    /// `+0x18`: the owner character's key, written by `FUN_0051FEE0` (`0x0051FF52`; the chain's `0x005201F3`);
+    /// 0 from the builders.
+    pub owner: u32,
+    /// `+0x1C`: the owner's player, the Players relation's owner of the character (`FUN_0051FEE0`,
+    /// `0x0051FF55`); 0 from the builders.
+    pub player: u32,
+    /// `+0x24` (word): the reserve rounds the HUD ammo checker `FUN_005EE1E0` reads; 1 from WeaponTrigger's
+    /// builder (`0x00667167`), 0 from the other two (`0x00666F91`, `0x00671D39`).
+    pub reserve: u16,
+    /// `+0x26`: WeaponTrigger `(stale & 0xC2) | 2` (`0x006670F6` / `0x00667163`); WeaponThrown `(stale & 0xC1) | 1`
+    /// (`0x00666F17` / `0x00666F87`); WeaponProjectileBase `(stale & 0xC0) | (SpecialCaseType & 3) << 2`
+    /// (`FUN_00671CB0`, `0x00671D08..0x00671D29`). The stale bits are taken as 0. `0x527DEC` clears bit 4.
+    pub flags: u8,
+    /// `+0x30` (word): the clip rounds the HUD ammo checker reads; WeaponProjectileBase's `iClipSize` (`+0x1C`,
+    /// `0x00671D3D`); never written by the other two builders (stack residue, taken as 0).
+    pub clip: u16,
+}
+
 /// A frame as the fire path passes it (`FUN_0051A4A0` writes one, `FUN_0051E2B0` reads and writes
 /// one): `+0x00` position, `+0x0C` a counter the writers bump (`add [out+0xC], 1` at `0x0051A56A`,
 /// `add [out+0xC], 2` at `0x0051E497`), `+0x10` quaternion x, y, z, w.
@@ -407,7 +437,9 @@ pub struct DamageKeyComponent(pub u32);
 pub const DEFAULT_DAMAGE_KEY: u32 = 0xED05_7225;
 
 /// `RuntimeOwnerGuid` (container `0x017BF158`): the shooter of a round, keyed by the round's guid
-/// (`FUN_00531CC0` writes `params[2]`).
+/// (`FUN_00531CC0` writes `params[2]`); and a weapon's pending owner, which `FUN_0051FEE0` keeps here when the
+/// weapon has no [`RuntimeWeapon`] yet (`0x0051FF47`) and the weapon listener's complete applies and drops
+/// ([`crate::inventory::weapon_listener_complete`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeOwnerGuid(pub u32);
 
