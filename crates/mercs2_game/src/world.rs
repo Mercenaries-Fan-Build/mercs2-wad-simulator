@@ -1073,6 +1073,7 @@ pub struct Mercs2Game {
     clip_assets: Option<mercs2_engine::asset::AssetSource>,
     /// The archives the in-game widgets' textures come from, opened at the first widget quad.
     widget_assets: Option<mercs2_engine::asset::AssetSource>,
+    widget_fonts: mercs2_engine::widget_pass::FontCache,
     /// The STATIC collision baseline — interior shells + interior furniture (the exterior props + c3
     /// cells that used to live here are streamed now). Inserted ONCE into the persistent broadphase as
     /// one unit ([`STATIC_COLLISION_KEY`]) in `setup`; the streamer then feeds per-unit WAKE/HIBERNATE
@@ -1265,6 +1266,7 @@ impl Mercs2Game {
             moved_units: (0, 0),
             clip_assets: None,
             widget_assets: None,
+            widget_fonts: Default::default(),
             collision_tris: Vec::new(),
             stream: None,
             settling: None,
@@ -2079,7 +2081,14 @@ impl Mercs2Game {
         let quads = match over_play {
             true => {
                 let viewports = host.widgets_ref().viewports().map_or(0, |t| t.slots.len() as i32);
-                mercs2_engine::widget_pass::quads(host.widgets_ref(), viewports).unwrap_or_else(|e| panic!("[widgets] {e}"))
+                let assets = match self.widget_assets.as_mut() {
+                    Some(a) => a,
+                    None => self.widget_assets.insert(
+                        mercs2_engine::asset::AssetSource::discover(&self.wadpath, &[]).unwrap_or_else(|e| panic!("[widgets] {e}")),
+                    ),
+                };
+                let mut fonts = mercs2_engine::widget_pass::AssetFonts(assets, &mut self.widget_fonts);
+                mercs2_engine::widget_pass::quads(host.widgets_ref(), viewports, &mut fonts).unwrap_or_else(|e| panic!("[widgets] {e}"))
             }
             false => Vec::new(),
         };
@@ -2088,12 +2097,7 @@ impl Mercs2Game {
         }
         ctx.scene.prepare_front_end(&flash, images, &draws).unwrap_or_else(|e| panic!("[movies] {e}"));
         if !quads.is_empty() {
-            let assets = match self.widget_assets.as_mut() {
-                Some(a) => a,
-                None => self.widget_assets.insert(
-                    mercs2_engine::asset::AssetSource::discover(&self.wadpath, &[]).unwrap_or_else(|e| panic!("[widgets] {e}")),
-                ),
-            };
+            let assets = self.widget_assets.as_mut().expect("the quads were laid out over these assets");
             ctx.scene
                 .prepare_widgets(&quads, &mut mercs2_engine::widget_pass::AssetImages(assets))
                 .unwrap_or_else(|e| panic!("[widgets] {e}"));
