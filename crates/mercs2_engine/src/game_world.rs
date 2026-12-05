@@ -2536,7 +2536,7 @@ impl StreamingWorld {
     /// terrain tile's Havok model is read here, as the asset thread reads it with the tile. It only
     /// puts bodies in, never takes them out. The deltas are drained with [`Self::take_havok_ops`].
     pub fn physics_headless(&mut self) -> Result<(), String> {
-        let keys: Vec<u32> = self.catalog.iter().map(|o| o.key).filter(|&k| self.wants_visual(k) && self.assets_present(k) && !self.havok_held.contains(&prop_key(k))).collect();
+        let keys: Vec<u32> = self.wanted_present_keys()?.into_iter().filter(|&k| !self.havok_held.contains(&prop_key(k))).collect();
         for k in keys {
             if let Some(tm) = self.catalog.get(k).and_then(|o| o.terrain_mesh) {
                 if !self.havok_models.contains_key(&tm) {
@@ -2706,24 +2706,53 @@ impl StreamingWorld {
     /// Whether a catalogued entity's visual should be in the scene ([`Self::sync_visual`]): it has a
     /// model, terrainmesh or scrub, is awake with a non-zero ring tier (or is a runtime spawn), and is
     /// neither adopted nor hidden.
-    fn wants_visual(&self, key: u32) -> bool {
-        let Some(o) = self.catalog.get(key) else { return false };
+    fn wants_visual(&self, key: u32) -> Result<bool, String> {
+        let Some(o) = self.catalog.get(key) else { return Ok(false) };
         let has_visual = o.terrain_mesh.is_some() || o.model.is_some() || o.scrub.is_some();
-        let ringed = self.grid.entry(key).is_some_and(|e| e.state & 0xF0 != 0);
-        let present = o.runtime || ringed;
-        has_visual && present && self.state(key) == 2 && !self.external.contains(&key) && !self.hidden.contains(&key)
+        let present = o.runtime || self.ringed(key)?;
+        Ok(has_visual && present && self.state(key) == 2 && !self.external.contains(&key) && !self.hidden.contains(&key))
+    }
+
+    /// `key`'s ring tier is non-zero: its grid entry's. A link child the add listener `0x5182C0` took out of the
+    /// grid follows its link root's instead: STAND-IN for the listener's ring record (`0x5170C0`, which
+    /// `FUN_0050C530` maps to the child model's streaming level from the root's ring byte), not modelled.
+    fn ringed(&self, key: u32) -> Result<bool, String> {
+        let tier = |k: u32| self.grid.entry(k).is_some_and(|e| e.state & 0xF0 != 0);
+        if self.grid.contains(key) {
+            return Ok(tier(key));
+        }
+        let linked = self.links.as_ref().is_some_and(|l| l.borrow().owner_of(key).is_some_and(|o| o != 0));
+        if !linked {
+            return Ok(false);
+        }
+        Ok(tier(self.link_root(key)?))
     }
 
     /// The models a presented step makes resident now: the archive-carried model of every entity whose
     /// visual is wanted ([`Self::wants_visual`]). A headless step tracks the same wake state without
     /// loading, so this reads what a presented run would load at the same viewer.
-    pub fn wanted_models(&self) -> std::collections::BTreeSet<u32> {
-        self.catalog
-            .iter()
-            .filter(|o| o.terrain_mesh.is_none() && o.scrub.is_none() && self.wants_visual(o.key))
-            .filter_map(|o| o.model)
-            .filter(|&m| wad::has_model(&self.wad, m))
-            .collect()
+    pub fn wanted_models(&self) -> Result<std::collections::BTreeSet<u32>, String> {
+        let mut out = std::collections::BTreeSet::new();
+        for o in self.catalog.iter() {
+            if o.terrain_mesh.is_some() || o.scrub.is_some() || !self.wants_visual(o.key)? {
+                continue;
+            }
+            if let Some(m) = o.model.filter(|&m| wad::has_model(&self.wad, m)) {
+                out.insert(m);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The catalogued keys whose visual is wanted ([`Self::wants_visual`]) and whose assets the archive carries.
+    fn wanted_present_keys(&self) -> Result<Vec<u32>, String> {
+        let mut keys = Vec::new();
+        for o in self.catalog.iter() {
+            if self.wants_visual(o.key)? && self.assets_present(o.key) {
+                keys.push(o.key);
+            }
+        }
+        Ok(keys)
     }
 
     /// Perform the layer requests queued on the registry since the last call
@@ -3728,7 +3757,7 @@ impl StreamingWorld {
         if self.catalog.get(key).is_none() {
             return Ok(());
         }
-        let want = self.wants_visual(key);
+        let want = self.wants_visual(key)?;
         match (want, self.prop_ents.contains_key(&key) || self.scrub_placed.contains(&key)) {
             (true, false) => {
                 if self.load_assets(key, scene)? {
@@ -3986,7 +4015,7 @@ impl StreamingWorld {
     /// drained with [`Self::take_collision_ops`]. Each call inserts every such unit again, under the key
     /// a consumer replaces the unit's triangles by.
     pub fn collision_headless(&mut self) -> Result<(), String> {
-        let keys: Vec<u32> = self.catalog.iter().map(|o| o.key).filter(|&k| self.wants_visual(k) && self.assets_present(k)).collect();
+        let keys = self.wanted_present_keys()?;
         for k in keys {
             self.collision_on(k)?;
         }
@@ -5070,6 +5099,45 @@ mod stream_collision_tests {
             assert!(line.starts_with("[stand-in] link child template 0x8000844E"), "{line}");
             let second = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             assert_eq!(sw.link_child_stand_in(second + 1), None, "one line per child template");
+        }
+
+        /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
+        /// keeps its visual: its ring tier follows its link root's ([`StreamingWorld::ringed`], the stand-in for
+        /// the listener's ring record `0x5170C0`), not its own missing grid entry.
+        #[test]
+        fn a_placed_entity_attached_under_a_spawn_keeps_its_visual() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, mercs2_formats::hash::pandemic_hash_m2("vz_amazon_base"), false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let first = sw.catalog.iter().find(|o| !o.runtime && o.model.is_some() && o.terrain_mesh.is_none() && o.scrub.is_none()).copied().expect("a placed model");
+            for _ in 0..8 {
+                sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            }
+            let placed = sw
+                .catalog
+                .iter()
+                .filter(|o| !o.runtime && o.model.is_some() && o.terrain_mesh.is_none() && o.scrub.is_none())
+                .map(|o| o.key)
+                .find(|&k| sw.wants_visual(k).unwrap_or_else(|e| panic!("{e}")))
+                .expect("an awake ringed placed model at the viewer");
+            let parent = sw.spawn_unit(0x8000_7212, first.pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            assert_eq!(guids.borrow().state(parent), Some(2));
+            sw.physical_link_insert(parent, placed, placed, mercs2_core::LinkRecord::attached_at(0, placed)).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!sw.in_grid(placed), "0x5182C0 took it out of the grid");
+            // The new root has no ring tier until the grid's next pass: the child follows that, as retail's ring
+            // record maps the child's level from the root's ring byte.
+            assert_eq!(sw.ringed(placed).unwrap_or_else(|e| panic!("{e}")), sw.ringed(parent).unwrap_or_else(|e| panic!("{e}")));
+            sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.ringed(parent).unwrap_or_else(|e| panic!("{e}")), "the root is ringed after a grid pass");
+            assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual under its awake root");
         }
 
         /// Live: authored PHY2 convex collision loads for a real streamed prop, triangulates to a SANE,
