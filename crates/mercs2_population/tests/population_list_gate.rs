@@ -21,14 +21,25 @@
 //! the record bytes `+0x2C..+0x2F` nothing wrote (allocator memory) and the pointer words. List order is not gated
 //! here: the emulator sorts with the port's sort (its body runs in the SecuROM VM), gated against the captures'
 //! runtime lists in `mercs2_probe`.
+//!
+//! The driver table (`gate_data/p4_list_driver.tsv`) gates [`PopulationLists::tick`], the per-frame driver
+//! `FUN_004E9030` (`0x4EA260` per loaded list, the turn unload `0x248D330` and load `0x4E5500`, the game-LCG draw at
+//! `0x4EA400`), on both captures: 200 frames of an inline, a long and a held-only list with readiness that changes
+//! by frame, a release and re-acquire mid-run; 300 frames of `dt` 0.5 / 1 / NaN / −1 / ∞ / one ulp either side of
+//! 0.2 / a subnormal / ±0 / a signalling NaN / −∞; the three turns with the draw landing on each working-set member
+//! and on the first unit (the walks wrap both ways), the count at `i32::MAX`, NaN, −∞ and just-below-1 progress; the
+//! mid-mission capture's own long lists as captured (30 frames at 1/30 s) and turned; negative weights (a long list
+//! from index 1; an inline one from index 2, whose units below the first get status 3). The game LCG `[0xDFCBAC]` is
+//! compared after every step, the readiness answers replayed in the exe's order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use mercs2_core::random::Lcg;
 use mercs2_formats::unit_list::{RuntimeUnitList, UnitListEntry};
 use mercs2_population::lists::{ListRecord, PopulationLists, UnitAssets, UnitRecord};
 
-fn table() -> Vec<Vec<String>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/p4_population_lists.tsv");
+fn table(name: &str) -> Vec<Vec<String>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data").join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').map(str::to_string).collect()).collect()
 }
@@ -54,9 +65,11 @@ fn pairs(s: &str) -> Vec<(u32, i32)> {
 }
 
 /// The asset side replayed: each unit's bundle answer and readiness answer as the exe got them; every call logged.
+/// The driver table's readiness changes by frame: there the answers come from the step's own rows, in order.
 struct Assets {
     bundle: HashMap<u32, bool>,
     ready: HashMap<u32, bool>,
+    queue: Option<VecDeque<(u32, bool)>>,
     log: Vec<Vec<String>>,
 }
 
@@ -75,7 +88,14 @@ impl UnitAssets for Assets {
         Ok(())
     }
     fn ready(&mut self, unit: u32) -> Result<bool, String> {
-        let r = *self.ready.get(&unit).unwrap_or_else(|| panic!("no ready answer for 0x{unit:08X}"));
+        let r = match &mut self.queue {
+            Some(q) => {
+                let (u, r) = q.pop_front().unwrap_or_else(|| panic!("a ready call for 0x{unit:08X} the exe did not make"));
+                assert_eq!(u, unit, "ready asked for 0x{unit:08X} where the exe asked for 0x{u:08X}");
+                r
+            }
+            None => *self.ready.get(&unit).unwrap_or_else(|| panic!("no ready answer for 0x{unit:08X}")),
+        };
         self.log.push(vec!["ready".into(), format!("0x{unit:08X}"), (r as u8).to_string()]);
         Ok(r)
     }
@@ -229,9 +249,9 @@ fn compare(name: &str, k: &str, p: &PopulationLists, x: &Expect) {
     }
 }
 
-#[test]
-fn population_lists_match_the_exe() {
-    let rows = table();
+/// Every case of one table: (cases, steps run, crashes, asset calls, frames).
+fn run(file: &str, driver: bool) -> (usize, usize, usize, usize, usize) {
+    let rows = table(file);
     let mut cases: Vec<(String, Vec<Vec<String>>)> = Vec::new();
     for r in rows {
         if r[0] == "case" {
@@ -240,17 +260,16 @@ fn population_lists_match_the_exe() {
             cases.last_mut().expect("a row before any case").1.push(r);
         }
     }
-    assert_eq!(cases.len(), 13, "cases");
-    let (mut steps_run, mut ops_seen, mut crashes) = (0, 0, 0);
+    let (mut steps_run, mut ops_seen, mut crashes, mut frames) = (0, 0, 0, 0);
     for (name, rows) in &cases {
         // the data and the asset answers the case uses (pure functions of the key)
         let mut entries: BTreeMap<u32, Vec<UnitListEntry>> = BTreeMap::new();
-        let mut assets = Assets { bundle: HashMap::new(), ready: HashMap::new(), log: Vec::new() };
+        let mut assets = Assets { bundle: HashMap::new(), ready: HashMap::new(), queue: None, log: Vec::new() };
         for r in rows {
             match r[0].as_str() {
                 "entries" => drop(entries.insert(hex(&r[2]), pairs(&r[3]).into_iter().map(|(unit, weight)| UnitListEntry { unit, weight }).collect())),
                 "op" if r[4] == "bundle" => drop(assets.bundle.insert(hex(&r[5]), r[6] == "1")),
-                "op" if r[4] == "ready" => {
+                "op" if r[4] == "ready" && !driver => {
                     let prev = assets.ready.insert(hex(&r[5]), r[6] == "1");
                     assert!(prev.is_none() || prev == Some(r[6] == "1"), "{name}: two ready answers for {}", r[5]);
                 }
@@ -262,6 +281,7 @@ fn population_lists_match_the_exe() {
             x.apply(r);
         }
         let mut p = import(&x);
+        let mut rng = Lcg::new(if driver { hex(&x.row("lcg")[0]) } else { 0 });
         compare(name, "in", &p, &x);
         let mut i = 0;
         while i < rows.len() {
@@ -271,19 +291,49 @@ fn population_lists_match_the_exe() {
                 continue;
             }
             let k = r[2].clone();
-            let (key, hold) = (hex(&r[4]), r[5] == "1");
-            assets.log.clear();
-            let res = if r[3] == "acq" { p.acquire(key, hold, &entries, &mut assets) } else { p.release(key, hold, &entries, &mut assets) };
-            steps_run += 1;
             let mut want_ops = Vec::new();
             let mut out = None;
-            while i < rows.len() && rows[i][0] != "step" {
-                let q = &rows[i];
+            let mut j = i;
+            while j < rows.len() && rows[j][0] != "step" {
+                let q = &rows[j];
                 match q[0].as_str() {
                     "op" if q[2] == k => want_ops.push(q[4..].to_vec()),
                     "out" if q[2] == k => out = Some(q[3..].to_vec()),
-                    _ if q.len() > 2 && q[2] == k && q[0] != "entries" => x.apply(q),
                     _ => {}
+                }
+                j += 1;
+            }
+            if driver {
+                assets.queue = Some(want_ops.iter().filter(|o| o[0] == "ready").map(|o| (hex(&o[1]), o[2] == "1")).collect());
+            }
+            assets.log.clear();
+            let key = hex(&r[4]);
+            let res = match r[3].as_str() {
+                "acq" => p.acquire(key, r[5] == "1", &entries, &mut assets),
+                "rel" => p.release(key, r[5] == "1", &entries, &mut assets),
+                "tick" => {
+                    frames += 1;
+                    p.tick(f32::from_bits(key), &entries, &mut assets, &mut rng)
+                }
+                "ticks" => {
+                    p.records[p.loaded.get(key).expect("a loaded list")].as_mut().unwrap().ticks = dec(&r[5]);
+                    Ok(())
+                }
+                "prog" => {
+                    p.records[p.loaded.get(key).expect("a loaded list")].as_mut().unwrap().progress = f32::from_bits(hex(&r[5]));
+                    Ok(())
+                }
+                "lcg" => {
+                    rng.state = key;
+                    Ok(())
+                }
+                s => panic!("{name} step {k}: step kind {s:?}"),
+            };
+            steps_run += 1;
+            while i < j {
+                let q = &rows[i];
+                if q.len() > 2 && q[2] == k && !matches!(q[0].as_str(), "entries" | "op" | "out") {
+                    x.apply(q);
                 }
                 i += 1;
             }
@@ -299,8 +349,24 @@ fn population_lists_match_the_exe() {
             }
             res.unwrap_or_else(|e| panic!("{name} step {k}: {e}"));
             compare(name, &k, &p, &x);
+            if driver {
+                assert_eq!(format!("0x{:08X}", rng.state), x.row("lcg")[0], "{name} after {k}: LCG 0xDFCBAC");
+            }
         }
     }
-    assert_eq!((steps_run, crashes), (165, 3), "steps run, crashes");
-    assert!(ops_seen > 600, "only {ops_seen} asset calls");
+    (cases.len(), steps_run, crashes, ops_seen, frames)
+}
+
+#[test]
+fn population_lists_match_the_exe() {
+    let (cases, steps, crashes, ops, frames) = run("p4_population_lists.tsv", false);
+    assert_eq!((cases, steps, crashes, frames), (13, 165, 3, 0), "cases, steps run, crashes, frames");
+    assert!(ops > 600, "only {ops} asset calls");
+}
+
+#[test]
+fn the_list_driver_matches_the_exe() {
+    let (cases, steps, crashes, ops, frames) = run("p4_list_driver.tsv", true);
+    assert_eq!((cases, steps, crashes, frames), (7, 707, 0, 608), "cases, steps run, crashes, frames");
+    assert!(ops > 3000, "only {ops} asset calls");
 }
