@@ -9,6 +9,8 @@
 //!   `0x431760` reads by guid (`0x4318C4`).
 //! - [`BuildingPhysics`] (`_BuildingPhysics`, container `0x17BC408`): the row the static owner's build
 //!   slot `0x435E30` reads by guid (`0x435ECA`).
+//! - [`Crashable`] (`PhysicsPropertyCrashable`, container `0xDF7408`, several rows a key): the rows the
+//!   common owner setup's property writer `0x432060` looks up by guid and row name (`0x649440`).
 //! - [`OWNER_COMPONENTS`]: the component classes whose presence gives an entity its owner class.
 //!
 //! Each of these lookups is `FUN_005857E0`, which falls back to the entity's template
@@ -34,6 +36,8 @@ pub const GRAVITY_SCALER: &str = "PhysicsPropertyGravityScaler";
 pub const DEFAULT_ACTIVATOR: &str = "PhysicsDefaultActivator";
 /// The `_BuildingPhysics` component class.
 pub const BUILDING_PHYSICS: &str = "_BuildingPhysics";
+/// The `PhysicsPropertyCrashable` component class.
+pub const CRASHABLE: &str = "PhysicsPropertyCrashable";
 
 /// The data classes of the physics components whose Activate builds an owner (the component method
 /// vtables from `0xBCC79C`, spec §3.8; each owner constructor reads the row of the class named with a
@@ -72,6 +76,18 @@ pub struct BuildingPhysics {
     /// `UseTerrainLayer` (`+0x04`, an enum word): the static owner's build slot `0x435E30` sets the
     /// layer record's slots `+0x08`..`+0x14` to 1 when it is 1 (`0x435ED3`–`0x435EE4`).
     pub use_terrain_layer: u32,
+}
+
+/// One `PhysicsPropertyCrashable` row (12 bytes, in stream order; version 81). A key may carry several, one
+/// a body root name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crashable {
+    /// `NAME` (`+0x00`, a hash): the root node name of the bodies the row is for, 0 for the whole entity.
+    pub name: u32,
+    /// `CrashResistivity` (`+0x04`, an enum word).
+    pub resistivity: u32,
+    /// `MinMassForCrashing` (`+0x08`).
+    pub min_mass_for_crashing: f32,
 }
 
 /// One `Buoyancy` row: five floats in stream order.
@@ -131,6 +147,10 @@ fn building_physics(f: &Named) -> Result<BuildingPhysics, String> {
     Ok(BuildingPhysics { disable_collision_at_falling_speed: f.num("DisableCollisionAtFallingSpeed")?, use_terrain_layer: f.word("UseTerrainLayer")? })
 }
 
+fn crashable(f: &Named) -> Result<Crashable, String> {
+    Ok(Crashable { name: f.word("NAME")?, resistivity: f.word("CrashResistivity")?, min_mass_for_crashing: f.num("MinMassForCrashing")? })
+}
+
 fn gravity_scale(f: &Named) -> Result<f32, String> {
     f.num("Scale")
 }
@@ -146,11 +166,25 @@ fn default_activate(f: &Named) -> Result<u8, String> {
 /// by entity key, each read by `read`. A malformed block, a group whose data does not divide into
 /// records, a field the schema lacks or types otherwise, or a key with two records is an error.
 fn placed<T>(block: &[u8], class: &str, read: fn(&Named) -> Result<T, String>) -> Result<HashMap<u32, T>, String> {
+    let mut out = HashMap::new();
+    for (key, mut rows) in placed_rows(block, class, read)? {
+        if rows.len() > 1 {
+            return Err(format!("{class}: entity 0x{key:08X} has two records"));
+        }
+        out.insert(key, rows.remove(0));
+    }
+    Ok(out)
+}
+
+/// Every placed entity's own rows of `class` in a decompressed placement block or a layer container, by entity
+/// key, each read by `read`, in data order. A malformed block, a group whose data does not divide into records,
+/// or a field the schema lacks or types otherwise is an error.
+fn placed_rows<T>(block: &[u8], class: &str, read: fn(&Named) -> Result<T, String>) -> Result<HashMap<u32, Vec<T>>, String> {
     let (containers, issues) = crate::ucfx::placement_containers(block, class);
     if !issues.is_empty() {
         return Err(format!("{class}: the UCFX walk reported {issues:?}"));
     }
-    let mut out = HashMap::new();
+    let mut out: HashMap<u32, Vec<T>> = HashMap::new();
     for c in &containers {
         for g in crate::schema::parse_comp_groups(c) {
             if g.name.as_deref() != Some(class) {
@@ -161,9 +195,7 @@ fn placed<T>(block: &[u8], class: &str, read: fn(&Named) -> Result<T, String>) -
             let recs = schema.deserialize_records(data).ok_or_else(|| format!("{class}: {} data bytes do not divide into {}-byte records", data.len(), schema.record_stride()))?;
             for r in recs {
                 let row = read(&Named { class, key: r.entity_key, values: &r.fields })?;
-                if out.insert(r.entity_key, row).is_some() {
-                    return Err(format!("{class}: entity 0x{:08X} has two records", r.entity_key));
-                }
+                out.entry(r.entity_key).or_default().push(row);
             }
         }
     }
@@ -175,6 +207,19 @@ fn placed<T>(block: &[u8], class: &str, read: fn(&Named) -> Result<T, String>) -
 /// error.
 fn templates<T: Copy>(we: &WorldEntity, class: &str, read: fn(&Named) -> Result<T, String>) -> Result<BTreeMap<u32, T>, String> {
     let mut out = BTreeMap::new();
+    for (key, rows) in template_rows(we, class, read)? {
+        if rows.len() > 1 {
+            return Err(format!("{class}: template 0x{key:08X} has two records"));
+        }
+        out.insert(key, rows[0]);
+    }
+    Ok(out)
+}
+
+/// Every worldentity template's rows of `class`, by template key, each read by `read`, in the records' order. A
+/// record that is not fixed-size, or a field the schema lacks or types otherwise, is an error.
+fn template_rows<T: Copy>(we: &WorldEntity, class: &str, read: fn(&Named) -> Result<T, String>) -> Result<BTreeMap<u32, Vec<T>>, String> {
+    let mut out: BTreeMap<u32, Vec<T>> = BTreeMap::new();
     for c in we.groups_of(class) {
         for r in &c.records {
             let Payload::Fixed(b) = &r.payload else {
@@ -183,9 +228,7 @@ fn templates<T: Copy>(we: &WorldEntity, class: &str, read: fn(&Named) -> Result<
             let values = c.schema.read_payload(b);
             for &k in &r.keys {
                 let row = read(&Named { class, key: k, values: &values })?;
-                if out.insert(k, row).is_some() {
-                    return Err(format!("{class}: template 0x{k:08X} has two records"));
-                }
+                out.entry(k).or_default().push(row);
             }
         }
     }
@@ -210,6 +253,16 @@ pub fn placed_buoyancy(block: &[u8]) -> Result<HashMap<u32, Buoyancy>, String> {
 /// Every template's `Buoyancy` row.
 pub fn template_buoyancy(we: &WorldEntity) -> Result<BTreeMap<u32, Buoyancy>, String> {
     templates(we, BUOYANCY, buoyancy)
+}
+
+/// Every placed entity's own `PhysicsPropertyCrashable` rows of a block, in data order.
+pub fn placed_crashable(block: &[u8]) -> Result<HashMap<u32, Vec<Crashable>>, String> {
+    placed_rows(block, CRASHABLE, crashable)
+}
+
+/// Every template's `PhysicsPropertyCrashable` rows, in the records' order.
+pub fn template_crashable(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Crashable>>, String> {
+    template_rows(we, CRASHABLE, crashable)
 }
 
 /// Every placed entity's own `_BuildingPhysics` row of a block.
