@@ -21,11 +21,15 @@
 //! | **3** | **`FUN_0051CFF0`** — the weapon-system tick; the lookup is **INLINED**, so a `mov ecx,imm` scan misses it | **`crate::WeaponSystem::tick`** ← a locked human's weapon system must not tick |
 //! | 4 | `FUN_0051DFA0` | [`detach`] |
 //! | 5,6,7 | `FUN_00527540` / `670` / `730` | [`holster_primary`] / [`draw_primary`] |
-//! | 9,10,11,12 | `FUN_00527950` / `a90` / `b50` / `c70` | [`equip`] / [`give`] / [`rotate_secondary`] |
+//! | 9 | `FUN_00527950` | [`equip`] |
+//! | 10 | `FUN_00527A90` | [`select_primary`] |
+//! | 11 | `FUN_00527B50` | [`equip_primary`] |
+//! | 12 | `FUN_00527C70` | [`cycle_secondary`] |
 //! | 13 | `FUN_005283F0` | [`apply_loadout`] |
+//! | 8 | `FUN_00527870` (`0x00527891`) | [`draw`] |
 //! | 15 | `FUN_0052A3B0` | [`push_down_secondary`] |
 //! | **18** | **`FUN_006F9260`** — the *second* native loadout-apply path | **the population/spawner loadout path** (`mercs2_engine::spawn`) |
-//! | 1,8,14,16,17,19 | `0x004EAB30`, `0x00527870`, `FUN_00529DB8`, `0x005AD5C6`, `0x0061A8E0`, `.securom 0x02466BA0` | unattributed — recorded, not dropped |
+//! | 1,14,16,17,19 | `0x004EAB30`, `FUN_00529DB8`, `0x005AD5C6`, `0x0061A8E0`, `.securom 0x02466BA0` | unattributed — recorded, not dropped |
 //!
 //! Rows 3 and 18 are the two a naive reading misses.
 //!
@@ -85,16 +89,99 @@ pub fn class_of(world: &World, weapon: Entity) -> EquipmentType {
     world.get::<&Equipment>(weapon).map(|e| e.class).unwrap_or_default()
 }
 
-/// `Human.Inventory` give — attach `weapon` to `holder`. Gated.
-pub fn give(world: &mut World, holder: Entity, weapon: Entity) -> bool {
-    let Ok(inv) = world.get::<&RuntimeInventory>(holder) else { return false };
+/// The `Equipment` row of `weapon` (`0x017BCDB8`), its `TYPE` (`+0x00`), or `None` without one. The loadout
+/// functions below branch on the row's presence, so they read it through this, not [`class_of`].
+fn equipment_type(world: &World, weapon: Entity) -> Option<EquipmentType> {
+    world.get::<&Equipment>(weapon).ok().map(|e| e.class)
+}
+
+/// The weapon event `FUN_00527450` posts when it gives a weapon (`0x527482`).
+pub const EVENT_GIVEN: u32 = 0x8602_E37D;
+/// The weapon event the hand-ready `FUN_005272E0` posts (Xbox `0x8228DCF8`: `local_40[1] = 0x78B68F3B`).
+pub const EVENT_READIED: u32 = 0x78B6_8F3B;
+
+/// The calls the loadout functions make outside `RuntimeInventory` and the carry edges, each named for the
+/// exe container it needs. The engine answers each from its source or with an error naming the container;
+/// the state machine below never decides for it.
+pub trait LoadoutHost {
+    /// The mounted-weapon gate every gated loadout function runs when `+0x20` is set (`0x52841C..0x528465`,
+    /// the same block in `FUN_00527A90` / `B50` / `C70` / `0052A3B0`): the RuntimeWeapon `0x017BEC08` row of
+    /// `mounted` — none, `+0x26 & 3`, or `+0x32 & 1` clear answer false and the caller returns; `+0x26 & 0x10`
+    /// calls `FUN_0051DFA0(mounted, [0xDFDB5C], 0)`; then `+0x32 &= !0x10` and true.
+    fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String>;
+    /// `FUN_00520DB0`: the weapon event `{weapon, hash, 0, character}` into the queue `0x01271990`.
+    fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String>;
+    /// `FUN_0051FEE0(weapon, character)`: the weapon's RuntimeWeapon owner (`+0x18` / `+0x1C`) and its
+    /// RuntimePhysicalLink chain.
+    fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String>;
+    /// `0x5274A5`: `FUN_00432740(edi = weapon)`'s object and its vtable `+0x20`.
+    fn physics_notify(&mut self, weapon: Entity) -> Result<(), String>;
+    /// `FUN_00527030`: the weapon's RuntimePhysicalLink `0xDF9110` record on `character` (`0x5271ED`), the
+    /// edge's `+0x04` hardpoint (`0x5271A4`) and its `0x10` bit (`0x52720F`). `stow` is the holster attach
+    /// (`FUN_00527030(eax = 0; char, 0, 1, 0)`, hardpoint from `FUN_00526C70`); otherwise the hand attach
+    /// (Xbox `FUN_8228D998(char, w, equipment, edge, 0, 0)`, hardpoint `Equipment +0x10`).
+    fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String>;
+    /// `FUN_00526F30(eax = character; a, b, c)`: a weapon the character can take (split to VM slot `0x245F860`).
+    fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String>;
+    /// `FUN_00527670(character, weapon)`: the holster of the equipped primary.
+    fn holster(&mut self, character: Entity, weapon: Entity) -> Result<(), String>;
+    /// `FUN_00527230(eax = weapon; character)` (VM slot `0x245E3E0`): whether the outgoing secondary demotes.
+    fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String>;
+    /// `0x527D80`: `FUN_00649440(0xDF8108, 0xCAF30DA8, weapon)`, whether that relation has a record.
+    fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String>;
+    /// `0x527DDE..0x527DEC`: the RuntimeWeapon `0x017BEC08` row of `weapon`, when it has one, `+0x26 &= 0xEF`.
+    fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String>;
+    /// `0x5BF374`: `FUN_0051DFA0(mounted, [0xDFDB5C], 0)` as `SetAllWeapons` calls it, ungated.
+    fn dismount(&mut self, mounted: Entity) -> Result<(), String>;
+}
+
+/// The record of `holder` and the gate the gated loadout functions open with: none or locked (`+0x2C & 8`)
+/// answer `None`, and so does the mounted-weapon gate ([`LoadoutHost::leave_mounted_weapon`]).
+fn gated_record<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: Entity) -> Result<Option<RuntimeInventory>, String> {
+    let Ok(inv) = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()) else { return Ok(None) };
     if !gate(&inv) {
-        return false;
+        return Ok(None);
     }
-    drop(inv);
+    if let Some(m) = inv.weapon_in_use {
+        if !host.leave_mounted_weapon(m)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(inv))
+}
+
+/// Write `holder`'s record back.
+fn store(world: &mut World, holder: Entity, inv: RuntimeInventory) -> Result<(), String> {
+    *world.get::<&mut RuntimeInventory>(holder).map_err(|_| format!("{holder:?}: its RuntimeInventory went during a loadout call"))? = inv;
+    Ok(())
+}
+
+/// `FUN_00527450(eax = weapon; character)`: give `weapon` to `holder`. No `RuntimeInventory` gate. Without
+/// an Equipment row it returns false (`0x4B6B13` loads `0x017BCDB8`, `0x527476`); else the event
+/// [`EVENT_GIVEN`] (`0x527496`), the owner (`0x52749D`), the physics notify (`0x5274A5`), and the carry edge
+/// `{weapon, 0, flags 0}` (`FUN_00649180(0xDF9510, char, w, w, &rec)`, `0x5274E5`).
+pub fn give<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<bool, String> {
+    if equipment_type(world, weapon).is_none() {
+        return Ok(false);
+    }
+    host.weapon_event(weapon, EVENT_GIVEN, holder)?;
+    host.set_owner(weapon, holder)?;
+    host.physics_notify(weapon)?;
     let seq = next_seq(world, holder);
-    let _ = world.insert_one(weapon, CarriedBy { holder, flags: 0, seq });
-    true
+    world.insert_one(weapon, CarriedBy { holder, flags: 0, seq }).map_err(|_| format!("FUN_00527450: the weapon {weapon:?} is not in the world"))?;
+    Ok(true)
+}
+
+/// The holster attach the loadout functions run right after [`give`] (`FUN_00527030(eax = 0; char, 0, 1,
+/// 0)`). Its first read is the carry edge (`0x527066` → `0x527071 test byte [ecx+8],1`): when `give` made
+/// none (no Equipment row) retail dereferences null there.
+fn stow_attach<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: Entity, weapon: Entity) -> Result<(), String> {
+    if find_edge(world, weapon, holder).is_none() {
+        return Err(format!(
+            "0x00527071: FUN_00527030 reads the carry edge of {weapon:?} on {holder:?}, which FUN_00527450 did not make (no Equipment row); retail dereferences null here"
+        ));
+    }
+    host.attach(holder, weapon, true)
 }
 
 /// `FUN_0051DFA0` — drop the carry edge. Gated.
@@ -159,44 +246,170 @@ pub fn holster_primary(world: &mut World, holder: Entity) -> bool {
     true
 }
 
-/// `FUN_00527C70` — rotate the **three-rung** secondary carousel. Gated.
-///
-/// The recovered tail (§5), which is *not* a plain 3-cycle:
-///
-/// ```text
-/// if (h[0x10] == 0) { restore; return false; }   // nothing stowed to promote -> FAIL
-/// h[0x04] = h[0x10];                             // ★ promote
-/// h[0x10] = h[0x14] ? h[0x14] : old;             // ★ demote — `old` when the 3rd rung is empty
-/// if (h[0x14]) h[0x14] = old;
-/// ```
-///
-/// Two details an unconditional `a→b→c→a` cycle gets wrong, and both bite on the **shipped**
-/// two-secondary case (§8.3), where `+0x14` is empty:
-///
-/// 1. With `+0x14` empty, retail puts `old` in `+0x10` and **leaves `+0x14` at 0**. A blind cycle
-///    puts `None` in `+0x10` and `old` in `+0x14`, so the next rotation promotes nothing.
-/// 2. With `+0x10` empty there is nothing to promote: retail **restores and returns false** rather
-///    than blanking the equipped slot.
-pub fn rotate_secondary(world: &mut World, holder: Entity) -> bool {
-    let Ok(mut inv) = world.get::<&mut RuntimeInventory>(holder) else { return false };
-    if !gate(&inv) {
-        return false;
+/// `FUN_00527C70(character, weapon)`, the three-rung secondary carousel `+0x04 ← +0x10 ← +0x14`, from the
+/// bytes `0x527C70..0x527DF7` (Xbox twin `0x8228E860`). Gated ([`gated_record`]).
+/// - `weapon` already equipped (`0x527CEE`): true, nothing changes.
+/// - The outgoing `old = +0x04` keeps its place only when [`LoadoutHost::can_stow`] says so (`0x527D22`);
+///   its edge's bit 2 is read first (`0x527D11..0x527D17`).
+/// - A weapon: `+0x10 != weapon` swaps `+0x10` / `+0x14` (`0x527D35..0x527D43`), then an empty `+0x10`
+///   takes the weapon (`0x527D4C`).
+/// - None, edge bit 2 clear: an empty `+0x10` takes [`LoadoutHost::pick_weapon`]`(1, 0, +0x04)`
+///   (`0x527D5F..0x527D70`); bit 2 set: without a [`LoadoutHost::detonator_link`] record `+0x10` / `+0x14`
+///   swap (`0x527D75..0x527D92`).
+/// - `+0x10` still empty (`0x527D95`): with `old`, `+0x04` and `+0x10` swap (`0x527DA0..0x527DA9`); false.
+/// - Else promote: `+0x04 = +0x10`; `+0x10 = +0x14` and `+0x14 = old` when `+0x14` was set, else
+///   `+0x10 = old` (`0x527DB4..0x527DC6`); [`ready_in_hand`]`(+0x04, 1)` (`0x527DD3`);
+///   [`LoadoutHost::clear_weapon_flag`]`(+0x04)` (`0x527DEC`); true.
+pub fn cycle_secondary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Option<Entity>) -> Result<bool, String> {
+    let Some(mut inv) = gated_record(world, host, holder)? else { return Ok(false) };
+    if inv.equipped_secondary == weapon {
+        return Ok(true);
     }
-    // `h[0x10] == 0` -> restore (we mutated nothing yet) and fail.
-    if inv.last_secondary.is_none() {
-        return false;
+    let mut bit2 = false;
+    let mut old = None;
+    if let Some(cur) = inv.equipped_secondary {
+        if let Some(e) = find_edge(world, cur, holder) {
+            bit2 = e.flags >> 2 & 1 != 0;
+        }
+        if host.can_stow(holder, cur)? {
+            old = Some(cur);
+        }
     }
-    let old = inv.equipped_secondary;
-    inv.equipped_secondary = inv.last_secondary;
+    match weapon {
+        Some(w) => {
+            if inv.last_secondary != Some(w) {
+                std::mem::swap(&mut inv.last_secondary, &mut inv.last_last_secondary);
+            }
+            if inv.last_secondary.is_none() {
+                inv.last_secondary = Some(w);
+            }
+        }
+        None if !bit2 => {
+            if inv.last_secondary.is_none() {
+                inv.last_secondary = host.pick_weapon(holder, 1, 0, inv.equipped_secondary)?;
+            }
+        }
+        None => {
+            if !host.detonator_link(inv.last_secondary)? {
+                std::mem::swap(&mut inv.last_secondary, &mut inv.last_last_secondary);
+            }
+        }
+    }
+    let Some(next) = inv.last_secondary else {
+        if old.is_some() {
+            inv.last_secondary = inv.equipped_secondary;
+            inv.equipped_secondary = None;
+        }
+        store(world, holder, inv)?;
+        return Ok(false);
+    };
+    inv.equipped_secondary = Some(next);
     match inv.last_last_secondary {
         Some(third) => {
             inv.last_secondary = Some(third);
             inv.last_last_secondary = old;
         }
-        // The two-secondary case: `old` demotes into `+0x10` and `+0x14` stays empty.
         None => inv.last_secondary = old,
     }
-    true
+    store(world, holder, inv)?;
+    ready_in_hand(world, host, holder, next, true)?;
+    host.clear_weapon_flag(next)?;
+    Ok(true)
+}
+
+/// `FUN_005272E0(eax = weapon; character, hand)`, the weapon readied in the hand. Its PC body is VM (slot
+/// `0x245F3E0`); this follows the Xbox twin `0x8228DCF8` (INFERRED equal; the NG capture's edge bits agree):
+/// no Equipment row → false; the event [`EVENT_READIED`], the owner, the carry edge's bit 0 set (Xbox
+/// `|= 0x80`, the big-endian bit 0), and with `hand` the hand attach for a type other than 1; true.
+pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, hand: bool) -> Result<bool, String> {
+    let Some(class) = equipment_type(world, weapon) else { return Ok(false) };
+    host.weapon_event(weapon, EVENT_READIED, holder)?;
+    host.set_owner(weapon, holder)?;
+    if let Ok(mut e) = world.get::<&mut CarriedBy>(weapon) {
+        if e.holder == holder {
+            e.flags |= CarriedBy::EQUIPPED;
+        }
+    }
+    if class != EquipmentType::Secondary && hand {
+        host.attach(holder, weapon, false)?;
+    }
+    Ok(true)
+}
+
+/// `FUN_00527870(eax = weapon; character, hand)`, the primary drawn (`0x527870..0x527948`). Gated (the
+/// record read through the split at `0x50CCDC`, `ecx = 0x017BF3D8`). No weapon: `+0x00`, else
+/// [`LoadoutHost::pick_weapon`]`(0, 1, +0x0C)`, else `+0x0C`, else `pick_weapon(0, 0, +0x00)`, else return
+/// (`0x5278E7..0x527922`). Then [`ready_in_hand`] (`0x52792C`); a new `+0x00` demotes the old one to
+/// `+0x0C` (`0x527936..0x52793D`); `+0x2C &= !4` (`0x52793F`).
+pub fn draw<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Option<Entity>, hand: bool) -> Result<(), String> {
+    let Some(inv) = gated_record(world, host, holder)? else { return Ok(()) };
+    let w = match weapon.or(inv.equipped_primary) {
+        Some(w) => w,
+        None => match host.pick_weapon(holder, 0, 1, inv.last_primary)?.or(inv.last_primary) {
+            Some(w) => w,
+            None => match host.pick_weapon(holder, 0, 0, inv.equipped_primary)? {
+                Some(w) => w,
+                None => return Ok(()),
+            },
+        },
+    };
+    ready_in_hand(world, host, holder, w, hand)?;
+    let mut inv = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()).map_err(|_| format!("{holder:?}: its RuntimeInventory went during FUN_00527870"))?;
+    if inv.equipped_primary != Some(w) {
+        inv.last_primary = inv.equipped_primary;
+        inv.equipped_primary = Some(w);
+    }
+    inv.flags.0 &= !InventoryFlags::DRAWING;
+    store(world, holder, inv)
+}
+
+/// `FUN_00527A90(character, weapon)`, the primary selected (`0x527A90..0x527B49`). Gated. `weapon` already
+/// in `+0x00`: nothing (`0x527B01`). No weapon: `+0x0C`, else [`LoadoutHost::pick_weapon`]`(0, 0, +0x00)`
+/// (`0x527B09..0x527B1F`). An occupied `+0x00` is holstered (`FUN_00527670`, `0x527B29`); the weapon is
+/// drawn (`FUN_00527870(w, char, 1)`, `0x527B3A`); `+0x00` = the weapon (`0x527B42`).
+pub fn select_primary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Option<Entity>) -> Result<(), String> {
+    let Some(inv) = gated_record(world, host, holder)? else { return Ok(()) };
+    if inv.equipped_primary == weapon {
+        return Ok(());
+    }
+    let w = match weapon {
+        Some(w) => Some(w),
+        None => match inv.last_primary {
+            Some(w) => Some(w),
+            None => host.pick_weapon(holder, 0, 0, inv.equipped_primary)?,
+        },
+    };
+    if let Some(cur) = inv.equipped_primary {
+        host.holster(holder, cur)?;
+    }
+    if let Some(w) = w {
+        draw(world, host, holder, Some(w), true)?;
+    }
+    let mut inv = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()).map_err(|_| format!("{holder:?}: its RuntimeInventory went during FUN_00527A90"))?;
+    inv.equipped_primary = w;
+    store(world, holder, inv)
+}
+
+/// `FUN_00527B50(esi = character; weapon, equip)`, a primary given and maybe selected (`0x527B50..0x527C20`).
+/// Gated. No carry edge: [`give`], the holster attach, and with `equip` [`select_primary`]`(weapon)`
+/// (`0x527BCC..0x527BF3`). An edge whose bit 0 equals `equip`: nothing (`0x527C09`); else `equip` selects the
+/// weapon, and not `equip` selects none (`0x527C14..0x527C20`).
+pub fn equip_primary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, equip: bool) -> Result<(), String> {
+    if gated_record(world, host, holder)?.is_none() {
+        return Ok(());
+    }
+    match find_edge(world, weapon, holder) {
+        None => {
+            give(world, host, holder, weapon)?;
+            stow_attach(world, host, holder, weapon)?;
+            if equip {
+                select_primary(world, host, holder, Some(weapon))?;
+            }
+            Ok(())
+        }
+        Some(e) if e.is_equipped() == equip => Ok(()),
+        Some(_) => select_primary(world, host, holder, equip.then_some(weapon)),
+    }
 }
 
 /// `FUN_0052A3B0` — push a new secondary down the carousel: `[+0x14] = [+0x04]; [+0x04] = new`. Gated.
@@ -217,34 +430,13 @@ pub fn push_down_secondary(world: &mut World, holder: Entity, weapon: Entity) ->
 /// touches `+0x04`/`+0x14` and so drops the current `last_secondary` on the floor. An earlier revision
 /// routed here to the push-down, and its own test comment recorded the symptom ("`a` fell out of the
 /// carousel") without recognising it as the bug.
-pub fn equip(world: &mut World, holder: Entity, weapon: Entity) -> bool {
+pub fn equip<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<bool, String> {
     if find_edge(world, weapon, holder).is_none() {
-        return false;
+        return Ok(false);
     }
     match class_of(world, weapon) {
-        EquipmentType::Primary => draw_primary(world, holder, weapon),
-        EquipmentType::Secondary => {
-            // `FUN_00527C70(char, weapon)`: stage the incoming weapon into `+0x10` so the rotation
-            // promotes it (`h[0x10] != weapon -> swap(h[0x10], h[0x14]); if h[0x10]==0 h[0x10]=weapon`),
-            // then run the shared tail.
-            {
-                let Ok(mut inv) = world.get::<&mut RuntimeInventory>(holder) else { return false };
-                if !gate(&inv) {
-                    return false;
-                }
-                if inv.equipped_secondary == Some(weapon) {
-                    return true; // already equipped, nothing to do (§5 line 12)
-                }
-                if inv.last_secondary != Some(weapon) {
-                    let i = &mut *inv;
-                    std::mem::swap(&mut i.last_secondary, &mut i.last_last_secondary);
-                }
-                if inv.last_secondary.is_none() {
-                    inv.last_secondary = Some(weapon);
-                }
-            }
-            rotate_secondary(world, holder)
-        }
+        EquipmentType::Primary => Ok(draw_primary(world, holder, weapon)),
+        EquipmentType::Secondary => cycle_secondary(world, host, holder, Some(weapon)),
     }
 }
 
@@ -345,47 +537,108 @@ pub fn get_all(world: &World, holder: Entity, exclude_flagged: bool) -> Vec<Enti
     prim
 }
 
-/// `FUN_005283F0` — apply a loadout: at most 2 primaries + 2 secondaries. **This is the gated call**,
-/// one level below `SetAllWeapons`.
-pub fn apply_loadout(world: &mut World, holder: Entity, weapons: &[Entity]) -> bool {
-    let Ok(inv) = world.get::<&RuntimeInventory>(holder) else { return false };
-    if !gate(&inv) {
-        return false;
+/// `FUN_005283F0(eax = character; P0, P1, S0, S1)`, the loadout applied (`0x5283F0..0x528558`). **The gated
+/// call**, one level below `SetAllWeapons`: no record, locked, or the mounted-weapon gate → false
+/// (`0x528409..0x528465`).
+/// - `P0` → [`equip_primary`]`(P0, 1)` (`0x528474`), `P1` → `equip_primary(P1, 0)` (`0x528487`).
+/// - `S0`, with the record still there (`0x52849A`): no carry edge → [`give`], the holster attach and
+///   [`cycle_secondary`]`(S0)` (`0x5284B7..0x5284D1`); an edge with bit 0 clear → `cycle_secondary(S0)`
+///   (`0x5284EB`); bit 0 set → nothing.
+/// - `S1`, with the record there (`0x528502`): no edge → `give` and the holster attach, and return true
+///   (`0x52851F..0x528538`); an edge with bit 0 set → `cycle_secondary(None)` (`0x528549`).
+/// - True.
+pub fn apply_loadout<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, [p0, p1, s0, s1]: [Option<Entity>; 4]) -> Result<bool, String> {
+    if gated_record(world, host, holder)?.is_none() {
+        return Ok(false);
     }
-    drop(inv);
+    if let Some(w) = p0 {
+        equip_primary(world, host, holder, w, true)?;
+    }
+    if let Some(w) = p1 {
+        equip_primary(world, host, holder, w, false)?;
+    }
+    let has_record = |world: &World| world.get::<&RuntimeInventory>(holder).is_ok();
+    if let Some(w) = s0.filter(|_| has_record(world)) {
+        match find_edge(world, w, holder) {
+            None => {
+                give(world, host, holder, w)?;
+                stow_attach(world, host, holder, w)?;
+                cycle_secondary(world, host, holder, Some(w))?;
+            }
+            Some(e) if !e.is_equipped() => {
+                cycle_secondary(world, host, holder, Some(w))?;
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(w) = s1.filter(|_| has_record(world)) {
+        match find_edge(world, w, holder) {
+            None => {
+                give(world, host, holder, w)?;
+                stow_attach(world, host, holder, w)?;
+                return Ok(true);
+            }
+            Some(e) if e.is_equipped() => {
+                cycle_secondary(world, host, holder, None)?;
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(true)
+}
 
-    let (mut np, mut ns) = (0, 0);
-    for &w in weapons {
-        match class_of(world, w) {
-            EquipmentType::Primary if np < 2 => {
-                give(world, holder, w);
-                draw_primary(world, holder, w);
-                np += 1;
+/// `FUN_00527E70(character)`, the slots rebuilt from the carry edges. Its PC body is VM (slot `0x24590C0` →
+/// `0x024E4B70` → `0x01AAFF10`); this follows the Xbox twin `0x8228EB50`: with a record (no lock gate, Xbox
+/// `FUN_8228D3D8(char, 0, 0)`), `+0x00`, `+0x0C`, `+0x04`, `+0x10`, `+0x14` are zeroed, then for each carried
+/// weapon with an Equipment row: type 0 with edge bit 0 → `+0x00`, else into an empty `+0x0C`; any other type
+/// with bit 0 → `+0x04`, else into an empty `+0x10`, else an empty `+0x14`. A weapon without a row is passed
+/// over. The edges are walked in carry order (INFERRED: the by-parent index order of `0xDF9510` is not read).
+pub fn rebuild_slots(world: &mut World, holder: Entity) {
+    let mut slots = [None::<Entity>; 5];
+    let [p, s, lp, ls, lls] = &mut slots;
+    for (w, edge) in carried(world, holder) {
+        let Some(class) = equipment_type(world, w) else { continue };
+        match (class, edge.is_equipped()) {
+            (EquipmentType::Primary, true) => *p = Some(w),
+            (EquipmentType::Primary, false) => {
+                if lp.is_none() {
+                    *lp = Some(w);
+                }
             }
-            EquipmentType::Secondary if ns < 2 => {
-                give(world, holder, w);
-                push_down_secondary(world, holder, w);
-                ns += 1;
-            }
-            // Past 2+2 the weapon is carried but not drawn — retail's apply only fills four slots.
-            _ => {
-                give(world, holder, w);
+            (EquipmentType::Secondary, true) => *s = Some(w),
+            (EquipmentType::Secondary, false) => {
+                if ls.is_none() {
+                    *ls = Some(w);
+                } else if lls.is_none() {
+                    *lls = Some(w);
+                }
             }
         }
     }
-    true
+    if let Ok(mut inv) = world.get::<&mut RuntimeInventory>(holder) {
+        [inv.equipped_primary, inv.equipped_secondary, inv.last_primary, inv.last_secondary, inv.last_last_secondary] = slots;
+    }
 }
 
-/// `Human.Inventory.SetAllWeapons(uChar, …)` `0x005BF160` — **destroy first, then apply at most 2+2**.
-/// Pushes a boolean.
+/// `Human.Inventory.SetAllWeapons(uChar, …)` `0x005BF160` after its argument buckets, given the four
+/// instances `FUN_006F8EF0` hands `FUN_005283F0`: a record with `+0x20` dismounts it (`0x5BF374`,
+/// [`LoadoutHost::dismount`]); every carried weapon is queued for destruction (`FUN_00528170`, `0x5BF391`);
+/// the loadout is applied ([`apply_loadout`]); the slots are rebuilt ([`rebuild_slots`], `0x5BF3B1`). Answers
+/// the apply's boolean, which the cfunc pushes.
 ///
 /// The destroy is a **deferred queue push**, not a synchronous reap (§4.9): the old instance GUIDs stay
 /// resolvable until [`drain_pending_destroy`] runs, which is what makes the shipped
 /// snapshot-then-restore pattern legal. Note `SetAllWeapons` itself is **not** gated — [`apply_loadout`]
 /// is, one call deeper.
-pub fn set_all_weapons(world: &mut World, holder: Entity, weapons: &[Entity]) -> bool {
+pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, slots: [Option<Entity>; 4]) -> Result<bool, String> {
+    let mounted = world.get::<&RuntimeInventory>(holder).ok().and_then(|i| i.weapon_in_use);
+    if let Some(m) = mounted {
+        host.dismount(m)?;
+    }
     destroy_all_weapons(world, holder);
-    apply_loadout(world, holder, weapons)
+    let applied = apply_loadout(world, host, holder, slots)?;
+    rebuild_slots(world, holder);
+    Ok(applied)
 }
 
 /// `FUN_00667210`, the complete (`+0x18`) of the `EquipmentLink` listener (vtable `0xBCC4D4`, registered at
@@ -398,10 +651,10 @@ pub fn set_all_weapons(world: &mut World, holder: Entity, weapons: &[Entity]) ->
 /// 2. A record (`0x6672AD`): flags `&= !7` on the low byte, `+0x00..+0x24` zero, and `+0x28` = 1 when
 ///    the record is locked (`+0x2C & 8`), else 3 (`0x6672B1..0x6672E5`).
 /// 3. Then the walk of the holder's `0xDF9510` children (`FUN_006499F0`, `0x6672F6`: `FUN_0052A3B0` /
-///    `FUN_0052A1B0` per edge, the RuntimeSceneObject `+0x10` mark) and `FUN_00527E70`, which rebuilds the
-///    slots from the edges. Neither is ported: a holder that carries anything is an error naming them.
-///    With nothing carried, `FUN_00527E70` writes zero over slots that are zero already
-///    (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the Xbox body `0x8228EB50`).
+///    `FUN_0052A1B0` per edge, the RuntimeSceneObject `+0x10` mark) and `FUN_00527E70` ([`rebuild_slots`]).
+///    The walk is not ported: a holder that carries anything is an error naming it. With nothing carried,
+///    `FUN_00527E70` writes zero over slots that are zero already (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the
+///    Xbox body `0x8228EB50`).
 pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), String> {
     let reset = world.get::<&mut RuntimeInventory>(holder).map(|mut inv| {
         let flags = inv.flags.0 & !7;
@@ -419,7 +672,7 @@ pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), 
     if let Some((w, _)) = carried(world, holder).first() {
         return Err(format!(
             "FUN_00667210 0x6672F6: {holder:?} carries {w:?}; the walk of its 0xDF9510 children (FUN_0052A3B0 / \
-             FUN_0052A1B0, the RuntimeSceneObject +0x10 mark) and FUN_00527E70 are not ported"
+             FUN_0052A1B0, the RuntimeSceneObject +0x10 mark) is not ported"
         ));
     }
     Ok(())
@@ -502,7 +755,7 @@ pub fn set_weapons_enabled(world: &mut World, holder: Entity, on: bool) -> Optio
         let mut inv = world.get::<&mut RuntimeInventory>(holder).ok()?;
         inv.weapon_in_use = None; // off the turret (`.securom 0x0246BF5A`)
         // Re-equip the last secondary when none is equipped (`0x0246BF8F`) — done inline rather than
-        // through the gated `rotate_secondary`, for the reason above.
+        // through the gated `cycle_secondary`, for the reason above.
         if inv.equipped_secondary.is_none() {
             inv.equipped_secondary = inv.last_secondary.take();
             inv.last_secondary = inv.last_last_secondary.take();
@@ -542,6 +795,177 @@ mod tests {
         world.spawn((Equipment { class },))
     }
 
+    /// A [`LoadoutHost`] for unit tests: the calls that only notify are recorded and answer `Ok`; the ones
+    /// that answer the state machine take the values set here, and an unset one is an error, so a test
+    /// cannot pass through a call it did not expect.
+    #[derive(Default)]
+    pub(crate) struct TestHost {
+        pub calls: Vec<String>,
+        pub can_stow: Option<bool>,
+        pub pick: Option<Option<Entity>>,
+    }
+
+    impl LoadoutHost for TestHost {
+        fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
+            Err(format!("unexpected leave_mounted_weapon({mounted:?})"))
+        }
+        fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
+            self.calls.push(format!("event {weapon:?} 0x{hash:08X} {character:?}"));
+            Ok(())
+        }
+        fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String> {
+            self.calls.push(format!("owner {weapon:?} {character:?}"));
+            Ok(())
+        }
+        fn physics_notify(&mut self, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("physics {weapon:?}"));
+            Ok(())
+        }
+        fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String> {
+            self.calls.push(format!("attach {character:?} {weapon:?} stow {stow}"));
+            Ok(())
+        }
+        fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
+            self.calls.push(format!("pick {character:?} {a} {b} {c:?}"));
+            self.pick.ok_or_else(|| format!("unexpected pick_weapon({a}, {b}, {c:?})"))
+        }
+        fn holster(&mut self, character: Entity, weapon: Entity) -> Result<(), String> {
+            Err(format!("unexpected holster({character:?}, {weapon:?})"))
+        }
+        fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String> {
+            self.calls.push(format!("can_stow {character:?} {weapon:?}"));
+            self.can_stow.ok_or_else(|| format!("unexpected can_stow({weapon:?})"))
+        }
+        fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
+            Err(format!("unexpected detonator_link({weapon:?})"))
+        }
+        fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("clear_flag {weapon:?}"));
+            Ok(())
+        }
+        fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
+            Err(format!("unexpected dismount({mounted:?})"))
+        }
+    }
+
+    fn ok<T>(r: Result<T, String>) -> T {
+        r.unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The record dwords `+0x00..+0x24` as the exe lays them out, each weapon written as its index in
+    /// `keys` (the instance key in a capture).
+    fn record_dwords(inv: &RuntimeInventory, keys: &[(Entity, u32)]) -> [u32; 10] {
+        let k = |e: Option<Entity>| e.map_or(0, |e| keys.iter().find(|(x, _)| *x == e).map(|(_, k)| *k).expect("a keyed weapon"));
+        [
+            k(inv.equipped_primary),
+            k(inv.equipped_secondary),
+            k(inv.equipped_vehicle),
+            k(inv.last_primary),
+            k(inv.last_secondary),
+            k(inv.last_last_secondary),
+            k(inv.pending_pickup),
+            k(inv.ammo_prop),
+            k(inv.weapon_in_use),
+            inv.current_equip_action,
+        ]
+    }
+
+    /// GATE (new-game capture `20261103_new-game-first-mission-start.dmp`): `SetStartupWeapons`'
+    /// `SetAllWeapons(hero, {Carbine, Grenade, C4})` (vzacon001.lua:69/:226) leaves the hero's record and carry
+    /// edges as the capture holds them. `mercs2_probe dump-pool <capture> RuntimeInventory` (ng_rinv.txt):
+    /// `+0x00 = 0x40005256`, `+0x04 = 0x40005258`, `+0x10 = 0x40005259`, every other dword of `+0x00..+0x24`
+    /// 0, flags low nibble 0 (`0x1FFDC7C0`); `dump-pool <capture> 0xDF9510` (ng_equiplink.txt:4369..4374): the
+    /// hero's three edges carry flag bytes 1, 1, 0. The instances are the spawn worker's consecutive keys k,
+    /// k+2, k+3 (k+1 = 0x40005257 is the Carbine's PhysicalLink child 0x8000844E); the port's keys differ (its
+    /// hero is not 0x40004E98), so the weapons are keyed here by the capture's. `+0x28` (1 in the capture) is
+    /// not gated: its writer is not read.
+    #[test]
+    fn set_all_weapons_leaves_the_new_game_hero_record() {
+        const CARBINE: u32 = 0x4000_5256;
+        const GRENADE: u32 = 0x4000_5258;
+        const C4: u32 = 0x4000_5259;
+        let mut w = World::new();
+        let h = w.spawn((RuntimeInventory::default(),));
+        let carbine = weapon(&mut w, EquipmentType::Primary);
+        let grenade = weapon(&mut w, EquipmentType::Secondary);
+        let c4 = weapon(&mut w, EquipmentType::Secondary);
+        let keys = [(carbine, CARBINE), (grenade, GRENADE), (c4, C4)];
+        let mut host = TestHost::default();
+        // `SetAllWeapons`' buckets: P = {Carbine}, S = {Grenade, C4} (Equipment TYPE 0 / 1 / 1).
+        assert!(ok(set_all_weapons(&mut w, &mut host, h, [Some(carbine), None, Some(grenade), Some(c4)])));
+
+        let inv = w.get::<&RuntimeInventory>(h).unwrap();
+        assert_eq!(record_dwords(&inv, &keys), [CARBINE, GRENADE, 0, 0, C4, 0, 0, 0, 0, 0], "+0x00..+0x24");
+        assert_eq!(inv.flags.0 & 0x0F, 0, "flags low nibble");
+        drop(inv);
+        let edge = |e: Entity| find_edge(&w, e, h).expect("carried").flags;
+        assert_eq!([edge(carbine), edge(grenade), edge(c4)], [1, 1, 0], "edge flag bytes");
+    }
+
+    /// NEGATIVE CONTROL for the gate above: without `FUN_00527E70`'s rebuild the apply alone leaves `+0x10`
+    /// empty, since `FUN_005283F0`'s `S1` branch only gives and stows (`0x52851F..0x528538`).
+    #[test]
+    fn without_the_rebuild_the_apply_leaves_the_c4_out_of_the_slots() {
+        let mut w = World::new();
+        let h = w.spawn((RuntimeInventory::default(),));
+        let (carbine, grenade, c4) =
+            (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary));
+        let mut host = TestHost::default();
+        assert!(ok(apply_loadout(&mut w, &mut host, h, [Some(carbine), None, Some(grenade), Some(c4)])));
+        let inv = w.get::<&RuntimeInventory>(h).unwrap();
+        assert_eq!(record_dwords(&inv, &[(carbine, 1), (grenade, 2), (c4, 3)]), [1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    /// The calls the new-game apply makes outside the record, in the exe's order: per weapon the give
+    /// (`0x527496` event, `0x52749D` owner, `0x5274A5` physics) and the holster attach; the Carbine's draw
+    /// readies it (Xbox `0x8228DCF8`: event, owner, then the hand attach for a type-0 weapon); the Grenade's
+    /// promotion readies it without the attach (type 1) and clears its RuntimeWeapon bit (`0x527DEC`). A unit
+    /// test of the control flow (the host answers), not a gate.
+    #[test]
+    fn the_new_game_apply_calls_out_in_the_exe_order() {
+        let mut w = World::new();
+        let h = w.spawn((RuntimeInventory::default(),));
+        let (c, g, x) =
+            (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary));
+        let mut host = TestHost::default();
+        ok(apply_loadout(&mut w, &mut host, h, [Some(c), None, Some(g), Some(x)]));
+        let give = |e: Entity| [format!("event {e:?} 0x{EVENT_GIVEN:08X} {h:?}"), format!("owner {e:?} {h:?}"), format!("physics {e:?}"), format!("attach {h:?} {e:?} stow true")];
+        let mut want: Vec<String> = give(c).into();
+        want.extend([format!("event {c:?} 0x{EVENT_READIED:08X} {h:?}"), format!("owner {c:?} {h:?}"), format!("attach {h:?} {c:?} stow false")]);
+        want.extend(give(g));
+        want.extend([format!("event {g:?} 0x{EVENT_READIED:08X} {h:?}"), format!("owner {g:?} {h:?}"), format!("clear_flag {g:?}")]);
+        want.extend(give(x));
+        assert_eq!(host.calls, want);
+    }
+
+    /// `FUN_00527E70` (Xbox `0x8228EB50`): the slots come from the edges alone. Equipped primary → `+0x00`,
+    /// the first other primary → `+0x0C`; equipped secondary → `+0x04`, the others into `+0x10` then `+0x14`;
+    /// a weapon without an Equipment row is passed over; the old slot values do not survive.
+    #[test]
+    fn the_rebuild_takes_the_slots_from_the_edges() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let stale = weapon(&mut w, EquipmentType::Primary);
+        let p = [weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Primary)];
+        let s = [weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary)];
+        let bare = w.spawn(());
+        {
+            let mut inv = w.get::<&mut RuntimeInventory>(h).unwrap();
+            inv.equipped_primary = Some(stale);
+            inv.last_last_secondary = Some(stale);
+        }
+        let carry = [(bare, 1), (p[0], 0), (s[0], 0), (p[1], 1), (s[1], 0), (p[2], 0), (s[2], 1), (s[3], 0)];
+        for (seq, (e, flags)) in carry.into_iter().enumerate() {
+            w.insert_one(e, CarriedBy { holder: h, flags, seq: seq as u32 }).unwrap();
+        }
+        rebuild_slots(&mut w, h);
+        let inv = w.get::<&RuntimeInventory>(h).unwrap();
+        assert_eq!(
+            [inv.equipped_primary, inv.equipped_secondary, inv.last_primary, inv.last_secondary, inv.last_last_secondary],
+            [Some(p[1]), Some(s[2]), Some(p[0]), Some(s[0]), Some(s[1])]
+        );
+    }
+
     /// A human carries an equipped primary **and** an equipped secondary **at the same time** — the
     /// single-`equipped`-index model could not express this, which made the two getters mutually
     /// exclusive.
@@ -552,15 +976,14 @@ mod tests {
         let rifle = weapon(&mut w, EquipmentType::Primary);
         let pistol = weapon(&mut w, EquipmentType::Secondary);
 
-        apply_loadout(&mut w, h, &[rifle, pistol]);
+        ok(apply_loadout(&mut w, &mut TestHost::default(), h, [Some(rifle), None, Some(pistol), None]));
         assert_eq!(primary_weapon(&w, h), Some(rifle));
         assert_eq!(secondary_weapon(&w, h), Some(pistol), "both slots are live at once");
     }
 
-    /// The secondary carousel is **three** rungs deep. A two-field model returns the wrong weapon on
-    /// the second rotation.
+    /// `FUN_00527C70(char, 0)` from the bytes (`0x527C70..0x527DF7`): the carousel is three rungs deep.
     #[test]
-    fn the_secondary_rotation_matches_the_recovered_tail() {
+    fn the_secondary_rotation_matches_the_bytes() {
         let mut w = World::new();
         let h = human(&mut w);
         let (a, b, c) = (
@@ -568,47 +991,40 @@ mod tests {
             weapon(&mut w, EquipmentType::Secondary),
             weapon(&mut w, EquipmentType::Secondary),
         );
-
-        // --- `h[0x10] == 0`: nothing stowed to promote -> restore and FAIL, do not blank `+0x04`. ---
-        {
+        let set = |w: &mut World, s: [Option<Entity>; 3]| {
             let mut inv = w.get::<&mut RuntimeInventory>(h).unwrap();
-            inv.equipped_secondary = Some(a);
-        }
-        assert!(!rotate_secondary(&mut w, h), "no `+0x10` to promote -> false");
-        assert_eq!(secondary_weapon(&w, h), Some(a), "and the equipped slot survives");
-
-        // --- Two-secondary case (`+0x14` empty), which §8.3 says is the shipped one:
-        //     `old` demotes into `+0x10` and `+0x14` STAYS EMPTY. A blind 3-cycle would park `old`
-        //     in `+0x14` and leave `+0x10` empty, so the next rotation would promote nothing. ---
-        {
-            let mut inv = w.get::<&mut RuntimeInventory>(h).unwrap();
-            inv.equipped_secondary = Some(a);
-            inv.last_secondary = Some(b);
-            inv.last_last_secondary = None;
-        }
-        assert!(rotate_secondary(&mut w, h));
-        {
+            [inv.equipped_secondary, inv.last_secondary, inv.last_last_secondary] = s;
+        };
+        let get = |w: &World| {
             let inv = w.get::<&RuntimeInventory>(h).unwrap();
-            assert_eq!(inv.equipped_secondary, Some(b), "promote");
-            assert_eq!(inv.last_secondary, Some(a), "old demotes into +0x10, not +0x14");
-            assert_eq!(inv.last_last_secondary, None, "+0x14 stays empty");
-        }
-        // ...so it keeps rotating rather than stalling.
-        assert!(rotate_secondary(&mut w, h));
-        assert_eq!(secondary_weapon(&w, h), Some(a));
+            [inv.equipped_secondary, inv.last_secondary, inv.last_last_secondary]
+        };
 
-        // --- Three-rung case: the full carousel. ---
-        {
-            let mut inv = w.get::<&mut RuntimeInventory>(h).unwrap();
-            inv.equipped_secondary = Some(a);
-            inv.last_secondary = Some(b);
-            inv.last_last_secondary = Some(c);
-        }
-        assert!(rotate_secondary(&mut w, h));
-        let inv = w.get::<&RuntimeInventory>(h).unwrap();
-        assert_eq!(inv.equipped_secondary, Some(b));
-        assert_eq!(inv.last_secondary, Some(c));
-        assert_eq!(inv.last_last_secondary, Some(a), "old lands in +0x14 only when it was occupied");
+        // --- `+0x10` empty and nothing picked (`0x527D5F..0x527D70`): `+0x10` stays empty, so with a
+        //     stowable `old` the exe swaps `+0x04` into `+0x10` and answers false (`0x527D95..0x527DAC`). ---
+        set(&mut w, [Some(a), None, None]);
+        let mut host = TestHost { can_stow: Some(true), pick: Some(None), ..TestHost::default() };
+        assert!(!ok(cycle_secondary(&mut w, &mut host, h, None)));
+        assert_eq!(get(&w), [None, Some(a), None], "0x527DA6 / 0x527DA9");
+        // ...and with `old` not stowable (`0x527D2C`), nothing moves.
+        set(&mut w, [Some(a), None, None]);
+        let mut host = TestHost { can_stow: Some(false), pick: Some(None), ..TestHost::default() };
+        assert!(!ok(cycle_secondary(&mut w, &mut host, h, None)));
+        assert_eq!(get(&w), [Some(a), None, None]);
+
+        // --- Two secondaries (`+0x14` empty): `old` demotes into `+0x10` and `+0x14` STAYS EMPTY
+        //     (`0x527DC6`), so the next rotation promotes again. ---
+        set(&mut w, [Some(a), Some(b), None]);
+        let mut host = TestHost { can_stow: Some(true), ..TestHost::default() };
+        assert!(ok(cycle_secondary(&mut w, &mut host, h, None)));
+        assert_eq!(get(&w), [Some(b), Some(a), None]);
+        assert!(ok(cycle_secondary(&mut w, &mut host, h, None)));
+        assert_eq!(get(&w), [Some(a), Some(b), None]);
+
+        // --- Three rungs (`0x527DBE..0x527DC1`): the full carousel. ---
+        set(&mut w, [Some(a), Some(b), Some(c)]);
+        assert!(ok(cycle_secondary(&mut w, &mut host, h, None)));
+        assert_eq!(get(&w), [Some(b), Some(c), Some(a)], "old lands in +0x14 only when it was occupied");
     }
 
     /// **The gate asymmetry the PMC missions depend on**: `SetAllWeapons` is not gated, but
@@ -618,15 +1034,16 @@ mod tests {
         let mut w = World::new();
         let h = human(&mut w);
         let rifle = weapon(&mut w, EquipmentType::Primary);
+        let mut host = TestHost::default();
 
         // Locked first, then apply: the loadout is rejected one call deeper.
         set_weapons_enabled(&mut w, h, false);
-        assert!(!set_all_weapons(&mut w, h, &[rifle]), "locked: apply_loadout refuses");
+        assert!(!ok(set_all_weapons(&mut w, &mut host, h, [Some(rifle), None, None, None])), "locked: apply_loadout refuses");
         assert_eq!(primary_weapon(&w, h), None);
 
         // Unlock, apply, then lock: the loadout stands.
         set_weapons_enabled(&mut w, h, true);
-        assert!(set_all_weapons(&mut w, h, &[rifle]));
+        assert!(ok(set_all_weapons(&mut w, &mut host, h, [Some(rifle), None, None, None])));
         set_weapons_enabled(&mut w, h, false);
         assert_eq!(
             w.get::<&RuntimeInventory>(h).unwrap().last_primary,
@@ -642,13 +1059,14 @@ mod tests {
         let mut w = World::new();
         let h = human(&mut w);
         let rifle = weapon(&mut w, EquipmentType::Primary);
-        apply_loadout(&mut w, h, &[rifle]);
+        let mut host = TestHost::default();
+        ok(apply_loadout(&mut w, &mut host, h, [Some(rifle), None, None, None]));
 
         destroy_all_weapons(&mut w, h);
         assert!(w.contains(rifle), "still resolvable — the reap has not run");
 
         // Snapshot-restore: hand it back before the reap.
-        give(&mut w, h, rifle);
+        assert!(ok(give(&mut w, &mut host, h, rifle)));
         assert!(drain_pending_destroy(&mut w).is_empty(), "re-attached, so cancelled");
         assert!(w.contains(rifle));
 
@@ -666,8 +1084,9 @@ mod tests {
         let h = human(&mut w);
         let guns: Vec<Entity> =
             (0..8).map(|_| weapon(&mut w, EquipmentType::Primary)).collect();
+        let mut host = TestHost::default();
         for &g in &guns {
-            give(&mut w, h, g);
+            assert!(ok(give(&mut w, &mut host, h, g)));
         }
         draw_primary(&mut w, h, guns[5]); // equip one from the middle
 
@@ -687,7 +1106,7 @@ mod tests {
         let h = human(&mut w);
         let rifle = weapon(&mut w, EquipmentType::Primary);
         let pistol = weapon(&mut w, EquipmentType::Secondary);
-        apply_loadout(&mut w, h, &[rifle, pistol]);
+        ok(apply_loadout(&mut w, &mut TestHost::default(), h, [Some(rifle), None, Some(pistol), None]));
 
         let all = get_all(&w, h, false);
         assert_eq!(all, vec![rifle, pistol], "one flat list, primaries first");
@@ -700,7 +1119,8 @@ mod tests {
         let h = human(&mut w);
         let a = weapon(&mut w, EquipmentType::Primary);
         let b = weapon(&mut w, EquipmentType::Primary);
-        apply_loadout(&mut w, h, &[a, b]);
+        // `P0` is the one equipped (`0x528474`), `P1` given holstered (`0x528487`).
+        ok(apply_loadout(&mut w, &mut TestHost::default(), h, [Some(b), Some(a), None, None]));
 
         // `b` is the equipped primary; excluding must NOT drop it.
         assert!(get_all(&w, h, true).contains(&b), "the equipped bit is not the exclude bit");
@@ -719,7 +1139,8 @@ mod tests {
         let mut w = World::new();
         let h = human(&mut w);
         let (a, b) = (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Primary));
-        apply_loadout(&mut w, h, &[a, b]);
+        // `P0` equipped, `P1` holstered; the rebuild (`0x5BF3B1`) puts the holstered one in `+0x0C`.
+        ok(set_all_weapons(&mut w, &mut TestHost::default(), h, [Some(b), Some(a), None, None]));
         assert_eq!(primary_weapon(&w, h), Some(b), "the last drawn is equipped");
 
         assert!(drop_weapon(&mut w, h, b));
@@ -776,20 +1197,50 @@ mod tests {
         let mut w = World::new();
         let h = human(&mut w);
         let g = weapon(&mut w, EquipmentType::Primary);
-        give(&mut w, h, g);
+        let mut host = TestHost::default();
+        assert!(ok(give(&mut w, &mut host, h, g)));
         set_weapons_enabled(&mut w, h, false);
 
-        let g2 = weapon(&mut w, EquipmentType::Primary);
-        assert!(!give(&mut w, h, g2));
         assert!(!detach(&mut w, h, g));
         assert!(!draw_primary(&mut w, h, g));
         assert!(!holster_primary(&mut w, h));
-        assert!(!rotate_secondary(&mut w, h));
+        assert!(!ok(cycle_secondary(&mut w, &mut host, h, None)));
         assert!(!push_down_secondary(&mut w, h, g));
-        assert!(!apply_loadout(&mut w, h, &[g]));
-        assert!(!equip(&mut w, h, g));
+        assert!(!ok(apply_loadout(&mut w, &mut host, h, [Some(g), None, None, None])));
+        assert!(!ok(equip(&mut w, &mut host, h, g)));
         assert!(!drop_weapon(&mut w, h, g));
         assert!(!weapon_visibility_tick(&mut w, h), "gate site 2");
+        let before = (*w.get::<&RuntimeInventory>(h).unwrap()).clone();
+        ok(draw(&mut w, &mut host, h, Some(g), true));
+        ok(select_primary(&mut w, &mut host, h, Some(g)));
+        ok(equip_primary(&mut w, &mut host, h, g, true));
+        assert_eq!(*w.get::<&RuntimeInventory>(h).unwrap(), before, "FUN_00527870 / A90 / B50 refuse at their gates");
+    }
+
+    /// `FUN_00527450` reads no `RuntimeInventory` (`0x527450..0x5274F2`): a locked human is still given a
+    /// weapon, and a weapon without an Equipment row is not (`0x527476`).
+    #[test]
+    fn the_give_ignores_the_lock_and_needs_an_equipment_row() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        set_weapons_enabled(&mut w, h, false);
+        let g = weapon(&mut w, EquipmentType::Primary);
+        let mut host = TestHost::default();
+        assert!(ok(give(&mut w, &mut host, h, g)));
+        assert!(find_edge(&w, g, h).is_some_and(|e| e.flags == 0), "the edge {{w, 0, flags 0}}");
+        let bare = w.spawn(());
+        assert!(!ok(give(&mut w, &mut host, h, bare)));
+        assert!(find_edge(&w, bare, h).is_none());
+    }
+
+    /// The holster attach after a give that made no edge is retail's null dereference at `0x527071`.
+    #[test]
+    fn a_primary_without_an_equipment_row_stops_at_the_null_edge() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let bare = w.spawn(());
+        let e = equip_primary(&mut w, &mut TestHost::default(), h, bare, true).expect_err("retail crashes here");
+        assert!(e.contains("0x00527071"), "{e}");
     }
 
     /// `FUN_00667210` on a holder with no record: eleven zero dwords, flags 0 (bits 5..31 are the stack's
@@ -831,7 +1282,7 @@ mod tests {
         let mut w = World::new();
         let h = human(&mut w);
         let g = weapon(&mut w, EquipmentType::Primary);
-        assert!(give(&mut w, h, g));
+        assert!(ok(give(&mut w, &mut TestHost::default(), h, g)));
         let e = equipment_link_complete(&mut w, h).expect_err("the walk is not ported");
         assert!(e.contains("0x6672F6"), "{e}");
     }
