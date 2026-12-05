@@ -1900,7 +1900,7 @@ impl CarActor {
     ///    third and first columns and v's speeds along the first and third. Airborne: no wheel counted and
     ///    the listener's `+0x1C` 0.
     ///    - On the ground: the roll angle asin(first column.y / f32(|first column|)) (MSVCR80's
-    ///      `__libm_sse2_asin` on the double, `cvtsd2ss`); its target (every wheel counted, else 0) the
+    ///      `__libm_sse2_asin` on the double, [`mercs2_core::math::libm_sse2_asin`], `cvtsd2ss`); its target (every wheel counted, else 0) the
     ///      steering's lean (1 − low) · `+0x224` · steering plus the yaw rate's −clamp(rate / `+0x218`,
     ///      −1, 1) · ((1 − ratio) · `+0x220` + `+0x21C` · ratio), clamped to ± the larger size of the two;
     ///      torque (target − angle) · `+0x228` − `+0x244` · roll rate; when not 0 an angular impulse along
@@ -1967,7 +1967,7 @@ impl CarActor {
         let tilt = |x: [f32; 3]| -> f32 {
             let len = fsqrt(add(add(mul(x[2], x[2]), mul(x[1], x[1])), mul(x[0], x[0])));
             let q = if len == 0.0 { 0.0 } else { mul(x[1], div(ONE, st(len))) };
-            f64::from(q).asin() as f32
+            mercs2_core::math::libm_sse2_asin(f64::from(q)) as f32
         };
         // The wheelie's and the yaw's input shaping (`0x44C63F`–`0x44C67E`, `0x44C91B`–`0x44C961`):
         // clamp(f32((|x| − dead) · scale), 0, 1), the lower bound compared at 53 bits.
@@ -2122,7 +2122,7 @@ impl CarActor {
             body.material.friction = friction;
         }
         self.age = sse::add(dt, self.age);
-        self.slope_factor = self.ground_slope()?;
+        self.slope_factor = self.ground_slope();
         let m = &body.motion;
         let r = [sse::sub(m.translation[0], m.com1[0]), sse::sub(m.translation[1], m.com1[1]), sse::sub(m.translation[2], m.com1[2])];
         let (v, w) = (m.linear_velocity, m.angular_velocity);
@@ -2934,11 +2934,13 @@ impl CarActor {
     ///   (`fcomip`/`jbe` on the 53-bit root), the angle from the vertical asin(√(z² + x²) / length),
     ///   the root at 53 bits over the length stored as a float, through MSVCR80's `_CIasin`
     ///   (`0x9EE902`; on the main thread its SSE2 path, the CRT flag `0x6CD95944` = 1, MXCSR 0x1F80,
-    ///   FCW 0x027F), the result stored as a float; else 0. A quotient above 1 (asin's domain error,
-    ///   which no gate input takes) is an error.
+    ///   FCW 0x027F; [`mercs2_core::math::ci_asin`]), the result stored as a float; else 0. A quotient
+    ///   above 1 (all the wheels' normals horizontal, the length's float below the root) is asin's domain
+    ///   error: the default NaN (and `errno` EDOM), which the clamp keeps, so `+0x178` is the NaN
+    ///   `0xFFC00000` (executed: `handoff/parity/ws-vehicles14/slope_domain.txt`; retail-defect catalog).
     /// - t = (angle − (`+0x200` − `+0x204`)) / `+0x204` (SSE), clamped to [0, 1] (`comiss`), and
     ///   1 − t.
-    fn ground_slope(&self) -> Result<f32, String> {
+    fn ground_slope(&self) -> f32 {
         use mercs2_physics::hkp::sse;
         let mut s = [0.0f32; 3];
         let mut n = 0i32;
@@ -2951,7 +2953,7 @@ impl CarActor {
             }
         }
         if n <= 0 {
-            return Ok(0.0);
+            return 0.0;
         }
         let inv = sse::div(ONE, n as f32);
         let (ax, ay, az) = (sse::mul(inv, s[0]), sse::mul(inv, s[1]), sse::mul(inv, s[2]));
@@ -2959,16 +2961,13 @@ impl CarActor {
         let len = f64::from(sse::add(sse::add(y2, z2), x2)).sqrt();
         let angle = if len > 0.0 {
             let q = f64::from(sse::add(z2, x2)).sqrt() / f64::from(len as f32);
-            if q > 1.0 {
-                return Err(format!("the car's ground slope 0x44CC90: asin of {q} (0x44CD85), the CRT's domain-error path, is not ported"));
-            }
-            q.asin() as f32
+            mercs2_core::math::ci_asin(q) as f32
         } else {
             0.0
         };
         // `comiss` 0 > t → 0, else t > 1 → 1, else t: `f32::clamp`'s order (a NaN and −0 kept).
         let t = sse::div(sse::sub(angle, sse::sub(self.slope_end, self.slope_range)), self.slope_range).clamp(0.0, ONE);
-        Ok(sse::sub(ONE, t))
+        sse::sub(ONE, t)
     }
 }
 
@@ -3165,12 +3164,12 @@ fn car_lerp(rate: f32, dt: f32, a: f32, b: f32) -> f32 {
 }
 
 /// The bike attitude `0x44BF00`'s step count (`0x44C0FF`–`0x44C137`): x = f32(dt · −59.999996) (`mulss`),
-/// `0x407840` = MSVCR80's `floor` of its double, `fchs`, `_ftol2` `0x9EE780` (`[0x19F9000]` = 1: `fstp
-/// qword`, `cvttsd2si`, so a NaN or a value past the int range gives `0x80000000`), clamped to [1, 6]
-/// (`jge`, `jg`, signed).
+/// `0x407840` = MSVCR80's `floor` of its double ([`mercs2_core::math::floor`]), `fchs`, `_ftol2` `0x9EE780`
+/// (`[0x19F9000]` = 1: `fstp qword`, `cvttsd2si`, so a NaN or a value past the int range gives `0x80000000`),
+/// clamped to [1, 6] (`jge`, `jg`, signed).
 fn car_bike_steps(dt: f32) -> i32 {
     let x = mercs2_physics::hkp::sse::mul(dt, f32::from_bits(CAR_BIKE_STEPS_PER_SECOND));
-    mercs2_core::x86::cvttsd2si(-f64::from(x).floor()).clamp(1, CAR_BIKE_STEPS_MAX)
+    mercs2_core::x86::cvttsd2si(-mercs2_core::math::floor(f64::from(x))).clamp(1, CAR_BIKE_STEPS_MAX)
 }
 
 /// The body's transform (`+0xE0`..`+0x11C`: the motion's rotation columns and translation) as the
@@ -4497,7 +4496,8 @@ const MAX_SUBSTEPS: i32 = 3;
 
 /// The physics substeps of a frame of `t` seconds (`FUN_004036F0`, `0x4036F0`–`0x4037B6`): none when
 /// `t` is under 0.001; else `floor(f32(f32(t · 59.99999) + 0.99))` (`FUN_00407840` → MSVCR80 `floor`
-/// `0xA73A62` on the `double`, then `0x9EE780` to an int), raised to 1 (`0x40378B`) and lowered to 3.
+/// `0xA73A62` on the `double`, [`mercs2_core::math::floor`], then `0x9EE780` to an int), raised to 1
+/// (`0x40378B`) and lowered to 3.
 /// So 60 fps is one substep, 30 fps two, 20 fps and slower three. Engine-wide: every Havok body,
 /// action and pre-step of the frame runs once per substep.
 pub fn substeps(t: f32) -> u32 {
@@ -4508,7 +4508,7 @@ pub fn substeps(t: f32) -> u32 {
     if !SUBSTEP_COUNT_ENABLED {
         return 1;
     }
-    let floored = f64::from(t * SUBSTEPS_PER_SECOND + SUBSTEP_ROUND).floor();
+    let floored = mercs2_core::math::floor(f64::from(t * SUBSTEPS_PER_SECOND + SUBSTEP_ROUND));
     // The x86 float-to-int conversion: NaN and values outside i32 give 0x80000000.
     let n = if floored.is_nan() || floored >= 2_147_483_648.0 || floored < -2_147_483_648.0 { i32::MIN } else { floored as i32 };
     n.clamp(1, MAX_SUBSTEPS) as u32
@@ -6685,7 +6685,7 @@ mod retail {
             actor.slope_end = f(&r["slope_start"]);
             actor.slope_range = f(&r["slope_range"]);
             set_wheels(&mut actor, &r["wheels"]);
-            let got = actor.ground_slope().unwrap_or_else(|e| panic!("car 0x{guid:08X}: {e}"));
+            let got = actor.ground_slope();
             if got.to_bits() != hex(&r["slope"]) {
                 differ.push(format!("car 0x{guid:08X} wheels {}: {:08X}, the exe's {}", r["wheels"], got.to_bits(), r["slope"]));
             }
@@ -6705,7 +6705,7 @@ mod retail {
                 let a = s.map(|x| sse::mul(inv, x));
                 let (x2, y2, z2) = (sse::mul(a[0], a[0]), sse::mul(a[1], a[1]), sse::mul(a[2], a[2]));
                 let len = f64::from(sse::add(sse::add(x2, y2), z2)).sqrt();
-                let angle = (f64::from(sse::add(z2, x2)).sqrt() / f64::from(len as f32)).asin() as f32;
+                let angle = mercs2_core::math::ci_asin(f64::from(sse::add(z2, x2)).sqrt() / f64::from(len as f32)) as f32;
                 let t = sse::div(sse::sub(angle, sse::sub(actor.slope_end, actor.slope_range)), actor.slope_range).clamp(0.0, 1.0);
                 if sse::sub(ONE, t).to_bits() != hex(&r["slope"]) {
                     reordered += 1;
@@ -6714,6 +6714,33 @@ mod retail {
         }
         assert_eq!(differ, Vec::<String>::new(), "ground slopes otherwise than the exe's");
         assert_eq!((mid, reordered), (175, 21),"rows strictly between 0 and 1; rows the (x² + y²) + z² length changes");
+
+        // The slope's asin domain arm: `0x44CC90` run in the emulator on car 0x000D4ECE with its four wheels in
+        // contact (+0x00 = 0.5) on one horizontal normal (`handoff/parity/ws-vehicles14/slope_domain.py`, output
+        // `slope_domain.txt`): (normal x, normal z, the exe's +0x178). Two quotients land above 1 (`_CIasin`'s
+        // default NaN, errno EDOM), the others at 1 exactly (asin = π/2, t clamped to 1).
+        let domain = [
+            (0x3F19_999A, 0x3F4C_CCCD, 0x0000_0000u32),
+            (0x3E8F_5C29, 0x3F75_C28F, 0x0000_0000),
+            (0x3DCC_CCCD, 0x3F7E_B852, 0x0000_0000),
+            (0x3F80_0000, 0x0000_0000, 0x0000_0000),
+            (0x3F35_04F3, 0x3F35_04F3, 0xFFC0_0000),
+            (0x3E99_999A, 0x3F33_3333, 0x0000_0000),
+            (0x3DFB_E76D, 0x3EE9_78D5, 0xFFC0_0000),
+        ];
+        let mut actor = built[&0x000D_4ECE].actor.clone().expect("the car's actor");
+        assert_eq!((actor.slope_end.to_bits(), actor.slope_range.to_bits(), actor.wheels.len()), (0x3F49_0FDB, 0x3EB2_B8C2, 4), "the run's car");
+        let mut nan = 0;
+        for (nx, nz, want) in domain {
+            for wh in &mut actor.wheels {
+                wh.state_00 = 0.5;
+                wh.normal = [f32::from_bits(nx), 0.0, f32::from_bits(nz)];
+            }
+            let got = actor.ground_slope().to_bits();
+            assert_eq!(got, want, "normal {nx:08X},0,{nz:08X}: +0x178 {got:08X}, the exe's {want:08X}");
+            nan += usize::from(got == 0xFFC0_0000);
+        }
+        assert_eq!(nan, 2, "the domain arm's rows");
 
         // The listener.
         let rows = table_rows(include_str!("../gate_data/car_apply/listener_MM.tsv"));
