@@ -1781,22 +1781,13 @@ mod tests {
         }
     }
 
-    /// `FUN_00434F80` on a SceneObject row's `+0x00`–`+0x13` (5 words), as the test hosts read their rows: the
-    /// position copied as is (`movq`, `mov`), the four i16s × `[0x00BEAD80]` (`cvtsi2ss`, `mulss`), then
-    /// `FUN_00435030`: `s = ((x² + y²) + z²) + w²` in single; `[0x00B977F8] > s` gives (0, 0, 0, 1),
-    /// otherwise each × `1 / sqrt(s)` on the x87 stack (53-bit precision, then `fstp dword`); the word at
-    /// `+0x0C` is 1. The engine's side of [`SceneHost::scene_frame`] is not written yet; G26 checks this model
-    /// against the exe's bytes.
+    /// `FUN_00434F80` on a SceneObject row's `+0x00`–`+0x13` (5 words), as the test hosts hold their rows: the
+    /// position copied as is (`movq`, `mov`), the rotation by
+    /// [`scene_object_rotation`](mercs2_core::hibernation::scene_object_rotation), the frame's word at `+0x0C`
+    /// 1. G26 checks it against the exe's bytes.
     fn scene_object_frame(w: &[u32; 5]) -> WeaponFrame {
-        let k = f32::from_bits(0x3803_126F);
-        let q = [w[3] as u16, (w[3] >> 16) as u16, w[4] as u16, (w[4] >> 16) as u16].map(|v| f32::from(v as i16) * k);
-        let s = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
-        let quat = if f32::from_bits(0x38D1_B717) > s {
-            [0.0, 0.0, 0.0, 1.0]
-        } else {
-            let inv = 1.0f64 / f64::from(s).sqrt();
-            q.map(|v| (f64::from(v) * inv) as f32)
-        };
+        let q = [w[3] as u16, (w[3] >> 16) as u16, w[4] as u16, (w[4] >> 16) as u16].map(|v| v as i16);
+        let quat = mercs2_core::hibernation::scene_object_rotation(q);
         WeaponFrame { pos: [f32::from_bits(w[0]), f32::from_bits(w[1]), f32::from_bits(w[2])], stamp: 1, quat }
     }
 
