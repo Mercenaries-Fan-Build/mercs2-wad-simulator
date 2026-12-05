@@ -4213,7 +4213,11 @@ pub struct Link {
 /// - **Activated** (`0x41C3A0`, slot 2): `link + 0x58` = 1, the link and its owner onto those two
 ///   lists. No wake.
 ///
-/// The two lists and `link + 0x58` have no reader among the functions read; they are not kept.
+/// Their readers (read by ws-vehicles21): the walker list `[0x117504C] + 0x24C` (list object `+0x244`) is the
+/// substep walker `0x416AD0`'s (each listed link's actions' slot 9, the boats' and cars' pre-steps) and the
+/// post-physics `0x4039A0`'s (`0x41EA20` per link, `0x403A78`); the owner list `+0x38AC` is `0x403BF0`'s (owner
+/// vtable `+0xD0`, the car's owner update `0x437E90`, once per frame after the substeps). The port keeps neither
+/// list nor `link + 0x58` yet: its boat pre-step runs for every boat, awake or not.
 ///
 /// A phantom's link (the human's, made in the actor's virtual `FUN_00426590`) is the same class with
 /// its `+0x34` the phantom; phantoms have no entity listener, so only its owner is read.
