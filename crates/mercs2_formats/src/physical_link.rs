@@ -4,7 +4,9 @@
 //! each child goes on the `RuntimePhysicalLink` container `0xDF9110`.
 //!
 //! Record, 44 bytes after its keys: `+0` child template, `+4` `HardPoint`, `+8` `NAME`, `+0x0C` the
-//! `Position` blob of 32 bytes: x, y, z, a padding word, then the quaternion xyzw.
+//! `Position` blob of 32 bytes: x, y, z, the transform's serial word, then the quaternion xyzw. In the
+//! container `0xDF6D88` the child is the row's second key and the 40-byte row starts at `HardPoint`, so the
+//! serial word is the row's `+0x14`, which the spawn worker's link loop reads (`0x0067327F`).
 
 use crate::worldentity::{SubKey, WorldEntity};
 use std::collections::{BTreeMap, HashMap};
@@ -19,6 +21,9 @@ pub struct PhysicalLink {
     pub hard_point: u32,
     pub name: u32,
     pub pos: [f32; 3],
+    /// The `Position` blob's fourth word: the row's `+0x14` serial (`0x00824790` keeps one in every
+    /// transform: `max_u(dst, src) + 1` on a copy).
+    pub serial: u32,
     pub quat: [f32; 4],
 }
 
@@ -33,6 +38,7 @@ fn parse(b: &[u8]) -> Result<PhysicalLink, String> {
         hard_point: u32::from_le_bytes(word(1)),
         name: u32::from_le_bytes(word(2)),
         pos: [float(3), float(4), float(5)],
+        serial: u32::from_le_bytes(word(6)),
         quat: [float(7), float(8), float(9), float(10)],
     })
 }
@@ -100,7 +106,12 @@ mod tests {
         let l = parse(&b).unwrap();
         assert_eq!((l.child, l.hard_point, l.name), (0x8000_ACCC, 0x59DB_5579, 0x4E2D_1534));
         assert_eq!(l.pos, [0.0, 0.0, 0.3]);
+        assert_eq!(l.serial, 0);
         assert_eq!(l.quat, [0.0, 0.0, 0.0, 1.0]);
+        let mut serial = words;
+        serial[6] = 0x8000_0001;
+        let b: Vec<u8> = serial.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(parse(&b).unwrap().serial, 0x8000_0001);
         assert!(parse(&b[..40]).unwrap_err().contains("40 bytes"));
     }
 }
