@@ -273,6 +273,32 @@ pub struct ControllerVelocity {
     pub human_boost: f32,
 }
 
+/// Every `WeaponProjectileBase` record of `we`, by template key: the one reader ([`WeaponTemplates::read`] and the
+/// engine's activation listener table use it).
+pub fn read_projectile_base(we: &WorldEntity) -> Result<BTreeMap<u32, WeaponProjectileBase>, String> {
+    read_class(we, "WeaponProjectileBase", |f| {
+        Ok(WeaponProjectileBase {
+            fire_type: f.word("FireType")?,
+            special_case_type: f.word("SpecialCaseType")?,
+            ammo_template: f.word("AmmoTemplate")?,
+            hide_magazine_on_fire: f.byte("iHideMagazineOnFire")?,
+            tracer_round: f.byte("iTracerRound")?,
+            bullets_per_shot: f.byte("iBulletsPerShot")?,
+            rounds_per_reload: f.byte("iRoundsPerReload")?,
+            rate_of_fire: f.f32("RateOfFire")?,
+            max_aim_angle: f.f32("MaxAimAngle")?,
+            max_aim_angle_ai: f.f32("MaxAimAngleAi")?,
+            clip_size: f.short("iClipSize")?,
+            max_ammo_reserve: f.short("MaxAmmoReserve")?,
+            fire_from_reticle: f.word("FireFromReticle")?,
+            first_magazine: f.byte("FirstMagazine")?,
+            multiple_magazines: f.byte("iMultipleMagazines")?,
+            fake_ui_multiplier: f.byte("FakeUIMultiplier")?,
+            max_ammo_reserve_modifier: f.byte("MaxAmmoReserveModifier")?,
+        })
+    })
+}
+
 /// Every weapon and ammo record of the worldentity, by template key.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WeaponTemplates {
@@ -292,27 +318,7 @@ impl WeaponTemplates {
     /// Every record of the seven classes in `we`.
     pub fn read(we: &WorldEntity) -> Result<WeaponTemplates, String> {
         Ok(WeaponTemplates {
-            projectile_base: read_class(we, "WeaponProjectileBase", |f| {
-                Ok(WeaponProjectileBase {
-                    fire_type: f.word("FireType")?,
-                    special_case_type: f.word("SpecialCaseType")?,
-                    ammo_template: f.word("AmmoTemplate")?,
-                    hide_magazine_on_fire: f.byte("iHideMagazineOnFire")?,
-                    tracer_round: f.byte("iTracerRound")?,
-                    bullets_per_shot: f.byte("iBulletsPerShot")?,
-                    rounds_per_reload: f.byte("iRoundsPerReload")?,
-                    rate_of_fire: f.f32("RateOfFire")?,
-                    max_aim_angle: f.f32("MaxAimAngle")?,
-                    max_aim_angle_ai: f.f32("MaxAimAngleAi")?,
-                    clip_size: f.short("iClipSize")?,
-                    max_ammo_reserve: f.short("MaxAmmoReserve")?,
-                    fire_from_reticle: f.word("FireFromReticle")?,
-                    first_magazine: f.byte("FirstMagazine")?,
-                    multiple_magazines: f.byte("iMultipleMagazines")?,
-                    fake_ui_multiplier: f.byte("FakeUIMultiplier")?,
-                    max_ammo_reserve_modifier: f.byte("MaxAmmoReserveModifier")?,
-                })
-            })?,
+            projectile_base: read_projectile_base(we)?,
             scatter: read_class(we, "WeaponScatter", |f| {
                 Ok(WeaponScatter {
                     low_skill_scatter: f.f32("LowSkillScatter")?,
