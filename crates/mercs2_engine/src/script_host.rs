@@ -579,6 +579,8 @@ struct ScriptLoadout<'a> {
     full_logged: &'a mut bool,
     players: &'a mercs2_player::PlayerWorld,
     links: &'a mercs2_core::RuntimePhysicalLinks,
+    /// The streaming world: its PhysicsActor rows answer the give's physics notify.
+    stream: Option<&'a RefCell<crate::game_world::StreamingWorld>>,
 }
 
 impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
@@ -609,8 +611,17 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
         }
         Ok(())
     }
+    /// `0x5274A5`: the weapon's PhysicsActor taken out of the Havok world, which the streaming world holds
+    /// ([`crate::game_world::StreamingWorld::physics_actor_given`]).
     fn physics_notify(&mut self, weapon: Entity) -> Result<(), String> {
-        Err(format!("{weapon:?} needs FUN_00432740's object and its vtable +0x20 (0x5274A5), not ported"))
+        let key = self.key_of(weapon)?;
+        let stream = self
+            .stream
+            .ok_or_else(|| format!("0x5274A5: FUN_00432740(0x{key:08X}) reads the PhysicsActor rows, which the streaming world holds, and none is attached"))?;
+        let mut stream = stream
+            .try_borrow_mut()
+            .map_err(|_| format!("0x5274A5: FUN_00432740(0x{key:08X}): the streaming world is borrowed during the give"))?;
+        stream.physics_actor_given(key)
     }
     fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String> {
         Err(format!("the attach of {weapon:?} on {character:?} (stow {stow}) needs FUN_00527030 (RuntimePhysicalLink 0xDF9110, the hardpoints), not ported"))
@@ -2094,7 +2105,7 @@ impl EngineHost for GameScriptHost {
             }
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
-        let (guids, links, players) = (self.guids.clone(), self.links.clone(), self.player.clone());
+        let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
         let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
@@ -2102,6 +2113,7 @@ impl EngineHost for GameScriptHost {
             full_logged: &mut self.weapon_events_full_logged,
             players: &players,
             links: &links,
+            stream: stream.as_deref(),
         };
         mercs2_combat::inventory::set_all_weapons(&mut wd, &mut host, ch, slots)
             .unwrap_or_else(|e| panic!("[inventory] SetAllWeapons(0x{character:X}): {e}"))
@@ -2146,7 +2158,7 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        let (guids, links, players) = (self.guids.clone(), self.links.clone(), self.player.clone());
+        let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
         let (guids, links, players) = (guids.borrow(), links.borrow(), players.borrow());
         let mut host = ScriptLoadout {
             guids: &guids,
@@ -2154,6 +2166,7 @@ impl EngineHost for GameScriptHost {
             full_logged: &mut self.weapon_events_full_logged,
             players: &players,
             links: &links,
+            stream: stream.as_deref(),
         };
         mercs2_combat::inventory::equip(&mut wd, &mut host, ch, w)
             .unwrap_or_else(|e| panic!("[inventory] EquipWeapon(0x{character:X}, 0x{weapon:X}): {e}"))
