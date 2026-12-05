@@ -623,6 +623,8 @@ pub const POPULATION_SPAWN_FLAGS: u32 = 5;
 /// ([`crate::worldutil::TemplateRecords`]), the one reader the spawn worker realizes it through.
 pub struct PopulationData {
     pub catalog: crate::population::UnitCatalog,
+    /// The units' asset bundles the lists request ([`crate::unit_assets`]).
+    pub bundles: crate::unit_assets::UnitBundles,
 }
 
 impl PopulationData {
@@ -650,7 +652,8 @@ impl PopulationData {
                 vehicles.insert(u);
             }
         }
-        Ok(PopulationData { catalog: crate::population::UnitCatalog::new(lists, vehicles)? })
+        let bundles = crate::unit_assets::UnitBundles::from_worldentity(we)?;
+        Ok(PopulationData { catalog: crate::population::UnitCatalog::new(lists, vehicles)?, bundles })
     }
 }
 
@@ -2107,6 +2110,8 @@ pub struct StreamingWorld {
     line_assets: std::collections::HashMap<u32, mercs2_formats::lineregion::LineShape>,
     /// The region slots and lists the `PopulationDensity` activate and deactivate fill and empty.
     regions: crate::population::RegionPool,
+    /// The reference releases the deactivates made, for the population lists ([`Self::take_region_ops`]).
+    region_ops: Vec<crate::population::RegionOp>,
 }
 
 /// The regions' view of the `LineRegion` records and the loaded `lineregion` assets.
@@ -2206,6 +2211,7 @@ impl StreamingWorld {
             line_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
             regions: crate::population::RegionPool::new(),
+            region_ops: Vec::new(),
         }
     }
 
@@ -3136,6 +3142,30 @@ impl StreamingWorld {
         }
     }
 
+    /// The region select `FUN_004D60E0` (`0x502624`) on the anchors `inp`, writing each player's desired people /
+    /// vehicles, then its pass's tail `0x2460C77` over `roads` and the queue `0xED2360`
+    /// ([`crate::population::road_region_tail`]). The reference calls are in the returned frame's `ops`.
+    pub fn select_regions(
+        &mut self,
+        inp: &crate::population::RegionInputs,
+        roads: &mut crate::population::RoadIntersections,
+        queue: &mut Vec<u32>,
+        people: &mut [i32; 3],
+        vehicles: &mut [i32; 3],
+    ) -> Result<crate::population::RegionFrame, String> {
+        let lines = LineRegionView { records: &self.line_records, assets: &self.line_assets };
+        let frame = self.regions.region_select(inp, &lines, people, vehicles)?;
+        if let Some(changed) = frame.changed {
+            crate::population::road_region_tail(changed, queue, roads, &self.regions, &lines)?;
+        }
+        Ok(frame)
+    }
+
+    /// The reference releases the `PopulationDensity` deactivates made since the last call, in order.
+    pub fn take_region_ops(&mut self) -> Vec<crate::population::RegionOp> {
+        std::mem::take(&mut self.region_ops)
+    }
+
     /// The `PopulationDensity` begin `0x66B3A0` (vtable `0xBCCAA8` slot `+0xC` = `0xBCCAB4`): the
     /// entity's own record (`0x5857E0` on the pool `0x17BDAD8`, by the entity's key), and with one the
     /// region add `0x4D6730` -> `0x2478250` ([`crate::population::RegionPool::add`]). A full pool is
@@ -3156,18 +3186,15 @@ impl StreamingWorld {
     /// The `PopulationDensity` deactivate `0x66B3C0` (slot `+0x1C` = `0xBCCAC4`): with a record, the
     /// region remove `0x4D6590` -> `0x2465E50` ([`crate::population::RegionPool::remove`]). A region
     /// that holds its two name references releases them through the population lists
-    /// (`0x4E8510` / `0x4E9330`, [`crate::population::lists::PopulationLists`]), which nothing applies the
-    /// region ops to yet: that release is a hard stop. No region the port has made holds them, since
-    /// nothing runs the select `0x4D60E0` that acquires them yet.
+    /// (`0x4E8510` / `0x4E9330`): the ops wait in [`Self::take_region_ops`] for the population block, which
+    /// applies them before the select's (departure: retail releases inside the deactivate).
     fn population_density_deactivate(&mut self, key: u32) {
         let has_record = self.density_records.contains_key(&key);
         if !has_record {
             return;
         }
         let ops = self.regions.remove(key, has_record);
-        if !ops.is_empty() {
-            panic!("0x2465E50: the region of 0x{key:08X} releases {ops:?}; nothing applies region ops to the population lists (0x4E8510 / 0x4E9330) yet");
-        }
+        self.region_ops.extend(ops);
         println!(
             "[regions] remove 0x{key:08X}; free {} pending {} active {}",
             self.regions.free.len(), self.regions.pending.len(), self.regions.active.len()
