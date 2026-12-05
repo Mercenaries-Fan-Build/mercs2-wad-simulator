@@ -6,10 +6,11 @@
 //! with stride 0x10 straight to `0x93F7C0(points, n, builder, geometry, 1)` (`0x905C0B`–`0x905C2B`), whose
 //! tolerance block starts at its `[esp+0xC]` (stores `0x93F7D0`–`0x93F85E`): byte 0 = 0 (`0x93F824`),
 //! byte 1 = 0 (`0x93F82D`), byte 2 = (the last argument == 2) (`0x93F7F2`, `0x93F801`; 0 here, the
-//! argument is 1, `0x436B53`), `+4` = f32 `[0xB5A20C]` (2e-5, the weld tolerance), then the other
-//! tolerances.
+//! argument is 1, `0x436B53`), `+4` = f32 `[0xB5A20C]` (2e-5, the weld tolerance), `+8` = `[0xB5A208]`,
+//! `+0xC` = `[0xBEAB0C]`, `+0x20` = `[0xB5A204]`, `+0x30` = `[0xB5A20C]` (the members the hull builder
+//! reads, [`TOL_8`], [`TOL_C`], [`TOL_20`], [`TOL_30`]).
 //!
-//! Ported, in the exe's order ([`welded_points`]):
+//! Ported, in the exe's order ([`welded_points`], [`hull`]):
 //! 1. `0x93F7C0`: the points copied (`fld`/`fstp` per lane, `0x93F870`–`0x93F8BF`), sorted by
 //!    [`less_xyz`] with the quicksort `0x936AF0` when there are two or more (`0x93F8C5`–`0x93F8D9`), welded
 //!    ([`weld`] with `+4`, `0x93F8E1`–`0x93F8F3`).
@@ -19,25 +20,68 @@
 //!    (`0x93F6B6`–`0x93F6CC`) and welded again (`0x93F6D4`–`0x93F6E1`); byte 2 = 0 skips `0x93B2B0`
 //!    (`0x93F6E9`); the hull loop zeroes every w lane (`0x93F72F`–`0x93F740`) and calls the hull builder
 //!    `0x93F190` (`0x93F757`).
+//! 3. The hull builder `0x93F190` ([`build`]): a divide and conquer over the x-sorted points, the two-point
+//!    base hull `0x93FF90` ([`base_hull`]) and the merge `0x93E560` ([`merge`]) with its callees. Its hull is
+//!    a half-edge list ([`Edge`]).
 //!
 //! The quicksort `0x936AF0` has the control flow of [`super::sort::hoare_quicksort`] (pivot item
 //! `(lo + hi) >> 1` copied once per pass, `0x936B00`–`0x936B2E`; the exchange `0x936BCD`–`0x936C25`; the
 //! recursion on (lo, j) and the loop on (i, hi), `0x936C3A`–`0x936C59`). Its copies and the exchange are
 //! `fld`/`fstp dword` of each lane, which keep every float but a signalling NaN; the points are products of
-//! x87 and SSE arithmetic (`0x4363A0`), which make no signalling NaN.
+//! x87 and SSE arithmetic (`0x4363A0`), which make no signalling NaN. The hull builder's two quicksorts
+//! `0x93FD80` (8-byte items) and `0x93FBF0` (20-byte items) have the same control flow (`0x93FD90`–`0x93FE84`,
+//! `0x93FC00`–`0x93FD66`) and move their items with integer moves.
 //!
-//! Not ported: the hull builder `0x93F190` and the rest of `0x93F630`'s loop (`0x93D2B0`, `0x9399E0`), the
-//! validity test `0x943290` with its retries and planar path, the triangles `0x93D550`, the planes
-//! `0x93D620`, and the ctor `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming them.
+//! The hull builder's arithmetic is x87 at the main thread's 53 bits ([`super::x87`]); it is ported
+//! instruction by instruction on a model of the x87 stack ([`Fpu`]), so every `fstp dword` rounds where the
+//! exe's does. `_CIsqrt` (`0x9EE730` → MSVCR80) is `fsqrt` at 53 bits under the control word `0x27F`.
+//!
+//! The ported code is the code the exe runs on the 95 car inputs and the two weld rows of the gate (its
+//! coverage, `vehicle_bodies/gate/car_hull_builder.py`): every branch the exe never takes there, in either
+//! direction, ends in an error naming the address ([`path`]). The hkArray growth arms (no array outgrows its
+//! inline storage there) are such errors too, at the exe's own capacity. Not modelled: the thread memory the
+//! merge takes its step lists (0x150 bytes each, `0x93E6D3`) and `0x93D6A0` its maps from; its overflow arms
+//! (`0x93E6F7`, `0x93D6EC`, `0x93D75C`) depend on the running thread's free stack area, which no gate input
+//! reaches.
+//!
+//! Not ported: the rest of `0x93F630`'s loop (`0x93D2B0`, `0x9399E0`, the second pass), the validity test
+//! `0x943290` with its retries and planar path, the triangles `0x93D550`, the planes `0x93D620`, and the
+//! ctor `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming them.
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
-use super::x87::{ld, st};
+use super::x87::{fadd, fdiv, fmul, fsub, ld, nan, st};
+use std::cell::Cell;
 
 /// `[0xB5A20C]`: the tolerance block's `+4`, the squared distance under which [`weld`] merges two points.
 const WELD_TOLERANCE: u32 = 0x37A7_C5AC;
 /// `qword [0xB57FB0]`: how far below a point's x [`weld`] looks back for a point to merge it with.
 const WELD_X_WINDOW: u64 = 0x3F84_7AE1_4000_0000;
+/// The tolerance block's `+8` (`[0xB5A208]`, 4e-6): `0x938D10`'s collinearity bound and `0x938140`'s
+/// smallest length.
+const TOL_8: u32 = 0x3686_37BD;
+/// The tolerance block's `+0xC` (`[0xBEAB0C]`, 1e-6): the tie bound of `0x93DB00`, `0x93DCA0`, `0x939B10`.
+const TOL_C: u32 = 0x3586_37BD;
+/// The tolerance block's `+0x20` (`[0xB5A204]`, 1e-8): the merge's wrap tolerance (`0x93E5E1`).
+const TOL_20: u32 = 0x322B_CC77;
+/// The tolerance block's `+0x30` (`[0xB5A20C]`, 2e-5): `0x938140`'s key bound.
+const TOL_30: u32 = 0x37A7_C5AC;
+/// `dword [0xBEAB0C]` (1e-6), read as a constant by `0x937E60`, `0x938140` and the merge.
+const EPS: u32 = 0x3586_37BD;
+/// `dword [0xBEAAC0]` (2^-23): `0x937E60`'s bound for a perpendicular too short.
+const EPS_PERP: u32 = 0x3400_0000;
+/// `qword [0xB5AA08]` (1e-7): `0x939220`'s and `0x938140`'s bound.
+const H7: u64 = 0x3E7A_D7F2_A000_0000;
+/// `dword [0xB5AA04]` = 4.0: the key of a candidate on the wrap edge's own line (`0x93E32F`, `0x938435`).
+const KEY_FOUR: u32 = 0x4080_0000;
+/// `dword [0xB5AA00]` = -1e-6.
+const NEG_EPS: u32 = 0xB586_37BD;
+/// `qword [0xB5A9F8]` (-0.999999).
+const NEAR_NEG_ONE: u64 = 0xBFEF_FFFD_E721_0C00;
+/// `dword [0xB5A9F0]` = 8.0.
+const KEY_EIGHT: u32 = 0x4100_0000;
+/// The hull builder's edge array: an hkArray with 0x80 inline 8-byte edges (`0x940539`, `0x80000080`).
+const HULL_INLINE: usize = 0x80;
 
 /// `0x938740(&out, a, b)`, the quicksort's comparator here (pushed at `0x93F6BE` and `0x93F8CA`): a.x < b.x,
 /// or x equal (`fucompp`, an unordered pair is not equal) and a.y < b.y, or x and y equal and a.z < b.z
@@ -124,17 +168,1899 @@ fn welded_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
     v
 }
 
+/// The error for a path of the hull builder no car input takes (see the module doc): `addr` is the first
+/// instruction of an arm no input runs, or the conditional jump whose other direction no input takes.
+fn path(addr: u32) -> String {
+    format!("createConvexGeometry 0x906AD0: the hull builder's path at {addr:#X} is not ported (no car's points take it)")
+}
+
+fn fb(bits: u32) -> f32 {
+    f32::from_bits(bits)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The x87 stack
+// ---------------------------------------------------------------------------------------------------------
+
+/// The status word's condition bits as `fnstsw ax` leaves them in ah: C0 `0x01`, C2 `0x04`, C3 `0x40`.
+#[derive(Clone, Copy)]
+struct Sw(u8);
+
+impl Sw {
+    /// `test ah, m` then `jne`.
+    fn any(self, m: u8) -> bool {
+        self.0 & m != 0
+    }
+    /// `test ah, m` then `jp`: an even number of the masked bits set.
+    fn even(self, m: u8) -> bool {
+        (self.0 & m).count_ones().is_multiple_of(2)
+    }
+}
+
+/// `fcom`/`fucom` of st(0) against `b`.
+fn compare(a: f64, b: f64) -> Sw {
+    if a.is_nan() || b.is_nan() {
+        Sw(0x45)
+    } else if a > b {
+        Sw(0)
+    } else if a < b {
+        Sw(0x01)
+    } else {
+        Sw(0x40)
+    }
+}
+
+/// The x87 register stack at 53-bit precision (the main thread's control word `0x27F`): `st[len − 1]` is
+/// st(0). Each method is the instruction it is named after; a `dword` memory operand is an `f32`, a `qword`
+/// one an `f64`.
+struct Fpu {
+    st: Vec<f64>,
+}
+
+impl Fpu {
+    fn new() -> Fpu {
+        Fpu { st: Vec::with_capacity(8) }
+    }
+    fn at(&self, i: usize) -> usize {
+        self.st.len() - 1 - i
+    }
+    fn g(&self, i: usize) -> f64 {
+        self.st[self.at(i)]
+    }
+    fn s(&mut self, i: usize, v: f64) {
+        let k = self.at(i);
+        self.st[k] = v;
+    }
+    fn push(&mut self, v: f64) {
+        assert!(self.st.len() < 8, "x87 stack overflow");
+        self.st.push(v);
+    }
+    fn pop(&mut self) -> f64 {
+        self.st.pop().expect("x87 stack underflow")
+    }
+    fn fld(&mut self, m: f32) {
+        self.push(ld(m));
+    }
+    fn fldq(&mut self, m: f64) {
+        self.push(m);
+    }
+    fn fldz(&mut self) {
+        self.push(0.0);
+    }
+    fn fld1(&mut self) {
+        self.push(1.0);
+    }
+    fn fld_st(&mut self, i: usize) {
+        let v = self.g(i);
+        self.push(v);
+    }
+    /// `fst dword`.
+    fn fst(&self) -> f32 {
+        st(self.g(0))
+    }
+    /// `fstp dword`.
+    fn fstp(&mut self) -> f32 {
+        st(self.pop())
+    }
+    /// `fstp st(i)`.
+    fn fstp_st(&mut self, i: usize) {
+        let v = self.g(0);
+        self.s(i, v);
+        self.pop();
+    }
+    fn fxch(&mut self, i: usize) {
+        let (a, b) = (self.at(0), self.at(i));
+        self.st.swap(a, b);
+    }
+    fn fabs(&mut self) {
+        let v = self.g(0).abs();
+        self.s(0, v);
+    }
+    fn fchs(&mut self) {
+        let v = -self.g(0);
+        self.s(0, v);
+    }
+    fn op0(&mut self, v: f64) {
+        self.s(0, v);
+    }
+    /// `fadd m`: st0 + m.
+    fn fadd(&mut self, m: f32) {
+        self.op0(fadd(self.g(0), ld(m)));
+    }
+    /// `fsub m`: st0 − m.
+    fn fsub(&mut self, m: f32) {
+        self.op0(fsub(self.g(0), ld(m)));
+    }
+    fn fsubq(&mut self, m: f64) {
+        self.op0(fsub(self.g(0), m));
+    }
+    /// `fsubr qword m`: m − st0.
+    fn fsubrq(&mut self, m: f64) {
+        self.op0(fsub(m, self.g(0)));
+    }
+    /// `fmul m`.
+    fn fmul(&mut self, m: f32) {
+        self.op0(fmul(self.g(0), ld(m)));
+    }
+    fn fmulq(&mut self, m: f64) {
+        self.op0(fmul(self.g(0), m));
+    }
+    /// `fmul st, st(i)`.
+    fn fmul_st(&mut self, i: usize) {
+        self.op0(fmul(self.g(0), self.g(i)));
+    }
+    /// `fmul st(i), st`.
+    fn fmul_to(&mut self, i: usize) {
+        let v = fmul(self.g(i), self.g(0));
+        self.s(i, v);
+    }
+    /// `fsub st, st(i)`: st0 − st(i).
+    fn fsub_st(&mut self, i: usize) {
+        self.op0(fsub(self.g(0), self.g(i)));
+    }
+    /// `fsubr st, st(i)`: st(i) − st0.
+    fn fsubr_st(&mut self, i: usize) {
+        self.op0(fsub(self.g(i), self.g(0)));
+    }
+    /// `fsub st(i), st`: st(i) − st0.
+    fn fsub_to(&mut self, i: usize) {
+        let v = fsub(self.g(i), self.g(0));
+        self.s(i, v);
+    }
+    fn faddp(&mut self, i: usize) {
+        let v = fadd(self.g(i), self.g(0));
+        self.s(i, v);
+        self.pop();
+    }
+    fn fmulp(&mut self, i: usize) {
+        let v = fmul(self.g(i), self.g(0));
+        self.s(i, v);
+        self.pop();
+    }
+    /// `fsubp st(i), st`: st(i) − st0.
+    fn fsubp(&mut self, i: usize) {
+        let v = fsub(self.g(i), self.g(0));
+        self.s(i, v);
+        self.pop();
+    }
+    /// `fsubrp st(i), st`: st0 − st(i).
+    fn fsubrp(&mut self, i: usize) {
+        let v = fsub(self.g(0), self.g(i));
+        self.s(i, v);
+        self.pop();
+    }
+    /// `fdivp st(i), st`: st(i) / st0.
+    fn fdivp(&mut self, i: usize) {
+        let v = fdiv(self.g(i), self.g(0));
+        self.s(i, v);
+        self.pop();
+    }
+    /// `fdivrp st(i), st`: st0 / st(i).
+    fn fdivrp(&mut self, i: usize) {
+        let v = fdiv(self.g(0), self.g(i));
+        self.s(i, v);
+        self.pop();
+    }
+    fn fcom(&self, m: f32) -> Sw {
+        compare(self.g(0), ld(m))
+    }
+    fn fcomp(&mut self, m: f32) -> Sw {
+        let s = self.fcom(m);
+        self.pop();
+        s
+    }
+    fn fcomq(&self, m: f64) -> Sw {
+        compare(self.g(0), m)
+    }
+    /// `fcom st(i)` / `fucom st(i)`.
+    fn fcom_st(&self, i: usize) -> Sw {
+        compare(self.g(0), self.g(i))
+    }
+    fn fcomp_st(&mut self, i: usize) -> Sw {
+        let s = self.fcom_st(i);
+        self.pop();
+        s
+    }
+    fn fcompp(&mut self) -> Sw {
+        let s = self.fcom_st(1);
+        self.pop();
+        self.pop();
+        s
+    }
+    /// `call _CIsqrt` (`0x9EE730` → MSVCR80 `0x6CD548B0`): `fsqrt` of st0 at 53 bits; a negative argument
+    /// takes MSVCR80's other path (`0x6CD548EA`), not ported.
+    fn cisqrt(&mut self) -> Result<(), String> {
+        let x = self.g(0);
+        if x.is_sign_negative() {
+            return Err(path(0x6CD5_490B));
+        }
+        self.op0(nan(x.sqrt(), x, x));
+        Ok(())
+    }
+    /// `fld a; fld b; fld c; fld st(1); fmulp st(2),st; fld st(2); fmulp st(3),st; fxch st(1);
+    /// faddp st(2),st; fmul st(0),st; faddp st(1),st`: (a·a + b·b) + c·c on the stack.
+    fn sumsq(&mut self, a: f32, b: f32, c: f32) {
+        self.fld(a);
+        self.fld(b);
+        self.fld(c);
+        self.fld_st(1);
+        self.fmulp(2);
+        self.fld_st(2);
+        self.fmulp(3);
+        self.fxch(1);
+        self.faddp(2);
+        self.fmul_st(0);
+        self.faddp(1);
+    }
+}
+
+/// A difference of two points stored per lane (`fld a; fsub b; fstp dword`).
+fn diff3(a: &[f32; 4], b: &[f32; 4]) -> [f32; 3] {
+    [st(fsub(ld(a[0]), ld(b[0]))), st(fsub(ld(a[1]), ld(b[1]))), st(fsub(ld(a[2]), ld(b[2])))]
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The hull builder 0x93F190
+// ---------------------------------------------------------------------------------------------------------
+
+/// A half-edge of the hull builder (8 bytes; `0x93FF90`): `+0` the vertex it leaves, `+2` its twin, `+4`
+/// the next edge of its face, `+6` a flag word the merge uses.
+///
+/// The flag word of the two edges `0x93FF90` makes and of the edges `0x93D6A0` adds is never written (stack
+/// `[esp+6]`/`[esp+0xE]` of `0x93FF90`; the bridge edges `0x93D930`–`0x93DA36`). No read comes before a
+/// write: the only readers are `0x93DF70` and what runs after it in the same merge (`0x93DDF0`, `0x93D460`
+/// through `0x93D6A0`), and `0x93DF70` first zeroes the word on every edge of the hull it reads
+/// (`0x93DF90`–`0x93DF9E`). The port holds 0 there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edge {
+    v: u16,
+    twin: u16,
+    next: u16,
+    flags: u16,
+}
+
+/// A push onto an hkArray of inline capacity `cap`, whose growth arm at `grow` no car input takes.
+fn push_capped<T>(v: &mut Vec<T>, item: T, cap: usize, grow: u32) -> Result<(), String> {
+    if v.len() >= cap {
+        return Err(path(grow));
+    }
+    v.push(item);
+    Ok(())
+}
+
+/// `0x93FF90(a, b)` (ecx = the hull; SecuROM gadget `0x4FB23E` reads a's low word into dx and returns to
+/// `0x93FF98`): the hull of two points, the edge a → b (twin 1, next 1) and b → a (twin 0, next 0).
+fn base_hull(a: u16, b: u16) -> Vec<Edge> {
+    vec![Edge { v: a, twin: 1, next: 1, flags: 0 }, Edge { v: b, twin: 0, next: 0, flags: 0 }]
+}
+
+/// `0x93F190(block, &vertices, lo, hi, hull)`: the hull of the vertices lo..=hi whose w is 0 (`fcom` with
+/// `fldz`, `0x93F1E0`–`0x93F26F`).
+/// - Up to three such points (`0x93F271`): their indices in order (`0x93F548`–`0x93F5A4`, an inline list
+///   of three); two make [`base_hull`] (`0x93F5D3`). No car input has none, one or three.
+/// - More: the halves lo..=mid and mid+1..=hi, mid = (lo + hi) / 2 (`cdq; sub; sar`, `0x93F283`–`0x93F292`),
+///   each built into a fresh hull (`0x940520`) and followed by `0x93B890`, which writes 0 to its flag and
+///   returns at once when the tolerance block's byte 0 is 0 (`0x93B8A1`–`0x93B8A8`; it is, `0x93F824`), so
+///   each loop runs once (`0x93F2D0`–`0x93F3C3`); then [`merge`] (`0x93F496`).
+fn build(verts: &[[f32; 4]], lo: i32, hi: i32, trace: &mut Trace) -> Result<Vec<Edge>, String> {
+    let zero: Vec<u16> = (lo..=hi).filter(|&i| compare(0.0, ld(verts[i as usize][3])).0 == 0x40).map(|i| i as u16).collect();
+    if zero.len() != (hi - lo + 1) as usize {
+        // the first pass zeroes every w (0x93F72F); no input leaves a w other than 0 here
+        return Err(path(0x93F1E8));
+    }
+    let out = if zero.len() > 3 {
+        let mid = (lo + hi) / 2;
+        let left = build(verts, lo, mid, trace)?;
+        let right = build(verts, mid + 1, hi, trace)?;
+        if left.is_empty() {
+            return Err(path(0x93F3DB));
+        }
+        if right.is_empty() {
+            return Err(path(0x93F437));
+        }
+        trace.keys.push(Vec::new());
+        let out = merge(verts, &left, &right, trace.keys.last_mut().expect("this merge's steps"))?;
+        if out.is_empty() {
+            return Err(path(0x93F4A4));
+        }
+        out
+    } else {
+        match zero.len() {
+            0 => return Err(path(0x93F5AD)),
+            1 => return Err(path(0x93FF30)),
+            2 => base_hull(zero[0], zero[1]),
+            _ => return Err(path(0x940030)),
+        }
+    };
+    trace.builds.push((lo, hi, out.clone()));
+    Ok(out)
+}
+
+/// One wrap entry's work in a merge: the face normal and both sides' candidates as [`advance`] gets them.
+type StepTrace = ([f32; 4], Vec<Cand>, Vec<Cand>);
+
+/// What the hull builder's first pass did: every [`build`] call's (lo, hi, hull) in return order, and per
+/// [`merge`] each wrap entry's [`StepTrace`] in order (the gate compares both with the exe's).
+#[derive(Default)]
+struct Trace {
+    builds: Vec<(i32, i32, Vec<Edge>)>,
+    keys: Vec<Vec<StepTrace>>,
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The merge 0x93E560 and its callees
+// ---------------------------------------------------------------------------------------------------------
+
+/// Which of the merge's two hulls an edge index belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    L,
+    R,
+}
+
+/// A wrap entry (20 bytes; `0x939220`, `0x939ED0`): `+0` the left hull's edge, `+4` the right hull's, `+8`
+/// the entry of the previous wrap step it came from, `+0xC` a vertex index (-1 at the start), `+0x10` the
+/// angle sum.
+#[derive(Clone, Copy, Debug)]
+struct Wrap {
+    l: usize,
+    r: usize,
+    parent: Option<(usize, usize)>,
+    key: u32,
+    angle: f32,
+}
+
+/// A candidate of `0x93E2F0` (8 bytes): an edge (of the hull `side`) and its key.
+#[derive(Clone, Copy, Debug)]
+struct Cand {
+    side: Side,
+    e: usize,
+    key: f32,
+}
+
+/// `0x9387B0(&out, a, b)`: a.key < b.key (`fcompp`, `test ah, 0x41`; a NaN compares false).
+fn less_key(a: &Cand, b: &Cand) -> bool {
+    ld(a.key) < ld(b.key)
+}
+
+/// The quicksort `0x93FD80(items, 0, n − 1, 0x9387B0)` when there are two or more items.
+fn sort_cands(c: &mut [Cand]) {
+    if c.len() > 1 {
+        let hi = c.len() as i32 - 1;
+        hoare_quicksort(c, &less_key, 0, hi);
+    }
+}
+
+/// `0x937E60(a, b, &out)`: a unit vector perpendicular to a − b, in the plane of a − b and the y axis
+/// (w 0).
+fn perpendicular(a: &[f32; 4], b: &[f32; 4]) -> Result<[f32; 4], String> {
+    let mut f = Fpu::new();
+    let mut out = [0f32; 4];
+    f.fld(a[0]);
+    f.fsub(b[0]);
+    let t = f.fstp();
+    f.fld(t);
+    let x = f.fst();
+    f.fld(a[1]);
+    f.fsub(b[1]);
+    let t = f.fstp();
+    f.fld(t);
+    let y = f.fst();
+    f.fld(a[2]);
+    f.fsub(b[2]);
+    let z = f.fstp();
+    f.fxch(1);
+    f.fabs();
+    let t = f.fstp();
+    f.fld(t);
+    f.fld(fb(EPS));
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if sw.any(0x41) {
+        // 0x937FB0
+        f.fstp_st(1);
+        f.fstp_st(0);
+    } else {
+        f.fxch(1);
+        f.fabs();
+        let t = f.fstp();
+        if !f.fcomp(t).any(0x41) {
+            // 0x937ED4: |x| and |y| below EPS, the perpendicular in the x-y plane
+            f.fld(y);
+            f.fld_st(0);
+            f.fldz();
+            f.fmul_to(1);
+            f.fld(z);
+            f.fld_st(0);
+            f.fmul_st(2);
+            f.fsubp(3);
+            f.fxch(2);
+            let r0 = f.fstp();
+            f.fld(r0);
+            out[0] = f.fst();
+            f.fld(x);
+            f.fmul_st(2);
+            f.fsub_to(3);
+            f.fxch(3);
+            let r1 = f.fstp();
+            f.fld(r1);
+            out[1] = f.fst();
+            f.fxch(3);
+            f.fsubrp(4);
+            f.fxch(3);
+            let r2 = f.fstp();
+            f.fld(r2);
+            out[2] = f.fst();
+            f.fldz();
+            out[3] = f.fstp();
+            f.fld_st(2);
+            f.fld_st(4);
+            f.fld_st(2);
+            f.fld_st(1);
+            f.fmulp(2);
+            f.fld_st(2);
+            f.fmulp(3);
+            f.fxch(1);
+            f.faddp(2);
+            f.fmul_st(0);
+            f.faddp(1);
+            let l = f.fstp();
+            f.fldz();
+            f.fld_st(0);
+            f.fld(l);
+            let sw = f.fcom_st(1);
+            f.fstp_st(1);
+            if !sw.even(0x44) {
+                return Err(path(0x937F7E));
+            }
+            f.fstp_st(3);
+            f.fstp_st(0);
+            f.fstp_st(3);
+            f.fstp_st(1);
+            f.fstp_st(1);
+            f.cisqrt()?;
+            let t = f.fstp();
+            f.fld(t);
+            f.fld1();
+            f.fdivrp(1);
+            let inv = f.fstp();
+            f.fldz();
+            f.fld(r0);
+            f.fld(r1);
+            f.fld(r2);
+            // 0x937F8C
+            f.fld(inv);
+            f.fld_st(0);
+            f.fmulp(4);
+            f.fxch(3);
+            out[0] = f.fstp();
+            f.fld_st(2);
+            f.fmulp(2);
+            f.fxch(1);
+            out[1] = f.fstp();
+            f.fmul_st(1);
+            out[2] = f.fstp();
+            f.fmulp(1);
+            out[3] = f.fstp();
+            return Ok(out);
+        }
+    }
+    // 0x937FB4
+    f.sumsq(y, x, z);
+    let l = f.fstp();
+    f.fldz();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x937FFC));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(x);
+    let x = f.fstp();
+    f.fld_st(0);
+    f.fmul(y);
+    let y = f.fstp();
+    f.fmul(z);
+    let z = f.fstp();
+    // 0x938025
+    f.fld(y);
+    f.fldz();
+    f.fmul_to(1);
+    f.fld(z);
+    f.fld_st(0);
+    f.fsubr_st(3);
+    let t = f.fstp();
+    f.fld(t);
+    out[0] = f.fst();
+    f.fxch(1);
+    f.fmul_st(2);
+    f.fld(x);
+    f.fld_st(0);
+    f.fmul_st(4);
+    f.fld_st(2);
+    f.fsub_st(1);
+    let t = f.fstp();
+    f.fld(t);
+    out[1] = f.fst();
+    f.fxch(2);
+    let xq = f.g(0);
+    f.fsub_st(6);
+    let t = f.fstp();
+    f.fld(t);
+    out[2] = f.fst();
+    f.fldz();
+    out[3] = f.fstp();
+    f.fld_st(4);
+    f.fmulp(5);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(4);
+    f.faddp(2);
+    f.fld_st(3);
+    f.fmulp(4);
+    f.fxch(1);
+    f.faddp(3);
+    f.fxch(2);
+    let m = f.fstp();
+    f.fld(m);
+    if !f.fcomp(fb(EPS_PERP)).even(0x5) {
+        // 0x93809D: too short, the other perpendicular
+        f.fld(y);
+        f.fsub_st(1);
+        out[0] = f.fstp();
+        f.fsubq(xq);
+        out[1] = f.fstp();
+        f.fsubrp(2);
+        f.fxch(1);
+        out[2] = f.fstp();
+        f.fldz();
+        out[3] = f.fst();
+    } else {
+        // 0x9380BA
+        f.fstp_st(3);
+        f.fstp_st(2);
+        f.fstp_st(1);
+        f.fldz();
+    }
+    // 0x9380C2
+    f.sumsq(out[1], out[0], out[2]);
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93810C));
+    }
+    f.fstp_st(1);
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fldz();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(out[0]);
+    out[0] = f.fstp();
+    f.fld(out[1]);
+    f.fmul_st(1);
+    out[1] = f.fstp();
+    f.fld_st(0);
+    f.fmul(out[2]);
+    out[2] = f.fstp();
+    f.fmulp(1);
+    out[3] = f.fstp();
+    Ok(out)
+}
+
+/// The merge's view of its two hulls and the shared vertices.
+struct Pair<'a> {
+    verts: &'a [[f32; 4]],
+    l: Vec<Edge>,
+    r: Vec<Edge>,
+}
+
+impl Pair<'_> {
+    fn hull(&self, s: Side) -> &[Edge] {
+        match s {
+            Side::L => &self.l,
+            Side::R => &self.r,
+        }
+    }
+    fn hull_mut(&mut self, s: Side) -> &mut Vec<Edge> {
+        match s {
+            Side::L => &mut self.l,
+            Side::R => &mut self.r,
+        }
+    }
+    fn p(&self, v: u16) -> &[f32; 4] {
+        &self.verts[v as usize]
+    }
+    fn pe(&self, s: Side, e: usize) -> &[f32; 4] {
+        self.p(self.hull(s)[e].v)
+    }
+}
+
+/// `0x938D10(&out, block +8, &left, &right, &hull)`: two segments that lie on one line are merged here
+/// (`0x938FC8`–`0x9391E2`, not ported); otherwise out = 0 and the merge goes on. Every car input's merge of
+/// two segments has them off one line.
+fn two_segments(pr: &Pair) -> Result<(), String> {
+    let (nl, nr) = (pr.l.len(), pr.r.len());
+    if nl >= 3 {
+        return Ok(());
+    }
+    if nr >= 3 {
+        return Err(path(0x938D3A));
+    }
+    if nl != 2 {
+        return Err(path(0x938DA6));
+    }
+    let lo = pr.l[0].v as u32;
+    let hi = pr.l[pr.l[0].twin as usize].v as u32;
+    if hi < lo {
+        return Err(path(0x938D6B));
+    }
+    if nr != 2 {
+        return Err(path(0x938D80));
+    }
+    let r0 = pr.r[0].v as u32;
+    let r1 = pr.r[pr.r[0].twin as usize].v as u32;
+    if r1 < r0 {
+        return Err(path(0x938D94));
+    }
+    let (a, b, c) = (pr.p(lo as u16), pr.p(hi as u16), pr.p(r0 as u16));
+    let mut f = Fpu::new();
+    let d1 = diff3(b, a);
+    f.sumsq(d1[1], d1[0], d1[2]);
+    let l1 = f.fstp();
+    let d2 = diff3(c, b);
+    f.sumsq(d2[1], d2[0], d2[2]);
+    let l2 = f.fstp();
+    let d3 = diff3(a, c);
+    f.sumsq(d3[0], d3[1], d3[2]);
+    let _l3 = f.fstp();
+    let mut d1 = d1;
+    let mut d2 = d2;
+    for (d, l, zero) in [(&mut d1, l1, 0x938EECu32), (&mut d2, l2, 0x938F4A)] {
+        f.fldz();
+        f.fld_st(0);
+        f.fld(l);
+        let sw = f.fcom_st(1);
+        f.fstp_st(1);
+        if !sw.even(0x44) {
+            return Err(path(zero));
+        }
+        f.fstp_st(1);
+        f.cisqrt()?;
+        let t = f.fstp();
+        f.fld(t);
+        f.fld1();
+        f.fdivrp(1);
+        let inv = f.fstp();
+        f.fldz();
+        f.fld(inv);
+        for (k, x) in d.iter_mut().enumerate() {
+            if k < 2 {
+                f.fld_st(0);
+            }
+            f.fmul(*x);
+            *x = f.fstp();
+        }
+        f.fstp_st(0);
+    }
+    let e = [st(fsub(ld(d2[0]), ld(d1[0]))), st(fsub(ld(d2[1]), ld(d1[1]))), st(fsub(ld(d2[2]), ld(d1[2])))];
+    f.sumsq(e[0], e[1], e[2]);
+    let m = f.fstp();
+    f.fld(m);
+    f.fld(fb(TOL_8));
+    if !f.fcompp().any(0x41) {
+        return Err(path(0x938FC8));
+    }
+    Ok(())
+}
+
+/// `0x939220(&left, &right, &entry, &normal)`: the first wrap edge, from the first edges' vertices: while
+/// a vertex of either hull lies above the plane through the edge (dot > `qword [0xB5AA08]`), the edge moves
+/// to it ([`perpendicular`] again), at most 2·(edges of both) rounds.
+fn first_wrap(pr: &Pair) -> Result<(Wrap, [f32; 4]), String> {
+    let (mut wl, mut wr) = (0usize, 0usize);
+    let mut pl = *pr.pe(Side::L, 0);
+    let mut pr_ = *pr.pe(Side::R, 0);
+    let mut n = perpendicular(&pl, &pr_)?;
+    let rounds = (pr.l.len() + pr.r.len()) as i32 * 2;
+    if rounds <= 0 {
+        return Err(path(0x939298));
+    }
+    if pr.l.is_empty() {
+        return Err(path(0x9392B0));
+    }
+    if pr.r.is_empty() {
+        return Err(path(0x93934C));
+    }
+    let h = f64::from_bits(H7);
+    let mut round = 0;
+    loop {
+        let mut moved = false;
+        for i in (0..pr.l.len()).rev() {
+            let q = *pr.pe(Side::L, i);
+            let d = diff3(&q, &pl);
+            let dot = st(fadd(fadd(fmul(ld(n[1]), ld(d[1])), fmul(ld(n[0]), ld(d[0]))), fmul(ld(n[2]), ld(d[2]))));
+            if !compare(ld(dot), h).any(0x41) {
+                wl = i;
+                pl = q;
+                n = perpendicular(&pl, &pr_)?;
+                moved = true;
+            }
+        }
+        for i in (0..pr.r.len()).rev() {
+            let q = *pr.pe(Side::R, i);
+            let d = diff3(&q, &pr_);
+            let dot = st(fadd(fadd(fmul(ld(n[0]), ld(d[0])), fmul(ld(n[1]), ld(d[1]))), fmul(ld(n[2]), ld(d[2]))));
+            if !compare(ld(dot), h).any(0x41) {
+                wr = i;
+                pr_ = q;
+                n = perpendicular(&pl, &pr_)?;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+        n = perpendicular(&pl, &pr_)?;
+        round += 1;
+        if round >= rounds {
+            return Err(path(0x9393F4));
+        }
+    }
+    Ok((Wrap { l: wl, r: wr, parent: None, key: 0xFFFF_FFFF, angle: 0.0 }, n))
+}
+
+/// `0x938140(block, &p, &normal, &a, &b)`: the key of candidate p for the wrap edge a–b with face normal
+/// `normal`, returned on the x87 stack: the angle between the face and the plane through the edge and p,
+/// as 2 − cos on one side and the scaled ratio on the other (the pseudo-angle in [0, 8)).
+fn angle_key(p: &[f32; 4], n: &[f32; 4], a: &[f32; 4], b: &[f32; 4]) -> Result<f64, String> {
+    let mut f = Fpu::new();
+    let mut av = diff3(p, a);
+    f.sumsq(av[0], av[1], av[2]);
+    let l = f.fstp();
+    f.fld(l);
+    f.fld(fb(TOL_8));
+    if !f.fcomp_st(1).any(0x41) {
+        return Err(path(0x9381A0));
+    }
+    let l = f.fstp();
+    f.fldz();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x9381DC));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fldz();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(av[0]);
+    av[0] = f.fstp();
+    f.fld_st(0);
+    f.fmul(av[1]);
+    av[1] = f.fstp();
+    f.fmul(av[2]);
+    av[2] = f.fstp();
+    f.fld(n[0]);
+    f.fmul(av[0]);
+    f.fld(n[1]);
+    f.fmul(av[1]);
+    f.faddp(1);
+    f.fld(n[2]);
+    f.fmul(av[2]);
+    f.faddp(1);
+    let d = f.fstp();
+    f.fld(d);
+    f.fchs();
+    let nd = f.fstp();
+    let b3 = diff3(a, b);
+    f.fld(n[2]);
+    f.fld(b3[1]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(n[1]);
+    f.fld(b3[2]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(3);
+    f.fsubrp(1);
+    let mut c0 = f.fstp();
+    f.fld(n[0]);
+    f.fmulp(2);
+    f.fld(n[2]);
+    f.fld(b3[0]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(3);
+    f.fsubrp(1);
+    let mut c1 = f.fstp();
+    f.fld(n[1]);
+    f.fmulp(2);
+    f.fmul(n[0]);
+    f.fsubp(1);
+    let mut c2 = f.fstp();
+    f.sumsq(c1, c0, c2);
+    let l2 = f.fstp();
+    f.fld_st(0);
+    f.fld(l2);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x9382D8));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv2 = f.fstp();
+    f.fldz();
+    f.fld(inv2);
+    f.fld_st(0);
+    f.fmul(c0);
+    c0 = f.fstp();
+    f.fld(c1);
+    f.fmul_st(1);
+    c1 = f.fstp();
+    f.fmul(c2);
+    c2 = f.fstp();
+    f.fld(c1);
+    f.fmul(av[1]);
+    f.fld(c0);
+    f.fmul(av[0]);
+    f.faddp(1);
+    f.fld(c2);
+    f.fmul(av[2]);
+    f.faddp(1);
+    let e = f.fstp();
+    f.fld(e);
+    f.fld_st(0);
+    f.fld(nd);
+    f.fld_st(0);
+    f.fmul_st(0);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.faddp(2);
+    f.fld(fb(TOL_8));
+    let sw = f.fcomp_st(2);
+    f.fstp_st(1);
+    if !sw.any(0x41) {
+        return Err(path(0x938340));
+    }
+    // 0x938352
+    let b30 = fb(TOL_30);
+    f.fld_st(0);
+    f.fabs();
+    let an = f.fstp();
+    f.fld(fb(EPS));
+    f.fld(an);
+    let sw = f.fcom_st(1);
+    f.fldq(f64::from_bits(H7));
+    if !sw.even(0x5) {
+        f.fld_st(4);
+        f.fabs();
+        let t = f.fstp();
+        f.fld(t);
+        if !f.fcomp_st(1).even(0x5) {
+            return Err(path(0x93838F));
+        }
+    }
+    // 0x9383AF
+    f.fld_st(4);
+    f.fabs();
+    let t = f.fstp();
+    f.fld(t);
+    let mut k;
+    if !f.fcomp_st(2).even(0x5) {
+        // 0x9383C4: |e| below |nd|
+        f.fstp_st(1);
+        f.fstp_st(1);
+        f.fstp_st(0);
+        f.fld_st(0);
+        f.fdivp(2);
+        f.fldq(2.0);
+        f.fsubrp(2);
+        f.fxch(1);
+        k = f.fstp();
+        if !f.fcomp(fb(NEG_EPS)).even(0x5) {
+            return Err(path(0x9383E9));
+        }
+        // 0x938400
+        let t = f.fst();
+        f.fld(t);
+        f.fadd(k);
+    } else {
+        // 0x938411
+        f.fld_st(4);
+        f.fdivp(4);
+        f.fxch(3);
+        k = f.fstp();
+        f.fxch(3);
+        let mut four = false;
+        if !f.fcomq(f64::from_bits(NEAR_NEG_ONE)).even(0x5) {
+            // 0x93842A
+            f.fxch(3);
+            if !f.fcom_st(1).even(0x5) {
+                // 0x938435
+                k = fb(KEY_FOUR);
+                four = true;
+            } else {
+                // 0x938441
+                f.fxch(3);
+            }
+        }
+        if !four {
+            // 0x938443
+            f.fld(fb(NEG_EPS));
+            let t = if !f.fcomp_st(1).any(0x41) {
+                // 0x938452
+                fb(KEY_FOUR)
+            } else {
+                // 0x93845E
+                f.fxch(4);
+                let t = f.fst();
+                f.fxch(4);
+                t
+            };
+            f.fld(t);
+            f.fadd(k);
+            k = f.fstp();
+            f.fxch(3);
+        }
+        // 0x938474
+        f.fld(k);
+        f.fld_st(0);
+        f.fabs();
+        let t = f.fstp();
+        f.fld(t);
+        f.fld(b30);
+        if !f.fcompp().any(0x41) {
+            // 0x938491: |k| below the bound, k = 0
+            f.fstp_st(1);
+            f.fstp_st(0);
+            f.fstp_st(2);
+            f.fstp_st(1);
+            f.fstp_st(0);
+            k = f.fst();
+            return key_tail(&mut f, k, b30);
+        }
+        // 0x9384A1
+        f.fxch(4);
+        let sw = f.fcomp_st(2);
+        f.fstp_st(1);
+        if !sw.any(0x41) {
+            if !f.fcompp().even(0x5) {
+                return Err(path(0x9384B7));
+            }
+        } else {
+            // 0x9384C3
+            f.fstp_st(0);
+            f.fstp_st(0);
+        }
+        // 0x9384C7
+        f.fxch(1);
+        let t = f.fst();
+        f.fxch(1);
+        f.fadd(t);
+    }
+    // 0x9384D3
+    k = f.fstp();
+    key_tail(&mut f, k, b30)
+}
+
+/// `0x9384D7`–`0x93851E`, the end of [`angle_key`]: k below −bound (`0x9384EA`) or not below 8
+/// (`0x938507`) take paths no car input takes; k is returned.
+fn key_tail(f: &mut Fpu, k: f32, b30: f32) -> Result<f64, String> {
+    f.fld(k);
+    f.fld(b30);
+    f.fchs();
+    if !f.fcomp_st(1).any(0x41) {
+        return Err(path(0x9384EA));
+    }
+    f.fld(fb(KEY_EIGHT));
+    if !f.fcomp_st(1).even(0x5) {
+        return Err(path(0x938507));
+    }
+    f.fstp_st(1);
+    Ok(f.pop())
+}
+
+/// One wrap step's locals in the merge (entry w of the current list): a = P[w.l's vertex] (`pfVar15`), b =
+/// P[w.r's vertex] (`pfVar13`), a's vertex index (the callees compare vertex pointers with a), the face
+/// normal and the low word of w's vertex key (`movzx ecx, word [esi+0xC]`, `0x93EDCA`).
+struct Step {
+    n: [f32; 4],
+    key16: u16,
+    ia: u16,
+    a: [f32; 4],
+    b: [f32; 4],
+}
+
+/// `0x939B10(vertices, block, k, &normal, &edge, &a, &b, &candidates)`: tied candidates re-keyed. When k is
+/// below `+0xC` (`0x939C95`) or within `+0xC` of 4 (`0x939BD0`), the normal is turned to the cross product
+/// with the wrap edge a − b, normalized; then a point is shifted by normal × (a − b) from the vertex q of
+/// `edge` (`0x939D67`–`0x939E58`), and every candidate gets [`angle_key`] against that point and q (in the
+/// order the pointer compare of q and a picks), and they are sorted by it.
+fn rekey(pr: &Pair, s: &Step, side: Side, k: f32, e: usize, t: &mut [Cand]) -> Result<(), String> {
+    let mut f = Fpu::new();
+    let tol = fb(TOL_C);
+    let mut m = s.n;
+    let qv = pr.hull(side)[e].v;
+    let q = *pr.p(qv);
+    let d = diff3(&s.a, &s.b);
+    f.fld(k);
+    f.fld(tol);
+    let sw = f.fcom_st(1);
+    f.fld(d[2]);
+    f.fld(d[1]);
+    f.fld(d[0]);
+    if sw.any(0x41) {
+        f.fld_st(3);
+        f.fsubrq(8.0);
+        if !f.fcomp_st(5).even(0x5) {
+            // k above 8 − tolerance
+            return Err(path(0x939BA1));
+        }
+        // 0x939BA7
+        f.fxch(4);
+        f.fsubq(4.0);
+        let t4 = f.fstp();
+        f.fld(t4);
+        f.fabs();
+        let a4 = f.fstp();
+        f.fld(a4);
+        let sw = f.fcomp_st(3);
+        f.fstp_st(2);
+        if !sw.even(0x5) {
+            // 0x939BD0: k near 4
+            f.fld_st(0);
+            f.fld(m[0]);
+            f.fld_st(0);
+            f.fmulp(2);
+            f.fld(m[2]);
+            f.fld_st(0);
+            f.fmul_st(6);
+            f.fsubp(3);
+            f.fxch(2);
+            let r1 = f.fstp();
+            f.fld(m[1]);
+            f.fld_st(0);
+            f.fmul_st(6);
+            f.fld_st(5);
+            f.fmulp(3);
+            f.fsubrp(2);
+            f.fxch(1);
+            let r2 = f.fstp();
+            f.fld_st(3);
+            f.fmulp(2);
+            f.fmul_st(2);
+            f.fsubp(1);
+            let r0 = f.fstp();
+            normalize_turn(&mut f, &mut m, [r0, r1, r2], d, 0x939C6A)?;
+        }
+    } else {
+        // 0x939C95: k near 0
+        f.fstp_st(4);
+        f.fstp_st(2);
+        f.fld(m[2]);
+        f.fld_st(0);
+        f.fmul_st(4);
+        f.fld_st(2);
+        f.fld(m[0]);
+        f.fld_st(0);
+        f.fmulp(2);
+        f.fxch(2);
+        f.fsubrp(1);
+        let r1 = f.fstp();
+        f.fmul_st(3);
+        f.fld(m[1]);
+        f.fld_st(0);
+        f.fmul_st(6);
+        f.fsubp(2);
+        f.fxch(1);
+        let r2 = f.fstp();
+        f.fmul_st(2);
+        f.fld_st(3);
+        f.fmulp(2);
+        f.fsubrp(1);
+        let r0 = f.fstp();
+        normalize_turn(&mut f, &mut m, [r0, r1, r2], d, 0x939D31)?;
+    }
+    // 0x939D67: stack [dz, dy, dx]
+    f.fld(m[2]);
+    f.fld_st(0);
+    f.fmul_st(4);
+    f.fld_st(2);
+    f.fld(m[0]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(2);
+    f.fsubrp(1);
+    let s1 = f.fstp();
+    f.fmul_st(3);
+    f.fld(m[1]);
+    f.fld_st(0);
+    f.fmulp(6);
+    f.fxch(1);
+    f.fsubrp(5);
+    f.fxch(4);
+    let s2 = f.fstp();
+    f.fxch(3);
+    f.fmulp(1);
+    f.fxch(2);
+    f.fmulp(1);
+    f.fsubp(1);
+    let s0 = f.fstp();
+    let shifted = [
+        st(fadd(ld(q[0]), ld(s0))),
+        st(fadd(ld(q[1]), ld(s1))),
+        st(fadd(ld(q[2]), ld(s2))),
+        st(fadd(ld(q[3]), 0.0)),
+    ];
+    // 0x939DE2 / 0x939E21 (`cmp esi, edi`: q's vertex pointer against a): [0x30] and [0x40]
+    let (ea, eb) = if qv == s.ia { (q, shifted) } else { (shifted, q) };
+    if t.is_empty() {
+        return Err(path(0x939E64));
+    }
+    for c in t.iter_mut() {
+        let p = *pr.pe(c.side, c.e);
+        c.key = st(angle_key(&p, &m, &eb, &ea)?);
+    }
+    if t.len() <= 1 {
+        return Err(path(0x939EA3));
+    }
+    sort_cands(t);
+    Ok(())
+}
+
+/// `0x939C2C`–`0x939C90` / `0x939CF3`–`0x939D65`: the turned normal r normalized; w = inv · 0.
+fn normalize_turn(f: &mut Fpu, m: &mut [f32; 4], r: [f32; 3], d: [f32; 3], zero: u32) -> Result<(), String> {
+    f.fld(r[1]);
+    f.fld(r[0]);
+    f.fld(r[2]);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fxch(2);
+    f.faddp(1);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.faddp(1);
+    let l = f.fstp();
+    f.fldz();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(zero));
+    }
+    for _ in 0..4 {
+        f.fstp_st(1);
+    }
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fld(d[0]);
+    f.fld(d[2]);
+    f.fld(d[1]);
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(r[0]);
+    m[0] = f.fstp();
+    f.fld_st(0);
+    f.fmul(r[1]);
+    m[1] = f.fstp();
+    f.fld_st(0);
+    f.fmul(r[2]);
+    m[2] = f.fstp();
+    f.fmulq(0.0);
+    m[3] = f.fstp();
+    f.fxch(1);
+    Ok(())
+}
+
+/// `0x93E7F2`–`0x93EDCE`: the face normal of a wrap entry w with a parent: the unit cross product of the
+/// parent's edge u = b' − a' (a' and b' its vertices) and w = o − a', o = w's right vertex when w keeps the
+/// parent's left one, else w's left vertex (`cmp ecx, edi`, `0x93E80A`); w lane inv · 0.
+fn face_normal(pr: &Pair, parent: &Wrap, w: &Wrap) -> Result<[f32; 4], String> {
+    let (lv, pv) = (pr.l[w.l].v, pr.l[parent.l].v);
+    let pa = *pr.p(pv);
+    let pb = *pr.pe(Side::R, parent.r);
+    let o = if pv == lv { *pr.pe(Side::R, w.r) } else { *pr.p(lv) };
+    let mut f = Fpu::new();
+    let mut u = diff3(&pb, &pa);
+    f.sumsq(u[0], u[1], u[2]);
+    let l = f.fstp();
+    f.fldz();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93E890));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fldz();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(u[0]);
+    u[0] = f.fstp();
+    f.fld(u[1]);
+    f.fmul_st(1);
+    u[1] = f.fstp();
+    f.fmul(u[2]);
+    u[2] = f.fstp();
+    let mut v = diff3(&o, &pa);
+    f.sumsq(v[0], v[1], v[2]);
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93E926));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fldz();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(v[0]);
+    v[0] = f.fstp();
+    f.fld(v[1]);
+    f.fmul_st(1);
+    v[1] = f.fstp();
+    f.fmul(v[2]);
+    v[2] = f.fstp();
+    // 0x93E94C: the cross product
+    f.fld(v[2]);
+    f.fld_st(0);
+    f.fld(u[1]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(v[1]);
+    f.fld_st(0);
+    f.fld(u[2]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(4);
+    f.fsubrp(1);
+    let mut c0 = f.fstp();
+    f.fld_st(2);
+    f.fmul(v[0]);
+    f.fld(u[0]);
+    f.fld_st(0);
+    f.fmulp(6);
+    f.fxch(1);
+    f.fsubrp(5);
+    f.fxch(4);
+    let mut c1 = f.fstp();
+    f.fmul_st(3);
+    f.fld_st(1);
+    f.fmul(v[0]);
+    f.fsubp(1);
+    let mut c2 = f.fstp();
+    f.fxch(3);
+    let w0 = f.fst();
+    f.sumsq(c0, c1, c2);
+    let m = f.fstp();
+    f.fld(m);
+    if !f.fcomp(fb(EPS)).even(0x5) {
+        return Err(path(0x93E9D1));
+    }
+    // 0x93ED28
+    f.fstp_st(3);
+    f.fstp_st(0);
+    f.fstp_st(0);
+    f.sumsq(c0, c1, c2);
+    let m = f.fstp();
+    f.fld_st(0);
+    f.fld(m);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    if !sw.even(0x44) {
+        return Err(path(0x93ED74));
+    }
+    f.fstp_st(1);
+    f.cisqrt()?;
+    let t = f.fstp();
+    f.fld(t);
+    f.fld1();
+    f.fdivrp(1);
+    let inv = f.fstp();
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmul(c0);
+    c0 = f.fstp();
+    f.fld(c1);
+    f.fmul_st(1);
+    c1 = f.fstp();
+    f.fld(c2);
+    f.fmul_st(1);
+    c2 = f.fstp();
+    f.fmul(w0);
+    let w = f.fstp();
+    Ok([c0, c1, c2, w])
+}
+
+/// `0x93E2F0(block, &hull, &normal, key, &edge, &a, &b, &out)`: the candidates of one hull for the wrap
+/// edge: around the vertex the edge points to, from its twin (`0x93E313`), next by twin(next(e))
+/// (`0x93E399`–`0x93E3AD`), each with [`angle_key`] (4.0 for the vertex `key`, `0x93E32F`); sorted by key
+/// (`0x93FD80` with `0x9387B0`); then [`best`].
+fn candidates(pr: &Pair, s: &Step, side: Side, e: usize) -> Result<Vec<Cand>, String> {
+    let h = pr.hull(side);
+    if h.len() == 1 {
+        return Err(path(0x93E2FB));
+    }
+    let start = h[e].twin as usize;
+    let mut c = start;
+    let mut out = Vec::new();
+    loop {
+        let key = if h[c].v == s.key16 { fb(KEY_FOUR) } else { st(angle_key(pr.p(h[c].v), &s.n, &s.a, &s.b)?) };
+        push_capped(&mut out, Cand { side, e: c, key }, 0x40, 0x93E374)?;
+        c = h[h[c].next as usize].twin as usize;
+        if c == start {
+            break;
+        }
+    }
+    sort_cands(&mut out);
+    best(pr, s, side, e, &mut out)?;
+    Ok(out)
+}
+
+/// `0x93DB00(block, &hull, &normal, &edge, &a, &b, &candidates)`: when the first two keys are within
+/// `+0xC` (`0x93DB35`–`0x93DB46`), the leading run within `+0xC` of the first is re-keyed by [`rekey`]
+/// with the first key, and the candidates become one: the run's first, with the first key
+/// (`0x93DC13`–`0x93DC5A`).
+fn best(pr: &Pair, s: &Step, side: Side, e: usize, arr: &mut Vec<Cand>) -> Result<(), String> {
+    let tol = ld(fb(TOL_C));
+    if arr.len() <= 1 {
+        return Ok(());
+    }
+    if compare(tol, fsub(ld(arr[1].key), ld(arr[0].key))).any(0x41) {
+        return Ok(());
+    }
+    let k0 = arr[0].key;
+    let mut t = Vec::new();
+    let mut i = 0;
+    loop {
+        if !compare(tol, fsub(ld(arr[i].key), ld(k0))).even(0x5) {
+            break;
+        }
+        push_capped(&mut t, arr[i], 0x40, 0x93DB9F)?;
+        i += 1;
+        if i >= arr.len() {
+            return Err(path(0x93DBD5));
+        }
+    }
+    rekey(pr, s, side, k0, e, &mut t)?;
+    arr[0] = Cand { key: k0, ..t[0] };
+    arr.truncate(1);
+    Ok(())
+}
+
+/// `0x93DCA0(block, vertices, &normal, key, &entry, &a, &b, &left, &right)`: when each side kept one
+/// candidate and their keys are within `+0xC` (`0x93DCEE`–`0x93DD15`), both are re-keyed by [`rekey`] with
+/// the right one's key, about the entry's left edge (its right edge when the parent's right vertex is
+/// the entry's key, `0x93DCD2`–`0x93DCE6`), and the winner's key is halved (`qword [0xBEA940]` = 0.5,
+/// `0x93DD90`–`0x93DDA7`).
+fn tie_break(pr: &Pair, s: &Step, w: &Wrap, lists: &[Vec<Wrap>], a: &mut [Cand], c: &mut [Cand]) -> Result<(), String> {
+    if a.len() != 1 || c.len() != 1 {
+        return Ok(());
+    }
+    let (mut side, mut e) = (Side::L, w.l);
+    if let Some((li, ei)) = w.parent {
+        if s.key16 == 0xFFFF {
+            return Err(path(0x93DCDC));
+        }
+        if pr.r[lists[li][ei].r].v == s.key16 {
+            side = Side::R;
+            e = w.r;
+        }
+    }
+    let d = st(fsub(ld(a[0].key), ld(c[0].key)));
+    let ad = st(ld(d).abs());
+    if compare(ld(fb(TOL_C)), ld(ad)).any(0x41) {
+        return Ok(());
+    }
+    let mut t = [a[0], c[0]];
+    rekey(pr, s, side, c[0].key, e, &mut t)?;
+    let win = if t[0].side == a[0].side && t[0].e == a[0].e { &mut a[0] } else { &mut c[0] };
+    win.key = st(fmul(ld(win.key), 0.5));
+    Ok(())
+}
+
+/// `0x939ED0(&tolerance, &entry, &left, &right, &next)`: the next wrap step's entries: every candidate of
+/// either side within the tolerance (block `+0x20`) of the smaller first key (`0x939EF3`–`0x939F1A`)
+/// makes an entry with the angle sum (difference + the entry's), unless an entry with the same two
+/// vertices and key is already there (`0x939F83`–`0x939FA5`, `0x93A0A0`–`0x93A0BB`).
+fn advance(pr: &Pair, tol: f32, from: (usize, usize), w: &Wrap, a: &[Cand], c: &[Cand], next: &mut Vec<Wrap>) -> Result<(), String> {
+    if a.is_empty() {
+        return Err(path(0x939EE4));
+    }
+    if c.is_empty() {
+        return Err(path(0x939EF6));
+    }
+    let mn = if compare(ld(c[0].key), ld(a[0].key)).any(0x41) { c[0].key } else { a[0].key };
+    let (lv, rv) = (pr.l[w.l].v, pr.r[w.r].v);
+    for (sidx, cands) in [(Side::L, a), (Side::R, c)] {
+        for cand in cands {
+            let d = st(fsub(ld(cand.key), ld(mn)));
+            if !compare(ld(tol), ld(d)).even(0x5) {
+                break;
+            }
+            let angle = st(fadd(ld(d), ld(w.angle)));
+            let (nl, nr, key, dup, grow) = match sidx {
+                Side::L => (cand.e, w.r, lv as u32, 0x93A02A, 0x939FC3),
+                Side::R => (w.l, cand.e, rv as u32, 0x93A143, 0x93A0D6),
+            };
+            let (vl, vr) = (pr.l[nl].v, pr.r[nr].v);
+            if let Some(x) = next.iter().find(|x| pr.l[x.l].v == vl && pr.r[x.r].v == vr && x.key == key) {
+                if !compare(ld(angle), ld(x.angle)).any(0x41) {
+                    return Err(path(dup));
+                }
+                continue;
+            }
+            push_capped(next, Wrap { l: nl, r: nr, parent: Some(from), key, angle }, 0x10, grow)?;
+        }
+    }
+    Ok(())
+}
+
+/// `0x93E400(&left, &right, &list, &cycle)`: whether the wrap has closed: for each entry in order, its
+/// parents are walked (`0x93E46B`–`0x93E521`) collecting the edge pairs; a parent with the entry's edges
+/// and key closes the cycle when [`mark`] accepts it on both hulls (`0x93E49B`–`0x93E4E1`).
+fn close(pr: &mut Pair, lists: &[Vec<Wrap>]) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let list = lists.last().expect("a list");
+    if list.is_empty() {
+        return Err(path(0x93E418));
+    }
+    for w in list {
+        let mut cyc = vec![(w.l, w.r)];
+        let mut p = w.parent;
+        if p.is_none() {
+            return Err(path(0x93E470));
+        }
+        while let Some((li, ei)) = p {
+            let x = lists[li][ei];
+            if x.l == w.l && x.r == w.r && x.key == w.key {
+                if !mark(pr, Side::L, &cyc)? {
+                    return Err(path(0x93E4DA));
+                }
+                if !mark(pr, Side::R, &cyc)? {
+                    return Err(path(0x93E4E1));
+                }
+                return Ok(Some(cyc));
+            }
+            push_capped(&mut cyc, (x.l, x.r), 0x80, 0x93E4F5)?;
+            p = x.parent;
+        }
+    }
+    Ok(None)
+}
+
+/// `0x93DF70(&out, &hull, &other edges, left?, &cycle)`: the hull's faces split by the cycle. Every flag
+/// word is zeroed (`0x93DF90`); then over the cycle's distinct edges of this side, from the last: the
+/// inner edges (the twin of a left edge, a right edge) get 3, the outer ones 1 (0 → 1) or 2 (3 → 2), the
+/// faces behind them are filled by [`fill`] (1 from a 1-edge, 3 from a 3-twin), and the result is 1 when
+/// every flag ended nonzero. The arms where a flag repeats or a face is left unmarked are not ported.
+fn mark(pr: &mut Pair, side: Side, cyc: &[(usize, usize)]) -> Result<bool, String> {
+    let left = side == Side::L;
+    let sel = |c: &(usize, usize)| if left { c.0 } else { c.1 };
+    let h = pr.hull_mut(side);
+    if h.is_empty() {
+        return Err(path(0x93DF89));
+    }
+    for e in h.iter_mut() {
+        e.flags = 0;
+    }
+    let n = cyc.len();
+    if n == 0 {
+        return Err(path(0x93DFBD));
+    }
+    // 0x93DFB7: the inner edges get 3
+    let mut prev = sel(&cyc[0]);
+    let mut count = 0;
+    for c in cyc.iter().rev() {
+        let p = sel(c);
+        if p == prev {
+            continue;
+        }
+        count += 1;
+        prev = p;
+        let e = if left { h[p].twin as usize } else { p };
+        if h[e].flags == 3 {
+            return Err(path(0x93DFF4));
+        }
+        h[e].flags = 3;
+    }
+    if count == 0 {
+        return Err(path(0x93E00A));
+    }
+    // 0x93E02A: the outer edges
+    let mut prev = sel(&cyc[0]);
+    for c in cyc.iter().rev() {
+        let p = sel(c);
+        if p == prev {
+            continue;
+        }
+        prev = p;
+        let e = if left { p } else { h[p].twin as usize };
+        match h[e].flags {
+            0 => h[e].flags = 1,
+            1 => return Err(path(0x93E07A)),
+            3 => h[e].flags = 2,
+            _ => return Err(path(0x93E07F)),
+        }
+    }
+    // 0x93E099: the faces
+    let mut prev = sel(&cyc[0]);
+    for c in cyc.iter().rev() {
+        let p = sel(c);
+        if p == prev {
+            continue;
+        }
+        prev = p;
+        let e = if left { p } else { h[p].twin as usize };
+        if h[e].flags == 1 {
+            fill(h, e, 1)?;
+        }
+        let t = h[e].twin as usize;
+        if h[t].flags == 3 {
+            fill(h, t, 3)?;
+        }
+    }
+    // 0x93E175: the 2-edges
+    let mut prev = sel(&cyc[0]);
+    for c in cyc.iter().rev() {
+        let p = sel(c);
+        if p == prev {
+            continue;
+        }
+        prev = p;
+        let e = if left { p } else { h[p].twin as usize };
+        if h[e].flags != 2 {
+            continue;
+        }
+        let mut qprev = sel(&cyc[0]);
+        for d in cyc.iter().rev() {
+            let q = sel(d);
+            if q == qprev {
+                continue;
+            }
+            if h[q].flags != 2 {
+                return Err(path(0x93E21E));
+            }
+            qprev = q;
+        }
+        if h.iter().any(|x| x.flags == 0) {
+            return Err(path(0x93E24A));
+        }
+    }
+    // 0x93E2B6
+    if h.iter().any(|x| x.flags == 0) {
+        return Err(path(0x93E2D0));
+    }
+    Ok(true)
+}
+
+/// `0x93DDF0(&out, &hull, &edge, value)` (SecuROM split `[0x244F4B0]` = `0x4FFD0C`, `sub esp, 0x20C`, back
+/// to `0x93DDF6`): a flood fill: from the edge's face (next(e) around to e), every edge gets `value`, and
+/// each face behind an edge whose twin is still 0 is filled the same way (a stack of 0x80 inline
+/// edges). A face edge already 1 or 3 must hold `value` (`0x93DF41`), and 2 is not ported (`0x93DF2E`).
+fn fill(h: &mut [Edge], start: usize, value: u16) -> Result<(), String> {
+    let mut stack = vec![start];
+    while let Some(b) = stack.pop() {
+        let mut e = b;
+        loop {
+            e = h[e].next as usize;
+            match h[e].flags {
+                1 | 3 if h[e].flags != value => return Err(path(0x93DE68)),
+                2 => return Err(path(0x93DE56)),
+                _ => {}
+            }
+            h[e].flags = value;
+            if e == b {
+                break;
+            }
+        }
+        let mut s = b;
+        loop {
+            s = h[s].next as usize;
+            let t = h[s].twin as usize;
+            if h[t].flags == 0 {
+                push_capped(&mut stack, t, 0x80, 0x93DEB5)?;
+            }
+            if s == b {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `0x93D460(&hull, _, &out, &map)`: the edges flagged 1 or 2 appended to out (`0x93D4C8`–`0x93D4FF`),
+/// the map from the hull's edges to their new index (0xFFFF for the dropped), and the appended edges'
+/// twin and next renumbered by it (`0x93D520`–`0x93D548`).
+fn keep(h: &[Edge], out: &mut Vec<Edge>) -> Result<Vec<u16>, String> {
+    if h.is_empty() {
+        return Err(path(0x93D4A2));
+    }
+    let first = out.len();
+    let mut map = vec![0u16; h.len()];
+    for (i, e) in h.iter().enumerate() {
+        if e.flags == 1 || e.flags == 2 {
+            map[i] = out.len() as u16;
+            push_capped(out, *e, HULL_INLINE, 0x93D4E3)?;
+        } else {
+            map[i] = 0xFFFF;
+        }
+    }
+    if out.len() == first {
+        return Err(path(0x93D51A));
+    }
+    for e in &mut out[first..] {
+        e.twin = map[e.twin as usize];
+        e.next = map[e.next as usize];
+    }
+    Ok(map)
+}
+
+/// `0x93D6A0(&left, &right, &cycle, &hull)`: the merged hull: the kept edges of both ([`keep`]), then
+/// per cycle entry from the last two new edges and, unless the kept edge it borders is a 2-edge (whose
+/// twin is reused), a third, joined into the band of triangles between the two hulls (`0x93D8A0`–
+/// `0x93DA40`); the band closes on itself (`0x93DA4A`–`0x93DA5D`).
+fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
+    let mut out = Vec::new();
+    let ml = keep(&pr.l, &mut out)?;
+    let mr = keep(&pr.r, &mut out)?;
+    let n = cyc.len();
+    if out.len() + 3 * n > HULL_INLINE {
+        return Err(path(0x93D7AE));
+    }
+    if n == 0 {
+        return Err(path(0x93D7C3));
+    }
+    // 0x93D7D4: per entry, the mapped left edge, the mapped twin of the right edge, and three vertices
+    struct C16 {
+        a: usize,
+        b: usize,
+        w8: u16,
+        wc: u16,
+        we: u16,
+    }
+    let mut cy = Vec::with_capacity(n);
+    for &(l, r) in cyc {
+        let le = pr.l[l];
+        let re = pr.r[r];
+        let a = ml[l];
+        if a == 0xFFFF {
+            return Err(path(0x93D821));
+        }
+        let b = mr[re.twin as usize];
+        if b == 0xFFFF {
+            return Err(path(0x93D83C));
+        }
+        cy.push(C16 { a: a as usize, b: b as usize, w8: le.v, wc: pr.l[le.next as usize].v, we: re.v });
+    }
+    let k0 = out.len();
+    let mut prev_word: u16 = 0xFFFF;
+    let mut prev_e2: Option<usize> = None;
+    let mut prev = 0usize;
+    let blank = Edge { v: 0, twin: 0, next: 0, flags: 0 };
+    for i in (0..n).rev() {
+        let k1 = out.len();
+        out.push(blank);
+        let k2 = out.len();
+        out.push(blank);
+        let c = &cy[i];
+        let (dx, cx);
+        if c.a == cy[prev].a {
+            // 0x93D8E5: the right side advanced
+            let (t18, k3) = if out[c.b].flags == 2 {
+                (out[c.b].twin, out[c.b].twin as usize)
+            } else {
+                out.push(blank);
+                ((out.len() - 1) as u16, out.len() - 1)
+            };
+            out[k1].v = out[c.b].v;
+            out[k1].next = k2 as u16;
+            out[k1].twin = prev_word;
+            if let Some(p) = prev_e2 {
+                out[p].twin = k1 as u16;
+            }
+            out[k3].v = c.we;
+            out[k3].next = k1 as u16;
+            out[k3].twin = c.b as u16;
+            out[c.b].twin = t18;
+            dx = c.w8;
+            cx = t18;
+        } else {
+            // 0x93D982: the left side advanced
+            let (t18, k3) = if out[c.a].flags == 2 {
+                (out[c.a].twin, out[c.a].twin as usize)
+            } else {
+                out.push(blank);
+                ((out.len() - 1) as u16, out.len() - 1)
+            };
+            out[k1].v = c.we;
+            out[k1].next = t18;
+            out[k1].twin = prev_word;
+            if let Some(p) = prev_e2 {
+                out[p].twin = k1 as u16;
+            }
+            out[k3].v = c.wc;
+            out[k3].next = k2 as u16;
+            out[k3].twin = c.a as u16;
+            out[c.a].twin = t18;
+            dx = out[c.a].v;
+            cx = k1 as u16;
+        }
+        // 0x93DA1A
+        out[k2].v = dx;
+        prev_word = k2 as u16;
+        prev = i;
+        out[k2].next = cx;
+        prev_e2 = Some(k2);
+    }
+    let last = prev_e2.expect("one entry");
+    out[last].twin = k0 as u16;
+    out[k0].twin = prev_word;
+    Ok(out)
+}
+
+/// `0x93E560(block, &left, &right, &hull)`: two hulls (left of right in x) merged by gift wrapping. From
+/// the first wrap edge ([`first_wrap`]), each step takes every entry of the current list, its face
+/// normal ([`face_normal`]; the first's from `0x939220`), both sides' candidates ([`candidates`],
+/// [`tie_break`]) and the next entries ([`advance`]) into a new list (0x10 inline entries from the thread
+/// memory, `0x93E6D3`–`0x93E717`), sorted by angle (`0x93FBF0` with `0x9387E0`); the step closes when
+/// [`close`] finds the cycle, and [`stitch`] builds the hull from it. The merge returns 0 then
+/// (`0x93F0DC`).
+fn merge(verts: &[[f32; 4]], left: &[Edge], right: &[Edge], steps: &mut Vec<StepTrace>) -> Result<Vec<Edge>, String> {
+    let mut pr = Pair { verts, l: left.to_vec(), r: right.to_vec() };
+    two_segments(&pr)?;
+    let (w0, n0) = first_wrap(&pr)?;
+    let tol = fb(TOL_20);
+    let bound = (pr.l.len() + pr.r.len() + 2) as i32;
+    let mut lists: Vec<Vec<Wrap>> = vec![vec![w0]];
+    let mut step = 0i32;
+    loop {
+        if step > bound {
+            return Err(path(0x93E6AA));
+        }
+        // lists[0] is the first entry's inline list; the step lists' hkArray holds 0x40 inline
+        if lists.len() > 0x40 {
+            return Err(path(0x93E734));
+        }
+        let cur = lists.len() - 1;
+        if lists[cur].is_empty() {
+            return Err(path(0x93E76D));
+        }
+        let mut next = Vec::new();
+        for k in 0..lists[cur].len() {
+            let w = lists[cur][k];
+            let n = match w.parent {
+                None => n0,
+                Some((li, ei)) => face_normal(&pr, &lists[li][ei], &w)?,
+            };
+            let s = Step { n, key16: w.key as u16, ia: pr.l[w.l].v, a: *pr.pe(Side::L, w.l), b: *pr.pe(Side::R, w.r) };
+            let mut a = candidates(&pr, &s, Side::L, w.l)?;
+            let mut c = candidates(&pr, &s, Side::R, w.r)?;
+            tie_break(&pr, &s, &w, &lists, &mut a, &mut c)?;
+            advance(&pr, tol, (cur, k), &w, &a, &c, &mut next)?;
+            steps.push((s.n, a, c));
+        }
+        if next.len() > 1 {
+            // 0x9387E0: a.angle < b.angle; no car input has a pair it orders (0x9387F9)
+            let ordered = Cell::new(false);
+            let hi = next.len() as i32 - 1;
+            hoare_quicksort(
+                &mut next,
+                &|a: &Wrap, b: &Wrap| {
+                    let lt = ld(a.angle) < ld(b.angle);
+                    if lt {
+                        ordered.set(true);
+                    }
+                    lt
+                },
+                0,
+                hi,
+            );
+            if ordered.get() {
+                return Err(path(0x9387F9));
+            }
+        }
+        lists.push(next);
+        if let Some(cyc) = close(&mut pr, &lists)? {
+            return stitch(&pr, &cyc);
+        }
+        step += 1;
+    }
+}
+
+/// The hull builder's first pass (`0x93F757`): [`build`] over all the welded vertices, with its [`Trace`].
+fn hull(verts: &[[f32; 4]]) -> Result<(Vec<Edge>, Trace), String> {
+    let mut trace = Trace::default();
+    let h = build(verts, 0, verts.len() as i32 - 1, &mut trace)?;
+    Ok((h, trace))
+}
+
 /// The `hkpConvexVerticesShape` with convex radius `radius` that createConvexGeometry `0x906AD0` and the
 /// ctor `0x8BBAF0` build from `points` (the P2b hull `0x4363A0`'s call, `0x436B8D`–`0x436BE5`).
 ///
-/// The builder is ported up to the hull builder `0x93F190` ([`welded_points`]); from there on it is not,
-/// and every call ends in an error naming what is missing.
+/// The builder is ported through the first pass of the hull builder `0x93F190` ([`welded_points`],
+/// [`hull`]); from there on it is not, and every call ends in an error naming what is missing.
 pub fn convex_vertices_shape(points: &[[f32; 4]], radius: f32) -> Result<ConvexVerticesShape, String> {
     let v = welded_points(points);
+    let (h, _) = hull(&v)?;
     Err(format!(
-        "createConvexGeometry 0x906AD0 on {} points (welded to {}, convex radius {radius}): the hull builder 0x93F190 (0x93F757) and what follows it (0x93D2B0, 0x9399E0, the validity test 0x943290, the triangles 0x93D550, the planes 0x93D620) and the hkpConvexVerticesShape ctor 0x8BBAF0 are not ported",
+        "createConvexGeometry 0x906AD0 on {} points (welded to {}, hull of {} edges, convex radius {radius}): what follows the hull builder 0x93F190's first pass (0x93D2B0, 0x9399E0, the second pass, the validity test 0x943290, the triangles 0x93D550, the planes 0x93D620) and the hkpConvexVerticesShape ctor 0x8BBAF0 are not ported",
         points.len(),
-        v.len()
+        v.len(),
+        h.len()
     ))
 }
 
@@ -162,6 +2088,25 @@ mod tests {
 
     fn bits(v: &[[f32; 4]]) -> Vec<[u32; 4]> {
         v.iter().map(|p| p.map(f32::to_bits)).collect()
+    }
+
+    /// The `builds` column: per [`build`] call in return order, `lo-hi:` and its edges
+    /// `vertex,twin,next,flags|…` (hex u16).
+    fn builds(s: &str) -> Vec<(i32, i32, Vec<Edge>)> {
+        s.split(';')
+            .map(|b| {
+                let (range, edges) = b.split_once(':').expect("lo-hi:edges");
+                let (lo, hi) = range.split_once('-').expect("lo-hi");
+                let edges = edges
+                    .split('|')
+                    .map(|e| {
+                        let w: Vec<u16> = e.split(',').map(|h| u16::from_str_radix(h, 16).expect("a hex u16")).collect();
+                        Edge { v: w[0], twin: w[1], next: w[2], flags: w[3] }
+                    })
+                    .collect();
+                (lo.parse().expect("lo"), hi.parse().expect("hi"), edges)
+            })
+            .collect()
     }
 
     /// The emulator tables: the 73 `UseIkarugaShape` car templates (points from `mercs2_probe
@@ -211,11 +2156,116 @@ mod tests {
         assert_eq!(welded_away.into_iter().collect::<Vec<_>>(), [("MM", 0), ("WI", 0), ("templates", 0), ("weld", 16)], "points welded away, by table");
     }
 
-    /// [`convex_vertices_shape`] stops at the hull builder with an error naming it.
+    /// An edge list against the exe's: vertex, twin and next of every edge, and the flag word of every
+    /// kept edge (the port's 1 and 2, [`keep`]). The port holds 0 where the exe leaves the word unwritten
+    /// (the base hulls' and `0x93D6A0`'s added edges, see [`Edge`]), which in the emulator's table is
+    /// whatever the storage held: never-written memory (`car_hull_builder.py --poison=0xA5` changes 11908
+    /// such words over the 97 rows and no kept edge's) or a stale flag of an earlier hull in the same
+    /// stack slot.
+    fn same_edges(got: &[Edge], want: &[Edge]) -> bool {
+        got.len() == want.len()
+            && got.iter().zip(want).all(|(g, w)| g.v == w.v && g.twin == w.twin && g.next == w.next && (g.flags == 0 || g.flags == w.flags))
+    }
+
+    /// The hull builder's first pass, bit for bit, on all 97 rows: every call of `0x93F190` inside its
+    /// first top-level call (the exe's, recorded at each return by `car_hull_builder.py`: 8 two-point base
+    /// hulls and 7 merges on a 16-point row) holds the same edges as the port's [`build`] call for the same
+    /// range, in the same order. Each merge is also run alone on the exe's own children, so a merge is
+    /// gated on its own inputs. Negative control: the merge with its two children swapped gives other
+    /// edges (or stops) on every merge of every row.
     #[test]
-    fn the_shape_is_refused_at_the_hull_builder() {
+    fn the_hull_builder_merges_the_halves_as_the_exe_does() {
+        let mut calls = 0;
+        let mut merges = 0;
+        for (name, r) in &rows() {
+            let v = vec4s(&r["welded"]);
+            let want = builds(&r["builds"]);
+            let (h, trace) = hull(&v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let got = trace.builds;
+            assert_eq!(got.len(), want.len(), "{name} {}: the calls of 0x93F190", r["key"]);
+            for (k, ((gl, gh, ge), (wl, wh, we))) in got.iter().zip(&want).enumerate() {
+                assert_eq!((gl, gh), (wl, wh), "{name} {} call {k}: the range", r["key"]);
+                assert!(same_edges(ge, we), "{name} {} call {k} ({gl}-{gh}): the edges\n port {ge:?}\n exe  {we:?}", r["key"]);
+                calls += 1;
+            }
+            assert!(same_edges(&h, &want.last().expect("a call").2));
+            // each merge on the exe's own children: the two calls returned last before it whose ranges
+            // split its own
+            for (k, (lo, hi, out)) in want.iter().enumerate() {
+                if hi - lo < 3 {
+                    continue;
+                }
+                let mid = (lo + hi) / 2;
+                let left = &want[..k].iter().rev().find(|c| c.0 == *lo && c.1 == mid).expect("the left child").2;
+                let right = &want[..k].iter().rev().find(|c| c.0 == mid + 1 && c.1 == *hi).expect("the right child").2;
+                let m = merge(&v, left, right, &mut Vec::new()).unwrap_or_else(|e| panic!("{name} {} merge {lo}-{hi}: {e}", r["key"]));
+                assert!(same_edges(&m, out), "{name} {} merge {lo}-{hi} on the exe's children", r["key"]);
+                if let Ok(swapped) = merge(&v, right, left, &mut Vec::new()) {
+                    assert!(!same_edges(&swapped, out), "{name} {} merge {lo}-{hi}: the negative control (children swapped)", r["key"]);
+                }
+                merges += 1;
+            }
+        }
+        assert_eq!((calls, merges), (97 * 15, 97 * 7), "calls of 0x93F190 and merges gated");
+    }
+
+    /// The merges' x87 values, bit for bit, on the 24 captured-car and weld rows: per merge of the first
+    /// pass and per wrap entry in order, the face normal `0x93DCA0` gets and both sides' candidates (edge,
+    /// key) as `0x939ED0` gets them, from `car_hull_builder.py --keys` (the keys of `0x938140`, re-keyed by
+    /// `0x939B10` on ties and halved by `0x93DCA0`). The 73 templates are gated on their edges only (the
+    /// tables would pass 1 MB).
+    #[test]
+    fn the_merges_normals_and_candidate_keys_are_the_exes() {
+        let mut entries = 0;
+        let mut keyed = 0;
+        for (name, text, keys) in [
+            ("MM", include_str!("gate_data/convex_geometry/car_hull_builder_MM.tsv"), include_str!("gate_data/convex_geometry/car_hull_builder_keys_MM.tsv")),
+            ("WI", include_str!("gate_data/convex_geometry/car_hull_builder_WI.tsv"), include_str!("gate_data/convex_geometry/car_hull_builder_keys_WI.tsv")),
+            ("weld", include_str!("gate_data/convex_geometry/car_hull_builder_weld.tsv"), include_str!("gate_data/convex_geometry/car_hull_builder_keys_weld.tsv")),
+        ] {
+            let main = table(text);
+            let keys = table(keys);
+            assert_eq!(main.len(), keys.len(), "{name}: rows");
+            for (r, k) in main.iter().zip(&keys) {
+                assert_eq!(r["key"], k["key"], "{name}: the rows' order");
+                let (_, trace) = hull(&vec4s(&r["welded"])).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+                let want: Vec<Vec<&str>> = k["keys"].split(';').map(|m| m.split('/').collect()).collect();
+                assert_eq!(trace.keys.len(), want.len(), "{name} {}: merges", r["key"]);
+                for (mi, (got, want)) in trace.keys.iter().zip(&want).enumerate() {
+                    assert_eq!(got.len(), want.len(), "{name} {} merge {mi}: wrap entries", r["key"]);
+                    for (si, ((n, a, c), w)) in got.iter().zip(want).enumerate() {
+                        let mut f = w.split('>');
+                        let normal: Vec<u32> = f.next().expect("a normal").split(',').map(|h| u32::from_str_radix(h, 16).expect("hex")).collect();
+                        assert_eq!(n.map(f32::to_bits).to_vec(), normal, "{name} {} merge {mi} entry {si}: the normal", r["key"]);
+                        for (side, cands) in [("left", a), ("right", c)] {
+                            let want: Vec<(usize, u32)> = f
+                                .next()
+                                .expect("candidates")
+                                .split(' ')
+                                .filter(|s| !s.is_empty())
+                                .map(|s| {
+                                    let (e, k) = s.split_once(':').expect("edge:key");
+                                    (e.parse().expect("edge"), u32::from_str_radix(k, 16).expect("hex"))
+                                })
+                                .collect();
+                            let got: Vec<(usize, u32)> = cands.iter().map(|x| (x.e, x.key.to_bits())).collect();
+                            assert_eq!(got, want, "{name} {} merge {mi} entry {si}: the {side} candidates", r["key"]);
+                            keyed += got.len();
+                        }
+                        entries += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((entries, keyed), (2889, 16850), "wrap entries and candidate keys gated");
+    }
+
+    /// [`convex_vertices_shape`] stops after the hull builder's first pass with an error naming what
+    /// follows.
+    #[test]
+    fn the_shape_is_refused_after_the_hull_builders_first_pass() {
         let (_, r) = &rows()[0];
-        let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the hull builder is not ported");
-        assert!(e.contains("0x93F190") && e.contains("0x8BBAF0"), "{e}");
+        let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the rest is not ported");
+        assert!(e.contains("0x93D2B0") && e.contains("0x8BBAF0"), "{e}");
     }
 }
