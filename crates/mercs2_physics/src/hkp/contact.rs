@@ -222,7 +222,7 @@ impl ConstraintAccess<'_> {
     ///   here are vectors, and are not kept.
     /// - Not in an island (`0x8E1001`–`0x8E101D`): its child is what the data's `+0x2C` (`getConstraintInfo`)
     ///   answers, the data's own contact atom, not the old head: every modifier already on the chain is cut off
-    ///   (unreachable to `0x8E0EC0`, `0x8FB1D0` and the destructor `0x8E49F0`, so retail leaks it; catalog #68),
+    ///   (unreachable to `0x8E0EC0`, `0x8FB1D0` and the destructor `0x8E49F0`, so retail leaks it; catalog #69),
     ///   and the chain is the new atom alone. No flag is ORed (there is no record).
     pub fn add_modifier(&mut self, m: ConstraintModifier) {
         if self.in_island {
