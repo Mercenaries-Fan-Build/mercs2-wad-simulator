@@ -140,8 +140,9 @@ fn the_seated_hero_sits_where_the_capture_holds_him() {
 /// The seat's RuntimePhysicalLink row comes and goes with the seat, through the game's route (`Vehicle.Enter` /
 /// `Vehicle.Exit` → `GameScriptHost::take_seat_changes` → `StreamingWorld::seat_change`):
 /// - in the Speed Boat's driver seat, the boat holds the rider's row: the seat's SeatLink hardpoint, the rider,
-///   no offset, the boat's key + 1, identity (`0x534B14`..`0x534B81`); the add listener `0x5182C0` took the
-///   rider out of the grid, and a link-tree pass over the boat writes the rider's row;
+///   no offset, identity, and the serial the seat link writes (the boat's key + 1, `0x534B14`..`0x534B81`)
+///   after the seat complete's rewrite (`max_u(s, 1) + 2`, `FUN_0053A460` at `0x53A2CA`); the add listener
+///   `0x5182C0` took the rider out of the grid, and a link-tree pass over the boat writes the rider's row;
 /// - moved to the passenger seat, the rider has one row, at the passenger seat's hardpoint. Whether the switch
 ///   exits first (`0x53A13F`) does not show here: the erase and the add leave the same row and grid state as an
 ///   update in place would;
@@ -206,7 +207,7 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
 
     sh.exec("assert(Vehicle.Enter(uBoat, uRider, \"d\"))", "@enter").unwrap_or_else(|e| panic!("{e}"));
     drain();
-    let seated = mercs2_core::LinkRecord { hardpoint: hardpoint("d"), child: rider, position: [0.0; 3], serial: boat + 1, rotation: [0.0, 0.0, 0.0, 1.0] };
+    let seated = mercs2_core::LinkRecord { hardpoint: hardpoint("d"), child: rider, position: [0.0; 3], serial: (boat + 1).max(1) + 2, rotation: [0.0, 0.0, 0.0, 1.0] };
     assert_eq!(row(), Some(seated), "the driver seat's row");
     assert_eq!(links.borrow().owner_of(rider), Some(boat));
     assert!(!sw.borrow().in_grid(rider), "0x5182C0 took the rider out of the grid");
@@ -224,6 +225,95 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
     assert_eq!(links.borrow().owner_of(rider), None);
     assert!(sw.borrow().in_grid(rider), "0x5181E0 put the rider back into the grid");
     assert!(!pass_moves_rider(), "a pass over the boat leaves the rider");
+}
+
+/// The player's Use exit, through the calls `mercs2_game`'s world loop makes for it, in its order (the world loop
+/// itself is in the game binary, which has no library target to test it through): `EngineHost::vehicle_exit` of
+/// the seated hero; the seat changes drained at once (`StreamingWorld::seat_change` per change, then
+/// `riding::apply_seat_changes`), as the immediate exit `FUN_0053AD30` unseats within the call (its leave
+/// `0x53AE84` → the unlink `0x534BE0`); the hero placed beside the boat (`PlayerController::place`); then a pass
+/// over the boat (its SetTransform heard, then the link-tree pass). The hero stays where he was placed.
+///
+/// Control: the order the loop had before (placed first, the changes drained at the next Lua entry after the pass):
+/// the pass puts him back at the seat.
+#[test]
+fn the_use_exit_leaves_the_hero_where_it_places_him() {
+    use mercs2_engine::script::{EngineHost, Guid, ScriptHost};
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut discovered = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut discovered).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let links = host.borrow().physical_links();
+    let at = [100.0f32, 0.0, 100.0];
+    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+    sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+    let spawn = |name: &str, x: f32| {
+        let g: Guid = sh.eval(&format!("return Pg.Spawn({name:?}, {x}, {}, {})", at[1], at[2])).unwrap_or_else(|e| panic!("{name}: {e}"));
+        u32::try_from(g.raw()).unwrap_or_else(|_| panic!("{name}: no entity key"))
+    };
+    let boat = spawn("Speed Boat", at[0]);
+    let hero = spawn("Chris", at[0] + 10.0);
+    // The hero's entity, the one the player controller moves, with the Transform the game gives its player's
+    // (the spawn's entity holds the records only before a presented step).
+    let hero_e = guids.borrow().entity_of(hero).expect("the spawned hero's entity");
+    ecs.borrow_mut().insert_one(hero_e, mercs2_core::Transform::IDENTITY).unwrap_or_else(|e| panic!("{e}"));
+    let mut player = mercs2_engine::player::PlayerController::new(mercs2_core::glam::Vec3::ZERO);
+    player.entity = Some(hero_e);
+    sh.lua().globals().set("uBoat", Guid(u64::from(boat))).unwrap_or_else(|e| panic!("{e}"));
+    sh.lua().globals().set("uHero", Guid(u64::from(hero))).unwrap_or_else(|e| panic!("{e}"));
+    let (mut game, mut havok) = (mercs2_engine::havok::HavokGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
+    // `Mercs2Game::apply_seat_changes`' body.
+    let mut drain = || {
+        let changes = host.borrow_mut().take_seat_changes();
+        assert!(!changes.is_empty(), "the script changed a seat");
+        for c in &changes {
+            sw.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let templates = sw.borrow();
+        mercs2_engine::riding::apply_seat_changes(&mut ecs.borrow_mut(), &guids.borrow(), templates.template_seats(), &mut game, &mut havok, &changes)
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    let pass = || {
+        let b = *guids.borrow().scene(boat).expect("the boat's row");
+        let write = mercs2_core::TransformWrite { key: boat, pos: b.pos, quat: mercs2_core::hibernation::scene_object_quat(b.quat) };
+        sw.borrow_mut().link_tree_hears(&[write]).unwrap_or_else(|e| panic!("{e}"));
+        sw.borrow_mut().link_pass(&mut ecs.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
+    };
+    let hero_at = || ecs.borrow().get::<&mercs2_core::Transform>(hero_e).expect("the hero's Transform").translation;
+    let beside = mercs2_core::glam::Vec3::new(at[0] + 2.5, at[1], at[2]);
+
+    sh.exec("assert(Vehicle.Enter(uBoat, uHero, \"d\"))", "@enter").unwrap_or_else(|e| panic!("{e}"));
+    drain();
+    pass();
+    assert_ne!(hero_at(), beside, "seated, the pass puts the hero at the seat");
+
+    assert!(host.borrow_mut().vehicle_exit(u64::from(hero)), "the seated hero leaves");
+    drain();
+    player.place(&mut ecs.borrow_mut(), beside);
+    pass();
+    assert_eq!(links.borrow().record(boat, hero), None, "the unseat erased the row");
+    assert_eq!(hero_at(), beside, "the pass leaves the hero where the exit placed him");
+
+    // Control: the loop's earlier order.
+    sh.exec("assert(Vehicle.Enter(uBoat, uHero, \"d\"))", "@enter again").unwrap_or_else(|e| panic!("{e}"));
+    drain();
+    pass();
+    assert!(host.borrow_mut().vehicle_exit(u64::from(hero)), "the seated hero leaves");
+    player.place(&mut ecs.borrow_mut(), beside);
+    pass();
+    assert_ne!(hero_at(), beside, "placed before the unseat, the pass puts him back at the seat");
+    drain();
 }
 
 /// Every driver's seat of every vehicle template, by what its `Idle` and its steering states play.
