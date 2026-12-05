@@ -41,7 +41,7 @@ const ONE: f32 = 1.0;
 /// The steps `0x460F50` passes the segment length `0x463896` (`push 8`, `0x4613DE`).
 const ARC_STEPS: i32 = 8;
 
-/// The containers the lookup reads (`0x5857E0` with `ecx` =).
+/// The containers the lookup and the junction build read (`0x5857E0` with `ecx` =).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RoadContainer {
     /// `Road` `0x17BD8F8`: 10 words; word 0 the road's `path` asset name, words 4..6 and 7..9 the two points
@@ -51,6 +51,9 @@ pub enum RoadContainer {
     LaneData,
     /// `LaneZeroDirection` `0x17BD9E8`: one word.
     LaneZeroDirection,
+    /// `RoadIntersection` `0x17BE9D8`: 31 words (124 bytes); the `RtRoadIntersection` build `0x4DE3C0` answers false
+    /// without one (`0x4DE3E6`). Its flags `[0x17BE9E0]` are 0 in the mid-mission capture: the template fallback.
+    RoadIntersection,
 }
 
 impl RoadContainer {
@@ -60,6 +63,7 @@ impl RoadContainer {
             RoadContainer::Road => 10,
             RoadContainer::LaneData => 16,
             RoadContainer::LaneZeroDirection => 1,
+            RoadContainer::RoadIntersection => 31,
         }
     }
 }
@@ -243,7 +247,7 @@ impl RoadEntry {
 }
 
 /// `fld dword` / `fstp dword` of a float (`0x835E80`'s copy): a signalling NaN comes out quiet.
-fn x87_copy(v: f32) -> f32 {
+pub(crate) fn x87_copy(v: f32) -> f32 {
     if v.is_nan() {
         f32::from_bits(v.to_bits() | 0x0040_0000)
     } else {
@@ -312,6 +316,16 @@ impl<V: Copy + Default> KeyTable<V> {
         KeyTable { keys: vec![0; ROAD_TABLE_SLOTS], values: vec![V::default(); ROAD_TABLE_SLOTS], count: 0 }
     }
 
+    /// An empty table of `slots` slots (a power of two): the route list fill's visited table (`+0xA10` of a list:
+    /// count `+0`, values `+8`, keys `+0x408`) probes with 0x100 (`push 0x100` at `0x4DF859`) and inserts from
+    /// `key & 0xFF` (`0x632250`).
+    pub fn with_slots(slots: usize) -> Result<KeyTable<V>, String> {
+        if !slots.is_power_of_two() {
+            return Err(format!("a key table's slots are a power of two, not 0x{slots:X}"));
+        }
+        Ok(KeyTable { keys: vec![0; slots], values: vec![V::default(); slots], count: 0 })
+    }
+
     /// A table as a capture holds it: its 0x400 slots (key, value) and its count word.
     pub fn from_slots(slots: &[(u32, V)], count: usize) -> Result<KeyTable<V>, String> {
         if slots.len() != ROAD_TABLE_SLOTS {
@@ -334,14 +348,16 @@ impl<V: Copy + Default> KeyTable<V> {
         (self.keys[i], self.values[i])
     }
 
-    /// `FUN_008242B0` with 0x400 slots (`ecx` = key, `esi` = the keys): key 0 misses (`0x8242B9`); else linear from
-    /// `key % 0x400` to the end, then from 0 (`0x82435F..0x824390`), a 0 slot ends it.
+    /// `FUN_008242B0` with the table's slots (0x400, or 0x100 for [`KeyTable::with_slots`]; `ecx` = key, `esi` = the
+    /// keys): key 0 misses (`0x8242B9`); else linear from `key % slots` to the end, then from 0
+    /// (`0x82435F..0x824390`), a 0 slot ends it.
     pub fn probe(&self, key: u32) -> Option<usize> {
         if key == 0 {
             return None;
         }
-        let start = key as usize % ROAD_TABLE_SLOTS;
-        (0..ROAD_TABLE_SLOTS).map(|i| (start + i) % ROAD_TABLE_SLOTS).take_while(|&s| self.keys[s] != 0).find(|&s| self.keys[s] == key)
+        let n = self.keys.len();
+        let start = key as usize % n;
+        (0..n).map(|i| (start + i) % n).take_while(|&s| self.keys[s] != 0).find(|&s| self.keys[s] == key)
     }
 
     /// The value of `key`, if the table holds it.
@@ -349,15 +365,17 @@ impl<V: Copy + Default> KeyTable<V> {
         self.probe(key).map(|s| self.values[s])
     }
 
-    /// `FUN_0050B390` / `FUN_004CC4B0` (`ecx` / `edx` = key, the value by pointer): the first 0 slot from `key & 0x3FF`,
-    /// key and value written, the count incremented. Retail loops for ever on a table with no 0 slot; the port stops.
+    /// `FUN_0050B390` / `FUN_004CC4B0` (`ecx` / `edx` = key, the value by pointer), and `FUN_00632250` for a 0x100-slot
+    /// table: the first 0 slot from `key & (slots - 1)`, key and value written, the count incremented. Retail loops for
+    /// ever on a table with no 0 slot; the port stops.
     pub fn insert(&mut self, key: u32, value: V) -> Result<(), String> {
         if self.keys.iter().all(|&k| k != 0) {
-            return Err(format!("0x50B390 / 0x4CC4B0: inserting 0x{key:08X} into a key table with no free slot (retail loops for ever)"));
+            return Err(format!("0x50B390 / 0x4CC4B0 / 0x632250: inserting 0x{key:08X} into a key table with no free slot (retail loops for ever)"));
         }
-        let mut s = key as usize & (ROAD_TABLE_SLOTS - 1);
+        let mask = self.keys.len() - 1;
+        let mut s = key as usize & mask;
         while self.keys[s] != 0 {
-            s = (s + 1) & (ROAD_TABLE_SLOTS - 1);
+            s = (s + 1) & mask;
         }
         self.keys[s] = key;
         self.values[s] = value;
@@ -371,15 +389,16 @@ impl<V: Copy + Default> KeyTable<V> {
     /// (`0x50B390` / `0x4CC4B0`); true.
     pub fn remove(&mut self, key: u32) -> Result<bool, String> {
         let Some(s) = self.probe(key) else { return Ok(false) };
+        let mask = self.keys.len() - 1;
         self.keys[s] = 0;
         self.count -= 1;
-        let mut i = (s + 1) & (ROAD_TABLE_SLOTS - 1);
+        let mut i = (s + 1) & mask;
         while self.keys[i] != 0 {
             let (k, v) = (self.keys[i], self.values[i]);
             self.keys[i] = 0;
             self.count -= 1;
             self.insert(k, v)?;
-            i = (i + 1) & (ROAD_TABLE_SLOTS - 1);
+            i = (i + 1) & mask;
         }
         Ok(true)
     }
