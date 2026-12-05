@@ -2171,12 +2171,13 @@ mod tests {
     /// first top-level call (the exe's, recorded at each return by `car_hull_builder.py`: 8 two-point base
     /// hulls and 7 merges on a 16-point row) holds the same edges as the port's [`build`] call for the same
     /// range, in the same order. Each merge is also run alone on the exe's own children, so a merge is
-    /// gated on its own inputs. Negative control: the merge with its two children swapped gives other
-    /// edges (or stops) on every merge of every row.
+    /// gated on its own inputs. Negative control: the merge with its two children swapped runs through and
+    /// gives other edges on every merge of every row (679 compared, none stops).
     #[test]
     fn the_hull_builder_merges_the_halves_as_the_exe_does() {
         let mut calls = 0;
         let mut merges = 0;
+        let (mut swapped_ok, mut swapped_err) = (0, 0);
         for (name, r) in &rows() {
             let v = vec4s(&r["welded"]);
             let want = builds(&r["builds"]);
@@ -2200,13 +2201,17 @@ mod tests {
                 let right = &want[..k].iter().rev().find(|c| c.0 == mid + 1 && c.1 == *hi).expect("the right child").2;
                 let m = merge(&v, left, right, &mut Vec::new()).unwrap_or_else(|e| panic!("{name} {} merge {lo}-{hi}: {e}", r["key"]));
                 assert!(same_edges(&m, out), "{name} {} merge {lo}-{hi} on the exe's children", r["key"]);
-                if let Ok(swapped) = merge(&v, right, left, &mut Vec::new()) {
-                    assert!(!same_edges(&swapped, out), "{name} {} merge {lo}-{hi}: the negative control (children swapped)", r["key"]);
+                match merge(&v, right, left, &mut Vec::new()) {
+                    Ok(swapped) => {
+                        assert!(!same_edges(&swapped, out), "{name} {} merge {lo}-{hi}: the negative control (children swapped)", r["key"]);
+                        swapped_ok += 1;
+                    }
+                    Err(_) => swapped_err += 1,
                 }
                 merges += 1;
             }
         }
-        assert_eq!((calls, merges), (97 * 15, 97 * 7), "calls of 0x93F190 and merges gated");
+        assert_eq!((calls, merges, swapped_ok, swapped_err), (97 * 15, 97 * 7, 97 * 7, 0), "calls of 0x93F190 and merges gated; swapped controls compared and stopped");
     }
 
     /// The merges' x87 values, bit for bit, on the 24 captured-car and weld rows: per merge of the first
