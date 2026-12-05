@@ -519,6 +519,68 @@ mod retail_tests {
     use mercs2_engine::anim::graph::BoneTable;
     use std::path::Path;
 
+    /// A skeleton as the capture holds it (`[p0 + 4]`, an hkaSkeleton: `+4` parents (i16), `+8` their count, `+0x10`
+    /// the bone count, `+0x14` the reference pose (0x30 bytes per bone), `+0x18` its count).
+    fn captured_skeleton(mem: &crate::dump::Mem<'_>, skel: u32) -> (Vec<i16>, Vec<mercs2_engine::anim::graph::BonePose>) {
+        let n = mem.u32(skel + 0x10).unwrap();
+        assert_eq!(mem.u32(skel + 8).unwrap(), n, "skeleton 0x{skel:08X}: parent count");
+        assert_eq!(mem.u32(skel + 0x18).unwrap(), n, "skeleton 0x{skel:08X}: reference pose count");
+        let (parents, refp) = (mem.u32(skel + 4).unwrap(), mem.u32(skel + 0x14).unwrap());
+        let par = mem.read(parents, 2 * n as usize).unwrap().chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let f = |va: u32| f32::from_bits(mem.u32(va).unwrap());
+        let lanes = |va: u32| [f(va), f(va + 4), f(va + 8), f(va + 12)];
+        let reference = (0..n)
+            .map(|b| {
+                let r = refp + 0x30 * b;
+                mercs2_engine::anim::graph::BonePose { translation: lanes(r), rotation: lanes(r + 0x10), scale: lanes(r + 0x20) }
+            })
+            .collect();
+        (par, reference)
+    }
+
+    /// The init `0x690190` (`mercs2_engine::game_world::model_instance_init`) on the new-game Carbine (instance
+    /// `0x1EBC0B00`, 3 bones) and boat (`0x1EBC0000`, 10 bones), objects at rest whose records nothing has posed since:
+    /// each record's position and rotation word for word, from the captured skeleton (the init alone) and from the
+    /// model's HIER ([`mercs2_engine::game_world::model_skeleton_reference`], a STAND-IN for the unread skeleton
+    /// builder; every reference rotation of these two models is the identity, so this leg does not test the stand-in's
+    /// rotation). The counters `+0xC` are not compared: the constructor's are not read (retail-defect catalog #79); the
+    /// port's are 2.
+    #[test]
+    fn the_instance_init_gives_the_new_game_carbine_and_boat_records() {
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let cap = Capture::open(&dir.join("20261103_new-game-first-mission-start.dmp")).unwrap_or_else(|e| panic!("{e}"));
+        let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+        for (inst, model, n) in [(0x1EBC_0B00u32, 0xA250_FA25u32, 3usize), (0x1EBC_0000, 0x0000_0000, 10)] {
+            let p0 = mem.u32(inst).unwrap();
+            let held = mem.u32(mem.u32(p0 + 8).unwrap() + 4).unwrap();
+            if model != 0 {
+                assert_eq!(held, model, "instance 0x{inst:08X}: model");
+            }
+            let (par, reference) = captured_skeleton(&mem, mem.u32(p0 + 4).unwrap());
+            assert_eq!(reference.len(), n, "instance 0x{inst:08X}: bones");
+            let lods = mercs2_engine::wad::extract_model_lods(&mut w, held).unwrap_or_else(|e| panic!("model 0x{held:08X}: {e}"));
+            let (mpar, mref) = mercs2_engine::game_world::model_skeleton_reference(&lods[0].container).unwrap_or_else(|e| panic!("model 0x{held:08X}: {e}"));
+            let records = mem.u32(inst + 4).unwrap();
+            for (from, recs) in [
+                ("the captured skeleton", mercs2_engine::game_world::model_instance_init(par, &reference).unwrap()),
+                ("the model's skeleton", mercs2_engine::game_world::model_instance_init(mpar, &mref).unwrap()),
+            ] {
+                assert_eq!(recs.len(), n, "instance 0x{inst:08X} from {from}: records");
+                for (b, r) in recs.iter().enumerate() {
+                    let va = records + 0x20 * b as u32;
+                    let got: Vec<u32> = [0, 4, 8, 0x10, 0x14, 0x18, 0x1C].iter().map(|o| mem.u32(va + o).unwrap()).collect();
+                    let want: Vec<u32> = r.pos.iter().chain(&r.quat).map(|v| v.to_bits()).collect();
+                    assert_eq!(got, want, "instance 0x{inst:08X} model 0x{held:08X} from {from}: record {b} (pos, quat)");
+                    assert_eq!(r.counter, 2, "the port's counter");
+                }
+            }
+            eprintln!("instance 0x{inst:08X} model 0x{held:08X}: {n} records as the init writes them");
+        }
+    }
+
     /// Every live model instance (a RuntimeSceneObject's `+0x30`, `0x2A8` bytes) of each capture, read as
     /// `FUN_00688770` → `0x02467440` → `0x68FB10` read it:
     /// - `[inst + 0]` is the model resource `+ 0x98` (`[p0 + 8]` is the resource, its `+4` the model hash);
