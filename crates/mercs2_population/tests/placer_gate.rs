@@ -14,7 +14,8 @@
 
 use mercs2_core::random::Lcg;
 use mercs2_population::{
-    AmbientPlacer, AmbientSpawn, AmbientSpawner, PlaceRequest, RoadLookup, RoadView, RouteEntry, RouteList, RoutePlacer,
+    AmbientPlacer, AmbientSpawn, AmbientSpawner, PlaceRequest, RoadEntry, RoadLookup, RoadView, RouteEntry, RouteList,
+    RoutePlacer,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -158,16 +159,16 @@ fn the_placer_matches_the_exe() {
             }
             "road" => {
                 let v = if r[3] == "1" {
-                    let w: Vec<u32> = r[4..13].iter().map(|s| hex(s)).collect();
-                    let mut words = [0u32; 10];
-                    words[0] = w[0];
-                    words[1] = w[1];
-                    words[3..].copy_from_slice(&w[2..]);
+                    // the row holds the struct's words (w0 w1 w3..w9: the entry, row and asset as addresses), the
+                    // length and the lanes; the placer reads only the length and the lanes and hands the struct on, so
+                    // the replay's view carries the key (w5), the path name (w6), the length and the lanes, and zeros
+                    // for the entry and the row
                     let mut lanes = [0u32; 16];
                     for (j, s) in r[14..30].iter().enumerate() {
                         lanes[j] = hex(s);
                     }
-                    Some(RoadView { words, length: f(&r[13]), lanes })
+                    let entry = RoadEntry { matrix: [0.0; 16], counters: [0; 19], bounds: [0.0; 4], w9c: 0 };
+                    Some(RoadView { key: hex(&r[8]), entry, road: [0; 10], path: hex(&r[9]), length: f(&r[13]), lanes, lane_zero: None })
                 } else {
                     None
                 };
