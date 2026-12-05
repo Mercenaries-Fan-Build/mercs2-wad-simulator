@@ -42,8 +42,8 @@ use mercs2_core::{BoxOwner, BoxPenetrations, Entity, World, WorldBox, WorldBoxQu
 use mercs2_physics::hkp::penetrations::BoxQuery;
 use mercs2_physics::hkp::raycast::{GameRay, GameRayHit};
 use mercs2_physics::hkp::body::{
-    build_bodies, create_physics, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix, ModelPhysics, Selected, SystemGroups, WorldBody,
-    ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_TRANSFORM, OWNER_LAYER_RECORDS,
+    build_bodies, create_physics, d3dx_matrix_multiply, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, matrix_to_transform, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix,
+    ModelPhysics, Selected, SystemGroups, WorldBody, ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_MATRIX, IDENTITY_TRANSFORM, OWNER_LAYER_RECORDS,
 };
 use mercs2_physics::hkp::broadphase::BroadphaseHandle;
 use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyWater, LinkOwner, SplashRecord, SunkRecord, WorldTarget};
@@ -51,7 +51,9 @@ use mercs2_physics::hkp::gravity_scaler::{self, GravityScalerAction};
 use mercs2_physics::hkp::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
 use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
 use mercs2_physics::hkp::ground::{ground_query, CellTable, GroundAnswer, GroundTrace};
-use mercs2_physics::hkp::shape::{motion_transform, Aabb, RootShape, SHAPE_BOX, SHAPE_CONVEX_TRANSFORM, SHAPE_CONVEX_TRANSLATE, SHAPE_CONVEX_VERTICES, SHAPE_LIST, SHAPE_MOPP, SHAPE_TRANSFORM, SHAPE_TRIANGLE};
+use mercs2_formats::car_physics::CarWheel;
+use mercs2_formats::orchestrator::HierNode;
+use mercs2_physics::hkp::shape::{motion_transform, Aabb, RootShape, Transform, SHAPE_BOX, SHAPE_CONVEX_TRANSFORM, SHAPE_CONVEX_TRANSLATE, SHAPE_CONVEX_VERTICES, SHAPE_LIST, SHAPE_MOPP, SHAPE_TRANSFORM, SHAPE_TRIANGLE};
 use mercs2_physics::hkp::{EntityListener, HavokWorld, DO_NOT_ACTIVATE};
 use mercs2_vehicle::boat::Boat;
 use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
@@ -259,6 +261,9 @@ pub struct UnitModel {
     /// table the render-node sphere is posed with): the machine's `InitState` targets when it has a
     /// state machine, else every HIER node enabled.
     pub intact: Vec<bool>,
+    /// The model's `HIER` nodes: the node table the car actor's wheel bones are looked up in and posed
+    /// by (`0x470B00`, `0x470620`).
+    pub hier: Vec<HierNode>,
 }
 
 impl UnitModel {
@@ -268,7 +273,8 @@ impl UnitModel {
         let Some(body) = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2") else { return Ok(None) };
         let physics = ModelPhysics::from_phy2(&body)?;
         let intact = mercs2_formats::render_node::activation_enable(container)?;
-        Ok(Some(UnitModel { physics, intact }))
+        let hier = mercs2_formats::orchestrator::parse_hier(container);
+        Ok(Some(UnitModel { physics, intact, hier }))
     }
 
     /// The node-enable bitset CreatePhysics copies from `[[owner+0xB0]+0x30]` (`0x430F8D`–`0x430FB7`:
@@ -878,9 +884,58 @@ const CAR_SUSPENSION_COPIES: [usize; 4] = [0x088, 0x084, 0x060, 0x05C];
 /// `f32 [0xBEB694]` = `0x3B5A740E` (1/300 rounded): the factor of the first link's mass that the slot
 /// gives every other link (`fmul` at `0x436FB2`).
 const CAR_LINK_MASS_FACTOR: u32 = 0x3B5A_740E;
+/// `InertiaTensorX`, `Y`, `Z` (`+0x114`..`+0x11C`), which the actor ctor copies to its `+0x1D0`..`+0x1D8`
+/// (`0x449752`–`0x449770`).
+const CAR_INERTIA_TENSOR: usize = 0x114;
+/// `CenterOfMassOffset` (`+0x120`..`+0x128`), copied to the actor's `+0x1DC`..`+0x1E4`
+/// (`0x449782`–`0x44979A`).
+const CAR_CENTER_OF_MASS_OFFSET: usize = 0x120;
+/// The front wheel's `SuspCmpLength`, which the wheel ctor `0x44DF60` takes for a wheel whose `Axle` is 0
+/// (`cmp [eax+0x10], 0` at `0x44DF82`; `0x44DFF3`).
+const CAR_FRONT_SUSP_CMP_LENGTH: usize = 0x060;
+/// The rear wheel's `SuspCmpLength`, taken for any other `Axle` (`0x44E07F`).
+const CAR_REAR_SUSP_CMP_LENGTH: usize = 0x088;
+/// The wheels the actor's pointer array `+0x54` (up to its gearbox block `+0x94`) and the owner's
+/// `SuspBone` words `+0x1D8` (up to `+0x218`) hold. The ctor's walk stores each wheel at its count
+/// (`0x44993E`, `0x449960`) with no bound.
+const CAR_ACTOR_WHEELS: usize = 16;
+/// The transform the ctor's box volume takes (`0x449B7D`–`0x449BC8`): `0x41BDE0` zeroes the 3×4
+/// rotation, the three diagonal lanes are set to 1.0 and the four translation lanes to 0 (w 0, unlike
+/// the `hkTransform` identity's 1.0).
+const CAR_VOLUME_TRANSFORM: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// The car actor's vtable (`CarPhysicsV2`, written at `0x437125`; applyAction `0x44DB60`).
+pub const CAR_ACTOR: u32 = 0x00BA_A360;
 
-/// What the car owner's build slot `0x436CC0` leaves on a car's links and owner, up to the action
-/// it creates through vtable `+0x124` (`0x437080`, the car actor, which is not built here).
+/// The car actor (vtable [`CAR_ACTOR`], 0x284 bytes), as the action create `0x437080` and its ctor
+/// `0x449460` leave it, as far as this port holds it: its wheels and its box volume. Its entity
+/// (`+0x18`, `+0x260`) is the first link's body.
+///
+/// Not held: the record copies (`0x4494A5`–`0x4497C4`), the gearbox block `0x44FC10` (`+0x94`) and the
+/// constants `0x449C1D`–`0x449C52`, which only applyAction `0x44DB60` reads (not ported), and the
+/// contact listener `+0x264` (vtables `0xBAA338`/`0xBAA34C`; added `0x448FE0`, removed `0x449120`; `+0x18`
+/// the record's `PitAttack` `+0x17C`), which `0x449B32`/`0x449B3D` add to the body and which is not
+/// ported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarActor {
+    /// `+0x54` (count `+0x208`): the wheels, in the ctor's walk of the `_CarWheel` container.
+    pub wheels: Vec<CarActorWheel>,
+    /// `+0x25C`: the volume of the body shape's box (`0x449BE9`–`0x449C15`).
+    pub volume: f32,
+}
+
+/// One wheel of [`CarActor`] (0x130 bytes, ctor `0x44DF60`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarActorWheel {
+    /// The `_CarWheel` record the walk gave.
+    pub record: CarWheel,
+    /// `+0xB0`: the `hkTransform` (`FUN_00407730`, `matrix_to_transform`, at `0x44E158`) of the
+    /// `SuspBone`'s model matrix (`0x470620`) with row 3 moved along row 1 by the axle's
+    /// `SuspCmpLength`, row 3 + row 1·L per lane (`0x44E0FA`–`0x44E152`): the rotation through its
+    /// quaternion, the translation (`+0xE0`) that point with w 0.
+    pub transform: Transform,
+}
+
+/// What the car owner's build slot `0x436CC0` leaves on a car's links and owner, and its actor.
 pub struct CarBuild {
     /// The links' bodies, in link order.
     pub bodies: Vec<BuiltBody>,
@@ -894,15 +949,31 @@ pub struct CarBuild {
     /// Each link's `+0x5A`: set on the main link (vtable `+0xF4` = `0x42C040`: the first link) at
     /// `0x43700C`.
     pub wake_on_add: Vec<bool>,
-    /// Owner `+0x160`: vtable `+0x60` (`0x430C10`) stored at `0x43703D`.
+    /// Owner `+0x160`: vtable `+0x60` (`0x430C10`) stored at `0x43703D`, after the action create.
     pub mass: f32,
     /// Owner `+0x1C8`..`+0x1D4` ([`CAR_SUSPENSION_COPIES`]).
     pub suspension: [f32; 4],
+    /// The actor the slot creates through vtable `+0x124` (`0x437080`); `None` when the owner's `+0x15`
+    /// is set (`0x43709F`). Its node goes on the first link's action list after the buoyancy action
+    /// (`0x437146`–`0x437165`: appended before the list head), so the link's actions are the buoyancy
+    /// action, then the actor. The owner's `+0x1D8` words are its wheels' `SuspBone`s, in order
+    /// (`0x449960`).
+    pub actor: Option<CarActor>,
 }
 
-/// The car whose `_CarPhysicsV2` record is `record`, entity `guid` (whose physics rows are
-/// `physics`), on `model` at `matrix`, with the node-enable bitset `enable` and the system groups
-/// `groups`: the car owner's build slot `0x436CC0` from its record lookup to the buoyancy attach.
+/// A car template's records: its `_CarPhysicsV2` record and its `_CarWheel` records in the order the
+/// actor ctor's walk of the `_CarWheel` container gives them (`0x6499F0`, `0x649A80`).
+#[derive(Clone, Copy, Debug)]
+pub struct CarRecords<'a> {
+    /// The `_CarPhysicsV2` record (`0x5857E0` on `0x17BC278` at `0x436CD9` and `0x4370DD`).
+    pub physics: &'a mercs2_formats::car_physics::CarPhysics,
+    /// The `_CarWheel` records, in the walk's order.
+    pub wheels: &'a [CarWheel],
+}
+
+/// The car whose records are `records`, entity `guid` (whose physics rows are `physics`), on `model` at
+/// `matrix`, with the node-enable bitset `enable` and the system groups `groups`: the car owner's build
+/// slot `0x436CC0` from its record lookup to its end, on an owner without bodies or an actor.
 ///
 /// - `UseIkarugaShape` (`+0x174`) = 1 with the owner's `+0x15` clear (`0x436E6A`–`0x436EA9`, every
 ///   owner the port builds) asks for the extra hull `0x4363A0` (`0x436EF8`), which CreatePhysics
@@ -918,20 +989,163 @@ pub struct CarBuild {
 /// - `0x431080`: when the class's slot `+0xA4` answers yes, every link's body gets a buoyancy action
 ///   initialised with the guid, the body's mass and inertia as the steps above left them and the
 ///   entity's `Buoyancy` row ([`BuoyancyAction::init`]; a body without a shape gets n = −1).
+/// - Physics on: vtable `+0x1C` only when the owner's `+0x130` is 1 (`0x437016`–`0x437026`), and the
+///   car's `+0x1C` is `0x4301A0`, which returns at once when `+0x130` is set (`0x4301A4`–`0x4301AF`).
+///   From the slot it queues nothing, so there is no step for it here; the owner's physics goes on
+///   from the slot's caller (`+0x130` = 1 and every link's `+0x64` = 1 on the 19 cars of the
+///   mid-mission capture).
+/// - The action create `0x437080` ([`CarBuild::actor`]; `car_actor`).
 /// - The owner's `+0x160` is `0x430C10`: the sum of the links' getMass in link order (x87, each sum
 ///   stored as an `f32`), 0 as soon as one is 0 (`0x430C5A`–`0x430C62`); `+0x1C8`..`+0x1D4` the
-///   record copies. The slot runs both after the action create (`+0x124`, `0x437032`); that the
-///   actor leaves the links' masses as they are is INFERRED from the mid-mission capture, whose 17
-///   built cars hold the values this gives.
+///   record copies.
 ///
-/// What the slot does after `0x431080` and before those two (physics on, `+0x1C` with `+0x130` = 1;
-/// the action create) is not done here. The entity matrix is the caller's, as for [`boat`].
-pub fn car(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<CarBuild, String> {
-    build_car(record, model, guid, physics, &build_args(class_record(CAR_OWNER)?, matrix, enable)?, groups)
+/// The entity matrix is the caller's, as for [`boat`].
+pub fn car(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<CarBuild, String> {
+    build_car(records, model, guid, physics, &build_args(class_record(CAR_OWNER)?, matrix, enable)?, groups)
 }
 
 /// [`car`] with CreatePhysics' arguments `args` (the car class's, or others for a negative control).
-fn build_car(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
+fn build_car(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
+    let mut b = car_links(records.physics, model, guid, physics, args, groups)?;
+    if !b.owner.flag_15 {
+        let first = b.bodies.first_mut().expect("car_links refuses an owner without links");
+        b.actor = Some(car_actor(records, &model.hier, guid, first)?);
+    }
+    b.mass = owner_mass(&b.bodies);
+    Ok(b)
+}
+
+/// The owner's vtable `+0x60`, `0x430C10`: the sum of the links' getMass in link order (x87, each sum
+/// stored as an `f32`), 0 as soon as one is 0 (`0x430C5A`–`0x430C62`).
+fn owner_mass(bodies: &[BuiltBody]) -> f32 {
+    use mercs2_physics::hkp::x87::{ld, st};
+    let mut mass = 0.0f32;
+    for b in bodies {
+        let m = b.body.motion.mass();
+        if m == 0.0 {
+            return 0.0;
+        }
+        mass = st(ld(m) + ld(mass));
+    }
+    mass
+}
+
+/// The action create `0x437080` on a car owner without an actor (`0x4332F0` with no actor returns 0 at
+/// `0x4332FA`; `+0x158` empty at `0x4370A8`), whose first link's body is `body`: a 0x284-byte actor on
+/// the body (`0x8E83A0`), and its ctor `0x449460` with the record and the owner, in its order:
+///
+/// 1. The wheels: the walk's records in order (`0x44985E`–`0x44997E`), each built by the wheel ctor
+///    `0x44DF60`: its `SuspBone`'s node of the model's `HIER` ([`car_bone`]) and that node's model
+///    matrix ([`car_bone_matrix`]), row 3 moved along row 1 by the axle's `SuspCmpLength`. More than
+///    [`CAR_ACTOR_WHEELS`] wheels overrun the actor and the owner (no bound in the walk): a hard error
+///    naming the stores.
+/// 2. setMass(`Mass`) on the body (`0x4499BB`, `FUN_008D4BF0`).
+/// 3. `0x449CF0`: setInertiaLocal (`0x8D4C50`) of the diagonal `InertiaTensor` × getMass, each an SSE
+///    product (`mulss`), off the diagonal 0 (`0x41BDE0`).
+/// 4. setCenterOfMassLocal (`0x8D5290`, [`BuiltBody::set_center_of_mass_local`], which also gives the
+///    object radius) of c + `CenterOfMassOffset`, c the mean of the wheels' row-3 points: x, y, z summed
+///    in wheel order from 0 (SSE, `0x4499E2`–`0x449A1C`), each times f32(1 / f32(n)) (`cvtsi2ss`,
+///    `divss`), w 0 (`0x4499AC`–`0x449A84`). With no wheel, 1/0 is +∞ and the sums 0 · ∞: the port
+///    refuses it (a NaN centre of mass, whose sign bit is the CPU's default NaN).
+/// 5. The gearbox block `0x44FC10` (not held, [`CarActor`]).
+/// 6. The contact listener (`0x449B04`–`0x449B6F`), not ported; the body's processContactCallbackDelay
+///    (`+0x96`) is set to 0 (`0x449B68`).
+/// 7. `+0x25C`: ((max.z − min.z)·(max.y − min.y))·(max.x − min.x) of the body shape's getAabb with
+///    [`CAR_VOLUME_TRANSFORM`] and tolerance 0 (SSE); a body without a shape is a hard error (the
+///    virtual call on its null shape).
+///
+/// The body is link 0's, the actor's only entity: the ctor touches no other link, so the slot's mass
+/// rule for links 1.. (`0x436FAD`) holds after it. A fixed body is refused (its motion's setMass is
+/// not ported).
+fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut BuiltBody) -> Result<CarActor, String> {
+    use mercs2_physics::hkp::motion::MOTION_FIXED;
+    let (record, wheels) = (records.physics, records.wheels);
+    if wheels.len() > CAR_ACTOR_WHEELS {
+        return Err(format!(
+            "car 0x{guid:08X}: {} wheels: the actor ctor stores wheel {} past the actor's +0x54 array and the owner's +0x1D8 words (0x44993E, 0x449960), a retail overrun",
+            wheels.len(),
+            CAR_ACTOR_WHEELS
+        ));
+    }
+    if wheels.is_empty() {
+        return Err(format!("car 0x{guid:08X}: no _CarWheel record: the actor ctor's centre of mass is 0 · (1/0), a NaN whose sign bit is the CPU's default NaN (0x449A30), which the port does not choose"));
+    }
+    let mut built = Vec::with_capacity(wheels.len());
+    for w in wheels {
+        let node = car_bone(hier, w.susp_bone).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+        let mut matrix = car_bone_matrix(hier, node).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+        let l = record.f32(if w.axle == 0 { CAR_FRONT_SUSP_CMP_LENGTH } else { CAR_REAR_SUSP_CMP_LENGTH });
+        for k in 0..3 {
+            matrix[12 + k] += matrix[4 + k] * l;
+        }
+        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix) });
+    }
+    if body.body.motion.motion_type == MOTION_FIXED {
+        return Err(format!("car 0x{guid:08X}: node {}: the actor ctor sets the mass of a fixed body (0x4499BB), whose motion's setMass is not ported", body.node));
+    }
+    let motion = &mut body.body.motion;
+    motion.set_mass(record.f32(CAR_MASS));
+    let m = motion.mass();
+    let i = record.vec3(CAR_INERTIA_TENSOR);
+    motion.set_inertia_local([i[0] * m, i[1] * m, i[2] * m]);
+    let mut sum = [0.0f32; 3];
+    for w in &built {
+        for (k, s) in sum.iter_mut().enumerate() {
+            *s += w.transform[12 + k];
+        }
+    }
+    let inv = 1.0f32 / built.len() as f32;
+    let off = record.vec3(CAR_CENTER_OF_MASS_OFFSET);
+    body.set_center_of_mass_local([off[0] + inv * sum[0], off[1] + sum[1] * inv, off[2] + sum[2] * inv, 0.0]).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+    body.body.process_contact_callback_delay = 0;
+    let shape = body.shape.as_ref().ok_or_else(|| format!("car 0x{guid:08X}: node {}: the actor ctor takes the box of the body's shape (0x449BE7), and the body has none", body.node))?;
+    let b = shape.get_aabb(&CAR_VOLUME_TRANSFORM, 0.0).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+    let volume = ((b.max[2] - b.min[2]) * (b.max[1] - b.min[1])) * (b.max[0] - b.min[0]);
+    Ok(CarActor { wheels: built, volume })
+}
+
+/// The wheel ctor's bone lookup `0x470B00(res + 0x64; hash, 0)` (`0x44E0D1`; SecuROM slot `[0x24593E0]` →
+/// `0x247D1C0` in the captures, a search of the resource's (hash, node) pairs), and the pair's node
+/// (`0x44E0DF`): the `HIER` node whose name hash is `hash`. A hash no node has takes the search's
+/// not-found path, which calls into the SecuROM VM (`0x247D274` → `0x1A53D80`), and a hash two nodes
+/// have leaves which pair the search stops at to the pairs' order; neither is ported: errors.
+fn car_bone(hier: &[HierNode], hash: u32) -> Result<usize, String> {
+    let mut found = hier.iter().filter(|h| h.hash == hash);
+    match (found.next(), found.next()) {
+        (Some(h), None) => Ok(h.index),
+        (None, _) => Err(format!("SuspBone 0x{hash:08X} is no node of the model's HIER: the bone search's not-found path (0x247D274) calls the SecuROM VM (0x1A53D80), which is not ported")),
+        (Some(_), Some(_)) => Err(format!("SuspBone 0x{hash:08X} names two nodes of the model's HIER: which the bone search 0x247D1C0 stops at is not ported")),
+    }
+}
+
+/// `0x470620(res; node, out)` (SecuROM slot `[0x2455458]` → `0x4E5A61` → `0x47062F` in the captures):
+/// the node's model matrix, D3DXMatrixMultiply(local, the parent's model matrix) (`0x4706D1`), the
+/// parent's by the same function (`0x4706C1`), the identity for a node index below 0
+/// (`0x470638`–`0x47069B`). Each node's local matrix is `HIER` `+0x10` and its parent `+8` (the
+/// resource's runtime table holds the parent at `+4`, which `movsx` reads at `0x4706B6`); the copies
+/// `0x835E80` are x87 `fld`/`fstp` of each float. A parent index outside the table, or a chain longer
+/// than the table, is an error.
+fn car_bone_matrix(hier: &[HierNode], node: usize) -> Result<Matrix, String> {
+    let mut chain = vec![node];
+    loop {
+        let n = *chain.last().expect("the chain starts with the node");
+        let Some(p) = hier.get(n).ok_or_else(|| format!("HIER node {n} is past the model's {} nodes", hier.len()))?.parent else { break };
+        if chain.len() > hier.len() {
+            return Err(format!("HIER node {node}'s parent chain is longer than the model's {} nodes", hier.len()));
+        }
+        chain.push(p);
+    }
+    let mut m = IDENTITY_MATRIX;
+    for &n in chain.iter().rev() {
+        m = d3dx_matrix_multiply(&hier[n].local, &m);
+    }
+    Ok(m)
+}
+
+/// The slot's steps up to the buoyancy attach on a fresh owner: CreatePhysics, the links' masses, the
+/// main link's `+0x5A`, the buoyancy actions, and the owner's `+0x160` and `+0x1C8`.. as they would be
+/// without the actor ([`build_car`] adds the actor and takes `+0x160` again after it).
+fn car_links(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
     use mercs2_physics::hkp::motion::MOTION_FIXED;
     use mercs2_physics::hkp::x87::{ld, st};
     let class = class_record(CAR_OWNER)?;
@@ -961,17 +1175,9 @@ fn build_car(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel
             buoyancy.push(a);
         }
     }
-    let mut mass = 0.0f32;
-    for b in &bodies {
-        let m = b.body.motion.mass();
-        if m == 0.0 {
-            mass = 0.0;
-            break;
-        }
-        mass = st(ld(m) + ld(mass));
-    }
+    let mass = owner_mass(&bodies);
     let suspension = CAR_SUSPENSION_COPIES.map(|at| record.f32(at));
-    Ok(CarBuild { bodies, groups: slots, buoyancy, owner, wake_on_add, mass, suspension })
+    Ok(CarBuild { bodies, groups: slots, buoyancy, owner, wake_on_add, mass, suspension, actor: None })
 }
 
 /// The 17 system-group slots of an instance: the ones it took before (the owner's copy, `owner+0x16`)
@@ -3088,8 +3294,19 @@ mod retail {
         mercs2_formats::car_physics::template_car_physics(&WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// The retail worldentity's `_CarWheel` records, by template, in record order: the actor ctor's walk
+    /// order for every `_CarPhysicsV2` template of the mid-mission capture
+    /// ([`the_mid_mission_car_actors_are_created_as_the_capture_holds_them`]).
+    fn car_wheels() -> std::collections::BTreeMap<u32, Vec<CarWheel>> {
+        use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+        let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap_or_else(|e| panic!("{e}")).expect("the retail worldentity");
+        mercs2_formats::car_physics::template_car_wheels(&WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"))
+    }
+
     /// G0, the census: every `_CarPhysicsV2` template of `vz.wad` through [`car`] with its model's
-    /// intact bitset, by the path it takes: built (by the number of links), or refused, each refusal
+    /// intact bitset and its `_CarWheel` records, by the path it takes: built (by the number of links
+    /// and of wheels), or refused, each refusal
     /// pinned with its reason. The two `UseIkarugaShape` templates' refusals name the hull. Negative
     /// control: a built template's record with `UseIkarugaShape` set to 1 is refused.
     #[test]
@@ -3097,11 +3314,14 @@ mod retail {
         let mut w = open_vz_wad();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let cars = car_records();
+        let wheels = car_wheels();
         let mut built: std::collections::BTreeMap<usize, usize> = Default::default();
+        let mut by_wheels: std::collections::BTreeMap<usize, usize> = Default::default();
         let mut refused = Vec::new();
         let mut hull = 0;
         let mut first_built = None;
         for (&template, record) in &cars {
+            let template_wheels = wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]);
             let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else {
                 refused.push(format!("0x{template:08X}: no model"));
                 continue;
@@ -3119,9 +3339,10 @@ mod retail {
             };
             let physics = templates.physics.get(&template).copied().unwrap_or_default();
             let mut counter = 0;
-            match car(record, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)) {
+            match car(CarRecords { physics: record, wheels: template_wheels }, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)) {
                 Ok(b) => {
                     *built.entry(b.bodies.len()).or_default() += 1;
+                    *by_wheels.entry(b.actor.as_ref().expect("every built car has its actor").wheels.len()).or_default() += 1;
                     first_built.get_or_insert((template, *record, model));
                 }
                 Err(e) if e.contains("FUN_004363A0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
@@ -3131,23 +3352,33 @@ mod retail {
         for r in &refused {
             println!("[car-census] {r}");
         }
-        println!("[car-census] {} templates; built by link count {built:?}; {hull} refused for the extra hull; {} others refused", cars.len(), refused.len());
+        println!("[car-census] {} templates; built by link count {built:?}, by wheel count {by_wheels:?}; {hull} refused for the extra hull; {} others refused", cars.len(), refused.len());
         assert_eq!(cars.len(), 454, "_CarPhysicsV2 templates");
         assert_eq!(built, CAR_CENSUS_BUILT.into_iter().collect(), "built templates by link count");
+        assert_eq!(by_wheels, CAR_CENSUS_WHEELS.into_iter().collect(), "built templates by wheel count");
         assert_eq!(hull, CAR_CENSUS_HULL, "templates refused for the UseIkarugaShape hull");
         assert_eq!(refused, CAR_CENSUS_REFUSED, "templates refused for another reason");
         let (template, mut record, model) = first_built.expect("a template that builds");
         record.words[CAR_USE_IKARUGA_SHAPE / 4] = 1;
         let m = unit(&mut w, model);
         let mut counter = 0;
-        let e = car(&record, &m, template, &crate::worldutil::EntityPhysics::default(), IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)).err().expect("the negative control is refused");
+        let template_wheels = wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]);
+        let e = car(CarRecords { physics: &record, wheels: template_wheels }, &m, template, &crate::worldutil::EntityPhysics::default(), IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter))
+            .err()
+            .expect("the negative control is refused");
         assert!(e.contains("FUN_004363A0"), "{e}");
     }
 
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by link count. The 24
     /// with more than one link take the slot's mass rule for links after the first (`0x436FAD`), which
-    /// no capture gates (every captured car has one link).
+    /// no capture gates: the car owners of the five captures (19 in the mid-mission one, 3 in the
+    /// flying-winch one, none in the other three) each have one link, and the actor touches no link
+    /// but the first.
     const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 341), (2, 18), (3, 6)];
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by their actor's wheel
+    /// count: none without a wheel (the ctor's NaN centre of mass) or with more than
+    /// [`CAR_ACTOR_WHEELS`] (its overrun), and every `SuspBone` names one node of its model's `HIER`.
+    const CAR_CENSUS_WHEELS: [(usize, usize); 4] = [(2, 27), (4, 240), (6, 78), (8, 20)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
     /// `UseIkarugaShape` hull.
     const CAR_CENSUS_HULL: usize = 74;
@@ -3304,11 +3535,12 @@ mod retail {
     }
 
     /// Where `build` differs from the captured car `c` in what the build slot sets: every difference,
-    /// or none. Not compared, being a later setter's: the inverse inertia (`+0x190`..`+0x198`; the
-    /// capture's is the record's `InertiaTensor` times its `Mass`, not the model's), the centre of mass,
-    /// the object radius, the friction (0 on every captured car); nor what the step changes (the
-    /// transform, the buoyancy records' fractions, world points, velocities and flooding, its counter,
-    /// timer and cache).
+    /// or none. Not compared here: the inverse inertia (`+0x190`..`+0x198`), the centre of mass and the
+    /// object radius, which the actor sets (G2,
+    /// [`the_mid_mission_car_actors_are_created_as_the_capture_holds_them`]); the friction (0 on every
+    /// captured car), which applyAction sets each step (`0x44DC41`–`0x44DC7C`); nor what the step changes
+    /// (the transform, the buoyancy records' fractions, world points, velocities and flooding, its
+    /// counter, timer and cache).
     fn car_differences(build: &CarBuild, c: &CapturedCar) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(b) = build.bodies.first() {
@@ -3362,6 +3594,7 @@ mod retail {
         let mut w = open_vz_wad();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let cars = car_records();
+        let wheels = car_wheels();
         let captured = captured_cars();
         assert_eq!(captured.len(), 19, "the capture's cars");
         let (mut same, mut hulls, mut differ) = (0, 0, Vec::new());
@@ -3371,7 +3604,8 @@ mod retail {
             let m = unit(&mut w, c.model);
             let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
             let enable = EnableBits { words: c.enable.clone() };
-            let built = car(record, &m, c.guid, &physics, IDENTITY_MATRIX, enable.clone(), SystemGroups::Owner(c.groups));
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let built = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, enable.clone(), SystemGroups::Owner(c.groups));
             if c.extra_hull {
                 let e = built.err().unwrap_or_else(|| panic!("car 0x{:08X}: built with UseIkarugaShape = 1", c.guid));
                 assert!(e.contains("FUN_004363A0"), "{e}");
@@ -3386,13 +3620,158 @@ mod retail {
             }
             let car_args = build_args(class_record(CAR_OWNER).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, enable).unwrap_or_else(|e| panic!("{e}"));
             for (what, wrong) in [("every layer of the record one higher", BuildArgs { layer_record: CAR_LAYER_RECORD.map(|l| l.map(|v| v + 1)), ..car_args.clone() }), ("the two-pass flag clear", BuildArgs { two_pass: false, ..car_args.clone() })] {
-                let control = build_car(record, &m, c.guid, &physics, &wrong, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}, {what}: {e}", c.guid));
+                let control = build_car(records, &m, c.guid, &physics, &wrong, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}, {what}: {e}", c.guid));
                 assert!(!car_differences(&control, c).is_empty(), "car 0x{:08X}: {what} builds what the capture holds", c.guid);
             }
             same += 1;
         }
         assert_eq!(differ, Vec::<u32>::new(), "cars built otherwise than the capture holds them");
         assert_eq!((same, hulls), (17, 2));
+    }
+
+    /// `_CarWheel` records written as five hex words each, `;` between records.
+    fn captured_wheels(s: &str) -> Vec<CarWheel> {
+        if s.is_empty() {
+            return Vec::new();
+        }
+        s.split(';')
+            .map(|w| {
+                let [susp_bone, vis_yaw_bone, vis_rot_bone, vis_pos_bone, axle]: [u32; 5] = words(w);
+                CarWheel { susp_bone, vis_yaw_bone, vis_rot_bone, vis_pos_bone, axle }
+            })
+            .collect()
+    }
+
+    /// The rows of a gate table: each line's columns by the header's names.
+    fn table_rows(text: &str) -> Vec<HashMap<String, String>> {
+        let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+        let head: Vec<&str> = lines.next().expect("the header").split('\t').collect();
+        lines.map(|l| head.iter().map(|h| h.to_string()).zip(l.split('\t').map(str::to_string)).collect()).collect()
+    }
+
+    /// G2: the car actors of `20261021_chris-jacobs-mid-mission` (`gate_data/car_actor/car_actor_MM.tsv`
+    /// and `car_wheel_walk_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_actor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_actor.py),
+    /// which runs the exe's walk, bone search and bone pose in the emulator on the capture):
+    ///
+    /// - The `_CarWheel` walk (`0x6499F0`/`0x649A80`) of every `_CarPhysicsV2` key gives the template's
+    ///   records in worldentity record order, without the parent climb; each car's walk by its guid
+    ///   climbs to its template's (`0x649AF1`–`0x649B20`) and gives the same records.
+    /// - Each wheel's `SuspBone` node ([`car_bone`]) is the search's node; each runtime node on its parent
+    ///   chain has the `HIER` node's parent and local matrix; its model matrix ([`car_bone_matrix`]) is
+    ///   `0x470620`'s, bit for bit.
+    /// - The 17 cars [`car`] builds hold the captured inverse inertia and mass, centre of mass, object
+    ///   radius, processContactCallbackDelay 0, actor `+0x25C`, wheel transforms `+0xB0` and owner
+    ///   `+0x1D8` words, bit for bit; the first body's actions are the buoyancy action, then the actor.
+    ///
+    /// Negative controls: without the actor (the slot's steps before it), every car's inverse inertia
+    /// differs; with both `SuspCmpLength`s 0, every car's centre of mass differs; with `InertiaTensorX`
+    /// and `Y` swapped (they differ on all 17), every car's inverse inertia differs. Reversing a car's
+    /// wheels changes none of the 17 centres of mass, so the wheel order is gated by the walk table alone.
+    #[test]
+    fn the_mid_mission_car_actors_are_created_as_the_capture_holds_them() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let template_wheels = |t: u32| wheels.get(&t).map(Vec::as_slice).unwrap_or(&[]);
+
+        let walks = table_rows(include_str!("../gate_data/car_actor/car_wheel_walk_MM.tsv"));
+        assert_eq!(walks.len(), 454, "the walk table's keys");
+        let mut walk_differs = Vec::new();
+        for r in &walks {
+            let key = hex(&r["key"]);
+            if r["fallback"] != "0" || captured_wheels(&r["walk"]) != template_wheels(key) {
+                walk_differs.push(format!("0x{key:08X}: fallback {}, walk {:08X?}", r["fallback"], captured_wheels(&r["walk"]).iter().map(|w| w.susp_bone).collect::<Vec<_>>()));
+            }
+        }
+        assert_eq!(walk_differs, Vec::<String>::new(), "keys whose walk is not the template's records in record order");
+
+        let rows = table_rows(include_str!("../gate_data/car_actor/car_actor_MM.tsv"));
+        assert_eq!(rows.len(), 19, "the capture's cars");
+        let (mut same, mut hulls, mut differ) = (0, 0, Vec::new());
+        let mut swapped_tested = 0;
+        for r in &rows {
+            let (guid, template, model) = (hex(&r["guid"]), hex(&r["template"]), hex(&r["model"]));
+            let mut d = Vec::new();
+            let mut eq = |what: &str, got: String, want: String| {
+                if got != want {
+                    d.push(format!("{what}: built {got}, captured {want}"));
+                }
+            };
+            eq("owner +0x130, links' +0x64", format!("{} {}", r["owner130"], r["link64"]), "1 1".into());
+            eq("walk fallback", r["fallback"].clone(), "1".into());
+            let walk = captured_wheels(&r["walk"]);
+            eq("walk", format!("{walk:08X?}"), format!("{:08X?}", template_wheels(template)));
+            let m = unit(&mut w, model);
+            let bones: Vec<(usize, usize)> = r["bone"].split(';').map(|b| b.split_once(':').map(|(p, n)| (p.parse().expect("pair"), n.parse().expect("node"))).expect("pair:node")).collect();
+            for (k, (wh, (_, node))) in walk.iter().zip(&bones).enumerate() {
+                eq(&format!("wheel {k} bone node"), format!("{:?}", car_bone(&m.hier, wh.susp_bone)), format!("{:?}", Ok::<usize, String>(*node)));
+            }
+            for n in r["nodes"].split(';') {
+                let p: Vec<&str> = n.splitn(3, ':').collect();
+                let (k, parent): (usize, i32) = (p[0].parse().expect("node"), p[1].parse().expect("parent"));
+                let local: [u32; 16] = words(p[2]);
+                let h = &m.hier[k];
+                eq(&format!("node {k} parent"), format!("{:?}", h.parent.map(|p| p as i32).unwrap_or(-1)), format!("{parent}"));
+                eq(&format!("node {k} local"), format!("{:08X?}", h.local.map(f32::to_bits)), format!("{local:08X?}"));
+            }
+            for (k, (s, (_, node))) in r["bone_matrix"].split(';').zip(&bones).enumerate() {
+                let want: [u32; 16] = words(s);
+                let got = car_bone_matrix(&m.hier, *node).map(|x| x.map(f32::to_bits));
+                eq(&format!("wheel {k} bone matrix"), format!("{got:08X?}"), format!("{:08X?}", Ok::<[u32; 16], String>(want)));
+            }
+            let record = cars.get(&template).unwrap_or_else(|| panic!("car 0x{guid:08X}: template 0x{template:08X} has no record"));
+            let records = CarRecords { physics: record, wheels: template_wheels(template) };
+            let physics = templates.physics.get(&template).copied().unwrap_or_default();
+            let g1 = captured_cars().into_iter().find(|c| c.guid == guid).unwrap_or_else(|| panic!("car 0x{guid:08X} is not in the G1 table"));
+            let enable = || EnableBits { words: g1.enable.clone() };
+            let build = |records: CarRecords| car(records, &m, guid, &physics, IDENTITY_MATRIX, enable(), SystemGroups::Owner(g1.groups));
+            if record.i32(CAR_USE_IKARUGA_SHAPE) == 1 {
+                assert!(build(records).is_err_and(|e| e.contains("FUN_004363A0")), "car 0x{guid:08X}: UseIkarugaShape = 1 is refused");
+                hulls += 1;
+                continue;
+            }
+            let b = build(records).unwrap_or_else(|e| panic!("car 0x{guid:08X}: {e}"));
+            let actor = b.actor.as_ref().expect("the car's actor");
+            let motion = &b.bodies[0].body.motion;
+            let inertia = |m: &mercs2_physics::hkp::Motion| format!("{:08X?}", m.inertia_and_mass_inv.map(f32::to_bits));
+            let com = |m: &mercs2_physics::hkp::Motion| format!("{:08X?}", m.com_local.map(f32::to_bits));
+            eq("inertiaAndMassInv", inertia(motion), format!("{:08X?}", words::<4>(&r["inertia_mass_inv"])));
+            eq("comLocal", com(motion), format!("{:08X?}", words::<4>(&r["com_local"])));
+            eq("objectRadius", format!("{:08X}", motion.object_radius.to_bits()), r["radius"].clone());
+            eq("processContactCallbackDelay", format!("{:04X}", b.bodies[0].body.process_contact_callback_delay), r["delay96"].clone());
+            eq("actor +0x25C", format!("{:08X}", actor.volume.to_bits()), r["volume25C"].clone());
+            eq("owner +0x1D8", actor.wheels.iter().map(|w| format!("{:08X}", w.record.susp_bone)).collect::<Vec<_>>().join(","), r["susp1D8"].clone());
+            eq("wheels", actor.wheels.len().to_string(), r["wheels"].clone());
+            let transforms: Vec<[u32; 16]> = r["wheel_transform"].split(';').map(words).collect();
+            eq("wheel transforms", format!("{:08X?}", actor.wheels.iter().map(|w| w.transform.map(f32::to_bits)).collect::<Vec<_>>()), format!("{transforms:08X?}"));
+            eq("first body's actions", format!("{BUOYANCY_ACTION:08X},{CAR_ACTOR:08X}"), r["actions"].clone());
+            if !d.is_empty() {
+                println!("[car-g2] car 0x{guid:08X} (template 0x{template:08X}, model 0x{model:08X}): {d:#?}");
+                differ.push(guid);
+            }
+            let groups_of = SystemGroups::Owner(g1.groups);
+            let args = build_args(class_record(CAR_OWNER).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, enable()).unwrap_or_else(|e| panic!("{e}"));
+            let without = car_links(record, &m, guid, &physics, &args, groups_of).unwrap_or_else(|e| panic!("car 0x{guid:08X}, without the actor: {e}"));
+            assert_ne!(inertia(&without.bodies[0].body.motion), inertia(motion), "car 0x{guid:08X}: the slot without the actor gives the actor's inertia");
+            let mut flat = *record;
+            flat.words[CAR_FRONT_SUSP_CMP_LENGTH / 4] = 0;
+            flat.words[CAR_REAR_SUSP_CMP_LENGTH / 4] = 0;
+            let control = build(CarRecords { physics: &flat, ..records }).unwrap_or_else(|e| panic!("car 0x{guid:08X}, SuspCmpLength 0: {e}"));
+            assert_ne!(com(&control.bodies[0].body.motion), com(motion), "car 0x{guid:08X}: SuspCmpLength 0 gives the captured centre of mass");
+            if record.words[CAR_INERTIA_TENSOR / 4] != record.words[CAR_INERTIA_TENSOR / 4 + 1] {
+                let mut swapped = *record;
+                swapped.words.swap(CAR_INERTIA_TENSOR / 4, CAR_INERTIA_TENSOR / 4 + 1);
+                let control = build(CarRecords { physics: &swapped, ..records }).unwrap_or_else(|e| panic!("car 0x{guid:08X}, InertiaTensor X and Y swapped: {e}"));
+                assert_ne!(inertia(&control.bodies[0].body.motion), inertia(motion), "car 0x{guid:08X}: InertiaTensor X and Y swapped gives the captured inertia");
+                swapped_tested += 1;
+            }
+            same += 1;
+        }
+        assert_eq!(differ, Vec::<u32>::new(), "car actors created otherwise than the capture holds them");
+        assert_eq!((same, hulls), (17, 2));
+        assert_eq!(swapped_tested, 17, "cars whose InertiaTensorX and Y differ");
     }
 
     /// The placed hi-res terrain tiles of `layers_static`.
@@ -4237,18 +4616,18 @@ mod retail {
                 continue;
             }
             if let Some(j) = (1..built.len()).find(|&j| !built[j].body.is_fixed()) {
-                found = Some((*key, *model, u.physics.clone(), u.intact.clone(), *physics, row, enabled[j], built[j].node));
+                found = Some((*key, *model, u.physics.clone(), u.intact.clone(), u.hier.clone(), *physics, row, enabled[j], built[j].node));
                 break;
             }
         }
-        let (key, model, physics, intact, entity, row, root, node) = found.expect("a base-layer dynamic prop whose first link is fixed and a later one moves");
+        let (key, model, physics, intact, hier, entity, row, root, node) = found.expect("a base-layer dynamic prop whose first link is fixed and a later one moves");
         println!("[mass-zero] prop 0x{key:08X} model 0x{model:08X}: root {root} (node {node}) builds the later moving body");
         let massless = crate::worldutil::EntityPhysics { prop: Some(mercs2_formats::physics_components::PropPhysics { mass: 0.0, ..row }), ..entity };
-        let unit = UnitModel { physics, intact };
+        let unit = UnitModel { physics, intact, hier };
         let mut counter = 0;
         let as_is = prop_unit(&unit, key, &massless, IDENTITY_MATRIX, unit.enable_bits(&unit.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
         assert!(!matches!(&as_is, PropUnit::Interim(r) if r.contains("Mass is 0")), "the first link is the fixed body: no mass-0 refusal");
-        let mut front = UnitModel { physics: unit.physics.clone(), intact: unit.intact.clone() };
+        let mut front = UnitModel { physics: unit.physics.clone(), intact: unit.intact.clone(), hier: unit.hier.clone() };
         front.physics.records.nodes[root].hash = 0x255E_AB53;
         let mut counter = 0;
         match prop_unit(&front, key, &massless, IDENTITY_MATRIX, front.enable_bits(&front.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}")) {
