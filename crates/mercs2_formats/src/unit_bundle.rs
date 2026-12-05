@@ -29,13 +29,11 @@
 //! `Rider` rows (`0xDF8388`), 0 and -1 skipped, at most 0x80, sorted as signed words (`0x4EACC0` -> `[0x245E5B4]`
 //! = `0x533C90`) and stripped by [`exe_dedup`] (`0x4EADB0` -> `[0x245F6FC]` = `0x59C7A0`, the same code on words) —
 //! each gathered the same way after it, into the room left. A record's secondary key is its first word when the
-//! class's `COMP` info marks it keyed ([`Component::keyed`]), else 0. A container keeps one row per owner and record
-//! word `+8` (`NAME` in `PhysicalLink` / `SeatLink`): a later record with the same word rewrites the row, so an owner
-//! with two records naming the same `NAME` links one unit (gate P5's emulator child lists: three shipped units
-//! differ without it). That outcome is gated; the mechanism (the add `FUN_00649180` finding the row by its subKey) is
-//! inferred, not read. Which record's unit a shared row keeps is not discriminated (no shipped owner has two records
-//! with one `+8` word and different units; the port keeps the later), nor whether `Rider` rows (no `+8` word)
-//! collapse the same way.
+//! class's `COMP` info marks it keyed ([`Component::keyed`]), else 0. A container keeps one row per owner and
+//! sub-key ([`WorldEntity::link_rows`], the add `FUN_00649180` read): `NAME` (record word `+8`) for `PhysicalLink`,
+//! `SeatLink` and `EntranceLink`, the secondary key for `RiderLink`, the seat hash (word `+0`) for `Rider`. A later
+//! record with the same sub-key rewrites the row and keeps its secondary key, so an owner with two records naming the
+//! same `NAME` links one unit (gate P5's emulator child lists: three shipped units differ without it).
 //!
 //! Gate P5 (`mercs2_engine/tests/unit_bundle_retail.rs`): the first build's order, map slots, head words, label flags
 //! and references equal both captures' map (equal in both); every gather equals, in order, what `0x4E9C00` wrote when
@@ -45,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model_name::template_model_names;
 use crate::types::{TYPE_HASH_ANIM_STATE_MACHINE, TYPE_HASH_FACEFX_ACTOR, TYPE_HASH_MODEL, TYPE_HASH_STANCE};
-use crate::worldentity::{Component, Payload, WorldEntity};
+use crate::worldentity::{Component, Payload, SubKey, WorldEntity};
 
 /// `0x632E10` passes 100 as the room for a unit's references (`0x632E5A`).
 pub const MAX_REFERENCES: usize = 100;
@@ -57,6 +55,8 @@ pub const MODEL_LABEL: u32 = 0x2B8D_1FDF;
 /// linked unit is the row's secondary key (`false`: the record's word `+4`, `Rider`).
 pub const LINK_CLASSES: [(&str, bool); 5] =
     [("PhysicalLink", true), ("RiderLink", true), ("SeatLink", true), ("EntranceLink", true), ("Rider", false)];
+/// The sub-key each of [`LINK_CLASSES`]' readers passes the add `FUN_00649180` ([`SubKey`]).
+const LINK_SUB_KEYS: [SubKey; 5] = [SubKey::Word(2), SubKey::Secondary, SubKey::Word(2), SubKey::Word(2), SubKey::Word(0)];
 
 /// One asset a bundle names: `{key, type}` as the exe holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -113,30 +113,16 @@ impl BundleSource {
             }
         }
         let mut links: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for (class, secondary) in LINK_CLASSES {
-            // a container holds one row per (owner, the record's +8 word): a later record with the same word
-            // rewrites the row (gate P5's emulator child lists; see the module docs)
-            let mut rows: BTreeMap<(u32, u32), usize> = BTreeMap::new();
-            for c in we.groups_of(class) {
-                for r in &c.records {
-                    let (linked, sub) = if secondary {
-                        let b = fixed(c, &r.payload, &r.keys, 12)?;
-                        (if c.keyed { word(b, 0) } else { 0 }, Some(word(b, 2)))
-                    } else {
-                        (word(fixed(c, &r.payload, &r.keys, 8)?, 1), None)
-                    };
-                    for &k in &r.keys {
-                        let list = links.entry(k).or_default();
-                        match sub.and_then(|s| rows.get(&(k, s)).copied()) {
-                            Some(i) => list[i] = linked,
-                            None => {
-                                if let Some(s) = sub {
-                                    rows.insert((k, s), list.len());
-                                }
-                                list.push(linked);
-                            }
-                        }
+        for ((class, secondary), sub) in LINK_CLASSES.into_iter().zip(LINK_SUB_KEYS) {
+            // the rows the class's container keeps ([`WorldEntity::link_rows`]; see the module docs)
+            for (k, rows) in we.link_rows(class, sub)? {
+                let list = links.entry(k).or_default();
+                for r in rows {
+                    let min = if secondary { 12 } else { 8 };
+                    if r.record.len() < min {
+                        return Err(format!("{class}: template 0x{k:08X}: a record of {} bytes, not at least {min}", r.record.len()));
                     }
+                    list.push(if secondary { r.secondary } else { word(r.record, 1) });
                 }
             }
         }
