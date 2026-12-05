@@ -2,18 +2,18 @@
 //!
 //! The script host's seat map says who sits in what and in which seat type
 //! ([`GameScriptHost::seated`](crate::script_host::GameScriptHost::seated)). Each fixed step
-//! [`seat_riders`] puts every rider whose vehicle is built at its seat's node, and
 //! [`scene_follows_vehicles`] writes each moved vehicle's transform to its SceneObject row, which
 //! re-cells it in the hibernation grid.
 //!
-//! A seated rider's SceneObject is its vehicle's at the seat's node: in the capture
-//! `20261103_new-game-first-mission-start` the hero's row is the opening boat's moved to the boat
-//! model's node `0xD6EBE292`, the `HardPoint` of the boat's driver `SeatLink`, with the boat's
-//! rotation, and the boat carries a `RuntimePhysicalLink` from that node to the hero.
+//! A seated rider is a `RuntimePhysicalLink` child of its vehicle, hung at its seat's hardpoint
+//! ([`StreamingWorld::seat_link`](crate::game_world::StreamingWorld::seat_link)), and the link solve
+//! places it ([`crate::link_tree`]): in the capture `20261103_new-game-first-mission-start` the
+//! boat carries a row from its node `0xD6EBE292`, the `HardPoint` of its driver `SeatLink`, to the
+//! hero, and the hero's row and record are the solve's (`handoff/parity/ws-weapons35/explore_0x0.txt`).
 
 use mercs2_core::{GuidMap, Transform, World};
 
-use crate::vehicle::components::{Seats, Vehicle};
+use crate::vehicle::components::Vehicle;
 
 /// The water the Havok world's actions sample: the water mechanism's waterline queries
 /// (`mercs2_water::waterline`).
@@ -60,57 +60,13 @@ impl mercs2_physics::hkp::buoyancy::BuoyancyWater for Waters<'_> {
     }
 }
 
-/// Put each seated rider at its seat. `seated` is `(rider, vehicle, seat type)`. A pair whose rider
-/// or vehicle has no entity yet is left for a later step. An error for a built vehicle that has no
-/// seat of the type, or whose model lacks the seat's node.
-///
-/// The link solve (`0x4FC470`) also writes a rider's RuntimeSceneObject record when it has one
-/// (`test ebx,ebx` at `0x4FCA33`; `0x4FCAAB`–`0x4FCAF1`): position, rotation, and the counter as
-/// `max(record, solve) + 1`. The solve's counter (`[esp+0x24]`, from the vehicle frame's at
-/// `0x4FC9EE`–`0x4FCA2F`) is not ported, so a rider with a record is an error.
-pub fn seat_riders(world: &mut World, guids: &mut GuidMap, seated: &[(u64, u64, String)]) -> Result<(), String> {
-    for (rider, vehicle, kind) in seated {
-        let key = |guid: u64| u32::try_from(guid).map_err(|_| format!("seat of 0x{rider:X} in 0x{vehicle:X}: 0x{guid:X} is not an entity key"));
-        let (rider_key, vehicle_key) = (key(*rider)?, key(*vehicle)?);
-        let (Some(rider_e), Some(vehicle_e)) = (guids.entity_of(rider_key), guids.entity_of(vehicle_key)) else { continue };
-        let at = *world.get::<&Transform>(vehicle_e).map_err(|_| format!("vehicle 0x{vehicle_key:08X} has no Transform"))?;
-        let (translation, rotation) = {
-            let seats = world
-                .get::<&Seats>(vehicle_e)
-                .map_err(|_| format!("0x{rider_key:08X} is seated in 0x{vehicle_key:08X}, whose template has no SeatLink"))?;
-            let node = seats
-                .of_type(kind)
-                .ok_or_else(|| format!("0x{rider_key:08X} is seated in 0x{vehicle_key:08X}, which has no seat of type {kind:?}"))?;
-            node.local.ok_or_else(|| {
-                format!("0x{rider_key:08X} is seated in 0x{vehicle_key:08X}, whose model has no node 0x{:08X}", node.seat.hard_point)
-            })?
-        };
-        let (pos, quat) = (at.translation + at.rotation * translation, at.rotation * rotation);
-        let mut t = world.get::<&mut Transform>(rider_e).map_err(|_| format!("rider 0x{rider_key:08X} has no Transform"))?;
-        if t.translation != pos || t.rotation != quat {
-            t.translation = pos;
-            t.rotation = quat;
-            // The link solve writes a rider's row in place (`0x4FCA33`..`0x4FCAA4`), which the physics
-            // listener `0x434EA0` does not hear: the rider's actor takes the solve's float transform
-            // (`crate::locomotion::seated_humans_follow_rows`).
-            guids.set_transform_skipping_physics(rider_key, pos.to_array(), quat.to_array());
-        }
-        if guids.runtime_scene(rider_key).is_some() {
-            return Err(format!(
-                "rider 0x{rider_key:08X} has a RuntimeSceneObject record: the link solve's write of it (0x4FCAAB..0x4FCAF1) needs the solve's counter [esp+0x24] (0x4FC9EE..0x4FCA2F), which is not ported"
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Where a rider is, as its physics actor needs it ([`crate::locomotion::Riding`]): on foot for
 /// `None`, else the `SeatParameters` flags of the seat of type `kind` of `vehicle`, read from the
 /// vehicle's template, so a vehicle with no entity yet (a `Pg.Spawn` of this pump, a placed one
 /// asleep) answers as a built one. The exe reads the seat object's own `SeatParameters` through
 /// its SceneObject `+0x14` template (`0x53A55C`–`0x53A592`: `0x648D80` on `0xDF8458`, then
 /// `0x5857E0` on `0x17BD808`); here the seat's template is its vehicle template's `SeatLink`
-/// record's, the records [`Seats`] are built from for the template the vehicle's SceneObject row
+/// record's, the records [`Seats`](crate::vehicle::components::Seats) are built from for the template the vehicle's SceneObject row
 /// names (`game_world.rs` `attach_seats` with the row's `o.parent`, the `Pg.Spawn` row's template).
 /// `templates` is [`StreamingWorld::template_seats`](crate::game_world::StreamingWorld::template_seats).
 /// A vehicle without a SceneObject row, whose template has no `SeatLink` or no seat of the type,
@@ -331,48 +287,6 @@ mod tests {
         SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 }
     }
 
-    /// The capture's numbers: the boat at its origin with its yaw, the driver's node at
-    /// (-0.65, 0, -2), the hero's row 1.768 west and 1.139 south of the boat's.
-    #[test]
-    fn a_rider_sits_at_its_seats_node() {
-        let mut world = World::new();
-        let mut guids = GuidMap::new();
-        let boat_at = Transform {
-            translation: Vec3::new(-1726.966_43, -36.356_97, 2068.790_77),
-            rotation: Quat::from_xyzw(0.000_78, 0.335_51, 0.005_25, 0.942_02).normalize(),
-            scale: Vec3::ONE,
-        };
-        let boat = world.spawn((boat_at, Seats(vec![seat(false, None), seat(true, Some((Vec3::new(-0.65, 0.0, -2.0), Quat::IDENTITY)))])));
-        let hero = world.spawn((Transform::IDENTITY,));
-        guids.bind(0x000B_378F, boat);
-        guids.bind(0x4000_4E98, hero);
-        guids.set_scene(0x4000_4E98, row([0.0; 3]));
-        seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap();
-        let t = *world.get::<&Transform>(hero).unwrap();
-        let retail = Vec3::new(-1728.734_38, -36.367_84, 2067.651_86);
-        assert!(t.translation.distance(retail) < 0.01, "{:?} against the capture's {retail:?}", t.translation);
-        assert_eq!(t.rotation, boat_at.rotation);
-        assert_eq!(guids.scene(0x4000_4E98).unwrap().pos, t.translation.to_array());
-        assert_eq!(guids.take_moved(), vec![0x4000_4E98]);
-        assert!(guids.take_transform_writes().is_empty(), "the physics listener does not hear the link solve's write");
-        // A second step moves nothing.
-        seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap();
-        assert!(guids.take_moved().is_empty());
-        // A rider with a RuntimeSceneObject record: the solve's write of it needs its counter, not ported.
-        let rec = mercs2_core::RuntimeSceneObject {
-            pos: [0.0; 3],
-            stamp: 1,
-            quat: [0.0, 0.0, 0.0, 1.0],
-            wake_radius: 0,
-            model_instance: 0,
-            render_object: 0,
-            render_countdown: 0,
-        };
-        guids.insert_runtime_scene(0x4000_4E98, rec);
-        let err = seat_riders(&mut world, &mut guids, &[(0x4000_4E98, 0x000B_378F, "d".to_string())]).unwrap_err();
-        assert!(err.contains("0x4FCAAB") && err.contains("[esp+0x24]"), "{err}");
-    }
-
     /// `FUN_00535590`'s bands, with the two boundaries its compare order fixes.
     #[test]
     fn a_turn_value_picks_its_steering_state() {
@@ -431,22 +345,6 @@ mod tests {
         assert!(steers_by_sweep(id("Motorcycle", "anything"), VehicleClass::Bike));
         assert!(!steers_by_sweep(id("Motorcycle", "anything"), VehicleClass::Car));
         assert!(!steers_by_sweep(id("Jetski", "anything"), VehicleClass::Helicopter));
-    }
-
-    #[test]
-    fn a_seat_that_cannot_be_found_is_an_error() {
-        let mut world = World::new();
-        let mut guids = GuidMap::new();
-        let boat = world.spawn((Transform::IDENTITY, Seats(vec![seat(true, None)])));
-        let hero = world.spawn((Transform::IDENTITY,));
-        guids.bind(1, boat);
-        guids.bind(2, hero);
-        let mut err = |kind: &str| seat_riders(&mut world, &mut guids, &[(2, 1, kind.to_string())]).unwrap_err();
-        let (no_seat, no_node) = (err("g"), err("d"));
-        assert!(no_seat.contains("no seat of type \"g\""), "{no_seat}");
-        assert!(no_node.contains("no node 0xD6EBE292"), "{no_node}");
-        // A vehicle that is not built is not an error: the rider is seated when it is.
-        seat_riders(&mut world, &mut guids, &[(2, 99, "d".to_string())]).unwrap();
     }
 
     /// A rider's seat is read from its vehicle's template through the vehicle's SceneObject row, with
