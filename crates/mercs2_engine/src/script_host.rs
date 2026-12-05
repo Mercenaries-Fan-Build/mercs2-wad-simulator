@@ -646,15 +646,21 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
         let key = self.key_of(character)?;
         Ok(self.links()?.records_under(key).into_iter().map(|r| r.hardpoint).collect())
     }
+    /// `0x688770` → `0x02467440` on the character's model instance
+    /// ([`crate::game_world::StreamingWorld::instance_hardpoint`], `HardpointLookup::FindTransforms`).
     fn character_has_hardpoint(&mut self, character: Entity, hardpoint: u32) -> Result<bool, String> {
         let key = self.key_of(character)?;
-        Err(format!("0x00526EAB: 0x688770 (slot 0x0245F684 -> 0x02467440) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (its RuntimeSceneObject +0x30), not ported"))
+        let stream = self.stream.ok_or_else(|| format!("0x00526EAB: 0x688770(0x{hardpoint:08X}) reads 0x{key:08X}'s model instance, which the streaming world holds, and none is attached"))?;
+        let mut stream = stream.try_borrow_mut().map_err(|_| format!("0x00526EAB: 0x688770(0x{hardpoint:08X}) on 0x{key:08X}: the streaming world is borrowed during the dock pick"))?;
+        Ok(stream.instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, key, hardpoint)?.is_some())
     }
+    /// `0x688720` → `0x004C0E30` → `0x02467440` on the weapon's model instance, then the record frame of its
+    /// matrix ([`crate::game_world::hardpoint_record_frame`]).
     fn weapon_hardpoint_frame(&mut self, weapon: Entity, hardpoint: u32) -> Result<Option<mercs2_combat::inventory::HardpointFrame>, String> {
         let key = self.key_of(weapon)?;
-        Err(format!(
-            "0x005270EA: 0x688720 (slot 0x0245E668 -> 0x004C0E30) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (its RuntimeSceneObject +0x30), and 0x4017A0 / 0x8231D0 turn its matrix into the record's transform; not ported"
-        ))
+        let stream = self.stream.ok_or_else(|| format!("0x005270EA: 0x688720(0x{hardpoint:08X}) reads 0x{key:08X}'s model instance, which the streaming world holds, and none is attached"))?;
+        let mut stream = stream.try_borrow_mut().map_err(|_| format!("0x005270EA: 0x688720(0x{hardpoint:08X}) on 0x{key:08X}: the streaming world is borrowed during the attach"))?;
+        Ok(stream.instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, key, hardpoint)?.map(|m| crate::game_world::hardpoint_record_frame(&m)))
     }
     /// The streaming world's insert, which runs the add listeners on a new row
     /// ([`crate::game_world::StreamingWorld::physical_link_insert`]).
