@@ -148,11 +148,16 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
-    for (template, class) in [(0x8000_7212, EquipmentType::Primary), (0x8000_2331, EquipmentType::Secondary), (0x8000_5FD3, EquipmentType::Secondary)] {
+    // TYPE and the hand attach's +0x0C / +0x10 (the Carbine: 0, bone_attach_rhand 0xF450ED0D; worldentity,
+    // docs/data/weapon_fields.tsv 8261..8265; the NG capture's Carbine row, ws-weapons33 explore.txt).
+    for (template, class, remote) in
+        [(0x8000_7212, EquipmentType::Primary, 0xF450_ED0D), (0x8000_2331, EquipmentType::Secondary, 0), (0x8000_5FD3, EquipmentType::Secondary, 0)]
+    {
         let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         assert_eq!(guids.borrow().scene(key).map(|r| r.template), Some(template), "SceneObject +0x14");
         let e = guids.borrow().entity_of(key).unwrap_or_else(|| panic!("0x{template:08X}: no entity bound to 0x{key:08X}"));
-        assert_eq!(ecs.borrow().get::<&Equipment>(e).ok().map(|q| *q), Some(Equipment { class }), "0x{template:08X}");
+        let want = Equipment { class, local_hardpoint: 0, remote_hardpoint: remote };
+        assert_eq!(ecs.borrow().get::<&Equipment>(e).ok().map(|q| *q), Some(want), "0x{template:08X}");
     }
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().entity_of(boat), None, "a template without an Equipment row binds no entity");
@@ -399,8 +404,11 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
 /// `Human.Inventory.SetAllWeapons` with an awake Carbine instance, through the script host its streaming world
 /// is attached to: the give (`FUN_00527450`) posts its event, applies the owner, and its physics notify takes the
 /// Carbine's bodies and collision copy out (`0x5274A5`, the stream borrowed inside the binding while the guid map,
-/// the roster and the ECS world are borrowed); the loadout then stops at the holster attach `FUN_00527030`, the
-/// first container not ported.
+/// the roster and the ECS world are borrowed); the loadout then runs the holster attach `FUN_00527030`, whose dock
+/// pick `FUN_00526C70` walks the Carbine template's four EquipmentDock rows (the first `RemoteHardpoint`
+/// `0x84FDD93A`), finds no RuntimePhysicalLink record under the hero holding it, and stops at the hero's model
+/// hardpoint lookup `0x688770`, which needs the hero's RuntimeSceneObject `+0x30` (its create `0x6696A0` is not
+/// ported): the first container not ported.
 #[test]
 fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
@@ -439,7 +447,7 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     }))
     .expect_err("the loadout stops at the attach");
     let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("FUN_00527030"), "{msg}");
+    assert!(msg.contains("0x688770") && msg.contains("0x84FDD93A") && msg.contains("0x6696A0"), "{msg}");
     assert_eq!(unit_ops(&mut sw.borrow_mut(), carbine), "Rc", "the give's notify took the Carbine out");
     let e = guids.borrow().entity_of(carbine).expect("bound");
     let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("32-bit");
