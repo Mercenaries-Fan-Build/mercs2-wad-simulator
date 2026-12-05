@@ -600,11 +600,6 @@ impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
     }
 }
 
-/// The RuntimeSceneObject create (the ModelName complete `0x6696A0`,
-/// [`crate::game_world::StreamingWorld::model_name_complete`]) runs at the activation complete; a key it did not reach has
-/// no record, which the binding does not take as retail's 0.
-const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, which the port makes only at the activation complete's ModelName listener 0x6696A0; a key without one is not taken as retail's 0 here";
-
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
         self.guids.key_of(e).ok_or_else(|| format!("the loadout's {e:?} has no key"))
@@ -673,12 +668,12 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
             .map_err(|_| format!("0x005271ED: FUN_00649180(0xDF9110, 0x{owner:08X}, 0x{child:08X}): the streaming world is borrowed during the attach"))?;
         stream.physical_link_insert(owner, child, child, record)
     }
-    /// `FUN_00649C60`: the record's `+0x34` ([`mercs2_core::RuntimeSceneObject::render_object`]); a key without a
-    /// record is an error naming the create `0x6696A0`, the port's only maker of records (retail's "no record" answers 0).
+    /// `FUN_00649C60` (`0x00527203`): the record's `+0x34` ([`mercs2_core::RuntimeSceneObject::render_object`]); 0 for
+    /// a key without a record (`0x00649CA5`; run on the new-game capture, `handoff/parity/ws-weapons36/explore_slots.txt`),
+    /// which the attach takes as no render object (`0x0052720A`).
     fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String> {
         let key = self.key_of(weapon)?;
-        let r = self.guids.runtime_scene(key).ok_or_else(|| format!("0x00527203: FUN_00649C60(0x{key:08X}) reads {RSO_NOT_CREATED}"))?;
-        Ok((r.render_object != 0).then_some(r.render_object))
+        Ok(self.guids.runtime_scene(key).map(|r| r.render_object).filter(|&o| o != 0))
     }
     fn mark_render_object(&mut self, render_object: u32) -> Result<(), String> {
         Err(format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10 word (bit 0 set for a weapon hung at hardpoint 0) is not held on mercs2_core::RenderNode; not ported"))
@@ -3438,6 +3433,43 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let profile = mercs2_formats::save::parse(&bytes).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
         BootSaveState::from_profile(&profile).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// The loadout's render-object read `FUN_00649C60` (`0x00527203`): a weapon key with a RuntimeSceneObject record
+    /// answers its `+0x34`; one without answers 0 (`0x00649CA5`), the attach's "no render object" (`0x0052720A`).
+    #[test]
+    fn the_loadout_render_object_is_none_without_a_record() {
+        use mercs2_combat::inventory::LoadoutHost;
+        let mut sh = GameScriptHost::new("vz");
+        let mut ecs = World::new();
+        let (with, without) = (ecs.spawn(()), ecs.spawn(()));
+        let (guids, links, players) = (sh.guids.clone(), sh.links.clone(), sh.player.clone());
+        {
+            let mut gm = guids.borrow_mut();
+            gm.bind(0x4000_0010, with);
+            gm.bind(0x4000_0011, without);
+            let record = mercs2_core::RuntimeSceneObject {
+                pos: [0.0; 3],
+                stamp: 4,
+                quat: [0.0, 0.0, 0.0, 1.0],
+                wake_radius: 0,
+                model_instance: 0x66,
+                render_object: 0x55,
+                render_countdown: 0,
+            };
+            gm.insert_runtime_scene(0x4000_0010, record);
+        }
+        let (gm, roster) = (guids.borrow(), players.borrow());
+        let host = ScriptLoadout {
+            guids: &gm,
+            events: &mut sh.weapon_events,
+            full_logged: &mut sh.weapon_events_full_logged,
+            players: &roster,
+            links: &links,
+            stream: None,
+        };
+        assert_eq!(host.render_object(with), Ok(Some(0x55)));
+        assert_eq!(host.render_object(without), Ok(None), "no record: 0");
     }
 
     /// A named, awake, realized world object the way a layer load and its activation leave one: a
