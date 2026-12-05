@@ -419,30 +419,9 @@ pub struct TemplateRecords {
     /// complete tests (`0x6696C1`, [`crate::game_world::StreamingWorld`]'s `model_name_complete`).
     pub projectile_physics: std::collections::BTreeMap<u32, crate::combat::ProjectilePhysics>,
     /// `PhysicalLink` (container `0xDF6D88`): a template's link rows as the container holds them, in the
-    /// order the spawn worker's cursor walks one owner's rows ([`template_link_rows`]).
+    /// order the spawn worker's cursor walks one owner's rows
+    /// ([`mercs2_formats::physical_link::template_physical_links`]).
     pub physical_links: std::collections::BTreeMap<u32, Vec<mercs2_formats::physical_link::PhysicalLink>>,
-}
-
-/// A template's `PhysicalLink` records as rows of the container `0xDF6D88`, whose sub-key is the record's
-/// `NAME` (the cursor's dedupe set `0x00649970` keys on it, `0x00649B3E`): a later record naming a `NAME` the
-/// owner already has rewrites that row in its place, keeping the row's child (the second key), as the add
-/// `FUN_00649180` does to an (owner, sub-key) row it finds (`mercs2_core::RuntimePhysicalLinks::insert`).
-/// INFERRED that the COMP loader adds the records through `FUN_00649180` (the mechanism `mercs2_formats`'
-/// `unit_bundle` names as inferred; its outcome on the shipped units is gated there). The outcome is the
-/// captures': vanilla names 150 (template, NAME) pairs twice, and the NG / MM container holds one row for
-/// each, the later record's where they differ (`template_link_rows_are_the_captured_container_rows`). With no erase, one
-/// owner's rows are walked in the order they were added: the add places a row at the first empty bucket on
-/// the owner's probe path, past every row the owner already has, and a grow re-places the rows in dense
-/// order (`FUN_00648E70`).
-pub fn template_link_rows(records: &[mercs2_formats::physical_link::PhysicalLink]) -> Vec<mercs2_formats::physical_link::PhysicalLink> {
-    let mut rows: Vec<mercs2_formats::physical_link::PhysicalLink> = Vec::new();
-    for r in records {
-        match rows.iter_mut().find(|row| row.name == r.name) {
-            Some(row) => *row = mercs2_formats::physical_link::PhysicalLink { child: row.child, ..*r },
-            None => rows.push(*r),
-        }
-    }
-    rows
 }
 
 impl TemplateRecords {
@@ -634,10 +613,7 @@ impl TemplateRecords {
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
             projectile_physics: crate::combat::stats::read_projectile_physics(we)?,
-            physical_links: mercs2_formats::physical_link::template_physical_links(we)?
-                .into_iter()
-                .map(|(k, records)| (k, template_link_rows(&records)))
-                .collect(),
+            physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
         })
     }
 }
@@ -2454,15 +2430,6 @@ mod tests {
         assert_eq!(hash_or_name("dead"), Ok(mercs2_formats::hash::pandemic_hash_m2("dead")));
         assert_eq!(hash_or_name("al_hum_soldier_elitea_ub"), Ok(0x037C_DC9B));
         assert!(hash_or_name("0xnothex").is_err());
-    }
-
-    #[test]
-    fn a_later_link_record_with_a_seen_name_rewrites_that_row_in_place() {
-        use mercs2_formats::physical_link::PhysicalLink;
-        let link = |child: u32, name: u32, serial: u32| PhysicalLink { child, hard_point: 0, name, pos: [0.0; 3], serial, quat: [0.0, 0.0, 0.0, 1.0] };
-        let rows = template_link_rows(&[link(0x8000_0001, 0xA, 0), link(0x8000_0002, 0xB, 0), link(0x8000_0003, 0xA, 7)]);
-        // FUN_00649180 on an (owner, sub-key) row it finds: the row keeps its place and its second key (the child).
-        assert_eq!(rows, vec![link(0x8000_0001, 0xA, 7), link(0x8000_0002, 0xB, 0)]);
     }
 
     #[test]
