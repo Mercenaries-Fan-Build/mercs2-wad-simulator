@@ -29,7 +29,7 @@
 use crate::orchestrator::{default_state_index, HierNode, StateMachine};
 use crate::ucfx::{parse_ucfx_tree, UcfxNode};
 use crate::ucfx_codec::{exact_len, leaf, marker, u16_at, u32_at};
-use crate::worldentity::{Payload, WorldEntity};
+use crate::worldentity::{Payload, SubKey, WorldEntity};
 use std::collections::BTreeMap;
 
 /// The `visible` switch state (`pandemic_hash_m2("visible")`) a shown part's node enters.
@@ -474,7 +474,8 @@ pub struct KitTemplate {
     /// such record: the game then has no face to bind. It is not the model's name: `pmc_hum_jen`
     /// wears `pmc_hum_jennifer`.
     pub face_actor: Option<u32>,
-    /// The template keys its `Rider` records seat (record `+4`), in record order.
+    /// The template keys its `Rider` records seat (record `+4`), one per seat hash (record `+0`) in the
+    /// order the container adds them.
     pub riders: Vec<u32>,
 }
 
@@ -533,17 +534,18 @@ pub fn kit_templates(we: &WorldEntity) -> Result<Vec<KitTemplate>, String> {
             }
         }
     }
+    // One row per (template, seat hash): the reader `0x63B670` adds each record under its word 0
+    // ([`WorldEntity::link_rows`], container `0xDF8388`), so a later record for a seat rewrites the row.
     let mut riders: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for c in we.groups_of("Rider") {
-        for r in &c.records {
-            let rider = match &r.payload {
-                Payload::Fixed(b) if b.len() == 8 => u32_at(b, 4),
-                p => return Err(format!("Rider: payload {p:?} is not a seat hash and a template key")),
-            };
-            for &k in &r.keys {
-                riders.entry(k).or_default().push(rider);
-            }
-        }
+    for (k, rows) in we.link_rows("Rider", SubKey::Word(0))? {
+        let seated = rows
+            .into_iter()
+            .map(|r| match r.record.len() {
+                8 => Ok(u32_at(r.record, 4)),
+                n => Err(format!("Rider: template 0x{k:08X}: a record of {n} bytes is not a seat hash and a template key")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        riders.insert(k, seated);
     }
     Ok(models
         .iter()
