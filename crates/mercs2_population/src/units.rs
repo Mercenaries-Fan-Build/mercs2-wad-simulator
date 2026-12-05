@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mercs2_formats::unit_list::{weighting, RuntimeUnitList, UnitBag, UnitListEntry};
 
+use crate::lists::PopulationLists;
+
 /// A spawner's unit choice: whose spawner it is, which list, which rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnitChoice {
@@ -24,11 +26,13 @@ pub struct UnitChoice {
     pub weighting: u32,
 }
 
-/// The unit lists, their runtime (sorted) form, the vehicle units, and the live bags.
+/// The unit lists' entries, the population-list layer that builds their runtime (sorted) form on demand
+/// (`FUN_004E8510`, [`crate::lists`]), the vehicle units, and the live bags.
 #[derive(Default, Debug)]
 pub struct UnitCatalog {
     entries: BTreeMap<u32, Vec<UnitListEntry>>,
-    lists: BTreeMap<u32, RuntimeUnitList>,
+    /// The runtime lists, the loaded lists and the unit records the regions' references keep.
+    pub lists: PopulationLists,
     vehicles: BTreeSet<u32>,
     bags: HashMap<u32, UnitBag>,
 }
@@ -38,16 +42,20 @@ impl UnitCatalog {
     /// density gate budgets vehicles and people separately). An error when a list is past
     /// `MAX_LIST_ENTRIES`.
     pub fn new(entries: BTreeMap<u32, Vec<UnitListEntry>>, vehicles: BTreeSet<u32>) -> Result<UnitCatalog, String> {
-        let mut lists = BTreeMap::new();
         for (&k, e) in &entries {
-            lists.insert(k, RuntimeUnitList::build(e).map_err(|err| format!("PopulationList 0x{k:08X}: {err}"))?);
+            RuntimeUnitList::build(e).map_err(|err| format!("PopulationList 0x{k:08X}: {err}"))?;
         }
-        Ok(UnitCatalog { entries, lists, vehicles, bags: HashMap::new() })
+        Ok(UnitCatalog { entries, lists: PopulationLists::default(), vehicles, bags: HashMap::new() })
+    }
+
+    /// The `PopulationList` entries of every list key, in data order.
+    pub fn entries(&self) -> &BTreeMap<u32, Vec<UnitListEntry>> {
+        &self.entries
     }
 
     /// Whether `list` is a `PopulationList` key.
     pub fn has_list(&self, list: u32) -> bool {
-        self.lists.contains_key(&list)
+        self.entries.contains_key(&list)
     }
 
     /// The units `list` can spawn (every entry; empty for an unknown list).
@@ -87,10 +95,13 @@ impl UnitCatalog {
     }
 
     fn choose(&mut self, c: &UnitChoice, owner_health: impl FnOnce() -> f32, next: &mut dyn FnMut() -> u32) -> Option<u32> {
-        let list = self
+        // FUN_004E8510: no runtime list (the table full) chooses nothing
+        let li = self
             .lists
-            .get(&c.unit_list)
-            .unwrap_or_else(|| panic!("UnitList 0x{:08X}: spawners are checked at registration", c.unit_list));
+            .table
+            .find_or_build(c.unit_list, &self.entries)
+            .unwrap_or_else(|e| panic!("UnitList 0x{:08X}: {e}", c.unit_list))?;
+        let list = self.lists.table.list(li);
         match c.weighting {
             weighting::NONE | weighting::AUTO_SQUAD_COMPOSITION => list.draw_uniform(next),
             weighting::SIMPLE => list.draw_weighted(next),
