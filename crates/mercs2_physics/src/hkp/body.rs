@@ -28,9 +28,12 @@
 //! - Which layer record and quality each owner class passes, the node-enable bitset, the owner's merge
 //!   flag (`+0x15`), its subsystem bits (vtable `+0x104`) and the two runtime globals the code reads
 //!   (`0x117502A`, `0x2460574`) are the caller's ([`BuildArgs`]).
-//! - The update path (an owner that already has bodies: `FUN_0041A7D0` re-filtering, `FUN_004325C0`), the
-//!   two-pass build (`req+0x30`, which CreatePhysics never sets) and the post-build pass `FUN_0041A570`
-//!   (SecuROM-moved, not read) are not ported: [`build_bodies`] builds an owner's first bodies.
+//! - The two-pass flag (`req+0x30`) is CreatePhysics' `[ebp+0x20]`, which the owner's build slot passes
+//!   ([`BuildArgs::two_pass`]); the link's second shape it gives ([`BuiltBody::link_shape`]) has no ported
+//!   reader.
+//! - The update path (an owner that already has bodies: `FUN_0041A7D0` re-filtering, `FUN_004325C0`) and the
+//!   post-build pass `FUN_0041A570` (SecuROM-moved, not read) are not ported: [`build_bodies`] builds an
+//!   owner's first bodies.
 
 use mercs2_formats::havok::RawPackfile;
 use mercs2_formats::phy2_wrapper::{mopp_object, parse_phy2_records, phy2_packfile, wp_array, MassRecord, Node, Phy2Records};
@@ -482,6 +485,12 @@ pub struct BuildArgs {
     /// of mass above 0 the cinfo motion type 5 instead of 1 (`0x41AAFA`, `0x418556`–`0x41857E`).
     /// CreatePhysics passes the literal 0 (`push 0` at `0x430FE1`).
     pub stabilized: bool,
+    /// REQ `+0x30`, the two-pass flag: `FUN_0041B0D0`'s eighth stack argument (`0x41B155`, stored at
+    /// `0x41B180`), which CreatePhysics forwards from its `[ebp+0x20]` (`0x430FBF`). Set, the body's
+    /// shape is built from the shape records of pass 1 and those of pass 0 make the link's second shape
+    /// (`0x41A967`–`0x41A9D4`); when pass 1 gives no shape the body takes pass 0's (`0x41A9D6`). The
+    /// owner's build slot chooses it ([`BuiltBody::link_shape`]).
+    pub two_pass: bool,
 }
 
 // ───────────────────────────── the body ─────────────────────────────
@@ -501,6 +510,12 @@ pub struct BuiltBody {
     /// The entity: its motion (`+0xD0`, type 4 box, 2 sphere, 5 stabilized box or 7 fixed), material, uid
     /// (`0xFFFFFFFF` from the entity ctor `0x8DDBF4`), process-contact delay and deactivator state.
     pub body: RigidBody,
+    /// The link's second shape (`link + 0x3C`, stored at `0x41AB26`): with [`BuildArgs::two_pass`] set
+    /// and a body shape from pass 1, the shape `FUN_00418000` builds from the pass-0 records with no
+    /// extra shape (`0x41A9A0`–`0x41A9D0`), its filter infos written by the body's filter `FUN_0041ACD0`
+    /// (`0x41AA8D`, its answer unused); `None` otherwise. **No reader of
+    /// `link + 0x3C` is ported**: nothing in the port uses it.
+    pub link_shape: Option<BodyShape>,
 }
 
 /// A constructed body as the Havok world takes it (`HavokWorld::create_entity`): the entity, and its
@@ -823,7 +838,7 @@ fn construct(c: Cinfo) -> Result<BuiltBody, String> {
             penetration = penetration_depth(&ext);
         }
     }
-    Ok(BuiltBody { node: 0, shape: c.shape, collision_filter_info: c.filter_info, quality_type: i16::from(c.quality) as u16, allowed_penetration_depth: penetration, body })
+    Ok(BuiltBody { node: 0, shape: c.shape, collision_filter_info: c.filter_info, quality_type: i16::from(c.quality) as u16, allowed_penetration_depth: penetration, body, link_shape: None })
 }
 
 // ───────────────────────────── shapes of a body ─────────────────────────────
@@ -1120,12 +1135,18 @@ struct Build<'a> {
     merged: bool,
 }
 
-/// `FUN_0041A890` for node `n` (two-pass flag 0): the shape (`FUN_00417DD0` merged, else `FUN_00418000` with
-/// the identity and an all-ones bitset), no body for a shapeless node of mass above 0 (`0x41AA14`), the group
-/// of the node's slot, the filter, the cinfo and the ctor; a nonzero initial velocity is not covered.
+/// `FUN_0041A890` for node `n`: the shape (`FUN_00417DD0` merged, else `FUN_00418000` with the identity and
+/// an all-ones bitset) of pass 0, or, with [`BuildArgs::two_pass`], of pass 1 with the pass-0 shape kept as
+/// the link's second shape and pass 0 as the body's when pass 1 gives none; no body for a shapeless node of
+/// mass above 0 (`0x41AA14`), the group of the node's slot, the filter, the cinfo and the ctor; a nonzero
+/// initial velocity is not covered.
 fn build_node(build: &Build, n: usize, matrix: &Matrix, extra: Option<BodyShape>) -> Result<Option<BuiltBody>, String> {
     let Build { model, args, slots, quality, merged } = *build;
-    let placed = if merged { merged_shape(model, &IDENTITY_MATRIX, &args.enable, 0, extra)? } else { top_shape(model, n, &IDENTITY_MATRIX, 0, extra)? };
+    let pass = |flag: u32, extra: Option<BodyShape>| if merged { merged_shape(model, &IDENTITY_MATRIX, &args.enable, flag, extra) } else { top_shape(model, n, &IDENTITY_MATRIX, flag, extra) };
+    let (placed, link_shape) = match if args.two_pass { pass(1, extra.clone())? } else { None } {
+        Some(first) => (Some(first), pass(0, None)?),
+        None => (pass(0, extra)?, None),
+    };
     let cc = model.mass(n).ok_or_else(|| format!("node {n} has no mass record"))?;
     if placed.is_none() && cc.mass > 0.0 {
         return Ok(None);
@@ -1136,10 +1157,19 @@ fn build_node(build: &Build, n: usize, matrix: &Matrix, extra: Option<BodyShape>
         Some((s, node)) => (Some(s), node),
         None => (None, None),
     };
+    // The second shape goes through the same filter first, its answer unused (`0x41AA8D`), then the body's (`0x41AA9F`).
+    let link_shape = match link_shape {
+        Some((mut s, node)) => {
+            filter(model, &req, Some(&mut s), node, group, args.subsystem_bits)?;
+            Some(s)
+        }
+        None => None,
+    };
     let fi = filter(model, &req, shape.as_mut(), shape_node, group, args.subsystem_bits)?;
     let Some(c) = cinfo(model, n, shape, matrix, quality, fi, args.stabilized)? else { return Ok(None) };
     let mut b = construct(c)?;
     b.node = n;
+    b.link_shape = link_shape;
     if has_attachment_layer(&b) {
         return Err(format!("node {n}: a layer-19 body gets the attachment of 0x41B670 (SecuROM-moved), which is not ported"));
     }
