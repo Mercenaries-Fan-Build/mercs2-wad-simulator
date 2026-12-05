@@ -140,6 +140,116 @@ impl ContactAtom {
     }
 }
 
+/// One modifier atom of a constraint instance's `+0x10` chain (thread memory, 0x30 bytes each: `+0x00` u16 type,
+/// `+0x10` u16 own size 0x30, `+0x12` u16 child size, `+0x14` child, `+0x20` factor A, `+0x24` factor B; the
+/// installers write only `+0x00`, `+0x10`, `+0x20`, `+0x24` and `0x8E0F20` the child words, and no reader reads
+/// another byte). Only the two types the game's contact listeners install are held; the chain's other types (0x19
+/// from `0x8E1940`, 0x1A from `0x8E1740`, 0x1B from `0x8E1A20`) are not ported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConstraintModifier {
+    /// Type 0x17 (the plant's soft contact, installed by `0x8E1630`): the Jacobian builder scales the query's
+    /// virtMassFactor, tau and damping by `factor_a` and caps each point's dataA (`0xA1FFC4`–`0xA2020A`);
+    /// callback flags 2 (`0x8FB190`).
+    SoftContact { factor_a: f32, factor_b: f32 },
+    /// Type 0x18 (the mass changer, installed by the car's `0x449130`): the builder scales the inverse inertia
+    /// and mass of accumulator A by `factor_a` and of B by `factor_b` for the child's rows and restores them
+    /// after (`0xA202AB`–`0xA20533`); callback flags 0, schema size +0x50 (`0x8FB190`).
+    MassChanger { factor_a: f32, factor_b: f32 },
+}
+
+impl ConstraintModifier {
+    /// `+0x00` of a soft-contact atom.
+    pub const SOFT_CONTACT: u16 = 0x17;
+    /// `+0x00` of a mass-changer atom.
+    pub const MASS_CHANGER: u16 = 0x18;
+
+    /// The atom's `+0x00` type.
+    pub fn atom_type(&self) -> u16 {
+        match self {
+            ConstraintModifier::SoftContact { .. } => Self::SOFT_CONTACT,
+            ConstraintModifier::MassChanger { .. } => Self::MASS_CHANGER,
+        }
+    }
+
+    /// The callback request flags `0x8FB190` answers for the atom (its table `0x8FB1BC`: 0x17 → `0x8FB1A4`, 2;
+    /// 0x18 → `0x8FB1AC`, 0).
+    pub fn callback_flags(&self) -> u8 {
+        match self {
+            ConstraintModifier::SoftContact { .. } => 2,
+            ConstraintModifier::MassChanger { .. } => 0,
+        }
+    }
+
+    /// `+0x20` and `+0x24`.
+    pub fn factors(&self) -> (f32, f32) {
+        match *self {
+            ConstraintModifier::SoftContact { factor_a, factor_b } | ConstraintModifier::MassChanger { factor_a, factor_b } => (factor_a, factor_b),
+        }
+    }
+}
+
+/// `0x8FB1D0(head, &info)`: the OR of `0x8FB190`'s flags over every chain atom from the head down to the first
+/// below type 0x17. `FUN_008E1030` ORs it into a constraint's new record (`0x8E1140`–`0x8E1155`).
+pub fn chain_callback_flags(chain: &[ConstraintModifier]) -> u8 {
+    chain.iter().fold(0, |f, m| f | m.callback_flags())
+}
+
+/// A constraint instance's modifier chain and its record's callback request flags, as an installer reaches them
+/// (`hkpConstraintInstance` `+0x10`, the internal record `+0x12`): `modifiers` outermost first, the contact atom
+/// below the last; `in_island` whether the instance has an internal record (`+0x28`) at the time of the call;
+/// `body_a`, `body_b` the instance's entities `+0x14`, `+0x18` (the manager's A and B, not the collidables'
+/// order).
+pub struct ConstraintAccess<'a> {
+    pub modifiers: &'a mut Vec<ConstraintModifier>,
+    pub callback_request_flags: &'a mut u8,
+    pub in_island: bool,
+    pub body_a: usize,
+    pub body_b: usize,
+}
+
+impl ConstraintAccess<'_> {
+    /// `0x8E0EC0(instance, type)`: the first chain atom of `atom_type`, from the head down.
+    pub fn find_modifier(&mut self, atom_type: u16) -> Option<&mut ConstraintModifier> {
+        self.modifiers.iter_mut().find(|m| m.atom_type() == atom_type)
+    }
+
+    /// `0x8E0F20(instance, owner, atom)` for the two held types (neither 0x1A, which goes innermost, and with no
+    /// 0x1B head, after which it would go, since neither is held): the owner's `+0x18` (`0x6C8210` for the island
+    /// and `0xB5A058`'s counting owner alike, a bare `ret`); the atom becomes the head (`0x8E0FDE`).
+    /// - In an island (`0x8E0FE3`–`0x8E0FFC`): its child is the record's atoms (`+0xC`), the old head, so the chain
+    ///   is kept; then `0x8FB190`'s flags are ORed into the record's `+0x12` (`0x8E0FA4`). The record's buffer sizes
+    ///   `0x6AF380` (`+0x14`/`+0x16`/`+0x18` and the owner's `+0x08`..`+0x14`) size the exe's solver buffers, which
+    ///   here are vectors, and are not kept.
+    /// - Not in an island (`0x8E1001`–`0x8E101D`): its child is what the data's `+0x2C` (`getConstraintInfo`)
+    ///   answers, the data's own contact atom, not the old head: every modifier already on the chain is cut off
+    ///   (unreachable to `0x8E0EC0`, `0x8FB1D0` and the destructor `0x8E49F0`, so retail leaks it; catalog #68),
+    ///   and the chain is the new atom alone. No flag is ORed (there is no record).
+    pub fn add_modifier(&mut self, m: ConstraintModifier) {
+        if self.in_island {
+            self.modifiers.insert(0, m);
+            *self.callback_request_flags |= m.callback_flags();
+        } else {
+            self.modifiers.clear();
+            self.modifiers.push(m);
+        }
+    }
+
+    /// `0x8E1630(manager, entity A, entity B, owner, a, b)`, the soft-contact install (the plant listener's
+    /// `0x41B6F0` calls it): a 0x17 already on the chain takes `a` and `b` (`fld`/`fstp`, `0x8E1696`–`0x8E16A1`);
+    /// otherwise a new 0x17 (its allocation defaults 0.1 `[0xB11FD8]` and 20.0 `[0xB595D4]` overwritten by `a`
+    /// and `b` before the add) goes through [`ConstraintAccess::add_modifier`]. Entity A and B are not read. The
+    /// monitor stream's timer markers (`[0xDFE754]`, `rdtsc`) have no effect on the physics and are not kept; the
+    /// allocation's null arm (`0x8E16EC`, a write through null when the thread memory is exhausted) has no
+    /// counterpart.
+    pub fn soft_contact(&mut self, factor_a: f32, factor_b: f32) {
+        if let Some(ConstraintModifier::SoftContact { factor_a: a, factor_b: b }) = self.find_modifier(ConstraintModifier::SOFT_CONTACT) {
+            (*a, *b) = (factor_a, factor_b);
+            return;
+        }
+        self.add_modifier(ConstraintModifier::SoftContact { factor_a, factor_b });
+    }
+}
+
 /// One contact manager: the pair of bodies, the atom, the id table and the island bookkeeping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContactManager {
@@ -172,8 +282,13 @@ pub struct ContactManager {
     /// (`0x8E1391`).
     pub slave_index: u16,
     /// The constraint-internal record's `+0x12` callback request flags: bit 0 asks the island step for
-    /// the deferred new-point pass (addContactPoint `0x8D403F`, the owner's `+0x14` with 1).
+    /// the deferred new-point pass (addContactPoint `0x8D403F`, the owner's `+0x14` with 1); bit 1 a soft
+    /// contact on the chain (`0x8FB190`; no reader on the single-CPU path).
     pub callback_request_flags: u8,
+    /// The instance's `+0x10` modifier chain, outermost (the head) first; empty when `+0x10` is null. It lives
+    /// as long as the manager (the destructor `0x8E49F0` frees it), across the constraint leaving and
+    /// re-entering islands.
+    pub modifiers: Vec<ConstraintModifier>,
 }
 
 impl ContactManager {
@@ -192,12 +307,29 @@ impl ContactManager {
             master_is_b: false,
             slave_index: 0,
             callback_request_flags: 0,
+            modifiers: Vec::new(),
         }
     }
 
     /// Whether the constraint is in an island (the instance's `+0x28` internal record is set).
     pub fn in_island(&self) -> bool {
         self.island.is_some()
+    }
+
+    /// The manager's constraint as an installer reaches it, in or out of an island as the manager is now.
+    pub fn constraint(&mut self) -> ConstraintAccess<'_> {
+        let in_island = self.in_island();
+        ConstraintAccess { modifiers: &mut self.modifiers, callback_request_flags: &mut self.callback_request_flags, in_island, body_a: self.body_a, body_b: self.body_b }
+    }
+
+    /// `0x8E0EC0(instance, type)` on the manager's constraint ([`ConstraintAccess::find_modifier`]).
+    pub fn find_modifier(&self, atom_type: u16) -> Option<&ConstraintModifier> {
+        self.modifiers.iter().find(|m| m.atom_type() == atom_type)
+    }
+
+    /// `0x8E0F20` on the manager's constraint ([`ConstraintAccess::add_modifier`]).
+    pub fn add_modifier(&mut self, m: ConstraintModifier) {
+        self.constraint().add_modifier(m);
     }
 
     /// The point index of a live id, or a hard error for a free or unknown one.
@@ -295,8 +427,10 @@ pub(crate) fn setup_properties(props: &mut ContactPointProperties, a: &RigidBody
 
 /// The added event (addContactPoint's event at its `L+0x5C`): `body_a`/`body_b` the entities of the
 /// collidables the narrowphase passed, the point as passed, the properties, the projected velocity
-/// (v(cdA) − v(cdB))·n, the status a listener sets to reject the point, and the process delay a
-/// listener may set (it becomes the manager's countdown).
+/// (v(cdA) − v(cdB))·n, the status a listener sets to reject the point, the process delay a
+/// listener may set (it becomes the manager's countdown), and the manager's constraint (the event's `+0x24`
+/// manager, whose vtable `+0x40` answers the instance, and `+0x2C`'s owner): what a listener's modifier install
+/// (`0x8E0EC0` / `0x8E0F20`) reaches.
 pub struct ContactPointAddedEvent<'a> {
     pub body_a: usize,
     pub body_b: usize,
@@ -306,6 +440,7 @@ pub struct ContactPointAddedEvent<'a> {
     pub projected_velocity: f32,
     pub reject: bool,
     pub delay: u16,
+    pub constraint: ConstraintAccess<'a>,
 }
 
 /// The confirmed event of the deferred new-point pass (`E` at its `S+0x8C`): the seed reads the
