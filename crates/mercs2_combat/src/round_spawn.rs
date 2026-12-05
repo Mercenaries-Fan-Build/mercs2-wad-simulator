@@ -26,7 +26,7 @@ use hecs::World;
 use mercs2_core::d3dx::{look_at, matrix_to_quaternion};
 use mercs2_core::RuntimePhysicalLinks;
 
-use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_LAUNCHED};
+use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_LAUNCHED, PF_TRACER};
 use crate::projectile::{forward, inside_box, FlightState, ProjectileTable, ONE, UP};
 use crate::stats::{ControllerVelocity, ProjectilePhysics};
 
@@ -322,9 +322,43 @@ pub struct SceneObjectRow {
     pub state: u16,
 }
 
+/// A RuntimeSceneObject row (container `0x00DF9C90`, `FUN_004350E0` on the record's `+0x20` handle) as the
+/// flight code reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneRecord {
+    /// `+0x00`–`+0x1C`: position, counter, rotation.
+    pub frame: WeaponFrame,
+    /// `+0x34`: the model instance (the host's handle for the exe's pointer), 0 for none.
+    pub instance: u32,
+}
+
+/// A round's SceneObject (container `0x017C02D8`) and RuntimeSceneObject (`0x00DF9C90`) rows as the flight
+/// code reads and writes them. Both containers have `[+0x08]` = 8 (bit 3 set) in the mid-mission capture, so
+/// every lookup (`FUN_005857E0`, `FUN_006496B0`) is the guid's own row, with no template.
+pub trait SceneHost {
+    /// `FUN_00434F80`: the SceneObject's frame as it writes it: position, the word at `+0x0C`, rotation.
+    /// With no SceneObject row the exe reads through a null row at `0x00434F95` (retail defect catalog 41):
+    /// the host must refuse that with an error naming it.
+    fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String>;
+    /// `FUN_006658B0(guid)` with `edi` = `frame`: SetTransform, the engine's transform write with its change
+    /// listener. It reads the frame's position and rotation, not its counter.
+    fn set_transform(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String>;
+    /// A raw write of `guid`'s SceneObject row, no change listener: `+0x00`–`+0x08` the position,
+    /// `+0x0C`–`+0x12` the rotation as the i16s [`scene_object_quat`](mercs2_core::hibernation::scene_object_quat)
+    /// makes (`FUN_0052FCF0` `0x0052FD0F`–`0x0052FD6E`, `FUN_00530200` `0x005302C3`–`0x0053031C`). False when
+    /// `guid` has no row: the exe then writes through the null row `FUN_005857E0` gives.
+    fn write_scene_row(&mut self, guid: u32, pos: [f32; 3], quat: [i16; 4]) -> Result<bool, String>;
+    /// `guid`'s RuntimeSceneObject row.
+    fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String>;
+    /// Write the frame of `guid`'s RuntimeSceneObject row (one [`scene_record`](Self::scene_record) found).
+    fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String>;
+    /// `instance`'s `+0x30` word minus 1 (`0x0052FDC5`, `0x005302B1`).
+    fn instance_countdown(&mut self, instance: u32) -> Result<(), String>;
+}
+
 /// What the spawn reads and calls outside the crate. The row queries answer a guid's OWN row only. The
 /// fallback to the template is the exe's, in [`resolve`] and its siblings.
-pub trait RoundHost {
+pub trait RoundHost: SceneHost {
     /// Whether the PhysicalLink iterator (`FUN_006499F0` on container `0x00DF6D88`) yields a first row
     /// of `guid`'s own (`FUN_00648D80`, then the iterator's skip test `0x00649B29`–`0x00649B78`).
     fn physical_link_row(&self, guid: u32) -> bool;
@@ -342,10 +376,6 @@ pub trait RoundHost {
     fn controller_velocity_row(&self, guid: u32) -> Option<ControllerVelocity>;
     /// `guid`'s SceneObject.
     fn scene_object(&self, guid: u32) -> Option<SceneObjectRow>;
-    /// `FUN_00434F80`: the SceneObject's frame as it writes it: position, the word at `+0x0C`, rotation.
-    /// With no SceneObject row the exe reads through a null row at `0x00434F95` (retail defect catalog 41):
-    /// the host must refuse that with an error naming it.
-    fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String>;
     /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the new
     /// entity's key, 0 when the spawn fails.
     fn spawn(&mut self, template: u32, xf: &WeaponFrame) -> Result<u32, String>;
@@ -395,9 +425,11 @@ pub trait RoundHost {
     /// `guid`'s own Association row (`0x00DF7F88`): its word. The template fallback of `FUN_006496B0` on
     /// that container (`[+0x08]` = 0 in both captures) is [`init_round`]'s.
     fn association_row(&self, guid: u32) -> Option<u32>;
-    /// `FUN_0052FDD0(record, b)` with `eax` = `a`: the round's tracer takes `a` (flag 8), its SceneObject and
-    /// RuntimeSceneObject take `b` (`FUN_0052FCF0`), and its linked objects follow (`FUN_00530200`).
-    fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String>;
+    /// [`place_flight`] (`FUN_0052FDD0`), which [`init_round`] calls. The engine keeps this provided body;
+    /// gate G23 overrides it to log the call's inputs, as its generator hooks `FUN_0052FDD0`.
+    fn place_flight(&mut self, guid: u32, flags: u32, linked: &[u32; 4], a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
+        place_flight(self, guid, flags, linked, a, b)
+    }
 
     /// `0x0247A164`–`0x0247A1B8` in the pool return: `FUN_00649C60(key)` (`key`'s RuntimeSceneObject `0x00DF9C90`
     /// row's `+0x34`, 0 for no row), then `0x00649DE0` (`jmp [0x0245DF30]`, `0x004C2900` in the mid-mission
@@ -498,18 +530,94 @@ fn physical_link(host: &impl RoundHost, guid: u32) -> bool {
 /// signalling NaN (the x87 load's defined behaviour with the invalid exception masked; G22 feeds no NaN, so
 /// this is INFERRED); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
 pub(crate) fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
-    fn x87(v: f32) -> f32 {
-        let b = v.to_bits();
-        if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
-            f32::from_bits(b | 0x0040_0000)
-        } else {
-            v
-        }
-    }
     let stamp = dst.stamp.max(src.stamp).wrapping_add(1);
     dst.pos = src.pos.map(x87);
     dst.quat = src.quat;
     dst.stamp = stamp;
+}
+
+/// A single through `fld dword` / `fstp dword`: a signalling NaN comes out quiet.
+fn x87(v: f32) -> f32 {
+    let b = v.to_bits();
+    if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+        f32::from_bits(b | 0x0040_0000)
+    } else {
+        v
+    }
+}
+
+/// `FUN_0052FDD0(record, b)` with `eax` = `a` (the render-transform write's `0x2000` branch, and
+/// [`init_round`]'s aim converge and pre-advance): place a round in flight.
+/// 1. With a tracer (flag 8, `0x0052FDE2`): its RuntimeFakeProjectile row's frame takes `a` and the rest
+///    takes `b`. Not ported: an error.
+/// 2. [`scene_place`] (`FUN_0052FCF0`) with `a`.
+/// 3. When the round has a RuntimeSceneObject row (`0x0052FE4B`), [`follow_links`] (`FUN_00530200`).
+pub fn place_flight<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, linked: &[u32; 4], a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
+    if flags & PF_TRACER != 0 {
+        return Err(format!(
+            "round 0x{guid:08X}: FUN_0052FDD0 0x0052FDE2: a tracer round's RuntimeFakeProjectile row frame is not ported"
+        ));
+    }
+    scene_place(host, guid, a)?;
+    if host.scene_record(guid)?.is_some() {
+        follow_links(host, guid, flags, linked)?;
+    }
+    Ok(())
+}
+
+/// `FUN_0052FCF0` (`ecx` = the record, `eax` = the pose): the round's SceneObject row takes the pose's
+/// position (x87) and rotation ([`scene_object_quat`](mercs2_core::hibernation::scene_object_quat):
+/// × 32000, `cvttss2si`, the low 16 bits); with no row the exe writes through null at `0x0052FD27`
+/// (retail defect catalog 43), an error here. Then, when the round has a RuntimeSceneObject row, its frame
+/// takes the pose ([`copy_frame`]: counter `max(row, pose) + 1`) and the row's instance counts down; an
+/// instance of 0 is written through at `0x0052FDC5` (catalog 43), an error after the frame is written.
+fn scene_place<H: SceneHost + ?Sized>(host: &mut H, guid: u32, pose: &WeaponFrame) -> Result<(), String> {
+    if !host.write_scene_row(guid, pose.pos.map(x87), mercs2_core::hibernation::scene_object_quat(pose.quat))? {
+        return Err(format!("round 0x{guid:08X}: FUN_0052FCF0 0x0052FD27: no SceneObject row, which retail writes through"));
+    }
+    let Some(r) = host.scene_record(guid)? else { return Ok(()) };
+    let mut frame = r.frame;
+    copy_frame(&mut frame, pose);
+    host.set_scene_record(guid, &frame)?;
+    if r.instance == 0 {
+        return Err(format!("round 0x{guid:08X}: FUN_0052FCF0 0x0052FDC5: its RuntimeSceneObject row has no instance, which retail writes through"));
+    }
+    host.instance_countdown(r.instance)
+}
+
+/// `FUN_00530200` (`eax` = the record, `esi` = the round's RuntimeSceneObject row): with flag `0x40`, each of
+/// `+0x8C`–`+0x98` up to the first 0 follows the round's RuntimeSceneObject frame, read again for each. A
+/// guid with a RuntimeSceneObject row takes it ([`copy_frame`]) and its instance counts down when it has
+/// one (`0x005302AD`); else its SceneObject row takes the position (x87) and rotation (the i16s). A guid with
+/// neither row is written through null at `0x005302D8` (retail defect catalog 43): an error.
+fn follow_links<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, linked: &[u32; 4]) -> Result<(), String> {
+    if flags & 0x40 == 0 {
+        return Ok(());
+    }
+    for &g in linked.iter().take_while(|&&g| g != 0) {
+        let src = host
+            .scene_record(guid)?
+            .ok_or_else(|| format!("round 0x{guid:08X}: FUN_00530200: its RuntimeSceneObject row went while its links followed it"))?
+            .frame;
+        match host.scene_record(g)? {
+            Some(r) => {
+                let mut frame = r.frame;
+                copy_frame(&mut frame, &src);
+                host.set_scene_record(g, &frame)?;
+                if r.instance != 0 {
+                    host.instance_countdown(r.instance)?;
+                }
+            }
+            None => {
+                if !host.write_scene_row(g, src.pos.map(x87), mercs2_core::hibernation::scene_object_quat(src.quat))? {
+                    return Err(format!(
+                        "round 0x{guid:08X}: FUN_00530200 0x005302D8: linked 0x{g:08X} has neither a RuntimeSceneObject nor a SceneObject row, which retail writes through"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `FUN_00531BE0(key, params)`: register a newly spawned round in the RuntimeProjectile container.
@@ -710,7 +818,7 @@ pub fn init_round(
                 "round 0x{key:08X}: FUN_00531CC0 0x0053232E: the tracer insert FUN_00532DE0 into RuntimeFakeProjectile 0x017BED98 is not ported"
             ));
         }
-        host.place_flight(key, f, &aimed, &scene)?;
+        host.place_flight(key, f, &rec.linked, &aimed, &scene)?;
         copy_frame(&mut rec.pose, &aimed);
     }
     if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
@@ -722,7 +830,7 @@ pub fn init_round(
             p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
         }
         if inside_box(p1.pos) && inside_box(p2.pos) {
-            host.place_flight(key, f, &p1, &p2)?;
+            host.place_flight(key, f, &rec.linked, &p1, &p2)?;
         } else {
             f |= 2;
         }
@@ -989,6 +1097,30 @@ mod tests {
         marked: Vec<u32>,
     }
 
+    impl SceneHost for Host {
+        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
+            assert_eq!(guid, self.worker);
+            let mut w = SCENE_FRAME;
+            w[3] = self.frame_word;
+            Ok(frame(&w))
+        }
+        fn set_transform(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn write_scene_row(&mut self, _guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn scene_record(&self, _guid: u32) -> Result<Option<SceneRecord>, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn set_scene_record(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+    }
+
     impl RoundHost for Host {
         fn physical_link_row(&self, guid: u32) -> bool {
             guid == self.template && self.linked
@@ -1013,12 +1145,6 @@ mod tests {
         }
         fn scene_object(&self, guid: u32) -> Option<SceneObjectRow> {
             self.scenes.get(&guid).copied()
-        }
-        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
-            assert_eq!(guid, self.worker);
-            let mut w = SCENE_FRAME;
-            w[3] = self.frame_word;
-            Ok(frame(&w))
         }
         fn spawn(&mut self, template: u32, xf: &WeaponFrame) -> Result<u32, String> {
             assert_eq!(*xf, frame(&XF));
@@ -1070,9 +1196,6 @@ mod tests {
             panic!("G22 runs FUN_00531850 only")
         }
         fn association_row(&self, _guid: u32) -> Option<u32> {
-            panic!("G22 runs FUN_00531850 only")
-        }
-        fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
@@ -1372,6 +1495,29 @@ mod tests {
         hc: Option<u16>,
     }
 
+    /// G23 hooks `FUN_0052FDD0`, so only the SceneObject frame is read here; the row writes are G25's.
+    impl SceneHost for InitHost {
+        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
+            assert_eq!(guid, self.key);
+            Ok(frame(&self.scene))
+        }
+        fn set_transform(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G23 hooks FUN_0052FDD0")
+        }
+        fn write_scene_row(&mut self, _guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
+            panic!("G23 hooks FUN_0052FDD0")
+        }
+        fn scene_record(&self, _guid: u32) -> Result<Option<SceneRecord>, String> {
+            panic!("G23 hooks FUN_0052FDD0")
+        }
+        fn set_scene_record(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G23 hooks FUN_0052FDD0")
+        }
+        fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G23 hooks FUN_0052FDD0")
+        }
+    }
+
     impl RoundHost for InitHost {
         fn physical_link_row(&self, _guid: u32) -> bool {
             false
@@ -1399,10 +1545,6 @@ mod tests {
                 return Some(SceneObjectRow { template, state: 0 });
             }
             (self.template != 0 && guid == self.key).then_some(SceneObjectRow { template: self.template, state: 0 })
-        }
-        fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
-            assert_eq!(guid, self.key);
-            Ok(frame(&self.scene))
         }
         fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
             Ok(self.key)
@@ -1462,7 +1604,7 @@ mod tests {
         fn association_row(&self, guid: u32) -> Option<u32> {
             self.assoc_rows.get(&guid).copied()
         }
-        fn place_flight(&mut self, guid: u32, flags: u32, a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
+        fn place_flight(&mut self, guid: u32, flags: u32, _linked: &[u32; 4], a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
             assert_eq!(guid, self.key);
             self.calls.push(format!("D:0x{flags:08X}:{}:{}", pose_words(a), pose_words(b)));
             Ok(())
@@ -1715,6 +1857,27 @@ mod tests {
         }
     }
 
+    impl SceneHost for PoolHost {
+        fn scene_frame(&self, _guid: u32) -> Result<WeaponFrame, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn set_transform(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn write_scene_row(&mut self, _guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn scene_record(&self, _guid: u32) -> Result<Option<SceneRecord>, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn set_scene_record(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+    }
+
     impl RoundHost for PoolHost {
         fn physical_link_row(&self, _guid: u32) -> bool {
             panic!("G24 runs the pool tick and the destroy only")
@@ -1738,9 +1901,6 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn scene_object(&self, _guid: u32) -> Option<SceneObjectRow> {
-            panic!("G24 runs the pool tick and the destroy only")
-        }
-        fn scene_frame(&self, _guid: u32) -> Result<WeaponFrame, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn spawn(&mut self, _template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
@@ -1786,9 +1946,6 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn association_row(&self, _guid: u32) -> Option<u32> {
-            panic!("G24 runs the pool tick and the destroy only")
-        }
-        fn place_flight(&mut self, _guid: u32, _flags: u32, _a: &WeaponFrame, _b: &WeaponFrame) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
