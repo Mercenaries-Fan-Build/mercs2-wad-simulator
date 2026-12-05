@@ -6,16 +6,20 @@
 //! Ported from the exe's bytes: constructor `0x738A60`, Init `0x738E00` (`tests/civ_init_gates.rs`), Update `0x739630`, lean `0x7392E0`, speed band `0x739C00`,
 //! enter-move `0x739C40`, move update `0x739D50`, leave-move `0x73A000`, leave-idle `0x73A080`. Gated by
 //! `tests/civ_gates.rs` against `0x739630` run in the notes emulator over the four live civilians of the
-//! mid-mission capture (`gates/a1b_civ_update_emu.py`).
+//! mid-mission capture (`gates/a1b_civ_update_emu.py`); Evaluate `0x738A10` by `tests/civ_evaluate_gates.rs` against the exe's
+//! bytes on the same four civilians (`gates/a4_civ_evaluate_emu.py`).
 //!
 //! Arithmetic is the exe's: scalar `f32` SSE in its order of operations; the CRT calls are `floor`
 //! (`0x407840`, via `0xA73A62`), `sqrt` (`0x401740`: `fld; fsqrt`), `fabs` (`0x401750`) and
 //! `__libm_sse2_atan2` (`0xA74B6C`); the x87 parts run at 53-bit precision (control word `0x027F`), evaluated
 //! in `f64`. The sampler Advance, the fades and the Blend update are [`crate::graph`]'s.
 
+use std::rc::Rc;
+
 use crate::foot_placement::{EntityTransform, FootPlacement};
 use crate::graph::{
-    AnimAsset, Blend, BoneTable, ClipEventQueue, ClipLookup, GlobalSrt, Sampler, ADVANCE_EVENTS, ADVANCE_LOOP, TRACK_FADING_IN,
+    AnimAsset, Blend, BonePose, BoneTable, ClipEventQueue, ClipLookup, GlobalSrt, PoseRef, Sampler, SamplerReference, ADVANCE_EVENTS,
+    ADVANCE_LOOP, TRACK_FADING_IN,
 };
 
 const NEG_ZERO: f32 = -0.0;
@@ -192,11 +196,14 @@ fn orientation_heading(q: [f32; 4]) -> f32 {
 
 impl CivLandMovement {
     /// The constructor `0x738A60(owner)` on zeroed node memory: four samplers, a four-track blend with every track
-    /// allocated at weight 1.0 (`0x7385A0`), the root fixup and the foot placement in their constructed state.
+    /// allocated at weight 1.0 (`0x7385A0`) and track `Ti` fed by sampler `Si` (the connects `0x7369E0` into the
+    /// tracks `+0x1EC..+0x1F8`; a track's source here is its sampler's index), the root fixup and the foot placement in
+    /// their constructed state.
     pub fn new(owner: u32) -> Result<CivLandMovement, String> {
         let mut blend = Blend::new(4, owner);
-        for _ in 0..4 {
-            blend.add_track(1.0)?;
+        for i in 0..4u32 {
+            let slot = blend.add_track(1.0)?;
+            blend.slots_mut()[slot].source = Some(i);
         }
         Ok(CivLandMovement {
             guid: 0,
@@ -363,6 +370,26 @@ impl CivLandMovement {
         self.blend.update(dt);
         self.foot.update(dt, frame.foot_selected, &frame.transform);
         Ok(())
+    }
+
+    /// Evaluate `0x738A10`: the node's pose, pulled through its inner graph once (`blend_graph.md` §0.2, §1.4):
+    /// Result `0x738980` hands on the Foot Placement's pose (`0x744560`); its input 0 and its input 1 ("Reference")
+    /// are both the GlobalSRT Fixup (`0x744120`), evaluated once; that fixes the root bone of the blend's pose
+    /// (`0x736EC0`, the skeleton's reference pose for a bone with no weight); the blend pulls the sampler of each
+    /// weighted track (`0x745200`). `sample_tracks(sampler, time)` is Havok `sampleTracks` of that sampler's clip at
+    /// its time.
+    pub fn evaluate<F>(&mut self, reference: &SamplerReference, mut sample_tracks: F) -> Result<PoseRef, String>
+    where
+        F: FnMut(usize, f32) -> Result<Vec<BonePose>, String>,
+    {
+        let samplers = &mut self.samplers;
+        let blended = self.blend.evaluate(reference.pose, |source| {
+            let i = source as usize;
+            let s = samplers.get_mut(i).ok_or_else(|| format!("civ blend track fed by node {source}: the node has four samplers"))?;
+            s.evaluate(reference, |t| sample_tracks(i, t))
+        })?;
+        let fixed = self.global_srt.apply(&blended)?;
+        self.foot.evaluate(&fixed, || Ok(Rc::clone(&fixed)))
     }
 
     /// `0x7392E0`: the lean angle from the move direction's turn rate, with a 0.25 s hold before it eases in.
