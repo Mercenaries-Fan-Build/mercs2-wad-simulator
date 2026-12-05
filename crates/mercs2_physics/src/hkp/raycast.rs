@@ -1542,8 +1542,8 @@ fn into_motion_frame_x87(t: &Transform, p: &Vec4) -> Vec4 {
 /// - the shape input's filterInfo is the input's (`+0x24`, `0x8DE790`); its rayShapeCollectionFilter is
 ///   the world group filter's `+0x10` ([`ShapeRayFilter::Group`]) when the input's enable byte is set and
 ///   the world `[phantom + 8]` holds a filter `+0x70`, else NULL (`0x8DE795`–`0x8DE7B5`). The world's
-///   filter is `world_filter` (`None`: the phantom is in no world, where the exe would read `+0x70`
-///   through a null world: an error when the enable byte asks for it);
+///   filter is `world_filter` (`None`: the phantom is in no world, where the exe reads `+0x70` through a
+///   null world, a crash: an error naming `0x8DE7A2` when the enable byte asks for it, catalog #71);
 /// - the members from the first up (`0x8DE7B9`–`0x8DE8F5`): one without a shape is passed by
 ///   (`0x8DE7D4`); for the others from and to go into the member's motion frame
 ///   ([`into_motion_frame_x87`]) and its shape's castRayWithCollector (vtable `+0x10`) runs with the
