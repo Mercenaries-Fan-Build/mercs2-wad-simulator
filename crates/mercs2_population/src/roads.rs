@@ -11,6 +11,9 @@
 //! deactivate `+0x1C` = `0x66C400` → `0x5066B0` = `[0x245F3E8]` = `0x67BB40`, which releases the entry (`0x633100`)
 //! and takes the road out of the active roads ([`ActiveRoads`], `0x602CD0`) the list fill walks.
 //!
+//! The lists' fill finds the road nearest each player with [`RoadTable::nearest`] (`0x4DF0C0`, the walk of the active
+//! roads) and [`PathSpline::nearest`] (`0x461540`, the nearest point of a road's path), gate P12.
+//!
 //! Not ported here:
 //! - the `PopulationDynamicRoad` deactivate (`0x66B600` → `0x5086C0` → `0x508720`), the other caller of `0x5066B0`.
 //! - the SecuROM helper `0x1A53CE0` the lookup adds to `out+0x20` on the `LaneZeroDirection` path
@@ -204,6 +207,91 @@ impl PathSpline {
         s.length = length;
         s
     }
+
+    /// `FUN_00461540` (stdcall path, point, &segment, matrix, &t; ret 0x14): the path's points through
+    /// `D3DXVec3TransformCoord` (`0x96BC70`) with the matrix into a 0xC00-byte stack buffer, then the point nearest
+    /// `p` by `(dz² + dy²) + dx²` (the first, and then each strictly nearer one, `comiss; jbe`, so a NaN distance is
+    /// never taken past the first point), with `t` the sum of the shares (`+0x34`) of the segments before it.
+    /// - No points: segment 0, `t` not written, 0.0 (`0x461B3B`).
+    /// - The nearest within `[0xB9B700]` 5.0 (squared, `0x461901`), or the first point: that point's segment, `t` and
+    ///   distance (`0x461906`, `0x461932`).
+    /// - Else the first segment `j` from it with a chord (`+0x28`) not below `[0xB97EEC]` 0.01 (none before the last
+    ///   point: as above, `0x461B21`); `p` projected on the unit direction (the loader's normalise, `0x461A17..`)
+    ///   from the nearest point to point `j + 1`, unclamped: `f` = projection / chord `j`; segment `j`,
+    ///   `t` = share `j` × `f` + the nearest point's `t`, and the squared distance to `nearest + u × (chord j × f)`.
+    ///
+    /// More than 0x100 points overrun the buffer into the return address in retail (`0x46159C`): the port stops.
+    pub fn nearest(&self, matrix: &[f32; 16], p: [f32; 3]) -> Result<PathNearest, String> {
+        let n = self.points.len();
+        if n > NEAREST_POINTS {
+            return Err(format!("0x46159C: a path of {n} points overruns 0x461540's 0x{NEAREST_POINTS:X}-point stack buffer (retail overwrites its return address)"));
+        }
+        let pts = self
+            .points
+            .iter()
+            .map(|&v| d3dx::vec3_transform_coord(v, matrix, d3dx::RCPPS_ONE_CAPTURE_CPU).map_err(|e| format!("0x46159C: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut best: Option<(usize, f32, f32)> = None;
+        let mut s = 0.0f32;
+        for (k, q) in pts.iter().enumerate() {
+            let d = square(minus(p, *q));
+            if best.is_none_or(|(_, b, _)| b > d) {
+                best = Some((k, d, s));
+            }
+            if k + 1 < n {
+                s = sse::add(self.fractions[k], s);
+            }
+        }
+        let Some((i, d, t)) = best else { return Ok(PathNearest { segment: 0, t: None, distance_sq: 0.0 }) };
+        let near = PathNearest { segment: i, t: Some(t), distance_sq: d };
+        if EXACT_SQ > d || i == 0 {
+            return Ok(near);
+        }
+        let mut j = i;
+        while SHORT_CHORD > self.chords[j] {
+            if j >= n - 1 {
+                return Ok(near);
+            }
+            j += 1;
+        }
+        if j >= n - 1 {
+            return Ok(near);
+        }
+        let from = pts[i];
+        let q = minus(p, from);
+        let u = unit(minus(pts[j + 1], from));
+        let proj = sse::add(sse::add(sse::mul(u[2], q[2]), sse::mul(u[1], q[1])), sse::mul(u[0], q[0]));
+        let f = sse::div(proj, self.chords[j]);
+        let along = sse::mul(self.chords[j], f);
+        let off = [0, 1, 2].map(|c| sse::sub(sse::add(sse::mul(u[c], along), from[c]), p[c]));
+        Ok(PathNearest { segment: j, t: Some(sse::add(sse::mul(self.fractions[j], f), t)), distance_sq: square(off) })
+    }
+}
+
+/// `[0xB9B700]` = 5.0: `0x461540` answers the nearest point itself below this squared distance.
+const EXACT_SQ: f32 = 5.0;
+/// `[0xB97EEC]` = 0.01: `0x461540` projects past segments whose chord is below this.
+const SHORT_CHORD: f32 = 0.01;
+/// The points `0x461540`'s stack buffer holds: 0xC00 bytes of 12 (`sub esp, 0xC38`; the buffer `[esp+0x48]` runs to
+/// the return address).
+pub const NEAREST_POINTS: usize = 0x100;
+/// `[0xDFDDC8]` = 1000.0 (`.data`; the exe image and both captures; no instruction in the image writes it by address):
+/// `0x4DF0C0`'s best squared distance starts at the radius² plus this.
+const NEAREST_SLACK: f32 = 1000.0;
+
+/// What `0x461540` answers: the segment, `t` (`None`: not written, a path with no points) and the squared distance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathNearest {
+    pub segment: usize,
+    pub t: Option<f32>,
+    pub distance_sq: f32,
+}
+
+/// What `0x4DF0C0` answers: the road (0 for none) and the `t` it writes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearestRoad {
+    pub key: u32,
+    pub t: f32,
 }
 
 /// One entry of the table (0xA0 bytes).
@@ -599,6 +687,49 @@ impl RoadTable {
         };
         Ok(Some(RoadView { key, entry: self.pool[entry], road, path: road[0], length: path.length, lanes, lane_zero }))
     }
+
+    /// `FUN_004DF0C0` (cdecl point, radius, lane type, &t; `eax` = the road), the road nearest `point` among the
+    /// active roads (gate P12). The best squared distance starts at `radius² + [0xDFDDC8]` (1000.0), the
+    /// road at 0 and `t` at 0.0. Per road of the list, in order:
+    /// - its table entry, built when missing (`0x4DF14E`, `0x506220`; none: next);
+    /// - the entry's box grown by the radius must hold `point` in x and z (`comiss; jb`, so a NaN is outside);
+    /// - the lookup `0x4DF720` true, and one of its four lanes of `lane type` (`0x4DF1EA..`);
+    /// - `0x461540` ([`PathSpline::nearest`]) on its path with the entry's matrix, `t` zeroed first (`0x4DF219`);
+    ///   taken when the best is greater (`comiss; jbe`).
+    ///
+    /// The lists' fill calls it at `0x503633` with the copy of `0x1796554 + 12p` made at `0x5030D8`, the radius
+    /// `[0xB9B980]` = 20.0 and lane type 0.
+    pub fn nearest(
+        &mut self,
+        src: &dyn RoadSource,
+        active: &ActiveRoads,
+        point: [f32; 3],
+        radius: f32,
+        lane_type: u32,
+    ) -> Result<NearestRoad, String> {
+        let mut best = sse::add(sse::mul(radius, radius), NEAREST_SLACK);
+        let mut out = NearestRoad { key: 0, t: 0.0 };
+        for &key in active.list() {
+            let Some(i) = self.entry_of(src, key)? else { continue };
+            let b = self.pool[i].bounds;
+            let (lx, lz) = (sse::sub(b[0], radius), sse::sub(b[1], radius));
+            let (hx, hz) = (sse::add(b[2], radius), sse::add(b[3], radius));
+            if !(point[0] >= lx && hx >= point[0] && point[2] >= lz && hz >= point[2]) {
+                continue;
+            }
+            let Some(view) = self.lookup(src, key)? else { continue };
+            if ![0, 4, 8, 12].iter().any(|&w| view.lanes[w] == lane_type) {
+                continue;
+            }
+            let path = src.path(view.path).ok_or_else(|| format!("0x4DF21F: road 0x{key:08X}'s path 0x{:08X} is gone after its lookup", view.path))?;
+            let r = path.nearest(&view.entry.matrix, point)?;
+            if best > r.distance_sq {
+                best = r.distance_sq;
+                out = NearestRoad { key, t: r.t.unwrap_or(0.0) };
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The table and a source, as the placer's [`RoadLookup`].
@@ -720,5 +851,38 @@ mod tests {
         src.rows.insert((RoadContainer::LaneData, 5), vec![9; 16]);
         assert_eq!(component_row(&src, RoadContainer::LaneData, 5), Some(&[9u32; 16][..]));
         assert_eq!(component_row(&src, RoadContainer::Road, 5), None);
+    }
+
+    /// `0x461951..0x461966` as read (no path in either capture has a chord below 0.01 but the last point's 0 slot, so
+    /// gate P12 never skips one): from the nearest point, a segment shorter than 0.01 is skipped and the projection
+    /// runs from the nearest point to the point after the first long enough segment, with that segment's chord and
+    /// share; with none before the last point the nearest point is the answer.
+    #[test]
+    fn a_short_chord_is_skipped_from_the_nearest_point() {
+        let m = d3dx::IDENTITY;
+        let p = [9.5, 0.0, 3.0];
+        let s = PathSpline::new(vec![[0.0; 3], [10.0, 0.0, 0.0], [10.005, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+        assert!(s.chords[1] < SHORT_CHORD && s.chords[2] >= SHORT_CHORD);
+        let r = s.nearest(&m, p).unwrap();
+        assert_eq!(r.segment, 2, "the short chord 1 skipped");
+        assert!((r.distance_sq - 9.0).abs() < 1e-3, "{r:?}");
+        // from the nearest point (10, 0, 0), not point 2: projection -0.5 over chord 2, added to point 1's t
+        let want = s.fractions[0] + s.fractions[2] * (-0.5 / s.chords[2]);
+        assert!((r.t.unwrap() - want).abs() < 1e-6, "{r:?} vs {want}");
+        let end = PathSpline::new(vec![[0.0; 3], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
+        let p = [10.5, 0.0, 3.0];
+        let r = end.nearest(&m, p).unwrap();
+        assert_eq!((r.segment, r.t), (1, Some(end.fractions[0])), "no long chord before the last point: the nearest point");
+        assert!((r.distance_sq - 9.25).abs() < 1e-3, "{r:?}");
+    }
+
+    /// `0x46159C`: more than 0x100 points overrun the 0xC00-byte stack buffer into the return address in retail.
+    #[test]
+    fn a_path_past_the_buffer_is_an_error() {
+        let pts: Vec<[f32; 3]> = (0..=NEAREST_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect();
+        let err = PathSpline::new(pts).nearest(&d3dx::IDENTITY, [0.0; 3]).unwrap_err();
+        assert!(err.contains("0x46159C"), "{err}");
+        let pts: Vec<[f32; 3]> = (0..NEAREST_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect();
+        assert!(PathSpline::new(pts).nearest(&d3dx::IDENTITY, [0.0; 3]).is_ok());
     }
 }
