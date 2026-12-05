@@ -869,6 +869,7 @@ pub struct Scene {
     gfx: Option<crate::gfx_pass::GfxPass>,
     gfx_stencil: Option<([u32; 2], wgpu::TextureView)>,
     movie_pass: Option<crate::movie_pass::MoviePass>,
+    widget_pass: Option<crate::widget_pass::WidgetPass>,
     /// The prepared layers the next world frame draws over the world ([`Scene::stage_front_layers`]).
     front_layers: Vec<FrontLayer>,
     /// Billboard particle / FX runtime (registry §7). Drawn AFTER the opaque forward pass.
@@ -1720,6 +1721,7 @@ impl Scene {
             gfx_stencil: None,
             front_layers: Vec::new(),
             movie_pass: None,
+            widget_pass: None,
             size,
             pipeline,
             pipeline_t,
@@ -1908,6 +1910,15 @@ impl Scene {
         Ok(())
     }
 
+    /// Build this frame's widget quads ([`crate::widget_pass::quads`]) for [`FrontLayer::Widgets`].
+    pub fn prepare_widgets(&mut self, quads: &[crate::widget_pass::WidgetQuad], images: &mut dyn crate::gfx_pass::GfxImages) -> Result<(), String> {
+        let format = self.config.format.remove_srgb_suffix();
+        let pass = self
+            .widget_pass
+            .get_or_insert_with(|| crate::widget_pass::WidgetPass::new(&self.device, &self.queue, format, crate::gfx_pass::GfxPass::depth_format()));
+        pass.prepare(&self.device, &self.queue, quads, images, [self.config.width, self.config.height])
+    }
+
     /// Have the next world frame ([`Self::render`]) draw the prepared layers over the world, back to
     /// front, under the staged 2D UI: the game's own screens (its fades, its HUD, a cinematic) while
     /// the world is up. They are drawn once; a frame that stages none draws none.
@@ -1966,6 +1977,7 @@ impl Scene {
             match *layer {
                 FrontLayer::Flash(i) => self.gfx.as_ref().expect("prepare_front_end makes the Flash pass").record_frame(&mut pass, i),
                 FrontLayer::Movie(i) => self.movie_pass.as_ref().expect("prepare_front_end makes the movie pass").record(&mut pass, i),
+                FrontLayer::Widgets(i) => self.widget_pass.as_ref().expect("prepare_widgets makes the widget pass").record(&mut pass, i),
             }
         }
     }
@@ -4518,6 +4530,9 @@ pub struct GpuInfo {
 pub enum FrontLayer {
     Flash(usize),
     Movie(usize),
+    /// An Image or Sprite quad of the in-game widget tree, by its index in what
+    /// [`Scene::prepare_widgets`] was given.
+    Widgets(usize),
 }
 
 /// External overlay draw hook (see [`Scene::render_with`]): device, queue, frame encoder,
