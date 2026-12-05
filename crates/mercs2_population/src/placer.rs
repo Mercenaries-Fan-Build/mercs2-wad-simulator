@@ -5,10 +5,9 @@
 //! A route list (`0x17965B8 + slot * 0x1218`, [`RouteList`]) holds the roads ahead of a player as distance ranges along
 //! the route. The placer takes the entries whose range holds the key (`xmm4`), turns each into a road and a place along
 //! it ([`route_candidates`]), keeps those heading the way the flags ask, looks the road up ([`RoadLookup`], the
-//! seam for `0x4DF720`), and asks the spawn `0x50AEC0` ([`AmbientSpawner`], the seam) for a person on each
-//! sidewalk lane or a group of vehicles on the first road lane. Neither seam is ported here: the road lookup
-//! reads the `Road` / `LaneData` / `LaneZeroDirection` containers, the runtime road table `0x1794908` and the road's
-//! `path` asset; the spawn `0x50AEC0` builds the entity. The lists' fill (under `FUN_00503020`) is not ported either.
+//! seam for `0x4DF720`, ported in [`crate::roads`]), and asks the spawn `0x50AEC0` ([`AmbientSpawner`], the seam) for a
+//! person on each sidewalk lane or a group of vehicles on the first road lane. The spawn `0x50AEC0` (it builds the
+//! entity) and the lists' fill (under `FUN_00503020`) are not ported.
 //!
 //! State: the vehicle cursor `[0x198D90C]` ([`RoutePlacer::cursor`]; only `0x5090D3` / `0x5090EE` address it, scan of
 //! every section of the unpacked exe) and the game LCG `[0xDFCBAC]`; gate P7 checks that a call writes nothing else.
@@ -143,14 +142,41 @@ pub fn route_candidates(list: &RouteList, key: f32) -> Result<Vec<Candidate>, St
     Ok(out)
 }
 
-/// What the road lookup `0x4DF720` answers for a road: its 0x28-byte struct (word 2, `+8`, is written by neither the
-/// lookup nor the placer and is carried as 0), the road's `path` asset's `+0x38` and its `LaneData` record (4 lanes ×
-/// {type, offset, width, centre}).
+/// What the road lookup `0x4DF720` ([`crate::roads`]) answers for a road, its 0x28-byte struct by value: `+0` the
+/// road's table entry, `+4` its `Road` row, `+0xC` its `path` asset (whose `+0x38` is [`Self::length`]), `+0x10` its
+/// `LaneData` row (4 lanes × {type, offset word, width, centre}), `+0x14` the key, `+0x18` / `+0x1C` the path's name and
+/// type `0xBCFE6314`, `+0x20` from [`Self::lane_zero`], `+0x24` the byte 1. `+8` is written by neither the lookup nor
+/// the placer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoadView {
-    pub words: [u32; 10],
+    pub key: u32,
+    /// `[+0]`: the entry as the lookup found or built it.
+    pub entry: crate::roads::RoadEntry,
+    /// `[+4]`: the `Road` row.
+    pub road: [u32; 10],
+    /// `+0x18`: the `path` asset's name (the row's word 0).
+    pub path: u32,
+    /// `[+0xC] + 0x38`: the path's length.
     pub length: f32,
+    /// `[+0x10]`: the `LaneData` row.
     pub lanes: [u32; 16],
+    /// The `LaneZeroDirection` row's word when lane 0's type is 0 and lanes 1..3's are not and the key has a row
+    /// (`0x247C725..0x247C77E`).
+    pub lane_zero: Option<u32>,
+}
+
+impl RoadView {
+    /// `+0x20`: 0, or with a [`Self::lane_zero`] word `(word != 0) + 0x1A53CE0()`, a SecuROM helper whose constant is
+    /// not read: an error then.
+    pub fn word_20(&self) -> Result<u32, String> {
+        match self.lane_zero {
+            None => Ok(0),
+            Some(w) => Err(format!(
+                "road 0x{:08X}: out+0x20 = ({} != 0) + 0x1A53CE0(), the SecuROM helper's constant is not read",
+                self.key, w
+            )),
+        }
+    }
 }
 
 /// The road lookup `0x4DF720` (`= [0x2459328]` = `0x247C5E0`): `None` when it returns false.
