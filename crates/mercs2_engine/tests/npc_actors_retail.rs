@@ -254,11 +254,11 @@ fn template_link_rows_are_the_captured_container_rows() {
 /// `Object.Attach` (`0x5D11DD` → `FUN_00649180(&0xDF9110, …)`) runs the container's listeners as the spawn
 /// worker's link loop does. On a new row the add listeners (`+0x58` `0x640870`, the NG / MM list: vtable
 /// `0xBB32E4` then `0xBB3834`): `0x4FD4C0` activates an asleep child under an awake parent (`0x4FD510`), and
-/// `0x5182C0` takes the child out of the grid (`0x517010`). On the row the parent already has, the record is
-/// rewritten and the update listeners run (`+0x5C` `0x63E1E0`): `0x4FD540`, whose transform queue is not
-/// ported, and `0x8C1FA0` (`ret`).
+/// `0x5182C0` takes the child out of the grid (`0x517010`). A second attach of the pair rewrites the record in
+/// place and adds no row. This test does not tell the add listeners from the update listeners on that second
+/// attach (no port state differs between them yet); that split rests on the bytes (`0x64938E` → `+0x5C`).
 #[test]
-fn object_attach_runs_the_link_add_listeners_on_a_new_row_only() {
+fn object_attach_runs_the_link_add_listeners() {
     use mercs2_engine::script::EngineHost;
     use mercs2_engine::script_host::GameScriptHost;
     use std::{cell::RefCell, rc::Rc};
