@@ -212,7 +212,7 @@ impl RoundPool {
     /// 0, 2 and 3 and the age is 0; a round with a model (bit 1) and no instance acquires one
     /// ([`RoundHost::instance_acquire`], `FUN_00649C60` and `0x00649DE0`) and takes bit 3, even when the answer
     /// is 0. The static guard `[0x0198E180]` (bit 0 set in both captures) is not held.
-    pub fn release(&mut self, host: &mut impl RoundHost, key: u32) -> Result<bool, String> {
+    pub fn release<H: RoundHost + ?Sized>(&mut self, host: &mut H, key: u32) -> Result<bool, String> {
         if key > self.next_key {
             return Ok(false);
         }
@@ -1193,11 +1193,11 @@ pub fn spawn_round<H: RoundHost>(
 ///    RuntimeProjectile row goes, and its guid goes on the deferred delete queue ([`RoundHost::queue_delete`]).
 ///    Its other rows (RuntimeOwnerGuid) stay until that queue's consumer reaches the record
 ///    ([`delete_record`]); [`RoundSpawn::deleted`] keeps the guid's entity until then.
-pub fn destroy_round(
+pub fn destroy_round<H: RoundHost + ?Sized>(
     world: &mut World,
     table: &mut ProjectileTable,
     spawn: &mut RoundSpawn,
-    host: &mut impl RoundHost,
+    host: &mut H,
     guid: u32,
 ) -> Result<(), String> {
     /// `0x005E0580`'s remove on the round's entity: a row it does not have stays absent.
