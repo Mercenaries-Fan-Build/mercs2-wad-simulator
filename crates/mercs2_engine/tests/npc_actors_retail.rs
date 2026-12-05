@@ -345,7 +345,8 @@ fn unit_ops(sw: &mut mercs2_engine::game_world::StreamingWorld, unit: u32) -> St
 /// capture's held Carbine and Grenade: PhysicsActor objects of vtable `0xBA9C28` with `+0x130` = 0
 /// (`handoff/parity/ws-weapons32/NG_carbine_pa_obj.txt`, `NG_grenade_c4_pa_obj.txt`). In the port an awake
 /// Carbine (`_PropPhysics`) gets its owner's bodies and collision copy at its visual; given, they go out and stay
-/// out; an asleep one has no actor and the notify does nothing.
+/// out; an asleep one has no actor and the notify does nothing. The last assertion pins the PORT's behaviour for a
+/// weapon given asleep (its actor goes in at its later activation); whether retail's does is unread.
 #[test]
 fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
     use std::{cell::RefCell, rc::Rc};
@@ -393,6 +394,57 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
     let _ = unit_ops(&mut sw, asleep);
     held(&mut sw);
     assert_eq!(unit_ops(&mut sw, asleep), "IC", "given asleep: the actor made at its activation is in the world");
+}
+
+/// `Human.Inventory.SetAllWeapons` with an awake Carbine instance, through the script host its streaming world
+/// is attached to: the give (`FUN_00527450`) posts its event, applies the owner, and its physics notify takes the
+/// Carbine's bodies and collision copy out (`0x5274A5`, the stream borrowed inside the binding while the guid map,
+/// the roster and the ECS world are borrowed); the loadout then stops at the holster attach `FUN_00527030`, the
+/// first container not ported.
+#[test]
+fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
+    use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
+    use mercs2_engine::script::EngineHost;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    host.borrow_mut().attach_world(ecs.clone());
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let carbine = sw.borrow_mut().spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    {
+        let mut s = sw.borrow_mut();
+        s.physics_headless().unwrap_or_else(|e| panic!("{e}"));
+        s.collision_headless().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(unit_ops(&mut s, carbine), "IC");
+    }
+    let hero = host.borrow().hero_key();
+    let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
+    host.borrow().bind_entity(hero, ch);
+    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(carbine)]);
+    }))
+    .expect_err("the loadout stops at the attach");
+    let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("FUN_00527030"), "{msg}");
+    assert_eq!(unit_ops(&mut sw.borrow_mut(), carbine), "Rc", "the give's notify took the Carbine out");
+    let e = guids.borrow().entity_of(carbine).expect("bound");
+    let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("32-bit");
+    let row = ecs.borrow().get::<&RuntimeWeapon>(e).map(|r| *r).expect("the WPB row");
+    assert_eq!((row.owner, row.player), (hero as u32, player), "the owner applied to the row");
 }
 
 /// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
