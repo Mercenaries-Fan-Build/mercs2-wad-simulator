@@ -189,6 +189,57 @@ fn lcg_states(seed: u32, rows: &[Option<LookupRow>; 4], steps: u32, draw_without
         .collect()
 }
 
+/// Every template of vz.wad with the Civ label reads what its spawn reads (`StreamingWorld::human_animation_controller`): the
+/// model's skeleton table and, under its own key, the four handles' rows and every clip asset they list. A clip the loader cannot
+/// build would stop every spawn of that template. One labelled human template names a model no ASET row of vz.wad has ("Civ
+/// Journalist D (female)" `0x800082DD`, model `0xCB5ADB19`): its activation's ModelName poll (idx4 `0x669A50`, the model resident)
+/// never answers, so idx42 never runs for it; it is listed, not read.
+#[test]
+fn every_civ_template_reads_its_civ_node_inputs() {
+    let path = vz_wad_path();
+    let mut assets = mercs2_engine::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let selector = templates.animation_lookup.as_ref().expect("load reads the AnimationLookup");
+    let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let civ: Vec<u32> = templates.labels.iter().filter(|(_, l)| l.contains(&LABEL_CIV)).map(|(&k, _)| k).collect();
+    let mut failures = Vec::new();
+    let mut no_model = Vec::new();
+    let mut read = 0;
+    for &template in &civ {
+        // the humans: a `_HumanPhysics` record (listener idx16) and a model (idx4)
+        let Some(&model) = templates.models.get(&template) else { continue };
+        if !templates.humans.contains_key(&template) {
+            continue;
+        }
+        let lods = match wad::extract_model_lods(&mut w, model) {
+            Ok(l) => l,
+            Err(e) => {
+                assert_eq!(e, format!("no model ASET for 0x{model:08X}"), "template 0x{template:08X}");
+                no_model.push(template);
+                continue;
+            }
+        };
+        let result = (|| -> Result<(), String> {
+            let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container)?;
+            let bones = Arc::new(BoneTable::of_skeleton(&hashes)?);
+            let key = LookupKey::of_human(templates.animation_sets.get(&template).copied(), None, |_| None);
+            let inputs = CivInputs::read(selector, &key, CIV_HANDLES, bones, |clip| load_clip_asset(&mut w, clip))?;
+            if inputs.rows.iter().any(Option::is_none) {
+                return Err(format!("a handle without a row: {:?}", inputs.rows.iter().map(Option::is_some).collect::<Vec<_>>()));
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => read += 1,
+            Err(e) => failures.push(format!("template 0x{template:08X} model 0x{model:08X}: {e}")),
+        }
+    }
+    println!("civ templates: {} labelled, {read} human templates read, without a model {no_model:08X?}", civ.len());
+    assert!(failures.is_empty(), "{} civ templates fail:\n{}", failures.len(), failures.join("\n"));
+    assert_eq!(no_model, vec![0x8000_82DD], "the labelled human templates whose model is in no ASET row");
+    assert_eq!(read, 37);
+}
+
 #[test]
 fn the_idx42_build_equals_the_exe_on_the_four_civilians() {
     let t = table();
