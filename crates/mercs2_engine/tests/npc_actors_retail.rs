@@ -455,6 +455,54 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     assert_eq!((row.owner, row.player), (hero as u32, player), "the owner applied to the row");
 }
 
+/// `Human.Inventory.SetAllWeapons` with an awake Grenade (`0x80002331`, no EquipmentDock row) alone: the give runs,
+/// then the holster attach `FUN_00527030` (the dock pick answers none), whose record `{0, Grenade, identity}` goes
+/// into RuntimePhysicalLink `0xDF9110` under the hero through the streaming world's insert (`0x5271ED`, with the guid
+/// map, the roster and the ECS world borrowed by the binding) and whose edge `+0x04` is 0, as the new-game capture's
+/// Grenade row and edge are (`handoff/parity/ws-weapons33/explore.txt`); the attach then stops at the render object
+/// `FUN_00649C60`, whose RuntimeSceneObject record the port does not create (`0x6696A0`).
+#[test]
+fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_render_object() {
+    use mercs2_engine::combat::components::{CarriedBy, RuntimeInventory};
+    use mercs2_engine::script::EngineHost;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const GRENADE: u32 = 0x8000_2331;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    host.borrow_mut().attach_world(ecs.clone());
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let grenade = sw.borrow_mut().spawn_unit(GRENADE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let hero = host.borrow().hero_key();
+    // The hero's SceneObject row, awake (the RuntimePhysicalLink add listener 0x5182C0 reads the link root's row).
+    guids.borrow_mut().set_scene(hero as u32, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+    let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
+    host.borrow().bind_entity(hero, ch);
+    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(grenade)]);
+    }))
+    .expect_err("the attach stops at the render object");
+    let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("FUN_00649C60") && msg.contains("0x6696A0"), "{msg}");
+    let links = host.borrow().physical_links();
+    let r = *links.borrow().record(hero as u32, grenade).expect("the hero's row of the Grenade");
+    assert_eq!((r.hardpoint, r.child, r.position, r.rotation, r.serial), (0, grenade, [0.0; 3], [0.0, 0.0, 0.0, 1.0], 2));
+    let e = guids.borrow().entity_of(grenade).expect("bound");
+    assert_eq!(ecs.borrow().get::<&CarriedBy>(e).map(|c| c.hardpoint).ok(), Some(0), "edge +0x04");
+}
+
 /// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
 /// (`0x80007212`, `vzacon001.lua:69`): its one template row (`0x8000844E`, NAME `0xC26AD8AB`) spawns the child
 /// as the next key, at the Carbine's transform, and adds the RuntimePhysicalLink row
