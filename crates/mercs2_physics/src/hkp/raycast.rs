@@ -1467,10 +1467,26 @@ pub fn game_ray_with<'s, H: Copy + Eq + Hash + Ord + Debug>(
     if clip_segment(&min, &max, &mut input.from, &mut input.to) {
         world_cast_ray(bp, &input, cache, collector, collidable)?;
     }
-    let hit = collector.closest.hit;
+    game_ray_record(&input, &from_user, &to_user, &collector.closest.hit, &mut |root| {
+        collidable(root)?.shape.ok_or_else(|| format!("0x4145D7: the hit's root collidable {root:?} has no shape"))
+    })
+}
+
+/// `0x414530`'s record of the collector's hit `hit` on the input `input` as the cast left it (the clipped
+/// from and to), for the caller's own segment `from_user` → `to_user`, with the root's shape as `shape`
+/// gives it: no root collidable is no hit (`0x414547`; the exe resets the record with `0x416FB0`);
+/// else the hit's normal, the point and fraction of [`record_point_fraction`] and the surface
+/// ([`ray_surface`] on the root's shape).
+fn game_ray_record<'s, H: Copy + Debug>(
+    input: &WorldRayCastInput,
+    from_user: &Vec4,
+    to_user: &Vec4,
+    hit: &WorldRayCastOutput<H>,
+    shape: &mut dyn FnMut(H) -> Result<&'s RootShape, String>,
+) -> Result<Option<GameRayHit<H>>, String> {
     let Some(root) = hit.root else { return Ok(None) };
-    let (point, fraction) = record_point_fraction(&input.from, &input.to, hit.hit_fraction, &from_user, &to_user);
-    let shape = collidable(root)?.shape.ok_or_else(|| format!("0x4145D7: the hit's root collidable {root:?} has no shape"))?;
+    let (point, fraction) = record_point_fraction(&input.from, &input.to, hit.hit_fraction, from_user, to_user);
+    let shape = shape(root)?;
     Ok(Some(GameRayHit {
         normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
         point: [point[0], point[1], point[2]],
@@ -1481,6 +1497,70 @@ pub fn game_ray_with<'s, H: Copy + Eq + Hash + Ord + Debug>(
         shape_keys: hit.shape_keys,
         hit_fraction: hit.hit_fraction,
     }))
+}
+
+// ---- the owner raycast 0x432A30: a game ray against the collidables an owner's phantom overlaps ----
+//
+// The notes repo's `vehicle_bodies/README.md` §2.10.2; gated by mercs2_engine's
+// `the_mid_mission_cars_wheel_casts_are_the_exes`.
+
+/// f32 `[0xB977F8]` = 1e−4 (the clip's [`CLIP_PARALLEL_EPS`] word): how far the owner raycast draws the
+/// phantom's AABB in on x, y and z before it clips the ray to it (`0x432B03`; min + 1e−4, max − 1e−4,
+/// SSE, the w lanes as the phantom holds them).
+const PHANTOM_INSET: f32 = CLIP_PARALLEL_EPS;
+
+/// `hkpAabbPhantom::castRay` `0x8DE750(input, collector)` (ECX = the phantom, `ret 8`) over the
+/// collidables the phantom overlaps (`+0xC0`, count `+0xC4`), from the first: for each with a shape,
+/// from and to taken into the collidable's motion frame (x87, `0x8DE7DF`–`0x8DE8DA`) and its shape's
+/// castRayWithCollector (vtable `+0x10`) with the collidable as the root cdBody and the caller's
+/// collector. The overlap set (the phantom's add `0x8D7760` and the broadphase's overlap callbacks) is
+/// not ported, so the runtime's phantoms answer with an error naming it; a gate replays the exe's own
+/// calls through this trait.
+pub trait PhantomRayCast<H> {
+    fn cast_ray(&mut self, input: &WorldRayCastInput, collector: &mut dyn WorldRayHitCollector<H>) -> Result<(), String>;
+}
+
+/// The owner raycast `0x432A30(owner; from, out, guid)` (EAX = &to) past its phantom toggle `0x4327D0`,
+/// on a phantom whose AABB (`+0xA0`..`+0xBC`) is `aabb` and whose cast is `phantom`, with the root
+/// collidables' link owners as `owner_of` gives them ([`GameRayCollector`]) and their shapes as `shape`
+/// does:
+/// - the input {from, w +0; to, w +0; enable 0; filterInfo 0} (`0x432A7B`–`0x432AAE`, `0x432BD3`,
+///   `0x432BDB`);
+/// - the segment clipped ([`clip_segment`], `0x414090`) to the AABB drawn in by [`PHANTOM_INSET`]; a
+///   segment outside it is no hit (`0x416FB0`, AL 0);
+/// - with `ignore` (the last argument; the cars pass their guid) not 0: the game collector `0x435190`
+///   with that one ignore key and the any-hit byte clear ([`GameRayCollector`]), cast by the phantom's
+///   `0x8DE750` ([`PhantomRayCast`]) and copied out (`0x415940`, its root `+0x50` with it); with 0 the
+///   phantom's closest cast `0x8DE940` instead, which is not ported (no car passes a guid of 0): an
+///   error;
+/// - `0x414530`'s record ([`game_ray_record`]) on the clipped input for the caller's segment.
+pub fn phantom_game_ray<'s, H: Copy + Debug>(
+    phantom: &mut dyn PhantomRayCast<H>,
+    aabb: &[Vec4; 2],
+    from: [f32; 3],
+    to: [f32; 3],
+    ignore: u32,
+    owner_of: &dyn Fn(H) -> Option<u32>,
+    shape: &mut dyn FnMut(H) -> Result<&'s RootShape, String>,
+) -> Result<Option<GameRayHit<H>>, String> {
+    let from_user = [from[0], from[1], from[2], 0.0];
+    let to_user = [to[0], to[1], to[2], 0.0];
+    let mut input = WorldRayCastInput { from: from_user, to: to_user, enable_shape_collection_filter: false, filter_info: 0 };
+    let (mut min, mut max) = (aabb[0], aabb[1]);
+    for k in 0..3 {
+        min[k] = sse::add(min[k], PHANTOM_INSET);
+        max[k] = sse::sub(max[k], PHANTOM_INSET);
+    }
+    if !clip_segment(&min, &max, &mut input.from, &mut input.to) {
+        return Ok(None);
+    }
+    if ignore == 0 {
+        return Err("the owner raycast 0x432A30 with no guid (0x432BE0): the phantom's closest-hit cast 0x8DE940 is not ported".into());
+    }
+    let keys = [ignore];
+    let mut collector = GameRayCollector::new(&keys, false, owner_of)?;
+    phantom.cast_ray(&input, &mut collector)?;
+    game_ray_record(&input, &from_user, &to_user, &collector.closest.hit, shape)
 }
 
 // ---- the game's casts against one body: the followed-object cast 0x41C960 and the body box cast 0x41CCF0 ----
