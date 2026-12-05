@@ -574,7 +574,8 @@ pub(crate) fn players_relation_owner(players: &mercs2_player::PlayerWorld, chara
 /// RuntimePhysicalLink relation; the port holds none of the other containers these calls need, so each
 /// answers an error naming its container, and the binding stops the game with it.
 struct ScriptLoadout<'a> {
-    guids: &'a GuidMap,
+    /// Borrowed per call: the attach's mark writes a render node's `+0x10`.
+    guids: &'a RefCell<GuidMap>,
     events: &'a mut WeaponEventQueue,
     full_logged: &'a mut bool,
     players: &'a mercs2_player::PlayerWorld,
@@ -586,6 +587,9 @@ struct ScriptLoadout<'a> {
 }
 
 impl ScriptLoadout<'_> {
+    fn guids(&self) -> Result<std::cell::Ref<'_, GuidMap>, String> {
+        self.guids.try_borrow().map_err(|_| "the GuidMap is borrowed mutably during a loadout call".to_string())
+    }
     fn links(&self) -> Result<std::cell::Ref<'_, mercs2_core::RuntimePhysicalLinks>, String> {
         self.links.try_borrow().map_err(|_| "the RuntimePhysicalLink relation 0xDF9110 is borrowed during a loadout call".to_string())
     }
@@ -602,7 +606,7 @@ impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
 
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
-        self.guids.key_of(e).ok_or_else(|| format!("the loadout's {e:?} has no key"))
+        self.guids()?.key_of(e).ok_or_else(|| format!("the loadout's {e:?} has no key"))
     }
     fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
         Err(format!("the mounted weapon {mounted:?} needs its RuntimeWeapon 0x017BEC08 row (+0x26, +0x32) and FUN_0051DFA0, not ported"))
@@ -611,7 +615,7 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     /// (0x520DDF) drops the record, as retail does; the first drop prints a `[stand-in]` line, since the port's
     /// queue fills only because no reader is subscribed.
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
-        let key = |e: Entity| self.guids.key_of(e).ok_or_else(|| format!("FUN_00520DB0: the weapon event 0x{hash:08X}'s {e:?} has no key"));
+        let key = |e: Entity| self.guids()?.key_of(e).ok_or_else(|| format!("FUN_00520DB0: the weapon event 0x{hash:08X}'s {e:?} has no key"));
         let rec = [key(weapon)?, hash, 0, key(character)?];
         if self.events.post(rec) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
             *self.full_logged = true;
@@ -679,10 +683,15 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     /// which the attach takes as no render object (`0x0052720A`).
     fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String> {
         let key = self.key_of(weapon)?;
-        Ok(self.guids.runtime_scene(key).map(|r| r.render_object).filter(|&o| o != 0))
+        Ok(self.guids()?.runtime_scene(key).map(|r| r.render_object).filter(|&o| o != 0))
     }
+    /// `or word [render_object + 0x10], 1` (`0x0052721E`) on the node the record's `+0x34` names
+    /// ([`mercs2_core::RenderNode::flags`]).
     fn mark_render_object(&mut self, render_object: u32) -> Result<(), String> {
-        Err(format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10 word (bit 0 set for a weapon hung at hardpoint 0) is not held on mercs2_core::RenderNode; not ported"))
+        let mut guids = self.guids.try_borrow_mut().map_err(|_| format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10: the GuidMap is borrowed"))?;
+        let node = guids.render_node_mut(render_object).ok_or_else(|| format!("0x0052721E: the render object 0x{render_object:08X} names no render node"))?;
+        node.flags |= 1;
+        Ok(())
     }
     fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
         Err(format!("FUN_00526F30({character:?}; {a}, {b}, {c:?}) (VM slot 0x245F860) is not ported"))
@@ -2164,7 +2173,7 @@ impl EngineHost for GameScriptHost {
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
         let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
-        let (guids, players) = (guids.borrow(), players.borrow());
+        let players = players.borrow();
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
@@ -2217,7 +2226,7 @@ impl EngineHost for GameScriptHost {
         };
         let mut wd = world.borrow_mut();
         let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
-        let (guids, players) = (guids.borrow(), players.borrow());
+        let players = players.borrow();
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut self.weapon_events,
@@ -3465,9 +3474,9 @@ mod tests {
             };
             gm.insert_runtime_scene(0x4000_0010, record);
         }
-        let (gm, roster) = (guids.borrow(), players.borrow());
+        let roster = players.borrow();
         let host = ScriptLoadout {
-            guids: &gm,
+            guids: &guids,
             events: &mut sh.weapon_events,
             full_logged: &mut sh.weapon_events_full_logged,
             players: &roster,
