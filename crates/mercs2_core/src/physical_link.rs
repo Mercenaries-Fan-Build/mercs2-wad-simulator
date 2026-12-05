@@ -281,6 +281,12 @@ impl RuntimePhysicalLinks {
         self.owner_buckets(owner).into_iter().map(|b| self.attached.keys[self.owners.slots[b] as usize]).collect()
     }
 
+    /// The records under `owner` in the exe cursor's order (`FUN_006499F0(&0xDF9110, 0, 1)` + `FUN_00649A80`, as
+    /// the dock pick `FUN_00526C70` walks them at `0x526D4A..0x526DAD`).
+    pub fn records_under(&self, owner: u32) -> Vec<&LinkRecord> {
+        self.owner_buckets(owner).into_iter().map(|b| &self.records[self.owners.slots[b] as usize]).collect()
+    }
+
     /// The owner of the first row index 2 finds for `attached` (`FUN_00648D80` on `+0x50`, then
     /// `[0xDF9154 + [0xDF9174 + b·4]·4]`, as `Object.Detach` / `Object.IsAttached` read it).
     pub fn owner_of(&self, attached: u32) -> Option<u32> {
