@@ -151,3 +151,46 @@ pub struct BoxPenetrations {
 pub trait WorldBoxQuery {
     fn box_penetrations(&mut self, q: &WorldBox) -> Result<BoxPenetrations, String>;
 }
+
+/// The shape a world shape cast sweeps, as the callers of the cast core `0x414CD0` build it: the car's sphere
+/// (`0x8A92B0` in `0x44CE10`), the box of `0x414E80` and the capsule of `0x6373E0`. Only the sphere is ported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CastShape {
+    Box { half_extents: Vec3 },
+    Capsule { a: Vec3, b: Vec3, radius: f32 },
+    Sphere { radius: f32 },
+}
+
+/// The game's world shape cast as `0x44CE10` asks `0x414CD0` (the notes page's §16.13): the shape, its start
+/// position and rotation (quaternion x, y, z, w; normalized by D3DX as the exe does), the end, the layer mask
+/// (a body passes when its layer is 0 or its bit is set), the owners to ignore (their guids; the first 64 kept,
+/// as `0x4D6830` clamps) and the any-hit byte (keep the first accepted point instead of the closest).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldShapeCast<'a> {
+    pub shape: CastShape,
+    pub position: Vec3,
+    pub rotation: [f32; 4],
+    pub end: Vec3,
+    pub layer_mask: u32,
+    pub ignore: &'a [u32],
+    pub any_hit: bool,
+}
+
+/// The record `0x414610` writes for a hit: the normal, the point, the fraction (the held point's distance: a
+/// fraction along the path clipped to the broadphase's extents), the struck object's owner guid (its `0x2001`
+/// link's `+0x40`, 0 when the link has none), and the struck rigid body's Havok handle (`None` for a phantom),
+/// whose properties the caller may read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeCastHit {
+    pub normal: Vec3,
+    pub point: Vec3,
+    pub fraction: f32,
+    pub owner_guid: u32,
+    pub body: Option<usize>,
+}
+
+/// The game's world shape cast over the world the exe casts in. An unported shape or agent, or a struck body
+/// without its link, is an error, never a miss.
+pub trait WorldShapeCastQuery {
+    fn shape_cast(&self, cast: &WorldShapeCast) -> Result<Option<ShapeCastHit>, String>;
+}
