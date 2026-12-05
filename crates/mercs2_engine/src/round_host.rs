@@ -110,6 +110,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
         Ok(self.templates(guid, "the ProjectilePhysics container 0x017BCB88")?.projectile_physics.get(&guid).copied())
     }
+    /// The worldentity's DamageKey rows (`0x017BDF38`) by key ([`WeaponTemplates::damage_key`]).
+    fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
+        Ok(self.templates(guid, "the DamageKey container 0x017BDF38")?.damage_key.get(&guid).copied())
+    }
     fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
         Err(unheld(guid, "the HibernationControl container 0x017BD178"))
     }
@@ -348,7 +352,10 @@ mod tests {
             let frame = crate::combat::GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &links };
             let water = crate::water_sim::WaterWorld::new();
             let matrix = crate::combat::ModifierMatrix::new();
-            let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut host(&mut gm, &mut q));
+            let templates = WeaponTemplates::default();
+            let mut h = host(&mut gm, &mut q);
+            h.templates = Some(&templates);
+            let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut h);
             let ray = world.get::<&RuntimeProjectile>(e).unwrap().ray;
             (got, ray)
         };
