@@ -1432,43 +1432,92 @@ type Presentation<'a> = Option<(&'a mut crate::scene::Scene, &'a mut mercs2_core
 /// executor: begin requests its model, `CanActivate` is that model resident, complete spawns it. A
 /// headless activation (no presentation) loads and spawns nothing: an asset the archive carries counts
 /// as resident.
+///
+/// Begin, CanActivate, complete and deactivate each walk the entity's link children, as the exe's do: the
+/// RuntimePhysicalLink rows under the entity (`FUN_006499F0`-style cursor on `0xDF9110`, its index-2 key
+/// `+0x60`, 0 skipped), in walk order ([`mercs2_core::RuntimePhysicalLinks::attached_under`]). The exe walks
+/// RuntimeEntranceLink `0xDF9210`, SeatLink `0xDF8188`, RiderLink `0xDF8408` and RuntimeEquipmentLink
+/// `0xDF9510` after RPL in each of them (begin `0x4F73CE..0x4F76E0`, CanActivate `0x4F78B6..0x4F7BE3`, complete
+/// `0x4F7D04..0x4F8016`, deactivate from `0x4F6CCE`); the port walks RPL only (inventory row 26).
 struct Activator<'a> {
     sw: &'a mut StreamingWorld,
     present: Presentation<'a>,
+    /// Link children a deactivate took out of a state other than 0: each leaves the pending queue
+    /// (`FUN_004F6AB0`'s vcall `+0x64` on `0xDF9C10`, `0x4F6B34`), which the caller holds.
+    dequeue: Vec<u32>,
 }
 
-impl mercs2_core::activation::ActivationHost for Activator<'_> {
-    /// From asleep → waking; an asset the archive does not carry cancels it (`0xED3B18`). The begin
-    /// listeners run here, as the begin walk `0x4F7210` runs them (slot `+0xC`, `0x4F72D2`) only for
-    /// an entity whose state is 0 (`0x4F7237`): the `PopulationDensity` region add and the
-    /// `LineRegion` asset request ([`StreamingWorld::population_density_begin`],
-    /// [`StreamingWorld::line_region_begin`]). Both run whatever the other answers.
-    fn begin(&mut self, key: u32) -> Result<bool, String> {
+impl Activator<'_> {
+    /// The entity's RuntimePhysicalLink children, in the walk order the exe's activation cursors use.
+    fn link_children(&self, key: u32) -> Vec<u32> {
+        match &self.sw.links {
+            Some(links) => links.borrow().attached_under(key).into_iter().filter(|&c| c != 0).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The begin walk `0x4F7210`: nothing for an entity whose state is not 0, children included
+    /// (`0x4F7237`); else the begin listeners (slot `+0xC`, `0x4F72D2`): the `PopulationDensity` region add
+    /// and the `LineRegion` asset request ([`StreamingWorld::population_density_begin`],
+    /// [`StreamingWorld::line_region_begin`]), both whatever the other answers; a missing asset writes the
+    /// entity to the latch `0xED3B18`. Then each link child's begin walk (`0x4F738F`), which writes the
+    /// latch the same way, so a child's missing asset leaves the latch naming the child.
+    fn begin_tree(&mut self, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
         if self.sw.state(key) != 0 {
-            return Ok(true);
+            return Ok(());
         }
         self.sw.guids.borrow_mut().set_state(key, 1);
         self.sw.population_density_begin(key)?;
         let line = self.sw.line_region_begin(key)?;
-        Ok(self.sw.assets_present(key) && line)
+        if !(self.sw.assets_present(key) && line) {
+            *latch = Some(key);
+        }
+        for c in self.link_children(key) {
+            self.begin_tree(c, latch)?;
+        }
+        Ok(())
+    }
+}
+
+impl mercs2_core::activation::ActivationHost for Activator<'_> {
+    /// From asleep → waking ([`Activator::begin_tree`]), the latch cleared first (`FUN_004F8DA0` step 1);
+    /// cancelled when the latch names the entity after the walk (`0x4F8DBB`).
+    fn begin(&mut self, key: u32) -> Result<bool, String> {
+        let mut latch = None;
+        self.begin_tree(key, &mut latch)?;
+        Ok(latch != Some(key))
     }
 
     /// The model is resident: the first poll asks the asset thread for it, later ones find it uploaded.
+    /// Every link child must be ready too (`0x4F786F`, `forced` passed on: `[esp+0x3C]`, `0x4F7869`; no port
+    /// listener reads it), asked after the entity's own listeners and only when they are (`0x4F77B5`).
     fn can_activate(&mut self, key: u32, _forced: bool) -> Result<bool, String> {
-        match &mut self.present {
-            Some((scene, _)) => self.sw.load_assets(key, scene),
-            None => Ok(self.sw.assets_present(key)),
+        let own = match &mut self.present {
+            Some((scene, _)) => self.sw.load_assets(key, scene)?,
+            None => self.sw.assets_present(key),
+        };
+        if !own {
+            return Ok(false);
         }
+        for c in self.link_children(key) {
+            if !self.can_activate(c, _forced)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
-    /// Waking → awake; the `LineRegion` complete places its asset
-    /// ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete makes the record
-    /// ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls SetTransform after
-    /// the listeners (`0x4F8171`), the grid entry is re-celled with the render node the ModelName
-    /// listener made.
+    /// Waking → awake, link children first (`0x4F7CB9`, each a no-op unless waking); the `LineRegion`
+    /// complete places its asset ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete
+    /// makes the record ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
+    /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the
+    /// ModelName listener made.
     fn complete(&mut self, key: u32) -> Result<(), String> {
         if self.sw.state(key) != 1 {
             return Ok(());
+        }
+        for c in self.link_children(key) {
+            self.complete(c)?;
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
         self.sw.line_region_complete(key)?;
@@ -1497,7 +1546,8 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
 
     /// The deactivate listeners run only for an entity whose state is not 0 (`0x4F6B1D`, slot `+0x1C`
     /// at `0x4F6B77`): the `PopulationDensity` region remove
-    /// ([`StreamingWorld::population_density_deactivate`]).
+    /// ([`StreamingWorld::population_density_deactivate`]). Then each link child is deactivated whatever
+    /// the entity's state (`0x4F6C8F`), a child not asleep leaving the pending queue first.
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
@@ -1505,6 +1555,12 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
             }
+        }
+        for c in self.link_children(key) {
+            if self.sw.state(c) != 0 {
+                self.dequeue.push(c);
+            }
+            self.deactivate(c);
         }
     }
 
@@ -2070,6 +2126,10 @@ pub struct StreamingWorld {
     /// `None` for a caller that only ever presents its steps (the workshop's mirror): a headless complete
     /// that needs it is then an error.
     world: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::World>>>,
+    /// The RuntimePhysicalLink relation `0xDF9110`, the script host's ([`Self::attach_links`]): the spawn
+    /// worker's link loop adds to it and activation walks its children. `None` until attached: a spawn whose
+    /// template has PhysicalLink rows is then an error.
+    links: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>>,
     /// Destroyed entities' record entities (their key gone, no visual), despawned at the next presented step.
     destroyed_records: Vec<mercs2_core::Entity>,
     /// The point and spot lights each loaded layer's `LightObject`s make.
@@ -2245,6 +2305,7 @@ impl StreamingWorld {
             grid: mercs2_core::hibernation::HibernationGrid::new(mercs2_core::hibernation::HibernationScale::single_player()),
             guids,
             world,
+            links: None,
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
@@ -2298,6 +2359,12 @@ impl StreamingWorld {
         }
     }
 
+    /// Share the RuntimePhysicalLink relation `0xDF9110` the script host holds (`Object.Attach` writes it):
+    /// the spawn worker's link loop adds its rows there, and activation walks its children.
+    pub fn attach_links(&mut self, links: std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>) {
+        self.links = Some(links);
+    }
+
     /// The baked hi-res terrain heightfield (retail `hkpHeightFieldShape`). The ground query samples this
     /// O(1) for the exterior near surface; it holds no collision triangles.
     pub fn terrain_field(&self) -> &TerrainHeightField {
@@ -2349,6 +2416,11 @@ impl StreamingWorld {
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
     pub fn entity_of_key(&self, key: u32) -> Option<mercs2_core::Entity> {
         self.prop_ents.get(&key).copied()
+    }
+
+    /// Whether `key` has a hibernation-grid entry (its SceneObject `+0x18 & 0xFFF` is not `0xFFF`).
+    pub fn in_grid(&self, key: u32) -> bool {
+        self.grid.contains(key)
     }
 
     /// The catalogued entity with key `key` (placed or spawned), if any.
@@ -3035,9 +3107,11 @@ impl StreamingWorld {
     ///   listener's complete tests before it appends the 0.75 s fade-in (`0x6698AD`);
     /// - out of every viewer's range with the template's `HibernationControl` Flags set, the entity is
     ///   removed again and the spawn returns `None`;
+    /// - otherwise `FUN_00673070`'s link gate (`0x67316F..0x6731B4`) lets its loops run: the PhysicalLink
+    ///   children are spawned and linked ([`Self::spawn_links`]);
     /// - a kept key answers its template's `Equipment` row from here on ([`Self::bind_equipment`]);
-    /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`);
-    ///   its visual follows at the next presented step.
+    /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`),
+    ///   its link children with it ([`Activator`]); its visual follows at the next presented step.
     ///
     /// An error for a key that is not a worldentity template.
     pub fn spawn_unit(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
@@ -3057,6 +3131,7 @@ impl StreamingWorld {
             self.guids.borrow_mut().remove(key);
             return Ok(None);
         }
+        self.spawn_links(key, template, pos, quat)?;
         self.bind_equipment(key, template)?;
         if mask == 0 {
             return Ok(Some(key));
@@ -3141,10 +3216,144 @@ impl StreamingWorld {
     /// visual follows at the next presented step.
     fn activate_spawned(&mut self, key: u32, deferred: bool, allowed: bool) -> Result<(), String> {
         let mut queue = std::mem::take(&mut self.queue);
-        let result = queue.activate(&mut Activator { sw: &mut *self, present: None }, key, deferred, true, allowed);
+        let mut host = Activator { sw: &mut *self, present: None, dequeue: Vec::new() };
+        let result = queue.activate(&mut host, key, deferred, true, allowed);
+        for c in host.dequeue.drain(..) {
+            queue.remove(c);
+        }
         self.queue = queue;
         result?;
         self.pending_visuals.push(key);
+        Ok(())
+    }
+
+    /// `FUN_00673070`'s PhysicalLink loop (`0x6731B4..0x6733A3`) for the new key `owner` of `template`: the
+    /// cursor `FUN_006499F0(&0xDF6D88, 1, 1)` walks the key's own rows, then its SceneObject template's
+    /// (`0x649AF5..0x649B20`; a template key, negative, does not hop again), skipping a sub-key it has seen
+    /// (`0x649B3E..0x649B67`). A runtime key has no rows of its own (INFERRED: only the COMP loaders fill
+    /// the container), so the walk is the template's rows ([`crate::worldutil::template_link_rows`]). Per row:
+    /// - a child template (negative) is spawned by `FUN_00674660` at the owner's transform (`0x6731FF`,
+    ///   [`Self::spawn_link_child`]); a non-negative child is taken as it is;
+    /// - the record copies the row (`+0` HardPoint, `+4` NAME, `+8` position, `+0x18` quaternion) with
+    ///   `+0x14` = `max_u(serial, row +0x14) + 1`, the serial running on from the previous row's and starting
+    ///   at the SceneObject row's template on this new-row path (`0x67311A`, `0x67327F..0x67328B`);
+    /// - `FUN_00649180(&0xDF9110, owner, child, NAME, &record)` (`0x67338E`), then the container's add
+    ///   listeners ([`Self::physical_link_added`]).
+    ///
+    /// Gated from the bytes (notes `weapons_damage/gates/run_physical_link_loop.py new`: the new-game Carbine
+    /// template's child is key + 1, record `00000000 C26AD8AB 0 0 0 80007213 0 0 0 3F800000`). The existing-row
+    /// path (`0x67309E`, the level load's) reads the serial's start from stack never written (catalog 64); no
+    /// port caller takes it.
+    fn spawn_links(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let Some(rows) = self.templates.physical_links.get(&template).cloned() else { return Ok(()) };
+        let links = self
+            .links
+            .clone()
+            .ok_or_else(|| format!("spawn 0x{owner:08X} of 0x{template:08X}: its PhysicalLink rows need the RuntimePhysicalLink relation attached"))?;
+        let mut serial = template;
+        for row in rows {
+            let child = if (row.child as i32) < 0 { self.spawn_link_child(row.child, pos, quat)? } else { row.child };
+            serial = serial.max(row.serial).wrapping_add(1);
+            let record = mercs2_core::LinkRecord { hardpoint: row.hard_point, child: row.name, position: row.pos, serial, rotation: row.quat };
+            links
+                .try_borrow_mut()
+                .map_err(|_| format!("spawn 0x{owner:08X}: the RuntimePhysicalLink relation is borrowed"))?
+                .insert(owner, child, row.name, record);
+            self.physical_link_added(owner, child)?;
+        }
+        Ok(())
+    }
+
+    /// `FUN_00674660(template, &xf, 0)` (VM slot `0x2459CB0` → `0x02485F30`), a link child's spawn: the next
+    /// key (`[mgr+0x10]++`), then `FUN_00673070(key, template, &xf, 0)`:
+    /// - the SceneObject row at the owner's transform (the same `&xf`, `0x6731F4`), static (`arg4` 0 leaves
+    ///   `+0x1A` bit 2 clear) and without the fade-in bit (`+0x1B` bits 6/7 from flags 0);
+    /// - the row's grid insert, without a viewer mask (`[0x1175DD4]` was cleared at `0x673176`);
+    /// - its own link loops: the gate passes, `[0xCFC157]` being 1 from the owner's (`0x673186`).
+    ///
+    /// No HibernationControl drop and no activation (`FUN_004F8DA0` is not called): the child wakes with its
+    /// owner ([`Activator`]). `FUN_006745A0`, which both spawn paths call, is not read (nor ported for
+    /// [`Self::spawn_unit`]).
+    fn spawn_link_child(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<u32, String> {
+        if !self.templates.keys.contains(&template) {
+            return Err(format!("link child: 0x{template:08X} is not a worldentity template"));
+        }
+        let key = self.guids.borrow_mut().mint_runtime();
+        let o = self.catalog.add_spawn(key, template, pos, quat, true, false, &self.templates)?;
+        self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
+        self.grid.insert(&o.registration(), false);
+        self.spawn_links(key, template, pos, quat)?;
+        self.bind_equipment(key, template)?;
+        Ok(key)
+    }
+
+    /// The root of `key`'s link tree (`0x516390`): its RuntimePhysicalLink owner (index 2, `0xDF9160`), that
+    /// one's, and so on. The exe walks RuntimeEntranceLink `0xDF9210`, SeatLink `0xDF8188` and the other link
+    /// containers after RPL at each step; the port holds only RPL here. The exe has no bound on a cycle; the
+    /// port stops with an error past the relation's row count.
+    fn link_root(&self, key: u32) -> Result<u32, String> {
+        let Some(links) = &self.links else { return Ok(key) };
+        let links = links.borrow();
+        let mut k = key;
+        for _ in 0..=links.len() {
+            match links.owner_of(k) {
+                Some(o) if o != 0 => k = o,
+                _ => return Ok(k),
+            }
+        }
+        Err(format!("0x00516390: the RuntimePhysicalLink owners of 0x{key:08X} form a cycle"))
+    }
+
+    /// The RuntimePhysicalLink container's add listeners on a new (`owner`, `child`) row, in chain order:
+    /// - `0x4FD4C0`: an awake owner (state 2) with an asleep child (state 0) activates the child,
+    ///   `FUN_004F8DA0(child, 0, 1, 1)` (`0x4FD510`);
+    /// - `0x5182C0`: nothing for a negative owner or child, a child without a SceneObject row or one not in
+    ///   the grid (`+0x18 & 0xFFF == 0xFFF`). Otherwise, with the root of the owner's tree
+    ///   ([`Self::link_root`]):
+    ///   - the child's grid byte against the root's (`0x517080`, `0x51835C`): a difference goes to the
+    ///     ring-tier queue (`0x5170C0`), which `FUN_0050C530` maps to the child model's streaming level. NOT
+    ///     MODELLED: the port keeps no streaming level, and a runtime spawn's visual does not read the tier;
+    ///   - an asleep child under a root that is not asleep is begun (`0x518389`), and under an awake root
+    ///     enqueued when not pending (`0x5183B2`: A2 0, A3 1);
+    ///   - a waking root (state 1) whose child is not awake loses its pending ready bit (`0x5183E2`);
+    ///   - the child leaves the grid (`0x517010`);
+    ///   - `0x5176A0` (the root's HibernationControl radius) and `0x518510` (VM slot `0x245E6DC`): INFERRED
+    ///     to write the radius into the child tree's RuntimeSceneObject `+0x22` (as `0x5185A0` does); NOT
+    ///     MODELLED: the port creates no RuntimeSceneObject records.
+    fn physical_link_added(&mut self, owner: u32, child: u32) -> Result<(), String> {
+        let state = |sw: &Self, k: u32| sw.guids.borrow().scene(k).map(|r| r.state);
+        if state(self, owner) == Some(2) && state(self, child) == Some(0) {
+            self.activate_spawned(child, false, true)?;
+        }
+        if (owner as i32) < 0 || (child as i32) < 0 || state(self, child).is_none() || !self.grid.contains(child) {
+            return Ok(());
+        }
+        let root = self.link_root(owner)?;
+        if state(self, root).is_none() {
+            // `0x518326..0x51833A` leaves ebx 0 for a root without a SceneObject row; `0x5183B7` reads
+            // `[ebx+0x18]` whatever the child's state.
+            return Err(format!("0x005183B7: the link root 0x{root:08X} of 0x{owner:08X} has no SceneObject row (retail reads through a null row)"));
+        }
+        let child_state = self.state(child);
+        let root_state = self.state(root);
+        if child_state == 0 && root_state != 0 {
+            let mut queue = std::mem::take(&mut self.queue);
+            let mut host = Activator { sw: &mut *self, present: None, dequeue: Vec::new() };
+            let mut latch = None;
+            let result = host.begin_tree(child, &mut latch);
+            for c in host.dequeue.drain(..) {
+                queue.remove(c);
+            }
+            if result.is_ok() && root_state == 2 && !queue.contains(child) {
+                queue.enqueue(child, false, false, true);
+            }
+            self.queue = queue;
+            result?;
+        }
+        if root_state == 1 && child_state != 2 {
+            self.queue.unready(root);
+        }
+        self.grid.remove(child);
         Ok(())
     }
 
@@ -3184,14 +3393,24 @@ impl StreamingWorld {
         let mut queue = std::mem::take(&mut self.queue);
         let result = (|| {
             let present = present.as_mut().map(|(s, w)| (&mut **s, &mut **w));
-            let mut host = Activator { sw: &mut *self, present };
+            let mut host = Activator { sw: &mut *self, present, dequeue: Vec::new() };
+            let drain = |queue: &mut mercs2_core::activation::ActivationQueue, host: &mut Activator| {
+                for c in host.dequeue.drain(..) {
+                    queue.remove(c);
+                }
+            };
             for k in decisions.deactivate {
                 queue.deactivate(&mut host, k);
+                drain(&mut queue, &mut host);
             }
             for k in decisions.activate {
-                queue.activate(&mut host, k, true, false, true)?;
+                let r = queue.activate(&mut host, k, true, false, true);
+                drain(&mut queue, &mut host);
+                r?;
             }
-            queue.pump(&mut host)
+            let r = queue.pump(&mut host);
+            drain(&mut queue, &mut host);
+            r
         })();
         self.queue = queue;
         result?;
@@ -4957,7 +5176,7 @@ mod terrain_texture_tests {
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "a layer load adds no region");
 
             let mut queue = std::mem::take(&mut sw.queue);
-            let done = queue.activate(&mut Activator { sw: &mut sw, present: None }, OWNER, false, true, true).unwrap_or_else(|e| panic!("{e}"));
+            let done = queue.activate(&mut Activator { sw: &mut sw, present: None, dequeue: Vec::new() }, OWNER, false, true, true).unwrap_or_else(|e| panic!("{e}"));
             assert!(done, "the activation completes headless");
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (127, 1, 0));
             let r = sw.regions.slots[sw.regions.pending[0]];
@@ -4966,7 +5185,7 @@ mod terrain_texture_tests {
             assert!(shape.placed, "the complete placed it");
             assert_eq!([shape.min_x.to_bits(), shape.min_z.to_bits(), shape.max_x.to_bits(), shape.max_z.to_bits()], RECT, "the capture's rect");
 
-            queue.deactivate(&mut Activator { sw: &mut sw, present: None }, OWNER);
+            queue.deactivate(&mut Activator { sw: &mut sw, present: None, dequeue: Vec::new() }, OWNER);
             sw.queue = queue;
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "the deactivate removed it");
         }
