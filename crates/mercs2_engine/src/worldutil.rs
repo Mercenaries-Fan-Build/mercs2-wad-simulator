@@ -734,13 +734,14 @@ impl PlacedObject {
     /// Its registration after an activation completes: the SetTransform re-cell (`0x518140` →
     /// `FUN_00515F60` → `FUN_00516F00`) moves the quantiser's input to pos + R(q)·centre (the
     /// SceneObject's i16 quaternion) and sets `base` = cvtt(radius) when `node` is its render node's
-    /// sphere; without a node, the bare position and `base` 0.
-    pub fn activated_registration(&self, node: Option<mercs2_formats::render_node::Sphere>) -> mercs2_core::hibernation::Registration {
-        use mercs2_core::hibernation::{node_input, scene_object_quat};
+    /// sphere; without a node, the bare position and `base` 0. `rot` is the row's stored i16 rotation
+    /// ([`mercs2_core::GuidMap::scene_rotation`]; a loaded row's is `scene_object_quat` of its placement).
+    pub fn activated_registration(&self, rot: [i16; 4], node: Option<mercs2_formats::render_node::Sphere>) -> mercs2_core::hibernation::Registration {
+        use mercs2_core::hibernation::node_input;
         let mut r = self.registration();
         r.base = 0;
         if let Some((centre, radius)) = node {
-            r.position = node_input(self.pos, scene_object_quat(self.quat), centre);
+            r.position = node_input(self.pos, rot, centre);
             r.base = radius as i32 as u16;
         }
         r
