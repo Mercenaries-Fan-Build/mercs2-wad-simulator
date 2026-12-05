@@ -158,10 +158,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             Ok((p[0], p[1], p[2]))
         })?,
     )?;
+    // `0x005CC4E0`: nil for no argument (`0x005CC500`–`0x005CC508`), for an argument `FUN_0059FF50` reads as no
+    // guid (`0x005CC51F`), and for a guid GetTransform finds no row for (`0x005CC563` → `0x005CC5B0`).
     let h = host.clone();
     b.real(
         "GetYaw",
-        lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().object_get_yaw(guid.raw())))?,
+        lua.create_function(move |_, args: MultiValue| {
+            let a: Vec<Value> = args.into_iter().collect();
+            if a.is_empty() {
+                return Ok(None);
+            }
+            Ok(object_arg(a.first()).and_then(|guid| h.borrow_mut().object_get_yaw(guid)))
+        })?,
     )?;
 
     // --- health / life / labels (the highest-traffic Object cfuncs) ---
