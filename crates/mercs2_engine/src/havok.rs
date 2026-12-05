@@ -1045,8 +1045,10 @@ fn owner_mass(bodies: &[BuiltBody]) -> f32 {
 /// 4. setCenterOfMassLocal (`0x8D5290`, [`BuiltBody::set_center_of_mass_local`], which also gives the
 ///    object radius) of c + `CenterOfMassOffset`, c the mean of the wheels' row-3 points: x, y, z summed
 ///    in wheel order from 0 (SSE, `0x4499E2`–`0x449A1C`), each times f32(1 / f32(n)) (`cvtsi2ss`,
-///    `divss`), w 0 (`0x4499AC`–`0x449A84`). With no wheel, 1/0 is +∞ and the sums 0 · ∞: the port
-///    refuses it (a NaN centre of mass, whose sign bit is the CPU's default NaN).
+///    `divss`), w 0 (`0x4499AC`–`0x449A84`), each operation an SSE one ([`mercs2_physics::hkp::sse`]).
+///    With no wheel the loop is skipped (`0x4499DB`), 1/0 is +∞ (`0x449A30`) and each sum 0 · ∞ the
+///    SSE default NaN `0xFFC00000`, which the offset's add keeps: retail carries on with that centre of
+///    mass (catalog #39), and so does the port; the body's object radius then is a NaN too.
 /// 5. The gearbox block `0x44FC10` (not held, [`CarActor`]).
 /// 6. The contact listener (`0x449B04`–`0x449B6F`), not ported; the body's processContactCallbackDelay
 ///    (`+0x96`) is set to 0 (`0x449B68`).
@@ -1059,6 +1061,7 @@ fn owner_mass(bodies: &[BuiltBody]) -> f32 {
 /// not ported).
 fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut BuiltBody) -> Result<CarActor, String> {
     use mercs2_physics::hkp::motion::MOTION_FIXED;
+    use mercs2_physics::hkp::sse;
     let (record, wheels) = (records.physics, records.wheels);
     if wheels.len() > CAR_ACTOR_WHEELS {
         return Err(format!(
@@ -1066,9 +1069,6 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
             wheels.len(),
             CAR_ACTOR_WHEELS
         ));
-    }
-    if wheels.is_empty() {
-        return Err(format!("car 0x{guid:08X}: no _CarWheel record: the actor ctor's centre of mass is 0 · (1/0), a NaN whose sign bit is the CPU's default NaN (0x449A30), which the port does not choose"));
     }
     let mut built = Vec::with_capacity(wheels.len());
     for w in wheels {
@@ -1091,12 +1091,13 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
     let mut sum = [0.0f32; 3];
     for w in &built {
         for (k, s) in sum.iter_mut().enumerate() {
-            *s += w.transform[12 + k];
+            *s = sse::add(w.transform[12 + k], *s);
         }
     }
-    let inv = 1.0f32 / built.len() as f32;
+    let inv = sse::div(1.0, built.len() as f32);
     let off = record.vec3(CAR_CENTER_OF_MASS_OFFSET);
-    body.set_center_of_mass_local([off[0] + inv * sum[0], off[1] + sum[1] * inv, off[2] + sum[2] * inv, 0.0]).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+    let com = [sse::add(off[0], sse::mul(inv, sum[0])), sse::add(off[1], sse::mul(sum[1], inv)), sse::add(off[2], sse::mul(sum[2], inv)), 0.0];
+    body.set_center_of_mass_local(com).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
     body.body.process_contact_callback_delay = 0;
     let shape = body.shape.as_ref().ok_or_else(|| format!("car 0x{guid:08X}: node {}: the actor ctor takes the box of the body's shape (0x449BE7), and the body has none", body.node))?;
     let b = shape.get_aabb(&CAR_VOLUME_TRANSFORM, 0.0).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
@@ -3376,7 +3377,7 @@ mod retail {
     /// other three), each with one link, and the actor touches no link but the first.
     const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 341), (2, 18), (3, 6)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by their actor's wheel
-    /// count: none without a wheel (the ctor's NaN centre of mass) or with more than
+    /// count: none without a wheel (whose centre of mass would be the ctor's NaN) or with more than
     /// [`CAR_ACTOR_WHEELS`] (its overrun), and every `SuspBone` names one node of its model's `HIER`.
     const CAR_CENSUS_WHEELS: [(usize, usize); 4] = [(2, 27), (4, 240), (6, 78), (8, 20)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
@@ -3772,6 +3773,34 @@ mod retail {
         assert_eq!(differ, Vec::<u32>::new(), "car actors created otherwise than the capture holds them");
         assert_eq!((same, hulls), (17, 2));
         assert_eq!(swapped_tested, 17, "cars whose InertiaTensorX and Y differ");
+    }
+
+    /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
+    /// of mass is the SSE default NaN on x, y and z, w 0, the words the ctor's own arithmetic
+    /// (`0x4499C7`–`0x449A84`, wheel count 0) pushes for setCenterOfMassLocal in the emulator on the
+    /// mid-mission capture (the notes repo's `vehicle_bodies/gate/car_nan_com.py` →
+    /// `car_nan_com_MM.txt`: `com FFC00000,FFC00000,FFC00000,00000000`); the object radius is a NaN (its
+    /// bits are not gated: the emulator does not store an x87 NaN as a qword, `0x8D4E00`). The first
+    /// mid-mission car that builds is built with no wheels; control: with its wheels the centre of mass
+    /// is a number.
+    #[test]
+    fn a_car_without_wheels_carries_on_with_the_ctors_nan_centre_of_mass() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let c = captured_cars().into_iter().find(|c| !c.extra_hull).expect("a captured car without the extra hull");
+        let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+        let m = unit(&mut w, c.model);
+        let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+        let build = |wheels: &[CarWheel]| car(CarRecords { physics: record, wheels }, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+        let b = build(&[]);
+        let motion = &b.bodies[0].body.motion;
+        assert_eq!(b.actor.as_ref().map(|a| a.wheels.len()), Some(0), "the actor without wheels");
+        assert_eq!(motion.com_local.map(f32::to_bits), [0xFFC0_0000, 0xFFC0_0000, 0xFFC0_0000, 0], "the ctor's centre of mass with no wheel");
+        assert!(motion.object_radius.is_nan(), "the object radius from a NaN centre of mass: {}", motion.object_radius);
+        let control = build(wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]));
+        assert!(control.bodies[0].body.motion.com_local.iter().all(|v| !v.is_nan()), "car 0x{:08X} with its wheels: {:?}", c.guid, control.bodies[0].body.motion.com_local);
     }
 
     /// The placed hi-res terrain tiles of `layers_static`.
