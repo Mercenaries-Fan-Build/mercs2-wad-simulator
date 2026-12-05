@@ -1146,16 +1146,19 @@ impl StreamingWorldData {
     /// same boot glue `FreeFlyGame::setup` does inline (upload terrain, take ownership of the streamer)
     /// and returns the pieces the caller must wire into its own `Scene`/`World`. `scope` is the one the
     /// caller's scene keeps that `World`'s entities under. `group_counter` is the system-group counter
-    /// of the Havok world the streamer's builds are for (`crate::havok::HavokGame::system_groups`).
+    /// of the Havok world the streamer's builds are for (`crate::havok::HavokGame::system_groups`). `world`
+    /// is the ECS world the caller's scene presents, the one the entities' records live in (`None` for a
+    /// caller that only presents its steps).
     pub fn into_streaming_world(
         self,
         guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+        world: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::World>>>,
         group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> (LoadedModel, StreamingWorld) {
         let StreamingWorldData { wad, terrain, templates, lowres_draw_by_cell, static_block_layers, trees } = self;
         let terrain_hash = terrain.hash;
-        let mut sw = StreamingWorld::new(wad, templates, lowres_draw_by_cell, terrain_hash, guids, group_counter, scope);
+        let mut sw = StreamingWorld::new(wad, templates, lowres_draw_by_cell, terrain_hash, guids, world, group_counter, scope);
         sw.trees = trees;
         sw.static_block_layers = static_block_layers;
         (terrain, sw)
@@ -1456,7 +1459,8 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     }
 
     /// Waking → awake; the `LineRegion` complete places its asset
-    /// ([`StreamingWorld::line_region_complete`]); then, as retail's complete calls SetTransform after
+    /// ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete makes the record
+    /// ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls SetTransform after
     /// the listeners (`0x4F8171`), the grid entry is re-celled with the render node the ModelName
     /// listener made.
     fn complete(&mut self, key: u32) -> Result<(), String> {
@@ -1465,6 +1469,22 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
         self.sw.line_region_complete(key)?;
+        if self.sw.has_equipment_link(key) {
+            match &mut self.present {
+                Some((_, world)) => self.sw.equipment_link_complete(key, world)?,
+                None => {
+                    let world = self
+                        .sw
+                        .world
+                        .clone()
+                        .ok_or_else(|| format!("0x{key:08X}: the EquipmentLink complete FUN_00667210 ran headless with no ECS world attached"))?;
+                    let mut world = world
+                        .try_borrow_mut()
+                        .map_err(|_| format!("0x{key:08X}: the EquipmentLink complete FUN_00667210 ran while the ECS world is borrowed"))?;
+                    self.sw.equipment_link_complete(key, &mut world)?;
+                }
+            }
+        }
         self.sw.recell(key)?;
         match &mut self.present {
             Some((scene, world)) => self.sw.sync_visual(key, scene, world),
@@ -1514,6 +1534,42 @@ pub struct StreamStats {
     pub havok_interim_models: usize,
     /// Cumulative streamed entities whose dynamic prop owner entered the Havok world (wake events).
     pub havok_props: usize,
+}
+
+/// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on (a listener's
+/// complete made it, [`StreamingWorld::equipment_link_complete`]): that entity takes `built`'s components
+/// and `built` goes. With none bound, `built` is the entity.
+fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::World, key: u32, built: mercs2_core::Entity) -> Result<mercs2_core::Entity, String> {
+    let Some(bound) = guids.entity_of(key).filter(|&b| b != built && world.contains(b)) else { return Ok(built) };
+    let mut components = mercs2_core::hecs::EntityBuilder::new();
+    components.add_bundle(world.take(built).map_err(|_| format!("0x{key:08X}: its visual entity {built:?} is not in the world"))?);
+    world
+        .insert(bound, components.build())
+        .map_err(|_| format!("0x{key:08X}: its record entity {bound:?} is not in the world"))?;
+    Ok(bound)
+}
+
+/// The records an entity carries beyond its visual, taken off it: the `RuntimeInventory`, whose
+/// listener's deactivate is `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`), so it outlives the visual.
+fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Option<mercs2_core::hecs::EntityBuilder> {
+    let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok()?;
+    let mut records = mercs2_core::hecs::EntityBuilder::new();
+    records.add(inventory);
+    Some(records)
+}
+
+/// The visual entity `e` of `key` goes: one whose key is still bound to it and that carries records
+/// ([`take_records`]) keeps them under the same handle and stays bound, with every other component gone;
+/// any other (no records, or a destroyed key `destroy` unbound) is despawned and unbound.
+fn release_visual(guids: &mut mercs2_core::GuidMap, world: &mut mercs2_core::World, key: u32, e: mercs2_core::Entity) {
+    let live = guids.entity_of(key) == Some(e);
+    match take_records(world, e).filter(|_| live) {
+        Some(mut records) => world.spawn_at(e, records.build()),
+        None => {
+            guids.unbind(e);
+            let _ = world.despawn(e);
+        }
+    }
 }
 
 /// Map a world XZ to the 20×20 low-res terrain grid cell (`row*20+col`); tiles are 400 m from -3800.
@@ -1912,6 +1968,13 @@ pub struct StreamingWorld {
     /// The world's entity-key registry, shared with the script host: SceneObject rows (and their
     /// activation state, `+0x18` bits 12..13), names, layer records, LandingZone rows.
     guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+    /// The ECS world the entities live in, for a complete that runs inside a call with no presented
+    /// step (a runtime spawn's, [`spawn_unit`](Self::spawn_unit)); a presented step hands its own borrow.
+    /// `None` for a caller that only ever presents its steps (the workshop's mirror): a headless complete
+    /// that needs it is then an error.
+    world: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::World>>>,
+    /// Destroyed entities' record entities (their key gone, no visual), despawned at the next presented step.
+    destroyed_records: Vec<mercs2_core::Entity>,
     /// The point and spot lights each loaded layer's `LightObject`s make.
     layer_lights: std::collections::BTreeMap<u32, (Vec<crate::render::GpuLight>, Vec<crate::scene::SpotLightGpu>)>,
     /// The scene's light set no longer matches `layer_lights`.
@@ -2064,6 +2127,7 @@ impl StreamingWorld {
         lowres_draw_by_cell: std::collections::HashMap<usize, usize>,
         terrain_hash: u32,
         guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+        world: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::World>>>,
         group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> Self {
@@ -2081,6 +2145,8 @@ impl StreamingWorld {
             catalog: PlacedCatalog::default(),
             grid: mercs2_core::hibernation::HibernationGrid::new(mercs2_core::hibernation::HibernationScale::single_player()),
             guids,
+            world,
+            destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
             destroyed_visuals: Vec::new(),
@@ -2530,6 +2596,9 @@ impl StreamingWorld {
                 self.catalog.remove(&[k]);
             }
         }
+        for e in std::mem::take(&mut self.destroyed_records) {
+            let _ = world.despawn(e);
+        }
         if std::mem::take(&mut self.lights_dirty) {
             self.present_lights(scene);
         }
@@ -2629,7 +2698,12 @@ impl StreamingWorld {
         self.queue.remove(key);
         self.grid.remove(key);
         self.removed.remove(&key);
+        let bound = self.guids.borrow().entity_of(key);
         self.guids.borrow_mut().remove(key);
+        // An entity with records and no visual goes at the next presented step.
+        if let Some(e) = bound.filter(|e| self.prop_ents.get(&key) != Some(e)) {
+            self.destroyed_records.push(e);
+        }
         // A visual's despawn reads the entity's catalog record, so the record goes with the visual.
         if self.prop_ents.contains_key(&key) {
             self.destroyed_visuals.push(key);
@@ -2893,6 +2967,39 @@ impl StreamingWorld {
     /// `FUN_004F8DA0(unit, 0, 1, 1)` at `0x4E1A79`, whatever the viewers' mask was at the spawn.
     pub fn on_unit_spawned(&mut self, key: u32) -> Result<(), String> {
         self.activate_spawned(key, false, true)
+    }
+
+    /// Whether `key`'s component signature has `EquipmentLink`: its template's record (a runtime spawn's
+    /// template, a placed entity's `Transform.Parent`) or its own. A placed entity's own layer records are
+    /// not read for it: the template's stands for the signature (INFERRED: the signature is the entity's
+    /// own when it has one, `0xDF6D08`).
+    fn has_equipment_link(&self, key: u32) -> bool {
+        let links = &self.templates.equipment_links;
+        links.contains(&key) || self.catalog.get(key).is_some_and(|o| links.contains(&o.parent))
+    }
+
+    /// The EquipmentLink listener's complete `FUN_00667210` ([`crate::combat::inventory::equipment_link_complete`])
+    /// on `key`'s entity: the one bound to it, or a new one bound to it here, which the visual's components
+    /// join when it is built ([`Self::onto_bound`]) and which outlives the visual
+    /// ([`Self::despawn_visual`]), as the record outlives a deactivation (the listener's `+0x1C` is
+    /// `ret 4`, `0x848E30`).
+    fn equipment_link_complete(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        let e = match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        };
+        crate::combat::inventory::equipment_link_complete(world, e).map_err(|err| format!("0x{key:08X}: {err}"))
+    }
+
+    /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on: that entity
+    /// takes `built`'s components and `built` goes. With none bound, `built` is the entity.
+    fn onto_bound(&self, world: &mut mercs2_core::World, key: u32, built: mercs2_core::Entity) -> Result<mercs2_core::Entity, String> {
+        join_bound(&self.guids.borrow(), world, key, built)
     }
 
     /// `FUN_004F8DA0(key, deferred, 1, allowed)` on a runtime spawn, headless inside the call; its
@@ -3231,6 +3338,7 @@ impl StreamingWorld {
                 }
             }
             let e = world.spawn((Transform::IDENTITY, ModelRef { model: tm }, AnimState::default(), SkinPalette { mats: scene.model_rest_palette(self.scope, tm) }));
+            let e = self.onto_bound(world, key, e)?;
             *self.model_refs.entry(tm).or_insert(0) += 1;
             self.prop_ents.insert(key, e);
             self.guids.borrow_mut().bind(key, e);
@@ -3252,6 +3360,7 @@ impl StreamingWorld {
             (crate::spawn::Archetype::Character, true) => {
                 let human = crate::spawn::HumanTemplate::of(&self.templates, o.parent).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
                 let e = crate::spawn::spawn_character(world, &human, model, t);
+                let e = self.onto_bound(world, key, e)?;
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
                 let controller = self.human_animation_controller(key, o.parent, model).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
                 world.insert_one(e, controller).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
@@ -3265,6 +3374,7 @@ impl StreamingWorld {
             }
             (crate::spawn::Archetype::Vehicle(class), runtime) => {
                 let e = crate::spawn::spawn_default_vehicle(world, class, key, t);
+                let e = self.onto_bound(world, key, e)?;
                 let _ = world.insert_one(e, ModelRef { model });
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
                 // A boat's body is built by CreatePhysics from its model and its template's record. A
@@ -3311,6 +3421,7 @@ impl StreamingWorld {
             posed = Some((rt, mercs2_core::NodeMatrices { mats: p.nodes }));
         }
         let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: palette }));
+        let e = self.onto_bound(world, key, e)?;
         if let Some(components) = posed {
             let _ = world.insert(e, components);
         }
@@ -3551,7 +3662,6 @@ impl StreamingWorld {
             return;
         }
         let Some(e) = self.prop_ents.remove(&key) else { return };
-        self.guids.borrow_mut().unbind(e);
         if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
         }
@@ -3559,10 +3669,11 @@ impl StreamingWorld {
         // whose activation has not been drained yet leaves the queue unactivated (INFERRED: the exe's
         // queue removal on a deactivation before the drain is not read).
         if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
+            self.guids.borrow_mut().unbind(e);
             self.human_ops.push(HavokOp::RemoveHuman { entity: e });
         } else {
             self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
-            let _ = world.despawn(e);
+            release_visual(&mut self.guids.borrow_mut(), world, key, e);
         }
         scene.forget_entity(self.scope, e);
         match self.catalog.get(key).copied() {
@@ -3800,7 +3911,7 @@ where
         // Take ownership of the streaming state into the reusable executor. The free-fly boot has no
         // Havok world; the system-group counter is the one its streamer's builds draw from.
         let groups = std::rc::Rc::new(std::cell::RefCell::new(0));
-        let mut stream = StreamingWorld::new(data.wad, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, groups, ctx.scope);
+        let mut stream = StreamingWorld::new(data.wad, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, Some(ctx.world.clone()), groups, ctx.scope);
         stream.trees = data.trees;
         stream.static_block_layers = data.static_block_layers;
         self.stream = Some(stream);
@@ -4287,6 +4398,55 @@ mod stream_collision_tests {
     use super::*;
     use mercs2_core::glam::{Quat, Vec3};
 
+    /// A hibernate → wake cycle of an entity with a `RuntimeInventory`: the EquipmentLink listener's
+    /// deactivate is `ret 4` (`0x848E30`), so the record outlives the visual, under the same handle and
+    /// still bound; the next wake's visual joins it, and the next complete (`FUN_00667210`) resets it.
+    #[test]
+    fn the_inventory_record_outlives_a_hibernate_and_wake() {
+        use crate::combat::components::{InventoryFlags, RuntimeInventory, WeaponVisibility};
+        use mercs2_core::{ModelRef, Transform};
+        const KEY: u32 = 0x4000_0003;
+        let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+        // The complete made the entity and its record before any visual.
+        let e = world.spawn(());
+        guids.bind(KEY, e);
+        crate::combat::inventory::equipment_link_complete(&mut world, e).unwrap_or_else(|err| panic!("{err}"));
+        world.get::<&mut RuntimeInventory>(e).unwrap().flags = InventoryFlags(InventoryFlags::LOCKED);
+        // Awake: the visual joins the record entity.
+        let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
+        assert!(!world.contains(built), "the visual's own entity went");
+        assert!(world.get::<&ModelRef>(e).is_ok() && world.get::<&RuntimeInventory>(e).is_ok());
+        // Hibernated: the visual goes, the record stays bound under the same handle.
+        release_visual(&mut guids, &mut world, KEY, e);
+        assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the record entity stays bound");
+        assert!(world.get::<&ModelRef>(e).is_err() && world.get::<&Transform>(e).is_err(), "the visual's components went");
+        assert_eq!(world.get::<&RuntimeInventory>(e).unwrap().flags, InventoryFlags(InventoryFlags::LOCKED));
+        // Awake again, then the complete: the record is found and reset (locked → `+0x28` 1).
+        let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
+        crate::combat::inventory::equipment_link_complete(&mut world, e).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(world.get::<&RuntimeInventory>(e).unwrap().weapon_visibility, WeaponVisibility(1));
+        assert!(world.get::<&ModelRef>(e).is_ok());
+    }
+
+    /// A visual with no records, and any visual of a destroyed (unbound) key, goes whole.
+    #[test]
+    fn a_visual_without_records_or_key_goes_whole() {
+        use crate::combat::components::RuntimeInventory;
+        use mercs2_core::{ModelRef, Transform};
+        let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+        let plain = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        guids.bind(1, plain);
+        release_visual(&mut guids, &mut world, 1, plain);
+        assert!(!world.contains(plain) && guids.entity_of(1).is_none());
+        let destroyed = world.spawn((Transform::IDENTITY, RuntimeInventory::default()));
+        guids.bind(2, destroyed);
+        guids.remove(2);
+        release_visual(&mut guids, &mut world, 2, destroyed);
+        assert!(!world.contains(destroyed), "a destroyed key keeps nothing");
+    }
+
     /// A placed entity's unit key is its entity key, widened.
     #[test]
     fn prop_key_is_the_entity_key() {
@@ -4485,7 +4645,8 @@ mod terrain_texture_tests {
             let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
                 .unwrap_or_else(|e| panic!("{e}"));
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-            let mut sw = data.into_streaming_world(guids, std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids, Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             assert!(sw.settled(), "a world with nothing queued and no asset thread is settled");
 
             // A thread that never answers: the job sits in `pending`, as one a slow thread has not finished.
@@ -4515,7 +4676,8 @@ mod terrain_texture_tests {
                 .unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(data.static_block_layers().len(), 173, "the layers_static block carries 173 layers");
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-            let mut sw = data.into_streaming_world(guids.clone(), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
 
             let requested = pandemic_hash_m2("vz_amazon_base");
             assert_eq!(requested, 0x0D15_77C0);
