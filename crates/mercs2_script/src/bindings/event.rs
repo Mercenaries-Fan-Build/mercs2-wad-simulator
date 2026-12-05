@@ -161,15 +161,90 @@ impl GuiEvent {
 
     /// A checker's record before its first check: health (`0x5EEA00`..`0x5EEAC8`) holds
     /// `{cur 0.0, max 1.0 (0xB9B664), bVehicle 0}`; ammo (`0x5EE1BA`) holds seven zeros. A checker's
-    /// first observation posts only when it differs from these.
+    /// first observation posts only when it differs from these. The kinds whose parse is ported
+    /// ([`parse_gui_record`]) have no lazy record: the parse makes it at `Event.Create`.
     fn initial_state(self) -> Option<Vec<u32>> {
         match self {
             GuiEvent::HealthUpdate => Some(vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0]),
             GuiEvent::AmmoUpdate => Some(vec![0; 7]),
-            GuiEvent::ReticleUpdate => Some(RETICLE_INITIAL.to_vec()),
             _ => None,
         }
     }
+
+    /// Whether the registration's parse is ported: the reticle's (`0x5EF000`) and the equip event's
+    /// (`0x5EFFB0`). Their registrations get their record from [`parse_gui_record`] at `Event.Create`.
+    fn has_parse(self) -> bool {
+        matches!(self, GuiEvent::ReticleUpdate | GuiEvent::WeaponEquippedUpdate)
+    }
+}
+
+/// Why a registration's parse (vtable slot 0, called by `0x5EB480` at `0x5EB4EF`) returned false: the
+/// exe then registers nothing and `Event.Create` returns nil (`0x5F69CD`: `0x5A0870` releases the
+/// callback pair, `0x4B2A50` pushes nil and returns it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseFault {
+    /// No owner argument, or one the guid reader `0x59FF50` rejects: false with no message
+    /// (`0x5EF0B1`, `0x5F0061`).
+    NoOwner,
+    /// The owner is no player (`0x5EF0B9` "Not a player" at `0xBBAD64`).
+    NotAPlayer,
+    /// The player has no character (`0x5EF0C1` "Not a valid character" at `0xBBAD74`).
+    NoCharacter,
+}
+
+/// A record word holds 32 bits; the port's guids are 64-bit.
+fn record_word(guid: u64) -> Result<u32, String> {
+    u32::try_from(guid).map_err(|_| format!("guid {guid:#x} does not fit the exe's 32-bit record words"))
+}
+
+/// The record a GUI registration's parse leaves, from the owner argument and the player lookup
+/// (`player(owner)` = the player's attached character, `player+0x20`, `None` for no player). The
+/// reticle's parse (`0x5EF000`) and the equip event's (`0x5EFFB0`) read argument 1 as a guid, look the
+/// player up, cache `player+0x20` at `+0x24`, and set the rest of the record. Executed against this
+/// function in `mercs2_engine/gate_data/hud_equip/h2_equip.tsv`.
+///
+/// Outer `Err` is a record word the port cannot hold (a hard error); the inner one is the exe's own
+/// false return.
+pub fn parse_gui_record(
+    event: GuiEvent,
+    owner: Option<u64>,
+    player: impl FnOnce(u64) -> Option<u64>,
+) -> Result<Result<Vec<u32>, ParseFault>, String> {
+    assert!(event.has_parse(), "{}: no parse is ported", event.name());
+    let Some(owner) = owner else { return Ok(Err(ParseFault::NoOwner)) };
+    let Some(character) = player(owner) else { return Ok(Err(ParseFault::NotAPlayer)) };
+    if character == 0 {
+        return Ok(Err(ParseFault::NoCharacter));
+    }
+    let mut record = match event {
+        GuiEvent::ReticleUpdate => RETICLE_INITIAL.to_vec(),
+        _ => EQUIPPED_INITIAL.to_vec(),
+    };
+    record[0] = record_word(owner)?;
+    record[1] = record_word(character)?;
+    Ok(Ok(record))
+}
+
+/// The equip registration's record as words, from record `+0x20`: `[+0x20 owner, +0x24 character,
+/// +0x28 primary weapon, +0x2C holstered primary, +0x30 secondary, +0x34 (zeroed, never read),
+/// +0x38 flags]`; the flags' low three bits say what changed this tick (1 = `+0x28`, 2 = `+0x2C`,
+/// 4 = `+0x30`). The record is 0x40 bytes (`0x5F0530`).
+pub const EQUIPPED_WORDS: usize = 7;
+/// The parse (`0x5EFFB0`) zeroes `+0x28..+0x34` and clears the flags' low three bits
+/// (`0x5F009A..0x5F00A8`). The factory's allocation supplies the zeros the parse leaves alone
+/// (`0x84AC20`, INFERRED zero-filled).
+pub const EQUIPPED_INITIAL: [u32; EQUIPPED_WORDS] = [0; EQUIPPED_WORDS];
+
+/// A value of a field in a table a checker's push builds. The exe's setters (`0x59F580` etc., twin
+/// `FUN_82308030`, `FUN_82307e68`, `FUN_82307f58`, `FUN_82307df8`) push, by Lua type, a light userdata
+/// (an int, `u*` fields), a number, a string, a boolean.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuiField {
+    /// A light userdata holding the int (type 2), 0 included.
+    Handle(u32),
+    Num(f32),
+    Str(&'static str),
+    Bool(bool),
 }
 
 /// The `GuiReticleUpdate` checker's record as words, from record `+0x20` (the exe's 0x50-byte record,
@@ -228,6 +303,8 @@ pub enum GuiArg {
     Str(String),
     /// A table of named fields; a field holding `None` is absent, as the exe's nil-typed pushes are.
     Table(Vec<(&'static str, Option<f32>)>),
+    /// A table of fields of any pushed type, set in order (a repeated key keeps the last).
+    Record(Vec<(&'static str, GuiField)>),
 }
 
 /// What a checker saw this tick. `observed` is compared with the checker's record; when it differs,
@@ -263,7 +340,6 @@ fn checker_args(event: GuiEvent, stored: &[u32]) -> LuaResult<Vec<GuiArg>> {
                 ("HolsteredPrimaryStoredAmmo", Some(int(4))),
             ])])
         }
-        GuiEvent::ReticleUpdate => Ok(reticle_payload(stored)),
         other => Err(mercs2_luac::rt::Error::RuntimeError(format!(
             "{}: no checker is modelled for this GUI event",
             other.name()
@@ -461,6 +537,7 @@ fn seq_values(t: &Option<Table>) -> LuaResult<Vec<Value>> {
 /// (`None` = the condition's arguments were rejected and nothing was registered → nil).
 fn make(
     mgr: &Mgr,
+    host: &SharedHost,
     kind: i64,
     params: Table,
     callback: Function,
@@ -521,6 +598,26 @@ fn make(
     } else {
         (None, None, None, None, None, None)
     };
+    // The registration's parse runs here, before the record joins the active list (`0x5EB480`:
+    // vtable slot 0 at `0x5EB4EF`), so the character it caches is the one the player has now. A false
+    // parse registers nothing and `Event.Create` returns nil (`0x5F69CD`).
+    let mut gui_state = None;
+    if let Some(event) = GuiEvent::of_kind(kind).filter(|e| e.has_parse()) {
+        let parsed = {
+            let h = host.borrow();
+            parse_gui_record(event, subject, |owner| {
+                h.player_world_ref().and_then(|w| w.roster.by_guid(owner)).map(|p| p.character)
+            })
+        }
+        .map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        match parsed {
+            Ok(record) => gui_state = Some(record),
+            Err(fault) => {
+                eprintln!("[gui] {}: owner {subject:x?}: the exe's parse is false ({fault:?}), so nothing is registered", event.name());
+                return Ok(None);
+            }
+        }
+    }
     let mut m = mgr.borrow_mut();
     m.next += 1;
     let h = m.next;
@@ -539,7 +636,7 @@ fn make(
             hibernation,
             in_seat,
             state_match,
-            gui_state: None,
+            gui_state,
         },
     );
     Ok(Some(h))
@@ -650,6 +747,29 @@ fn kind_arg(lua: &Lua, kind: Value) -> LuaResult<Option<i64>> {
     }
 }
 
+/// The body of `Event.Create` / `Event.CreatePersistent` (`0x5F6660`) after its arguments are read: the
+/// kind (see [`kind_arg`]), then the callback, which must be a function (the exe's reader returns false
+/// for any other type, and `0x5F67E5` pushes nil and returns it: nothing is registered and nothing
+/// raises; INFERRED from the Xbox 360 twin `FUN_823582a0` whose reader `FUN_82308e90` tests Lua type 6,
+/// the PC reader `0x5A0560` being a SecuROM thunk), then the callback-args table, taken only when it is
+/// a table (the twin's second reader tests type 5 and otherwise carries on without it).
+fn create(
+    lua: &Lua,
+    (mgr, host): (&Mgr, &SharedHost),
+    kind: Value,
+    params: Table,
+    (callback, cbargs): (Value, Value),
+    persistent: bool,
+) -> LuaResult<Option<i64>> {
+    let Some(kind) = kind_arg(lua, kind)? else { return Ok(None) };
+    let Value::Function(callback) = callback else { return Ok(None) };
+    let cbargs = match cbargs {
+        Value::Table(t) => Some(t),
+        _ => None,
+    };
+    make(mgr, host, kind, params, callback, cbargs, persistent)
+}
+
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
@@ -676,26 +796,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     //   (`e = Event.Delete(e)`); no call site type-checks it, so there is no evidence it is a
     //   lightuserdata in retail and no reason to make it one here.
     let m = mgr.clone();
+    let hh = host.clone();
     b.real(
         "Create",
-        lua.create_function(
-            move |lua, (kind, params, callback, cbargs): (Value, Table, Function, Option<Table>)| match kind_arg(lua, kind)? {
-                Some(kind) => make(&m, kind, params, callback, cbargs, false),
-                None => Ok(None),
-            },
-        )?,
+        lua.create_function(move |lua, (kind, params, callback, cbargs): (Value, Table, Value, Value)| {
+            create(lua, (&m, &hh), kind, params, (callback, cbargs), false)
+        })?,
     )?;
 
     // CreatePersistent(kind, params, callback, [args]) -> handle (re-arms / survives one fire)
     let m = mgr.clone();
+    let hh = host.clone();
     b.real(
         "CreatePersistent",
-        lua.create_function(
-            move |lua, (kind, params, callback, cbargs): (Value, Table, Function, Option<Table>)| match kind_arg(lua, kind)? {
-                Some(kind) => make(&m, kind, params, callback, cbargs, true),
-                None => Ok(None),
-            },
-        )?,
+        lua.create_function(move |lua, (kind, params, callback, cbargs): (Value, Table, Value, Value)| {
+            create(lua, (&m, &hh), kind, params, (callback, cbargs), true)
+        })?,
     )?;
 
     // Delete(handle) -> nil  (scripts do `e = Event.Delete(e)`; nil-safe)
@@ -794,6 +910,21 @@ fn gui_arg_value(lua: &Lua, arg: &GuiArg) -> LuaResult<Value> {
             }
             Value::Table(t)
         }
+        GuiArg::Record(fields) => {
+            let t = lua.create_table()?;
+            for (key, field) in fields {
+                let v = match field {
+                    // The exe's int setter pushes the value as a light userdata, 0 included (a `Guid`
+                    // of 0 would become nil).
+                    GuiField::Handle(h) => Value::LightUserData(mercs2_luac::rt::LightUserData(*h as usize as *mut std::ffi::c_void)),
+                    GuiField::Num(n) => Value::Number(*n),
+                    GuiField::Str(s) => Value::String(lua.create_string(s)?),
+                    GuiField::Bool(b) => Value::Boolean(*b),
+                };
+                t.set(*key, v)?;
+            }
+            Value::Table(t)
+        }
     })
 }
 
@@ -889,54 +1020,53 @@ pub fn check_gui_event(
 }
 
 /// What a checker whose update mutates its own record decided this tick (`GuiReticleUpdate`,
-/// `FUN_005EF140`: it returns whether to post, and writes the record on ticks that do not post).
+/// `FUN_005EF140`, and `GuiWeaponEquippedUpdate`, `0x5F00C0`: each returns whether to post, and writes
+/// the record whether or not it posts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuiTick {
     /// The record changed or not, nothing is posted.
     Idle,
     /// Post the record's arguments to the handler.
     Post,
-    /// The registration's parse failed (`0x5EF000` returned false with an error string), so the exe
-    /// never had the registration: drop it.
-    Drop,
 }
 
 /// Run the update of GUI `event` for every handler registered for `owner`: `update` is given that
-/// handler's record to change in place and says whether to post. The record is kept after every tick,
-/// posted or not.
+/// handler's record to change in place and says whether to post, `payload` builds the handler's
+/// arguments from the record when it does (the exe's push, vtable slot 3). The record is kept after
+/// every tick, posted or not, and is the one the registration's parse made at `Event.Create`: a
+/// registration with none is a defect of this port, a hard error.
 pub fn check_gui_update(
     lua: &Lua,
     event: GuiEvent,
     owner: u64,
     update: &mut dyn FnMut(&mut Vec<u32>) -> Result<GuiTick, String>,
+    payload: &mut dyn FnMut(&[u32]) -> Result<Vec<GuiArg>, String>,
 ) -> LuaResult<usize> {
     let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
         Some(m) => (*m).clone(),
         None => return Ok(0),
     };
-    let Some(initial) = event.initial_state() else {
+    if !event.has_parse() {
         return Err(mercs2_luac::rt::Error::RuntimeError(format!(
-            "{}: no checker is modelled for this GUI event",
+            "{}: no update is modelled for this GUI event",
             event.name()
         )));
-    };
+    }
     let mut posted = 0;
     for h in gui_handlers(&mgr, event, Some(owner)) {
-        let mut record = mgr.borrow().regs.get(&h.0).and_then(|r| r.gui_state.clone()).unwrap_or_else(|| initial.clone());
+        let Some(mut record) = mgr.borrow().regs.get(&h.0).and_then(|r| r.gui_state.clone()) else {
+            return Err(mercs2_luac::rt::Error::RuntimeError(format!(
+                "{}: registration {} has no record: its parse did not run at Event.Create",
+                event.name(),
+                h.0
+            )));
+        };
         let tick = update(&mut record).map_err(mercs2_luac::rt::Error::RuntimeError)?;
-        match tick {
-            GuiTick::Drop => {
-                mgr.borrow_mut().regs.remove(&h.0);
-                continue;
-            }
-            GuiTick::Idle | GuiTick::Post => {
-                if let Some(r) = mgr.borrow_mut().regs.get_mut(&h.0) {
-                    r.gui_state = Some(record.clone());
-                }
-            }
+        if let Some(r) = mgr.borrow_mut().regs.get_mut(&h.0) {
+            r.gui_state = Some(record.clone());
         }
         if tick == GuiTick::Post {
-            let args = checker_args(event, &record)?;
+            let args = payload(&record).map_err(mercs2_luac::rt::Error::RuntimeError)?;
             call_gui_handler(lua, &mgr, h, &args)?;
             posted += 1;
         }
