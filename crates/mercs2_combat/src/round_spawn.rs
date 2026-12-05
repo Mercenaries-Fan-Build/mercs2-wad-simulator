@@ -902,10 +902,7 @@ pub fn init_round(
     if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
         let d = rec.speed * params.overshoot;
         rec.pull_back = d;
-        let (mut p1, mut p2) = crate::projectile::pose_fetch(f, (s58, s38), || host.scene_frame(key), || {
-            tracer_row(&*host, key, "FUN_0052FE70 0x0052FEAA").map(|r| r.placed)
-        })
-        .map_err(|e| format!("round 0x{key:08X}: {e}"))?;
+        let (mut p1, mut p2) = crate::projectile::pose_fetch(&*host, key, f, (s58, s38)).map_err(|e| format!("round 0x{key:08X}: {e}"))?;
         for p in [&mut p1, &mut p2] {
             let fwd = forward(p.quat);
             p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
