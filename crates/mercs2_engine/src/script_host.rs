@@ -1062,6 +1062,96 @@ impl GameScriptHost {
         })
     }
 
+    /// One tick of the `GuiReticleUpdate` checker (`FUN_005EF140`, [`crate::gui_reticle::step`]) for a
+    /// registration whose owner is the player `owner`; `record` is that registration's record
+    /// ([`mercs2_script::RETICLE_WORDS`] words).
+    ///
+    /// The first tick runs the parse (`0x5EF000`): the player is looked up by `owner` and its attached
+    /// character (`player+0x20`) is kept in the record (`+0x24`), where every later weapon lookup reads
+    /// it. A missing player (`0x5EF0B9`, "Not a player") or character (`0x5EF0C1`, "Not a valid
+    /// character") makes the exe return an error string instead of a registration, so the port drops
+    /// it. The exe parses at `Event.Create`; the port parses at the first tick, which differs only when
+    /// the player's character changes between the two.
+    ///
+    /// What the port feeds the update:
+    /// - the player's reticle block: `ReticleState::target` (`+0x11C`), which nothing in the port sets,
+    ///   so it is 0 (no object under the reticle: retail's reticle acquisition `FUN_006A2C30` is not
+    ///   ported). Relation tier 1 and no `Health` record are what the exe's own bytes give for target 0
+    ///   (`FUN_006C0A40` returns the SecuROM slot `[0x245D91C]` = 1 for a null target, both captures).
+    ///   A target other than 0 stops with a hard error: its relation (the spliced body of
+    ///   `FUN_006C0A40`), `Health`/`RuntimeHealth` records and the part (`player+0x120`, not in the
+    ///   port) are unread here;
+    /// - seated is `player+0x24 != 0` (the control source) or the character sitting in a vehicle in the
+    ///   port's seat map;
+    /// - the weapon is the character's vehicle weapon when seated, else its held one. `FUN_00527500` is
+    ///   `jmp [0x24590D0]`, whose slot holds `0x00518F40` in both captures: `RuntimeInventory +0x00`
+    ///   (primary), else `FUN_00526F30` (unread), which the port takes as `primary_weapon`'s fallback.
+    ///   The port's guns are the `RuntimeWeapon` stats stand-in, so the `WeaponScatter` row is the
+    ///   stats' `(scatter_min, scatter_max)` and a `RuntimeWeaponProjectile` is read only when the
+    ///   entity has one.
+    pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
+        use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
+        use mercs2_script::GuiTick;
+        if record[1] == 0 {
+            let Some(p) = self.player.roster.by_guid(owner) else {
+                eprintln!("[gui] GuiReticleUpdate: owner {owner:#x} is not a player (0x5EF0B9 \"Not a player\"): the exe has no registration for it");
+                return Ok(GuiTick::Drop);
+            };
+            if p.character == 0 {
+                eprintln!("[gui] GuiReticleUpdate: player {owner:#x} has no character (0x5EF0C1 \"Not a valid character\"): the exe has no registration for it");
+                return Ok(GuiTick::Drop);
+            }
+            let word = |g: u64| u32::try_from(g).map_err(|_| format!("GuiReticleUpdate: guid {g:#x} does not fit the exe's 32-bit record words"));
+            record[0] = word(owner)?;
+            record[1] = word(p.character)?;
+        }
+        let player = self.player.roster.by_guid(owner);
+        let character = u64::from(record[1]);
+        let seated = player.is_some_and(|p| p.control_source != 0 || self.seats.contains_key(&p.character));
+        let facts = player.map(|p| reticle::Player {
+            viewport: p.viewport,
+            remote: p.remote,
+            target: p.reticle.target as u32 as i32,
+            part: 0,
+            seated,
+        });
+        if let Some(f) = &facts {
+            if f.viewport != -1 && !f.remote && f.target > 0 {
+                return Err(format!(
+                    "GuiReticleUpdate: player+0x11C = {:#x}: the target's relation (FUN_006C0A40), Health and RuntimeHealth records and the part under the reticle are not ported",
+                    f.target
+                ));
+            }
+        }
+        let weapon = match (self.world.as_ref(), self.entity_of(character)) {
+            (Some(world), Some(ch)) => {
+                let world = world.borrow();
+                let held = if seated { mercs2_combat::inventory::vehicle_weapon(&world, ch) } else { mercs2_combat::inventory::primary_weapon(&world, ch) };
+                match held {
+                    None => Weapon::None,
+                    Some(w) => {
+                        let scatter = world
+                            .get::<&mercs2_combat::components::RuntimeWeapon>(w)
+                            .ok()
+                            .map(|rw| (rw.stats.scatter_min, rw.stats.scatter_max));
+                        let projectile = world
+                            .get::<&mercs2_combat::components::RuntimeWeaponProjectile>(w)
+                            .ok()
+                            .map(|p| Projectile { flags: p.flags, scatter_cur: p.scatter_cur });
+                        Weapon::Held { scatter, projectile }
+                    }
+                }
+            }
+            _ => Weapon::None,
+        };
+        match reticle::step(record, facts.as_ref(), dt, 1, &TargetHealth::Absent, &weapon) {
+            Ok(true) => Ok(GuiTick::Post),
+            Ok(false) => Ok(GuiTick::Idle),
+            Err(Unported::VehicleCast) => Err("GuiReticleUpdate: the seated reticle's muzzle cast and screen projection (0x5EF519..0x5EF6A6: 0x4159B0, 0x6A38A0, 0x46A5D0) are not ported".to_string()),
+            Err(Unported::NoScatterRow) => Err("GuiReticleUpdate: FUN_0051DD80 reads a WeaponScatter row the held weapon lacks (0x51DDD8): a fault in retail".to_string()),
+        }
+    }
+
     /// The character the local player controls: the construction-time hero until
     /// `CreatePlayerCharacter` attaches the player to the spawned one.
     pub fn local_character(&self) -> Option<u64> {
@@ -2890,12 +2980,20 @@ fn lua_fatal(context: std::fmt::Arguments<'_>) -> ! {
 
 /// The script-event update's GUI checkers, run once per script update after the event pump: for each
 /// owner with a `GuiHealthUpdate` or `GuiAmmoUpdate` handler, observe the port's data and post to a
-/// handler only when its own record differs (`FUN_005EEAE0`, `FUN_005EE1E0`).
+/// handler only when its own record differs (`FUN_005EEAE0`, `FUN_005EE1E0`); for each owner with a
+/// `GuiReticleUpdate` handler, run the exe's update on the handler's record, which says whether to post
+/// (`FUN_005EF140`).
 ///
 /// Script errors raised in here are FATAL — see [`lua_fatal`].
-pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
     use mercs2_script::GuiEvent;
     static VEHICLE_AMMO_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    for owner in sh.gui_owners(GuiEvent::ReticleUpdate) {
+        let result = sh.update_gui_event(GuiEvent::ReticleUpdate, owner, &mut |record| host.borrow().gui_reticle_tick(owner, record, dt));
+        if let Err(e) = result {
+            lua_fatal(format_args!("GuiReticleUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
     for owner in sh.gui_owners(GuiEvent::HealthUpdate) {
         let host = host.clone();
         let result = sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |record| host.borrow().gui_health_observation(owner, record));
@@ -2973,7 +3071,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     if let Err(e) = sh.pump_events(dt) {
         lua_fatal(format_args!("event pump: {e:?}"));
     }
-    pump_gui_checkers(sh, host);
+    pump_gui_checkers(sh, host, dt);
 
     // The sound banks the scripts asked for, read from the level's WAD stack, so their completion
     // callbacks fire in the pump below.
