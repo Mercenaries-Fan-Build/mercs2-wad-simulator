@@ -986,18 +986,8 @@ pub fn block_layers(block: &[u8]) -> Vec<u32> {
 //  `mercs2_formats::schema` (`parse_comp_groups` → `ComponentSchema` → `deserialize_records`), builds
 //  the kernel `ComponentRegistry` (`register_with_fields`), and reads typed field values by
 //  name-hash — validating agreement with the oracle where they overlap (ModelName hash) so drift is
-//  caught, and sourcing the population regions the RegionCache needs.
+//  caught.
 // ===========================================================================================
-
-/// Population-region cache radii (streaming tunables, native game metres) — the proximity band at
-/// which a `PopulationDensity` region caches its ambient-population lump IN / OUT around its authored
-/// anchor. These are TUNABLES, not on-disk geometry: the
-/// placed region COMP authors only the anchor position (its `Transform`), never an extent. CONFIRM-
-/// LIVE: the engine's actual cache radius comes from the runtime region rect built in
-/// `FUN_004d60e0`/`PgSysPopulation::Update` (+0x10..+0x1c), read live; these normalized defaults give
-/// the decision core real anchors to run against until that rect is captured. `OUT > IN` = hysteresis.
-pub const POPULATION_REGION_CACHE_IN: f32 = 250.0;
-pub const POPULATION_REGION_CACHE_OUT: f32 = 400.0;
 
 /// Walk every `COMP` group across the UCFX containers of a decompressed world block or a layer
 /// container (`ucfx::placement_containers`), grouped into `{info, schm, data}` triples by the E1
@@ -1124,55 +1114,6 @@ pub fn load_schema_components(block: &[u8]) -> (mercs2_core::ComponentRegistry, 
     (reg, stats)
 }
 
-/// Register the world block's authored `PopulationDensity` regions into the streaming manager's
-/// RegionCache (seam B). Each placed `PopulationDensity` entity is joined by key to its `Transform`
-/// (the oracle center) and registered as a region anchored at that authored world point.
-///
-/// GROUNDING / FIDELITY (see the retail-vz.wad survey, 2026-07-07): the placed region COMPs do NOT
-/// carry a rect/radius extent on disk — `PopulationDensity`'s `schm` is density params + two name
-/// refs + a flags word (no min/max); `LineRegion` is a single ref (its points live in a separate
-/// `PgLineRegion` structure); and `SphereRegion`/`CircleRegion` (the only region types that author a
-/// radius float, `FUN_0065fe40`/`FUN_0065fee0`) have ZERO placed instances joined to a Transform (they
-/// exist only as prototypes in the registry block + are created at runtime by `World.CreateRegion`).
-/// So the only grounded region datum is the authored ANCHOR (the Transform center); the extent is a
-/// point and the cache in/out band is the streaming tunable [`POPULATION_REGION_CACHE_IN`]/`_OUT`.
-/// Fabricating a rect from terrain/heuristics is explicitly declined; the real runtime rect
-/// (`FUN_004d60e0` +0x10..+0x1c) is a confirm-live capture.
-pub(crate) fn register_population_regions(
-    block: &[u8],
-    mgr: &mut mercs2_core::streaming::StreamingManager,
-) -> usize {
-    use mercs2_core::streaming::{Extent2, RegionUnit};
-
-    // Authored centers from the block's Transforms (the placement oracle).
-    let mut centers: std::collections::HashMap<u32, [f32; 3]> = std::collections::HashMap::new();
-    for p in mercs2_formats::placement::load_placements(block).unwrap_or_default() {
-        centers.entry(p.key).or_insert(p.pos);
-    }
-
-    let mut n = 0usize;
-    for g in walk_comp_groups(block) {
-        if g.name.as_deref() != Some("PopulationDensity") {
-            continue;
-        }
-        let Some(schema) = g.schema() else { continue };
-        let Some(data) = g.data.as_ref() else { continue };
-        let Some(recs) = schema.deserialize_records(data) else { continue };
-        for r in &recs {
-            let Some(c) = centers.get(&r.entity_key) else { continue };
-            mgr.add_region(RegionUnit {
-                key: r.entity_key,
-                extent: Extent2::from_center_half(c[0], c[2], 0.0), // authored anchor (a point)
-                priority: 0,
-                cache_in: POPULATION_REGION_CACHE_IN,
-                cache_out: POPULATION_REGION_CACHE_OUT,
-            });
-            n += 1;
-        }
-    }
-    n
-}
-
 /// One entity's `PopulationDensity` record in a placement block or layer container, with what the population region
 /// add reads beside it (`mercs2_population::regions`): the component's activate `0x66B3A0` hands the record's seven
 /// words to the region init `0x4D6300`, which needs the entity's `LineRegion` (its asset name hash), and the region's
@@ -1234,7 +1175,7 @@ pub fn population_region_sources(block: &[u8]) -> Result<Vec<PopulationRegionSou
 // group carries a `schm` declaring `payload_stride = 112` (0x70) with 27 fields, `is_variable_length
 // = false`, and `schema.deserialize_records` divides the `data` blob exactly (`4 + 112 = 116`-byte
 // records) and yields records cleanly. So it reads through the SAME generic keyed-COMP path as
-// `PopulationDensity`/`ModelName` (`register_population_regions` above) — NOT the fixed-stride trap
+// `PopulationDensity`/`ModelName` (`load_schema_components` above) — NOT the fixed-stride trap
 // `jc2-arc-recon-detour` warns about. (The code map's "class-manager, not a flat descriptor" note is
 // about the RUNTIME reflection *registry* — why it is absent from the 231-class TSVs — not about the
 // on-disk serialization, which is an ordinary `schm`-declared COMP.)
@@ -1268,8 +1209,7 @@ pub const PSS_FIELD_UNIT_LIST: u32 = 0xB63E_903F;
 pub const PSS_FIELD_UNIT_LIST_WEIGHTING: u32 = 0x87F9_67E5;
 
 /// Read the world block's authored `PopulationSimpleSpawner` COMP and register each spawner instance
-/// into `mgr` (the ambient-population content feed — Task B). Mirrors [`register_population_regions`]:
-/// walks the block's `COMP` groups, deserializes each `PopulationSimpleSpawner` record through the
+/// into `mgr` (the ambient-population content feed — Task B): walks the block's `COMP` groups, deserializes each `PopulationSimpleSpawner` record through the
 /// recovered `schm` (plain keyed, stride 112 — see the block comment above), joins each record by
 /// entity key to the `Transform` oracle for its world anchor, and reads the grounded `SpawnerGroup` /
 /// `SpawnerType` / `UnitList` / `UnitListWeighting` fields by name-hash; the spawner's owner is the
@@ -1285,8 +1225,7 @@ pub const PSS_FIELD_UNIT_LIST_WEIGHTING: u32 = 0x87F9_67E5;
 ///      (§10.2, the four updaters are structurally interchangeable); registered as `NoModel` (the
 ///      neutral ambient/off-screen family) pending a live capture of the fold.
 ///   2. **interval/countdown/reload** — kept at the [`SimpleSpawner`] defaults.
-/// Fabricating these from heuristics is declined, exactly as `register_population_regions` declines to
-/// fabricate a region rect.
+/// Fabricating these from heuristics is declined.
 pub fn register_population_spawners(
     block: &[u8],
     pop: &mut crate::population::PopulationWorld,
@@ -1296,8 +1235,7 @@ pub fn register_population_spawners(
     use mercs2_core::Transform;
     use mercs2_formats::schema::FieldValue;
 
-    // Authored world anchors from the block's Transforms (the placement oracle) — the same join
-    // register_population_regions uses. The inline `Position` field is identity on disk, so the real
+    // Authored world anchors from the block's Transforms (the placement oracle). The inline `Position` field is identity on disk, so the real
     // world position comes from here.
     let mut centers: std::collections::HashMap<u32, [f32; 3]> = std::collections::HashMap::new();
     let mut yaws: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
@@ -1886,7 +1824,7 @@ pub(crate) mod schema_wire_tests {
             whole.add_block(&ls, &templates).unwrap_or_else(|e| panic!("whole block: {e}"));
             let mut per = PlacedCatalog::default();
             let (mut tiles, mut lights, mut pads, mut names) = (0usize, 0usize, 0usize, 0usize);
-            let mut regions = StreamingManagerCounter::default();
+            let mut regions = Vec::new();
             for &l in &layers {
                 let c = layer_container(&mut w, l)
                     .unwrap_or_else(|e| panic!("layer 0x{l:08X}: {e}"))
@@ -1897,7 +1835,7 @@ pub(crate) mod schema_wire_tests {
                 lights += light_inventory(&c).len();
                 pads += load_landing_zones(&c).len();
                 names += placed_names(&c).len();
-                regions.add(&c);
+                regions.extend(population_region_sources(&c).unwrap_or_else(|e| panic!("layer 0x{l:08X}: {e}")));
             }
             assert_eq!(per.len(), whole.len(), "the same number of placed entities");
             for o in whole.iter() {
@@ -1907,10 +1845,12 @@ pub(crate) mod schema_wire_tests {
             assert_eq!(lights, light_inventory(&ls).len(), "lights");
             assert_eq!(pads, load_landing_zones(&ls).len(), "landing pads");
             assert_eq!(names, placed_names(&ls).len(), "names");
-            let mut whole_regions = StreamingManagerCounter::default();
-            whole_regions.add(&ls);
-            assert_eq!(regions.0, whole_regions.0, "population regions");
-            assert!(tiles > 0 && lights > 0 && pads > 0 && names > 0 && regions.0 > 0, "every record kind is present");
+            let mut whole_regions = population_region_sources(&ls).unwrap_or_else(|e| panic!("whole block: {e}"));
+            let key = |s: &PopulationRegionSource| s.key;
+            regions.sort_by_key(key);
+            whole_regions.sort_by_key(key);
+            assert_eq!(regions, whole_regions, "population regions");
+            assert!(tiles > 0 && lights > 0 && pads > 0 && names > 0 && !regions.is_empty(), "every record kind is present");
         }
 
         /// The opening boat (`VzaCon001_StartingBoat`, key `0x000B378F` of layer `0x43DC30EE`) is placed
@@ -2019,17 +1959,6 @@ pub(crate) mod schema_wire_tests {
             }
             println!("layer 0x43DC30EE: {checked} doors checked, {with_machine} entities with a machine");
             assert_eq!(spotlights, 4, "the four spotlights carry a Door each");
-        }
-
-        /// Population regions a block or container registers.
-        #[derive(Default)]
-        struct StreamingManagerCounter(usize);
-
-        impl StreamingManagerCounter {
-            fn add(&mut self, block: &[u8]) {
-                let mut m = mercs2_core::streaming::StreamingManager::new();
-                self.0 += register_population_regions(block, &mut m);
-            }
         }
 
         /// TASK-B confirm: `PopulationSimpleSpawner` is a plain keyed COMP in the retail `layers_static`
@@ -2238,14 +2167,14 @@ pub(crate) mod schema_wire_tests {
         }
 
         /// Live end-to-end proof that the E1 schema deserializer is wired into the world-load path and
-        /// that the RegionCache is populated.
+        /// that the population regions' records read.
         ///
         /// Asserts, against the real retail `layers_static` block:
         ///   1. the schema path deserializes many generic COMP records (≥ 2000) across many classes,
         ///   2. every ModelName hash it reads AGREES with the bespoke `placement` oracle (no drift on the
         ///      overlap),
-        ///   3. ≥ 1 population region registers into the streaming manager's RegionCache, and driving
-        ///      `update_regions` at a region's anchor caches that region IN.
+        ///   3. [`population_region_sources`] reads every `PopulationDensity` record the schema path
+        ///      reads, with the same entity keys.
         #[test]
         fn live_schema_and_region_wire_if_wad_present() {
             let ls = retail_layers_static();
@@ -2271,43 +2200,25 @@ pub(crate) mod schema_wire_tests {
             assert!(reg.get_by_name("HibernationControl").is_some(), "HibernationControl not registered");
             assert!(reg.get_by_name("PopulationDensity").is_some(), "PopulationDensity not registered");
 
-            // Seam B — region cache populated from PopulationDensity anchors, and actually driven.
-            let mut mgr = mercs2_core::streaming::StreamingManager::new();
-            let n_regions = register_population_regions(&ls, &mut mgr);
-            println!("[schema-test] region cache: {n_regions} PopulationDensity anchors registered");
-            assert!(n_regions >= 1, "expected ≥1 population region registered");
-            assert_eq!(mgr.region_count(), n_regions);
-
-            // Drive the decision layer at an anchor: it must cache that region IN.
-            let anchor = first_population_anchor(&ls).expect("a population anchor");
-            let diff = mgr.update_regions(anchor);
-            assert!(
-                !diff.cache_in.is_empty() || mgr.cached_region_count() >= 1,
-                "driving update_regions at an anchor should cache ≥1 region in"
-            );
-            println!("[schema-test] update_regions@anchor -> cached {}/{}", mgr.cached_region_count(), mgr.region_count());
-        }
-
-        /// The world position of the first `PopulationDensity` region's authored Transform anchor.
-        fn first_population_anchor(block: &[u8]) -> Option<[f32; 3]> {
-            let mut centers: std::collections::HashMap<u32, [f32; 3]> = std::collections::HashMap::new();
-            for p in mercs2_formats::placement::load_placements(block).unwrap_or_default() {
-                centers.entry(p.key).or_insert(p.pos);
-            }
-            for g in walk_comp_groups(block) {
+            // Seam B — the PopulationDensity records the region add reads, against the schema path's.
+            let mut schema_keys = Vec::new();
+            for g in walk_comp_groups(&ls) {
                 if g.name.as_deref() != Some("PopulationDensity") {
                     continue;
                 }
-                let schema = g.schema()?;
-                let data = g.data.as_ref()?;
-                let recs = schema.deserialize_records(data)?;
-                for r in &recs {
-                    if let Some(c) = centers.get(&r.entity_key) {
-                        return Some(*c);
-                    }
-                }
+                let schema = g.schema().expect("a PopulationDensity schm");
+                let data = g.data.as_ref().expect("PopulationDensity data");
+                schema_keys.extend(schema.deserialize_records(data).expect("PopulationDensity records").iter().map(|r| r.entity_key));
             }
-            None
+            let sources = population_region_sources(&ls).unwrap_or_else(|e| panic!("{e}"));
+            let source_keys: Vec<u32> = sources.iter().map(|s| s.key).collect();
+            assert!(!source_keys.is_empty(), "layers_static carries PopulationDensity records");
+            assert_eq!(source_keys, schema_keys, "the region records and the schema path's agree");
+            println!(
+                "[schema-test] layers_static: {} PopulationDensity records, {} with a LineRegion",
+                sources.len(),
+                sources.iter().filter(|s| s.line.is_some()).count()
+            );
         }
     }
 }
