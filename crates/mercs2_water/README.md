@@ -25,8 +25,9 @@ Concretely the crate provides:
   panics here. `WaterWorld::waterline()` hands the query out over the loaded watermap;
   `WaterWorld::advance_waterline_clock(dt)` is `FUN_00466B80`'s clock step (`[0x11759FC] += dt`, stored
   as the water object's time `+0xCA0` when a watermap is loaded). The game runs it once a frame with the
-  frame's time, in the frame job `0xE4FBF71F` the master tick waits for before its physics stepper
-  (`0x4C974D`, `0x4C9847`, `0x4C988F`); the engine's `havok::frame` keeps that order.
+  frame's time, in the frame job `0xE4FBF71F` the master tick waits for before its physics stepper and its
+  weapon tick (`0x4C974D`, `0x4C9847`, `0x4C988F`, `0x4C9A1D`); the engine's `GameRuntime::tick` advances it
+  first.
 - **`Swimmer` / `SwimState` / `SwimConfig`** — the TPS swim FSM (`OnLand → Wading → Swimming →
   Submerged`), classified from feet-depth below the sampled surface, with a hysteresis band so a
   character bobbing at a boundary does not chatter. `update_swim_state` is the per-fixed-step ECS
