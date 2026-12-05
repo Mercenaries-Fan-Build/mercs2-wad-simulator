@@ -26,10 +26,13 @@
 //! Not ported: the faction hash `0x4DEE00` behind region `+0x3C` ([`Region::mask`]). The population-list acquire /
 //! release behind [`RegionOp`] is [`crate::lists::PopulationLists`].
 
+use mercs2_core::d3dx;
 use mercs2_formats::lineregion::LineShape;
+use mercs2_physics::hkp::{sse, x87};
 
 use crate::components::{PopulationDensity, TrafficControl};
-use crate::density::MAX_PLAYERS;
+use crate::density::{above, MAX_PLAYERS};
+use crate::roads::{component_row, rotation, transform_point, x87_copy, RoadContainer, RoadSource};
 
 /// Region slots, and the capacity of each of the three lists (`[0xDD0058]`, `[0xDCFE48]`, `[0xDD0268]` = 0x80; the
 /// lists are 0x200-byte arrays).
@@ -464,19 +467,81 @@ pub const NO_KEY: u32 = 0xFFFF_FFFF;
 /// The arms `0x4DEC10` walks (`cmp edi, 6`).
 pub const ROAD_ARMS: usize = 6;
 
-/// The part of an `RtRoadIntersection` element (0xC4 bytes) that `0x4DEC10` reads and writes.
+/// The words of an `RtRoadIntersection` element (0xC4 bytes, `[0x17BFE4C]`).
+pub const ROAD_ARMS_WORDS: usize = 0xC4 / 4;
+/// The arm names the build matches a `RoadIntersection` row's words 25..30 against: `.data` `0xDFDC80`, six words,
+/// read only at `0x4DE6A8` / `0x4DE6CE`; the same in the exe image and both captures.
+pub const ARM_NAMES: [u32; ROAD_ARMS] = [0x3083_3E3B, 0x1685_53E4, 0x3087_BB69, 0x968A_9A92, 0xB88D_0EAF, 0xAE8F_3D88];
+/// `[0xDFDB5C]` = -1.0 (`.data`, the image and both captures): every arm's angle before the build sets it.
+const NO_ANGLE: f32 = -1.0;
+/// `[0xBEAA2C]` = -0.0: the angle is `-0.0 - atan2(-0.0 - x, z)`.
+const NEG_ZERO: f32 = -0.0;
+/// `[0xB9B664]` = 1.0.
+const ONE: f32 = 1.0;
+/// `[0xB92874]` = 2.0: an arm within this height of the highest is marked by the link pass (`0x4DE39B`).
+const LEVEL_SPAN: f32 = 2.0;
+/// `[0xBEB510]` = 0.8 (a double): the insert grows the table when the count before it reaches slots × 0.8.
+const LOAD: f64 = 0.8;
+
+/// An `RtRoadIntersection` element (0xC4 bytes) as the build `0x4DE3C0` writes it; `0x4DEC10` rewrites `+0x94..`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoadArms {
     /// `+0x00 + 12i`: each arm's point (x, y, z); the lookup reads x and z.
     pub points: [[f32; 3]; ROAD_ARMS],
-    /// `+0x4C + 4i`: non-zero = the arm is looked up.
+    /// `+0x48`: the arms the build matched (0..6).
+    pub count: u32,
+    /// `+0x4C + 4i`: the road of the arm (the `RoadIntersection` row's word `n` for the `n`th matched arm); non-zero =
+    /// the arm is looked up.
     pub enabled: [u32; ROAD_ARMS],
+    /// `+0x64 + 4i` (by match order, not by arm): bit `a` set when the `RoadIntersectionHint` rows let match `i` turn
+    /// into match `a`; 1 for a lone arm, and 1 where no match wrote one.
+    pub masks: [u32; ROAD_ARMS],
+    /// `+0x7C + 4i` (by match order): 1 for an arm within 2.0 of the highest when a link pass ran with its flag clear.
+    pub levels: [u32; ROAD_ARMS],
     /// `+0x94 + 4i`: the containing region's `+0x3C`, or `0xFFFFFFFF` when no active region holds the point.
     pub regions: [u32; ROAD_ARMS],
+    /// `+0xAC + 4i`: the arm's heading, `-0.0 - atan2(-0.0 - x, z)` of its unit direction in the row; -1.0 for none.
+    pub angles: [f32; ROAD_ARMS],
 }
 
-/// The `RtRoadIntersection` container `0x17BFE28` (ctor `0x647040`) as the tail reads it: an open-addressed key table
-/// whose slot index also places the element (`0x2460CF1`: block `[0x17BFE60 + 4(i >> 6)]` + (i & 0x3F) × 0xC4).
+impl RoadArms {
+    /// The element's 49 words as the container holds them.
+    pub fn words(&self) -> [u32; ROAD_ARMS_WORDS] {
+        let mut w = [0u32; ROAD_ARMS_WORDS];
+        for (i, p) in self.points.iter().enumerate() {
+            for (j, v) in p.iter().enumerate() {
+                w[3 * i + j] = v.to_bits();
+            }
+        }
+        w[18] = self.count;
+        w[19..25].copy_from_slice(&self.enabled);
+        w[25..31].copy_from_slice(&self.masks);
+        w[31..37].copy_from_slice(&self.levels);
+        w[37..43].copy_from_slice(&self.regions);
+        for (i, a) in self.angles.iter().enumerate() {
+            w[43 + i] = a.to_bits();
+        }
+        w
+    }
+
+    /// The element of 49 words (the inverse of [`RoadArms::words`]).
+    pub fn from_words(w: &[u32; ROAD_ARMS_WORDS]) -> RoadArms {
+        let f = |i: usize| f32::from_bits(w[i]);
+        RoadArms {
+            points: std::array::from_fn(|i| [f(3 * i), f(3 * i + 1), f(3 * i + 2)]),
+            count: w[18],
+            enabled: std::array::from_fn(|i| w[19 + i]),
+            masks: std::array::from_fn(|i| w[25 + i]),
+            levels: std::array::from_fn(|i| w[31 + i]),
+            regions: std::array::from_fn(|i| w[37 + i]),
+            angles: std::array::from_fn(|i| f(43 + i)),
+        }
+    }
+}
+
+/// The `RtRoadIntersection` container `0x17BFE28` (ctor `0x647040`; its map at `0x17BFE40`): an open-addressed key
+/// table whose slot index also places the element (`0x2460CF1`: block `[0x17BFE60 + 4(i >> shift)]` +
+/// (i & (page - 1)) × 0xC4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadIntersections {
     /// `[0x17BFE5C]`, `[0x17BFE48]` slots, [`NO_KEY`] when empty.
@@ -487,6 +552,17 @@ pub struct RoadIntersections {
     pub flags: u32,
     /// The element of each key slot (same length as `keys`).
     pub arms: Vec<RoadArms>,
+    /// `[0x17BFE44]`: the keys held.
+    pub count: usize,
+    /// `[0x17BFE58]`: incremented by every insert of a key the table lacks (`0x64A667`).
+    pub changes: u32,
+    /// `[0x17BFE50]`: the elements per page; a grow adds this many slots. The ctor writes 0x100; `cdbsizes.ini`
+    /// `[presize]` `RtRoadIntersection 320 64` makes it 0x40 (both captures).
+    pub page: usize,
+    /// `[0x17BFE68]`: the slots of the first grow of an empty table (ctor 0x100; 0x140 in both captures).
+    pub initial: usize,
+    /// `[0x17BFE70]`: the junction walk counts each build that added a key (`0x4DFA78`).
+    pub built: u32,
 }
 
 impl Default for RoadIntersections {
@@ -496,15 +572,26 @@ impl Default for RoadIntersections {
 }
 
 impl RoadIntersections {
-    /// The ctor `0x647040`'s state: no slots, multiplier `0x9E3779B9`, flags `0x18`.
+    /// The ctor `0x647040`'s state: no slots, multiplier `0x9E3779B9`, flags `0x18`, pages of 0x100, a first grow to
+    /// 0x100 slots.
     pub fn new() -> RoadIntersections {
-        RoadIntersections { keys: Vec::new(), multiplier: 0x9E37_79B9, flags: 0x18, arms: Vec::new() }
+        RoadIntersections {
+            keys: Vec::new(),
+            multiplier: 0x9E37_79B9,
+            flags: 0x18,
+            arms: Vec::new(),
+            count: 0,
+            changes: 0,
+            page: 0x100,
+            initial: 0x100,
+            built: 0,
+        }
     }
 
-    /// The probe at `0x2460DC3` (`0x2460E48` is its twin): slot `(multiplier × key) mod slots` (`imul`, unsigned
-    /// `div`), then the next slot, wrapping, until the key or an empty slot. `None` for no slots or an empty stop.
-    /// A full table without the key makes retail spin forever; the port stops with an error.
-    pub fn find(&self, key: u32) -> Result<Option<usize>, String> {
+    /// The slot the probe `0x64A090` stops at: from `(multiplier × key) mod slots` (`imul`, unsigned `div`), the next
+    /// slot, wrapping, until the key or an empty slot. `None` for no slots. A full table without the key makes retail
+    /// spin forever; the port stops with an error naming `at`.
+    fn probe(&self, key: u32, at: &str) -> Result<Option<usize>, String> {
         let n = self.keys.len();
         if n == 0 {
             return Ok(None);
@@ -512,16 +599,248 @@ impl RoadIntersections {
         let mut i = (self.multiplier.wrapping_mul(key) % n as u32) as usize;
         for _ in 0..n {
             let k = self.keys[i];
-            if k == key {
+            if k == key || k == NO_KEY {
                 return Ok(Some(i));
-            }
-            if k == NO_KEY {
-                return Ok(None);
             }
             i = if i + 1 < n { i + 1 } else { 0 };
         }
-        Err(format!("0x2460DD9: the RtRoadIntersection table is full and lacks key 0x{key:08X}; retail loops forever"))
+        Err(format!("{at}: the RtRoadIntersection table is full and lacks key 0x{key:08X}; retail loops forever"))
     }
+
+    /// The probe at `0x2460DC3` (`0x2460E48` is its twin; `0x64A090` with the walk's `cmp [keys + 4 slot], -1`): the
+    /// slot of the key, `None` for no slots or an empty stop.
+    pub fn find(&self, key: u32) -> Result<Option<usize>, String> {
+        Ok(self.probe(key, "0x2460DD9")?.filter(|&s| self.keys[s] == key))
+    }
+
+    /// `FUN_0064A600` (`edi` = the map `0x17BFE40`; key, element; ret 8): a held key's element is overwritten
+    /// (`0x64A645`); else `changes` + 1, the table grows when the count equals `trunc(f32(slots) × 0.8)`
+    /// (`cvtsi2ss`, `mulsd [0xBEB510]`, `cvttsd2si`, `0x64A69C`) to slots + `page`, or to `initial` when it has none
+    /// (`0x64A6AD`), then the key and element go in the slot the probe finds and the count + 1. `Ok(true)` when the key
+    /// was added.
+    pub fn insert(&mut self, key: u32, arms: RoadArms) -> Result<bool, String> {
+        if let Some(s) = self.probe(key, "0x64A60D")? {
+            if self.keys[s] != NO_KEY {
+                self.arms[s] = arms;
+                return Ok(false);
+            }
+        }
+        self.changes = self.changes.wrapping_add(1);
+        let n = self.keys.len();
+        let limit = (f64::from(n as i32 as f32) * LOAD) as i32;
+        if self.count as i64 == i64::from(limit) {
+            self.grow(if n != 0 { n + self.page } else { self.initial })?;
+        }
+        let s = self.probe(key, "0x64A6BD")?.ok_or_else(|| format!("0x64A6BD: no slot for 0x{key:08X} after the grow"))?;
+        self.keys[s] = key;
+        self.arms[s] = arms;
+        self.count += 1;
+        Ok(true)
+    }
+
+    /// The grow `0x64A1D0` = `[0x245DC3C]` (`0x2E90000` in both captures): the elements copied out, the key slots
+    /// set to `slots` empty ones, then each held key of the old slots, in slot order, re-inserted with its element by
+    /// `0x64A160` = `[0x2459728]` = `0x2481420` (the first empty slot from `(multiplier × key) mod slots`, no key
+    /// compare). The count and `changes` stay.
+    fn grow(&mut self, slots: usize) -> Result<(), String> {
+        let keys = std::mem::replace(&mut self.keys, vec![NO_KEY; slots]);
+        let arms = std::mem::replace(&mut self.arms, vec![RoadArms::default(); slots]);
+        for (k, a) in keys.into_iter().zip(arms) {
+            if k == NO_KEY {
+                continue;
+            }
+            let mut i = (self.multiplier.wrapping_mul(k) % slots as u32) as usize;
+            let mut left = slots;
+            while self.keys[i] != NO_KEY {
+                left -= 1;
+                if left == 0 {
+                    return Err(format!("0x2481441: no empty slot for 0x{k:08X} in {slots}; retail loops forever"));
+                }
+                i = if i + 1 < slots { i + 1 } else { 0 };
+            }
+            self.keys[i] = k;
+            self.arms[i] = a;
+        }
+        Ok(())
+    }
+}
+
+/// The rows the build reads from containers the population does not own: the `RoadIntersectionHint` rows (`0xDF8490`)
+/// and the `RuntimePhysicalLink` children (`0xDF9110`) of a junction, each in the order the iterator `0x649A80` yields
+/// them.
+pub trait IntersectionLinks {
+    /// The hint rows of `key` (7 words each), as `0x649A80` with its byte `+0x14` = 1 yields them: the key's own rows,
+    /// then (a key that is positive as an i32, `0x649AF8`) its template's (SceneObject `+0x14`).
+    fn hints(&self, key: u32) -> Vec<[u32; 7]>;
+    /// The link children of `key`, as `0x649A80` with its byte `+0x14` = 0 yields them through the index `0xDF9144`
+    /// (`+0x10` of the element the index names).
+    fn links(&self, key: u32) -> Vec<u32>;
+}
+
+/// `atan2` as the build calls MSVCR80's `__libm_sse2_atan2` (`0xA74B6C`): y in `xmm0` (`cvtps2pd`), x in `xmm1`
+/// (`cvtss2sd`), the answer stored as a float (`cvtsd2ss`).
+fn atan2(y: f32, x: f32) -> f32 {
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+
+/// `0x4DE704..0x4DE7F2`: an arm's unit direction from its row vector and its heading. The squared length
+/// `(x² + y²) + z²` (`mulss` / `addss`), its root `0x401740` stored as a float (`fst`); a root equal to 0 on the x87
+/// stack (`fucomip`, a NaN goes on) leaves x and z 0, else each is `(1 / root) × v`. The atan2 is skipped (0) when
+/// z equals 0 and `-0.0 - x` equals 0 (`ucomiss`; a NaN calls it).
+fn heading(v: [f32; 3]) -> f32 {
+    let sq = sse::add(sse::add(sse::mul(v[0], v[0]), sse::mul(v[1], v[1])), sse::mul(v[2], v[2]));
+    let root = x87::fsqrt(sq);
+    let (x, z) = if root == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let inv = sse::div(ONE, x87::st(root));
+        (sse::mul(inv, v[0]), sse::mul(inv, v[2]))
+    };
+    let y = sse::sub(NEG_ZERO, x);
+    let a = if z == 0.0 && y == 0.0 { 0.0 } else { atan2(y, z) };
+    sse::sub(NEG_ZERO, a)
+}
+
+/// `FUN_004DE3C0(out, key)` (ret 8): the `RtRoadIntersection` element of a junction. `None` (false, `0x4DE3E6`) when
+/// the key has no `RoadIntersection` row ([`component_row`]: its own, else its template's).
+///
+/// - The key's transform (`0x665AF0`; its answer is not tested, so a key with none reads the stack: the port stops,
+///   `0x4DE3FB`; no `Road` row names such a junction in either capture, gate P11).
+/// - A 6×6 table of 1s; each hint row ([`IntersectionLinks::hints`]) with word 2 = 0 sets row `word 1`'s columns 0..3
+///   to (words 3..6 ≠ 0) (`0x4DE5A3..0x4DE5E1`). Word 1 is not checked: outside 0..5 retail writes past the table
+///   into its frame; the port stops (`0x4DE5BD`).
+/// - The element: every arm's point the key's position, road 0, mask 1, level 0, region `0xFFFFFFFF`, angle -1.0.
+/// - For each row arm `i` (0..5) whose name (word 25 + i) is non-zero and one of [`ARM_NAMES`] (`i` itself first,
+///   then the first match): that slot `j` takes road = row word `n` (`n` = the arms matched so far), its heading
+///   (`0x4DE704..0x4DE7F2` of row words 7 + 3i..), its point = `D3DXVec3TransformNormal(v, rotation)` + position (`addss`,
+///   rotation `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(q))`) and region `0xFFFFFFFF`.
+/// - Masks: one match: mask 0 = 1 (`0x4DE902`); two or more: mask `c` = the bits `1 << a` of every other match `a`
+///   with table row `c` column `a` set; none: the 1s stay. `+0x48` = the matches.
+/// - For each link child ([`IntersectionLinks::links`]): [`link_levels`] with the flag set when the child has no
+///   `Health` row (own, else its template's; `0x17BBF58`, flags 0) or its first float is above 0.0 (`comiss; jbe`).
+/// - Then [`arm_regions`] (`0x4DEC10`). True.
+pub fn build_intersection(
+    src: &dyn RoadSource,
+    links: &dyn IntersectionLinks,
+    pool: &RegionPool,
+    lines: &dyn LineRegions,
+    key: u32,
+) -> Result<Option<RoadArms>, String> {
+    let Some(row) = component_row(src, RoadContainer::RoadIntersection, key) else { return Ok(None) };
+    let (pos, q) = src
+        .transform(key)
+        .ok_or_else(|| format!("0x4DE3FB: junction 0x{key:08X} has no transform (0x665AF0 false); retail reads its stack"))?;
+    let mut table = [[1u32; ROAD_ARMS]; ROAD_ARMS];
+    for h in links.hints(key) {
+        if h[2] != 0 {
+            continue;
+        }
+        let r = h[1] as i32;
+        let line = usize::try_from(r).ok().and_then(|r| table.get_mut(r)).ok_or_else(|| {
+            format!("0x4DE5BD: hint row of 0x{key:08X} names arm {r}; retail writes past its 6x6 table into its frame")
+        })?;
+        for (cell, &w) in line.iter_mut().zip(&h[3..7]) {
+            *cell = u32::from(w != 0);
+        }
+    }
+    let mut el = RoadArms {
+        points: [pos; ROAD_ARMS],
+        count: 0,
+        enabled: [0; ROAD_ARMS],
+        masks: [1; ROAD_ARMS],
+        levels: [0; ROAD_ARMS],
+        regions: [NO_KEY; ROAD_ARMS],
+        angles: [NO_ANGLE; ROAD_ARMS],
+    };
+    let rot = rotation(q);
+    let mut matched = 0usize;
+    for i in 0..ROAD_ARMS {
+        let name = row[25 + i];
+        if name == 0 {
+            continue;
+        }
+        let j = if ARM_NAMES[i] == name {
+            i
+        } else {
+            match ARM_NAMES.iter().position(|&n| n == name) {
+                Some(j) => j,
+                None => continue,
+            }
+        };
+        let f = |w: usize| f32::from_bits(row[w]);
+        let v = [f(7 + 3 * i), f(8 + 3 * i), f(9 + 3 * i)];
+        el.enabled[j] = row[matched];
+        el.angles[j] = heading(v);
+        let r = d3dx::vec3_transform_normal(v, &rot);
+        el.points[j] = [sse::add(r[0], pos[0]), sse::add(r[1], pos[1]), sse::add(r[2], pos[2])];
+        el.regions[j] = NO_KEY;
+        matched += 1;
+    }
+    if matched == 1 {
+        el.masks[0] = 1;
+    } else if matched > 1 {
+        for (c, (mask, line)) in el.masks.iter_mut().zip(&table).take(matched).enumerate() {
+            *mask = (0..matched).filter(|&a| a != c && line[a] != 0).fold(0, |m, a| m | 1 << a);
+        }
+    }
+    el.count = matched as u32;
+    for child in links.links(key) {
+        let flag = match component_row(src, RoadContainer::Health, child) {
+            None => true,
+            Some(h) => above(f32::from_bits(h[0]), 0.0),
+        };
+        link_levels(src, &mut el, key, flag)?;
+    }
+    arm_regions(pool, lines, &mut el)?;
+    Ok(Some(el))
+}
+
+/// `FUN_004DE270` (`eax` = the link child; element, junction, flag byte; ret 0xC). Flag set: levels `0..count` = 0.
+/// Flag clear: for each match `i` (`0..count`) whose row name (word 25 + i) is non-zero, the height of its row vector
+/// through the junction's transform (`0x824D90`: position + the rotated vector, kept through `fld` / `fstp`); the
+/// highest starts at match 0's height (0.0 when its name is 0) and rises past a greater one (`comiss; jbe`); then
+/// level `i` = 1 for each match within 2.0 of it (`|h - max|` by `andps`; `comiss; jb`: a NaN is not marked).
+///
+/// The heights are kept by match index while the names are read by row index, so a row whose names leave a gap
+/// (a zero name before a non-zero one: 47 `RoadIntersection` rows in each capture) leaves a height that is
+/// read but never written: retail reads its stack (`[esp + 0x2C + 12i]`); the port reads 0.0 there (retail-defect
+/// catalog).
+pub fn link_levels(src: &dyn RoadSource, el: &mut RoadArms, key: u32, flag: bool) -> Result<(), String> {
+    let n = el.count as usize;
+    if n > ROAD_ARMS {
+        return Err(format!("0x4DE2B0: element of 0x{key:08X} counts {n} arms"));
+    }
+    if flag {
+        el.levels[..n].fill(0);
+        return Ok(());
+    }
+    let (pos, q) = src
+        .transform(key)
+        .ok_or_else(|| format!("0x4DE2D0: junction 0x{key:08X} has no transform (0x665AF0 false); retail reads its stack"))?;
+    let row = component_row(src, RoadContainer::RoadIntersection, key)
+        .ok_or_else(|| format!("0x4DE2F9: junction 0x{key:08X} has no RoadIntersection row; retail reads address 0x64"))?;
+    let rot = rotation(q);
+    // The uninitialised stack slots of rows with gaps: 0.0 (see the doc comment).
+    let mut heights = [0.0f32; ROAD_ARMS];
+    let mut top = 0.0f32;
+    for i in 0..n {
+        if row[25 + i] == 0 {
+            continue;
+        }
+        let f = |w: usize| f32::from_bits(row[w]);
+        let p = transform_point(pos, &rot, [f(7 + 3 * i), f(8 + 3 * i), f(9 + 3 * i)]);
+        heights[i] = x87_copy(p[1]);
+        if i == 0 || above(heights[i], top) {
+            top = heights[i];
+        }
+    }
+    for (level, &h) in el.levels.iter_mut().zip(&heights).take(n) {
+        let d = f32::from_bits(sse::sub(h, top).to_bits() & 0x7FFF_FFFF);
+        if d <= LEVEL_SPAN {
+            *level = 1;
+        }
+    }
+    Ok(())
 }
 
 /// `FUN_004DEC10` (`eax` = the element): each enabled arm's [`RoadArms::regions`] word becomes the `+0x3C` of the
