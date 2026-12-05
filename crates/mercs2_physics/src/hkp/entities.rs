@@ -107,12 +107,14 @@ impl Entities {
         let d = [0, 1, 2].map(|k| ld(st(ld(vx[k]) - ld(vy[k]))));
         let n = point.separating_normal.map(ld);
         let projected = st((n[1] * d[1] + n[0] * d[0]) + n[2] * d[2]);
+        let linear_velocities = [bodies[x].motion.linear_velocity, bodies[y].motion.linear_velocity];
+        let motion_types = [bodies[x].motion.motion_type, bodies[y].motion.motion_type];
         let ContactManager { atom, modifiers, callback_request_flags, body_a, body_b, .. } = m;
         let props = &mut atom.properties[index];
         props.impulse = 0.0;
         props.user_data = 0;
         let constraint = ConstraintAccess { modifiers, callback_request_flags, in_island, body_a: *body_a, body_b: *body_b };
-        let mut event = ContactPointAddedEvent { body_a: x, body_b: y, id, point, properties: props, projected_velocity: projected, reject: false, delay: 0, constraint };
+        let mut event = ContactPointAddedEvent { body_a: x, body_b: y, linear_velocities, motion_types, id, point, properties: props, projected_velocity: projected, reject: false, delay: 0, constraint };
         for l in world_contact_listeners.iter_mut().rev() {
             l.contact_point_added(&mut event);
         }
