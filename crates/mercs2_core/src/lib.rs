@@ -74,7 +74,7 @@ pub mod hibernation;
 /// not the `mercs2_physics` impl. Grounded in `physics_code_map.md` §3/§4 (raycast / getClosestPoints
 /// / hkpCharacterProxy move).
 pub mod physics_query;
-pub use physics_query::{BoxOwner, BoxPenetrations, PhysicsQuery, RayHit, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery};
+pub use physics_query::{BoxOwner, BoxPenetrations, CastShape, PhysicsQuery, RayHit, ShapeCastHit, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery, WorldShapeCast, WorldShapeCastQuery};
 
 /// The engine's random generator and the game's global random state `DAT_00DFCBAC` (see
 /// `random.rs`): [`Lcg`](random::Lcg), and the seed the game-wide instance starts from.
