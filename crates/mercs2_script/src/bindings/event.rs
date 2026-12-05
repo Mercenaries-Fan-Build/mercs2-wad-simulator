@@ -588,6 +588,22 @@ fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
     Ok(())
 }
 
+/// The callback `Event.Create` registers. A function is kept as is. A table is kept as the value
+/// the script passed and called when the event fires, so one with a `__call` runs and any other
+/// errors then: this is the layer a widget layout's handler reaches the event table through when
+/// the bring-up auto-stub layer answers a name no module defines (`Handle…` read from a module env
+/// falls through to `_G`'s stub, a callable table). Anything else is a script bug and raises here.
+fn callback_of(lua: &Lua, callback: Value) -> LuaResult<Function> {
+    match callback {
+        Value::Function(f) => Ok(f),
+        Value::Table(t) => {
+            let wrap: Function = lua.load("return function(t) return function(...) return t(...) end end").eval()?;
+            wrap.call::<Function>(t)
+        }
+        other => Err(mercs2_luac::rt::Error::RuntimeError(format!("Event.Create: the callback is {other:?}, not a function"))),
+    }
+}
+
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
@@ -618,8 +634,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real(
         "Create",
         lua.create_function(
-            move |_, (kind, params, callback, cbargs): (i64, Table, Function, Option<Table>)| {
-                make(&m, kind, params, callback, cbargs, false)
+            move |lua, (kind, params, callback, cbargs): (i64, Table, Value, Option<Table>)| {
+                make(&m, kind, params, callback_of(lua, callback)?, cbargs, false)
             },
         )?,
     )?;
@@ -629,8 +645,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real(
         "CreatePersistent",
         lua.create_function(
-            move |_, (kind, params, callback, cbargs): (i64, Table, Function, Option<Table>)| {
-                make(&m, kind, params, callback, cbargs, true)
+            move |lua, (kind, params, callback, cbargs): (i64, Table, Value, Option<Table>)| {
+                make(&m, kind, params, callback_of(lua, callback)?, cbargs, true)
             },
         )?,
     )?;
