@@ -987,6 +987,16 @@ pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::
     Ok(AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } })
 }
 
+/// Whether the `animation` asset `hash` is a `MANM` material animation, not a Havok clip
+/// ([`mercs2_formats::manm`]). An error when the archive has no such asset or its container has an
+/// unknown chunk sequence.
+pub fn is_material_animation(w: &mut wad::Wad, hash: u32) -> Result<bool, String> {
+    use mercs2_formats::anim_container::{classify, parse_container, AnimContainerKind};
+    let container = wad::extract_container_typed(w, hash, mercs2_formats::types::TYPE_HASH_ANIMATION).map_err(|e| format!("animation 0x{hash:08X}: {e}"))?;
+    let chunks = parse_container(&container).map_err(|e| format!("animation 0x{hash:08X}: {e}"))?;
+    Ok(classify(&chunks).map_err(|e| format!("animation 0x{hash:08X}: {e}"))? == AnimContainerKind::Keyframe)
+}
+
 type ClipIndexCache = std::sync::Mutex<std::collections::HashMap<String, &'static AnimClipIndex>>;
 static CLIP_INDEX: std::sync::OnceLock<ClipIndexCache> = std::sync::OnceLock::new();
 
@@ -2268,13 +2278,7 @@ impl StreamingWorld {
     /// Transform reader sets, the nearest viewer's distance clamped to `[0.5·R, R]`; for a runtime
     /// spawn, R.
     fn gate_visual(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
-        if scene.has_model_lod(self.scope, model) {
-            let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: drawn, but not catalogued"))?;
-            let row = self.grid.entry(key).ok_or_else(|| format!("0x{key:08X}: drawn, but not in the hibernation grid"))?;
-            let wake = crate::render_state::wake_radius(row.r14, self.grid.scale().k);
-            let first = crate::render_state::realisation_radius(wake, !o.runtime, self.grid.nearest_viewer(o.pos));
-            scene.set_entity_fade(self.scope, e, model, wake, first)?;
-        }
+        self.gate_fade(scene, key, e, model)?;
         if !self.model_states.contains_key(&model) {
             let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             let hier = mercs2_formats::orchestrator::parse_hier(&container);
@@ -2285,6 +2289,37 @@ impl StreamingWorld {
         }
         if let Some(state) = self.model_states[&model].clone() {
             scene.set_entity_render_state(self.scope, e, state);
+        }
+        Ok(())
+    }
+
+    /// The fade range an entity of a LOD model gets at realisation ([`Self::gate_visual`]), when
+    /// `model` has its LOD fields.
+    fn gate_fade(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
+        if scene.has_model_lod(self.scope, model) {
+            let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: drawn, but not catalogued"))?;
+            let row = self.grid.entry(key).ok_or_else(|| format!("0x{key:08X}: drawn, but not in the hibernation grid"))?;
+            let wake = crate::render_state::wake_radius(row.r14, self.grid.scale().k);
+            let first = crate::render_state::realisation_radius(wake, !o.runtime, self.grid.nearest_viewer(o.pos));
+            scene.set_entity_fade(self.scope, e, model, wake, first)?;
+        }
+        Ok(())
+    }
+
+    /// The fade range of each adopted entity ([`Self::adopt`]) whose model has its LOD fields and that
+    /// has none yet: the caller built the entity, but the character is a spawned human with a grid row
+    /// like any other, and retail's realisation of a LOD model's entity (`0x669854`–`0x66989A`) gives
+    /// it the range (INFERRED for the player's character: the realisation is the ModelName listener's,
+    /// which the spawn runs). The model's LOD fields arrive with whichever entity of it the streamer
+    /// loads first.
+    fn gate_adopted(&mut self, scene: &mut crate::scene::Scene, world: &mercs2_core::World) -> Result<(), String> {
+        let keys: Vec<u32> = self.external.iter().copied().collect();
+        for key in keys {
+            let Some(e) = self.guids.borrow().entity_of(key) else { continue };
+            let Ok(model) = world.get::<&mercs2_core::ModelRef>(e).map(|m| m.model) else { continue };
+            if scene.has_model_lod(self.scope, model) && scene.entity_fade_copy(self.scope, e).is_none() {
+                self.gate_fade(scene, key, e, model)?;
+            }
         }
         Ok(())
     }
@@ -2586,6 +2621,7 @@ impl StreamingWorld {
         for k in std::mem::take(&mut self.pending_visuals) {
             self.sync_visual(k, scene, world)?;
         }
+        self.gate_adopted(scene, world)?;
         Ok(())
     }
 
@@ -3216,9 +3252,18 @@ impl StreamingWorld {
         if records.classes == 0 && records.animation_responses.is_empty() {
             return Ok(None);
         }
-        let rt = crate::prop_runtime::PropRuntime::build(key, &records)?;
+        let mut rt = crate::prop_runtime::PropRuntime::build(key, &records)?;
         if rt.is_empty() {
             return Ok(None);
+        }
+        // STAND-IN: a material animation starts in the material controller (`FUN_00693BB0` →
+        // `FUN_00693CC0`), which is not ported; the entity keeps no clip control for it.
+        let mut kinds: std::collections::HashMap<u32, bool> = Default::default();
+        for h in rt.clip_hashes() {
+            kinds.insert(h, is_material_animation(&mut self.wad, h).map_err(|e| format!("entity 0x{key:08X}: {e}"))?);
+        }
+        for h in rt.take_material_clips(&|h| kinds[&h]) {
+            println!("[stand-in] entity 0x{key:08X}: material animation 0x{h:08X} (FUN_00693CC0, MaterialControllerRuntime) is not ported");
         }
         let ma = self.anim_store.get_mut(&model).expect("ensure_model_anim ran");
         let missing: Vec<u32> = rt.clip_hashes().into_iter().filter(|h| !ma.clips.contains_key(h)).collect();
