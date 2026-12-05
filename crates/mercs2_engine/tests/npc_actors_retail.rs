@@ -639,13 +639,14 @@ fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
     assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(0), Some(0)), "the deactivate walked the child");
 }
 
-/// The template PhysicalLink rows the port holds ([`mercs2_engine::worldutil::template_link_rows`]) are the
+/// The template PhysicalLink rows the port holds (`TemplateRecords::physical_links`, from
+/// [`mercs2_formats::physical_link::template_physical_links`]) are the
 /// container `0xDF6D88`'s rows in the NG and MM captures, in dense order (`ws-weapons29/pl_dups2.txt`,
 /// `pl_dups3.txt`): one row per NAME where vanilla names a NAME twice (`0x8000769A`, 7 NAMEs each named
 /// twice), and for `0x800085EE`, whose two records of each NAME differ in `HardPoint`, the later record's.
 /// Each row: child template (the index-2 key), then the 40 bytes `HardPoint, NAME, position, serial, quat`.
 #[test]
-fn template_link_rows_are_the_captured_container_rows() {
+fn template_physical_links_are_the_captured_container_rows() {
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets()).unwrap_or_else(|e| panic!("{e}"));
     let words = |l: &mercs2_formats::physical_link::PhysicalLink| {
         [l.child, l.hard_point, l.name, l.pos[0].to_bits(), l.pos[1].to_bits(), l.pos[2].to_bits(), l.serial, l.quat[0].to_bits(), l.quat[1].to_bits(), l.quat[2].to_bits(), l.quat[3].to_bits()]
