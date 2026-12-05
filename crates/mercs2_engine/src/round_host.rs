@@ -14,7 +14,7 @@ use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillR
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 
 /// The RuntimeSceneObject create the activation does not run yet: a round path that needs a record names it.
-const RSO_CREATE: &str = "the RuntimeSceneObject create (the ModelName complete 0x6696A0, StreamingWorld::model_name_complete) is not run by the activation yet, so the engine holds no record";
+const RSO_CREATE: &str = "no RuntimeSceneObject record: the port makes records only in the activation complete's ModelName listener 0x6696A0 (StreamingWorld::model_name_complete), and a key without one is not taken as retail's none here";
 
 /// The engine's rounds host for one step.
 pub struct EngineRoundHost<'a> {
@@ -62,8 +62,8 @@ impl SceneHost for EngineRoundHost<'_> {
         Ok(self.guids.write_scene_row(guid, pos, quat))
     }
 
-    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]). The activation does not run the create yet,
-    /// so no record is an error naming it, not retail's "no record".
+    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]). The port makes records only at the activation
+    /// complete (the ModelName listener `0x6696A0`), so no record is an error naming it, not retail's "no record".
     fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
         let r = self.guids.runtime_scene(guid).ok_or_else(|| format!("0x{guid:08X}: {RSO_CREATE}"))?;
         Ok(Some(SceneRecord { frame: WeaponFrame { pos: r.pos, stamp: r.stamp, quat: r.quat }, instance: r.render_object }))
@@ -295,7 +295,7 @@ mod tests {
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
     /// and the RuntimeSceneObject record with its render object's countdown; a guid without a row or record is
-    /// an error naming the null read or the create the activation does not run yet.
+    /// an error naming the null read or the create `0x6696A0`.
     #[test]
     fn the_scene_reads_answer_from_the_guid_map() {
         let (mut gm, mut q) = (GuidMap::new(), DeleteQueue::default());
