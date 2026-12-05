@@ -1721,6 +1721,50 @@ pub(crate) mod schema_wire_tests {
             );
         }
 
+        /// No `lineregion` asset is named by two entities, in one layer block or across them: the
+        /// `LineRegion` complete places an asset at the first entity of the pool naming it
+        /// (`0x45E970`), whose order is not ported (`game_world::StreamingWorld::line_region_complete`
+        /// refuses a shared asset), so on the shipped layers that refusal cannot fire.
+        #[test]
+        fn no_layer_block_names_a_lineregion_twice() {
+            let mut w = open_vz_wad();
+            let (archive, _) = crate::wad::archive_and_file(&mut w);
+            let blocks: Vec<(u16, String)> = archive
+                .paths
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let p = p.to_lowercase();
+                    p.contains("layers_static") || p.contains("vz_state")
+                })
+                .map(|(i, p)| (i as u16, p.clone()))
+                .collect();
+            let mut within = Vec::new();
+            let mut across: std::collections::BTreeMap<u32, std::collections::BTreeSet<(u32, String)>> = Default::default();
+            let mut records = 0;
+            for (block, path) in &blocks {
+                let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
+                let mut by_asset: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>> = Default::default();
+                for (k, asset) in mercs2_formats::placement::component_words(&data, "LineRegion").unwrap_or_else(|e| panic!("{path}: {e}")) {
+                    records += 1;
+                    if asset != 0 {
+                        by_asset.entry(asset).or_default().insert(k);
+                        across.entry(asset).or_default().insert((k, path.clone()));
+                    }
+                }
+                within.extend(by_asset.into_iter().filter(|(_, keys)| keys.len() > 1).map(|(a, keys)| (a, keys, path.clone())));
+            }
+            let shared: Vec<(u32, Vec<u32>)> = across
+                .iter()
+                .map(|(asset, owners)| (*asset, owners.iter().map(|(k, _)| *k).collect::<std::collections::BTreeSet<u32>>().into_iter().collect::<Vec<u32>>()))
+                .filter(|(_, keys)| keys.len() > 1)
+                .collect();
+            println!("{records} LineRegion records in {} layer blocks, {} assets", blocks.len(), across.len());
+            assert!(within.is_empty(), "lineregion assets named twice in one block: {within:08X?}");
+            assert!(shared.is_empty(), "lineregion assets named by entities of two blocks: {shared:08X?}");
+            assert!(records > 0, "the layer blocks carry LineRegion records");
+        }
+
         /// Every retail layer block catalogues, and no entity carrying ground cover carries another
         /// visual, which `add_block` refuses: the executor gives an entity one or the other.
         #[test]
