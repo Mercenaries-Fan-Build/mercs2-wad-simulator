@@ -12,9 +12,9 @@
 //! [`menu::scan_slots`]) and open on the main menu; the player picks Continue / New Game / Load Game
 //! (save browser) / Quit, and the chosen save drives the world boot in-loop. The boot itself is
 //! [`world::Mercs2Game`] handed to `mercs2_engine::app::run` — the full third-person world (player
-//! avatar + TPS/free camera, terrain, heightmap, clips, c3 cells, placements, PMC interior +
-//! furniture, props, lights/FX, watermap, hero spawn; `world::LOAD_PHASES` is the
-//! loading bar's single source of truth).
+//! avatar + TPS/free camera, terrain, heightmap, clips, c3 cells, placements, props, lights/FX,
+//! watermap, and the streaming world that realises the layers the scripts load, the PMC interior's
+//! among them; `world::LOAD_PHASES` is the loading bar's single source of truth).
 //!
 //! A positional `.profile` path boots that save directly with no menu; the save is parsed to header +
 //! `SaveState` (active contract, mission flow, the `vz_state_*` world-state overlays to activate,
@@ -43,7 +43,7 @@
 //! # Modules
 //! * [`world`] — the render/boot path: `Mercs2Game` (the engine's `Game` impl), `WorldData`, the
 //!   staged `load_world_data`, camera/player/collision/audio wiring.
-//! * [`pmc`] — PMC HQ interior: spawn + actor constants, `derive_interior_spawn`,
+//! * [`pmc`] — PMC HQ interior for the `--stream` free-fly world: the spawn constant,
 //!   `load_pmc_interior`, `RecruitUnlocks`, `Stockpile`.
 //! * [`hero`] — the three playable heroes: templates, upgrade-tier looks, wardrobe outfits.
 //! * [`menu`] — the shell menu + save browser (native `ChangeShellState` reimpl).
@@ -202,7 +202,6 @@ fn main() {
             true,
             true,
             orbit,
-            pmc::RecruitUnlocks::default(),
             pmc::Stockpile::default(),
             hero::player_model_candidates(1, 0),
             None,
@@ -245,7 +244,6 @@ fn main() {
             true,
             true,
             orbit,
-            pmc::RecruitUnlocks::default(),
             pmc::Stockpile::default(),
             hero::player_model_candidates(1, 0), // retail new game: Mattias, default skin
             menu,
@@ -407,7 +405,7 @@ fn main() {
             hero::look_label(hero_idx, profile.upgrade_index, profile.costume_index)
         );
         let mut game = world::Mercs2Game::new(
-            wadpath, true, true, true, true, true, orbit, recruits, stockpile, models, None,
+            wadpath, true, true, true, true, true, orbit, stockpile, models, None,
         );
         // Resolve the boot the SAME way a menu pick does, so the direct path also hands the save to the
         // script host. Without this the master script would see no save and take its new-game branch —
