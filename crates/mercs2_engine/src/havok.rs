@@ -90,6 +90,9 @@ pub const TERRAIN_TYPE: i32 = 0xD;
 pub const HUMAN_OWNER: u32 = 0x00BA_8D90;
 /// The type id the human actor's vtable slot `+0xE0` answers (`0x63EF20`: `mov eax, 1; ret`).
 pub const HUMAN_TYPE: i32 = 1;
+/// The type id the car owner's vtable slot `+0xE0` answers (`0x646200`), which the contact listener's car arm
+/// compares (`cmp eax, 2`, `0x44907D`, `0x44920F`).
+pub const CAR_KIND: i32 = 2;
 
 /// Why a [`ClassRecord`] slot of [`CLASS_RECORDS`] is unset.
 const NOT_IN_THE_CAPTURES: &str = "the captures do not establish";
@@ -146,7 +149,7 @@ pub const CLASS_RECORDS: [ClassRecord; 7] = [
     ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: BOAT_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: false, kind: 10, two_pass: Some(true) },
     ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6, two_pass: Some(false) },
     ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE, two_pass: Some(false) },
-    ClassRecord { owner_vtable: CAR_OWNER, name: "car", layer_record: CAR_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(CAR_QUALITY), attaches_buoyancy: true, kind: 2, two_pass: Some(true) },
+    ClassRecord { owner_vtable: CAR_OWNER, name: "car", layer_record: CAR_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(CAR_QUALITY), attaches_buoyancy: true, kind: CAR_KIND, two_pass: Some(true) },
     ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: Some(true) },
     ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9, two_pass: None },
@@ -1001,6 +1004,9 @@ const CAR_HI_SPEED_GRIP: usize = 0x048;
 const CAR_EXTRA_INVISIBLE_SPRING_LENGTH: usize = 0x10C;
 const CAR_SUSP_STEER_SWAY_AMP: usize = 0x110;
 const CAR_PIT_WHEEL_FRICTION: usize = 0x184;
+/// `PitDefence` (`+0x180`, INFERRED name by the record's order), which the ctor copies to the actor's `+0x214`
+/// (`0x4497BE`).
+const CAR_PIT_DEFENCE: usize = 0x180;
 /// `f32 [0xBA8990]` = 3.0: the ctor turns `SteerMaxAngle` from degrees into radians for its `+0x1A4` when it
 /// is above this (`comiss`/`jbe` at `0x449594`).
 const CAR_STEER_DEGREES_ABOVE: u32 = 0x4040_0000;
@@ -1356,6 +1362,9 @@ pub struct CarActor {
     /// `+0x20C` `PitNearWheelFrictionMulit`, `+0x210` `PitFarWheelFrictionMulit` (record `+0x184`, `+0x188`,
     /// `0x4497A6`, `0x4497B2`): the axles' friction multipliers while the pit blend runs.
     pub pit_wheel_friction: [f32; 2],
+    /// `+0x214` `PitDefence` (record `+0x180`, `0x4497BE`): what another car's pit test `0x4491F0` scales this
+    /// car's velocity by.
+    pub pit_defence: f32,
     /// `+0x278`: the span the pit blend's timer [`CarActor::timer`] is measured in; 1.0 from the ctor
     /// (`0x449C52`). The pit message handler `0x44D3B0` copies it to the timer.
     pub pit_blend_span: f32,
@@ -1989,43 +1998,97 @@ pub struct CarContactListener {
 /// The other body of a new contact point as the added slot `0x448FE0` reads it: each event body walked
 /// to its root (`+0xC`), whose broadphase type byte (`+0x18`) 1 gives its entity (`+0x10`, signed); the
 /// other is the event's A unless A is the listener's body (`0x44903D`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CarContactPartner {
     /// A root whose type byte is not 1: the slot then reads `+0xD8` of a null entity (`0x449044`).
     NotAnEntity,
-    /// An entity, with its motion's type (`+0xD8`).
-    Entity { motion_type: u8 },
+    /// An entity, with its motion's type (`+0xD8`) and its `0x2001` link.
+    Entity { motion_type: u8, link: CarPartnerLink },
+}
+
+/// The partner entity's `0x2001` link as the added slot reads it (`0x407BC0`, then the link's owner `+0x40` and
+/// its class, vtable `+0xE0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CarPartnerLink {
+    /// No `0x2001` property (`0x449067`).
+    None,
+    /// A link whose owner is 0 (`0x44906F`).
+    Ownerless,
+    /// A car owner (class 2).
+    Car(CarPartnerCar),
+    /// An owner of any other class.
+    Other,
+}
+
+/// What the pit test `0x4491F0` reads of a car partner: its owner's guid (`+0x10`) and `+0x40` (vtable `+0x30`
+/// = `0x42C090`), its actor's `+0x214` (`PitDefence`, record `+0x180`, the ctor's `0x4497BE`; `None` without an
+/// actor, which the test takes as `[0xDFDB5C]` −1), and its body's linear velocity (`+0x1A0`) and translation
+/// (`+0x110`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarPartnerCar {
+    pub guid: u32,
+    pub owner_flag_40: bool,
+    pub pit_defence: Option<f32>,
+    pub velocity: [f32; 4],
+    pub translation: [f32; 4],
+}
+
+/// The message hash of the pit record (`0x44937E`), which the car owner's message slot `0x437710` answers.
+pub const CAR_PIT_MESSAGE: u32 = 0x39D4_2118;
+/// `f32 [0xBEAF38]` = 30.8642: the listener body's squared speed above which the pit test goes on (`0x44929C`).
+const CAR_PIT_SPEED_SQUARED: u32 = 0x41F6_E9E2;
+
+/// The 0x14-byte record the pit test hands the queue `0x450020` (`0x44937A`–`0x44938C`): the partner owner's
+/// guid, [`CAR_PIT_MESSAGE`], and the contact point less the partner body's translation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarPitRecord {
+    pub guid: u32,
+    pub hash: u32,
+    pub offset: [f32; 3],
+}
+
+/// The car arm the added slot took with the owner's `+0x40` set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CarContactArm {
+    /// None: `+0x14` clear, a fixed or keyframed partner, or no link.
+    None,
+    /// `0x449130`: the caller adds the mass changer ([`CarContactListener::mass_changer`]) to the event's constraint.
+    MassChanger,
+    /// `0x4491F0`: the pit test, with the record it pushes (`0x450020`), if any.
+    Pit(Option<CarPitRecord>),
 }
 
 impl CarContactListener {
     /// The added slot `0x448FE0` on a new point of the listener's body, whose linear velocity is
-    /// `velocity` (`+0x1A0`), against `partner`, with the point's restitution byte (the event's
-    /// properties `+0x18`, byte `+0xD`):
+    /// `velocity` (`+0x1A0`), against `partner`, at the contact point `point` (the event's `+0x10`, its
+    /// position), with the point's restitution byte (the event's properties `+0x18`, byte `+0xD`):
     ///
     /// 1. With [`CarContactListener::owner_flag_40`] set: a partner that is no entity is the null read at
     ///    `0x449044`, a retail crash: an error. A fixed or keyframed partner (motion type 7 or 6,
-    ///    `0x44904A`/`0x44904E`) is let be. Any other partner goes to its `0x2001` link (`0x407BC0`) and
-    ///    the link's owner: a car (vtable `+0xE0` = 2) to `0x4491F0` (the pit test, which may queue a
-    ///    `0x39D42118` record at `0x450020`), anything else to `0x449130` (a mass-changer modifier, atom
-    ///    type 0x18, on the contact's constraint: [`CarContactListener::mass_changer`]). The link lookup and the
-    ///    pit test are not ported, so this arm is an error.
+    ///    `0x44904A`/`0x44904E`) is let be, so is a partner without a `0x2001` link (`0x407BC0`). A link whose
+    ///    owner is a car (vtable `+0xE0` = 2) goes to the pit test [`CarContactListener::pit_test`] (`0x4491F0`);
+    ///    an ownerless link or any other owner to `0x449130` (the mass changer, which the caller adds:
+    ///    [`CarContactArm::MassChanger`]).
     /// 2. The body's speed √((x² + y²) + z²) (SSE squares and sums, the root `0x401740` at 53 bits) above
     ///    5 m/s ([`CAR_CONTACT_SPEED`], `fcomip`/`jbe`) sets the restitution byte to `fistp(0.0)` = 0
     ///    (`0x4490EF`–`0x44910A`).
     /// 3. `+0x1C` += 1 (`0x44910D`).
-    pub fn point_added(&mut self, velocity: [f32; 4], partner: CarContactPartner, restitution: &mut u8) -> Result<(), String> {
+    pub fn point_added(&mut self, velocity: [f32; 4], partner: CarContactPartner, point: [f32; 4], restitution: &mut u8) -> Result<CarContactArm, String> {
         use mercs2_physics::hkp::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
         use mercs2_physics::hkp::sse;
+        let mut arm = CarContactArm::None;
         if self.owner_flag_40 {
             match partner {
                 CarContactPartner::NotAnEntity => {
                     return Err("the car's contact listener 0x448FE0 reads the motion type of a partner that is no entity (a null read at 0x449044, a retail crash)".into());
                 }
-                CarContactPartner::Entity { motion_type } if motion_type == MOTION_FIXED || motion_type == MOTION_KEYFRAMED => {}
-                CarContactPartner::Entity { motion_type } => {
-                    return Err(format!(
-                        "the car's contact listener 0x448FE0 against a partner of motion type {motion_type}: its link (0x407BC0) and the car-against-car pit test 0x4491F0 (queue 0x450020) are not ported"
-                    ));
+                CarContactPartner::Entity { motion_type, .. } if motion_type == MOTION_FIXED || motion_type == MOTION_KEYFRAMED => {}
+                CarContactPartner::Entity { link, .. } => {
+                    arm = match link {
+                        CarPartnerLink::None => CarContactArm::None,
+                        CarPartnerLink::Ownerless | CarPartnerLink::Other => CarContactArm::MassChanger,
+                        CarPartnerLink::Car(car) => CarContactArm::Pit(self.pit_test(velocity, &car, point)),
+                    };
                 }
             }
         }
@@ -2035,7 +2098,41 @@ impl CarContactListener {
             *restitution = 0;
         }
         self.points = self.points.wrapping_add(1);
-        Ok(())
+        Ok(arm)
+    }
+
+    /// The pit test `0x4491F0(eax = the partner's owner; listener, event)` on the listener's body velocity `v`, a
+    /// car partner `partner` and the contact point `point`, SSE in the listing's operand order (the owner's class
+    /// is asked again, `0x449212`, and is a car here):
+    ///
+    /// 1. Nothing with the partner owner's `+0x40` set (`0x449223`), [`CarContactListener::pit_attack`] a below 0 or
+    ///    the partner's [`CarPartnerCar::pit_defence`] k (−1 without an actor) below 0 (`comiss`/`jb`, a NaN
+    ///    included), or the squared speed (v.z² + v.y²) + v.x² not above [`CAR_PIT_SPEED_SQUARED`] (`jbe`).
+    /// 2. r = v·a − p·k per lane with p the partner's velocity (y and z as v·a, x as a·v.x); nothing unless
+    ///    (r.z·v.z + r.y·v.y) + r.x·v.x is above 1e-4 ([`CAR_SMALL`], `jbe`).
+    /// 3. The record {the partner's guid, [`CAR_PIT_MESSAGE`], point − the partner's translation} to the queue.
+    pub fn pit_test(&self, v: [f32; 4], partner: &CarPartnerCar, point: [f32; 4]) -> Option<CarPitRecord> {
+        use mercs2_physics::hkp::sse::{add, mul, sub};
+        if partner.owner_flag_40 {
+            return None;
+        }
+        let k = partner.pit_defence.unwrap_or(f32::from_bits(MINUS_ONE));
+        let a = self.pit_attack;
+        if !(a >= 0.0) || !(k >= 0.0) {
+            return None;
+        }
+        let [x, y, z, _] = v;
+        if !(add(add(mul(z, z), mul(y, y)), mul(x, x)) > f32::from_bits(CAR_PIT_SPEED_SQUARED)) {
+            return None;
+        }
+        let p = partner.velocity;
+        let (pz, px, py) = (mul(p[2], k), mul(p[0], k), mul(p[1], k));
+        let r = [sub(mul(a, x), px), sub(mul(y, a), py), sub(mul(z, a), pz)];
+        if !(add(add(mul(r[2], z), mul(r[1], y)), mul(r[0], x)) > f32::from_bits(CAR_SMALL)) {
+            return None;
+        }
+        let t = partner.translation;
+        Some(CarPitRecord { guid: partner.guid, hash: CAR_PIT_MESSAGE, offset: [sub(point[0], t[0]), sub(point[1], t[1]), sub(point[2], t[2])] })
     }
 
     /// The removed slot `0x449120`: `+0x1C` −= 1.
@@ -2073,6 +2170,19 @@ impl CarActor {
     /// value counts resets the age (`0x437359`–`0x437368`), which keeps the body awake for a second.
     pub fn may_sleep(&self) -> bool {
         ONE.partial_cmp(&self.age) != Some(std::cmp::Ordering::Greater)
+    }
+
+    /// The pit message `0x44D3B0(ecx = the record's offset, edx = actor)`, which the car owner's message slot
+    /// `0x437710` (vtable [`CAR_OWNER`] `+0xEC`) calls for a [`CAR_PIT_MESSAGE`] record when the owner has an
+    /// actor: [`CarActor::moving_forward`] = whether (o.z·c.z + o.y·c.y) + o.x·c.x (SSE) is above 0 (`comiss`/`jbe`,
+    /// a NaN gives 0) with o the record's offset and c the body's third rotation column (`+0x100`), and
+    /// [`CarActor::timer`] = [`CarActor::pit_blend_span`].
+    pub fn pit_message(&mut self, body: &mercs2_physics::hkp::RigidBody, offset: [f32; 3]) {
+        use mercs2_physics::hkp::sse::{add, mul};
+        let c = body.motion.rotation[2];
+        let d = add(add(mul(offset[2], c[2]), mul(offset[1], c[1])), mul(offset[0], c[0]));
+        self.moving_forward = u8::from(d > 0.0);
+        self.timer = self.pit_blend_span;
     }
 
     /// The owner's reload `0x449C70(eax = actor, ecx = record)` (from [`CarBuild::owner_update`]), every copy an x87
@@ -4233,6 +4343,7 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         low_speed_steer_speed: record.f32(CAR_LOW_SPEED_STEER_SPEED),
         low_speed_limit: record.f32(CAR_LOW_SPEED_LIMIT),
         pit_wheel_friction: [record.f32(CAR_PIT_WHEEL_FRICTION), record.f32(CAR_PIT_WHEEL_FRICTION + 4)],
+        pit_defence: record.f32(CAR_PIT_DEFENCE),
         pit_blend_span: ONE,
         moving_forward: 0,
         volume,
@@ -4882,6 +4993,7 @@ impl WorldShapeCastQuery for WorldShapeCasts<'_> {
 #[derive(Clone)]
 struct CarContacts {
     state: std::sync::Arc<std::sync::Mutex<CarContactsState>>,
+    shared: std::sync::Arc<std::sync::Mutex<CarContactShared>>,
 }
 
 struct CarContactsState {
@@ -4891,13 +5003,65 @@ struct CarContactsState {
     failed: Option<String>,
 }
 
+/// A linked entity as the added slot's car arms read it, apart from its body's velocity and translation (which
+/// the event carries): its `0x2001` link's owner's class and, for a car, what the pit test reads of the owner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CarPartnerOwner {
+    Car { guid: u32, owner_flag_40: bool, pit_defence: Option<f32> },
+    Other,
+}
+
+/// What the cars' contact listeners share with the game: each linked entity's owner as the car arms read it
+/// ([`CarPartnerOwner`]; taken from [`Links`] and the cars before each world step, as no link changes owner and no
+/// owner's `+0x40` changes inside it; an entity not in it has no `0x2001` link), and the pit queue `0x12359B0` the
+/// pit test pushes to ([`CarPitQueue`]).
+#[derive(Default)]
+struct CarContactShared {
+    partners: HashMap<usize, CarPartnerOwner>,
+    pits: CarPitQueue,
+}
+
+/// The queue `0x12359B0` the pit test's push `0x450020` writes: 32 records of 0x14 bytes (count `[0x1235988]`). A
+/// push to a full queue is dropped (`0x45004E`, `jge`), as is one while `[0x1235C50]` is set (the head SecuROM moved
+/// to the slot `[0x2455704]`, `cmp byte [0x1235C50], 0`, goes on at `0x450027`, `jne` to the return; the byte is 0 in
+/// all five captures and its setter is not read, so the port never sets it). Each record takes the readers' mask
+/// `[0x123598C]`, 1 in all five captures: one reader, the pump's (`0x406AA0` from `0x4048C0`), which drains the
+/// records in order ([`HavokGame::pump_pits`]).
+#[derive(Default)]
+pub struct CarPitQueue {
+    records: Vec<CarPitRecord>,
+}
+
+/// The queue's slots (`cmp eax, 0x20`, `0x45004E`).
+const CAR_PIT_QUEUE_SLOTS: usize = 32;
+
+impl CarPitQueue {
+    /// `0x450020`: the record at the end, or dropped when the 32 slots are full.
+    pub fn push(&mut self, record: CarPitRecord) {
+        if self.records.len() < CAR_PIT_QUEUE_SLOTS {
+            self.records.push(record);
+        }
+    }
+
+    /// The records waiting, in push order.
+    pub fn records(&self) -> &[CarPitRecord] {
+        &self.records
+    }
+}
+
 impl CarContacts {
-    fn new(listener: CarContactListener) -> CarContacts {
-        CarContacts { state: std::sync::Arc::new(std::sync::Mutex::new(CarContactsState { body: None, listener, failed: None })) }
+    fn new(listener: CarContactListener, shared: std::sync::Arc<std::sync::Mutex<CarContactShared>>) -> CarContacts {
+        CarContacts { state: std::sync::Arc::new(std::sync::Mutex::new(CarContactsState { body: None, listener, failed: None })), shared }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CarContactsState> {
         self.state.lock().unwrap_or_else(|e| panic!("the car's contact listener's lock was poisoned: {e}"))
+    }
+}
+
+impl CarContactShared {
+    fn lock(shared: &std::sync::Mutex<CarContactShared>) -> std::sync::MutexGuard<'_, CarContactShared> {
+        shared.lock().unwrap_or_else(|e| panic!("the cars' shared contact state's lock was poisoned: {e}"))
     }
 }
 
@@ -4907,9 +5071,23 @@ impl mercs2_physics::hkp::entity::ContactListener for CarContacts {
         let body = s.body.unwrap_or_else(|| panic!("the car's contact listener runs on a body that is no entity"));
         // `0x44903D`: the other body is the event's A unless A is the listener's.
         let (own, other) = if event.body_a == body { (0, 1) } else { (1, 0) };
-        let partner = CarContactPartner::Entity { motion_type: event.motion_types[other] };
-        if let Err(e) = s.listener.point_added(event.linear_velocities[own], partner, &mut event.properties.restitution) {
-            s.failed.get_or_insert(format!("entity {body}: {e}"));
+        let other_body = if other == 0 { event.body_a } else { event.body_b };
+        let mut shared = CarContactShared::lock(&self.shared);
+        let link = match shared.partners.get(&other_body) {
+            None => CarPartnerLink::None,
+            Some(CarPartnerOwner::Other) => CarPartnerLink::Other,
+            Some(&CarPartnerOwner::Car { guid, owner_flag_40, pit_defence }) => {
+                CarPartnerLink::Car(CarPartnerCar { guid, owner_flag_40, pit_defence, velocity: event.linear_velocities[other], translation: event.translations[other] })
+            }
+        };
+        let partner = CarContactPartner::Entity { motion_type: event.motion_types[other], link };
+        match s.listener.point_added(event.linear_velocities[own], partner, event.point.position, &mut event.properties.restitution) {
+            Ok(CarContactArm::None) | Ok(CarContactArm::Pit(None)) => {}
+            Ok(CarContactArm::Pit(Some(record))) => shared.pits.push(record),
+            Ok(CarContactArm::MassChanger) => CarContactListener::mass_changer(body, &mut event.constraint),
+            Err(e) => {
+                s.failed.get_or_insert(format!("entity {body}: {e}"));
+            }
         }
     }
 
@@ -5103,6 +5281,8 @@ pub struct HavokGame {
     pub car_grip: CarGripLatch,
     /// What the cars' step reads from outside the physics.
     pub car_inputs: CarFrameInputs,
+    /// What the cars' contact listeners share: the partners' owners and the pit queue `0x12359B0`.
+    car_contacts: std::sync::Arc<std::sync::Mutex<CarContactShared>>,
 }
 
 impl HavokGame {
@@ -5557,7 +5737,7 @@ impl HavokGame {
         if wake_on_add.len() != bodies.len() || (!buoyancy.is_empty() && buoyancy.len() != bodies.len()) {
             return Err(format!("car 0x{guid:08X}: {} bodies, {} link +0x5A bytes and {} buoyancy actions", bodies.len(), wake_on_add.len(), buoyancy.len()));
         }
-        let contacts = actor.as_ref().map(|a| CarContacts::new(a.listener.clone()));
+        let contacts = actor.as_ref().map(|a| CarContacts::new(a.listener.clone(), self.car_contacts.clone()));
         let mut buoyancy = buoyancy.into_iter();
         let mut handles = Vec::with_capacity(bodies.len());
         for (k, b) in bodies.into_iter().enumerate() {
@@ -5581,7 +5761,7 @@ impl HavokGame {
             self.links.insert_body(e, Link { owner, actions, wake_on_add: wake_on_add[k], physics_on: false });
             handles.push(e);
         }
-        let contacts = contacts.unwrap_or_else(|| CarContacts::new(CarContactListener { owner_flag_40: false, pit_attack: 0.0, points: 0 }));
+        let contacts = contacts.unwrap_or_else(|| CarContacts::new(CarContactListener { owner_flag_40: false, pit_attack: 0.0, points: 0 }, self.car_contacts.clone()));
         let car = CarHavok { template, bodies: handles.clone(), actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, owner_flag_40: false, contacts };
         self.cars.insert(guid, car);
         for e in handles {
@@ -5620,6 +5800,56 @@ impl HavokGame {
     /// `+0x40`).
     pub fn car_mut(&mut self, guid: u32) -> Option<&mut CarHavok> {
         self.cars.get_mut(&guid)
+    }
+
+    /// The pit records waiting in the queue `0x12359B0` ([`CarPitQueue`]).
+    pub fn pit_records(&self) -> Vec<CarPitRecord> {
+        CarContactShared::lock(&self.car_contacts).pits.records().to_vec()
+    }
+
+    /// The pump `0x404930`'s arm for the pit queue (`0x404E42`–`0x40503C`; the pump runs in `0x403630`, at
+    /// `0x403675`, which the game frame calls at `0x4C987B` before the substeps `0x4036F0` at `0x4C988F`): each
+    /// record in order (`0x406970` hands over one a call) to its owner, found by guid in the owners' map
+    /// `0x17BF888`, whose message slot vtable `+0xEC` takes it. The car owner's is `0x437710`: a
+    /// [`CAR_PIT_MESSAGE`] record to an owner with an actor goes to [`CarActor::pit_message`] on link 0's body
+    /// (`0x43772A`). Only the pit test pushes to the port's queue, so its owners are cars (the class-1 arm,
+    /// `0x404FE9`, is not theirs). A guid that is no car in the world (the map's miss goes to `0x6654B0`, which is
+    /// not read) is an error.
+    pub fn pump_pits(&mut self, world: &HavokWorld) -> Result<(), String> {
+        let records = std::mem::take(&mut CarContactShared::lock(&self.car_contacts).pits.records);
+        for r in records {
+            let car = self.cars.get_mut(&r.guid).ok_or_else(|| format!("the pump 0x404930 hands a pit record to owner 0x{:08X}, which is no car in the world: the owner map's miss (0x6654B0) is not ported", r.guid))?;
+            if r.hash != CAR_PIT_MESSAGE {
+                continue;
+            }
+            if let Some(actor) = car.actor.as_mut() {
+                actor.pit_message(&world.entities.bodies[car.bodies[0]], r.offset);
+            }
+        }
+        Ok(())
+    }
+
+    /// The partners' owners the cars' contact listeners read in the coming world step ([`CarContactShared`]): every
+    /// body's link owner, a car's with its `+0x40` and its actor's `+0x214`. Only a listener whose `+0x14` is set
+    /// reads them, so the table is made only when one is or may be after the step's applyAction (which stores the
+    /// owner's `+0x40` there).
+    fn car_partners(&self) -> Result<(), String> {
+        let read = self.cars.values().any(|c| c.owner_flag_40 || c.contacts.lock().listener.owner_flag_40);
+        let mut shared = CarContactShared::lock(&self.car_contacts);
+        shared.partners.clear();
+        if !read {
+            return Ok(());
+        }
+        for (&body, link) in &self.links.by_body {
+            let owner = if link.owner.type_id == CAR_KIND {
+                let car = self.cars.get(&link.owner.guid).ok_or_else(|| format!("entity {body}'s link names car owner 0x{:08X}, which is not in the world's cars", link.owner.guid))?;
+                CarPartnerOwner::Car { guid: link.owner.guid, owner_flag_40: car.owner_flag_40, pit_defence: car.actor.as_ref().map(|a| a.pit_defence) }
+            } else {
+                CarPartnerOwner::Other
+            };
+            shared.partners.insert(body, owner);
+        }
+        Ok(())
     }
 
     /// The car owner's command slot `0x437300` (vtable [`CAR_OWNER`] `+0x138`) on car `guid` with a command of
@@ -5826,6 +6056,7 @@ pub fn substeps(t: f32) -> u32 {
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
+    game.pump_pits(world)?;
     game.sync_boats(ecs, world)?;
     mercs2_vehicle::boat_wake_system(ecs, world);
     mercs2_vehicle::boat_place_system(ecs, world);
@@ -5843,6 +6074,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
 /// One substep of [`step`]: the walker's pre-steps, then the world's step by `dt`.
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
     game.walk(world, ecs, around, dt, first)?;
+    game.car_partners()?;
     let HavokGame { links, buoyancy, gravity, buoyancy_events, cars, car_actions, car_grip, car_inputs, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
@@ -8652,20 +8884,30 @@ mod retail {
                 continue;
             }
             l.owner_flag_40 = r["gate14"] == "1";
+            // The script's partners are linked: the dynamic one is another car's body (its pit test, which the run
+            // stops at, is `the_car_listener_arms_are_the_exes`').
+            let car = CarPartnerLink::Car(CarPartnerCar { guid: 0, owner_flag_40: true, pit_defence: None, velocity: [0.0; 4], translation: [0.0; 4] });
             let partner = match r["partner"].as_str() {
-                "fixed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::MOTION_FIXED },
-                "keyframed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::motion::MOTION_KEYFRAMED },
-                "dynamic" => CarContactPartner::Entity { motion_type: dynamic },
+                "fixed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::MOTION_FIXED, link: car },
+                "keyframed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::motion::MOTION_KEYFRAMED, link: car },
+                "dynamic" => CarContactPartner::Entity { motion_type: dynamic, link: car },
                 p => panic!("partner {p}"),
             };
             let v = v3(&r["velocity"]);
             let velocity = [v[0], v[1], v[2], 0.0];
             let mut restitution = u8::from_str_radix(&r["restitution_in"], 16).expect("restitution");
-            let got = l.point_added(velocity, partner, &mut restitution);
+            let got = l.point_added(velocity, partner, [0.0; 4], &mut restitution);
             let what = format!("car 0x{guid:08X} +0x14 {} {} partner, velocity {}", r["gate14"], r["partner"], r["velocity"]);
+            let arm = |a: &Result<CarContactArm, String>| match a {
+                Ok(CarContactArm::Pit(_)) => "pit",
+                Ok(CarContactArm::MassChanger) => "mass",
+                _ => "-",
+            };
+            if arm(&got) != r["arm"] {
+                differ.push(format!("{what}: arm {}, the exe's {}", arm(&got), r["arm"]));
+            }
             match (got, r["reached_407BC0"].as_str()) {
-                (Err(e), "1") => assert!(e.contains("0x407BC0"), "{what}: {e}"),
-                (Ok(()), "0") => {
+                (Ok(_), "0" | "1") => {
                     let g = format!("{restitution:02X} {:08X}", l.points as u32);
                     if g != format!("{} {}", r["restitution_out"], r["count_out"]) {
                         differ.push(format!("{what}: restitution, count {g}, the exe's {} {}", r["restitution_out"], r["count_out"]));
@@ -8683,12 +8925,13 @@ mod retail {
                 (g, reached) => differ.push(format!("{what}: {g:?}, the exe reached 0x407BC0 {reached} times")),
             }
             let mut ctl = built[&guid].actor.clone().expect("the car's actor").listener;
-            if r["reached_407BC0"] == "1" && ctl.point_added(velocity, partner, &mut 0x33).is_ok() {
+            if r["reached_407BC0"] == "1" && arm(&ctl.point_added(velocity, partner, [0.0; 4], &mut 0x33)) != r["arm"] {
                 ungated += 1;
             }
         }
         assert_eq!(differ, Vec::<String>::new(), "listener answers otherwise than the exe's");
-        assert_eq!((no_test, at_least, ungated), (147, 93, 133),"rows the listener without its speed test changes; with ≥ 5; erring rows the control ignoring +0x14 lets through");
+        // The first two counts take the 133 car-arm rows too since the arms are ported (they were errors before).
+        assert_eq!((no_test, at_least, ungated), (196, 124, 133),"rows the listener without its speed test changes; with ≥ 5; car-arm rows whose arm the control ignoring +0x14 changes");
     }
 
     /// A car's body for the gates: the rigid body, and the wakes `0x8DDA50` counted.
@@ -10294,6 +10537,112 @@ mod retail {
         assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
         println!("[car-forward] rows {}, casting {casting}; controls: dt doubled {doubled}, first column {first_column}, properties swapped {swapped}", rows.len());
         assert_eq!((casting, doubled, first_column, swapped), (419, 381, 438, 152), "rows that cast; rows the controls change");
+    }
+
+    /// The contact listener's car arms with `+0x14` set (notes `vehicle_bodies/gate/car_listener_arms.py`, table
+    /// `gate_data/car_listener_arms/rows_MM.tsv`): the added slot `0x448FE0` through the partner's link and class and
+    /// the pit test `0x4491F0` to the queue push `0x450020`, each row's arm, pushed record, restitution byte and
+    /// point count bit for bit; and the car owner's message slot `0x437710` with the pit message `0x44D3B0`
+    /// (`message_MM.tsv`): the timer `+0x27C` and byte `+0x280`. Controls (pinned): the partner's `PitDefence`
+    /// read as 1, its velocity read as 0, the pit message's dot product with the body's first column.
+    #[test]
+    fn the_car_listener_arms_are_the_exes() {
+        use mercs2_physics::hkp::motion::MOTION_BOX_INERTIA;
+        let words = |s: &str| -> [f32; 4] {
+            let w = hex_words(s);
+            [f32::from_bits(w[0]), f32::from_bits(w[1]), f32::from_bits(w[2]), 0.0]
+        };
+        let run = |r: &HashMap<String, String>, ctl: u8| -> String {
+            let mut l = CarContactListener { owner_flag_40: true, pit_attack: f32::from_bits(hex(&r["pit_attack"])), points: 2 };
+            let link = match r["link"].as_str() {
+                "car" => CarPartnerLink::Car(CarPartnerCar {
+                    guid: hex(&r["partner"]),
+                    owner_flag_40: r["pflag40"] == "1",
+                    pit_defence: match (r["pdef"].as_str(), ctl) {
+                        (_, 1) => Some(1.0),
+                        ("-", _) => None,
+                        (w, _) => Some(f32::from_bits(hex(w))),
+                    },
+                    velocity: if ctl == 2 { [0.0; 4] } else { words(&r["pv"]) },
+                    translation: words(&r["ptrans"]),
+                }),
+                "none" => CarPartnerLink::None,
+                "ownerless" => CarPartnerLink::Ownerless,
+                "other" => CarPartnerLink::Other,
+                k => panic!("link {k}"),
+            };
+            let mut restitution = 0x33;
+            let arm = l.point_added(words(&r["v"]), CarContactPartner::Entity { motion_type: MOTION_BOX_INERTIA, link }, words(&r["point"]), &mut restitution).unwrap_or_else(|e| panic!("{e}"));
+            let (outcome, record) = match arm {
+                CarContactArm::None => ("none", "-".to_string()),
+                CarContactArm::MassChanger => ("mass", "-".to_string()),
+                CarContactArm::Pit(None) => ("pit", "-".to_string()),
+                CarContactArm::Pit(Some(p)) => ("push", [p.guid, p.hash].into_iter().chain(p.offset.map(f32::to_bits)).map(|w| format!("{w:08X}")).collect::<Vec<_>>().join(",")),
+            };
+            format!("{outcome} {record} {restitution:02X} {:08X}", l.points as u32)
+        };
+        let rows = table_rows(include_str!("../gate_data/car_listener_arms/rows_MM.tsv"));
+        assert_eq!(rows.len(), 684, "the listener arm rows");
+        let (mut differ, mut pushes, mut defence, mut still) = (Vec::new(), 0, 0, 0);
+        for r in &rows {
+            let want = format!("{} {} {} {}", r["outcome"], r["record"], r["restitution"], r["points"]);
+            let got = run(r, 0);
+            if got != want {
+                differ.push(format!("car {} side {} partner {} link {}: got {got}, the exe's {want}", r["guid"], r["side"], r["partner"], r["link"]));
+            }
+            pushes += usize::from(r["outcome"] == "push");
+            defence += usize::from(run(r, 1) != want);
+            still += usize::from(run(r, 2) != want);
+        }
+        for d in &differ {
+            println!("[car-listener-arms] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
+
+        // The message slot 0x437710 and the pit message 0x44D3B0, on each car's body as built (its third column
+        // the capture's: G1).
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: &cars[&c.template], wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            built.insert(c.guid, car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid)));
+        }
+        let messages = table_rows(include_str!("../gate_data/car_listener_arms/message_MM.tsv"));
+        assert_eq!(messages.len(), 266, "the message rows");
+        let mut first_column = 0;
+        for r in &messages {
+            let guid = hex(&r["guid"]);
+            let s = cast_state(&built[&guid], guid, &base[&guid], "-");
+            let message = |body: &mercs2_physics::hkp::RigidBody| {
+                let mut actor = (r["actor"] == "1").then(|| s.actor.clone());
+                if let Some(a) = actor.as_mut() {
+                    a.pit_blend_span = f32::from_bits(hex(&r["span"]));
+                    a.timer = f32::from_bits(0x3E00_0001);
+                    a.moving_forward = 0x77;
+                }
+                // The slot 0x437710: the pit hash to an owner with an actor.
+                if hex(&r["hash"]) == CAR_PIT_MESSAGE {
+                    if let Some(a) = actor.as_mut() {
+                        let o = hex_words(&r["offset"]);
+                        a.pit_message(body, [f32::from_bits(o[0]), f32::from_bits(o[1]), f32::from_bits(o[2])]);
+                    }
+                }
+                actor.map_or(("3E000001".to_string(), "77".to_string()), |a| (format!("{:08X}", a.timer.to_bits()), format!("{:02X}", a.moving_forward)))
+            };
+            let got = message(&s.body);
+            assert_eq!(got, (r["timer"].clone(), r["byte280"].clone()), "car 0x{guid:08X} message {} offset {}", r["hash"], r["offset"]);
+            let mut b = mercs2_physics::hkp::RigidBody::new(s.body.motion.clone(), s.body.material, s.body.uid, s.body.process_contact_callback_delay);
+            b.motion.rotation[2] = b.motion.rotation[0];
+            first_column += usize::from(message(&b) != got);
+        }
+        println!("[car-listener-arms] rows {}, pushes {pushes}, messages {}; controls: PitDefence 1 {defence}, partner still {still}, first column {first_column}", rows.len(), messages.len());
+        assert_eq!((pushes, defence, still, first_column), (190, 114, 38, 84), "pushes; rows the controls change");
     }
 
     /// The wheel casts' error arms and the phantom's create arm in the cast, each run on the first
