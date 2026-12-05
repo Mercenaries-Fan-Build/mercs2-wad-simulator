@@ -45,7 +45,9 @@ use mercs2_physics::hkp::body::{
     build_bodies, create_physics, d3dx_matrix_multiply, d3dx_matrix_rotation_quaternion, first_link_mass, first_link_sets_motion_type, matrix_to_transform, node_layer, selector, BodyShape, BuildArgs, BuiltBody, EnableBits, Matrix,
     ModelPhysics, Selected, SystemGroups, WorldBody, ATTACHMENT_LAYER, DISABLED_LAYER, GROUP_SLOTS, IDENTITY_MATRIX, IDENTITY_TRANSFORM, OWNER_LAYER_RECORDS,
 };
-use mercs2_physics::hkp::broadphase::BroadphaseHandle;
+use mercs2_physics::hkp::broadphase::{BroadphaseHandle, FloatAabb};
+use mercs2_physics::hkp::havok_world::WorldAabbPhantomCast;
+use mercs2_physics::hkp::phantom::AabbPhantom;
 use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyWater, LinkOwner, SplashRecord, SunkRecord, WorldTarget};
 use mercs2_physics::hkp::gravity_scaler::{self, GravityScalerAction};
 use mercs2_physics::hkp::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
@@ -1591,37 +1593,97 @@ pub trait CarBody {
     fn wake(&mut self);
 }
 
-/// The car owner's layer-26 phantom (owner `+0x6C`, an `hkpAabbPhantom`, vtable `0xB594C8`) as the owner
-/// raycast `0x432A30` reads it: its AABB (`+0xA0`..`+0xBC`, min then max, w lanes carried). The box is
-/// moved by `0x432940` from the owner's update (`0x437F21`, `0x437F73`; not ported).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CarPhantom {
-    pub aabb: [[f32; 4]; 2],
+/// Owner `+0x70`..`+0x8C` as the owner base ctor `0x42F030` (which the car owner's ctor `0x436260` calls
+/// first) writes them (`0x42F044`–`0x42F0AD`): `+0x74` = `[0xBEAA58]` −3.0, the others the `xorps` +0;
+/// all 19 car owners of the mid-mission capture hold exactly these words. The phantom's box is the main
+/// link's AABB plus these, word by word.
+pub const CAR_PHANTOM_BOX_OFFSET: [u32; 8] = [0, 0xC040_0000, 0, 0, 0, 0, 0, 0];
+/// The create arm's getAabb tolerance: `fldz` (`0x432828`).
+const CAR_PHANTOM_CREATE_TOLERANCE: f32 = 0.0;
+/// The box move's getAabb tolerance: `fld1` (`0x43296B`).
+const CAR_PHANTOM_MOVE_TOLERANCE: f32 = 1.0;
+/// The phantom's layer in its filter info (`or ecx, 0x1A`, `0x432911`).
+const CAR_PHANTOM_LAYER: u32 = 0x1A;
+
+/// The owner's main link (owner vtable `+0xF4` = `0x42C040`) as the phantom's create arm and box move
+/// read it: its body's collidable shape (`[[link + 0x38] + 0x10]`) and the body's transform (`+0xE0`).
+#[derive(Clone, Copy, Debug)]
+pub struct CarMainLink<'a> {
+    pub shape: &'a RootShape,
+    pub transform: Transform,
 }
 
-/// What the wheel casts read of the car's owner (vtable [`CAR_OWNER`]): its guid (`+0x10`), the owner
-/// raycast's ignore key, and its phantom: `Some` while the owner's `+0x68` is set.
+/// The owner's main link, owner vtable `+0xF4` = `0x42C040`: with a link count (`+0x50`, signed) above 0,
+/// the first link (`+0x54` set: the array `[[+0x4C]]`, else the inline `[+0x4C]`; either is link 0), else
+/// none (`xor eax, eax`, `0x42C046`). `links` in the owner's link order.
+pub fn car_main_link<T>(links: &[T]) -> Option<&T> {
+    links.first()
+}
+
+/// The phantom's box from the main link `link` with getAabb tolerance `tolerance` (`0x432828`–`0x4328DB`,
+/// `0x43296B`–`0x432A1A`): the body shape's getAabb (vtable `+0x1C`) at the body's transform, then each of
+/// the eight words (min, then max, w lanes included) `addss` onto owner `+0x70`..`+0x8C` (`offset`; the
+/// owner's word is the destination).
+fn car_phantom_box(link: &CarMainLink, tolerance: f32, offset: &[f32; 8]) -> FloatAabb {
+    use mercs2_physics::hkp::sse::add;
+    let b = link.shape.get_aabb(&link.transform, tolerance);
+    FloatAabb { min: std::array::from_fn(|k| add(offset[k], b.min[k])), max: std::array::from_fn(|k| add(offset[4 + k], b.max[k])) }
+}
+
+/// What the wheel casts and the box move read and write of the car's owner (vtable [`CAR_OWNER`]): its
+/// guid (`+0x10`), the owner raycast's ignore key; its system group (`+0x16`, the first of the owner's
+/// group slots, [`CarBuild::groups`]); the box offset `+0x70`..`+0x8C`; and its phantom (`+0x6C`, a
+/// world [`AabbPhantom`] handle), `Some` exactly while `+0x68` is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CarRayOwner {
     pub guid: u32,
-    pub phantom: Option<CarPhantom>,
+    pub group: u16,
+    pub box_offset: [f32; 8],
+    pub phantom: Option<usize>,
 }
 
 impl CarRayOwner {
-    /// The phantom toggle `0x4327D0(esi = owner; on)` as the owner raycast calls it (`0x432A49`, on): with
-    /// the phantom on (`+0x68` equal to the argument, `0x4327E3`) it returns at once. Else it creates one:
-    /// the main link's (vtable `+0xF4`) body shape's getAabb at the body's transform (tolerance 0,
-    /// `0x432828`), each of its eight words plus owner `+0x70`..`+0x8C`, a 0xD0-byte phantom (`0x88CB70`,
-    /// ctor `0x8DEEA0`) with info owner `+0x16` << 16 | 0x1A, added to the world (`0x8D7760`). The world's
-    /// phantoms and their overlap sets are not ported (nor is the writer of owner `+0x70`..`+0x8C` read):
-    /// an error.
-    fn phantom_on(&self) -> Result<&CarPhantom, String> {
-        self.phantom.as_ref().ok_or_else(|| {
-            format!(
-                "car 0x{:08X}: the phantom toggle 0x4327D0 creates the owner's phantom (0x43281C: ctor 0x8DEEA0, the world's add 0x8D7760 and its overlap set), which is not ported",
-                self.guid
-            )
-        })
+    /// The owner as its base ctor `0x42F030` leaves these words: `+0x68` 0 (`0x42F07E`), no phantom, and
+    /// [`CAR_PHANTOM_BOX_OFFSET`].
+    pub fn new(guid: u32, group: u16) -> CarRayOwner {
+        CarRayOwner { guid, group, box_offset: CAR_PHANTOM_BOX_OFFSET.map(f32::from_bits), phantom: None }
+    }
+
+    /// The phantom toggle `0x4327D0(esi = owner; on)` as the owner raycast calls it (`push 1`, `0x432A45`):
+    /// with the phantom on (`+0x68` equal to the argument, `0x4327E3`) it returns its handle at once. Else
+    /// the create arm `0x43281C`: the box at tolerance 0 ([`car_phantom_box`]); a 0xD0-byte phantom
+    /// (`0x88CB70`), its ctor `0x8DEEA0(box, 0)` ([`AabbPhantom::new`]); the owner's `+0x6C`; its filter
+    /// info `+0x2C` = owner `+0x16` << 16 | 0x1A (`0x432907`–`0x432914`); addPhantom `0x8D7760` (which,
+    /// with the world locked, queues the add); `+0x68` = 1. `listener` takes the add's pair reports.
+    ///
+    /// The create arm reads through the link the vtable call returns with no null test (`mov eax,
+    /// [eax+0x38]`, `0x43282A`): an owner without a link is a retail read of address 0x38, a hard error
+    /// here (retail-defect catalog #73).
+    pub fn phantom_on(&mut self, world: &mut HavokWorld, main_link: Option<CarMainLink>, listener: &mut dyn EntityListener) -> Result<usize, String> {
+        if let Some(p) = self.phantom {
+            return Ok(p);
+        }
+        let link = main_link.ok_or_else(|| {
+            format!("car 0x{:08X}: the phantom toggle's create arm 0x43281C reads the main link's body at 0x43282A with no link (owner vtable +0xF4 = 0x42C040 answered null): a retail read of address 0x38 (retail-defect catalog #73)", self.guid)
+        })?;
+        let aabb = car_phantom_box(&link, CAR_PHANTOM_CREATE_TOLERANCE, &self.box_offset);
+        let p = world.create_aabb_phantom(AabbPhantom::new(&aabb, 0));
+        self.phantom = Some(p);
+        world.set_phantom_filter_info(p, (u32::from(self.group) << 16) | CAR_PHANTOM_LAYER);
+        world.add_phantom(p, listener);
+        Ok(p)
+    }
+
+    /// The box move `0x432940(esi = owner)` (the owner update's last call, [`CarBuild::owner_update`]):
+    /// nothing with `+0x68` clear (`0x43294E`) or without a main link (`0x432962`); else the box at
+    /// tolerance 1.0 ([`car_phantom_box`]) to the phantom's setAabb `0x8DE700`
+    /// ([`HavokWorld::set_aabb_phantom_aabb`], with `listener` taking its pair reports).
+    pub fn move_phantom(&self, world: &mut HavokWorld, main_link: Option<CarMainLink>, listener: &mut dyn EntityListener) {
+        let (Some(p), Some(link)) = (self.phantom, main_link) else {
+            return;
+        };
+        let aabb = car_phantom_box(&link, CAR_PHANTOM_MOVE_TOLERANCE, &self.box_offset);
+        world.set_aabb_phantom_aabb(p, &aabb, listener);
     }
 }
 
@@ -1635,22 +1697,47 @@ pub trait CarRayLinks<H> {
     fn shape(&self, root: H) -> Result<&RootShape, String>;
 }
 
-/// The runtime's phantom cast: the overlap set of an `hkpAabbPhantom` (`+0xC0`, count `+0xC4`, which the
-/// world's add `0x8D7760` and the broadphase's overlap callbacks keep) is not ported, so its castRay
-/// `0x8DE750` is an error naming it.
-pub struct UnportedPhantomCast;
+/// The world as the owner raycast reaches it: the Havok world that holds the owner's phantom (and the
+/// listener of the pair reports its add makes), and the castRay `0x8DE750` of a phantom there.
+pub trait CarRayWorld<H> {
+    fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener);
+    fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String>;
+}
 
-impl<H> PhantomRayCast<H> for UnportedPhantomCast {
-    fn cast_ray(&mut self, _input: &mercs2_physics::hkp::raycast::WorldRayCastInput, _collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String> {
-        Err("the phantom's castRay 0x8DE750 over its overlapping collidables (+0xC0, count +0xC4) is not ported: the world's phantoms keep no overlap set".into())
+/// The game's [`CarRayWorld`]: the world's AABB phantom cast ([`WorldAabbPhantomCast`]: `0x8DE750` over
+/// the phantom's overlap array `+0xC0`, each member as the world holds it).
+pub struct CarRayHavok<'a> {
+    pub world: &'a mut HavokWorld,
+    pub listener: &'a mut dyn EntityListener,
+}
+
+impl CarRayWorld<BroadphaseHandle> for CarRayHavok<'_> {
+    fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
+        (&mut *self.world, &mut *self.listener)
+    }
+    fn cast_ray(&mut self, phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+        WorldAabbPhantomCast { world: &*self.world, phantom }.cast_ray(input, collector)
     }
 }
 
-/// The world as the wheel casts see it: the car's owner, its phantom's cast `0x8DE750` and the hit roots'
-/// links.
+/// The castRay of phantom `phantom` of `world`, as the owner raycast hands it to the game ray.
+struct CarPhantomCast<'a, H> {
+    world: &'a mut dyn CarRayWorld<H>,
+    phantom: usize,
+}
+
+impl<H> PhantomRayCast<H> for CarPhantomCast<'_, H> {
+    fn cast_ray(&mut self, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String> {
+        self.world.cast_ray(self.phantom, input, collector)
+    }
+}
+
+/// The world as the wheel casts see it: the car's owner, its main link (for the phantom's create arm),
+/// the world of its phantom and the hit roots' links.
 pub struct CarRays<'a, H> {
-    pub owner: &'a CarRayOwner,
-    pub phantom: &'a mut dyn PhantomRayCast<H>,
+    pub owner: &'a mut CarRayOwner,
+    pub main_link: Option<CarMainLink<'a>>,
+    pub world: &'a mut dyn CarRayWorld<H>,
     pub links: &'a dyn CarRayLinks<H>,
 }
 
@@ -2621,9 +2708,16 @@ impl CarActor {
         let reach = add(w.radius, w.cast_length);
         let from = [t[12], t[13], t[14]];
         let to = [0, 1, 2].map(|i| add(t[12 + i], mul(mul(t[4 + i], m1), reach)));
-        let aabb = rays.owner.phantom_on()?.aabb;
+        let p = {
+            let (world, listener) = rays.world.havok();
+            rays.owner.phantom_on(world, rays.main_link, listener)?
+        };
+        let aabb = {
+            let b = &rays.world.havok().0.aabb_phantom(p).aabb;
+            [b.min, b.max]
+        };
         let links = rays.links;
-        let hit = phantom_game_ray(&mut *rays.phantom, &aabb, from, to, rays.owner.guid, &|r| links.owner_of(r), &mut |r| links.shape(r))?;
+        let hit = phantom_game_ray(&mut CarPhantomCast { world: &mut *rays.world, phantom: p }, &aabb, from, to, rays.owner.guid, &|r| links.owner_of(r), &mut |r| links.shape(r))?;
         let w = &mut self.wheels[k];
         let Some(h) = hit else {
             w.hit_guid = 0;
@@ -3375,9 +3469,8 @@ pub struct CarBuild {
 
 impl CarBuild {
     /// The car owner's update `0x437E90` (owner vtable `+0xD0`; `ecx` = the owner, a stack argument it does not
-    /// read) up to its call of the phantom box move `0x432940`, which is not ported: that function sets the owner's
-    /// phantom's AABB (`0x8DE700`) and tail-jumps to the phantom's broadphase update `0x8FA060`, which belongs to the
-    /// world's phantom overlap sets (not ported). The caller runs this, then owes `0x432940`.
+    /// read) up to its call of the phantom box move `0x432940`, which every path of it ends in (`0x437F21`,
+    /// `0x437F73`): the caller runs this, then [`CarRayOwner::move_phantom`] on the owner's phantom.
     ///
     /// - `driver` is `0x5362E0`'s answer for the owner's guid (`+0x10`; SecuROM slot `[0x245F464]` → `0x2466660` in
     ///   the captures, a lookup through the tables at `0x17BD810` and `0xDF8428`, not ported). 0 returns at once
@@ -7704,12 +7797,33 @@ mod retail {
         }
     }
 
-    /// One wheel-cast gate row's state: the actor, its body, the owner and its byte `+0x40`.
+    /// The phantom casts of a wheel-cast gate row ([`CastReplay`]) on a world that holds the owner's
+    /// phantom: the replay stands in for its castRay `0x8DE750`.
+    struct CastReplayWorld<'a> {
+        world: &'a mut HavokWorld,
+        listener: mercs2_physics::hkp::NoListener,
+        replay: CastReplay,
+    }
+
+    impl CarRayWorld<u32> for CastReplayWorld<'_> {
+        fn havok(&mut self) -> (&mut HavokWorld, &mut dyn EntityListener) {
+            (&mut *self.world, &mut self.listener)
+        }
+        fn cast_ray(&mut self, _phantom: usize, input: &mercs2_physics::hkp::raycast::WorldRayCastInput, collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<u32>) -> Result<(), String> {
+            self.replay.cast_ray(input, collector)
+        }
+    }
+
+    /// One wheel-cast gate row's state: the actor, its body, the owner and its byte `+0x40`, the world that
+    /// holds the owner's phantom (the captured box, not in the world's broadphase: the replay reads no
+    /// member), and the main link's shape (the port's first body's).
     struct CastState {
         actor: CarActor,
         body: mercs2_physics::hkp::RigidBody,
         owner: CarRayOwner,
         flag40: bool,
+        world: HavokWorld,
+        root: RootShape,
     }
 
     /// The wheel words the wheel-cast tables hold in (the notes repo's `car_wheel_cast.py` `WHEEL_IN`).
@@ -7740,7 +7854,8 @@ mod retail {
         for (k, w) in p.iter().enumerate() {
             aabb[k / 4][k % 4] = f32::from_bits(*w);
         }
-        let mut owner = CarRayOwner { guid, phantom: (hex(&base["phantom_on"]) != 0).then_some(CarPhantom { aabb }) };
+        let mut owner = CarRayOwner::new(guid, b.groups[0]);
+        let phantom_on = hex(&base["phantom_on"]) != 0;
         let mut flag40 = hex(&base["flag40"]) != 0;
         if over != "-" {
             for o in over.split(',') {
@@ -7756,15 +7871,21 @@ mod retail {
                     "o" if off == 0x10 => owner.guid = bits,
                     "o8" if off == 0x40 => flag40 = bits != 0,
                     "p" => {
+                        assert!(phantom_on, "a box override on an owner without its phantom");
                         let k = (off - 0xA0) / 4;
-                        owner.phantom.as_mut().expect("the owner's phantom").aabb[k / 4][k % 4] = f32::from_bits(bits);
+                        aabb[k / 4][k % 4] = f32::from_bits(bits);
                     }
                     w if w.starts_with('w') => set_wheel_word(&mut actor.wheels[w.trim_start_matches('w').parse::<usize>().expect("a wheel index")], off, bits),
                     _ => panic!("override {o}"),
                 }
             }
         }
-        CastState { actor, body, owner, flag40 }
+        let mut world = HavokWorld::default();
+        if phantom_on {
+            owner.phantom = Some(world.create_aabb_phantom(AabbPhantom::new(&FloatAabb { min: aabb[0], max: aabb[1] }, 0)));
+        }
+        let root = b.bodies[0].shape.as_ref().expect("the car's body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"));
+        CastState { actor, body, owner, flag40, world, root }
     }
 
     /// The exe's casts of a row's `casts` column.
@@ -7792,8 +7913,10 @@ mod retail {
     /// the crush `0x412710`), each counted wheel's words `+0x1C`..`+0x40` (`+0x3C` as its byte), and what
     /// the replay counted.
     fn cast_run(s: &mut CastState, links: &CastLinks, casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>, dt: f32, first: bool) -> (String, String, String, Vec<String>) {
-        let mut replay = CastReplay { casts, differ: Vec::new() };
-        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &s.owner, phantom: &mut replay, links }, dt, first);
+        let mut rw = CastReplayWorld { world: &mut s.world, listener: mercs2_physics::hkp::NoListener, replay: CastReplay { casts, differ: Vec::new() } };
+        let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
+        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw, links }, dt, first);
+        let mut replay = rw.replay;
         let stop = match &r {
             Ok(()) => "0".to_string(),
             Err(e) if e.contains("0x44CE10") => "1".to_string(),
@@ -7923,14 +8046,172 @@ mod retail {
         assert_eq!((flipped, ignored, moved), (145, 19, casting), "rows first flipped changes; the ignore key moved changes (one ignore_ground row a car); the body 0.01 m higher changes");
     }
 
-    /// The wheel casts' error arms, each run: on the first mid-mission car in its captured state (every
-    /// wheel due) the runtime's phantom cast [`UnportedPhantomCast`] errs naming `0x8DE750`, an owner without
-    /// its phantom errs naming the toggle's create arm `0x43281C`, and a guid of 0 errs naming `0x8DE940`
-    /// (the captured box holds the rays, so the clip passes); the template without wheels (`0x80009D61`)
-    /// casts nothing on its first call (the index then 0) and errs naming `0x44DA9C` on the next one that is
-    /// due (catalog #57).
+    /// The phantom box rows of `gate_data/car_phantom/boxes_MM.tsv`: per car the base (`B`: owner `+0x16`,
+    /// `+0x50`, `+0x54`, `+0x70`..`+0x8C`, the main link body's `+0xE0`..`+0x11C`), and the rows (`R`: arm,
+    /// variant, overrides, the exe's result).
+    fn phantom_box_rows() -> (HashMap<u32, Vec<String>>, Vec<Vec<String>>) {
+        let table = include_str!("../gate_data/car_phantom/boxes_MM.tsv");
+        let fields = |prefix: &str| -> Vec<Vec<String>> { table.lines().filter(|l| l.starts_with(prefix)).map(|l| l.split('\t').map(str::to_string).collect()).collect() };
+        (fields("B\t").into_iter().map(|f| (hex(&f[1]), f)).collect(), fields("R\t"))
+    }
+
+    /// The phantom's box words as the boxes table words them: min, then max.
+    fn box_words(a: &FloatAabb) -> String {
+        a.min.iter().chain(&a.max).map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(",")
+    }
+
+    /// The car owner's phantom boxes, the toggle's create arm `0x43281C` and the box move `0x432940`
+    /// ([`CarRayOwner::phantom_on`], [`CarRayOwner::move_phantom`]), on the car owners of
+    /// `20261021_chris-jacobs-mid-mission`: the table `gate_data/car_phantom/boxes_MM.tsv`, made by the notes
+    /// repo's [`vehicle_bodies/gate/car_phantom.py boxes`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_phantom.py),
+    /// which runs `0x4327D0(1)` (owner `+0x68` cleared) and `0x432940` from the exe's bytes on each owner,
+    /// the ctor `0x8DEEA0` and setAabb `0x8DE700` hooked for the box they are handed (and addPhantom
+    /// `0x8D7760` a stop, the new phantom's `+0x2C` recorded). Per car and arm: the capture; the body moved;
+    /// the body turned; owner `+0x70`..`+0x8C` set to eight other words; owner `+0x16` another group (create
+    /// only); the link list in its array form (`+0x54` set, `+0x4C` an array holding the link); no link
+    /// (`+0x50` 0: the move returns, the create arm reads address 0x38 at `0x43282A`, catalog #73); `+0x68`
+    /// clear (move only: it returns). The port builds the 19 cars ([`car`]) and takes the main link's shape
+    /// from its first body: every box word (w lanes too), the filter info and the two returns are the exe's,
+    /// bit for bit; the base rows' owner `+0x16` is the port's first group slot and `+0x70`..`+0x8C` the base
+    /// ctor's [`CAR_PHANTOM_BOX_OFFSET`].
+    ///
+    /// Negative controls (pinned counts, each computed): the two arms' tolerances swapped changes every one
+    /// of the 209 rows with a box; the offsets left out changes 209; the body at the build's transform
+    /// instead of the capture's changes 209.
+    #[test]
+    fn the_mid_mission_cars_phantom_boxes_are_the_exes() {
+        use mercs2_physics::hkp::NoListener;
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut roots: HashMap<u32, Vec<RootShape>> = HashMap::new();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            roots.insert(c.guid, b.bodies.iter().map(|x| x.shape.as_ref().expect("a body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"))).collect());
+            built.insert(c.guid, b);
+        }
+        let (base, rows) = phantom_box_rows();
+        assert_eq!((base.len(), rows.len()), (19, 266), "the base rows and the box rows (19 cars, 7 create and 7 move variants)");
+        for (guid, f) in &base {
+            let b = &built[guid];
+            assert_eq!(f[2], format!("{:04X}", b.groups[0]), "car 0x{guid:08X}: owner +0x16 against the port's first group slot");
+            assert_eq!((hex(&f[3]) as usize, hex(&f[4])), (b.bodies.len(), 0), "car 0x{guid:08X}: +0x50 the link count, +0x54 the inline form");
+            assert_eq!(hex_words(&f[5]), CAR_PHANTOM_BOX_OFFSET.to_vec(), "car 0x{guid:08X}: +0x70..+0x8C");
+        }
+        // One row's inputs: the owner, its main link's transform and links, and whether +0x68 is set.
+        let state = |r: &[String]| -> (CarRayOwner, Transform, usize, bool) {
+            let (guid, f) = (hex(&r[1]), &base[&hex(&r[1])]);
+            let mut owner = CarRayOwner { guid, group: u16::from_str_radix(&f[2], 16).expect("+0x16"), box_offset: [0.0; 8], phantom: None };
+            for (k, x) in hex_words(&f[5]).into_iter().enumerate() {
+                owner.box_offset[k] = f32::from_bits(x);
+            }
+            let mut t: Transform = [0.0; 16];
+            for (k, x) in hex_words(&f[6]).into_iter().enumerate() {
+                t[k] = f32::from_bits(x);
+            }
+            let (mut links, mut on) = (hex(&f[3]) as usize, true);
+            if r[4] != "-" {
+                for o in r[4].split(',') {
+                    let (k, v) = o.split_once('=').expect("an override");
+                    match k {
+                        "o16+16" => owner.group = u16::from_str_radix(v, 16).expect("a group"),
+                        "o+50" => links = hex(v) as usize,
+                        // The array form: 0x42C040 answers the link the array holds, link 0 still.
+                        "o+54" | "o+4C" => {}
+                        "o8+68" => on = hex(v) != 0,
+                        _ => {
+                            let (kind, off) = k.split_once('+').expect("an override's offset");
+                            let off = usize::from_str_radix(off, 16).expect("offset");
+                            match kind {
+                                "o" => owner.box_offset[(off - 0x70) / 4] = f32::from_bits(hex(v)),
+                                "b" => t[(off - 0xE0) / 4] = f32::from_bits(hex(v)),
+                                _ => panic!("override {o}"),
+                            }
+                        }
+                    }
+                }
+            }
+            (owner, t, links, on)
+        };
+        let run = |r: &[String]| -> String {
+            let (mut owner, transform, links, on) = state(r);
+            let shapes = &roots[&owner.guid][..links];
+            let main = car_main_link(shapes).map(|shape| CarMainLink { shape, transform });
+            let mut world = HavokWorld::default();
+            if r[2] == "create" {
+                assert!(on, "a create row with +0x68 set");
+                match owner.phantom_on(&mut world, main, &mut NoListener) {
+                    Ok(p) => {
+                        let ph = world.aabb_phantom(p);
+                        assert!(ph.in_world() && ph.references() == 2 && owner.phantom == Some(p), "the phantom in the world, held by the owner and the world");
+                        format!("{}|{:08X}|{:08X}", box_words(&ph.aabb), 0, ph.collision_filter_info)
+                    }
+                    Err(e) => {
+                        assert!(e.contains("0x43282A") && main.is_none(), "{e}");
+                        "fault 00000038 0043282A".into()
+                    }
+                }
+            } else {
+                // A phantom in the world at a box no move gives; the move either sets it or leaves it.
+                let held = FloatAabb { min: [-7.0; 4], max: [7.0; 4] };
+                if on {
+                    let p = world.create_aabb_phantom(AabbPhantom::new(&held, 0));
+                    world.add_phantom(p, &mut NoListener);
+                    owner.phantom = Some(p);
+                }
+                owner.move_phantom(&mut world, main, &mut NoListener);
+                match owner.phantom.map(|p| world.aabb_phantom(p).aabb) {
+                    Some(b) if b != held => box_words(&b),
+                    _ => "none".into(),
+                }
+            }
+        };
+        let (mut differ, mut swapped, mut no_offset, mut identity, mut boxed) = (Vec::new(), 0, 0, 0, 0);
+        for r in &rows {
+            let got = run(r);
+            if got != r[5] {
+                differ.push(format!("car {} {} {}: port {got}, exe {}", r[1], r[2], r[3], r[5]));
+            }
+            // Controls on the rows with a box.
+            if r[5] == "none" || r[5].starts_with("fault") {
+                continue;
+            }
+            boxed += 1;
+            let want = r[5].split('|').next().expect("the box");
+            let (owner, transform, links, _) = state(r);
+            let shape = car_main_link(&roots[&owner.guid][..links]).expect("a main link");
+            let tolerance = if r[2] == "create" { CAR_PHANTOM_MOVE_TOLERANCE } else { CAR_PHANTOM_CREATE_TOLERANCE };
+            swapped += usize::from(box_words(&car_phantom_box(&CarMainLink { shape, transform }, tolerance, &owner.box_offset)) != want);
+            let tolerance = if r[2] == "create" { CAR_PHANTOM_CREATE_TOLERANCE } else { CAR_PHANTOM_MOVE_TOLERANCE };
+            no_offset += usize::from(box_words(&car_phantom_box(&CarMainLink { shape, transform }, tolerance, &[0.0; 8])) != want);
+            identity += usize::from(box_words(&car_phantom_box(&CarMainLink { shape, transform: body_transform(&built[&owner.guid].bodies[0].body) }, tolerance, &owner.box_offset)) != want);
+        }
+        for d in &differ {
+            println!("[car-phantom-box] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
+        println!("[car-phantom-box] rows {}, with a box {boxed}; controls: tolerances swapped {swapped}, no offset {no_offset}, identity transform {identity}", rows.len());
+        assert_eq!((boxed, swapped, no_offset, identity), (209, 209, 209, 209), "rows with a box; rows the controls change");
+    }
+
+    /// The wheel casts' error arms and the phantom's create arm in the cast, each run on the first
+    /// mid-mission car in its captured state (every wheel due), on the game's world ([`CarRayHavok`]):
+    /// an owner without its phantom has the toggle's create arm `0x43281C` make it, and its box and filter
+    /// info are the exe's (the `create` / `capture` row of `gate_data/car_phantom/boxes_MM.tsv`, the same
+    /// capture's body), in the world with the owner's and the world's references, the cast then running over
+    /// its overlap array (empty: the world holds nothing else); a guid of 0 errs naming `0x8DE940` (the
+    /// captured box holds the rays, so the clip passes); the template without wheels (`0x80009D61`) casts
+    /// nothing on its first call (the index then 0) and errs naming `0x44DA9C` on the next one that is due
+    /// (catalog #57).
     #[test]
     fn the_wheel_casts_unported_arms_are_errors() {
+        use mercs2_physics::hkp::NoListener;
         let mut w = open_vz_wad();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let cars = car_records();
@@ -7942,23 +8223,48 @@ mod retail {
         let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
         let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
         let base = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().find(|r| hex(&r["guid"]) == c.guid).expect("the car's base row");
-        let links = CastLinks { roots: HashMap::new() };
+        /// The links of a world whose casts hit nothing: never asked.
+        struct NoRoots;
+        impl CarRayLinks<BroadphaseHandle> for NoRoots {
+            fn owner_of(&self, root: BroadphaseHandle) -> Option<u32> {
+                panic!("a hit on {root:?}")
+            }
+            fn link_index(&self, root: BroadphaseHandle) -> Result<u32, String> {
+                panic!("a hit on {root:?}")
+            }
+            fn shape(&self, root: BroadphaseHandle) -> Result<&RootShape, String> {
+                panic!("a hit on {root:?}")
+            }
+        }
         let dt = f32::from_bits(0x3C88_8889);
-        let run = |s: &mut CastState, phantom: &mut dyn PhantomRayCast<u32>| s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &s.owner, phantom, links: &links }, dt, false).expect_err("an unported arm");
+        // On the game's world (CarRayHavok): the state's world and its captured-box phantom (not in the
+        // broadphase) moved into a world where the owner's phantom is added as the create arm adds it.
+        let run = |s: &mut CastState| {
+            let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
+            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut CarRayHavok { world: &mut s.world, listener: &mut NoListener }, links: &NoRoots }, dt, false)
+        };
         let all = |s: &mut CastState| s.actor.cast_index = -1;
-        let mut s = cast_state(&b, c.guid, &base, "-");
-        all(&mut s);
-        let e = run(&mut s, &mut UnportedPhantomCast);
-        assert!(e.contains("0x8DE750"), "{e}");
+
+        // The create arm: the owner's phantom made in the world, the exe's box and filter info.
+        let (box_base, box_rows) = phantom_box_rows();
+        let row = box_rows.iter().find(|r| hex(&r[1]) == c.guid && r[2] == "create" && r[3] == "capture").expect("the car's create row");
+        assert_eq!(hex_words(&box_base[&c.guid][6]), hex_words(&base["body"])[..16].to_vec(), "the two tables' body transform");
         let mut s = cast_state(&b, c.guid, &base, "-");
         all(&mut s);
         s.owner.phantom = None;
-        let e = run(&mut s, &mut UnportedPhantomCast);
-        assert!(e.contains("0x43281C"), "{e}");
+        s.world = HavokWorld::default();
+        run(&mut s).unwrap_or_else(|e| panic!("{e}"));
+        let p = s.owner.phantom.expect("the create arm's phantom");
+        let ph = s.world.aabb_phantom(p);
+        assert_eq!(format!("{}|00000000|{:08X}", box_words(&ph.aabb), ph.collision_filter_info), row[5], "the created phantom against the exe's create row");
+        assert!(ph.in_world() && ph.references() == 2 && ph.overlapping_collidables().is_empty() && s.world.world_phantoms() == [p], "the phantom alone in the world, held by the owner and the world");
+        assert!(s.actor.wheels.iter().all(|w| w.hit_guid == 0), "every ray missed: the array is empty");
+
+        // The guid-0 arm.
         let mut s = cast_state(&b, c.guid, &base, "-");
         all(&mut s);
         s.owner.guid = 0;
-        let e = run(&mut s, &mut UnportedPhantomCast);
+        let e = run(&mut s).expect_err("the guid-0 arm");
         assert!(e.contains("0x8DE940"), "{e}");
 
         // The template without wheels.
@@ -7970,13 +8276,20 @@ mod retail {
         let b = car(CarRecords { physics: &cars[&template], wheels: &[] }, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
         let mut actor = b.actor.expect("the actor");
         assert_eq!((actor.wheels.len(), actor.cast_index), (0, -1), "no wheels, every wheel due");
-        let owner = CarRayOwner { guid: template, phantom: Some(CarPhantom { aabb: [[0.0; 4]; 2] }) };
+        let mut world = HavokWorld::default();
+        let root = b.bodies[0].shape.as_ref().expect("the body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"));
         let body = &b.bodies[0].body;
-        actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, false).unwrap_or_else(|e| panic!("{e}"));
+        let main_link = Some(CarMainLink { shape: &root, transform: body_transform(body) });
+        let mut owner = CarRayOwner::new(template, b.groups[0]);
+        owner.phantom_on(&mut world, main_link, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
+        let mut cast = |actor: &mut CarActor, first: bool| {
+            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut CarRayHavok { world: &mut world, listener: &mut NoListener }, links: &NoRoots }, dt, first)
+        };
+        cast(&mut actor, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(actor.cast_index, 0, "the index after casting no wheel");
-        actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, false).unwrap_or_else(|e| panic!("{e}"));
+        cast(&mut actor, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(actor.cast_index, 0, "no cast due: nothing changes");
-        let e = actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, true).expect_err("the unwritten wheel slot");
+        let e = cast(&mut actor, true).expect_err("the unwritten wheel slot");
         assert!(e.contains("0x44DA9C"), "{e}");
     }
 
