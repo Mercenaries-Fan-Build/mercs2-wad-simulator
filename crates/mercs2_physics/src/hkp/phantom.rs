@@ -19,6 +19,9 @@
 //! from the overlap add and remove, and by `FUN_008F9C00` after an AABB set) and its phantom listeners
 //! (`+0x8C`) are empty on every captured human phantom (`+0x84` = `+0x90` = 0; README §12); the
 //! port holds no listener, so the rejecting branch of the add is not reachable.
+//!
+//! `hkpAabbPhantom` (vtable `0xB594C8`, [`AabbPhantom`]): the shapeless phantom a car owner keeps at
+//! `+0x6C` (the notes repo's `vehicle_bodies/README.md` §2.10.2), with its overlap array `+0xC0`.
 
 use super::broadphase::{BroadphaseHandle, FloatAabb};
 use super::dispatch::agent2_type;
@@ -179,10 +182,196 @@ impl CachingShapePhantom {
     }
 }
 
+/// `fld dword` / `fstp dword` of each lane: the x87 copy the AABB phantom's box goes through (a
+/// signalling NaN comes out quiet).
+fn x87_copy(v: Vec4) -> Vec4 {
+    v.map(|x| st(ld(x)))
+}
+
+/// `hkpAabbPhantom` (vtable `0xB594C8`; the car owner's create arm `0x43281C` allocates 0xD0 bytes for
+/// it): a phantom with no shape whose broadphase box is its own `+0xA0`..`+0xBC` (min, then max), and the
+/// collidables that box overlaps (`+0xC0`, count `+0xC4`, capacity word `+0xC8`), kept by the
+/// broadphase's pair reports through slots 7 and 9.
+///
+/// Its collidable (`+0x10`) has a null shape (`0x8DCAB0(0, 2)`), so every reader that tests the shape
+/// passes it by: a caching phantom's slot 7 (`0x8E7BE0`), the world ray cast's per-handle cast
+/// (`0x6B26F0`) and this phantom's own castRay (`0x8DE7D4`). Its overlap listeners (`+0x80`, count
+/// `+0x84`) are empty on every captured car phantom (MM 19 of 19), and the port holds none, so slot 7's
+/// veto `0x8DF200` always accepts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AabbPhantom {
+    /// `+0xA0`..`+0xBC`.
+    pub aabb: FloatAabb,
+    /// `+0x2C` collisionFilterInfo.
+    pub collision_filter_info: u32,
+    /// `+0x08`: in a world.
+    pub(crate) in_world: bool,
+    /// `+0xC0`: the overlapping collidables, in the order slots 7 and 9 left them.
+    pub(crate) overlapping: Vec<BroadphaseHandle>,
+    /// `+6` the reference count, as [`CachingShapePhantom::references`].
+    pub(crate) references: u16,
+}
+
+impl AabbPhantom {
+    /// The constructor `0x8DEEA0(aabb, filterInfo)` (`ret 8`): the world object's `0x8DCAB0(shape 0, type
+    /// 2)` (no world, the maker's reference), empty listener arrays (`+0x84`, `+0x90` = 0), the vtable, an
+    /// empty overlap array (`+0xC0` = `+0xC4` = 0, `+0xC8` = 0x80000000, then grown to 4 by `0x88CEA0`),
+    /// the box's eight words by `fld`/`fstp` (`0x8DEF04`..`0x8DEF4F`) and `+0x2C` = filterInfo. Its stolen
+    /// bytes after `0x8DCAB0` (`0x8DEEAE`, `jmp [0x244F404]`) are SecuROM's split of the same body.
+    pub fn new(aabb: &FloatAabb, collision_filter_info: u32) -> AabbPhantom {
+        AabbPhantom { aabb: FloatAabb { min: x87_copy(aabb.min), max: x87_copy(aabb.max) }, collision_filter_info, in_world: false, overlapping: Vec::new(), references: 1 }
+    }
+
+    /// `+0x08` ≠ 0.
+    pub fn in_world(&self) -> bool {
+        self.in_world
+    }
+
+    /// `+6`: the holders of the phantom.
+    pub fn references(&self) -> u16 {
+        self.references
+    }
+
+    /// `+0xC0`, count `+0xC4`.
+    pub fn overlapping_collidables(&self) -> &[BroadphaseHandle] {
+        &self.overlapping
+    }
+
+    /// Slot 6 calcAabb `0x8DE6B0(out)`: the box's eight words by `fld`/`fstp`.
+    pub fn calc_aabb(&self) -> FloatAabb {
+        FloatAabb { min: x87_copy(self.aabb.min), max: x87_copy(self.aabb.max) }
+    }
+
+    /// setAabb `0x8DE700(aabb)`'s first half: the eight words into `+0xA0`..`+0xBC` by `fld`/`fstp`
+    /// (`0x8DE704`..`0x8DE739`). It then jumps to the AABB set `0x8FA060` with the stored box
+    /// ([`super::havok_world::HavokWorld::set_aabb_phantom_aabb`]).
+    pub(crate) fn store_aabb(&mut self, aabb: &FloatAabb) {
+        self.aabb = FloatAabb { min: x87_copy(aabb.min), max: x87_copy(aabb.max) };
+    }
+
+    /// Slot 7 addOverlappingCollidable `0x8DEB80(collidable)`: the overlap listeners' veto `0x8DF200`
+    /// (none here: it answers accept), then the collidable pushed onto `+0xC0` (grown by `0x88CF20` when
+    /// full). No shape test: a collidable without a shape is held too.
+    pub fn add_overlapping_collidable(&mut self, collidable: BroadphaseHandle) {
+        self.overlapping.push(collidable);
+    }
+
+    /// Slot 8 isOverlappingCollidableAdded `0x8DEB40(&bool, collidable)`: whether an entry names it,
+    /// searched from the first.
+    pub fn is_overlapping_collidable_added(&self, collidable: BroadphaseHandle) -> bool {
+        self.overlapping.contains(&collidable)
+    }
+
+    /// Slot 9 removeOverlappingCollidable `0x8DEBD0(collidable)`: from the first entry up, the first that
+    /// names it (`0x8DEBF0`..`0x8DEBFC`); the remove listeners `0x8DF260` with whether it was found (none
+    /// here); then, found, the count drops and the last entry moves into its place (`0x8DEC17`..`0x8DEC2D`).
+    /// An unknown collidable changes nothing.
+    pub fn remove_overlapping_collidable(&mut self, collidable: BroadphaseHandle) {
+        if let Some(i) = self.overlapping.iter().position(|&c| c == collidable) {
+            self.overlapping.swap_remove(i);
+        }
+    }
+}
+
+/// A phantom of the world's store: the world's phantom array `+0xE4` holds both kinds, dispatched
+/// through their vtables.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WorldPhantom {
+    /// `hkpCachingShapePhantom` (vtable `0xB5988C`).
+    CachingShape(CachingShapePhantom),
+    /// `hkpAabbPhantom` (vtable `0xB594C8`).
+    Aabb(AabbPhantom),
+}
+
+impl WorldPhantom {
+    pub(crate) fn in_world(&self) -> bool {
+        match self {
+            WorldPhantom::CachingShape(p) => p.in_world,
+            WorldPhantom::Aabb(p) => p.in_world,
+        }
+    }
+
+    pub(crate) fn set_in_world(&mut self, in_world: bool) {
+        match self {
+            WorldPhantom::CachingShape(p) => p.in_world = in_world,
+            WorldPhantom::Aabb(p) => p.in_world = in_world,
+        }
+    }
+
+    pub(crate) fn references_mut(&mut self) -> &mut u16 {
+        match self {
+            WorldPhantom::CachingShape(p) => &mut p.references,
+            WorldPhantom::Aabb(p) => &mut p.references,
+        }
+    }
+
+    /// `+0x2C`.
+    pub(crate) fn collision_filter_info(&self) -> u32 {
+        match self {
+            WorldPhantom::CachingShape(p) => p.collision_filter_info,
+            WorldPhantom::Aabb(p) => p.collision_filter_info,
+        }
+    }
+
+    pub(crate) fn set_collision_filter_info(&mut self, filter_info: u32) {
+        match self {
+            WorldPhantom::CachingShape(p) => p.collision_filter_info = filter_info,
+            WorldPhantom::Aabb(p) => p.collision_filter_info = filter_info,
+        }
+    }
+
+    /// The collidable's shape (`+0x10`): `None` for the AABB phantom's null shape.
+    pub(crate) fn shape(&self) -> Option<&RootShape> {
+        match self {
+            WorldPhantom::CachingShape(p) => Some(&p.shape),
+            WorldPhantom::Aabb(_) => None,
+        }
+    }
+
+    /// Slot 6 calcAabb: the caching phantom's `0x8E78F0`, the AABB phantom's `0x8DE6B0`.
+    pub(crate) fn calc_aabb(&self, world_tolerance: f32) -> FloatAabb {
+        match self {
+            WorldPhantom::CachingShape(p) => p.calc_aabb(world_tolerance),
+            WorldPhantom::Aabb(p) => p.calc_aabb(),
+        }
+    }
+
+    /// Slot 7 for `collidable`, whose shape type is `other_shape_type` (`None`: a null shape). The
+    /// caching phantom's `0x8E7BD0` passes a collidable without a shape by (`0x8E7BE0`, `je 0x8E7C9E`).
+    pub(crate) fn add_overlapping_collidable(&mut self, collidable: BroadphaseHandle, other_shape_type: Option<u8>) {
+        match self {
+            WorldPhantom::CachingShape(p) => {
+                if let Some(t) = other_shape_type {
+                    p.add_overlapping_collidable(collidable, t);
+                }
+            }
+            WorldPhantom::Aabb(p) => p.add_overlapping_collidable(collidable),
+        }
+    }
+
+    /// Slot 8.
+    pub(crate) fn is_overlapping_collidable_added(&self, collidable: BroadphaseHandle) -> bool {
+        match self {
+            WorldPhantom::CachingShape(p) => p.is_overlapping_collidable_added(collidable),
+            WorldPhantom::Aabb(p) => p.is_overlapping_collidable_added(collidable),
+        }
+    }
+
+    /// Slot 9.
+    pub(crate) fn remove_overlapping_collidable(&mut self, collidable: BroadphaseHandle) {
+        match self {
+            WorldPhantom::CachingShape(p) => p.remove_overlapping_collidable(collidable),
+            WorldPhantom::Aabb(p) => p.remove_overlapping_collidable(collidable),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hkp::havok_world::HavokWorld;
     use crate::hkp::shape::{CapsuleShape, Convex, SHAPE_CAPSULE, SHAPE_LIST};
+    use std::collections::HashMap;
 
     /// The clean-load hero's phantom shape: cap0, A (0, 1.4, 0), B (0, 0.4, 0), r 0.4
     /// (`character_proxy/captures/cleanload_hero_onfoot.txt`).
@@ -339,6 +528,284 @@ mod tests {
         // 86 entries against lists (#19), 4 against convex shapes (#29, types 7 and 12), 2 between two
         // phantoms (#38, capsule against capsule: each phantom holds the other).
         assert_eq!(vt.into_iter().collect::<Vec<_>>(), [(19, 0x00B5_7254), (29, 0x00B5_875C), (38, 0x00B5_7724)]);
+    }
+
+    /// The mid-mission capture's world as far as the phantoms' pair reports read it: its broadphase
+    /// (`bp_f32_MM_pre.txt`), its group filter's layer table and each node's type and filter info
+    /// (`phantom_overlaps_MM.txt`), entities (type 1, and the sweep's six border objects, type 3, which no
+    /// row pairs) on a placeholder box, caching phantoms on a placeholder capsule and the 19 car owners'
+    /// AABB phantoms as `car_phantom.py overlaps` reads them (`C` rows: the box, the filter and the array
+    /// in its captured order), in the world (its reference and `+0xE4`) and with every node's handle in
+    /// node order. Answers the world, each node's handle by its captured address and each car's phantom by
+    /// its guid; `layer_26` replaces the table's word 26 (a control).
+    fn mm_phantom_world(layer_26: Option<u32>) -> (HavokWorld, HashMap<u32, BroadphaseHandle>, HashMap<u32, usize>) {
+        use crate::hkp::broadphase::{Broadphase, Endpoint, Node};
+        use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+        use crate::hkp::input::{CollisionInput, QualityInputs};
+        use crate::hkp::motion::Motion;
+        use crate::hkp::narrowphase::GroupFilter;
+        use crate::hkp::shape::BoxShape;
+        use crate::hkp::world::World;
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let mut fields = [[0u32; 4]; 8];
+        let mut raw: Vec<([u16; 6], u32)> = Vec::new();
+        let mut axes: [Vec<Endpoint>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for t in include_str!("gate_data/broadphase/bp_f32_MM_pre.txt").lines().filter(|l| !l.starts_with('#')).map(|l| l.split_whitespace().collect::<Vec<_>>()) {
+            match t[0] {
+                "F" => fields[(hex(t[1]) as usize - 0x20) / 0x10] = [hex(t[2]), hex(t[3]), hex(t[4]), hex(t[5])],
+                "N" => raw.push((t[2..8].iter().map(|s| s.parse().expect("u16")).collect::<Vec<u16>>().try_into().expect("6"), hex(t[8]))),
+                "E" => axes[t[1].parse::<usize>().expect("axis")].push(Endpoint { value: t[2].parse().expect("v"), node: t[3].parse().expect("n") }),
+                k => panic!("pre row {k}"),
+            }
+        }
+        let mut layer = [0u32; 32];
+        let mut info: HashMap<u32, (u8, u32, i32)> = HashMap::new();
+        for t in include_str!("gate_data/character_proxy/phantom_overlaps_MM.txt").lines().filter(|l| !l.starts_with('#')).map(|l| l.split_whitespace().collect::<Vec<_>>()) {
+            match t[0] {
+                "L" => t[1..].iter().enumerate().for_each(|(k, w)| layer[k] = hex(w)),
+                "H" => {
+                    info.insert(hex(t[1]), (t[2].parse().expect("type"), hex(t[3]), t[4].parse().expect("shape type")));
+                }
+                _ => {}
+            }
+        }
+        if let Some(w) = layer_26 {
+            layer[26] = w;
+        }
+        let mut cars: HashMap<u32, (u32, Vec<u32>, u32, Vec<u32>)> = HashMap::new();
+        for t in include_str!("gate_data/car_phantom/overlaps_MM.tsv").lines().filter(|l| l.starts_with("C\t")).map(|l| l.split('\t').collect::<Vec<_>>()) {
+            let list = if t[5] == "-" { Vec::new() } else { t[5].split(',').map(hex).collect() };
+            cars.insert(hex(t[2]), (hex(t[1]), t[3].split(',').map(hex).collect(), hex(t[4]), list));
+        }
+        assert_eq!(cars.len(), 19, "the capture's car phantoms");
+        let (mut entities, mut phantoms) = (0usize, 0usize);
+        let mut handle: HashMap<u32, BroadphaseHandle> = HashMap::new();
+        for &(_, addr) in &raw[1..] {
+            let h = if info[&addr].0 == 2 {
+                phantoms += 1;
+                BroadphaseHandle::Phantom(phantoms - 1)
+            } else {
+                entities += 1;
+                BroadphaseHandle::Entity(entities - 1)
+            };
+            handle.insert(addr, h);
+        }
+        let nodes = raw.iter().enumerate().map(|(i, (index, addr))| Node { index: *index, handle: (i != 0).then(|| handle[addr]) }).collect();
+        let bp: Broadphase<BroadphaseHandle> = Broadphase::from_parts(fields, nodes, axes);
+        let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: layer }, bp);
+        let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+        let placeholder = RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0)));
+        let mut by_guid = HashMap::new();
+        for &(_, addr) in &raw[1..] {
+            let (kind, filter, shape_type) = info[&addr];
+            match handle[&addr] {
+                BroadphaseHandle::Entity(e) => {
+                    let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+                    assert_eq!(w.create_entity(body, placeholder.clone(), filter, 1), e, "node {addr:08X}: entity handle (type {kind})");
+                }
+                BroadphaseHandle::Phantom(p) if shape_type >= 0 => assert_eq!(w.create_phantom(CachingShapePhantom::new(cap0(), &at(0.0, 0.0, 0.0), filter)), p, "node {addr:08X}"),
+                BroadphaseHandle::Phantom(p) => {
+                    let (guid, bx, f, list) = &cars[&addr];
+                    assert_eq!(*f, filter, "car 0x{guid:08X}: the phantom's filter info");
+                    let aabb = FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(bx[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(bx[k])) };
+                    let mut ph = AabbPhantom::new(&aabb, filter);
+                    ph.in_world = true;
+                    ph.references = 2;
+                    ph.overlapping = list.iter().map(|a| handle[a]).collect();
+                    assert_eq!(w.create_aabb_phantom(ph), p, "node {addr:08X}");
+                    w.world_phantoms.push(p);
+                    by_guid.insert(*guid, p);
+                }
+            }
+        }
+        (w, handle, by_guid)
+    }
+
+    fn box_words(a: &FloatAabb) -> String {
+        a.min.iter().chain(&a.max).map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(",")
+    }
+
+    /// The overlap array `+0xC0` of the 19 car phantoms of `20261021_chris-jacobs-mid-mission`, kept as the
+    /// exe keeps it: the table `gate_data/car_phantom/overlaps_MM.tsv` of the notes repo's
+    /// [`vehicle_bodies/gate/car_phantom.py overlaps`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_phantom.py),
+    /// which runs setAabb `0x8DE700` (into `0x8FA060`: the broadphase update, removeDuplicates, removePairs
+    /// and addPairs through the phantom listener into slots 9 and 7) from the exe's bytes on the capture for
+    /// a sequence of boxes per car (the captured box; moved 3 m and 12 m along x and z; lifted 500 m; and
+    /// moved, then back), and the toggle `0x4327D0` off then on (removePhantom, removeReference, the create
+    /// arm's ctor and addPhantom). The port runs [`HavokWorld::set_aabb_phantom_aabb`] for each box on the
+    /// captured world ([`mm_phantom_world`]) and, for `recreate`, [`HavokWorld::remove_phantom`],
+    /// [`HavokWorld::release_phantom`], [`AabbPhantom::new`] on the box the exe's create arm made with
+    /// filter 0, the filter store and [`HavokWorld::add_phantom`]: after each step the stored box's words
+    /// and the array in order are the exe's, bit for bit (and the new phantom's filter and references).
+    ///
+    /// 228 rows, 103 of them with an array the boxes change. Negative controls (pinned counts): the arrays
+    /// started in the broadphase's node order instead of their captured order change 22 rows (the cars
+    /// whose captured order is history's); layer 26 paired with every layer (word 26 all ones) changes 83.
+    #[test]
+    fn the_car_phantoms_overlap_arrays_are_kept_as_the_exe_keeps_them() {
+        use super::super::havok_world::NoListener;
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let rows: Vec<Vec<&str>> = include_str!("gate_data/car_phantom/overlaps_MM.tsv").lines().filter(|l| l.starts_with("R\t")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 228, "the overlap rows (19 cars, 12 variants)");
+        let run = |r: &[&str], node_order: bool, layer_26: Option<u32>| -> Vec<String> {
+            let (mut w, handle, by_guid) = mm_phantom_world(layer_26);
+            let addr: HashMap<BroadphaseHandle, u32> = handle.iter().map(|(a, h)| (*h, *a)).collect();
+            let p = by_guid[&hex(r[1])];
+            if node_order {
+                let node = |h: &BroadphaseHandle| w.broadphase().id(*h);
+                let mut list = w.aabb_phantom(p).overlapping.clone();
+                list.sort_by_key(node);
+                match &mut w.phantoms[p] {
+                    WorldPhantom::Aabb(ph) => ph.overlapping = list,
+                    WorldPhantom::CachingShape(_) => unreachable!(),
+                }
+            }
+            let list = |w: &HavokWorld, p: usize| {
+                let l: Vec<String> = w.aabb_phantom(p).overlapping.iter().map(|h| format!("{:08X}", addr[h])).collect();
+                if l.is_empty() { "-".to_string() } else { l.join(",") }
+            };
+            if r[2] == "recreate" {
+                w.remove_phantom(p, &mut NoListener);
+                w.release_phantom(p);
+                assert!(w.phantoms.get(p).is_none(), "the off arm deletes the phantom");
+                let (bx, _) = r[4].split_once('|').expect("box|array");
+                let b: Vec<u32> = bx.split(',').map(hex).collect();
+                let aabb = FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(b[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(b[k])) };
+                let q = w.create_aabb_phantom(AabbPhantom::new(&aabb, 0));
+                w.set_phantom_filter_info(q, hex(r[5]));
+                assert!(w.add_phantom(q, &mut NoListener), "unlocked: added at once");
+                let ph = w.aabb_phantom(q);
+                vec![format!("{}|{}", box_words(&ph.aabb), list(&w, q)), format!("{:08X}", ph.collision_filter_info), format!("{:04X}", ph.references)]
+            } else {
+                r[3].split(';')
+                    .map(|bx| {
+                        let b: Vec<u32> = bx.split(',').map(hex).collect();
+                        let aabb = FloatAabb { min: [0, 1, 2, 3].map(|k| f32::from_bits(b[k])), max: [4, 5, 6, 7].map(|k| f32::from_bits(b[k])) };
+                        w.set_aabb_phantom_aabb(p, &aabb, &mut NoListener);
+                        format!("{}|{}", box_words(&w.aabb_phantom(p).aabb), list(&w, p))
+                    })
+                    .collect()
+            }
+        };
+        let want = |r: &[&str]| -> Vec<String> {
+            if r[2] == "recreate" {
+                vec![r[4].to_string(), r[5].to_string(), r[7].to_string()]
+            } else {
+                r[4].split(';').map(str::to_string).collect()
+            }
+        };
+        let (mut differ, mut node_order, mut all_layers, mut changed) = (Vec::new(), 0, 0, 0);
+        for r in &rows {
+            let (got, exe) = (run(r, false, None), want(r));
+            if got != exe {
+                differ.push(format!("car {} {}: port {got:?}\n  exe {exe:?}", r[1], r[2]));
+            }
+            if r[2] != "same" && r[2] != "recreate" && exe.iter().any(|s| !s.ends_with(&format!("|{}", rows.iter().find(|q| q[1] == r[1] && q[2] == "same").expect("same")[4].split_once('|').expect("|").1))) {
+                changed += 1;
+            }
+            node_order += usize::from(run(r, true, None) != exe);
+            all_layers += usize::from(run(r, false, Some(u32::MAX)) != exe);
+        }
+        for d in &differ {
+            println!("[car-phantom] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
+        println!("[car-phantom] rows {}, with a changed array {changed}; controls: node order {node_order}, layer 26 against all {all_layers}", rows.len());
+        assert_eq!(changed, 103, "rows whose boxes change the array");
+        assert_eq!((node_order, all_layers), (22, 83), "rows the controls change");
+    }
+
+    /// The shape inputs the AABB phantom's casts hand each member: the table
+    /// `gate_data/car_phantom/casts_MM.tsv` of `car_phantom.py casts`, which runs castRay `0x8DE750` and the
+    /// closest cast `0x8DE940` from the exe's bytes on each of the 19 car phantoms of
+    /// `20261021_chris-jacobs-mid-mission` with its captured array (13 members: terrain cells, other cars'
+    /// bodies turned by their motion, static owners), each member's castRayWithCollector `0x8CC2B0` and
+    /// castRay `0x8C89B0` hooked to record the call: one request per wheel (enable 0) and one with enable 1
+    /// and filterInfo 0x1A, each also with another car's phantom (no shape) put first. The port's member
+    /// walk ([`crate::hkp::raycast::aabb_phantom_members`], which both casts run) visits the same members
+    /// in the same order with the same ten words (from, to, filterInfo, and the world group filter's `+0x10`
+    /// exactly when the enable byte is set), bit for bit, for both of the exe's casts.
+    ///
+    /// Negative controls (pinned counts): every member's translation one ulp up changes all 194 rows; the
+    /// array walked from the last member changes 94;
+    /// the phantom in no world makes each of the 38 enable rows an error naming `0x8DE7A2`. The closest
+    /// cast's root and normal turn (`0x8DEAD3`, `0x88EB30`) are not reached here: the hooks answer no hit.
+    #[test]
+    fn the_aabb_phantoms_casts_hand_each_member_the_exes_shape_input() {
+        use crate::hkp::narrowphase::GroupFilter;
+        use crate::hkp::raycast::{aabb_phantom_members, Collidable, ShapeRayFilter, WorldRayCastInput, NO_KEY};
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let table = include_str!("gate_data/car_phantom/casts_MM.tsv");
+        let mut members: HashMap<u32, (u32, [f32; 16])> = HashMap::new();
+        for t in table.lines().filter(|l| l.starts_with("M\t")).map(|l| l.split('\t').collect::<Vec<_>>()) {
+            let m: Vec<u32> = t[3].split(',').map(hex).collect();
+            members.insert(hex(t[1]), (hex(t[2]), std::array::from_fn(|k| f32::from_bits(m[k]))));
+        }
+        assert_eq!(members.len(), 13, "the members (12 entities and one car phantom)");
+        let rows: Vec<Vec<&str>> = table.lines().filter(|l| l.starts_with("R\t")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 194, "the cast rows");
+        let filter = GroupFilter { layer_table: [0; 32] };
+        let shape = cap0();
+        // The exe's pointer to the world group filter's +0x10 (world +0x70 = 0x1FFFF700).
+        const FILTER_10: u32 = 0x1FFF_F710;
+        let walk = |r: &[&str], nudge: bool, reverse: bool, in_world: bool| -> Result<String, String> {
+            let w: Vec<u32> = r[4].split(',').map(hex).collect();
+            let input = WorldRayCastInput {
+                from: [0, 1, 2, 3].map(|k| f32::from_bits(w[k])),
+                to: [4, 5, 6, 7].map(|k| f32::from_bits(w[k])),
+                enable_shape_collection_filter: w[8] != 0,
+                filter_info: w[9],
+            };
+            let mut array: Vec<u32> = r[3].split(',').map(hex).collect();
+            if reverse {
+                array.reverse();
+            }
+            let mut calls = Vec::new();
+            aabb_phantom_members(
+                &array,
+                &input,
+                in_world.then_some(&filter),
+                &mut |m| {
+                    let (s, mut motion) = members[&m];
+                    if nudge {
+                        for t in &mut motion[12..15] {
+                            *t = f32::from_bits(t.to_bits() + 1);
+                        }
+                    }
+                    Ok(Collidable { shape: (s != 0).then_some(&shape), key: NO_KEY, motion, filter_info: 0 })
+                },
+                &mut |m, _, si, _| {
+                    let f = match si.filter {
+                        None => 0,
+                        Some(ShapeRayFilter::Group(g)) if std::ptr::eq(g, &filter) => FILTER_10,
+                        Some(other) => panic!("a filter {other:?}"),
+                    };
+                    let words: Vec<String> = si.from.iter().chain(&si.to).map(|x| x.to_bits()).chain([si.filter_info, f]).map(|x| format!("{x:08X}")).collect();
+                    calls.push(format!("{m:08X}:{:08X}:{}", members[&m].0, words.join(",")));
+                    Ok(())
+                },
+            )?;
+            Ok(if calls.is_empty() { "-".into() } else { calls.join(";") })
+        };
+        let (mut differ, mut nudged, mut reversed, mut refused, mut enable_rows) = (Vec::new(), 0, 0, 0, 0);
+        for r in &rows {
+            let got = walk(r, false, false, true).unwrap_or_else(|e| panic!("{e}"));
+            for (method, want) in [("0x8DE750", r[5]), ("0x8DE940", r[6])] {
+                if got != want {
+                    differ.push(format!("car {} request {} {method}: port {got}\n  exe {want}", r[1], r[2]));
+                }
+            }
+            nudged += usize::from(walk(r, true, false, true).ok().as_deref() != Some(r[5]));
+            reversed += usize::from(walk(r, false, true, true).ok().as_deref() != Some(r[5]));
+            enable_rows += usize::from(r[4].split(',').nth(8) == Some("00000001"));
+            refused += usize::from(walk(r, false, false, false).is_err_and(|e| e.contains("0x8DE7A2")));
+        }
+        for d in differ.iter().take(8) {
+            println!("[car-phantom-cast] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} calls differ from the exe", differ.len(), 2 * rows.len());
+        println!("[car-phantom-cast] rows {}; controls: translation +1 ulp {nudged}, reversed {reversed}, out of the world {refused} of {enable_rows} enable rows", rows.len());
+        assert_eq!((nudged, reversed, refused, enable_rows), (194, 94, 38, 38), "rows the controls change");
     }
 
     /// setTransform takes every word of the transform into the motion state and keeps its
