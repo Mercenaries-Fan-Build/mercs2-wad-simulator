@@ -105,7 +105,7 @@ impl WeaponSystem {
     /// every resolved hit (hitscan strikes, projectile direct hits, explosion detonations) into
     /// `self.impacts`. Drain them with [`WeaponSystem::take_impacts`] after the tick. `physics` is the
     /// [`PhysicsQuery`] seam for the hitscan stand-in and the explosion pass; `frame` is what the round
-    /// pass reads from the rest of the game.
+    /// pass reads from the rest of the game; `water` is the waterline the rounds' water test reads.
     pub fn tick(
         &mut self,
         world: &mut World,
@@ -113,9 +113,10 @@ impl WeaponSystem {
         bus: &mut EventBus,
         physics: Option<&dyn PhysicsQuery>,
         frame: &projectile::GameplayFrame,
+        water: &mercs2_water::Waterline,
     ) -> Result<(), String> {
         // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037).
-        projectile::projectile_pass(world, dt, frame, &mut self.flight)?;
+        projectile::projectile_pass(world, dt, frame, water, &mut self.flight)?;
         Self::run(world, dt, bus, physics, &mut self.impacts)
     }
 
@@ -203,10 +204,11 @@ mod tests {
         let we = world.spawn((w,));
 
         let phys = NoPhysics;
+        let water = mercs2_water::WaterWorld::new();
         let mut sys = WeaponSystem::default();
         let mut refused = None;
         for _ in 0..60 {
-            if let Err(e) = sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame()) {
+            if let Err(e) = sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame(), &water.waterline()) {
                 refused = Some(e);
                 break;
             }
@@ -219,7 +221,7 @@ mod tests {
         world.spawn((RuntimeExplosion::new(Some(shooter), Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
         world.get::<&mut RuntimeWeapon>(we).unwrap().trigger_down = false;
         for _ in 0..16 {
-            sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame()).unwrap();
+            sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&phys), &frame(), &water.waterline()).unwrap();
         }
         bus.dispatch_all();
         assert!(*damaged.borrow() >= 1, "a DamageMsg was posted");
@@ -257,7 +259,8 @@ mod tests {
         let blast = WeaponStats::rocket_launcher().explosive.unwrap();
         world.spawn((RuntimeExplosion::new(None, Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
         let mut sys = WeaponSystem::default();
-        sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame()).unwrap();
+        let water = mercs2_water::WaterWorld::new();
+        sys.tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame(), &water.waterline()).unwrap();
         let drained = sys.take_impacts();
         assert!(sys.impacts().is_empty());
         assert_eq!(drained.iter().filter(|i| i.kind == ImpactKind::Explosion).count(), 1);
