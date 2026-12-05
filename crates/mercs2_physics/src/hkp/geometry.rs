@@ -2392,7 +2392,7 @@ mod tests {
             let welded = vec4s(&r["welded"]);
             let want = vec4s(&r["geo_vertices"]);
             let mut v = welded.clone();
-            let (_, [(entry1, trace1), (entry2, trace2)]) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, [(entry1, trace1), (entry2, trace2)]) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             assert_eq!(bits(&v), bits(&want), "{name} {}: the geometry's vertices", r["key"]);
             assert_eq!(bits(&entry1), bits(&welded), "{name} {}: the first pass's vertices", r["key"]);
             *dropped.entry(*name).or_insert(0) += welded.len() - v.len();
@@ -2412,6 +2412,10 @@ mod tests {
                 assert_eq!((gl, gh), (wl, wh), "{name} {} second pass call {k}: the range", r["key"]);
                 assert!(same_edges(ge, we), "{name} {} second pass call {k} ({gl}-{gh}): the edges\n port {ge:?}\n exe  {we:?}", r["key"]);
             }
+            // the second pass keeps every vertex on every row, so its renumbering is the identity (the emulator
+            // checks the exe's hull at 0x93F763 against its top-level call): the returned hull is that call's
+            assert_eq!(v.len(), entry2.len(), "{name} {}: the second pass drops no vertex", r["key"]);
+            assert!(same_edges(&h, &want_builds.last().expect("a call").2), "{name} {}: the returned hull", r["key"]);
             assert_eq!(trace1.builds.len(), builds(&r["builds"]).len(), "{name} {}: the first pass's calls", r["key"]);
             // controls: no vertex dropped; the kept vertices in the order the first pass's hull names them
             if bits(&welded) != bits(&want) {
@@ -2431,6 +2435,33 @@ mod tests {
         assert_eq!(dropped.into_iter().collect::<Vec<_>>(), [("MM", 0), ("WI", 0), ("templates", 40), ("weld", 0)], "vertices dropped by 0x93D2B0, by table");
         assert_eq!((own_pass2, same_pass2), (5, 92), "second passes gated on their own table / on the first pass's");
         assert_eq!((kept_all_differs, edge_order_differs), (5, 97), "negative controls: no drop; edge order");
+    }
+
+    /// [`reduce`] `0x93D2B0` on the exe's own inputs where it drops vertices, bit for bit: on the 5 template
+    /// rows whose first pass drops 8 of 16, the exe's first-pass hull (the last call of `builds`) and the
+    /// welded vertices give the hull the exe leaves at `0x93F763` (`renumbered`, every word) and the
+    /// vertices its second pass gets (`entry`). Negative control: without the renumbering (step 3) the
+    /// edges differ on all 5.
+    #[test]
+    fn the_hull_is_renumbered_to_the_vertices_it_keeps_as_the_exe_does() {
+        let main: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+            table(include_str!("gate_data/convex_geometry/car_hull_builder_templates.tsv")).into_iter().map(|r| (r["key"].clone(), r)).collect();
+        let (mut rows, mut control_differs) = (0, 0);
+        for p in table(include_str!("gate_data/convex_geometry/car_hull_builder_pass2_templates.tsv")) {
+            let r = &main[&p["key"]];
+            let hull = builds(&r["builds"]).pop().expect("the top-level call").2;
+            let want = builds(&format!("0-0:{}", p["renumbered"])).pop().expect("the hull").2;
+            let mut v = vec4s(&r["welded"]);
+            let mut h = hull.clone();
+            reduce(&mut h, &mut v);
+            assert_eq!(h, want, "{}: the hull 0x93D2B0 leaves", p["key"]);
+            assert_eq!(bits(&v), bits(&vec4s(&p["entry"])), "{}: the vertices 0x93D2B0 leaves", p["key"]);
+            if hull.iter().zip(&want).any(|(a, b)| a.v != b.v) {
+                control_differs += 1;
+            }
+            rows += 1;
+        }
+        assert_eq!((rows, control_differs), (5, 5), "rows gated; negative control (no renumbering) differs");
     }
 
     /// [`convex_vertices_shape`] stops after `0x93F630`'s hull loop with an error naming what follows.
