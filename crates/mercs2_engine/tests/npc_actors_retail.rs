@@ -226,6 +226,81 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
     }
 }
 
+/// The ModelName complete `0x6696A0` gives each awake spawn the RuntimeSceneObject record the new-game capture holds
+/// for the hero `0x40004E98` (template `0x80000003`) and its Carbine, Grenade and C4 (`handoff/parity/ws-weapons34/
+/// explore.txt`, `explore2.txt`, `explore6.txt`):
+/// - `+0x34` is the full node (class `0xBAB0F0`: none of the four has a TinyGeometryObject row), whose `+0x1E4` is the
+///   `+0x30` instance;
+/// - the instance's model is the resource's hash (`[inst] = resource + 0x98`): `0x0BBA3066`, `0xA250FA25`,
+///   `0x0847080C`, `0x849972EE`;
+/// - only the Carbine's resource has `+0xC4` (the state machine, vtable `0xBB12B4`): the models' containers;
+/// - the record's frame is its SceneObject row's and its counter 4 (the create's 3, then the `+0x30` set's 1, as the
+///   NG bytes ran them: `explore4.txt`);
+/// - `+0x22` is `FUN_00517590`'s: an unlinked hero is its own link root, whose `HibernationControl` row (the
+///   template's, `0x80000003`: `Distance` `0x78` = 120 in NG, `explore9.txt`) gives `cvtt(1.2 · 120)` = 144 in
+///   single player, either value of SceneObject `+0x1A` bit 2. NG's hero record holds `0x12C`, which `FUN_00517590`
+///   also gives on NG's hero now (`explore5.txt`): INFERRED to be its link root's (it rides the boat).
+///
+/// When the viewer leaves, the deactivate `0x6693B0` clears both words, which removes the record and its instance and
+/// node. The activation does not run either yet (the seated rider's record write is not ported), so the test calls
+/// them where the activation's complete and deactivate run them.
+#[test]
+fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
+    use mercs2_core::RenderNodeClass;
+    use std::{cell::RefCell, rc::Rc};
+    let units = [(0x8000_0003u32, 0x0BBA_3066u32, false), (0x8000_7212, 0xA250_FA25, true), (0x8000_2331, 0x0847_080C, false), (0x8000_5FD3, 0x8499_72EE, false)];
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut wad = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("{e}"));
+    for (template, model, machine) in units {
+        let c = mercs2_engine::wad::extract_container(&mut wad, model).unwrap_or_else(|e| panic!("0x{model:08X}: {e}"));
+        assert_eq!(mercs2_formats::orchestrator::parse_state_machine(&c).is_some(), machine, "template 0x{template:08X}: resource +0xC4");
+    }
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    for (template, _, _) in units {
+        assert!(!templates.tiny_geometry.contains(&template), "0x{template:08X} has no TinyGeometryObject row");
+    }
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let mut made = Vec::new();
+    for (template, model, _) in units {
+        let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        assert_eq!(guids.borrow().state(key), Some(2), "0x{template:08X} is awake");
+        assert_eq!(guids.borrow().runtime_scene(key), None, "the activation does not run the create yet");
+        sw.model_name_complete(key).unwrap_or_else(|e| panic!("{e}"));
+        let g = guids.borrow();
+        let r = *g.runtime_scene(key).unwrap_or_else(|| panic!("0x{template:08X}: no RuntimeSceneObject record"));
+        let node = *g.render_node(r.render_object).expect("+0x34 names a node");
+        assert_eq!((node.class, node.model, node.instance), (RenderNodeClass::Full, model, r.model_instance), "0x{template:08X}: the node");
+        assert_eq!(g.model_instance(r.model_instance).map(|i| i.model), Some(model), "0x{template:08X}: the instance");
+        let (row_pos, row_quat) = g.scene_frame(key).expect("a SceneObject row");
+        assert_eq!((r.pos, r.quat, r.stamp), (row_pos, row_quat, 4), "0x{template:08X}: the frame");
+        if template == 0x8000_0003 {
+            assert_eq!(r.wake_radius, 144, "the hero's +0x22, its own link root");
+        }
+        made.push((key, r));
+    }
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    for _ in 0..4 {
+        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (key, r) in made {
+        assert_eq!(guids.borrow().state(key), Some(0));
+        sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("{e}"));
+        let g = guids.borrow();
+        assert_eq!(g.runtime_scene(key), None, "0x{key:08X}: the deactivate's clears leave no record");
+        assert_eq!((g.render_node(r.render_object), g.model_instance(r.model_instance)), (None, None), "0x{key:08X}");
+    }
+}
+
 /// A Carbine spawned out of every viewer's range stays asleep, so the give finds no `RuntimeWeapon` row and
 /// `FUN_0051FEE0` leaves the pending owner `RuntimeOwnerGuid {hero}` (`0x0051FF3D..0x0051FF47`). When a viewer
 /// comes in range its WeaponProjectileBase complete builds the row and applies the pending owner through the
@@ -408,7 +483,7 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
 /// pick `FUN_00526C70` walks the Carbine template's four EquipmentDock rows (the first `RemoteHardpoint`
 /// `0x84FDD93A`), finds no RuntimePhysicalLink record under the hero holding it, and stops at the hero's model
 /// hardpoint lookup `0x688770`, which needs the hero's RuntimeSceneObject `+0x30` (its create `0x6696A0` is not
-/// ported): the first container not ported.
+/// run by the activation yet) and is not ported itself: the first container not ported.
 #[test]
 fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
@@ -460,7 +535,7 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
 /// into RuntimePhysicalLink `0xDF9110` under the hero through the streaming world's insert (`0x5271ED`, with the guid
 /// map, the roster and the ECS world borrowed by the binding) and whose edge `+0x04` is 0, as the new-game capture's
 /// Grenade row and edge are (`handoff/parity/ws-weapons33/explore.txt`); the attach then stops at the render object
-/// `FUN_00649C60`, whose RuntimeSceneObject record the port does not create (`0x6696A0`).
+/// `FUN_00649C60`, whose RuntimeSceneObject record the activation does not create yet (`0x6696A0`).
 #[test]
 fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_render_object() {
     use mercs2_engine::combat::components::{CarriedBy, RuntimeInventory};
