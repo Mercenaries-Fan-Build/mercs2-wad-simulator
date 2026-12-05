@@ -40,7 +40,9 @@
 use hecs::Entity;
 use mercs2_core::{HumanState, World};
 
-use crate::components::{CarriedBy, Equipment, EquipmentType, InventoryFlags, PendingDestroy, RuntimeInventory};
+use crate::components::{
+    CarriedBy, Equipment, EquipmentType, InventoryFlags, PendingDestroy, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon,
+};
 
 /// The per-class cap `GetAllWeapons` reports.
 ///
@@ -100,10 +102,24 @@ pub const EVENT_GIVEN: u32 = 0x8602_E37D;
 /// The weapon event the hand-ready `FUN_005272E0` posts (Xbox `0x8228DCF8`: `local_40[1] = 0x78B68F3B`).
 pub const EVENT_READIED: u32 = 0x78B6_8F3B;
 
-/// The calls the loadout functions make outside `RuntimeInventory` and the carry edges, each named for the
-/// exe container it needs. The engine answers each from its source or with an error naming the container;
-/// the state machine below never decides for it.
-pub trait LoadoutHost {
+/// The two relations the weapon owner [`set_owner`] (`FUN_0051FEE0`) reads outside the ECS world.
+pub trait OwnerHost {
+    /// The Players relation `0x00DF9B90`'s owner of `character` (index 2 `0x00DF9BE0` through `FUN_00648D80`,
+    /// the owner word `[0x00DF9BD4][dense]`, `0x0051FEFE..0x0051FF18`): the player whose row names the
+    /// character, which the possession attach `FUN_006A4060` inserts (`0x006A42BA`: owner the player's key
+    /// `+0x1C`, second key the character `+0x20`, the container's `[+0x08]` bit 1 set); 0 for none.
+    fn player_of(&self, character: u32) -> Result<u32, String>;
+    /// `key`'s RuntimePhysicalLink parent (index 2 `0x00DF9160`, owner word `[0x00DF9154]`,
+    /// `0x0051FF59..0x0051FF83`), 0 for none.
+    fn link_parent(&self, key: u32) -> Result<u32, String>;
+}
+
+/// The calls the loadout functions make outside `RuntimeInventory`, `RuntimeWeapon` and the carry edges, each
+/// named for the exe container it needs. The engine answers each from its source or with an error naming the
+/// container; the state machine below never decides for it.
+pub trait LoadoutHost: OwnerHost {
+    /// The key an entity of the loadout calls is bound to.
+    fn key_of(&self, e: Entity) -> Result<u32, String>;
     /// The mounted-weapon gate every gated loadout function runs when `+0x20` is set (`0x52841C..0x528465`,
     /// the same block in `FUN_00527A90` / `B50` / `C70` / `0052A3B0`): the RuntimeWeapon `0x017BEC08` row of
     /// `mounted` — none, `+0x26 & 3`, or `+0x32 & 1` clear answer false and the caller returns; `+0x26 & 0x10`
@@ -111,9 +127,6 @@ pub trait LoadoutHost {
     fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String>;
     /// `FUN_00520DB0`: the weapon event `{weapon, hash, 0, character}` into the queue `0x01271990`.
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String>;
-    /// `FUN_0051FEE0(weapon, character)`: the weapon's RuntimeWeapon owner (`+0x18` / `+0x1C`) and its
-    /// RuntimePhysicalLink chain.
-    fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String>;
     /// `0x5274A5`: `FUN_00432740(edi = weapon)`'s object and its vtable `+0x20`.
     fn physics_notify(&mut self, weapon: Entity) -> Result<(), String>;
     /// `FUN_00527030`: the weapon's RuntimePhysicalLink `0xDF9110` record on `character` (`0x5271ED`), the
@@ -129,8 +142,6 @@ pub trait LoadoutHost {
     fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String>;
     /// `0x527D80`: `FUN_00649440(0xDF8108, 0xCAF30DA8, weapon)`, whether that relation has a record.
     fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String>;
-    /// `0x527DDE..0x527DEC`: the RuntimeWeapon `0x017BEC08` row of `weapon`, when it has one, `+0x26 &= 0xEF`.
-    fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String>;
     /// `0x5BF374`: `FUN_0051DFA0(mounted, [0xDFDB5C], 0)` as `SetAllWeapons` calls it, ungated.
     fn dismount(&mut self, mounted: Entity) -> Result<(), String>;
 }
@@ -165,11 +176,122 @@ pub fn give<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: En
         return Ok(false);
     }
     host.weapon_event(weapon, EVENT_GIVEN, holder)?;
-    host.set_owner(weapon, holder)?;
+    set_owner(world, &*host, weapon, host.key_of(weapon)?, host.key_of(holder)?)?;
     host.physics_notify(weapon)?;
     let seq = next_seq(world, holder);
     world.insert_one(weapon, CarriedBy { holder, flags: 0, seq }).map_err(|_| format!("FUN_00527450: the weapon {weapon:?} is not in the world"))?;
     Ok(true)
+}
+
+/// `FUN_0051FEE0(weapon, character)`, the weapon's owner (keys as the exe passes them; `weapon` is the entity
+/// `weapon_key` is bound to). In the exe's order:
+/// - the character's player, [`OwnerHost::player_of`], 0 for character 0 (`0x0051FEEF..0x0051FF1E`);
+/// - the weapon's [`RuntimeWeapon`]: `+0x18` = character, `+0x1C` = that player (`0x0051FF4E..0x0051FF55`);
+///   without one, a weapon key other than 0 gets the pending owner [`RuntimeOwnerGuid`]`(character)`
+///   (`FUN_00532DE0` on `0x017BF158`, `0x0051FF3D..0x0051FF47`), which the WeaponTrigger complete applies
+///   ([`weapon_listener_complete`]). That insert also reports the new row to the id bitset `0x00DF6D08`
+///   (`FUN_00665590` with RuntimeOwnerGuid's id `[0x017BF15C]` = 217, `0x00532E0F`), which the port does not
+///   hold: not modelled (its readers, the delete sweeps, are not ported for weapons);
+/// - the weapon's RuntimePhysicalLink parent, [`OwnerHost::link_parent`]: 0 or the character itself ends the call
+///   (`0x0051FF89..0x0051FF93`). Any other parent walks the WeaponCoupling `0x00DF7E08` chain
+///   (`0x0051FF99..0x005201FE`: the parent's coupled weapons by RuntimePhysicalLink sub-key, each given the same
+///   owner), which is not ported: an error naming it.
+///
+/// Gated from the bytes on the new-game capture (notes `weapons_damage/gates/run_weapon_owner.py`).
+pub fn set_owner<H: OwnerHost + ?Sized>(world: &mut World, host: &H, weapon: Entity, weapon_key: u32, character: u32) -> Result<(), String> {
+    let player = if character == 0 { 0 } else { host.player_of(character)? };
+    let had_row = match world.get::<&mut RuntimeWeapon>(weapon) {
+        Ok(mut r) => {
+            r.owner = character;
+            r.player = player;
+            true
+        }
+        Err(_) => false,
+    };
+    if !had_row && weapon_key != 0 {
+        world
+            .insert_one(weapon, RuntimeOwnerGuid(character))
+            .map_err(|_| format!("FUN_0051FEE0: the weapon 0x{weapon_key:08X}'s entity {weapon:?} is not in the world"))?;
+    }
+    let parent = host.link_parent(weapon_key)?;
+    if parent == character || parent == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "0x0051FF99: the weapon 0x{weapon_key:08X} hangs under 0x{parent:08X}, not its new owner 0x{character:08X}: FUN_0051FEE0's WeaponCoupling 0x00DF7E08 chain is not ported"
+    ))
+}
+
+/// The three activation listeners that make a weapon's [`RuntimeWeapon`] (listeners 24..26 of the activation
+/// array, in that order: each complete replaces the row the one before made).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponListener {
+    /// `WeaponProjectileBase` (signature bit 189): complete `0x00666220`, deactivate `0x00666BF0`. The template's
+    /// row (`0x017BC778`, own else template, `0x00666239`) gives `SpecialCaseType` (`+0x04`) and `iClipSize`
+    /// (`+0x1C`) to the builder `FUN_00671CB0`.
+    ProjectileBase { special_case_type: u32, clip_size: u16 },
+    /// `WeaponThrown` (bit 193): complete `0x00666F00`, deactivate `0x00667000`.
+    Thrown,
+    /// `WeaponTrigger` (bit 194, vtable `0xBCC4B0`): complete `0x006670E0`, deactivate `0x006671D0`.
+    Trigger,
+}
+
+impl WeaponListener {
+    /// The record the listener's complete inserts, its stack residue taken as 0 (catalog 68).
+    pub fn record(self) -> RuntimeWeapon {
+        let base = RuntimeWeapon { owner: 0, player: 0, reserve: 0, flags: 0, clip: 0 };
+        match self {
+            WeaponListener::ProjectileBase { special_case_type, clip_size } => {
+                RuntimeWeapon { flags: ((special_case_type & 3) << 2) as u8, clip: clip_size, ..base }
+            }
+            WeaponListener::Thrown => RuntimeWeapon { flags: 1, ..base },
+            WeaponListener::Trigger => RuntimeWeapon { reserve: 1, flags: 2, ..base },
+        }
+    }
+}
+
+/// A weapon listener's complete on the weapon `key`'s entity `e`: its [`WeaponListener::record`] (`FUN_0064A600`
+/// into `0x017BEC20`: `0x0066625D`, `0x00666F96`, `0x0066716E`), replacing a row the key has. A new row is
+/// reported to `FUN_00665590` with RuntimeWeapon's id `[0x017BEC0C]`, -1 in both captures, which returns at once
+/// (`0x006655A1`). Then a pending owner [`RuntimeOwnerGuid`] is applied, [`set_owner`]`(key, owner)` (`0x0066629F`,
+/// `0x00666FD7`, `0x006671B0`), and dropped (`0x005E0580` on `0x017BF158`). WeaponProjectileBase's complete goes
+/// on to build the weapon's RuntimeWeaponProjectile (`0x006662B3..`), which is not this function's.
+pub fn weapon_listener_complete<H: OwnerHost + ?Sized>(
+    world: &mut World,
+    host: &H,
+    e: Entity,
+    key: u32,
+    listener: WeaponListener,
+) -> Result<(), String> {
+    world
+        .insert_one(e, listener.record())
+        .map_err(|_| format!("{listener:?} complete: the weapon 0x{key:08X}'s entity {e:?} is not in the world"))?;
+    let Ok(pending) = world.get::<&RuntimeOwnerGuid>(e).map(|o| o.0) else { return Ok(()) };
+    set_owner(world, host, e, key, pending)?;
+    world
+        .remove_one::<RuntimeOwnerGuid>(e)
+        .map_err(|_| format!("{listener:?} complete: the weapon 0x{key:08X}'s pending owner went during FUN_0051FEE0"))?;
+    Ok(())
+}
+
+/// A weapon listener's deactivate: the weapon's [`RuntimeWeapon`] and [`RuntimeOwnerGuid`] rows go (`0x005E0580`
+/// on `0x017BEC08`, then on `0x017BF158`: `0x00666DDF..0x00666E0A`, `0x006670AC..0x006670BF`,
+/// `0x006671D5..0x006671E8`), whether or not it has them; WeaponProjectileBase's also drops the
+/// [`crate::components::RuntimeWeaponProjectile`] (`0x017BEC58`, `0x00666DEB`). Its other releases (the model
+/// resources `0x00666C75..`, rows `0x017BECA8` / `0x017BF798`) are of records the port does not hold.
+pub fn weapon_listener_deactivate(world: &mut World, e: Entity, listener: WeaponListener) {
+    let _ = world.remove_one::<RuntimeWeapon>(e);
+    if let WeaponListener::ProjectileBase { .. } = listener {
+        let _ = world.remove_one::<crate::components::RuntimeWeaponProjectile>(e);
+    }
+    let _ = world.remove_one::<RuntimeOwnerGuid>(e);
+}
+
+/// `0x00527DDE..0x00527DEC` in `FUN_00527C70`: the [`RuntimeWeapon`] of `weapon`, when it has one, `+0x26 &= 0xEF`.
+fn clear_weapon_flag(world: &mut World, weapon: Entity) {
+    if let Ok(mut r) = world.get::<&mut RuntimeWeapon>(weapon) {
+        r.flags &= 0xEF;
+    }
 }
 
 /// The holster attach the loadout functions run right after [`give`] (`FUN_00527030(eax = 0; char, 0, 1,
@@ -259,7 +381,7 @@ pub fn holster_primary(world: &mut World, holder: Entity) -> bool {
 /// - `+0x10` still empty (`0x527D95`): with `old`, `+0x04` and `+0x10` swap (`0x527DA0..0x527DA9`); false.
 /// - Else promote: `+0x04 = +0x10`; `+0x10 = +0x14` and `+0x14 = old` when `+0x14` was set, else
 ///   `+0x10 = old` (`0x527DB4..0x527DC6`); [`ready_in_hand`]`(+0x04, 1)` (`0x527DD3`);
-///   [`LoadoutHost::clear_weapon_flag`]`(+0x04)` (`0x527DEC`); true.
+///   `+0x04`'s [`RuntimeWeapon`] bit 4 cleared (`0x527DEC`); true.
 pub fn cycle_secondary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Option<Entity>) -> Result<bool, String> {
     let Some(mut inv) = gated_record(world, host, holder)? else { return Ok(false) };
     if inv.equipped_secondary == weapon {
@@ -313,7 +435,7 @@ pub fn cycle_secondary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H,
     }
     store(world, holder, inv)?;
     ready_in_hand(world, host, holder, next, true)?;
-    host.clear_weapon_flag(next)?;
+    clear_weapon_flag(world, next);
     Ok(true)
 }
 
@@ -324,7 +446,7 @@ pub fn cycle_secondary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H,
 pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, hand: bool) -> Result<bool, String> {
     let Some(class) = equipment_type(world, weapon) else { return Ok(false) };
     host.weapon_event(weapon, EVENT_READIED, holder)?;
-    host.set_owner(weapon, holder)?;
+    set_owner(world, &*host, weapon, host.key_of(weapon)?, host.key_of(holder)?)?;
     if let Ok(mut e) = world.get::<&mut CarriedBy>(weapon) {
         if e.holder == holder {
             e.flags |= CarriedBy::EQUIPPED;
@@ -803,18 +925,35 @@ mod tests {
         pub calls: Vec<String>,
         pub can_stow: Option<bool>,
         pub pick: Option<Option<Entity>>,
+        /// (character key, player key) rows of the Players relation.
+        pub players: Vec<(u32, u32)>,
+        /// (key, RuntimePhysicalLink parent key).
+        pub parents: Vec<(u32, u32)>,
+    }
+
+    /// The key a test entity stands for: its id + 1, so no entity is key 0.
+    pub(crate) fn key(e: Entity) -> u32 {
+        e.id() + 1
+    }
+
+    impl OwnerHost for TestHost {
+        fn player_of(&self, character: u32) -> Result<u32, String> {
+            Ok(self.players.iter().find(|(c, _)| *c == character).map_or(0, |(_, p)| *p))
+        }
+        fn link_parent(&self, k: u32) -> Result<u32, String> {
+            Ok(self.parents.iter().find(|(c, _)| *c == k).map_or(0, |(_, p)| *p))
+        }
     }
 
     impl LoadoutHost for TestHost {
+        fn key_of(&self, e: Entity) -> Result<u32, String> {
+            Ok(key(e))
+        }
         fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
             Err(format!("unexpected leave_mounted_weapon({mounted:?})"))
         }
         fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
             self.calls.push(format!("event {weapon:?} 0x{hash:08X} {character:?}"));
-            Ok(())
-        }
-        fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String> {
-            self.calls.push(format!("owner {weapon:?} {character:?}"));
             Ok(())
         }
         fn physics_notify(&mut self, weapon: Entity) -> Result<(), String> {
@@ -838,10 +977,6 @@ mod tests {
         }
         fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
             Err(format!("unexpected detonator_link({weapon:?})"))
-        }
-        fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String> {
-            self.calls.push(format!("clear_flag {weapon:?}"));
-            Ok(())
         }
         fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
             Err(format!("unexpected dismount({mounted:?})"))
@@ -919,23 +1054,112 @@ mod tests {
     /// The calls the new-game apply makes outside the record, in the exe's order: per weapon the give
     /// (`0x527496` event, `0x52749D` owner, `0x5274A5` physics) and the holster attach; the Carbine's draw
     /// readies it (Xbox `0x8228DCF8`: event, owner, then the hand attach for a type-0 weapon); the Grenade's
-    /// promotion readies it without the attach (type 1) and clears its RuntimeWeapon bit (`0x527DEC`). A unit
-    /// test of the control flow (the host answers), not a gate.
+    /// promotion readies it without the attach (type 1) and clears its RuntimeWeapon bit (`0x527DEC`). The owner
+    /// and the bit are the world's own now ([`set_owner`]): each weapon here has its RuntimeWeapon, so it ends
+    /// with the hero as `+0x18`, its player as `+0x1C`, and the Grenade alone without bit 4. A unit test of the
+    /// control flow (the host answers), not a gate.
     #[test]
     fn the_new_game_apply_calls_out_in_the_exe_order() {
         let mut w = World::new();
         let h = w.spawn((RuntimeInventory::default(),));
         let (c, g, x) =
             (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary));
-        let mut host = TestHost::default();
+        for e in [c, g, x] {
+            w.insert_one(e, RuntimeWeapon { flags: 0x12, ..WeaponListener::Trigger.record() }).unwrap();
+        }
+        let mut host = TestHost { players: vec![(key(h), 0x77)], ..TestHost::default() };
         ok(apply_loadout(&mut w, &mut host, h, [Some(c), None, Some(g), Some(x)]));
-        let give = |e: Entity| [format!("event {e:?} 0x{EVENT_GIVEN:08X} {h:?}"), format!("owner {e:?} {h:?}"), format!("physics {e:?}"), format!("attach {h:?} {e:?} stow true")];
+        let give = |e: Entity| [format!("event {e:?} 0x{EVENT_GIVEN:08X} {h:?}"), format!("physics {e:?}"), format!("attach {h:?} {e:?} stow true")];
         let mut want: Vec<String> = give(c).into();
-        want.extend([format!("event {c:?} 0x{EVENT_READIED:08X} {h:?}"), format!("owner {c:?} {h:?}"), format!("attach {h:?} {c:?} stow false")]);
+        want.extend([format!("event {c:?} 0x{EVENT_READIED:08X} {h:?}"), format!("attach {h:?} {c:?} stow false")]);
         want.extend(give(g));
-        want.extend([format!("event {g:?} 0x{EVENT_READIED:08X} {h:?}"), format!("owner {g:?} {h:?}"), format!("clear_flag {g:?}")]);
+        want.extend([format!("event {g:?} 0x{EVENT_READIED:08X} {h:?}")]);
         want.extend(give(x));
         assert_eq!(host.calls, want);
+        let row = |e: Entity| *w.get::<&RuntimeWeapon>(e).unwrap();
+        for (e, flags) in [(c, 0x12), (g, 0x02), (x, 0x12)] {
+            assert_eq!(row(e), RuntimeWeapon { owner: key(h), player: 0x77, reserve: 1, flags, clip: 0 }, "{e:?}");
+            assert!(w.get::<&RuntimeOwnerGuid>(e).is_err(), "no pending owner on {e:?}");
+        }
+    }
+
+    /// GATE (`weapons_damage/gates/run_weapon_owner.py` on the new-game capture, FILL 0 and 0xA5A5A5A5, outputs
+    /// `handoff/parity/ws-weapons31/emu_owner_*.txt`): `FUN_0051FEE0` and the three listeners' completes /
+    /// deactivates. Keys are the capture's (the hero 0x40004E98, its player 0x40000014, the Carbine 0x40005256
+    /// and its link child 0x40005257, the Grenade 0x40005258, a key with no rows 0x4000FFF0); the entities stand
+    /// for them through the host.
+    /// - owner_row: the Carbine's row (+0x18 / +0x1C zeroed), owner the hero, its link parent: hero / player;
+    /// - owner_unposs: owner 0x40005257 (no Players row): +0x18 = 0x40005257, +0x1C = 0, and the parent (the hero)
+    ///   is another key, so the call enters the WeaponCoupling chain (0x00649440 called with the hero): the
+    ///   port's error;
+    /// - owner_stash / owner_zero: no row: the pending owner is the hero / 0, no row is made;
+    /// - complete (WeaponTrigger 0x006670E0): a key with no rows gets `+0x18..+0x20` 0, `+0x24` word 1, `+0x26` 2
+    ///   (FILL 0; 0x82 under 0xA5);
+    /// - stash_then / row_then: either order ends with hero / player and no pending owner;
+    /// - deactivate: neither row is left;
+    /// - thrown_complete (0x00666F00 on the Grenade): `+0x24` 0, `+0x26` 1 (0x81 under 0xA5), `+0x30` stack residue;
+    ///   thrown_deactivate: neither row is left;
+    /// - wpb_complete (0x00666220 on the Carbine, SpecialCaseType 0, iClipSize 0x1E): `+0x24` 0, `+0x26` 0 (0x80
+    ///   under 0xA5), `+0x30` 0x1E.
+    #[test]
+    fn the_weapon_owner_and_the_weapon_listener_rows_are_the_exes() {
+        const HERO: u32 = 0x4000_4E98;
+        const PLAYER: u32 = 0x4000_0014;
+        let mut w = World::new();
+        let (carbine, child, fresh, grenade) = (w.spawn(()), w.spawn(()), w.spawn(()), w.spawn(()));
+        let k = |e: Entity| {
+            [(carbine, 0x4000_5256), (child, 0x4000_5257), (fresh, 0x4000_FFF0), (grenade, 0x4000_5258)].iter().find(|(x, _)| *x == e).unwrap().1
+        };
+        let host = TestHost { players: vec![(HERO, PLAYER)], parents: vec![(0x4000_5256, HERO), (0x4000_5257, 0x4000_5256)], ..TestHost::default() };
+        let row = |w: &World, e: Entity| w.get::<&RuntimeWeapon>(e).ok().map(|r| *r);
+        let rw = |owner, player, reserve, flags, clip| Some(RuntimeWeapon { owner, player, reserve, flags, clip });
+
+        // owner_row
+        w.insert_one(carbine, RuntimeWeapon { owner: 0, player: 0, reserve: 0x0F, flags: 0, clip: 0x1E }).unwrap();
+        ok(set_owner(&mut w, &host, carbine, k(carbine), HERO));
+        assert_eq!(row(&w, carbine), rw(HERO, PLAYER, 0x0F, 0, 0x1E));
+        assert!(w.get::<&RuntimeOwnerGuid>(carbine).is_err());
+
+        // owner_unposs: the row is written before the chain is met
+        let err = set_owner(&mut w, &host, carbine, k(carbine), 0x4000_5257).unwrap_err();
+        assert!(err.contains("0x0051FF99") && err.contains("0x00DF7E08"), "{err}");
+        assert_eq!(row(&w, carbine), rw(0x4000_5257, 0, 0x0F, 0, 0x1E));
+
+        // owner_stash, owner_zero
+        ok(set_owner(&mut w, &host, fresh, k(fresh), HERO));
+        assert_eq!(*w.get::<&RuntimeOwnerGuid>(fresh).unwrap(), RuntimeOwnerGuid(HERO));
+        assert_eq!(row(&w, fresh), None);
+        ok(set_owner(&mut w, &host, fresh, k(fresh), 0));
+        assert_eq!(*w.get::<&RuntimeOwnerGuid>(fresh).unwrap(), RuntimeOwnerGuid(0));
+        w.remove_one::<RuntimeOwnerGuid>(fresh).unwrap();
+
+        // complete, then row_then
+        ok(weapon_listener_complete(&mut w, &host, fresh, k(fresh), WeaponListener::Trigger));
+        assert_eq!(row(&w, fresh), rw(0, 0, 1, 2, 0));
+        ok(set_owner(&mut w, &host, fresh, k(fresh), HERO));
+        assert_eq!(row(&w, fresh), rw(HERO, PLAYER, 1, 2, 0));
+        assert!(w.get::<&RuntimeOwnerGuid>(fresh).is_err());
+
+        // deactivate
+        weapon_listener_deactivate(&mut w, fresh, WeaponListener::Trigger);
+        assert!(row(&w, fresh).is_none() && w.get::<&RuntimeOwnerGuid>(fresh).is_err());
+
+        // stash_then
+        ok(set_owner(&mut w, &host, fresh, k(fresh), HERO));
+        ok(weapon_listener_complete(&mut w, &host, fresh, k(fresh), WeaponListener::Trigger));
+        assert_eq!(row(&w, fresh), rw(HERO, PLAYER, 1, 2, 0));
+        assert!(w.get::<&RuntimeOwnerGuid>(fresh).is_err());
+
+        // thrown_complete over the Grenade's row, thrown_deactivate
+        w.insert_one(grenade, RuntimeWeapon { owner: HERO, player: PLAYER, reserve: 0, flags: 0xC1, clip: 0 }).unwrap();
+        ok(weapon_listener_complete(&mut w, &host, grenade, k(grenade), WeaponListener::Thrown));
+        assert_eq!(row(&w, grenade), rw(0, 0, 0, 1, 0));
+        weapon_listener_deactivate(&mut w, grenade, WeaponListener::Thrown);
+        assert!(row(&w, grenade).is_none() && w.get::<&RuntimeOwnerGuid>(grenade).is_err());
+
+        // wpb_complete over the Carbine's row
+        ok(weapon_listener_complete(&mut w, &host, carbine, k(carbine), WeaponListener::ProjectileBase { special_case_type: 0, clip_size: 0x1E }));
+        assert_eq!(row(&w, carbine), rw(0, 0, 0, 0, 0x1E));
     }
 
     /// `FUN_00527E70` (Xbox `0x8228EB50`): the slots come from the edges alone. Equipped primary → `+0x00`,
