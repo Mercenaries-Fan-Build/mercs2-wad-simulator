@@ -240,10 +240,11 @@ pub trait EngineHost {
         let _ = guid;
         [0.0; 3]
     }
-    /// `Object.GetYaw`.
-    fn object_get_yaw(&mut self, guid: u64) -> f32 {
+    /// `Object.GetYaw` (`0x005CC4E0`): the heading in degrees, `None` when GetTransform (`FUN_00665AF0`) finds no
+    /// row for `guid`, which the binding pushes as nil (`0x005CC563` → `0x005CC5B0`).
+    fn object_get_yaw(&mut self, guid: u64) -> Option<f32> {
         let _ = guid;
-        0.0
+        None
     }
     /// `MrxUtil._TeleportHero` — move the player to a world position. (Lua binding wired in a later
     /// phase, once its C-binding bottom-out is pinned; the seam is final.)
