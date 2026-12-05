@@ -343,6 +343,8 @@ pub trait RoundHost {
     /// `guid`'s SceneObject.
     fn scene_object(&self, guid: u32) -> Option<SceneObjectRow>;
     /// `FUN_00434F80`: the SceneObject's frame as it writes it: position, the word at `+0x0C`, rotation.
+    /// With no SceneObject row the exe reads through a null row at `0x00434F95` (retail defect catalog 41):
+    /// the host must refuse that with an error naming it.
     fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String>;
     /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the new
     /// entity's key, 0 when the spawn fails.
