@@ -1054,7 +1054,14 @@ const CAR_AI_RECORD: [(usize, u32); 38] = [
 const CAR_RECORD_INTEGER_WORDS: [usize; 3] = [0x170, 0x174, 0x178];
 /// The player table the owner update `0x437E90` scans: five entries (`cmp eax, 5; jl`) at `[0x11761B0]` + 0x200,
 /// 0x620 bytes apart, each a pointer whose `+0x20` it compares with the owner's guid (`0x437EA9`–`0x437EE3`).
+/// Entry 0's `+0x20` in the five captures (PROVEN, read from each, `handoff/parity/ws-vehicles21/players_all.txt`):
+/// new game the opening boat `0x000B378F` (the hero seated in it), 7 % and the Mattias capture the hero, mid-mission
+/// the player's car `0x40049FBC`, flying winch `0x000F9A2A`; entries 1–4 null in all five. INFERRED: the object
+/// the local player controls (the vehicle he drives, else his character); its writer is not read.
 pub const CAR_PLAYER_SLOTS: usize = 5;
+/// `bIsDriverSeat`, bit 0 of a `SeatParameters` record's word 0 (the class's version-91 schema): the bit `0x5362E0`
+/// tests (`test byte [edi], 1` at `0x2466835`).
+pub const SEAT_IS_DRIVER: u32 = 1;
 /// The front and rear wheel blocks (`Axle` 0 and other, `0x44DF82`), and in each `Radius`, `SuspStrength`,
 /// `SuspDamp`, `SuspExpLength`, `SuspCmpLength`, `FrictionFwd`, `FrictionSide`, `EmergencyBrake`, `Brake`,
 /// `Rev180FrictionMulti` at these offsets.
@@ -3505,10 +3512,9 @@ impl CarBuild {
     /// below, then on every path (`0x437EA3`, `0x437EEC`, `0x437F21`, `0x437F73`) the phantom box move `0x432940`
     /// ([`CarRayOwner::move_phantom`]).
     ///
-    /// - `driver` is `0x5362E0`'s answer for the owner's guid (`+0x10`; SecuROM slot `[0x245F464]` → `0x2466660` in
-    ///   the captures, a lookup through the tables at `0x17BD810` and `0xDF8428`, not ported). 0 returns at once
-    ///   (`0x437EA3`). Its meaning is not read; on the mid-mission capture it answers the hero `0x40005398` for the
-    ///   player's car, a guid a few above the car's own for 13 cars and 0 for 5 (INFERRED: the car's driver).
+    /// - `driver` is [`car_driver`]'s answer (`0x5362E0`) for the owner's guid (`+0x10`): the rider of the
+    ///   vehicle's first occupied driver seat. 0 returns at once (`0x437EA3`). On the mid-mission capture it answers
+    ///   the hero `0x40005398` for the player's car, its AI driver for 13 cars and 0 for 5.
     /// - `players`: the player table's entries' `+0x20` ([`CAR_PLAYER_SLOTS`]; `None` for a null entry). One equal
     ///   to `guid` makes the car a player's (`bl`).
     /// - With no actor (`+0x158`) nothing (`0x437EEC`).
@@ -3551,6 +3557,52 @@ fn car_owner_reload(actor: Option<&mut CarActor>, ai_record: &mut bool, guid: u3
         actor.reload(&car_ai_record(template));
         *ai_record = true;
     }
+}
+
+/// What the driver lookup `0x5362E0` ([`car_driver`]) reads, in the order it reads it: three component
+/// relations of the game's database.
+pub trait CarSeatLinks {
+    /// The attached key of row `k` of the `SeatLink` relation (container `0xDF8188`) under `vehicle`, in the
+    /// cursor's order (`0x6499F0(0xDF8188, 0, 1)`, then `0x649A80` once per row): the vehicle's seat objects.
+    /// `None` past the last row.
+    fn seat(&mut self, vehicle: u32, k: usize) -> Option<u32>;
+    /// Word 0 of `seat`'s `SeatParameters` record (container `0x17BD808`): its own row, else, while the
+    /// container's flag word `[0x17BD810]` has bit 3 clear, its template's (`0x6654B0`, then `0x64A090` on
+    /// `0x17BD820`); `None` without one (`0x246682D`). Bit 0 is [`SEAT_IS_DRIVER`].
+    fn seat_parameters(&mut self, seat: u32) -> Option<u32>;
+    /// Word 0 of the record of the first `RiderLink` row (container `0xDF8408`, stride 12) under `seat` (index 1
+    /// at `0xDF843C`, probed from the key's home bucket, `0x246684B`–`0x246688C`); `None` when the relation is
+    /// empty (`[0xDF843C]` = 0) or has no such row.
+    fn rider_state(&mut self, seat: u32) -> Option<u32>;
+    /// The attached key (index 2, `[0xDF8468]`) of that same row (`0x648D80` from the home bucket finds it
+    /// again, `0x24668C3`–`0x24668F9`): the seat's rider. Read only after [`Self::rider_state`] answered 0.
+    fn rider(&mut self, seat: u32) -> u32;
+}
+
+/// `0x5362E0(eax = vehicle)` (SecuROM slot `[0x245F464]` → `0x2466660` in all five captures; the car owner
+/// update's first test, `0x437E90`, and `Vehicle.GetDriver`'s lookup, `0x5E7030`): the vehicle's driver. For
+/// each seat in [`CarSeatLinks::seat`]'s order: a seat whose `SeatParameters` word has [`SEAT_IS_DRIVER`] and
+/// whose first `RiderLink` row has record word 0 equal to 0 answers that row's rider, unless the rider is 0, which
+/// carries on to the next seat; every other seat carries on. 0 after the last seat (the answer word starts at 0,
+/// `0x2466679`; a rider of 0 stores 0 over it, `0x24668FE`). Its only writes are the cursor's and the lookups'
+/// bookkeeping (`0x6499xx`, `0x6654B0`'s cache, the cursor block's release `0x246694F`), which the port does not
+/// hold.
+///
+/// What record word 0 of a `RiderLink` row is was not read (0 on every captured row, the new-game hero's
+/// `{0, 0, 0x400052A4}` among them).
+pub fn car_driver(vehicle: u32, links: &mut impl CarSeatLinks) -> u32 {
+    let mut answer = 0;
+    let mut k = 0;
+    while let Some(seat) = links.seat(vehicle, k) {
+        k += 1;
+        if links.seat_parameters(seat).is_some_and(|w| w & SEAT_IS_DRIVER != 0) && links.rider_state(seat) == Some(0) {
+            answer = links.rider(seat);
+            if answer != 0 {
+                break;
+            }
+        }
+    }
+    answer
 }
 
 /// The AI's record of the owner update `0x437E90`, a 0x18C-byte stack record: the template copied by `0x437F90`
@@ -6192,6 +6244,121 @@ mod tests {
         }
         println!("[car-modifier] install rows {}, cut-off rows {lost}; controls: chain kept out of an island {keep_fail}, car sides swapped {swap_fail}", rows.len());
         assert_eq!((lost, keep_fail, swap_fail), (24, 24, 38), "the pinned counts");
+    }
+
+    /// One row's reads as the exe made them (`car_driver.py`'s `s`, `p`, `r` items), answered to [`car_driver`] in
+    /// order: a request out of that order, or a rider the exe did not read, is a mismatch. `control` alters what
+    /// the relations answer (a negative control).
+    struct DriverReplay<'a> {
+        reads: Vec<&'a str>,
+        at: usize,
+        rider: Option<&'a str>,
+        control: DriverControl,
+        bad: Option<String>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum DriverControl {
+        None,
+        /// `SeatParameters` bit 1 (`bIsGunnerSeat`) tested in place of bit 0.
+        GunnerBit,
+        /// The `RiderLink` record's word 0 not tested.
+        StateIgnored,
+        /// No `RiderLink` rows.
+        NoRiderLinks,
+    }
+
+    impl<'a> DriverReplay<'a> {
+        fn new(reads: &'a str, control: DriverControl) -> DriverReplay<'a> {
+            DriverReplay { reads: reads.split(' ').filter(|r| !r.is_empty()).collect(), at: 0, rider: None, control, bad: None }
+        }
+
+        fn take(&mut self, kind: char) -> Option<&'a str> {
+            match self.reads.get(self.at) {
+                Some(r) if r.starts_with(kind) && self.bad.is_none() => {
+                    self.at += 1;
+                    Some(&r[1..])
+                }
+                other => {
+                    self.bad.get_or_insert(format!("read {} asked for {kind}, the exe's was {other:?}", self.at));
+                    None
+                }
+            }
+        }
+    }
+
+    impl CarSeatLinks for DriverReplay<'_> {
+        fn seat(&mut self, _vehicle: u32, _k: usize) -> Option<u32> {
+            if self.at == self.reads.len() {
+                return None;
+            }
+            self.take('s').map(|s| u32::from_str_radix(s, 16).unwrap())
+        }
+
+        fn seat_parameters(&mut self, _seat: u32) -> Option<u32> {
+            let w = self.take('p').filter(|&p| p != "-").map(|p| u32::from_str_radix(p, 16).unwrap())?;
+            Some(if self.control == DriverControl::GunnerBit { w >> 1 } else { w })
+        }
+
+        fn rider_state(&mut self, _seat: u32) -> Option<u32> {
+            let r = self.take('r').filter(|&r| r != "-")?;
+            let (state, rider) = r.split_once(',').unwrap();
+            self.rider = Some(rider);
+            match self.control {
+                DriverControl::NoRiderLinks => None,
+                DriverControl::StateIgnored => Some(0),
+                _ => Some(u32::from_str_radix(state, 16).unwrap()),
+            }
+        }
+
+        fn rider(&mut self, _seat: u32) -> u32 {
+            match self.rider.take() {
+                Some(r) if r != "-" => u32::from_str_radix(r, 16).unwrap(),
+                other => {
+                    self.bad.get_or_insert(format!("a rider the exe did not read ({other:?})"));
+                    0
+                }
+            }
+        }
+    }
+
+    /// `0x5362E0` on the car owners of `20261021_chris-jacobs-mid-mission`: the table
+    /// `gate_data/car_driver/rows_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_driver.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_driver.py),
+    /// which runs the exe's `0x5362E0` (`0x2466660`) from its bytes in the emulator with hooks that record every read
+    /// its answer depends on, on the capture (19 cars: the hero for the player's car, 13 AI drivers, 0 for 5) and on
+    /// six changes of the capture's memory per car (the driver seat's bit cleared, the `RiderLink` record's word 0
+    /// set, its rider 0, no `RiderLink` rows, own `SeatParameters` rows only, a key with no seats). [`car_driver`],
+    /// answered those reads, asks for exactly them, in order, and gives the exe's answer on all 123 rows.
+    ///
+    /// Negative controls (pinned counts): bit 1 tested for bit 0, the record's word 0 not tested, no `RiderLink`
+    /// rows.
+    #[test]
+    fn the_car_driver_lookup_is_the_exes() {
+        let rows: Vec<Vec<&str>> = include_str!("../gate_data/car_driver/rows_MM.tsv").lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 123);
+        let run = |r: &[&str], control: DriverControl| -> Result<u32, String> {
+            let guid = u32::from_str_radix(r[0], 16).unwrap();
+            let vehicle = if r[1] == "no_seats" { guid.wrapping_add(0x0100_0000) } else { guid };
+            let mut replay = DriverReplay::new(r.get(3).copied().unwrap_or(""), control);
+            let answer = car_driver(vehicle, &mut replay);
+            match replay.bad {
+                Some(why) => Err(why),
+                None if replay.at != replay.reads.len() => Err(format!("{} of the exe's {} reads asked for", replay.at, replay.reads.len())),
+                None => Ok(answer),
+            }
+        };
+        let mut drivers = 0;
+        for r in &rows {
+            let want = u32::from_str_radix(r[2], 16).unwrap();
+            assert_eq!(run(r, DriverControl::None), Ok(want), "{r:?}");
+            drivers += usize::from(want != 0);
+        }
+        let differ = |control| rows.iter().filter(|r| run(r, control) != Ok(u32::from_str_radix(r[2], 16).unwrap())).count();
+        let (gunner, state, no_links) = (differ(DriverControl::GunnerBit), differ(DriverControl::StateIgnored), differ(DriverControl::NoRiderLinks));
+        println!("[car-driver] rows {}, a driver on {drivers}; controls: gunner bit {gunner}, word 0 not tested {state}, no RiderLink rows {no_links}", rows.len());
+        assert_eq!(drivers, 14, "the capture's 14 drivers");
+        assert_eq!((gunner, state, no_links), (75, 14, 14), "the pinned counts");
     }
 }
 
