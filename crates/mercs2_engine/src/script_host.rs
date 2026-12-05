@@ -2268,14 +2268,34 @@ impl EngineHost for GameScriptHost {
                 _ => return Ok(None),
             }
         }
-        // `0x005D121A`: FUN_00649180(&0xDF9110, parent, child, sub-key = child, {hardpoint, child, identity}).
-        // The container's add listeners (`0x4FD4C0`, `0x5182C0`) are not run here (inventory row 26).
+        // `0x005D121A`: FUN_00649180(&0xDF9110, parent, child, sub-key = child, {hardpoint, child, identity}),
+        // which runs the container's add listeners on a new row and its update listeners on one the parent
+        // already has (`StreamingWorld::physical_link_insert`).
         let record = if instanced {
             mercs2_core::LinkRecord::attached_instance_at(hardpoint, attached)
         } else {
             mercs2_core::LinkRecord::attached_at(hardpoint, attached)
         };
-        self.links.borrow_mut().insert(owner, attached, attached, record);
+        match self.stream.clone() {
+            Some(stream) => stream
+                .try_borrow_mut()
+                .map_err(|_| "Object.Attach while the streaming world is borrowed".to_string())?
+                .physical_link_insert(owner, attached, attached, record)?,
+            None => {
+                // Without the streaming world the listeners are answered only when neither key has a
+                // SceneObject row: `0x4FD4C0` then finds neither (`0x4FD4EA` / `0x4FD4EE`), `0x5182C0` returns
+                // at the child's missing row, and `0x4FD540`'s queue is not ported. Any other case needs the
+                // executor's grid and activation queue.
+                let gm = self.guids.borrow();
+                if gm.scene(owner).is_some() || gm.scene(attached).is_some() {
+                    return Err(format!(
+                        "Object.Attach(0x{owner:08X}, 0x{attached:08X}): the RuntimePhysicalLink add listeners (0x4FD4C0, 0x5182C0) need the streaming world"
+                    ));
+                }
+                drop(gm);
+                self.links.borrow_mut().insert(owner, attached, attached, record);
+            }
+        }
         Ok(Some(u64::from(attached)))
     }
     fn object_detach(&mut self, parent: u64, child: u64) -> Result<Option<bool>, String> {
@@ -3751,6 +3771,19 @@ mod tests {
         assert_eq!(host.borrow().object_attached_objects(10), vec![501]);
     }
 
+    /// `Object.Attach` runs the RuntimePhysicalLink add listeners (`0x4FD4C0`, `0x5182C0`): a bare host,
+    /// with no streaming world, can answer them only for keys without a SceneObject row, and errs by name
+    /// otherwise, leaving the relation as it was.
+    #[test]
+    fn object_attach_of_a_key_with_a_scene_row_needs_the_streaming_world() {
+        let mut host = GameScriptHost::new("vz");
+        host.guids().borrow_mut().set_scene(500, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_4385, state: 0 });
+        let err = host.object_attach(10, 0, 500).expect_err("listeners with a row and no stream");
+        assert!(err.contains("0x4FD4C0") && err.contains("streaming world"), "{err}");
+        assert!(host.object_attached_objects(10).is_empty(), "nothing inserted");
+        assert_eq!(host.object_attach(10, 0, 501), Ok(Some(501)), "no row: the listeners do nothing");
+    }
+
     /// `Object.GetParent` (0x5CBC50 → 0x6654B0) reads the SceneObject row's `+0x14`: the template the
     /// object was placed or spawned from (shipped `mrxplayer.lua:639` names it `uCharacterTemplate`), not an
     /// attachment parent.
@@ -3760,8 +3793,10 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
-        host.borrow().guids().borrow_mut().set_scene(500, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_4385, state: 2 });
+        // Attached before its row exists: with a SceneObject row the add listeners need a streaming world,
+        // which this bare host has none of.
         sh.exec(r#"Object.Attach(__guid(10), "hp_gun", __guid(500))"#, "@a").unwrap();
+        host.borrow().guids().borrow_mut().set_scene(500, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_4385, state: 2 });
         let parent: mercs2_script::Guid = sh.eval("return Object.GetParent(__guid(500))").unwrap();
         assert_eq!(parent.raw(), 0x8000_4385);
         let kind: String = sh.eval("return type(Object.GetParent(__guid(500)))").unwrap();
