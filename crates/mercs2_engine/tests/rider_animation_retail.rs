@@ -71,56 +71,70 @@ fn the_speed_boats_driver_plays_the_captures_clip() {
     assert_eq!(loaded[0].num_transform_tracks, 60);
 }
 
-/// The hero seated in the opening boat, placed from the shipped data the way the game places him
-/// (`riding::seat_riders` at the node the driver's `SeatLink` `HardPoint` names, read from the boat
-/// model's `HIER`), against the capture's two render objects (`mercs2_probe dump-object`): the boat
-/// `0x000B378F` (object `0x1EBACB00`) and the hero `0x40004E98` (object `0x1EBAC740`), world matrices
-/// at `+0x40`, row-vector.
+/// The hero seated in the opening boat, placed by the link solve (`mercs2_engine::link_tree::solve`,
+/// `FUN_004FC470`) from the shipped data: his RuntimePhysicalLink row hangs at the driver `SeatLink`'s
+/// `HardPoint` `0xD6EBE292`, and the node's matrix is the boat model's `HIER` at rest
+/// (`game_world::node_places`). Against the run of the bytes on the NG capture
+/// (`handoff/parity/ws-weapons35/explore_0x0.txt`): the boat's slot frame (its RuntimeSceneObject record
+/// through GetTransform) gives the hero's frame bit for bit, which is also the capture's hero record
+/// (`0x21156CC0`: position and rotation; its counter `0xBF808432` is stale-stack built, catalog 75).
 #[test]
 fn the_seated_hero_sits_where_the_capture_holds_him() {
-    use mercs2_core::glam::{Mat3, Quat, Vec3};
-    use mercs2_core::{GuidMap, SceneRow, Transform, World};
-    use mercs2_engine::game_world::{node_places, seat_nodes};
-    use mercs2_engine::vehicle::components::Seats;
+    use mercs2_core::LinkRecord;
+    use mercs2_engine::game_world::node_places;
+    use mercs2_engine::link_tree::{solve, LinkFrame, LinkHost};
 
     const BOAT_KEY: u32 = 0x000B_378F;
     const HERO_KEY: u32 = 0x4000_4E98;
     const BOAT_MODEL: u32 = 0xB1EB_099F;
-    let boat_rows = [
-        Vec3::new(0.774_831_53, 0.008_455_893, -0.632_111_25),
-        Vec3::new(-0.007_323_515, 0.999_963_5, 0.004_399_690_3),
-        Vec3::new(0.632_125_44, 0.001_220_257_5, 0.774_865_15),
-    ];
-    let boat_at = Vec3::new(-1726.9681, -36.359_623, 2068.7913);
-    let hero_rows = [
-        Vec3::new(0.774_831_5, 0.008_455_894, -0.632_111_3),
-        Vec3::new(-0.007_323_516, 0.999_963_5, 0.004_399_691),
-        Vec3::new(0.632_125_5, 0.001_220_258, 0.774_865_1),
-    ];
-    let hero_at = Vec3::new(-1728.7361, -36.367_56, 2067.6523);
-    // Row-vector rows are the column-vector matrix's columns.
-    let quat = |rows: [Vec3; 3]| Quat::from_mat3(&Mat3::from_cols(rows[0], rows[1], rows[2])).normalize();
+    const DRIVER: u32 = 0xD6EB_E292;
+
+    struct Boat(Vec<(u32, [[f32; 4]; 4])>, Vec<(u32, LinkFrame)>);
+    impl LinkHost for Boat {
+        fn children(&self, _root: u32, _cap: usize) -> Result<Vec<(u32, LinkRecord)>, String> {
+            Ok(Vec::new())
+        }
+        fn hardpoint(&mut self, root: u32, hardpoint: u32) -> Result<Option<[f32; 16]>, String> {
+            assert_eq!(root, BOAT_KEY);
+            Ok(self.0.iter().find(|(h, _)| *h == hardpoint).map(|(_, m)| {
+                let mut out = [0.0f32; 16];
+                for (i, row) in m.iter().enumerate() {
+                    out[4 * i..4 * i + 4].copy_from_slice(row);
+                }
+                out
+            }))
+        }
+        fn has_row(&self, _child: u32) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn write(&mut self, child: u32, frame: &LinkFrame) -> Result<(), String> {
+            self.1.push((child, *frame));
+            Ok(())
+        }
+    }
 
     let mut assets = assets();
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(templates.models.get(&SPEED_BOAT), Some(&BOAT_MODEL));
+    let driver = mercs2_formats::seat_link::seat_of_type(&templates.seats[&SPEED_BOAT], "driver").expect("the Speed Boat has a driver's seat");
+    assert_eq!(driver.hard_point, DRIVER);
     let (model, _, _) = load_model_by_hash(assets.base_mut(), BOAT_MODEL).expect("the Speed Boat's model loads");
-    let nodes = node_places(&model.skin.rig);
-    let seats = Seats(seat_nodes(&templates.seats[&SPEED_BOAT], Some(&nodes)));
+    let mut host = Boat(node_places(&model.skin.rig), Vec::new());
+    let node = host.hardpoint(BOAT_KEY, DRIVER).unwrap().expect("the boat's model has the driver's node");
+    assert_eq!(node.map(f32::to_bits)[12..15], [0xBF26_6666, 0, 0xC000_0000], "FUN_006889F0's answer in the run");
 
-    let mut world = World::new();
-    let mut guids = GuidMap::new();
-    let boat = world.spawn((Transform { translation: boat_at, rotation: quat(boat_rows), scale: Vec3::ONE }, seats));
-    let hero = world.spawn((Transform::IDENTITY,));
-    guids.bind(BOAT_KEY, boat);
-    guids.bind(HERO_KEY, hero);
-    guids.set_scene(HERO_KEY, SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
-    mercs2_engine::riding::seat_riders(&mut world, &mut guids, &[(HERO_KEY as u64, BOAT_KEY as u64, "driver".to_string())])
-        .unwrap_or_else(|e| panic!("{e}"));
-
-    let t = *world.get::<&Transform>(hero).unwrap();
-    assert!(t.translation.distance(hero_at) < 1e-3, "the hero's root {:?}, the capture's {hero_at:?}", t.translation);
-    assert!(t.rotation.angle_between(quat(hero_rows)) < 1e-4, "the hero's rotation {:?}, the capture's {:?}", t.rotation, quat(hero_rows));
+    let boat = LinkFrame {
+        pos: [0xC4D7_DEED, 0xC211_6D8A, 0x4501_4CA7].map(f32::from_bits),
+        counter: 0x4F0,
+        quat: [0x3A4C_CE0C, 0x3EAB_C7B4, 0x3BAC_093E, 0x3F71_2862].map(f32::from_bits),
+    };
+    let row = LinkRecord { hardpoint: DRIVER, child: HERO_KEY, position: [0.0; 3], serial: BOAT_KEY + 1, rotation: [0.0, 0.0, 0.0, 1.0] };
+    solve(&mut host, BOAT_KEY, &boat, &[(HERO_KEY, row)]).unwrap_or_else(|e| panic!("{e}"));
+    let (key, hero) = host.1[0];
+    assert_eq!(key, HERO_KEY);
+    assert_eq!(hero.pos.map(f32::to_bits), [0xC4D8_1780, 0xC211_78AC, 0x4501_3A6E]);
+    assert_eq!(hero.quat.map(f32::to_bits), [0x3A4C_CE0B, 0x3EAB_C7B4, 0x3BAC_093F, 0x3F71_2862]);
+    assert_eq!(hero.counter, 2, "the first child's counter from 0 (catalog 75): max(0, 1) + 1");
 }
 
 /// Every driver's seat of every vehicle template, by what its `Idle` and its steering states play.
