@@ -18,7 +18,7 @@ use super::entity::NO_STORAGE_INDEX;
 use super::integrate::{build_accumulator, integrate_from_solver};
 use super::motion::Motion;
 use super::narrowphase::AgentEntry;
-use super::solver::{build_contact_jacobian, deferred_new_point_pass, export, solve, Accumulator, ImpulseLimitBreach, QueryIn, SchemaRecord};
+use super::solver::{build_constraint, deferred_new_point_pass, export, solve, Accumulator, ImpulseLimitBreach, QueryIn, SchemaRecord};
 use super::world::{Step, World};
 
 /// Simulation `+0xE8`: `FUN_009001B0` sends an island that has a constraint and at least this many
@@ -218,13 +218,13 @@ pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, wor
                 later.push(mi);
                 continue;
             }
-            build_contact_jacobian(&mut m.atom, &q, &acc, (ia, ib), mi, &mut schema);
+            build_constraint(m, mi, &q, &acc, (ia, ib), &mut schema);
         }
     }
     for mi in later {
         let (a, b) = (managers[mi].body_a, managers[mi].body_b);
         let (ia, ib) = (index(bodies, mi, a), index(bodies, mi, b));
-        build_contact_jacobian(&mut managers[mi].atom, &q, &acc, (ia, ib), mi, &mut schema);
+        build_constraint(&mut managers[mi], mi, &q, &acc, (ia, ib), &mut schema);
     }
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(si, step, &schema, &mut acc, &mut elem);
