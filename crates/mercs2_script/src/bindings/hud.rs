@@ -376,7 +376,7 @@ fn install_input_capture(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
             };
             let Some(guid) = Guid::from_value(&args.get(0)).opt() else { return Ok(false) };
             let mut host = hh.borrow_mut();
-            let Some(world) = host.player_world() else { return Ok(false) };
+            let Some(mut world) = host.player_world() else { return Ok(false) };
             if world.roster.by_guid(guid).is_none() {
                 return Ok(false);
             }
