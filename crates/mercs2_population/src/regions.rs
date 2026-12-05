@@ -20,8 +20,9 @@
 //!
 //! Not ported (the stop of this part): the pass's tail `0x2460C77`, which, when a region changed list, requeues the
 //! entries of the pool `[0x17BFE48]` for a containing-region lookup (`0x4DEC10` -> `0x4D5FB0`) and drains that queue
-//! `[[0x245FC2C]]` ten per frame ([`RegionFrame::changed`] says when it would run); the population-list reference
-//! counting behind [`RegionOp`]; the faction hash `0x4DEE00` behind region `+0x3C` ([`Region::mask`]).
+//! `[[0x245FC2C]]` ten per frame ([`RegionFrame::changed`] says when it would run); the faction hash `0x4DEE00` behind
+//! region `+0x3C` ([`Region::mask`]). The population-list acquire / release behind [`RegionOp`] is
+//! [`crate::lists::PopulationLists`]; nothing applies the ops to it yet.
 
 use mercs2_formats::lineregion::LineShape;
 
