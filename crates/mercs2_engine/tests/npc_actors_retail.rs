@@ -269,7 +269,8 @@ fn g3b_the_outfit_shuffle_equals_the_exe() {
 #[test]
 fn g5_every_upright_slot_resolves_to_the_captured_clip() {
     let mut assets = assets();
-    let anim = HumanAnimData::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let anim = HumanAnimData::load(&mut assets, &templates).unwrap_or_else(|e| panic!("{e}"));
     let held: HashMap<String, Row> = rows("g5_equipment_mid_mission.tsv").into_iter().map(|r| (r.s("key").to_string(), r)).collect();
     assert_eq!(held.len(), 18, "the 18 live Upright humans");
 
