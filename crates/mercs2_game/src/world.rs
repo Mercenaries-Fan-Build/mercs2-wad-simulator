@@ -3472,31 +3472,14 @@ impl Mercs2Game {
         self.apply_seat_changes(ctx.world);
     }
 
-    /// The seat changes the scripts made since the last call, applied to the riders' physics actors
-    /// (`mercs2_engine::riding::apply_seat_changes`). Called after every Lua entry of the loop (the
+    /// The seat changes the scripts made since the last call, drained by
+    /// `mercs2_engine::riding::drain_seat_changes`. Called after every Lua entry of the loop (the
     /// mission pump and the game states above, the live bridge in `frame_update`) and before the
     /// hero's activation reads the seat map. The seats are the templates' of the streaming world the
     /// boot attached to the script host, which the interior boot keeps there too.
     fn apply_seat_changes(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
-        let changes = self.script_host.borrow_mut().take_seat_changes();
-        if changes.is_empty() {
-            return;
-        }
-        let stream = self.script_host.borrow().stream().unwrap_or_else(|| panic!("[riding] {} seat changes and no streaming world attached", changes.len()));
-        // The seat link's RuntimePhysicalLink row first (`FUN_00534A50`), then the physics actor's seat.
-        for c in &changes {
-            stream.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("[riding] {e}"));
-        }
-        let templates = stream.borrow();
-        mercs2_engine::riding::apply_seat_changes(
-            &mut world.borrow_mut(),
-            &self.guids.borrow(),
-            templates.template_seats(),
-            &mut self.runtime.havok_game,
-            &mut self.runtime.havok,
-            &changes,
-        )
-        .unwrap_or_else(|e| panic!("[riding] {e}"));
+        mercs2_engine::riding::drain_seat_changes(&self.script_host, world, &self.guids, &mut self.runtime.havok_game, &mut self.runtime.havok)
+            .unwrap_or_else(|e| panic!("[riding] {e}"));
     }
 
     /// One drain of human activations and removals ([`mercs2_engine::locomotion::apply_human_ops`]),
