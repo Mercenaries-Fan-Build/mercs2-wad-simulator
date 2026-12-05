@@ -231,6 +231,55 @@ fn template_spawner_records_read_by_name() {
     );
 }
 
+/// The shipped templates' `PhysicalLink` records against the container `0xDF6D88`'s sub-key, the record's
+/// `NAME`: a template with two records of one `NAME` is the only case where the add `FUN_00649180` finds the
+/// (owner, sub-key) row and rewrites it instead of adding one (`mercs2_engine::worldutil::template_link_rows`).
+/// Counted per template key after a record group is fanned out to every key it names, as the loader adds it.
+///
+/// Vanilla has 150 such (template, NAME) pairs, each named twice, because two record groups list the same
+/// template (`0x8000769A`'s seven records are in one group of 8 keys and again in one of 10). 147 pairs are
+/// the same record twice; the 3 of `0x800085EE` differ only in `HardPoint` (`0xADCA86C9` first, then 0). The
+/// NG and MM captures hold one row per pair, `0x800085EE`'s with `HardPoint` 0, the later record
+/// (`ws-weapons29/pl_dups2.txt`), so the rule decides how many children those templates spawn.
+#[test]
+fn shipped_template_physical_links_and_their_duplicate_names() {
+    use mercs2_formats::physical_link::{template_physical_links, PhysicalLink};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let links = template_physical_links(&we).unwrap_or_else(|e| panic!("{e}"));
+    let records: usize = links.values().map(Vec::len).sum();
+    assert_eq!((links.len(), records), (694, 2217), "templates with PhysicalLink records, and their records");
+    let words = |l: &PhysicalLink| {
+        [l.child, l.hard_point, l.name, l.pos[0].to_bits(), l.pos[1].to_bits(), l.pos[2].to_bits(), l.serial, l.quat[0].to_bits(), l.quat[1].to_bits(), l.quat[2].to_bits(), l.quat[3].to_bits()]
+    };
+    let (mut pairs, mut same, mut differ) = (0usize, 0usize, Vec::new());
+    for (&k, rows) in &links {
+        let mut names: BTreeMap<u32, Vec<[u32; 11]>> = BTreeMap::new();
+        for r in rows {
+            names.entry(r.name).or_default().push(words(r));
+        }
+        for (name, recs) in names.into_iter().filter(|(_, v)| v.len() > 1) {
+            assert_eq!(recs.len(), 2, "0x{k:08X} NAME 0x{name:08X}: {} records", recs.len());
+            pairs += 1;
+            if recs[0] == recs[1] {
+                same += 1;
+            } else {
+                differ.push((k, name, recs[0], recs[1]));
+            }
+        }
+    }
+    assert_eq!((pairs, same), (150, 147), "duplicate (template, NAME) pairs, and those of one record twice");
+    let q = |z: f32, w: f32| [0, 0, 0, 0, 0, 0, z.to_bits(), w.to_bits()];
+    let rec = |child: u32, hp: u32, name: u32, tail: [u32; 8]| {
+        [child, hp, name, tail[0], tail[1], tail[2], tail[3], tail[4], tail[5], tail[6], tail[7]]
+    };
+    let half = f32::from_bits(0x3F35_04F3);
+    let want = [(0xC256_41DF, 0x8000_8C08, q(0.0, 1.0)), (0x014B_C12C, 0x8000_9201, q(0.0, 1.0)), (0x5768_56E6, 0x8000_9201, q(half, half))];
+    let mut want: Vec<_> = want.iter().map(|&(name, child, t)| (0x8000_85EE, name, rec(child, 0xADCA_86C9, name, t), rec(child, 0, name, t))).collect();
+    want.sort_by_key(|w| w.1);
+    assert_eq!(differ, want, "the pairs whose records differ: only 0x800085EE's, only in HardPoint");
+}
+
 /// Every template's `HumanAnimationSet` decodes as `{gender, character}` — the layout read live in a
 /// retail capture (container `0x017BCD18`). The three hero templates the boot spawns by name carry
 /// the `Hero` gender and their own CharacterName, the key the AnimationLookup is joined on.
