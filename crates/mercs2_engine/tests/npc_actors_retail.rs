@@ -239,11 +239,12 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
 /// - `+0x22` is `FUN_00517590`'s: an unlinked hero is its own link root, whose `HibernationControl` row (the
 ///   template's, `0x80000003`: `Distance` `0x78` = 120 in NG, `explore9.txt`) gives `cvtt(1.2 · 120)` = 144 in
 ///   single player, either value of SceneObject `+0x1A` bit 2. NG's hero record holds `0x12C`, which `FUN_00517590`
-///   also gives on NG's hero now (`explore5.txt`): INFERRED to be its link root's (it rides the boat).
+///   gives on NG's hero (`explore5.txt`): its link root's, the boat `0x000B378F` (template `0x80006A22`, `Distance`
+///   `0xFA` = 250, cvtt(1.2 · 250) = 300): NG's RPL index `0xDF9160` walks the hero to the boat (PROVEN,
+///   `handoff/parity/ws-weapons34/explore10.txt`).
 ///
-/// When the viewer leaves, the deactivate `0x6693B0` clears both words, which removes the record and its instance and
-/// node. The activation does not run either yet (the seated rider's record write is not ported), so the test calls
-/// them where the activation's complete and deactivate run them.
+/// The activation's complete runs the create (listener 4); when the viewer leaves, its deactivate runs `0x6693B0`, which
+/// clears both words and so removes the record and its instance and node.
 #[test]
 fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
     use mercs2_core::RenderNodeClass;
@@ -274,8 +275,11 @@ fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
     for (template, model, _) in units {
         let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         assert_eq!(guids.borrow().state(key), Some(2), "0x{template:08X} is awake");
-        assert_eq!(guids.borrow().runtime_scene(key), None, "the activation does not run the create yet");
+        let before = guids.borrow().runtime_scene(key).copied();
+        assert!(before.is_some(), "0x{template:08X}: the activation's complete ran the create");
+        // A second complete finds `+0x34` set and makes nothing (`0x669752`).
         sw.model_name_complete(key).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(guids.borrow().runtime_scene(key).copied(), before);
         let g = guids.borrow();
         let r = *g.runtime_scene(key).unwrap_or_else(|| panic!("0x{template:08X}: no RuntimeSceneObject record"));
         let node = *g.render_node(r.render_object).expect("+0x34 names a node");
@@ -294,9 +298,8 @@ fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
     }
     for (key, r) in made {
         assert_eq!(guids.borrow().state(key), Some(0));
-        sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("{e}"));
         let g = guids.borrow();
-        assert_eq!(g.runtime_scene(key), None, "0x{key:08X}: the deactivate's clears leave no record");
+        assert_eq!(g.runtime_scene(key), None, "0x{key:08X}: the activation's deactivate ran the clears, which leave no record");
         assert_eq!((g.render_node(r.render_object), g.model_instance(r.model_instance)), (None, None), "0x{key:08X}");
     }
 }
@@ -482,8 +485,8 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
 /// the roster and the ECS world are borrowed); the loadout then runs the holster attach `FUN_00527030`, whose dock
 /// pick `FUN_00526C70` walks the Carbine template's four EquipmentDock rows (the first `RemoteHardpoint`
 /// `0x84FDD93A`), finds no RuntimePhysicalLink record under the hero holding it, and stops at the hero's model
-/// hardpoint lookup `0x688770`, which needs the hero's RuntimeSceneObject `+0x30` (its create `0x6696A0` is not
-/// run by the activation yet) and is not ported itself: the first container not ported.
+/// hardpoint lookup `0x688770` on the hero's model instance (its RuntimeSceneObject `+0x30`), which is not ported: the
+/// first call not ported.
 #[test]
 fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
@@ -522,7 +525,7 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     }))
     .expect_err("the loadout stops at the attach");
     let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("0x688770") && msg.contains("0x84FDD93A") && msg.contains("0x6696A0"), "{msg}");
+    assert!(msg.contains("0x00526EAB: 0x688770") && msg.contains("0x84FDD93A") && msg.contains("not ported"), "{msg}");
     assert_eq!(unit_ops(&mut sw.borrow_mut(), carbine), "Rc", "the give's notify took the Carbine out");
     let e = guids.borrow().entity_of(carbine).expect("bound");
     let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("32-bit");
@@ -534,10 +537,11 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
 /// then the holster attach `FUN_00527030` (the dock pick answers none), whose record `{0, Grenade, identity}` goes
 /// into RuntimePhysicalLink `0xDF9110` under the hero through the streaming world's insert (`0x5271ED`, with the guid
 /// map, the roster and the ECS world borrowed by the binding) and whose edge `+0x04` is 0, as the new-game capture's
-/// Grenade row and edge are (`handoff/parity/ws-weapons33/explore.txt`); the attach then stops at the render object
-/// `FUN_00649C60`, whose RuntimeSceneObject record the activation does not create yet (`0x6696A0`).
+/// Grenade row and edge are (`handoff/parity/ws-weapons33/explore.txt`); the attach then reads the render object
+/// `FUN_00649C60` (the record the Grenade's activation made, `0x6696A0`) and stops at its `+0x10` mark (`0x52721E`), a
+/// word `mercs2_core::RenderNode` does not hold.
 #[test]
-fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_render_object() {
+fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_render_objects_mark() {
     use mercs2_engine::combat::components::{CarriedBy, RuntimeInventory};
     use mercs2_engine::script::EngineHost;
     use mercs2_engine::script_host::GameScriptHost;
@@ -568,9 +572,10 @@ fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_stops_at_the_rend
     let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(grenade)]);
     }))
-    .expect_err("the attach stops at the render object");
+    .expect_err("the attach stops at the render object's mark");
     let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("FUN_00649C60") && msg.contains("0x6696A0"), "{msg}");
+    let ro = guids.borrow().runtime_scene(grenade).expect("the Grenade's activation made its record").render_object;
+    assert!(ro != 0 && msg.contains("0x0052721E") && msg.contains(&format!("0x{ro:08X}")), "{msg}");
     let links = host.borrow().physical_links();
     let r = *links.borrow().record(hero as u32, grenade).expect("the hero's row of the Grenade");
     assert_eq!((r.hardpoint, r.child, r.position, r.rotation, r.serial), (0, grenade, [0.0; 3], [0.0, 0.0, 0.0, 1.0], 2));
