@@ -169,9 +169,9 @@ impl EngineHost for HarnessHost {
         let guid = self.resolve(guid);
         self.objs.get(&guid).map(|o| o.pos).unwrap_or([0.0; 3])
     }
-    fn object_get_yaw(&mut self, guid: u64) -> f32 {
+    fn object_get_yaw(&mut self, guid: u64) -> Option<f32> {
         let guid = self.resolve(guid);
-        self.objs.get(&guid).map(|o| o.yaw).unwrap_or(0.0)
+        self.objs.get(&guid).map(|o| o.yaw)
     }
     fn teleport_hero(&mut self, _pos: [f32; 3]) {}
     fn guids(&self) -> Rc<RefCell<mercs2_core::GuidMap>> {
@@ -730,6 +730,26 @@ fn text_justification_is_l0_r1_c2() {
     assert_eq!(r.len(), 1);
     let nothing: bool = sh.eval("return _GuiInternal.GetTextJustification(99999) == nil").unwrap();
     assert!(nothing);
+}
+
+/// `Object.GetYaw` (`0x005CC4E0`) pushes one nil in each of retail's three cases: no argument (`0x005CC500`–
+/// `0x005CC508`, `jg 0x005CC521`), an argument `FUN_0059FF50` reads as no guid (a number or a string;
+/// `0x005CC51F`), and a guid GetTransform finds no row for (`0x005CC563` → `0x005CC5B0`). A live object answers
+/// its heading.
+#[test]
+fn object_get_yaw_answers_nil_in_the_three_retail_cases() {
+    let (sh, _h) = setup();
+    let nil_only = |src: &str| {
+        let r: mercs2_luac::rt::MultiValue = sh.eval(src).unwrap();
+        let v: Vec<mercs2_luac::rt::Value> = r.into_iter().collect();
+        assert!(matches!(v.as_slice(), [mercs2_luac::rt::Value::Nil]), "{src}: {v:?}");
+    };
+    nil_only("return Object.GetYaw()");
+    nil_only("return Object.GetYaw(1)");
+    nil_only("return Object.GetYaw(\"Mattias\")");
+    let y: f32 = sh.eval("local u = Player.GetAnyCharacter(); Object.SetYaw(u, 30); return Object.GetYaw(u)").unwrap();
+    assert_eq!(y, 30.0, "a live object answers its heading");
+    nil_only("local u = Player.GetAnyCharacter(); Object.Remove(u); return Object.GetYaw(u)");
 }
 
 // --- Object life/labels/health (collectable.lua: Object.IsAlive/Kill/HasLabel; enemyblippable) ---
