@@ -23,7 +23,8 @@ fn assets() -> AssetSource {
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
     let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
-    AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"))
+    // vz.wad alone: the shipped game. Excluded: the DLC templates `DLC Armored Monster` 0x8000B850, `DLC_M1A3` 0x8000B854, `Panhard (DLCCON004)` 0x8000B9B9 and `DLC_Veyron (Assault)` 0x8000BA83, which only an install's `vz-patch.wad` can add (the DLC itself is `dlc01.wad`).
+    AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -150,7 +151,7 @@ fn the_driver_seats_of_every_vehicle() {
     }
     assert_eq!(
         (seats, no_set, full, idle_only, placeholder, composite),
-        (896, 7, 539, 227, 111, 12),
+        (892, 7, 536, 227, 110, 12),
         "driver seats: all, on a vehicle without a VehicleAnimationSet, with the idle and four steering clips, \
          with the idle alone, with no clip, with a composite idle"
     );
