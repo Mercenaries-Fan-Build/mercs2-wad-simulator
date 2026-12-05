@@ -31,6 +31,103 @@ pub fn points(body: &[u8]) -> Result<Vec<[f32; 2]>, String> {
     Ok((0..count).map(|i| [f(HEADER + i * POINT), f(HEADER + i * POINT + 4)]).collect())
 }
 
+/// A loaded `lineregion` asset as the engine holds it: its kind (`+0x14`), its points placed in world XZ (`+0x1C` count,
+/// `+0x20` points), its bounds (`+0x3C` min X, `+0x34` max X, `+0x40` min Z, `+0x38` max Z) and whether it has been
+/// placed (`+0x44`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineShape {
+    pub kind: u16,
+    pub points: Vec<[f32; 2]>,
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_z: f32,
+    pub max_z: f32,
+    pub placed: bool,
+}
+
+impl LineShape {
+    /// The placement `FUN_0045E970`: every local point plus the owning entity's X and Z (`addss`, `0x45EA91` /
+    /// `0x45EA98`), and the bounds over the placed points from `FLT_MAX` / `-FLT_MAX` (`[0xBEA9AC]` / `[0xBEAA50]`): a
+    /// smaller value replaces a min (`comiss; jbe`), a larger one a max (`comiss; ja`), so a NaN changes neither.
+    /// The function also writes a centre and radius (`+0x24..+0x30`) nothing here reads; they are not kept.
+    pub fn place(kind: u16, local: &[[f32; 2]], x: f32, z: f32) -> LineShape {
+        let (mut min_x, mut max_x, mut min_z, mut max_z) = (f32::MAX, -f32::MAX, f32::MAX, -f32::MAX);
+        let mut points = Vec::with_capacity(local.len());
+        for p in local {
+            let (px, pz) = (p[0] + x, p[1] + z);
+            points.push([px, pz]);
+            if min_x > px {
+                min_x = px;
+            }
+            if min_z > pz {
+                min_z = pz;
+            }
+            if px > max_x {
+                max_x = px;
+            }
+            if pz > max_z {
+                max_z = pz;
+            }
+        }
+        LineShape { kind, points, min_x, max_x, min_z, max_z, placed: true }
+    }
+
+    /// `FUN_00441810`: the kinds the region tests accept, 2 and 4.
+    pub fn kind_ok(&self) -> bool {
+        self.kind == 2 || self.kind == 4
+    }
+
+    /// `FUN_0045EBB0` (`eax` = the asset, `ecx` = the point; `x` at `+0`, `z` at `+8`): false when the point is outside
+    /// the bounds (each test `comiss; ja`, so a NaN coordinate passes them), else an even-odd count of crossings. The
+    /// walk pairs each odd-index point with the even-index point before it (the last point stands in before index 0):
+    /// an edge whose ends lie on the same side of `z` adds nothing; one with both ends at or right of `x` adds one;
+    /// otherwise its crossing `px - (qx - px) * (pz - z) / (qz - pz)` adds one when at or right of `x`. Every float
+    /// operation is the exe's single-precision SSE one, in its order.
+    pub fn holds(&self, x: f32, z: f32) -> bool {
+        if self.min_x > x || x > self.max_x || self.min_z > z || z > self.max_z {
+            return false;
+        }
+        let n = self.points.len();
+        if n == 0 {
+            return false;
+        }
+        let pts = &self.points;
+        // p: the odd-index end (the last point first), with its z - `z`; q: the even-index end
+        let mut p = n - 1;
+        let mut dz = pts[p][1] - z;
+        let mut side_p = dz >= 0.0;
+        let mut q = 0;
+        let mut side_q = false;
+        let mut count: u32 = 0;
+        for i in 0..n {
+            if i & 1 == 1 {
+                dz = pts[i][1] - z;
+                p = i;
+                side_p = dz >= 0.0;
+            } else {
+                q = i;
+                side_q = pts[i][1] >= z;
+            }
+            if side_p == side_q {
+                continue;
+            }
+            let (px, qx) = (pts[p][0], pts[q][0]);
+            let (right_p, right_q) = (px >= x, qx >= x);
+            if right_p == right_q {
+                if right_p {
+                    count = count.wrapping_add(1);
+                }
+                continue;
+            }
+            let cross = px - (qx - px) * dz / (pts[q][1] - pts[p][1]);
+            if cross >= x {
+                count = count.wrapping_add(1);
+            }
+        }
+        count & 1 == 1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +148,20 @@ mod tests {
     fn reads_the_points() {
         let pts = [[1.0, 2.0], [3.0, -4.0], [-5.0, 6.5]];
         assert_eq!(points(&body(2, &pts)).unwrap(), pts);
+    }
+
+    #[test]
+    fn a_placed_shape_holds_its_inside() {
+        let s = LineShape::place(2, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 100.0, -50.0);
+        assert_eq!((s.min_x, s.max_x, s.min_z, s.max_z), (100.0, 110.0, -50.0, -40.0));
+        assert!(s.holds(105.0, -45.0));
+        assert!(!s.holds(99.0, -45.0), "outside the bounds");
+        assert!(!s.holds(f32::NAN, -45.0), "a NaN passes the bounds but crosses nothing");
+        let tri = LineShape::place(2, &[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]], 0.0, 0.0);
+        assert!(tri.holds(2.0, 2.0));
+        assert!(!tri.holds(8.0, 8.0), "inside the bounds, outside the polygon");
+        assert!(!LineShape { kind: 3, ..tri.clone() }.kind_ok());
+        assert!(LineShape { kind: 4, ..tri }.kind_ok());
     }
 
     #[test]
