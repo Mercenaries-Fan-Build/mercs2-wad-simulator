@@ -439,6 +439,8 @@ pub struct ContactPointAddedEvent<'a> {
     /// of the other.
     pub linear_velocities: [[f32; 4]; 2],
     pub motion_types: [u8; 2],
+    /// The translation (`+0x110`) of `body_a` and `body_b`: what the car's pit test `0x4491F0` reads of the other.
+    pub translations: [[f32; 4]; 2],
     pub id: u16,
     pub point: ContactPoint,
     pub properties: &'a mut ContactPointProperties,
