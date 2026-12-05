@@ -21,7 +21,8 @@ fn assets() -> AssetSource {
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
     let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
-    AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"))
+    // vz.wad alone: the shipped game. Excluded: the DLC templates `DLC Armored Monster` 0x8000B850, `Panhard (DLCCON004)` 0x8000B9B9 and `DLC_Veyron (Assault)` 0x8000BA83, which only an install's `vz-patch.wad` can add (the DLC itself is `dlc01.wad`).
+    AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn every_drivable_cars_and_boats_control_seat_has_a_preset() {
             }
         }
     }
-    assert_eq!(checked, 606);
+    assert_eq!(checked, 603);
     let driver = pandemic_hash_m2("seat_driver");
     assert_eq!(missing, [(0x8000_85AA, driver), (0x8000_9D61, driver), (0x8000_A2A8, driver), (0x8000_A2AA, driver), (0x8000_A2AD, driver)]);
 }
