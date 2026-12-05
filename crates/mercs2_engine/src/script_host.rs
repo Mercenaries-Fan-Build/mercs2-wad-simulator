@@ -1535,13 +1535,15 @@ impl EngineHost for GameScriptHost {
     }
     /// `Object.GetYaw` (`0x5CC4E0`): the heading of the object's rotation in degrees (`× [0xBEAB1C]` =
     /// 180/π), by `0x823BC0`: `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` over the quaternion `(x, y, z, w)`
-    /// with `n` its squared length, the direction its +Z points in the ground plane. A live entity
-    /// answers from its `Transform`, an unrealized one from its SceneObject row.
+    /// with `n` its squared length, the direction its +Z points in the ground plane. The rotation is
+    /// GetTransform's (`FUN_00665AF0`, `0x5CC55C`): a live entity answers from its `Transform`, an unrealized
+    /// one from its SceneObject row through `FUN_00434F80` (`0x665B8C`), the stored i16s read back
+    /// ([`GuidMap::scene_frame`]).
     fn object_get_yaw(&mut self, guid: u64) -> f32 {
         let quat = match self.transform_of(guid) {
             Some(t) => t.rotation.to_array(),
             None => {
-                let row = u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene(key).map(|r| r.quat));
+                let row = u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene_frame(key).map(|(_, q)| q));
                 match row {
                     Some(q) => q,
                     None => return 0.0,
@@ -4484,6 +4486,28 @@ mod tests {
         let want = ahead.x.atan2(ahead.z).to_degrees();
         let got = host.borrow_mut().object_get_yaw(guid);
         assert!((got - want).abs() < 1e-3, "want {want}, got {got}");
+    }
+
+    /// An unrealized object's `Object.GetYaw` is GetTransform's slow path `FUN_00434F80` (`0x665B8C`): the
+    /// row's stored i16s read back, not the float last set. The row here holds a heading of 40° as a float and
+    /// one of -110° as i16s (a raw row write, which leaves the float alone).
+    #[test]
+    fn object_get_yaw_reads_an_unrealized_row_through_its_i16s() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let key = 0x000C_0004;
+        let float = mercs2_core::glam::Quat::from_rotation_y(40f32.to_radians()).to_array();
+        let stored = mercs2_core::hibernation::scene_object_quat(mercs2_core::glam::Quat::from_rotation_y((-110f32).to_radians()).to_array());
+        {
+            let guids = host.borrow().guids();
+            let mut gm = guids.borrow_mut();
+            gm.set_scene(key, mercs2_core::SceneRow { pos: [1.0, 2.0, 3.0], quat: float, template: 0, state: 0 });
+            assert!(gm.write_scene_row(key, [1.0, 2.0, 3.0], stored));
+        }
+        let want = yaw_degrees(mercs2_core::hibernation::scene_object_rotation(stored));
+        let got = host.borrow_mut().object_get_yaw(u64::from(key));
+        assert_eq!(got.to_bits(), want.to_bits(), "want {want}, got {got}");
+        assert!((got + 110.0).abs() < 0.01, "the i16 heading, got {got}");
+        assert!((yaw_degrees(float) - got).abs() > 100.0, "the float's heading differs");
     }
 
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
