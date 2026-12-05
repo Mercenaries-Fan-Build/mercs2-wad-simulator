@@ -287,7 +287,8 @@ fn mode_gates_read_argument_two_not_the_handle() {
     .unwrap();
 
     let h = host.borrow();
-    let p = h.player().roster.local().unwrap();
+    let players = h.player();
+    let p = players.roster.local().unwrap();
     assert!(!p.in_cinematic_mode(), "SetCinematicMode(p, false) must NOT enable cinematic mode");
     assert!(!p.input_enabled, "SetInputEnabled(p, false) must disable input");
 }
