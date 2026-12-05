@@ -14,7 +14,7 @@
 //! by `0x4E9C00(unit, buf, 100)` ([`BundleSource::gather`]), then, when more than one, sorted ascending by (type,
 //! key) unsigned (`0x4EAB20` -> `[0x2459F9C]` = `0x2489CA0`, compares `+4` then `+0`) and stripped of repeats by
 //! [`exe_dedup`] (`0x4EAC40` -> `[0x245A100]` = `0x248BC80`, compares both words), which drops more than repeats
-//! (retail defect #53: with a plain removal of repeats instead, 5 shipped bundles would differ, and 8 with one in the
+//! (retail defect #58: with a plain removal of repeats instead, 5 shipped bundles would differ, and 8 with one in the
 //! linked-unit pass below). `+0xC` = whether the unit carries the
 //! `Label` `0x2B8D1FDF` (`0x649440` on `0xDF8108`); when it does and its `ModelName` is non-zero, `+0` / `+4` =
 //! `{model, 0x5B724250}` (`0x6330E3`), which the request asks for at priority 1 before the references
