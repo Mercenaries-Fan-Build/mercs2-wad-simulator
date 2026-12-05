@@ -143,6 +143,7 @@ cargo run -p mercs2_probe -- shaderforge store-id PgSkyFP --low    # 0xa759fdb9,
 | `model_inject` | Inject external mesh geometry into a real model donor container. |
 | `orchestrator` | Destruction: the per-model state machine (`SWIT`/`NODE`/`STAT`/`CHDR`/`CEXE`). |
 | `placement` | `layers_static` world-placement loader (WAD block 29). |
+| `unit_bundle` | A population unit's asset bundle: the first build's unit order (`0x4E9A20`), the reference gather `0x4E9C00` over the templates' model, animation tables and linked units, and `0x632E10`'s sort and removal of repeats. Retail gate P5 in `mercs2_engine/tests/unit_bundle_retail.rs`. |
 | `placement_build` | Append a new `SceneObject` placement without overriding an existing entity. |
 | `world_index` | Layer-1 world block index: class, LOD tier/variant, state overlay, spatial extent of every block. |
 | `world` | World spatial constants used for validation. |
