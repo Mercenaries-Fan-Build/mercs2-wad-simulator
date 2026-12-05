@@ -1,8 +1,9 @@
 # mercs2_population
 
 The population / spawner system of the Mercenaries 2 reimplementation: the
-`PgSysPopulation` per-frame tick — budgeted death retirement, ambient crowd/traffic density budgeting,
-and the four-family simple-spawner pool that emits spawn requests.
+`PgSysPopulation` per-frame tick — budgeted death retirement, the ambient density update
+`DensityUpdate` (ported down to its placer, not yet ticked), and the four-family simple-spawner pool
+that emits spawn requests.
 
 ## What it is
 
@@ -20,10 +21,14 @@ code map records for `PgSysPopulation::Update` (PC `FUN_00502510`):
    queue. A spawner is a countdown timer; on elapse it emits one `SpawnRequest` and reloads.
 3. **Spawn-queue drain** — the queued requests are pulled out for the caller's spawn resolver.
 
-`density` supplies the ambient half: the per-tick budget (`10/10/2/2` people-far / people-near /
-vehicles-far / vehicles-near), the `>>1 & 0x7f7f7f7f` per-byte spawn-history decay, and the
-`TrafficControlEnum` gate (`Default` / `NoTraffic` / `NoVehicles` / `NoPeds` / `BanFaction` /
-`SingleFaction`) that decides whether a given faction channel may spawn in a zone.
+`density` supplies the ambient half: `density_update`, the exe's `DensityUpdate` (`FUN_005051A0`)
+with its people / vehicle batch (at most 10 a frame) and trickle (at most 2) dispatchers, their
+timers and draws, down to the call of the placer `FUN_00508D90` (the `AmbientPlacer` seam, not
+ported); the `>>1 & 0x7f7f7f7f` per-byte spawn-history decay; and the `TrafficControlEnum` gate
+(`Default` / `NoTraffic` / `NoVehicles` / `NoPeds` / `BanFaction` / `SingleFaction`) that decides
+whether a given faction channel may spawn in a zone. `PopulationWorld::tick` does not call
+`density_update` yet: its desired counts come from the region select `FUN_004D60E0` and its placer's
+lists from `FUN_00503020`, neither ported.
 
 `components` carries the population reflection components with their m2 hashes, record strides and
 recovered field defaults: `PopulationDensity`, `PopulationDynamicRoad`, `PopulationFlow`,
@@ -45,7 +50,7 @@ Provenance as the source itself states it:
 | Overall system | [`docs/reverse_engineer/population_spawner_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/population_spawner_code_map.md) (the recovered `PgSysPopulation` runtime, married Xbox↔PC), plus the component census in [`docs/mercs2-ecs/02_ai_perception_population.md`](../mercs2_workshop/data/mercs2-ecs/02_ai_perception_population.md) and `ai_code_map.md` §3. |
 | Per-frame fan-out | `PgSysPopulation::Update`, PC `FUN_00502510` (code map §3). |
 | Death system | PC `FUN_00500b40` (DeathCheck) → `FUN_00500ac0` (DeathCompute); pending list `DAT_00dd12e8` / count `DAT_00dd13ec`, timers `DAT_017959d0[i*0xc]`. Budget **20/frame** from the Xbox `li 0x14`; the 9-entry squared-distance table from Xbox `FUN_8235efc0` (code map §4). |
-| Density | Spawn-history decay `(w >> 1) & 0x7f7f7f7f` = PC `FUN_004e0510`; per-tick budgets `10/10/2/2` = Xbox `FUN_82367d28` (code map §9). Faction types 7 & 8 are skipped by the density loop. |
+| Density | Spawn-history decay `(w >> 1) & 0x7f7f7f7f` = PC `FUN_004e0510`. `DensityUpdate` = PC `FUN_005051A0` and its dispatchers `0x509680` / `0x509700` / `0x5098E0` / `0x509C50` / `0x509620` / `0x509490` / `0x5091E0` / `0x509240` / `0x509380` / `0x5093E0`, ported from the bytes; gate P1 (`tests/density_update_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. |
 | Simple spawners | `UpdateSimpleSpawners`, Xbox `FUN_82338768` ↔ PC `FUN_004e4100`; register `FUN_004e4620`; family procs `FUN_004e1590/1ad0/2110/1d50` draining queues `DAT_00dccb00/ce30/cfd0/d300` (Xbox lists `0x82C1F488/7B8/958/C88`). Class-manager `@0x00DF8510`. Instance field layout `+0x20 … +0x8c` recovered from the consumers (code map §6). |
 | Pool caps | `cdbsizes.ini`: `PopulationSimpleSpawner` 768, `PopulationList` 1024, `SpawnerAdjust` 16/16, `SpawnOnDeath` 384/128 (PC image strings). |
 | Component hashes/strides | The ECS census (`desc+0x24` stride, pool budget); each `*_HASH` is asserted equal to `mercs2_formats::hash::pandemic_hash_m2(ClassName)` in the crate's own tests. |
@@ -116,33 +121,39 @@ let touched = pop.tweak_attached_spawners(&SpawnerAdjust {
 assert_eq!(touched, 1);
 ```
 
-The ambient-density half is queried rather than ticked — it answers *how many* of a class a zone may
-emit this frame:
+The ambient density update runs one frame against the exe's inputs and its own state, and hands each
+placement to an `AmbientPlacer`:
 
 ```rust
-use mercs2_population::{
-    decay_spawn_history, traffic_allows, DensityController, PopulationDensity, SpawnFaction,
-    TrafficControl,
+use mercs2_core::random::Lcg;
+use mercs2_population::{density_update, AmbientPlacer, DensityInputs, DensityState, PlaceRequest};
+
+struct Placer;
+impl AmbientPlacer for Placer {
+    fn place(&mut self, req: &PlaceRequest, _rng: &mut Lcg) -> Result<i32, String> {
+        Err(format!("FUN_00508D90 not ported (site 0x{:08X})", req.site))
+    }
+}
+
+let inputs = DensityInputs {
+    players: 1, focus: 1,
+    desired_people: [2, 0, 0], desired_vehicles: [2, 0, 0], live_people: 0, live_vehicles: 0,
+    mode: [6, 0, 0], range: [0.0; 3], band: [0.0; 3], crowd: 0.0, vehicles_off: 0, dt: 1.0 / 60.0,
 };
-
-let ctl = DensityController::new();                       // budget defaults to 10/10/2/2
-let zone = PopulationDensity { traffic: TrafficControl::NoVehicles, ..Default::default() };
-
-assert_eq!(ctl.ped_allowance(&zone, 100, 0, true, SpawnFaction::Ped), 10); // min(headroom, budget)
-assert_eq!(ctl.vehicle_allowance(&zone, 100, 0, true), 0);                 // gated off by the zone
-assert!(!traffic_allows(TrafficControl::NoVehicles, SpawnFaction::Vehicle, None, None));
-assert_eq!(decay_spawn_history(0xFFFF_FFFF), 0x7F7F_7F7F);                 // per-byte halving
+let mut state = DensityState::default();
+density_update(&inputs, &mut state, &mut Lcg::game(), &mut Placer).unwrap(); // no timer has fired yet
+assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 ```
 
 ## Modules
 
 | Module | Owns |
 | --- | --- |
-| (crate root) | `PopulationWorld` — the host-owned bundle (`deaths` / `density` / `spawners`), the `tick` fan-out, the `take_requests` / `take_retired` drains, `tweak_attached_spawners`, and `SPAWN_EVENT_HASH`. |
+| (crate root) | `PopulationWorld` — the host-owned bundle (`deaths` / `spawners` / `units`), the `tick` fan-out, the `take_requests` / `take_retired` drains, `tweak_attached_spawners`, and `SPAWN_EVENT_HASH`. |
 | `death` | `DeathQueue` / `PendingDeath` + `DEATH_BUDGET_PER_FRAME` (20) and `DEATH_DISTANCE_SQ_TABLE` (9 squared radii) — the round-robin, distance-gated retirement of aged-out bodies. |
-| `density` | `DensityController` / `DensityBudget` + `decay_spawn_history`, `traffic_allows`, `density_faction_participates` — the per-tick ambient budgets, the spawn-history decay op, and the traffic-control gate. |
+| `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
-| `units` | `UnitCatalog` / `UnitChoice` — what a fired spawner spawns (`FUN_004E4150`): its `UnitList` drawn by its `UnitListWeighting` over the `PopulationList` data (`mercs2_formats::unit_list`), with the `Exhaustive*` bags and the vehicle set the density gate budgets by. |
+| `units` | `UnitCatalog` / `UnitChoice` — what a fired spawner spawns (`FUN_004E4150`): its `UnitList` drawn by its `UnitListWeighting` over the `PopulationList` data (`mercs2_formats::unit_list`), with the `Exhaustive*` bags and the vehicle set. |
 | `slot_table` | The pursuit/skirmish seed-table constants (`FUN_004d9840` / `FUN_004d742c`). |
 | `components` | The population reflection components with their m2 hashes, strides, pool budgets and recovered defaults, plus the `TrafficControl` / `DynamicRoadType` / `FlowControlType` / `NeedType` enums and the `SpawnFaction` spawn-list channels. |
 
@@ -155,16 +166,16 @@ assert_eq!(decay_spawn_history(0xFFFF_FFFF), 0x7F7F_7F7F);                 // pe
   * The death distance table's numeric constants were read on **Xbox** (`FUN_8235efc0`); the PC gate
     uses the same distance-select logic but the values were not read out on PC (§10.4).
 * **`PopulationDensity::caps` is five opaque ints.** The exact per-slot meaning lives in the unread
-  ambient driver `FUN_00503020`, so the columns are carried verbatim and consumed as caps by
-  `DensityController`. Likewise `SkirmishSpawnList::slots` is six raw ints — the engine mechanism picks
+  ambient driver `FUN_00503020` and the region select `FUN_004D60E0`, so the columns are carried
+  verbatim. Likewise `SkirmishSpawnList::slots` is six raw ints — the engine mechanism picks
   *a slot*, the *meaning* is content-authored data.
 * **Which region contains the player is the caller's decision.** The "best-priority containing region"
-  select is a spatial data query; this crate owns only the budgeted, traffic-gated *count* decision.
+  select (`FUN_004D60E0`, writer of the desired counts `density_update` reads) is not ported.
 * **Bounds.** A full spawn queue **drops** overflow (counted by `SpawnQueue::dropped()`), it does not
   overwrite; `SimpleSpawnerManager::register` **refuses** the 769th spawner (returns `None`).
 * **`PopulationSimpleSpawner` is a class-manager, not a flat descriptor** — which is why it never
   appeared in the 231-class registry TSVs.
-* The density faction loop **skips faction types 7 and 8** (`DENSITY_SKIP_FACTION_TYPES`); those channel
-  indices are not ambient-populated.
+* The 7 and 8 the density dispatchers test are the per-player mode `[0xED558C + 4p]`, not faction types:
+  those players take `FUN_00509700` in the people batch and are skipped by the trickle.
 </content>
 </invoke>
