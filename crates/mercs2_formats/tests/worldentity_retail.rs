@@ -292,7 +292,76 @@ fn template_seats_read_by_name() {
         both += usize::from(driver && s.controller.is_some());
         unflagged += usize::from(s.flags.is_none());
     }
-    assert_eq!((all.len(), seats, drivers, controls, both, unflagged), (959, 3670, 892, 1493, 874, 1));
+    // 248 of the 3,670 records repeat a vehicle's `NAME` and share its row
+    // (`link_rows_one_per_owner_and_sub_key`): every driver-seat template has one driver seat.
+    assert_eq!((all.len(), seats, drivers, controls, both, unflagged), (959, 3422, 805, 1408, 789, 1));
+}
+
+/// The link containers keep one row per (owner, sub-key) (`FUN_00649180`; `WorldEntity::link_rows`):
+/// `Alouette3 Attack (VZ) (Driver)` (`0x8000822C`) has two `PhysicalLink` records to `0x80006EB4` with one
+/// `NAME` (`mercs2_probe we-template 0x8000822C`), which make one child: in the mid-mission capture its
+/// links walk to 8 units with `0x80006EB4` once (gate P5's emulator child list, `kids 159`). Over every
+/// template, the records each reader collapses, and that no collapsed pair names two different secondary
+/// keys or units (so which one a row keeps is not discriminated by shipped data).
+#[test]
+fn link_rows_one_per_owner_and_sub_key() {
+    use mercs2_formats::physical_link::{template_physical_links, PhysicalLink};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let links = template_physical_links(&we).unwrap_or_else(|e| panic!("{e}"));
+    let unit = |child: u32, hard_point: u32, name: u32| PhysicalLink { child, hard_point, name, pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0] };
+    assert_eq!(
+        links[&0x8000_822C],
+        [unit(0x8000_6EB4, 0xEC96_D882, 0xEC96_D882), unit(0x8000_38E6, 0xB9A0_C454, 0xB9A0_C454), unit(0x8000_85EF, 0x7839_3CDD, 0xA62D_C8CD)]
+    );
+    // Per class: (records, owners with a collapsed pair, collapsed records, pairs whose first words differ).
+    let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    let mut census = Vec::new();
+    for (class, sub) in [("PhysicalLink", Some(2)), ("RiderLink", None), ("SeatLink", Some(2)), ("EntranceLink", Some(2)), ("Rider", Some(0))] {
+        let mut by_owner: BTreeMap<u32, Vec<&[u8]>> = BTreeMap::new();
+        for g in we.groups_of(class) {
+            for r in &g.records {
+                let Payload::Fixed(b) = &r.payload else { panic!("{class}: not fixed-size") };
+                for &k in &r.keys {
+                    by_owner.entry(k).or_default().push(b);
+                }
+            }
+        }
+        let (mut records, mut owners, mut collapsed, mut differ) = (0, 0, 0, 0);
+        for recs in by_owner.values() {
+            records += recs.len();
+            let key = |b: &[u8]| sub.map_or(word(b, 0), |i| word(b, i));
+            let mut seen: BTreeMap<u32, &[u8]> = BTreeMap::new();
+            let mut hit = false;
+            for &b in recs {
+                match seen.get(&key(b)) {
+                    Some(first) => {
+                        hit = true;
+                        collapsed += 1;
+                        // the secondary key (or, for `Rider`, the unit at +4) a row keeps against the one dropped
+                        let linked = |b: &[u8]| if class == "Rider" { word(b, 1) } else { word(b, 0) };
+                        differ += usize::from(linked(first) != linked(b));
+                    }
+                    None => {
+                        seen.insert(key(b), b);
+                    }
+                }
+            }
+            owners += usize::from(hit);
+        }
+        census.push((class, records, owners, collapsed, differ));
+    }
+    println!("[link rows] {census:?}");
+    assert_eq!(
+        census,
+        [
+            ("PhysicalLink", 2217, 43, 150, 0),
+            ("RiderLink", 38, 0, 0, 0),
+            ("SeatLink", 3670, 95, 248, 0),
+            ("EntranceLink", 4022, 163, 304, 0),
+            ("Rider", 914, 0, 0, 0)
+        ]
+    );
 }
 
 /// Whether a seated human keeps its phantom (`bIsRiderVulnerable`), over every template and seat
@@ -325,7 +394,7 @@ fn a_seat_types_seats_and_rider_vulnerable() {
         }
     }
     let census: Vec<_> = census.into_iter().collect();
-    assert_eq!(census, [("c", (57, 56, 0)), ("d", (805, 78, 0)), ("g", (385, 157, 44)), ("p", (785, 453, 24))]);
+    assert_eq!(census, [("c", (57, 56, 0)), ("d", (805, 0, 0)), ("g", (385, 134, 44)), ("p", (785, 422, 24))]);
 }
 
 /// Every template's `_BoatPhysics` reads by field name: 110 templates, and the `Speed Boat`'s
