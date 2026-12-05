@@ -16,10 +16,11 @@
 //! render-mesh substitute):
 //! * [`Shape::Mesh`] (`WpMeshShape16`) — the static building/terrain collision mesh, now DECODED
 //!   ([`mercs2_formats::havok::MeshShape`]: per-subpart frames over one quantized pool). A **building-scale** mesh
-//!   (small XZ span / low tri count) drops straight into the collider. A **terrain-scale** mesh (a full c3 cell, ≈400 m XZ span, ~10k–18k tris) is deliberately
+//!   (small XZ span) drops straight into the collider, however many triangles it has: the PMC hall
+//!   `pmcoutpost_interior_hq`'s floor is one 3,328-triangle mesh. A **terrain-scale** mesh (a full c3 cell, ≈400 m XZ span) is deliberately
 //!   NOT fed into the collider — that would re-create the 273k-triangle rebuild churn the heightfield fix
 //!   removed. The terrain heightfield already covers those cells, so a terrain-scale mesh is counted
-//!   ([`AuthoredCollision::n_terrain_mesh`]) and skipped. See [`TERRAIN_MESH_SPAN_M`]/[`TERRAIN_MESH_TRIS`].
+//!   ([`AuthoredCollision::n_terrain_mesh`]) and skipped. See [`TERRAIN_MESH_SPAN_M`].
 //! * [`Shape::Mopp`] — the MOPP BV-tree (`hkpMoppBvTreeShape` + `hkpMoppCode`) WRAPPING a `WpMeshShape16`
 //!   — its geometry IS the wrapped mesh (retail pairs 2 MOPP classes per WpMesh). So a MOPP alongside a
 //!   decoded WpMesh is NOT extra undecoded geometry; only a MOPP with NO decoded WpMesh in the body still
@@ -36,10 +37,6 @@ use mercs2_formats::havok::{ConvexHull, MeshShape, Shape};
 /// collider and kept OUT of the triangle set (the terrain heightfield covers it). A full c3 terrain cell
 /// spans ≈400 m in both X and Z; a building collider is ≤ ~40 m — so 300 m cleanly separates them.
 pub const TERRAIN_MESH_SPAN_M: f32 = 300.0;
-/// Triangle-count threshold above which a decoded `WpMeshShape16` is treated as terrain-scale (a second,
-/// independent guard on the same split: buildings run 15–~400 tris, terrain cells 9k–18k). Either guard
-/// tripping routes the mesh away from the collider.
-pub const TERRAIN_MESH_TRIS: usize = 2000;
 
 /// Model-local authored collision recovered from a `PHY2` body, plus the census the caller needs to
 /// decide whether it is a COMPLETE collider.
@@ -107,9 +104,7 @@ pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
                     saw_undecoded_mesh = true;
                 } else {
                     let [sx, sz] = mesh.xz_span();
-                    let terrain_scale = sx > TERRAIN_MESH_SPAN_M
-                        || sz > TERRAIN_MESH_SPAN_M
-                        || mesh.num_triangles() > TERRAIN_MESH_TRIS;
+                    let terrain_scale = sx > TERRAIN_MESH_SPAN_M || sz > TERRAIN_MESH_SPAN_M;
                     if terrain_scale {
                         out.n_terrain_mesh += 1;
                     } else {
@@ -376,6 +371,19 @@ mod tests {
             tris[1],
             [Vec3::new(100.0, -5.0, 50.0), Vec3::new(102.0, -5.0, 50.0), Vec3::new(100.0, -3.0, 52.0)]
         );
+    }
+
+    /// A building-scale mesh goes into the collider whatever its triangle count: the PMC hall's floor
+    /// (`pmcoutpost_interior_hq`, PHY2 mesh 0) is 3,328 triangles over a 55 × 95 m span. Here 3,328
+    /// triangles in a 60 m square.
+    #[test]
+    fn a_building_mesh_of_many_triangles_is_in_the_collider() {
+        let pool = vec![[0, 0, 0], [60, 0, 0], [60, 0, 60], [0, 0, 60]];
+        let tris = (0..3328).map(|i| if i % 2 == 0 { [0, 1, 2] } else { [0, 2, 3] }).collect();
+        let hall = authored_collision(&[Shape::Mesh(unit_frame_mesh(pool, tris)), Shape::Mopp, Shape::Mopp]);
+        assert_eq!((hall.n_mesh, hall.n_terrain_mesh), (1, 0));
+        assert_eq!(hall.tris.len(), 3328);
+        assert!(hall.is_complete());
     }
 
     #[test]
