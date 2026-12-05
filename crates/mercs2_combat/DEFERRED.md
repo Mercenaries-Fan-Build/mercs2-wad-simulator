@@ -49,11 +49,13 @@ section below), not a blind live capture.
 
 - **The exact Mercs2 numeric constants** `[faithful-blocker: CONFIRM-LIVE]` — the *algorithm* is
   recovered and structurally confirmed for Mercs2 (Xenon prototype scope names), but the numbers
-  (`1/30` stagger, `1.5 s` lifetime, force floor `200`, `amount × damageScale` per-target scale values,
-  the `DamageKey × ModifierKey` matrix) are the sibling WildStar's — the Mercs2 numeric bodies are
+  (`1/30` stagger, `1.5 s` lifetime, force floor `200`, `amount × damageScale` per-target scale values)
+  are the sibling WildStar's — the Mercs2 numeric bodies are
   genuine VMX128 in the prototype and a BSim cross-fork match fell below the noise floor. Each is marked
   `// CONFIRM-LIVE:` in `damage.rs`. The check: HW write-BP on the player's `RuntimeHealth.cur`
   (`FUN_0066f220 → … → FUN_006696a0`, `cur@+0x04`, stride `0xc`) in x32dbg and read the applied delta.
+  The `ModifierKey × DamageKey` matrix is the exe's own: `ModifierMatrix` (record `0x017BBD30`), loaded
+  from the shipped `materialparam` `ModifierKey` and gated by G18; the appliers above do not read it.
 
 - **Explosion body-set query** `[faithful-blocker: no]` — `detonate_explosion` finds targets by an ECS
   spatial sweep over entities carrying a `Health` (the local `RuntimeHealth` analog) within the blast
