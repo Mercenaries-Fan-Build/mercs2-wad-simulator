@@ -390,6 +390,15 @@ pub const PF_HERO: u32 = 0x1000;
 /// Bit `0x2000`: half-rate (check and step on alternate frames) unless `PF_EVERY_FRAME`.
 pub const PF_HALF_RATE: u32 = 0x2000;
 
+/// The `DamageKey` component (container `0x017BDF38`): the `DamageKeyEnum` value hash of the hits the
+/// entity deals, the ModifierKey matrix key of a round's hit (`0x00530BCB`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageKeyComponent(pub u32);
+
+/// `0xED057225`: the DamageKey of a round with no [`DamageKeyComponent`] (`0x00530BD6`), the
+/// RuntimeExplosion default too (`FUN_0052A680`). Its name is not cracked.
+pub const DEFAULT_DAMAGE_KEY: u32 = 0xED05_7225;
+
 /// `RuntimeOwnerGuid` (container `0x017BF158`): the shooter of a round, keyed by the round's guid
 /// (`FUN_00531CC0` writes `params[2]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
