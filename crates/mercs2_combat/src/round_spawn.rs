@@ -479,10 +479,12 @@ pub trait RoundHost: SceneHost {
     /// `FUN_004F30D0` with the record `{guid, 0}`: the deferred delete queue `0x016E9778` (nothing is queued while
     /// `[0x01711778]` is set, 0 in both captures; the 0x4000th record and later are dropped). The pool tick's
     /// eviction pushes it directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`,
-    /// `0x00475460` in both captures), which builds the same record. The queue is the engine's (36 producers): its
-    /// consumer `FUN_004F2BB0` (called once a frame at `0x004C9B7D`) drains it one record at a time and hands
-    /// each to `FUN_004F2A90`, which is [`delete_record`].
+    /// `0x00475460` in both captures), which builds the same record. The queue is the engine's (36 producers),
+    /// [`RoundHost::delete_queue`]: this is its [`DeleteQueue::push`]. Its consumer `FUN_004F2BB0` (called once a
+    /// frame at `0x004C9B7D`) is [`consume`].
     fn queue_delete(&mut self, guid: u32);
+    /// The deferred delete queue `0x016E9778` [`RoundHost::queue_delete`] writes and [`consume`] drains.
+    fn delete_queue(&mut self) -> &mut DeleteQueue;
     /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. With no SceneObject row (`0x017C02D8`)
     /// it returns at once (`0x004F6AD3`), sweeping nothing: no ids. Among what it does otherwise, its sweep
     /// (`0x004F6B92`–`0x004F6BF2`) removes `guid`'s row from each runtime container whose id in
@@ -524,6 +526,114 @@ pub trait RoundHost: SceneHost {
 pub struct DeleteRecord {
     pub guid: u32,
     pub bytes: [u8; 4],
+}
+
+/// `0x004F30FF`: the delete queue holds at most this many records; the producer drops the rest.
+pub const DELETE_QUEUE_CAP: usize = 0x4000;
+/// The delete queue's one registered consumer (`[0x01175D2C]` = `~0` in both captures; `FUN_004F2910` registers it
+/// through `0x004F3170`): bit 0 of the tags.
+pub const DELETE_CONSUMER: usize = 0;
+
+/// The deferred delete queue `0x016E9778`: the records with their u16 tags (`0x01709778`), the count `[0x016E9730]`
+/// being their number. The engine's: 36 producers write it through `FUN_004F30D0` ([`DeleteQueue::push`]); the
+/// frame's consumer `FUN_004F2BB0` is [`consume`]. Gate G29 (`gen_g29_delete_queue.py`) runs the producer, the
+/// drain, the compaction and the consumer from the mid-mission capture's bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteQueue {
+    /// The records in order, each with its tag: the consumer bits that have yet to take it.
+    pub records: Vec<(DeleteRecord, u16)>,
+    /// `[0x016E9734]`: the registered consumers' bits, a new record's tag.
+    pub mask: u16,
+    /// `[0x016E9738 + 4i]`: consumer `i`'s count of records to take (signed: the drain's `jle`).
+    pub pending: [i32; 16],
+    /// The byte `[0x01711778]`: while set nothing is queued (`0x00477221`, `FUN_004F30D0`'s head in both captures'
+    /// slot `[0x02450014]`) and the drain gives nothing (`0x02461AF3`). 0 in both captures.
+    pub disabled: bool,
+}
+
+impl Default for DeleteQueue {
+    /// The queue both captures hold before anything is queued: [`DELETE_CONSUMER`] registered (mask `0x0001`), no
+    /// records. What calls the registration `FUN_004F2910` (the dword `0x00BB145C`, a table entry beside its
+    /// unregister `0x004F2970`) is unread; the new-game capture already has it.
+    fn default() -> Self {
+        DeleteQueue { records: Vec::new(), mask: 1 << DELETE_CONSUMER, pending: [0; 16], disabled: false }
+    }
+}
+
+impl DeleteQueue {
+    /// `FUN_004F30D0` (`esi` = the record): unless [`DeleteQueue::disabled`] or the queue holds
+    /// [`DELETE_QUEUE_CAP`] records (both silent drops), append the record with [`DeleteQueue::mask`] as its tag and
+    /// raise the pending count of each consumer in the mask (`0x004F30DE`–`0x004F315F`).
+    pub fn push(&mut self, record: DeleteRecord) {
+        if self.disabled || self.records.len() >= DELETE_QUEUE_CAP {
+            return;
+        }
+        self.records.push((record, self.mask));
+        for (i, p) in self.pending.iter_mut().enumerate() {
+            if self.mask >> i & 1 != 0 {
+                *p = p.wrapping_add(1);
+            }
+        }
+    }
+
+    /// The drain `FUN_004F2FA0` (`jmp [0x0245EA28]`, `0x02461AF0` in both captures) for `consumer`: at most one record
+    /// (the end bound `arg + 8`, `0x02461BAB`). Nothing while [`DeleteQueue::disabled`] or the consumer's pending
+    /// count is not above 0. Otherwise the walk starts at the first record every call and takes the first whose tag
+    /// has the consumer's bit (`[0x0245FE2C]` = 1 shifted by the consumer), clearing the bit; a tag that became 0
+    /// runs the compaction [`DeleteQueue::compact`] (`0x02461C0B`); then the pending count goes down by one, or to 0
+    /// when nothing was taken (`0x02461C24`–`0x02461C5B`).
+    pub fn drain(&mut self, consumer: usize) -> Option<DeleteRecord> {
+        if self.disabled || self.pending[consumer] <= 0 {
+            return None;
+        }
+        let bit = 1u16 << consumer;
+        let mut taken = None;
+        let mut emptied = false;
+        for (record, tag) in &mut self.records {
+            if *tag & bit != 0 {
+                *tag &= !bit;
+                emptied = *tag == 0;
+                taken = Some(*record);
+                break;
+            }
+        }
+        if emptied {
+            self.compact();
+        }
+        match taken {
+            Some(_) => self.pending[consumer] -= 1,
+            None => self.pending[consumer] = 0,
+        }
+        taken
+    }
+
+    /// The compaction `0x004F3310` (`jmp [0x0245A174]`, `0x006C74B0` in both captures): the records whose tag is not 0
+    /// stay, in order.
+    pub fn compact(&mut self) {
+        self.records.retain(|&(_, tag)| tag != 0);
+    }
+}
+
+/// `FUN_004F2BB0` (`jmp [0x0245A060]`, `0x0248ACC0` in both captures), once a frame at `0x004C9B7D`: while the drain
+/// gives [`DELETE_CONSUMER`] a record ([`DeleteQueue::drain`] on [`RoundHost::delete_queue`]), [`delete_record`]
+/// with it (its answer is not read). A record queued meanwhile, by [`delete_record`]'s callees, is taken in the same
+/// call. Then the exe drains a second queue (`FUN_004F2D10`: guids only, counts `0x01739808`, CS `0x01751850`) into
+/// `{guid, 0}` records for [`delete_record`]; that queue's producers are unread and none is ported, so it is empty
+/// in the port (empty in both captures as well); it is listed in the support inventory.
+pub fn consume<H: RoundHost>(world: &mut World, table: &ProjectileTable, spawn: &mut RoundSpawn, host: &mut H) -> Result<(), String> {
+    drain_each(host, H::delete_queue, |host, record| delete_record(world, table, spawn, host, &record).map(|_| ()))
+}
+
+/// [`consume`]'s loop: `action` with each record the drain gives, until it gives none (`0x0248ACC8`–`0x0248AD0F`).
+fn drain_each<T: ?Sized>(
+    ctx: &mut T,
+    queue: fn(&mut T) -> &mut DeleteQueue,
+    mut action: impl FnMut(&mut T, DeleteRecord) -> Result<(), String>,
+) -> Result<(), String> {
+    while let Some(record) = queue(ctx).drain(DELETE_CONSUMER) {
+        action(ctx, record)?;
+    }
+    Ok(())
 }
 
 /// `FUN_004F2A90` (`eax` = the record): what the delete queue's consumer `FUN_004F2BB0` does with each record it
@@ -1554,6 +1664,9 @@ mod tests {
         fn queue_delete(&mut self, _guid: u32) {
             panic!("G22 runs FUN_00531850 only")
         }
+        fn delete_queue(&mut self) -> &mut DeleteQueue {
+            panic!("G22 runs FUN_00531850 only")
+        }
         fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
@@ -2069,6 +2182,9 @@ mod tests {
         fn queue_delete(&mut self, _guid: u32) {
             panic!("G23 runs FUN_00531CC0 only")
         }
+        fn delete_queue(&mut self) -> &mut DeleteQueue {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
         fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
@@ -2337,6 +2453,8 @@ mod tests {
         human: bool,
         health: Option<[f32; 2]>,
         scene_instance: u32,
+        /// The queue [`RoundHost::queue_delete`] writes besides logging `Q`.
+        queue: DeleteQueue,
     }
 
     impl PoolHost {
@@ -2480,6 +2598,10 @@ mod tests {
         }
         fn queue_delete(&mut self, guid: u32) {
             self.calls.push(format!("Q:0x{guid:08X}:0x00000000"));
+            self.queue.push(DeleteRecord { guid, bytes: [0; 4] });
+        }
+        fn delete_queue(&mut self) -> &mut DeleteQueue {
+            &mut self.queue
         }
         fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
             match self.g27 {
@@ -2947,5 +3069,121 @@ mod tests {
         let rec = DeleteRecord { guid: 0x4000_0002, bytes: [0; 4] };
         assert!(delete_record(&mut world, &table, &mut spawn, &mut host, &rec).unwrap());
         assert!(world.get::<&RuntimeOwnerGuid>(pooled).is_err() && world.get::<&RuntimeProjectile>(pooled).is_ok());
+    }
+
+    /// G29's queue state: the count, the mask, pending 0 and 1 (as the u32s the generator reads), then the records
+    /// (guid:word2:tag) of indices 0..min(count, 8) and, past 8, the last three.
+    fn g29_state(q: &DeleteQueue) -> String {
+        let n = q.records.len();
+        let mut idx: Vec<usize> = (0..n.min(8)).collect();
+        if n > 8 {
+            idx.extend(8.max(n - 3)..n);
+        }
+        let recs: Vec<String> = idx
+            .iter()
+            .map(|&i| {
+                let (r, tag) = q.records[i];
+                format!("{i}=0x{:08X}:0x{:08X}:0x{tag:04X}", r.guid, u32::from_le_bytes(r.bytes))
+            })
+            .collect();
+        let recs = if recs.is_empty() { "-".to_string() } else { recs.join(",") };
+        format!("{n}\t0x{:04X}\t{}\t{}\t{recs}", q.mask, q.pending[0] as u32, q.pending[1] as u32)
+    }
+
+    fn g29_record(guid: &str, word2: &str) -> DeleteRecord {
+        DeleteRecord { guid: hex(guid), bytes: hex(word2).to_le_bytes() }
+    }
+
+    fn the_queue(q: &mut DeleteQueue) -> &mut DeleteQueue {
+        q
+    }
+
+    /// Gate G29 (`gen_g29_delete_queue.py`): [`DeleteQueue::push`] against `FUN_004F30D0`, and [`consume`]'s loop
+    /// with [`DeleteQueue::drain`] and [`DeleteQueue::compact`] against `FUN_004F2BB0`, all run from the exe's bytes
+    /// on the mid-mission capture (the drain `0x02461AF0` with its VM-given record base, the compaction
+    /// `0x006C74B0`, the second queue `FUN_004F2D10`), `FUN_004F2A90` hooked to log each record it is handed with
+    /// the queue at that moment. Twelve scenarios from MM's queue (its one record `{0x4004B0C7, 0x04000000}`):
+    /// FIFO order, a second consumer's bit keeping records, tags without the consumer's bit skipped from index 0,
+    /// a tag-0 record dropped by another's compaction, the disable byte, pending counts at 0, above the records and
+    /// below 0, a record queued during a delivery taken in the same call, and the `0x4000` cap.
+    #[test]
+    fn delete_queue_matches_fun_004f2bb0() {
+        let table = include_str!("../gate_data/weapons/g29_delete_queue.tsv");
+        let mut lines = table.lines();
+        let init: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        assert_eq!(init[..5], ["init", "1", "0x0001", "1", "0"], "MM's queue");
+        let mut mm = DeleteQueue::default();
+        mm.pending[0] = 1;
+        mm.records.push((g29_record("0x4004B0C7", "0x04000000"), 1));
+        assert_eq!(g29_state(&mm), init[1..].join("\t"), "MM's queue");
+        let mut q = mm.clone();
+        let (mut scenarios, mut produced, mut consumed, mut delivered) = (0, 0, 0, 0);
+        while let Some(line) = lines.next() {
+            let c: Vec<&str> = line.split('\t').collect();
+            match (c[0], c.get(1).copied()) {
+                ("scenario", _) => {
+                    q = mm.clone();
+                    scenarios += 1;
+                }
+                ("op", Some("mask")) => q.mask = c[2].parse().unwrap(),
+                ("op", Some("pending")) => q.pending[c[2].parse::<usize>().unwrap()] = c[3].parse::<u32>().unwrap() as i32,
+                ("op", Some("disabled")) => q.disabled = c[2] == "1",
+                ("op", Some("count")) => q.records.resize(c[2].parse().unwrap(), (DeleteRecord { guid: 0, bytes: [0; 4] }, 0)),
+                ("op", Some("produce")) => {
+                    q.push(g29_record(c[2], c[3]));
+                    assert_eq!(lines.next().unwrap(), format!("state\t{}", g29_state(&q)), "{line}");
+                    produced += 1;
+                }
+                ("op", Some("consume")) => {
+                    let mut during = (c.len() > 2).then(|| g29_record(c[2], c[3]));
+                    let mut got = Vec::new();
+                    drain_each(&mut q, the_queue, |q, r| {
+                        got.push("drain\t1".to_string());
+                        got.push(format!("record\t0x{:08X}\t0x{:08X}\t{}", r.guid, u32::from_le_bytes(r.bytes), g29_state(q)));
+                        if let Some(d) = during.take() {
+                            q.push(d);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(during.is_none(), "{line}: the record to queue during a delivery was not queued");
+                    // The second queue is not ported (none of its producers is): empty, as in MM.
+                    got.extend(["drain\t0".to_string(), "second\t0".to_string(), format!("state\t{}", g29_state(&q))]);
+                    for g in got {
+                        delivered += usize::from(g.starts_with("record"));
+                        assert_eq!(lines.next().unwrap(), g, "{line}");
+                    }
+                    consumed += 1;
+                }
+                _ => panic!("unknown line {line}"),
+            }
+        }
+        assert_eq!((scenarios, produced, consumed, delivered), (12, 17, 16, 20), "G29 scenarios, produces, consumes, records delivered");
+    }
+
+    /// [`consume`] hands each queued record to [`delete_record`]: a round [`destroy_round`] deleted loses its
+    /// RuntimeOwnerGuid (and the emptied entity goes) in the frame's consume, and the queue is empty after.
+    #[test]
+    fn consume_hands_each_record_to_delete_record() {
+        let mut host = PoolHost { check: true, id_rows: [0x4000_0001, 0x4000_0002].into(), swept: vec![RUNTIME_OWNER_GUID_ID], g27: Some(0), ..PoolHost::default() };
+        let mut world = World::new();
+        let mut table = ProjectileTable::default();
+        let mut spawn = RoundSpawn::default();
+        let mut rounds = Vec::new();
+        for guid in [0x4000_0001, 0x4000_0002] {
+            let mut r = record(&["0"; 19].join(","));
+            r.flags = PF_LAUNCHED;
+            let e = world.spawn((r, RuntimeOwnerGuid(7)));
+            table.insert(guid, e);
+            destroy_round(&mut world, &mut table, &mut spawn, &mut host, guid).unwrap();
+            rounds.push(e);
+        }
+        assert_eq!(host.queue.records.len(), 2);
+        host.calls.clear();
+        consume(&mut world, &table, &mut spawn, &mut host).unwrap();
+        assert!(host.queue.records.is_empty() && host.queue.pending[DELETE_CONSUMER] == 0);
+        assert!(rounds.iter().all(|&e| !world.contains(e)) && spawn.deleted.is_empty());
+        let order: Vec<&String> = host.calls.iter().filter(|c| c.starts_with("C:")).collect();
+        assert_eq!(order, ["C:0x40000001:0:0:0", "C:0x40000002:0:0:0"]);
     }
 }
