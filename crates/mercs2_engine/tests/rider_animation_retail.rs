@@ -137,6 +137,94 @@ fn the_seated_hero_sits_where_the_capture_holds_him() {
     assert_eq!(hero.counter, 2, "the first child's counter from 0 (catalog 75): max(0, 1) + 1");
 }
 
+/// The seat's RuntimePhysicalLink row comes and goes with the seat, through the game's route (`Vehicle.Enter` /
+/// `Vehicle.Exit` → `GameScriptHost::take_seat_changes` → `StreamingWorld::seat_change`):
+/// - in the Speed Boat's driver seat, the boat holds the rider's row: the seat's SeatLink hardpoint, the rider,
+///   no offset, the boat's key + 1, identity (`0x534B14`..`0x534B81`); the add listener `0x5182C0` took the
+///   rider out of the grid, and a link-tree pass over the boat writes the rider's row;
+/// - moved to the passenger seat, the immediate seat exits it first (`0x53A13F`) and the seat link writes the
+///   passenger seat's hardpoint;
+/// - out, the unseat `FUN_00534BE0` (`0x534D13`) leaves no row and no owner, the remove listener `0x5181E0` put
+///   the rider back into the grid, and a pass over the boat no longer moves it.
+#[test]
+fn the_seat_row_comes_and_goes_with_the_seat() {
+    use mercs2_engine::script::{Guid, ScriptHost};
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut discovered = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut discovered).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let links = host.borrow().physical_links();
+    let at = [100.0f32, 0.0, 100.0];
+    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+    sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+
+    let spawn = |name: &str, x: f32| {
+        let g: Guid = sh.eval(&format!("return Pg.Spawn({name:?}, {x}, {}, {})", at[1], at[2])).unwrap_or_else(|e| panic!("{name}: {e}"));
+        u32::try_from(g.raw()).unwrap_or_else(|_| panic!("{name}: no entity key"))
+    };
+    let boat = spawn("Speed Boat", at[0]);
+    let rider = spawn("Chris", at[0] + 10.0);
+    assert_eq!(guids.borrow().scene(boat).map(|r| r.template), Some(SPEED_BOAT));
+    assert!(sw.borrow().in_grid(rider), "the spawned rider is in the grid");
+    sh.lua().globals().set("uBoat", Guid(u64::from(boat))).unwrap_or_else(|e| panic!("{e}"));
+    sh.lua().globals().set("uRider", Guid(u64::from(rider))).unwrap_or_else(|e| panic!("{e}"));
+    let hardpoint = |kind: &str| {
+        let seats = sw.borrow();
+        mercs2_formats::seat_link::seat_of_type(&seats.template_seats()[&SPEED_BOAT], kind).unwrap_or_else(|| panic!("the Speed Boat has no seat {kind:?}")).hard_point
+    };
+    let drain = || {
+        let changes = host.borrow_mut().take_seat_changes();
+        assert!(!changes.is_empty(), "the script changed a seat");
+        for c in &changes {
+            sw.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("{e}"));
+        }
+    };
+    let row = || links.borrow().record(boat, rider).copied();
+    // A pass over the boat (its row posted as its SetTransform's listener `0x4FD400` posts it), the rider's row
+    // first moved away: whether the pass writes the rider's row back.
+    let pass_moves_rider = || {
+        let away = mercs2_core::SceneRow { pos: [-1.0, -2.0, -3.0], ..*guids.borrow().scene(rider).expect("the rider's row") };
+        guids.borrow_mut().set_scene(rider, away);
+        let b = *guids.borrow().scene(boat).expect("the boat's row");
+        let write = mercs2_core::TransformWrite { key: boat, pos: b.pos, quat: mercs2_core::hibernation::scene_object_quat(b.quat) };
+        sw.borrow_mut().link_tree_hears(&[write]).unwrap_or_else(|e| panic!("{e}"));
+        sw.borrow_mut().link_pass(&mut ecs.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
+        guids.borrow().scene(rider).expect("the rider's row").pos != away.pos
+    };
+
+    sh.exec("assert(Vehicle.Enter(uBoat, uRider, \"d\"))", "@enter").unwrap_or_else(|e| panic!("{e}"));
+    drain();
+    let seated = mercs2_core::LinkRecord { hardpoint: hardpoint("d"), child: rider, position: [0.0; 3], serial: boat + 1, rotation: [0.0, 0.0, 0.0, 1.0] };
+    assert_eq!(row(), Some(seated), "the driver seat's row");
+    assert_eq!(links.borrow().owner_of(rider), Some(boat));
+    assert!(!sw.borrow().in_grid(rider), "0x5182C0 took the rider out of the grid");
+    assert!(pass_moves_rider(), "the pass places the seated rider");
+
+    sh.exec("assert(Vehicle.Enter(uBoat, uRider, \"p\"))", "@move").unwrap_or_else(|e| panic!("{e}"));
+    drain();
+    assert_ne!(hardpoint("p"), hardpoint("d"));
+    assert_eq!(row().map(|r| r.hardpoint), Some(hardpoint("p")), "the passenger seat's row");
+    assert_eq!(links.borrow().attached_under(boat).iter().filter(|&&k| k == rider).count(), 1, "one row of the rider");
+
+    sh.exec("assert(Vehicle.Exit(uRider))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+    drain();
+    assert_eq!(row(), None, "the unseat erased the row");
+    assert_eq!(links.borrow().owner_of(rider), None);
+    assert!(sw.borrow().in_grid(rider), "0x5181E0 put the rider back into the grid");
+    assert!(!pass_moves_rider(), "a pass over the boat leaves the rider");
+}
+
 /// Every driver's seat of every vehicle template, by what its `Idle` and its steering states play.
 /// The lookup's placeholder is in no animgroup (`mercs2_probe find-ref 0x9D886544`: the resident
 /// tables only), so a state that resolves to it has no clip in the game's data.
