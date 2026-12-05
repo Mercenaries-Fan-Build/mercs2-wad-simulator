@@ -1870,6 +1870,86 @@ pub struct CarRays<'a, H> {
     pub world: &'a mut dyn CarRayWorld<H>,
 }
 
+/// The filter info the forward cast `0x44CE10` hands the game shape cast (`mov edi, 0x364D8`, `0x44D0FF`).
+pub const CAR_FORWARD_CAST_FILTER: u32 = 0x364D8;
+/// `f32 [0xB9C174]` = 10.0: the least speed across the body's up axis at which the forward cast casts
+/// (`0x44CF07`).
+const CAR_FORWARD_CAST_SPEED: u32 = 0x4120_0000;
+/// `f32 [0xB9854C]` = 0.2: the forward cast's length beyond the body's half length (`0x44CFA7`).
+const CAR_FORWARD_CAST_MARGIN: u32 = 0x3E4C_CCCD;
+
+/// What the forward cast `0x44CE10` hands the game shape cast `0x414CD0` (`0x44D109`–`0x44D133`): an
+/// `hkpSphereShape` (`0x8A92B0`: vtable `0xB56F9C`, type 2) of radius `radius` moved from `start` (the start
+/// block: the point, w the dword 1, the quaternion (0, 0, 0, 1)) to `end` (EDX), with the filter info
+/// `filter` ([`CAR_FORWARD_CAST_FILTER`]). The other words are fixed (gated, `gate/car_forward_cast.py`): the
+/// manager `[0x117504C]`, four zero arguments (the last the any-hit byte), and the EAX block {0, −FLT_MAX,
+/// FLT_MAX, the three globals `0x11766F0`..`0x11766F8` (0 in every capture read), flags byte 0} (`0x44D02C`–`0x44D0FB`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarForwardCastQuery {
+    pub radius: f32,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub filter: u32,
+}
+
+/// The owner of the `0x2001` link a forward-cast hit's record names (`+0x18`, its owner `[link + 0x40]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarForwardHitLink {
+    /// The record's link is 0 (`0x44D1E9`).
+    None,
+    /// The link's owner is 0 (`0x44D1F4`).
+    Ownerless,
+    /// The link's owner, by its guid.
+    Owner(u32),
+}
+
+/// A hit of the game shape cast as the forward cast reads its record (`0x414610`'s: `+0x18` the link,
+/// `+0x20` the object, `+0x24` the dword `0xEEEEFFFF`, `+0x28` a word): the low dwords of the hit object's
+/// properties `0x2003` and `0x2007` as `0x407BC0` answers them (the first entry of the key in the object's
+/// array `+0x74` (count `+0x78`), else 0), as floats, and the link's owner. The record's `+0x24` / `+0x28`
+/// go only to the owner's calls, which are not ported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarForwardHit {
+    pub property_2003: f32,
+    pub property_2007: f32,
+    pub link: CarForwardHitLink,
+}
+
+/// Where the forward cast [`CarActor::forward_cast`] returned: below the speed (`0x44CF14`), a miss (`0x44D13A`),
+/// the `0x2003` property not above 0 (`0x44D16D`), the energy below it (`0x44D1B1`), the mass not above the
+/// `0x2007` property (`0x44D1DA`), no link (`0x44D1E9`), an ownerless link (`0x44D1F4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarForwardExit {
+    Slow,
+    Miss,
+    Property2003,
+    Energy,
+    Mass,
+    NoLink,
+    NoOwner,
+}
+
+/// The game shape cast `0x414CD0` as the forward cast calls it: `Ok(None)` for a miss (record `+0x20` 0),
+/// `Ok(Some)` for a hit.
+pub trait CarForwardCast {
+    fn cast(&mut self, query: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String>;
+}
+
+/// The game's [`CarForwardCast`] today: the world shape cast (`0x414CD0` → `0x415390` → `0x4150E0` →
+/// `hkpWorldLinearCaster::linearCast` `0x416810` → castAabb → the agents' linearCast through `0x8BF1B0` →
+/// the collector `0x412EC0` and the record `0x414610`) is not ported (the worldcast stream's shape-cast
+/// seam), so a cast is an error naming it.
+pub struct UnportedForwardCast;
+
+impl CarForwardCast for UnportedForwardCast {
+    fn cast(&mut self, query: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String> {
+        Err(format!(
+            "the car's forward cast 0x44CE10 casts a sphere of radius {} from {:?} to {:?} (filter 0x{:X}) through the game shape cast 0x414CD0 (hkpWorldLinearCaster 0x416810): not ported",
+            query.radius, query.start, query.end, query.filter
+        ))
+    }
+}
+
 /// One axle's sums of the suspension `0x449DC0` (0x34 bytes on its stack, `[esp+0x40]` and
 /// `[esp+0x74]`; `0x44F4E0` adds each wheel): index 0 the steered wheels, 1 the others.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -2857,12 +2937,13 @@ impl CarActor {
     ///    names (`0x44DA93`–`0x44DAA4`). Without one nothing is cast and nothing changes.
     /// 3. After a cast (`0x44DAB1`): the index + 1, 0 once it equals the wheel count, and −1 when any
     ///    wheel's [`CarActorWheel::hit_guid`] is 0 (`0x44DAE2`, `0x44DB2D`).
-    /// 4. With the owner's `+0x40` set, `0x44CE10(actor, dt)` (`0x44DB50`), which is not ported: an error.
+    /// 4. With the owner's `+0x40` set, the forward cast `0x44CE10(actor, dt)` (`0x44DB50`,
+    ///    [`CarActor::forward_cast`]) through `forward`.
     ///
     /// An index the round robin reaches past the wheels (a car without wheels: step 1 leaves the index 0,
     /// and the next cast reads the actor's first wheel slot, which the ctor never filled) is a retail read
     /// of an unwritten pointer (`0x44DA9C`): an error (retail-defect catalog #57).
-    pub fn wheel_casts<H: Copy + std::fmt::Debug>(&mut self, body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &mut CarRays<H>, dt: f32, first: bool) -> Result<(), String> {
+    pub fn wheel_casts<H: Copy + std::fmt::Debug>(&mut self, body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &mut CarRays<H>, forward: &mut dyn CarForwardCast, dt: f32, first: bool) -> Result<(), String> {
         use mercs2_physics::hkp::sse::{add, mul};
         let n = self.wheels.len();
         if owner_flag_40 || self.cast_index == -1 {
@@ -2878,7 +2959,7 @@ impl CarActor {
                 cast = self.wheels[1..].iter().any(|w| cos > add(add(mul(w.normal[2], w0[2]), mul(w.normal[1], w0[1])), mul(w.normal[0], w0[0])));
             }
             if !cast {
-                return Self::after_casts(owner_flag_40);
+                return Self::after_casts(body, owner_flag_40, rays, forward, dt);
             }
             let k = usize::try_from(self.cast_index).ok().filter(|&k| k < n).ok_or_else(|| {
                 format!("the wheel cast schedule 0x44D9B0 casts wheel {} of {n}: the actor's wheel slot at 0x44DA9C was never written (retail-defect catalog #57)", self.cast_index)
@@ -2892,15 +2973,97 @@ impl CarActor {
         if self.wheels.iter().any(|w| w.hit_guid == 0) {
             self.cast_index = -1;
         }
-        Self::after_casts(owner_flag_40)
+        Self::after_casts(body, owner_flag_40, rays, forward, dt)
     }
 
-    /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`): with the owner's `+0x40` set, `0x44CE10`.
-    fn after_casts(owner_flag_40: bool) -> Result<(), String> {
-        if owner_flag_40 {
-            return Err("the wheel cast schedule 0x44D9B0 with the owner's +0x40 set: 0x44CE10 (0x44DB50) is not ported".into());
+    /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`): with the owner's `+0x40` set, the forward cast `0x44CE10(actor,
+    /// dt)` ([`CarActor::forward_cast`]) on the body and the main link's shape (the actor's body `+0x260` is link 0's,
+    /// the main link's: [`HavokGame::insert_car`]).
+    fn after_casts<H>(body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &CarRays<H>, forward: &mut dyn CarForwardCast, dt: f32) -> Result<(), String> {
+        if !owner_flag_40 {
+            return Ok(());
         }
-        Ok(())
+        let link = rays.main_link.ok_or("the forward cast 0x44CE10 reads the actor's body shape: the port's main link is missing")?;
+        Self::forward_cast(body, link.shape, dt, forward).map(|_| ())
+    }
+
+    /// The forward cast `0x44CE10(actor, dt)` (`ret 8`) on the actor's body `body` (`+0x260`) and its shape
+    /// `shape` (`+0x10`), every step SSE in the listing's operand order unless said:
+    ///
+    /// 1. d = (v.x·u.x + v.y·u.y) + u.z·v.z with v the linear velocity (`+0x1A0`) and u the rotation's second
+    ///    column (`+0xF0`); v′ = v − u·d; the speed s = √((v′z² + v′y²) + v′x²) (the root `0x401740`, x87 at 53
+    ///    bits). With [`CAR_FORWARD_CAST_SPEED`] above s (`fcomip`/`ja`, so a NaN goes on) it returns
+    ///    (`0x44CF14`).
+    /// 2. The direction n = v′ normalized by `0x401630` (its own sum (x² + y²) + z², the root at 53 bits, and
+    ///    1.0 / f32(root) times x, y, z, the factor first for y and z; a root equal to 0 gives 0, which s ≥ 10
+    ///    never reaches).
+    /// 3. The shape's getAabb (vtable `+0x1C`) at the identity `[0xBF65A0]` with tolerance 0: the radius
+    ///    r = (max.x − min.x)·0.5, the length L = ((f32(s)·dt)·2.0 + (max.z − min.z)·0.5) + 0.2, the height
+    ///    c = (min.y + max.y)·0.5; start = c·u + p per lane with p the translation (`+0x110`), end = start + L·n
+    ///    (x: start.x + L·n.x; y and z: start + n·L).
+    /// 4. The game shape cast ([`CarForwardCast`], `0x414CD0`): a miss returns (`0x44D13A`).
+    /// 5. A hit: unless its `0x2003` property is above 0 (`comiss`/`jbe`, a NaN returns) it returns; then with
+    ///    getMass m, ((m·f32(s))·f32(s))·0.5 (x87) below the property (`jb`, a NaN returns) returns; then m at
+    ///    or below the `0x2007` property (`jbe`, a NaN returns) returns; then no link or an ownerless link returns.
+    /// 6. Else the link owner's vtable `+0xB0` and `+0xB4` (dt, the link, the record's `+0x24` and `+0x28`; the
+    ///    car and hero owner classes' are `0x433770` / `0x433820`, which send and post game messages): not
+    ///    ported, an error.
+    ///
+    /// The function writes nothing but its stack (gated): it changes no actor or body word. The answer names the
+    /// return it took ([`CarForwardExit`]).
+    pub fn forward_cast(body: &mercs2_physics::hkp::RigidBody, shape: &RootShape, dt: f32, forward: &mut dyn CarForwardCast) -> Result<CarForwardExit, String> {
+        use mercs2_physics::hkp::body::IDENTITY_TRANSFORM;
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{fmul, fsqrt, ld};
+        let m = &body.motion;
+        let u = m.rotation[1];
+        let p = m.translation;
+        let v = m.linear_velocity;
+        let d = add(add(mul(v[0], u[0]), mul(v[1], u[1])), mul(u[2], v[2]));
+        let vp = [sub(v[0], mul(u[0], d)), sub(v[1], mul(u[1], d)), sub(v[2], mul(u[2], d))];
+        let s = fsqrt(add(add(mul(vp[2], vp[2]), mul(vp[1], vp[1])), mul(vp[0], vp[0])));
+        if ld(f32::from_bits(CAR_FORWARD_CAST_SPEED)) > s {
+            return Ok(CarForwardExit::Slow);
+        }
+        let speed = mercs2_physics::hkp::x87::st(s);
+        let n = {
+            let len = fsqrt(add(add(mul(vp[0], vp[0]), mul(vp[1], vp[1])), mul(vp[2], vp[2])));
+            if len == 0.0 {
+                [0.0; 3]
+            } else {
+                let inv = div(ONE, mercs2_physics::hkp::x87::st(len));
+                [mul(vp[0], inv), mul(inv, vp[1]), mul(inv, vp[2])]
+            }
+        };
+        let b = shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+        let half = f32::from_bits(HALF);
+        let radius = mul(sub(b.max[0], b.min[0]), half);
+        let length = add(add(mul(mul(speed, dt), f32::from_bits(TWO)), mul(sub(b.max[2], b.min[2]), half)), f32::from_bits(CAR_FORWARD_CAST_MARGIN));
+        let c = mul(add(b.min[1], b.max[1]), half);
+        let start = [add(mul(c, u[0]), p[0]), add(mul(c, u[1]), p[1]), add(mul(c, u[2]), p[2])];
+        let end = [add(start[0], mul(length, n[0])), add(start[1], mul(n[1], length)), add(start[2], mul(n[2], length))];
+        let query = CarForwardCastQuery { radius, start, end, filter: CAR_FORWARD_CAST_FILTER };
+        let Some(hit) = forward.cast(&query)? else {
+            return Ok(CarForwardExit::Miss);
+        };
+        if !(hit.property_2003 > 0.0) {
+            return Ok(CarForwardExit::Property2003);
+        }
+        let mass = ld(m.mass());
+        let energy = fmul(fmul(fmul(mass, ld(speed)), ld(speed)), ld(half));
+        if !(energy >= ld(hit.property_2003)) {
+            return Ok(CarForwardExit::Energy);
+        }
+        if !(mass > ld(hit.property_2007)) {
+            return Ok(CarForwardExit::Mass);
+        }
+        match hit.link {
+            CarForwardHitLink::None => Ok(CarForwardExit::NoLink),
+            CarForwardHitLink::Ownerless => Ok(CarForwardExit::NoOwner),
+            CarForwardHitLink::Owner(guid) => Err(format!(
+                "the car's forward cast 0x44CE10 hit owner 0x{guid:08X} with enough energy: its vtable +0xB0 / +0xB4 (0x433770 / 0x433820 for the car and hero owners: game messages 0x42BEF0 / 0x406170) are not ported"
+            )),
+        }
     }
 
     /// The per-wheel cast `0x44E2C0(dt)` (esi = wheel `k`, edi = the actor; `ret 4`):
@@ -5515,7 +5678,9 @@ impl HavokGame {
         };
         let shape = world.narrowphase.body(b0).shape.clone();
         let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
-        actor.wheel_casts(&body, car.owner_flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, dt, first).map_err(|e| format!("car 0x{guid:08X}: {e}"))
+        actor
+            .wheel_casts(&body, car.owner_flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, &mut UnportedForwardCast, dt, first)
+            .map_err(|e| format!("car 0x{guid:08X}: {e}"))
     }
 
     /// The substep walker `0x416AD0(dt, first)` (from the substep `0x413F90` at `0x41405E`, before the world's
@@ -9135,20 +9300,36 @@ mod retail {
             .collect()
     }
 
-    /// The row's outcome as the rows table words it: the cast index, the stop (0 none, 1 `0x44CE10`, 2
-    /// the crush `0x412710`), each counted wheel's words `+0x1C`..`+0x40` (`+0x3C` as its byte), and what
-    /// the replay counted.
+    /// The forward cast's game shape cast as the wheel-cast gates stand in for it: the exe runs stop at the
+    /// forward cast's call `0x44DB50`, so whatever the forward cast does after is not these gates' (its own gate is
+    /// `the_mid_mission_cars_forward_cast_is_the_exes`); a miss changes nothing, as the forward cast writes nothing.
+    struct ForwardMisses;
+
+    impl CarForwardCast for ForwardMisses {
+        fn cast(&mut self, _: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String> {
+            Ok(None)
+        }
+    }
+
+    /// The row's stop as the rows table words it (0 none, 1 `0x44CE10`, 2 the crush `0x412710`): a run that
+    /// returns with the owner's `+0x40` set has called the forward cast `0x44CE10` at the schedule's tail.
+    fn cast_stop(r: &Result<(), String>, flag40: bool) -> String {
+        match r {
+            Ok(()) if flag40 => "1".to_string(),
+            Ok(()) => "0".to_string(),
+            Err(e) if e.contains("0x412710") => "2".to_string(),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    /// The row's outcome as the rows table words it: the cast index, the stop ([`cast_stop`]), each counted
+    /// wheel's words `+0x1C`..`+0x40` (`+0x3C` as its byte), and what the replay counted.
     fn cast_run(s: &mut CastState, links: &CastLinks, casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>, dt: f32, first: bool) -> (String, String, String, Vec<String>) {
         let mut rw = CastReplayWorld { world: &mut s.world, listener: mercs2_physics::hkp::NoListener, replay: std::cell::RefCell::new(CastReplay { casts, differ: Vec::new() }), links };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
-        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw }, dt, first);
+        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw }, &mut ForwardMisses, dt, first);
         let mut replay = rw.replay.into_inner();
-        let stop = match &r {
-            Ok(()) => "0".to_string(),
-            Err(e) if e.contains("0x44CE10") => "1".to_string(),
-            Err(e) if e.contains("0x412710") => "2".to_string(),
-            Err(e) => format!("error: {e}"),
-        };
+        let stop = cast_stop(&r, s.flag40);
         if !replay.casts.is_empty() {
             replay.differ.push(format!("{} castRay calls of the exe not made", replay.casts.len()));
         }
@@ -9447,16 +9628,6 @@ mod retail {
         roots: HashMap<BroadphaseHandle, (u32, u32, RootShape)>,
     }
 
-    /// The row's stop as the rows table words it (0 none, 1 `0x44CE10`, 2 the crush `0x412710`).
-    fn cast_stop(r: &Result<(), String>) -> String {
-        match r {
-            Ok(()) => "0".to_string(),
-            Err(e) if e.contains("0x44CE10") => "1".to_string(),
-            Err(e) if e.contains("0x412710") => "2".to_string(),
-            Err(e) => format!("error: {e}"),
-        }
-    }
-
     /// One wheel-cast gate row `r` of car build `b` (base row `base`) on the port-built world `cw`: the
     /// row's state ([`cast_state`]) with the owner's phantom the world's, its box the row's (stored as the
     /// words are, no broadphase update, when `raw`, else through setAabb `0x8DE700`), `first` the
@@ -9477,12 +9648,12 @@ mod retail {
         let mut owner = CarRayOwner { phantom: Some(p), ..s.owner };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
         let mut rec = RecordedCasts { havok: CarRayHavok { world: &mut cw.world, links: &mut cw.game.links }, roots: &cw.roots, casts: std::cell::RefCell::new(Vec::new()), links };
-        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec }, f32::from_bits(hex(&r["dt"])), first);
+        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec }, &mut ForwardMisses, f32::from_bits(hex(&r["dt"])), first);
         let casts = rec.casts.into_inner();
         if raw {
             cw.world.store_aabb_phantom_box(p, &held);
         }
-        (format!("{:08X}", s.actor.cast_index as u32), cast_stop(&result), cast_wheel_words(&s.actor), casts)
+        (format!("{:08X}", s.actor.cast_index as u32), cast_stop(&result, s.flag40), cast_wheel_words(&s.actor), casts)
     }
 
     /// Every wheel's `+0x1C`..`+0x40` as the rows table words them (`+0x3C` its byte).
@@ -9999,6 +10170,132 @@ mod retail {
         assert_eq!((boxed, swapped, no_offset, identity), (209, 209, 209, 209), "rows with a box; rows the controls change");
     }
 
+    /// The forward cast's game shape cast answering as a `car_forward_cast.py` row scripts it, the query
+    /// recorded (once: the exe calls `0x414CD0` once).
+    struct ScriptedForward {
+        hit: Option<CarForwardHit>,
+        query: Option<CarForwardCastQuery>,
+    }
+
+    impl CarForwardCast for ScriptedForward {
+        fn cast(&mut self, query: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String> {
+            assert!(self.query.is_none(), "a second cast");
+            self.query = Some(*query);
+            Ok(self.hit)
+        }
+    }
+
+    /// A row's `script` column: `-` (no cast scripted) and `miss` answer a miss; `hit:<0x2003>:<0x2007>:<link>:<owner>`
+    /// a hit (an absent property answers 0, as `0x407BC0` does; the owner a scratch guid).
+    fn forward_script(text: &str) -> Option<CarForwardHit> {
+        let f: Vec<&str> = text.split(':').collect();
+        if f[0] != "hit" {
+            return None;
+        }
+        let prop = |s: &str| if s == "-" { 0.0 } else { f32::from_bits(hex(s)) };
+        let link = match (f[3], f[4]) {
+            ("0", _) => CarForwardHitLink::None,
+            ("1", "0") => CarForwardHitLink::Ownerless,
+            ("1", "1") => CarForwardHitLink::Owner(0x7000_1300),
+            l => panic!("script link {l:?}"),
+        };
+        Some(CarForwardHit { property_2003: prop(f[1]), property_2007: prop(f[2]), link })
+    }
+
+    /// One forward-cast row on state `s`: the outcome as the rows table words it and the cast's words
+    /// (radius, start, end; `-` when the cast is not reached).
+    fn forward_run(s: &CastState, script: &str, dt: f32) -> (String, String) {
+        let mut f = ScriptedForward { hit: forward_script(script), query: None };
+        let outcome = match CarActor::forward_cast(&s.body, &s.root, dt, &mut f) {
+            Ok(CarForwardExit::Slow) => "slow",
+            Ok(CarForwardExit::Miss) => "miss",
+            Ok(CarForwardExit::Property2003) => "p2003",
+            Ok(CarForwardExit::Energy) => "energy",
+            Ok(CarForwardExit::Mass) => "mass",
+            Ok(CarForwardExit::NoLink) => "nolink",
+            Ok(CarForwardExit::NoOwner) => "noowner",
+            Err(e) if e.contains("+0xB0") => "owner",
+            Err(e) => panic!("{e}"),
+        };
+        let cast = f.query.map_or("-".to_string(), |q| {
+            assert_eq!(q.filter, CAR_FORWARD_CAST_FILTER);
+            [q.radius].iter().chain(&q.start).chain(&q.end).map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(",")
+        });
+        (outcome.to_string(), cast)
+    }
+
+    /// The forward cast `0x44CE10` on the mid-mission cars (notes `vehicle_bodies/gate/car_forward_cast.py`, table
+    /// `gate_data/car_forward_cast/rows_MM.tsv`): each car built by [`car`] in its captured state (the wheel-cast
+    /// base table's body words), each row's body overrides written over it, the game shape cast answering as the
+    /// row scripts it. Every row's return (or the owner's call, an error naming `+0xB0`) and the cast's radius,
+    /// start and end are the exe's bit for bit; the exe passes the owner's call the row's dt. Controls (pinned):
+    /// dt doubled, the rotation's first column for its second, the two properties swapped.
+    #[test]
+    fn the_mid_mission_cars_forward_cast_is_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        let rows = table_rows(include_str!("../gate_data/car_forward_cast/rows_MM.tsv"));
+        assert_eq!(rows.len(), 494, "the forward cast rows");
+        let (mut differ, mut doubled, mut first_column, mut swapped, mut casting) = (Vec::new(), 0, 0, 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let dt = f32::from_bits(hex(&r["dt"]));
+            let mut s = cast_state(&built[&guid], guid, &base[&guid], "-");
+            if r["overrides"] != "-" {
+                for o in r["overrides"].split(';') {
+                    let (k, v) = o.split_once('=').expect("an override");
+                    let off = usize::from_str_radix(k.strip_prefix("b+").expect("a body override"), 16).expect("offset");
+                    set_body_word(&mut s.body, off, hex(v));
+                }
+            }
+            let want = (r["outcome"].clone(), r["cast"].clone());
+            let got = forward_run(&s, &r["script"], dt);
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
+            }
+            if r["outcome"] == "owner" {
+                assert_eq!(r["owner"], format!("{:08X},70001200,EEEEFFFF,00001234", dt.to_bits()), "car 0x{guid:08X} {}: the owner call's words", r["variant"]);
+            }
+            if r["cast"] != "-" {
+                casting += 1;
+            }
+            // Controls.
+            if forward_run(&s, &r["script"], dt * 2.0) != want {
+                doubled += 1;
+            }
+            let mut c = cast_state(&built[&guid], guid, &base[&guid], "-");
+            c.body.motion = s.body.motion.clone();
+            c.body.motion.rotation[1] = c.body.motion.rotation[0];
+            if forward_run(&c, &r["script"], dt) != want {
+                first_column += 1;
+            }
+            let f: Vec<&str> = r["script"].split(':').collect();
+            let script = if f[0] == "hit" { format!("hit:{}:{}:{}:{}", f[2], f[1], f[3], f[4]) } else { r["script"].clone() };
+            if forward_run(&s, &script, dt) != want {
+                swapped += 1;
+            }
+        }
+        for d in &differ {
+            println!("[car-forward] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
+        println!("[car-forward] rows {}, casting {casting}; controls: dt doubled {doubled}, first column {first_column}, properties swapped {swapped}", rows.len());
+        assert_eq!((casting, doubled, first_column, swapped), (419, 381, 438, 152), "rows that cast; rows the controls change");
+    }
+
     /// The wheel casts' error arms and the phantom's create arm in the cast, each run on the first
     /// mid-mission car in its captured state (every wheel due), on the game's world ([`CarRayHavok`]):
     /// an owner without its phantom has the toggle's create arm `0x43281C` make it, and its box and filter
@@ -10048,7 +10345,7 @@ mod retail {
         let run = |s: &mut CastState| {
             let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
             let mut links = Links::default();
-            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut s.world, links: &mut links }) }, dt, false)
+            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut s.world, links: &mut links }) }, &mut ForwardMisses, dt, false)
         };
         let all = |s: &mut CastState| s.actor.cast_index = -1;
 
@@ -10091,7 +10388,7 @@ mod retail {
         owner.phantom_on(&mut world, main_link, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
         let mut links = Links::default();
         let mut cast = |actor: &mut CarActor, first: bool| {
-            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut world, links: &mut links }) }, dt, first)
+            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut world, links: &mut links }) }, &mut ForwardMisses, dt, first)
         };
         cast(&mut actor, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(actor.cast_index, 0, "the index after casting no wheel");
