@@ -1,6 +1,7 @@
-//! Table gate of the constraint modifier chain's Jacobian build (G-M2): the island step's dispatch `0x8FD4E0`
+//! Table gates of the constraint modifier chain's Jacobian build (G-M2: the island step's dispatch `0x8FD4E0`
 //! with `FUN_00A1C940`'s soft-contact (0x17) and mass-changer (0x18) cases over the contact builder
-//! `FUN_00A209B0`, against the exe's bytes run in the notes emulator.
+//! `FUN_00A209B0`) and of the solve and export over the stream it writes (G-M3: `FUN_00A2F840`, `FUN_00A3CE20`),
+//! against the exe's bytes run in the notes emulator.
 //!
 //! The generator is the notes repo's
 //! [`vehicle_bodies/gate/car_modifier.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_modifier.py)
@@ -132,17 +133,22 @@ fn base(r: &HashMap<String, String>) -> Base {
 /// The port's schema in the table's text: each record's words, an opcode-1 header as its byte 1, the two
 /// accumulator indices, `+8` and `+0xC`.
 fn schema_text(schema: &[SchemaRecord], b: &Base) -> String {
+    schema_text_of(schema, &[b])
+}
+
+/// [`schema_text`] with the records' manager indices into `bases`.
+fn schema_text_of(schema: &[SchemaRecord], bases: &[&Base]) -> String {
     let w = |xs: &[f32]| xs.iter().map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(":");
-    let info = b.atom_at + 0x18;
+    let info = |m: usize| bases[m].atom_at + 0x18;
     schema
         .iter()
         .map(|r| match r {
-            SchemaRecord::Header { acc_a, acc_b, .. } => format!("1:14:{:08X}:{:08X}:{:08X}", acc_a | acc_b << 16, b.props_at, b.instance),
-            SchemaRecord::ModifierHeader { acc_a, acc_b, .. } => format!("1:00:{:08X}:00000000:{:08X}", acc_a | acc_b << 16, b.instance),
+            SchemaRecord::Header { acc_a, acc_b, manager } => format!("1:14:{:08X}:{:08X}:{:08X}", acc_a | acc_b << 16, bases[*manager].props_at, bases[*manager].instance),
+            SchemaRecord::ModifierHeader { acc_a, acc_b, manager } => format!("1:00:{:08X}:00000000:{:08X}", acc_a | acc_b << 16, bases[*manager].instance),
             SchemaRecord::Single { opcode, row } => format!("{opcode:X}:{}", w(row)),
             SchemaRecord::Pair(row) => format!("13:{}", w(row)),
-            SchemaRecord::Friction { row, .. } => format!("15:{}:{info:08X}", w(row)),
-            SchemaRecord::Rolling { row, .. } => format!("16:{}:{info:08X}", w(row)),
+            SchemaRecord::Friction { row, manager } => format!("15:{}:{:08X}", w(row), info(*manager)),
+            SchemaRecord::Rolling { row, manager } => format!("16:{}:{:08X}", w(row), info(*manager)),
             SchemaRecord::InvMasses { a, b } => format!("17:{}:{}", w(a), w(b)),
         })
         .collect::<Vec<_>>()
@@ -234,4 +240,86 @@ fn the_modifier_build_is_the_exes() {
     }
     println!("[modifier-build] rows {} by chain {by_chain:?}; controls: restore untagged {untagged}, factors swapped {swapped}", rows.len());
     assert_eq!((untagged, swapped), (128, 224), "the pinned counts: every row with a mass changer, every row with a chain");
+}
+
+/// The words of a solved accumulator from `+0x10` (velocities, inverse inertia and mass, the sums, the rows).
+fn accumulator_words(a: &Accumulator) -> Vec<String> {
+    let mut v = Vec::new();
+    for lane in [a.linear_velocity, a.angular_velocity, a.inv_inertia_and_mass, a.sum_linear_velocity, a.rotation[0], a.rotation[1], a.rotation[2]] {
+        v.extend(lane.iter().map(|x| format!("{:08X}", x.to_bits())));
+    }
+    v
+}
+
+/// One two-body island of the solve table through the port, with a hook on the schema before the solve: (schema,
+/// accumulators, elemTemp, properties, info) in the table's text.
+fn solve_island(x: &Base, y: &Base, ch: Vec<ConstraintModifier>, base_words: &[String], edit: impl Fn(&mut Vec<SchemaRecord>)) -> [String; 5] {
+    use super::slab::Slab;
+    use super::solver::{export, solve};
+    let mut world = World { current_psi_time: f32::from_bits(0x4263_B9B8), ..World::default() };
+    let step = world.step_begin(f32::from_bits(0x3C88_164F), &mut []);
+    let mut acc = x.acc["dyn"].0.clone();
+    assert_eq!(x.acc["dyn"].1, (1, 2));
+    let mut managers = Slab::default();
+    let mut mx = x.manager.clone();
+    mx.modifiers = ch;
+    let ix = managers.insert(mx);
+    let iy = managers.insert(y.manager.clone());
+    let mut schema = Vec::new();
+    build_constraint(&mut managers[ix], ix, &x.q, &acc, (1, 2), &mut schema);
+    build_constraint(&mut managers[iy], iy, &y.q, &acc, (1, 0), &mut schema);
+    let text = schema_text_of(&schema, &[x, y]);
+    edit(&mut schema);
+    let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
+    solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
+    export(&world.solver_info, &step, &elem, &schema, &acc, &mut managers);
+    let mut accs = accumulator_words(&acc[0]);
+    for (k, a) in acc[1..].iter().enumerate() {
+        accs.extend(base_words[32 * k..32 * k + 4].iter().cloned());
+        accs.extend(accumulator_words(a));
+    }
+    let hexes = |v: Vec<f32>| v.iter().map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(",");
+    let props = [ix, iy].iter().flat_map(|&m| managers[m].atom.properties.iter().flat_map(|p| [p.impulse, p.solver_data]).collect::<Vec<_>>()).collect();
+    let info = [ix, iy].iter().flat_map(|&m| managers[m].atom.info_data[1..7].to_vec()).collect();
+    [text, accs.join(","), hexes(elem), hexes(props), hexes(info)]
+}
+
+/// G-M3, the solve: `gate_data/modifier/solve_WI.tsv` (the generator's `solve`): three two-body islands of the
+/// flying-winch capture's managers, each X's atom built with one of the seven chains on accumulators (1, 2) and
+/// then Y's atom with none on (1, 0), so Y's rows act on accumulator 1 after X's restore record; then the exe's
+/// solver `0xA2F840(si, schemas, accumulators, elemTemp)` (the new-game capture's solver info, which
+/// [`World`] reproduces) and export `0xA3CE20`, each run under two fills. Every row's schema, the three
+/// accumulators after the solve (from `+0x10`; accumulators 1 and 2 with their first four words as built),
+/// elemTemp, every point's impulse and solverData and each atom's friction results are the port's
+/// [`super::solver::solve`] and [`super::solver::export`]. Controls (pinned): the solve with the
+/// [`SchemaRecord::InvMasses`] records left out (all 12 mass-changer rows differ), and with the restore record's
+/// opcode byte cleared (8 of the 12 then differ in impulses or friction results: Y's rows, after X's restore
+/// record, read accumulator 1's tagged inverse inertia x).
+#[test]
+fn the_modifier_solve_is_the_exes() {
+    let bases: HashMap<u32, Base> = table(BASE).iter().map(|r| (hex(&r["manager"]), base(r))).collect();
+    let base_rows: HashMap<u32, HashMap<String, String>> = table(BASE).into_iter().map(|r| (hex(&r["manager"]), r)).collect();
+    let rows = table(include_str!("gate_data/modifier/solve_WI.tsv"));
+    assert_eq!(rows.len(), 21);
+    let (mut skipped, mut untagged) = (0, 0);
+    for r in &rows {
+        let (x, y) = (&bases[&hex(&r["x"])], &bases[&hex(&r["y"])]);
+        let words: Vec<String> = base_rows[&hex(&r["x"])]["acc_dyn"].split(';').flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>()).collect();
+        let want = [r["schema"].clone(), r["accumulators"].clone(), r["elem"].clone(), r["props"].clone(), r["info"].clone()];
+        let got = solve_island(x, y, chain(&r["chain"]), &words, |_| {});
+        for (k, name) in ["schema", "accumulators", "elem", "props", "info"].iter().enumerate() {
+            assert_eq!(got[k], want[k], "x {} y {} chain {}: {name}", r["x"], r["y"], r["chain"]);
+        }
+        let no_inv = solve_island(x, y, chain(&r["chain"]), &words, |s| s.retain(|r| !matches!(r, SchemaRecord::InvMasses { .. })));
+        skipped += usize::from(no_inv[1..] != want[1..]);
+        let plain = solve_island(x, y, chain(&r["chain"]), &words, |s| {
+            if let Some(SchemaRecord::InvMasses { a, .. }) = s.iter_mut().rev().find(|r| matches!(r, SchemaRecord::InvMasses { .. })) {
+                a[0] = f32::from_bits(a[0].to_bits() & !0xFF);
+            }
+        });
+        // elemTemp, properties and friction results only: a difference there is a row reading the tag.
+        untagged += usize::from(plain[2..] != want[2..]);
+    }
+    println!("[modifier-solve] rows {}; controls: InvMasses left out {skipped}, restore untagged (impulses differ) {untagged}", rows.len());
+    assert_eq!((skipped, untagged), (12, 8), "the pinned counts");
 }
