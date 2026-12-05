@@ -54,17 +54,25 @@ pub fn bits(lead: &[u32]) -> EnableBits {
     EnableBits { words }
 }
 
-/// The arguments with the identity matrix, no extra shape, subsystem bits 0, no merge and the stabilized
-/// flag CreatePhysics passes (0, `0x430FE1`).
+/// The arguments with the identity matrix, no extra shape, subsystem bits 0, no merge, the stabilized
+/// flag CreatePhysics passes (0, `0x430FE1`) and the two-pass flag clear (the static slot's `push 0` at
+/// `0x435EF6`, the prop slot's at `0x43CDD7`, the terrain slot's at `0x441FB3`; the boat and car tests
+/// set it, [`vehicle_args`]).
 pub fn args(layer_record: [i32; 8], quality: i32, enable: EnableBits) -> BuildArgs {
     let layer_record = layer_record.map(|v| (v != UNSET).then_some(v));
-    BuildArgs { matrix: IDENTITY_MATRIX, layer_record, quality, extra_shape: None, subsystem_bits: 0, owner_merges: false, enable, quality_promotion: false, layer_global: LAYER_GLOBAL, stabilized: false }
+    BuildArgs { matrix: IDENTITY_MATRIX, layer_record, quality, extra_shape: None, subsystem_bits: 0, owner_merges: false, enable, quality_promotion: false, layer_global: LAYER_GLOBAL, stabilized: false, two_pass: false }
 }
 
 /// [`args`] with the layer record `FUN_00417A10` writes for `index` (`OWNER_LAYER_RECORDS`), the
 /// record the owner's build slot passes.
 pub fn record_args(index: usize, quality: i32, enable: EnableBits) -> BuildArgs {
     BuildArgs { layer_record: OWNER_LAYER_RECORDS[index], ..args([UNSET; 8], quality, enable) }
+}
+
+/// [`record_args`] with the two-pass flag a vehicle's build slot passes CreatePhysics (`[ebp+0x20]` = 1:
+/// the boat's `push ebx` = 1 at `0x4355E9`, the car's `push 0x1` at `0x436F60`).
+pub fn vehicle_args(index: usize, quality: i32, enable: EnableBits) -> BuildArgs {
+    BuildArgs { two_pass: true, ..record_args(index, quality, enable) }
 }
 
 /// The owner's two system groups as its 17 slots.
@@ -85,7 +93,7 @@ pub fn groups(a: u16, b: u16) -> [u16; GROUP_SLOTS] {
 pub fn first_mission_boat(f: &mut std::fs::File, arch: &FfcsArchive) -> (ModelPhysics, Vec<BuiltBody>, [u16; GROUP_SLOTS], u16) {
     let m = model(f, arch, 0xB1EB_099F);
     let mut counter = 182u16;
-    let a = record_args(4, 3, bits(&[0xFFFF_FC1F, 0xFFFF_FF87]));
+    let a = vehicle_args(4, 3, bits(&[0xFFFF_FC1F, 0xFFFF_FF87]));
     let (bodies, slots) = create_physics(&m, &a, SystemGroups::Allocate { counter: &mut counter }, 8000.0).unwrap_or_else(|e| panic!("{e}"));
     (m, bodies, slots, counter)
 }
