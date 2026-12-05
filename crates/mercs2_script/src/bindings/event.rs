@@ -253,9 +253,7 @@ const KINDS: &[(&str, i64)] = &[
     // Remaining engine condition/event kinds the game registers handlers for. The engine feeds these
     // conditions as the corresponding runtime state comes online; until then the handler is registered
     // (a valid non-nil `Event.X` constant) and simply stays dormant. Distinct stable ids (13+); only our
-    // own Create/pump compares them. Every name but `Timer` is a row of the exe's event-kind table
-    // (`0xD1226C`); `Timer` is kept because `antiair.lua:364` registers on it (the exe has no such row).
-    ("Timer", 13),
+    // own Create/pump compares them. Every name is a row of the exe's event-kind table (`0xD1226C`).
     ("WeaponEvent", 14),
     ("HumanStateTransition", 17),
     ("HumanActionComplete", 18),
@@ -588,19 +586,18 @@ fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
     Ok(())
 }
 
-/// The callback `Event.Create` registers. A function is kept as is. A table is kept as the value
-/// the script passed and called when the event fires, so one with a `__call` runs and any other
-/// errors then: this is the layer a widget layout's handler reaches the event table through when
-/// the bring-up auto-stub layer answers a name no module defines (`Handle…` read from a module env
-/// falls through to `_G`'s stub, a callable table). Anything else is a script bug and raises here.
-fn callback_of(lua: &Lua, callback: Value) -> LuaResult<Function> {
-    match callback {
-        Value::Function(f) => Ok(f),
-        Value::Table(t) => {
-            let wrap: Function = lua.load("return function(t) return function(...) return t(...) end end").eval()?;
-            wrap.call::<Function>(t)
-        }
-        other => Err(mercs2_luac::rt::Error::RuntimeError(format!("Event.Create: the callback is {other:?}, not a function"))),
+/// The kind argument of `Event.Create` / `CreatePersistent` (`0x5F6660`): a number, or a string
+/// `lua_tonumber` reads as one (`0x5F66A8`: type 3, or type 4 through `0x869B40`), is the kind. Any
+/// other value (a nil from a name the kind table lacks, such as `Event.Timer` at `antiair.lua:364`)
+/// goes to `0x5F6742`, which pushes nil and returns it: nothing is registered and nothing raises.
+fn kind_arg(lua: &Lua, kind: Value) -> LuaResult<Option<i64>> {
+    match kind {
+        Value::Number(n) => Ok(Some(n as i64)),
+        Value::String(_) => match lua.load("return tonumber(...)").call::<Value>(kind)? {
+            Value::Number(n) => Ok(Some(n as i64)),
+            _ => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 
@@ -623,9 +620,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Create(kind, params, callback, [args]) -> handle
     //
     // Two deliberate non-`Guid` types here (see the nil-handle contract in `super`):
-    // - `kind` is a **constant** (`Event.ScriptEvent`, …), not an engine handle. A nil there is a real
-    //   script bug — a misspelled `Event.Xxx` — and must keep raising rather than silently registering
-    //   a handler under kind 0.
+    // - `kind` is a **constant** (`Event.ScriptEvent`, …), not an engine handle. A nil there (a
+    //   misspelled `Event.Xxx`) registers nothing and returns nil, as the exe does (see [`kind_arg`]).
     // - the returned event handle is minted by this module's own `EventManager`, not by the engine's
     //   GUID allocator. The corpus only ever stores it and hands it back to `Event.Delete`
     //   (`e = Event.Delete(e)`); no call site type-checks it, so there is no evidence it is a
@@ -634,8 +630,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real(
         "Create",
         lua.create_function(
-            move |lua, (kind, params, callback, cbargs): (i64, Table, Value, Option<Table>)| {
-                make(&m, kind, params, callback_of(lua, callback)?, cbargs, false)
+            move |lua, (kind, params, callback, cbargs): (Value, Table, Function, Option<Table>)| match kind_arg(lua, kind)? {
+                Some(kind) => make(&m, kind, params, callback, cbargs, false),
+                None => Ok(None),
             },
         )?,
     )?;
@@ -645,8 +642,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real(
         "CreatePersistent",
         lua.create_function(
-            move |lua, (kind, params, callback, cbargs): (i64, Table, Value, Option<Table>)| {
-                make(&m, kind, params, callback_of(lua, callback)?, cbargs, true)
+            move |lua, (kind, params, callback, cbargs): (Value, Table, Function, Option<Table>)| match kind_arg(lua, kind)? {
+                Some(kind) => make(&m, kind, params, callback, cbargs, true),
+                None => Ok(None),
             },
         )?,
     )?;
