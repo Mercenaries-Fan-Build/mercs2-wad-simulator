@@ -410,6 +410,9 @@ pub struct TemplateRecords {
     /// `Equipment` (container `0x017BCDB8`): a template's carry record, which a runtime spawn of it answers
     /// ([`crate::game_world::StreamingWorld::spawn_unit`]).
     pub equipment: std::collections::BTreeMap<u32, crate::combat::stats::EquipmentRecord>,
+    /// `EquipmentDock` (container `0x00DF7988`): a template's dock rows in walk order, which the holster attach's
+    /// dock pick `FUN_00526C70` reads for a runtime spawn of it ([`crate::game_world::StreamingWorld::equipment_docks`]).
+    pub equipment_docks: std::collections::BTreeMap<u32, Vec<crate::combat::stats::EquipmentDock>>,
     /// `PhysicalLink` (container `0xDF6D88`): a template's link rows as the container holds them, in the
     /// order the spawn worker's cursor walks one owner's rows ([`template_link_rows`]).
     pub physical_links: std::collections::BTreeMap<u32, Vec<mercs2_formats::physical_link::PhysicalLink>>,
@@ -623,6 +626,7 @@ impl TemplateRecords {
             equipment_links: keys_of("EquipmentLink"),
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
+            equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?
                 .into_iter()
                 .map(|(k, records)| (k, template_link_rows(&records)))
