@@ -23,7 +23,7 @@ use crate::components::{
 };
 use crate::damage::ModifierMatrix;
 use crate::impact::Impact;
-use crate::round_spawn::{SceneHost, SceneRecord};
+use crate::round_spawn::{FakeProjectileRow, SceneHost, SceneRecord};
 use crate::stats::ProjectilePhysics;
 
 /// `[0x00DFDCCC]`: the longest sub-step of [`integrate`], `0x3DA3D70A`.
@@ -476,15 +476,24 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
 /// - Without a tracer (`0x0052FF4E`): the frame is `FUN_00434F10`'s (the word at `+0x0C`, or 1 for 0, plus
 ///   1); `p1` takes it and `p2` takes `p1`, each the way [`copy_frame`](crate::round_spawn::copy_frame) copies
 ///   (positions through the x87 stack, rotations by `movq`, counter `max(old, source) + 1`).
-/// - With a tracer (flag 8, `0x0052FE8E`): `p1` is the RuntimeFakeProjectile row's frame at `+0x04` and `p2`
-///   the SceneObject's: not ported, an error.
+/// - With a tracer (flag 8, `0x0052FE8E`): `p1` takes `placed`, the RuntimeFakeProjectile row's frame at
+///   `+0x04` ([`FakeProjectileRow::placed`](crate::round_spawn::FakeProjectileRow::placed), read first), and
+///   `p2` takes `FUN_00434F10`'s frame, each the same way.
 pub fn pose_fetch(
     flags: u32,
     old: (u32, u32),
     scene: impl FnOnce() -> Result<WeaponFrame, String>,
+    placed: impl FnOnce() -> Result<WeaponFrame, String>,
 ) -> Result<(WeaponFrame, WeaponFrame), String> {
     if flags & PF_TRACER != 0 {
-        return Err("FUN_0052FE70 0x0052FE8E: a tracer round's pose (the RuntimeFakeProjectile row's frame) is not ported".to_string());
+        let a = placed()?;
+        let mut p1 = WeaponFrame { stamp: old.0, ..a };
+        crate::round_spawn::copy_frame(&mut p1, &a);
+        let mut frame = scene()?;
+        frame.stamp = frame.stamp.max(1).wrapping_add(1);
+        let mut p2 = WeaponFrame { stamp: old.1, ..frame };
+        crate::round_spawn::copy_frame(&mut p2, &frame);
+        return Ok((p1, p2));
     }
     let mut frame = scene()?;
     frame.stamp = frame.stamp.max(1).wrapping_add(1);
@@ -501,11 +510,21 @@ pub fn pose_fetch(
 /// - Without a tracer (`0x0053018B`): `p1` takes the record's pose (`+0x40`) and `p2` takes `p1`, each the way
 ///   [`copy_frame`](crate::round_spawn::copy_frame) copies (positions through the x87 stack, rotations by
 ///   `movq`, counter `max(old, source) + 1`).
-/// - With a tracer (flag 8, `0x005300F8`): `p1` is the RuntimeFakeProjectile row's frame at `+0x24` and `p2`
-///   the record's: not ported, an error.
-pub fn record_poses(rec: &RuntimeProjectile, old: (u32, u32)) -> Result<(WeaponFrame, WeaponFrame), String> {
+/// - With a tracer (flag 8, `0x005300F8`): `p1` takes `recorded`, the RuntimeFakeProjectile row's frame at
+///   `+0x24` ([`FakeProjectileRow::recorded`](crate::round_spawn::FakeProjectileRow::recorded)), and `p2` the
+///   record's pose, each the same way.
+pub fn record_poses(
+    rec: &RuntimeProjectile,
+    old: (u32, u32),
+    recorded: impl FnOnce() -> Result<WeaponFrame, String>,
+) -> Result<(WeaponFrame, WeaponFrame), String> {
     if rec.flags & PF_TRACER != 0 {
-        return Err("FUN_005300E0 0x005300F8: a tracer round's pose (the RuntimeFakeProjectile row's frame) is not ported".to_string());
+        let b = recorded()?;
+        let mut p1 = WeaponFrame { stamp: old.0, ..b };
+        crate::round_spawn::copy_frame(&mut p1, &b);
+        let mut p2 = WeaponFrame { stamp: old.1, ..rec.pose };
+        crate::round_spawn::copy_frame(&mut p2, &rec.pose);
+        return Ok((p1, p2));
     }
     let mut p1 = WeaponFrame { stamp: old.0, ..rec.pose };
     crate::round_spawn::copy_frame(&mut p1, &rec.pose);
@@ -524,7 +543,9 @@ pub fn record_poses(rec: &RuntimeProjectile, old: (u32, u32)) -> Result<(WeaponF
 /// 3. Otherwise (`0x028F6067`): SetTransform `FUN_006658B0` on the round's SceneObject guid (`+0x34`, the
 ///    round's own) with `p1` ([`SceneHost::set_transform`]).
 pub fn render<H: SceneHost + ?Sized>(rec: &RuntimeProjectile, guid: u32, host: &mut H) -> Result<(), String> {
-    let (p1, p2) = record_poses(rec, (0, 0))?;
+    let (p1, p2) = record_poses(rec, (0, 0), || {
+        crate::round_spawn::tracer_row(&*host, guid, "FUN_005300E0 0x00530114").map(|r| r.recorded)
+    })?;
     if rec.flags & PF_HALF_RATE != 0 {
         crate::round_spawn::place_flight(host, guid, rec.flags, &rec.linked, &p1, &p2)
     } else {
@@ -538,7 +559,8 @@ pub fn render<H: SceneHost + ?Sized>(rec: &RuntimeProjectile, guid: u32, host: &
 /// 1. The start pose `p1` from the round's SceneObject ([`pose_fetch`]). The poses' old counters are the
 ///    step's own stack, `[esp+0x44]` and `[esp+0x24]`, which it never writes: the port holds 0 there
 ///    (retail defect catalog 40). The second pose is moved along its forward by the distance flown and
-///    handed to `FUN_0052FFF0`, which reads it only with a tracer: the port does not build it.
+///    handed to `FUN_0052FFF0`, which reads it only with a tracer: the port does not build it, and a tracer
+///    round's step is an error (`0x005312C4`, the next part).
 /// 2. `from` = the start position, pulled back along [`forward`] by `+0x6C` when that is above 0
 ///    (`comiss; jbe`), then `+0x6C = 0` (`0x005310E6`–`0x005311CC`).
 /// 3. [`integrate`] the pose through `dt` (flag 2 when it leaves the world box); the record takes it
@@ -559,7 +581,15 @@ pub fn step(
     jobs: &mut RayJobs,
     scene: impl FnOnce() -> Result<WeaponFrame, String>,
 ) -> Result<(), String> {
-    let (mut p1, _) = pose_fetch(rec.flags, (0, 0), scene).map_err(|e| format!("FUN_005310C0 0x005310D1: {e}"))?;
+    if rec.flags & PF_TRACER != 0 {
+        return Err(
+            "FUN_005310C0 0x005312C4: a tracer round's step (FUN_0052FFF0's tracer branch 0x00530005 takes the step's second pose) is not ported"
+                .to_string(),
+        );
+    }
+    // without flag 8 the pose fetch never reads the RuntimeFakeProjectile row
+    let (mut p1, _) = pose_fetch(rec.flags, (0, 0), scene, || Err("FUN_0052FE70 read a tracer row without flag 8".to_string()))
+        .map_err(|e| format!("FUN_005310C0 0x005310D1: {e}"))?;
     let mut from = p1.pos;
     if rec.pull_back > 0.0 {
         let fwd = forward(p1.quat);
@@ -785,7 +815,10 @@ pub fn check<H: SceneHost + ?Sized>(
     match outcome {
         HitOutcome::Stop => Ok(true),
         HitOutcome::PassThrough { guid: hit, pos } => {
-            let (p1, _) = pose_fetch(rec.flags, (0, 0), || scene.scene_frame(guid)).map_err(|e| format!("FUN_00530FA0 0x00531012: {e}"))?;
+            let (p1, _) = pose_fetch(rec.flags, (0, 0), || scene.scene_frame(guid), || {
+                crate::round_spawn::tracer_row(&*scene, guid, "FUN_0052FE70 0x0052FEAA").map(|r| r.placed)
+            })
+            .map_err(|e| format!("FUN_00530FA0 0x00531012: {e}"))?;
             let p = p1.pos;
             let d = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]];
             rec.pull_back = ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt();
@@ -1072,6 +1105,15 @@ impl SceneHost for NoSceneHost {
         Err(format!(
             "instance 0x{instance:08X}: the instance +0x30 countdown (0x0052FDC5, 0x005302B1) needs the RoundHost engine side (SceneHost::instance_countdown), which is not implemented"
         ))
+    }
+    fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+        Err(no_scene_host(guid, "the RuntimeFakeProjectile row (FUN_005857E0 on 0x017BED98)", "fake_row"))
+    }
+    fn set_fake_row(&mut self, guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
+        Err(no_scene_host(guid, "the RuntimeFakeProjectile row write (FUN_0064A600, FUN_0052FDD0, FUN_0052FFF0)", "set_fake_row"))
+    }
+    fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
+        Err(no_scene_host(guid, "the RuntimeFakeProjectile row removal (0x005E0580 on 0x017BED98)", "remove_fake_row"))
     }
 }
 
@@ -1736,6 +1778,7 @@ mod tests {
         /// After the first countdown, this guid's RuntimeSceneObject row loses its instance (G25's `link0`
         /// peek at `0x00530200`).
         zero_after_countdown: Option<u32>,
+        fake: std::collections::BTreeMap<u32, FakeProjectileRow>,
     }
 
     impl SceneHost for Scenes {
@@ -1765,6 +1808,16 @@ mod tests {
             if let Some(g) = self.zero_after_countdown.take() {
                 self.rso.get_mut(&g).expect("the zeroed row").instance = 0;
             }
+            Ok(())
+        }
+        fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            Ok(self.fake.get(&guid).copied())
+        }
+        fn set_fake_row(&mut self, guid: u32, row: &FakeProjectileRow) -> Result<bool, String> {
+            Ok(self.fake.insert(guid, *row).is_none())
+        }
+        fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
+            self.fake.remove(&guid);
             Ok(())
         }
     }
@@ -1830,15 +1883,19 @@ mod tests {
 
     /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
     /// `max(old, max(word, 1) + 1) + 1`, the second `max(old, first) + 1`, a signalling NaN position quieted
-    /// by the x87 copies; with a tracer it is refused.
+    /// by the x87 copies; with a tracer the first is the row's frame A (`max(old, its counter) + 1`) and
+    /// the second the SceneObject frame (`max(old, max(word, 1) + 1) + 1`), each read once.
     #[test]
     fn pose_fetch_reads_the_scene_object_frame() {
         let frame = WeaponFrame { pos: [f32::from_bits(0x7F80_0001), 2.0, 3.0], stamp: 0, quat: [0.0, 0.6, 0.0, 0.8] };
-        let (p1, p2) = pose_fetch(PF_LAUNCHED, (0, 9), || Ok(frame)).unwrap();
+        let no_row = || -> Result<WeaponFrame, String> { panic!("no tracer, no row read") };
+        let (p1, p2) = pose_fetch(PF_LAUNCHED, (0, 9), || Ok(frame), no_row).unwrap();
         assert_eq!((p1.stamp, p2.stamp), (3, 10));
         assert_eq!((p1.pos[0].to_bits(), p1.pos[1], p1.quat, p2.pos[0].to_bits()), (0x7FC0_0001, 2.0, frame.quat, 0x7FC0_0001));
-        let err = pose_fetch(PF_TRACER, (0, 0), || Ok(frame)).unwrap_err();
-        assert!(err.contains("0x0052FE8E"), "{err}");
+        let placed = WeaponFrame { pos: [5.0, 6.0, f32::from_bits(0xFF80_0002)], stamp: 7, quat: [0.5; 4] };
+        let (p1, p2) = pose_fetch(PF_TRACER, (9, 1), || Ok(frame), || Ok(placed)).unwrap();
+        assert_eq!((p1.pos[0], p1.pos[2].to_bits(), p1.stamp, p1.quat), (5.0, 0xFFC0_0002, 10, placed.quat));
+        assert_eq!((p2.pos[0].to_bits(), p2.stamp, p2.quat), (0x7FC0_0001, 3, frame.quat));
     }
 
     /// A water hit sets flag 4 and comes back as the water point, its distance and the ray's direction.
@@ -2121,6 +2178,15 @@ mod tests {
         fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
             panic!("G20's round has no RuntimeSceneObject row")
         }
+        fn fake_row(&self, _guid: u32) -> Result<Option<FakeProjectileRow>, String> {
+            panic!("G20's round has no tracer")
+        }
+        fn set_fake_row(&mut self, _guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
+            panic!("G20's round has no tracer")
+        }
+        fn remove_fake_row(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G20's round has no tracer")
+        }
     }
 
     /// Gate G20: [`check`] against `FUN_00530FA0` run from the exe's bytes on MM's record `0x20BC9130` (+0x88
@@ -2274,15 +2340,16 @@ mod tests {
         assert_eq!((rows, crashes, sets, linked), (138, 30, 36, 78), "G25 rows, crashes, SetTransform calls, rows with links");
     }
 
-    /// A tracer round's render-transform write and placement are refused by name (the next part).
+    /// A tracer round with no RuntimeFakeProjectile row: the render's pose read and the place's write go
+    /// through the null row the handle gives in the exe, refused by name here.
     #[test]
-    fn render_refuses_a_tracer_round() {
+    fn a_tracer_round_without_its_row_is_refused() {
         let rec = RuntimeProjectile { flags: PF_TRACER | PF_HALF_RATE, ..round(0) };
         let err = render(&rec, 0x4000_0001, &mut Scenes::default()).unwrap_err();
-        assert!(err.contains("0x005300F8"), "{err}");
+        assert!(err.contains("0x00530114") && err.contains("no RuntimeFakeProjectile row"), "{err}");
         let f = rec.pose;
         let err = crate::round_spawn::place_flight(&mut Scenes::default(), 0x4000_0001, PF_TRACER, &[0; 4], &f, &f).unwrap_err();
-        assert!(err.contains("0x0052FDE2"), "{err}");
+        assert!(err.contains("0x0052FE00") && err.contains("no RuntimeFakeProjectile row"), "{err}");
     }
 
     /// Gate G26: frames of a round, [`step`] and [`check`] in the exe's order on MM's record `0x20BC9130`
