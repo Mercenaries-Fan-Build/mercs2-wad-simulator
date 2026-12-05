@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use mercs2_population::{PathSpline, RoadContainer, RoadSource, RoadTable, ROAD_POOL};
+use mercs2_population::{PathSpline, RoadContainer, RoadLookup, RoadSource, RoadTable, TableLookup, ROAD_POOL};
 
 /// `[0xDD1274]` in the mid-mission capture: the free entries before every case.
 const CAPTURE_FREE: usize = 953;
@@ -71,13 +71,16 @@ fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
-/// Runs one table; returns (lookups, true answers, splines, capture entries) compared.
-fn run(text: &str) -> (usize, usize, usize, usize) {
-    let rows: Vec<Vec<&str>> = text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').collect()).collect();
+fn table_rows(text: &str) -> Vec<Vec<&str>> {
+    text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').collect()).collect()
+}
+
+/// The inputs of a table, the running game's entries (`cap` rows), and the splines compared with the `spline` rows.
+fn inputs(rows: &[Vec<&str>]) -> (Data, HashMap<u32, Vec<u32>>, usize) {
     let mut d = Data::default();
     let mut caps: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut splines = 0;
-    for r in &rows {
+    for r in rows {
         match r[0] {
             "own" => {
                 d.rows.insert((container(r[1]), hex(r[2])), r[3..].iter().map(|s| hex(s)).collect());
@@ -121,6 +124,13 @@ fn run(text: &str) -> (usize, usize, usize, usize) {
             _ => {}
         }
     }
+    (d, caps, splines)
+}
+
+/// Runs one table; returns (lookups, true answers, splines, capture entries) compared.
+fn run(text: &str) -> (usize, usize, usize, usize) {
+    let rows = table_rows(text);
+    let (d, caps, splines) = inputs(&rows);
     let (mut looks, mut trues, mut capped) = (0, 0, std::collections::HashSet::new());
     let mut at = 0;
     while at < rows.len() {
@@ -226,4 +236,34 @@ fn the_road_lookup_matches_the_exe() {
         let (looks, trues, splines, capped) = run(&text);
         println!("P8 full table: {looks} lookups ({trues} true), {splines} path splines, {capped} entries of the running game equal the exe's");
     }
+}
+
+/// Gate P7's `road` rows (the lookup's answers the placer gate recorded, run from the bytes on the same capture)
+/// against [`TableLookup`], the placer's `RoadLookup`, over P8's inputs: the key (struct word 5), the path name (word
+/// 6), `+0x20` (word 8; the helper `0x1A53CE0` answered 0 there too), the length and the 16 lane words. Only the rows of
+/// the cases on the capture as it is: the `mm0_lanes*` cases rewrite road `0x121E62`'s `LaneData` record in memory.
+#[test]
+fn the_placer_gate_road_rows_match_the_lookup() {
+    let p7 = table_rows(include_str!("../gate_data/p7_placer.tsv"));
+    let used: std::collections::HashSet<&str> =
+        p7.iter().filter(|r| r[0] == "look" && !r[1].starts_with("mm0_lanes")).map(|r| r[4]).collect();
+    let p8 = table_rows(include_str!("../gate_data/p8_road_lookup.tsv"));
+    let (src, _, _) = inputs(&p8);
+    let mut table = RoadTable::new();
+    let mut n = 0;
+    for r in p7.iter().filter(|r| r[0] == "road" && used.contains(r[1])) {
+        assert_eq!(r[3], "1", "P7 road {} answered false", r[1]);
+        let key = hex(r[2]);
+        let v = TableLookup { table: &mut table, source: &src }
+            .lookup(key)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("P7 road {} (0x{key:08X}): the port answers false", r[1]));
+        let lanes: Vec<u32> = r[14..30].iter().map(|s| hex(s)).collect();
+        assert_eq!((v.key, v.path, v.length.to_bits()), (hex(r[8]), hex(r[9]), hex(r[13])), "P7 road {}", r[1]);
+        assert_eq!(v.lanes[..], lanes[..], "P7 road {}: lanes", r[1]);
+        assert_eq!(v.lane_zero.map_or(0, |z| u32::from(z != 0)), hex(r[11]), "P7 road {}: +0x20", r[1]);
+        n += 1;
+    }
+    println!("P7's {n} road rows equal the lookup's");
+    assert_eq!(n, 27, "P7 records 27 roads on the capture as it is");
 }
