@@ -1949,6 +1949,11 @@ impl EngineHost for GameScriptHost {
     // silently succeeding against a side table — which is also what an unresolvable handle does in
     // retail.
     fn inventory_set_weapons(&mut self, character: u64, weapons: Vec<u64>) -> bool {
+        println!(
+            "[inventory] SetAllWeapons(0x{character:X}, {weapons:X?}): character entity {:?}, weapon entities {:?}",
+            self.entity_of(character),
+            weapons.iter().map(|&g| self.entity_of(g)).collect::<Vec<_>>()
+        );
         let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(character)) else {
             return false;
         };
@@ -4601,7 +4606,10 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{e}"));
             let statics = data.static_block_layers().to_vec();
-            let sw = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new()).1));
+            // The streamer's records go to the world the host has, or to one of their own in a test
+            // whose host has none.
+            let world = host.borrow().world.clone().unwrap_or_else(|| Rc::new(RefCell::new(World::new())));
+            let sw = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Some(world), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new()).1));
             host.borrow_mut().attach_stream(sw.clone());
             (sw, statics)
         }
