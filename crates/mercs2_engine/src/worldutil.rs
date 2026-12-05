@@ -401,6 +401,9 @@ pub struct TemplateRecords {
     /// Templates with an `EquipmentLink` record: the signature bit (word `[0xDF7A0C]`) of the listener whose
     /// complete `FUN_00667210` makes the `RuntimeInventory` (vtable `0xBCC4D4`, registered at `0x671411`).
     pub equipment_links: std::collections::BTreeSet<u32>,
+    /// `Equipment` (container `0x017BCDB8`): a template's carry record, which a runtime spawn of it answers
+    /// ([`crate::game_world::StreamingWorld::spawn_unit`]).
+    pub equipment: std::collections::BTreeMap<u32, crate::combat::stats::EquipmentRecord>,
 }
 
 impl TemplateRecords {
@@ -573,6 +576,7 @@ impl TemplateRecords {
             labels,
             animation_lookup: None,
             equipment_links: keys_of("EquipmentLink"),
+            equipment: crate::combat::stats::read_equipment(we)?,
         })
     }
 }
