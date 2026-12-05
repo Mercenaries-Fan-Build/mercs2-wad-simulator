@@ -5988,7 +5988,7 @@ mod tests {
     /// (types and factors, head first), the record's `+0x12` in an island and `0x8FB1D0` on the chain (the flags a
     /// re-add takes) are the port's ([`CarContactListener::mass_changer`],
     /// [`mercs2_physics::hkp::ConstraintAccess::soft_contact`], `add_modifier`, `chain_callback_flags`). The 24
-    /// rows whose installs cut atoms off the chain (`lost`) are all out of an island (catalog #68).
+    /// rows whose installs cut atoms off the chain (`lost`) are all out of an island (catalog #69).
     /// Controls (pinned): an out-of-island add that keeps the chain, and the car's factors the other way round.
     #[test]
     fn the_modifier_installs_are_the_exes() {
