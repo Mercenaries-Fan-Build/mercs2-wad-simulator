@@ -1,6 +1,8 @@
 //! Gate A5: the clip-asset loader `FUN_0067A7F0` ([`mercs2_engine::game_world::load_clip_asset`]) from the retail
-//! `vz.wad` against the assets the exe built, read from the mid-mission capture (asset → struct): the six distinct
-//! clips the four live civilians' samplers S0..S3 hold
+//! `vz.wad` against the assets the exe built, read from the mid-mission capture (asset → struct): the 105 distinct
+//! Havok clips every sampler of the capture holds, the four live civilians' S0..S3 first. Every one of them starts its root
+//! track at a zero translation, so this table does not tell the inverse `0x824A00` from a plain subtraction (negative
+//! control run); rounding the square root to a float before the divide does fail it (`0xFCC2600C`)
 //! ([`a5_clip_assets_capture.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/a5_clip_assets_capture.py)).
 //!
 //! `gate_data/npc_actors/a5_clip_assets.tsv`, numbers only: per clip the type word (`+0x14`), the duration
@@ -66,9 +68,9 @@ fn vz_wad_path() -> String {
 }
 
 #[test]
-fn the_loader_builds_the_civilians_clip_assets_as_the_exe_did() {
+fn the_loader_builds_the_captured_clip_assets_as_the_exe_did() {
     let expected = table();
-    assert_eq!(expected.len(), 6, "the capture's distinct civilian clip assets");
+    assert_eq!(expected.len(), 105, "the capture's distinct Havok clip assets");
     let path = vz_wad_path();
     let mut w = wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     for e in &expected {
