@@ -574,7 +574,7 @@ mod tests {
     use super::*;
 
     const GATE: &str = include_str!("../gate_data/n13_atmosphere/C_pyramid.tsv");
-    const LN2: f32 = 0.693_147_2;
+    const LN2: f32 = std::f32::consts::LN_2;
 
     /// `PgBlurHFP` / `PgBlurVFP` / `PgBloomCombinerFP` texel decode (`c1.w`, `c2.x..w`, `c1.z`).
     fn decode(v: f32) -> f32 {
