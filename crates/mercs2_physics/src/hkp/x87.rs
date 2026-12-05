@@ -16,16 +16,39 @@
 //! `0x423EB0`, the point velocity `FUN_00412710`) is plain `f32` ([`super::sse`]). The game's actions
 //! mix the two: scalar SSE with x87 runs between a `fld` and its `fstp dword`.
 
-/// `fld dword`: a float onto the x87 stack, exactly.
+//!
+//! Every NaN these helpers give is built from integer bits: Rust leaves the sign and payload of a NaN that a float
+//! operation or an `as` cast produces unspecified (RFC 3514), and LLVM's constant folder and arm64's default NaN
+//! (positive) both differ from the x87. The host's float result is read only by `is_nan` and when it is a number.
+
+/// The quiet bit of an `f64` NaN (the fraction's top bit).
+const QUIET: u64 = 0x0008_0000_0000_0000;
+
+/// The x87 real indefinite at 53 bits: the result of an invalid operation of numbers (sign set).
+pub const INDEFINITE: u64 = 0xFFF8_0000_0000_0000;
+
+/// `fld dword`: a float onto the x87 stack, exactly. A NaN keeps its sign and its fraction (moved to the top of the
+/// wider fraction) and is quieted, as `fld` quiets a signalling NaN.
 #[inline]
 pub fn ld(x: f32) -> f64 {
-    f64::from(x)
+    if x.is_nan() {
+        let b = u64::from(x.to_bits());
+        f64::from_bits(((b >> 31) << 63) | 0x7FF0_0000_0000_0000 | QUIET | ((b & 0x007F_FFFF) << 29))
+    } else {
+        f64::from(x)
+    }
 }
 
-/// `fstp dword`: the x87 value stored as a float, rounded to nearest even.
+/// `fstp dword`: the x87 value stored as a float, rounded to nearest even. A NaN keeps its sign and the top 23 bits
+/// of its fraction (the low bits are dropped), quiet: the indefinite stores as `0xFFC00000`.
 #[inline]
 pub fn st(x: f64) -> f32 {
-    x as f32
+    if x.is_nan() {
+        let b = x.to_bits() | QUIET;
+        f32::from_bits((((b >> 63) as u32) << 31) | 0x7F80_0000 | ((b >> 29) as u32 & 0x007F_FFFF))
+    } else {
+        x as f32
+    }
 }
 
 /// The result of one x87 operation on `a` and `b`, by the x87 column of Intel's "Rules for Handling NaNs" (SDM
@@ -33,34 +56,38 @@ pub fn st(x: f64) -> f32 {
 /// larger significand (whatever the signs); with no NaN operand (an invalid operation) the real indefinite, whose
 /// sign is set. (SSE takes the first operand instead; this is not SSE's rule.)
 ///
-/// The operands reach here quiet: [`ld`] quiets a signalling NaN as `fld` does. So the table's "SNaN and QNaN →
-/// the QNaN" for a signalling memory operand against a quiet one on the stack is not told apart from two quiet
-/// ones (no such case is known in the ported code).
+/// The operands reach here quiet: [`ld`] quiets a signalling NaN as `fld` does. A signalling `f64` operand (none is
+/// known in the ported code) is quieted in the result; its fraction's top bit is clear, so "larger significand"
+/// already gives the table's "SNaN and QNaN → the QNaN".
 ///
 /// Two NaNs with the same significand and opposite signs (a tie): the SDM states no rule and no hardware run has
 /// shown one, so it panics, a hard error, until a real x86 run settles it (Rosetta's x87 is not trusted). Two
 /// equal NaNs are that NaN.
+///
+/// The result is built from bits: the operand's, quieted, or [`INDEFINITE`]; `r` is returned only as a number.
 #[inline]
 pub fn nan(r: f64, a: f64, b: f64) -> f64 {
     const FRACTION: u64 = 0x000F_FFFF_FFFF_FFFF;
     if !r.is_nan() {
         return r;
     }
-    match (a.is_nan(), b.is_nan()) {
-        (true, false) => a,
-        (false, true) => b,
+    let (ab, bb) = (a.to_bits(), b.to_bits());
+    let bits = match (a.is_nan(), b.is_nan()) {
+        (true, false) => ab,
+        (false, true) => bb,
         (true, true) => {
-            let (fa, fb) = (a.to_bits() & FRACTION, b.to_bits() & FRACTION);
-            if fa > fb || a.to_bits() == b.to_bits() {
-                a
+            let (fa, fb) = (ab & FRACTION, bb & FRACTION);
+            if fa > fb || ab == bb {
+                ab
             } else if fb > fa {
-                b
+                bb
             } else {
-                panic!("x87 QNaN tie: hardware rule unproven (SDM Vol. 1 §4.8.3.5 states none): operands {:016X} and {:016X}", a.to_bits(), b.to_bits())
+                panic!("x87 QNaN tie: hardware rule unproven (SDM Vol. 1 §4.8.3.5 states none): operands {ab:016X} and {bb:016X}")
             }
         }
-        (false, false) => f64::from_bits(0xFFF8_0000_0000_0000),
-    }
+        (false, false) => INDEFINITE,
+    };
+    f64::from_bits(bits | QUIET)
 }
 
 /// `fadd`.
@@ -118,6 +145,33 @@ mod tests {
         // black_box keeps the operand a run-time value: a constant NaN expression compiled in release gives 0x7FC00000
         let default_nan = std::hint::black_box(f32::from_bits(0xFFC0_0000));
         assert_eq!(st(fadd(ld(default_nan), 1.0)).to_bits(), 0xFFC0_0000, "the default float NaN through the stack");
+    }
+
+    /// Compile-time-constant NaN operands, which LLVM folds in a release build: every result's bits are still the
+    /// x87's (a release build of a host-float `ld`/`st` gave 0x7FC00000 for the first row).
+    #[test]
+    fn constant_nan_operands_keep_the_x87_bits() {
+        const DEFAULT_F: f32 = f32::from_bits(0xFFC0_0000);
+        const POS_F: f32 = f32::from_bits(0x7FC0_1234);
+        const SIGNALLING_F: f32 = f32::from_bits(0xFF80_0001);
+        const PAYLOAD: f64 = f64::from_bits(0x7FF8_0000_DEAD_BEEF);
+        const NEG_BIG: f64 = f64::from_bits(0xFFFC_0000_0000_0000);
+        assert_eq!(st(fadd(ld(DEFAULT_F), 1.0)).to_bits(), 0xFFC0_0000, "the default float NaN through the stack");
+        assert_eq!(st(fmul(2.0, ld(POS_F))).to_bits(), 0x7FC0_1234, "a positive payload NaN through the stack");
+        assert_eq!(ld(DEFAULT_F).to_bits(), INDEFINITE, "fld dword of the default NaN is the indefinite");
+        assert_eq!(ld(POS_F).to_bits(), 0x7FF8_0246_8000_0000, "fld dword keeps the payload at the fraction's top");
+        assert_eq!(ld(SIGNALLING_F).to_bits(), 0xFFF8_0000_2000_0000, "fld dword quiets a signalling NaN");
+        assert_eq!(st(PAYLOAD).to_bits(), 0x7FC0_0006, "fstp dword drops the fraction's low 29 bits");
+        assert_eq!(st(f64::from_bits(INDEFINITE)).to_bits(), 0xFFC0_0000, "fstp dword of the indefinite");
+        assert_eq!(fsub(1.0, PAYLOAD).to_bits(), PAYLOAD.to_bits(), "a number and a NaN");
+        assert_eq!(fdiv(PAYLOAD, NEG_BIG).to_bits(), NEG_BIG.to_bits(), "the larger significand over the sign");
+        assert_eq!(fadd(f64::INFINITY, f64::NEG_INFINITY).to_bits(), INDEFINITE, "∞ + −∞");
+        assert_eq!(fdiv(0.0, 0.0).to_bits(), INDEFINITE, "0 / 0");
+        assert_eq!(fmul(f64::INFINITY, 0.0).to_bits(), INDEFINITE, "∞ · 0");
+        assert_eq!(fsqrt(-1.0).to_bits(), INDEFINITE, "fsqrt of a negative number");
+        assert_eq!(fsqrt(DEFAULT_F).to_bits(), INDEFINITE, "fsqrt of the default NaN is that NaN");
+        assert_eq!(st(fsqrt(POS_F)).to_bits(), 0x7FC0_1234, "fsqrt of a payload NaN is that NaN");
+        assert_eq!(nan(f64::NAN, f64::from_bits(0x7FF0_0000_0000_0001), 1.0).to_bits(), 0x7FF8_0000_0000_0001, "a signalling f64 operand is quieted");
     }
 
     /// The tie (same significand, opposite signs), which the SDM leaves open, is a hard error.
