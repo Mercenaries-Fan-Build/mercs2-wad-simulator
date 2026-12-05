@@ -85,17 +85,40 @@ pub const POPULATION_DENSITY_HASH: u32 = 0x6fa2_f9d4;
 pub const POPULATION_DENSITY_STRIDE: usize = 0x1c;
 pub const POPULATION_DENSITY_POOL: (u32, u32) = (128, 64);
 
+/// One `PopulationDensity` record, its seven words as the region init `FUN_004D6300` reads them into a population
+/// region ([`crate::regions`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PopulationDensity {
-    /// The five int density/cap counters (`i0..i4`). Exact per-slot meaning (people/veh caps + tuning)
-    /// is **data** — the main ambient driver `FUN_00503020` body is unread (code map §3) — so they are
-    /// carried as the streamed columns, consumed by [`crate::density`] as caps against the recovered
-    /// per-tick budgets, not re-derived here.
-    pub caps: [i32; 5],
-    /// `TrafficControlEnum` (field 5) — the spawn gate (default `Default`).
+    /// `+0x00`: the desired people a player inside the region gets (region `+0x24`, written to `[0xED55C8 + 4p]` by
+    /// the region select `0x4D60E0`).
+    pub people: i32,
+    /// `+0x04`: the desired vehicles (region `+0x28`, `[0xED55B0 + 4p]`).
+    pub vehicles: i32,
+    /// `+0x08` / `+0x0C`: two name references (region `+0x2C` / `+0x30`). The region acquires each non-zero one through
+    /// `0x4E90E0` when it first becomes active (`+0x30` first) and releases them when it leaves the active list. Both
+    /// in `{-1, 0, 0x80008386, 0x80008387}` marks the region unnamed (region `+0x45`, the wider 200 m margin).
+    pub refs: [u32; 2],
+    /// `+0x10`: the priority (region `+0x38`); the select keeps the highest containing region.
+    pub priority: i32,
+    /// `+0x14`: `TrafficControlEnum` (the init's switch over 1..4 builds region `+0x3C` from it).
     pub traffic: TrafficControl,
-    /// Trailing int column `i6` (default 0).
-    pub extra: i32,
+    /// `+0x18`: a faction reference (the captures hold name hashes, e.g. `0x800056C5`, and 0); the init turns it into
+    /// region `+0x3C` through `0x4DEE00`.
+    pub faction: u32,
+}
+
+impl PopulationDensity {
+    /// The record from its seven words (`+0x14` through [`TrafficControl::from_raw`]).
+    pub fn from_words(w: &[u32; 7]) -> PopulationDensity {
+        PopulationDensity {
+            people: w[0] as i32,
+            vehicles: w[1] as i32,
+            refs: [w[2], w[3]],
+            priority: w[4] as i32,
+            traffic: TrafficControl::from_raw(w[5] as i32),
+            faction: w[6],
+        }
+    }
 }
 
 /// `PopulationDynamicRoad` (`0xffc5baa5`, stride 0x0c, pool 32/32) — dynamic road type (overpass/wall)
@@ -260,7 +283,9 @@ mod tests {
     #[test]
     fn recovered_defaults_match_the_census() {
         assert_eq!(PopulationDensity::default().traffic, TrafficControl::Default);
-        assert_eq!(PopulationDensity::default().caps, [0; 5]);
+        assert_eq!(PopulationDensity::default().refs, [0; 2]);
+        let r = PopulationDensity::from_words(&[6, 10, 0x8000_A48D, 0x8000_9CFD, 100, 4, 7]);
+        assert_eq!((r.people, r.vehicles, r.refs, r.priority, r.traffic, r.faction), (6, 10, [0x8000_A48D, 0x8000_9CFD], 100, TrafficControl::BanFaction, 7));
         assert_eq!(PopulationDynamicRoad::default().road_type, DynamicRoadType::Overpass);
         assert_eq!(PopulationFlow::default().flow_type, FlowControlType::StopSign);
         assert_eq!(SkirmishSpawnList::default().slots, [0; 6]);
