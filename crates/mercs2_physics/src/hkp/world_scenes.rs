@@ -155,6 +155,39 @@ fn the_listener_count_picks_the_seed_path() {
     assert!(m.atom.properties[0].impulse > 0.0 && m.atom.properties[0].flags & FLAG_NEW == 0, "{:?}", m.atom.properties[0]);
 }
 
+/// A listener that installs one modifier on every added point.
+struct Installer(super::contact::ConstraintModifier);
+
+impl super::entity::ContactListener for Installer {
+    fn contact_point_added(&mut self, event: &mut super::contact::ContactPointAddedEvent<'_>) {
+        event.constraint.add_modifier(self.0);
+    }
+    fn contact_point_confirmed(&mut self, _event: &mut super::contact::ContactPointConfirmedEvent<'_>) {}
+    fn contact_point_removed(&mut self, _event: &super::contact::ContactPointRemovedEvent<'_>) {}
+    fn contact_process(&mut self, _event: &super::contact::ContactProcessEvent<'_>) {}
+}
+
+/// With the island as the constraint owner the exe adds a first point's constraint before the added listeners run
+/// (`0x8D3DCD` → `0x8EB4C0` → `0x8E1030`), so two installs on that point both stay on the chain (`0x8E0F20`'s
+/// in-island arm) and the record takes their flags; the port plays the add after the listeners and gives them the
+/// exe's state. Without the island add (a listener seeing no record) the second install would cut the first off.
+/// After the add, the record's flags are the chain's (`0x8E1140`) with the deferred-pass request (1).
+#[test]
+fn a_first_points_installs_see_the_island_add() {
+    use super::contact::ConstraintModifier;
+    let point = ContactPoint { position: [1.0, 0.0, 1.5, 0.0], separating_normal: [0.0, 1.0, 0.0, -0.002] };
+    let (mut w, manager) = scene(HALF[1], [0.0, -2.0, 0.0, 0.0], 0.5, false);
+    let mass = ConstraintModifier::MassChanger { factor_a: 1.0, factor_b: 2.0 };
+    let soft = ConstraintModifier::SoftContact { factor_a: 0.003, factor_b: 10.0 };
+    w.entities.bodies[1].contact_listeners.push(Box::new(Installer(soft)));
+    w.entities.bodies[1].contact_listeners.push(Box::new(Installer(mass)));
+    w.add_contact_point(manager, 1, point, &mut NoListener).unwrap();
+    let m = &w.entities.managers[manager];
+    assert!(m.in_island());
+    assert_eq!(m.modifiers, [soft, mass], "listeners run last-added first, each install the new head");
+    assert_eq!(m.callback_request_flags, 2 | 1);
+}
+
 /// A box (uid 0xEB10) touching five fixed bodies. Its master list is ordered by (priority, uid of
 /// the instance's A, uid of its B), a new record after its equals, whatever order the first points
 /// arrive in (`FUN_008E1030` `0x8E117D`–`0x8E11ED`); a record that leaves does not disturb the
