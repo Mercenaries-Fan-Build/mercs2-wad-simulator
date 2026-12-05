@@ -393,6 +393,7 @@ mod tests {
                 std::collections::BTreeSet::from([CAR]),
             )
             .unwrap(),
+            bundles: Default::default(),
         });
         rt
     }
