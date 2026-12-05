@@ -134,13 +134,17 @@ impl GameRuntime {
     ///
     /// `frame` is what the weapon tick reads from the rest of the game ([`Self::frame`]).
     pub fn tick(&mut self, world: &mut World, player: &mut mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, dt: f32) {
+        // The water clock first. The master tick `FUN_004C9740` waits at `0x4C9847` on the done flag
+        // `0x014A2780` of frame-graph node 1, whose job `0x0E` is `0xE4FBF71F` (`0x46A2F0` → `0x46A8B0` →
+        // `FUN_00466B80`, the clock step); the wait is unconditional and comes before the weapon tick
+        // (`0x4C9A1D`) and the physics stepper (`0x4C988F`). Node layout and job ids from the capture
+        // (`0x014A2718`, `0x00D2D6FC` = 0x0E).
+        self.water.advance_waterline_clock(dt);
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
         self.gameplay.tick(world, player, frame, &self.water.waterline(), dt);
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
-        // The water clock the waterline queries read, then the physics step, in the master tick's
-        // order (`crate::havok::frame`).
-        crate::havok::frame(&mut self.havok, &mut self.havok_game, world, &mut self.water, |water| crate::riding::Waters { water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
+        crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
         self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }, frame).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
