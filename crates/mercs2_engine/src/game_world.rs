@@ -3694,6 +3694,41 @@ impl StreamingWorld {
         self.physical_link_insert(vehicle, rider, rider, record)
     }
 
+    /// The seat complete `FUN_0053A460(rider, 0, 0)`'s rewrite of the rider's RuntimePhysicalLink row, which the
+    /// immediate seat `FUN_00539FF0` calls last (`0x53A2CA`, after its seat link `0x53A14D`):
+    /// - the row: the first one index 2 finds for the rider, its owner and its record
+    ///   ([`mercs2_core::RuntimePhysicalLinks::record_of`]; owner 0 when there is none, `0x53A4E6`);
+    /// - the record copied by `0x4D2DD0` and rewritten ([`seat_complete_record`]), then added back through
+    ///   `FUN_00649180(0xDF9110, owner, rider, copy +4, &copy)` (`0x53A659..0x53A6A7`) with its listeners
+    ///   ([`Self::physical_link_insert`]: the row is there, so the update listeners).
+    ///
+    /// `0x53A5E4` skips the rewrite when the EntranceParameters record (`0x017BD858`) of the rider's RiderLink
+    /// record `+8` has `+0x18` bit 2 (`bLadder`). The port seats a rider as the immediate seat does, whose seat
+    /// link writes that word as 0 (`FUN_00534A50` with `ecx = 0` at `0x53A14B`, stored at `0x534A79`), and key 0
+    /// has no EntranceParameters record (`FUN_005857E0(0x017BD858, 0)` = 0, run from the bytes on the new-game
+    /// capture: `handoff/parity/ws-weapons37/explore_ep_*.txt`): the rewrite runs. A seat through an entrance
+    /// (`FUN_00538FE0`, which the port does not model) keeps the entrance there, and a ladder entrance skips the
+    /// rewrite (`complete_ladder_*.txt`).
+    ///
+    /// The rest of `FUN_0053A460` (the RiderLink record's `+0`/`+4`, the hijack and SeatParameters branches,
+    /// `0x5345C0`, `0x526510`, the events, the solves of `0x53A840`, `0x5349D0`, `0x537C70`) is not ported here.
+    pub fn seat_complete(&mut self, rider: u32) -> Result<(), String> {
+        let links = self
+            .links
+            .clone()
+            .ok_or_else(|| format!("FUN_0053A460 (0x{rider:08X}): no RuntimePhysicalLink relation is attached"))?;
+        let (owner, record) = {
+            let links = links.try_borrow().map_err(|_| format!("FUN_0053A460 (0x{rider:08X}): the RuntimePhysicalLink relation is borrowed"))?;
+            let owner = links.owner_of(rider).unwrap_or(0);
+            let record = links.record_of(rider).copied().ok_or_else(|| {
+                format!("0x004D2DD0 (from 0x0053A63B): 0x{rider:08X} has no RuntimePhysicalLink row; retail copies the seat row through a null record")
+            })?;
+            (owner, record)
+        };
+        let copy = seat_complete_record(&record);
+        self.physical_link_insert(owner, rider, copy.child, copy)
+    }
+
     /// The RuntimePhysicalLink side of one seat change the scripts made, in retail's order:
     /// - a rider that leaves its seat, or takes another seat (the immediate seat `FUN_00539FF0` exits a rider
     ///   whose RiderLink owner is set and is not the new seat, `0x53A111..0x53A13F`, before its seat link), goes
@@ -3704,8 +3739,9 @@ impl StreamingWorld {
     ///   ([`Self::physical_link_remove`]). Run from the bytes on the new-game capture
     ///   (`handoff/parity/ws-weapons36/explore_{unlink,leave}_*.txt`, FILL 0 and 0xA5A5A5A5): the boat's row of
     ///   the hero is gone after the walk (`0x534D32`), and the walk writes no other RuntimePhysicalLink row;
-    /// - a rider seated gets [`Self::seat_link`] (`0x53A14D`); one seated again in the seat it holds is not
-    ///   exited first (`0x53A13A`), and its row is written again.
+    /// - a rider seated gets [`Self::seat_link`] (`0x53A14D`), then the seat complete's rewrite of its row
+    ///   ([`Self::seat_complete`], `0x53A2CA`); one seated again in the seat it holds is not exited first
+    ///   (`0x53A13A`), and its row is written again.
     ///
     /// The rest of the leave and the unlink (the RiderLink rows, which the port keeps in the script host's seat
     /// map; the PhysicsActor after `0x534D32`) is not ported here.
@@ -3719,7 +3755,10 @@ impl StreamingWorld {
             }
         }
         match &change.to {
-            Some((vehicle, kind)) => self.seat_link(rider, key(*vehicle)?, kind),
+            Some((vehicle, kind)) => {
+                self.seat_link(rider, key(*vehicle)?, kind)?;
+                self.seat_complete(rider)
+            }
             None => Ok(()),
         }
     }
@@ -3783,7 +3822,10 @@ impl StreamingWorld {
     ///   - the child leaves the grid (`0x517010`);
     ///   - `0x5176A0` (the root's HibernationControl radius) and `0x518510` (VM slot `0x245E6DC`): INFERRED
     ///     to write the radius into the child tree's RuntimeSceneObject `+0x22` (as `0x5185A0` does); NOT
-    ///     MODELLED: the port creates no RuntimeSceneObject records.
+    ///     MODELLED: this listener writes no RuntimeSceneObject record in the port; a record's `+0x22` is
+    ///     written only by the setters `FUN_00649CB0` / `FUN_00649F50`
+    ///     ([`mercs2_core::GuidMap::set_render_object`] / [`mercs2_core::GuidMap::set_model_instance`],
+    ///     `FUN_00517590` at the write).
     fn physical_link_added(&mut self, owner: u32, child: u32) -> Result<(), String> {
         let state = |sw: &Self, k: u32| sw.guids.borrow().scene(k).map(|r| r.state);
         if state(self, owner) == Some(2) && state(self, child) == Some(0) {
@@ -5030,6 +5072,20 @@ where
     }
 }
 
+/// The record the seat complete `FUN_0053A460` writes back over the rider's seat row ([`StreamingWorld::seat_complete`]):
+/// the copy `0x4D2DD0` (`+0`, `+4`, the transform, serial `max_u(src +0x14, 1) + 1`, `0x4D2E07..0x4D2E17`), its
+/// serial `+1` (`0x53A650`), its position zeroed and its rotation `(0, 0, 0, [0xB9B664] = 1.0)`
+/// (`0x53A65B..0x53A6A1`). Hardpoint and `+4` are kept.
+pub(crate) fn seat_complete_record(row: &mercs2_core::LinkRecord) -> mercs2_core::LinkRecord {
+    mercs2_core::LinkRecord {
+        hardpoint: row.hardpoint,
+        child: row.child,
+        position: [0.0; 3],
+        serial: row.serial.max(1).wrapping_add(1).wrapping_add(1),
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
 /// Decrement a model's live-reference count; free its GPU resources when it reaches zero (net-new
 /// UNLOAD path — nothing freed GPU before the streaming runtime). Shared meshes stay resident until
 /// the last referencing entity hibernates/unloads.
@@ -5039,6 +5095,43 @@ fn dec_model_ref(refs: &mut std::collections::HashMap<u32, u32>, hash: u32, (sce
         if *c == 0 {
             refs.remove(&hash);
             scene.unload_model(scope, hash);
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_complete_tests {
+    use super::*;
+
+    /// The seat complete's record, gated on `FUN_0053A460(hero, 0, 0)` run from the bytes on the new-game capture
+    /// with the boat's row of the hero first set to position (1.5, 2.5, 3.5), rotation (0.1, 0.2, 0.3, 0.9) and the
+    /// serial of each case, under FILL 0 and 0xA5A5A5A5 (`handoff/parity/ws-weapons37/complete_{serial0,serialmax,
+    /// serialmid}_*.txt`): the record its `0x649180` hands over, word for word.
+    #[test]
+    fn the_seat_complete_record_is_the_exe_s() {
+        let f = |b: u32| f32::from_bits(b);
+        for (serial, want) in [(0u32, 3u32), (0xFFFF_FFFF, 1), (0x7474_41A8, 0x7474_41AA)] {
+            let row = mercs2_core::LinkRecord {
+                hardpoint: 0xD6EB_E292,
+                child: 0x4000_4E98,
+                position: [f(0x3FC0_0000), f(0x4020_0000), f(0x4060_0000)],
+                serial,
+                rotation: [f(0x3DCC_CCCD), f(0x3E4C_CCCD), f(0x3E99_999A), f(0x3F66_6666)],
+            };
+            let got = seat_complete_record(&row);
+            let words = [
+                got.hardpoint,
+                got.child,
+                got.position[0].to_bits(),
+                got.position[1].to_bits(),
+                got.position[2].to_bits(),
+                got.serial,
+                got.rotation[0].to_bits(),
+                got.rotation[1].to_bits(),
+                got.rotation[2].to_bits(),
+                got.rotation[3].to_bits(),
+            ];
+            assert_eq!(words, [0xD6EB_E292, 0x4000_4E98, 0, 0, 0, want, 0, 0, 0, 0x3F80_0000], "serial 0x{serial:08X}");
         }
     }
 }
