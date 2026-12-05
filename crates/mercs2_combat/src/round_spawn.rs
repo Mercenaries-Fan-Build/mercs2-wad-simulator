@@ -1362,6 +1362,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
+    use crate::components::PF_OUT;
 
     const TABLE: &str = include_str!("../gate_data/weapons/g22_round_spawn.tsv");
     /// The generator's shot frame and the SceneObject frame its `FUN_00434F80` hook writes (the word at
@@ -2647,6 +2648,110 @@ mod tests {
             destroyed += usize::from(calls.contains("|D:"));
         }
         assert_eq!((rows, destroyed), (1764, 120), "G28 rows, rounds destroyed");
+    }
+
+    /// G10's walk runs: the schedule's callees as the generator hooks them (the check answers 0, the step and the
+    /// bounds change nothing), the destroy the port's [`destroy_round`] on `host`.
+    struct WalkCalls {
+        host: PoolHost,
+        spawn: RoundSpawn,
+    }
+
+    impl crate::projectile::FlightCalls for WalkCalls {
+        fn check(&mut self, _world: &mut World, _e: hecs::Entity, guid: u32) -> Result<bool, String> {
+            self.host.calls.push(format!("0x{guid:08X}:C"));
+            Ok(false)
+        }
+        fn bounds(&mut self, _world: &mut World, _e: hecs::Entity, guid: u32) -> Result<(), String> {
+            self.host.calls.push(format!("0x{guid:08X}:B"));
+            Ok(())
+        }
+        fn step(&mut self, world: &mut World, e: hecs::Entity, guid: u32, _dt: f32) -> Result<(), String> {
+            self.host.calls.push(format!("0x{guid:08X}:S"));
+            assert!(world.get::<&RuntimeProjectile>(e).is_ok());
+            Ok(())
+        }
+        fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, _e: hecs::Entity, guid: u32) -> Result<(), String> {
+            self.host.calls.push(format!("0x{guid:08X}:D"));
+            destroy_round(world, table, &mut self.spawn, &mut self.host, guid)
+        }
+    }
+
+    /// Gate G10's walk runs (`gen_g10_schedule.py`, the '#walk' section): [`crate::projectile::schedule`] with
+    /// [`destroy_round`] against `FUN_005329E0` with the destroy `0x00532910` → `0x004723C0` run from the bytes
+    /// (G24's hooks inside it), on MM's container plus six records inserted by `FUN_0064A600` from the bytes into a
+    /// cluster across the wrap (slots 510, 511, 0, 1, 2 and, past MM's record in slot 3, 4). Ten runs destroy
+    /// different subsets: the destroy's remove takes the round out of the container during the walk, the cluster's
+    /// later entries move back (the walk does not reach one that lands at or before its cursor that frame) or across
+    /// the wrap behind the cursor (visited again), with their records. The [`ProjectileTable`] built from the same
+    /// inserts holds the same slots; the calls in order (the destroy's row removals and delete queue inside), the
+    /// processed count, each inserted key's slot and its `+0x68` after match.
+    #[test]
+    fn schedule_with_the_destroy_matches_fun_005329e0() {
+        let table = include_str!("../gate_data/weapons/g10_schedule.tsv");
+        let lines: Vec<&str> = table.lines().collect();
+        let mm: Vec<(usize, u32, u32)> = lines
+            .iter()
+            .filter(|l| l.starts_with("#mm\t"))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                (c[1].parse().unwrap(), hex(c[2]), hex(c[3]))
+            })
+            .collect();
+        assert_eq!(mm.len(), 37, "MM's records");
+        let ins: Vec<(u32, usize)> = lines
+            .iter()
+            .filter(|l| l.starts_with("#ins\t"))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                (hex(c[1]), c[3].parse().unwrap())
+            })
+            .collect();
+        assert_eq!(ins.len(), 6, "the inserted keys");
+        let slot_of = |t: &ProjectileTable, g: u32| (0..t.capacity()).find(|&s| t.slot(s).is_some_and(|(k, _)| k == g));
+        let mut runs = 0;
+        let mut i = lines.iter().position(|l| l.starts_with("#walk\t")).expect("the walk runs");
+        while i < lines.len() && lines[i].starts_with("#walk\t") {
+            let head: Vec<&str> = lines[i].split('\t').collect();
+            let picked: Vec<u32> = if head[2] == "-" { Vec::new() } else { head[2].split(',').map(hex).collect() };
+            let calls_want = lines[i + 2].strip_prefix("c\t").unwrap();
+            let after: Vec<&str> = lines[i + 3].strip_prefix("s\t").unwrap().split(',').collect();
+            let mut world = World::new();
+            let mut t = ProjectileTable::default();
+            for &(s, g, f) in &mm {
+                let mut r = record(&["0"; 19].join(","));
+                r.flags = f;
+                let e = world.spawn((r,));
+                t.insert(g, e);
+                assert_eq!(slot_of(&t, g), Some(s), "MM's 0x{g:08X}");
+            }
+            for (j, &(g, s)) in ins.iter().enumerate() {
+                let mut r = record(&["0"; 19].join(","));
+                r.flags = 0xD00 | if picked.contains(&g) { PF_OUT } else { 0 };
+                r.dt_acc = 0.25 * (j + 1) as f32;
+                let e = world.spawn((r,));
+                t.insert(g, e);
+                assert_eq!(slot_of(&t, g), Some(s), "the insert of 0x{g:08X}");
+            }
+            let mut calls = WalkCalls { host: PoolHost::default(), spawn: RoundSpawn::default() };
+            let mut parity = 0u8;
+            let count = crate::projectile::schedule(&mut world, &mut t, &mut parity, 1.0 / 60.0, &mut calls).unwrap();
+            assert_eq!(count.to_string(), head[3], "{}: the count", lines[i]);
+            assert_eq!(calls.host.calls.join("|"), calls_want, "{}: the calls", lines[i]);
+            for (a, &(g, _)) in after.iter().zip(&ins) {
+                let got = match slot_of(&t, g) {
+                    Some(s) => {
+                        let e = t.slot(s).unwrap().1;
+                        format!("0x{g:08X}:{s}:0x{:08X}", world.get::<&RuntimeProjectile>(e).unwrap().dt_acc.to_bits())
+                    }
+                    None => format!("0x{g:08X}:-:-"),
+                };
+                assert_eq!(&got, a, "{}: after", lines[i]);
+            }
+            runs += 1;
+            i += 4;
+        }
+        assert_eq!(runs, 10, "G10 walk runs");
     }
 
     fn pool_entry(s: &str) -> PoolEntry {
