@@ -21,7 +21,9 @@
 //! Asset layer
 //! - [`wad`] — FFCS / `vz.wad` access (open, block decompress, ASET/container extraction, textures).
 //! - [`asset`] — `AssetSource`: base WAD + an ordered stack of patch/overlay WADs, resolved last-wins.
-//! - [`registry`] — `AssetRegistry`: block residency + hash-keyed chunk tables (insert is FIRST-wins).
+//! - [`registry`] — `AssetRegistry`: block residency + hash-keyed chunk tables (insert is FIRST-wins), held assets
+//!   refcounted by priority and pinned against eviction.
+//! - [`unit_assets`] — the population units' asset bundles on the registry (`UnitAssets` for the population lists).
 //! - [`mesh`] — UCFX container → indexed geometry (`Vertex`, `BoneRig`, `build_indexed_from_container`).
 //! - [`model`] — cross-block model assembly over the `<model>_P00N_Q(3-N)` LOD chain.
 //! - [`worldutil`] — render-agnostic helpers: `HeightMap`, the streaming decision catalog, reverse-hash.
@@ -106,6 +108,7 @@ pub mod render_state;
 pub mod scene;
 pub mod shell;
 pub mod ui;
+pub mod unit_assets;
 pub mod wad;
 pub mod water;
 pub mod locomotion;
