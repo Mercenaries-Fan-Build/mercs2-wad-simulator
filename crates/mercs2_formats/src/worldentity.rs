@@ -889,6 +889,28 @@ pub fn derived_template_key(name: &str) -> u32 {
     0x8000_0000 | (pandemic_hash_m2(name) & 0x0FFF_FFFF)
 }
 
+/// The sub-key a link class's reader passes the add `FUN_00649180` ([`WorldEntity::link_rows`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubKey {
+    /// The record's word at this index, counting the keyed first word: `PhysicalLink` (`0x6387D0`),
+    /// `SeatLink` (`0x63B490`) and `EntranceLink` (`0x63B540`) pass word 2 (`NAME`), `Rider` (`0x63B670`)
+    /// word 0.
+    Word(usize),
+    /// The secondary key: `RiderLink` (`0x63B6B0`) passes it twice when its container has a second
+    /// index (`[0xDF8410]` bit 1, set in the mid-mission capture).
+    Secondary,
+}
+
+/// One row of a link container ([`WorldEntity::link_rows`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkRow<'a> {
+    /// The secondary key of the record that added the row.
+    pub secondary: u32,
+    /// The group and the record bytes that wrote the row last.
+    pub group: &'a Component,
+    pub record: &'a [u8],
+}
+
 impl WorldEntity {
     /// Parse a container. Strict: anything [`Self::write`] would not reproduce is an error. A
     /// compact container fails here: it takes [`Self::parse_compact`], or
@@ -1000,6 +1022,52 @@ impl WorldEntity {
     /// The component groups of a class (retail `LightObject` has two).
     pub fn groups_of<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a Component> + 'a {
         self.components.iter().filter(move |c| c.class == class)
+    }
+
+    /// The rows the container of a link class keeps for its template records, by owner key, each as
+    /// `(secondary key, the group and record that wrote it last)`, in the order the rows were added.
+    ///
+    /// The class's reader in the table `[0x17C0B58]` hands each record to the add `FUN_00649180` with a
+    /// sub-key ([`SubKey`]), and every link container is multi-row (`[container+8]` bit 0 set in the
+    /// mid-mission capture: `0xDF6D90`, `0xDF8190`, `0xDF8210`, `0xDF8390`, `0xDF8410`). The add walks the
+    /// owner's rows for one whose sub-key (`[container+0x6C]`) equals the new one (`0x6491B0`); on a hit it
+    /// copies the new record over that row (`+0x54` = `0x649040`, a copy of the stride) and leaves the
+    /// row's secondary key as it was (the hit path from `0x64938E` writes no secondary index); on a miss
+    /// it adds a row. So an owner keeps one row per sub-key, holding the last record's fields and the
+    /// first record's secondary key. The secondary key is the record's first word when the class's `COMP`
+    /// info marks it keyed, else 0 (INFERRED from gate P5's child lists; the dispatcher was not read).
+    pub(crate) fn link_rows<'a>(&'a self, class: &'a str, sub: SubKey) -> Res<std::collections::BTreeMap<u32, Vec<LinkRow<'a>>>> {
+        let mut out: std::collections::BTreeMap<u32, Vec<LinkRow<'a>>> = std::collections::BTreeMap::new();
+        let mut subs: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+        for c in self.groups_of(class) {
+            for r in &c.records {
+                let Payload::Fixed(b) = &r.payload else {
+                    return Err(format!("{class}: a record of keys {:08X?} is not fixed-size", r.keys));
+                };
+                let word = |i: usize| -> Res<u32> {
+                    b.get(i * 4..i * 4 + 4)
+                        .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+                        .ok_or_else(|| format!("{class}: keys {:08X?}: a record of {} bytes has no word {i}", r.keys, b.len()))
+                };
+                let secondary = if c.keyed { word(0)? } else { 0 };
+                let sub_key = match sub {
+                    SubKey::Word(i) => word(i)?,
+                    SubKey::Secondary => secondary,
+                };
+                for &k in &r.keys {
+                    let rows = out.entry(k).or_default();
+                    let keys = subs.entry(k).or_default();
+                    match keys.iter().position(|&s| s == sub_key) {
+                        Some(i) => rows[i] = LinkRow { group: c, record: b, ..rows[i] },
+                        None => {
+                            keys.push(sub_key);
+                            rows.push(LinkRow { secondary, group: c, record: b });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The `Name` group.
