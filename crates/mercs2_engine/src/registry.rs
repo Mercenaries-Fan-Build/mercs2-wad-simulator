@@ -67,6 +67,10 @@ pub struct RegistryStats {
     pub evicted_total: usize,
 }
 
+/// The asset priorities a request names (retail's asset manager `0x873F20` / `0x873F80` takes 1 for a population
+/// unit's labelled model, 3 for its references and a `lineregion`; the load queues `0x874A80`..`0x8749E0` walk 3 down).
+pub const ASSET_PRIORITIES: usize = 4;
+
 pub struct AssetRegistry {
     /// Decompressed bytes of each resident block, keyed by `(src, block)`.
     resident: HashMap<(usize, u16), Arc<Vec<u8>>>,
@@ -74,6 +78,9 @@ pub struct AssetRegistry {
     order: VecDeque<(usize, u16)>,
     /// The global registry: `(type_hash, name_hash) -> chunk`. First writer wins.
     chunks: HashMap<(u32, u32), ChunkRef>,
+    /// Held assets: per `(type_hash, name_hash)` the outstanding [`request`](Self::request)s by priority, as retail's
+    /// asset manager counts them. The block owning a held asset's registered chunk is never evicted.
+    held: HashMap<(u32, u32), [u32; ASSET_PRIORITIES]>,
     max_resident: usize,
     shadowed_total: usize,
     evicted_total: usize,
@@ -91,6 +98,7 @@ impl AssetRegistry {
             resident: HashMap::new(),
             order: VecDeque::new(),
             chunks: HashMap::new(),
+            held: HashMap::new(),
             max_resident: max_resident.max(1),
             shadowed_total: 0,
             evicted_total: 0,
@@ -280,11 +288,52 @@ impl AssetRegistry {
         Ok(None)
     }
 
-    /// Evict oldest blocks until under the cap, never evicting `protect`.
+    /// Hold `(type_hash, name_hash)` at `priority`: one more outstanding request (retail `0x873F20`), then resolve it
+    /// ([`resolve`](Self::resolve)), streaming its block in. `Ok(false)` when no open archive carries it (retail marks
+    /// the asset state 3 and keeps the count: the holder is never ready); a block that does not decompress is an
+    /// error. While any count is non-zero the block owning its chunk is pinned against eviction.
+    pub fn request(&mut self, wads: &mut [Wad], type_hash: u32, name_hash: u32, priority: usize) -> Result<bool, String> {
+        if priority >= ASSET_PRIORITIES {
+            return Err(format!("0x{type_hash:08X}/0x{name_hash:08X}: asset priority {priority} (0..{ASSET_PRIORITIES})"));
+        }
+        self.held.entry((type_hash, name_hash)).or_insert([0; ASSET_PRIORITIES])[priority] += 1;
+        Ok(self.resolve(wads, type_hash, name_hash)?.is_some())
+    }
+
+    /// One outstanding request of `(type_hash, name_hash)` at `priority` fewer (retail `0x873F80`); with no count left
+    /// at any priority the asset is no longer held and its block may be evicted again. A release without a request is
+    /// an error.
+    pub fn release(&mut self, type_hash: u32, name_hash: u32, priority: usize) -> Result<(), String> {
+        let counts = self
+            .held
+            .get_mut(&(type_hash, name_hash))
+            .filter(|c| priority < ASSET_PRIORITIES && c[priority] > 0)
+            .ok_or_else(|| format!("0x{type_hash:08X}/0x{name_hash:08X}: released at priority {priority} without a request"))?;
+        counts[priority] -= 1;
+        if counts.iter().all(|&n| n == 0) {
+            self.held.remove(&(type_hash, name_hash));
+        }
+        Ok(())
+    }
+
+    /// The outstanding requests of `(type_hash, name_hash)` by priority (all 0 when not held).
+    pub fn held(&self, type_hash: u32, name_hash: u32) -> [u32; ASSET_PRIORITIES] {
+        self.held.get(&(type_hash, name_hash)).copied().unwrap_or([0; ASSET_PRIORITIES])
+    }
+
+    /// The blocks owning a held asset's registered chunk.
+    fn pinned(&self) -> std::collections::HashSet<(usize, u16)> {
+        self.held.keys().filter_map(|k| self.chunks.get(k)).map(|c| (c.src, c.block)).collect()
+    }
+
+    /// Evict oldest blocks until under the cap, never evicting `protect` or a block a held asset lives in. When every
+    /// other resident block is pinned the residency stays above the cap (the cap is the port's own memory bound;
+    /// retail's budget lives in its streaming manager).
     fn enforce_cap(&mut self, protect: (usize, u16)) -> usize {
         let mut evicted = 0;
+        let pinned = self.pinned();
         while self.resident.len() > self.max_resident {
-            let Some(&victim) = self.order.iter().find(|k| **k != protect) else { break };
+            let Some(&victim) = self.order.iter().find(|k| **k != protect && !pinned.contains(k)) else { break };
             self.unload_block(victim.0, victim.1);
             evicted += 1;
         }
@@ -434,6 +483,54 @@ mod tests {
         let mut r = AssetRegistry::default();
         let err = r.register_block_bytes(0, 9, Arc::new(b)).unwrap_err();
         assert!(err.contains("block 9 of wad 0") && err.contains("claims 3, holds 1"), "{err}");
+    }
+
+    #[test]
+    fn a_held_asset_pins_its_block_until_its_last_release() {
+        let mut r = AssetRegistry::with_capacity(2);
+        r.register_block_bytes(0, 1, block(&[(0x01, MODEL, b"a")])).unwrap();
+        r.register_block_bytes(0, 2, block(&[(0x02, MODEL, b"b")])).unwrap();
+        assert_eq!(r.request(&mut [], MODEL, 0x01, 3), Ok(true));
+        assert_eq!(r.request(&mut [], MODEL, 0x01, 1), Ok(true));
+        assert_eq!(r.held(MODEL, 0x01), [0, 1, 0, 1]);
+        // block 1 is the oldest but held: block 2 goes instead
+        r.register_block_bytes(0, 3, block(&[(0x03, MODEL, b"c")])).unwrap();
+        assert!(r.is_resident(0, 1) && !r.is_resident(0, 2));
+        r.release(MODEL, 0x01, 3).unwrap();
+        r.register_block_bytes(0, 4, block(&[(0x04, MODEL, b"d")])).unwrap();
+        assert!(r.is_resident(0, 1), "still held at priority 1");
+        r.release(MODEL, 0x01, 1).unwrap();
+        assert_eq!(r.held(MODEL, 0x01), [0; ASSET_PRIORITIES]);
+        r.register_block_bytes(0, 5, block(&[(0x05, MODEL, b"e")])).unwrap();
+        assert!(!r.is_resident(0, 1), "released: evicted oldest first again");
+    }
+
+    #[test]
+    fn every_other_block_pinned_leaves_the_residency_over_the_cap() {
+        let mut r = AssetRegistry::with_capacity(1);
+        r.register_block_bytes(0, 1, block(&[(0x01, MODEL, b"a")])).unwrap();
+        r.request(&mut [], MODEL, 0x01, 3).unwrap();
+        let rep = r.register_block_bytes(0, 2, block(&[(0x02, MODEL, b"b")])).unwrap();
+        assert_eq!(rep.evicted, 0);
+        assert!(r.is_resident(0, 1) && r.is_resident(0, 2));
+    }
+
+    #[test]
+    fn an_asset_in_no_archive_is_held_but_not_found() {
+        let mut r = AssetRegistry::default();
+        assert_eq!(r.request(&mut [], MODEL, 0x5C78_0BF8, 3), Ok(false));
+        assert_eq!(r.held(MODEL, 0x5C78_0BF8)[3], 1);
+        r.release(MODEL, 0x5C78_0BF8, 3).unwrap();
+    }
+
+    #[test]
+    fn a_release_without_a_request_is_an_error() {
+        let mut r = AssetRegistry::default();
+        let e = r.release(MODEL, 0xAA, 3).unwrap_err();
+        assert!(e.contains("without a request"), "{e}");
+        r.request(&mut [], MODEL, 0xAA, 3).unwrap();
+        assert!(r.release(MODEL, 0xAA, 1).is_err(), "held at 3, not at 1");
+        assert!(r.request(&mut [], MODEL, 0xAA, ASSET_PRIORITIES).is_err());
     }
 
     #[test]
