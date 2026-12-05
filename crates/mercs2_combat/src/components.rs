@@ -642,6 +642,11 @@ pub const RUNTIME_INVENTORY_CONTAINER: u32 = 0x017B_F3D8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Equipment {
     pub class: EquipmentType,
+    /// `+0x0C` `EquipLocalHardpoint`: the item's own node the hand attach (`FUN_00527030` without a dock,
+    /// `0x5270C5`) looks up on the item's model; 0 gives the identity transform.
+    pub local_hardpoint: u32,
+    /// `+0x10` `EquipRemoteHardpoint`: the carrier's node the hand attach hangs the item from (`0x5270C2`).
+    pub remote_hardpoint: u32,
 }
 
 /// The recovered `EquipmentTypeEnum` values. Only these two are used by the loadout paths; the
@@ -678,9 +683,16 @@ pub struct CarriedBy {
     pub flags: u32,
     /// Insertion order, so `GetAllWeapons` can reproduce a stable sequence.
     pub seq: u32,
+    /// `+0x04`: the carrier's node the weapon hangs from, written by the attach `FUN_00527030` (`0x5271A4`): the
+    /// dock row's `RemoteHardpoint` or the Equipment row's `+0x10`; 0 from the give (`0x5274E5`).
+    pub hardpoint: u32,
 }
 
 impl CarriedBy {
+    /// Per-edge bit **`0x10`**: set by the attach `FUN_00527030` when the weapon has no render object
+    /// (`FUN_00649C60` answered 0, `0x52720F`).
+    pub const NO_RENDER_OBJECT: u32 = 0x10;
+
     /// Per-edge bit **`0x01`** — this edge is the equipped one. `GetAllWeapons` pushes it *first*
     /// (`0x005BEED8 test byte [esi+8], 1`), and `FUN_005283F0` uses it to decide equip-vs-stow for an
     /// already-attached weapon (`0x005284E3`/`0x00528540`). Written by `FUN_0052A3B0` (`&0xFE` at
