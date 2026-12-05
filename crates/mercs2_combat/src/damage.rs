@@ -550,19 +550,67 @@ pub struct ModifierMatrix {
     cells: Vec<f32>,
 }
 
-impl ModifierMatrix {
-    /// An empty matrix: every [`cell`](Self::cell) read leaves its output unwritten.
+/// A `materialparam` table the port does not interpret: the type `FUN_00631C90` dispatches it on, the
+/// exe loader it goes to, its counts and its `DATA` body as shipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnportedTable {
+    pub table_type: u32,
+    /// The exe loader `FUN_00631C90` calls for this type.
+    pub loader: &'static str,
+    pub n_rows: u32,
+    pub n_cols: u32,
+    body: Vec<u8>,
+}
+
+impl UnportedTable {
+    /// The `DATA` body's length in bytes.
+    pub fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.body.is_empty()
+    }
+}
+
+/// `FUN_00631C90`'s loader for table types 2–6 (jump table `0x00631CE8`). None is ported.
+fn unported_loader(table_type: u32) -> Option<&'static str> {
+    match table_type {
+        2 => Some("FUN_006328E0"),
+        3 => Some("FUN_00632E00"),
+        4 => Some("FUN_00633230"),
+        5 => Some("FUN_00633710 on 0x00DF6B20"),
+        6 => Some("FUN_00633710 on 0x00DF6B44"),
+        _ => None,
+    }
+}
+
+/// Every table the `materialparam` assets load: the ModifierKey matrix (type 1, record `0x017BBD30`)
+/// and, held as shipped, the sibling tables of types 2–6, whose loaders are not ported. The port has no
+/// reader for a sibling table: code that needs one has to port its loader first.
+#[derive(Clone, Debug, Default)]
+pub struct MaterialParams {
+    pub matrix: ModifierMatrix,
+    unported: Vec<UnportedTable>,
+}
+
+impl MaterialParams {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Load a `materialparam` container as `FUN_0045F0C0` (vtable `0x00BAA940` slot 4) feeds the
-    /// matrix. An `INFO` row sets the table type (word 2), the row count (word 3) and the column count
-    /// (word 4), skipping words 0 and 1; a `DATA` row dispatches its body through `FUN_00631C90` with
-    /// the current values, which are 0 before any `INFO`. Type 1 is this matrix (`FUN_006323E0`).
-    /// Types 2–6 are the sibling tables (`FUN_006328E0`, `FUN_00632E00`, `FUN_00633230`, and
-    /// `FUN_00633710` on `0x00DF6B20` / `0x00DF6B44`), which are not ported, so they fail. Any other type
-    /// loads nothing (`ja` at `0x00631C9F`).
+    /// The sibling tables loaded so far, in load order.
+    pub fn unported(&self) -> &[UnportedTable] {
+        &self.unported
+    }
+
+    /// Load a `materialparam` container as `FUN_0045F0C0` (vtable `0x00BAA940` slot 4) does. An `INFO`
+    /// row sets the table type (word 2), the row count (word 3) and the column count (word 4), skipping
+    /// words 0 and 1; a `DATA` row dispatches its body through `FUN_00631C90` with the current values,
+    /// which are 0 before any `INFO`. Type 1 is the matrix ([`ModifierMatrix`], `FUN_006323E0`). Types
+    /// 2–6 are the sibling tables (`FUN_006328E0`, `FUN_00632E00`, `FUN_00633230`, and `FUN_00633710`
+    /// on `0x00DF6B20` / `0x00DF6B44`), kept as [`UnportedTable`]s. Any other type loads nothing (`ja` at
+    /// `0x00631C9F`).
     ///
     /// INFERRED: the exe walks a row view built by `FUN_00464730` (not read), stepping from row to row
     /// by `x3 + 1` while `x2` is non-zero. Here that walk runs over the container's own top-level rows,
@@ -599,16 +647,10 @@ impl ModifierMatrix {
                     table_type = word(2)?;
                     n_rows = word(3)?;
                     n_cols = word(4)?;
-                } else {
-                    match table_type {
-                        MATERIALPARAM_TYPE_MODIFIER_KEY => self.load(n_rows, n_cols, body)?,
-                        2..=6 => {
-                            return Err(format!(
-                                "materialparam table type {table_type} (FUN_00631C90 case {table_type}) is not ported"
-                            ))
-                        }
-                        _ => {}
-                    }
+                } else if table_type == MATERIALPARAM_TYPE_MODIFIER_KEY {
+                    self.matrix.load(n_rows, n_cols, body)?;
+                } else if let Some(loader) = unported_loader(table_type) {
+                    self.unported.push(UnportedTable { table_type, loader, n_rows, n_cols, body: body.to_vec() });
                 }
             }
             if r.x2 == 0 {
@@ -617,6 +659,13 @@ impl ModifierMatrix {
             i += r.x3 as usize + 1;
         }
         Ok(())
+    }
+}
+
+impl ModifierMatrix {
+    /// An empty matrix: every [`cell`](Self::cell) read leaves its output unwritten.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// `FUN_006323E0`: store the counts, then append `n_rows` row keys, `n_cols` column keys and
@@ -672,7 +721,7 @@ impl ModifierMatrix {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -832,13 +881,13 @@ mod tests {
     /// The G18 table (`weapons_damage/gates/gen_g18_modifier_matrix.py`, the exe's `FUN_00631D40` run on
     /// the mid-mission capture): its `#` key arrays and its rows `(case, row, col, out bits)`, where an
     /// `out` of the seed `0xDEADBEEF` means the exe left `*out` unwritten.
-    pub(super) struct G18 {
+    pub(crate) struct G18 {
         pub row_keys: Vec<u32>,
         pub col_keys: Vec<u32>,
         pub rows: Vec<(String, u32, u32, u32)>,
     }
 
-    pub(super) fn g18_table() -> G18 {
+    pub(crate) fn g18_table() -> G18 {
         let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("G18 {s}: {e}"));
         let keys = |l: &str, tag: &str| l.strip_prefix(tag).map(|r| r.split(' ').map(hex).collect::<Vec<_>>());
         let (mut row_keys, mut col_keys, mut rows) = (Vec::new(), Vec::new(), Vec::new());
@@ -883,8 +932,14 @@ mod tests {
     /// cells are gated by `retail::g18_holds_on_the_shipped_modifier_key_asset`.
     #[test]
     fn g18_unknown_keys_and_empty_axes_match_the_exe() {
-        use mercs2_formats::ucfx::{write_ucfx_tree, UcfxNode};
         let t = g18_table();
+        assert_eq!(ModifierMatrix::new().cell(t.row_keys[0], t.col_keys[0]), None, "an unloaded matrix writes nothing");
+        g18_check(&g18_matrix(&t), &t);
+    }
+
+    /// The mid-mission capture's matrix, loaded from a `materialparam` container built from G18.
+    pub(crate) fn g18_matrix(t: &G18) -> ModifierMatrix {
+        use mercs2_formats::ucfx::{write_ucfx_tree, UcfxNode};
         let mut data: Vec<u8> = t.row_keys.iter().chain(&t.col_keys).flat_map(|k| k.to_le_bytes()).collect();
         for &r in &t.row_keys {
             for &c in &t.col_keys {
@@ -894,33 +949,38 @@ mod tests {
         }
         let info: Vec<u8> = [6u32, 0, 1, 34, 37].iter().flat_map(|w| w.to_le_bytes()).collect();
         let container = write_ucfx_tree(&[UcfxNode::leaf(*b"INFO", info), UcfxNode::leaf(*b"DATA", data)]);
-        let mut m = ModifierMatrix::new();
-        assert_eq!(m.cell(t.row_keys[0], t.col_keys[0]), None, "an unloaded matrix writes nothing");
-        m.load_materialparam(&container).unwrap_or_else(|e| panic!("{e}"));
-        g18_check(&m, &t);
+        let mut p = MaterialParams::new();
+        p.load_materialparam(&container).unwrap_or_else(|e| panic!("{e}"));
+        p.matrix
     }
 
-    /// `FUN_006323E0` stores the counts and appends the arrays; a body shorter than the counts need and
-    /// an unported sibling table type are errors.
+    /// `FUN_006323E0` stores the counts and appends the arrays; a body shorter than the counts need is an
+    /// error; types 2–6 are kept as shipped under their exe loader's name; type 7 loads nothing.
     #[test]
-    fn the_loader_appends_and_rejects_short_bodies_and_unported_types() {
+    fn the_loader_appends_keeps_sibling_tables_and_rejects_short_bodies() {
         use mercs2_formats::ucfx::{write_ucfx_tree, UcfxNode};
         let words = |w: &[u32]| w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let one = |ty: u32, r: u32, c: u32, data: &[u32]| {
             write_ucfx_tree(&[UcfxNode::leaf(*b"INFO", words(&[6, 0, ty, r, c])), UcfxNode::leaf(*b"DATA", words(data))])
         };
-        let mut m = ModifierMatrix::new();
-        m.load_materialparam(&one(1, 1, 2, &[0xA, 0xB, 0xC, 1.5f32.to_bits(), 2.5f32.to_bits()])).unwrap();
-        assert_eq!(m.cell(0xA, 0xC), Some(2.5));
+        let mut p = MaterialParams::new();
+        p.load_materialparam(&one(1, 1, 2, &[0xA, 0xB, 0xC, 1.5f32.to_bits(), 2.5f32.to_bits()])).unwrap();
+        assert_eq!(p.matrix.cell(0xA, 0xC), Some(2.5));
         // A second load overwrites the counts and appends: the lookup still searches the first keys.
-        m.load_materialparam(&one(1, 1, 1, &[0xD, 0xE, 9.0f32.to_bits()])).unwrap();
+        p.load_materialparam(&one(1, 1, 1, &[0xD, 0xE, 9.0f32.to_bits()])).unwrap();
+        let m = &p.matrix;
         assert_eq!((m.n_rows, m.n_cols, m.row_keys.len(), m.cells.len()), (1, 1, 2, 3));
         assert_eq!(m.cell(0xD, 0xE), Some(1.5), "row 0xA and column 0xB stay first");
-        assert!(ModifierMatrix::new().load_materialparam(&one(1, 2, 2, &[1, 2, 3, 4])).is_err(), "short DATA");
-        assert!(ModifierMatrix::new().load_materialparam(&one(4, 1, 1, &[1, 2, 0])).is_err(), "unported type 4");
-        let mut skip = ModifierMatrix::new();
+        assert!(MaterialParams::new().load_materialparam(&one(1, 2, 2, &[1, 2, 3, 4])).is_err(), "short DATA");
+        let mut sib = MaterialParams::new();
+        sib.load_materialparam(&one(4, 1, 1, &[1, 2, 0])).unwrap();
+        sib.load_materialparam(&one(6, 2, 3, &[7])).unwrap();
+        let got: Vec<_> = sib.unported().iter().map(|t| (t.table_type, t.loader, t.n_rows, t.n_cols, t.len())).collect();
+        assert_eq!(got, [(4, "FUN_00633230", 1, 1, 12), (6, "FUN_00633710 on 0x00DF6B44", 2, 3, 4)]);
+        assert_eq!(sib.matrix.cell(1, 2), None, "a sibling table leaves the matrix empty");
+        let mut skip = MaterialParams::new();
         skip.load_materialparam(&one(7, 1, 1, &[1, 2, 0])).unwrap();
-        assert_eq!(skip.cell(1, 2), None, "type 7 loads nothing");
+        assert_eq!((skip.matrix.cell(1, 2), skip.unported().len()), (None, 0), "type 7 loads nothing");
     }
 }
 
@@ -965,8 +1025,10 @@ mod retail {
         let t = g18_table();
         let c = shipped_modifier_key();
         assert_eq!(c.len(), 5404);
-        let mut m = ModifierMatrix::new();
-        m.load_materialparam(&c).unwrap_or_else(|e| panic!("{e}"));
+        let mut p = MaterialParams::new();
+        p.load_materialparam(&c).unwrap_or_else(|e| panic!("{e}"));
+        assert!(p.unported().is_empty(), "the ModifierKey asset carries only the matrix");
+        let m = &p.matrix;
         assert_eq!((m.n_rows, m.n_cols, m.cells.len()), (34, 37, 1258));
         assert_eq!((&m.row_keys, &m.col_keys), (&t.row_keys, &t.col_keys));
         g18_check(&m, &t);
