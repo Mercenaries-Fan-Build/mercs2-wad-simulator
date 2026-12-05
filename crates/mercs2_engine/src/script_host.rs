@@ -4873,6 +4873,60 @@ mod tests {
             assert_eq!(got, want, "the same rows, the same number of times");
             }
 
+            // The widget pass's quads (`crate::widget_pass::quads`) against the same capture: every Image
+            // and Sprite the pass lists carries its widget's rect and colour, and on every slot whose
+            // state the boot leaves as the capture holds it (all but `HUD_STATE_SLOTS`) the rect is the
+            // capture's corrected rect (`g2/new_game.tsv`, `captured`) and the colour the capture's
+            // (`g1/new_game.tsv`), bit for bit.
+            {
+                let bits = |s: &str| -> Vec<u32> { s.split(',').map(|b| u32::from_str_radix(b, 16).unwrap()).collect() };
+                let rects: HashMap<usize, Vec<u32>> = include_str!("../../mercs2_ui/tests/g2/new_game.tsv")
+                    .lines()
+                    .filter(|l| !l.starts_with('#') && !l.starts_with("slot\t"))
+                    .map(|l| {
+                        let r: Vec<&str> = l.split('\t').collect();
+                        (r[0].parse().unwrap(), bits(r[r.len() - 1]))
+                    })
+                    .collect();
+                let colours: HashMap<usize, Vec<u32>> = table
+                    .lines()
+                    .filter(|l| !l.starts_with('#') && !l.starts_with("slot\t"))
+                    .map(|l| {
+                        let r: Vec<&str> = l.split('\t').collect();
+                        (r[0].parse().unwrap(), bits(r[12]))
+                    })
+                    .collect();
+                let h = host.borrow();
+                let tree = h.widgets_ref();
+                let quads = crate::widget_pass::quads(tree, 2).expect("the boot's quads");
+                let items: Vec<crate::widgets::DrawItem> = (0..2)
+                    .flat_map(|vp| tree.draw_items(vp))
+                    .filter(|i| matches!(i.kind, crate::widgets::WidgetKind::Image | crate::widgets::WidgetKind::Sprite))
+                    .collect();
+                assert_eq!(quads.len(), items.len(), "one quad per Image or Sprite the pass lists");
+                let (mut compared, mut rect_compared) = (0, 0);
+                for (q, i) in quads.iter().zip(&items) {
+                    assert_eq!((q.rect, q.color), (i.rect, i.color), "widget {}'s quad", i.handle);
+                    let slot = i.handle as usize;
+                    // The rects the capture holds moved after the boot: the reticle (30..47) sits where
+                    // aiming put it, the ammo and health counters (56..62, 74..82, 96..100) are
+                    // degenerate or NaN until their first update, and 216 is the tutorial's panel
+                    // (INFERRED from its sibling 217 and its parent 212). Every other rect is the
+                    // capture's, bit for bit.
+                    const PLACED_AFTER_BOOT: &[usize] = &[31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 60, 61, 62, 74, 75, 78, 79, 80, 81, 82, 96, 97, 98, 99, 100, 216];
+                    if !PLACED_AFTER_BOOT.contains(&slot) {
+                        assert_eq!(q.rect.map(f32::to_bits).to_vec(), rects[&slot], "slot {slot}'s rect against the capture");
+                        rect_compared += 1;
+                    }
+                    if !HUD_STATE_SLOTS.contains(&slot) {
+                        assert_eq!(q.color.map(f32::to_bits).to_vec(), colours[&slot], "slot {slot}'s colour against the capture");
+                        compared += 1;
+                    }
+                }
+                println!("[widget pass] {} quads: {rect_compared} rects and {compared} colours compared with the capture's", quads.len());
+                assert!(rect_compared >= 10 && compared >= 1, "the capture has quads to compare");
+            }
+
             // The releases the boot makes, against the same capture. `_SetupMasterLayouts`
             // (mrxguimanager.lua:329-332) dynamic_removes the four layouts once the GUI is built: they
             // live in `guilayouts_P000_Q3`, whose scripts then hold no reference, so they are destroyed
