@@ -19,7 +19,9 @@
 //! Gate G22 (`docs/reverse_engineer/weapons_damage/gates/gen_g22_round_spawn.py` in the notes repository)
 //! runs `FUN_00531850` from the exe's bytes on the mid-mission capture; gate G23
 //! (`gen_g23_round_init.py`) runs `FUN_00531CC0` the same way, and gate G24 (`gen_g24_round_pool.py`) the tick
-//! and the destroy.
+//! and the destroy; gate G27 (`gen_g27_delete_record.py`) the delete queue consumer's per-record action.
+
+use std::collections::BTreeMap;
 
 use hecs::World;
 
@@ -311,6 +313,10 @@ pub struct RoundSpawn {
     /// `[0x00CFC0F7]`: the spawn parity, the record's bit 0; [`init_round`] flips it after each round (0 in
     /// the mid-mission capture, 1 in the new-game one).
     pub parity: u8,
+    /// The rounds [`destroy_round`] deleted whose other rows (RuntimeOwnerGuid) stay until the delete queue's
+    /// consumer reaches their record ([`delete_record`]): the port's guid → entity link the table no longer
+    /// holds. The exe keeps such rows in their containers by guid.
+    pub deleted: BTreeMap<u32, hecs::Entity>,
 }
 
 /// A SceneObject row (container `0x017C02D8`) as the spawn reads it.
@@ -470,10 +476,12 @@ pub trait RoundHost: SceneHost {
     /// `0x005317B7`–`0x005317DC` in the pool tick: the instance onto the free list `[[0x00E7ADFC]+0x104]`
     /// (`+0x410 + [+0x40C] × 4`, linked through the instance's `+0x1BC`).
     fn instance_free(&mut self, instance: u32);
-    /// `FUN_004F30D0` with the record `{guid, 0}`: the deferred delete queue `0x016E9778` (its consumer is not
-    /// read; nothing is queued while `[0x01711778]` is set, 0 in both captures). The pool tick's eviction pushes it
-    /// directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`, `0x00475460` in the
-    /// mid-mission capture), which builds the same record.
+    /// `FUN_004F30D0` with the record `{guid, 0}`: the deferred delete queue `0x016E9778` (nothing is queued while
+    /// `[0x01711778]` is set, 0 in both captures; the 0x4000th record and later are dropped). The pool tick's
+    /// eviction pushes it directly (`0x00531837`); the destroy through `FUN_004F2A00(guid, 0)` (`jmp [0x0245F3D4]`,
+    /// `0x00475460` in both captures), which builds the same record. The queue is the engine's (36 producers): its
+    /// consumer `FUN_004F2BB0` (called once a frame at `0x004C9B7D`) drains it one record at a time and hands
+    /// each to `FUN_004F2A90`, which is [`delete_record`].
     fn queue_delete(&mut self, guid: u32);
     /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. With no SceneObject row (`0x017C02D8`)
     /// it returns at once (`0x004F6AD3`), sweeping nothing: no ids. Among what it does otherwise, its sweep
@@ -489,6 +497,90 @@ pub trait RoundHost: SceneHost {
     fn row_removed(&mut self, guid: u32, id: i16);
     /// RuntimeSoundEffect (`0x017BF068`) of `guid`, when it has one: `+0x16 = 0` (`0x004724C9`).
     fn unmark_sound(&mut self, guid: u32);
+    /// `FUN_004F2980` (`jmp [0x0245DC54]`, `0x00471D40` in both captures), `eax` = the guid, the record's bytes
+    /// `+4`, `+6`, `+5` as its three words (cdecl): whether [`delete_record`] goes on.
+    fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String>;
+    /// Whether `guid` has an id bitset row: `FUN_006496B0` on `0x00DF6D08` gives an index and its row pointer
+    /// is not null (`0x004F2AD3`–`0x004F2B14`).
+    fn id_row(&self, guid: u32) -> bool;
+    /// Each function of the delete listener table `0x00DCEB80` (count `[0x00DCEBC4]`: 4 in both captures,
+    /// `0x006B7720`, `0x006C4EB0`, `0x00540460`, `0x00501ED0`), in order, with `guid` (cdecl).
+    fn delete_listeners(&mut self, guid: u32) -> Result<(), String>;
+    /// The byte `[0x01175D29]`, set around [`delete_record`]'s `FUN_004F6AB0` ([`RoundHost::deactivate`]). Its
+    /// one reader, `0x0066AF34`, queues no delete (`FUN_004F2A00(guid, 0)`) for a row removal while it is set.
+    fn set_deleting(&mut self, on: bool);
+    /// `FUN_006748C0`, thiscall on `[0x01176108]` (`0x00D8A41C` in both captures), five words: the guid and the
+    /// record's bytes `+7`, `+4`, `+6`, `+5` (`ret 0x14`).
+    fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<(), String>;
+    /// `FUN_004F2C70` (`jmp [0x0245F61C]`, `0x006B1C90` in both captures) with `esi` = the record: it appends the
+    /// record to the queue `0x017117E0` (count `0x01711798`, tags `0x017317E0`), under the same tag scheme as
+    /// `0x016E9778`.
+    fn queue_freed(&mut self, record: &DeleteRecord) -> Result<(), String>;
+}
+
+/// The 8-byte record of the delete queue `0x016E9778` (`FUN_004F30D0`): the guid, then the bytes `+4`..`+7`.
+/// The round destroy and the pool tick's eviction queue `{guid, 0}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeleteRecord {
+    pub guid: u32,
+    pub bytes: [u8; 4],
+}
+
+/// `FUN_004F2A90` (`eax` = the record): what the delete queue's consumer `FUN_004F2BB0` does with each record it
+/// drains. Returns its byte.
+/// 1. [`RoundHost::delete_check`] false: false.
+/// 2. No id bitset row ([`RoundHost::id_row`]): false.
+/// 3. `+7 & 0xF == 0` (`0x004F2B16`): [`RoundHost::delete_listeners`].
+/// 4. `+7 & 0x80 == 0` (`0x004F2B58`): [`RoundHost::set_deleting`] around [`RoundHost::deactivate`]
+///    (`FUN_004F6AB0`); when its sweep reports id 217 the round's RuntimeOwnerGuid row goes, as in
+///    [`destroy_round`].
+/// 5. [`RoundHost::delete_notify`].
+/// 6. `+7 & 0xF == 0` (`0x004F2B99`): [`RoundHost::queue_freed`].
+/// 7. true.
+///
+/// The round is the one [`destroy_round`] deleted ([`RoundSpawn::deleted`]) or one still in `table` (the pool
+/// tick's eviction). A deleted round's entity holds no component once its last row goes: it is despawned then
+/// (the exe has rows only, no entity). A guid the crate holds no round for changes nothing in `world`.
+pub fn delete_record(
+    world: &mut World,
+    table: &ProjectileTable,
+    spawn: &mut RoundSpawn,
+    host: &mut impl RoundHost,
+    record: &DeleteRecord,
+) -> Result<bool, String> {
+    let guid = record.guid;
+    let [b4, b5, b6, b7] = record.bytes;
+    if !host.delete_check(guid, b4, b6, b5)? || !host.id_row(guid) {
+        return Ok(false);
+    }
+    if b7 & 0xF == 0 {
+        host.delete_listeners(guid)?;
+    }
+    if b7 & 0x80 == 0 {
+        host.set_deleting(true);
+        let ids = host.deactivate(guid);
+        host.set_deleting(false);
+        if ids?.contains(&RUNTIME_OWNER_GUID_ID) {
+            let deleted = spawn.deleted.get(&guid).copied();
+            if let Some(e) = deleted.or_else(|| table.entity(guid)) {
+                match world.remove_one::<RuntimeOwnerGuid>(e) {
+                    Ok(_) | Err(hecs::ComponentError::MissingComponent(_)) => {}
+                    Err(hecs::ComponentError::NoSuchEntity) => return Err(format!("round 0x{guid:08X}: its entity {e:?} is gone")),
+                }
+            }
+            if let Some(e) = deleted {
+                if world.entity(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} is gone"))?.component_types().next().is_none() {
+                    world.despawn(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} is gone"))?;
+                    spawn.deleted.remove(&guid);
+                }
+            }
+        }
+    }
+    host.delete_notify(guid, b7, b4, b6, b5)?;
+    if b7 & 0xF == 0 {
+        host.queue_freed(record)?;
+    }
+    Ok(true)
 }
 
 /// `FUN_006654B0`: `guid`'s SceneObject template, 0 for a guid that is not above 0 as a signed word (every
@@ -1058,7 +1150,8 @@ pub fn spawn_round<H: RoundHost>(
 /// 4. Any other round with record flag `0x80` (spawned into the pool) is left as it is.
 /// 5. Otherwise a round with `0x2000` and not `0x10` lowers [`RoundSpawn::unpooled`] (0 below 0), its
 ///    RuntimeProjectile row goes, and its guid goes on the deferred delete queue ([`RoundHost::queue_delete`]).
-///    Its other rows (RuntimeOwnerGuid) stay until that queue's consumer, which is not read, deletes them.
+///    Its other rows (RuntimeOwnerGuid) stay until that queue's consumer reaches the record
+///    ([`delete_record`]); [`RoundSpawn::deleted`] keeps the guid's entity until then.
 pub fn destroy_round(
     world: &mut World,
     table: &mut ProjectileTable,
@@ -1098,6 +1191,7 @@ pub fn destroy_round(
     table.remove(guid);
     remove_row::<RuntimeProjectile>(world, e, guid)?;
     host.row_removed(guid, RUNTIME_PROJECTILE_ID);
+    spawn.deleted.insert(guid, e);
     host.queue_delete(guid);
     Ok(())
 }
@@ -1306,6 +1400,24 @@ mod tests {
             panic!("G22 runs FUN_00531850 only")
         }
         fn unmark_sound(&mut self, _guid: u32) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn delete_check(&mut self, _guid: u32, _b4: u8, _b6: u8, _b5: u8) -> Result<bool, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn id_row(&self, _guid: u32) -> bool {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn delete_listeners(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn set_deleting(&mut self, _on: bool) {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<(), String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
+        fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
     }
@@ -1805,6 +1917,24 @@ mod tests {
         fn unmark_sound(&mut self, _guid: u32) {
             panic!("G23 runs FUN_00531CC0 only")
         }
+        fn delete_check(&mut self, _guid: u32, _b4: u8, _b6: u8, _b5: u8) -> Result<bool, String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn id_row(&self, _guid: u32) -> bool {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn delete_listeners(&mut self, _guid: u32) -> Result<(), String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn set_deleting(&mut self, _on: bool) {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<(), String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
+        fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
     }
 
     /// Gate G23: [`init_round`] against `FUN_00531CC0` run from the exe's bytes from its entry to its return
@@ -2025,6 +2155,8 @@ mod tests {
     /// The calls the generator reads from memory after the run come last: `F` (the free list's new head) and `W`
     /// (each instance whose `+0x10` word, 0x5A5A before, changed), in address order.
     #[derive(Default)]
+    /// G27 uses it too: `check` answers `FUN_004F2980`, `id_rows` are the guids with an id bitset row,
+    /// `deleting` is `[0x01175D29]`, and `g27` logs `V` with that byte and `N` with the `ecx` G27's header reads.
     struct PoolHost {
         calls: Vec<String>,
         words: BTreeMap<u32, u16>,
@@ -2032,6 +2164,10 @@ mod tests {
         acquire: u32,
         swept: Vec<i16>,
         sound: bool,
+        check: bool,
+        id_rows: BTreeSet<u32>,
+        deleting: bool,
+        g27: Option<u32>,
     }
 
     impl PoolHost {
@@ -2172,7 +2308,10 @@ mod tests {
             self.calls.push(format!("Q:0x{guid:08X}:0x00000000"));
         }
         fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
-            self.calls.push(format!("V:0x{guid:08X}"));
+            match self.g27 {
+                Some(_) => self.calls.push(format!("V:0x{guid:08X}:{}", u8::from(self.deleting))),
+                None => self.calls.push(format!("V:0x{guid:08X}")),
+            }
             Ok(self.swept.clone())
         }
         fn row_removed(&mut self, guid: u32, id: i16) {
@@ -2182,6 +2321,32 @@ mod tests {
             if self.sound {
                 self.calls.push(format!("S:0x{guid:08X}"));
             }
+        }
+        fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
+            self.calls.push(format!("C:0x{guid:08X}:{b4}:{b6}:{b5}"));
+            Ok(self.check)
+        }
+        fn id_row(&self, guid: u32) -> bool {
+            self.id_rows.contains(&guid)
+        }
+        /// The captured table's four listeners, logged `L<i>` as G27's hooks do.
+        fn delete_listeners(&mut self, guid: u32) -> Result<(), String> {
+            for i in 0..4 {
+                self.calls.push(format!("L{i}:0x{guid:08X}"));
+            }
+            Ok(())
+        }
+        fn set_deleting(&mut self, on: bool) {
+            self.deleting = on;
+        }
+        fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<(), String> {
+            let ecx = self.g27.expect("only G27 reaches FUN_006748C0");
+            self.calls.push(format!("N:0x{ecx:08X}:0x{guid:08X}:0x{b7:08X}:0x{b4:08X}:0x{b6:08X}:0x{b5:08X}"));
+            Ok(())
+        }
+        fn queue_freed(&mut self, record: &DeleteRecord) -> Result<(), String> {
+            self.calls.push(format!("Q:0x{:08X}:0x{:08X}", record.guid, u32::from_le_bytes(record.bytes)));
+            Ok(())
         }
     }
 
@@ -2258,7 +2423,7 @@ mod tests {
                             e.instance = 0;
                         }
                     }
-                    let mut spawn = RoundSpawn { pool, pooled: c[7].parse().unwrap(), unpooled: c[8].parse().unwrap(), parity: 0 };
+                    let mut spawn = RoundSpawn { pool, pooled: c[7].parse().unwrap(), unpooled: c[8].parse().unwrap(), parity: 0, deleted: BTreeMap::new() };
                     let (mut world, mut t) = (World::new(), ProjectileTable::default());
                     assert_eq!(recs[&key].is_some(), c[6] != "-", "{line}");
                     let ent = (c[6] != "-").then(|| {
@@ -2294,6 +2459,8 @@ mod tests {
                         let owner_gone = world.get::<&RuntimeOwnerGuid>(e).is_err();
                         assert_eq!(owner_gone, returned && swept.contains(&RUNTIME_OWNER_GUID_ID), "{line}: RuntimeOwnerGuid");
                         assert_eq!(world.get::<&RuntimeProjectile>(e).is_ok(), rec.is_some(), "{line}: the record and the table");
+                        let queued = calls.contains(&format!("Q:0x{key:08X}:0x00000000"));
+                        assert_eq!(spawn.deleted.get(&key), queued.then_some(&e), "{line}: a deleted round waits for the delete queue's consumer");
                         sweeps += usize::from(owner_gone);
                         match (returned, rec.is_some()) {
                             (true, true) => kept += 1,
@@ -2311,5 +2478,70 @@ mod tests {
         }
         assert_eq!((ticks, evicted), (109, 58), "G24 tick rows, evictions");
         assert_eq!((destroys, kept, deleted, left, sweeps), (1553, 768, 392, 392, 384), "G24 destroy rows, returned, deleted, left, OwnerGuid sweeps");
+    }
+
+    /// Gate G27 (`gen_g27_delete_record.py`): [`delete_record`] against `FUN_004F2A90` run from the exe's bytes on
+    /// the mid-mission capture with its id bitset lookup (`FUN_006496B0` on `0x00DF6D08`) from the bytes and its
+    /// callees hooked and logged (`FUN_004F2980` answering the row's check, the four listeners, `FUN_004F6AB0`
+    /// with the byte `[0x01175D29]` at the call, `FUN_006748C0`, `FUN_004F2C70`): three guids (MM's first pool key,
+    /// the record MM's queue holds, a guid with no row), both answers, eight flag bytes `+7` (0, 4, 8, 0xF, 0x10,
+    /// 0x80, 0x84, 0x90) and three byte triples. The result, the calls in order and the byte after match; each
+    /// guid is a round [`destroy_round`] deleted, holding its RuntimeOwnerGuid, which goes (and the empty entity
+    /// with it) exactly when `FUN_004F6AB0` runs and its sweep reports id 217.
+    #[test]
+    fn delete_record_matches_fun_004f2a90() {
+        let table = include_str!("../gate_data/weapons/g27_delete_record.tsv");
+        let head: Vec<&str> = table.lines().next().unwrap().split_whitespace().collect();
+        assert_eq!((head[1], head[2]), ("listeners", "4"), "the captured listener count");
+        let ecx = hex(head[5]);
+        let id_rows: BTreeSet<u32> = table.lines().filter(|l| l.starts_with("#row\t")).filter(|l| l.ends_with("\t1")).map(|l| hex(l.split('\t').nth(1).unwrap())).collect();
+        let (mut rows, mut acted, mut owner_gone) = (0, 0, 0);
+        for line in table.lines().filter(|l| !l.starts_with('#') && !l.starts_with("guid")) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 10, "{line}");
+            let guid = hex(c[0]);
+            let bytes = [c[1].parse().unwrap(), c[2].parse().unwrap(), c[3].parse().unwrap(), hex(c[4]) as u8];
+            assert_eq!(id_rows.contains(&guid), c[6] == "1", "{line}: the id bitset row");
+            let mut host = PoolHost { check: c[5] == "1", id_rows: id_rows.clone(), swept: vec![RUNTIME_OWNER_GUID_ID], g27: Some(ecx), ..PoolHost::default() };
+            let mut world = World::new();
+            let e = world.spawn((RuntimeOwnerGuid(0x4000_1234),));
+            let mut spawn = RoundSpawn::default();
+            spawn.deleted.insert(guid, e);
+            let got = delete_record(&mut world, &ProjectileTable::default(), &mut spawn, &mut host, &DeleteRecord { guid, bytes }).unwrap();
+            assert_eq!(u8::from(got).to_string(), c[7], "{line}: the result");
+            assert_eq!(u8::from(host.deleting).to_string(), c[8], "{line}: [0x01175D29] after");
+            let calls = host.finish();
+            assert_eq!(calls, c[9], "{line}: the calls");
+            let swept = calls.contains("|V:");
+            assert_eq!(world.contains(e), !swept, "{line}: the round's entity goes with its last row");
+            assert_eq!(spawn.deleted.contains_key(&guid), !swept, "{line}: the deleted round's link");
+            rows += 1;
+            acted += usize::from(got);
+            owner_gone += usize::from(swept);
+        }
+        assert_eq!((rows, acted, owner_gone), (144, 48, 30), "G27 rows, records acted on, RuntimeOwnerGuid sweeps");
+    }
+
+    /// A deleted round whose sweep does not report id 217 keeps its RuntimeOwnerGuid and its link, as the exe
+    /// keeps the row; one still in the table (the pool tick's eviction) loses only that row.
+    #[test]
+    fn delete_record_keeps_what_the_sweep_does_not_report() {
+        let mut host = PoolHost { check: true, id_rows: [0x4000_0001, 0x4000_0002].into(), g27: Some(0), ..PoolHost::default() };
+        let mut world = World::new();
+        let e = world.spawn((RuntimeOwnerGuid(7),));
+        let mut spawn = RoundSpawn::default();
+        spawn.deleted.insert(0x4000_0001, e);
+        let rec = DeleteRecord { guid: 0x4000_0001, bytes: [0; 4] };
+        assert!(delete_record(&mut world, &ProjectileTable::default(), &mut spawn, &mut host, &rec).unwrap());
+        assert!(world.get::<&RuntimeOwnerGuid>(e).is_ok() && spawn.deleted.contains_key(&0x4000_0001));
+        let mut r = record(&["0"; 19].join(","));
+        r.flags = PF_LAUNCHED;
+        let pooled = world.spawn((r, RuntimeOwnerGuid(7)));
+        let mut table = ProjectileTable::default();
+        table.insert(0x4000_0002, pooled);
+        host.swept = vec![RUNTIME_OWNER_GUID_ID];
+        let rec = DeleteRecord { guid: 0x4000_0002, bytes: [0; 4] };
+        assert!(delete_record(&mut world, &table, &mut spawn, &mut host, &rec).unwrap());
+        assert!(world.get::<&RuntimeOwnerGuid>(pooled).is_err() && world.get::<&RuntimeProjectile>(pooled).is_ok());
     }
 }
