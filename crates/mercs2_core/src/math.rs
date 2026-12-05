@@ -765,8 +765,12 @@ mod tests {
         assert!(per["asin"] > 5000 && per["floor"] > 4000, "{per:?}");
     }
 
-    /// Negative control, the reason for the port: the host's `asin` (Rust's `f64::asin`, the platform libm) differs
-    /// from the DLL on a pinned number of the table's finite rows (`asin(0.5)` among them).
+    /// Negative control, the reason for the port: macOS's libm `asin` (Rust's `f64::asin` on the arm64 Mac the
+    /// earlier equality was shown on) differs from the DLL on a pinned number of the table's finite rows
+    /// (`asin(0.5)`, where the DLL's is the correctly rounded π/6 and macOS's an ulp below). The count is a fact of
+    /// that libm, so the test is built for that target only; another host's libm (glibc on CI) has its own count,
+    /// not measured.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn the_host_asin_is_not_the_dlls() {
         let mut differ = 0;
@@ -780,7 +784,8 @@ mod tests {
         assert_ne!(libm_sse2_asin(0.5).to_bits(), 0.5f64.asin().to_bits());
     }
 
-    /// Rows of the gate table whose `f64::asin` (this host's libm) differs from the DLL's.
+    /// Rows of the gate table whose `f64::asin` (macOS arm64's libm) differs from the DLL's.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     const HOST_ASIN_DIFFERS: usize = 91;
 
     /// Negative control of the tables: one word an ulp up changes rows. Words: the high part of the first pair (the
