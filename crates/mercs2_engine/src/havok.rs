@@ -876,13 +876,14 @@ fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitMo
 /// `mercs2_formats::car_physics`): `Mass`.
 const CAR_MASS: usize = 0x000;
 /// `UseIkarugaShape` (a `BoolEnum`).
-const CAR_USE_IKARUGA_SHAPE: usize = 0x174;
+pub const CAR_USE_IKARUGA_SHAPE: usize = 0x174;
 /// The front wheel's `Radius`, which the hull `0x4363A0` takes for a wheel whose `Axle` is 0
 /// (`cmp [esi+0x10], 0` at `0x436475`; `movss xmm0, [ebx+0x50]`).
 const CAR_FRONT_RADIUS: usize = 0x050;
 /// The rear wheel's `Radius`, taken for any other `Axle` (`0x436482`).
 const CAR_REAR_RADIUS: usize = 0x078;
-/// `f32 [0xB92B58]` = 0.1: the hull's step either side of a wheel along x (`0x4365A2`, `0x436616`).
+/// `f32 [0xB92B58]` = 0.1: the hull's step either side of a wheel along x (`0x4365A2`, `0x436616`), and
+/// the convex radius it gives the hull's ctor `0x8BBAF0` (`0x436BC9`).
 const CAR_HULL_X_PAD: u32 = 0x3DCC_CCCD;
 /// `f32 [0xDFDDC4]` = 0.95: the share of the model box's z extremes the wheel corners take (`0x436709`).
 const CAR_HULL_Z_SHARE: u32 = 0x3F73_3333;
@@ -992,7 +993,10 @@ pub struct CarRecords<'a> {
 ///   owner the port builds) asks for the extra hull `0x4363A0` (`0x436EF8`), which CreatePhysics
 ///   appends to the first body's shape. Its points are ported ([`car_hull_points`]); with none (no wheel
 ///   bone) it returns 0 and the car is built without it; else the hull of the points
-///   (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`) is not ported: an error naming them.
+///   (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`:
+///   [`mercs2_physics::hkp::geometry::convex_vertices_shape`], convex radius [`CAR_HULL_X_PAD`]) goes to
+///   CreatePhysics as its extra shape. That builder is ported only up to its hull builder `0x93F190`, so
+///   such a car ends in its error, which names what is missing.
 /// - CreatePhysics ([`create_physics`]) with [`CAR_LAYER_RECORD`], quality 3 and the record's `Mass`
 ///   as it is (`fld [eax]` at `0x436F5E`; the boat's slot clamps its mass, the car's does not).
 /// - CreatePhysics builds no link: its return of 0 makes the slot return 0 (`0x436F86`), and what
@@ -1187,7 +1191,7 @@ pub struct CarHullPoints {
 ///    above it, else the wheels' (`0x4367A7`–`0x4367B0`); on each, eight points: the wheels' min and max
 ///    x at z = model max z · 0.95 and min z · 0.95, then the model's min and max x · 0.25 at its max z
 ///    and min z (`0x4367C0`–`0x436B1F`).
-fn car_hull_points(records: CarRecords, model: &UnitModel, enable: &EnableBits, guid: u32) -> Result<Option<CarHullPoints>, String> {
+pub fn car_hull_points(records: CarRecords, model: &UnitModel, enable: &EnableBits, guid: u32) -> Result<Option<CarHullPoints>, String> {
     use mercs2_physics::hkp::sse;
     let (big, small) = (f32::MAX, -f32::MAX);
     let mut b = [big, big, big, small, small, small];
@@ -1248,14 +1252,16 @@ fn car_links(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate:
     let record = records.physics;
     let class = class_record(CAR_OWNER)?;
     let owner = link_owner(guid, CAR_OWNER)?;
+    let mut hull_args = None;
     if !owner.flag_15 && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 {
         if let Some(h) = car_hull_points(records, model, &args.enable, guid)? {
-            return Err(format!(
-                "car 0x{guid:08X}: UseIkarugaShape = 1 (record +0x174, read at 0x436EA2): FUN_004363A0 (0x436EF8, the P2b hull) gives {} points, whose hull createConvexGeometry 0x906AD0 and the hkpConvexVerticesShape ctor 0x8BBAF0 build, which are not ported",
-                h.points.len()
-            ));
+            let hull = mercs2_physics::hkp::geometry::convex_vertices_shape(&h.points, f32::from_bits(CAR_HULL_X_PAD)).map_err(|e| {
+                format!("car 0x{guid:08X}: UseIkarugaShape = 1 (record +0x174, read at 0x436EA2): FUN_004363A0 (0x436EF8, the P2b hull) gives {} points: {e}", h.points.len())
+            })?;
+            hull_args = Some(BuildArgs { extra_shape: Some(BodyShape::Convex(mercs2_physics::hkp::shape::Convex::Vertices(hull))), ..args.clone() });
         }
     }
+    let args = hull_args.as_ref().unwrap_or(args);
     let (mut bodies, slots) = create_physics(&model.physics, args, groups, record.f32(CAR_MASS))?;
     let Some(first) = bodies.first() else {
         return Err(format!("car 0x{guid:08X}: CreatePhysics built no link, so the build slot returns 0 (0x436F86); what its caller does then is not read"));
@@ -3411,7 +3417,8 @@ mod retail {
     /// intact bitset and its `_CarWheel` records, by the path it takes: built (by the number of links
     /// and of wheels), or refused, each refusal
     /// pinned with its reason. The `UseIkarugaShape` templates with wheels make their hull's 16 points and
-    /// are refused naming its builder `0x906AD0`; the one without wheels builds without the hull. Negative
+    /// are refused naming its builder `0x906AD0` and the first function of it not ported, the hull builder
+    /// `0x93F190`; the one without wheels builds without the hull. Negative
     /// control: a built template's record with `UseIkarugaShape` set to 1 is refused.
     #[test]
     fn every_car_template_builds_its_bodies_or_is_refused() {
@@ -3456,7 +3463,7 @@ mod retail {
                         first_built.get_or_insert((template, *record, model));
                     }
                 }
-                Err(e) if e.contains("FUN_004363A0") && e.contains("gives 16 points") && e.contains("0x906AD0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
+                Err(e) if e.contains("FUN_004363A0") && e.contains("gives 16 points") && e.contains("0x906AD0") && e.contains("0x93F190") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
                 Err(e) => refused.push(format!("0x{template:08X}: model 0x{model:08X}: {e}")),
             }
         }
@@ -3497,8 +3504,9 @@ mod retail {
     /// gets no extra shape) and its actor's centre of mass is the ctor's NaN (catalog #39).
     const CAR_CENSUS_NO_WHEELS: [(u32, i32); 1] = [(0x8000_9D61, 1)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
-    /// `UseIkarugaShape` hull: its 16 points are made ([`car_hull_points`]); its builder
-    /// createConvexGeometry `0x906AD0` is not ported.
+    /// `UseIkarugaShape` hull: its 16 points are made ([`car_hull_points`]) and sorted and welded
+    /// ([`mercs2_physics::hkp::geometry::convex_vertices_shape`]); its hull builder `0x93F190` and the rest of
+    /// createConvexGeometry `0x906AD0` are not ported.
     const CAR_CENSUS_HULL: usize = 73;
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s other refusals, pinned: templates without
     /// a model, and models the archive has no ASET row for.
