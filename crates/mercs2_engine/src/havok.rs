@@ -1864,7 +1864,7 @@ mod rig {
     /// The boats', whose bodies the retail models build, and the level's water.
     #[cfg(feature = "retail")]
     impl Rig {
-        /// One frame as the runtime runs it ([`frame`]): `water`'s clock, then the physics step on the
+        /// One frame in the runtime's order ([`frame`]): `water`'s clock, then the physics step on the
         /// water `around` makes of it.
         pub fn frame_on<'a, W: BuoyancyWater + 'a>(&mut self, water: &'a mut crate::water_sim::WaterWorld, around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W) {
             frame(&mut self.world, &mut self.game, &mut self.ecs, water, around, STEP).unwrap_or_else(|e| panic!("{e}"));
