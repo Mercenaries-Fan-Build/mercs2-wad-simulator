@@ -2735,7 +2735,8 @@ impl StreamingWorld {
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
         let matrix = crate::havok::placed_entity_matrix(pos, quat);
-        let built = crate::havok::fixed_unit(&model, &record, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
+        let crashable = self.catalog.crashable(guid, &self.templates)?;
+        let built = crate::havok::fixed_unit(&model, &record, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()), &crashable);
         match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
             crate::havok::FixedUnit::Bodies { bodies, groups } => {
                 self.unit_groups.insert(unit, groups);
@@ -2780,7 +2781,8 @@ impl StreamingWorld {
                 let enable = model.enable_bits(&model.intact);
                 let held = self.unit_groups.get(&unit).copied();
                 let matrix = crate::havok::placed_entity_matrix(pos, quat);
-                let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()));
+                let crashable = self.catalog.crashable(key, &self.templates)?;
+                let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()), &crashable);
                 match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
                     crate::havok::PropUnit::Built(build) => {
                         self.unit_groups.insert(unit, build.groups);
@@ -4671,11 +4673,12 @@ impl StreamingWorld {
         let unit = prop_key(key);
         let held = self.unit_groups.get(&unit).copied();
         let mut slots = None;
+        let crashable = self.catalog.crashable(key, &self.templates)?;
         let built = {
             let counter = self.group_counter.clone();
             let mut counter = counter.borrow_mut();
             let groups = crate::havok::groups(held, &mut counter);
-            crate::havok::boat(physics, &m, crate::havok::placed_entity_matrix(pos, quat), enable, groups, &mut slots)
+            crate::havok::boat(physics, &m, crate::havok::placed_entity_matrix(pos, quat), enable, groups, &mut slots, &crashable)
         };
         if let Some(s) = slots {
             self.unit_groups.insert(unit, s);
