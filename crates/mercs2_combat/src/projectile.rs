@@ -2190,9 +2190,10 @@ mod tests {
     /// `0x0052FDD0`, `FUN_005300E0`, `FUN_0052FCF0`, `FUN_00530200` and the row lookups from the bytes,
     /// SetTransform `FUN_006658B0` logged, the two poses' old counters 0): five seeds (the round with a
     /// SceneObject row only; the hero with a RuntimeSceneObject row, its counter as captured and 3, its
-    /// instance 0; a guid with no row), flags with and without `0x2000` and `0x40`, four link lists, five
-    /// poses (a signalling NaN position, i16 wraps, NaN and out-of-range rotations, counters 0 and
-    /// `0xFFFFFFFF`). After each call, every watched SceneObject row, the hero's RuntimeSceneObject frame, its
+    /// instance 0; a guid with no row), flags with and without `0x2000` and `0x40`, four link lists, six
+    /// poses (a quiet NaN position, i16 wraps, NaN and out-of-range rotations, counters 0 and `0xFFFFFFFF`;
+    /// pose 5: signalling NaNs with payloads in the position, both signs, which the x87 copy quiets keeping the
+    /// payload, and one in the rotation, which `movq` copies unchanged). After each call, every watched SceneObject row, the hero's RuntimeSceneObject frame, its
     /// instance's `+0x30` and the SetTransform calls match bit for bit, and each retail crash is the port's
     /// error naming its address.
     #[test]
@@ -2213,7 +2214,7 @@ mod tests {
             }
         }
         let (rso_guid, rso_frame, rso_inst, inst30) = rso.expect("the #rso line");
-        assert_eq!((rso_guid, rso_inst, so.len(), poses.len()), (hero, inst, 7, 5));
+        assert_eq!((rso_guid, rso_inst, so.len(), poses.len()), (hero, inst, 7, 6));
         let (mut rows, mut crashes, mut sets, mut linked) = (0, 0, 0, 0);
         for line in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
             let c: Vec<&str> = line.split('\t').collect();
@@ -2270,7 +2271,7 @@ mod tests {
             linked += usize::from(flags & 0x40 != 0);
             rows += 1;
         }
-        assert_eq!((rows, crashes, sets, linked), (115, 25, 30, 65), "G25 rows, crashes, SetTransform calls, rows with links");
+        assert_eq!((rows, crashes, sets, linked), (138, 30, 36, 78), "G25 rows, crashes, SetTransform calls, rows with links");
     }
 
     /// A tracer round's render-transform write and placement are refused by name (the next part).
