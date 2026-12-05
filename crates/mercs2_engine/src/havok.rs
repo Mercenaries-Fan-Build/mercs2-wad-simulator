@@ -1128,7 +1128,10 @@ pub struct CarCommand {
     /// about the world's y axis by its current heading (`0x823BC0`, which reads the quaternion `+0x150` and
     /// calls MSVCR80's `atan2` `0xA74B6C`, then `0x823980` through the sine table `0xCF2900`) by its motion's
     /// setRotation (`0x8D5BA0`: vtable `+0x34`, then `0x8D5AA0`), then its position `+0x110` with y + 2.0
-    /// (`[0xB92874]`) by setPosition (`0x8D5B70`: vtable `+0x30`, then `0x8D5AA0`). Not ported.
+    /// (`[0xB92874]`) by setPosition (`0x8D5B70`: vtable `+0x30`, then `0x8D5AA0`). Not ported: no sender
+    /// was found (the dword is in MM's image only at the boat, car and tank slots' compares `0x435802`,
+    /// `0x4373A1`, `0x441962`; the car/tank ring `0x11C0230`'s one record writer `0x538C90` is called with
+    /// immediate ids, none this one; SecuROM VM bytecode not searched).
     pub upright: bool,
 }
 
@@ -1892,7 +1895,7 @@ pub struct CarContactListener {
     /// the actor's first applyAction reads the allocator block's old byte (`0x84DCE0` pops a free-list
     /// block without clearing it): an undefined read (retail-defect catalog #48); the port starts it at 0.
     /// The owner's `+0x40` is set through vtable `+0x2C` (`0x42C0A0`) by its link event slot `0x433430`
-    /// ([`CarActor::apply_action`]).
+    /// ([`car_link_event`]; stored here by [`CarActor::apply_action`]).
     pub owner_flag_40: bool,
     /// `+0x18`: the record's `PitAttack` (`+0x17C`).
     pub pit_attack: f32,
@@ -2054,8 +2057,9 @@ impl CarActor {
     ///   lifted ([`CarCommand::upright`]; done by the caller);
     /// - any other: nothing more.
     ///
-    /// The commands' senders (the player's and the AI's controls through `0x40F000`) are not read; none of the
-    /// hashes is in the rainbow table.
+    /// The commands' senders (the player's and the AI's controls through `0x40F000`) are not read, but for
+    /// `0x262E1E47`, which has none in the image ([`CarCommand::upright`]); none of the hashes is in the rainbow
+    /// table.
     pub fn command(&mut self, hash: u32, value: f32, owner_flag_40: bool, body_marked: bool) -> CarCommand {
         use mercs2_physics::hkp::sse::{mul, sub};
         use mercs2_physics::hkp::x87::{ld, st};
@@ -2120,9 +2124,9 @@ impl CarActor {
     /// listener's `+0x14` = the owner's `+0x40` (`0x44DE03` / `0x44DE38`).
     ///
     /// The owner's `+0x40` is written through its vtable `+0x2C` (`0x42C0A0`); the one caller read is the
-    /// owner's link event slot `0x433430` (vtable `+0xE8`; events 3, 7, 0xB), which sets it to whether
-    /// any object linked to the owner passes `0x6CD880` (equal to a player record's `+0x20`): a car a
-    /// player sits in. The other 235 indirect `+0x2C` calls a pattern scan of `.text` found are not read.
+    /// owner's link event slot `0x433430` (vtable `+0xE8`; events 3, 7, 0xB; [`car_link_event`]), which sets
+    /// it to whether a rider of the event's driver seat is a player's character (`0x6CD880`): a car a player
+    /// drives. The other 235 indirect `+0x2C` calls a pattern scan of `.text` found are not read.
     pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, clock: f32, latch: &mut CarGripLatch) -> Result<(), String> {
         self.frame_suspension_drive(car, owner_flag_40, dt, clock, latch)?;
         if owner_flag_40 {
@@ -3733,8 +3737,9 @@ fn car_owner_reload(actor: Option<&mut CarActor>, ai_record: &mut bool, guid: u3
     }
 }
 
-/// What the driver lookup `0x5362E0` ([`car_driver`]) reads, in the order it reads it: three component
-/// relations of the game's database.
+/// What the driver lookup `0x5362E0` ([`car_driver`]) and the car owner's link event slot `0x433430`
+/// ([`car_link_event`]) read, in the order they read it: three component relations of the game's database, and
+/// the `Players` container's character link.
 pub trait CarSeatLinks {
     /// The attached key of row `k` of the `SeatLink` relation (container `0xDF8188`) under `vehicle`, in the
     /// cursor's order (`0x6499F0(0xDF8188, 0, 1)`, then `0x649A80` once per row): the vehicle's seat objects.
@@ -3751,6 +3756,54 @@ pub trait CarSeatLinks {
     /// The attached key (index 2, `[0xDF8468]`) of that same row (`0x648D80` from the home bucket finds it
     /// again, `0x24668C3`–`0x24668F9`): the seat's rider. Read only after [`Self::rider_state`] answered 0.
     fn rider(&mut self, seat: u32) -> u32;
+    /// The attached key (index 2, `[[0xDF8408] + 0x60]`, `0x4334B0`–`0x4334C1`) of row `k` of the `RiderLink` rows
+    /// under `seat`, in the cursor's order (`0x6499F0(0xDF8408, 0, 1)`: index 1, no template climb, then `0x649A80`
+    /// once per row): the seat's riders, 0 for a row without one. `None` past the last row.
+    fn seat_rider(&mut self, seat: u32, k: usize) -> Option<u32>;
+    /// `0x6CD880(edi = object)`: whether `object` is a player's character. Its `Players` row by index 2
+    /// (`0x648D80` on `0xDF9BE0` = `Players` + 0x50, the SecuROM slot `[0x245D5FC]` = `0xDF9BE0` in all five
+    /// captures), then that row's key (`[0xDF9BF4]`, `[0xDF9BD4]`) looked up in `Players` `0xDF9B90` by `0x6CDBF0`
+    /// (`[0x245A3E4]` = `0x248F240` in all five: `0x6496B0` on `0xDF9B90`, else the zero record `[0xDF9C0C]`, 0 in
+    /// MM and NG), and that player record's `+0x20` (the character) equal to `object`. Executed on MM: true for the
+    /// hero `0x40005398`, false for the player's car `0x40049FBC` and every AI rider; true for 0 too (a `Players`
+    /// row keyed 0), which `0x433430` never asks (it tests for null first, `0x43345A`, `0x4334C4`).
+    fn player_character(&mut self, object: u32) -> bool;
+}
+
+/// The event kinds the car owner's link event slot `0x433430` acts on (`+0x0C`, `0x433441`–`0x433451`), as the
+/// event queue's posters write them (INFERRED roles, from the posters' surroundings, not executed): 3 at
+/// `0x53A703` (a rider added to a seat), 7 at `0x53C5A3` (after the rider's exit, `ExitVehicleComplete`) and
+/// `0x67520E`, 0xB at `0x5410C0` (a seat change).
+pub const CAR_LINK_EVENT_KINDS: [u32; 3] = [3, 7, 0xB];
+
+/// The car owner's link event slot `0x433430` (owner vtable [`CAR_OWNER`] `+0xE8`) on an event of kind `kind`
+/// with object `object` (`+0x10`) and seat `seat` (`+0x18`): `None` where it returns without a write: a kind
+/// not in [`CAR_LINK_EVENT_KINDS`], a null object, an object that is no player's character
+/// ([`CarSeatLinks::player_character`], `0x433462`), a seat without a `SeatParameters` record or whose word 0 has
+/// no [`SEAT_IS_DRIVER`] (`0x5857E0` on `0x17BD808`, `0x433477`–`0x433487`). Else `Some`(whether any rider of the
+/// seat, in [`CarSeatLinks::seat_rider`]'s order, is non-null and a player's character; the walk stops at the
+/// first), which the slot hands the owner's setter (vtable `+0x2C` = `0x42C0A0`, byte `+0x40`): the seat's
+/// riders decide, so the slot also clears `+0x40` (a driver seat whose riders hold no player).
+///
+/// `0x5857E0`'s record is the one the driver lookup's `SeatParameters` read ([`CarSeatLinks::seat_parameters`])
+/// takes: equal on all 19 MM driver seats (`car_link_event.py` exits 1 otherwise). The event pump `0x404930`
+/// (`0x405515`) delivers the queue `0x11CA560`'s events (`0x406540`) to the owner it finds by the seat's
+/// `SeatLink` vehicle (`0xDF8188`) and the physics owner container `0x17BF888`; that pump is not ported.
+pub fn car_link_event(kind: u32, object: u32, seat: u32, links: &mut impl CarSeatLinks) -> Option<bool> {
+    if !CAR_LINK_EVENT_KINDS.contains(&kind) || object == 0 || !links.player_character(object) {
+        return None;
+    }
+    if !links.seat_parameters(seat).is_some_and(|w| w & SEAT_IS_DRIVER != 0) {
+        return None;
+    }
+    let mut k = 0;
+    while let Some(rider) = links.seat_rider(seat, k) {
+        k += 1;
+        if rider != 0 && links.player_character(rider) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// `0x5362E0(eax = vehicle)` (SecuROM slot `[0x245F464]` → `0x2466660` in all five captures; the car owner
@@ -4679,8 +4732,9 @@ pub struct CarHavok {
     pub owner: CarRayOwner,
     /// Owner byte `+0x15C` ([`CarBuild::ai_record`]).
     pub ai_record: bool,
-    /// Owner byte `+0x40` (vtable `+0x30` = `0x42C090`): 0 from the base ctor (`0x42F063`). Its writer, the link
-    /// event slot `0x433430` (through `+0x2C` = `0x42C0A0`), is not ported, so a car the player sits in keeps 0.
+    /// Owner byte `+0x40` (vtable `+0x30` = `0x42C090`): 0 from the base ctor (`0x42F063`); written by the link
+    /// event slot `0x433430` through `+0x2C` = `0x42C0A0` ([`HavokGame::car_link_event`]): whether a player's
+    /// character rides the driver seat an event names.
     pub owner_flag_40: bool,
     contacts: CarContacts,
 }
@@ -4710,7 +4764,8 @@ pub struct CarFrameInputs {
     /// The player table `[0x11761B0] + 0x200`: each entry's `+0x20`, `None` for a null entry (the owner
     /// update's player test, [`CarBuild::owner_update`]).
     pub players: Option<[Option<u32>; CAR_PLAYER_SLOTS]>,
-    /// The seats the driver lookup `0x5362E0` walks ([`car_driver`]).
+    /// The seats the driver lookup `0x5362E0` ([`car_driver`]) and the link event slot `0x433430`
+    /// ([`car_link_event`]) walk.
     pub seats: Option<ScriptSeats>,
 }
 
@@ -4719,18 +4774,28 @@ pub struct CarFrameInputs {
 /// map (rider → vehicle and seat code, `GameScriptHost::seated`). Each rider of a vehicle is one seat, in rider
 /// order; the code `"d"` (the host's driver seat) stands for `bIsDriverSeat`; every rider's `RiderLink` record
 /// word 0 is 0. It cannot answer where the exe's `SeatLink` cursor order would decide: two riders in a
-/// vehicle's driver seat are refused when the map is taken ([`ScriptSeats::new`]). Listed in the support
-/// inventory; real seat objects are their own part.
+/// vehicle's driver seat are refused when the map is taken ([`ScriptSeats::new`]). A seat is named by its
+/// row's index here, not by a seat object's guid, so an event's seat (`0x433430`'s `+0x18`) must be the index
+/// [`CarSeatLinks::seat`] gave. Each seat has its one rider as its only `RiderLink` row. A player's character
+/// ([`CarSeatLinks::player_character`], `0x6CD880` over the `Players` container) is one of the characters the
+/// map is taken with. Listed in the support inventory; real seat objects are their own part.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptSeats {
     /// (vehicle, rider, driver seat) in rider order.
     seats: Vec<(u32, u32, bool)>,
+    /// The players' characters (each `Players` record's `+0x20`).
+    characters: Vec<u32>,
 }
 
 impl ScriptSeats {
-    /// The stand-in over the script host's `seated()` rows (rider, vehicle, seat code). A guid past 32 bits
-    /// is an error, and so is a vehicle with more than one rider in its driver seat.
-    pub fn new(seated: &[(u64, u64, String)]) -> Result<ScriptSeats, String> {
+    /// The stand-in over the script host's `seated()` rows (rider, vehicle, seat code) and the players'
+    /// characters. A guid past 32 bits is an error, and so is a vehicle with more than one rider in its driver
+    /// seat.
+    pub fn new(seated: &[(u64, u64, String)], characters: &[u64]) -> Result<ScriptSeats, String> {
+        let characters = characters
+            .iter()
+            .map(|&c| u32::try_from(c).map_err(|_| format!("the player character 0x{c:X} is no 32-bit guid")))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut seats = Vec::with_capacity(seated.len());
         for (rider, vehicle, code) in seated {
             let r = u32::try_from(*rider).map_err(|_| format!("the seat map's rider 0x{rider:X} is no 32-bit guid"))?;
@@ -4743,7 +4808,7 @@ impl ScriptSeats {
             }
             seats.push((v, r, driver));
         }
-        Ok(ScriptSeats { seats })
+        Ok(ScriptSeats { seats, characters })
     }
 }
 
@@ -4753,13 +4818,19 @@ impl CarSeatLinks for ScriptSeats {
         Some(u32::try_from(i).expect("the seat map's length fits a u32"))
     }
     fn seat_parameters(&mut self, seat: u32) -> Option<u32> {
-        Some(if self.seats[seat as usize].2 { SEAT_IS_DRIVER } else { 0 })
+        self.seats.get(seat as usize).map(|s| if s.2 { SEAT_IS_DRIVER } else { 0 })
     }
     fn rider_state(&mut self, _seat: u32) -> Option<u32> {
         Some(0)
     }
     fn rider(&mut self, seat: u32) -> u32 {
         self.seats[seat as usize].1
+    }
+    fn seat_rider(&mut self, seat: u32, k: usize) -> Option<u32> {
+        self.seats.get(seat as usize).filter(|_| k == 0).map(|s| s.1)
+    }
+    fn player_character(&mut self, object: u32) -> bool {
+        self.characters.contains(&object)
     }
 }
 
@@ -5369,6 +5440,23 @@ impl HavokGame {
             return Err(format!(
                 "car 0x{guid:08X}: command 0x{hash:08X} (0x4373A0): setting link 0's body upright (0x823BC0 with MSVCR80's atan2 0xA74B6C, 0x823980, setRotation 0x8D5BA0, setPosition 0x8D5B70) is not ported"
             ));
+        }
+        Ok(())
+    }
+
+    /// The car owner's link event slot `0x433430` (vtable [`CAR_OWNER`] `+0xE8`) on car `guid` for an event of
+    /// kind `kind`, object `object` and seat `seat` ([`car_link_event`] over the frame's seats,
+    /// [`CarFrameInputs::seats`]): the owner's `+0x40` set to its answer, unchanged on `None`. Errors: a guid that
+    /// is no car in the world; no seats in the frame's inputs.
+    pub fn car_link_event(&mut self, guid: u32, kind: u32, object: u32, seat: u32) -> Result<(), String> {
+        let car = self.cars.get_mut(&guid).ok_or_else(|| format!("the link event slot 0x433430 on car 0x{guid:08X}, which is not in the world"))?;
+        let seats = self
+            .car_inputs
+            .seats
+            .as_mut()
+            .ok_or_else(|| format!("car 0x{guid:08X}: the link event slot 0x433430 walks the seats, which the frame has not supplied (HavokGame::car_inputs)"))?;
+        if let Some(flag) = car_link_event(kind, object, seat, seats) {
+            car.owner_flag_40 = flag;
         }
         Ok(())
     }
@@ -7016,6 +7104,141 @@ mod tests {
                 }
             }
         }
+
+        fn seat_rider(&mut self, _seat: u32, k: usize) -> Option<u32> {
+            self.bad.get_or_insert(format!("0x5362E0 walks no RiderLink rows (row {k} asked for)"));
+            None
+        }
+
+        fn player_character(&mut self, object: u32) -> bool {
+            self.bad.get_or_insert(format!("0x5362E0 makes no player test (0x{object:08X} asked for)"));
+            false
+        }
+    }
+
+    /// One row's reads as the exe's `0x433430` made them (`car_link_event.py`'s `c`, `p`, `r` items; its `s` item is
+    /// the answer), answered to [`car_link_event`] in order: a request out of that order is a mismatch. `control`
+    /// alters the answers or the port's rule (a negative control).
+    struct LinkReplay<'a> {
+        reads: Vec<&'a str>,
+        at: usize,
+        control: LinkControl,
+        bad: Option<String>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum LinkControl {
+        None,
+        /// `SeatParameters` bit 1 (`bIsGunnerSeat`) answered as bit 0.
+        GunnerBit,
+        /// The event's object taken as a player's character without the test.
+        ObjectUntested,
+    }
+
+    impl<'a> LinkReplay<'a> {
+        fn take(&mut self, kind: char) -> Option<&'a str> {
+            match self.reads.get(self.at) {
+                Some(r) if r.starts_with(kind) && self.bad.is_none() => {
+                    self.at += 1;
+                    Some(&r[1..])
+                }
+                other => {
+                    self.bad.get_or_insert(format!("read {} asked for {kind}, the exe's was {other:?}", self.at));
+                    None
+                }
+            }
+        }
+    }
+
+    impl CarSeatLinks for LinkReplay<'_> {
+        fn seat(&mut self, _vehicle: u32, _k: usize) -> Option<u32> {
+            self.bad.get_or_insert("0x433430 walks no SeatLink rows".to_string());
+            None
+        }
+
+        fn seat_parameters(&mut self, _seat: u32) -> Option<u32> {
+            let w = self.take('p').filter(|&p| p != "-").map(|p| u32::from_str_radix(p, 16).unwrap())?;
+            Some(if self.control == LinkControl::GunnerBit { w >> 1 } else { w })
+        }
+
+        fn rider_state(&mut self, _seat: u32) -> Option<u32> {
+            self.bad.get_or_insert("0x433430 reads no RiderLink record".to_string());
+            None
+        }
+
+        fn rider(&mut self, _seat: u32) -> u32 {
+            self.bad.get_or_insert("0x433430 reads no first rider".to_string());
+            0
+        }
+
+        fn seat_rider(&mut self, _seat: u32, _k: usize) -> Option<u32> {
+            self.take('r').filter(|&r| r != "-").map(|r| u32::from_str_radix(r, 16).unwrap())
+        }
+
+        fn player_character(&mut self, object: u32) -> bool {
+            let first = self.at == 0;
+            let Some(c) = self.take('c') else { return false };
+            let (o, yes) = c.split_once('=').unwrap();
+            if u32::from_str_radix(o, 16).unwrap() != object {
+                self.bad.get_or_insert(format!("player test of 0x{object:08X}, the exe's was of {o}"));
+            }
+            yes == "1" || (first && self.control == LinkControl::ObjectUntested)
+        }
+    }
+
+    /// `0x433430` on the car owners of `20261021_chris-jacobs-mid-mission`: the table
+    /// `gate_data/car_link_event/rows_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_link_event.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_link_event.py),
+    /// which runs the exe's slot from its bytes in the emulator (with `0x6CD880`, `0x5857E0`, the `RiderLink`
+    /// cursor and the owner's setter) and records every read its outcome depends on and the owner's `+0x40` after,
+    /// on 16 variants per car (event kinds 3, 7, 0xB, 0, 2, 4, 0xC with the hero at the car's driver seat; the
+    /// driver seat's AI rider as the object; a null object; a passenger seat; a key with no `SeatParameters`; the
+    /// driver bit cleared; own rows only; the first `RiderLink` row's rider the hero or 0; no `RiderLink` rows), 307
+    /// rows. [`car_link_event`], answered those reads, asks for exactly them, in order, and leaves the exe's
+    /// `+0x40` on every row (unchanged on `None`, else its answer, which the setter's argument `s` also gives).
+    ///
+    /// Negative controls (pinned counts): `SeatParameters` bit 1 for bit 0; the event's object not tested;
+    /// `+0x40` written only when the answer is true. Not discriminated: the walk past its first row (no MM seat
+    /// has a second `RiderLink` row; the loop-back `0x4334E1` is the one jump of the slot no row takes).
+    #[test]
+    fn the_car_link_event_slot_is_the_exes() {
+        let rows: Vec<Vec<&str>> = include_str!("../gate_data/car_link_event/rows_MM.tsv").lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 307);
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+        // The owner's `+0x40` after the event, or why the port's reads were not the exe's.
+        let run = |r: &[&str], control: LinkControl, set_only_true: bool| -> Result<u8, String> {
+            // `-`: no read (the kind or a null object returned first).
+            let all: Vec<&str> = r[7].split(' ').filter(|&t| t != "-").collect();
+            let set = all.iter().find(|t| t.starts_with('s')).map(|t| t == &"s1");
+            let reads = all.into_iter().filter(|t| !t.starts_with('s')).collect();
+            let mut replay = LinkReplay { reads, at: 0, control, bad: None };
+            let answer = car_link_event(hex(r[2]), hex(r[3]), hex(r[4]), &mut replay);
+            if let Some(why) = replay.bad {
+                return Err(why);
+            }
+            if replay.at != replay.reads.len() {
+                return Err(format!("{} of the exe's {} reads asked for", replay.at, replay.reads.len()));
+            }
+            if control == LinkControl::None && answer != set {
+                return Err(format!("answer {answer:?}, the exe's setter {set:?}"));
+            }
+            let before = r[5] == "1";
+            Ok(u8::from(match answer {
+                Some(f) if f || !set_only_true => f,
+                _ => before,
+            }))
+        };
+        let (mut sets, mut ones) = (0, 0);
+        for r in &rows {
+            assert_eq!(run(r, LinkControl::None, false), Ok(r[6].parse().unwrap()), "{r:?}");
+            sets += usize::from(r[7].contains(" s"));
+            ones += usize::from(r[7].ends_with("s1"));
+        }
+        let differ = |control, set_only_true| rows.iter().filter(|r| run(r, control, set_only_true) != Ok(r[6].parse().unwrap())).count();
+        let (gunner, untested, only_true) = (differ(LinkControl::GunnerBit, false), differ(LinkControl::ObjectUntested, false), differ(LinkControl::None, true));
+        println!("[car-link-event] rows {}, setter calls {sets} (with 1: {ones}); controls: gunner bit {gunner}, object untested {untested}, +0x40 only set {only_true}", rows.len());
+        assert_eq!((sets, ones), (123, 18), "the exe's setter calls");
+        assert_eq!((gunner, untested, only_true), (123, 13, 51), "the pinned counts");
     }
 
     /// `0x5362E0` on the car owners of `20261021_chris-jacobs-mid-mission`: the table
@@ -7078,17 +7301,26 @@ mod tests {
 
     /// The seat-map stand-in ([`ScriptSeats`]) through the driver lookup ([`car_driver`]): the rider in a
     /// vehicle's `"d"` seat is its driver whatever the other riders' order; a vehicle with riders but none in
-    /// `"d"`, and one with no rider, answer 0. Two riders in one vehicle's `"d"` seat, and a guid past 32 bits,
-    /// are refused when the map is taken.
+    /// `"d"`, and one with no rider, answer 0. Through the link event slot ([`car_link_event`]): the player's
+    /// character in a `"d"` seat sets `+0x40`, an AI rider there clears it, a seat that is no `"d"` seat or
+    /// past the map and an object that is no player's character leave it. Two riders in one vehicle's `"d"`
+    /// seat, and a guid past 32 bits, are refused when the map is taken.
     #[test]
     fn the_seat_map_stand_in_answers_the_driver_seats_rider() {
+        const HERO: u32 = 0x4000_0002;
         let seated = |rows: &[(u64, u64, &str)]| rows.iter().map(|&(r, v, s)| (r, v, s.to_string())).collect::<Vec<_>>();
-        let mut s = ScriptSeats::new(&seated(&[(0x4000_0001, 0x10, "g"), (0x4000_0002, 0x10, "d"), (0x4000_0003, 0x20, "p")])).unwrap();
-        assert_eq!([0x10, 0x20, 0x30].map(|v| car_driver(v, &mut s)), [0x4000_0002, 0, 0]);
-        let e = ScriptSeats::new(&seated(&[(1, 0x10, "d"), (2, 0x10, "d")])).unwrap_err();
+        let rows = seated(&[(0x4000_0001, 0x10, "g"), (u64::from(HERO), 0x10, "d"), (0x4000_0003, 0x20, "p"), (0x4000_0004, 0x30, "d")]);
+        let mut s = ScriptSeats::new(&rows, &[u64::from(HERO)]).unwrap();
+        assert_eq!([0x10, 0x20, 0x30, 0x40].map(|v| car_driver(v, &mut s)), [HERO, 0, 0x4000_0004, 0]);
+        assert_eq!(
+            [(3, HERO, 1), (7, HERO, 3), (0xB, HERO, 0), (3, HERO, 2), (3, HERO, 9), (3, 0x4000_0004, 3), (3, 0, 1), (2, HERO, 1)].map(|(k, o, seat)| car_link_event(k, o, seat, &mut s)),
+            [Some(true), Some(false), None, None, None, None, None, None]
+        );
+        let e = ScriptSeats::new(&seated(&[(1, 0x10, "d"), (2, 0x10, "d")]), &[]).unwrap_err();
         assert!(e.contains("SeatLink"), "{e}");
-        assert!(ScriptSeats::new(&seated(&[(1 << 32, 0x10, "d")])).is_err());
-        assert!(ScriptSeats::new(&seated(&[(1, 1 << 32, "d")])).is_err());
+        assert!(ScriptSeats::new(&seated(&[(1 << 32, 0x10, "d")]), &[]).is_err());
+        assert!(ScriptSeats::new(&seated(&[(1, 1 << 32, "d")]), &[]).is_err());
+        assert!(ScriptSeats::new(&[], &[1 << 32]).is_err());
     }
 }
 
@@ -12173,7 +12405,9 @@ mod retail {
     /// return `0x437316`, before its head); with the actor back, the throttle command writes `+0x2C`, zeroes the age and wakes the sleeping body (the slot's head),
     /// and carries it more than 5 m along its third column (the drive's axis) across the ground plane and less
     /// than a quarter of that sideways, on its wheels, its link and owner listed again; the release and the
-    /// brake leave only `+0x30` at 1, and the brake slows it below half its top speed; the upright command
+    /// brake leave only `+0x30` at 1, and the brake slows it below half its top speed; the link event slot
+    /// `0x433430` ([`HavokGame::car_link_event`]) leaves `+0x40` for the AI rider and sets it once that rider is
+    /// taken as the player's character (a guid that is no car errs); the upright command
     /// `0x262E1E47` and a guid that is no car are errors; the teardown leaves no list entry and no phantom.
     ///
     /// The owner's `+0x40` stays clear (the AI's drive): with it set the wheel casts stop at the unported
@@ -12212,7 +12446,7 @@ mod retail {
         let at = spot + Vec3::new(0.0, 1.0, 0.0);
         let b = car(template.records(), &m, GUID, &physics, entity_matrix(at.to_array(), [0.0, 0.0, 0.0, 1.0]), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
         r.game.insert_car(&mut r.world, b, template.physics).unwrap_or_else(|e| panic!("{e}"));
-        r.game.car_inputs = CarFrameInputs { clock: Some(0.0), players: Some([None; CAR_PLAYER_SLOTS]), seats: Some(ScriptSeats::new(&[(u64::from(DRIVER), u64::from(GUID), "d".to_string())]).unwrap()) };
+        r.game.car_inputs = CarFrameInputs { clock: Some(0.0), players: Some([None; CAR_PLAYER_SLOTS]), seats: Some(ScriptSeats::new(&[(u64::from(DRIVER), u64::from(GUID), "d".to_string())], &[]).unwrap()) };
         let body = r.game.car(GUID).expect("the car is in the world").bodies[0];
         let forward = |r: &Rig| Vec3::from_slice(&r.world.motion(body).rotation[2][..3]);
         let place = |r: &Rig| Vec3::from_slice(&r.world.motion(body).translation[..3]);
@@ -12292,6 +12526,14 @@ mod retail {
         run(&mut r, &mut water, 180, "brake");
         let slow = r.world.motion(body).linear_velocity().length();
         assert!(slow < 0.5 * top, "the brake slows the car: {slow} m/s from {top}");
+        // The link event slot `0x433430` on the driver seat (the stand-in's seat 0): the AI rider is no player's
+        // character, so `+0x40` stays; taken as the player's character, the event sets it.
+        r.game.car_link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!r.game.car(GUID).expect("the car").owner_flag_40, "an AI rider's event leaves +0x40");
+        r.game.car_inputs.seats = Some(ScriptSeats::new(&[(u64::from(DRIVER), u64::from(GUID), "d".to_string())], &[u64::from(DRIVER)]).unwrap());
+        r.game.car_link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.car(GUID).expect("the car").owner_flag_40, "the player's character in the driver seat sets +0x40");
+        assert!(r.game.car_link_event(GUID ^ 1, 3, DRIVER, 0).expect_err("no such car").contains("0x433430"));
         let e = r.game.car_command(&mut r.world, GUID, CAR_COMMAND_UPRIGHT, 1.0).expect_err("the upright command is not ported");
         assert!(e.contains("0x4373A0"), "{e}");
         let e = r.game.car_command(&mut r.world, GUID ^ 1, CAR_COMMAND_THROTTLE, 1.0).expect_err("no such car");
