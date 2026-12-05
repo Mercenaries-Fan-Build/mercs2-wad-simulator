@@ -461,8 +461,12 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
 }
 
 /// `FUN_0052FE70(rec, &p2)` with `eax` = `&p1`: a round's two poses. Its first instruction jumps through
-/// `[0x02454F60]`, `0x00501E9D` in both captures: plain x86 that tests the record's flag 8 and jumps back to
-/// `0x0052FE7F`. `old` is what `p1` and `p2` hold at `+0x0C` before the call, which it reads (`0x0052FF75`,
+/// `[0x02454F60]`: `0x00501E9D` in the mid-mission capture, plain x86 that tests the record's flag 8 and jumps
+/// back to `0x0052FE7F`. The new-game capture (and the exe file) hold `0x024B9F50` there, a SecuROM first-call
+/// stub (`push 0x024B9F5A; call 0x01AAFF10`, the VM entry `0x02A30000`): run from that capture's bytes it writes
+/// `0x00501E9D` into the slot and enters it with every register, the flags, the x87 stack and the stack as the
+/// jump left them, so both captures run the same path (doc-updates `weapons_damage/gates/probe_pose_slot.py`,
+/// the same under three cpuid answers). `old` is what `p1` and `p2` hold at `+0x0C` before the call, which it reads (`0x0052FF75`,
 /// `0x0052FFB1`); `scene` is `FUN_00434F80` on the round's SceneObject
 /// ([`SceneHost::scene_frame`]): the record's handle `+0x30` is
 /// the SceneObject container `0x017C02D8` with the round's own guid at `+0x34` (`0x0052FBFB`–`0x0052FC02`),
