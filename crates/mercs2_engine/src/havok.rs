@@ -1101,14 +1101,42 @@ const CAR_TWO_PI: u32 = 0x40C9_0FDB;
 const CAR_DONUT_CLOCK_SCALE: u32 = 0x3E80_0000;
 const CAR_DONUT_WOBBLE: u32 = 0x3E4C_CCCD;
 const CAR_DONUT_STEER_RATE: u32 = 0x3F79_999A;
+/// The attitude's record words (names INFERRED as [`CarBikeTuning`]'s): `+0x30` `LinearDampening` and
+/// the three `AngDampening` after it (to `+0x1B8`..`+0x1C4`), `+0x104` `HandBrakeExtraBoost`, `+0x108`
+/// `GravityFactor`, `+0x12C` `LowSpeedSteerBoost` (to `+0x1F4`, `+0x1F8`, `+0x1FC`), `+0x130` the
+/// `Bike*` block (to `+0x218`).
+const CAR_LINEAR_DAMPENING: usize = 0x030;
+const CAR_HANDBRAKE_EXTRA_BOOST: usize = 0x104;
+const CAR_GRAVITY_FACTOR: usize = 0x108;
+const CAR_LOW_SPEED_STEER_BOOST: usize = 0x12C;
+const CAR_BIKE_BLOCK: usize = 0x130;
+/// The attitudes' `[0xDFDDCC]` −10: the extra gravity per unit of `GravityFactor` − 1 (`0x44B48A`,
+/// `0x44BEC6`).
+const CAR_GRAVITY: u32 = 0xC120_0000;
+/// The player's attitude: `[0xB9B980]` 20, the km/h its braking yaw is capped at (`0x44B6E0`);
+/// `[0xDFDDD4]` 0.025, that yaw's and the handbrake yaw's scale; `[0xBBC7EC]` 0.25, the handbrake push's
+/// share of the second column (`0x44B812`); `[0xBB3E44]` 0.9 and `[0xDFDDE0]` 0.975, the rates `+0x4C`
+/// eases at toward a target of no more and of more size (`0x44BDB1`, `0x44BDBB`).
+const CAR_ATTITUDE_YAW_KMH: u32 = 0x41A0_0000;
+const CAR_ATTITUDE_YAW_SCALE: u32 = 0x3CCC_CCCD;
+const QUARTER: u32 = 0x3E80_0000;
+const CAR_LOW_SPEED_STEER_RATES: [u32; 2] = [0x3F66_6666, 0x3F79_999A];
+/// The bike attitude `0x44BF00`: `[0xBEB434]` −59.999996, dt times it floored and negated is its step
+/// count, clamped to [1, [`CAR_BIKE_STEPS_MAX`]] (`0x44C104`–`0x44C137`); `[0xBBC7EC]` 0.25 and
+/// `[0xB9267C]` 1.3333334, the steering's dead zone and scale (`0x44C92B`, `0x44C93C`); `[0xBB3E44]` 0.9,
+/// the bike steering's rate toward a bigger target (`0x44C9B3`).
+const CAR_BIKE_STEPS_PER_SECOND: u32 = 0xC26F_FFFF;
+const CAR_BIKE_STEPS_MAX: i32 = 6;
+const CAR_BIKE_STEER_SCALE: u32 = 0x3FAA_AAAB;
+const CAR_BIKE_STEER_RATE: u32 = 0x3F66_6666;
 
 /// The car actor (vtable [`CAR_ACTOR`], 0x284 bytes), as the action create `0x437080` and its ctor
 /// `0x449460` leave it, as far as this port holds it: its wheels, its box volume, the fields
-/// applyAction's frame (`0x44DB60` up to its call of `0x449DC0`, [`CarActor::apply_action`]) reads and
-/// writes, and its contact listener. Its entity (`+0x18`, `+0x260`) is the first link's body.
+/// applyAction (`0x44DB60`, [`CarActor::apply_action`]) reads and writes, and its contact listener.
+/// Its entity (`+0x18`, `+0x260`) is the first link's body.
 ///
-/// Not held: the other record copies (`0x4494A5`–`0x4497C4`) and `+0x270` (`0x449C31`), which only the
-/// attitude part of applyAction and the owner read (not ported).
+/// Not held: the record copies no ported code reads (`+0x1A4`, `+0x1A8`, `+0x1AC`, `+0x1D0`..`+0x1E4`,
+/// `+0x1F0`, `+0x214`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarActor {
     /// `+0x54` (count `+0x208`): the wheels, in the ctor's walk of the `_CarWheel` container.
@@ -1216,6 +1244,119 @@ pub struct CarActor {
     /// `+0x258`: the record's `CanCrush` is 1 ([`CAR_CAN_CRUSH`], `0x4494F6`–`0x449500`); a wheel cast that
     /// hits then goes on to the crush `0x412710` / `0x4339D0` (`0x44E558`).
     pub can_crush: bool,
+    /// `+0x38`: the driver's input of command `0x574220AC` (the owner's command slot `0x437300`, clamped);
+    /// 0 from the ctor (`0x4494B9`). The bike attitude `0x44BF00` takes the throttle when it is above 0,
+    /// else the brake, and turns it into the wheelie's direction and the air pitch.
+    pub pitch_input: f32,
+    /// `+0x48`: grows by 2 · throttle² · dt while the handbrake ramp is above 0.1 and shrinks by (1 − dt)
+    /// each step (the player's attitude `0x44B4C0`); its square, clamped to [0, 1], scales the
+    /// handbrake's extra boost. 0 from the ctor (`0x4494E7`).
+    pub handbrake_charge: f32,
+    /// `+0x4C`: the low-speed steering push the player's attitude eases ([`car_lerp`]) toward
+    /// −(1 − r²) · throttle · steering on level ground; 0 from the ctor (`0x4494D3`).
+    pub low_speed_steer: f32,
+    /// `+0x1B8` `LinearDampening`, `+0x1BC`..`+0x1C4` `AngDampeningX`, `Y`, `Z` (record `+0x30`..`+0x3C`,
+    /// `0x44972E`–`0x44974C`).
+    pub linear_dampening: f32,
+    /// `+0x1BC`..`+0x1C4`.
+    pub ang_dampening: [f32; 3],
+    /// `+0x1F4` `HandBrakeExtraBoost`, `+0x1F8` `GravityFactor`, `+0x1FC` `LowSpeedSteerBoost` (record
+    /// `+0x104`, `+0x108`, `+0x12C`, `0x4495F4`–`0x44961E`).
+    pub handbrake_extra_boost: f32,
+    /// `+0x1F8`.
+    pub gravity_factor: f32,
+    /// `+0x1FC`.
+    pub low_speed_steer_boost: f32,
+    /// `+0x218`..`+0x254`: the record's `Bike*` block (`+0x130`..`+0x16C`, `0x449657`–`0x449716`), which
+    /// the bike attitude `0x44BF00` reads.
+    pub bike: CarBikeTuning,
+    /// `+0x270`: the bike's steering, eased toward the steering input by `0x44BF00`'s inline lerp; 0 from
+    /// the ctor (`0x449C31`).
+    pub bike_steer: f32,
+}
+
+/// The car actor's `Bike*` record copies (`+0x218`..`+0x254`, record `+0x130`..`+0x16C`, each an x87
+/// `fld`/`fstp`, `0x449657`–`0x449716`), which the bike attitude `0x44BF00` reads. The names are INFERRED
+/// from the workshop's field order (`mercs2_workshop::drivingdata`, checked at `+0x40`, `+0xFC`, `+0x170`
+/// and `+0x17C`); the code reads by offset. At a standstill the roll target is `+0x220`'s and at the top
+/// speed `+0x21C`'s, against the order of their names.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarBikeTuning {
+    /// `+0x218` `BikeRollAngVelForMaxRoll`.
+    pub roll_ang_vel_for_max_roll: f32,
+    /// `+0x21C` `BikeRollAngleAtLoSpeed`.
+    pub roll_angle_at_lo_speed: f32,
+    /// `+0x220` `BikeRollAngleAtHiSpeed`.
+    pub roll_angle_at_hi_speed: f32,
+    /// `+0x224` `BikeRollAngleFromInput`.
+    pub roll_angle_from_input: f32,
+    /// `+0x228` `BikeRollStabilityStrength`.
+    pub roll_stability_strength: f32,
+    /// `+0x22C` `BikeWheeliePitch`.
+    pub wheelie_pitch: f32,
+    /// `+0x230` `BikeWheeliePitchStrengthUp`.
+    pub wheelie_pitch_strength_up: f32,
+    /// `+0x234` `BikeWheeliePitchStrengthDown`.
+    pub wheelie_pitch_strength_down: f32,
+    /// `+0x238` `BikeWheeliePitchHiSpeedRatio`.
+    pub wheelie_pitch_hi_speed_ratio: f32,
+    /// `+0x23C` `BikeWheelieSteerAbility`.
+    pub wheelie_steer_ability: f32,
+    /// `+0x240` `BikeWheelieSideDamp`.
+    pub wheelie_side_damp: f32,
+    /// `+0x244` `BikeExtraDampRoll`.
+    pub extra_damp_roll: f32,
+    /// `+0x248` `BikeExtraDampPitch`.
+    pub extra_damp_pitch: f32,
+    /// `+0x24C` `BikeExtraDampYaw`.
+    pub extra_damp_yaw: f32,
+    /// `+0x250` `BikeAirControlYaw`.
+    pub air_control_yaw: f32,
+    /// `+0x254` `BikeAirControlPitch`.
+    pub air_control_pitch: f32,
+}
+
+impl CarBikeTuning {
+    /// The block from the record (`+0x130`..`+0x16C`), each copy an x87 `fld`/`fstp`.
+    fn from_record(record: &mercs2_formats::car_physics::CarPhysics) -> Self {
+        use mercs2_physics::hkp::x87::{ld, st};
+        let f = |k: usize| st(ld(record.f32(CAR_BIKE_BLOCK + 4 * k)));
+        CarBikeTuning {
+            roll_ang_vel_for_max_roll: f(0),
+            roll_angle_at_lo_speed: f(1),
+            roll_angle_at_hi_speed: f(2),
+            roll_angle_from_input: f(3),
+            roll_stability_strength: f(4),
+            wheelie_pitch: f(5),
+            wheelie_pitch_strength_up: f(6),
+            wheelie_pitch_strength_down: f(7),
+            wheelie_pitch_hi_speed_ratio: f(8),
+            wheelie_steer_ability: f(9),
+            wheelie_side_damp: f(10),
+            extra_damp_roll: f(11),
+            extra_damp_pitch: f(12),
+            extra_damp_yaw: f(13),
+            air_control_yaw: f(14),
+            air_control_pitch: f(15),
+        }
+    }
+
+    /// The words `0x44BF00` tests before it does anything (`0x44BF06`–`0x44BFAC`, in its order): `+0x254`,
+    /// `+0x250`, `+0x248`, `+0x244`, `+0x24C`, `+0x228`, `+0x234`, `+0x230`, `+0x23C`. Each is
+    /// `ucomiss` with 0 then `jp`: a NaN counts as not 0.
+    fn tested(&self) -> [f32; 9] {
+        [
+            self.air_control_pitch,
+            self.air_control_yaw,
+            self.extra_damp_pitch,
+            self.extra_damp_roll,
+            self.extra_damp_yaw,
+            self.roll_stability_strength,
+            self.wheelie_pitch_strength_down,
+            self.wheelie_pitch_strength_up,
+            self.wheelie_steer_ability,
+        ]
+    }
 }
 
 /// One wheel of [`CarActor`] (0x130 bytes, ctor `0x44DF60`).
@@ -1548,28 +1689,409 @@ impl CarActor {
     /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
     /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, with the tyres' process static `latch` and the
     /// published clock `clock` (`[0xDFBD84]`, the session snapshot `0x6CECF0` writes each tick: in a
-    /// single-player game the time at `[0x1175D34] + 0x18`), up to the drive included: the frame and the
-    /// suspension ([`CarActor::frame_suspension`]), then the player's drive `0x44A970`
-    /// ([`CarActor::drive_player`]) with the owner's `+0x40` set, else `0x44A6A0`
-    /// ([`CarActor::drive_ai`]); then an error names the rest (the attitude `0x44B4C0` / `0x44B430`,
-    /// `0x44BF00` and the listener's `+0x14` store), which is not ported.
+    /// single-player game the time at `[0x1175D34] + 0x18`), to its return: the frame, the suspension
+    /// and the drive ([`CarActor::frame_suspension_drive`]); with the owner's `+0x40` set the player's
+    /// attitude `0x44B4C0` ([`CarActor::attitude_player`]), else the AI's `0x44B430`
+    /// ([`CarActor::attitude_ai`]); the bike attitude `0x44BF00` ([`CarActor::attitude_bike`]); and the
+    /// listener's `+0x14` = the owner's `+0x40` (`0x44DE03` / `0x44DE38`).
     ///
     /// The owner's `+0x40` is written through its vtable `+0x2C` (`0x42C0A0`); the one caller read is the
     /// owner's link event slot `0x433430` (vtable `+0xE8`; events 3, 7, 0xB), which sets it to whether
     /// any object linked to the owner passes `0x6CD880` (equal to a player record's `+0x20`): a car a
     /// player sits in. The other 235 indirect `+0x2C` calls a pattern scan of `.text` found are not read.
     pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, clock: f32, latch: &mut CarGripLatch) -> Result<(), String> {
+        self.frame_suspension_drive(car, owner_flag_40, dt, clock, latch)?;
+        if owner_flag_40 {
+            self.attitude_player(car, dt);
+        } else {
+            self.attitude_ai(car, dt);
+        }
+        self.attitude_bike(car, dt);
+        self.listener.owner_flag_40 = owner_flag_40;
+        Ok(())
+    }
+
+    /// applyAction `0x44DB60` up to its call of the attitude: the frame and the suspension
+    /// ([`CarActor::frame_suspension`]), then the player's drive `0x44A970` ([`CarActor::drive_player`])
+    /// with the owner's `+0x40` set, else `0x44A6A0` ([`CarActor::drive_ai`]).
+    fn frame_suspension_drive(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, clock: f32, latch: &mut CarGripLatch) -> Result<(), String> {
         self.frame_suspension(car, dt, latch)?;
         if owner_flag_40 {
-            self.drive_player(car, dt, clock)?;
+            self.drive_player(car, dt, clock)
         } else {
-            self.drive_ai(car, dt)?;
+            self.drive_ai(car, dt)
         }
-        Err(format!(
-            "car actor applyAction 0x44DB60 (owner +0x40 {}): the attitude {} and 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
-            u8::from(owner_flag_40),
-            if owner_flag_40 { "0x44B4C0" } else { "0x44B430" }
-        ))
+    }
+
+    /// The extra gravity both attitudes end with (`0x44B45A`–`0x44B4B4`, `0x44BE96`–`0x44BEF0`): getMass ×
+    /// (`GravityFactor` − 1) × −10 on the x87 stack (53 bits, one `fstp`) as the y of a force (x, z and w
+    /// 0), wake, then the motion's applyForce(dt, force) (vtable `+0x58`, slot 22).
+    fn attitude_gravity(&self, car: &mut dyn CarBody, dt: f32) {
+        use mercs2_physics::hkp::x87::{fmul, fsub, ld, st};
+        let mass = car.body().motion.mass();
+        let y = st(fmul(fmul(ld(mass), fsub(ld(self.gravity_factor), 1.0)), ld(f32::from_bits(CAR_GRAVITY))));
+        car.wake();
+        car.body().motion.apply_force(dt, [0.0, y, 0.0, 0.0]);
+    }
+
+    /// The AI's attitude `0x44B430(eax = actor; dt)`: with more than half the wheels in contact (`0x44A550`,
+    /// [`car_contacts`]; `shr`, `jbe` unsigned) the extra gravity ([`CarActor::attitude_gravity`]); else
+    /// nothing.
+    fn attitude_ai(&self, car: &mut dyn CarBody, dt: f32) {
+        if car_contacts(&self.wheels) as u32 <= (self.wheels.len() as u32) >> 1 {
+            return;
+        }
+        self.attitude_gravity(car, dt);
+    }
+
+    /// The player's attitude `0x44B4C0(eax = actor; dt)`, all SSE in the listing's operand order unless
+    /// said:
+    ///
+    /// 1. The mean of the ground normals of the wheels whose `+0x00` is above 0 (summed in wheel order,
+    ///    each times 1 / `cvtsi2ss`(count)); none gives (0, 1, 0). With that count below half the wheels
+    ///    (`shr`, `jb`) nothing else (`0x44B57D`).
+    /// 2. The body's transform as a 4×4 (`0x892FA0`); v the linear velocity; the direction of v, v /
+    ///    f32(|v|) when |v| ((x² + z²) + y², the root `0x401740` at 53 bits) is above 1e-4, else 0.
+    /// 3. Brake above 0.9: ω with, in a forward gear, ω.y − steering · min(km/h, 20) · dt · 0.025; wake,
+    ///    setAngularVelocity (vtable `+0x44`, slot 17), in reverse with ω as it is.
+    /// 4. Handbrake ramp `+0x50` above 0.1: `+0x48` += 2 · throttle² · dt; K = clamp(`+0x48`², 0, 1) ·
+    ///    |direction · first column| · throttle · dt; an impulse of `HandBrakeExtraBoost` · K × getMass
+    ///    along the third column at the origin − 2 · third column − 0.25 · second column (wake,
+    ///    applyPointImpulse); v −= direction · K (the stack's copy only); ω re-read, ω.y −= (throttle + 1) ·
+    ///    km/h · steering · `+0x50` · dt · 0.025; wake, setAngularVelocity.
+    /// 5. `+0x48` ×= 1 − dt. The speed along the third column of that v; an impulse of −(`LinearDampening` ·
+    ///    getMass · it) · dt along the third column (wake, applyLinearImpulse, slot 18).
+    /// 6. r = min(km/h / `LowSpeedLimit`, 1) (0 for a limit of 0). ω re-read; the angular damping
+    ///    ((first column · ω) · `AngDampeningX`) · first column + ((second column · ω) · (1 − `+0x50`) ·
+    ///    `AngDampeningY`) · second column + ((third column · ω) · `AngDampeningZ`) · third column, times
+    ///    −f32(getMass · r · dt) (x87: two `fmul`, `fchs`, one `fstp`); wake, applyAngularImpulse (slot 20).
+    /// 7. Only with the slope factor `+0x178` exactly 1 (`ucomiss`, `jp`): the target −((1 − r²) · throttle ·
+    ///    steering) in a forward gear with no handbrake, no brake and every wheel counted in step 1, else 0;
+    ///    `+0x4C` eased toward it ([`car_lerp`]) at 0.975 when the target is bigger than `+0x4C`, else 0.9;
+    ///    an angular impulse of the step 1 mean × `LowSpeedSteerBoost` · `+0x4C` · dt × getMass.
+    /// 8. The extra gravity ([`CarActor::attitude_gravity`]).
+    fn attitude_player(&mut self, car: &mut dyn CarBody, dt: f32) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{fmul, fsqrt, ld, st};
+        let nw = self.wheels.len() as u32;
+        let (mut sum, mut count) = ([0.0f32; 3], 0u32);
+        for w in &self.wheels {
+            if w.state_00 > 0.0 {
+                for (s, n) in sum.iter_mut().zip(w.normal) {
+                    *s = add(n, *s);
+                }
+                count += 1;
+            }
+        }
+        let mean = if count == 0 {
+            [0.0, ONE, 0.0]
+        } else {
+            let inv = div(ONE, count as i32 as f32);
+            [mul(inv, sum[0]), mul(sum[1], inv), mul(sum[2], inv)]
+        };
+        if count < nw >> 1 {
+            return;
+        }
+        let (c0, c1, c2, t, v0) = {
+            let m = &car.body().motion;
+            (m.rotation[0], m.rotation[1], m.rotation[2], m.translation, m.linear_velocity)
+        };
+        let mut v = [v0[0], v0[1], v0[2]];
+        let len = fsqrt(add(add(mul(v[0], v[0]), mul(v[2], v[2])), mul(v[1], v[1])));
+        let dir = if len > ld(f32::from_bits(CAR_SMALL)) {
+            let len = st(len);
+            if len == 0.0 {
+                [0.0; 3]
+            } else {
+                let inv = div(ONE, len);
+                [mul(inv, v[0]), mul(v[1], inv), mul(v[2], inv)]
+            }
+        } else {
+            [0.0; 3]
+        };
+        let scale = f32::from_bits(CAR_ATTITUDE_YAW_SCALE);
+        if self.brake > f32::from_bits(CAR_PEDAL_FULL) {
+            let mut w = car.body().motion.angular_velocity;
+            if self.gearbox.gear != 0 {
+                let cap = f32::from_bits(CAR_ATTITUDE_YAW_KMH);
+                let kmh = if cap > self.speed_kmh { self.speed_kmh } else { cap };
+                w[1] = sub(w[1], mul(mul(mul(self.steer_input, kmh), dt), scale));
+            }
+            car.wake();
+            car.body().motion.set_angular_velocity(w);
+        }
+        if self.handbrake_ramp > f32::from_bits(TENTH) {
+            let thr = self.throttle;
+            let dot = add(add(mul(dir[0], c0[0]), mul(c0[1], dir[1])), mul(c0[2], dir[2]));
+            self.handbrake_charge = add(mul(mul(mul(thr, thr), dt), f32::from_bits(TWO)), self.handbrake_charge);
+            let charge = car_clamp01(mul(self.handbrake_charge, self.handbrake_charge));
+            let k = mul(mul(mul(charge, f32::from_bits(dot.to_bits() & 0x7FFF_FFFF)), thr), dt);
+            let (two, quarter) = (f32::from_bits(TWO), f32::from_bits(QUARTER));
+            let point = [0, 1, 2].map(|i| sub(sub(t[i], mul(c2[i], two)), mul(c1[i], quarter)));
+            let mass = car.body().motion.mass();
+            let f = mul(self.handbrake_extra_boost, k);
+            let impulse = [mul(mul(c2[0], f), mass), mul(mul(c2[1], f), mass), mul(mul(c2[2], f), mass), 0.0];
+            for (x, d) in v.iter_mut().zip(dir) {
+                *x = sub(*x, mul(d, k));
+            }
+            car.wake();
+            car.body().motion.apply_point_impulse(impulse, [point[0], point[1], point[2], 0.0]);
+            let mut w = car.body().motion.angular_velocity;
+            let r = mul(mul(mul(mul(mul(add(thr, ONE), self.speed_kmh), self.steer_input), self.handbrake_ramp), dt), scale);
+            w[1] = sub(w[1], r);
+            car.wake();
+            car.body().motion.set_angular_velocity(w);
+        }
+        self.handbrake_charge = mul(sub(ONE, dt), self.handbrake_charge);
+        let fwd = add(add(mul(c2[0], v[0]), mul(c2[2], v[2])), mul(c2[1], v[1]));
+        let mass = car.body().motion.mass();
+        let k = mul(sub(f32::from_bits(MINUS_ZERO), mul(mul(self.linear_dampening, mass), fwd)), dt);
+        car.wake();
+        car.body().motion.apply_linear_impulse([mul(c2[0], k), mul(c2[1], k), mul(c2[2], k), 0.0]);
+        let r = if self.low_speed_limit == 0.0 {
+            0.0
+        } else {
+            let q = div(self.speed_kmh, self.low_speed_limit);
+            if ONE > q {
+                q
+            } else {
+                ONE
+            }
+        };
+        let w = car.body().motion.angular_velocity;
+        let roll = mul(add(add(mul(c2[2], w[2]), mul(c2[1], w[1])), mul(c2[0], w[0])), self.ang_dampening[2]);
+        let yaw = add(add(mul(c1[2], w[2]), mul(c1[1], w[1])), mul(c1[0], w[0]));
+        let yaw = mul(mul(yaw, sub(ONE, self.handbrake_ramp)), self.ang_dampening[1]);
+        let pitch = mul(add(add(mul(w[0], c0[0]), mul(w[1], c0[1])), mul(w[2], c0[2])), self.ang_dampening[0]);
+        let torque = [0, 1, 2].map(|i| add(add(mul(c0[i], pitch), mul(c1[i], yaw)), mul(c2[i], roll)));
+        let mass = car.body().motion.mass();
+        let s = st(-fmul(fmul(ld(mass), ld(r)), ld(dt)));
+        car.wake();
+        car.body().motion.apply_angular_impulse([mul(torque[0], s), mul(torque[1], s), mul(torque[2], s), 0.0]);
+        if self.slope_factor == ONE {
+            let target = if self.gearbox.gear != 0 && self.handbrake == 0.0 && self.brake == 0.0 && count == nw {
+                sub(f32::from_bits(MINUS_ZERO), mul(mul(sub(ONE, mul(r, r)), self.throttle), self.steer_input))
+            } else {
+                0.0
+            };
+            let old = self.low_speed_steer;
+            let bigger = f32::from_bits(target.to_bits() & 0x7FFF_FFFF) > f32::from_bits(old.to_bits() & 0x7FFF_FFFF);
+            self.low_speed_steer = car_lerp(f32::from_bits(CAR_LOW_SPEED_STEER_RATES[usize::from(bigger)]), dt, old, target);
+            let mass = car.body().motion.mass();
+            let k = mul(self.low_speed_steer_boost, self.low_speed_steer);
+            let impulse = [mul(mul(mul(k, mean[0]), dt), mass), mul(mul(mul(mean[1], k), dt), mass), mul(mul(mul(mean[2], k), dt), mass), 0.0];
+            car.wake();
+            car.body().motion.apply_angular_impulse(impulse);
+        }
+        self.attitude_gravity(car, dt);
+    }
+
+    /// The bike attitude `0x44BF00(esi = actor; dt)` (every car's; it returns at once unless one of
+    /// [`CarBikeTuning::tested`] is not 0), all SSE in the listing's operand order unless said:
+    ///
+    /// 1. The wheels whose `+0x00` is above 0: counted, their normals' mean (none: (0, 1, 0)).
+    /// 2. p² of the throttle when [`CarActor::pitch_input`] is above 0, else of the brake. The body's
+    ///    three rotation columns, taken once.
+    /// 3. n = −floor(f32(dt · −59.999996)) (`floor` in f64, `fchs`, `_ftol2`'s `cvttsd2si`: a NaN or an
+    ///    int past the range gives `0x80000000`) clamped to [1, 6]; h = dt / n.
+    /// 4. c = mean × −(first column) (each lane its own `mulss`/`subss`), f32(|c|) (`0x401740`).
+    /// 5. n times, each with ω and v read again: u = c / |c| (0 for |c| = 0); the speed ratio `+0x16C`;
+    ///    low = 1 − min(km/h / `LowSpeedLimit`, 1) (0 for a limit of 0); the rates of ω about the second,
+    ///    third and first columns and v's speeds along the first and third. Airborne: no wheel counted and
+    ///    the listener's `+0x1C` 0.
+    ///    - On the ground: the roll angle asin(first column.y / f32(|first column|)) (MSVCR80's
+    ///      `__libm_sse2_asin` on the double, `cvtsd2ss`); its target (every wheel counted, else 0) the
+    ///      steering's lean (1 − low) · `+0x224` · steering plus the yaw rate's −clamp(rate / `+0x218`,
+    ///      −1, 1) · ((1 − ratio) · `+0x220` + `+0x21C` · ratio), clamped to ± the larger size of the two;
+    ///      torque (target − angle) · `+0x228` − `+0x244` · roll rate; when not 0 an angular impulse along
+    ///      the third column without y of it · h · getMass.
+    ///    - Moving forward: the wheelie w = sign(`+0x38`) · clamp(2 · (|`+0x38`| − 0.5), 0, 1) (x87,
+    ///      compared at 53 bits); the pitch error asin(u.y / f32(|u|)) − asin(third column.y / f32(|third
+    ///      column|)) against the target −(`+0x22C` · w · p²); torque, airborne −(`+0x38` · `+0x254`), else
+    ///      (`+0x230` when the target is bigger than the error, else `+0x234`) · (target − error) ·
+    ///      (`+0x238` · ratio + 1 − ratio); less `+0x248` · pitch rate; when not 0 an angular impulse
+    ///      along the first column without y of it · h · getMass.
+    ///    - The yaw: the target sign(steering) · clamp(4/3 · (|steering| − 0.25), 0, 1) (x87 as the
+    ///      wheelie's); [`CarActor::bike_steer`] eased toward it (the inline lerp `0x44C9C0`–`0x44CA5B`,
+    ///      [`car_lerp`]'s arithmetic) at 0.9 when the target's square is above its own, else 0; torque
+    ///      −ω.y · `+0x24C`, airborne less `+0x250` · that, else on the x87 stack ∓ |`+0x38`| · `+0x23C` ·
+    ///      that · p² (added in reverse, taken away forward), one `fstp`; when not 0 an angular impulse
+    ///      (it · 0, it, it · 0) · h · getMass.
+    ///    - On the ground with `+0x240` not 0: an impulse along the first column of −(|`+0x38`| · `+0x240` ·
+    ///      the side speed) (x87, `fchs`, one `fstp`) · h · getMass (applyLinearImpulse).
+    ///
+    /// The listener (`+0x264`) is read without a null test after the ctor's; the port's actor always has
+    /// one.
+    fn attitude_bike(&mut self, car: &mut dyn CarBody, dt: f32) {
+        use mercs2_physics::hkp::sse::{add, div, mul, sub};
+        use mercs2_physics::hkp::x87::{fadd, fmul, fsqrt, fsub, ld, st};
+        if self.bike.tested().iter().all(|&x| x == 0.0) {
+            return;
+        }
+        let b = self.bike;
+        let nw = self.wheels.len() as u32;
+        let (mut sum, mut total) = ([0.0f32; 3], 0u32);
+        for w in &self.wheels {
+            if w.state_00 > 0.0 {
+                total += 1;
+                sum = [add(sum[0], w.normal[0]), add(w.normal[1], sum[1]), add(w.normal[2], sum[2])];
+            }
+        }
+        let mean = if total == 0 {
+            [0.0, ONE, 0.0]
+        } else {
+            let inv = div(ONE, total as i32 as f32);
+            [mul(inv, sum[0]), mul(sum[1], inv), mul(sum[2], inv)]
+        };
+        let pedal = if self.pitch_input > 0.0 { self.throttle } else { self.brake };
+        let p2 = mul(pedal, pedal);
+        let [c0, c1, c2] = {
+            let r = car.body().motion.rotation;
+            [0, 1, 2].map(|k| [r[k][0], r[k][1], r[k][2]])
+        };
+        let steps = car_bike_steps(dt);
+        let h = div(dt, steps as f32);
+        let mz = f32::from_bits(MINUS_ZERO);
+        let a = [sub(mz, c0[0]), sub(mz, c0[1]), sub(mz, c0[2])];
+        let c = [
+            sub(mul(a[2], mean[1]), mul(a[1], mean[2])),
+            sub(mul(mean[2], a[0]), mul(a[2], mean[0])),
+            sub(mul(a[1], mean[0]), mul(mean[1], a[0])),
+        ];
+        let clen = st(fsqrt(add(add(mul(c[2], c[2]), mul(c[1], c[1])), mul(c[0], c[0]))));
+        let airborne = total == 0 && self.listener.points == 0;
+        let (one, minus_one) = (ONE, f32::from_bits(MINUS_ONE));
+        let abs = |x: f32| f32::from_bits(x.to_bits() & 0x7FFF_FFFF);
+        // asin(y / f32(|x|)) of a column or u (`0x44C3F0`–`0x44C46D` and its two twins): the length's root
+        // compared with 0 at 53 bits, MSVCR80's asin on the double, `cvtsd2ss`.
+        let tilt = |x: [f32; 3]| -> f32 {
+            let len = fsqrt(add(add(mul(x[2], x[2]), mul(x[1], x[1])), mul(x[0], x[0])));
+            let q = if len == 0.0 { 0.0 } else { mul(x[1], div(ONE, st(len))) };
+            f64::from(q).asin() as f32
+        };
+        // The wheelie's and the yaw's input shaping (`0x44C63F`–`0x44C67E`, `0x44C91B`–`0x44C961`):
+        // clamp(f32((|x| − dead) · scale), 0, 1), the lower bound compared at 53 bits.
+        let shaped = |x: f32, dead: f32, scale: f64| -> f32 {
+            let val = scale * fsub(ld(abs(x)), ld(dead));
+            if 0.0 > val {
+                0.0
+            } else {
+                let f = st(val);
+                if f > one {
+                    one
+                } else {
+                    f
+                }
+            }
+        };
+        for _ in 0..steps {
+            let (w, v) = {
+                let m = &car.body().motion;
+                (m.angular_velocity, m.linear_velocity)
+            };
+            let u = if clen == 0.0 {
+                [0.0; 3]
+            } else {
+                let inv = div(ONE, clen);
+                [mul(inv, c[0]), mul(c[1], inv), mul(c[2], inv)]
+            };
+            let ratio = self.speed_ratio;
+            let low = if self.low_speed_limit == 0.0 {
+                0.0
+            } else {
+                let q = div(self.speed_kmh, self.low_speed_limit);
+                sub(ONE, if ONE > q { q } else { ONE })
+            };
+            let yaw_rate = add(add(mul(w[2], c1[2]), mul(w[1], c1[1])), mul(w[0], c1[0]));
+            let roll_rate = add(add(mul(w[2], c2[2]), mul(w[1], c2[1])), mul(w[0], c2[0]));
+            let pitch_rate = add(add(mul(w[2], c0[2]), mul(w[1], c0[1])), mul(w[0], c0[0]));
+            let side = add(add(mul(v[2], c0[2]), mul(v[1], c0[1])), mul(v[0], c0[0]));
+            let forward = add(add(mul(v[2], c2[2]), mul(v[1], c2[1])), mul(v[0], c2[0]));
+            if !airborne {
+                let angle = tilt(c0);
+                let lean = add(mul(sub(ONE, ratio), b.roll_angle_at_hi_speed), mul(b.roll_angle_at_lo_speed, ratio));
+                let turn = if b.roll_ang_vel_for_max_roll == 0.0 {
+                    0.0
+                } else {
+                    let q = div(yaw_rate, b.roll_ang_vel_for_max_roll);
+                    let q = if minus_one > q {
+                        minus_one
+                    } else if q > ONE {
+                        ONE
+                    } else {
+                        q
+                    };
+                    sub(mz, mul(q, lean))
+                };
+                let input = mul(mul(sub(ONE, low), b.roll_angle_from_input), self.steer_input);
+                let bound = if abs(turn) > abs(input) { abs(turn) } else { abs(input) };
+                let target = if total < nw {
+                    0.0
+                } else {
+                    let s = add(input, turn);
+                    let nb = sub(mz, bound);
+                    if nb > s {
+                        nb
+                    } else if s > bound {
+                        bound
+                    } else {
+                        s
+                    }
+                };
+                let torque = sub(mul(sub(target, angle), b.roll_stability_strength), mul(b.extra_damp_roll, roll_rate));
+                if torque != 0.0 {
+                    let mass = car.body().motion.mass();
+                    let impulse = [mul(mul(mul(c2[0], torque), h), mass), 0.0, mul(mul(mul(c2[2], torque), h), mass), 0.0];
+                    car.wake();
+                    car.body().motion.apply_angular_impulse(impulse);
+                }
+            }
+            if forward > 0.0 {
+                let input = self.pitch_input;
+                let sign = if 0.0 > input { minus_one } else { ONE };
+                let wheelie = mul(sign, shaped(input, f32::from_bits(HALF), 2.0));
+                let hi = add(mul(b.wheelie_pitch_hi_speed_ratio, ratio), sub(ONE, ratio));
+                let error = sub(tilt(u), tilt(c2));
+                let target = sub(mz, mul(mul(b.wheelie_pitch, wheelie), p2));
+                let strength = if abs(target) > abs(error) { b.wheelie_pitch_strength_up } else { b.wheelie_pitch_strength_down };
+                let damp = mul(b.extra_damp_pitch, pitch_rate);
+                let torque = if airborne { sub(mz, mul(input, b.air_control_pitch)) } else { mul(mul(strength, sub(target, error)), hi) };
+                let torque = sub(torque, damp);
+                if torque != 0.0 {
+                    let mass = car.body().motion.mass();
+                    let impulse = [mul(mul(mul(c0[0], torque), h), mass), 0.0, mul(mul(mul(c0[2], torque), h), mass), 0.0];
+                    car.wake();
+                    car.body().motion.apply_angular_impulse(impulse);
+                }
+            }
+            let steer = self.steer_input;
+            let sign = if 0.0 > steer { minus_one } else { ONE };
+            let target = mul(sign, shaped(steer, f32::from_bits(QUARTER), ld(f32::from_bits(CAR_BIKE_STEER_SCALE))));
+            let yaw_damp = sub(mz, mul(w[1], b.extra_damp_yaw));
+            let rate = if mul(target, target) > mul(self.bike_steer, self.bike_steer) { f32::from_bits(CAR_BIKE_STEER_RATE) } else { 0.0 };
+            let y = car_lerp(rate, h, self.bike_steer, target);
+            self.bike_steer = y;
+            let torque = if airborne {
+                sub(yaw_damp, mul(b.air_control_yaw, y))
+            } else {
+                let x = fmul(fmul(fmul(ld(abs(self.pitch_input)), ld(b.wheelie_steer_ability)), ld(y)), ld(p2));
+                st(if self.gearbox.gear == 0 { fadd(x, ld(yaw_damp)) } else { fsub(ld(yaw_damp), x) })
+            };
+            if torque != 0.0 {
+                let mass = car.body().motion.mass();
+                let z = mul(torque, 0.0);
+                let impulse = [mul(mul(z, h), mass), mul(mul(torque, h), mass), mul(mul(z, h), mass), 0.0];
+                car.wake();
+                car.body().motion.apply_angular_impulse(impulse);
+            }
+            if !airborne && b.wheelie_side_damp != 0.0 {
+                let s = st(-fmul(fmul(ld(abs(self.pitch_input)), ld(b.wheelie_side_damp)), ld(side)));
+                let mass = car.body().motion.mass();
+                let impulse = [mul(mul(mul(c0[0], s), h), mass), mul(mul(mul(c0[1], s), h), mass), mul(mul(mul(c0[2], s), h), mass), 0.0];
+                car.wake();
+                car.body().motion.apply_linear_impulse(impulse);
+            }
+        }
     }
 
     /// applyAction `0x44DB60`'s frame and its call of the suspension `0x449DC0`
@@ -2642,6 +3164,15 @@ fn car_lerp(rate: f32, dt: f32, a: f32, b: f32) -> f32 {
     add(mul(y, f), mul(sub(ONE, f), x))
 }
 
+/// The bike attitude `0x44BF00`'s step count (`0x44C0FF`–`0x44C137`): x = f32(dt · −59.999996) (`mulss`),
+/// `0x407840` = MSVCR80's `floor` of its double, `fchs`, `_ftol2` `0x9EE780` (`[0x19F9000]` = 1: `fstp
+/// qword`, `cvttsd2si`, so a NaN or a value past the int range gives `0x80000000`), clamped to [1, 6]
+/// (`jge`, `jg`, signed).
+fn car_bike_steps(dt: f32) -> i32 {
+    let x = mercs2_physics::hkp::sse::mul(dt, f32::from_bits(CAR_BIKE_STEPS_PER_SECOND));
+    mercs2_core::x86::cvttsd2si(-f64::from(x).floor()).clamp(1, CAR_BIKE_STEPS_MAX)
+}
+
 /// The body's transform (`+0xE0`..`+0x11C`: the motion's rotation columns and translation) as the
 /// suspension's callees read it.
 fn body_transform(body: &mercs2_physics::hkp::RigidBody) -> Transform {
@@ -2814,7 +3345,9 @@ fn owner_mass(bodies: &[BuiltBody]) -> f32 {
 ///    (`+0x96`) is set to 0 (`0x449B68`).
 /// 7. Of the record copies before step 1, those applyAction's frame reads: `+0x180` `MaxSpeed`, `+0x200` π/180 × (45 or 60 by
 ///    `MaxSlope`), `+0x204` π/180 × 20 (SSE, `0x44957F`–`0x44964F`); `+0x16C`, `+0x174` 0; `+0x26C`
-///    10000, `+0x27C` 0 (`0x449C1D`–`0x449C41`).
+///    10000, `+0x27C` 0 (`0x449C1D`–`0x449C41`). The attitude's: `+0x38`, `+0x48`, `+0x4C` 0
+///    (`0x4494B9`, `0x4494E7`, `0x4494D3`), `+0x1B8`..`+0x1C4`, `+0x1F4`..`+0x1FC`, `+0x218`..`+0x254`
+///    (x87 `fld`/`fstp`), `+0x270` 0 (`0x449C31`).
 /// 8. `+0x25C`: ((max.z − min.z)·(max.y − min.y))·(max.x − min.x) of the body shape's getAabb with
 ///    [`CAR_VOLUME_TRANSFORM`] and tolerance 0 (SSE); a body without a shape is a hard error (the
 ///    virtual call on its null shape).
@@ -2911,6 +3444,16 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         listener: CarContactListener { owner_flag_40: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
         cast_index: -1,
         can_crush: record.i32(CAR_CAN_CRUSH) == 1,
+        pitch_input: 0.0,
+        handbrake_charge: 0.0,
+        low_speed_steer: 0.0,
+        linear_dampening: copy(CAR_LINEAR_DAMPENING),
+        ang_dampening: [copy(CAR_LINEAR_DAMPENING + 4), copy(CAR_LINEAR_DAMPENING + 8), copy(CAR_LINEAR_DAMPENING + 12)],
+        handbrake_extra_boost: copy(CAR_HANDBRAKE_EXTRA_BOOST),
+        gravity_factor: copy(CAR_GRAVITY_FACTOR),
+        low_speed_steer_boost: copy(CAR_LOW_SPEED_STEER_BOOST),
+        bike: CarBikeTuning::from_record(record),
+        bike_steer: 0.0,
     })
 }
 
@@ -6305,7 +6848,40 @@ mod retail {
             0x200 => a.slope_end = f,
             0x204 => a.slope_range = f,
             0x26C => a.age = f,
+            0x38 => a.pitch_input = f,
+            0x48 => a.handbrake_charge = f,
+            0x4C => a.low_speed_steer = f,
+            0x1B8 => a.linear_dampening = f,
+            0x1BC..=0x1C4 => a.ang_dampening[(off - 0x1BC) / 4] = f,
+            0x1F4 => a.handbrake_extra_boost = f,
+            0x1F8 => a.gravity_factor = f,
+            0x1FC => a.low_speed_steer_boost = f,
+            0x218..=0x254 => *bike_word(&mut a.bike, off) = f,
+            0x270 => a.bike_steer = f,
             _ => panic!("actor word +0x{off:X}"),
+        }
+    }
+
+    /// The `Bike*` copy at actor offset `off` (`+0x218`..`+0x254`).
+    fn bike_word(b: &mut CarBikeTuning, off: usize) -> &mut f32 {
+        match off {
+            0x218 => &mut b.roll_ang_vel_for_max_roll,
+            0x21C => &mut b.roll_angle_at_lo_speed,
+            0x220 => &mut b.roll_angle_at_hi_speed,
+            0x224 => &mut b.roll_angle_from_input,
+            0x228 => &mut b.roll_stability_strength,
+            0x22C => &mut b.wheelie_pitch,
+            0x230 => &mut b.wheelie_pitch_strength_up,
+            0x234 => &mut b.wheelie_pitch_strength_down,
+            0x238 => &mut b.wheelie_pitch_hi_speed_ratio,
+            0x23C => &mut b.wheelie_steer_ability,
+            0x240 => &mut b.wheelie_side_damp,
+            0x244 => &mut b.extra_damp_roll,
+            0x248 => &mut b.extra_damp_pitch,
+            0x24C => &mut b.extra_damp_yaw,
+            0x250 => &mut b.air_control_yaw,
+            0x254 => &mut b.air_control_pitch,
+            _ => panic!("bike word +0x{off:X}"),
         }
     }
 
@@ -7114,10 +7690,10 @@ mod retail {
     ///   handbrake, no or half the wheels in contact, the pit timer, wrong way both ways, rolling with no
     ///   pedal, the donut idle, starting, running, at its ramp's and time's bounds, with a clock past the
     ///   int range, in reverse and off, no wheels, a gearbox count of 0, the third column zero, dt
-    ///   1/30). [`CarActor::apply_action`] leaves `+0x16C`, `+0x174`, `+0x178`, `+0x50`, `+0x3C`, `+0x40`,
-    ///   `+0x44`, `+0x274`, the gearbox's clutch, gear, drive, rpm and each wheel's torque, the body's
-    ///   velocities and the wakes as the exe does, bit for bit, and errs naming the attitude the exe
-    ///   reached. 124 of the tree's 125 conditional jumps ran (not the lerp's long-dt rate test `0x714DAB`),
+    ///   1/30). [`CarActor::frame_suspension_drive`] leaves `+0x16C`, `+0x174`, `+0x178`, `+0x50`, `+0x3C`,
+    ///   `+0x40`, `+0x44`, `+0x274`, the gearbox's clutch, gear, drive, rpm and each wheel's torque, the
+    ///   body's velocities and the wakes as the exe does, bit for bit, and the attitude the exe reached is
+    ///   the one the owner's `+0x40` chooses. 124 of the tree's 125 conditional jumps ran (not the lerp's long-dt rate test `0x714DAB`),
     ///   all both ways but the null wheel pointers of
     ///   `0x44A550` / `0x44AD0B`, the second pass of the unrolled loops (`0x44A5E3`, `0x44D849`: no MM car
     ///   has eight wheels), `0x44AF92` (1 − 2·`+0x16C` above 1: the frame clamps `+0x16C` to [0, 1]) and the
@@ -7254,12 +7830,13 @@ mod retail {
                 car.wakes.to_string(),
             ]
         };
-        let run = |guid: u32, over: &str, dt: f32, tweak: &dyn Fn(&mut CarActor, &mut f32)| -> (Vec<String>, String) {
+        // The exe's run stops at applyAction's call of the attitude, so the port's at the same place.
+        let run = |guid: u32, over: &str, dt: f32, tweak: &dyn Fn(&mut CarActor, &mut f32)| -> (Vec<String>, bool) {
             let (mut actor, mut car, guard, value, flag40, mut clock) = state(guid, over);
             tweak(&mut actor, &mut clock);
             let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
-            let e = actor.apply_action(&mut car, flag40, dt, clock, &mut latch).expect_err("applyAction goes on to the attitude, which is not ported");
-            (out(&actor, &car), e)
+            actor.frame_suspension_drive(&mut car, flag40, dt, clock, &mut latch).unwrap_or_else(|e| panic!("car 0x{guid:08X}: {e}"));
+            (out(&actor, &car), flag40)
         };
         let rows = table_rows(include_str!("../gate_data/car_drive/rows_MM.tsv"));
         assert_eq!(rows.len(), 1520, "the drive rows");
@@ -7268,10 +7845,10 @@ mod retail {
             let guid = hex(&r["guid"]);
             let dt = f32::from_bits(hex(&r["dt"]));
             let want: Vec<String> = ["frame", "actor_out", "gearbox", "torques", "velocities", "wakes"].iter().map(|k| r[*k].clone()).collect();
-            let (got, e) = run(guid, &r["overrides"], dt, &|_, _| {});
-            let attitude = if r["attitude"] == "B4C0" { "0x44B4C0" } else { "0x44B430" };
-            if !e.contains(attitude) {
-                differ.push(format!("car 0x{guid:08X} {}: {e}, the exe reached {attitude}", r["variant"]));
+            let (got, flag40) = run(guid, &r["overrides"], dt, &|_, _| {});
+            // applyAction calls 0x44B4C0 with the owner's +0x40 set, else 0x44B430 (0x44DDEA, 0x44DE1D).
+            if (r["attitude"] == "B4C0") != flag40 {
+                differ.push(format!("car 0x{guid:08X} {}: the exe reached {} with the owner's +0x40 {flag40}", r["variant"], r["attitude"]));
             }
             if got != want {
                 differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
@@ -7294,6 +7871,170 @@ mod retail {
             reverse_speed[1]
         );
         assert_eq!((reverse_speed, later_clock, doubled, swapped), ([8, 11], 114, 1310, 15), "the pinned counts");
+    }
+
+    /// applyAction part (d), the whole of `0x44DB60`, on the car actors of
+    /// `20261021_chris-jacobs-mid-mission`: the tables `gate_data/car_attitude/{base,rows}_MM.tsv`, made by
+    /// the notes repo's
+    /// [`vehicle_bodies/gate/car_drive.py --return`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_drive.py),
+    /// which runs the exe's `0x44DB60` in the emulator from its entry to its return (the attitude
+    /// `0x44B4C0` / `0x44B430`, the bike attitude `0x44BF00` and the listener's `+0x14` store after the
+    /// drive; the motion's virtuals and MSVCR80's `floor` and `__libm_sse2_asin` from their bytes, the wake
+    /// counted), twice per row with the emulator's stack filled with 0xA5 and 0x5A bytes (the same words
+    /// both times), and checks that the attitude part writes nothing but the body's velocities, actor
+    /// `+0x48`, `+0x4C`, `+0x270` and the listener's byte `+0x14`:
+    ///
+    /// - The ctor's attitude copies (`+0x1B8`..`+0x1C4`, `+0x1F4`..`+0x1FC`, `+0x218`..`+0x254`) are the
+    ///   capture's on all 19 cars (the owner's reload `0x449C70` does not touch them).
+    /// - 53 variants per car (the drives' main cases; the braking yaw forward, slow and in reverse; the
+    ///   handbrake push charged, at a standstill and at the direction's 1e-4 bound; no low-speed limit; a
+    ///   spin; level ground with each of its targets and rates; the bike block of the capture's bike
+    ///   `0x4004AA15` on every car: on the ground, braking, in reverse, airborne and not (the listener's
+    ///   points), part of the wheels down, standing, dt 1/30, 0.1, 0.2, 0.5 and 120 (the step count's
+    ///   clamp; the lerp's convergence, repeated steps and long dt), the steering's dead zone, steering
+    ///   and pitch inputs past 1, no low-speed limit, no roll rate scale, no side damping, a spin; each of
+    ///   `0x44BF00`'s nine tested words alone), each with the
+    ///   owner's `+0x40` clear and set: [`CarActor::apply_action`] returns Ok and leaves `+0x16C`, `+0x174`,
+    ///   `+0x178`, `+0x50`, `+0x48`, `+0x4C`, `+0x270`, the body's velocities, the wakes and the listener's
+    ///   `+0x14` as the exe does, bit for bit; the drive and attitude the exe ran are the ones the owner's
+    ///   `+0x40` chooses.
+    ///
+    /// Negative controls (pinned counts): `AngDampeningX` and `Z` swapped; the listener with a point (no
+    /// car airborne); `GravityFactor` one ulp up.
+    #[test]
+    fn the_mid_mission_cars_apply_action_is_the_exes() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let mut built: HashMap<u32, CarBuild> = HashMap::new();
+        for c in captured_cars() {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+            let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            built.insert(c.guid, b);
+        }
+        assert_eq!(built.len(), 19, "the capture's cars");
+        let base: HashMap<u32, HashMap<String, String>> = table_rows(include_str!("../gate_data/car_attitude/base_MM.tsv")).into_iter().map(|r| (hex(&r["guid"]), r)).collect();
+        assert_eq!(base.len(), 19, "the base rows");
+        let actor_words: Vec<usize> = SUSP_ACTOR.iter().copied().chain([0x180, 0x200, 0x204, 0x26C]).collect();
+        let drive_words: Vec<usize> = [0x3C, 0x40, 0x44, 0x184, 0x1E8, 0x1EC, 0x274].into_iter().chain((0x94..0x16C).step_by(4)).collect();
+        let att_words: Vec<usize> = [0x38, 0x48, 0x4C, 0x1B8, 0x1BC, 0x1C0, 0x1C4, 0x1F4, 0x1F8, 0x1FC].into_iter().chain((0x218..0x258).step_by(4)).chain([0x270]).collect();
+
+        // The ctor's copies against the capture.
+        let mut differ = Vec::new();
+        for (guid, b) in &base {
+            let ctor = built[guid].actor.clone().expect("the car's actor");
+            let held = hex_words(&b["attitude"]);
+            assert_eq!(held.len(), att_words.len(), "car 0x{guid:08X}: the attitude words");
+            let mut copy = ctor.clone();
+            for (off, w) in att_words.iter().zip(&held) {
+                if ![0x38, 0x48, 0x4C, 0x270].contains(off) {
+                    set_actor_word(&mut copy, *off, *w);
+                }
+            }
+            if copy != ctor {
+                differ.push(format!("car 0x{guid:08X}: the ctor's attitude copies are not the capture's"));
+            }
+        }
+
+        let state = |guid: u32, over: &str| -> (CarActor, TestCarBody, u32, u32, bool, f32) {
+            let (b, base) = (&built[&guid], &base[&guid]);
+            let mut actor = b.actor.clone().expect("the car's actor");
+            for (words, column) in [(&actor_words, "actor"), (&drive_words, "drive"), (&att_words, "attitude")] {
+                for (off, w) in words.iter().zip(hex_words(&base[column])) {
+                    set_actor_word(&mut actor, *off, w);
+                }
+            }
+            actor.listener.points = hex(&base["listener"]) as i32;
+            actor.moving_forward = u8::from_str_radix(&base["byte280"], 16).expect("byte +0x280");
+            let wheels: Vec<&str> = base["wheels"].split(';').collect();
+            assert_eq!(wheels.len(), actor.wheels.len(), "the base row's wheels");
+            for (wh, s) in actor.wheels.iter_mut().zip(wheels) {
+                for (off, w) in susp_wheel_in().into_iter().zip(hex_words(s)) {
+                    set_wheel_word(wh, off, w);
+                }
+            }
+            let first = &b.bodies[0].body;
+            let mut body = mercs2_physics::hkp::RigidBody::new(first.motion.clone(), first.material, first.uid, first.process_contact_callback_delay);
+            let bw = hex_words(&base["body"]);
+            let (friction, motion) = bw.split_last().expect("the body's words");
+            for (off, w) in susp_body_words().into_iter().zip(motion.iter().copied()) {
+                set_body_word(&mut body, off, w);
+            }
+            body.material.friction = f32::from_bits(*friction);
+            let (mut flag40, mut clock) = (hex(&base["flag40"]) != 0, f32::from_bits(hex(&base["clock"])));
+            if over != "-" {
+                for o in over.split(',') {
+                    let (k, v) = o.split_once('=').expect("an override");
+                    let (kind, off) = k.split_once('+').expect("an override's offset");
+                    let (off, bits) = (usize::from_str_radix(off, 16).expect("offset"), hex(v));
+                    match kind {
+                        "a" => set_actor_word(&mut actor, off, bits),
+                        "b" => set_body_word(&mut body, off, bits),
+                        "w*" => actor.wheels.iter_mut().for_each(|w| set_wheel_word(w, off, bits)),
+                        "o8" if off == 0x40 => flag40 = bits != 0,
+                        "g" if off == 0xDF_BD84 => clock = f32::from_bits(bits),
+                        "l" if off == 0x1C => actor.listener.points = bits as i32,
+                        _ if kind.starts_with('w') => {
+                            let k: usize = kind[1..].parse().unwrap_or_else(|_| panic!("override {o}"));
+                            set_wheel_word(&mut actor.wheels[k], off, bits);
+                        }
+                        _ => panic!("override {o}"),
+                    }
+                }
+            }
+            (actor, TestCarBody { body, wakes: 0 }, hex(&base["guard"]), hex(&base["latch"]), flag40, clock)
+        };
+        let words = |xs: &[u32]| xs.iter().map(|x| format!("{x:08X}")).collect::<Vec<_>>().join(",");
+        let run = |guid: u32, over: &str, dt: f32, tweak: &dyn Fn(&mut CarActor)| -> (Vec<String>, bool) {
+            let (mut actor, mut car, guard, value, flag40, clock) = state(guid, over);
+            tweak(&mut actor);
+            let mut latch = CarGripLatch { value: (guard & 1 == 1).then_some(f32::from_bits(value)) };
+            actor.apply_action(&mut car, flag40, dt, clock, &mut latch).unwrap_or_else(|e| panic!("car 0x{guid:08X}: {e}"));
+            let m = &car.body.motion;
+            let out = vec![
+                words(&[actor.speed_ratio, actor.speed_kmh, actor.slope_factor, actor.handbrake_ramp].map(f32::to_bits)),
+                words(&[actor.handbrake_charge, actor.low_speed_steer, actor.bike_steer].map(f32::to_bits)),
+                words(&m.linear_velocity.iter().chain(&m.angular_velocity).map(|x| x.to_bits()).collect::<Vec<_>>()),
+                car.wakes.to_string(),
+                format!("{:02X}", u8::from(actor.listener.owner_flag_40)),
+            ];
+            (out, flag40)
+        };
+        let rows = table_rows(include_str!("../gate_data/car_attitude/rows_MM.tsv"));
+        assert_eq!(rows.len(), 19 * 53 * 2, "the attitude rows");
+        let (mut swapped, mut grounded, mut heavier) = (0, 0, 0);
+        for r in &rows {
+            let guid = hex(&r["guid"]);
+            let dt = f32::from_bits(hex(&r["dt"]));
+            let want: Vec<String> = ["frame", "attitude_out", "velocities", "wakes", "listener14"].iter().map(|k| r[*k].clone()).collect();
+            let (got, flag40) = run(guid, &r["overrides"], dt, &|_| {});
+            // applyAction calls 0x44A970 then 0x44B4C0 with the owner's +0x40 set, else 0x44A6A0 then 0x44B430.
+            if (r["drive"] == "A970") != flag40 || (r["attitude"] == "B4C0") != flag40 {
+                differ.push(format!("car 0x{guid:08X} {}: the exe ran {} and {} with the owner's +0x40 {flag40}", r["variant"], r["drive"], r["attitude"]));
+            }
+            if got != want {
+                differ.push(format!("car 0x{guid:08X} {}: got {got:?}, the exe's {want:?}", r["variant"]));
+            }
+            if run(guid, &r["overrides"], dt, &|a| a.ang_dampening.swap(0, 2)).0 != want {
+                swapped += 1;
+            }
+            if run(guid, &r["overrides"], dt, &|a| a.listener.points = a.listener.points.wrapping_add(1)).0 != want {
+                grounded += 1;
+            }
+            if run(guid, &r["overrides"], dt, &|a| a.gravity_factor = f32::from_bits(a.gravity_factor.to_bits() + 1)).0 != want {
+                heavier += 1;
+            }
+        }
+        for d in &differ {
+            println!("[car-attitude] {d}");
+        }
+        assert_eq!(differ, Vec::<String>::new(), "applyAction otherwise than the exe's");
+        println!("[car-attitude] rows {}; controls: AngDampening X/Z swapped {swapped}, a listener point {grounded}, GravityFactor + 1 ulp {heavier}", rows.len());
+        assert_eq!((swapped, grounded, heavier), (787, 44, 1481), "the pinned counts");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
