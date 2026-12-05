@@ -104,3 +104,55 @@ fn the_first_build_is_the_captures_bundle_map() {
     assert_eq!(rows, units.len(), "the first build has {} units, the captures {rows}", units.len());
     println!("[p5] {rows} unit bundles equal the captures' map; 0x4E9C00 writes at most {most} of its room of 100");
 }
+
+/// `UnitAssets` on the asset layer: a unit is ready once every reference is resident, its holds count by priority and
+/// its release drops them; a unit whose model ships in no archive ("Chinese Medic") is never ready, with no error and
+/// one report; unit 0 has no bundle.
+#[test]
+fn unit_assets_hold_and_release_a_bundle() {
+    use mercs2_engine::population::UnitAssets;
+    use mercs2_engine::unit_assets::{UnitAssetsView, UnitBundles, HEAD_PRIORITY, REFERENCE_PRIORITY};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap().expect("the worldentity");
+    let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("worldentity: {e}"));
+    let source = BundleSource::from_worldentity(&we).unwrap_or_else(|e| panic!("{e}"));
+    let mut bundles = UnitBundles::from_worldentity(&we).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bundles.len(), 386);
+    // the first build's first unit, and "Chinese Medic"
+    let units = first_build_units(&we).unwrap_or_else(|e| panic!("{e}"));
+    const MEDIC: u32 = 0x8000_81B1;
+    const AIRBORNE: u32 = 0x8000_82B9;
+    let unit = *units.iter().find(|&&u| u != MEDIC && u != AIRBORNE).expect("a unit");
+    let g = source.bundle(unit).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!g.refs.is_empty());
+    println!("[p5] holding unit 0x{unit:08X}: {} references, labelled {}", g.refs.len(), g.labelled);
+    {
+        let mut v = UnitAssetsView { bundles: &mut bundles, source: &mut assets };
+        assert_eq!(v.has_bundle(0), Ok(false));
+        assert_eq!(v.has_bundle(unit), Ok(true));
+        v.request(unit).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(v.ready(unit), Ok(true), "every reference resident after the request");
+        v.request(MEDIC).unwrap_or_else(|e| panic!("{e}"));
+        v.request(MEDIC).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(v.ready(MEDIC), Ok(false), "a model in no archive: never ready");
+    }
+    assert_eq!(bundles.never_ready().iter().copied().collect::<Vec<u32>>(), [MEDIC], "one report for the medic");
+    let registry_held = |a: &AssetSource, r: &AssetRef| a.held_asset(r.type_hash, r.key);
+    for r in &g.refs {
+        assert!(registry_held(&assets, r)[REFERENCE_PRIORITY] >= 1, "0x{:08X} held at 3", r.key);
+    }
+    if let Some(h) = g.head.filter(|_| g.labelled) {
+        assert!(registry_held(&assets, &h)[HEAD_PRIORITY] >= 1);
+    }
+    let mut v = UnitAssetsView { bundles: &mut bundles, source: &mut assets };
+    v.release(unit).unwrap_or_else(|e| panic!("{e}"));
+    v.release(MEDIC).unwrap_or_else(|e| panic!("{e}"));
+    v.release(MEDIC).unwrap_or_else(|e| panic!("{e}"));
+    assert!(v.release(unit).is_err(), "a release past the last request");
+    for r in &g.refs {
+        assert_eq!(registry_held(&assets, r), [0; mercs2_engine::registry::ASSET_PRIORITIES], "0x{:08X} released", r.key);
+    }
+}
