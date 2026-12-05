@@ -995,8 +995,8 @@ pub struct CarRecords<'a> {
 ///   bone) it returns 0 and the car is built without it; else the hull of the points
 ///   (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`:
 ///   [`mercs2_physics::hkp::geometry::convex_vertices_shape`], convex radius [`CAR_HULL_X_PAD`]) goes to
-///   CreatePhysics as its extra shape. That builder is ported only up to its hull builder `0x93F190`, so
-///   such a car ends in its error, which names what is missing.
+///   CreatePhysics as its extra shape. That builder is ported only through the first pass of its hull
+///   builder `0x93F190` (up to `0x93D2B0`), so such a car ends in its error, which names what is missing.
 /// - CreatePhysics ([`create_physics`]) with [`CAR_LAYER_RECORD`], quality 3 and the record's `Mass`
 ///   as it is (`fld [eax]` at `0x436F5E`; the boat's slot clamps its mass, the car's does not).
 /// - CreatePhysics builds no link: its return of 0 makes the slot return 0 (`0x436F86`), and what
@@ -3417,8 +3417,8 @@ mod retail {
     /// intact bitset and its `_CarWheel` records, by the path it takes: built (by the number of links
     /// and of wheels), or refused, each refusal
     /// pinned with its reason. The `UseIkarugaShape` templates with wheels make their hull's 16 points and
-    /// are refused naming its builder `0x906AD0` and the first function of it not ported, the hull builder
-    /// `0x93F190`; the one without wheels builds without the hull. Negative
+    /// are refused naming its builder `0x906AD0` and the first function of it not ported, `0x93D2B0` after
+    /// the hull builder's first pass; the one without wheels builds without the hull. Negative
     /// control: a built template's record with `UseIkarugaShape` set to 1 is refused.
     #[test]
     fn every_car_template_builds_its_bodies_or_is_refused() {
@@ -3463,7 +3463,7 @@ mod retail {
                         first_built.get_or_insert((template, *record, model));
                     }
                 }
-                Err(e) if e.contains("FUN_004363A0") && e.contains("gives 16 points") && e.contains("0x906AD0") && e.contains("0x93F190") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
+                Err(e) if e.contains("FUN_004363A0") && e.contains("gives 16 points") && e.contains("0x906AD0") && e.contains("0x93D2B0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
                 Err(e) => refused.push(format!("0x{template:08X}: model 0x{model:08X}: {e}")),
             }
         }
@@ -3504,9 +3504,10 @@ mod retail {
     /// gets no extra shape) and its actor's centre of mass is the ctor's NaN (catalog #39).
     const CAR_CENSUS_NO_WHEELS: [(u32, i32); 1] = [(0x8000_9D61, 1)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
-    /// `UseIkarugaShape` hull: its 16 points are made ([`car_hull_points`]) and sorted and welded
-    /// ([`mercs2_physics::hkp::geometry::convex_vertices_shape`]); its hull builder `0x93F190` and the rest of
-    /// createConvexGeometry `0x906AD0` are not ported.
+    /// `UseIkarugaShape` hull: its 16 points are made ([`car_hull_points`]), sorted and welded, and the
+    /// hull builder `0x93F190`'s first pass makes their hull
+    /// ([`mercs2_physics::hkp::geometry::convex_vertices_shape`]); the rest of createConvexGeometry
+    /// `0x906AD0` from `0x93D2B0` on is not ported.
     const CAR_CENSUS_HULL: usize = 73;
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s other refusals, pinned: templates without
     /// a model, and models the archive has no ASET row for.
