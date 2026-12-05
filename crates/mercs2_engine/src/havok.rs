@@ -1042,7 +1042,8 @@ const CAR_TYRE_REV_RATE: u32 = 0x3F7D_70A4;
 const TWO: u32 = 0x4000_0000;
 const FIVE: u32 = 0x40A0_0000;
 
-/// The gearbox block's record words (`0x44FC10`, the version-0x66 schema's names): `+0xA0`
+/// The gearbox block's record words (`0x44FC10`; the names are INFERRED from the workshop's field order
+/// in `mercs2_workshop::drivingdata`, checked only at `+0x40` and `+0xFC`; the exe reads by offset): `+0xA0`
 /// `GearRatioPrimary`, `+0xA4` `GearRatioReverse`, `+0xA8`..`+0xB8` `GearRatio1`..`5`, `+0xD4`
 /// `GearMaxRPM`, `+0xD8` `GearMinRPM`, `+0xDC` `GearOptRPM`, `+0xE0` `GearUpshiftRPM`, `+0xE4`
 /// `GearDownshiftRPM`, `+0xE8` `GearSlipRPM`, `+0xEC` `TorqueFactorAtMinRPM`, `+0xF0`
@@ -1556,7 +1557,7 @@ impl CarActor {
     /// The owner's `+0x40` is written through its vtable `+0x2C` (`0x42C0A0`); the one caller read is the
     /// owner's link event slot `0x433430` (vtable `+0xE8`; events 3, 7, 0xB), which sets it to whether
     /// any object linked to the owner passes `0x6CD880` (equal to a player record's `+0x20`): a car a
-    /// player sits in. The other 235 indirect `+0x2C` calls of `.text` are not read.
+    /// player sits in. The other 235 indirect `+0x2C` calls a pattern scan of `.text` found are not read.
     pub fn apply_action(&mut self, car: &mut dyn CarBody, owner_flag_40: bool, dt: f32, clock: f32, latch: &mut CarGripLatch) -> Result<(), String> {
         self.frame_suspension(car, dt, latch)?;
         if owner_flag_40 {
@@ -7116,7 +7117,8 @@ mod retail {
     ///   1/30). [`CarActor::apply_action`] leaves `+0x16C`, `+0x174`, `+0x178`, `+0x50`, `+0x3C`, `+0x40`,
     ///   `+0x44`, `+0x274`, the gearbox's clutch, gear, drive, rpm and each wheel's torque, the body's
     ///   velocities and the wakes as the exe does, bit for bit, and errs naming the attitude the exe
-    ///   reached. Every conditional jump of the drives' tree ran both ways but the null wheel pointers of
+    ///   reached. 124 of the tree's 125 conditional jumps ran (not the lerp's long-dt rate test `0x714DAB`),
+    ///   all both ways but the null wheel pointers of
     ///   `0x44A550` / `0x44AD0B`, the second pass of the unrolled loops (`0x44A5E3`, `0x44D849`: no MM car
     ///   has eight wheels), `0x44AF92` (1 − 2·`+0x16C` above 1: the frame clamps `+0x16C` to [0, 1]) and the
     ///   lerp's long dt (gated by the suspension's rows); `car_drive_branches.txt`.
