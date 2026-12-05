@@ -69,10 +69,6 @@ impl StreamingManager {
     pub fn clear_region(&mut self, key: u32) -> RegionCacheDiff {
         self.region_cache.clear_region(key)
     }
-    /// The density-driving region containing `player` (engine `FUN_004d60e0`).
-    pub fn active_density_region(&self, player: [f32; 3]) -> Option<u32> {
-        self.region_cache.active_density_region(player)
-    }
     pub fn region_count(&self) -> usize {
         self.region_cache.region_count()
     }
@@ -298,31 +294,6 @@ impl RegionCache {
         }
         diff
     }
-
-    /// The single density-driving region containing `player` (engine `FUN_004d60e0`): among regions
-    /// whose rect contains the point, the highest `priority` wins; ties break by the deeper
-    /// edge-margin (best-fit). `None` when the player is inside no region.
-    pub fn active_density_region(&self, player: [f32; 3]) -> Option<u32> {
-        let (px, pz) = (player[0], player[2]);
-        let mut best: Option<(i32, f32, u32)> = None; // (priority, edge-margin, key)
-        for r in &self.regions {
-            if r.extent.dist_xz(px, pz) != 0.0 {
-                continue; // not contained
-            }
-            let margin = (px - r.extent.min[0])
-                .min(r.extent.max[0] - px)
-                .min(pz - r.extent.min[1])
-                .min(r.extent.max[1] - pz);
-            let better = match best {
-                None => true,
-                Some((bp, bm, _)) => r.priority > bp || (r.priority == bp && margin > bm),
-            };
-            if better {
-                best = Some((r.priority, margin, r.key));
-            }
-        }
-        best.map(|(_, _, k)| k)
-    }
 }
 
 #[cfg(test)]
@@ -448,19 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn active_density_region_picks_highest_priority_container() {
-        let mut rc = RegionCache::new(RegionCacheConfig::default());
-        rc.add_region(region(1, 0.0, 0.0, 100.0, 1)); // big low-priority
-        rc.add_region(region(2, 0.0, 0.0, 20.0, 5)); // small high-priority, overlapping
-        // Inside both -> the higher priority (key 2) drives density.
-        assert_eq!(rc.active_density_region([0.0, 0.0, 0.0]), Some(2));
-        // Inside only the big one.
-        assert_eq!(rc.active_density_region([50.0, 0.0, 0.0]), Some(1));
-        // Outside both.
-        assert_eq!(rc.active_density_region([500.0, 0.0, 0.0]), None);
-    }
-
-    #[test]
     fn streaming_manager_delegates_region_cache() {
         let mut m = StreamingManager::new();
         m.add_region(region(1, 0.0, 0.0, 10.0, 0));
@@ -469,6 +427,5 @@ mod tests {
         assert_eq!(d.cache_in, vec![(1, false)]);
         assert_eq!(m.cached_region_count(), 1);
         assert!(m.is_region_cached(1));
-        assert_eq!(m.active_density_region([0.0, 0.0, 0.0]), Some(1));
     }
 }
