@@ -128,6 +128,10 @@ name = "anchor_records_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "unit_bundle_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "gate_invariant_probe"
 required-features = ["retail"]
 
