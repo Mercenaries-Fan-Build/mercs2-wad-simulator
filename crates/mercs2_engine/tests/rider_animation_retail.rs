@@ -151,7 +151,8 @@ fn the_driver_seats_of_every_vehicle() {
     }
     assert_eq!(
         (seats, no_set, full, idle_only, placeholder, composite),
-        (892, 7, 536, 227, 110, 12),
+        // one driver's seat per template once `SeatLink` rows are one per (template, NAME) (`template_seats`)
+        (805, 7, 490, 202, 96, 10),
         "driver seats: all, on a vehicle without a VehicleAnimationSet, with the idle and four steering clips, \
          with the idle alone, with no clip, with a composite idle"
     );
