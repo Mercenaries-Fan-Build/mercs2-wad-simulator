@@ -111,6 +111,7 @@ fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
     let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
     // A viewer at the spawn, so the spawn is in range and activates inside the call.
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
@@ -144,6 +145,7 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
     let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     for (template, class) in [(0x8000_7212, EquipmentType::Primary), (0x8000_2331, EquipmentType::Secondary), (0x8000_5FD3, EquipmentType::Secondary)] {
@@ -154,6 +156,62 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     }
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().entity_of(boat), None, "a template without an Equipment row binds no entity");
+}
+
+/// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
+/// (`0x80007212`, `vzacon001.lua:69`): its one template row (`0x8000844E`, NAME `0xC26AD8AB`) spawns the child
+/// as the next key, at the Carbine's transform, and adds the RuntimePhysicalLink row
+/// `00000000 C26AD8AB 0 0 0 80007213 0 0 0 3F800000` under sub-key `0xC26AD8AB` — what the new-game capture holds
+/// for its Carbine `0x40005256` / child `0x40005257`, and what the exe's loop gives run from the bytes on a fresh
+/// key (`run_physical_link_loop.py new`, notes `weapons_damage/gates/`). The add listener `0x5182C0` takes the
+/// child out of the grid (in all four captures a runtime key is out of the grid exactly when it is a link
+/// child), and the activation inside the call wakes the child with the Carbine (begin and complete walk the
+/// link children); the deactivate walks them too.
+#[test]
+fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    const MAGAZINE: u32 = 0x8000_844E;
+    const NAME: u32 = 0xC26A_D8AB;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let rows = templates.physical_links.get(&CARBINE).cloned().expect("the Carbine template's PhysicalLink rows");
+    // The capture's template row (ws-weapons25 we_carbine.txt): `8000844E | 00000000 C26AD8AB 0 0 0 0 0 0 0 3F800000`.
+    let words = |l: &mercs2_formats::physical_link::PhysicalLink| {
+        [l.child, l.hard_point, l.name, l.pos[0].to_bits(), l.pos[1].to_bits(), l.pos[2].to_bits(), l.serial, l.quat[0].to_bits(), l.quat[1].to_bits(), l.quat[2].to_bits(), l.quat[3].to_bits()]
+    };
+    assert_eq!(rows.iter().map(words).collect::<Vec<_>>(), vec![[MAGAZINE, 0, NAME, 0, 0, 0, 0, 0, 0, 0, 0x3F80_0000]]);
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+    sw.attach_links(links.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    let quat = [0.0, 0.38268343, 0.0, 0.9238795];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let key = sw.spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let child = key + 1;
+    assert_eq!(links.borrow().attached_under(key), vec![child], "the child is the next key");
+    assert_eq!(links.borrow().owner_of(child), Some(key));
+    let r = *links.borrow().record(key, NAME).expect("the row under sub-key NAME");
+    let got = [r.hardpoint, r.child, r.position[0].to_bits(), r.position[1].to_bits(), r.position[2].to_bits(), r.serial, r.rotation[0].to_bits(), r.rotation[1].to_bits(), r.rotation[2].to_bits(), r.rotation[3].to_bits()];
+    assert_eq!(got, [0, NAME, 0, 0, 0, 0x8000_7213, 0, 0, 0, 0x3F80_0000], "the record's 10 dwords");
+    let row = guids.borrow().scene(child).copied().expect("the child's SceneObject row");
+    assert_eq!((row.template, row.pos, row.quat), (MAGAZINE, pos, quat), "the child's row: its template, at the Carbine's transform");
+    let o = sw.placed(child).expect("the child is catalogued");
+    assert!(o.runtime && o.is_static && !o.fade_in, "a link child: runtime, static, no fade-in: {o:?}");
+    assert!(sw.in_grid(key) && !sw.in_grid(child), "the add listener took the child out of the grid");
+    assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(2), Some(2)), "the child woke with the Carbine");
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    for _ in 0..4 {
+        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(0), Some(0)), "the deactivate walked the child");
 }
 
 /// The spawn worker `FUN_006746D0` as the population calls it (`flags` 5, `0x4E42E2`) registers the
@@ -176,6 +234,7 @@ fn the_population_spawn_flags_give_the_fade_in() {
     let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
     let ecs = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
     let (_, mut sw) = data.into_streaming_world(guids, Some(ecs), std::rc::Rc::new(std::cell::RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
     let pop = sw.spawn_unit(OC_SOLDIER, pos, [0.0, 0.0, 0.0, 1.0], POPULATION_SPAWN_FLAGS).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let o = sw.placed(pop).expect("catalogued");
