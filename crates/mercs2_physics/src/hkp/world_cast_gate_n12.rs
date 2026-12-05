@@ -1777,6 +1777,37 @@ fn g8_table() -> G8 {
     let n = r.header(b"N12B");
     let tolerance = r.f32();
     let table: [u32; 32] = r.u32s();
+    let roots = n12b_shapes(&mut r);
+    let count = r.u32() as usize;
+    let mut nodes = vec![G8Node { kind: 0, key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None, guid: 0 }];
+    for _ in 1..count {
+        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
+        let motion = r.u32s::<16>().map(f32::from_bits);
+        let shape = (kind != 0).then(|| r.u32() as usize);
+        nodes.push(G8Node { kind, key, filter_info, motion, shape, guid: r.u32() });
+    }
+    let categories: Vec<String> = (0..r.u32()).map(|_| r.name()).collect();
+    let rows = (0..n)
+        .map(|_| {
+            let (category, chain) = (categories[usize::from(r.u8())].clone(), r.u8() != 0);
+            let size = r.u32s::<3>().map(f32::from_bits);
+            let matrix = r.u32s::<16>().map(f32::from_bits);
+            let layer_mask = r.u32();
+            let eax = r.u32();
+            let pairs = (0..r.u32()).map(|_| (r.u16(), r.u32(), r.u16(), r.u32())).collect();
+            let owners = (0..r.u32()).map(|_| r.u32()).collect();
+            let want = G8Answer { eax, pairs, owners, table: r.u32s() };
+            G8Row { category, chain, query: BoxQuery { size, matrix, layer_mask }, want }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in box_query.bin", r.0.len());
+    G8 { tolerance, table, roots, nodes, rows }
+}
+
+/// The world's shapes in the 'N12B' layout (`gate_box_query.py`, also `gate_world_shape_cast.py`'s 'N12S'): the
+/// synthetic mesh, the MOPP code info and programs, then the shapes, each a root shape or `None` for a MOPP
+/// (which only a list holds).
+fn n12b_shapes(r: &mut Reader) -> Vec<Option<RootShape>> {
     let radius = r.f32();
     let subparts = (0..r.u32())
         .map(|_| {
@@ -1845,38 +1876,14 @@ fn g8_table() -> G8 {
         };
         shapes.push(s);
     }
-    let roots: Vec<Option<RootShape>> = shapes
+    shapes
         .into_iter()
         .map(|s| match s {
             Shape8::Convex(c) => Some(RootShape::Convex(c)),
             Shape8::List(l) => Some(RootShape::List(l)),
             Shape8::Mopp(_) => None,
         })
-        .collect();
-    let count = r.u32() as usize;
-    let mut nodes = vec![G8Node { kind: 0, key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None, guid: 0 }];
-    for _ in 1..count {
-        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
-        let motion = r.u32s::<16>().map(f32::from_bits);
-        let shape = (kind != 0).then(|| r.u32() as usize);
-        nodes.push(G8Node { kind, key, filter_info, motion, shape, guid: r.u32() });
-    }
-    let categories: Vec<String> = (0..r.u32()).map(|_| r.name()).collect();
-    let rows = (0..n)
-        .map(|_| {
-            let (category, chain) = (categories[usize::from(r.u8())].clone(), r.u8() != 0);
-            let size = r.u32s::<3>().map(f32::from_bits);
-            let matrix = r.u32s::<16>().map(f32::from_bits);
-            let layer_mask = r.u32();
-            let eax = r.u32();
-            let pairs = (0..r.u32()).map(|_| (r.u16(), r.u32(), r.u16(), r.u32())).collect();
-            let owners = (0..r.u32()).map(|_| r.u32()).collect();
-            let want = G8Answer { eax, pairs, owners, table: r.u32s() };
-            G8Row { category, chain, query: BoxQuery { size, matrix, layer_mask }, want }
-        })
-        .collect();
-    assert!(r.0.is_empty(), "{} bytes left in box_query.bin", r.0.len());
-    G8 { tolerance, table, roots, nodes, rows }
+        .collect()
 }
 
 impl G8 {
@@ -2550,4 +2557,211 @@ fn the_sphere_linear_cast_fails_each_negative_control() {
             (include_bytes!("gate_data/n12_world_raycast/sphere_cast_neg_sum_radius_welding.bin"), "sum_radius_welding"),
         ],
     );
+}
+
+// ---- G10b: the car's world sphere cast, 0x44CE10's call of 0x414CD0, end to end ----
+//
+// `world_shape_cast_MM.bin` / `world_shape_cast_NG.bin` are made by the notes repo's
+// [`gate_world_shape_cast.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_world_shape_cast.py)
+// (seed 3201 on `20261021_chris-jacobs-mid-mission`, 3202 on `20261103_new-game-first-mission-start`): `0x414CD0`
+// executed from the exe's bytes with `0x44CE10`'s arguments on G8's kind of world (the captured sweep, filter
+// infos, transforms and `0x2001` links; synthetic shapes of the kinds the captures hold), recording per row the
+// record, the game cast collector after the cast and every point `0x412EC0` was handed. Each negative table holds,
+// for one changed exe instruction, the rows whose answer changes.
+
+use super::shape_cast::{world_shape_cast, CastOwner, GameCastCollector, WorldShapeCast};
+
+/// The exe's answer to one cast.
+#[derive(Debug, PartialEq)]
+struct G10bAnswer {
+    /// AL = 1: normal, point, fraction bits and the node of the record's link and object.
+    hit: Option<([u32; 3], [u32; 3], u32, u32, u32)>,
+    early_out: u32,
+    /// The held point (`+0x10`..`+0x2C`), cdBodyA's key and cdBodyB's root node and key; `None` with no point held
+    /// (the exe's words there are its stack's).
+    closest: Option<([u32; 8], u32, u32, u32)>,
+    /// Each point `0x412EC0` was handed: the 8 words, cdBodyB's root node and key, cdBodyA's root the cast.
+    events: Vec<([u32; 8], u32, u32, bool)>,
+}
+
+struct G10bRow {
+    category: String,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    end: [f32; 3],
+    radius: f32,
+    mask: u32,
+    any_hit: bool,
+    ignore: Vec<u32>,
+    want: G10bAnswer,
+    /// The exe's 0x724F10 calls, those refused for a node of layer 1, its 0x724FB0 calls and its 0x8AA780 calls
+    /// (the MOPP route the port refuses).
+    filters: [u32; 4],
+}
+
+/// A node: kind (0 NULL shape, 1 body, 2 phantom), key, filterInfo, transform, root shape, link (0 none, 1 with
+/// an owner object, 2 with none) and the owner's guid.
+struct G10bNode {
+    key: u32,
+    filter_info: u32,
+    motion: [f32; 16],
+    shape: Option<usize>,
+    link: u8,
+    guid: u32,
+}
+
+struct G10b {
+    config: AgentConfig,
+    roots: Vec<Option<RootShape>>,
+    nodes: Vec<G10bNode>,
+    rows: Vec<G10bRow>,
+    negatives: Vec<(String, Vec<(usize, G10bAnswer)>)>,
+}
+
+fn g10b_answer(r: &mut Reader) -> (G10bAnswer, [u32; 4]) {
+    let hit = (r.u8() == 1).then(|| (r.u32s(), r.u32s(), r.u32(), r.u32(), r.u32()));
+    let early_out = r.u32();
+    let words: [u32; 8] = r.u32s();
+    let (a_cast, key_a, root_b, key_b) = (r.u8(), r.u32(), r.u32(), r.u32());
+    let closest = (a_cast != 0).then_some((words, key_a, root_b, key_b));
+    let events = (0..r.u32()).map(|_| (r.u32s(), r.u32(), r.u32(), r.u8() != 0)).collect();
+    (G10bAnswer { hit, early_out, closest, events }, r.u32s())
+}
+
+fn g10b_table(bytes: &'static [u8], file: &str) -> G10b {
+    let mut r = Reader(bytes);
+    let n = r.header(b"N12S");
+    let config = AgentConfig { linear_cast_early_out_distance: r.f32(), linear_cast_max_iterations: r.u32() as i32 };
+    let roots = n12b_shapes(&mut r);
+    let count = r.u32() as usize;
+    let mut nodes = vec![G10bNode { key: NO_KEY, filter_info: 0, motion: [0.0; 16], shape: None, link: 0, guid: 0 }];
+    for _ in 1..count {
+        let (kind, key, filter_info) = (r.u8(), r.u32(), r.u32());
+        let motion = r.u32s::<16>().map(f32::from_bits);
+        let shape = (kind != 0).then(|| r.u32() as usize);
+        nodes.push(G10bNode { key, filter_info, motion, shape, link: r.u8(), guid: r.u32() });
+    }
+    let categories: Vec<String> = (0..r.u32()).map(|_| r.name()).collect();
+    let rows = (0..n)
+        .map(|_| {
+            let category = categories[usize::from(r.u8())].clone();
+            let position = r.u32s::<3>().map(f32::from_bits);
+            let rotation = r.u32s::<4>().map(f32::from_bits);
+            let end = r.u32s::<3>().map(f32::from_bits);
+            let (radius, mask, any_hit) = (r.f32(), r.u32(), r.u8() != 0);
+            let ignore = (0..r.u32()).map(|_| r.u32()).collect();
+            let (want, filters) = g10b_answer(&mut r);
+            G10bRow { category, position, rotation, end, radius, mask, any_hit, ignore, want, filters }
+        })
+        .collect();
+    let negatives = (0..r.u32())
+        .map(|_| {
+            let name = r.name();
+            let changed = (0..r.u32()).map(|_| (r.u32() as usize, g10b_answer(&mut r).0)).collect();
+            (name, changed)
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in {file}", r.0.len());
+    G10b { config, roots, nodes, rows, negatives }
+}
+
+impl G10b {
+    fn collidable(&self, n: usize) -> Collidable<'_> {
+        let node = &self.nodes[n];
+        let shape = node.shape.map(|s| self.roots[s].as_ref().unwrap_or_else(|| panic!("node {n}: a MOPP as a root shape")));
+        Collidable { shape, key: node.key, motion: node.motion, filter_info: node.filter_info }
+    }
+
+    fn owner(&self, n: usize) -> CastOwner {
+        match self.nodes[n].link {
+            0 => CastOwner::NoLink,
+            1 => CastOwner::Link(Some(self.nodes[n].guid)),
+            _ => CastOwner::Link(None),
+        }
+    }
+
+    /// The port's answer to row `row` over `bp` (handle = node).
+    fn cast(&self, bp: &Broadphase<usize>, row: &G10bRow) -> Result<G10bAnswer, String> {
+        let sphere = Convex::Sphere(SphereShape { radius: row.radius });
+        let cast = WorldShapeCast { shape: &sphere, position: row.position, rotation: row.rotation, end: row.end, layer_mask: row.mask };
+        let owner = |n: usize| self.owner(n);
+        let mut collector = GameCastCollector::new(&row.ignore, row.any_hit, &owner, true);
+        let hit = world_shape_cast(bp, &self.config, &cast, &mut |n| Ok(self.collidable(n)), &mut collector)?;
+        let bits3 = |v: [f32; 3]| v.map(f32::to_bits);
+        let words = |p: &CastPoint| std::array::from_fn(|k| if k < 4 { p.position[k] } else { p.normal[k - 4] }.to_bits());
+        Ok(G10bAnswer {
+            hit: hit.map(|h| (bits3(h.normal), bits3(h.point), h.fraction.to_bits(), h.root as u32, h.root as u32)),
+            early_out: collector.early_out.to_bits(),
+            closest: collector.closest.map(|c| (words(&CastPoint { position: c.position, normal: c.normal }), c.key_a, c.root_b as u32, c.key_b)),
+            events: collector.events.unwrap_or_default().iter().map(|e| (words(&e.point), e.root_b as u32, e.key_b, e.a_is_cast)).collect(),
+        })
+    }
+}
+
+/// The car's layer mask (`0x44D0FF`).
+const G10B_CAR_MASK: u32 = 0x364D8;
+
+/// G10b on one capture's world: on every row whose cast the exe never took through a list's MOPP child (agent
+/// #13's `0x8AA780` → `0x8C82C0`, the unported MOPP linear-cast machine) the port's record, its collector's
+/// earlyOut and held point and the sequence of points handed to `0x412EC0` equal the exe's; on every row that did,
+/// the port refuses the cast naming `0x8AA780`. Among the rows: hits under lists (the flip collector), any-hit and
+/// ignore rows, and car-mask rows on which the exe's `0x724F10` refused a node of layer 1 (terrain).
+fn g10b_gate(bytes: &'static [u8], file: &str, sweep_text: &str, label: &str) {
+    let t = g10b_table(bytes, file);
+    let (bp, _) = sweep(sweep_text);
+    assert_eq!(t.nodes.len(), bp.nodes().len(), "{file} nodes against the sweep");
+    let mut bad = Vec::new();
+    let (mut hits, mut events, mut listed, mut terrain_refused, mut refused) = (0usize, 0usize, 0usize, 0u32, 0usize);
+    for (i, row) in t.rows.iter().enumerate() {
+        if row.mask == G10B_CAR_MASK {
+            terrain_refused += row.filters[1];
+        }
+        if row.filters[3] > 0 {
+            match t.cast(&bp, row) {
+                Err(e) if e.contains("0x8AA780") => refused += 1,
+                other => bad.push(format!("row {i} ({}): the exe took 0x8AA780, the port answered {other:08X?}", row.category)),
+            }
+            continue;
+        }
+        match t.cast(&bp, row) {
+            Ok(got) => {
+                if got != row.want {
+                    bad.push(format!("row {i} ({}): port {got:08X?}\n  exe  {:08X?}", row.category, row.want));
+                }
+                hits += usize::from(got.hit.is_some());
+                events += got.events.len();
+                listed += got.events.iter().filter(|e| matches!(t.collidable(e.1 as usize).shape, Some(RootShape::List(_)))).count();
+            }
+            Err(e) => bad.push(format!("row {i} ({}): {e}", row.category)),
+        }
+    }
+    println!(
+        "[{label}] {} rows: {hits} hits, {events} points ({listed} under lists); {refused} rows through the unported 0x8AA780 refused; the car mask's layer-1 refusals {terrain_refused}; {} differ",
+        t.rows.len(),
+        bad.len()
+    );
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(10).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(hits > 0 && listed > 0 && terrain_refused > 0, "a row kind the gate needs is missing");
+    assert!(t.rows.iter().any(|r| r.any_hit && r.filters[3] == 0) && t.rows.iter().any(|r| !r.ignore.is_empty() && r.filters[3] == 0), "no gated any-hit or ignore rows");
+    for (name, changed) in &t.negatives {
+        // A changed row is listed when any word of the generator's answer changes, the filter tap counts included,
+        // which the port does not answer: only a changed record, collector or point list counts here.
+        let gated: Vec<_> = changed.iter().filter(|(i, want)| t.rows[*i].filters[3] == 0 && *want != t.rows[*i].want).collect();
+        assert!(!gated.is_empty(), "negative {name} changes no row the port answers");
+        for (i, want) in gated.iter().copied() {
+            let got = t.cast(&bp, &t.rows[*i]);
+            assert!(got.as_ref().map_or(true, |g| g != want), "negative {name}: row {i} equals the changed exe's answer");
+        }
+        println!("[{label}] negative {name}: {} rows the port answers, each differs from the changed exe", gated.len());
+    }
+}
+
+#[test]
+fn the_world_sphere_cast_equals_the_executable_mm() {
+    g10b_gate(include_bytes!("gate_data/n12_world_raycast/world_shape_cast_MM.bin"), "world_shape_cast_MM.bin", include_str!("gate_data/n12_world_raycast/sweep_MM.tsv"), "n12-world-sphere-MM");
+}
+
+#[test]
+fn the_world_sphere_cast_equals_the_executable_ng() {
+    g10b_gate(include_bytes!("gate_data/n12_world_raycast/world_shape_cast_NG.bin"), "world_shape_cast_NG.bin", include_str!("gate_data/n12_world_raycast/sweep_NG.tsv"), "n12-world-sphere-NG");
 }
