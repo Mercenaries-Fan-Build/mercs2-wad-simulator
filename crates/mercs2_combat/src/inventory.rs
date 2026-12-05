@@ -38,11 +38,12 @@
 //! is a no-op, and all five PMC contract missions depend on it.
 
 use hecs::Entity;
-use mercs2_core::{HumanState, World};
+use mercs2_core::{HumanState, LinkRecord, World};
 
 use crate::components::{
     CarriedBy, Equipment, EquipmentType, InventoryFlags, PendingDestroy, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon,
 };
+use crate::stats::EquipmentDock;
 
 /// The per-class cap `GetAllWeapons` reports.
 ///
@@ -114,6 +115,10 @@ pub trait OwnerHost {
     fn link_parent(&self, key: u32) -> Result<u32, String>;
 }
 
+/// A RuntimePhysicalLink record's transform from a weapon hardpoint's matrix (`0x4017A0`, `0x8231D0`): the position
+/// and the quaternion `(x, y, z, w)`.
+pub type HardpointFrame = ([f32; 3], [f32; 4]);
+
 /// The calls the loadout functions make outside `RuntimeInventory`, `RuntimeWeapon` and the carry edges, each
 /// named for the exe container it needs. The engine answers each from its source or with an error naming the
 /// container; the state machine below never decides for it.
@@ -129,11 +134,28 @@ pub trait LoadoutHost: OwnerHost {
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String>;
     /// `0x5274A5`: `FUN_00432740(edi = weapon)`'s object and its vtable `+0x20`.
     fn physics_notify(&mut self, weapon: Entity) -> Result<(), String>;
-    /// `FUN_00527030`: the weapon's RuntimePhysicalLink `0xDF9110` record on `character` (`0x5271ED`), the
-    /// edge's `+0x04` hardpoint (`0x5271A4`) and its `0x10` bit (`0x52720F`). `stow` is the holster attach
-    /// (`FUN_00527030(eax = 0; char, 0, 1, 0)`, hardpoint from `FUN_00526C70`); otherwise the hand attach
-    /// (Xbox `FUN_8228D998(char, w, equipment, edge, 0, 0)`, hardpoint `Equipment +0x10`).
-    fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String>;
+    /// The dock pick's cursor over `weapon`'s `EquipmentDock` rows (container `0x00DF7988`, the split
+    /// `0x4B2D96` → `FUN_006499F0(.., 1, 1)` at `0x526C8C`): its own rows, then its template's, in walk order.
+    fn equipment_docks(&self, weapon: Entity) -> Result<Vec<EquipmentDock>, String>;
+    /// The `+0x00` hardpoint of every RuntimePhysicalLink `0xDF9110` record under `character` (the dock pick's
+    /// inner cursor, `0x526D4A..0x526DAD`, compares each with the dock row's `+0x08`).
+    fn link_hardpoints(&self, character: Entity) -> Result<Vec<u32>, String>;
+    /// `0x688770` (slot `[0x0245F684]` = `0x02467440`) on `character`'s RuntimeSceneObject `+0x30` model
+    /// instance (inlined at `0x526E00..0x526E8C`): whether it answers > 0 for `hardpoint` (`0x526EB3`).
+    fn character_has_hardpoint(&mut self, character: Entity, hardpoint: u32) -> Result<bool, String>;
+    /// `0x688720` (slot `[0x0245E668]` = `0x004C0E30`, which reads the weapon's RuntimeSceneObject `+0x30` through
+    /// `FUN_00649F00`) on `weapon`'s model for `hardpoint`, then `0x4017A0` and `0x8231D0` on its matrix
+    /// (`0x5270E4..0x527128`): the record's position and quaternion `(x, y, z, w)`, or `None` when `0x688720`
+    /// answers 0 (`0x5270F4`).
+    fn weapon_hardpoint_frame(&mut self, weapon: Entity, hardpoint: u32) -> Result<Option<HardpointFrame>, String>;
+    /// `FUN_00649180(&0xDF9110, character, weapon, weapon, &record)` (`0x5271ED`): the attached key and the
+    /// sub-key are both the weapon's.
+    fn link_insert(&mut self, character: Entity, weapon: Entity, record: LinkRecord) -> Result<(), String>;
+    /// `FUN_00649C60(eax = weapon)`: its RuntimeSceneObject `0x00DF9C90` record's `+0x34` render object, `None`
+    /// for 0 or no record (`0x52720A`).
+    fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String>;
+    /// `or word [render_object + 0x10], 1` (`0x52721E`).
+    fn mark_render_object(&mut self, render_object: u32) -> Result<(), String>;
     /// `FUN_00526F30(eax = character; a, b, c)`: a weapon the character can take (split to VM slot `0x245F860`).
     fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String>;
     /// `FUN_00527670(character, weapon)`: the holster of the equipped primary.
@@ -179,7 +201,7 @@ pub fn give<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: En
     set_owner(world, &*host, weapon, host.key_of(weapon)?, host.key_of(holder)?)?;
     host.physics_notify(weapon)?;
     let seq = next_seq(world, holder);
-    world.insert_one(weapon, CarriedBy { holder, flags: 0, seq }).map_err(|_| format!("FUN_00527450: the weapon {weapon:?} is not in the world"))?;
+    world.insert_one(weapon, CarriedBy { holder, flags: 0, seq, hardpoint: 0 }).map_err(|_| format!("FUN_00527450: the weapon {weapon:?} is not in the world"))?;
     Ok(true)
 }
 
@@ -295,15 +317,106 @@ fn clear_weapon_flag(world: &mut World, weapon: Entity) {
 }
 
 /// The holster attach the loadout functions run right after [`give`] (`FUN_00527030(eax = 0; char, 0, 1,
-/// 0)`). Its first read is the carry edge (`0x527066` → `0x527071 test byte [ecx+8],1`): when `give` made
-/// none (no Equipment row) retail dereferences null there.
-fn stow_attach<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: Entity, weapon: Entity) -> Result<(), String> {
+/// 0)`): [`attach`] with the dock pick.
+fn stow_attach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<(), String> {
+    attach(world, host, holder, weapon, true)
+}
+
+/// `FUN_00526C70(eax = weapon; character)`, the dock pick: the first of `weapon`'s `EquipmentDock` rows
+/// ([`LoadoutHost::equipment_docks`]) whose `RemoteHardpoint` no RuntimePhysicalLink record under `character`
+/// already holds (`0x526D60..0x526DB1`, [`LoadoutHost::link_hardpoints`]) and that the character's model has
+/// ([`LoadoutHost::character_has_hardpoint`], `0x526EAB`); none answers `None` (`0x526EF5`).
+pub fn dock_pick<H: LoadoutHost + ?Sized>(host: &mut H, holder: Entity, weapon: Entity) -> Result<Option<EquipmentDock>, String> {
+    let held = host.link_hardpoints(holder)?;
+    for dock in host.equipment_docks(weapon)? {
+        if held.contains(&dock.remote_hardpoint) {
+            continue;
+        }
+        if host.character_has_hardpoint(holder, dock.remote_hardpoint)? {
+            return Ok(Some(dock));
+        }
+    }
+    Ok(None)
+}
+
+/// `0x00824790` inlined: a transform copied into another takes `max_u(dst, src) + 1` as its serial.
+fn copy_serial(dst: u32, src: u32) -> u32 {
+    dst.max(src).wrapping_add(1)
+}
+
+/// `FUN_00527030(eax = Equipment row or 0, edi = weapon; character, 0, dock, 0)`, the weapon hung on its carrier,
+/// as both loadout callers run it: the holster attach (`dock`, after [`give`]) and the hand attach of
+/// [`ready_in_hand`] (Xbox `0x8228DCF8` → `FUN_8228D998(char, w, equipment, edge, 0, 0)`). Both pass 0 as the
+/// last argument, so the edge's bit 0 test (`0x527071`) changes nothing and `0x526990` (`0x527090`) is never
+/// reached; it is not ported. Run from the bytes on the new-game capture
+/// (notes `weapons_damage/gates/run_holster_attach.py`). In the exe's order:
+/// 1. The carry edge (`FUN_00649440(0xDF9510, char, w)`, `0x527066`); none is retail's null read at `0x527071`.
+/// 2. The two hardpoints: with `dock`, [`dock_pick`]'s row `+0x04` / `+0x08`, or 0 / 0 for none
+///    (`0x5270CE..0x5270DC`); else the weapon's [`Equipment`] `+0x0C` / `+0x10` (`0x5270C2..0x5270C8`).
+/// 3. A weapon hardpoint other than 0 that [`LoadoutHost::weapon_hardpoint_frame`] finds: the record takes its
+///    position and quaternion, and its serial is `copy_serial(Y, copy_serial(Y, 1))` where `Y` is the stack word
+///    `[esp+0x2C]`, which `0x8231D0` has just written as the quaternion's `y` (`0x52712D..0x527158`,
+///    `0x5271AB..0x5271DA`). Otherwise the identity (`0x52715C..0x527198`), whose serial is
+///    `copy_serial(R, R + 1)` with `R` the same stack word, never written on this path: uninitialised stack,
+///    taken as 0 (retail defect catalog 74; FILL 0 / 0xA5A5A5A5 give 2 / 0xA5A5A5A7, and the capture's Carbine
+///    row holds 0x006493FF): 2.
+/// 4. The edge's `+0x04` = the carrier's hardpoint (`0x5271A4`), then the RuntimePhysicalLink record
+///    `{hardpoint, weapon, transform}` ([`LoadoutHost::link_insert`], `0x5271ED`).
+/// 5. The weapon's render object ([`LoadoutHost::render_object`], `0x527203`): none sets the edge's
+///    [`CarriedBy::NO_RENDER_OBJECT`] (`0x52720F`); one is marked ([`LoadoutHost::mark_render_object`]) when the
+///    carrier's hardpoint is 0 (`0x527213..0x52721E`).
+///
+/// `[0x0198E180]` bit 0 is set on the way (`0x5271F2..0x5271FB`) with nothing built under it: a static-init guard
+/// with no behaviour, not ported.
+pub fn attach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, dock: bool) -> Result<(), String> {
     if find_edge(world, weapon, holder).is_none() {
         return Err(format!(
             "0x00527071: FUN_00527030 reads the carry edge of {weapon:?} on {holder:?}, which FUN_00527450 did not make (no Equipment row); retail dereferences null here"
         ));
     }
-    host.attach(holder, weapon, true)
+    let (local, remote) = if dock {
+        dock_pick(host, holder, weapon)?.map_or((0, 0), |d| (d.local_hardpoint, d.remote_hardpoint))
+    } else {
+        let row = world.get::<&Equipment>(weapon).map(|e| *e).map_err(|_| {
+            format!("0x005270C2: the hand attach of {weapon:?} reads its Equipment row, which it has none of; retail dereferences null here")
+        })?;
+        (row.local_hardpoint, row.remote_hardpoint)
+    };
+    let frame = if local != 0 { host.weapon_hardpoint_frame(weapon, local)? } else { None };
+    let child = host.key_of(weapon)?;
+    let record = match frame {
+        Some((position, rotation)) => {
+            let y = rotation[1].to_bits();
+            LinkRecord { hardpoint: remote, child, position, serial: copy_serial(y, copy_serial(y, 1)), rotation }
+        }
+        None => {
+            // Catalog 74: `[esp+0x2C]` read unwritten (`0x527164`, `0x5271AB`), taken as 0.
+            let residue = 0u32;
+            LinkRecord {
+                hardpoint: remote,
+                child,
+                position: [0.0; 3],
+                serial: copy_serial(residue, residue.wrapping_add(1)),
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }
+        }
+    };
+    world
+        .get::<&mut CarriedBy>(weapon)
+        .map_err(|_| format!("FUN_00527030: the carry edge of {weapon:?} went before 0x5271A4"))?
+        .hardpoint = remote;
+    host.link_insert(holder, weapon, record)?;
+    match host.render_object(weapon)? {
+        None => {
+            world
+                .get::<&mut CarriedBy>(weapon)
+                .map_err(|_| format!("FUN_00527030: the carry edge of {weapon:?} went before 0x52720F"))?
+                .flags |= CarriedBy::NO_RENDER_OBJECT;
+        }
+        Some(ro) if remote == 0 => host.mark_render_object(ro)?,
+        Some(_) => {}
+    }
+    Ok(())
 }
 
 /// `FUN_0051DFA0` — drop the carry edge. Gated.
@@ -453,7 +566,7 @@ pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, h
         }
     }
     if class != EquipmentType::Secondary && hand {
-        host.attach(holder, weapon, false)?;
+        attach(world, host, holder, weapon, false)?;
     }
     Ok(true)
 }
@@ -914,7 +1027,7 @@ mod tests {
         world.spawn((RuntimeInventory::default(), HumanState::default()))
     }
     fn weapon(world: &mut World, class: EquipmentType) -> Entity {
-        world.spawn((Equipment { class },))
+        world.spawn((Equipment { class, local_hardpoint: 0, remote_hardpoint: 0 },))
     }
 
     /// A [`LoadoutHost`] for unit tests: the calls that only notify are recorded and answer `Ok`; the ones
@@ -929,6 +1042,16 @@ mod tests {
         pub players: Vec<(u32, u32)>,
         /// (key, RuntimePhysicalLink parent key).
         pub parents: Vec<(u32, u32)>,
+        /// Each weapon's EquipmentDock rows in walk order; a weapon not listed has none.
+        pub docks: Vec<(Entity, Vec<EquipmentDock>)>,
+        /// The hardpoints the character's model answers > 0 for (`0x688770`).
+        pub character_hardpoints: Vec<u32>,
+        /// (weapon hardpoint, the record's position and quaternion) `0x688720` finds; any other answers 0.
+        pub frames: Vec<(u32, HardpointFrame)>,
+        /// The RuntimePhysicalLink rows: (owner, weapon, record), one per (owner, weapon) as the insert keeps it.
+        pub links: Vec<(Entity, Entity, LinkRecord)>,
+        /// (weapon, render object); a weapon not listed has none.
+        pub render: Vec<(Entity, u32)>,
     }
 
     /// The key a test entity stands for: its id + 1, so no entity is key 0.
@@ -960,8 +1083,33 @@ mod tests {
             self.calls.push(format!("physics {weapon:?}"));
             Ok(())
         }
-        fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String> {
-            self.calls.push(format!("attach {character:?} {weapon:?} stow {stow}"));
+        fn equipment_docks(&self, weapon: Entity) -> Result<Vec<EquipmentDock>, String> {
+            Ok(self.docks.iter().find(|(w, _)| *w == weapon).map(|(_, d)| d.clone()).unwrap_or_default())
+        }
+        fn link_hardpoints(&self, character: Entity) -> Result<Vec<u32>, String> {
+            Ok(self.links.iter().filter(|(o, _, _)| *o == character).map(|(_, _, r)| r.hardpoint).collect())
+        }
+        fn character_has_hardpoint(&mut self, character: Entity, hardpoint: u32) -> Result<bool, String> {
+            self.calls.push(format!("has {character:?} 0x{hardpoint:08X}"));
+            Ok(self.character_hardpoints.contains(&hardpoint))
+        }
+        fn weapon_hardpoint_frame(&mut self, weapon: Entity, hardpoint: u32) -> Result<Option<HardpointFrame>, String> {
+            self.calls.push(format!("frame {weapon:?} 0x{hardpoint:08X}"));
+            Ok(self.frames.iter().find(|(h, _)| *h == hardpoint).map(|(_, f)| *f))
+        }
+        fn link_insert(&mut self, character: Entity, weapon: Entity, record: LinkRecord) -> Result<(), String> {
+            self.calls.push(format!("link {character:?} {weapon:?} 0x{:08X}", record.hardpoint));
+            match self.links.iter_mut().find(|(o, w, _)| *o == character && *w == weapon) {
+                Some(row) => row.2 = record,
+                None => self.links.push((character, weapon, record)),
+            }
+            Ok(())
+        }
+        fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String> {
+            Ok(self.render.iter().find(|(w, _)| *w == weapon).map(|(_, r)| *r))
+        }
+        fn mark_render_object(&mut self, render_object: u32) -> Result<(), String> {
+            self.calls.push(format!("mark 0x{render_object:08X}"));
             Ok(())
         }
         fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
@@ -1014,6 +1162,16 @@ mod tests {
     /// k+2, k+3 (k+1 = 0x40005257 is the Carbine's PhysicalLink child 0x8000844E); the port's keys differ (its
     /// hero is not 0x40004E98), so the weapons are keyed here by the capture's. `+0x28` (1 in the capture) is
     /// not gated: its writer is not read.
+    ///
+    /// The attaches (the holster after each give, the Carbine's hand attach after its draw) leave the edges'
+    /// `+0x04` and the hero's RuntimePhysicalLink rows as the capture holds them
+    /// (`handoff/parity/ws-weapons33/explore.txt`, `FUN_00649440` on `0xDF9510` / `0xDF9110`): edges `{0xF450ED0D,
+    /// 1}`, `{0, 1}`, `{0, 0}`; records `{0xF450ED0D, Carbine}`, `{0, Grenade}`, `{0, C4}`, each the identity
+    /// transform. The Carbine's holster record (its dock `0xDF2D0826`) is replaced by the hand attach's (the
+    /// insert keeps one row per (owner, sub-key)). Each record's serial is the stack residue + 2 (catalog 74), 2
+    /// here; the capture holds 0x006493FF (Carbine) and 0x1FF87442 (Grenade, C4), so it is not compared.
+    /// The host answers the Carbine's docks, the hero's hardpoints and the dock frame as the bytes did
+    /// ([`the_attach_is_the_exes`]).
     #[test]
     fn set_all_weapons_leaves_the_new_game_hero_record() {
         const CARBINE: u32 = 0x4000_5256;
@@ -1021,11 +1179,12 @@ mod tests {
         const C4: u32 = 0x4000_5259;
         let mut w = World::new();
         let h = w.spawn((RuntimeInventory::default(),));
-        let carbine = weapon(&mut w, EquipmentType::Primary);
+        let carbine = w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: RHAND },));
         let grenade = weapon(&mut w, EquipmentType::Secondary);
         let c4 = weapon(&mut w, EquipmentType::Secondary);
         let keys = [(carbine, CARBINE), (grenade, GRENADE), (c4, C4)];
-        let mut host = TestHost::default();
+        let mut host = ng_host(carbine);
+        host.render = vec![(carbine, 0x100), (grenade, 0x200), (c4, 0x300)];
         // `SetAllWeapons`' buckets: P = {Carbine}, S = {Grenade, C4} (Equipment TYPE 0 / 1 / 1).
         assert!(ok(set_all_weapons(&mut w, &mut host, h, [Some(carbine), None, Some(grenade), Some(c4)])));
 
@@ -1033,8 +1192,151 @@ mod tests {
         assert_eq!(record_dwords(&inv, &keys), [CARBINE, GRENADE, 0, 0, C4, 0, 0, 0, 0, 0], "+0x00..+0x24");
         assert_eq!(inv.flags.0 & 0x0F, 0, "flags low nibble");
         drop(inv);
-        let edge = |e: Entity| find_edge(&w, e, h).expect("carried").flags;
-        assert_eq!([edge(carbine), edge(grenade), edge(c4)], [1, 1, 0], "edge flag bytes");
+        let edge = |e: Entity| find_edge(&w, e, h).expect("carried");
+        assert_eq!([edge(carbine).flags, edge(grenade).flags, edge(c4).flags], [1, 1, 0], "edge flag bytes");
+        assert_eq!([edge(carbine).hardpoint, edge(grenade).hardpoint, edge(c4).hardpoint], [RHAND, 0, 0], "edge +0x04");
+        let rows: Vec<(Entity, u32, u32)> = host.links.iter().map(|(o, _, r)| (*o, r.hardpoint, r.child)).collect();
+        assert_eq!(rows, vec![(h, RHAND, key(carbine)), (h, 0, key(grenade)), (h, 0, key(c4))], "the hero's 0xDF9110 rows");
+        for (_, _, r) in &host.links {
+            assert_eq!((r.position, r.rotation, r.serial), ([0.0; 3], [0.0, 0.0, 0.0, 1.0], 2), "identity");
+        }
+    }
+
+    /// `bone_attach_rhand`: the Carbine's Equipment `+0x10`.
+    const RHAND: u32 = 0xF450_ED0D;
+    /// The Carbine template's four EquipmentDock rows `{+0x04, +0x08}` in walk order (worldentity, `docs/data/
+    /// weapon_fields.tsv` 8269..8296; the order the bytes walked them).
+    const CARBINE_DOCKS: [EquipmentDock; 4] = [
+        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0x84FD_D93A },
+        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0xDF2D_0826 },
+        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x3846_CB35 },
+        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x1627_E091 },
+    ];
+
+    fn f(bits: [u32; 4]) -> [f32; 4] {
+        bits.map(f32::from_bits)
+    }
+
+    /// A host answering as the new-game capture's bytes did (`run_holster_attach.py`): the Carbine's docks;
+    /// the hero's model answers `0x688770` > 0 for `bone_attach_backleft` and `bone_attach_backright` (and 0 for
+    /// `0x84FDD93A`); `0x688720` finds `hp_dock_left` / `hp_dock_right` on the Carbine with these frames.
+    fn ng_host(carbine: Entity) -> TestHost {
+        let p = |b: [u32; 4]| [f32::from_bits(b[0]), f32::from_bits(b[1]), f32::from_bits(b[2])];
+        TestHost {
+            docks: vec![(carbine, CARBINE_DOCKS.to_vec())],
+            character_hardpoints: vec![0xDF2D_0826, 0x3846_CB35],
+            frames: vec![
+                (0x8EE9_CC77, (p([0x3DA9_4023, 0xBE51_9C62, 0x3CF9_1004, 0]), f([0xBF01_8CF3, 0x3F02_6CE9, 0x3ED2_E51C, 0x3F0F_9B24]))),
+                (0xE033_85F6, (p([0xBDA8_DE78, 0xBE53_6AED, 0x3CF8_B5C4, 0]), f([0xBEFE_137F, 0xBF06_6DBD, 0xBEDF_E4C9, 0x3F09_1780]))),
+            ],
+            ..TestHost::default()
+        }
+    }
+
+    /// The record's ten dwords as the exe lays them out (`+0x00` hardpoint .. `+0x24` rotation w).
+    fn record_words(r: &LinkRecord) -> [u32; 10] {
+        let [x, y, z] = r.position.map(f32::to_bits);
+        let [qx, qy, qz, qw] = r.rotation.map(f32::to_bits);
+        [r.hardpoint, r.child, x, y, z, r.serial, qx, qy, qz, qw]
+    }
+
+    /// GATE (`weapons_damage/gates/run_holster_attach.py` on the new-game capture, FILL 0 and 0xA5A5A5A5, outputs
+    /// `handoff/parity/ws-weapons33/emu_attach_*.txt`): `FUN_00527030` with `FUN_00526C70`, each run from the edge
+    /// `{w, 0, 0}` the give leaves. Keys stand in for the capture's (the record's `+0x04` is the host's key).
+    /// - hand_carbine: Equipment `+0x0C` 0 → identity, hardpoint `+0x10` 0xF450ED0D, serial 2 (FILL + 2);
+    /// - holster_carbine: dock 0 (`0x84FDD93A`) answers 0, dock 1 (`0xDF2D0826`) > 0: the record takes
+    ///   `hp_dock_left`'s frame, serial = the quaternion's y word + 2 (0x3F026CEB, under either FILL); no mark;
+    /// - holster_grenade / holster_c4: no docks → identity, hardpoint 0, the render object marked;
+    /// - occupied(0x84FDD93A): that dock passed over without a `0x688770` call, the same pick;
+    ///   occupied(0xDF2D0826): dock 2 (`0x3846CB35`, `hp_dock_right`), serial 0xBF066DBF;
+    /// - no_render_object: the Grenade without one → edge `+8` = 0x10;
+    /// - no_model: no dock answers → identity, hardpoint 0, the render object marked.
+    #[test]
+    fn the_attach_is_the_exes() {
+        #[derive(Clone, Copy)]
+        struct Run {
+            name: &'static str,
+            dock: bool,
+            carbine: bool,
+            render: bool,
+            occupied: Option<u32>,
+            no_model: bool,
+        }
+        let base = Run { name: "", dock: true, carbine: true, render: true, occupied: None, no_model: false };
+        let runs = [
+            Run { name: "hand_carbine", dock: false, ..base },
+            Run { name: "holster_carbine", ..base },
+            Run { name: "holster_grenade", carbine: false, ..base },
+            Run { name: "occupied(84FDD93A)", occupied: Some(0x84FD_D93A), ..base },
+            Run { name: "occupied(DF2D0826)", occupied: Some(0xDF2D_0826), ..base },
+            Run { name: "no_render_object", carbine: false, render: false, ..base },
+            Run { name: "no_model", no_model: true, ..base },
+        ];
+        let identity = |hp: u32, child: u32| [hp, child, 0, 0, 0, 2, 0, 0, 0, 0x3F80_0000];
+        for run in runs {
+            let mut w = World::new();
+            let h = w.spawn((RuntimeInventory::default(),));
+            let e = if run.carbine {
+                w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: RHAND },))
+            } else {
+                weapon(&mut w, EquipmentType::Secondary)
+            };
+            let other = weapon(&mut w, EquipmentType::Secondary);
+            w.insert_one(e, CarriedBy { holder: h, flags: 0, seq: 0, hardpoint: 0 }).unwrap();
+            let mut host = ng_host(e);
+            if !run.carbine {
+                // the Grenade template has no EquipmentDock row
+                host.docks.clear();
+            }
+            if run.render {
+                host.render = vec![(e, 0x295)];
+            }
+            if let Some(hp) = run.occupied {
+                host.links.push((h, other, LinkRecord { hardpoint: hp, ..LinkRecord::attached_at(0, key(other)) }));
+            }
+            if run.no_model {
+                host.character_hardpoints.clear();
+            }
+            ok(attach(&mut w, &mut host, h, e, run.dock));
+            let edge = find_edge(&w, e, h).unwrap();
+            let rec = record_words(&host.links.iter().find(|(o, x, _)| *o == h && *x == e).expect(run.name).2);
+            let k = key(e);
+            let (want_edge, want_rec, want_calls): ((u32, u32), [u32; 10], Vec<String>) = match run.name {
+                "hand_carbine" => ((RHAND, 0), identity(RHAND, k), vec![]),
+                "holster_carbine" | "occupied(84FDD93A)" => (
+                    (0xDF2D_0826, 0),
+                    [0xDF2D_0826, k, 0x3DA9_4023, 0xBE51_9C62, 0x3CF9_1004, 0x3F02_6CEB, 0xBF01_8CF3, 0x3F02_6CE9, 0x3ED2_E51C, 0x3F0F_9B24],
+                    if run.name == "holster_carbine" {
+                        vec!["has 0x84FDD93A".into(), "has 0xDF2D0826".into(), "frame 0x8EE9CC77".into()]
+                    } else {
+                        vec!["has 0xDF2D0826".into(), "frame 0x8EE9CC77".into()]
+                    },
+                ),
+                "occupied(DF2D0826)" => (
+                    (0x3846_CB35, 0),
+                    [0x3846_CB35, k, 0xBDA8_DE78, 0xBE53_6AED, 0x3CF8_B5C4, 0xBF06_6DBF, 0xBEFE_137F, 0xBF06_6DBD, 0xBEDF_E4C9, 0x3F09_1780],
+                    vec!["has 0x84FDD93A".into(), "has 0x3846CB35".into(), "frame 0xE03385F6".into()],
+                ),
+                "holster_grenade" => ((0, 0), identity(0, k), vec!["mark 0x00000295".into()]),
+                "no_render_object" => ((0, CarriedBy::NO_RENDER_OBJECT), identity(0, k), vec![]),
+                "no_model" => (
+                    (0, 0),
+                    identity(0, k),
+                    vec!["has 0x84FDD93A".into(), "has 0xDF2D0826".into(), "has 0x3846CB35".into(), "has 0x1627E091".into(), "mark 0x00000295".into()],
+                ),
+                _ => unreachable!(),
+            };
+            let h_ = format!("{h:?}");
+            let calls: Vec<String> = host
+                .calls
+                .iter()
+                .filter(|c| !c.starts_with("link "))
+                .map(|c| c.replace(&format!(" {h_}"), "").replace(&format!(" {e:?}"), ""))
+                .collect();
+            assert_eq!((edge.hardpoint, edge.flags), want_edge, "{}: edge", run.name);
+            assert_eq!(rec, want_rec, "{}: record", run.name);
+            assert_eq!(calls, want_calls, "{}: calls", run.name);
+        }
     }
 
     /// NEGATIVE CONTROL for the gate above: without `FUN_00527E70`'s rebuild the apply alone leaves `+0x10`
@@ -1067,14 +1369,17 @@ mod tests {
         for e in [c, g, x] {
             w.insert_one(e, RuntimeWeapon { flags: 0x12, ..WeaponListener::Trigger.record() }).unwrap();
         }
-        let mut host = TestHost { players: vec![(key(h), 0x77)], ..TestHost::default() };
+        let mut host = TestHost { players: vec![(key(h), 0x77)], render: vec![(c, 1), (g, 2), (x, 3)], ..TestHost::default() };
         ok(apply_loadout(&mut w, &mut host, h, [Some(c), None, Some(g), Some(x)]));
-        let give = |e: Entity| [format!("event {e:?} 0x{EVENT_GIVEN:08X} {h:?}"), format!("physics {e:?}"), format!("attach {h:?} {e:?} stow true")];
-        let mut want: Vec<String> = give(c).into();
-        want.extend([format!("event {c:?} 0x{EVENT_READIED:08X} {h:?}"), format!("attach {h:?} {c:?} stow false")]);
-        want.extend(give(g));
+        // The holster attach without docks hangs the weapon at hardpoint 0 and marks its render object.
+        let give = |e: Entity, ro: u32| {
+            [format!("event {e:?} 0x{EVENT_GIVEN:08X} {h:?}"), format!("physics {e:?}"), format!("link {h:?} {e:?} 0x00000000"), format!("mark 0x{ro:08X}")]
+        };
+        let mut want: Vec<String> = give(c, 1).into();
+        want.extend([format!("event {c:?} 0x{EVENT_READIED:08X} {h:?}"), format!("link {h:?} {c:?} 0x00000000"), "mark 0x00000001".to_string()]);
+        want.extend(give(g, 2));
         want.extend([format!("event {g:?} 0x{EVENT_READIED:08X} {h:?}")]);
-        want.extend(give(x));
+        want.extend(give(x, 3));
         assert_eq!(host.calls, want);
         let row = |e: Entity| *w.get::<&RuntimeWeapon>(e).unwrap();
         for (e, flags) in [(c, 0x12), (g, 0x02), (x, 0x12)] {
@@ -1180,7 +1485,7 @@ mod tests {
         }
         let carry = [(bare, 1), (p[0], 0), (s[0], 0), (p[1], 1), (s[1], 0), (p[2], 0), (s[2], 1), (s[3], 0)];
         for (seq, (e, flags)) in carry.into_iter().enumerate() {
-            w.insert_one(e, CarriedBy { holder: h, flags, seq: seq as u32 }).unwrap();
+            w.insert_one(e, CarriedBy { holder: h, flags, seq: seq as u32, hardpoint: 0 }).unwrap();
         }
         rebuild_slots(&mut w, h);
         let inv = w.get::<&RuntimeInventory>(h).unwrap();
