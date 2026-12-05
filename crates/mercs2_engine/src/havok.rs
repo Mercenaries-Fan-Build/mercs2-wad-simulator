@@ -1618,6 +1618,24 @@ pub trait CarBody {
     fn wake(&mut self);
 }
 
+/// The entity `body` of `world` as a car action's body: the rigid body is the world's, and the wake
+/// `0x8DDA50` is the world's activate ([`HavokWorld::activate`]: the exe's call, not the queued `0x8DDAC0`),
+/// as the boat's body is (`mercs2_vehicle::boat_havok::WorldBoatBody`).
+pub struct WorldCarBody<'a> {
+    pub world: &'a mut HavokWorld,
+    pub body: usize,
+}
+
+impl CarBody for WorldCarBody<'_> {
+    fn body(&mut self) -> &mut mercs2_physics::hkp::RigidBody {
+        &mut self.world.entities.bodies[self.body]
+    }
+
+    fn wake(&mut self) {
+        self.world.activate(self.body);
+    }
+}
+
 /// Owner `+0x70`..`+0x8C` as the owner base ctor `0x42F030` (which the car owner's ctor `0x436260` calls
 /// first) writes them (`0x42F044`–`0x42F0AD`): `+0x74` = `[0xBEAA58]` −3.0, the others the `xorps` +0;
 /// all 19 car owners of the mid-mission capture hold exactly these words. The phantom's box is the main
@@ -3630,6 +3648,33 @@ pub struct CarRecords<'a> {
     pub physics: &'a mercs2_formats::car_physics::CarPhysics,
     /// The `_CarWheel` records, in the walk's order.
     pub wheels: &'a [CarWheel],
+}
+
+/// A `_CarPhysicsV2` template's records: what [`CarRecords`] borrows for a car of the template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarTemplate {
+    pub physics: mercs2_formats::car_physics::CarPhysics,
+    /// The template's `_CarWheel` records in record order, which is the actor ctor's walk order for every
+    /// `_CarPhysicsV2` key (gate G2, `the_mid_mission_car_actors_are_created_as_the_capture_holds_them`); empty
+    /// for a template without one (three in retail: `0x80008F1F`, `0x800092CC`, `0x80009D61`).
+    pub wheels: Vec<CarWheel>,
+}
+
+impl CarTemplate {
+    /// The records as [`car`] takes them.
+    pub fn records(&self) -> CarRecords<'_> {
+        CarRecords { physics: &self.physics, wheels: &self.wheels }
+    }
+}
+
+/// Every `_CarPhysicsV2` template of `we` with its `_CarWheel` records ([`CarTemplate`]), by template key.
+/// `_CarWheel` rows of keys without a `_CarPhysicsV2` record (four in retail, none a car's) are not taken.
+pub fn car_templates(we: &mercs2_formats::worldentity::WorldEntity) -> Result<std::collections::BTreeMap<u32, CarTemplate>, String> {
+    let mut wheels = mercs2_formats::car_physics::template_car_wheels(we)?;
+    Ok(mercs2_formats::car_physics::template_car_physics(we)?
+        .into_iter()
+        .map(|(k, physics)| (k, CarTemplate { physics, wheels: wheels.remove(&k).unwrap_or_default() }))
+        .collect())
 }
 
 /// The car whose records are `records`, entity `guid` (whose physics rows are `physics`), on `model` at
@@ -6360,6 +6405,25 @@ mod tests {
         assert_eq!(drivers, 14, "the capture's 14 drivers");
         assert_eq!((gunner, state, no_links), (75, 14, 14), "the pinned counts");
     }
+
+    /// The world's body as a car action's ([`WorldCarBody`]): what the action writes through it is the world
+    /// entity's motion, and its wake marks a sleeping body's island active as the world's activate does (the
+    /// island moves to the active array at the next stepBegin; a woken body then falls).
+    #[test]
+    fn a_car_actions_body_is_the_world_entity_and_its_wake_is_the_worlds() {
+        let mut r = Rig::default();
+        let body = r.unit(0, vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN)[0];
+        r.game.flush(&mut r.world);
+        assert!(!r.world.island(r.island_of(body)).is_marked_active(), "a still body is added asleep");
+        let mut car = WorldCarBody { world: &mut r.world, body };
+        car.body().motion.apply_linear_impulse([0.0, 0.0, 1.0, 0.0]);
+        car.wake();
+        assert!(r.world.motion(body).linear_velocity().z > 0.0, "the impulse reached the world's body");
+        assert!(r.world.island(r.island_of(body)).is_marked_active(), "the wake marks the island");
+        r.step(&Dry);
+        assert!(r.world.island(r.island_of(body)).is_active());
+        assert!(r.world.motion(body).translation[1] < 0.0, "the woken body falls");
+    }
 }
 
 /// Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
@@ -6536,6 +6600,24 @@ mod retail {
         let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
         let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap_or_else(|e| panic!("{e}")).expect("the retail worldentity");
         mercs2_formats::car_physics::template_car_wheels(&WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `TemplateRecords::cars` holds every `_CarPhysicsV2` template of the retail worldentity (454) with its
+    /// record and its `_CarWheel` records in record order; the three templates without `_CarWheel` rows
+    /// (`0x80008F1F`, `0x800092CC`, `0x80009D61`) have none, and no key without a `_CarPhysicsV2` record is
+    /// taken.
+    #[test]
+    fn the_template_records_hold_every_car_template() {
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let (records, wheels) = (car_records(), car_wheels());
+        assert_eq!(templates.cars.len(), 454);
+        assert_eq!(templates.cars.keys().collect::<Vec<_>>(), records.keys().collect::<Vec<_>>());
+        for (k, t) in &templates.cars {
+            assert_eq!(t.physics, records[k], "template 0x{k:08X}");
+            assert_eq!(t.wheels, wheels.get(k).cloned().unwrap_or_default(), "template 0x{k:08X}");
+        }
+        let bare: Vec<u32> = templates.cars.iter().filter(|(_, t)| t.wheels.is_empty()).map(|(&k, _)| k).collect();
+        assert_eq!(bare, vec![0x8000_8F1F, 0x8000_92CC, 0x8000_9D61]);
     }
 
     /// G0, the census: every `_CarPhysicsV2` template of `vz.wad` through [`car`] with its model's
