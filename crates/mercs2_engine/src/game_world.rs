@@ -1594,6 +1594,10 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                 }
             }
             self.sw.population_density_deactivate(key);
+            // A PhysicsActor a give took out of the world goes with the deactivation, as the port's bodies of
+            // the key do (`despawn_visual`); a later activation's actor starts in the world (INFERRED: the
+            // `_PropPhysics` deactivate destroying the actor is not read).
+            self.sw.actors_out.remove(&key);
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
             }
@@ -2308,6 +2312,10 @@ pub struct StreamingWorld {
     human_ops: Vec<HavokOp>,
     /// The units whose fixed bodies are in the Havok world.
     havok_held: std::collections::HashSet<u64>,
+    /// The keys whose PhysicsActor (`0x017BF888`) a give took out of the Havok world
+    /// ([`Self::physics_actor_given`]: its `+0x130` cleared by `FUN_00430280`). Their bodies and collision stay
+    /// out until the key deactivates.
+    actors_out: std::collections::HashSet<u32>,
     /// The world's system-group counter (`[[0x117504C]+0x39C]`, `FUN_0041AF50`), the Havok manager's
     /// (`crate::havok::HavokGame::system_groups`), shared. Its value at world creation is not read; it
     /// starts at 0, so the first group is 1.
@@ -2429,6 +2437,7 @@ impl StreamingWorld {
             havok_ops: Vec::new(),
             human_ops: Vec::new(),
             havok_held: std::collections::HashSet::new(),
+            actors_out: std::collections::HashSet::new(),
             group_counter,
             unit_groups: std::collections::HashMap::new(),
             havok_interim_models: std::collections::HashSet::new(),
@@ -2595,6 +2604,9 @@ impl StreamingWorld {
     /// character's bodies are not put in here ([`Self::spawn_visual`]).
     fn physics_on(&mut self, key: u32) -> Result<(), String> {
         let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        if self.actors_out.contains(&key) {
+            return Ok(());
+        }
         if let Some(tm) = o.terrain_mesh {
             let m = self
                 .havok_models
@@ -2764,6 +2776,40 @@ impl StreamingWorld {
                 Ok(())
             }
         }
+    }
+
+    /// The give's physics notify (`FUN_00527450` at `0x5274A5`): `FUN_00432740(key)` answers the key's
+    /// PhysicsActor (`0x017BF888`, `[0x0245D6B8]` in the NG and MM captures) row's object, or for a human one
+    /// (`+0xE0` == 1) its PhysicsActorRagdoll (`0x017BF928`) object when that one's `+0x130` is set; the give
+    /// calls the answer's vtable `+0x20`. Every owner class but the human's has `FUN_00430280` there (dynamic prop
+    /// `0xBA9C28`, static `0xBA9368`, boat `0xBA9200`, car `0xBA94A0`, debris `0xBA95E8`: slot `+0x20`
+    /// `0x00430280`; the human's `0xBA8D90` has `0x00426B30`): when `+0x130` (in the world) is set it clears it and
+    /// takes each of the actor's bodies out of the Havok world (`0x0041D630`), else it does nothing. The
+    /// new-game capture's Carbine `0x40005256`, Grenade and C4 each have a row; the Carbine's object (vtable
+    /// `0xBA9C28`, one body) holds `+0x130` = 0 while the hero carries it (`handoff/parity/ws-weapons32`).
+    ///
+    /// The port's PhysicsActor rows: an awake key's owner (its bodies [`Self::physics_on`] and their collision
+    /// copy [`Self::collision_on`]); a key that is not awake has none (`0x0043274E` returns 0 and the give skips
+    /// the call). An actor taken out stays out ([`Self::actors_out`]): the port puts a key's bodies in at its
+    /// visual, after the activation that puts retail's in, so the out flag keeps them from going in later. A
+    /// runtime character's actor is the human's (`0x00426B30` and the ragdoll branch `0x00432768`): an error
+    /// naming them.
+    pub fn physics_actor_given(&mut self, key: u32) -> Result<(), String> {
+        if self.state(key) != 2 {
+            return Ok(());
+        }
+        let Some(o) = self.catalog.get(key).copied() else { return Ok(()) };
+        if o.runtime && o.archetype == crate::spawn::Archetype::Character {
+            return Err(format!(
+                "0x5274A5: 0x{key:08X} is given as a weapon and its PhysicsActor is a human's: FUN_00432740's PhysicsActorRagdoll branch (0x00432768) and the human's vtable +0x20 0x00426B30 are not ported"
+            ));
+        }
+        if !self.actors_out.insert(key) {
+            return Ok(());
+        }
+        self.havok_remove(prop_key(key));
+        self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
+        Ok(())
     }
 
     /// Take unit `unit`'s fixed bodies out of the Havok world, when they are in it.
@@ -4168,6 +4214,9 @@ impl StreamingWorld {
     fn collision_on(&mut self, key: u32) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
+        if self.actors_out.contains(&key) {
+            return Ok(());
+        }
         if let (true, Some(model)) = (Self::takes_static_collision(&o), o.model) {
             self.insert_collision(key, model, Vec3::from(o.pos), Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]));
         }
