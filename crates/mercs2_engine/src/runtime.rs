@@ -205,7 +205,7 @@ impl GameRuntime {
     }
 
     /// Register a hit produced outside the ECS combat tick — the local hero firing their weapon (the
-    /// player is a controller, not a `RuntimeWeapon` ECS entity). Spawns the impact's decal and stashes
+    /// player is a controller, not a `WeaponStatsStandIn` ECS entity). Spawns the impact's decal and stashes
     /// it for the particle burst, exactly as [`tick`](Self::tick) handles the combat-system impacts.
     pub fn push_impact(&mut self, imp: crate::combat::Impact) {
         self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal));
