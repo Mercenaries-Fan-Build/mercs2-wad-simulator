@@ -1089,7 +1089,7 @@ pub struct CarActor {
     pub pit_blend_span: f32,
     /// `+0x280`: whether the body moved along its third column (`0x44D3B0`, the owner's handler of
     /// message `0x39D42118` at `0x43772A`, its only writer). The ctor does not write it, so until a pit
-    /// message the suspension reads the allocator block's old byte (retail-defect catalog #51; the
+    /// message the suspension reads the allocator block's old byte (retail-defect catalog #53; the
     /// mid-mission capture holds 0x00, 0x0A, 0x14, 0x25, 0x55 and 0xE4 there): the port starts it at 0.
     pub moving_forward: u8,
     /// `+0x25C`: the volume of the body shape's box (`0x449BE9`–`0x449C15`).
@@ -1211,7 +1211,7 @@ pub struct CarActorWheel {
 /// `[0x19C614C]`), one for the whole process: the share of each wheel's own coefficients kept against
 /// the new ones. `None` until the first wheel in contact sets it, to 0.5 when the actor's brake is above
 /// 0 and else 0.9 (`0x44F409`–`0x44F43B`); any wheel whose own sideways coefficient is above the new one
-/// sets it to 0 for good (`0x44F44B`–`0x44F453`). Retail-defect catalog #52; the mid-mission capture
+/// sets it to 0 for good (`0x44F44B`–`0x44F453`). Retail-defect catalog #54; the mid-mission capture
 /// holds it at 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CarGripLatch {
