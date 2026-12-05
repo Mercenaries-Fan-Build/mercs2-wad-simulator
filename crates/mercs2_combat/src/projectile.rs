@@ -2441,6 +2441,11 @@ mod tests {
     /// After every frame the record's pose, `+0x60`, `+0x64`, `+0x6C`, `+0x70`, `+0x9C`, the SceneObject row,
     /// and the step's request or the check's result match bit for bit: each step starts from where the
     /// check before it left the SceneObject, and two steps with no check between start from the same frame.
+    /// Tracer runs (flag 8 with `0x2000`, a RuntimeFakeProjectile row inserted into the capture's container
+    /// from the bytes): the step reads frame A and writes frame B, the render reads frame B and writes frame
+    /// A, a miss cuts the row once `+0x64` reaches its range (cap + 12 at the third miss, 0 after a pass that
+    /// keeps it, a NaN never, the capture's `+0x64` at the first miss), and the round flies on without the
+    /// tracer; the row after every frame matches too.
     #[test]
     fn flight_frames_match_the_exe() {
         let table = include_str!("../gate_data/weapons/g26_flight_frames.tsv");
@@ -2459,13 +2464,31 @@ mod tests {
         let pose0 = frame_of(&words_of(pose_line.split('\t').nth(1).unwrap(), pose_line));
         let world = FlightWorld { gravity: [gravity[0], gravity[1], gravity[2]].map(f32::from_bits), mask: BULLET_MASK };
         let own = (owner != 0).then_some(RuntimeOwnerGuid(owner));
-        let (mut frames, mut runs, mut moved) = (0, 0, 0);
-        let mut run: Option<(Scenes, RuntimeProjectile, f32)> = None;
+        let fakes: Vec<Vec<u32>> = table.lines().filter(|l| l.starts_with("#fake\t")).map(|l| words_of(l.split('\t').nth(2).unwrap(), l)).collect();
+        assert_eq!(fakes.len(), 4);
+        let fake_of = |w: &[u32]| FakeProjectileRow { range: f32::from_bits(w[0]), placed: frame_of(&w[1..9]), recorded: frame_of(&w[9..17]) };
+        let fake_text = |host: &Scenes| {
+            host.fake.get(&guid).map_or("-".to_string(), |r| {
+                [r.range.to_bits()].into_iter().chain(frame_words(&r.placed)).chain(frame_words(&r.recorded)).map(|w| format!("0x{w:08X}")).collect::<Vec<_>>().join(",")
+            })
+        };
+        let (mut frames, mut runs, mut moved, mut tracer_frames, mut cuts) = (0, 0, 0, 0, 0);
+        // the host, the record, dt, and whether the run is a tracer run (its frame rows have the row after)
+        let mut run: Option<(Scenes, RuntimeProjectile, f32, bool)> = None;
         for line in table.lines().skip(4) {
             let c: Vec<&str> = line.split('\t').collect();
+            if c[0] == "#fake" {
+                continue;
+            }
             if c[0] == "#run" {
+                // a tracer run (ws-weapons19) names its '#fake' row in a 7th column: flag 8, the row inserted
+                assert!(c.len() == 6 || c.len() == 7, "{line}");
                 let mut host = Scenes::default();
                 host.so.insert(guid, so0);
+                let tracer = c.len() == 7;
+                if tracer {
+                    host.fake.insert(guid, fake_of(&fakes[c[6].parse::<usize>().unwrap()]));
+                }
                 let rec = RuntimeProjectile {
                     pose: pose0,
                     travelled,
@@ -2473,15 +2496,16 @@ mod tests {
                     ignore,
                     gravity_scale: hexf(c[2], line),
                     speed: hexf(c[3], line),
-                    flags,
+                    flags: if tracer { flags | PF_TRACER } else { flags },
                     ..round(0)
                 };
-                run = Some((host, rec, hexf(c[4], line)));
+                run = Some((host, rec, hexf(c[4], line), tracer));
                 runs += 1;
                 continue;
             }
-            assert_eq!(c.len(), 11, "{line}");
-            let (host, rec, dt) = run.as_mut().expect("a #run line first");
+            let (host, rec, dt, tracer) = run.as_mut().expect("a #run line first");
+            assert_eq!(c.len(), if *tracer { 12 } else { 11 }, "{line}");
+            let had_row = host.fake.contains_key(&guid);
             let before = host.so[&guid];
             let out = if c[2] == "S" {
                 let mut jobs = RayJobs { generation: 7, ..Default::default() };
@@ -2512,10 +2536,16 @@ mod tests {
             assert_eq!([rec.ray, rec.travelled.to_bits(), rec.pull_back.to_bits(), rec.penetrated, rec.flags], [4, 5, 6, 7, 8].map(|i| hex(c[i], line)), "{line}: the record");
             assert_eq!(host.so[&guid].to_vec(), words_of(c[9], line), "{line}: the SceneObject row");
             assert_eq!(out, c[10], "{line}: the request / the result");
+            if *tracer {
+                assert_eq!(fake_text(host), c[11], "{line}: the RuntimeFakeProjectile row");
+                tracer_frames += 1;
+                cuts += usize::from(had_row && !host.fake.contains_key(&guid));
+            }
             moved += usize::from(host.so[&guid] != before);
             frames += 1;
         }
-        assert_eq!((runs, frames, moved), (4, 22, 8), "G26 runs, frames, frames that moved the SceneObject");
+        assert_eq!((runs, frames, moved), (8, 45, 17), "G26 runs, frames, frames that moved the SceneObject");
+        assert_eq!((tracer_frames, cuts), (23, 3), "G26 tracer frames, cuts");
     }
 
     /// `[0x00ED56FC]` from `0x005329E9`–`0x00532A30`: with no watermap, `[0x00BEB658]` (`0xC61C4000` in
