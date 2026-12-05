@@ -1109,7 +1109,7 @@ impl GameScriptHost {
     /// `+0x0C`. The record's `[clip, reserve, third]` hold the multiplier times the value, the other
     /// four the raw value; the exe compares the raw values to the record, and `observed` is that.
     ///
-    /// Stand-ins, from the port's `RuntimeWeapon` (a stats stand-in with no exe layout): `clip` and
+    /// Stand-ins, from the port's `WeaponStatsStandIn` (a stats stand-in with no exe layout): `clip` and
     /// `reserve` are its rounds (the exe's `rw+0x30` and `rw+0x24`); the third value is `clip_size`
     /// when `max_ammo_reserve > 0`, else `max_ammo_reserve` (the exe adds the `MaxAmmoReserveModifier`
     /// byte, which the stand-in lacks); the weapon type bits (`rw+0x26 & 3`: gun, thrown, other) read
@@ -1125,7 +1125,7 @@ impl GameScriptHost {
         let (mut secondary_clip, mut secondary_reserve) = (none, none);
         if let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(owner)) {
             let world = world.borrow();
-            let weapon = |e: Option<Entity>| e.and_then(|e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).ok().map(|w| (*w).clone()));
+            let weapon = |e: Option<Entity>| e.and_then(|e| world.get::<&mercs2_combat::components::WeaponStatsStandIn>(e).ok().map(|w| (*w).clone()));
             if let Some(w) = weapon(mercs2_combat::inventory::primary_weapon(&world, ch)) {
                 clip = w.clip_ammo;
                 reserve = w.reserve_ammo;
@@ -1174,7 +1174,7 @@ impl GameScriptHost {
     /// - the weapon is the character's vehicle weapon when seated, else its held one. `FUN_00527500` is
     ///   `jmp [0x24590D0]`, whose slot holds `0x00518F40` in both captures: `RuntimeInventory +0x00`
     ///   (primary), else `FUN_00526F30` (unread), which the port takes as `primary_weapon`'s fallback.
-    ///   The port's guns are the `RuntimeWeapon` stats stand-in, so the `WeaponScatter` row is the
+    ///   The port's guns are the `WeaponStatsStandIn` stats stand-in, so the `WeaponScatter` row is the
     ///   stats' `(scatter_min, scatter_max)` and a `RuntimeWeaponProjectile` is read only when the
     ///   entity has one.
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
@@ -1206,7 +1206,7 @@ impl GameScriptHost {
                     None => Weapon::None,
                     Some(w) => {
                         let scatter = world
-                            .get::<&mercs2_combat::components::RuntimeWeapon>(w)
+                            .get::<&mercs2_combat::components::WeaponStatsStandIn>(w)
                             .ok()
                             .map(|rw| (rw.stats.scatter_min, rw.stats.scatter_max));
                         let projectile = world
@@ -5484,7 +5484,7 @@ mod tests {
                 // counter (slot 102, `MrxGuiHudHealthCounter.HandleHealthChangedEventNew`) shows the hero's
                 // `Health` (100 of 100) as `100 * cur / max`, and the gun's ammo counters (slots 70,
                 // 90..92, `MrxGuiHudAmmoCountersNew`) are blank because the hero carries no
-                // `RuntimeWeapon` (the player's gun is a stand-in): the checker posts -1 for every
+                // `WeaponStatsStandIn` (the player's gun is a stand-in): the checker posts -1 for every
                 // primary value, as the exe does for a character with no weapon. The layout's own
                 // texts ("200", "5000") are gone.
                 for (slot, text) in [(102, "100"), (70, " "), (90, " "), (91, " "), (92, " ")] {
