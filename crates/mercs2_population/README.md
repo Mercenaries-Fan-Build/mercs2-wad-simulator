@@ -27,8 +27,16 @@ timers and draws, down to the call of the placer `FUN_00508D90` (the `AmbientPla
 ported); the `>>1 & 0x7f7f7f7f` per-byte spawn-history decay; and the `TrafficControlEnum` gate
 (`Default` / `NoTraffic` / `NoVehicles` / `NoPeds` / `BanFaction` / `SingleFaction`) that decides
 whether a given faction channel may spawn in a zone. `PopulationWorld::tick` does not call
-`density_update` yet: its desired counts come from the region select `FUN_004D60E0` and its placer's
-lists from `FUN_00503020`, neither ported.
+`density_update` yet: its placer's lists come from `FUN_00503020`, not ported.
+
+`regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
+region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
+region (`add`, the component activate `0x66B3A0` -> `0x2478250`), going to sleep removes it
+(`remove`, `0x66B3C0` -> `0x2465E50`); `region_select` is `FUN_004D60E0`: the list pass `0x2460960`
+(a region whose widened rect holds a player's anchor becomes active), then per player the
+highest-priority active region whose `LineRegion` polygon holds the anchor, the smaller edge margin
+breaking ties, gives its people / vehicles, or 2 / 2 when none does. Nothing calls it per frame yet,
+and the host does not add regions on activation yet.
 
 `components` carries the population reflection components with their m2 hashes, record strides and
 recovered field defaults: `PopulationDensity`, `PopulationDynamicRoad`, `PopulationFlow`,
@@ -51,6 +59,7 @@ Provenance as the source itself states it:
 | Per-frame fan-out | `PgSysPopulation::Update`, PC `FUN_00502510` (code map §3). |
 | Death system | PC `FUN_00500b40` (DeathCheck) → `FUN_00500ac0` (DeathCompute); pending list `DAT_00dd12e8` / count `DAT_00dd13ec`, timers `DAT_017959d0[i*0xc]`. Budget **20/frame** from the Xbox `li 0x14`; the 9-entry squared-distance table from Xbox `FUN_8235efc0` (code map §4). |
 | Density | Spawn-history decay `(w >> 1) & 0x7f7f7f7f` = PC `FUN_004e0510`. `DensityUpdate` = PC `FUN_005051A0` and its dispatchers `0x509680` / `0x509700` / `0x5098E0` / `0x509C50` / `0x509620` / `0x509490` / `0x5091E0` / `0x509240` / `0x509380` / `0x5093E0`, ported from the bytes; gate P1 (`tests/density_update_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. |
+| Regions | Region select PC `FUN_004D60E0`, list pass `0x2460960` (activation test `0x4D6410`, anchor test `0x4D6790`), `LineRegion` test `0x28F1000` -> `0x45EBB0`, add `0x2478250` / init `0x4D6300`, remove `0x2465E50`, ported from the bytes; gate P2 (`tests/region_select_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. The data: `mercs2_engine::worldutil::population_region_sources`, joined to the mid-mission capture's nine regions. |
 | Simple spawners | `UpdateSimpleSpawners`, Xbox `FUN_82338768` ↔ PC `FUN_004e4100`; register `FUN_004e4620`; family procs `FUN_004e1590/1ad0/2110/1d50` draining queues `DAT_00dccb00/ce30/cfd0/d300` (Xbox lists `0x82C1F488/7B8/958/C88`). Class-manager `@0x00DF8510`. Instance field layout `+0x20 … +0x8c` recovered from the consumers (code map §6). |
 | Pool caps | `cdbsizes.ini`: `PopulationSimpleSpawner` 768, `PopulationList` 1024, `SpawnerAdjust` 16/16, `SpawnOnDeath` 384/128 (PC image strings). |
 | Component hashes/strides | The ECS census (`desc+0x24` stride, pool budget); each `*_HASH` is asserted equal to `mercs2_formats::hash::pandemic_hash_m2(ClassName)` in the crate's own tests. |
@@ -58,8 +67,7 @@ Provenance as the source itself states it:
 | `SPAWN_EVENT_HASH` | `0x7962caf5` — the `Event.Post` hash the spawn pipeline fires, PC `FUN_004b7ab0(0x7962caf5, …)` (code map §9). |
 
 **Deliberately not built** (per the code map's §11 reimpl disposition): the main ambient driver body
-`FUN_00503020` (unread), the per-player "best-priority containing region" spatial select (a data
-query), the terminal spawn worker `0x24F3200` (SecuROM-VM dispatched — the seam that turns a
+`FUN_00503020` (unread), the terminal spawn worker `0x24F3200` (SecuROM-VM dispatched — the seam that turns a
 `SpawnRequest` into an entity), the 9 binding-table-only cfunc bodies (§7), and the CacheIn/CacheOut
 kept-ring (streaming-coupled). These are represented as inputs and seams, never as invented bodies.
 
@@ -152,6 +160,7 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 | (crate root) | `PopulationWorld` — the host-owned bundle (`deaths` / `spawners` / `units`), the `tick` fan-out, the `take_requests` / `take_retired` drains, `tweak_attached_spawners`, and `SPAWN_EVENT_HASH`. |
 | `death` | `DeathQueue` / `PendingDeath` + `DEATH_BUDGET_PER_FRAME` (20) and `DEATH_DISTANCE_SQ_TABLE` (9 squared radii) — the round-robin, distance-gated retirement of aged-out bodies. |
 | `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
+| `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
 | `units` | `UnitCatalog` / `UnitChoice` — what a fired spawner spawns (`FUN_004E4150`): its `UnitList` drawn by its `UnitListWeighting` over the `PopulationList` data (`mercs2_formats::unit_list`), with the `Exhaustive*` bags and the vehicle set. |
 | `slot_table` | The pursuit/skirmish seed-table constants (`FUN_004d9840` / `FUN_004d742c`). |
@@ -165,12 +174,14 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 * **Confirm-live items are flagged in the source, not smoothed over.**
   * The death distance table's numeric constants were read on **Xbox** (`FUN_8235efc0`); the PC gate
     uses the same distance-select logic but the values were not read out on PC (§10.4).
-* **`PopulationDensity::caps` is five opaque ints.** The exact per-slot meaning lives in the unread
-  ambient driver `FUN_00503020` and the region select `FUN_004D60E0`, so the columns are carried
-  verbatim. Likewise `SkirmishSpawnList::slots` is six raw ints — the engine mechanism picks
-  *a slot*, the *meaning* is content-authored data.
-* **Which region contains the player is the caller's decision.** The "best-priority containing region"
-  select (`FUN_004D60E0`, writer of the desired counts `density_update` reads) is not ported.
+* **`PopulationDensity` is the seven words the region init `0x4D6300` reads**: people, vehicles, two
+  name references, priority, traffic control, faction. `SkirmishSpawnList::slots` is six raw ints — the
+  engine mechanism picks *a slot*, the *meaning* is content-authored data.
+* **A region's `+0x3C` is unknown where it needs the faction hash `0x4DEE00`** (`Region::mask` `None`);
+  nothing ported reads it.
+* **`RegionFrame::changed` marks unported work.** When a region changed list, retail requeues the
+  membership pool `[0x17BFE48]` for a containing-region lookup (`0x2460C77` -> `0x4DEC10`); the
+  reference calls (`RegionOp`) belong to the population lists, also unported.
 * **Bounds.** A full spawn queue **drops** overflow (counted by `SpawnQueue::dropped()`), it does not
   overwrite; `SimpleSpawnerManager::register` **refuses** the 769th spawner (returns `None`).
 * **`PopulationSimpleSpawner` is a class-manager, not a flat descriptor** — which is why it never
