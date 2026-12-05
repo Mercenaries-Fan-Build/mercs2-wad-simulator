@@ -20,8 +20,9 @@ use mercs2_physics::hkp::{sse, x87};
 
 use crate::placer::{RoadLookup, RoadView};
 
-/// The table's slots (`push 0x400` before every probe `0x8242B0` of `0x1794908`; the insert `0x50B390` masks with
-/// `0x3FF`).
+/// The table's slots: the probe `0x8242B0` of `0x1794908` takes 0x400 (`push 0x400` in `0x506220` and the release
+/// `0x633101`; the lookup pushes `[0x2460508]`, 0x400 in both captures and 0 in the exe image, so set at run time); the
+/// insert `0x50B390` masks with `0x3FF`.
 pub const ROAD_TABLE_SLOTS: usize = 0x400;
 /// The entries the pool holds: `0x176B900..0x1793900` in steps of 0xA0, pushed on the free list `0xDD0270` (count
 /// `[0xDD1274]`, cap `[0xDD1278]` = 0x400) by `0x501059..0x50108C`.
