@@ -293,6 +293,14 @@ impl RuntimePhysicalLinks {
         self.attached.probe(attached, None).map(|b| self.owners.keys[self.attached.slots[b] as usize])
     }
 
+    /// The record of the first row index 2 finds for `attached`, the row [`Self::owner_of`] reads the owner of
+    /// (`FUN_00648D80` on `+0x50`, then the record at `[0xDF9180 + (s >> [0xDF9136])·4] + (s & ([0xDF9130] − 1))
+    /// · [0xDF9134]` with `s = [0xDF9174 + b·4]`, as the seat complete `FUN_0053A460` reads it at
+    /// `0x53A5F1..0x53A632`).
+    pub fn record_of(&self, attached: u32) -> Option<&LinkRecord> {
+        self.attached.probe(attached, None).map(|b| &self.records[self.attached.slots[b] as usize])
+    }
+
     /// The record of the (owner, sub-key) row.
     pub fn record(&self, owner: u32, sub_key: u32) -> Option<&LinkRecord> {
         self.owner_buckets(owner)
@@ -431,6 +439,19 @@ mod tests {
     #[test]
     fn g16_walks_and_owner_reads_match_the_exe_on_the_mid_mission_capture() {
         g16(include_str!("../gate_data/physical_link/g16_physical_link_MM.tsv"));
+    }
+
+    /// `record_of` reads the row `owner_of` reads: an attached key under two owners answers the first row index
+    /// 2 finds, then, that row erased, the other.
+    #[test]
+    fn record_of_reads_the_row_owner_of_reads() {
+        let mut l = RuntimePhysicalLinks::new();
+        l.insert(10, 500, 7, LinkRecord::attached_at(0x11, 500));
+        l.insert(11, 500, 8, LinkRecord::attached_at(0x22, 500));
+        assert_eq!((l.owner_of(500), l.record_of(500).map(|r| r.hardpoint)), (Some(10), Some(0x11)));
+        assert!(l.remove(10, 500).unwrap());
+        assert_eq!((l.owner_of(500), l.record_of(500).map(|r| r.hardpoint)), (Some(11), Some(0x22)));
+        assert!(l.record_of(600).is_none());
     }
 
     #[test]
