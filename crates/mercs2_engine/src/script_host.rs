@@ -706,7 +706,10 @@ impl GameScriptHost {
     /// Attach the streaming executor `Pg.Spawn` registers runtime entities in. It must share this
     /// host's [`guids`](Self::guids). The executor must not be borrowed while Lua runs: a `Pg.Spawn`
     /// then is an error.
+    /// The executor shares this host's RuntimePhysicalLink relation (`0xDF9110`): its spawn worker adds the
+    /// template links there, as `Object.Attach` adds its own.
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
+        stream.borrow_mut().attach_links(self.links.clone());
         self.stream = Some(stream);
     }
 
@@ -2247,7 +2250,8 @@ impl EngineHost for GameScriptHost {
         if (owner as i32) <= 0 || attached == 0 {
             return Ok(None);
         }
-        if (attached as i32) < 0 {
+        let instanced = (attached as i32) < 0;
+        if instanced {
             // `0x005D11AF`: a template child is instanced by `0x006746D0` at the hardpoint's world transform
             // (`0x008244D0`); below 1 → nil. STAND-IN: the hardpoint transform is the parent's position and
             // yaw (as `Object.GetHardpointPosition`'s). The instancer's two trailing 0 arguments are taken as
@@ -2265,7 +2269,13 @@ impl EngineHost for GameScriptHost {
             }
         }
         // `0x005D121A`: FUN_00649180(&0xDF9110, parent, child, sub-key = child, {hardpoint, child, identity}).
-        self.links.borrow_mut().insert(owner, attached, attached, mercs2_core::LinkRecord::attached_at(hardpoint, attached));
+        // The container's add listeners (`0x4FD4C0`, `0x5182C0`) are not run here (inventory row 26).
+        let record = if instanced {
+            mercs2_core::LinkRecord::attached_instance_at(hardpoint, attached)
+        } else {
+            mercs2_core::LinkRecord::attached_at(hardpoint, attached)
+        };
+        self.links.borrow_mut().insert(owner, attached, attached, record);
         Ok(Some(u64::from(attached)))
     }
     fn object_detach(&mut self, parent: u64, child: u64) -> Result<Option<bool>, String> {
