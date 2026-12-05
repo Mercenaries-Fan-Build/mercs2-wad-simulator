@@ -40,7 +40,8 @@ use super::broadphase::{finish_deferred, remove_duplicates, AabbCache, Broadphas
 use super::contact::{chain_callback_flags, ContactPoint};
 use super::entities::{Entities, OwnerCall};
 use super::entity::{stamp_world_select_flags, RigidBody};
-use super::input::{CollisionInput, QualityInputs};
+use super::input::{AgentConfig, CollisionInput, QualityInputs};
+use super::shape_cast::{world_shape_cast, GameCastCollector, WorldShapeCast, WorldShapeCastHit};
 use super::integrate::integrate_single_object;
 use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
 use super::motion::Motion;
@@ -2109,6 +2110,15 @@ impl HavokWorld {
     /// `owner_of` answers it (`None`: no link).
     pub fn game_ray(&self, ray: &GameRay, owner_of: &dyn Fn(BroadphaseHandle) -> Option<u32>) -> Result<Option<GameRayHit<BroadphaseHandle>>, String> {
         game_ray(&self.broadphase, ray, &mut |h| Ok(self.collidable(h)), owner_of)
+    }
+
+    /// The car's world shape cast `0x414CD0` over this world ([`world_shape_cast`]; the notes page's §16.13):
+    /// this broadphase (`+0x54`), the agent config of its collision input (`+0x6C` → `+0x6C`; the world does not
+    /// hold it, so the caller passes it: [`AgentConfig::opening_level`] is the captures'), each handle's
+    /// collidable as [`Self::collidable`] gives it, and `collector` (its ignore keys, any-hit byte and each
+    /// struck object's owner).
+    pub fn shape_cast(&self, cast: &WorldShapeCast, config: &AgentConfig, collector: &mut GameCastCollector<'_, BroadphaseHandle>) -> Result<Option<WorldShapeCastHit<BroadphaseHandle>>, String> {
+        world_shape_cast(&self.broadphase, config, cast, &mut |h| Ok(self.collidable(h)), collector)
     }
 
     /// The game's box query `0x404630` over this world ([`box_query`]; the notes page's §16.10): this
