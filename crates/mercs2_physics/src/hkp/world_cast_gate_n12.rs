@@ -2672,6 +2672,16 @@ impl G10b {
         Collidable { shape, key: node.key, motion: node.motion, filter_info: node.filter_info }
     }
 
+    /// Whether a point whose cdBodyB has key `key` under node `n`'s root came from a MOPP child's triangle: the root
+    /// is a list and `key` names none of its convex children. A triangle key equal to a convex child's index counts
+    /// as that child's, so the count is a lower bound.
+    fn is_mopp_child(&self, n: usize, key: u32) -> bool {
+        match self.collidable(n).shape {
+            Some(RootShape::List(l)) => !matches!(l.children.get(key as usize).map(|c| &c.shape), Some(ChildShape::Convex(_))),
+            _ => false,
+        }
+    }
+
     fn owner(&self, n: usize) -> CastOwner {
         match self.nodes[n].link {
             0 => CastOwner::NoLink,
@@ -2701,27 +2711,20 @@ impl G10b {
 /// The car's layer mask (`0x44D0FF`).
 const G10B_CAR_MASK: u32 = 0x364D8;
 
-/// G10b on one capture's world: on every row whose cast the exe never took through a list's MOPP child (agent
-/// #13's `0x8AA780` → `0x8C82C0`, the unported MOPP linear-cast machine) the port's record, its collector's
-/// earlyOut and held point and the sequence of points handed to `0x412EC0` equal the exe's; on every row that did,
-/// the port refuses the cast naming `0x8AA780`. Among the rows: hits under lists (the flip collector), any-hit and
-/// ignore rows, and car-mask rows on which the exe's `0x724F10` refused a node of layer 1 (terrain).
+/// G10b on one capture's world: on every row the port's record, its collector's earlyOut and held point and the
+/// sequence of points handed to `0x412EC0` equal the exe's. Among the rows: hits under lists (the flip collector),
+/// rows through a list's MOPP child (agent #13's `0x8AA780` → `0x8C82C0` → the AABB-cast VM `0x92A0C0` /
+/// `0x928E00`) with points from its triangles, any-hit and ignore rows, and car-mask rows on which the exe's
+/// `0x724F10` refused a node of layer 1 (terrain).
 fn g10b_gate(bytes: &'static [u8], file: &str, sweep_text: &str, label: &str) {
     let t = g10b_table(bytes, file);
     let (bp, _) = sweep(sweep_text);
     assert_eq!(t.nodes.len(), bp.nodes().len(), "{file} nodes against the sweep");
     let mut bad = Vec::new();
-    let (mut hits, mut events, mut listed, mut terrain_refused, mut refused) = (0usize, 0usize, 0usize, 0u32, 0usize);
+    let (mut hits, mut events, mut listed, mut terrain_refused, mut mopp_rows, mut mopp_points) = (0usize, 0usize, 0usize, 0u32, 0usize, 0usize);
     for (i, row) in t.rows.iter().enumerate() {
         if row.mask == G10B_CAR_MASK {
             terrain_refused += row.filters[1];
-        }
-        if row.filters[3] > 0 {
-            match t.cast(&bp, row) {
-                Err(e) if e.contains("0x8AA780") => refused += 1,
-                other => bad.push(format!("row {i} ({}): the exe took 0x8AA780, the port answered {other:08X?}", row.category)),
-            }
-            continue;
         }
         match t.cast(&bp, row) {
             Ok(got) => {
@@ -2731,22 +2734,26 @@ fn g10b_gate(bytes: &'static [u8], file: &str, sweep_text: &str, label: &str) {
                 hits += usize::from(got.hit.is_some());
                 events += got.events.len();
                 listed += got.events.iter().filter(|e| matches!(t.collidable(e.1 as usize).shape, Some(RootShape::List(_)))).count();
+                if row.filters[3] > 0 {
+                    mopp_rows += 1;
+                    mopp_points += got.events.iter().filter(|e| t.is_mopp_child(e.1 as usize, e.2)).count();
+                }
             }
             Err(e) => bad.push(format!("row {i} ({}): {e}", row.category)),
         }
     }
     println!(
-        "[{label}] {} rows: {hits} hits, {events} points ({listed} under lists); {refused} rows through the unported 0x8AA780 refused; the car mask's layer-1 refusals {terrain_refused}; {} differ",
+        "[{label}] {} rows: {hits} hits, {events} points ({listed} under lists); {mopp_rows} rows through 0x8AA780, {mopp_points} points from MOPP triangles; the car mask's layer-1 refusals {terrain_refused}; {} differ",
         t.rows.len(),
         bad.len()
     );
     assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), t.rows.len(), bad.iter().take(10).cloned().collect::<Vec<_>>().join("\n"));
-    assert!(hits > 0 && listed > 0 && terrain_refused > 0, "a row kind the gate needs is missing");
-    assert!(t.rows.iter().any(|r| r.any_hit && r.filters[3] == 0) && t.rows.iter().any(|r| !r.ignore.is_empty() && r.filters[3] == 0), "no gated any-hit or ignore rows");
+    assert!(hits > 0 && listed > 0 && terrain_refused > 0 && mopp_rows > 0 && mopp_points > 0, "a row kind the gate needs is missing");
+    assert!(t.rows.iter().any(|r| r.any_hit) && t.rows.iter().any(|r| !r.ignore.is_empty()), "no any-hit or ignore rows");
     for (name, changed) in &t.negatives {
         // A changed row is listed when any word of the generator's answer changes, the filter tap counts included,
         // which the port does not answer: only a changed record, collector or point list counts here.
-        let gated: Vec<_> = changed.iter().filter(|(i, want)| t.rows[*i].filters[3] == 0 && *want != t.rows[*i].want).collect();
+        let gated: Vec<_> = changed.iter().filter(|(i, want)| *want != t.rows[*i].want).collect();
         assert!(!gated.is_empty(), "negative {name} changes no row the port answers");
         for (i, want) in gated.iter().copied() {
             let got = t.cast(&bp, &t.rows[*i]);
