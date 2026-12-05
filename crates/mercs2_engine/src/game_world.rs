@@ -1550,11 +1550,22 @@ fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::World, key:
 }
 
 /// The records an entity carries beyond its visual, taken off it: the `RuntimeInventory`, whose
-/// listener's deactivate is `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`), so it outlives the visual.
+/// listener's deactivate is `ret 4` (`0x848E30`, vtable `0xBCC4D4` `+0x1C`), so it outlives the visual; and
+/// the `Equipment` row a spawn answers ([`StreamingWorld::bind_equipment`]), a data row no deactivate
+/// touches.
 fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Option<mercs2_core::hecs::EntityBuilder> {
-    let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok()?;
+    let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok();
+    let equipment = world.remove_one::<crate::combat::components::Equipment>(e).ok();
+    if inventory.is_none() && equipment.is_none() {
+        return None;
+    }
     let mut records = mercs2_core::hecs::EntityBuilder::new();
-    records.add(inventory);
+    if let Some(inventory) = inventory {
+        records.add(inventory);
+    }
+    if let Some(equipment) = equipment {
+        records.add(equipment);
+    }
     Some(records)
 }
 
@@ -2935,6 +2946,7 @@ impl StreamingWorld {
     ///   listener's complete tests before it appends the 0.75 s fade-in (`0x6698AD`);
     /// - out of every viewer's range with the template's `HibernationControl` Flags set, the entity is
     ///   removed again and the spawn returns `None`;
+    /// - a kept key answers its template's `Equipment` row from here on ([`Self::bind_equipment`]);
     /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`);
     ///   its visual follows at the next presented step.
     ///
@@ -2950,13 +2962,14 @@ impl StreamingWorld {
         let o = self.catalog.add_spawn(key, template, pos, quat, !non_static, fade_in, &self.templates)?;
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
         let mask = self.grid.insert(&o.registration(), true) & 0x0F;
+        if mask == 0 && o.hibernation.is_some_and(|h| h.flags) {
+            self.grid.remove(key);
+            self.catalog.remove(&[key]);
+            self.guids.borrow_mut().remove(key);
+            return Ok(None);
+        }
+        self.bind_equipment(key, template)?;
         if mask == 0 {
-            if o.hibernation.is_some_and(|h| h.flags) {
-                self.grid.remove(key);
-                self.catalog.remove(&[key]);
-                self.guids.borrow_mut().remove(key);
-                return Ok(None);
-            }
             return Ok(Some(key));
         }
         let deferred = flags & 8 != 0;
@@ -2995,6 +3008,38 @@ impl StreamingWorld {
             }
         };
         crate::combat::inventory::equipment_link_complete(world, e).map_err(|err| format!("0x{key:08X}: {err}"))
+    }
+
+    /// The `Equipment` row (`0x017BCDB8`) the spawned `key` answers, kept as the `Equipment` component of its
+    /// entity (bound to `key` here, records only, when none is; its visual joins it, [`Self::onto_bound`]).
+    /// The container's `[+0x08]` bit 3 is clear (0 in the new-game capture), so the lookup `FUN_005857E0`
+    /// takes the slow path `FUN_00649C00`: the key's own row, else its SceneObject template's (`+0x14`,
+    /// which `FUN_00673070` has just written). Only the COMP loaders write the container (`FUN_0064A600` at
+    /// `0x0063A213` and `0x0065B1B6`), so a runtime key has no row of its own: the template's row it is (the
+    /// new-game Carbine `0x40005256` has no Equipment row; its template `0x80007212` has TYPE 0). A template
+    /// without a row binds nothing.
+    fn bind_equipment(&mut self, key: u32, template: u32) -> Result<(), String> {
+        let Some(row) = self.templates.equipment.get(&template) else { return Ok(()) };
+        let class = row.slot_class().map_err(|e| format!("spawn 0x{key:08X} of 0x{template:08X}: {e}"))?;
+        let world = self
+            .world
+            .clone()
+            .ok_or_else(|| format!("spawn 0x{key:08X} of 0x{template:08X}: its Equipment row needs an ECS world attached"))?;
+        let mut world = world
+            .try_borrow_mut()
+            .map_err(|_| format!("spawn 0x{key:08X} of 0x{template:08X}: its Equipment row while the ECS world is borrowed"))?;
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        let e = match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        };
+        world
+            .insert_one(e, crate::combat::components::Equipment { class })
+            .map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
     }
 
     /// `key`'s visual entity `built`, joined onto the entity `key`'s records already live on: that entity
@@ -4429,6 +4474,24 @@ mod stream_collision_tests {
         crate::combat::inventory::equipment_link_complete(&mut world, e).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(world.get::<&RuntimeInventory>(e).unwrap().weapon_visibility, WeaponVisibility(1));
         assert!(world.get::<&ModelRef>(e).is_ok());
+    }
+
+    /// A spawned weapon's `Equipment` row ([`StreamingWorld::bind_equipment`]) is data no deactivate touches:
+    /// its hibernate leaves it on the same handle, still bound, with the visual's components gone.
+    #[test]
+    fn the_equipment_row_outlives_a_hibernate() {
+        use crate::combat::components::{Equipment, EquipmentType};
+        use mercs2_core::{ModelRef, Transform};
+        const KEY: u32 = 0x4000_5256;
+        let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+        let e = world.spawn((Equipment { class: EquipmentType::Secondary },));
+        guids.bind(KEY, e);
+        let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
+        release_visual(&mut guids, &mut world, KEY, e);
+        assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the row's entity stays bound");
+        assert!(world.get::<&ModelRef>(e).is_err(), "the visual's components went");
+        assert_eq!(*world.get::<&Equipment>(e).unwrap(), Equipment { class: EquipmentType::Secondary });
     }
 
     /// A visual with no records, and any visual of a destroyed (unbound) key, goes whole.
