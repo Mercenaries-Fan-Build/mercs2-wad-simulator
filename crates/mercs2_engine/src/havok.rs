@@ -1001,9 +1001,11 @@ pub struct CarActorWheel {
     /// `SuspCmpLength`, row 3 + row 1·L per lane (`0x44E0FA`–`0x44E152`): the rotation through its
     /// quaternion, the translation (`+0xE0`) that point with w 0.
     pub transform: Transform,
-    /// `+0x00`: the wheel's ground contact, above 0 while it touches (the casts of applyAction's part b
-    /// write it; [`CarActor::ground_slope`] reads it); 0 from the ctor (`0x44E21B`).
-    pub contact: f32,
+    /// `+0x00`: 0 from the ctor (`0x44E21B`); written by applyAction's later parts (not read). Its readers:
+    /// [`CarActor::ground_slope`] (`0x44CC90`) takes the wheels whose value is above 0, `0x44A550` counts the
+    /// wheels whose value equals `[0xBA8724]` 0.4. Every wheel of the mid-mission capture holds 0.4. That it
+    /// is a ground-contact state is INFERRED (from those readers), not read from its writers.
+    pub state_00: f32,
     /// `+0x1C`..`+0x24`: the ground normal under the wheel; (0, 1, 0) from the ctor (`0x44E1B2`–`0x44E1BC`).
     pub normal: [f32; 3],
 }
@@ -1019,7 +1021,9 @@ pub struct CarContactListener {
     /// frame and its parts (`0x44DE03`, `0x44DE38`). The ctor does not write it, so a point added before
     /// the actor's first applyAction reads the allocator block's old byte (`0x84DCE0` pops a free-list
     /// block without clearing it): an undefined read (retail-defect catalog #48); the port starts it at 0.
-    pub driven: bool,
+    /// What the owner's `+0x40` means is not read (its setter is `0x42C0A0`, vtable `+0x34`; its callers are
+    /// not read).
+    pub owner_flag_40: bool,
     /// `+0x18`: the record's `PitAttack` (`+0x17C`).
     pub pit_attack: f32,
     /// `+0x1C`: added points less removed ones.
@@ -1042,7 +1046,7 @@ impl CarContactListener {
     /// `velocity` (`+0x1A0`), against `partner`, with the point's restitution byte (the event's
     /// properties `+0x18`, byte `+0xD`):
     ///
-    /// 1. With [`CarContactListener::driven`] set: a partner that is no entity is the null read at
+    /// 1. With [`CarContactListener::owner_flag_40`] set: a partner that is no entity is the null read at
     ///    `0x449044`, a retail crash: an error. A fixed or keyframed partner (motion type 7 or 6,
     ///    `0x44904A`/`0x44904E`) is let be. Any other partner goes to its `0x2001` link (`0x407BC0`) and
     ///    the link's owner: a car (vtable `+0xE0` = 2) to `0x4491F0` (the pit test, which may queue a
@@ -1055,7 +1059,7 @@ impl CarContactListener {
     pub fn point_added(&mut self, velocity: [f32; 4], partner: CarContactPartner, restitution: &mut u8) -> Result<(), String> {
         use mercs2_physics::hkp::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
         use mercs2_physics::hkp::sse;
-        if self.driven {
+        if self.owner_flag_40 {
             match partner {
                 CarContactPartner::NotAnEntity => {
                     return Err("the car's contact listener 0x448FE0 reads the motion type of a partner that is no entity (a null read at 0x449044, a retail crash)".into());
@@ -1084,8 +1088,8 @@ impl CarContactListener {
 }
 
 impl CarActor {
-    /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's `+0x40` is
-    /// `driven`, up to its call of the suspension `0x449DC0` (applyAction's part b), which is not ported:
+    /// applyAction `0x44DB60` with step dt `dt` on the actor's body `body`, whose owner's byte `+0x40`
+    /// (vtable `+0x30` = `0x42C090`) is `owner_flag_40`, up to its call of the suspension `0x449DC0` (applyAction's part b), which is not ported:
     /// the frame runs, then an error names the rest.
     ///
     /// 1. Friction (`0x44DC41`–`0x44DC7C`): 0 when the body's up axis has a y above 0 (rotation column 1,
@@ -1104,7 +1108,7 @@ impl CarActor {
     ///
     /// The frame's rigid inverse of the body's matrix (`0x4017A0` into `[esp+0x60]`) is read by nothing:
     /// it is not ported.
-    pub fn apply_action(&mut self, body: &mut mercs2_physics::hkp::RigidBody, driven: bool, dt: f32) -> Result<(), String> {
+    pub fn apply_action(&mut self, body: &mut mercs2_physics::hkp::RigidBody, owner_flag_40: bool, dt: f32) -> Result<(), String> {
         use mercs2_physics::hkp::sse;
         let up_y = body.motion.rotation[1][1];
         let friction = if up_y > 0.0 { 0.0 } else { f32::from_bits(CAR_OVERTURNED_FRICTION) };
@@ -1128,14 +1132,14 @@ impl CarActor {
         self.timer = if t > 0.0 { t } else { 0.0 };
         Err(format!(
             "car actor applyAction 0x44DB60 (owner +0x40 {}): the suspension and tyres 0x449DC0, the drive {} and attitude 0x44BF00, and the listener's +0x14 store (0x44DE03 / 0x44DE38) are not ported",
-            u8::from(driven),
-            if driven { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
+            u8::from(owner_flag_40),
+            if owner_flag_40 { "0x44A970 / 0x44B4C0" } else { "0x44A6A0 / 0x44B430" }
         ))
     }
 
     /// `0x44CC90` (edi = the actor): the ground slope's traction factor (`+0x178`).
     ///
-    /// - The wheels whose contact (`+0x00`) is above 0 (`comiss`/`jbe`): their normals summed in wheel
+    /// - The wheels whose `+0x00` ([`CarActorWheel::state_00`]) is above 0 (`comiss`/`jbe`): their normals summed in wheel
     ///   order (SSE), each lane times 1/n (`cvtsi2ss`, `divss`); none gives 0 (`0x44CDF5`).
     /// - Their mean's length √((y² + z²) + x²) (SSE, the root at 53 bits) and, when above 0
     ///   (`fcomip`/`jbe` on the 53-bit root), the angle from the vertical asin(√(z² + x²) / length),
@@ -1150,7 +1154,7 @@ impl CarActor {
         let mut s = [0.0f32; 3];
         let mut n = 0i32;
         for w in &self.wheels {
-            if w.contact > 0.0 {
+            if w.state_00 > 0.0 {
                 for (k, sum) in s.iter_mut().enumerate() {
                     *sum = sse::add(w.normal[k], *sum);
                 }
@@ -1330,7 +1334,7 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         for k in 0..3 {
             matrix[12 + k] += matrix[4 + k] * l;
         }
-        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix), contact: 0.0, normal: [0.0, ONE, 0.0] });
+        built.push(CarActorWheel { record: *w, transform: matrix_to_transform(&matrix), state_00: 0.0, normal: [0.0, ONE, 0.0] });
     }
     if body.body.motion.motion_type == MOTION_FIXED {
         return Err(format!("car 0x{guid:08X}: node {}: the actor ctor sets the mass of a fixed body (0x4499BB), whose motion's setMass is not ported", body.node));
@@ -1367,7 +1371,7 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
         slope_range: sse::mul(degree, f32::from_bits(CAR_SLOPE_RANGE_DEGREES)),
         age: f32::from_bits(CAR_AGE_START),
         timer: 0.0,
-        listener: CarContactListener { driven: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
+        listener: CarContactListener { owner_flag_40: false, pit_attack: record.f32(CAR_PIT_ATTACK), points: 0 },
     })
 }
 
@@ -4392,18 +4396,20 @@ mod retail {
     ///   and 0; friction NaN; fast; 65 m/s; a spin about an offset centre of mass; no wheel in contact;
     ///   wheels on a slope): [`CarActor::apply_action`] errs naming `0x449DC0` and leaves the body's
     ///   friction and the actor's `+0x26C`, `+0x174`, `+0x16C`, `+0x178`, `+0x27C` as the exe's frame
-    ///   does, bit for bit. The script checks that the frame writes nothing else outside the stack.
-    /// - The ground slope `0x44CC90` alone on 760 random wheel contacts and normals:
+    ///   does, bit for bit, and the exe reaches `0x449DC0` with bl = the owner's `+0x40`. The script
+    ///   checks that the frame writes nothing else outside the stack.
+    /// - The ground slope `0x44CC90` alone on 760 random wheel states and normals:
     ///   [`CarActor::ground_slope`] gives each `+0x178` bit for bit.
-    /// - The listener: the added slot `0x448FE0` on 456 events (the listener's `+0x14` 0 and 1, the
-    ///   partner fixed, keyframed or another car's dynamic body, speeds around 5 m/s) and the removed
-    ///   slot `0x449120` on 57: [`CarContactListener::point_added`] gives each restitution byte and
-    ///   count, and errs exactly on the rows where the exe goes on to the partner's link `0x407BC0`.
+    /// - The listener: the added slot `0x448FE0` on 532 events (the listener's `+0x14` 0 and 1, the
+    ///   partner fixed, keyframed or another car's dynamic body, speeds around 5 m/s and exactly
+    ///   (5, 0, 0)) and the removed slot `0x449120` on 57: [`CarContactListener::point_added`] gives each
+    ///   restitution byte and count, and errs exactly on the rows where the exe goes on to the partner's
+    ///   link `0x407BC0`.
     ///
-    /// Negative controls (pinned counts): the speed at the centre of mass (ω × r left out) differs on
-    /// the spin rows; the slope's length summed (x² + y²) + z² differs on sweep rows; the listener
-    /// without its speed test differs on every row whose restitution the exe zeroed, and with `+0x14`
-    /// ignored it does not err where the exe reaches `0x407BC0`.
+    /// Negative controls (pinned counts, each computed): the speed at the centre of mass (ω × r left out)
+    /// changes frame rows; the slope's length summed (x² + y²) + z² changes sweep rows; the listener
+    /// without its speed test, and with `≥` 5 in place of `>`, changes rows; with `+0x14` ignored it does
+    /// not err where the exe reaches `0x407BC0`.
     #[test]
     fn the_mid_mission_cars_apply_action_part_a_is_the_exes() {
         use mercs2_physics::hkp::sse;
@@ -4435,7 +4441,7 @@ mod retail {
             let st = wheel_state(s);
             assert_eq!(st.len(), actor.wheels.len(), "the row's wheels");
             for (wh, (c, n)) in actor.wheels.iter_mut().zip(st) {
-                wh.contact = c;
+                wh.state_00 = c;
                 wh.normal = n;
             }
         };
@@ -4496,6 +4502,9 @@ mod retail {
             if got != want {
                 differ.push(format!("car 0x{guid:08X} {}: friction, +0x26C, +0x174, +0x16C, +0x178, +0x27C {got}, the exe's {want}", r["variant"]));
             }
+            if r["bl"] != r["flag40"] {
+                differ.push(format!("car 0x{guid:08X} {}: bl {} at 0x449DC0, owner +0x40 {}", r["variant"], r["bl"], r["flag40"]));
+            }
             if control != hex(&r["kmh"]) {
                 no_spin += 1;
             }
@@ -4522,7 +4531,7 @@ mod retail {
                 mid += 1;
             }
             // Control: the length's squares summed (x² + y²) + z².
-            let on: Vec<_> = actor.wheels.iter().filter(|w| w.contact > 0.0).collect();
+            let on: Vec<_> = actor.wheels.iter().filter(|w| w.state_00 > 0.0).collect();
             if !on.is_empty() {
                 let inv = sse::div(ONE, on.len() as f32);
                 let mut s = [0.0f32; 3];
@@ -4546,8 +4555,12 @@ mod retail {
 
         // The listener.
         let rows = table_rows(include_str!("../gate_data/car_apply/listener_MM.tsv"));
-        assert_eq!(rows.len(), 513, "the listener rows");
-        let (mut differ, mut zeroed, mut ungated) = (Vec::new(), 0, 0);
+        assert_eq!(rows.len(), 589, "the listener rows");
+        // The script's dynamic partner is another car's body: every car's first body has one motion type.
+        let dynamic: BTreeSet<u8> = built.values().map(|b| b.bodies[0].body.motion.motion_type).collect();
+        assert_eq!(dynamic.len(), 1, "the cars' first bodies' motion types {dynamic:?}");
+        let dynamic = *dynamic.first().expect("one motion type");
+        let (mut differ, mut no_test, mut at_least, mut ungated) = (Vec::new(), 0, 0, 0);
         for r in &rows {
             let guid = hex(&r["guid"]);
             let mut l = built[&guid].actor.clone().expect("the car's actor").listener;
@@ -4559,11 +4572,11 @@ mod retail {
                 }
                 continue;
             }
-            l.driven = r["gate14"] == "1";
+            l.owner_flag_40 = r["gate14"] == "1";
             let partner = match r["partner"].as_str() {
                 "fixed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::MOTION_FIXED },
                 "keyframed" => CarContactPartner::Entity { motion_type: mercs2_physics::hkp::motion::MOTION_KEYFRAMED },
-                "dynamic" => CarContactPartner::Entity { motion_type: built[&guid].bodies[0].body.motion.motion_type },
+                "dynamic" => CarContactPartner::Entity { motion_type: dynamic },
                 p => panic!("partner {p}"),
             };
             let v = v3(&r["velocity"]);
@@ -4578,11 +4591,17 @@ mod retail {
                     if g != format!("{} {}", r["restitution_out"], r["count_out"]) {
                         differ.push(format!("{what}: restitution, count {g}, the exe's {} {}", r["restitution_out"], r["count_out"]));
                     }
+                    // Controls: no speed test (the byte kept), and the test as √s ≥ 5.
+                    if r["restitution_out"] != r["restitution_in"] {
+                        no_test += 1;
+                    }
+                    let s = sse::add(sse::add(sse::mul(v[0], v[0]), sse::mul(v[1], v[1])), sse::mul(v[2], v[2]));
+                    let ge = if f64::from(s).sqrt() >= 5.0 { "00" } else { r["restitution_in"].as_str() };
+                    if ge != r["restitution_out"] {
+                        at_least += 1;
+                    }
                 }
                 (g, reached) => differ.push(format!("{what}: {g:?}, the exe reached 0x407BC0 {reached} times")),
-            }
-            if r["restitution_out"] != r["restitution_in"] {
-                zeroed += 1;
             }
             let mut ctl = built[&guid].actor.clone().expect("the car's actor").listener;
             if r["reached_407BC0"] == "1" && ctl.point_added(velocity, partner, &mut 0x33).is_ok() {
@@ -4590,7 +4609,7 @@ mod retail {
             }
         }
         assert_eq!(differ, Vec::<String>::new(), "listener answers otherwise than the exe's");
-        assert_eq!((zeroed, ungated), (196, 114), "rows whose restitution the exe zeroed (the control without the speed test differs on each); erring rows the control ignoring +0x14 lets through");
+        assert_eq!((no_test, at_least, ungated), (147, 93, 133),"rows the listener without its speed test changes; with ≥ 5; erring rows the control ignoring +0x14 lets through");
     }
 
     /// A car with no `_CarWheel` record carries on, as retail does (catalog #39): the actor ctor's centre
