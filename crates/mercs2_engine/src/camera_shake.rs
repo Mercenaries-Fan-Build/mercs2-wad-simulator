@@ -639,20 +639,7 @@ impl Shake {
 /// `D3DXVec3TransformNormal`: `mercs2_core::d3dx`), the quaternion becomes `record.quat ⊗ local`
 /// (`0x825051`–`0x82515E`, explicit SSE), and the change counter is incremented.
 pub fn apply_pose(record: &mut ShakeRecord, pose: &ShakePose) {
-    use mercs2_core::d3dx::{matrix_rotation_quaternion, quaternion_normalize, vec3_transform_normal};
-    let m3 = matrix_rotation_quaternion(quaternion_normalize(record.quat));
-    let m = [
-        m3[0][0], m3[0][1], m3[0][2], 0.0, m3[1][0], m3[1][1], m3[1][2], 0.0, m3[2][0], m3[2][1], m3[2][2], 0.0, 0.0, 0.0, 0.0, 1.0,
-    ];
-    let moved = vec3_transform_normal(pose.offset, &m);
-    let (p, q, r, s) = (record.quat[0], record.quat[1], record.quat[2], record.quat[3]);
-    let (a, b, c, d) = (pose.local[0], pose.local[1], pose.local[2], pose.local[3]);
-    let w = s * d - p * a - q * b - r * c;
-    let x = a * s + p * d - r * b + c * q;
-    let y = r * a + b * s + q * d - c * p;
-    let z = r * d - q * a + b * p + c * s;
-    record.pos = [record.pos[0] + moved[0], record.pos[1] + moved[1], record.pos[2] + moved[2]];
-    record.quat = [x, y, z, w];
+    (record.pos, record.quat) = mercs2_anim::pose::rigid_mul(record.pos, record.quat, pose.offset, pose.local);
     record.counter = record.counter.wrapping_add(1);
 }
 
