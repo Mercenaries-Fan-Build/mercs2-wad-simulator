@@ -6,10 +6,13 @@
 //! What the lookup reads outside the population (the containers' rows, a key's template and transform, the resident
 //! `path` assets) comes through [`RoadSource`].
 //!
+//! A table entry goes back to the pool when its road deactivates ([`RoadTable::deactivate`], `0x67BB40`, gate P9): the
+//! `Road` class handler (vtable `0xBCCE08` in the activation listener array `0xED3D20`, minted at `0x670AE0`) has
+//! deactivate `+0x1C` = `0x66C400` → `0x5066B0` = `[0x245F3E8]` = `0x67BB40`, which releases the entry (`0x633100`)
+//! and takes the road out of the active roads ([`ActiveRoads`], `0x602CD0`) the list fill walks.
+//!
 //! Not ported here:
-//! - the release of a table entry (`0x633100` → `0x50B5E0`, SecuROM; its caller is not read). The port never releases
-//!   an entry, so a pool the release would have refilled runs out: [`RoadTable::lookup`] then returns an error naming
-//!   `0x633100` where retail answers false.
+//! - the `PopulationDynamicRoad` deactivate (`0x66B600` → `0x5086C0` → `0x508720`), the other caller of `0x5066B0`.
 //! - the SecuROM helper `0x1A53CE0` the lookup adds to `out+0x20` on the `LaneZeroDirection` path
 //!   ([`RoadView::word_20`] errors there).
 //! - the lane counters `+0x40..+0x8B` of an entry (written by `0x506030` and its callers, the spawn's part); an entry
@@ -20,13 +23,18 @@ use mercs2_physics::hkp::{sse, x87};
 
 use crate::placer::{RoadLookup, RoadView};
 
-/// The table's slots: the probe `0x8242B0` of `0x1794908` takes 0x400 (`push 0x400` in `0x506220` and the release
-/// `0x633101`; the lookup pushes `[0x2460508]`, 0x400 in both captures and 0 in the exe image, so set at run time); the
-/// insert `0x50B390` masks with `0x3FF`.
+/// The slots of a [`KeyTable`]: the probe `0x8242B0` of `0x1794908` takes 0x400 (`push 0x400` in `0x506220` and the
+/// release `0x633101`; the lookup pushes `[0x2460508]`, the remove `0x2487E30` `[0x2460718]` and the active roads'
+/// remove `0x6A5500` `[0x2460110]`, 0x400 in both captures and 0 in the exe image, so set at run time); the inserts
+/// `0x50B390` / `0x4CC4B0` and the removes mask with `0x3FF`.
 pub const ROAD_TABLE_SLOTS: usize = 0x400;
-/// The entries the pool holds: `0x176B900..0x1793900` in steps of 0xA0, pushed on the free list `0xDD0270` (count
-/// `[0xDD1274]`, cap `[0xDD1278]` = 0x400) by `0x501059..0x50108C`.
+/// The entries the pool holds: `0x176B900..0x1793900` in steps of 0xA0 (entry `i` at `0x176B900 + 0xA0 i`), pushed in
+/// ascending order on the free list `0xDD0270` (count `[0xDD1274]`) by `0x501059..0x50108C`.
 pub const ROAD_POOL: usize = 0x400;
+/// `[0xDD1278]` = 0x400: the free list's cap; the release `0x633143` pushes an entry back only below it.
+pub const ROAD_FREE_CAP: usize = 0x400;
+/// `[0xDCFC38]` = 0x300 (the exe image and both captures): the active roads list's cap (`0x56F0A3`).
+pub const ACTIVE_ROADS_CAP: usize = 0x300;
 /// `[0xB9B664]` = 1.0.
 const ONE: f32 = 1.0;
 /// The steps `0x460F50` passes the segment length `0x463896` (`push 8`, `0x4613DE`).
@@ -218,6 +226,19 @@ impl RoadEntry {
         w[39] = self.w9c;
         w
     }
+
+    /// The entry of 40 words as the table holds them (the inverse of [`RoadEntry::words`]).
+    pub fn from_words(w: &[u32; 40]) -> RoadEntry {
+        let mut e = RoadEntry { matrix: [0.0; 16], counters: [0; 19], bounds: [0.0; 4], w9c: w[39] };
+        for (i, v) in e.matrix.iter_mut().enumerate() {
+            *v = f32::from_bits(w[i]);
+        }
+        e.counters.copy_from_slice(&w[16..35]);
+        for (i, v) in e.bounds.iter_mut().enumerate() {
+            *v = f32::from_bits(w[35 + i]);
+        }
+        e
+    }
 }
 
 /// `fld dword` / `fstp dword` of a float (`0x835E80`'s copy): a signalling NaN comes out quiet.
@@ -265,14 +286,166 @@ fn build_entry(src: &dyn RoadSource, key: u32, pos: [f32; 3], q: [f32; 4]) -> Ro
     RoadEntry { matrix, counters: [0; 19], bounds, w9c: 0 }
 }
 
-/// The runtime road table `0x1794908`: 0x400 key slots (0 empty; values `0x1793908`, count `[0x1793900]`) over a pool of
-/// [`ROAD_POOL`] entries handed out from the free list `0xDD0270`.
+/// The population's 0x400-slot key tables: open addressing over u32 keys (0 empty) with linear probing, a value per
+/// slot and a count. The runtime road table (keys `0x1794908`, values `0x1793908`, count `[0x1793900]`) and the active
+/// roads' index (the struct `0x175B8A8`: count `+0`, values `+8`, keys `+0x1008`) share the layout and the code:
+/// probe `0x8242B0`, insert `0x50B390` / `0x4CC4B0`, remove `0x2487E30` / `0x6A5500`. A probe that misses reads the
+/// table's miss value (`[0x1793904]`, `[0x175B8AC]`: 0 in the exe image and never written).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyTable<V> {
+    keys: Vec<u32>,
+    values: Vec<V>,
+    count: usize,
+}
+
+impl<V: Copy + Default> Default for KeyTable<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V: Copy + Default> KeyTable<V> {
+    /// Every slot 0, count 0 (the population's reset: `rep stosd` over the keys at `0x50152E`, the counts at
+    /// `0x501088` / `0x501551`).
+    pub fn new() -> KeyTable<V> {
+        KeyTable { keys: vec![0; ROAD_TABLE_SLOTS], values: vec![V::default(); ROAD_TABLE_SLOTS], count: 0 }
+    }
+
+    /// A table as a capture holds it: its 0x400 slots (key, value) and its count word.
+    pub fn from_slots(slots: &[(u32, V)], count: usize) -> Result<KeyTable<V>, String> {
+        if slots.len() != ROAD_TABLE_SLOTS {
+            return Err(format!("a key table has 0x{ROAD_TABLE_SLOTS:X} slots, not 0x{:X}", slots.len()));
+        }
+        Ok(KeyTable { keys: slots.iter().map(|s| s.0).collect(), values: slots.iter().map(|s| s.1).collect(), count })
+    }
+
+    /// The count word: incremented by each insert, decremented by each slot a remove clears.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Slot `i`: its key (0 empty) and value.
+    pub fn slot(&self, i: usize) -> (u32, V) {
+        (self.keys[i], self.values[i])
+    }
+
+    /// `FUN_008242B0` with 0x400 slots (`ecx` = key, `esi` = the keys): key 0 misses (`0x8242B9`); else linear from
+    /// `key % 0x400` to the end, then from 0 (`0x82435F..0x824390`), a 0 slot ends it.
+    pub fn probe(&self, key: u32) -> Option<usize> {
+        if key == 0 {
+            return None;
+        }
+        let start = key as usize % ROAD_TABLE_SLOTS;
+        (0..ROAD_TABLE_SLOTS).map(|i| (start + i) % ROAD_TABLE_SLOTS).take_while(|&s| self.keys[s] != 0).find(|&s| self.keys[s] == key)
+    }
+
+    /// The value of `key`, if the table holds it.
+    pub fn get(&self, key: u32) -> Option<V> {
+        self.probe(key).map(|s| self.values[s])
+    }
+
+    /// `FUN_0050B390` / `FUN_004CC4B0` (`ecx` / `edx` = key, the value by pointer): the first 0 slot from `key & 0x3FF`,
+    /// key and value written, the count incremented. Retail loops for ever on a table with no 0 slot; the port stops.
+    pub fn insert(&mut self, key: u32, value: V) -> Result<(), String> {
+        if self.keys.iter().all(|&k| k != 0) {
+            return Err(format!("0x50B390 / 0x4CC4B0: inserting 0x{key:08X} into a key table with no free slot (retail loops for ever)"));
+        }
+        let mut s = key as usize & (ROAD_TABLE_SLOTS - 1);
+        while self.keys[s] != 0 {
+            s = (s + 1) & (ROAD_TABLE_SLOTS - 1);
+        }
+        self.keys[s] = key;
+        self.values[s] = value;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// `0x2487E30` (`= [0x2459E1C]`, behind `0x50B5E0`) / `FUN_006A5500` (`= [0x245F7F4]`, behind `0x592010`), `ecx` =
+    /// key: false for key 0 or a miss; else the key's slot cleared and the count decremented, then each key of the run
+    /// that follows it (to the next 0 slot, wrapping) cleared, the count decremented, and inserted again with its value
+    /// (`0x50B390` / `0x4CC4B0`); true.
+    pub fn remove(&mut self, key: u32) -> Result<bool, String> {
+        let Some(s) = self.probe(key) else { return Ok(false) };
+        self.keys[s] = 0;
+        self.count -= 1;
+        let mut i = (s + 1) & (ROAD_TABLE_SLOTS - 1);
+        while self.keys[i] != 0 {
+            let (k, v) = (self.keys[i], self.values[i]);
+            self.keys[i] = 0;
+            self.count -= 1;
+            self.insert(k, v)?;
+            i = (i + 1) & (ROAD_TABLE_SLOTS - 1);
+        }
+        Ok(true)
+    }
+}
+
+/// The roads the list fill walks: the list `0xDCF030` (count `[0xDCFC34]`, cap [`ACTIVE_ROADS_CAP`]) and its index, the
+/// key table `0x175B8A8` (each value 1). A road's activation adds it (`0x506620` → `0x50A0D0` = `0x56F060`), its
+/// deactivate takes it out ([`RoadTable::deactivate`] → `0x50A130` = `0x602CD0`); `0x4DF0C0` (called from `0x503633` in
+/// the list fill) walks the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActiveRoads {
+    list: Vec<u32>,
+    index: KeyTable<u32>,
+}
+
+impl ActiveRoads {
+    /// A list and an index as a capture holds them.
+    pub fn from_parts(list: Vec<u32>, index: KeyTable<u32>) -> ActiveRoads {
+        ActiveRoads { list, index }
+    }
+
+    /// The list, in order.
+    pub fn list(&self) -> &[u32] {
+        &self.list
+    }
+
+    /// The index.
+    pub fn index(&self) -> &KeyTable<u32> {
+        &self.index
+    }
+
+    /// `FUN_0056F060` (`ecx` = key): nothing when the index holds the key with a value other than 0; else the key is
+    /// appended to the list when it is below the cap (`0x56F0A3`), and inserted in the index with value 1 either way
+    /// (`0x4CC4B0`, the call `[0x245A77C] - [0x61A9C1]` at `0x56F0E2`).
+    pub fn add(&mut self, key: u32) -> Result<(), String> {
+        if self.index.get(key).unwrap_or(0) != 0 {
+            return Ok(());
+        }
+        if self.list.len() < ACTIVE_ROADS_CAP {
+            self.list.push(key);
+        }
+        self.index.insert(key, 1)
+    }
+
+    /// `FUN_00602CD0` (cdecl key): when the index holds the key, the list's first match swapped with its last entry and
+    /// dropped (`0x50B340` = `[0x2459C14]` = `0x672DB0`: the count less `[0x24606C0]` = 1), then the key removed from the
+    /// index (`0x592010` = `0x6A5500`).
+    pub fn remove(&mut self, key: u32) -> Result<(), String> {
+        if self.index.probe(key).is_none() {
+            return Ok(());
+        }
+        if let Some(i) = self.list.iter().position(|&k| k == key) {
+            self.list.swap_remove(i);
+        }
+        self.index.remove(key)?;
+        Ok(())
+    }
+}
+
+/// The runtime road table `0x1794908` ([`KeyTable`], values the pool entries) over a pool of [`ROAD_POOL`] entries
+/// handed out from the free list `0xDD0270`.
 #[derive(Clone, Debug)]
 pub struct RoadTable {
-    keys: [u32; ROAD_TABLE_SLOTS],
-    values: [usize; ROAD_TABLE_SLOTS],
-    entries: Vec<RoadEntry>,
-    free: usize,
+    table: KeyTable<usize>,
+    pool: Vec<RoadEntry>,
+    /// The free list, bottom first: pool indices (entry `i` is `0x176B900 + 0xA0 i`).
+    free: Vec<usize>,
 }
 
 impl Default for RoadTable {
@@ -281,61 +454,101 @@ impl Default for RoadTable {
     }
 }
 
+const ZERO_ENTRY: RoadEntry = RoadEntry { matrix: [0.0; 16], counters: [0; 19], bounds: [0.0; 4], w9c: 0 };
+
 impl RoadTable {
-    /// The table as the population's reset leaves it: no key, every pool entry free (`0x501059..0x50108C`).
+    /// The table as the population's reset leaves it: no key, every pool entry pushed on the free list in ascending
+    /// order (`0x501059..0x50108C`), so the first build takes the last entry.
     pub fn new() -> RoadTable {
-        RoadTable { keys: [0; ROAD_TABLE_SLOTS], values: [0; ROAD_TABLE_SLOTS], entries: Vec::new(), free: ROAD_POOL }
+        RoadTable { table: KeyTable::new(), pool: vec![ZERO_ENTRY; ROAD_POOL], free: (0..ROAD_POOL).collect() }
+    }
+
+    /// A table as a capture holds it: the slots (key, pool index), the count, the pool's entries and the free list
+    /// (pool indices, bottom first).
+    pub fn from_state(slots: &[(u32, usize)], count: usize, pool: Vec<RoadEntry>, free: Vec<usize>) -> Result<RoadTable, String> {
+        if pool.len() != ROAD_POOL {
+            return Err(format!("the road pool has 0x{ROAD_POOL:X} entries, not 0x{:X}", pool.len()));
+        }
+        if let Some(i) = slots.iter().map(|s| s.1).chain(free.iter().copied()).find(|&i| i >= ROAD_POOL) {
+            return Err(format!("pool index 0x{i:X} past the pool"));
+        }
+        if free.len() > ROAD_FREE_CAP {
+            return Err(format!("{} free entries past the cap 0x{ROAD_FREE_CAP:X}", free.len()));
+        }
+        Ok(RoadTable { table: KeyTable::from_slots(slots, count)?, pool, free })
     }
 
     /// `[0x1793900]`: the keys the table holds.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.table.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.table.is_empty()
     }
 
     /// `[0xDD1274]`: the free entries.
     pub fn free(&self) -> usize {
-        self.free
+        self.free.len()
     }
 
-    /// `FUN_008242B0` with 0x400 slots: linear probe from `key % 0x400`, a 0 slot ends it, at most one lap.
-    fn slot(&self, key: u32) -> Option<usize> {
-        let start = key as usize % ROAD_TABLE_SLOTS;
-        (0..ROAD_TABLE_SLOTS).map(|i| (start + i) % ROAD_TABLE_SLOTS).take_while(|&s| self.keys[s] != 0).find(|&s| self.keys[s] == key)
+    /// The free list, bottom first (`0xDD0270`), as pool indices.
+    pub fn free_list(&self) -> &[usize] {
+        &self.free
+    }
+
+    /// The key table (values: pool indices).
+    pub fn keys(&self) -> &KeyTable<usize> {
+        &self.table
     }
 
     /// The entry of `key`, if the table holds one.
     pub fn entry(&self, key: u32) -> Option<&RoadEntry> {
-        self.slot(key).map(|s| &self.entries[self.values[s]])
+        self.table.get(key).map(|i| &self.pool[i])
     }
 
     /// `FUN_00506220` (`eax` = key): the key's entry, or a new one built from its transform (`0x665AF0`; none: no entry,
-    /// `0x506266`) taken from the free list and inserted (`0x50B390`: the first 0 slot from `key & 0x3FF`). An empty
-    /// free list is an error: retail answers 0 there (`0x506277`), but the port never releases an entry (`0x633100`
-    /// is not ported), so the list would not be empty in retail.
+    /// `0x506266`) taken from the top of the free list and inserted (`0x50B390`). An empty free list answers
+    /// `[0xDD1270]` (`0x506278`; 0 in the exe image, never written): no entry.
     fn entry_of(&mut self, src: &dyn RoadSource, key: u32) -> Result<Option<usize>, String> {
-        if let Some(s) = self.slot(key) {
-            return Ok(Some(self.values[s]));
+        if let Some(i) = self.table.get(key) {
+            return Ok(Some(i));
         }
         let Some((pos, q)) = src.transform(key) else { return Ok(None) };
-        if self.free == 0 {
-            return Err(format!(
-                "0x506277: road table pool empty building road 0x{key:08X} (the release 0x633100 is not ported, so the port never returns entries)"
-            ));
+        let Some(i) = self.free.pop() else { return Ok(None) };
+        self.pool[i] = build_entry(src, key, pos, q);
+        self.table.insert(key, i)?;
+        Ok(Some(i))
+    }
+
+    /// `FUN_00633100` (`= [0x2459A2C]`, behind `0x5061E0`; `ecx` = key): when the table holds the key, its entry is
+    /// taken (`0x633120`), the key removed (`0x50B5E0` = `0x2487E30`; its answer is not read) and the entry pushed back
+    /// on the free list when that is below [`ROAD_FREE_CAP`] (`0x633143`).
+    pub fn release(&mut self, key: u32) -> Result<(), String> {
+        let Some(i) = self.table.get(key) else { return Ok(()) };
+        self.table.remove(key)?;
+        if self.free.len() < ROAD_FREE_CAP {
+            self.free.push(i);
         }
-        self.free -= 1;
-        let e = build_entry(src, key, pos, q);
-        let mut s = key as usize & (ROAD_TABLE_SLOTS - 1);
-        while self.keys[s] != 0 {
-            s = (s + 1) & (ROAD_TABLE_SLOTS - 1);
+        Ok(())
+    }
+
+    /// `FUN_0067BB40` (`= [0x245F3E8]`, behind `0x5066B0`; `edi` = key), the `Road` handler's deactivate (`0x66C400`):
+    /// nothing on a network client (`Net.IsClient`, `[0xDFBD77]`), for a key with no `Road` row (`0x5857E0`, through
+    /// the template, the call `[0x245A830] - [0x247878A]` at `0x67BB68`), a key the table does not hold (the miss value
+    /// `[0x1793904]` = 0), or an entry whose counters `+0x40` or `+0x44` are not 0 (`0x67BBCF`); else the entry is
+    /// released ([`RoadTable::release`]) and the road taken out of the active roads (`0x50A130` = `0x602CD0`,
+    /// [`ActiveRoads::remove`]).
+    pub fn deactivate(&mut self, src: &dyn RoadSource, active: &mut ActiveRoads, key: u32, is_client: bool) -> Result<(), String> {
+        if is_client || component_row(src, RoadContainer::Road, key).is_none() {
+            return Ok(());
         }
-        self.keys[s] = key;
-        self.values[s] = self.entries.len();
-        self.entries.push(e);
-        Ok(Some(self.values[s]))
+        let Some(e) = self.entry(key) else { return Ok(()) };
+        if e.counters[0] != 0 || e.counters[1] != 0 {
+            return Ok(());
+        }
+        self.release(key)?;
+        active.remove(key)
     }
 
     /// `FUN_004DF720` (`= 0x247C5E0`; stdcall out, key): `None` when it answers false. Key 0: false at once
@@ -359,7 +572,7 @@ impl RoadTable {
         } else {
             None
         };
-        Ok(Some(RoadView { key, entry: self.entries[entry], road, path: road[0], length: path.length, lanes, lane_zero }))
+        Ok(Some(RoadView { key, entry: self.pool[entry], road, path: road[0], length: path.length, lanes, lane_zero }))
     }
 }
 
@@ -403,9 +616,9 @@ mod tests {
         }
     }
 
-    /// The pool runs out after [`ROAD_POOL`] keys; the next build is an error naming the unported release.
+    /// The pool runs out after [`ROAD_POOL`] keys: the next key builds no entry (`0x506278`), and a release refills it.
     #[test]
-    fn an_empty_pool_is_an_error() {
+    fn an_empty_pool_builds_no_entry_until_a_release() {
         let mut src = Src::default();
         for k in 1..=ROAD_POOL as u32 + 1 {
             src.transforms.insert(k, ([0.0; 3], [0.0, 0.0, 0.0, 1.0]));
@@ -415,10 +628,61 @@ mod tests {
             assert_eq!(t.lookup(&src, k).unwrap(), None, "no Road row: false, the entry built");
         }
         assert_eq!((t.len(), t.free()), (ROAD_POOL, 0));
-        let e = t.lookup(&src, ROAD_POOL as u32 + 1).unwrap_err();
-        assert!(e.contains("0x633100"), "{e}");
+        let last = ROAD_POOL as u32 + 1;
+        assert_eq!(t.lookup(&src, last).unwrap(), None);
+        assert!(t.entry(last).is_none(), "an empty pool builds nothing");
         // a key the table holds still answers
         assert!(t.lookup(&src, 7).unwrap().is_none() && t.entry(7).is_some());
+        // key 1 took the last pool entry (the top of the free list); its release puts it back on top
+        t.release(1).unwrap();
+        assert_eq!((t.len(), t.free_list()), (ROAD_POOL - 1, &[ROAD_POOL - 1][..]));
+        assert_eq!(t.lookup(&src, last).unwrap(), None);
+        assert!(t.entry(last).is_some() && t.free() == 0);
+    }
+
+    /// A remove reinserts the run that follows the cleared slot, so a key displaced past it is still found.
+    #[test]
+    fn a_remove_reinserts_the_run_after_it() {
+        let mut t: KeyTable<u32> = KeyTable::new();
+        // 0x401 and 0x801 both hash to slot 1; 0x002 to slot 2, taken by 0x801's displacement
+        for (k, v) in [(0x401, 1), (0x801, 2), (0x002, 3)] {
+            t.insert(k, v).unwrap();
+        }
+        assert_eq!((t.slot(1), t.slot(2), t.slot(3)), ((0x401, 1), (0x801, 2), (0x002, 3)));
+        assert!(t.remove(0x401).unwrap());
+        // a remove clears only the key word (`0x2487E68` / `0x2487EB0`); the value stays
+        assert_eq!((t.slot(1), t.slot(2), t.slot(3), t.len()), ((0x801, 2), (0x002, 3), (0, 3), 2));
+        assert_eq!((t.get(0x801), t.get(0x002)), (Some(2), Some(3)));
+        assert!(!t.remove(0x401).unwrap() && !t.remove(0).unwrap());
+    }
+
+    /// The deactivate releases only a road with a `Road` row whose entry's first two counters are 0, and not on a
+    /// network client; it takes the road out of the active list by swapping in the last one.
+    #[test]
+    fn the_deactivate_releases_an_idle_road() {
+        let mut src = Src::default();
+        for k in [5u32, 6, 7] {
+            src.transforms.insert(k, ([0.0; 3], [0.0, 0.0, 0.0, 1.0]));
+            src.rows.insert((RoadContainer::Road, k), vec![0; 10]);
+            src.paths.insert(0, PathSpline::new(vec![]));
+        }
+        let mut t = RoadTable::new();
+        let mut a = ActiveRoads::default();
+        for k in [5u32, 6, 7] {
+            t.lookup(&src, k).unwrap();
+            a.add(k).unwrap();
+        }
+        a.add(6).unwrap();
+        assert_eq!((a.list(), a.index().len()), (&[5u32, 6, 7][..], 3));
+        t.deactivate(&src, &mut a, 5, true).unwrap();
+        assert!(t.entry(5).is_some(), "a client releases nothing");
+        t.deactivate(&src, &mut a, 5, false).unwrap();
+        assert!(t.entry(5).is_none());
+        assert_eq!((a.list(), a.index().get(5)), (&[7u32, 6][..], None));
+        assert_eq!(t.free_list().last(), Some(&(ROAD_POOL - 1)), "key 5's entry is back on top");
+        src.rows.remove(&(RoadContainer::Road, 6));
+        t.deactivate(&src, &mut a, 6, false).unwrap();
+        assert!(t.entry(6).is_some(), "no Road row: nothing");
     }
 
     /// A row of the template answers for a key without its own; a template key has no template.
