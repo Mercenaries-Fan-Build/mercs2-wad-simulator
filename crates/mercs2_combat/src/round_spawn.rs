@@ -391,9 +391,6 @@ pub trait RoundHost: SceneHost {
     /// `0x00531CEE`: `guid`'s SceneObject `+0x1A |= 2`. The exe writes through the record's cached handle
     /// without a check; the spawn only reaches [`init_round`] for a round with a SceneObject.
     fn mark_scene(&mut self, guid: u32) -> Result<(), String>;
-    /// `0x00531DBD`–`0x00531DDE`: `guid`'s RuntimeSceneObject (`0x00DF9C90`, `FUN_004350E0` on the record's
-    /// `+0x20` handle) resolves and its `+0x34` is non-zero.
-    fn scene_record_active(&mut self, guid: u32) -> bool;
     /// `FUN_0052F390` (`jmp [0x0245F504]`, the capture's slot `0x02466DB0`): `guid`'s model test, its byte
     /// and its out byte. The body reads `guid`'s ModelName row (`FUN_006496B0` on `0x00DF6C08`, with a VM
     /// fragment `0x01A54030` in the row address), the MESH resource behind it (`FUN_004352B0`, type
@@ -425,11 +422,6 @@ pub trait RoundHost: SceneHost {
     /// `guid`'s own Association row (`0x00DF7F88`): its word. The template fallback of `FUN_006496B0` on
     /// that container (`[+0x08]` = 0 in both captures) is [`init_round`]'s.
     fn association_row(&self, guid: u32) -> Option<u32>;
-    /// [`place_flight`] (`FUN_0052FDD0`), which [`init_round`] calls. The engine keeps this provided body;
-    /// gate G23 overrides it to log the call's inputs, as its generator hooks `FUN_0052FDD0`.
-    fn place_flight(&mut self, guid: u32, flags: u32, linked: &[u32; 4], a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
-        place_flight(self, guid, flags, linked, a, b)
-    }
 
     /// `0x0247A164`–`0x0247A1B8` in the pool return: `FUN_00649C60(key)` (`key`'s RuntimeSceneObject `0x00DF9C90`
     /// row's `+0x34`, 0 for no row), then `0x00649DE0` (`jmp [0x0245DF30]`, `0x004C2900` in the mid-mission
@@ -709,8 +701,9 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 /// 2. The flags: bit 0 = the spawn parity ([`RoundSpawn::parity`]), `0x1000` = a Players key, `0x800` =
 ///    spawn flag `0x4`, `0x40` = spawn flag `0x8`. With `0x40`, `+0x8C`–`+0x98` = the first four keys
 ///    attached under the round (`FUN_004FD600` on `0x00DF9110`, its body `0x0248F960`), the rest 0.
-/// 3. A round outside the counted spawns (spawn flag `0x2` clear) gets `0x800`, and `0x400` follows
-///    [`RoundHost::scene_record_active`]. A counted round with spawn flag `0x80` and no `0x10` takes
+/// 3. A round outside the counted spawns (spawn flag `0x2` clear) gets `0x800`, and `0x400` is set when its
+///    RuntimeSceneObject row ([`SceneHost::scene_record`]; the exe's `FUN_004350E0` on the record's `+0x20`
+///    handle, `0x00531DBD`–`0x00531DDE`) exists with a non-zero instance (`+0x34`). A counted round with spawn flag `0x80` and no `0x10` takes
 ///    `0x800` from [`RoundHost::model_test`] and drops `0x400` when its out byte is set too.
 /// 4. A physical projectile (spawn flag `0x10`) gets `0x810`; its body's velocity is the zero vector, plus
 ///    the SceneObject frame's [`forward`] × Velocity × (HumanBoost for a Players key, else 1) with a
@@ -719,13 +712,13 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 /// 5. The aim converge, for a hero round whose owner is its shooter, with spawn flag `0x1`: the Players
 ///    record's `+0x124` point `a` and `+0x130` point `b`; `dist` = the SceneObject from `a`; the target
 ///    `t` = the SceneObject + its forward × `dist`; `n` = [`normalise`]`(t − b)`; the frame looking along `n`
-///    from `t − n × dist`, counter 1, goes to [`RoundHost::place_flight`] with the SceneObject's pose, and
+///    from `t − n × dist`, counter 1, goes to [`place_flight`] with the SceneObject's pose, and
 ///    becomes the record's pose (`FUN_0052FFF0`). With `0x800` the round first gets a tracer
 ///    (`FUN_00532DE0` into RuntimeFakeProjectile `0x017BED98`): not ported, an error.
 /// 6. The pre-advance, for an overshoot above 0 without `0x20` or spawn flag `0x10`: `d` = speed ×
 ///    overshoot = `+0x6C`; two poses from the SceneObject ([`pose_fetch`](crate::projectile::pose_fetch),
 ///    `FUN_0052FE70`), each moved `d` along its forward; both in the world box: they go to
-///    [`RoundHost::place_flight`], else flag 2.
+///    [`place_flight`], else flag 2.
 /// 7. With `0x20`: the RuntimeFlightNoise row (amplitude = the FlightNoise angles in radians, × the
 ///    CrouchModifier for a hero round whose owner's `+0x414` is 1 and a CrouchModifier not equal to 0; with
 ///    SelfCorrecting 0 the offset is a random vector × 0.5 × amplitude, else 0; rate = Damping).
@@ -761,7 +754,8 @@ pub fn init_round(
     }
     if params.flags & 2 == 0 {
         f |= 0x800;
-        f = (f & !0x400) | (u32::from(host.scene_record_active(key)) << 10);
+        let active = host.scene_record(key)?.is_some_and(|r| r.instance != 0);
+        f = (f & !0x400) | (u32::from(active) << 10);
     } else if params.flags & 0x80 != 0 && params.flags & 0x10 == 0 {
         let (tracer, out) = host.model_test(key)?;
         f = (f & !0x800) | (u32::from(tracer) << 11);
@@ -818,7 +812,7 @@ pub fn init_round(
                 "round 0x{key:08X}: FUN_00531CC0 0x0053232E: the tracer insert FUN_00532DE0 into RuntimeFakeProjectile 0x017BED98 is not ported"
             ));
         }
-        host.place_flight(key, f, &rec.linked, &aimed, &scene)?;
+        place_flight(host, key, f, &rec.linked, &aimed, &scene)?;
         copy_frame(&mut rec.pose, &aimed);
     }
     if params.overshoot > 0.0 && f & 0x20 == 0 && params.flags & 0x10 == 0 {
@@ -830,7 +824,7 @@ pub fn init_round(
             p.pos = [p.pos[0] + fwd[0] * d, p.pos[1] + fwd[1] * d, p.pos[2] + fwd[2] * d];
         }
         if inside_box(p1.pos) && inside_box(p2.pos) {
-            host.place_flight(key, f, &rec.linked, &p1, &p2)?;
+            place_flight(host, key, f, &rec.linked, &p1, &p2)?;
         } else {
             f |= 2;
         }
@@ -1168,9 +1162,6 @@ mod tests {
         fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn scene_record_active(&mut self, _guid: u32) -> bool {
-            panic!("G22 runs FUN_00531850 only")
-        }
         fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
             panic!("G22 runs FUN_00531850 only")
         }
@@ -1489,32 +1480,77 @@ mod tests {
         assoc_rows: BTreeMap<u32, u32>,
         templates: BTreeMap<u32, u32>,
         calls: Vec<String>,
+        /// The RuntimeSceneObject scratch record's frame (`None`: the zeroes it holds before the run) and the
+        /// instance's `+0x30`.
+        rso_frame: Option<WeaponFrame>,
+        inst_count: u32,
+        /// The `calls` index of the last place's `D` entry, which its record frame and countdown complete.
+        place: Option<usize>,
         // the spawn's side, for the end-to-end test
         template: u32,
         pp: Option<ProjectilePhysics>,
         hc: Option<u16>,
     }
 
-    /// G23 hooks `FUN_0052FDD0`, so only the SceneObject frame is read here; the row writes are G25's.
+    impl InitHost {
+        /// A place's `D` entry as G23 logs it at `FUN_0052FDD0`'s return: the SceneObject row `+0x00`–`+0x13`,
+        /// the RuntimeSceneObject frame and the instance's `+0x30` (`-` with no record).
+        fn place_entry(&self, so: &[u32; 5]) -> String {
+            let so = so.iter().map(|w| format!("0x{w:08X}")).collect::<Vec<_>>().join(",");
+            match self.rso {
+                None => format!("D:{so}:-:-"),
+                Some(_) => format!("D:{so}:{}:0x{:08X}", pose_words(&self.record_frame()), self.inst_count),
+            }
+        }
+    }
+
+    /// G23 runs `FUN_0052FDD0` from the bytes: the round's SceneObject row (scratch, zero before the run) and its
+    /// RuntimeSceneObject scratch record (`rso` = its instance word) are modelled here. `FUN_00434F80` is hooked
+    /// in the generator and answers the row's SceneObject frame, as `scene_frame` does.
     impl SceneHost for InitHost {
         fn scene_frame(&self, guid: u32) -> Result<WeaponFrame, String> {
             assert_eq!(guid, self.key);
             Ok(frame(&self.scene))
         }
         fn set_transform(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
-            panic!("G23 hooks FUN_0052FDD0")
+            panic!("FUN_00531CC0 never reaches SetTransform")
         }
-        fn write_scene_row(&mut self, _guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
-            panic!("G23 hooks FUN_0052FDD0")
+        fn write_scene_row(&mut self, guid: u32, pos: [f32; 3], quat: [i16; 4]) -> Result<bool, String> {
+            assert_eq!(guid, self.key, "G23's non-tracer rows place no links");
+            let q = |a: i16, b: i16| u32::from(a as u16) | (u32::from(b as u16) << 16);
+            let so = [pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits(), q(quat[0], quat[1]), q(quat[2], quat[3])];
+            self.place = Some(self.calls.len());
+            let entry = self.place_entry(&so);
+            self.calls.push(entry);
+            Ok(true)
         }
-        fn scene_record(&self, _guid: u32) -> Result<Option<SceneRecord>, String> {
-            panic!("G23 hooks FUN_0052FDD0")
+        fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
+            assert_eq!(guid, self.key, "G23's non-tracer rows place no links");
+            Ok(self.rso.map(|instance| SceneRecord { frame: self.record_frame(), instance }))
         }
-        fn set_scene_record(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
-            panic!("G23 hooks FUN_0052FDD0")
+        fn set_scene_record(&mut self, guid: u32, frame: &WeaponFrame) -> Result<(), String> {
+            assert_eq!(guid, self.key);
+            self.rso_frame = Some(*frame);
+            self.refresh_place();
+            Ok(())
         }
-        fn instance_countdown(&mut self, _instance: u32) -> Result<(), String> {
-            panic!("G23 hooks FUN_0052FDD0")
+        fn instance_countdown(&mut self, instance: u32) -> Result<(), String> {
+            assert_eq!(Some(instance), self.rso);
+            self.inst_count = self.inst_count.wrapping_sub(1);
+            self.refresh_place();
+            Ok(())
+        }
+    }
+
+    impl InitHost {
+        fn record_frame(&self) -> WeaponFrame {
+            self.rso_frame.unwrap_or_else(|| frame(&[0; 8]))
+        }
+
+        fn refresh_place(&mut self) {
+            let i = self.place.expect("a RuntimeSceneObject write before the SceneObject row's");
+            let so: Vec<u32> = self.calls[i][2..].split(':').next().unwrap().split(',').map(hex).collect();
+            self.calls[i] = self.place_entry(&so.try_into().unwrap());
         }
     }
 
@@ -1563,10 +1599,6 @@ mod tests {
             self.scene_1a |= 2;
             Ok(())
         }
-        fn scene_record_active(&mut self, guid: u32) -> bool {
-            assert_eq!(guid, self.key);
-            self.rso.is_some_and(|w| w != 0)
-        }
         fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String> {
             assert_eq!(guid, self.key);
             self.calls.push("Q".into());
@@ -1604,11 +1636,6 @@ mod tests {
         fn association_row(&self, guid: u32) -> Option<u32> {
             self.assoc_rows.get(&guid).copied()
         }
-        fn place_flight(&mut self, guid: u32, flags: u32, _linked: &[u32; 4], a: &WeaponFrame, b: &WeaponFrame) -> Result<(), String> {
-            assert_eq!(guid, self.key);
-            self.calls.push(format!("D:0x{flags:08X}:{}:{}", pose_words(a), pose_words(b)));
-            Ok(())
-        }
         fn instance_acquire(&mut self, _key: u32) -> Result<u32, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
@@ -1638,18 +1665,22 @@ mod tests {
     /// Gate G23: [`init_round`] against `FUN_00531CC0` run from the exe's bytes from its entry to its return
     /// on the mid-mission capture (`gen_g23_round_init.py`): the spawn flag bits, the hero word, the parity,
     /// the speed, the physical projectile, the aim converge, the pre-advance, the FlightNoise row, the
-    /// association, the below-water kill and the links. The record, the parity, the SceneObject byte, the
-    /// host calls in order, the RuntimeFlightNoise and RuntimeOwnerGuid rows and every crash match. A tracer
-    /// insert (`F`) is the port's named error. RuntimeFlightNoise `+0x1D`–`+0x1F` are the exe's stack bytes
+    /// association, the below-water kill and the links. The place `FUN_0052FDD0` runs from the bytes there and
+    /// [`place_flight`] runs here, through the SceneHost methods: each place's `D` entry is the SceneObject row,
+    /// the RuntimeSceneObject frame and the instance counter it leaves. The record, the parity, the SceneObject
+    /// byte, the host calls in order, the RuntimeFlightNoise and RuntimeOwnerGuid rows and every crash match. A
+    /// tracer insert (`F`) is the port's named error, and the calls before it match. RuntimeFlightNoise `+0x1D`–`+0x1F` are the exe's stack bytes
     /// (catalogued) and are counted, not compared.
     #[test]
     fn init_round_matches_fun_00531cc0() {
         let mut links = RuntimePhysicalLinks::new();
         let (mut rec0, mut cv0, mut fn0, mut scenes) = ("", "", "", Vec::new());
         let (mut assoc_rows, mut templates) = (BTreeMap::new(), BTreeMap::new());
+        let mut inst_count = None;
         for line in G23.lines().filter(|l| l.starts_with('#')) {
             let c: Vec<&str> = line.split('\t').collect();
             match c[0] {
+                "#inst" => inst_count = Some(c[2].parse::<u32>().unwrap()),
                 "#links" => {
                     for a in words_of(c[2]) {
                         links.insert(hex(c[1]), a, a, mercs2_core::LinkRecord::attached_at(0, a));
@@ -1715,6 +1746,7 @@ mod tests {
                 weapon: (weapon[0] != "-").then(|| (hex(weapon[0]), hex(weapon[1]))),
                 assoc_rows: assoc_rows.clone(),
                 templates: templates.clone(),
+                inst_count: inst_count.expect("G23 has an '#inst' row"),
                 ..InitHost::default()
             };
             let mut world = World::new();
@@ -1916,9 +1948,6 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn mark_scene(&mut self, _guid: u32) -> Result<(), String> {
-            panic!("G24 runs the pool tick and the destroy only")
-        }
-        fn scene_record_active(&mut self, _guid: u32) -> bool {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn model_test(&mut self, _guid: u32) -> Result<(bool, bool), String> {
