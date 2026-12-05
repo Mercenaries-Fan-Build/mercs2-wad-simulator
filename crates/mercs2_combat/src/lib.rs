@@ -251,7 +251,8 @@ mod tests {
         };
         let (wm, wp) = (spawn_weapon(marked), spawn_weapon(plain));
         let (clip_m, clip_p) = (world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo);
-        WeaponSystem::default().tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame()).unwrap();
+        let water = mercs2_water::WaterWorld::new();
+        WeaponSystem::default().tick(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &frame(), &water.waterline()).unwrap();
         assert_eq!(world.get::<&RuntimeWeapon>(wm).unwrap().clip_ammo, clip_m);
         assert_eq!(world.get::<&RuntimeWeapon>(wp).unwrap().clip_ammo, clip_p - 1);
     }
