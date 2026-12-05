@@ -38,8 +38,12 @@ trait the engine has yet to implement. It also ports the `Road` handler's deacti
 (`RoadTable::deactivate`, gate P9): an idle road's entry goes back to the free list (`0x633100`, the
 table's remove reinserting the run after it) and the road leaves `ActiveRoads`, the list `0xDCF030` and
 its index the lists' fill walks (`0x602CD0`; the add is `0x56F060`). Nothing in the engine calls it
-yet. `PopulationWorld::tick` does not call `density_update` yet: the
-route lists come from `FUN_00503020`, which is not ported.
+yet. `routes` fills a route list (`fill_route`, the exe's `FUN_004DFCC0`, gate P10): the road itself,
+then the roads reached through the junctions at each end, breadth first through a 0x80-slot ring, up to
+0x80 entries, ordered by where each starts. It reads the junctions' `RtRoadIntersection` rows through the
+`Junctions` trait (`JunctionRows` over `RoadIntersections`); building a missing row (`0x4DE3C0`) is not
+ported and is an error. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
+`PopulationWorld::tick` does not call `density_update` yet.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
 region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
@@ -185,6 +189,7 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 | `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
 | `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `sidewalk_lane` / `road_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
 | `roads` | `RoadTable` / `RoadEntry` / `TableLookup` + `RoadSource` / `RoadContainer` / `component_row`, `PathSpline`, `ROAD_TABLE_SLOTS` / `ROAD_POOL` 0x400 — the road lookup `FUN_004DF720` and the runtime road table `0x1794908`. |
+| `routes` | `fill_route` / `RouteRequest` + the seam `Junctions` (`JunctionRows`), `RING_SLOTS` 0x80, `VISITED_SLOTS` 0x100, `JUNCTION_ROADS` 6 — the route list fill `FUN_004DFCC0`. |
 | `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
 | `lists` | `PopulationLists` / `ListTable` / `ListRecord` / `UnitRecord` / `KeySet` / `UnitAssets` — the population-list layer: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20`, the unit records. |
