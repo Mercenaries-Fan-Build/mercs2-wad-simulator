@@ -49,26 +49,62 @@ pub struct TransformWrite {
 
 /// One RuntimeSceneObject record (container `0x00DF9C90`, id 316, stride `0x38`;
 /// [`docs/reverse_engineer/object_entity_core_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/object_entity_core_code_map.md) §2).
-/// The exe creates it at activation (the ModelName listener `0x6696A0`, through the setters `FUN_00649CB0` /
-/// `0x649F50`); that create site is not read or ported, so nothing in the game inserts one
-/// ([`GuidMap::insert_runtime_scene`]).
+/// The ModelName listener's complete `0x6696A0` makes it through the setters of its `+0x34` and `+0x30`
+/// ([`GuidMap::set_render_object`], [`GuidMap::set_model_instance`]); the listener's deactivate `0x6693B0` clears both,
+/// which removes it ([`GuidMap::clear_model_instance`], [`GuidMap::clear_render_object`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSceneObject {
     /// `+0x00`–`+0x08`: the position (GetTransform `FUN_00665AF0` reads it at `0x665B38`–`0x665B4B`; the link
     /// solve writes it at `0x4FCAAB`–`0x4FCAC9`).
     pub pos: [f32; 3],
     /// `+0x0C`: the change counter. A copy into the record makes it `max(record, source) + 1` (`0x665B5F`,
-    /// `0x4FCAE4`–`0x4FCAF1`, `FUN_00824790`).
+    /// `0x4FCAE4`–`0x4FCAF1`, `FUN_00824790`); each field setter adds 1 ([`GuidMap::set_render_object`]).
     pub stamp: u32,
     /// `+0x10`–`+0x1C`: the rotation, a float quaternion `(x, y, z, w)` (`movq` at `0x665B4B` / `0x665B55`,
     /// `0x4FCACE`–`0x4FCADF`).
     pub quat: [f32; 4],
+    /// `+0x22`: the wake radius the create's init `0x671B50` writes, `FUN_00517590(key)` (`0x671BB5`–`0x671BBA`).
+    pub wake_radius: u16,
+    /// `+0x30`: the model instance, the host's handle for the exe's pointer ([`ModelInstance`]), 0 for none (getter
+    /// `FUN_00649F00`, setter `FUN_00649F50`, clear `FUN_00649FF0`).
+    pub model_instance: u32,
     /// `+0x34`: the render object, the host's handle for the exe's pointer, 0 for none (getter `FUN_00649C60`,
-    /// setter `FUN_00649CB0`; read at `0x0052FDC2`, `0x005302AA`).
+    /// setter `FUN_00649CB0`, clear `FUN_00649DE0`; read at `0x0052FDC2`, `0x005302AA`). The ModelName complete's
+    /// render node is held as a [`RenderNode`].
     pub render_object: u32,
     /// The render object's `+0x30` dword, which the round's place counts down (`add dword [eax+0x30], -1` at
     /// `0x0052FDC5`, `0x005302B1`). Held here: the record's render object is its own.
     pub render_countdown: i32,
+}
+
+/// A model instance (`0x2A8` bytes, `FUN_0068F750(resource + 0x98)` then `FUN_00690190`, made by the ModelName
+/// complete at `0x6697FF`–`0x66982A`) as the port holds it. The exe's other words are not held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelInstance {
+    /// The model hash of the resource it was made from: its `+0x00` is the resource `+0x98`, and the resource's
+    /// `+0x04` is the hash (`FUN_004352B0`; the NG capture's hero instance `0x1EBC0840` holds `0x1F23F338` =
+    /// resource `0x1F23F2A0` + `0x98`, whose `+0x04` is `0x0BBA3066`).
+    pub model: u32,
+}
+
+/// The class of the render node the ModelName complete makes (`0x669767`–`0x6697E8`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderNodeClass {
+    /// `0x1F0` bytes, class `0xBAB160` (`FUN_00477D10`): an entity with a `TinyGeometryObject` row (`0x017BC458`).
+    Tiny,
+    /// `0x3C0` bytes, class `0xBAB0F0` (`FUN_00471FB0`): every other model.
+    Full,
+}
+
+/// A render node (the record's `+0x34`) as the port holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderNode {
+    pub class: RenderNodeClass,
+    /// The model hash it was made from.
+    pub model: u32,
+    /// `+0x1E4`: the model instance the complete made with it (`0x66982A`), 0 when it made none (a tiny node, or
+    /// a record whose `+0x30` was already set).
+    pub instance: u32,
 }
 
 /// A layer record ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §1).
@@ -108,6 +144,11 @@ pub struct GuidMap {
     rot: HashMap<u32, [i16; 4]>,
     /// The RuntimeSceneObject records `0x00DF9C90`, by key.
     runtime_scene: HashMap<u32, RuntimeSceneObject>,
+    /// The model instances and render nodes the records' `+0x30` / `+0x34` hold, by handle.
+    instances: HashMap<u32, ModelInstance>,
+    nodes: HashMap<u32, RenderNode>,
+    /// The last handle given to an instance or a node (handles start at 1; 0 is none).
+    last_handle: u32,
     entity: HashMap<u32, Entity>,
     key_of: HashMap<Entity, u32>,
     next_runtime: u32,
@@ -139,6 +180,9 @@ impl GuidMap {
             scene: HashMap::new(),
             rot: HashMap::new(),
             runtime_scene: HashMap::new(),
+            instances: HashMap::new(),
+            nodes: HashMap::new(),
+            last_handle: 0,
             entity: HashMap::new(),
             key_of: HashMap::new(),
             next_runtime: RUNTIME_KEY_BASE,
@@ -359,10 +403,127 @@ impl GuidMap {
         self.runtime_scene.values_mut().find(|r| r.render_object == render_object)
     }
 
-    /// Give `key` a RuntimeSceneObject record. The exe's create site (`0x6696A0` → `FUN_00649CB0` / `0x649F50`) is
-    /// not ported, so no game path calls this; the record's readers and writers are tested through it.
+    /// Give `key` this RuntimeSceneObject record as it stands, for the tests of the record's readers and writers. The
+    /// game makes records through [`set_render_object`](Self::set_render_object) /
+    /// [`set_model_instance`](Self::set_model_instance).
     pub fn insert_runtime_scene(&mut self, key: u32, record: RuntimeSceneObject) {
         self.runtime_scene.insert(key, record);
+    }
+
+    /// `FUN_00649CB0(edi = key, render_object)`: set the record's `+0x34`
+    /// ([`set_runtime_scene_word`](Self::set_runtime_scene_word)).
+    pub fn set_render_object(&mut self, key: u32, render_object: u32, wake_radius: impl FnOnce() -> Result<u16, String>) -> Result<(), String> {
+        self.set_runtime_scene_word(key, wake_radius, |r| r.render_object = render_object)
+    }
+
+    /// `FUN_00649F50(edi = key, instance)`: set the record's `+0x30`
+    /// ([`set_runtime_scene_word`](Self::set_runtime_scene_word)).
+    pub fn set_model_instance(&mut self, key: u32, instance: u32, wake_radius: impl FnOnce() -> Result<u16, String>) -> Result<(), String> {
+        self.set_runtime_scene_word(key, wake_radius, |r| r.model_instance = instance)
+    }
+
+    /// The two setters, run from the NG bytes (`handoff/parity/ws-weapons34/explore4.txt`):
+    /// - on a key with a record, the record is copied, its counter `+0x0C` goes up by 1 and the word is written, even
+    ///   when it holds the value already;
+    /// - on a key without one, a zeroed record holding only the word is inserted and the container's init
+    ///   `0x671B50` runs (`0x640896`): with a SceneObject row, the position and rotation are `FUN_00434F10`'s frame
+    ///   ([`scene_frame`](Self::scene_frame)), whose counter is `FUN_00434F80`'s word 1 raised to `max(1, 1) + 1`
+    ///   = 2, and the record's counter becomes `max(0, 2) + 1` = 3 (`0x671BA4`–`0x671BB0`); without one the frame
+    ///   and counter stay 0 (`0x671B70`). Either way `+0x22` = `wake_radius()`, `FUN_00517590(key)`
+    ///   (`0x671BB5`–`0x671BBA`).
+    fn set_runtime_scene_word(&mut self, key: u32, wake_radius: impl FnOnce() -> Result<u16, String>, set: impl FnOnce(&mut RuntimeSceneObject)) -> Result<(), String> {
+        if let Some(r) = self.runtime_scene.get_mut(&key) {
+            r.stamp = r.stamp.wrapping_add(1);
+            set(r);
+            return Ok(());
+        }
+        let mut r = RuntimeSceneObject {
+            pos: [0.0; 3],
+            stamp: 0,
+            quat: [0.0; 4],
+            wake_radius: 0,
+            model_instance: 0,
+            render_object: 0,
+            render_countdown: 0,
+        };
+        set(&mut r);
+        if let Some((pos, quat)) = self.scene_frame(key) {
+            const FRAME_STAMP: u32 = 2;
+            r.pos = pos;
+            r.quat = quat;
+            r.stamp = r.stamp.max(FRAME_STAMP) + 1;
+        }
+        r.wake_radius = wake_radius()?;
+        self.runtime_scene.insert(key, r);
+        Ok(())
+    }
+
+    /// `FUN_00649FF0(edi = key)`: the record's `+0x30` becomes 0 ([`clear_runtime_scene_word`](Self::clear_runtime_scene_word)).
+    pub fn clear_model_instance(&mut self, key: u32) -> Result<(), String> {
+        self.clear_runtime_scene_word(key, "FUN_00649FF0", |r| r.model_instance = 0)
+    }
+
+    /// `FUN_00649DE0(edi = key)`: the record's `+0x34` becomes 0 ([`clear_runtime_scene_word`](Self::clear_runtime_scene_word)).
+    pub fn clear_render_object(&mut self, key: u32) -> Result<(), String> {
+        self.clear_runtime_scene_word(key, "FUN_00649DE0", |r| r.render_object = 0)
+    }
+
+    /// The two clears, run from the NG bytes in both orders (`handoff/parity/ws-weapons34/explore5.txt`): the counter
+    /// goes up by 1 and the word becomes 0; a record left with neither `+0x30` nor `+0x34` is removed. The
+    /// ModelName deactivate calls each only for a word it read as set (`0x66948F`, `0x6694E2`), so a key without a
+    /// record is an error.
+    fn clear_runtime_scene_word(&mut self, key: u32, site: &str, clear: impl FnOnce(&mut RuntimeSceneObject)) -> Result<(), String> {
+        let r = self.runtime_scene.get_mut(&key).ok_or_else(|| format!("{site}(0x{key:08X}): no RuntimeSceneObject record"))?;
+        r.stamp = r.stamp.wrapping_add(1);
+        clear(r);
+        if r.model_instance == 0 && r.render_object == 0 {
+            self.runtime_scene.remove(&key);
+        }
+        Ok(())
+    }
+
+    fn next_handle(&mut self) -> u32 {
+        self.last_handle += 1;
+        self.last_handle
+    }
+
+    /// Hold a new model instance; its handle.
+    pub fn new_model_instance(&mut self, instance: ModelInstance) -> u32 {
+        let h = self.next_handle();
+        self.instances.insert(h, instance);
+        h
+    }
+
+    /// The model instance `handle` names.
+    pub fn model_instance(&self, handle: u32) -> Option<&ModelInstance> {
+        self.instances.get(&handle)
+    }
+
+    /// Drop the model instance `handle` names (the deactivate's destroy `FUN_0061A9C0`, `0x6694AD`).
+    pub fn destroy_model_instance(&mut self, handle: u32) -> Option<ModelInstance> {
+        self.instances.remove(&handle)
+    }
+
+    /// Hold a new render node; its handle.
+    pub fn new_render_node(&mut self, node: RenderNode) -> u32 {
+        let h = self.next_handle();
+        self.nodes.insert(h, node);
+        h
+    }
+
+    /// The render node `handle` names.
+    pub fn render_node(&self, handle: u32) -> Option<&RenderNode> {
+        self.nodes.get(&handle)
+    }
+
+    /// The render node `handle` names, to write.
+    pub fn render_node_mut(&mut self, handle: u32) -> Option<&mut RenderNode> {
+        self.nodes.get_mut(&handle)
+    }
+
+    /// Drop the render node `handle` names (the deactivate's free list, `0x6694ED`–`0x669512`).
+    pub fn destroy_render_node(&mut self, handle: u32) -> Option<RenderNode> {
+        self.nodes.remove(&handle)
     }
 
     /// Drain the keys [`set_transform`](Self::set_transform) moved, in first-move order.
@@ -417,7 +578,10 @@ impl GuidMap {
     pub fn remove(&mut self, key: u32) {
         self.scene.remove(&key);
         self.rot.remove(&key);
-        self.runtime_scene.remove(&key);
+        if let Some(r) = self.runtime_scene.remove(&key) {
+            self.instances.remove(&r.model_instance);
+            self.nodes.remove(&r.render_object);
+        }
         self.moved.retain(|&k| k != key);
         self.runtime_layer.remove(&key);
         self.landing_zones.remove(&key);
@@ -585,7 +749,15 @@ mod tests {
     #[test]
     fn runtime_scene_records_by_key_and_render_object() {
         let mut gm = GuidMap::new();
-        let rec = RuntimeSceneObject { pos: [1.0, 2.0, 3.0], stamp: 4, quat: [0.0, 0.0, 0.0, 1.0], render_object: 0x77, render_countdown: 2 };
+        let rec = RuntimeSceneObject {
+            pos: [1.0, 2.0, 3.0],
+            stamp: 4,
+            quat: [0.0, 0.0, 0.0, 1.0],
+            wake_radius: 0,
+            model_instance: 0,
+            render_object: 0x77,
+            render_countdown: 2,
+        };
         gm.insert_runtime_scene(9, rec);
         gm.insert_runtime_scene(10, RuntimeSceneObject { render_object: 0, ..rec });
         assert_eq!(gm.runtime_scene(9), Some(&rec));
@@ -595,6 +767,88 @@ mod tests {
         gm.remove(9);
         assert_eq!(gm.runtime_scene(9), None);
         assert_eq!(gm.runtime_scene_of_render_object_mut(0x77), None);
+    }
+
+    /// The record's setters and clears as the NG bytes ran them on key `0x4000525A` (a ModelName row, no record;
+    /// `handoff/parity/ws-weapons34/explore4.txt`, `explore5.txt`): the SceneObject row `C4B62A28 C18F796C
+    /// 453035C4 A53F0000 55F40000`, `FUN_00517590` = `0x90`, render object `0x12345670`, instance `0x0ABCDEF0`.
+    #[test]
+    fn runtime_scene_setters_and_clears_are_the_exes() {
+        const KEY: u32 = 0x4000_525A;
+        let row = |gm: &mut GuidMap| {
+            let pos = [f32::from_bits(0xC4B6_2A28), f32::from_bits(0xC18F_796C), f32::from_bits(0x4530_35C4)];
+            gm.set_scene(KEY, SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 1 });
+            assert!(gm.write_scene_row(KEY, pos, [0, 0xA53Fu16 as i16, 0, 0x55F4]));
+        };
+        let words = |r: &RuntimeSceneObject| {
+            let mut w = r.pos.map(f32::to_bits).to_vec();
+            w.push(r.stamp);
+            w.extend(r.quat.map(f32::to_bits));
+            w.extend([u32::from(r.wake_radius) << 16, r.model_instance, r.render_object]);
+            w
+        };
+        let frame = |stamp: u32, inst: u32, ro: u32| {
+            vec![0xC4B6_2A28, 0xC18F_796C, 0x4530_35C4, stamp, 0, 0xBF39_DE63, 0, 0x3F30_0955, 0x0090_0000, inst, ro]
+        };
+        let wake = || Ok(0x90);
+
+        let mut gm = GuidMap::new();
+        row(&mut gm);
+        gm.set_render_object(KEY, 0x1234_5670, wake).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(3, 0, 0x1234_5670), "cb0_create");
+        gm.set_model_instance(KEY, 0x0ABC_DEF0, || panic!("an existing record runs no init")).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(4, 0x0ABC_DEF0, 0x1234_5670), "f50_existing");
+        gm.set_render_object(KEY, 0x2222_2220, wake).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(5, 0x0ABC_DEF0, 0x2222_2220), "cb0_existing");
+        gm.set_model_instance(KEY, 0x0ABC_DEF0, wake).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(6, 0x0ABC_DEF0, 0x2222_2220), "f50_same");
+
+        let mut gm = GuidMap::new();
+        row(&mut gm);
+        gm.set_model_instance(KEY, 0x0ABC_DEF0, wake).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(3, 0x0ABC_DEF0, 0), "f50_create");
+
+        for instance_first in [true, false] {
+            let mut gm = GuidMap::new();
+            row(&mut gm);
+            gm.set_render_object(KEY, 0x1234_5670, wake).unwrap();
+            gm.set_model_instance(KEY, 0x0ABC_DEF0, wake).unwrap();
+            if instance_first {
+                gm.clear_model_instance(KEY).unwrap();
+                assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(5, 0, 0x1234_5670), "after FF0");
+                gm.clear_render_object(KEY).unwrap();
+            } else {
+                gm.clear_render_object(KEY).unwrap();
+                assert_eq!(words(gm.runtime_scene(KEY).unwrap()), frame(5, 0x0ABC_DEF0, 0), "after DE0");
+                gm.clear_model_instance(KEY).unwrap();
+            }
+            assert_eq!(gm.runtime_scene(KEY), None, "a record left with neither word goes");
+            assert!(gm.clear_render_object(KEY).unwrap_err().contains("FUN_00649DE0"));
+        }
+
+        // No SceneObject row: the init leaves the frame and the counter 0; the wake radius is still written.
+        let mut gm = GuidMap::new();
+        gm.set_render_object(KEY, 5, wake).unwrap();
+        assert_eq!(words(gm.runtime_scene(KEY).unwrap()), vec![0, 0, 0, 0, 0, 0, 0, 0, 0x0090_0000, 0, 5]);
+        // A wake radius the caller cannot give leaves no record.
+        let mut gm = GuidMap::new();
+        assert_eq!(gm.set_render_object(KEY, 5, || Err("no radius".into())), Err("no radius".into()));
+        assert_eq!(gm.runtime_scene(KEY), None);
+    }
+
+    /// Handles name one instance or node each, never 0, and a removed key drops its record's.
+    #[test]
+    fn instance_and_node_handles() {
+        let mut gm = GuidMap::new();
+        let i = gm.new_model_instance(ModelInstance { model: 0x0BBA_3066 });
+        let n = gm.new_render_node(RenderNode { class: RenderNodeClass::Full, model: 0x0BBA_3066, instance: i });
+        assert!(i != 0 && n != 0 && i != n);
+        gm.set_render_object(9, n, || Ok(0)).unwrap();
+        gm.set_model_instance(9, i, || Ok(0)).unwrap();
+        assert_eq!(gm.render_node(n).unwrap().instance, i);
+        assert_eq!(gm.model_instance(i).unwrap().model, 0x0BBA_3066);
+        gm.remove(9);
+        assert_eq!((gm.render_node(n), gm.model_instance(i)), (None, None));
     }
 
     /// Runtime keys are in the 0x40000000 class and never repeat; an entity link is per key.
