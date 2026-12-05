@@ -403,7 +403,7 @@ impl Motion {
     pub fn apply_linear_impulse(&mut self, impulse: [f32; 4]) {
         let m = ld(self.inertia_and_mass_inv[3]);
         for (v, j) in self.linear_velocity.iter_mut().zip(impulse) {
-            *v = st(ld(j) * m + ld(*v));
+            *v = st(fadd(fmul(ld(j), m), ld(*v)));
         }
     }
 
@@ -420,18 +420,18 @@ impl Motion {
             self.not_ported(Slot::ApplyPointImpulse);
         }
         self.apply_linear_impulse(impulse);
-        let r = [0, 1, 2].map(|k| st(ld(point[k]) - ld(self.com1[k])));
+        let r = [0, 1, 2].map(|k| st(fsub(ld(point[k]), ld(self.com1[k]))));
         let j = impulse.map(ld);
         let (rx, ry, rz) = (ld(r[0]), ld(r[1]), ld(r[2]));
-        let c = [st(ry * j[2] - rz * j[1]), st(rz * j[0] - rx * j[2]), st(rx * j[1] - ry * j[0])];
+        let c = [st(fsub(fmul(ry, j[2]), fmul(rz, j[1]))), st(fsub(fmul(rz, j[0]), fmul(rx, j[2]))), st(fsub(fmul(rx, j[1]), fmul(ry, j[0])))];
         if function == 0x8F6480 {
             self.add_world_inverse_inertia_times(c);
         } else {
             let inv = self.inertia_and_mass_inv.map(ld);
             for (k, c) in c.into_iter().enumerate() {
-                self.angular_velocity[k] = st(inv[k] * ld(c) + ld(self.angular_velocity[k]));
+                self.angular_velocity[k] = st(fadd(fmul(inv[k], ld(c)), ld(self.angular_velocity[k])));
             }
-            self.angular_velocity[3] = st(inv[3] * ZERO + ld(self.angular_velocity[3]));
+            self.angular_velocity[3] = st(fadd(fmul(inv[3], ZERO), ld(self.angular_velocity[3])));
         }
     }
 
@@ -446,7 +446,7 @@ impl Motion {
             0x8F6670 => self.add_world_inverse_inertia_times([impulse[0], impulse[1], impulse[2]]),
             0x8F5900 => {
                 for k in 0..4 {
-                    self.angular_velocity[k] = st(ld(self.inertia_and_mass_inv[k]) * ld(impulse[k]) + ld(self.angular_velocity[k]));
+                    self.angular_velocity[k] = st(fadd(fmul(ld(self.inertia_and_mass_inv[k]), ld(impulse[k])), ld(self.angular_velocity[k])));
                 }
             }
             _ => self.not_ported(Slot::ApplyAngularImpulse),
@@ -457,7 +457,7 @@ impl Motion {
     /// J = f32(dt·f) on four lanes, then slot 19 through the vtable.
     pub fn apply_force_at(&mut self, dt: f32, force: [f32; 4], point: [f32; 4]) {
         match self.virtual_function(Slot::ApplyForceAt).1 {
-            0x8F63E0 | 0x8F59F0 => self.apply_point_impulse(force.map(|f| st(ld(dt) * ld(f))), point),
+            0x8F63E0 | 0x8F59F0 => self.apply_point_impulse(force.map(|f| st(fmul(ld(dt), ld(f)))), point),
             _ => self.not_ported(Slot::ApplyForceAt),
         }
     }
@@ -469,8 +469,8 @@ impl Motion {
             0x8F6350 | 0x8F5960 => {
                 let m = ld(self.inertia_and_mass_inv[3]);
                 for (v, f) in self.linear_velocity.iter_mut().zip(force) {
-                    let t = st(ld(f) * ld(dt));
-                    *v = st(m * ld(t) + ld(*v));
+                    let t = st(fmul(ld(f), ld(dt)));
+                    *v = st(fadd(fmul(m, ld(t)), ld(*v)));
                 }
             }
             _ => self.not_ported(Slot::ApplyForce),
@@ -481,7 +481,7 @@ impl Motion {
     /// J = f32(dt·τ) on four lanes, then slot 20 through the vtable.
     pub fn apply_torque(&mut self, dt: f32, torque: [f32; 4]) {
         match self.virtual_function(Slot::ApplyTorque).1 {
-            0x8F6430 | 0x8F5A40 => self.apply_angular_impulse(torque.map(|t| st(ld(dt) * ld(t)))),
+            0x8F6430 | 0x8F5A40 => self.apply_angular_impulse(torque.map(|t| st(fmul(ld(dt), ld(t))))),
             _ => self.not_ported(Slot::ApplyTorque),
         }
     }
@@ -493,15 +493,15 @@ impl Motion {
         let col = self.rotation;
         let c = c.map(ld);
         let l = [0, 1, 2].map(|k| {
-            let rt = st((ld(col[k][1]) * c[1] + ld(col[k][0]) * c[0]) + ld(col[k][2]) * c[2]);
-            st(ld(self.inertia_and_mass_inv[k]) * ld(rt))
+            let rt = st(fadd(fadd(fmul(ld(col[k][1]), c[1]), fmul(ld(col[k][0]), c[0])), fmul(ld(col[k][2]), c[2])));
+            st(fmul(ld(self.inertia_and_mass_inv[k]), ld(rt)))
         });
         let l = l.map(ld);
         for (j, omega) in self.angular_velocity.iter_mut().take(3).enumerate() {
-            let w = st((ld(col[1][j]) * l[1] + ld(col[0][j]) * l[0]) + ld(col[2][j]) * l[2]);
-            *omega = st(ld(w) + ld(*omega));
+            let w = st(fadd(fadd(fmul(ld(col[1][j]), l[1]), fmul(ld(col[0][j]), l[0])), fmul(ld(col[2][j]), l[2])));
+            *omega = st(fadd(ld(w), ld(*omega)));
         }
-        self.angular_velocity[3] = st(ld(self.angular_velocity[3]) + ZERO);
+        self.angular_velocity[3] = st(fadd(ld(self.angular_velocity[3]), ZERO));
     }
 
     /// The velocity of the body's material at the world point `p` (`FUN_00412710`, called on the
