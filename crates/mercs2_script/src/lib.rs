@@ -59,6 +59,7 @@ pub mod bindings;
 /// uses. Two Lua builds in one binary would export the same unprefixed `lua_*` symbols and run one
 /// implementation's `lua_State` through the other's functions.
 pub use mercs2_luac;
+pub use bindings::event::{GuiArg, GuiEvent, GuiObservation};
 pub use bindings::{coverage_json, install_all, totals, NsCoverage, Totals};
 pub mod stubs;
 pub mod docs;
@@ -2538,6 +2539,33 @@ impl ScriptHost {
     /// Tell the widgets a game state changed (`GuiGameStateChange`); `action` is `"Enter"` or `"Exit"`.
     pub fn fire_gui_state_change(&self, state: &str, action: &str) -> LuaResult<()> {
         crate::bindings::event::fire_gui_game_state_change(&self.lua, state, action)
+    }
+
+    /// Fire GUI event `event`'s handlers registered for `owner` (`None` = all) with `args` after
+    /// their own callback args. Returns how many ran.
+    pub fn fire_gui_event(
+        &self,
+        event: crate::bindings::event::GuiEvent,
+        owner: Option<u64>,
+        args: &[crate::bindings::event::GuiArg],
+    ) -> LuaResult<usize> {
+        crate::bindings::event::fire_gui_event(&self.lua, event, owner, args)
+    }
+
+    /// The owners with a handler registered for GUI `event`.
+    pub fn gui_owners(&self, event: crate::bindings::event::GuiEvent) -> Vec<u64> {
+        crate::bindings::event::gui_owners(&self.lua, event)
+    }
+
+    /// Run GUI `event`'s checker for `owner`: each registered handler posts only when `observe`
+    /// (given that handler's last record) returns something different from the record.
+    pub fn check_gui_event(
+        &self,
+        event: crate::bindings::event::GuiEvent,
+        owner: u64,
+        observe: &mut dyn FnMut(&[u32]) -> crate::bindings::event::GuiObservation,
+    ) -> LuaResult<usize> {
+        crate::bindings::event::check_gui_event(&self.lua, event, owner, observe)
     }
 
     /// Dispatch every engine-side callback the host has queued this tick — the counterpart to the
