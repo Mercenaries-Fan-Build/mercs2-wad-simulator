@@ -733,6 +733,7 @@ pub fn render_to_rgba(
             match *layer {
                 crate::scene::FrontLayer::Flash(i) => gfx.record_frame(&mut pass, i),
                 crate::scene::FrontLayer::Movie(i) => movie_pass.record(&mut pass, i),
+                crate::scene::FrontLayer::Widgets(i) => panic!("render_to_rgba has no widget pass: layer Widgets({i})"),
             }
         }
     }
