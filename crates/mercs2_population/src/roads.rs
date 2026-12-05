@@ -31,7 +31,8 @@ pub const ROAD_TABLE_SLOTS: usize = 0x400;
 /// The entries the pool holds: `0x176B900..0x1793900` in steps of 0xA0 (entry `i` at `0x176B900 + 0xA0 i`), pushed in
 /// ascending order on the free list `0xDD0270` (count `[0xDD1274]`) by `0x501059..0x50108C`.
 pub const ROAD_POOL: usize = 0x400;
-/// `[0xDD1278]` = 0x400: the free list's cap; the release `0x633143` pushes an entry back only below it.
+/// `[0xDD1278]` = 0x400 (the exe image; only read, at `0x501066` and `0x633145`): the free list's cap; the release
+/// `0x633143` pushes an entry back only below it.
 pub const ROAD_FREE_CAP: usize = 0x400;
 /// `[0xDCFC38]` = 0x300 (the exe image and both captures): the active roads list's cap (`0x56F0A3`).
 pub const ACTIVE_ROADS_CAP: usize = 0x300;
@@ -424,7 +425,8 @@ impl ActiveRoads {
     }
 
     /// `FUN_00602CD0` (cdecl key): when the index holds the key, the list's first match swapped with its last entry and
-    /// dropped (`0x50B340` = `[0x2459C14]` = `0x672DB0`: the count less `[0x24606C0]` = 1), then the key removed from the
+    /// dropped (`0x50B340` = `[0x2459C14]` = `0x672DB0`: the count less `[0x24606C0]`, 1 in both captures and 0 in the
+/// exe image, so set at run time), then the key removed from the
     /// index (`0x592010` = `0x6A5500`).
     pub fn remove(&mut self, key: u32) -> Result<(), String> {
         if self.index.probe(key).is_none() {
