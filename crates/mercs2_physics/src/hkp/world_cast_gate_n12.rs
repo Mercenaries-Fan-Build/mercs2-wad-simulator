@@ -371,8 +371,31 @@ impl G4Shape {
 /// hit, normal, hitFraction, extraInfo, shapeKeys, shapeKeyIndex, convex leaf calls, triangle calls.
 type G4Answer = (bool, [u32; 4], u32, u32, [u32; 8], u8, u32, u32);
 
-fn g4_answer(r: &mut Reader) -> G4Answer {
-    (r.u8() != 0, r.u32s(), r.u32(), r.u32(), r.u32s(), r.u8(), r.u32(), r.u32())
+/// A row's answer, `None` when the generator's emulator refused the run (hit byte 2): it reached an x87
+/// operation on two NaNs of equal significand and opposite signs, whose hardware rule is unproven
+/// ([`super::x87::nan`]).
+fn g4_answer(r: &mut Reader) -> Option<G4Answer> {
+    let hit = r.u8();
+    let a = (hit != 0, r.u32s(), r.u32(), r.u32(), r.u32s(), r.u8(), r.u32(), r.u32());
+    match hit {
+        0 | 1 => Some(a),
+        2 => None,
+        h => panic!("answer hit byte {h}"),
+    }
+}
+
+/// Whether `f` stops with [`super::x87::nan`]'s hard error at the x87 QNaN tie; any other panic goes on.
+fn stops_at_x87_tie<T>(f: impl FnOnce() -> T) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(_) => false,
+        Err(p) => {
+            let msg = p.downcast_ref::<String>().cloned().unwrap_or_default();
+            if !msg.starts_with("x87 QNaN tie") {
+                std::panic::resume_unwind(p);
+            }
+            true
+        }
+    }
 }
 
 struct G4Row {
@@ -385,7 +408,8 @@ struct G4Row {
     table: usize,
     hit_fraction: u32,
     index: u8,
-    want: G4Answer,
+    /// The exe's answer; `None`: unresolved at the x87 QNaN tie.
+    want: Option<G4Answer>,
 }
 
 struct G4 {
@@ -515,17 +539,23 @@ const G4_NO_PLANES: &str = "hull_noplane_free";
 fn the_shape_cast_rays_equal_the_executable() {
     let t = g4_table();
     let mut bad = Vec::new();
-    let (mut hits, mut cats, mut bad_cats) = (0usize, std::collections::BTreeMap::<&str, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
+    let (mut hits, mut cats, mut bad_cats, mut unresolved) = (0usize, std::collections::BTreeMap::<&str, usize>::new(), std::collections::BTreeMap::<&str, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
     for (i, row) in t.rows.iter().enumerate() {
         *cats.entry(row.category.as_str()).or_default() += 1;
+        let Some(want) = row.want else {
+            // The exe's run reached the x87 QNaN tie, which its emulator refuses: the port stops there too.
+            assert!(stops_at_x87_tie(|| g4_cast(&t, row)), "row {i} ({}): unresolved for the exe, the port ran through", row.category);
+            *unresolved.entry(row.category.as_str()).or_default() += 1;
+            continue;
+        };
         let differs = match g4_cast(&t, row) {
             Ok(got) if row.category != G4_NO_PLANES => {
                 hits += usize::from(got.0);
-                (got != row.want).then(|| format!("row {i} ({}): port {got:08X?} exe {:08X?}", row.category, row.want))
+                (got != want).then(|| format!("row {i} ({}): port {got:08X?} exe {want:08X?}", row.category))
             }
             Ok(got) => Some(format!("row {i} ({}): a hull without planes answered {got:?}", row.category)),
             Err(e) if row.category == G4_NO_PLANES => {
-                assert!(!row.want.0, "the exe misses a hull without planes");
+                assert!(!want.0, "the exe misses a hull without planes");
                 assert!(e.contains("0x8BB7F0") && e.contains("no plane equations"), "{e}");
                 None
             }
@@ -536,10 +566,15 @@ fn the_shape_cast_rays_equal_the_executable() {
             bad.push(why);
         }
     }
-    println!("[n12-shape] {} rows, {hits} hits, {} differ; categories {cats:?}", t.rows.len(), bad.len());
+    println!("[n12-shape] {} rows, {hits} hits, {} differ, unresolved at the x87 QNaN tie {unresolved:?}; categories {cats:?}", t.rows.len(), bad.len());
     assert!(bad.is_empty(), "{} of {} rows differ from the exe, by category {bad_cats:?}:\n{}", bad.len(), t.rows.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
     assert_eq!(cats.get(G4_NO_PLANES), Some(&1));
+    assert_eq!(unresolved.values().sum::<usize>(), G4_UNRESOLVED, "rows unresolved at the x87 QNaN tie: {unresolved:?}");
 }
+
+/// G4a rows whose exe run reaches an x87 operation on two NaNs of equal significand and opposite signs, which the
+/// generator's emulator refuses (no hardware rule is known): unresolved on both sides.
+const G4_UNRESOLVED: usize = 60;
 
 /// Each negative table: the rows whose answer changes when one exe instruction is changed; the port must
 /// answer otherwise than the mutated exe on every one.
@@ -561,8 +596,14 @@ fn the_shape_cast_rays_fail_each_negative_control() {
         for _ in 0..n {
             let i = r.u32() as usize;
             let mutated = g4_answer(&mut r);
+            if t.rows[i].want.is_none() {
+                // Unresolved for the exe (the x87 QNaN tie): the port stops there (G4a checks it), so it answers
+                // nothing the mutated exe could equal.
+                assert!(stops_at_x87_tie(|| g4_cast(&t, &t.rows[i])), "{name}: row {i}: unresolved for the exe, the port ran through");
+                continue;
+            }
             let got = g4_cast(&t, &t.rows[i]).unwrap_or_else(|e| panic!("{name}: row {i}: {e}"));
-            assert_ne!(got, mutated, "{name}: row {i} ({}) answers as the mutated exe", t.rows[i].category);
+            assert_ne!(Some(got), mutated, "{name}: row {i} ({}) answers as the mutated exe", t.rows[i].category);
         }
         assert!(r.0.is_empty());
         println!("[n12-shape] negative {name}: {n} rows");
@@ -619,16 +660,33 @@ struct G4bKdRow {
 
 struct G4b {
     motions: Vec<[f32; 16]>,
-    /// Per G4a row: the motion and the exe's answer.
-    rows: Vec<(usize, G4bAnswer)>,
+    /// Per G4a row: the motion and the exe's answer (`None`: unresolved at the x87 QNaN tie).
+    rows: Vec<(usize, Option<G4bAnswer>)>,
     /// G4b's own programs (over G4a's mesh) and rows.
     programs: Vec<(Vec<u8>, [f32; 4])>,
     kd_rows: Vec<G4bKdRow>,
 }
 
+/// The addRayHit count of a G4b row the generator's emulator refused at the x87 QNaN tie (unresolved).
+const G4B_UNRESOLVED_CALLS: u32 = 0xFFFF_FFFF;
+
+/// A G4a row's G4b answer, `None` when unresolved at the x87 QNaN tie.
+fn g4b_row_answer(r: &mut Reader) -> Option<G4bAnswer> {
+    let (early_out, leaf, tri, calls) = (r.u32(), r.u32(), r.u32(), r.u32());
+    if calls == G4B_UNRESOLVED_CALLS {
+        assert_eq!((early_out, leaf, tri), (0, 0, 0), "an unresolved G4b row's words");
+        return None;
+    }
+    Some(g4b_hits(r, early_out, leaf, tri, calls))
+}
+
 fn g4b_answer(r: &mut Reader) -> G4bAnswer {
-    let (early_out, leaf, tri) = (r.u32(), r.u32(), r.u32());
-    let hits = (0..r.u32())
+    let (early_out, leaf, tri, calls) = (r.u32(), r.u32(), r.u32(), r.u32());
+    g4b_hits(r, early_out, leaf, tri, calls)
+}
+
+fn g4b_hits(r: &mut Reader, early_out: u32, leaf: u32, tri: u32, calls: u32) -> G4bAnswer {
+    let hits = (0..calls)
         .map(|_| {
             let keys = (0..r.u8()).map(|_| r.u32()).collect();
             G4bHit { keys, motion: r.u32s(), normal: r.u32s(), hit_fraction: r.u32(), extra: r.u32(), key0: r.u32(), index: r.u32() }
@@ -641,7 +699,7 @@ fn g4b_table() -> G4b {
     let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/shape_collect.bin"));
     let n = r.header(b"N12C");
     let motions = (0..r.u32()).map(|_| r.u32s::<16>().map(f32::from_bits)).collect();
-    let rows = (0..n).map(|_| (r.u8() as usize, g4b_answer(&mut r))).collect();
+    let rows = (0..n).map(|_| (r.u8() as usize, g4b_row_answer(&mut r))).collect();
     let programs = (0..r.u32())
         .map(|_| {
             let len = r.u32() as usize;
@@ -696,6 +754,9 @@ impl RayHitCollector for Recorder {
     }
 }
 
+/// G4a rows whose G4b run (castRayWithCollector) the generator's emulator refused at the x87 QNaN tie.
+const G4B_UNRESOLVED: usize = 60;
+
 /// The root cdBody's key in G4b (`HK_INVALID_SHAPE_KEY`).
 const G4B_ROOT_KEY: u32 = 0xFFFF_FFFF;
 
@@ -730,16 +791,22 @@ fn the_collector_casts_equal_the_executable() {
     let g = g4b_table();
     assert_eq!(g.rows.len(), t.rows.len(), "shape_collect.bin rows against shape_cast.bin rows");
     let mut bad = Vec::new();
-    let (mut adds, mut depths, mut cats) = (0usize, std::collections::BTreeMap::<usize, usize>::new(), std::collections::BTreeMap::<&str, usize>::new());
+    let (mut adds, mut depths, mut cats, mut unresolved) = (0usize, std::collections::BTreeMap::<usize, usize>::new(), std::collections::BTreeMap::<&str, usize>::new(), 0usize);
     for (i, (row, (motion, exe))) in t.rows.iter().zip(&g.rows).enumerate() {
+        let input = g4_input(&t, row.from, row.to, row.filter_info, row.filter, row.table);
+        let Some(exe) = exe else {
+            // Unresolved for the exe at the x87 QNaN tie: the port stops there too.
+            assert!(stops_at_x87_tie(|| g4b_collect(&t.shapes[row.shape], &input, row.hit_fraction, &g.motions[*motion])), "row {i} ({}): unresolved for the exe, the port ran through", row.category);
+            unresolved += 1;
+            continue;
+        };
         adds += exe.0.len();
         for h in &exe.0 {
             *depths.entry(h.keys.len()).or_default() += 1;
         }
-        let input = g4_input(&t, row.from, row.to, row.filter_info, row.filter, row.table);
         match g4b_collect(&t.shapes[row.shape], &input, row.hit_fraction, &g.motions[*motion]) {
             Ok(got) if row.category != G4_NO_PLANES => {
-                if &got != exe {
+                if got != *exe {
                     *cats.entry(row.category.as_str()).or_default() += 1;
                     bad.push(format!("row {i} ({}): port {got:08X?}\n  exe {exe:08X?}", row.category));
                 }
@@ -752,7 +819,8 @@ fn the_collector_casts_equal_the_executable() {
             Err(e) => bad.push(format!("row {i} ({}): {e}", row.category)),
         }
     }
-    println!("[n12-collect] {} rows, {adds} addRayHit calls, chain depths {depths:?}, {} differ", t.rows.len(), bad.len());
+    println!("[n12-collect] {} rows, {adds} addRayHit calls, chain depths {depths:?}, {} differ, unresolved at the x87 QNaN tie {unresolved}", t.rows.len(), bad.len());
+    assert_eq!(unresolved, G4B_UNRESOLVED, "G4b rows unresolved at the x87 QNaN tie");
     assert!(bad.is_empty(), "{} of {} rows differ from the exe, by category {cats:?}:\n{}", bad.len(), t.rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
     assert!(adds > 1000, "{adds} addRayHit calls");
 }
