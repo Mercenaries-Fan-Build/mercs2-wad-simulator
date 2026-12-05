@@ -4251,7 +4251,8 @@ mod tests {
     /// subscribed set (none) as its mask; then the owner `FUN_0051FEE0`: a weapon without a RuntimeWeapon
     /// keeps the character as its pending owner (RuntimeOwnerGuid), one with a RuntimeWeapon takes the
     /// character and, for the possessed hero, the roster player that possesses it (the Players relation);
-    /// and the give stops at the physics notify `FUN_00432740` (`0x5274A5`), not ported.
+    /// and the give stops at the physics notify `FUN_00432740` (`0x5274A5`): this bare host has no streaming
+    /// world, which holds the PhysicsActor rows (the notify with one attached: `npc_actors_retail`).
     #[test]
     fn set_all_weapons_with_an_instance_posts_the_give_and_stops_at_the_physics_notify() {
         use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon};
@@ -4276,7 +4277,7 @@ mod tests {
             }))
             .expect_err("the give stops at the physics notify");
             let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-            assert!(msg.contains("FUN_00432740"), "{msg}");
+            assert!(msg.contains("FUN_00432740") && msg.contains("none is attached"), "{msg}");
             let h = host.borrow();
             assert_eq!(h.weapon_events.subscribed(), 0);
             assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 0)]);
