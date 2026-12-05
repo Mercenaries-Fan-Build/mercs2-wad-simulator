@@ -8223,11 +8223,17 @@ mod retail {
     ///   points), part of the wheels down, standing, dt 1/30, 0.1, 0.2, 0.5 and 120 (the step count's
     ///   clamp; the lerp's convergence, repeated steps and long dt), the steering's dead zone, steering
     ///   and pitch inputs past 1, no low-speed limit, no roll rate scale, no side damping, a spin; each of
-    ///   `0x44BF00`'s nine tested words alone), each with the
+    ///   `0x44BF00`'s nine tested words alone; and 3 with `+0x178` the slope's NaN, every wheel in contact on a
+    ///   horizontal normal: throttle, brake, donut), each with the
     ///   owner's `+0x40` clear and set: [`CarActor::apply_action`] returns Ok and leaves `+0x16C`, `+0x174`,
     ///   `+0x178`, `+0x50`, `+0x48`, `+0x4C`, `+0x270`, the body's velocities, the wakes and the listener's
     ///   `+0x14` as the exe does, bit for bit; the drive and attitude the exe ran are the ones the owner's
     ///   `+0x40` chooses.
+    ///
+    /// The bike car `0x4004AA15`'s 6 slope-NaN rows reach, at `0x8DF54D` (applyLinearImpulse's `faddp`), an x87
+    /// add of the default NaN and its negation (the velocity after the suspension, the bike attitude's impulse):
+    /// the tie the SDM gives no rule for, which the emulator refuses; they are unresolved, and the port stops
+    /// there too ([`mercs2_physics::hkp::x87::nan`]'s hard error).
     ///
     /// Negative controls (pinned counts): `AngDampeningX` and `Z` swapped; the listener with a point (no
     /// car airborne); `GravityFactor` one ulp up.
@@ -8335,11 +8341,28 @@ mod retail {
             (out, flag40)
         };
         let rows = table_rows(include_str!("../gate_data/car_attitude/rows_MM.tsv"));
-        assert_eq!(rows.len(), 19 * 53 * 2, "the attitude rows");
-        let (mut swapped, mut grounded, mut heavier) = (0, 0, 0);
+        assert_eq!(rows.len(), 19 * 56 * 2, "the attitude rows");
+        let (mut swapped, mut grounded, mut heavier, mut unresolved, mut nan_rows) = (0, 0, 0, 0, 0);
         for r in &rows {
             let guid = hex(&r["guid"]);
             let dt = f32::from_bits(hex(&r["dt"]));
+            if r["variant"].starts_with("slope_nan") {
+                nan_rows += 1;
+            }
+            // A row the emulator refused at an x87 operation on two NaNs of equal significand and opposite signs
+            // (the tie the SDM leaves open): the port stops there too, with `hkp::x87::nan`'s hard error.
+            if r["attitude"].starts_with("x87_tie@") {
+                let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(guid, &r["overrides"], dt, &|_| {})));
+                match stop {
+                    Ok(got) => differ.push(format!("car 0x{guid:08X} {}: the exe stops at the x87 tie ({}), the port ran to {:?}", r["variant"], r["attitude"], got.0)),
+                    Err(p) => {
+                        let msg = p.downcast_ref::<String>().cloned().unwrap_or_default();
+                        assert!(msg.starts_with("x87 QNaN tie"), "car 0x{guid:08X} {}: the port stopped otherwise: {msg}", r["variant"]);
+                    }
+                }
+                unresolved += 1;
+                continue;
+            }
             let want: Vec<String> = ["frame", "attitude_out", "velocities", "wakes", "listener14"].iter().map(|k| r[*k].clone()).collect();
             let (got, flag40) = run(guid, &r["overrides"], dt, &|_| {});
             // applyAction calls 0x44A970 then 0x44B4C0 with the owner's +0x40 set, else 0x44A6A0 then 0x44B430.
@@ -8363,8 +8386,9 @@ mod retail {
             println!("[car-attitude] {d}");
         }
         assert_eq!(differ, Vec::<String>::new(), "applyAction otherwise than the exe's");
-        println!("[car-attitude] rows {}; controls: AngDampening X/Z swapped {swapped}, a listener point {grounded}, GravityFactor + 1 ulp {heavier}", rows.len());
-        assert_eq!((swapped, grounded, heavier), (787, 44, 1481), "the pinned counts");
+        println!("[car-attitude] rows {}, slope NaN rows {nan_rows}, unresolved at the x87 tie {unresolved}; controls: AngDampening X/Z swapped {swapped}, a listener point {grounded}, GravityFactor + 1 ulp {heavier}", rows.len());
+        assert_eq!((nan_rows, unresolved), (19 * 3 * 2, 6), "the slope NaN rows, and those the x87 tie leaves unresolved");
+        assert_eq!((swapped, grounded, heavier), (787, 44, 1515), "the pinned counts");
     }
 
     /// The owner update `0x437E90` and its reload `0x449C70` on the car owners of
