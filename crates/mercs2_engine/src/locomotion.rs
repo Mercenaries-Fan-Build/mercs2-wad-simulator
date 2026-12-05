@@ -429,10 +429,12 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
 /// heroes' keys are in the child map `0xDF9160`); the solve runs when its root's SceneObject row
 /// changes (listener `0xDCEBF0`, slot 2 `0x4FD400` → request `0x4FC2B0` → job `0x4FD190`) and
 /// writes each child's SceneObject row in place (`0x4FCA33`..`0x4FCAA4`, no container set, so no
-/// listener hears it) and its RuntimeSceneObject record `0xDF9C90` (`0x4FCAAB`..`0x4FCAF1`: the float
-/// position and quaternion). Then, while the child's actor's physics is on (`+0x130`, `0x4FCBA5`;
+/// listener hears it) and, when the child has one (`0x4FCA33`), its RuntimeSceneObject record `0xDF9C90`
+/// (`0x4FCAAB`..`0x4FCAF1`: the float position and quaternion; [`crate::riding::seat_riders`]). Then, while
+/// the child's actor's physics is on (`+0x130`, `0x4FCBA5`;
 /// [`crate::havok::HavokGame::phantom_physics_is_on`]), the actor's SetTransform
-/// ([`crate::havok::HavokGame::transform_human`]) of that float transform: at once on the main
+/// ([`crate::havok::HavokGame::transform_human`]) of the solve's own float transform on its stack, not the
+/// record (`0x4FCBC2`: `push -1`, then `lea eax,[esp+0x1c]` = `[esp+0x18]`): at once on the main
 /// thread (`0x4FCBBA`..`0x4FCBCB`), else as a record of the deferred list `[0x1175D60]` that the next
 /// solve on the main thread replays first (`0x4FC487`..`0x4FC4D3`). The mid-mission capture's
 /// seated hero (driver of a car whose rider is vulnerable, `+0x130` = 1) has the phantom motion of
@@ -440,8 +442,9 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
 /// is 0.32 m from its record.
 ///
 /// Here the rows (the seat writes of [`crate::riding::seat_riders`]) are read once per call, after
-/// the seat writes of the step, and pushed at once. A seated human without an entity key or a
-/// SceneObject row is an error.
+/// the seat writes of the step, and pushed at once: a row's float [`mercs2_core::SceneRow::quat`] and
+/// position are the solve's transform. A seated human without an entity key or a SceneObject row is an
+/// error.
 pub fn seated_humans_follow_rows(
     ecs: &mercs2_core::World,
     guids: &mercs2_core::GuidMap,
