@@ -13,8 +13,8 @@ use crate::combat::components::WeaponFrame;
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 
-/// The RuntimeSceneObject create site the port lacks: a round path that needs a record names it.
-const RSO_CREATE: &str = "the RuntimeSceneObject create site (activation 0x6696A0 -> FUN_00649CB0 / 0x649F50) is not ported, so the engine holds no record";
+/// The RuntimeSceneObject create the activation does not run yet: a round path that needs a record names it.
+const RSO_CREATE: &str = "the RuntimeSceneObject create (the ModelName complete 0x6696A0, StreamingWorld::model_name_complete) is not run by the activation yet, so the engine holds no record";
 
 /// The engine's rounds host for one step.
 pub struct EngineRoundHost<'a> {
@@ -62,8 +62,8 @@ impl SceneHost for EngineRoundHost<'_> {
         Ok(self.guids.write_scene_row(guid, pos, quat))
     }
 
-    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]). The port creates none, so no record is
-    /// an error naming the create site, not retail's "no record".
+    /// `guid`'s RuntimeSceneObject record ([`GuidMap::runtime_scene`]). The activation does not run the create yet,
+    /// so no record is an error naming it, not retail's "no record".
     fn scene_record(&self, guid: u32) -> Result<Option<SceneRecord>, String> {
         let r = self.guids.runtime_scene(guid).ok_or_else(|| format!("0x{guid:08X}: {RSO_CREATE}"))?;
         Ok(Some(SceneRecord { frame: WeaponFrame { pos: r.pos, stamp: r.stamp, quat: r.quat }, instance: r.render_object }))
@@ -295,7 +295,7 @@ mod tests {
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
     /// and the RuntimeSceneObject record with its render object's countdown; a guid without a row or record is
-    /// an error naming the null read or the unported create site.
+    /// an error naming the null read or the create the activation does not run yet.
     #[test]
     fn the_scene_reads_answer_from_the_guid_map() {
         let (mut gm, mut q) = (GuidMap::new(), DeleteQueue::default());
@@ -305,9 +305,20 @@ mod tests {
         assert_eq!(h.scene_object(7), Ok(Some(SceneObjectRow { template: 0x8000_0042, state: 0x2000 })));
         assert_eq!(h.scene_object(8), Ok(None));
         assert!(h.scene_frame(8).unwrap_err().contains("0x00434F95"));
-        assert!(h.scene_record(7).unwrap_err().contains("0x6696A0"), "no record: the create site is named");
+        assert!(h.scene_record(7).unwrap_err().contains("0x6696A0"), "no record: the create is named");
         assert!(h.write_scene_row(7, [4.0; 3], [0, 0, 0, 32000]).unwrap());
-        h.guids.insert_runtime_scene(7, RuntimeSceneObject { pos: [0.0; 3], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0], render_object: 0x55, render_countdown: 2 });
+        h.guids.insert_runtime_scene(
+            7,
+            RuntimeSceneObject {
+                pos: [0.0; 3],
+                stamp: 3,
+                quat: [0.0, 0.0, 0.0, 1.0],
+                wake_radius: 0,
+                model_instance: 0,
+                render_object: 0x55,
+                render_countdown: 2,
+            },
+        );
         let f = WeaponFrame { pos: [5.0; 3], stamp: 9, quat: [0.0, 1.0, 0.0, 0.0] };
         h.set_scene_record(7, &f).unwrap();
         assert_eq!(h.scene_record(7), Ok(Some(SceneRecord { frame: f, instance: 0x55 })));
