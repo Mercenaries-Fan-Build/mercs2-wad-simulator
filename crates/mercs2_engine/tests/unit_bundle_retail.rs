@@ -85,6 +85,22 @@ fn the_first_build_is_the_captures_bundle_map() {
     }
     assert!(bad.is_empty(), "{} of {gathers} gathers differ:\n{}", bad.len(), bad.join("\n"));
     assert_eq!(gathers, units.len());
+    // Every reference resolves in the archives except the models of two units of "Spawnlist (CHI BasePeds)"
+    // (0x80008BA1): "Chinese Medic" and "Chinese Airborne". No archive carries a chunk of either name; retail's
+    // request leaves such an asset in state 3 (0x4E974F), so its unit is never ready.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut missing = Vec::new();
+    for &u in &units {
+        let b = source.bundle(u).unwrap_or_else(|e| panic!("{e}"));
+        for r in b.refs.iter().chain(b.head.iter()) {
+            if seen.insert(*r) && assets.resolve(r.type_hash, r.key).unwrap_or_else(|e| panic!("{e}")).is_none() {
+                missing.push((u, r.key, r.type_hash));
+            }
+        }
+    }
+    let model = mercs2_formats::types::TYPE_HASH_MODEL;
+    assert_eq!(missing, [(0x8000_81B1, 0x5C78_0BF8, model), (0x8000_82B9, 0xF41C_C4EC, model)], "{} references", seen.len());
+    println!("[p5] {} distinct references; the archives carry all but 2", seen.len());
     assert_eq!(rows, units.len(), "the first build has {} units, the captures {rows}", units.len());
     println!("[p5] {rows} unit bundles equal the captures' map; 0x4E9C00 writes at most {most} of its room of 100");
 }
