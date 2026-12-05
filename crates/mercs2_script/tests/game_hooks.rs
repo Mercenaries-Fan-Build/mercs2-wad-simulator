@@ -368,6 +368,112 @@ fn h_player_secondary_is_nil_singleplayer() {
     assert!(is_nil);
 }
 
+/// The exe's event-kind table (`0xD1226C`) has 16 GUI rows; every one is an `Event.<name>` constant,
+/// and the field names of the events' tables (`PrimaryClipSize`, `PosX`, `Cash`, ...) are not kinds.
+#[test]
+fn the_sixteen_gui_kinds_exist_and_field_names_do_not() {
+    use mercs2_script::GuiEvent;
+    let (sh, _h) = setup();
+    for e in GuiEvent::ALL {
+        let kind: i64 = sh.eval(&format!("return Event.{}", e.name())).unwrap();
+        assert_eq!(kind, e.kind(), "{}", e.name());
+    }
+    let kinds: std::collections::BTreeSet<i64> = GuiEvent::ALL.iter().map(|e| e.kind()).collect();
+    assert_eq!(kinds.len(), 16, "the 16 kinds are distinct");
+    for stray in [
+        "PrimaryClipSize", "PrimaryCurrentAmmo", "PrimaryStoredAmmo", "ExplosivesCurrentAmmo", "ExplosivesStoredAmmo",
+        "FactionTexture", "Cash", "PosX", "PosZ", "ButtonPress", "ButtonReleased",
+    ] {
+        let is_nil: bool = sh.eval(&format!("return Event.{stray} == nil")).unwrap();
+        assert!(is_nil, "Event.{stray} is not an event kind");
+    }
+}
+
+/// The generic fire path: every registration of the kind for that owner runs with its callback args
+/// then the posted args, the other owner's does not, and a persistent handler stays registered.
+#[test]
+fn a_gui_event_reaches_its_owners_handlers_with_the_posted_args() {
+    use mercs2_script::{GuiArg, GuiEvent};
+    let (sh, _h) = setup();
+    sh.exec(
+        r#"_got = {}
+           _a = Player.GetAnyCharacter()
+           Event.CreatePersistent(Event.GuiVehicleNameUpdate, {_a}, function(w, name, n, flag, t)
+             _got[#_got + 1] = {w = w, name = name, n = n, flag = flag, f = t.F, absent = t.G}
+           end, {"widget"})
+           Event.CreatePersistent(Event.GuiVehicleNameUpdate, {0x77}, function() _got.wrong = true end, {})"#,
+        "gui_fire",
+    )
+    .unwrap();
+    let owner: u64 = sh.eval::<mercs2_script::Guid>("return _a").unwrap().raw();
+    let args = [GuiArg::Str("Truck".into()), GuiArg::Num(2.5), GuiArg::Bool(true), GuiArg::Table(vec![("F", Some(7.0)), ("G", None)])];
+    assert_eq!(sh.fire_gui_event(GuiEvent::VehicleNameUpdate, Some(owner), &args).unwrap(), 1);
+    assert_eq!(sh.fire_gui_event(GuiEvent::VehicleNameUpdate, Some(owner), &args).unwrap(), 1, "persistent");
+    let (n, w, name, v, flag, f, absent, wrong): (i64, String, String, f64, bool, f64, bool, bool) = sh
+        .eval(
+            r#"local g = _got[1]
+               return #_got, g.w, g.name, g.n, g.flag, g.f, g.absent == nil, _got.wrong == true"#,
+        )
+        .unwrap();
+    assert_eq!((n, w.as_str(), name.as_str(), v, flag, f, absent, wrong), (2, "widget", "Truck", 2.5, true, 7.0, true, false));
+}
+
+/// The checkers post only on change, per registration: an unchanged observation posts nothing, a
+/// second registration starts from its own initial record, and ammo's raw-vs-stored compare is kept.
+#[test]
+fn a_gui_checker_posts_on_change_per_registration() {
+    use mercs2_script::{GuiEvent, GuiObservation};
+    let (sh, _h) = setup();
+    sh.exec(
+        r#"_a = Player.GetAnyCharacter()
+           _h = {}
+           _m = {}
+           Event.CreatePersistent(Event.GuiHealthUpdate, {_a}, function(w, cur, max, v) _h[#_h + 1] = {cur, max, v} end, {1})
+           Event.CreatePersistent(Event.GuiAmmoUpdate, {_a}, function(w, t) _m[#_m + 1] = t end, {1})"#,
+        "gui_check",
+    )
+    .unwrap();
+    let owner: u64 = sh.eval::<mercs2_script::Guid>("return _a").unwrap().raw();
+    let health = |cur: f32, max: f32, veh: u32| GuiObservation {
+        observed: vec![cur.to_bits(), max.to_bits(), veh],
+        stored: vec![cur.to_bits(), max.to_bits(), veh],
+    };
+    // The initial record is {0, 1, false}: observing exactly that posts nothing.
+    let n = sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |_| health(0.0, 1.0, 0)).unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |_| health(80.0, 100.0, 0)).unwrap(), 1);
+    assert_eq!(sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |_| health(80.0, 100.0, 0)).unwrap(), 0, "unchanged");
+    assert_eq!(sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |_| health(80.0, 100.0, 1)).unwrap(), 1, "bVehicle flipped");
+    let (n, a, b, c): (i64, f64, f64, bool) = sh
+        .eval("return #_h, _h[1][1], _h[1][2], _h[2][3]")
+        .unwrap();
+    assert_eq!((n, a, b, c), (2, 80.0, 100.0, true));
+
+    // Ammo: the table carries the record's seven ints; the Explosives fields are absent when negative.
+    let ammo = |raw: [i32; 7], mult: i32| GuiObservation {
+        observed: raw.map(|v| v as u32).to_vec(),
+        stored: [raw[0] * mult, raw[1] * mult, raw[2] * mult, raw[3], raw[4], raw[5], raw[6]].map(|v| v as u32).to_vec(),
+    };
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([0; 7], 1)).unwrap(), 0, "initial record is zeros");
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([30, 90, 30, -1, -1, -1, -1], 1)).unwrap(), 1);
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([30, 90, 30, -1, -1, -1, -1], 1)).unwrap(), 0);
+    // A multiplier other than 1 never matches its own stored record, so it posts every check (0x5EE6B6).
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([31, 90, 30, -1, -1, -1, -1], 2)).unwrap(), 1);
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([31, 90, 30, -1, -1, -1, -1], 2)).unwrap(), 1);
+    let (cur, stored, clip, hold, expl_cur, expl_stored): (f64, f64, f64, f64, bool, bool) = sh
+        .eval(
+            r#"local t = _m[1]
+               return t.PrimaryCurrentAmmo, t.PrimaryStoredAmmo, t.PrimaryClipSize, t.HolsteredPrimaryCurrentAmmo,
+                      t.ExplosivesCurrentAmmo == nil, t.ExplosivesStoredAmmo == nil"#,
+        )
+        .unwrap();
+    assert_eq!((cur, stored, clip, hold, expl_cur, expl_stored), (30.0, 90.0, 30.0, -1.0, true, true));
+    // A posted Explosives value of zero or more is present.
+    assert_eq!(sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| ammo([30, 90, 30, -1, -1, 4, 0], 1)).unwrap(), 1);
+    let (e1, e2): (f64, f64) = sh.eval("local t = _m[#_m] return t.ExplosivesCurrentAmmo, t.ExplosivesStoredAmmo").unwrap();
+    assert_eq!((e1, e2), (4.0, 0.0));
+}
+
 /// `Player.GetViewportId` (`0x005DAF10`): 0 without a record, 1 for a joined local player whatever its
 /// slot, -1 for a remote or unjoined one.
 #[test]
