@@ -43,8 +43,10 @@ builds on demand (the one `UnitCatalog` draws from), the loaded lists the acquir
 release `0x248BD20` unloads, and the unit records that count the loaded lists naming each unit and the
 started lists keeping its assets requested. A list of at most four units from its first non-negative
 weight requests them all; a longer one its heaviest and a working set of three. The asset calls go
-through `UnitAssets` (request / release / ready / whether the unit has a bundle). Nothing applies the
-regions' acquires and releases to it yet, and the per-frame driver `0x4E9030` is not ported.
+through `UnitAssets` (request / release / ready / whether the unit has a bundle). The per-frame driver
+`PopulationLists::tick` (`0x4E9030`) re-reads each started list's readiness into its status bytes and
+turns a long list's working set over (the third member by a game-LCG draw). Nothing applies the regions'
+acquires and releases to it yet.
 
 `components` carries the population reflection components with their m2 hashes, record strides and
 recovered field defaults: `PopulationDensity`, `PopulationDynamicRoad`, `PopulationFlow`,
@@ -68,7 +70,7 @@ Provenance as the source itself states it:
 | Death system | PC `FUN_00500b40` (DeathCheck) → `FUN_00500ac0` (DeathCompute); pending list `DAT_00dd12e8` / count `DAT_00dd13ec`, timers `DAT_017959d0[i*0xc]`. Budget **20/frame** from the Xbox `li 0x14`; the 9-entry squared-distance table from Xbox `FUN_8235efc0` (code map §4). |
 | Density | Spawn-history decay `(w >> 1) & 0x7f7f7f7f` = PC `FUN_004e0510`. `DensityUpdate` = PC `FUN_005051A0` and its dispatchers `0x509680` / `0x509700` / `0x5098E0` / `0x509C50` / `0x509620` / `0x509490` / `0x5091E0` / `0x509240` / `0x509380` / `0x5093E0`, ported from the bytes; gate P1 (`tests/density_update_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. |
 | Regions | Region select PC `FUN_004D60E0`, list pass `0x2460960` (activation test `0x4D6410`, anchor test `0x4D6790`), `LineRegion` test `0x28F1000` -> `0x45EBB0`, add `0x2478250` / init `0x4D6300`, remove `0x2465E50`, ported from the bytes; gate P2 (`tests/region_select_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. The data: `mercs2_engine::worldutil::population_region_sources`, joined to the mid-mission capture's nine regions. |
-| Population lists | List table PC `FUN_004E8510` (build `0x4E83F0` / `0x4E8130`, insert `0x4EA950`), acquire `0x4E90E0` (start `0x4E8050` -> `0x4EA620` / `0x247BFB0`, unit acquire `0x2476D90`), release `0x248BD20` (`0x4E8080`, stop `0x2468EF0`, unit release `0x6D5350`, unload `0x4E80E0`), the probe-table removes `0x4EA9F0` / `0x24759D0`, ported from the bytes; gate P4 (`tests/population_list_gate.rs`) runs them in the notes emulator on the new-game and mid-mission captures. |
+| Population lists | List table PC `FUN_004E8510` (build `0x4E83F0` / `0x4E8130`, insert `0x4EA950`), acquire `0x4E90E0` (start `0x4E8050` -> `0x4EA620` / `0x247BFB0`, unit acquire `0x2476D90`), release `0x248BD20` (`0x4E8080`, stop `0x2468EF0`, unit release `0x6D5350`, unload `0x4E80E0`), the probe-table removes `0x4EA9F0` / `0x24759D0`, the per-frame driver `0x4E9030` / `0x4EA260` (turn unload `0x248D330`, load `0x4E5500`, LCG draw `0x4EA400`), ported from the bytes; gate P4 (`tests/population_list_gate.rs`, two tables) runs them in the notes emulator on the new-game and mid-mission captures. |
 | Simple spawners | `UpdateSimpleSpawners`, Xbox `FUN_82338768` ↔ PC `FUN_004e4100`; register `FUN_004e4620`; family procs `FUN_004e1590/1ad0/2110/1d50` draining queues `DAT_00dccb00/ce30/cfd0/d300` (Xbox lists `0x82C1F488/7B8/958/C88`). Class-manager `@0x00DF8510`. Instance field layout `+0x20 … +0x8c` recovered from the consumers (code map §6). |
 | Pool caps | `cdbsizes.ini`: `PopulationSimpleSpawner` 768, `PopulationList` 1024, `SpawnerAdjust` 16/16, `SpawnOnDeath` 384/128 (PC image strings). |
 | Component hashes/strides | The ECS census (`desc+0x24` stride, pool budget); each `*_HASH` is asserted equal to `mercs2_formats::hash::pandemic_hash_m2(ClassName)` in the crate's own tests. |
