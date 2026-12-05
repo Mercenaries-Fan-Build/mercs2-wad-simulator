@@ -209,7 +209,7 @@ impl PopulationWorld {
         //    Gated by the recovered activation-radius test (`UpdateSimpleSpawners`, §6): only spawners
         //    within a `viewport`'s activation radius fire — the rest are cached-out and hold their
         //    countdown. This is the PROXIMITY half (WHICH spawners fire, clustered around the player);
-        //    it composes with the density gate below (HOW MANY requests are let through per tick).
+        //    it composes with the headroom gate below (HOW MANY requests are let through).
         self.spawners.update(time.dt, viewports);
         // One-shot proximity diagnostic: how many of the registered spawners sit within their
         // activation radius of the player, and how far the NEAREST one is — the datum that says whether
@@ -417,8 +417,33 @@ mod tests {
         assert_eq!(pop.live(), 25, "and stays at the ceiling, not +29/tick");
     }
 
+    /// No per-class per-tick cap on the drain: `DensityUpdate`'s 10 / 2 (`0x50524B`, `0x50527B`) bound its own placer
+    /// calls, not simple-spawner requests, so 29 in-range spawners firing with headroom emit 29 in one tick.
+    #[test]
+    fn the_drain_has_no_per_tick_class_cap() {
+        let mut world = World::new();
+        let mut pop = pop_world();
+        for i in 0..29u8 {
+            pop.spawners
+                .register(SimpleSpawner {
+                    interval: 1.0,
+                    countdown: 1.0,
+                    reload: 1.0,
+                    choice: CHOICE,
+                    family: SpawnerFamily::NoModel,
+                    group: i % SPAWNER_GROUP_COUNT,
+                    transform: Transform::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
+                    ..SimpleSpawner::default()
+                })
+                .unwrap();
+        }
+        tick(&mut pop, &mut world, &Time::new(1.0), &[Vec3::ZERO]);
+        assert_eq!(pop.take_requests().len(), 29);
+        assert_eq!(pop.live(), 29);
+    }
+
     /// The gate throttles, it does not permanently stop: as the death system retires bodies, live
-    /// headroom frees and emission resumes the very next tick (up to the per-tick fill rate).
+    /// headroom frees and emission resumes the very next tick (up to the freed headroom).
     #[test]
     fn retiring_bodies_reopens_spawn_headroom() {
         let mut world = World::new();
