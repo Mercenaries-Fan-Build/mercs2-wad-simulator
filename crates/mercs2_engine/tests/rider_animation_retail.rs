@@ -142,8 +142,9 @@ fn the_seated_hero_sits_where_the_capture_holds_him() {
 /// - in the Speed Boat's driver seat, the boat holds the rider's row: the seat's SeatLink hardpoint, the rider,
 ///   no offset, the boat's key + 1, identity (`0x534B14`..`0x534B81`); the add listener `0x5182C0` took the
 ///   rider out of the grid, and a link-tree pass over the boat writes the rider's row;
-/// - moved to the passenger seat, the immediate seat exits it first (`0x53A13F`) and the seat link writes the
-///   passenger seat's hardpoint;
+/// - moved to the passenger seat, the rider has one row, at the passenger seat's hardpoint. Whether the switch
+///   exits first (`0x53A13F`) does not show here: the erase and the add leave the same row and grid state as an
+///   update in place would;
 /// - out, the unseat `FUN_00534BE0` (`0x534D13`) leaves no row and no owner, the remove listener `0x5181E0` put
 ///   the rider back into the grid, and a pass over the boat no longer moves it.
 #[test]
