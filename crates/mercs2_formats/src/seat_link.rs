@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hash::pandemic_hash_m2;
 use crate::schema::FieldValue;
-use crate::worldentity::{Component, Payload, WorldEntity};
+use crate::worldentity::{Component, Payload, SubKey, WorldEntity};
 
 /// The `SeatLink` component class.
 pub const CLASS: &str = "SeatLink";
@@ -125,8 +125,8 @@ pub fn template_seat_flags(we: &WorldEntity) -> Result<BTreeMap<u32, SeatFlags>,
     Ok(out)
 }
 
-/// Every template's seats, by template key, in record order. A seat template that carries two
-/// controller records is an error.
+/// Every template's seats, by template key, one per `NAME` in the order the container adds them. A seat
+/// template that carries two controller records is an error.
 pub fn template_seats(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Seat>>, String> {
     let flags = template_seat_flags(we)?;
     let mut controllers: BTreeMap<u32, &'static str> = BTreeMap::new();
@@ -139,22 +139,28 @@ pub fn template_seats(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Seat>>, Stri
         }
     }
     let (hard_point, name) = (pandemic_hash_m2("HardPoint"), pandemic_hash_m2("NAME"));
+    if let Some(c) = we.groups_of(CLASS).find(|c| !c.keyed) {
+        return Err(format!("{CLASS}: a group of {} records not keyed by the seat template (the reader 0x63B490 reads 8 bytes after it)", c.records.len()));
+    }
+    // One row per (vehicle, NAME), the later record's fields under the first record's seat
+    // ([`WorldEntity::link_rows`], container `0xDF8188`).
     let mut out: BTreeMap<u32, Vec<Seat>> = BTreeMap::new();
-    for c in we.groups_of(CLASS) {
-        for r in &c.records {
-            let values = fields(c, &r.payload, &r.keys)?;
-            let template = word(CLASS, &r.keys, &values, SEAT_FIELD, "the seat template")?;
-            let seat = Seat {
+    for (k, rows) in we.link_rows(CLASS, SubKey::Word(2))? {
+        let mut seats = Vec::with_capacity(rows.len());
+        for row in rows {
+            let template = row.secondary;
+            let values = row.group.schema.read_payload(row.record);
+            let keys = [k];
+            word(CLASS, &keys, &values, SEAT_FIELD, "the seat template")?;
+            seats.push(Seat {
                 template,
-                hard_point: word(CLASS, &r.keys, &values, hard_point, "HardPoint")?,
-                name: word(CLASS, &r.keys, &values, name, "NAME")?,
+                hard_point: word(CLASS, &keys, &values, hard_point, "HardPoint")?,
+                name: word(CLASS, &keys, &values, name, "NAME")?,
                 flags: flags.get(&template).copied(),
                 controller: controllers.get(&template).copied(),
-            };
-            for &k in &r.keys {
-                out.entry(k).or_default().push(seat.clone());
-            }
+            });
         }
+        out.insert(k, seats);
     }
     Ok(out)
 }
