@@ -46,6 +46,7 @@
 //! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
 //! | [`penetrations`] | the world's penetration query `0x8DBA60` with the all-pairs collector `0x8A90D0` and the agents' getPenetrations dispatch, and the game's box query `0x404630` / `0x403EC0` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, `hkpTriangleShape` `0x8ABD80` and the convex leaves and wrappers; castRayWithCollector (vtable `+0x10`) of the same shapes; the world caster `0x6B2890` / `0x6B26D0` with the layer-mask filter and the closest-hit collector `0x8BF450`; the game's clip `0x414090`; the owner raycast `0x432A30` over a phantom's cast (a trait); the AABB phantom's casts `0x8DE750` / `0x8DE940` over its overlap array; the followed-object cast `0x41C960` and the body box cast `0x41CCF0` |
+//! | [`shape_cast`] | the car's world shape cast `0x414CD0` (as `0x44CE10` calls it): `0x415390`, `0x4150E0`, `hkpWorldLinearCaster` `0x416810` over castAabb, the per-handle `0x8BF1B0` with the stack filter's `0x724F10` / `0x724FB0`, the linearCasts `0x8CF700` and `0x8ACFB0` / `0x8AC740` with the flip collector `0x8CDF90` (the MOPP's `0x8AA780` → `0x8C82C0` unported), the game cast collector `0x412EC0` / `0x8BF4D0` and the record `0x414610` |
 //! | [`character`] | the game's `hkpCharacterProxy` (`CharacterController`) and the human physics actor (`HumanPhysicsActor`, `FUN_004255C0`) |
 //! | [`geometry`] | createConvexGeometry `0x906AD0` and the `hkpConvexVerticesShape` ctor `0x8BBAF0` (the P2b car hull's): the points' sorts and welds, `0x93F630`'s hull loop (both passes of the hull builder `0x93F190`, `0x93D2B0`, `0x9399E0`), the validity test `0x943290`, the triangles `0x93D550`, the planes `0x93D620` → `0x93C0B0`, and the ctor (`0x8BB460`, the box `0x8CFC30`) |
 //! | [`ground`] | the game's ground query `FUN_004423A0` with its cell cast `FUN_00442100` and the terrain cell table `0xE793A0` (`FUN_00442030`) |
@@ -97,6 +98,7 @@ pub mod raycast;
 #[cfg(test)]
 mod raycast_gate_n11;
 pub mod shape;
+pub mod shape_cast;
 #[cfg(test)]
 mod shape_gate;
 #[cfg(test)]
