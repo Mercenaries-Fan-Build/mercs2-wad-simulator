@@ -1711,7 +1711,8 @@ impl CarContactListener {
     ///    `0x44904A`/`0x44904E`) is let be. Any other partner goes to its `0x2001` link (`0x407BC0`) and
     ///    the link's owner: a car (vtable `+0xE0` = 2) to `0x4491F0` (the pit test, which may queue a
     ///    `0x39D42118` record at `0x450020`), anything else to `0x449130` (a mass-changer modifier, atom
-    ///    type 0x18, on the contact's constraint, `0x8E0EC0`/`0x8E0F20`): neither is ported, an error.
+    ///    type 0x18, on the contact's constraint: [`CarContactListener::mass_changer`]). The link lookup and the
+    ///    pit test are not ported, so this arm is an error.
     /// 2. The body's speed √((x² + y²) + z²) (SSE squares and sums, the root `0x401740` at 53 bits) above
     ///    5 m/s ([`CAR_CONTACT_SPEED`], `fcomip`/`jbe`) sets the restitution byte to `fistp(0.0)` = 0
     ///    (`0x4490EF`–`0x44910A`).
@@ -1727,7 +1728,7 @@ impl CarContactListener {
                 CarContactPartner::Entity { motion_type } if motion_type == MOTION_FIXED || motion_type == MOTION_KEYFRAMED => {}
                 CarContactPartner::Entity { motion_type } => {
                     return Err(format!(
-                        "the car's contact listener 0x448FE0 against a partner of motion type {motion_type}: its link (0x407BC0), the car-against-car pit test 0x4491F0 (queue 0x450020) and the mass-changer modifier 0x449130 (0x8E0F20) are not ported"
+                        "the car's contact listener 0x448FE0 against a partner of motion type {motion_type}: its link (0x407BC0) and the car-against-car pit test 0x4491F0 (queue 0x450020) are not ported"
                     ));
                 }
             }
@@ -1745,7 +1746,30 @@ impl CarContactListener {
     pub fn point_removed(&mut self) {
         self.points = self.points.wrapping_sub(1);
     }
+
+    /// `0x449130(listener, event)`, the added slot's arm for a partner whose link owner is no car: the event's
+    /// manager (`+0x24`, vtable `+0x40` → its instance) already holding a mass changer (`0x8E0EC0` with 0x18) is
+    /// left as it is (its factors are never updated); otherwise a new one (type 0x18, size 0x30, from the thread
+    /// memory, `0x449161`–`0x449193`) takes 1.0 (`[0xB9B664]`) for the instance's entity A and 2.0 (`[0xB92874]`)
+    /// for B when A is the listener's body (its `+0x10`, `body` here, `0x4491A1`), else 2.0 for A and 1.0 for B
+    /// (so the partner's inverse mass and inertia are doubled), and is added through `0x8E0F20` with the event's
+    /// owner (`+0x2C` → `+4`). The allocation's null arm (`0x44919B`, a write through null when the thread memory
+    /// is exhausted) has no counterpart.
+    pub fn mass_changer(body: usize, constraint: &mut mercs2_physics::hkp::ConstraintAccess<'_>) {
+        use mercs2_physics::hkp::ConstraintModifier;
+        if constraint.find_modifier(ConstraintModifier::MASS_CHANGER).is_some() {
+            return;
+        }
+        let (one, two) = (f32::from_bits(CAR_MASS_CHANGER_OWN), f32::from_bits(CAR_MASS_CHANGER_PARTNER));
+        let (factor_a, factor_b) = if constraint.body_a == body { (one, two) } else { (two, one) };
+        constraint.add_modifier(ConstraintModifier::MassChanger { factor_a, factor_b });
+    }
 }
+
+/// `[0xB9B664]` = 1.0: the mass changer's factor on the car's own side (`0x4491A4`).
+const CAR_MASS_CHANGER_OWN: u32 = 0x3F80_0000;
+/// `[0xB92874]` = 2.0: the mass changer's factor on the partner's side (`0x4491B3`).
+const CAR_MASS_CHANGER_PARTNER: u32 = 0x4000_0000;
 
 impl CarActor {
     /// The owner's reload `0x449C70(eax = actor, ecx = record)` (from [`CarBuild::owner_update`]), every copy an x87
@@ -5952,6 +5976,88 @@ mod tests {
         assert!(class_record(0x00BA_0000).unwrap_err().contains("0x00BA0000"));
         let rope = class_record(0x00BA_A1D8).unwrap();
         assert!(quality(rope).unwrap_err().contains("rope/hook"));
+    }
+
+    /// G-M1, the modifier installs: `gate_data/car_modifier/install_WI.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_modifier.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_modifier.py)
+    /// `install`, which runs the car's `0x449130` and the soft-contact install `0x8E1630` (with `0x8E0EC0`,
+    /// `0x8E0F20`, `0x8FB190`, `0x6AF380` and the contact data's `+0x2C`) from their entries in the emulator on two
+    /// contact managers of `20261021_chris-jacobs-flying-winch` (one with A dynamic and B fixed, one the other way
+    /// round), in their island and out of it (the narrowphase job's counting owner), under five pre-existing chains
+    /// and eight installer sequences, each row run with two stack and memory fills that agree. Every row's chain
+    /// (types and factors, head first), the record's `+0x12` in an island and `0x8FB1D0` on the chain (the flags a
+    /// re-add takes) are the port's ([`CarContactListener::mass_changer`],
+    /// [`mercs2_physics::hkp::ConstraintAccess::soft_contact`], `add_modifier`, `chain_callback_flags`). The 24
+    /// rows whose installs cut atoms off the chain (`lost`) are all out of an island (catalog #68).
+    /// Controls (pinned): an out-of-island add that keeps the chain, and the car's factors the other way round.
+    #[test]
+    fn the_modifier_installs_are_the_exes() {
+        use mercs2_physics::hkp::contact::chain_callback_flags;
+        use mercs2_physics::hkp::{ConstraintAccess, ConstraintModifier};
+        const PLANT: (u32, u32) = (0x3B44_9BA6, 0x4120_0000);
+        let (body_a, body_b, other) = (10usize, 11usize, 12usize);
+        let u = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+        let parse = |s: &str| -> Vec<ConstraintModifier> {
+            if s == "-" {
+                return Vec::new();
+            }
+            s.split(',')
+                .map(|a| {
+                    let p: Vec<&str> = a.split(':').collect();
+                    let (factor_a, factor_b) = (f32::from_bits(u(p[1])), f32::from_bits(u(p[2])));
+                    match u(p[0]) {
+                        0x17 => ConstraintModifier::SoftContact { factor_a, factor_b },
+                        0x18 => ConstraintModifier::MassChanger { factor_a, factor_b },
+                        t => panic!("atom type {t:#X}"),
+                    }
+                })
+                .collect()
+        };
+        let text = |ch: &[ConstraintModifier]| -> String {
+            if ch.is_empty() {
+                return "-".into();
+            }
+            ch.iter().map(|m| format!("{:X}:{:08X}:{:08X}", m.atom_type(), m.factors().0.to_bits(), m.factors().1.to_bits())).collect::<Vec<_>>().join(",")
+        };
+        // (keep the chain out of an island, swap the car's sides) for the controls.
+        let run = |pre: &str, island: bool, flags0: u8, seq: &str, keep: bool, swap: bool| -> (String, u8, u8) {
+            let mut modifiers = parse(pre);
+            let mut flags = flags0;
+            for step in seq.split(',') {
+                let mut c = ConstraintAccess { modifiers: &mut modifiers, callback_request_flags: &mut flags, in_island: island || keep, body_a, body_b };
+                let side = |b: usize| if swap && b == body_a { body_b } else if swap && b == body_b { body_a } else { b };
+                match step {
+                    "car:A" => CarContactListener::mass_changer(side(body_a), &mut c),
+                    "car:B" => CarContactListener::mass_changer(side(body_b), &mut c),
+                    "car:X" => CarContactListener::mass_changer(other, &mut c),
+                    "plant" => c.soft_contact(f32::from_bits(PLANT.0), f32::from_bits(PLANT.1)),
+                    s => panic!("installer {s:?}"),
+                }
+            }
+            let readd = chain_callback_flags(&modifiers);
+            (text(&modifiers), flags, readd)
+        };
+        let rows: Vec<Vec<&str>> = include_str!("../gate_data/car_modifier/install_WI.tsv").lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 160);
+        let (mut keep_fail, mut swap_fail, mut lost) = (0, 0, 0);
+        for r in &rows {
+            let (pre, island, seq) = (r[2], r[1] == "1", r[4]);
+            let flags0 = if island { u(r[3]) as u8 } else { 0 };
+            let (chain, flags, readd) = run(pre, island, flags0, seq, false, false);
+            assert_eq!(chain, r[5], "{r:?}: the chain");
+            if island {
+                assert_eq!(flags, u(r[6]) as u8, "{r:?}: the record's +0x12");
+            }
+            assert_eq!(readd, u(r[7]) as u8, "{r:?}: 0x8FB1D0");
+            if r[8] != "0" {
+                lost += 1;
+                assert!(!island, "{r:?}: atoms cut off in an island");
+            }
+            keep_fail += usize::from(run(pre, island, flags0, seq, true, false).0 != r[5]);
+            swap_fail += usize::from(run(pre, island, flags0, seq, false, true).0 != r[5]);
+        }
+        println!("[car-modifier] install rows {}, cut-off rows {lost}; controls: chain kept out of an island {keep_fail}, car sides swapped {swap_fail}", rows.len());
+        assert_eq!((lost, keep_fail, swap_fail), (24, 24, 38), "the pinned counts");
     }
 }
 
