@@ -512,3 +512,111 @@ mod tests {
         assert!(command_list(reader(&[0x1B]), 0x1000).is_err(), "an opcode past the table");
     }
 }
+
+#[cfg(all(test, feature = "retail"))]
+mod retail_tests {
+    use crate::dump::Capture;
+    use mercs2_engine::anim::graph::BoneTable;
+    use std::path::Path;
+
+    /// Every live model instance (a RuntimeSceneObject's `+0x30`, `0x2A8` bytes) of each capture, read as
+    /// `FUN_00688770` → `0x02467440` → `0x68FB10` read it:
+    /// - `[inst + 0]` is the model resource `+ 0x98` (`[p0 + 8]` is the resource, its `+4` the model hash);
+    /// - `p0 + 0x14` slot count, `+0x18` the hashes inserted, `+0x1C` the value of each slot, `+0x20` the slot hashes,
+    ///   `+0x24` the value of a missing hash, probed by `FUN_008242B0`: the table the port builds from the model's
+    ///   skeleton-flag prefix ([`mercs2_formats::render_node::skeleton_bones`], [`BoneTable::of_skeleton`]), slot count,
+    ///   missing value and the value of every hash it holds; one model repeats a hash in its skeleton (`0x89D8DE72`);
+    /// - `[inst + 0x2A4]`, the root node index `0x2467440` and `0x6889F0` test, is 0 on the new-game hero, Carbine and
+    ///   boat; the instances where it is not are printed. `[inst + 4]` (one 32-byte pose record per skeleton bone) is
+    ///   not compared here.
+    #[test]
+    fn every_live_instance_table_is_the_models_skeleton_table() {
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let mut tables: std::collections::HashMap<u32, (usize, usize, Result<BoneTable, String>)> = std::collections::HashMap::new();
+        let mut refused = std::collections::BTreeMap::new();
+        let mut repeated = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeMap::new();
+        let mut roots = std::collections::BTreeMap::new();
+        let mut ng = Vec::new();
+        for name in [
+            "20261021_chris-jacobs-flying-winch.dmp",
+            "20261021_chris-jacobs-mid-mission.dmp",
+            "20261021_clean-load-chris-jacobs-7-percent.dmp",
+            "20261021_mattias-nilson-jacket-skin.dmp",
+            "20261103_new-game-first-mission-start.dmp",
+        ] {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let rso = mem.container_named("RuntimeSceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut instances = 0;
+            for r in mem.records(&rso).unwrap_or_else(|e| panic!("{name}: {e}")) {
+                let inst = mem.u32(r.va + 0x30).unwrap();
+                if inst == 0 {
+                    continue;
+                }
+                let what = format!("{name} key 0x{:08X} instance 0x{inst:08X}", r.key);
+                let p0 = mem.u32(inst).unwrap();
+                let resource = mem.u32(p0 + 8).unwrap();
+                assert_eq!(p0, resource.wrapping_add(0x98), "{what}: [inst] is the resource + 0x98");
+                let model = mem.u32(resource + 4).unwrap();
+                let root = mem.u32(inst + 0x2A4).unwrap();
+                if name.starts_with("20261103") && [0x4000_4E98, 0x4000_5256, 0x000B_378F].contains(&r.key) {
+                    assert_eq!(root, 0, "{what}: +0x2A4 of the new-game hero, Carbine and boat");
+                    ng.push(r.key);
+                }
+                if root != 0 {
+                    *roots.entry((model, root)).or_insert(0usize) += 1;
+                }
+                let [slots, count, values, keys, missing] = [0x14, 0x18, 0x1C, 0x20, 0x24].map(|o| mem.u32(p0 + o).unwrap());
+                let (n, distinct, built) = tables.entry(model).or_insert_with(|| {
+                    let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                    let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                    let distinct = hashes.iter().collect::<std::collections::HashSet<_>>().len();
+                    (hashes.len(), distinct, BoneTable::of_skeleton(&hashes))
+                });
+                let want_slots = (2 * *n).next_power_of_two().max(1);
+                let bones = match built {
+                    Ok(b) => &*b,
+                    Err(e) => {
+                        let held: Vec<(u32, u32, u32)> =
+                            (0..slots).map(|s| (s, mem.u32(keys + 4 * s).unwrap(), mem.u32(values + 4 * s).unwrap())).filter(|&(_, k, _)| k != 0).collect();
+                        refused.entry(model).or_insert_with(|| format!("{what}: port: {e}; exe: {slots} slots, count {count}, missing 0x{missing:08X}, (slot, hash, value) {held:08X?}"));
+                        continue;
+                    }
+                };
+                if *distinct != *n {
+                    repeated.insert(model);
+                }
+                let n = *distinct;
+                assert_eq!(count as usize, n, "{what}: model 0x{model:08X} +0x18, the hashes inserted");
+                assert_eq!(slots as usize, want_slots, "{what}: model 0x{model:08X} slot count");
+                assert_eq!(missing, BoneTable::SKELETON_MISSING, "{what}: the missing value");
+                let mut present = 0;
+                for s in 0..slots {
+                    let (k, v) = (mem.u32(keys + 4 * s).unwrap(), mem.u32(values + 4 * s).unwrap());
+                    if k != 0 {
+                        present += 1;
+                        assert_eq!(bones.lookup(k), v, "{what}: model 0x{model:08X} bone 0x{k:08X} in slot {s}");
+                    }
+                }
+                assert_eq!(present, n, "{what}: model 0x{model:08X} holds {present} hashes");
+                *seen.entry(model).or_insert(0usize) += 1;
+                instances += 1;
+            }
+            eprintln!("{name}: {instances} model instances, each table the model's skeleton table");
+            assert_ne!(instances, 0, "{name}: no RuntimeSceneObject holds a model instance");
+        }
+        eprintln!("{} models: {seen:08X?}", seen.len());
+        eprintln!("instances with a non-zero +0x2A4, (model, +0x2A4) -> count: {roots:08X?}");
+        ng.sort_unstable();
+        assert_eq!(ng, [0x000B_378F, 0x4000_4E98, 0x4000_5256], "the new-game boat, hero and Carbine each hold an instance");
+        assert!(refused.is_empty(), "{} models' skeleton tables the port refuses:\n{}", refused.len(), refused.into_values().collect::<Vec<_>>().join("\n"));
+        for m in [0x0BBA_3066u32, 0xA250_FA25] {
+            assert!(seen.contains_key(&m), "the new-game hero's and Carbine's model 0x{m:08X} were compared");
+        }
+        assert_eq!(repeated.into_iter().collect::<Vec<_>>(), [0x89D8_DE72], "the models whose skeleton repeats a hash");
+    }
+}
