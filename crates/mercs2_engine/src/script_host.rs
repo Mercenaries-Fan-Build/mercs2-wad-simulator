@@ -1538,19 +1538,13 @@ impl EngineHost for GameScriptHost {
     /// with `n` its squared length, the direction its +Z points in the ground plane. The rotation is
     /// GetTransform's (`FUN_00665AF0`, `0x5CC55C`): a live entity answers from its `Transform`, an unrealized
     /// one from its SceneObject row through `FUN_00434F80` (`0x665B8C`), the stored i16s read back
-    /// ([`GuidMap::scene_frame`]).
-    fn object_get_yaw(&mut self, guid: u64) -> f32 {
+    /// ([`GuidMap::scene_frame`]). Neither: `None`, GetTransform's false (`0x005CC563` → `0x005CC5B0`, nil).
+    fn object_get_yaw(&mut self, guid: u64) -> Option<f32> {
         let quat = match self.transform_of(guid) {
             Some(t) => t.rotation.to_array(),
-            None => {
-                let row = u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene_frame(key).map(|(_, q)| q));
-                match row {
-                    Some(q) => q,
-                    None => return 0.0,
-                }
-            }
+            None => u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene_frame(key).map(|(_, q)| q))?,
         };
-        yaw_degrees(quat)
+        Some(yaw_degrees(quat))
     }
     fn teleport_hero(&mut self, pos: [f32; 3]) {
         let hero = self.local_character().expect("teleport_hero: no local player controls a character");
@@ -2196,7 +2190,7 @@ impl EngineHost for GameScriptHost {
             // yaw (as `Object.GetHardpointPosition`'s). The instancer's two trailing 0 arguments are taken as
             // no replication request (INFERRED).
             let pos = self.position_of(parent).ok_or_else(|| format!("Object.Attach: parent 0x{owner:08X} has no position"))?;
-            let yaw = self.object_get_yaw(parent);
+            let yaw = self.object_get_yaw(parent).ok_or_else(|| format!("Object.Attach: parent 0x{owner:08X} has no rotation"))?;
             let stream = self.stream.clone().ok_or("Object.Attach: a template child needs the streaming world")?;
             let key = stream
                 .try_borrow_mut()
@@ -3462,7 +3456,7 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
-        let rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world());
+        let rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world(), host.borrow().guids());
 
         sh.exec("Ai.SetAttitude(__guid(777), __guid(42), -100)", "@ai").unwrap();
         assert_eq!(rt.ai.borrow().get_relation(777, 42), -100, "the runtime reads the relation Lua set");
@@ -3479,7 +3473,7 @@ mod tests {
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
         let (audio, ai, population) = (host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world());
-        let rt = crate::runtime::GameRuntime::new(audio, ai, population);
+        let rt = crate::runtime::GameRuntime::new(audio, ai, population, host.borrow().guids());
         let choice = crate::population::UnitChoice { owner: 0x8000_0F00, unit_list: 0x8000_0100, weighting: 1 };
         let lists = std::collections::BTreeMap::from([(choice.unit_list, vec![mercs2_formats::unit_list::UnitListEntry { unit: 0x8000_0001, weight: 1 }])]);
         rt.population.borrow_mut().units = crate::population::UnitCatalog::new(lists, Default::default()).unwrap();
@@ -4473,10 +4467,10 @@ mod tests {
         let world = Rc::new(RefCell::new(World::new()));
         host.borrow_mut().attach_world(world.clone());
         let (guid, e) = place_named(&host, &world, 0x000C_0003, "test_heading", [0.0, 0.0, 0.0]);
-        assert_eq!(host.borrow_mut().object_get_yaw(guid), 0.0);
+        assert_eq!(host.borrow_mut().object_get_yaw(guid), Some(0.0));
         for degrees in [30.0f32, 90.0, 135.0, -60.0, -170.0] {
             host.borrow_mut().object_set_yaw(guid, degrees);
-            let got = host.borrow_mut().object_get_yaw(guid);
+            let got = host.borrow_mut().object_get_yaw(guid).expect("a live entity");
             assert!((got - degrees).abs() < 1e-3, "set {degrees}, got {got}");
         }
         // A rotation written to the entity itself, with pitch in it: the heading is where +Z points.
@@ -4484,8 +4478,19 @@ mod tests {
         world.borrow().get::<&mut Transform>(e).unwrap().rotation = turned;
         let ahead = turned * mercs2_core::glam::Vec3::Z;
         let want = ahead.x.atan2(ahead.z).to_degrees();
-        let got = host.borrow_mut().object_get_yaw(guid);
+        let got = host.borrow_mut().object_get_yaw(guid).expect("a live entity");
         assert!((got - want).abs() < 1e-3, "want {want}, got {got}");
+    }
+
+    /// GetTransform (`FUN_00665AF0`) on a guid with neither an entity nor a SceneObject row is false, and
+    /// `Object.GetYaw` pushes nil (`0x005CC563` → `0x005CC5B0`): the host answers `None` (the binding's nil for
+    /// `None` is `mercs2_script`'s `object_get_yaw_answers_nil_in_the_three_retail_cases`).
+    #[test]
+    fn object_get_yaw_of_a_guid_with_no_row_is_none() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        assert_eq!(host.borrow_mut().object_get_yaw(0x000C_0005), None);
+        host.borrow().guids().borrow_mut().set_scene(0x000C_0005, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 0 });
+        assert_eq!(host.borrow_mut().object_get_yaw(0x000C_0005), Some(0.0), "with a row it answers");
     }
 
     /// An unrealized object's `Object.GetYaw` is GetTransform's slow path `FUN_00434F80` (`0x665B8C`): the
@@ -4504,7 +4509,7 @@ mod tests {
             assert!(gm.write_scene_row(key, [1.0, 2.0, 3.0], stored));
         }
         let want = yaw_degrees(mercs2_core::hibernation::scene_object_rotation(stored));
-        let got = host.borrow_mut().object_get_yaw(u64::from(key));
+        let got = host.borrow_mut().object_get_yaw(u64::from(key)).expect("a SceneObject row");
         assert_eq!(got.to_bits(), want.to_bits(), "want {want}, got {got}");
         assert!((got + 110.0).abs() < 0.01, "the i16 heading, got {got}");
         assert!((yaw_degrees(float) - got).abs() > 100.0, "the float's heading differs");
