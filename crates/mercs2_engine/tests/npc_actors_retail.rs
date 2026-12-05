@@ -221,6 +221,101 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
     }
 }
 
+/// A Carbine spawned out of every viewer's range stays asleep, so the give finds no `RuntimeWeapon` row and
+/// `FUN_0051FEE0` leaves the pending owner `RuntimeOwnerGuid {hero}` (`0x0051FF3D..0x0051FF47`). When a viewer
+/// comes in range its WeaponProjectileBase complete builds the row and applies the pending owner through the
+/// Players relation the script host shares with the streaming world (`0x0066628B..0x006662AE`): `+0x18` = the
+/// hero, `+0x1C` = the roster player possessing it, the pending owner erased. The exe's complete run from the
+/// bytes on the new-game capture (`run_weapon_owner.py` `wpb_stash_given` / `wpb_stash_complete`, notes
+/// `weapons_damage/gates/`, `handoff/parity/ws-weapons32/emu_owner_0x0.txt`): the Carbine's row erased, the owner
+/// hero `0x40004E98` stashed, the complete gives `+0x18 0x40004E98`, `+0x1C 0x40000014` (the Players row of the
+/// hero's player), `+0x30` 30 and no stash; with an owner no Players row names (`wpb_stash_unposs`), `+0x1C` 0.
+///
+/// `host`: the script host the streaming world is attached to (`attach_stream`, which shares its roster), or
+/// none (a bare streaming world: no roster). `owner` runs after the attach and answers the pending owner.
+fn pending_owner_at_a_later_activation(
+    host: Option<&std::rc::Rc<std::cell::RefCell<mercs2_engine::script_host::GameScriptHost>>>,
+    owner: impl FnOnce() -> u32,
+) -> Result<(mercs2_engine::combat::components::RuntimeWeapon, bool), String> {
+    use mercs2_engine::combat::components::{RuntimeOwnerGuid, RuntimeWeapon};
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = host.map_or_else(|| Rc::new(RefCell::new(mercs2_core::GuidMap::new())), |h| h.borrow().guids());
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    match host {
+        Some(h) => h.borrow_mut().attach_stream(sw.clone()),
+        None => sw.borrow_mut().attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()))),
+    }
+    let owner = owner();
+    let pos = [2305.8, -33.7, 1516.1];
+    let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
+    sw.borrow_mut().step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let key = sw
+        .borrow_mut()
+        .spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("a key: the Carbine has no HibernationControl Flags");
+    assert_eq!(guids.borrow().state(key), Some(0), "out of range: asleep");
+    let e = guids.borrow().entity_of(key).expect("the Equipment row's entity");
+    assert!(ecs.borrow().get::<&RuntimeWeapon>(e).is_err(), "asleep: no row");
+    // What FUN_0051FEE0 leaves on a weapon without a row (the give's 0x0052749D).
+    ecs.borrow_mut().insert_one(e, RuntimeOwnerGuid(owner)).expect("the entity is in the world");
+    for _ in 0..4 {
+        sw.borrow_mut().step_headless(pos, &|_| false)?;
+    }
+    assert_eq!(guids.borrow().state(key), Some(2), "in range: awake");
+    let w = ecs.borrow();
+    let row = w.get::<&RuntimeWeapon>(e).map(|r| *r).map_err(|_| "the complete made no row".to_string())?;
+    let pending = w.get::<&RuntimeOwnerGuid>(e).is_ok();
+    drop(w);
+    Ok((row, pending))
+}
+
+/// The script host's roster is the one the streaming world reads: the possession is made AFTER `attach_stream`
+/// (the new-game hero key `0x40004E98` possessed by the host's slot-0 player), so a copy taken at the attach
+/// would answer 0.
+#[test]
+fn a_pending_weapon_owner_resolves_through_the_shared_roster_at_activation() {
+    use mercs2_engine::combat::components::RuntimeWeapon;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const HERO: u32 = 0x4000_4E98;
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let possess = || {
+        let mut h = host.borrow_mut();
+        let mut players = h.player_mut();
+        assert!(mercs2_player::possession::attach_to_character(&mut players.roster, 0, u64::from(HERO), mercs2_player::CheatFlags::default()));
+        HERO
+    };
+    let (row, pending) = pending_owner_at_a_later_activation(Some(&host), possess).unwrap_or_else(|e| panic!("{e}"));
+    let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("a 32-bit key");
+    assert_ne!(player, 0);
+    assert_eq!(row, RuntimeWeapon { owner: HERO, player, reserve: 0, flags: 0, clip: 30 });
+    assert!(!pending, "the complete erased the pending owner");
+    // An owner the roster's player does not possess: no Players row, `+0x1C` 0 (`wpb_stash_unposs`).
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let (row, pending) = pending_owner_at_a_later_activation(Some(&host), || 0x4000_5257).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(row, RuntimeWeapon { owner: 0x4000_5257, player: 0, reserve: 0, flags: 0, clip: 30 });
+    assert!(!pending);
+}
+
+/// Without the roster attached the streaming world cannot answer the Players relation: the activation that
+/// applies a pending owner stops with an error naming it, never a silent 0.
+#[test]
+fn a_pending_weapon_owner_without_the_roster_is_an_error() {
+    let err = pending_owner_at_a_later_activation(None, || 0x4000_4E98).expect_err("no roster attached");
+    assert!(err.contains("FUN_0051FEE0") && err.contains("0x00DF9BE0"), "{err}");
+}
+
 /// The spawn worker's PhysicalLink loop (`FUN_00673070`, `0x6731B4..0x6733A3`) on the hero's startup Carbine
 /// (`0x80007212`, `vzacon001.lua:69`): its one template row (`0x8000844E`, NAME `0xC26AD8AB`) spawns the child
 /// as the next key, at the Carbine's transform, and adds the RuntimePhysicalLink row
