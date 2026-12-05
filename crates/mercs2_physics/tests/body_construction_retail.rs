@@ -22,7 +22,7 @@
 
 mod construction;
 
-use construction::{args, bits, first_mission_boat, first_mission_terrain, groups, model, open_wad, record_args, UNSET};
+use construction::{bits, first_mission_boat, first_mission_terrain, groups, model, open_wad, record_args, vehicle_args};
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::ucfx::{extract_chunk_body, walk_decompressed_block};
 use mercs2_physics::hkp::body::{build_bodies, create_physics, BodyList, BodyShape, BuiltBody, ModelPhysics, SystemGroups};
@@ -295,7 +295,7 @@ fn a_flying_winch_prop_is_built_as_the_capture_holds_it() {
 fn a_flying_winch_boat_is_built_as_the_capture_holds_it() {
     let (mut f, arch) = open_wad();
     let m = model(&mut f, &arch, 0xFB89_A3B1);
-    let a = record_args(4, 3, bits(&[0xC1FF_FFE7]));
+    let a = vehicle_args(4, 3, bits(&[0xC1FF_FFE7]));
     let (mut bodies, _) = create_physics(&m, &a, SystemGroups::Owner(groups(0x20BB, 0x20BC)), 8000.0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(bodies.len(), 1);
     let b = &mut bodies[0];
@@ -394,13 +394,13 @@ fn every_packfile_box_capsule_and_sphere_maps_by_the_reflection_layout() {
 }
 
 /// The car `0x1E560000` (owner `0x1CC09260`, vtable `0xBA94A0`): bitset word 0 = 0xE06FFFFF, groups 0x20C1,
-/// 0x20C2, the cars' record (8 at `+0x08`), quality 3. Its inertia, centre of mass and friction are later
+/// 0x20C2, the cars' record (their build slot `0x436CC0`'s, index 0), quality 3. Its inertia, centre of mass and friction are later
 /// setters' (`FUN_004436B0`), so the gate is the shape, the filter infos, quality, penetration and limits.
 #[test]
 fn a_flying_winch_car_is_built_as_the_capture_holds_it() {
     let (mut f, arch) = open_wad();
     let m = model(&mut f, &arch, 0x7E01_3B43);
-    let a = args([UNSET, UNSET, 8, UNSET, UNSET, UNSET, UNSET, UNSET], 3, bits(&[0xE06F_FFFF]));
+    let a = vehicle_args(0, 3, bits(&[0xE06F_FFFF]));
     let (bodies, _) = build_bodies(&m, &a, SystemGroups::Owner(groups(0x20C1, 0x20C2))).unwrap_or_else(|e| panic!("{e}"));
     let b = bodies.first().expect("the car's first body");
     let fi = 0x20C1_0008;
