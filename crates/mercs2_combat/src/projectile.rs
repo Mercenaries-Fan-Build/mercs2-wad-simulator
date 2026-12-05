@@ -793,7 +793,11 @@ pub enum HitOutcome {
 ///   `+0x64` (the distance flown) is not below the RuntimeFakeProjectile row's range (`comiss; jb`, so a NaN
 ///   on either side keeps it), the row goes ([`SceneHost::remove_fake_row`], `0x005E0580`; the id it
 ///   reports, −1, returns at once in `FUN_006656D0`) and flag 8 is cleared. With flag 8 and no row the exe
-///   reads through null at `0x00531095`: an error.
+///   reads through null at `0x00531095`: an error. The row's handle refresh `FUN_00520ED0` jumps through
+///   `[0x0245A294]`: `0x005FA630` in the mid-mission capture; the new-game capture (and the exe file) hold the
+///   SecuROM stub `0x024E8E80`, which run from that capture's bytes writes `0x005FA630` into the slot and
+///   enters it with the registers kept, under three cpuid answers (doc-updates
+///   `weapons_damage/gates/probe_pose_slot.py`), so both captures run the same cut.
 ///
 /// The byte the exe returns and tests at `0x00531000` / `0x0053107B` (`bl`, `[esp+0x64]` at `0x00530FFA`) is
 /// the stop byte: `FUN_005305E0`'s third argument (`lea eax,[esp+0x70]` at `0x00530FCA`) is the check's own
