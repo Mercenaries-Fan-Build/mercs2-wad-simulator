@@ -3694,21 +3694,28 @@ impl StreamingWorld {
         self.physical_link_insert(vehicle, rider, rider, record)
     }
 
-    /// The RuntimePhysicalLink side of one seat change the scripts made: a rider seated (or moved to another
-    /// seat of the same vehicle) gets [`Self::seat_link`]. A rider that leaves a vehicle, or moves to another
-    /// one, with its row under the old vehicle is an error: retail's unseat path (`0x53A460` and the exit's
-    /// removal of the row) is not read.
+    /// The RuntimePhysicalLink side of one seat change the scripts made, in retail's order:
+    /// - a rider that leaves its seat, or takes another seat (the immediate seat `FUN_00539FF0` exits a rider
+    ///   whose RiderLink owner is set and is not the new seat, `0x53A111..0x53A13F`, before its seat link), goes
+    ///   through the immediate exit `FUN_0053AD30`'s leave `FUN_0053C2C0` (`0x53AE84`), whose unlink
+    ///   `FUN_00534BE0` (`0x53C3D4`) erases, after the rider's RiderLink rows, every row under the rider's
+    ///   RuntimePhysicalLink owner (index 2, `0x53C39A..0x53C3BE`; owner 0 when it has none, `0x53C3AC`) whose
+    ///   attached key is the rider (`0x534CF3..0x534D30`), each erase with the remove listeners
+    ///   ([`Self::physical_link_remove`]). Run from the bytes on the new-game capture
+    ///   (`handoff/parity/ws-weapons36/explore_{unlink,leave}_*.txt`, FILL 0 and 0xA5A5A5A5): the boat's row of
+    ///   the hero is gone after the walk (`0x534D32`), and the walk writes no other RuntimePhysicalLink row;
+    /// - a rider seated gets [`Self::seat_link`] (`0x53A14D`); one seated again in the seat it holds is not
+    ///   exited first (`0x53A13A`), and its row is written again.
+    ///
+    /// The rest of the leave and the unlink (the RiderLink rows, which the port keeps in the script host's seat
+    /// map; the PhysicsActor after `0x534D32`) is not ported here.
     pub fn seat_change(&mut self, change: &crate::script_host::SeatChange) -> Result<(), String> {
         let key = |g: u64| u32::try_from(g).map_err(|_| format!("seat change of 0x{:X}: 0x{g:X} is not an entity key", change.rider));
         let rider = key(change.rider)?;
-        if let Some((old, _)) = &change.from {
-            let old = key(*old)?;
-            let stays = change.to.as_ref().is_some_and(|(v, _)| u64::from(old) == *v);
-            let linked = self.links.as_ref().is_some_and(|l| l.borrow().record(old, rider).is_some());
-            if !stays && linked {
-                return Err(format!(
-                    "0x{rider:08X} leaves 0x{old:08X} with its RuntimePhysicalLink row under it: retail's unseat path (0x53A460, the row's removal) is not read"
-                ));
+        if change.from.is_some() && change.from != change.to {
+            if let Some(links) = self.links.clone() {
+                let owner = links.borrow().owner_of(rider).unwrap_or(0);
+                while self.physical_link_remove(owner, rider)? {}
             }
         }
         match &change.to {
@@ -3815,7 +3822,8 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// `Object.Detach`'s erase (`0x005D1280` → `thunk_FUN_024E3100`; Xbox 360 `0x82287B30`): the first row under
+    /// `Object.Detach`'s erase (`0x005D1280` → `thunk_FUN_024E3100`; Xbox 360 `0x82287B30`), and each erase of
+    /// the unseat's walk `FUN_00534BE0` ([`Self::seat_change`]): the first row under
     /// `owner` whose attached key is `child` ([`mercs2_core::RuntimePhysicalLinks::remove`]), then the erase's
     /// notify (`FUN_00649530` calls the container's `+0x60` = `0x643F60`, each listener's `+0xC`): `0x8C1FA0`
     /// (`ret`), then the remove listener `0x5181E0` ([`Self::physical_link_removed`]). `false` when there is no
