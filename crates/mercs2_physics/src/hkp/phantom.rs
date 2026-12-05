@@ -808,6 +808,50 @@ mod tests {
         assert_eq!((nudged, reversed, refused, enable_rows), (194, 94, 38, 38), "rows the controls change");
     }
 
+    /// The casts past the member walk, run (an execution test, not an exe gate: no capture holds the members'
+    /// shapes): a world's AABB phantom holding another AABB phantom (no shape, passed by) and a unit box
+    /// turned 90° about z, a ray straight down onto it. [`HavokWorld`]'s [`super::super::havok_world::WorldAabbPhantomCast`]
+    /// hands the box's hit to the collector with the box as its root (`0x8DE750`'s collector wiring), and
+    /// the closest cast `0x8DE940` sets the root and turns the box-local normal (its local +x face) by the
+    /// box's motion to the world's +y (`0x88EB30`); both find the top face at the same fraction.
+    #[test]
+    fn the_aabb_phantoms_casts_run_to_the_collector_and_the_closest_output() {
+        use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+        use crate::hkp::havok_world::WorldAabbPhantomCast;
+        use crate::hkp::input::{CollisionInput, QualityInputs};
+        use crate::hkp::motion::Motion;
+        use crate::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+        use crate::hkp::raycast::{aabb_phantom_cast_ray_closest, ClosestRayHit, PhantomRayCast, RayOutput, WorldRayCastInput};
+        use crate::hkp::shape::BoxShape;
+        use crate::hkp::world::World;
+        let bp = crate::hkp::broadphase::Broadphase::opening_level();
+        let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, bp);
+        let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+        let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+        let e = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0x1, 1);
+        let m = w.motion_mut(e);
+        m.rotation = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        m.translation = [0.0, 0.0, 0.0, 0.0];
+        let unit = FloatAabb { min: [-8.0, -8.0, -8.0, 0.0], max: [8.0, 8.0, 8.0, 0.0] };
+        let other = w.create_aabb_phantom(AabbPhantom::new(&unit, 0x1A));
+        let mut ph = AabbPhantom::new(&unit, 0x1A);
+        ph.in_world = true;
+        ph.overlapping = vec![BroadphaseHandle::Phantom(other), BroadphaseHandle::Entity(e)];
+        let p = w.create_aabb_phantom(ph);
+        let input = WorldRayCastInput { from: [0.0, 5.0, 0.0, 0.0], to: [0.0, -5.0, 0.0, 0.0], enable_shape_collection_filter: false, filter_info: 0 };
+        let mut c = ClosestRayHit::new();
+        WorldAabbPhantomCast { world: &w, phantom: p }.cast_ray(&input, &mut c).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(c.hit.root, Some(BroadphaseHandle::Entity(e)), "the box's hit, rooted at the box");
+        assert!((c.hit.hit_fraction - 0.4).abs() < 1e-6 && c.early_out == c.hit.hit_fraction, "the top face: {:?}", c.hit);
+        assert!((c.hit.normal[1] - 1.0).abs() < 1e-6 && c.hit.normal[0].abs() < 1e-6, "the leaf's world normal: {:?}", c.hit.normal);
+        let (mut out, mut root) = (RayOutput::new(), None);
+        let members = w.aabb_phantom(p).overlapping_collidables().to_vec();
+        aabb_phantom_cast_ray_closest(&members, &input, Some(&w.narrowphase.filter), &mut out, &mut root, &mut |h| Ok(w.collidable(h))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(root, Some(BroadphaseHandle::Entity(e)), "the closest cast's root");
+        assert_eq!(out.hit_fraction.to_bits(), c.hit.hit_fraction.to_bits(), "both casts find the same fraction");
+        assert!((out.normal[1] - 1.0).abs() < 1e-6 && out.normal[0].abs() < 1e-6 && out.normal[3] == 0.0, "the box-local +x normal turned to the world's +y: {:?}", out.normal);
+    }
+
     /// setTransform takes every word of the transform into the motion state and keeps its
     /// quaternion; in a world it answers the box at the new transform with F(0.1·0.5), the box
     /// calcAabb gives there.
