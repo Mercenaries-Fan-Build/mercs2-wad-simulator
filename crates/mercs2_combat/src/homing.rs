@@ -20,7 +20,7 @@ use hecs::{Entity, World};
 use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::{PhysicsQuery, Transform};
 
-use crate::components::{HomingState, RuntimeExplosion, RuntimeHomingWeapon, RuntimeWeapon};
+use crate::components::{HomingState, RuntimeExplosion, RuntimeHomingWeapon, WeaponStatsStandIn};
 use mercs2_core::Health;
 use crate::events::{HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
 
@@ -68,7 +68,7 @@ fn best_target(
     best
 }
 
-/// Advance the lock FSM for every homing [`RuntimeWeapon`] one fixed step. Emits the
+/// Advance the lock FSM for every homing [`WeaponStatsStandIn`] one fixed step. Emits the
 /// `HomingLockStart/Update/Clear` events and advances each weapon's [`HomingState`]. A weapon becomes
 /// `Locked` once its target is held continuously for `LockOnTime`.
 pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
@@ -81,7 +81,7 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
     }
     let mut decisions = Vec::new();
 
-    for (we, w) in world.query::<(Entity, &RuntimeWeapon)>().iter() {
+    for (we, w) in world.query::<(Entity, &WeaponStatsStandIn)>().iter() {
         let Some(h) = w.stats.homing else { continue };
         let cand = best_target(world, w.owner, w.muzzle, w.aim_dir, h.lock_on_max_angle, h.lock_on_max_distance);
 
@@ -119,7 +119,7 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
     }
 
     for d in decisions {
-        if let Ok(mut w) = world.get::<&mut RuntimeWeapon>(d.weapon) {
+        if let Ok(mut w) = world.get::<&mut WeaponStatsStandIn>(d.weapon) {
             w.lock = d.new_state;
         }
         if let Some((hash, target)) = d.emit {
@@ -128,7 +128,7 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
     }
 }
 
-/// Launch a guided missile from a homing [`RuntimeWeapon`] that is `Locked` — the `FUN_0052d120` path:
+/// Launch a guided missile from a homing [`WeaponStatsStandIn`] that is `Locked` — the `FUN_0052d120` path:
 /// an error, because what the exe launches is unread. `FUN_0052D120` inserts a record into pool
 /// `0x017BF710` through `FUN_0064A600` and writes no speed; the missile's spawn path is not found, and
 /// its speed is INFERRED to be a RuntimeProjectile `+0x84` from ControllerVelocity (`FUN_0052CB50` walks
@@ -263,17 +263,17 @@ mod tests {
         let _target = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 30.0)), Health::new(100.0)));
         let mut stats = WeaponStats::rocket_launcher();
         stats.homing.as_mut().unwrap().lock_on_time = 0.1;
-        let mut w = RuntimeWeapon::new(shooter, stats);
+        let mut w = WeaponStatsStandIn::new(shooter, stats);
         w.muzzle = Vec3::ZERO;
         w.aim_dir = Vec3::Z; // pointing straight at the target
         let we = world.spawn((w,));
 
         // Tick 1: acquires (Start) → Acquiring.
         homing_lock_system(&mut world, 1.0 / 60.0, &mut bus);
-        assert!(matches!(world.get::<&RuntimeWeapon>(we).unwrap().lock, HomingState::Acquiring { .. }));
+        assert!(matches!(world.get::<&WeaponStatsStandIn>(we).unwrap().lock, HomingState::Acquiring { .. }));
         // Advance past lock_on_time → Locked.
         homing_lock_system(&mut world, 0.2, &mut bus);
-        assert!(matches!(world.get::<&RuntimeWeapon>(we).unwrap().lock, HomingState::Locked { .. }));
+        assert!(matches!(world.get::<&WeaponStatsStandIn>(we).unwrap().lock, HomingState::Locked { .. }));
     }
 
     /// The guided launch is refused with the unread items named, not a missile on an invented speed.
@@ -283,7 +283,7 @@ mod tests {
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
         let target = world.spawn((Transform::from_translation(Vec3::new(20.0, 0.0, 40.0)), Health::new(100.0)));
-        let mut w = RuntimeWeapon::new(shooter, WeaponStats::rocket_launcher());
+        let mut w = WeaponStatsStandIn::new(shooter, WeaponStats::rocket_launcher());
         w.lock = HomingState::Locked { target };
         let we = world.spawn((w,));
         let err = launch_missile(&mut world, &mut bus, we).unwrap_err();
