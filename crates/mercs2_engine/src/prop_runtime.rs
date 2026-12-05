@@ -86,6 +86,24 @@ impl PropRuntime {
         &self.clips
     }
 
+    /// Take out of the clip controls those whose `animation` is a material animation (`is_material`):
+    /// `FUN_00693BB0` starts such a resource (`resource+0x50` ≠ 0) in a `MaterialControllerRuntime`
+    /// controller (`FUN_00693CC0`), not in the skeleton's animation controller. Returns their clips,
+    /// once each; they pose nothing and are not loaded onto the rig.
+    pub fn take_material_clips(&mut self, is_material: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        let mut taken: Vec<u32> = Vec::new();
+        self.clips.retain(|c| {
+            if !is_material(c.clip) {
+                return true;
+            }
+            if !taken.contains(&c.clip) {
+                taken.push(c.clip);
+            }
+            false
+        });
+        taken
+    }
+
     /// The clips this runtime plays, once each.
     pub fn clip_hashes(&self) -> Vec<u32> {
         let mut out: Vec<u32> = Vec::new();
@@ -218,6 +236,18 @@ mod tests {
         let rt = PropRuntime::build(1, &records(swivel())).unwrap();
         assert_eq!(rt.clips(), &[ClipControl { clip: 0x68C0_FEB2, time: 0.0 }]);
         assert_eq!(rt.clip_hashes(), vec![0x68C0_FEB2]);
+    }
+
+    /// A default response whose animation is a material animation starts no skeleton clip: the clip
+    /// control is taken out, the other responses' stay, and the clip is returned once.
+    #[test]
+    fn a_material_animation_is_taken_out_of_the_clip_controls() {
+        let mut rt = PropRuntime::build(1, &records(swivel())).unwrap();
+        assert!(rt.take_material_clips(&|_| false).is_empty());
+        assert_eq!(rt.clips().len(), 1);
+        assert_eq!(rt.take_material_clips(&|h| h == 0x68C0_FEB2), vec![0x68C0_FEB2]);
+        assert!(rt.clips().is_empty());
+        assert!(rt.clip_hashes().is_empty());
     }
 
     /// A door built with its start-open word opens: the build's open message reaches the door at the first
