@@ -400,6 +400,70 @@ impl ModelPhysics {
     fn mass(&self, n: usize) -> Option<&MassRecord> {
         self.records.nodes[n].mass.map(|m| &self.records.masses[m])
     }
+
+    /// `FUN_0041B1E0(model, out, bitset)` (SSE): the box of the model's shapes, (min x, y, z, max x, y, z).
+    /// For each root ([`Phy2Records::roots`]) whose bit is set (`0x41B246`–`0x41B25F`), the box of its tree
+    /// (`FUN_0041B490`, [`Self::tree_box`]) from (`FLT_MAX` ×3, −`FLT_MAX` ×3) (`[0xBEA9AC]`, `[0xBEAA50]`);
+    /// a box whose min x is still `FLT_MAX` is skipped (`ucomiss`, `0x41B33D`); a box inside the running one
+    /// on all six lanes is skipped (`comiss`/`jb`, `jae`, `0x41B34E`–`0x41B39A`; a NaN lane merges); else
+    /// each min lane is the running one when the box's is above it and each max lane the running one when
+    /// it is above the box's (`0x41B39C`–`0x41B411`). Six zeros for no root, or when the running min x is
+    /// still `FLT_MAX` at the end (`0x41B42E`–`0x41B456`).
+    ///
+    /// The parent matrix the function forms for a root with a parent (`FUN_004177E0`, `0x41B2C5`) and the
+    /// world matrix `FUN_0041B490` passes down are never read by the boxes, so they are not formed here.
+    pub fn shape_box(&self, enable: &EnableBits) -> Result<[f32; 6], String> {
+        let (big, small) = (f32::from_bits(COMPUTE_INERTIA), -f32::from_bits(COMPUTE_INERTIA));
+        let mut acc = [big, big, big, small, small, small];
+        let roots = self.records.roots();
+        for &r in &roots {
+            if !enable.test(&self.records.nodes, r)? {
+                continue;
+            }
+            let mut b = [big, big, big, small, small, small];
+            self.tree_box(r, enable, &mut b)?;
+            if b[0] == big {
+                continue;
+            }
+            let inside = b[0] >= acc[0] && b[1] >= acc[1] && b[2] >= acc[2] && acc[3] >= b[3] && acc[4] >= b[4] && acc[5] >= b[5];
+            if inside {
+                continue;
+            }
+            for k in 0..3 {
+                acc[k] = if b[k] > acc[k] { acc[k] } else { b[k] };
+                acc[3 + k] = if acc[3 + k] > b[3 + k] { acc[3 + k] } else { b[3 + k] };
+            }
+        }
+        if roots.is_empty() || acc[0] == big {
+            return Ok([0.0; 6]);
+        }
+        Ok(acc)
+    }
+
+    /// `FUN_0041B490(node, box, parent, bitset)` (SSE): when the node has a shape record, its bit is set and
+    /// the record's shape (`+0x64`) is not null, the box grows by the shape's getAabb (vtable `+0x1C`,
+    /// tolerance 0) in the `hkTransform` (`FUN_00407730`) of the node's **local** matrix ([`node_local_matrix`];
+    /// `lea eax, [esp+0x50]` at `0x41B57A` is the local matrix, not the product `0x96BC94` writes at
+    /// `[esp+0xD0]`): each max lane takes the shape's when it is above (`comiss`/`jbe`), each min lane takes
+    /// the shape's when the box's is above it (`0x41B59E`–`0x41B631`). Then each child in turn (first child
+    /// `+0x38`, next sibling `+0x3C`), whatever the node's bit (`0x41B636`–`0x41B658`).
+    fn tree_box(&self, n: usize, enable: &EnableBits, b: &mut [f32; 6]) -> Result<(), String> {
+        let node = &self.records.nodes[n];
+        if node.shape.is_some() && enable.test(&self.records.nodes, n)? {
+            let (shape, _) = self.node_shape(n)?.expect("a node with a shape record");
+            let a = shape.get_aabb(&matrix_to_transform(&node_local_matrix(node)), 0.0).map_err(|e| format!("node {n}: {e}"))?;
+            for k in 0..3 {
+                b[3 + k] = if a.max[k] > b[3 + k] { a.max[k] } else { b[3 + k] };
+                b[k] = if b[k] > a.min[k] { a.min[k] } else { b[k] };
+            }
+        }
+        let mut c = node.first_child;
+        while let Some(i) = c {
+            self.tree_box(i, enable, b)?;
+            c = self.records.nodes[i].next_sibling;
+        }
+        Ok(())
+    }
 }
 
 fn packfile_shape(pk: &[u8], raw: &RawPackfile, src: usize, class: &str) -> Result<BodyShape, String> {
