@@ -32,7 +32,10 @@
 //! class's `COMP` info marks it keyed ([`Component::keyed`]), else 0. A container keeps one row per owner and record
 //! word `+8` (`NAME` in `PhysicalLink` / `SeatLink`): a later record with the same word rewrites the row, so an owner
 //! with two records naming the same `NAME` links one unit (gate P5's emulator child lists: three shipped units
-//! differ without it). Whether `Rider` rows (no `+8` word) collapse the same way is not discriminated.
+//! differ without it). That outcome is gated; the mechanism (the add `FUN_00649180` finding the row by its subKey) is
+//! inferred, not read. Which record's unit a shared row keeps is not discriminated (no shipped owner has two records
+//! with one `+8` word and different units; the port keeps the later), nor whether `Rider` rows (no `+8` word)
+//! collapse the same way.
 //!
 //! Gate P5 (`mercs2_engine/tests/unit_bundle_retail.rs`): the first build's order, map slots, head words, label flags
 //! and references equal both captures' map (equal in both); every gather equals, in order, what `0x4E9C00` wrote when
