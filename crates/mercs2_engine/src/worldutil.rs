@@ -413,6 +413,9 @@ pub struct TemplateRecords {
     /// `EquipmentDock` (container `0x00DF7988`): a template's dock rows in walk order, which the holster attach's
     /// dock pick `FUN_00526C70` reads for a runtime spawn of it ([`crate::game_world::StreamingWorld::equipment_docks`]).
     pub equipment_docks: std::collections::BTreeMap<u32, Vec<crate::combat::stats::EquipmentDock>>,
+    /// `ProjectilePhysics` (container `0x017BCB88`): a round template's record, whose `+0x20` the ModelName
+    /// complete tests (`0x6696C1`, [`crate::game_world::StreamingWorld`]'s `model_name_complete`).
+    pub projectile_physics: std::collections::BTreeMap<u32, crate::combat::ProjectilePhysics>,
     /// `PhysicalLink` (container `0xDF6D88`): a template's link rows as the container holds them, in the
     /// order the spawn worker's cursor walks one owner's rows ([`template_link_rows`]).
     pub physical_links: std::collections::BTreeMap<u32, Vec<mercs2_formats::physical_link::PhysicalLink>>,
@@ -627,6 +630,7 @@ impl TemplateRecords {
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
+            projectile_physics: crate::combat::stats::read_projectile_physics(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?
                 .into_iter()
                 .map(|(k, records)| (k, template_link_rows(&records)))
