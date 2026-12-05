@@ -584,7 +584,7 @@ fn census(name: &str) -> (BTreeMap<&'static str, usize>, BTreeMap<u32, usize>) {
     use mercs2_engine::physics::hkp::broadphase::BroadphaseHandle;
     let CaptureRun { mut world, ops, .. } = run(name);
     let audio = Rc::new(RefCell::new(mercs2_engine::audio::AudioEngine::default()));
-    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())));
+    let mut rt = mercs2_engine::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(mercs2_engine::ai::AiWorld::new())), Rc::new(RefCell::new(mercs2_engine::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
     rt.apply_havok_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
     rt.havok_game.flush(&mut rt.havok);
     assert!(rt.havok_game.queued().is_empty(), "{name}: bodies left in the add queue after the flush");
