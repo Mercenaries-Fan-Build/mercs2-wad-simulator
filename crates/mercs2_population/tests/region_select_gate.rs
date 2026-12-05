@@ -6,10 +6,10 @@
 //! on `20261103_new-game-first-mission-start.dmp` and `20261021_chris-jacobs-mid-mission.dmp`.
 //!
 //! Cases: each capture as it is (the new game has no region: 2 / 2; mid-mission has five active and four pending);
-//! the select's anchor walked over every active region's rect corners, centre, one-ulp-outside edge, polygon vertices
-//! and edge midpoints, and NaN; every priority equal (100, then 0) so the margin decides; two and three players with
-//! anchor A for player 1; anchor A moved into each pending region's widened rect, away and back (activations,
-//! acquires, releases); the widened rect's corners on and one ulp either side; removes and adds (a fresh slot through
+//! the camera eye walked over every active region's rect corners, centre, one-ulp-outside edge, polygon vertices and
+//! edge midpoints, and NaN; every priority equal (100, then 0) so the margin decides; two and three players with the
+//! look-ahead point selected for player 1; the look-ahead point moved into each pending region's widened rect, away and
+//! back (activations, acquires, releases); the widened rect's corners on and one ulp either side; removes and adds (a fresh slot through
 //! the init and the resolve); an asset not yet placed; no players.
 //!
 //! The table (`gate_data/p2_region_select.tsv`, numbers only) holds each case's lineregion assets, owners, region
@@ -99,7 +99,7 @@ impl Case {
             addr: Vec::new(),
             expect: Vec::new(),
             lists: [Vec::new(), Vec::new(), Vec::new()],
-            inp: RegionInputs { players: 0, use_a: [0; 3], anchor_a: [[0.0; 3]; 3], anchor_b: [[0.0; 3]; 3] },
+            inp: RegionInputs { players: 0, use_look_ahead: [0; 3], look_ahead: [[0.0; 3]; 3], eye: [[0.0; 3]; 3] },
             people: [0; 3],
             vehicles: [0; 3],
             high_water: [0; 3],
@@ -222,9 +222,9 @@ fn region_select_matches_the_exe() {
             "in" => {
                 let c = c.expect("a case");
                 c.inp.players = dec(&f[2]);
-                c.inp.use_a = [dec(&f[3]), dec(&f[4]), dec(&f[5])];
-                c.inp.anchor_a = anchors(&f[6..15]);
-                c.inp.anchor_b = anchors(&f[15..24]);
+                c.inp.use_look_ahead = [dec(&f[3]), dec(&f[4]), dec(&f[5])];
+                c.inp.look_ahead = anchors(&f[6..15]);
+                c.inp.eye = anchors(&f[15..24]);
                 c.high_water = [dec(&f[24]), dec(&f[25]), dec(&f[26])];
                 c.people = [dec(&f[27]), dec(&f[28]), dec(&f[29])];
                 c.vehicles = [dec(&f[30]), dec(&f[31]), dec(&f[32])];
@@ -254,8 +254,8 @@ fn region_select_matches_the_exe() {
                 let c = c.expect("a case");
                 let k: usize = dec(&f[2]);
                 if f[3] == "frame" {
-                    c.inp.anchor_a = anchors(&f[5..14]);
-                    c.inp.anchor_b = anchors(&f[14..23]);
+                    c.inp.look_ahead = anchors(&f[5..14]);
+                    c.inp.eye = anchors(&f[14..23]);
                 }
                 let arg = if f[4] == "-" { 0 } else { hex(&f[4]) };
                 c.step = Some((k, f[3].clone(), arg));
