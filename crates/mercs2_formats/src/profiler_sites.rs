@@ -17,6 +17,8 @@
 //! | [`Site::MatrixIndex`] | `0x00477E20` | A world-matrix push (`FUN_00477E20`): `i = counter++`, the entry at `(parity · 0x1400 + i) · 0x40`. Read, not detoured: it must use the counter the begin-frame resets, and its multiplier is the table's capacity per parity |
 //! | [`Site::SqrtF32`] | `0x00401740` | `float __cdecl (float)` returning in `ST0` (`FUN_00401740`): `push ebp; mov ebp,esp; and esp,-8; fld dword [ebp+8]; fsqrt; mov esp,ebp; pop ebp; ret`. `fsqrt` rounds to the calling thread's x87 precision control. It writes no general-purpose or XMM register |
 //! | [`Site::CopyVec3`] | `0x00401780` | three floats from `[ECX]` to `[EAX]` (`FUN_00401780`), each `fld dword [ecx+k]; fstp dword [eax+k]` in order `k = 0, 4, 8`, then `ret`. Through the x87 stack, so a signaling NaN arrives quieted. It writes no general-purpose or XMM register |
+//! | [`Site::FxStep`] | `0x00876840` | the FX physics per-particle step (`FUN_00876840`), called once per live particle by `FUN_00877F10` with `ECX` = the per-CPU scratch and five stack arguments (particle, instance, emitter definition, `dt`, curve table) that the caller pops. Its prologue is matched |
+//! | [`Site::FxManagerInit`] | `0x00489CD0` | the FX manager's initialiser: it zeroes the manager's fields, stores its vtable at the manager, and returns the manager's address (`mov eax, imm32; ret`). Read, not detoured: its operands name the manager and its live-particle count at `+0x2C` ([`ProfilerSites::fx_live_count`]) |
 //!
 //! Nothing that writes the display list, the sidecar or the matrix table checks its capacity
 //! (`docs/reverse_engineer/render_frame_stores.md`).
@@ -44,6 +46,8 @@ pub enum Site {
     MatrixIndex,
     SqrtF32,
     CopyVec3,
+    FxStep,
+    FxManagerInit,
 }
 
 /// The Pimp per-CPU control block's size.
@@ -196,7 +200,7 @@ const BIND_RENDER_SYSTEM_AT: usize = 35;
 const BIND_DEVICE_FIELD_AT: usize = 45;
 
 impl Site {
-    pub const ALL: [Site; 12] = [
+    pub const ALL: [Site; 14] = [
         Site::RunFrame,
         Site::BindDevice,
         Site::JobRegister,
@@ -209,6 +213,8 @@ impl Site {
         Site::MatrixIndex,
         Site::SqrtF32,
         Site::CopyVec3,
+        Site::FxStep,
+        Site::FxManagerInit,
     ];
 
     pub fn name(self) -> &'static str {
@@ -225,6 +231,8 @@ impl Site {
             Site::MatrixIndex => "MatrixIndex",
             Site::SqrtF32 => "SqrtF32",
             Site::CopyVec3 => "CopyVec3",
+            Site::FxStep => "FxStep",
+            Site::FxManagerInit => "FxManagerInit",
         }
     }
 
@@ -314,6 +322,24 @@ impl Site {
             // fld dword [ecx]; fstp dword [eax]; fld dword [ecx+4]; fstp dword [eax+4]; fld dword [ecx+8];
             // fstp dword [eax+8]; ret
             Site::CopyVec3 => "d9 01 d9 18 d9 41 04 d9 58 04 d9 41 08 d9 58 08 c3",
+            // sub esp,0x1d0; fldz; push ebx; fcom [esp+0x1e4]; mov ebx,[esp+0x1d8]; push ebp;
+            // mov ebp,[esp+0x1e4]; push esi; mov esi,[esp+0x1f0]; fnstsw ax; push edi; mov [esp+0x68],1;
+            // test ah,5; jnp +8; mov [esp+0x68],0; movzx eax,word [ebx+0x28]; shl eax,5; add eax,ecx;
+            // mov byte [eax+0x18],1
+            Site::FxStep => {
+                "81 ec d0 01 00 00 d9 ee 53 d8 94 24 e4 01 00 00 8b 9c 24 d8 01 00 00 55 8b ac 24 e4 01 00 00 \
+                 56 8b b4 24 f0 01 00 00 df e0 57 c7 44 24 68 01 00 00 00 f6 c4 05 7b 08 c7 44 24 68 00 00 00 00 \
+                 0f b7 43 28 c1 e0 05 03 c1 c6 40 18 01"
+            }
+            // mov al,[a]; xorps xmm0,xmm0; and al,-4; mov [a],al; or eax,-1; mov [b..],eax x8; xor eax,eax;
+            // mov [mgr+0x28],eax; mov [count],eax; mov [mgr],vtable; movss [c],xmm0; movss [d],xmm0;
+            // mov [e],mgr; mov eax,mgr; ret
+            Site::FxManagerInit => {
+                "a0 ?? ?? ?? ?? 0f 57 c0 24 fc a2 ?? ?? ?? ?? 83 c8 ff a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? \
+                 a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? a3 ?? ?? ?? ?? 33 c0 a3 ?? ?? ?? ?? \
+                 a3 ?? ?? ?? ?? c7 05 ?? ?? ?? ?? ?? ?? ?? ?? f3 0f 11 05 ?? ?? ?? ?? f3 0f 11 05 ?? ?? ?? ?? \
+                 c7 05 ?? ?? ?? ?? ?? ?? ?? ?? b8 ?? ?? ?? ?? c3"
+            }
         }
     }
 }
@@ -326,7 +352,18 @@ pub struct ProfilerSites {
     jobs: JobTables,
     cells_change: CellsChangeRing,
     frame_stores: FrameStores,
+    fx_live_count: u32,
 }
+
+/// The FX manager's live-particle count field (`i32`), from its base.
+pub const FX_LIVE_COUNT_FIELD: u32 = 0x2c;
+/// Offsets in the [`Site::FxManagerInit`] pattern of the count store's address (`mov [count], eax`), the
+/// vtable store's address (`mov [mgr], imm32`), the published address's value (`mov [global], mgr`) and
+/// the returned address (`mov eax, mgr`).
+const FX_COUNT_AT: usize = 66;
+const FX_VTABLE_STORE_AT: usize = 72;
+const FX_PUBLISHED_AT: usize = 102;
+const FX_RETURNED_AT: usize = 107;
 
 impl ProfilerSites {
     pub fn va(&self, s: Site) -> u32 {
@@ -350,6 +387,11 @@ impl ProfilerSites {
     pub fn frame_stores(&self) -> FrameStores {
         self.frame_stores
     }
+
+    /// The address of the FX manager's live-particle count (`i32`).
+    pub fn fx_live_count(&self) -> u32 {
+        self.fx_live_count
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +409,8 @@ pub enum ProfilerSitesError {
     CellsChangeRing { site: u32, why: String },
     /// The frame-store sites do not name one set of counters.
     FrameStores { site: u32, why: String },
+    /// [`Site::FxManagerInit`]'s operands do not name one manager and its count.
+    FxManager { site: u32, why: String },
 }
 
 impl std::fmt::Display for ProfilerSitesError {
@@ -383,6 +427,7 @@ impl std::fmt::Display for ProfilerSitesError {
             ProfilerSitesError::JobWait { site, why } => write!(f, "JobWait at {site:#x} is inconsistent: {why}"),
             ProfilerSitesError::CellsChangeRing { site, why } => write!(f, "CellsChangeRing at {site:#x} is inconsistent: {why}"),
             ProfilerSitesError::FrameStores { site, why } => write!(f, "the frame-store sites at {site:#x} are inconsistent: {why}"),
+            ProfilerSitesError::FxManager { site, why } => write!(f, "FxManagerInit at {site:#x} is inconsistent: {why}"),
         }
     }
 }
@@ -473,7 +518,30 @@ pub fn resolve(img: &Image) -> Result<ProfilerSites, ProfilerSitesError> {
     let ring = va[Site::CellsChangeRing as usize];
     let cells_change = cells_change_ring(img, ring, &text.bytes[(ring - text.va) as usize..])?;
     let frame_stores = frame_stores(img, text.va, text.bytes, &va)?;
-    Ok(ProfilerSites { va, render_system, jobs, cells_change, frame_stores })
+    let init = va[Site::FxManagerInit as usize];
+    let fx_live_count = fx_live_count(img, init, &text.bytes[(init - text.va) as usize..])?;
+    Ok(ProfilerSites { va, render_system, jobs, cells_change, frame_stores, fx_live_count })
+}
+
+/// The live-particle count's address out of [`Site::FxManagerInit`] at `site` (`b` is its bytes): the
+/// function returns the manager, stores its vtable there and publishes it, and zeroes the count at
+/// [`FX_LIVE_COUNT_FIELD`].
+fn fx_live_count(img: &Image, site: u32, b: &[u8]) -> Result<u32, ProfilerSitesError> {
+    let bad = |why: String| ProfilerSitesError::FxManager { site, why };
+    let mgr = u32_at(b, FX_RETURNED_AT);
+    for (what, at) in [("stores its vtable at", FX_VTABLE_STORE_AT), ("publishes", FX_PUBLISHED_AT)] {
+        if u32_at(b, at) != mgr {
+            return Err(bad(format!("returns the manager {mgr:#x} but {what} {:#x}", u32_at(b, at))));
+        }
+    }
+    let count = u32_at(b, FX_COUNT_AT);
+    if count != mgr.wrapping_add(FX_LIVE_COUNT_FIELD) {
+        return Err(bad(format!("zeroes {count:#x}, not the count at manager {mgr:#x} + {FX_LIVE_COUNT_FIELD:#x}")));
+    }
+    if img.u32_at(count).is_none() {
+        return Err(bad(format!("the count {count:#x} is not in the image")));
+    }
+    Ok(count)
 }
 
 /// The frame stores' counters and capacities out of the five frame-store sites, each checked against the
@@ -691,6 +759,14 @@ mod tests {
         assert_eq!(push[MATRIX_COUNTER_AT - 2..MATRIX_COUNTER_AT], ["66", "a1"]);
         assert_eq!(push[MATRIX_COUNTER_STORE_AT - 2..MATRIX_COUNTER_STORE_AT], ["66", "a3"]);
         assert_eq!(push[MATRIX_CAP_AT - 2..MATRIX_CAP_AT], ["69", "c0"]);
+        let init: Vec<&str> = Site::FxManagerInit.pattern().split_whitespace().collect();
+        assert_eq!(init.len(), FX_RETURNED_AT + 5);
+        assert_eq!(init[FX_COUNT_AT - 1], "a3");
+        assert_eq!(init[FX_COUNT_AT - 8..FX_COUNT_AT - 6], ["33", "c0"]);
+        assert_eq!(init[FX_VTABLE_STORE_AT - 2..FX_VTABLE_STORE_AT], ["c7", "05"]);
+        assert_eq!(init[FX_PUBLISHED_AT - 6..FX_PUBLISHED_AT - 4], ["c7", "05"]);
+        assert_eq!(init[FX_RETURNED_AT - 1], "b8");
+        assert_eq!(init[FX_RETURNED_AT + 4], "c3");
     }
 
     /// Where the frame-store sites sit in the synthetic `.text`.
@@ -730,6 +806,19 @@ mod tests {
         draw_class: u32,
         draw_class_read: u32,
         draw_program: u32,
+        /// The [`Site::FxManagerInit`] bytes ([`fx_init`]).
+        fx_init: Vec<u8>,
+    }
+
+    /// The [`Site::FxManagerInit`] bytes: returns `mgr`, stores the vtable at `vtable_at`, publishes
+    /// `published`, zeroes `count`.
+    fn fx_init(mgr: u32, count: u32, vtable_at: u32, published: u32) -> Vec<u8> {
+        let mut b = concrete(Site::FxManagerInit, 0x44);
+        put(&mut b, FX_RETURNED_AT, mgr);
+        put(&mut b, FX_VTABLE_STORE_AT, vtable_at);
+        put(&mut b, FX_PUBLISHED_AT, published);
+        put(&mut b, FX_COUNT_AT, count);
+        b
     }
 
     fn stores() -> Stores {
@@ -757,6 +846,7 @@ mod tests {
             draw_class: 0x403060,
             draw_class_read: 0x403060,
             draw_program: 0x40305c,
+            fx_init: fx_init(0x403100, 0x40312c, 0x403100, 0x403100),
         }
     }
 
@@ -880,6 +970,10 @@ mod tests {
         text.extend(concrete(Site::SqrtF32, 0));
         text.resize(0x1B20, 0xcc);
         text.extend(concrete(Site::CopyVec3, 0));
+        text.resize(0x1B40, 0xcc);
+        text.extend(concrete(Site::FxStep, 0));
+        text.resize(0x1C00, 0xcc);
+        text.extend(s.fx_init.clone());
         // `.frame` holds both parities of the packet array (0x1400000) and of the matrix table (0x1570000), clear
         // of the addresses the other tests use as outside the image.
         synth::pe(0x400000, &[(".text", 0x1000, text), (".data", 0x3000, vec![0; 0x400]), (".frame", 0x1000000, vec![0; 0x300000])])
@@ -915,6 +1009,9 @@ mod tests {
         assert_eq!(s.va(Site::MatrixIndex), 0x402a00);
         assert_eq!(s.va(Site::SqrtF32), 0x402b00);
         assert_eq!(s.va(Site::CopyVec3), 0x402b20);
+        assert_eq!(s.va(Site::FxStep), 0x402b40);
+        assert_eq!(s.va(Site::FxManagerInit), 0x402c00);
+        assert_eq!(s.fx_live_count(), 0x40312c);
         assert_eq!(
             s.frame_stores(),
             FrameStores {
@@ -980,6 +1077,23 @@ mod tests {
         assert!(e.contains("not mov dl, [0x403060]"), "{e}");
         let e = check(Stores { draw_program: 0x900000, ..stores() });
         assert!(e.contains("the draw program 0x900000 is not in the image"), "{e}");
+    }
+
+    #[test]
+    fn the_fx_manager_init_must_name_one_manager_and_its_count() {
+        let check = |init: Vec<u8>| {
+            let s = Stores { fx_init: init, ..stores() };
+            let file = image_with_stores(0x403004, 0x403008, job_register(0x403010, 0x40304c, 0x403178), job_wait(0x403040), cells_ring(0x403020), &s);
+            resolve(&Image::from_file(&file).unwrap()).unwrap_err().to_string()
+        };
+        let e = check(fx_init(0x403100, 0x40312c, 0x403104, 0x403100));
+        assert!(e.contains("returns the manager 0x403100 but stores its vtable at 0x403104"), "{e}");
+        let e = check(fx_init(0x403100, 0x40312c, 0x403100, 0x403108));
+        assert!(e.contains("but publishes 0x403108"), "{e}");
+        let e = check(fx_init(0x403100, 0x403128, 0x403100, 0x403100));
+        assert!(e.contains("zeroes 0x403128, not the count"), "{e}");
+        let e = check(fx_init(0x900000, 0x90002c, 0x900000, 0x900000));
+        assert!(e.contains("the count 0x90002c is not in the image"), "{e}");
     }
 
     #[test]
@@ -1064,7 +1178,9 @@ mod tests {
                 (Site::StoreAlloc, 0),
                 (Site::MatrixIndex, 0),
                 (Site::SqrtF32, 0),
-                (Site::CopyVec3, 0)
+                (Site::CopyVec3, 0),
+                (Site::FxStep, 0),
+                (Site::FxManagerInit, 0)
             ])
         );
         assert!(e.to_string().contains("RunFrame=0 match(es)"), "{e}");
@@ -1090,7 +1206,9 @@ mod tests {
                 (Site::StoreAlloc, 1),
                 (Site::MatrixIndex, 1),
                 (Site::SqrtF32, 1),
-                (Site::CopyVec3, 1)
+                (Site::CopyVec3, 1),
+                (Site::FxStep, 1),
+                (Site::FxManagerInit, 1)
             ])
         );
     }
