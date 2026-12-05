@@ -2261,7 +2261,9 @@ mod tests {
     /// pose 5: signalling NaNs with payloads in the position, both signs, which the x87 copy quiets keeping the
     /// payload, and one in the rotation, which `movq` copies unchanged). After each call, every watched SceneObject row, the hero's RuntimeSceneObject frame, its
     /// instance's `+0x30` and the SetTransform calls match bit for bit, and each retail crash is the port's
-    /// error naming its address.
+    /// error naming its address. Tracer rounds (`<seed>+<n>`, flag 8, two RuntimeFakeProjectile rows: counters
+    /// that wrap, signalling NaNs with payloads): `FUN_005300E0`'s `0x005300F8` (frame B and the record's pose)
+    /// and `FUN_0052FDD0`'s `0x0052FDE2` (frame A takes `p1`, the SceneObject `p2`), and the row after matches.
     #[test]
     fn render_matches_fun_0052fca0() {
         let table = include_str!("../gate_data/weapons/g25_render.tsv");
@@ -2270,24 +2272,32 @@ mod tests {
         let mut so = Vec::new();
         let mut rso = None;
         let mut poses = Vec::new();
-        for line in table.lines().filter(|l| l.starts_with("#so\t") || l.starts_with("#rso\t") || l.starts_with("#pose\t")) {
+        let mut fakes = Vec::new();
+        let fake_of = |w: &[u32]| FakeProjectileRow { range: f32::from_bits(w[0]), placed: frame_of(&w[1..9]), recorded: frame_of(&w[9..17]) };
+        for line in table.lines().filter(|l| ["#so\t", "#rso\t", "#pose\t", "#fake\t"].iter().any(|p| l.starts_with(p))) {
             let c: Vec<&str> = line.split('\t').collect();
             let w = words_of(c[2], line);
             match c[0] {
                 "#so" => so.push((hex(c[1], line), <[u32; 5]>::try_from(w).unwrap())),
                 "#rso" => rso = Some((hex(c[1], line), frame_of(&w), hex(c[3], line), hex(c[4], line))),
+                "#fake" => fakes.push(fake_of(&w)),
                 _ => poses.push(frame_of(&w)),
             }
         }
         let (rso_guid, rso_frame, rso_inst, inst30) = rso.expect("the #rso line");
-        assert_eq!((rso_guid, rso_inst, so.len(), poses.len()), (hero, inst, 7, 6));
-        let (mut rows, mut crashes, mut sets, mut linked) = (0, 0, 0, 0);
+        assert_eq!((rso_guid, rso_inst, so.len(), poses.len(), fakes.len()), (hero, inst, 7, 6, 2));
+        let (mut rows, mut crashes, mut sets, mut linked, mut tracers) = (0, 0, 0, 0, 0);
         for line in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
             let c: Vec<&str> = line.split('\t').collect();
-            assert_eq!(c.len(), 12, "{line}");
+            // a tracer round's row ("<seed>+<n>") has a 13th column: its RuntimeFakeProjectile row after
+            let (seed, fake) = match c[0].split_once('+') {
+                Some((s, n)) => (s, Some(fakes[n.parse::<usize>().unwrap()])),
+                None => (c[0], None),
+            };
+            assert_eq!(c.len(), if fake.is_some() { 13 } else { 12 }, "{line}");
             let mut host = Scenes { so: so.iter().copied().collect(), ..Scenes::default() };
             let mut record = SceneRecord { frame: rso_frame, instance: rso_inst };
-            let g = match c[0] {
+            let g = match seed {
                 "round" => guid,
                 "noso" => noso,
                 "herolow" => {
@@ -2307,6 +2317,9 @@ mod tests {
             };
             host.rso.insert(hero, record);
             host.inst.insert(inst, inst30);
+            if let Some(f) = fake {
+                host.fake.insert(g, f);
+            }
             let flags = hex(c[1], line);
             let rec = RuntimeProjectile {
                 pose: poses[c[6].parse::<usize>().unwrap()],
@@ -2333,11 +2346,17 @@ mod tests {
                 .map(|(k, f)| format!("0x{k:08X}:{}", frame_words(f).iter().map(|w| format!("0x{w:08X}")).collect::<Vec<_>>().join(",")))
                 .collect();
             assert_eq!(if port_sets.is_empty() { "-".to_string() } else { port_sets.join(";") }, c[11], "{line}: SetTransform");
+            if fake.is_some() {
+                let r = host.fake[&g];
+                let w: Vec<u32> = [r.range.to_bits()].into_iter().chain(frame_words(&r.placed)).chain(frame_words(&r.recorded)).collect();
+                assert_eq!(w, words_of(c[12], line), "{line}: the RuntimeFakeProjectile row");
+                tracers += 1;
+            }
             sets += host.sets.len();
             linked += usize::from(flags & 0x40 != 0);
             rows += 1;
         }
-        assert_eq!((rows, crashes, sets, linked), (138, 30, 36, 78), "G25 rows, crashes, SetTransform calls, rows with links");
+        assert_eq!((rows, crashes, sets, linked, tracers), (246, 42, 84, 90, 108), "G25 rows, crashes, SetTransform calls, rows with links, tracer rows");
     }
 
     /// A tracer round with no RuntimeFakeProjectile row: the render's pose read and the place's write go
