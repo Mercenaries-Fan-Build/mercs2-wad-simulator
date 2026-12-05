@@ -1514,8 +1514,8 @@ const PHANTOM_INSET: f32 = CLIP_PARALLEL_EPS;
 /// from and to taken into the collidable's motion frame (x87, `0x8DE7DF`–`0x8DE8DA`) and its shape's
 /// castRayWithCollector (vtable `+0x10`) with the collidable as the root cdBody and the caller's
 /// collector. The overlap set (the phantom's add `0x8D7760` and the broadphase's overlap callbacks) is
-/// not ported, so the runtime's phantoms answer with an error naming it; a gate replays the exe's own
-/// calls through this trait.
+/// not ported, so the runtime's implementation (mercs2_engine's `havok::UnportedPhantomCast`) is an
+/// error naming it; a gate replays the exe's own calls through this trait.
 pub trait PhantomRayCast<H> {
     fn cast_ray(&mut self, input: &WorldRayCastInput, collector: &mut dyn WorldRayHitCollector<H>) -> Result<(), String>;
 }
