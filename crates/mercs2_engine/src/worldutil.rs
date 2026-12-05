@@ -393,22 +393,29 @@ pub struct TemplateRecords {
     /// several).
     pub labels: std::collections::BTreeMap<u32, Vec<u32>>,
     /// The AnimationLookup (`animationtable` `0xE00B080C`) the key builder `0x743B20` finds
-    /// (`0x743B55`), which a human's activation queries: read by [`Self::load`], `None` from
+    /// (`0x743B55`), which a human's activation queries, with the ActionTable (`0x6802C321`) and the
+    /// VehicleAnimationLookup (`0x182624E1`) attached: read once by [`Self::load`], the one parse every
+    /// reader shares ([`crate::game_world::HumanAnimData`] holds the same `Arc`); `None` from
     /// [`Self::from_worldentity`] alone.
-    pub animation_lookup: Option<mercs2_formats::anim_select::AnimSelector>,
+    pub animation_lookup: Option<std::sync::Arc<mercs2_formats::anim_select::AnimSelector>>,
 }
 
 impl TemplateRecords {
     /// From the `worldentity` the asset stack resolves.
     pub fn load(assets: &mut crate::asset::AssetSource) -> Result<TemplateRecords, String> {
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
-        use mercs2_formats::anim_select::{AnimSelector, ANIMLOOKUP, TYPE_ANIMTABLE};
+        use mercs2_formats::anim_select::{AnimSelector, ACTIONTABLE, ANIMLOOKUP, TYPE_ANIMTABLE, VEHICLE_LOOKUP};
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
         let mut records = Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
         let lookup = assets.resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?.ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
-        records.animation_lookup = Some(AnimSelector::from_containers(&lookup, None)?);
+        let actions = assets.resolve(TYPE_ANIMTABLE, ACTIONTABLE)?.ok_or("ActionTable 0x6802C321: in no open wad")?;
+        let vehicle_lookup = assets
+            .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)?
+            .ok_or("VehicleAnimationLookup 0x182624E1: in no open wad")?;
+        let selector = AnimSelector::from_containers(&lookup, Some(&actions))?.with_vehicle_lookup(&vehicle_lookup)?;
+        records.animation_lookup = Some(std::sync::Arc::new(selector));
         Ok(records)
     }
 
