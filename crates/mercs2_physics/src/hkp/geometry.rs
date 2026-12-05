@@ -29,6 +29,8 @@
 //! 5. The validity test `0x943290` ([`validity`], with the planes `0x93C0B0`, `0x942FE0`, `0x942DD0`,
 //!    `0x942D00`), back in `0x906AD0` the triangles `0x93D550` ([`triangles`]) and the planes `0x93D620`
 //!    ([`planes`]) ([`convex_geometry`]).
+//! 6. The `hkpConvexVerticesShape` ctor `0x8BBAF0` ([`convex_vertices`], with `0x8BB460` and the box
+//!    `0x8CFC30`, [`aabb`]).
 //!
 //! The quicksort `0x936AF0` has the control flow of [`super::sort::hoare_quicksort`] (pivot item
 //! `(lo + hi) >> 1` copied once per pass, `0x936B00`–`0x936B2E`; the exchange `0x936BCD`–`0x936C25`; the
@@ -51,8 +53,7 @@
 //! (`0x93D3F2`) depend on the running thread's free stack area, which no gate input reaches.
 //!
 //! Not ported: what `0x93F7C0` does when the validity test fails (its planar path `0x93F96B`, its retries
-//! `0x93FADF`; every input passes, so every way to fail is an error, [`invalid`]), and the ctor
-//! `0x8BBAF0`. [`convex_vertices_shape`] stops there with an error naming it.
+//! `0x93FADF`; every input passes, so every way to fail is an error, [`invalid`]).
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
@@ -2671,11 +2672,11 @@ fn triangles(hull: &[Edge]) -> Result<Vec<[u32; 3]>, String> {
     Ok(out)
 }
 
-/// What createConvexGeometry `0x906AD0` leaves: the geometry's vertices (`+0`) and triangles (`+0xC`),
-/// and the planes (its third argument).
+/// What createConvexGeometry `0x906AD0` leaves that the ctor reads: the geometry's vertices (`+0`) and
+/// the planes (its third argument). Its triangles (`+0xC`, [`triangles`]) have no reader on this path:
+/// `0x4363A0` frees them (`0x436BEA` on).
 struct ConvexGeometry {
     vertices: Vec<[f32; 4]>,
-    triangles: Vec<[u32; 3]>,
     planes: Vec<[f32; 4]>,
 }
 
@@ -2687,25 +2688,154 @@ fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
     let mut v = welded_points(points);
     let (h, _) = hull_loop(&mut v)?;
     validity(&sorted, &h, &v)?;
-    let triangles = triangles(&h)?;
+    triangles(&h)?;
     let (planes, _) = planes(&h, &v)?;
-    Ok(ConvexGeometry { vertices: v, triangles, planes })
+    Ok(ConvexGeometry { vertices: v, planes })
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The hkpConvexVerticesShape ctor 0x8BBAF0
+// ---------------------------------------------------------------------------------------------------------
+
+/// `0x8CFC30(&vertices, n, stride, &out)`: the box of the vertices, min (`out+0`) and max (`out+0x10`).
+/// It starts at the first vertex (min `[esp+0x10]`.., max `[esp+0x20]`..; min y and z ride on the x87
+/// stack); per later vertex p (`0x8CFC8B`–`0x8CFD5C`) a min lane takes p's when p's is not above it
+/// (`fcom`, `test ah, 0x41`, `je`: below, equal or unordered), a max lane when it is not above p's. No
+/// input has fewer than two vertices (`0x8CFC77`), and on every input each vertex's x is at least the
+/// running max x (the vertices are x-sorted), so that lane's other arm (`0x8CFD1A`) is an error.
+///
+/// The w lanes: the min's w (`[esp+0x1c]`, `0x8CFC6F`) and the vertices' w (`[esp+0x3c]`, `0x8CFC80`; only
+/// x, y and z are copied, `0x8CFC8B`–`0x8CFC9B`) are stack the function never writes, read in retail
+/// (uninitialised); they meet only each other (`0x8CFCF0`–`0x8CFD03`, `0x8CFD46`–`0x8CFD53`) and the min's
+/// and max's w slots, and the output's w lanes are both the `fldz` of `0x8CFD76` (`0x8CFD78`, `0x8CFD90`).
+/// So no output depends on them; the port does not model those compares, and both w lanes are 0.
+fn aabb(v: &[[f32; 4]]) -> Result<([f32; 4], [f32; 4]), String> {
+    if v.len() <= 1 {
+        return Err(path(0x8CFC77));
+    }
+    let mut f = Fpu::new();
+    let mut min = [v[0][0], v[0][1], v[0][2]];
+    let mut max = min;
+    // 0x8CFC57: min y and z on the stack (st1, st0 at the loop's start), with the vertices' w under them
+    f.fld(min[1]);
+    f.fld(min[2]);
+    for p in &v[1..] {
+        if compare(ld(p[0]), ld(min[0])).any(0x41) {
+            min[0] = p[0];
+        }
+        if compare(ld(p[1]), f.g(1)).any(0x41) {
+            f.s(1, ld(p[1]));
+            min[1] = p[1];
+        }
+        if compare(ld(p[2]), f.g(0)).any(0x41) {
+            f.s(0, ld(p[2]));
+            min[2] = p[2];
+        }
+        if !compare(ld(max[0]), ld(p[0])).any(0x41) {
+            return Err(path(0x8CFD1A));
+        }
+        max[0] = p[0];
+        if compare(ld(max[1]), ld(p[1])).any(0x41) {
+            max[1] = p[1];
+        }
+        if compare(ld(max[2]), ld(p[2])).any(0x41) {
+            max[2] = p[2];
+        }
+    }
+    // 0x8CFD64: min y and z from the stack
+    let z = f.fstp();
+    let y = f.fstp();
+    Ok(([min[0], y, z, 0.0], [max[0], max[1], max[2], 0.0]))
+}
+
+/// The ctor `0x8BBAF0(ecx = the shape; &{vertices, n, 0x10}, &planes, radius)`: radius `+0x10`
+/// (`0x8BBB00`), vtable `0xB578FC`; the planes copied to `+0x50` (`fld`/`fstp` per lane, four planes at a
+/// time `0x8BBBD2`–`0x8BBC3C`, then one at a time `0x8BBC60`–`0x8BBC82`; no input has fewer than four,
+/// `0x8BBBA6`); then `0x8BB460(vertices, stride, n)`:
+/// - numVertices `+0x4C` = n; the blocks `+0x40` ((n + 3) / 4 of them, `0x8BB46D`–`0x8BB48A`): vertex i to
+///   block i / 4, lane i % 4 of X, Y and Z, four vertices at a time (`0x8BB4CB`–`0x8BB58D`). Every input's
+///   count is a multiple of four, so the single-vertex loop (`0x8BB59B`) and the fill of the last block's
+///   unused lanes (`0x8BB5E8`, `0x8BB6B5`) do not run: errors.
+/// - [`aabb`] (`0x8BB6F8`); aabbCenter `+0x30` = f32(max + min) · 0.5 (`qword [0xBEA940]`) and
+///   aabbHalfExtents `+0x20` = f32(max − min) · 0.5, each lane stored as a float before and after
+///   (`0x8BB6FD`–`0x8BB7A7`).
+///
+/// The arrays' growth and free arms (`0x8BB49D`, `0x8BBB42`, `0x8BBB46`) depend only on the shape being
+/// new (capacity 0, not owned).
+fn convex_vertices(vertices: &[[f32; 4]], planes: &[[f32; 4]], radius: f32) -> Result<ConvexVerticesShape, String> {
+    if planes.len() < 4 {
+        return Err(path(0x8BBBA6));
+    }
+    let n = vertices.len();
+    if n < 4 {
+        return Err(path(0x8BB4C2));
+    }
+    if !n.is_multiple_of(4) {
+        return Err(path(0x8BB59B));
+    }
+    let mut rotated_vertices = vec![[[0.0f32; 4]; 3]; n / 4];
+    for (i, p) in vertices.iter().enumerate() {
+        for k in 0..3 {
+            rotated_vertices[i / 4][k][i % 4] = p[k];
+        }
+    }
+    let (min, max) = aabb(vertices)?;
+    let mut f = Fpu::new();
+    let mut c = [0.0f32; 4];
+    let mut h = [0.0f32; 4];
+    for k in 0..3 {
+        f.fld(max[k]);
+        f.fld_st(0);
+        f.fld(min[k]);
+        f.fld_st(0);
+        f.faddp(2);
+        f.fxch(1);
+        c[k] = f.fstp();
+    }
+    f.fld(max[3]);
+    f.fadd(min[3]);
+    c[3] = f.fstp();
+    // 0x8BB744
+    f.fld(c[0]);
+    f.fldq(0.5);
+    f.fmul_to(1);
+    f.fxch(1);
+    c[0] = f.fstp();
+    for ck in &mut c[1..] {
+        f.fld(*ck);
+        f.fmul_st(1);
+        *ck = f.fstp();
+    }
+    // 0x8BB76C
+    f.fxch(6);
+    f.fsubrp(5);
+    f.fxch(4);
+    h[0] = f.fstp();
+    f.fxch(2);
+    f.fsubrp(1);
+    h[1] = f.fstp();
+    f.fsubrp(1);
+    h[2] = f.fstp();
+    f.fld(max[3]);
+    f.fsub(min[3]);
+    h[3] = f.fstp();
+    for hk in &mut h[..3] {
+        f.fld(*hk);
+        f.fmul_st(1);
+        *hk = f.fstp();
+    }
+    f.fmul(h[3]);
+    h[3] = f.fstp();
+    Ok(ConvexVerticesShape { radius, aabb_half_extents: h, aabb_center: c, rotated_vertices, num_vertices: n as i32, plane_equations: planes.to_vec() })
 }
 
 /// The `hkpConvexVerticesShape` with convex radius `radius` that createConvexGeometry `0x906AD0` and the
-/// ctor `0x8BBAF0` build from `points` (the P2b hull `0x4363A0`'s call, `0x436B8D`–`0x436BE5`).
-///
-/// createConvexGeometry is ported ([`convex_geometry`]); the ctor is not, and every call ends in an error
-/// naming it.
+/// ctor `0x8BBAF0` build from `points` (the P2b hull `0x4363A0`'s call, `0x436B8D`–`0x436BE5`): the ctor
+/// ([`convex_vertices`]) on the geometry's vertices and the planes ([`convex_geometry`]); the triangles
+/// are freed unread (`0x436BEA` on).
 pub fn convex_vertices_shape(points: &[[f32; 4]], radius: f32) -> Result<ConvexVerticesShape, String> {
     let g = convex_geometry(points)?;
-    Err(format!(
-        "createConvexGeometry 0x906AD0 on {} points ({} vertices, {} triangles, {} planes, convex radius {radius}): the hkpConvexVerticesShape ctor 0x8BBAF0 is not ported",
-        points.len(),
-        g.vertices.len(),
-        g.triangles.len(),
-        g.planes.len()
-    ))
+    convex_vertices(&g.vertices, &g.planes, radius)
 }
 
 #[cfg(test)]
@@ -3096,11 +3226,35 @@ mod tests {
         assert_eq!(failed, 97, "negative control: a point outside");
     }
 
-    /// [`convex_vertices_shape`] stops after createConvexGeometry with an error naming the ctor.
+    /// The `hkpConvexVerticesShape` the ctor `0x8BBAF0` builds (radius `[0xB92B58]` = 0.1, `0x436BD9`),
+    /// bit for bit on all 97 rows: radius, aabbHalfExtents, aabbCenter, numVertices, every word of the
+    /// vertex blocks and of the planes (`hull_*`, read from the emulator's shape object). Negative
+    /// controls: the blocks vertex by vertex (x, y, z, w per vertex, not transposed) differ on all 97;
+    /// the centre as min + half (f32) differs on 80.
     #[test]
-    fn the_shape_is_refused_at_the_ctor() {
-        let (_, r) = &rows()[0];
-        let e = convex_vertices_shape(&vec4s(&r["points"]), 0.1).expect_err("the ctor is not ported");
-        assert!(e.contains("0x8BBAF0") && e.contains("28 triangles") && e.contains("10 planes"), "{e}");
+    fn the_hull_shape_is_the_exes() {
+        let (mut by_vertex_differs, mut centre_differs) = (0, 0);
+        for (name, r) in &rows() {
+            let s = convex_vertices_shape(&vec4s(&r["points"]), fb(0x3DCC_CCCD)).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let words = |v: &[f32]| v.iter().map(|x| format!("{:08X}", x.to_bits())).collect::<Vec<_>>().join(",");
+            let blocks = |b: &[[[f32; 4]; 3]]| b.iter().map(|k| words(&k.concat())).collect::<Vec<_>>().join(";");
+            assert_eq!(words(&[s.radius]), r["hull_radius"], "{name} {}: the radius", r["key"]);
+            assert_eq!(words(&s.aabb_half_extents), r["hull_half"], "{name} {}: aabbHalfExtents", r["key"]);
+            assert_eq!(words(&s.aabb_center), r["hull_center"], "{name} {}: aabbCenter", r["key"]);
+            assert_eq!(s.num_vertices.to_string(), r["hull_nverts"], "{name} {}: numVertices", r["key"]);
+            assert_eq!(blocks(&s.rotated_vertices), r["hull_blocks"], "{name} {}: the vertex blocks", r["key"]);
+            assert_eq!(s.plane_equations.iter().map(|p| words(p)).collect::<Vec<_>>().join(";"), r["hull_planes"], "{name} {}: the planes", r["key"]);
+            let by_vertex: Vec<[[f32; 4]; 3]> = vec4s(&r["geo_vertices"]).chunks(4).map(|c| [c[0], c[1], c[2]]).collect();
+            if blocks(&by_vertex) != r["hull_blocks"] {
+                by_vertex_differs += 1;
+            }
+            let (min, _) = aabb(&vec4s(&r["geo_vertices"])).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let c: Vec<f32> = (0..4).map(|k| min[k] + s.aabb_half_extents[k]).collect();
+            if words(&c) != r["hull_center"] {
+                centre_differs += 1;
+            }
+        }
+        assert_eq!(by_vertex_differs, 97, "negative control: the blocks not transposed");
+        assert_eq!(centre_differs, 80, "negative control: the centre as min + half");
     }
 }
