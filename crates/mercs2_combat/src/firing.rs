@@ -144,8 +144,9 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
 /// the trigger is down, the cooldown has elapsed, and the magazine is non-empty — fire. Hitscan shots
 /// raycast through `physics` and damage the struck entity. A projectile weapon (`muzzle_velocity > 0`)
 /// is an error: its stand-in [`crate::stats::WeaponStats`] names no template, so there is no
-/// ProjectilePhysics to build a [`crate::components::RuntimeProjectile`] from, and the round spawn
-/// `FUN_00531850` is not ported. Homing launchers only launch when their lock FSM is `Locked`
+/// ProjectilePhysics to build a [`crate::components::RuntimeProjectile`] from, and this stand-in fire path
+/// does not call the round spawn `FUN_00531850` ([`crate::round_spawn::spawn_round`]), which the engine has
+/// no [`crate::round_spawn::RoundHost`] for yet. Homing launchers only launch when their lock FSM is `Locked`
 /// ([`crate::homing::launch_missile`], an error).
 ///
 /// Emits `WeaponEvent` per shot. Returns the number of shots fired this tick (for tests/telemetry).
@@ -239,7 +240,8 @@ pub fn weapon_firing_system_impacts(
             if w.stats.muzzle_velocity > 0.0 {
                 return Err(format!(
                     "weapon {we:?}: a projectile round from a stand-in WeaponStats has no template (no ProjectilePhysics \
-                     GravityScale or ControllerVelocity); the round spawn FUN_00531850 is not ported"
+                     GravityScale or ControllerVelocity), and this stand-in fire path does not call the round spawn \
+                     FUN_00531850 (the engine has no RoundHost yet)"
                 ));
             } else {
                 // Hitscan.
