@@ -1088,7 +1088,8 @@ pub struct CarActor {
     /// (`0x449C52`). The pit message handler `0x44D3B0` copies it to the timer.
     pub pit_blend_span: f32,
     /// `+0x280`: whether the body moved along its third column (`0x44D3B0`, the owner's handler of
-    /// message `0x39D42118` at `0x43772A`, its only writer). The ctor does not write it, so until a pit
+    /// message `0x39D42118` at `0x43772A`; `0x44D413` is the only direct byte store to `[reg+0x280]` in
+    /// `.text`, block or wider stores not searched). The ctor does not write it, so until a pit
     /// message the suspension reads the allocator block's old byte (retail-defect catalog #53; the
     /// mid-mission capture holds 0x00, 0x0A, 0x14, 0x25, 0x55 and 0xE4 there): the port starts it at 0.
     pub moving_forward: u8,
