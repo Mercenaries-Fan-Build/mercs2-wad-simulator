@@ -1052,8 +1052,7 @@ pub fn load_clips_for_model(w: &mut wad::Wad, rig: &[mesh::BoneRig]) -> Vec<Clip
 
 /// Everything the streaming runtime needs, produced on the background loader thread (all `Send`):
 /// the WAD handle (moved to the render thread for on-demand activation extraction), the base terrain,
-/// the population region manager, and the worldentity template records placed entities fall back
-/// to. Placed entities themselves arrive by layer loads ([`StreamingWorld`]).
+/// and the worldentity template records placed entities fall back to. Placed entities themselves arrive by layer loads ([`StreamingWorld`]).
 ///
 /// **Opaque cross-crate handle** (K2 unification, `docs/modernization/k2_streaming_unification_plan.md`):
 /// the type is `pub` so `mercs2_game`'s TPS boot can hold the loader output and hand it to the
@@ -1062,7 +1061,6 @@ pub fn load_clips_for_model(w: &mut wad::Wad, rig: &[mesh::BoneRig]) -> Vec<Clip
 pub struct StreamingWorldData {
     wad: wad::Wad,
     terrain: LoadedModel,
-    manager: mercs2_core::streaming::StreamingManager,
     templates: TemplateRecords,
     /// Low-res terrain grid cell (row*20+col) -> its draw-group index in the `terrain` model, so the
     /// executor can hide that tile when the hi-res terrainmesh at the same cell is resident.
@@ -1155,9 +1153,9 @@ impl StreamingWorldData {
         group_counter: std::rc::Rc<std::cell::RefCell<u16>>,
         scope: crate::scene::WorldScope,
     ) -> (LoadedModel, StreamingWorld) {
-        let StreamingWorldData { wad, terrain, manager, templates, lowres_draw_by_cell, static_block_layers, trees } = self;
+        let StreamingWorldData { wad, terrain, templates, lowres_draw_by_cell, static_block_layers, trees } = self;
         let terrain_hash = terrain.hash;
-        let mut sw = StreamingWorld::new(wad, manager, templates, lowres_draw_by_cell, terrain_hash, guids, group_counter, scope);
+        let mut sw = StreamingWorld::new(wad, templates, lowres_draw_by_cell, terrain_hash, guids, group_counter, scope);
         sw.trees = trees;
         sw.static_block_layers = static_block_layers;
         (terrain, sw)
@@ -1396,11 +1394,6 @@ pub fn load_streaming_world_data(
     println!("[stream] terrain: {} verts / {} tris / {} tiles", terrain.verts.len(), terrain.indices.len() / 3, tm.tiles_placed);
     progress.step("terrain");
 
-    // The population region manager: no geometry block is registered. Retail requests a block per
-    // asset rung (`FUN_00875760`) and installs its entries as named resources (`FUN_00875D80`); a c3
-    // block's models are drawn and collided as the models of the placed entities that name them.
-    let manager = mercs2_core::streaming::StreamingManager::new();
-
     // Seam A — E1 schema-driven component pass (ADDITIVE, alongside the oracle-driven catalog above):
     // build the kernel ComponentRegistry from the block's `schm` field schemas and deserialize its
     // generic COMP records, cross-checking agreement with the bespoke placement oracle. This wires the
@@ -1423,7 +1416,7 @@ pub fn load_streaming_world_data(
     progress.step("foliage");
 
     let static_block_layers = block_layers(&ls);
-    Ok(StreamingWorldData { wad: w, terrain, manager, templates, lowres_draw_by_cell, static_block_layers, trees })
+    Ok(StreamingWorldData { wad: w, terrain, templates, lowres_draw_by_cell, static_block_layers, trees })
 }
 
 /// The scene and ECS world a step presents entities in; `None` for a headless step.
@@ -1505,8 +1498,6 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
 /// A per-frame stats snapshot for the streaming console/HUD line.
 pub struct StreamStats {
     pub awake: usize,
-    pub cached_regions: usize,
-    pub regions: usize,
     pub props: usize,
     pub models: usize,
     /// Cumulative streamed units that used AUTHORED PHY2 (convex/box/mesh) collision.
@@ -1769,8 +1760,8 @@ impl TerrainHeightField {
 }
 
 /// The reusable streaming-runtime **executor** (K2 unification,
-/// `docs/modernization/k2_streaming_unification_plan.md`). Owns the population region [`StreamingManager`],
-/// the hibernation grid every placed entity is registered in, the WAD handle (for on-demand
+/// `docs/modernization/k2_streaming_unification_plan.md`). Owns the hibernation grid every placed entity
+/// is registered in, the WAD handle (for on-demand
 /// activation extraction) and all live-executor bookkeeping, and performs the per-frame GPU/ECS work in
 /// [`step`](Self::step). Both the free-fly boot and the playable TPS boot drive this one path. The
 /// one-time boot glue (base terrain upload, the game populate hook, world lights) stays in the caller;
@@ -1913,7 +1904,6 @@ pub struct StreamingWorld {
     wad: wad::Wad,
     /// Started by the first presented load; a headless step never loads.
     assets: Option<AssetThread>,
-    manager: mercs2_core::streaming::StreamingManager,
     /// The worldentity template records placed entities fall back to.
     templates: TemplateRecords,
     /// Every placed entity of the loaded layers.
@@ -2070,7 +2060,6 @@ impl StreamingWorld {
     /// template's name does not displace it.
     pub fn new(
         wad: wad::Wad,
-        manager: mercs2_core::streaming::StreamingManager,
         templates: TemplateRecords,
         lowres_draw_by_cell: std::collections::HashMap<usize, usize>,
         terrain_hash: u32,
@@ -2088,7 +2077,6 @@ impl StreamingWorld {
             scope,
             wad,
             assets: None,
-            manager,
             templates,
             catalog: PlacedCatalog::default(),
             grid: mercs2_core::hibernation::HibernationGrid::new(mercs2_core::hibernation::HibernationScale::single_player()),
@@ -2206,8 +2194,6 @@ impl StreamingWorld {
     pub fn stats(&self) -> StreamStats {
         StreamStats {
             awake: self.catalog.iter().filter(|o| self.state(o.key) == 2).count(),
-            cached_regions: self.manager.cached_region_count(),
-            regions: self.manager.region_count(),
             props: self.prop_ents.len(),
             models: self.model_refs.len(),
             coll_authored: self.coll_authored,
@@ -2654,18 +2640,17 @@ impl StreamingWorld {
 
     /// One streaming step with `viewer` — the local player's camera target (the character on foot, the
     /// vehicle when riding): the queued layer requests ([`apply_layer_ops`](Self::apply_layer_ops), with
-    /// `exempt` as there), the region decision, then one frame of the hibernation grid and its
+    /// `exempt` as there), then one frame of the hibernation grid and its
     /// event consumer (`FUN_004F8460`): deactivate entities whose viewer mask cleared, activate those
     /// whose mask was set (largest own `HibernationControl.Distance` first, deferred), pump the pending
     /// activations, and follow each ring-tier change with the entity's model residency.
     ///
     /// After [`step_requests`](Self::step_requests) the step runs what retail runs once a frame: the
-    /// region cache (`FUN_00502510`) and the grid (`FUN_004F8460`) and the trees (`FUN_004A4060`) are
-    /// each called once from the frame's world update `FUN_004C9740`; the TINY registry's per-frame
+    /// grid (`FUN_004F8460`) and the trees (`FUN_004A4060`) are each called once from the frame's world
+    /// update `FUN_004C9740`; the TINY registry's per-frame
     /// writer is the render pass `FUN_00466A00`, which `FUN_004C9740` does not call.
     pub fn step(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3], exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
         self.step_requests(scene, world, exempt)?;
-        self.step_regions(viewer);
         self.step_grid(Some((scene, world)), viewer)?;
         self.step_tiny(scene, world)?;
         self.step_trees(scene, viewer)
@@ -2973,14 +2958,6 @@ impl StreamingWorld {
             }
         }
         Ok(())
-    }
-
-    /// The population region cache's decision for `viewer` (PgSysPopulation CacheIn/CacheOut). A c3
-    /// block is never loaded here: retail requests a block per asset, for a model rung its ASET row
-    /// names (`FUN_00875760`), and installs its entries as named resources (`FUN_00875D80`), so every
-    /// model drawn or collided is an entity's, put in by the entity's activation.
-    fn step_regions(&mut self, viewer: [f32; 3]) {
-        let _region_diff = self.manager.update_regions(viewer);
     }
 
     /// The grid re-cell an activation's SetTransform causes (`0x518140` → `FUN_00515F60` →
@@ -3820,7 +3797,7 @@ where
         // Take ownership of the streaming state into the reusable executor. The free-fly boot has no
         // Havok world; the system-group counter is the one its streamer's builds draw from.
         let groups = std::rc::Rc::new(std::cell::RefCell::new(0));
-        let mut stream = StreamingWorld::new(data.wad, data.manager, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, groups, ctx.scope);
+        let mut stream = StreamingWorld::new(data.wad, data.templates, data.lowres_draw_by_cell, terrain_hash, guids, groups, ctx.scope);
         stream.trees = data.trees;
         stream.static_block_layers = data.static_block_layers;
         self.stream = Some(stream);
@@ -3894,9 +3871,9 @@ where
                 self.stat_last = std::time::Instant::now();
                 let s = sw.stats();
                 println!(
-                    "[stream] cam({:.0},{:.0},{:.0}) awake={} regions={}/{} | props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
+                    "[stream] cam({:.0},{:.0},{:.0}) awake={} | props={} models={} | collision: authored_phy2={} no_authored={} | havok: units={} interim={} ({} models)",
                     self.free_pos.x, self.free_pos.y, self.free_pos.z,
-                    s.awake, s.cached_regions, s.regions, s.props, s.models,
+                    s.awake, s.props, s.models,
                     s.coll_authored, s.coll_no_authored, s.havok_units, s.havok_interim, s.havok_interim_models
                 );
             }
