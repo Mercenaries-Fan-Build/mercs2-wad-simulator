@@ -54,12 +54,15 @@ w.aim_dir = Vec3::Z;
 w.trigger_down = true;
 world.spawn((w,));
 
-// What the tick reads from the rest of the game: the Havok world's gravity, the hibernation viewers.
-let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS] };
+// What the tick reads from the rest of the game: the Havok world's gravity, the hibernation viewers,
+// the RuntimePhysicalLink relation, and the waterline the rounds' water test reads.
+let links = mercs2_core::RuntimePhysicalLinks::new();
+let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
+let water = mercs2_water::WaterWorld::new();
 let mut sys = WeaponSystem::default();
 for _ in 0..600 {
     // `physics` is the PhysicsQuery seam of the hitscan stand-in and the explosion pass.
-    sys.tick(&mut world, 1.0 / 60.0, &mut bus, None, &frame)?;
+    sys.tick(&mut world, 1.0 / 60.0, &mut bus, None, &frame, &water.waterline())?;
     for impact in sys.take_impacts() {
         // feed the decal / particle consumers (impact.kind, impact.point, impact.normal)
         let _ = impact;
