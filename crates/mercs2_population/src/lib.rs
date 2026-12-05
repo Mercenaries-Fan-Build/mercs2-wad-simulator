@@ -41,6 +41,7 @@
 //! | Module | Owns |
 //! | --- | --- |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
+//! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`]: `FUN_00503E20`'s local-player anchors (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5. |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]. |
 //! | [`regions`] | [`RegionPool`] / [`Region`] / [`RegionInputs`] / [`RegionFrame`] / [`RegionOp`] / [`LineRegions`], [`REGION_POOL`] 128, [`DEFAULT_DESIRED`] 2. |
 //! | [`spawner`] | [`SimpleSpawnerManager`] / [`SimpleSpawner`] / [`SpawnQueue`] / [`SpawnRequest`] / [`SpawnerAdjust`] / [`SpawnerFamily`] + [`SIMPLE_SPAWNER_POOL`] 768, [`SPAWN_QUEUE_CAP`], [`SPAWNER_GROUP_COUNT`] 8, [`SPAWNER_STATE_TERMINAL`] 5. |
@@ -53,6 +54,7 @@
 //! 64-vs-8 confirm-live §5). Those are represented as inputs/seams, never as invented bodies.
 
 pub mod adjust;
+pub mod anchors;
 pub mod components;
 pub mod death;
 pub mod density;
@@ -62,6 +64,7 @@ pub mod slot_table;
 pub mod spawner;
 pub mod units;
 
+pub use anchors::{flat_forward, local_anchors, look_ahead, LocalView, LOOK_AHEAD, LOOK_AHEAD_LINKED};
 pub use components::{
     DynamicRoadType, FlowControlType, NeedType, PopulationDensity, PopulationDynamicRoad,
     PopulationFlow, RtPopMembership, RuntimeTravelGroup, SkirmishSpawnList, SkirmishZone, SocialUse,
