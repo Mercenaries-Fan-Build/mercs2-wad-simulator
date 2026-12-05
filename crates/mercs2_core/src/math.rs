@@ -1,5 +1,20 @@
 //! The MSVCR80 math entries the game's code calls, ported from the DLL the game ran with so that a port gives the
-//! DLL's bits rather than the host libm's (the two differ: `asin(0.5)` is one ulp apart on macOS).
+//! DLL's bits rather than the host libm's. The two differ: on macOS arm64, Rust's `f64::asin` (the host libm) gives
+//! another double than the DLL's `__libm_sse2_asin` on 91 of the gate table's finite rows in [−1, 1], `asin(0.5)`
+//! among them, where the DLL's is the correctly rounded π/6 and macOS's an ulp below (measured once against
+//! `gate_data/msvcr80_math.tsv`; a fact of that one libm, so it is no test here). The gate's controls are the
+//! tables an ulp off and x86's NaN rule.
+//!
+//! `_CIsqrt` (`0x6CD548B0`, thunk `0x9EE730`), the fourth MSVCR80 math entry the car code reaches, is x87 `fsqrt`
+//! under the thread's precision with the rounding forced to nearest; its one port is
+//! `mercs2_physics::hkp::x87::fsqrt` (53 bits, the main thread's word), not this module.
+//!
+//! `errno`: the error arms below set `EDOM` and nothing in the exe reads it after these calls. The exe reaches
+//! `errno` only through `_errno` (import `0xB05338`, thunks `0x9EE39E` and `0x334009E`), and the image's one call
+//! of either thunk is `0x85FF07`, in Lua's file-error helper `0x85FF00` (`"cannot %s %s: %s"` with `strerror`,
+//! called only by `luaL_loadfile` `0x85FFB0` after its `fopen` / `ferror` fail). Searched: every operand naming
+//! the import (or the SecuROM section's copy `0x23F1BC9`) or a thunk in the whole image's `objdump` listing; a
+//! lookup by `GetProcAddress` is not searched. So the port does not hold `errno`.
 //!
 //! The DLL: the captures' MSVCR80 (mid-mission and flying-winch, loaded at its base `0x6CD00000`; PE TimeDateStamp
 //! `0x6090C909`, SizeOfImage `0x9B000`, CheckSum `0x9A683`; the code and tables below are byte-identical in both
@@ -163,7 +178,7 @@ fn libm_sse2_asin_with(x: f64, t: &Tables) -> f64 {
 /// caller's st0 rounded to 53 bits), the SSE2 core `0x6CD5C1DE`, its result loaded back (`fld qword`, exact).
 /// Outside [−1, 1] it returns the default NaN and a NaN quieted, as `__libm_sse2_asin`, but through MSVCR80's libm
 /// error routine `0x6CD609D6` (codes 0x3D and 0x3F1), which also sets `errno` to `EDOM` (0x21) by the default
-/// `_matherr`: that store is not held here (no reader of `errno` known).
+/// `_matherr`: that store is not held (the exe never reads `errno` after it; module doc).
 pub fn ci_asin(x: f64) -> f64 {
     ci_asin_with(x, &TABLES)
 }
@@ -483,7 +498,7 @@ fn asin_tail(x: f64) -> f64 {
 /// the result in st0 (`fld qword`, exact). Positive |x| < 1 gives +0 (`fldz`), negative −1 (−0 for −0); an exponent
 /// up to 52 clears the fraction bits (`psrlq` / `psllq` by 0x433 − exponent), a negative one less 1 when that
 /// changed it; larger values and ∞ are x. A NaN goes through the libm error routine (code 0x3ED, `errno` = `EDOM`
-/// by the default `_matherr`, not held here) and comes back quieted.
+/// by the default `_matherr`, not held: module doc) and comes back quieted.
 pub fn floor(x: f64) -> f64 {
     let xb = x.to_bits();
     let eax = (xb >> 52) as u32; // sign and exponent
@@ -764,29 +779,6 @@ mod tests {
         assert_eq!(per.get("asin"), per.get("ciasin"));
         assert!(per["asin"] > 5000 && per["floor"] > 4000, "{per:?}");
     }
-
-    /// Negative control, the reason for the port: macOS's libm `asin` (Rust's `f64::asin` on the arm64 Mac the
-    /// earlier equality was shown on) differs from the DLL on a pinned number of the table's finite rows
-    /// (`asin(0.5)`, where the DLL's is the correctly rounded π/6 and macOS's an ulp below). The count is a fact of
-    /// that libm, so the test is built for that target only; another host's libm (glibc on CI) has its own count,
-    /// not measured.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    #[test]
-    fn the_host_asin_is_not_the_dlls() {
-        let mut differ = 0;
-        for (r, x, out, _) in rows() {
-            let v = f64::from_bits(x);
-            if r == "asin" && !v.is_nan() && v.abs() <= 1.0 && v.asin().to_bits() != out {
-                differ += 1;
-            }
-        }
-        assert_eq!(differ, HOST_ASIN_DIFFERS);
-        assert_ne!(libm_sse2_asin(0.5).to_bits(), 0.5f64.asin().to_bits());
-    }
-
-    /// Rows of the gate table whose `f64::asin` (macOS arm64's libm) differs from the DLL's.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    const HOST_ASIN_DIFFERS: usize = 91;
 
     /// Negative control of the tables: one word an ulp up changes rows. Words: the high part of the first pair (the
     /// table arm at index 0) and of pair 0xC0 (the square-root arm near |x| = 0.865), counted over both asins' rows.
