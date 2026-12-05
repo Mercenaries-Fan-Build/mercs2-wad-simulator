@@ -187,6 +187,11 @@ pub struct GameScriptHost {
     camera_fx: CameraFxState,
     /// Per-weapon ammo state (`Weapon.*`).
     weapons: HashMap<u64, WeaponState>,
+    /// The weapon event queue `0x01271990` the loadout bindings post to (`FUN_00520DB0`). No reader is
+    /// ported, so no channel is subscribed ([`WEAPON_EVENT_SUBSCRIBERS`]).
+    weapon_events: WeaponEventQueue,
+    /// Whether the `[stand-in]` line for the first post the full queue dropped has been printed.
+    weapon_events_full_logged: bool,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
     burning: std::collections::HashSet<u64>,
     /// Per-object health `(current, max)` (`Object.*Health`, `SendDamage`, `Kill`/`Revive`).
@@ -528,16 +533,52 @@ pub fn hero_index(hero: &str) -> Option<u8> {
     }
 }
 
-/// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the port holds none of the containers
-/// these calls need, so each answers an error naming its container, and the binding stops the game with it.
-struct UnportedLoadout;
+/// The weapon event queue `0x01271990`: records `{weapon, hash, 0, character}` (`FUN_00520DB0`), u16 masks,
+/// guard byte `0x01276190` (read `FUN_004F4050`, compaction `FUN_004F42B0`, subscribe `FUN_004F4190`; gated in
+/// `mercs2_core/tests/broadcast_exe.rs`). The guard's only writer outside the VM is the init (`0x45A061`, 0),
+/// so the port never closes it.
+type WeaponEventQueue = mercs2_core::broadcast::BroadcastQueue<[u32; 4], u16>;
 
-impl mercs2_combat::inventory::LoadoutHost for UnportedLoadout {
+/// The weapon event queue's subscribers in the new-game and mid-mission captures (mask `0x1FF`), by bit. A
+/// subscriber holds `~bit` (`FUN_004F4190`); the five held in globals were read from both captures
+/// (handoff ws-weapons30 `wev_handles.txt`). Which of the other four subscribe sites holds bit 0, 2, 3 or 7
+/// is unread.
+const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
+    (0, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
+    (1, "subscribe 0x5010D1 into 0x1175F1C, reader FUN_0059BE00"),
+    (2, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
+    (3, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
+    (4, "subscribe 0x58E89B / 0x5903FC into 0x14AA6F0, reader FUN_00590810"),
+    (5, "subscribe 0x51CE93 into 0x1532FEC, reader FUN_0051CFF0"),
+    (6, "subscribe 0x4F3C63 into 0x1533068, reader FUN_004F3460"),
+    (7, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
+    (8, "subscribe 0x58B582 into 0xED9C6C, reader FUN_0058A800"),
+];
+
+/// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
+/// queue; the port holds none of the other containers these calls need, so each answers an error naming its
+/// container, and the binding stops the game with it.
+struct ScriptLoadout<'a> {
+    guids: &'a GuidMap,
+    events: &'a mut WeaponEventQueue,
+    full_logged: &'a mut bool,
+}
+
+impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
         Err(format!("the mounted weapon {mounted:?} needs its RuntimeWeapon 0x017BEC08 row (+0x26, +0x32) and FUN_0051DFA0, not ported"))
     }
+    /// `FUN_00520DB0`: the record `{weapon, hash, 0, character}` by the entities' keys. A full queue
+    /// (0x520DDF) drops the record, as retail does; the first drop prints a `[stand-in]` line, since the port's
+    /// queue fills only because no reader is subscribed.
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
-        Err(format!("the weapon event 0x{hash:08X} of {weapon:?} on {character:?} needs the queue 0x01271990 (FUN_00520DB0), not ported"))
+        let key = |e: Entity| self.guids.key_of(e).ok_or_else(|| format!("FUN_00520DB0: the weapon event 0x{hash:08X}'s {e:?} has no key"));
+        let rec = [key(weapon)?, hash, 0, key(character)?];
+        if self.events.post(rec) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
+            *self.full_logged = true;
+            println!("[stand-in] weapon event queue 0x01271990 full (0x400 records, no reader ported): dropped {rec:08X?}");
+        }
+        Ok(())
     }
     fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String> {
         Err(format!("the owner {character:?} of {weapon:?} needs FUN_0051FEE0 (RuntimeWeapon 0x017BEC08 +0x18 / +0x1C), not ported"))
@@ -589,6 +630,11 @@ impl GameScriptHost {
         let guids = Rc::new(RefCell::new(GuidMap::new()));
         let player_key = u64::from(guids.borrow_mut().mint_runtime());
         let hero = u64::from(guids.borrow_mut().mint_runtime());
+        // STAND-IN: retail's weapon event queue has these subscribers from load; none of their readers
+        // is ported, so the port subscribes none of them (listed in the support inventory).
+        for (bit, who) in WEAPON_EVENT_SUBSCRIBERS {
+            println!("[stand-in] weapon event queue 0x01271990 bit {bit} not subscribed: {who}, not ported");
+        }
         GameScriptHost {
             by_name: HashMap::new(),
             object_names: HashMap::new(),
@@ -637,6 +683,8 @@ impl GameScriptHost {
             atmosphere: Rc::new(RefCell::new(crate::atmosphere_regions::AtmosphereRegions::empty())),
             camera_fx: CameraFxState::default(),
             weapons: HashMap::new(),
+            weapon_events: WeaponEventQueue::new(),
+            weapon_events_full_logged: false,
             burning: std::collections::HashSet::new(),
             health: HashMap::new(),
             regions: HashMap::new(),
@@ -2018,7 +2066,10 @@ impl EngineHost for GameScriptHost {
             }
         }
         let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
-        mercs2_combat::inventory::set_all_weapons(&mut wd, &mut UnportedLoadout, ch, slots)
+        let guids = self.guids.clone();
+        let guids = guids.borrow();
+        let mut host = ScriptLoadout { guids: &guids, events: &mut self.weapon_events, full_logged: &mut self.weapon_events_full_logged };
+        mercs2_combat::inventory::set_all_weapons(&mut wd, &mut host, ch, slots)
             .unwrap_or_else(|e| panic!("[inventory] SetAllWeapons(0x{character:X}): {e}"))
     }
     fn inventory_weapons(&self, character: u64, exclude_flagged: bool) -> Vec<u64> {
@@ -2061,7 +2112,10 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        mercs2_combat::inventory::equip(&mut wd, &mut UnportedLoadout, ch, w)
+        let guids = self.guids.clone();
+        let guids = guids.borrow();
+        let mut host = ScriptLoadout { guids: &guids, events: &mut self.weapon_events, full_logged: &mut self.weapon_events_full_logged };
+        mercs2_combat::inventory::equip(&mut wd, &mut host, ch, w)
             .unwrap_or_else(|e| panic!("[inventory] EquipWeapon(0x{character:X}, 0x{weapon:X}): {e}"))
     }
     fn inventory_drop(&mut self, character: u64, weapon: u64) -> bool {
@@ -4083,7 +4137,7 @@ mod tests {
 
         // The loadout `SetAllWeapons(ch, {carbine, rifle, pistol})` leaves (FUN_005283F0 then FUN_00527E70):
         // the carbine equipped in `+0x00`, the rifle in `+0x0C`, the pistol equipped in `+0x04`. Its give and
-        // attach calls are not ported (`set_all_weapons_with_an_instance_stops_at_the_event_queue`), so the
+        // attach calls are not ported (`set_all_weapons_with_an_instance_posts_the_give_and_stops_at_the_owner`), so the
         // edges and slots are written here.
         {
             use mercs2_combat::components::{CarriedBy, RuntimeInventory};
@@ -4138,11 +4192,11 @@ mod tests {
         assert_eq!(none, None);
     }
 
-    /// A weapon instance handed to `SetAllWeapons` reaches FUN_00527450's weapon event (`0x527496`), whose
-    /// queue `0x01271990` the port does not hold: the game stops naming it.
+    /// A weapon instance handed to `SetAllWeapons` reaches FUN_00527450's weapon event (`0x527496`): the
+    /// record `{weapon key, 0x8602E37D, 0, character key}` goes into the queue `0x01271990` with the port's
+    /// subscribed set (none) as its mask, and the give stops at the owner `FUN_0051FEE0`, not ported.
     #[test]
-    #[should_panic(expected = "0x01271990")]
-    fn set_all_weapons_with_an_instance_stops_at_the_event_queue() {
+    fn set_all_weapons_with_an_instance_posts_the_give_and_stops_at_the_owner() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let world = Rc::new(RefCell::new(World::new()));
         {
@@ -4154,7 +4208,16 @@ mod tests {
             host.borrow().bind_entity(0x10, rifle);
         }
         host.borrow_mut().attach_world(world);
-        host.borrow_mut().inventory_set_weapons(0x1000, vec![0x10]);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.borrow_mut().inventory_set_weapons(0x1000, vec![0x10]);
+        }))
+        .expect_err("the give stops at the owner");
+        let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("FUN_0051FEE0"), "{msg}");
+        let h = host.borrow();
+        assert_eq!(h.weapon_events.subscribed(), 0);
+        assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, 0x1000], 0)]);
+        assert!(h.weapon_events.pending().iter().all(|&p| p == 0));
     }
 
     /// Weapon ammo, Fire burning state, and Object health/SendDamage are REAL host state driven through
