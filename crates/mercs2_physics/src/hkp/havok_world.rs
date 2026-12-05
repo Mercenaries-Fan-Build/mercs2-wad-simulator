@@ -46,9 +46,9 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::penetrations::{box_query, BoxQuery, BoxQueryAnswer};
-use super::phantom::CachingShapePhantom;
+use super::phantom::{AabbPhantom, CachingShapePhantom, WorldPhantom};
 use super::body::IDENTITY_TRANSFORM;
-use super::raycast::{body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{aabb_phantom_cast_ray, body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, PhantomRayCast, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Transform, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -200,9 +200,9 @@ pub struct HavokWorld {
     /// `+0x54`.
     broadphase: Broadphase<BroadphaseHandle>,
     /// The phantoms by handle, each with its reference count (`+4`/`+6`).
-    pub(crate) phantoms: Slab<CachingShapePhantom>,
+    pub(crate) phantoms: Slab<WorldPhantom>,
     /// `+0xE4` the phantoms in the world, in add order (a removal swaps the last one in).
-    world_phantoms: Vec<usize>,
+    pub(crate) world_phantoms: Vec<usize>,
     /// `+0xE0` lastEntityUid.
     last_entity_uid: u32,
     /// `+0x84` criticalOperationsLockCount.
@@ -396,7 +396,7 @@ impl HavokWorld {
                 }
             }
             Operation::AddAction { action } => self.actions[*action].references += 1,
-            Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => self.phantoms[*phantom].references += 1,
+            Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => *self.phantoms[*phantom].references_mut() += 1,
             Operation::MergeIslands { a, b } => {
                 self.entities.bodies[*a].references += 1;
                 self.entities.bodies[*b].references += 1;
@@ -492,21 +492,21 @@ impl HavokWorld {
                 }
                 // Case 0x0D (`0x8F8ECD`): only a phantom in no world.
                 Operation::AddPhantom { phantom } => {
-                    if !self.phantoms[phantom].in_world {
+                    if !self.phantoms[phantom].in_world() {
                         self.add_phantom(phantom, l);
                     }
                     self.release_phantom(phantom);
                 }
                 // Case 0x0E (`0x8F8EEE`): only a phantom in this world.
                 Operation::RemovePhantom { phantom } => {
-                    if self.phantoms[phantom].in_world {
+                    if self.phantoms[phantom].in_world() {
                         self.remove_phantom(phantom, l);
                     }
                     self.release_phantom(phantom);
                 }
                 // Case 0x11 (`0x8F9029`): the AABB set again, for a phantom still in this world.
                 Operation::SetPhantomAabb { phantom, aabb } => {
-                    if self.phantoms[phantom].in_world {
+                    if self.phantoms[phantom].in_world() {
                         self.set_phantom_aabb(phantom, &aabb, l);
                     }
                     self.release_phantom(phantom);
@@ -514,7 +514,7 @@ impl HavokWorld {
                 // Case 0x13 (`0x8F90B0`): the filter update again, for a phantom still in this world
                 // (`0x8F90B8` compares its `+8` with the world), with the record's mode byte `+8`.
                 Operation::UpdateFilterOnPhantom { phantom, update_shape_collection_filter } => {
-                    if self.phantoms[phantom].in_world {
+                    if self.phantoms[phantom].in_world() {
                         self.update_collision_filter_on_phantom(phantom, update_shape_collection_filter, l);
                     }
                     self.release_phantom(phantom);
@@ -677,15 +677,15 @@ impl HavokWorld {
     fn filter_info(&self, h: BroadphaseHandle) -> u32 {
         match h {
             BroadphaseHandle::Entity(e) => self.narrowphase.body(e).collision_filter_info,
-            BroadphaseHandle::Phantom(p) => self.phantoms[p].collision_filter_info,
+            BroadphaseHandle::Phantom(p) => self.phantoms[p].collision_filter_info(),
         }
     }
 
-    /// A collidable's shape type (its shape's `+0x0C`).
-    fn shape_type(&self, h: BroadphaseHandle) -> u8 {
+    /// A collidable's shape type (its shape's `+0x0C`); `None` for a null shape (an AABB phantom's).
+    fn shape_type(&self, h: BroadphaseHandle) -> Option<u8> {
         match h {
-            BroadphaseHandle::Entity(e) => self.narrowphase.body(e).shape.shape_type(),
-            BroadphaseHandle::Phantom(p) => self.phantoms[p].shape.shape_type(),
+            BroadphaseHandle::Entity(e) => Some(self.narrowphase.body(e).shape.shape_type()),
+            BroadphaseHandle::Phantom(p) => self.phantoms[p].shape().map(RootShape::shape_type),
         }
     }
 
@@ -693,8 +693,9 @@ impl HavokWorld {
     /// `0x6AF0B0`: `FUN_006AF040` with ECX = collB's filter info and the pushed one collA's), then the
     /// dispatcher's listener `[typeA·8 + typeB]` slot `+4` (`0x8CD7DD`..`0x8CD7F6`, the types the handles'
     /// bytes `+4`): two entities the entity listener ([`Self::pair_added`]); a pair holding a phantom the
-    /// phantom listener `0x8F6950`, which for side A and then side B, each that is a phantom, adds the
-    /// other side's collidable to that phantom (slot 7, [`CachingShapePhantom::add_overlapping_collidable`]).
+    /// phantom listener `0x8F6950`, which for side A and then side B, each that is a phantom (type byte 2,
+    /// `0x8F6957`, `0x8F697F`), calls that phantom's slot 7 (`+0x1C`) with the other side's collidable
+    /// ([`CachingShapePhantom::add_overlapping_collidable`], [`AabbPhantom::add_overlapping_collidable`]).
     fn add_pairs(&mut self, pairs: &[(BroadphaseHandle, BroadphaseHandle)], l: &mut dyn EntityListener) {
         for &(a, b) in pairs {
             if !self.narrowphase.filter.is_collision_enabled(self.filter_info(b), self.filter_info(a)) {
@@ -716,8 +717,9 @@ impl HavokWorld {
 
     /// removePairs `FUN_008CD810` in array order, with no filter (`0x8CD822`..`0x8CD83B`), through the
     /// listener's slot `+8`: two entities the entity listener ([`Self::pair_removed`]); a pair holding a
-    /// phantom `0x8F69B0`, which for side A and then side B, each that is a phantom, removes the other
-    /// side's collidable (slot 9, [`CachingShapePhantom::remove_overlapping_collidable`]).
+    /// phantom `0x8F69B0`, which for side A and then side B, each that is a phantom, calls its slot 9
+    /// (`+0x24`) with the other side's collidable ([`CachingShapePhantom::remove_overlapping_collidable`],
+    /// [`AabbPhantom::remove_overlapping_collidable`]).
     fn remove_pairs(&mut self, pairs: &[(BroadphaseHandle, BroadphaseHandle)], l: &mut dyn EntityListener) {
         for &(a, b) in pairs {
             match (a, b) {
@@ -1411,12 +1413,42 @@ impl HavokWorld {
 
     /// A phantom outside the world, with the maker's reference; its handle.
     pub fn create_phantom(&mut self, phantom: CachingShapePhantom) -> usize {
-        self.phantoms.insert(phantom)
+        self.phantoms.insert(WorldPhantom::CachingShape(phantom))
     }
 
-    /// The phantom of handle `p`.
+    /// An AABB phantom outside the world, with the maker's reference; its handle.
+    pub fn create_aabb_phantom(&mut self, phantom: AabbPhantom) -> usize {
+        self.phantoms.insert(WorldPhantom::Aabb(phantom))
+    }
+
+    /// The caching shape phantom of handle `p`. Handle `p` naming an AABB phantom is a caller's error.
     pub fn phantom(&self, p: usize) -> &CachingShapePhantom {
-        &self.phantoms[p]
+        match &self.phantoms[p] {
+            WorldPhantom::CachingShape(ph) => ph,
+            WorldPhantom::Aabb(_) => panic!("phantom {p} is an hkpAabbPhantom, not a caching shape phantom"),
+        }
+    }
+
+    /// The AABB phantom of handle `p`. Handle `p` naming a caching shape phantom is a caller's error.
+    pub fn aabb_phantom(&self, p: usize) -> &AabbPhantom {
+        match &self.phantoms[p] {
+            WorldPhantom::Aabb(ph) => ph,
+            WorldPhantom::CachingShape(_) => panic!("phantom {p} is a caching shape phantom, not an hkpAabbPhantom"),
+        }
+    }
+
+    fn aabb_phantom_mut(&mut self, p: usize) -> &mut AabbPhantom {
+        match &mut self.phantoms[p] {
+            WorldPhantom::Aabb(ph) => ph,
+            WorldPhantom::CachingShape(_) => panic!("phantom {p} is a caching shape phantom, not an hkpAabbPhantom"),
+        }
+    }
+
+    fn caching_phantom_mut(&mut self, p: usize) -> &mut CachingShapePhantom {
+        match &mut self.phantoms[p] {
+            WorldPhantom::CachingShape(ph) => ph,
+            WorldPhantom::Aabb(_) => panic!("phantom {p} is an hkpAabbPhantom, not a caching shape phantom"),
+        }
     }
 
     /// `+0xE4`: the phantoms in the world, in array order.
@@ -1426,17 +1458,18 @@ impl HavokWorld {
 
     /// addReference (`0x8DC740`): one more holder of the phantom (its `+6`).
     pub fn reference_phantom(&mut self, p: usize) {
-        let ph = &mut self.phantoms[p];
-        ph.references = ph.references.checked_add(1).unwrap_or_else(|| panic!("0x8DC740: phantom {p} has 0xFFFF references"));
+        let r = self.phantoms[p].references_mut();
+        *r = r.checked_add(1).unwrap_or_else(|| panic!("0x8DC740: phantom {p} has 0xFFFF references"));
     }
 
     /// removeReference (`0x8DC750`): the phantom's count drops, and at 0 it is deleted. A phantom
     /// still in the world cannot reach 0 (the world holds a reference).
     pub fn release_phantom(&mut self, p: usize) {
         let ph = &mut self.phantoms[p];
-        ph.references = ph.references.checked_sub(1).unwrap_or_else(|| panic!("0x8DC750: phantom {p} released with no reference"));
-        if ph.references == 0 {
-            if ph.in_world {
+        let r = ph.references_mut();
+        *r = r.checked_sub(1).unwrap_or_else(|| panic!("0x8DC750: phantom {p} released with no reference"));
+        if *r == 0 {
+            if ph.in_world() {
                 panic!("0x8DC750: phantom {p} deleted while in the world");
             }
             self.phantoms.remove(p);
@@ -1460,13 +1493,13 @@ impl HavokWorld {
             self.queue(Operation::AddPhantom { phantom: p });
             return false;
         }
-        if self.phantoms[p].in_world {
+        if self.phantoms[p].in_world() {
             panic!("FUN_008D7760: phantom {p} is already in the world");
         }
         self.lock_count += 1;
         let ph = &mut self.phantoms[p];
-        ph.in_world = true;
-        ph.references += 1;
+        ph.set_in_world(true);
+        *ph.references_mut() += 1;
         self.world_phantoms.push(p);
         let aabb = self.phantoms[p].calc_aabb(self.narrowphase.input.tolerance);
         let pairs = self.broadphase.add_f32(BroadphaseHandle::Phantom(p), &aabb);
@@ -1488,7 +1521,7 @@ impl HavokWorld {
             self.queue(Operation::RemovePhantom { phantom: p });
             return false;
         }
-        if !self.phantoms[p].in_world {
+        if !self.phantoms[p].in_world() {
             panic!("FUN_008D66D0: phantom {p} is not in the world");
         }
         self.lock_count += 1;
@@ -1498,7 +1531,7 @@ impl HavokWorld {
         }
         let i = self.world_phantoms.iter().position(|&q| q == p).unwrap_or_else(|| panic!("FUN_008D66D0 0x8D674F: phantom {p} is not in the world's phantom array; the exe writes its index -1"));
         self.world_phantoms.swap_remove(i);
-        self.phantoms[p].in_world = false;
+        self.phantoms[p].set_in_world(false);
         self.release_phantom(p);
         self.unlock(l);
         true
@@ -1508,7 +1541,7 @@ impl HavokWorld {
     /// world the AABB set of the box it answers ([`Self::set_phantom_aabb`]).
     pub fn set_phantom_position(&mut self, p: usize, position: Vec4, extra_tolerance: f32, l: &mut dyn EntityListener) {
         let tol = self.narrowphase.input.tolerance;
-        if let Some(aabb) = self.phantoms[p].set_position(position, tol, extra_tolerance) {
+        if let Some(aabb) = self.caching_phantom_mut(p).set_position(position, tol, extra_tolerance) {
             self.set_phantom_aabb(p, &aabb, l);
         }
     }
@@ -1517,7 +1550,7 @@ impl HavokWorld {
     /// world the AABB set of the box it answers ([`Self::set_phantom_aabb`]).
     pub fn set_phantom_transform(&mut self, p: usize, transform: &Transform, l: &mut dyn EntityListener) {
         let tol = self.narrowphase.input.tolerance;
-        if let Some(aabb) = self.phantoms[p].set_transform(transform, tol) {
+        if let Some(aabb) = self.caching_phantom_mut(p).set_transform(transform, tol) {
             self.set_phantom_aabb(p, &aabb, l);
         }
     }
@@ -1543,11 +1576,23 @@ impl HavokWorld {
         self.unlock(l);
     }
 
+    /// The AABB phantom's setAabb `0x8DE700(aabb)` of phantom `p`: the box stored by `fld`/`fstp`
+    /// ([`AabbPhantom::store_aabb`]), then `jmp 0x8FA060` with the stored box as its argument
+    /// (`0x8DE70E`, [`Self::set_phantom_aabb`]). `0x8FA060` takes no world test before the lock test
+    /// (`0x8FA079`): the AABB phantoms the port makes are in the world whenever this runs (the car's box
+    /// move `0x432940` requires owner `+0x68`, set only by the create arm's add).
+    pub fn set_aabb_phantom_aabb(&mut self, p: usize, aabb: &FloatAabb, l: &mut dyn EntityListener) {
+        let ph = self.aabb_phantom_mut(p);
+        ph.store_aabb(aabb);
+        let stored = ph.aabb;
+        self.set_phantom_aabb(p, &stored, l);
+    }
+
     /// The store the game's setLayerAndGroup `FUN_0041ECC0` makes for a phantom's single shape: the
     /// collidable's filter info `+0x1C`, phantom `+0x2C`. Nothing else changes; the world re-filters
     /// the phantom only through [`Self::update_collision_filter_on_phantom`].
     pub fn set_phantom_filter_info(&mut self, p: usize, filter_info: u32) {
-        self.phantoms[p].collision_filter_info = filter_info;
+        self.phantoms[p].set_collision_filter_info(filter_info);
     }
 
     /// updateCollisionFilterOnPhantom `0x8D9DA0(phantom, updateShapeCollectionFilter)`. The PC entry is
@@ -1567,7 +1612,7 @@ impl HavokWorld {
     ///
     /// A phantom in no world is a hard error: the exe reads its world `+8` and goes through null.
     pub fn update_collision_filter_on_phantom(&mut self, p: usize, update_shape_collection_filter: bool, l: &mut dyn EntityListener) {
-        if !self.phantoms[p].in_world {
+        if !self.phantoms[p].in_world() {
             panic!("0x8D9DA0: phantom {p} is in no world; the exe reads through its null world pointer");
         }
         if self.lock_count != 0 {
@@ -1638,8 +1683,13 @@ impl HavokWorld {
     ///   agents. So there is no child to re-filter.
     ///
     /// Any other agent2 type is a hard error naming its slot to read.
+    ///
+    /// The AABB phantom's slot 11 (`0xB594F4`) is `0x6C8210`, a bare `ret`.
     fn update_phantom_shape_collection_filter(&self, p: usize) {
-        for d in self.phantoms[p].collision_details() {
+        let WorldPhantom::CachingShape(ph) = &self.phantoms[p] else {
+            return;
+        };
+        for d in ph.collision_details() {
             match d.agent2_type {
                 19 | 29 | 38 => {}
                 t => panic!("0x8E7B50: phantom {p} caches an agent of agent2 type {t}, whose slot +0x20 (updateShapeCollectionFilter) is not read"),
@@ -1987,7 +2037,7 @@ impl HavokWorld {
         object_ray(
             links.iter().map(|&h| match h {
                 BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
-                BroadphaseHandle::Phantom(p) => (&self.phantoms[p].shape, phantom_link_transform(&self.phantoms[p].motion.transform())),
+                BroadphaseHandle::Phantom(p) => self.link_phantom(p),
             }),
             filter,
             from,
@@ -2013,7 +2063,7 @@ impl HavokWorld {
         for &h in links {
             let (shape, t) = match h {
                 BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
-                BroadphaseHandle::Phantom(p) => (&self.phantoms[p].shape, phantom_link_transform(&self.phantoms[p].motion.transform())),
+                BroadphaseHandle::Phantom(p) => self.link_phantom(p),
             };
             let t = if in_world { transform_matrix(&t) } else { IDENTITY_TRANSFORM };
             let a = shape.get_aabb(&t, 0.0);
@@ -2061,21 +2111,49 @@ impl HavokWorld {
         answer
     }
 
+    /// A phantom link's shape and `0x41DC50` matrix. Only a caching shape phantom is ever an object's
+    /// link (the game's links hold bodies and the human's shape phantom); an AABB phantom has no shape for
+    /// `[[link + 0x34] + 0x10]`, so naming one is a caller's error.
+    fn link_phantom(&self, p: usize) -> (&RootShape, Transform) {
+        let ph = self.phantom(p);
+        (&ph.shape, phantom_link_transform(&ph.motion.transform()))
+    }
+
     /// What `0x6B26D0` reads of a handle's collidable (`handle + (i8)handle[+5]`): an entity's
-    /// collidable (its root shape, collisionFilterInfo and motion state's transform, entity `+0xE0`) or a
-    /// caching shape phantom's (its shape, `+0x2C` filterInfo and motion state `+0xA0`). The key
-    /// `[collidable+4]` is `0xFFFFFFFF` on every collidable of both captures (the notes page's §16.6).
+    /// collidable (its root shape, collisionFilterInfo and motion state's transform, entity `+0xE0`), a
+    /// caching shape phantom's (its shape, `+0x2C` filterInfo and motion state `+0xA0`), or an AABB
+    /// phantom's (no shape, `+0x2C`). Every reader of a collidable tests its shape before its motion
+    /// (`0x6B26F0`, `0x8DE7D4`, `0x8DE9CB`), so an AABB phantom's motion is never read; it is the zero
+    /// matrix here. The key `[collidable+4]` is `0xFFFFFFFF` on every collidable of both captures (the
+    /// notes page's §16.6).
     pub fn collidable(&self, h: BroadphaseHandle) -> Collidable<'_> {
         match h {
             BroadphaseHandle::Entity(e) => {
                 let b = self.narrowphase.body(e);
                 Collidable { shape: Some(&b.shape), key: NO_KEY, motion: motion_transform(self.motion(e)), filter_info: b.collision_filter_info }
             }
-            BroadphaseHandle::Phantom(p) => {
-                let ph = &self.phantoms[p];
-                Collidable { shape: Some(&ph.shape), key: NO_KEY, motion: ph.motion.transform(), filter_info: ph.collision_filter_info }
-            }
+            BroadphaseHandle::Phantom(p) => match &self.phantoms[p] {
+                WorldPhantom::CachingShape(ph) => Collidable { shape: Some(&ph.shape), key: NO_KEY, motion: ph.motion.transform(), filter_info: ph.collision_filter_info },
+                WorldPhantom::Aabb(ph) => Collidable { shape: None, key: NO_KEY, motion: [0.0; 16], filter_info: ph.collision_filter_info },
+            },
         }
+    }
+}
+
+/// The world's AABB phantom `phantom` as the owner raycast casts it: castRay `0x8DE750`
+/// ([`aabb_phantom_cast_ray`]) over its overlap array, each member's collidable as
+/// [`HavokWorld::collidable`] gives it and the world's group filter as `[world + 0x70]` while the phantom
+/// is in the world.
+pub struct WorldAabbPhantomCast<'w> {
+    pub world: &'w HavokWorld,
+    pub phantom: usize,
+}
+
+impl PhantomRayCast<BroadphaseHandle> for WorldAabbPhantomCast<'_> {
+    fn cast_ray(&mut self, input: &WorldRayCastInput, collector: &mut dyn WorldRayHitCollector<BroadphaseHandle>) -> Result<(), String> {
+        let ph = self.world.aabb_phantom(self.phantom);
+        let world_filter = ph.in_world.then_some(&self.world.narrowphase.filter);
+        aabb_phantom_cast_ray(&ph.overlapping, input, world_filter, collector, &mut |h| Ok(self.world.collidable(h)))
     }
 }
 
