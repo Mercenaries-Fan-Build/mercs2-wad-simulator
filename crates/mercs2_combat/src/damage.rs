@@ -521,6 +521,156 @@ pub fn blast_fully_applied(victims: &[PendingBlastVictim]) -> bool {
     victims.iter().all(|v| v.applied)
 }
 
+// ---------------------------------------------------------------------------
+// The ModifierKey × DamageKey matrix — record 0x017BBD30
+// ---------------------------------------------------------------------------
+
+/// The `materialparam` table type the dispatcher `FUN_00631C90` sends to the matrix loader.
+const MATERIALPARAM_TYPE_MODIFIER_KEY: u32 = 1;
+
+/// The exe's array counts are `i16` (`movsx` at `0x0063241F`, `0x006324E7`, `0x0063261E`).
+const MATRIX_ARRAY_MAX: usize = i16::MAX as usize;
+
+/// The ModifierKey × DamageKey vulnerability matrix, the exe's record `0x017BBD30`:
+/// `{u32 nRows, u32 nCols, {ptr, i16 n, i16 cap} × 3}` with the row keys at `0x017BBD38`, the column
+/// keys at `0x017BBD40` and the f32 cells at `0x017BBD48`. A row is a target's ModifierKey, a column a
+/// hit's DamageKey, a cell the damage multiplier. The shipped table is the `materialparam` asset
+/// `ModifierKey` (`0x99C2B81F`, type `0xDE982D61`), 34 rows × 37 columns; the mid-mission capture holds
+/// counts 34 / 37 and array lengths 34 / 37 / 1258 (`mercs2_probe dump-read … 0x17BBD30 32`).
+///
+/// The counts and the arrays are separate, as in the exe: a load overwrites the counts and appends to
+/// the arrays, and the lookup searches only the first `n_rows` / `n_cols` keys. Empty until a load,
+/// as the zeroed record is before the asset loads.
+#[derive(Clone, Debug, Default)]
+pub struct ModifierMatrix {
+    n_rows: u32,
+    n_cols: u32,
+    row_keys: Vec<u32>,
+    col_keys: Vec<u32>,
+    cells: Vec<f32>,
+}
+
+impl ModifierMatrix {
+    /// An empty matrix: every [`cell`](Self::cell) read leaves its output unwritten.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Load a `materialparam` container as `FUN_0045F0C0` (vtable `0x00BAA940` slot 4) feeds the
+    /// matrix. An `INFO` row sets the table type (word 2), the row count (word 3) and the column count
+    /// (word 4), skipping words 0 and 1; a `DATA` row dispatches its body through `FUN_00631C90` with
+    /// the current values, which are 0 before any `INFO`. Type 1 is this matrix (`FUN_006323E0`).
+    /// Types 2–6 are the sibling tables (`FUN_006328E0`, `FUN_00632E00`, `FUN_00633230`, and
+    /// `FUN_00633710` on `0x00DF6B20` / `0x00DF6B44`), which are not ported, so they fail. Any other type
+    /// loads nothing (`ja` at `0x00631C9F`).
+    ///
+    /// INFERRED: the exe walks a row view built by `FUN_00464730` (not read), stepping from row to row
+    /// by `x3 + 1` while `x2` is non-zero. Here that walk runs over the container's own top-level rows,
+    /// which reproduces the shipped asset's load (the retail test).
+    pub fn load_materialparam(&mut self, container: &[u8]) -> Result<(), String> {
+        let rows = mercs2_formats::ucfx::read_ucfx_rows(container)?;
+        let data_area = u32::from_le_bytes([container[4], container[5], container[6], container[7]]) as usize;
+        let (mut table_type, mut n_rows, mut n_cols) = (0u32, 0u32, 0u32);
+        let mut i = 0usize;
+        while i < rows.len() {
+            let r = rows[i];
+            if &r.tag == b"INFO" || &r.tag == b"DATA" {
+                let start = data_area
+                    .checked_add(r.rel_off as usize)
+                    .filter(|_| r.rel_off != mercs2_formats::ucfx::UCFX_MARKER_OFFSET)
+                    .ok_or_else(|| format!("materialparam row {i} '{}' has no body", String::from_utf8_lossy(&r.tag)))?;
+                let body = start
+                    .checked_add(r.size as usize)
+                    .and_then(|end| container.get(start..end))
+                    .ok_or_else(|| {
+                        format!(
+                            "materialparam row {i} '{}' body +{start}..+{} exceeds the {}-byte container",
+                            String::from_utf8_lossy(&r.tag),
+                            r.size,
+                            container.len()
+                        )
+                    })?;
+                if &r.tag == b"INFO" {
+                    let word = |k: usize| {
+                        body.get(4 * k..4 * k + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| {
+                            format!("materialparam INFO is {} bytes; FUN_0045F0C0 reads 5 words (it reads past the body)", body.len())
+                        })
+                    };
+                    table_type = word(2)?;
+                    n_rows = word(3)?;
+                    n_cols = word(4)?;
+                } else {
+                    match table_type {
+                        MATERIALPARAM_TYPE_MODIFIER_KEY => self.load(n_rows, n_cols, body)?,
+                        2..=6 => {
+                            return Err(format!(
+                                "materialparam table type {table_type} (FUN_00631C90 case {table_type}) is not ported"
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if r.x2 == 0 {
+                break;
+            }
+            i += r.x3 as usize + 1;
+        }
+        Ok(())
+    }
+
+    /// `FUN_006323E0`: store the counts, then append `n_rows` row keys, `n_cols` column keys and
+    /// `n_rows · n_cols` f32 cells (row-major), read in order from `data`. Each run is skipped when its
+    /// signed count is ≤ 0 (`jle` at `0x006323FB`, `0x006324C8`, `0x006325F9`). The exe reads past a
+    /// short body, lets a negative count reach the unsigned lookup and wraps an `i16` array count; the
+    /// port fails on each. Trailing bytes are left unread, as the exe leaves them.
+    fn load(&mut self, n_rows: u32, n_cols: u32, data: &[u8]) -> Result<(), String> {
+        if (n_rows as i32) < 0 || (n_cols as i32) < 0 {
+            return Err(format!(
+                "FUN_006323E0: counts {n_rows} × {n_cols} are negative; the lookup 0x02FB0000 would search past its key arrays"
+            ));
+        }
+        let cells = n_rows as usize * n_cols as usize;
+        for (what, have, add) in [
+            ("row keys", self.row_keys.len(), n_rows as usize),
+            ("column keys", self.col_keys.len(), n_cols as usize),
+            ("cells", self.cells.len(), cells),
+        ] {
+            if have + add > MATRIX_ARRAY_MAX {
+                return Err(format!("FUN_006323E0: {have} + {add} {what} overflow the exe's i16 array count"));
+            }
+        }
+        let need = 4 * (n_rows as usize + n_cols as usize + cells);
+        if data.len() < need {
+            return Err(format!(
+                "FUN_006323E0: DATA is {} bytes, {n_rows} × {n_cols} needs {need} (the exe reads past the body)",
+                data.len()
+            ));
+        }
+        self.n_rows = n_rows;
+        self.n_cols = n_cols;
+        let mut words = data.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
+        self.row_keys.extend(words.by_ref().take(n_rows as usize));
+        self.col_keys.extend(words.by_ref().take(n_cols as usize));
+        self.cells.extend(words.take(cells).map(f32::from_bits));
+        Ok(())
+    }
+
+    /// `FUN_00631D40` (moved body `0x028D6000`): the cell for (`row_key`, `col_key`), or `None` when
+    /// either count is 0, where the exe returns without writing `*out` (`jbe` at `0x028D6008`,
+    /// `0x028D6010`). Otherwise `FUN_00632360` (body `0x02FB0000`): a first-match linear search of the
+    /// first `n_rows` row keys and the first `n_cols` column keys, an unknown key resolving to index 0,
+    /// and the cell `n_cols · row + col`.
+    pub fn cell(&self, row_key: u32, col_key: u32) -> Option<f32> {
+        if self.n_cols == 0 || self.n_rows == 0 {
+            return None;
+        }
+        let row = self.row_keys[..self.n_rows as usize].iter().position(|&k| k == row_key).unwrap_or(0);
+        let col = self.col_keys[..self.n_cols as usize].iter().position(|&k| k == col_key).unwrap_or(0);
+        Some(self.cells[self.n_cols as usize * row + col])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +827,148 @@ mod tests {
         let victims = gather_explosion_victims(&world, Some(&Wall), Vec3::ZERO, &stats, DamageKey::Explosion);
         assert!(victims.is_empty(), "the wall shields the victim from the blast");
         let _ = victim;
+    }
+
+    /// The G18 table (`weapons_damage/gates/gen_g18_modifier_matrix.py`, the exe's `FUN_00631D40` run on
+    /// the mid-mission capture): its `#` key arrays and its rows `(case, row, col, out bits)`, where an
+    /// `out` of the seed `0xDEADBEEF` means the exe left `*out` unwritten.
+    pub(super) struct G18 {
+        pub row_keys: Vec<u32>,
+        pub col_keys: Vec<u32>,
+        pub rows: Vec<(String, u32, u32, u32)>,
+    }
+
+    pub(super) fn g18_table() -> G18 {
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("G18 {s}: {e}"));
+        let keys = |l: &str, tag: &str| l.strip_prefix(tag).map(|r| r.split(' ').map(hex).collect::<Vec<_>>());
+        let (mut row_keys, mut col_keys, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+        for l in include_str!("../gate_data/weapons/g18_modifier_matrix.tsv").lines() {
+            if let Some(k) = keys(l, "# row_keys ") {
+                row_keys = k;
+            } else if let Some(k) = keys(l, "# col_keys ") {
+                col_keys = k;
+            } else if !l.starts_with('#') && !l.starts_with("case\t") {
+                let f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f.len(), 4, "G18 row {l:?}");
+                rows.push((f[0].to_string(), hex(f[1]), hex(f[2]), hex(f[3])));
+            }
+        }
+        assert_eq!((row_keys.len(), col_keys.len(), rows.len()), (34, 37, 3 * 36 * 39), "G18 table shape");
+        G18 { row_keys, col_keys, rows }
+    }
+
+    /// Every G18 row against `m`: `full` on `m` itself, `no_rows` / `no_cols` on a copy with that count
+    /// zeroed and the arrays kept (the generator zeroes `[0x017BBD30]` / `[0x017BBD34]` the same way).
+    pub(super) fn g18_check(m: &ModifierMatrix, t: &G18) {
+        let mut no_rows = m.clone();
+        no_rows.n_rows = 0;
+        let mut no_cols = m.clone();
+        no_cols.n_cols = 0;
+        for (case, row, col, out) in &t.rows {
+            let mm = match case.as_str() {
+                "full" => m,
+                "no_rows" => &no_rows,
+                "no_cols" => &no_cols,
+                c => panic!("G18: unknown case {c}"),
+            };
+            let got = mm.cell(*row, *col).map_or(0xDEAD_BEEF, f32::to_bits);
+            assert_eq!(got, *out, "G18 {case} row 0x{row:08X} col 0x{col:08X}");
+        }
+    }
+
+    /// G18 on a matrix loaded from a `materialparam` container built from the table itself
+    /// (`INFO {6, 0, 1, 34, 37}`, `DATA` = keys + the table's own known-key cells). The known-key cells
+    /// therefore only round-trip the table; what this gates is the unknown-key → index 0 resolution
+    /// (keys `0` and `0x12345678`) and the unwritten output on an empty axis. The shipped asset's
+    /// cells are gated by `retail::g18_holds_on_the_shipped_modifier_key_asset`.
+    #[test]
+    fn g18_unknown_keys_and_empty_axes_match_the_exe() {
+        use mercs2_formats::ucfx::{write_ucfx_tree, UcfxNode};
+        let t = g18_table();
+        let mut data: Vec<u8> = t.row_keys.iter().chain(&t.col_keys).flat_map(|k| k.to_le_bytes()).collect();
+        for &r in &t.row_keys {
+            for &c in &t.col_keys {
+                let out = t.rows.iter().find(|x| x.0 == "full" && x.1 == r && x.2 == c).map(|x| x.3);
+                data.extend(out.unwrap_or_else(|| panic!("G18 has no full row 0x{r:08X} col 0x{c:08X}")).to_le_bytes());
+            }
+        }
+        let info: Vec<u8> = [6u32, 0, 1, 34, 37].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let container = write_ucfx_tree(&[UcfxNode::leaf(*b"INFO", info), UcfxNode::leaf(*b"DATA", data)]);
+        let mut m = ModifierMatrix::new();
+        assert_eq!(m.cell(t.row_keys[0], t.col_keys[0]), None, "an unloaded matrix writes nothing");
+        m.load_materialparam(&container).unwrap_or_else(|e| panic!("{e}"));
+        g18_check(&m, &t);
+    }
+
+    /// `FUN_006323E0` stores the counts and appends the arrays; a body shorter than the counts need and
+    /// an unported sibling table type are errors.
+    #[test]
+    fn the_loader_appends_and_rejects_short_bodies_and_unported_types() {
+        use mercs2_formats::ucfx::{write_ucfx_tree, UcfxNode};
+        let words = |w: &[u32]| w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let one = |ty: u32, r: u32, c: u32, data: &[u32]| {
+            write_ucfx_tree(&[UcfxNode::leaf(*b"INFO", words(&[6, 0, ty, r, c])), UcfxNode::leaf(*b"DATA", words(data))])
+        };
+        let mut m = ModifierMatrix::new();
+        m.load_materialparam(&one(1, 1, 2, &[0xA, 0xB, 0xC, 1.5f32.to_bits(), 2.5f32.to_bits()])).unwrap();
+        assert_eq!(m.cell(0xA, 0xC), Some(2.5));
+        // A second load overwrites the counts and appends: the lookup still searches the first keys.
+        m.load_materialparam(&one(1, 1, 1, &[0xD, 0xE, 9.0f32.to_bits()])).unwrap();
+        assert_eq!((m.n_rows, m.n_cols, m.row_keys.len(), m.cells.len()), (1, 1, 2, 3));
+        assert_eq!(m.cell(0xD, 0xE), Some(1.5), "row 0xA and column 0xB stay first");
+        assert!(ModifierMatrix::new().load_materialparam(&one(1, 2, 2, &[1, 2, 3, 4])).is_err(), "short DATA");
+        assert!(ModifierMatrix::new().load_materialparam(&one(4, 1, 1, &[1, 2, 0])).is_err(), "unported type 4");
+        let mut skip = ModifierMatrix::new();
+        skip.load_materialparam(&one(7, 1, 1, &[1, 2, 0])).unwrap();
+        assert_eq!(skip.cell(1, 2), None, "type 7 loads nothing");
+    }
+}
+
+/// Game-gated: built by the `retail` feature, reads the `vz.wad` named by the repo-root
+/// `.mercs2-local.toml`, and fails if it is absent.
+#[cfg(all(test, feature = "retail"))]
+mod retail {
+    use super::tests::{g18_check, g18_table};
+    use super::*;
+    use mercs2_formats::ffcs::load_ffcs_archive;
+    use mercs2_formats::sges::decompress_block;
+    use mercs2_formats::types::TYPE_HASH_MATERIAL_PARAMS;
+    use mercs2_formats::ucfx::block_chunk_spans;
+
+    /// `pandemic_hash_m2("ModifierKey")`.
+    const MODIFIER_KEY_NAME_HASH: u32 = 0x99C2_B81F;
+
+    /// The shipped `materialparam` `ModifierKey` container (5404 bytes).
+    fn shipped_modifier_key() -> Vec<u8> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad = mercs2_formats::game_paths::local_config_vz_wad(root).unwrap_or_else(|e| panic!("{e}"));
+        let mut f = std::fs::File::open(&wad).unwrap_or_else(|e| panic!("{}: {e}", wad.display()));
+        let size = f.metadata().expect("stat vz.wad").len();
+        let archive = load_ffcs_archive(&mut f, size).expect("read FFCS");
+        let mut found = Vec::new();
+        for a in archive.aset.iter().filter(|a| a.asset_hash == MODIFIER_KEY_NAME_HASH) {
+            let dec = decompress_block(&mut f, &archive.indx, a.block_index()).expect("decompress");
+            for (e, span) in block_chunk_spans(&dec).unwrap_or_else(|e| panic!("{e}")) {
+                if e.name_hash == MODIFIER_KEY_NAME_HASH && e.type_hash == TYPE_HASH_MATERIAL_PARAMS {
+                    found.push(dec[span].to_vec());
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "one materialparam ModifierKey chunk");
+        found.remove(0)
+    }
+
+    /// G18 in full on the matrix the shipped asset loads: the key arrays in the exe's order and every
+    /// cell, unknown-key and empty-axis row bit-exact.
+    #[test]
+    fn g18_holds_on_the_shipped_modifier_key_asset() {
+        let t = g18_table();
+        let c = shipped_modifier_key();
+        assert_eq!(c.len(), 5404);
+        let mut m = ModifierMatrix::new();
+        m.load_materialparam(&c).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((m.n_rows, m.n_cols, m.cells.len()), (34, 37, 1258));
+        assert_eq!((&m.row_keys, &m.col_keys), (&t.row_keys, &t.col_keys));
+        g18_check(&m, &t);
     }
 }
