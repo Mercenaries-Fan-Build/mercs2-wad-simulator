@@ -1829,10 +1829,11 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     // its limits are in.
                     let (guids, runtime) = (self.guids.clone(), &mut self.runtime);
                     let mut service = || {
-                        mercs2_engine::locomotion::humans_take_row_writes(&world.borrow(), &mut guids.borrow_mut(), &mut runtime.havok_game, &mut runtime.havok);
+                        let writes = mercs2_engine::locomotion::humans_take_row_writes(&world.borrow(), &mut guids.borrow_mut(), &mut runtime.havok_game, &mut runtime.havok);
                         let viewer = host.borrow().hero_position();
                         adopt_possessed(&host.borrow(), &stream);
                         let mut stream = stream.borrow_mut();
+                        stream.link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
                         match viewer {
                             Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
                             Some(v) => stream.step_headless(v, &|_| false),
@@ -2585,7 +2586,7 @@ impl Mercs2Game {
                 // (`Vehicle.Enter`), and so does `Use` here, through the same call, so a script
                 // watching the seat (`Event.ObjectInSeat`) sees either. While seated, the input goes to
                 // the vehicle's controls when the seat is a control seat; the fixed step drives the
-                // vehicle and puts the hero at the seat (`riding::seat_riders`). ──
+                // vehicle and the link solve puts the hero at the seat (`link_tree::solve`). ──
                 use mercs2_engine::script::EngineHost;
                 use mercs2_engine::vehicle::{CommandRecord, Seats, Vehicle, VehicleClass, VehicleControls};
                 let use_edge = input_on && inp.held(Action::Use) && !self.use_prev;
@@ -3237,8 +3238,12 @@ impl Mercs2Game {
         if let Some((class, records)) = self.pending_controls.take() {
             self.runtime.gameplay.post_controls(class, &records).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         }
-        // The physics listener's pushes of this frame's SetTransforms, before the Havok step.
-        mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        // The physics listener's pushes of this frame's SetTransforms, before the Havok step, and the link
+        // tree's posts of them.
+        let writes = mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        if let Some(sw) = &self.stream {
+            sw.borrow_mut().link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
+        }
         {
             let mut host = self.script_host.borrow_mut();
             // The interior boot has no streaming world and so no hibernation grid: no viewer is set.
@@ -3279,14 +3284,18 @@ impl Mercs2Game {
                 self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
             }
         }
-        // The vehicles the tick moved take their SceneObject rows with them, and their riders.
-        {
-            let mut w = ctx.world.borrow_mut();
-            let mut guids = self.guids.borrow_mut();
-            mercs2_engine::riding::scene_follows_vehicles(&w, &mut guids);
-            mercs2_engine::riding::seat_riders(&mut w, &mut guids, &seated).unwrap_or_else(|e| panic!("[riding] {e}"));
-            mercs2_engine::locomotion::seated_humans_follow_rows(&w, &guids, &mut self.runtime.havok_game, &mut self.runtime.havok).unwrap_or_else(|e| panic!("[riding] {e}"));
+        // The vehicles the tick moved take their SceneObject rows with them. Their SetTransforms go to the
+        // container's listeners now (the physics push `0x434EA0`, the link tree's `0x4FD400`), and the
+        // link-tree pass places every posted root's children (`0x4FD190`, `0x4FC470`): a rider at its seat.
+        mercs2_engine::riding::scene_follows_vehicles(&ctx.world.borrow(), &mut self.guids.borrow_mut());
+        let writes = mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        if let Some(sw) = &self.stream {
+            let mut sw = sw.borrow_mut();
+            sw.link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
+            sw.link_pass(&mut ctx.world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
         }
+        mercs2_engine::locomotion::seated_humans_follow_rows(&ctx.world.borrow(), &self.guids.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok)
+            .unwrap_or_else(|e| panic!("[riding] {e}"));
         self.seated_animation(ctx);
         // PgSysPopulation::Update `FUN_00502510`: the list driver `0x4E9030` (`0x5025C2`) and the anchors `0x503E20`
         // (`0x5025CC`) before the spawn worker loop `0x4E4100` (`0x50261C`); the region select `0x4D60E0`
@@ -3430,8 +3439,12 @@ impl Mercs2Game {
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
         mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
-        // The physics listener's pushes of the scripts' SetTransforms, before the next move.
-        mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        // The physics listener's pushes of the scripts' SetTransforms, before the next move, and the link
+        // tree's posts of them.
+        let writes = mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        if let Some(sw) = &self.stream {
+            sw.borrow_mut().link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
+        }
         self.apply_seat_changes(ctx.world);
     }
 
@@ -3446,6 +3459,10 @@ impl Mercs2Game {
             return;
         }
         let stream = self.script_host.borrow().stream().unwrap_or_else(|| panic!("[riding] {} seat changes and no streaming world attached", changes.len()));
+        // The seat link's RuntimePhysicalLink row first (`FUN_00534A50`), then the physics actor's seat.
+        for c in &changes {
+            stream.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("[riding] {e}"));
+        }
         let templates = stream.borrow();
         mercs2_engine::riding::apply_seat_changes(
             &mut world.borrow_mut(),
