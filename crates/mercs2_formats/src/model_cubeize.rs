@@ -252,6 +252,10 @@ pub struct SegRec {
 pub struct ModelHeader {
     pub aabb_min: [f32; 3],
     pub aabb_max: [f32; 3],
+    /// `+0x1C`: the dword the INFO reader `FUN_00470D60` stores at the model resource's `+0x18` (`0x470E8C`, from
+    /// its `0x48`-byte read at `0x470D80`). Both render-node constructors or its low word, with 4, into the node's
+    /// `+0x10` (`0x472127`..`0x472135`, `0x477DCD`..`0x477DDB`).
+    pub flags: u32,
     /// HIER node count (`+0x20`, == `M`'s node count).
     pub node_count: u32,
     /// Number of LOD levels (`+0x34`) — the runtime maxLOD (`M+0x7c`); equals the count of distinct
@@ -304,6 +308,7 @@ pub fn parse_model_header(container: &[u8]) -> Option<ModelHeader> {
     Some(ModelHeader {
         aabb_min: [f(0x04), f(0x08), f(0x0c)],
         aabb_max: [f(0x10), f(0x14), f(0x18)],
+        flags: u(0x1c),
         node_count: u(0x20),
         lod_count: u(0x34),
         lod_distance: f(0x38),
