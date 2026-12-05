@@ -393,12 +393,12 @@ impl ProjectileTable {
 
 /// The four callees of the schedule, so a gate can record them: the check `FUN_00530FA0` (true = the
 /// round is finished), the bounds test `FUN_00530340`, the step `FUN_005310C0` and the destroy
-/// `0x00532910`.
+/// `0x00532910`, which decides whether the round leaves the container.
 pub trait FlightCalls {
     fn check(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<bool, String>;
     fn bounds(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
     fn step(&mut self, world: &mut World, entity: Entity, guid: u32, dt: f32) -> Result<(), String>;
-    fn destroy(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
+    fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, entity: Entity, guid: u32) -> Result<(), String>;
 }
 
 fn record(world: &World, e: Entity, guid: u32) -> Result<RuntimeProjectile, String> {
@@ -420,8 +420,10 @@ fn set_record(world: &mut World, e: Entity, guid: u32, f: impl FnOnce(&mut Runti
 /// - `dt <= 0` (`comiss`; a NaN takes the step path): bounds, then destroy if not finished and flag 2;
 /// - otherwise, not finished: step with `+0x68` then `+0x68 = 0` when stepping, then destroy if flag 2.
 ///
-/// A destroy takes the round out of `table` at once (PS3 twin `FUN_004418C8`), and the walk goes on
-/// from the next slot. Returns the count `[0x01175DF4]` of rounds that were processed and kept.
+/// A destroyed round is not counted, and the walk goes on from the next slot. The destroy takes a round out of
+/// `table` only when it deletes it: a round the pool takes back keeps its record
+/// ([`crate::round_spawn::destroy_round`]). Returns the count `[0x01175DF4]` of rounds that were processed and
+/// kept.
 pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8, dt: f32, calls: &mut impl FlightCalls) -> Result<u32, String> {
     let bl = u8::from(*parity == 0);
     *parity = bl;
@@ -449,8 +451,7 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
             set_record(world, e, guid, |r| r.dt_acc = 0.0)?;
         }
         if !finished && record(world, e, guid)?.flags & PF_OUT != 0 {
-            calls.destroy(world, e, guid)?;
-            table.remove(guid);
+            calls.destroy(world, table, e, guid)?;
             continue;
         }
         count += 1;
@@ -938,11 +939,13 @@ impl FlightCalls for Flight<'_> {
         step(&mut r, owner, dt, &flight, self.mask, self.jobs)
     }
 
-    /// `0x00532910` (VM; PS3 twin `FUN_004418C8`): the round leaves the container and its entity goes.
-    /// The exe queues the despawn (`FUN_003CD338`); its consumer is not read, and the destroy triggers no
-    /// SpawnOnDeath in the twin's body.
-    fn destroy(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<(), String> {
-        world.despawn(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} is already gone"))
+    /// `0x00532910` is [`crate::round_spawn::destroy_round`], which needs the
+    /// [`RoundHost`](crate::round_spawn::RoundHost) and the spawn's pool. The engine has no `RoundHost` yet (it
+    /// lands with the fire path, and nothing spawns a round before that): an error.
+    fn destroy(&mut self, _world: &mut World, _table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
+        Err(format!(
+            "projectile 0x{guid:08X}: the round destroy 0x00532910 (round_spawn::destroy_round) needs the RoundHost engine side, which is not implemented"
+        ))
     }
 }
 
@@ -1289,7 +1292,7 @@ mod tests {
             }
             Ok(())
         }
-        fn destroy(&mut self, _world: &mut World, _e: Entity, guid: u32) -> Result<(), String> {
+        fn destroy(&mut self, _world: &mut World, _table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
             self.log.push((guid, 'D', None));
             Ok(())
         }
