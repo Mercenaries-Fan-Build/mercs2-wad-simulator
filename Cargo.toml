@@ -18,7 +18,7 @@ repository = "https://github.com/Mercenaries-Fan-Build/mercs2-wad-simulator"
 # with it — a consumer pinned to an earlier major (e.g. mercs2-modkit) will NOT pick 6.0.0 up until it
 # is edited too.
 [workspace.dependencies]
-mercs2_formats = { path = "crates/mercs2_formats", version = "7.2.1" }
+mercs2_formats = { path = "crates/mercs2_formats", version = "7.2.2" }
 loadprobe = { path = "crates/loadprobe", version = "2.4.2" }
 mercs2_luac = { path = "crates/mercs2_luac", version = "1.4.0" }
 mercs2_mesh = { path = "crates/mercs2_mesh", version = "1.1.2" }
@@ -48,7 +48,7 @@ mercs2_engine = { path = "crates/mercs2_engine", version = "4.2.0" }
 # `mercs2_quartermaster = { workspace = true }` at all.
 mercs2_quartermaster = { path = "crates/mercs2_quartermaster", version = "7.5.0" }
 mercs2_bridge = { path = "crates/mercs2_bridge", version = "0.1.5" }
-mercs2_exemap = { path = "crates/mercs2_exemap", version = "1.1.4" }
+mercs2_exemap = { path = "crates/mercs2_exemap", version = "1.1.5" }
 securom_unwrap = { path = "crates/securom_unwrap", version = "0.1.0" }
 # The consumption simulator, as a LIBRARY. Registered because its engine-accurate predicates are the
 # proven implementations of several linter rules — `texture::texture_buffer_too_small` in particular,
