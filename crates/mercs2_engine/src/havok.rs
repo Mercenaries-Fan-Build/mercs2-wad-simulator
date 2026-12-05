@@ -5266,12 +5266,13 @@ mod tests {
         assert!(links > 0);
 
         // Hibernated: the visual goes, the actor waits for the drain beside the record, the key stays bound.
+        let mut ops = Vec::new();
         let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
-        let op = release_human(&mut guids, &mut r.ecs, KEY, e, actor);
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
         assert_eq!(guids.entity_of(KEY), Some(e), "the record entity stays bound");
         assert!(r.ecs.get::<&mercs2_core::Transform>(e).is_err() && r.ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(e).is_err(), "the visual's components went");
         assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the actor waits for the drain");
-        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(n.removed, 1);
         assert!(r.ecs.contains(e) && r.ecs.get::<&HumanPhysicsActor>(e).is_err(), "the drain took the actor and kept the entity");
@@ -5289,10 +5290,11 @@ mod tests {
 
         // A wake before the drain: the old actor goes first, the new activation follows on the same handle.
         let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
-        let op = release_human(&mut guids, &mut r.ecs, KEY, e, actor);
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
         let built = visual(&mut r.ecs, KEY);
         assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
-        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op, activate(e, KEY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+        ops.push(activate(e, KEY));
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!((n.removed, n.activated), (1, 1));
         let new = r.ecs.get::<&HumanPhysicsActor>(e).expect("the new activation").phantom();
@@ -5301,6 +5303,39 @@ mod tests {
         assert_eq!(r.game.links.owner_links(KEY).len(), links);
         assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
 
+        // Hibernated, woken and hibernated again before the drain: the second wake's activation is dropped, the
+        // one removal stays queued, and the drain leaves the record entity bound without an actor.
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
+        let built = visual(&mut r.ecs, KEY);
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
+        ops.push(activate(e, KEY));
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("the old actor still waits");
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
+        assert_eq!(ops.len(), 1, "one removal, no activation");
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!((n.removed, n.activated), (1, 0));
+        assert!(r.ecs.contains(e) && r.ecs.get::<&HumanPhysicsActor>(e).is_err() && guids.entity_of(KEY) == Some(e));
+        assert!(r.world.world_phantoms().is_empty() && r.game.links.owner_links(KEY).is_empty());
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
+
+        // Destroyed between the hibernate and the drain (`StreamingWorld::destroy`, its key unbound): the
+        // records go at once, and the drain still removes the actor and despawns the entity.
+        let built = visual(&mut r.ecs, KEY);
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, built), Ok(e));
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, KEY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
+        guids.remove(KEY);
+        crate::game_world::release_destroyed(&mut r.ecs, e);
+        assert!(r.ecs.get::<&RuntimeInventory>(e).is_err() && r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the records went, the actor waits");
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(!r.ecs.contains(e));
+        assert!(r.world.world_phantoms().is_empty() && r.game.links.owner_links(KEY).is_empty(), "the actor left the Havok world");
+
         // A human without records: unbound at the hibernate, despawned by the drain.
         const BARE: u32 = 0x4004_B471;
         let bare = visual(&mut r.ecs, BARE);
@@ -5308,9 +5343,9 @@ mod tests {
         apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(bare, BARE)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         let actor = r.ecs.remove_one::<HumanPhysicsActor>(bare).expect("activated");
-        let op = release_human(&mut guids, &mut r.ecs, BARE, bare, actor);
+        release_human(&mut ops, &mut guids, &mut r.ecs, BARE, bare, actor);
         assert_eq!(guids.entity_of(BARE), None);
-        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         assert!(!r.ecs.contains(bare));
     }
