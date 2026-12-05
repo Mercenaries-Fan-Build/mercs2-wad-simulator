@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mercs2_formats::unit_list::{weighting, RuntimeUnitList, UnitBag, UnitListEntry};
 
-use crate::lists::PopulationLists;
+use mercs2_core::random::Lcg;
+
+use crate::lists::{PopulationLists, UnitAssets};
+use crate::regions::RegionOp;
 
 /// A spawner's unit choice: whose spawner it is, which list, which rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +54,28 @@ impl UnitCatalog {
     /// The `PopulationList` entries of every list key, in data order.
     pub fn entries(&self) -> &BTreeMap<u32, Vec<UnitListEntry>> {
         &self.entries
+    }
+
+    /// The per-frame list driver `FUN_004E9030(dt)` (`0x5025C2`) over these lists ([`PopulationLists::tick`]).
+    pub fn tick_lists(&mut self, dt: f32, assets: &mut dyn UnitAssets, rng: &mut Lcg) -> Result<(), String> {
+        self.lists.tick(dt, &self.entries, assets, rng)
+    }
+
+    /// The regions' reference calls, in order: [`RegionOp::Acquire`] = `0x4E90E0(hash, 0)`; [`RegionOp::Release`] =
+    /// `0x4E8510(hash)` (which builds the list when the table lacks it) and, when that found a list,
+    /// `0x4E9330(hash, 0)`.
+    pub fn apply_region_ops(&mut self, ops: &[RegionOp], assets: &mut dyn UnitAssets) -> Result<(), String> {
+        for op in ops {
+            match *op {
+                RegionOp::Acquire(h) => self.lists.acquire(h, false, &self.entries, assets)?,
+                RegionOp::Release(h) => {
+                    if self.lists.table.find_or_build(h, &self.entries)?.is_some() {
+                        self.lists.release(h, false, &self.entries, assets)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether `list` is a `PopulationList` key.
@@ -183,6 +208,49 @@ mod tests {
         let mut c = UnitCatalog::new(lists, BTreeSet::new()).unwrap();
         let choice = UnitChoice { owner: 1, unit_list: 0x8000_0200, weighting: weighting::SIMPLE };
         assert_eq!(c.pick(&choice, || 1.0, &mut || 0), None);
+    }
+
+    /// Every bundle ready at once; counts the requests and releases.
+    #[derive(Default)]
+    struct Assets {
+        requests: Vec<u32>,
+        releases: Vec<u32>,
+    }
+
+    impl UnitAssets for Assets {
+        fn has_bundle(&mut self, _unit: u32) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn request(&mut self, unit: u32) -> Result<(), String> {
+            self.requests.push(unit);
+            Ok(())
+        }
+        fn release(&mut self, unit: u32) -> Result<(), String> {
+            self.releases.push(unit);
+            Ok(())
+        }
+        fn ready(&mut self, _unit: u32) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    /// An acquire loads and starts the list (its units requested); a release unloads it; a release of a list the
+    /// table lacks builds it (`0x4E8510`) and releases nothing; a release of a key with no list does nothing.
+    #[test]
+    fn region_ops_load_and_unload_the_lists() {
+        let mut c = catalog();
+        let mut a = Assets::default();
+        c.apply_region_ops(&[RegionOp::Release(0x8000_0100)], &mut a).unwrap();
+        assert_eq!(c.lists.table.lists.len(), 1, "the release built the list");
+        assert!(a.requests.is_empty() && a.releases.is_empty() && c.lists.order.is_empty());
+        c.apply_region_ops(&[RegionOp::Acquire(0x8000_0100)], &mut a).unwrap();
+        assert_eq!(c.lists.order.len(), 1);
+        assert_eq!(a.requests.len(), 2, "both units requested by the inline start");
+        c.tick_lists(1.0 / 30.0, &mut a, &mut Lcg::new(1)).unwrap();
+        c.apply_region_ops(&[RegionOp::Release(0x8000_0100), RegionOp::Release(0x8000_0999)], &mut a).unwrap();
+        assert!(c.lists.order.is_empty(), "unloaded");
+        assert_eq!(a.releases.len(), 2);
+        assert_eq!(c.lists.table.lists.len(), 1, "no list for 0x80000999");
     }
 
     #[test]
