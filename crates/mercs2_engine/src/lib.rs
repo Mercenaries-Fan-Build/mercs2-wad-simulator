@@ -69,6 +69,7 @@ pub mod gui_equipped;
 pub mod gui_reticle;
 pub mod havok;
 pub mod riding;
+pub mod link_tree;
 /// The engine's rounds host (`RoundHost` / `SceneHost` / `KillHost`) over the GuidMap, the delete queue and the
 /// weapon templates.
 pub mod round_host;
