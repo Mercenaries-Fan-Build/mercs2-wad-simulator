@@ -142,9 +142,7 @@ mod tests {
         assert_eq!(fadd(q(pos), q(pos)).to_bits(), pos, "two equal NaNs");
         assert_eq!(fsub(f64::INFINITY, f64::INFINITY).to_bits(), 0xFFF8_0000_0000_0000, "∞ − ∞: the real indefinite");
         assert_eq!(fmul(0.0, f64::INFINITY).to_bits(), 0xFFF8_0000_0000_0000, "0 · ∞");
-        // black_box keeps the operand a run-time value: a constant NaN expression compiled in release gives 0x7FC00000
-        let default_nan = std::hint::black_box(f32::from_bits(0xFFC0_0000));
-        assert_eq!(st(fadd(ld(default_nan), 1.0)).to_bits(), 0xFFC0_0000, "the default float NaN through the stack");
+        assert_eq!(st(fadd(ld(f32::from_bits(0xFFC0_0000)), 1.0)).to_bits(), 0xFFC0_0000, "the default float NaN through the stack");
     }
 
     /// Compile-time-constant NaN operands, which LLVM folds in a release build: every result's bits are still the
