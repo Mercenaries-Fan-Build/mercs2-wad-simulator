@@ -424,8 +424,11 @@ impl BoneTable {
     /// capture's civilian skeleton (60 bones in 128 slots) holds exactly that: every hash at the first free slot of its
     /// probe from `hash % slots`, its value the bone's index. Its builder is behind a SecuROM thunk (`0x470BC0`), so the
     /// slot count is the capture's ratio (the power of two at or above twice the bone count); the probe `FUN_008242B0`
-    /// answers the same for any slot count above the bone count. A hash twice in one skeleton, or a zero hash, is an
-    /// error: the probe could not tell them apart.
+    /// answers the same for any slot count above the bone count. A hash twice in one skeleton keeps its first bone: the
+    /// later bone is not inserted and no hash finds it (model `0x89D8DE72`, bones 31 and 36 both `0xC001694D`: its live
+    /// table in the capture `20261021_chris-jacobs-flying-winch` holds 72 hashes for the 73 bones, `0xC001694D` → 31, no
+    /// slot with value 36, and `+0x18` = 72; `handoff/parity/ws-weapons38/dup_model_table.txt`). A zero hash is an error:
+    /// the probe never finds it.
     pub fn of_skeleton(hashes: &[u32]) -> Result<BoneTable, String> {
         let slots = (2 * hashes.len()).next_power_of_two().max(1);
         let mut keys = vec![0u32; slots];
@@ -437,7 +440,7 @@ impl BoneTable {
             let start = h as usize % slots;
             let slot = (0..slots).map(|i| (start + i) % slots).find(|&s| keys[s] == 0 || keys[s] == h).expect("more slots than bones");
             if keys[slot] == h {
-                return Err(format!("skeleton bone {bone}: the hash 0x{h:08X} is also bone {}", values[slot]));
+                continue;
             }
             keys[slot] = h;
             values[slot] = bone as u32;
@@ -930,8 +933,14 @@ mod tests {
         assert_eq!(t.lookup(0x1234_5678), 0xFFFF_FFFF);
     }
 
+    /// The live rule of model `0x89D8DE72` (bones 31 and 36 share a hash; the table keeps 31 and holds one hash fewer
+    /// than the bones): the first bone of a repeated hash, the later one in no slot.
     #[test]
-    fn a_skeleton_with_a_repeated_hash_is_refused() {
-        assert!(BoneTable::of_skeleton(&[5, 9, 5]).unwrap_err().contains("also bone 0"));
+    fn a_skeleton_with_a_repeated_hash_keeps_its_first_bone() {
+        let t = BoneTable::of_skeleton(&[5, 9, 5]).unwrap();
+        assert_eq!((t.lookup(5), t.lookup(9)), (0, 1));
+        assert_eq!(t.hashes.iter().filter(|&&h| h != 0).count(), 2, "the later bone is not inserted");
+        assert!(!t.values.iter().zip(&t.hashes).any(|(&v, &h)| h != 0 && v == 2), "no slot holds bone 2");
+        assert!(BoneTable::of_skeleton(&[5, 0]).unwrap_err().contains("bone 1 has the hash 0"));
     }
 }
