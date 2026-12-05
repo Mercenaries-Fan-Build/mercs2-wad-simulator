@@ -311,7 +311,9 @@ pub(crate) fn load_world_data(
     // (Gender + CharacterName) keys the AnimationLookup rows of retail's Upright locomotion handles
     // (idle / walk / run). The hero carries no weapon here — the reimpl has no inventory equip yet —
     // so the key's equipment class is `Bare`; an equipped weapon's class selects its own rows.
-    let anim = mercs2_engine::game_world::HumanAnimData::load(&mut assets)?;
+    // The template records read the AnimationLookup once; the hero's clip selection reads that parse.
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
+    let anim = mercs2_engine::game_world::HumanAnimData::load(&mut assets, &templates)?;
     let hero_identity = anim.identity_of_template(hero_template)?;
     let player_clips = anim.locomotion(hero_identity, mercs2_formats::anim_select::EQUIPMENT_BARE)?;
     println!(
@@ -397,8 +399,7 @@ pub(crate) fn load_world_data(
     // The population's units spawn through the spawn worker; each one's model and animgroups become
     // resident in its activation (the ModelName / HumanAnimationSystem listeners), so nothing is
     // preloaded here.
-    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
-    let population = mercs2_engine::game_world::PopulationData::load(&mut assets, &templates)?;
+    let population =mercs2_engine::game_world::PopulationData::load(&mut assets, &templates)?;
     progress.step("population units");
 
     // Static c3-cell preload REMOVED (K2 unification): the `StreamingWorld` executor now LOADs c3
@@ -2259,6 +2260,9 @@ impl Mercs2Game {
                 self.apply_seat_changes(ctx.world);
                 let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
                 let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
+                // The hero's animation controller, from its template, as the exe builds every human's (idx42).
+                let controller = stream.borrow_mut().human_controller(guid, p.hash).unwrap_or_else(|e| panic!("[npc] the hero: {e}"));
+                ctx.world.borrow_mut().insert_one(pe, controller).unwrap_or_else(|e| panic!("[npc] the hero: {e}"));
                 let op = stream.borrow().human_activation(pe, guid, self.player.pos).unwrap_or_else(|e| panic!("[havok] the hero: {e}"));
                 if let mercs2_engine::game_world::HavokOp::ActivateHuman { physics, .. } = &op {
                     assert_eq!(*physics, data.player_physics, "[havok] the hero's row template carries another _HumanPhysics record than its named template");
