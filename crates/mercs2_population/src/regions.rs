@@ -18,11 +18,13 @@
 //! or 2 / 2 when none holds it (`0x4D62CD` / `0x4D62E2`). The eye and look-ahead arrays are the population anchors
 //! (notes `population_spawner/anchors.md`: eye `0x1796530`, look-ahead `0x179650C` = eye + the flat forward × 15 or 5).
 //!
-//! Not ported (the stop of this part): the pass's tail `0x2460C77`, which, when a region changed list, requeues the
-//! entries of the pool `[0x17BFE48]` for a containing-region lookup (`0x4DEC10` -> `0x4D5FB0`) and drains that queue
-//! `[[0x245FC2C]]` ten per frame ([`RegionFrame::changed`] says when it would run); the faction hash `0x4DEE00` behind
-//! region `+0x3C` ([`Region::mask`]). The population-list acquire / release behind [`RegionOp`] is
-//! [`crate::lists::PopulationLists`]; nothing applies the ops to it yet.
+//! The pass's tail `0x2460C77` is [`road_region_tail`]: when a region changed list it queues every key of the
+//! `RtRoadIntersection` container (`0x17BFE28`) for a containing-region lookup (`0x4DEC10` -> [`RegionPool::region_at`]
+//! = `0x4D5FB0`) and drains that queue `[[0x245FC2C]]` = `0xED2360` ten found intersections per frame, writing each
+//! arm's region `+0x3C` ([`RoadArms::regions`]); gated by gate P6 (`tests/road_region_tail_gate.rs`).
+//!
+//! Not ported: the faction hash `0x4DEE00` behind region `+0x3C` ([`Region::mask`]). The population-list acquire /
+//! release behind [`RegionOp`] is [`crate::lists::PopulationLists`].
 
 use mercs2_formats::lineregion::LineShape;
 
@@ -65,7 +67,7 @@ pub struct Region {
     /// `+0x38`: the record's priority.
     pub priority: i32,
     /// `+0x3C`: built by the init from the record's traffic control and faction. `None` where it needs the faction
-    /// hash `0x4DEE00` (unported); nothing here reads it.
+    /// hash `0x4DEE00` (unported); [`road_region_tail`] reads it (an unknown one it needs is an error).
     pub mask: Option<u32>,
     /// `+0x40`: the `LineRegion` asset's name hash, written when the rect is resolved.
     pub line: u32,
@@ -161,7 +163,7 @@ pub struct RegionInputs {
 /// What one `0x4D60E0` did besides writing the desired counts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RegionFrame {
-    /// The list pass's flag at `0x2460C77`: a region changed list, so the exe requeues the membership pool (unported).
+    /// The list pass's flag at `0x2460C77`: a region changed list, so [`road_region_tail`] requeues every intersection.
     /// `None` when `0x4D60E0` ran nothing (no players).
     pub changed: Option<bool>,
     /// The reference calls, in order.
@@ -271,38 +273,10 @@ impl RegionPool {
         self.high_water[1] = self.high_water[1].max(self.pending.len() as i32);
         self.high_water[2] = self.high_water[2].max(self.active.len() as i32);
 
-        let mut best: [Option<usize>; MAX_PLAYERS] = [None; MAX_PLAYERS];
-        let mut best_priority = [0i32; MAX_PLAYERS];
-        let mut best_margin = [0f32; MAX_PLAYERS];
-        for &slot in self.active.iter().rev() {
-            let r = &self.slots[slot];
-            for p in 0..players {
-                let [x, _, z] = if inp.use_look_ahead[p] != 0 { inp.look_ahead[p] } else { inp.eye[p] };
-                if r.priority < best_priority[p] {
-                    continue;
-                }
-                if r.rect[0] > x || x > r.rect[2] || r.rect[1] > z || z > r.rect[3] {
-                    continue;
-                }
-                // 0x28F1000: the asset by the region's +0x40; none, or a kind other than 2 / 4, holds nothing
-                let holds = lines.shape(r.line).is_some_and(|s| s.kind_ok() && s.holds(x, z));
-                if !holds {
-                    continue;
-                }
-                let (a, b) = (x - r.rect[0], r.rect[2] - x);
-                let m1 = if b > a { a } else { b };
-                let (c, d) = (z - r.rect[1], r.rect[3] - z);
-                let m2 = if d > c { c } else { d };
-                let m = if m2 > m1 { m1 } else { m2 };
-                if best[p].is_none() || r.priority > best_priority[p] || best_margin[p] > m {
-                    best[p] = Some(slot);
-                    best_priority[p] = r.priority;
-                    best_margin[p] = m;
-                }
-            }
-        }
+        // per player the same pick as 0x4D5FB0 (the exe inlines it with the players inner; each player's best is its own)
         for p in 0..players {
-            let (dp, dv) = match best[p] {
+            let [x, _, z] = if inp.use_look_ahead[p] != 0 { inp.look_ahead[p] } else { inp.eye[p] };
+            let (dp, dv) = match self.region_at(x, z, lines) {
                 Some(s) => (self.slots[s].people, self.slots[s].vehicles),
                 None => (DEFAULT_DESIRED, DEFAULT_DESIRED),
             };
@@ -310,6 +284,40 @@ impl RegionPool {
             desired_vehicles[p] = dv;
         }
         Ok(frame)
+    }
+
+    /// `FUN_004D5FB0` (the point on the stack): over the active list from the end, the region of the highest priority
+    /// (from 0, so a negative priority never wins) whose rect (`comiss; ja`, bounds inclusive, a NaN passes) and polygon
+    /// (`0x4D6520` -> `0x28F1000`) hold `(x, z)`; between equal priorities the strictly smaller margin to an edge wins.
+    pub fn region_at(&self, x: f32, z: f32, lines: &dyn LineRegions) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        let mut best_priority = 0i32;
+        let mut best_margin = 0f32;
+        for &slot in self.active.iter().rev() {
+            let r = &self.slots[slot];
+            if r.priority < best_priority {
+                continue;
+            }
+            if r.rect[0] > x || x > r.rect[2] || r.rect[1] > z || z > r.rect[3] {
+                continue;
+            }
+            // 0x28F1000: the asset by the region's +0x40; none, or a kind other than 2 / 4, holds nothing
+            let holds = lines.shape(r.line).is_some_and(|s| s.kind_ok() && s.holds(x, z));
+            if !holds {
+                continue;
+            }
+            let (a, b) = (x - r.rect[0], r.rect[2] - x);
+            let m1 = if b > a { a } else { b };
+            let (c, d) = (z - r.rect[1], r.rect[3] - z);
+            let m2 = if d > c { c } else { d };
+            let m = if m2 > m1 { m1 } else { m2 };
+            if best.is_none() || r.priority > best_priority || best_margin > m {
+                best = Some(slot);
+                best_priority = r.priority;
+                best_margin = m;
+            }
+        }
+        best
     }
 }
 
@@ -445,4 +453,147 @@ fn release(r: &mut Region, ops: &mut Vec<RegionOp>) {
         }
     }
     r.referenced = 0;
+}
+
+/// The requeue's queue capacity (`0x2460CD4`: `cmp ecx, 0x100`); past it the requeue updates the intersection at once.
+pub const ROAD_QUEUE: usize = 256;
+/// Found intersections the drain updates per frame (`[esp+0x18]` = 10 at `0x2460D6F` / `0x2460D81`).
+pub const ROAD_DRAIN: i32 = 10;
+/// An empty key slot of the container (`cmp [edi + 4i], -1`).
+pub const NO_KEY: u32 = 0xFFFF_FFFF;
+/// The arms `0x4DEC10` walks (`cmp edi, 6`).
+pub const ROAD_ARMS: usize = 6;
+
+/// The part of an `RtRoadIntersection` element (0xC4 bytes) that `0x4DEC10` reads and writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoadArms {
+    /// `+0x00 + 12i`: each arm's point (x, y, z); the lookup reads x and z.
+    pub points: [[f32; 3]; ROAD_ARMS],
+    /// `+0x4C + 4i`: non-zero = the arm is looked up.
+    pub enabled: [u32; ROAD_ARMS],
+    /// `+0x94 + 4i`: the containing region's `+0x3C`, or `0xFFFFFFFF` when no active region holds the point.
+    pub regions: [u32; ROAD_ARMS],
+}
+
+/// The `RtRoadIntersection` container `0x17BFE28` (ctor `0x647040`) as the tail reads it: an open-addressed key table
+/// whose slot index also places the element (`0x2460CF1`: block `[0x17BFE60 + 4(i >> 6)]` + (i & 0x3F) × 0xC4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoadIntersections {
+    /// `[0x17BFE5C]`, `[0x17BFE48]` slots, [`NO_KEY`] when empty.
+    pub keys: Vec<u32>,
+    /// `[0x17BFE54]`: the probe's multiplier.
+    pub multiplier: u32,
+    /// `[0x17BFE30]`: bit 3 = look a key up only in this table.
+    pub flags: u32,
+    /// The element of each key slot (same length as `keys`).
+    pub arms: Vec<RoadArms>,
+}
+
+impl Default for RoadIntersections {
+    fn default() -> Self {
+        RoadIntersections::new()
+    }
+}
+
+impl RoadIntersections {
+    /// The ctor `0x647040`'s state: no slots, multiplier `0x9E3779B9`, flags `0x18`.
+    pub fn new() -> RoadIntersections {
+        RoadIntersections { keys: Vec::new(), multiplier: 0x9E37_79B9, flags: 0x18, arms: Vec::new() }
+    }
+
+    /// The probe at `0x2460DC3` (`0x2460E48` is its twin): slot `(multiplier × key) mod slots` (`imul`, unsigned
+    /// `div`), then the next slot, wrapping, until the key or an empty slot. `None` for no slots or an empty stop.
+    /// A full table without the key makes retail spin forever; the port stops with an error.
+    pub fn find(&self, key: u32) -> Result<Option<usize>, String> {
+        let n = self.keys.len();
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut i = (self.multiplier.wrapping_mul(key) % n as u32) as usize;
+        for _ in 0..n {
+            let k = self.keys[i];
+            if k == key {
+                return Ok(Some(i));
+            }
+            if k == NO_KEY {
+                return Ok(None);
+            }
+            i = if i + 1 < n { i + 1 } else { 0 };
+        }
+        Err(format!("0x2460DD9: the RtRoadIntersection table is full and lacks key 0x{key:08X}; retail loops forever"))
+    }
+}
+
+/// `FUN_004DEC10` (`eax` = the element): each enabled arm's [`RoadArms::regions`] word becomes the `+0x3C` of the
+/// region [`RegionPool::region_at`] picks for its point, or `0xFFFFFFFF` when none.
+pub fn arm_regions(pool: &RegionPool, lines: &dyn LineRegions, arms: &mut RoadArms) -> Result<(), String> {
+    for i in 0..ROAD_ARMS {
+        if arms.enabled[i] == 0 {
+            continue;
+        }
+        let [x, _, z] = arms.points[i];
+        arms.regions[i] = match pool.region_at(x, z, lines) {
+            None => NO_KEY,
+            Some(s) => pool.slots[s].mask.ok_or_else(|| {
+                format!("0x4DEC62: region slot {s} (owner 0x{:08X}) +0x3C needs the faction hash 0x4DEE00 (unported)", pool.slots[s].owner)
+            })?,
+        };
+    }
+    Ok(())
+}
+
+/// The region pass's tail `0x2460C77`, after the list pass, with its changed flag `[esp+0x17]`.
+///
+/// Changed: the queue `0xED2368` (count `[0xED2360]`, cleared through the SecuROM-rotated pointer at `0x2460CA8`:
+/// `ror([0x245A60C], [0x5D9C21] & 31)` = `0xED2360`) takes every occupied key in slot order; once it holds
+/// [`ROAD_QUEUE`] the rest are updated at once ([`arm_regions`] on the slot's element, `0x2460CF1`). Then, changed or
+/// not, the drain (`0x2460D91`): pop the last key, look it up ([`RoadIntersections::find`]) and update a found one, until
+/// the queue is empty or [`ROAD_DRAIN`] were found (a missing key costs nothing, `0x2460F83`).
+///
+/// Returns the slots updated, in order. With bit 3 of the flags clear the exe looks a missing key up again through
+/// `0x6654B0` (`0x2460EBF`); the ctor `0x64707E` is the container's only static writer of the flags (0x18, bit set) and
+/// both captures hold 0x18, so that branch is an error here.
+pub fn road_region_tail(
+    changed: bool,
+    queue: &mut Vec<u32>,
+    roads: &mut RoadIntersections,
+    pool: &RegionPool,
+    lines: &dyn LineRegions,
+) -> Result<Vec<usize>, String> {
+    if roads.arms.len() != roads.keys.len() {
+        return Err(format!("RtRoadIntersection: {} elements for {} key slots", roads.arms.len(), roads.keys.len()));
+    }
+    let mut done = Vec::new();
+    if changed {
+        queue.clear();
+        for s in 0..roads.keys.len() {
+            let k = roads.keys[s];
+            if k == NO_KEY {
+                continue;
+            }
+            if queue.len() < ROAD_QUEUE {
+                queue.push(k);
+            } else {
+                arm_regions(pool, lines, &mut roads.arms[s])?;
+                done.push(s);
+            }
+        }
+    }
+    let mut budget = ROAD_DRAIN;
+    while budget > 0 {
+        let Some(k) = queue.pop() else { break };
+        let found = roads.find(k)?;
+        if found.is_none() && roads.flags >> 3 & 1 == 0 {
+            return Err(format!(
+                "0x2460EBF: RtRoadIntersection flags 0x{:X} (bit 3 clear) send missing key 0x{k:08X} through 0x6654B0 (unported)",
+                roads.flags
+            ));
+        }
+        if let Some(s) = found {
+            arm_regions(pool, lines, &mut roads.arms[s])?;
+            done.push(s);
+            budget -= 1;
+        }
+    }
+    Ok(done)
 }
