@@ -10,7 +10,7 @@ A leaf simulation crate holding the whole per-frame combat pipeline as ECS compo
 * Firing: fire-rate cooldown, `iClipSize` magazine / reload gating, `iBulletsPerShot`, the hitscan stand-in; a projectile round from a stand-in `WeaponStats` is an error (no template, and the fire path does not call the round spawn yet).
 * The round spawn `FUN_00531850` (`round_spawn::spawn_round`, G22). It covers:
   * the round pool `0x00ED9718`: take `0x006BC2B0`, add `FUN_00531620`;
-  * the caps, the parameter flags, and the register `FUN_00531BE0`;
+  * the caps, the parameter flags, and the register `FUN_00531BE0`, whose insert `FUN_00532DE0` reports a new row with the RuntimeProjectile id 236 (`RoundHost::row_added`; the tracer's insert reports RuntimeFakeProjectile's id −1, which is dropped);
   * the own-else-template component read `FUN_00649C00` (`resolve`). A round owns no ProjectilePhysics, HibernationControl or FlightNoise row; each read reaches its AmmoTemplate's.
 
   Everything outside the crate (template rows, the spawn worker, the SceneObject) is the `RoundHost` trait, which the engine does not implement yet.
