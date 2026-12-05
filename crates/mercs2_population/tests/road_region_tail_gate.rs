@@ -175,6 +175,7 @@ fn road_region_tail_matches_the_exe() {
                         multiplier: hex(&f[3]),
                         flags: hex(&f[4]),
                         arms: vec![RoadArms::default(); n],
+                        ..RoadIntersections::new()
                     };
                 }
                 "key" => {
@@ -185,6 +186,7 @@ fn road_region_tail_matches_the_exe() {
                         points: std::array::from_fn(|a| std::array::from_fn(|x| f32::from_bits(w(3 * a + x)))),
                         enabled: std::array::from_fn(|a| w(18 + a)),
                         regions: std::array::from_fn(|a| w(24 + a)),
+                        ..RoadArms::default()
                     };
                 }
                 "queue" => c.queue = queue_of(f),
@@ -266,7 +268,13 @@ fn road_region_tail_matches_the_exe() {
 fn a_missing_key_without_bit_3_is_an_error() {
     let pool = RegionPool::new();
     let world = World::default();
-    let mut roads = RoadIntersections { keys: vec![NO_KEY; 4], multiplier: 0x9E37_79B9, flags: 0x10, arms: vec![RoadArms::default(); 4] };
+    let mut roads = RoadIntersections {
+        keys: vec![NO_KEY; 4],
+        multiplier: 0x9E37_79B9,
+        flags: 0x10,
+        arms: vec![RoadArms::default(); 4],
+        ..RoadIntersections::new()
+    };
     let k = (0u32..).find(|k| 0x9E37_79B9u32.wrapping_mul(*k) % 4 == 2).expect("a key");
     roads.keys[2] = k;
     roads.arms[2].enabled[0] = 1;
