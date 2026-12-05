@@ -2790,7 +2790,8 @@ impl StreamingWorld {
     ///
     /// The port's PhysicsActor rows: an awake key's owner (its bodies [`Self::physics_on`] and their collision
     /// copy [`Self::collision_on`]); a key that is not awake has none (`0x0043274E` returns 0 and the give skips
-    /// the call). An actor taken out stays out ([`Self::actors_out`]): the port puts a key's bodies in at its
+    /// the call). That a PhysicsActor row lives exactly while its key is awake is the port's model, INFERRED, not
+    /// checked against the capture's 488 rows. An actor taken out stays out ([`Self::actors_out`]): the port puts a key's bodies in at its
     /// visual, after the activation that puts retail's in, so the out flag keeps them from going in later. A
     /// runtime character's actor is the human's (`0x00426B30` and the ragdoll branch `0x00432768`): an error
     /// naming them.
