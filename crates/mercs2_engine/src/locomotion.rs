@@ -305,7 +305,9 @@ pub struct HumanOpCounts {
 /// drain runs: `riding_of(guid)` for the actor, `seated_in(guid)` for the readiness. STAND-IN: the
 /// dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows; a human
 /// in its activation is passed as not dead. A removal
-/// takes the human's actor out of the Havok world ([`remove_human`]) and despawns the entity. A body op
+/// takes the human's actor out of the Havok world ([`remove_human`]) and despawns the entity, unless it
+/// carries records, which stay bound under the same handle
+/// ([`crate::game_world::release_human`]). A body op
 /// here is an error: body ops are drained with the streamer's Havok deltas.
 pub fn apply_human_ops(
     ecs: &mut mercs2_core::World,
@@ -341,7 +343,9 @@ pub fn apply_human_ops(
             HavokOp::RemoveHuman { entity } if !ecs.contains(entity) => {}
             HavokOp::RemoveHuman { entity } => {
                 remove_human(ecs, game, world, entity)?;
-                ecs.despawn(entity).map_err(|e| format!("human entity {entity:?}: {e}"))?;
+                if !crate::game_world::carries_records(ecs, entity) {
+                    ecs.despawn(entity).map_err(|e| format!("human entity {entity:?}: {e}"))?;
+                }
                 n.removed += 1;
             }
             HavokOp::Insert(unit, ..) | HavokOp::InsertOwner(unit, ..) | HavokOp::Remove(unit) => {
