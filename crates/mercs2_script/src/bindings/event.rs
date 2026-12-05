@@ -606,7 +606,7 @@ fn make(
         let parsed = {
             let h = host.borrow();
             parse_gui_record(event, subject, |owner| {
-                h.player_world_ref().and_then(|w| w.roster.by_guid(owner)).map(|p| p.character)
+                h.player_world_ref().and_then(|w| w.roster.by_guid(owner).map(|p| p.character))
             })
         }
         .map_err(mercs2_luac::rt::Error::RuntimeError)?;
