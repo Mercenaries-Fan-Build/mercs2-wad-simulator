@@ -274,12 +274,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("GetSpawnListChangeInfo", lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?)?;
     b.real("HeliDropZoneInfo", lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?)?;
 
+    // `SetSpawnList` (`0x005A5180`) pushes a script override node onto a list entry's `+0x20` chain,
+    // which the list driver (`0x4EA260`) reads the units through. The port has no override chain
+    // (`mercs2_population::lists`), so a call is an error rather than a list the driver never reads.
+    b.real("SetSpawnList", lua.create_function(|_, _: MultiValue| -> LuaResult<()> {
+        Err(mercs2_luac::rt::Error::RuntimeError(
+            "Ai.SetSpawnList (0x005A5180): the spawn-list override chain (+0x20, 0x4E82C0) is not ported".into(),
+        ))
+    })?)?;
+
     // --- UNBACKED residue → honest no-ops (NOT "faithful"): these want a perception-subject list, a
     // spawn-list channel model, exclusion zones, or road/lane spawning toggles the engine does not have
     // yet. Tracked in docs/modernization/binding_burndown.md — de-stub as those systems land. ---
     super::record_all(&mut b, lua, host, "Ai", &[
         "LivingWorld", "SetPerceivability", "SetTrafficSpawning", "SetSidewalkSpawning",
-        "SetRoadSpawning", "SetLaneActive", "ShowObjectSpawners", "SetSpawnList",
+        "SetRoadSpawning", "SetLaneActive", "ShowObjectSpawners",
         "ClearSpawnListChanges", "ResetAllSpawnLists", "SetExclusionZone", "AddRoadException",
         "RemoveRoadException", "RemoveExclusionZone", "AddSubject", "RemoveSubject", "RemoveAllSubjects",
         "ThreatPerception", "SetFeeling", "SetDriveThroughMassRatio",
