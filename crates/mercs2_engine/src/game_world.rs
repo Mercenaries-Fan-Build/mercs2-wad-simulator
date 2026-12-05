@@ -4715,7 +4715,8 @@ mod terrain_texture_tests {
             let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
                 .unwrap_or_else(|e| panic!("{e}"));
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
-            let mut sw = data.into_streaming_world(guids.clone(), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_state_staging_oildepot"), false);
             sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
