@@ -21,7 +21,6 @@
 //! | [`event`] | **Keystone B** — the name-hash event / RPC bus shared by GUI, Net and AI (typed args ≤ 7, immediate dispatch + a bounded deferred queue). |
 //! | [`broadcast`] | The per-consumer-mask message queue the exe instantiates per record type (AI ring, entity command queue, damage mailbox): records delivered to every consumer subscribed at post time. |
 //! | [`frame`] | **Keystone C** — the master frame spine: the 5-slot application-[`LayerStack`](frame::LayerStack) the engine's master tick climbs 0→4. |
-//! | [`streaming`] | The population region cache's decision core. Emits a `RegionCacheDiff` the host executes. |
 //! | [`hibernation`] | Retail's hibernation grid: every entity's wake/sleep (viewer mask) and ring tier, the registration radius and quantisation, the event consumer's wake order. |
 //! | [`activation`] | Retail's entity activation (`FUN_004F8DA0`) and its pending queue: begin, the readiness poll, complete within a time budget, the stall breaker. |
 //! | [`guidmap`] | Name-hash → `Entity` and guid ↔ `Entity` (the engine's resident guidmap singleton). |
@@ -66,7 +65,6 @@ pub use physical_link::{LinkRecord, RuntimePhysicalLinks};
 pub mod activation;
 pub mod d3dx;
 pub mod hibernation;
-pub mod streaming;
 
 /// The `PhysicsQuery` seam (see `physics_query.rs`): the collision-query interface the sim systems
 /// (`mercs2_vehicle`/`mercs2_combat`/`mercs2_anim`) depend on so they compile against the contract,
