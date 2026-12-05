@@ -4738,6 +4738,12 @@ pub struct Links {
     by_phantom: HashMap<usize, Link>,
     /// Each owner's list, by the owner's guid ([`LinkOwner::guid`]).
     by_owner: HashMap<u32, Vec<BroadphaseHandle>>,
+    /// Each owner's byte `+0x40`, by the owner's guid, for as long as the owner has a link here: 0 from the
+    /// base ctor (`0x42F063`), written by the link event slot `0x433430` ([`HavokGame::link_event`]) through
+    /// `+0x2C` = `0x42C0A0`, read through `+0x30` = `0x42C090` ([`Self::owner_flag_40`]). Every owner class's
+    /// vtable holds those three slots (all 15 vtables whose `+0x30` is `0x42C090`), so the byte is the base
+    /// owner's, kept here for every class.
+    flags_40: HashMap<u32, bool>,
     /// Each action's "may sleep" answer (vtable slot `+0x20`: the boat's `0x447300`, the car actor's
     /// `0x449440`).
     may_sleep: HashMap<usize, bool>,
@@ -4771,7 +4777,7 @@ impl Links {
         if self.by_phantom.contains_key(&phantom) {
             return Err(format!("phantom {phantom} is given a second game link"));
         }
-        self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Phantom(phantom));
+        self.join_owner(link.owner.guid, BroadphaseHandle::Phantom(phantom));
         self.by_phantom.insert(phantom, link);
         Ok(())
     }
@@ -4809,9 +4815,30 @@ impl Links {
         &self.owners
     }
 
+    /// Byte `+0x40` of the owner whose guid is `guid` (vtable `+0x30` = `0x42C090`: `mov al, [ecx + 0x40]`);
+    /// `None` for an owner that has no link here.
+    pub fn owner_flag_40(&self, guid: u32) -> Option<bool> {
+        self.flags_40.get(&guid).copied()
+    }
+
+    /// Byte `+0x40` of the owner whose guid is `guid` set to `flag` (vtable `+0x2C` = `0x42C0A0`: `mov al,
+    /// [esp + 4]; mov [ecx + 0x40], al`). An owner that has no link here is an error.
+    fn set_owner_flag_40(&mut self, guid: u32, flag: bool) -> Result<(), String> {
+        let f = self.flags_40.get_mut(&guid).ok_or_else(|| format!("owner 0x{guid:08X}'s +0x40 is written (0x42C0A0), but the owner has no link in the port"))?;
+        *f = flag;
+        Ok(())
+    }
+
+    /// `handle` at the end of the list of owner `guid`; an owner's first link makes its record, whose
+    /// `+0x40` the base ctor zeroed (`0x42F063`).
+    fn join_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
+        self.by_owner.entry(guid).or_default().push(handle);
+        self.flags_40.entry(guid).or_insert(false);
+    }
+
     /// Put `link` on `body`, at the end of its owner's list.
     fn insert_body(&mut self, body: usize, link: Link) {
-        self.by_owner.entry(link.owner.guid).or_default().push(BroadphaseHandle::Entity(body));
+        self.join_owner(link.owner.guid, BroadphaseHandle::Entity(body));
         if self.by_body.insert(body, link).is_some() {
             panic!("entity {body} is given a second game link");
         }
@@ -4834,6 +4861,7 @@ impl Links {
         list.swap_remove(k);
         if list.is_empty() {
             self.by_owner.remove(&guid);
+            self.flags_40.remove(&guid);
             self.owners.retain(|&g| g != guid);
         }
     }
@@ -5117,23 +5145,20 @@ pub struct CarHavok {
     pub owner: CarRayOwner,
     /// Owner byte `+0x15C` ([`CarBuild::ai_record`]).
     pub ai_record: bool,
-    /// Owner byte `+0x40` (vtable `+0x30` = `0x42C090`): 0 from the base ctor (`0x42F063`); written by the link
-    /// event slot `0x433430` through `+0x2C` = `0x42C0A0` ([`HavokGame::car_link_event`]): whether a player's
-    /// character rides the driver seat an event names.
-    pub owner_flag_40: bool,
     contacts: CarContacts,
 }
 
 impl CarHavok {
     /// The actor's applyAction `0x44DB60` in the world's step: the body's listener into the actor's, the
-    /// actor on link 0's body ([`WorldCarBody`]) with the step's `delta_time` (stepInfo `+8`, `0x44DC84`), the
-    /// clock and the game's grip latch, then the actor's listener back on the body.
-    fn apply_action(&mut self, world: &mut HavokWorld, dt: f32, clock: Option<f32>, latch: &mut CarGripLatch) -> Result<(), String> {
+    /// actor on link 0's body ([`WorldCarBody`]) with the owner's `+0x40` ([`Links::owner_flag_40`]), the
+    /// step's `delta_time` (stepInfo `+8`, `0x44DC84`), the clock and the game's grip latch, then the actor's
+    /// listener back on the body.
+    fn apply_action(&mut self, world: &mut HavokWorld, owner_flag_40: bool, dt: f32, clock: Option<f32>, latch: &mut CarGripLatch) -> Result<(), String> {
         let guid = self.owner.guid;
         let clock = clock.ok_or_else(|| format!("car 0x{guid:08X}: applyAction 0x44DB60 needs the clock [0xDFBD84], which the frame has not supplied (HavokGame::car_inputs)"))?;
         let actor = self.actor.as_mut().unwrap_or_else(|| panic!("car 0x{guid:08X}: an actor action without an actor"));
         actor.listener = self.contacts.lock().listener.clone();
-        let r = actor.apply_action(&mut WorldCarBody { world, body: self.bodies[0] }, self.owner_flag_40, dt, clock, latch);
+        let r = actor.apply_action(&mut WorldCarBody { world, body: self.bodies[0] }, owner_flag_40, dt, clock, latch);
         self.contacts.lock().listener = actor.listener.clone();
         r.map_err(|e| format!("car 0x{guid:08X}: {e}"))
     }
@@ -5766,7 +5791,7 @@ impl HavokGame {
             handles.push(e);
         }
         let contacts = contacts.unwrap_or_else(|| CarContacts::new(CarContactListener { owner_flag_40: false, pit_attack: 0.0, points: 0 }, self.car_contacts.clone()));
-        let car = CarHavok { template, bodies: handles.clone(), actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, owner_flag_40: false, contacts };
+        let car = CarHavok { template, bodies: handles.clone(), actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, contacts };
         self.cars.insert(guid, car);
         for e in handles {
             self.physics_on(world, e);
@@ -5840,7 +5865,11 @@ impl HavokGame {
     /// reads them, so the table is made only when one is or may be after the step's applyAction (which stores the
     /// owner's `+0x40` there).
     fn car_partners(&self) -> Result<(), String> {
-        let read = self.cars.values().any(|c| c.owner_flag_40 || c.contacts.lock().listener.owner_flag_40);
+        let flag_40 = |guid: u32| self.links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"));
+        let mut read = false;
+        for c in self.cars.values() {
+            read |= flag_40(c.owner.guid)? || c.contacts.lock().listener.owner_flag_40;
+        }
         let mut shared = CarContactShared::lock(&self.car_contacts);
         shared.partners.clear();
         if !read {
@@ -5849,7 +5878,7 @@ impl HavokGame {
         for (&body, link) in &self.links.by_body {
             let owner = if link.owner.type_id == CAR_KIND {
                 let car = self.cars.get(&link.owner.guid).ok_or_else(|| format!("entity {body}'s link names car owner 0x{:08X}, which is not in the world's cars", link.owner.guid))?;
-                CarPartnerOwner::Car { guid: link.owner.guid, owner_flag_40: car.owner_flag_40, pit_defence: car.actor.as_ref().map(|a| a.pit_defence) }
+                CarPartnerOwner::Car { guid: link.owner.guid, owner_flag_40: flag_40(link.owner.guid)?, pit_defence: car.actor.as_ref().map(|a| a.pit_defence) }
             } else {
                 CarPartnerOwner::Other
             };
@@ -5871,7 +5900,8 @@ impl HavokGame {
         };
         let body = car.bodies[0];
         let marked = world.entities.bodies[body].island().is_some_and(|i| world.island(i).is_marked_active());
-        let c = actor.command(hash, value, car.owner_flag_40, marked);
+        let flag_40 = self.links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"))?;
+        let c = actor.command(hash, value, flag_40, marked);
         if c.wake {
             world.activate(body);
         }
@@ -5883,19 +5913,29 @@ impl HavokGame {
         Ok(())
     }
 
-    /// The car owner's link event slot `0x433430` (vtable [`CAR_OWNER`] `+0xE8`) on car `guid` for an event of
-    /// kind `kind`, object `object` and seat `seat` ([`car_link_event`] over the frame's seats,
-    /// [`CarFrameInputs::seats`]): the owner's `+0x40` set to its answer, unchanged on `None`. Errors: a guid that
-    /// is no car in the world; no seats in the frame's inputs.
-    pub fn car_link_event(&mut self, guid: u32, kind: u32, object: u32, seat: u32) -> Result<(), String> {
-        let car = self.cars.get_mut(&guid).ok_or_else(|| format!("the link event slot 0x433430 on car 0x{guid:08X}, which is not in the world"))?;
+    /// The owner's link event slot `0x433430` (vtable `+0xE8` of every owner class: all 15 owner vtables hold
+    /// it) on owner `guid` for an event of kind `kind`, object `object` and seat `seat` ([`car_link_event`] over
+    /// the frame's seats, [`CarFrameInputs::seats`]): the owner's `+0x40` ([`Links::owner_flag_40`]) set to its
+    /// answer, unchanged on `None`. Errors: a guid with no owner record in the links (no owner of any class the
+    /// port builds); no seats in the frame's inputs.
+    ///
+    /// Who reads `+0x40` (vtable `+0x30` = `0x42C090`) per class, by the calls reachable from each class's
+    /// vtable (direct calls only; the exe's 3713 `+0x30` slot loads and calls elsewhere are not searched):
+    /// the car's actor, command slot and contact listener (ported); the human owner's slot 1 `0x426800`
+    /// (`0x42683C`, then `0x426610`) and `0x428100` (`0x428169`, `0x4282DF`; called at `0x428D01`), not ported;
+    /// none in the boat's, static's, dynamic prop's or terrain's own code, so for them the byte is held with no
+    /// reader.
+    pub fn link_event(&mut self, guid: u32, kind: u32, object: u32, seat: u32) -> Result<(), String> {
+        if self.links.owner_flag_40(guid).is_none() {
+            return Err(format!("the link event slot 0x433430 on owner 0x{guid:08X}, which has no owner record in the port (no link)"));
+        }
         let seats = self
             .car_inputs
             .seats
             .as_mut()
-            .ok_or_else(|| format!("car 0x{guid:08X}: the link event slot 0x433430 walks the seats, which the frame has not supplied (HavokGame::car_inputs)"))?;
+            .ok_or_else(|| format!("owner 0x{guid:08X}: the link event slot 0x433430 walks the seats, which the frame has not supplied (HavokGame::car_inputs)"))?;
         if let Some(flag) = car_link_event(kind, object, seat, seats) {
-            car.owner_flag_40 = flag;
+            self.links.set_owner_flag_40(guid, flag)?;
         }
         Ok(())
     }
@@ -5914,8 +5954,9 @@ impl HavokGame {
         };
         let shape = world.narrowphase.body(b0).shape.clone();
         let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
+        let flag_40 = links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"))?;
         actor
-            .wheel_casts(&body, car.owner_flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, &mut UnportedForwardCast, dt, first)
+            .wheel_casts(&body, flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, &mut UnportedForwardCast, dt, first)
             .map_err(|e| format!("car 0x{guid:08X}: {e}"))
     }
 
@@ -6097,6 +6138,9 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     // The owner each buoyancy action reads through its body's link (the step's listener holds the
     // links; no link changes owner inside the step).
     let owners: HashMap<usize, LinkOwner> = buoyancy.values().map(|b| (b.body, links.of(b.body, "stepped with a buoyancy action").owner)).collect();
+    // Each car owner's `+0x40` as its actor reads it (the link event slot, its one writer, runs in the pump,
+    // outside the world's step).
+    let flags_40: HashMap<u32, bool> = cars.keys().map(|&g| (g, links.owner_flag_40(g).unwrap_or_else(|| panic!("car 0x{g:08X} has no owner record in the links")))).collect();
     let mut failed: Option<String> = None;
     world.step(dt, links, &mut |w, action, step| {
         if let Some((scaler, body)) = gravity.get(&action) {
@@ -6127,7 +6171,7 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
         }
         if let Some(guid) = car_actions.get(&action) {
             let car = cars.get_mut(guid).expect("a car action's car");
-            if let Err(e) = car.apply_action(w, step.info.delta_time, clock, car_grip) {
+            if let Err(e) = car.apply_action(w, flags_40[guid], step.info.delta_time, clock, car_grip) {
                 failed.get_or_insert(e);
             }
             return;
@@ -7765,6 +7809,56 @@ mod tests {
         assert!(ScriptSeats::new(&seated(&[(1 << 32, 0x10, "d")]), &[]).is_err());
         assert!(ScriptSeats::new(&seated(&[(1, 1 << 32, "d")]), &[]).is_err());
         assert!(ScriptSeats::new(&[], &[1 << 32]).is_err());
+    }
+
+    /// The link event slot `0x433430` is every owner class's vtable `+0xE8`, and `+0x40` the base owner's
+    /// byte, so [`HavokGame::link_event`] writes it on an owner of any class the port keeps: here a boat-class
+    /// and a static-class owner (units under [`BOAT_OWNER`] and [`STATIC_OWNER`]), each with the hero in its
+    /// `"d"` seat. The owner's record starts at 0 with its first link (`0x42F063`); the AI rider's event and a
+    /// passenger seat's leave it; the hero's event sets it on that owner alone; a seat change that leaves the
+    /// hero out of the driver seat (kind 7 with the seat map's driver an AI rider) clears it; the owner's
+    /// teardown drops the record, so an event for it then errs, and a new owner of the same guid starts at 0
+    /// again. Every class's `+0xE8` is the same function (PROVEN by the image: the 15 owner vtables whose
+    /// `+0x30` is `0x42C090` all hold `0x433430` at `+0xE8`); the new-game capture holds the opening boat's
+    /// owner `0x1F0AD280` (guid `0x000B378F`) with `+0x40` = 1 and the hero at its driver seat.
+    #[test]
+    fn the_link_event_slot_writes_every_owner_class() {
+        const HERO: u32 = 0x4000_4E98;
+        const AI: u32 = 0x4000_0001;
+        const BOAT: u64 = 0x000B_378F;
+        const SHED: u64 = 0x000F_0001;
+        let seated = |rows: &[(u32, u64, &str)]| rows.iter().map(|&(r, v, s)| (u64::from(r), v, s.to_string())).collect::<Vec<_>>();
+        let mut r = Rig::default();
+        let at = (Vec3::ZERO, Quat::IDENTITY);
+        let unit = |r: &mut Rig, guid: u64, vtable: u32| {
+            let b = block(Vec3::new(guid as f32 * 1e-3, 10.0, 0.0), Quat::IDENTITY, Vec3::splat(1.0), 100.0, Vec3::ZERO, Vec3::ZERO);
+            r.game.insert_unit(&mut r.world, guid, rig_owner(guid, vtable), vec![b], at).unwrap_or_else(|e| panic!("{e}"));
+        };
+        unit(&mut r, BOAT, BOAT_OWNER);
+        unit(&mut r, SHED, STATIC_OWNER);
+        let (boat, shed) = (BOAT as u32, SHED as u32);
+        assert_eq!([boat, shed].map(|g| r.game.links.owner_flag_40(g)), [Some(false); 2], "zero from the base ctor");
+        assert!(r.game.link_event(boat, 3, HERO, 0).expect_err("no seats yet").contains("seats"));
+        // Rows: 0 the boat's driver seat (the hero), 1 its passenger seat (the hero's double is no driver seat),
+        // 2 the shed's driver seat (an AI rider).
+        r.game.car_inputs.seats = Some(ScriptSeats::new(&seated(&[(HERO, BOAT, "d"), (AI, BOAT, "p"), (AI, SHED, "d")]), &[u64::from(HERO)]).unwrap());
+        r.game.link_event(boat, 3, AI, 1).unwrap_or_else(|e| panic!("{e}"));
+        r.game.link_event(boat, 3, HERO, 1).unwrap_or_else(|e| panic!("{e}"));
+        r.game.link_event(shed, 3, AI, 2).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!([boat, shed].map(|g| r.game.links.owner_flag_40(g)), [Some(false); 2], "an AI rider and a passenger seat leave +0x40");
+        r.game.link_event(boat, 3, HERO, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!([boat, shed].map(|g| r.game.links.owner_flag_40(g)), [Some(true), Some(false)], "the hero at the boat's driver seat sets the boat's +0x40 alone");
+        r.game.car_inputs.seats = Some(ScriptSeats::new(&seated(&[(AI, BOAT, "d")]), &[u64::from(HERO)]).unwrap());
+        r.game.link_event(boat, 7, HERO, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_flag_40(boat), Some(false), "no player's character at the driver seat clears it");
+        r.game.car_inputs.seats = Some(ScriptSeats::new(&seated(&[(HERO, BOAT, "d")]), &[u64::from(HERO)]).unwrap());
+        r.game.link_event(boat, 0xB, HERO, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_flag_40(boat), Some(true), "kind 0xB sets it again");
+        r.game.remove_unit(&mut r.world, BOAT).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_flag_40(boat), None, "the teardown drops the owner's record");
+        assert!(r.game.link_event(boat, 3, HERO, 0).expect_err("no owner").contains("0x433430"));
+        unit(&mut r, BOAT, BOAT_OWNER);
+        assert_eq!(r.game.links.owner_flag_40(boat), Some(false), "a new owner starts at 0");
     }
 }
 
@@ -13106,7 +13200,7 @@ mod retail {
     /// and carries it more than 5 m along its third column (the drive's axis) across the ground plane and less
     /// than a quarter of that sideways, on its wheels, its link and owner listed again; the release and the
     /// brake leave only `+0x30` at 1, and the brake slows it below half its top speed; the link event slot
-    /// `0x433430` ([`HavokGame::car_link_event`]) leaves `+0x40` for the AI rider and sets it once that rider is
+    /// `0x433430` ([`HavokGame::link_event`]) leaves `+0x40` for the AI rider and sets it once that rider is
     /// taken as the player's character (a guid that is no car errs); the upright command
     /// `0x262E1E47` and a guid that is no car are errors; the teardown leaves no list entry and no phantom.
     ///
@@ -13190,8 +13284,9 @@ mod retail {
         r.game.car_command(&mut r.world, GUID, CAR_COMMAND_THROTTLE, 1.0).unwrap_or_else(|e| panic!("no actor: {e}"));
         let island = r.world.island(r.island_of(body));
         assert!(!island.is_active() && !island.is_marked_active(), "no actor: the command did not wake the car");
+        assert_eq!(r.game.links.owner_flag_40(GUID), Some(false), "no actor: nothing written");
         let c = r.game.car_mut(GUID).expect("the car");
-        assert!(c.actor.is_none() && !c.owner_flag_40, "no actor: nothing written");
+        assert!(c.actor.is_none(), "no actor: nothing written");
         c.actor = Some(actor);
         // The throttle by the command slot `0x437300`: its head wakes the sleeping body and zeroes the age.
         r.game.car_command(&mut r.world, GUID, CAR_COMMAND_THROTTLE, 1.0).unwrap_or_else(|e| panic!("{e}"));
@@ -13228,12 +13323,12 @@ mod retail {
         assert!(slow < 0.5 * top, "the brake slows the car: {slow} m/s from {top}");
         // The link event slot `0x433430` on the driver seat (the stand-in's seat 0): the AI rider is no player's
         // character, so `+0x40` stays; taken as the player's character, the event sets it.
-        r.game.car_link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
-        assert!(!r.game.car(GUID).expect("the car").owner_flag_40, "an AI rider's event leaves +0x40");
+        r.game.link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_flag_40(GUID), Some(false), "an AI rider's event leaves +0x40");
         r.game.car_inputs.seats = Some(ScriptSeats::new(&[(u64::from(DRIVER), u64::from(GUID), "d".to_string())], &[u64::from(DRIVER)]).unwrap());
-        r.game.car_link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
-        assert!(r.game.car(GUID).expect("the car").owner_flag_40, "the player's character in the driver seat sets +0x40");
-        assert!(r.game.car_link_event(GUID ^ 1, 3, DRIVER, 0).expect_err("no such car").contains("0x433430"));
+        r.game.link_event(GUID, 3, DRIVER, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.links.owner_flag_40(GUID), Some(true), "the player's character in the driver seat sets +0x40");
+        assert!(r.game.link_event(GUID ^ 1, 3, DRIVER, 0).expect_err("no such owner").contains("0x433430"));
         let e = r.game.car_command(&mut r.world, GUID, CAR_COMMAND_UPRIGHT, 1.0).expect_err("the upright command is not ported");
         assert!(e.contains("0x4373A0"), "{e}");
         let e = r.game.car_command(&mut r.world, GUID ^ 1, CAR_COMMAND_THROTTLE, 1.0).expect_err("no such car");
