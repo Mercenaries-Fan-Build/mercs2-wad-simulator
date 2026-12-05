@@ -11,12 +11,13 @@ use hecs::Entity;
 
 use crate::stats::WeaponStats;
 
-/// `RuntimeWeapon` (hash `0xec62e3a3`, exe stride `0x34`; registrar `FUN_0063dcf0`, instance
-/// serializer `FUN_00666f00`/`006670e0`). The live weapon a character holds: its equipped stats plus
-/// firing state (magazine, reload, fire-rate cooldown, trigger). One shot is produced by the firing
-/// system when the trigger is down, the cooldown has elapsed, and the clip is non-empty.
+/// STAND-IN, no exe layout: the stats / clip / firing state the world.rs fire stand-in, the `Weapon.*` Lua
+/// bodies and the HUD ammo producer read; replaced at the fire-path switch-on. It is not the exe's
+/// `RuntimeWeapon` record (container `0x017BEC08`, stride `0x34`). The live weapon a character holds: its
+/// equipped stats plus firing state (magazine, reload, fire-rate cooldown, trigger). One shot is produced by
+/// the firing system when the trigger is down, the cooldown has elapsed, and the clip is non-empty.
 #[derive(Clone, Debug)]
-pub struct RuntimeWeapon {
+pub struct WeaponStatsStandIn {
     /// The owning actor (shooter). `RayHit`/`DamageMsg` attribute back to this entity.
     pub owner: Entity,
     /// The equipped gun's stats (from its `wpn_*` blob, or the exe defaults).
@@ -54,7 +55,7 @@ pub struct RuntimeWeapon {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CheatInfiniteAmmo;
 
-impl RuntimeWeapon {
+impl WeaponStatsStandIn {
     /// A freshly-equipped weapon: full clip, full reserve, ready to fire.
     pub fn new(owner: Entity, stats: WeaponStats) -> Self {
         let clip = stats.clip_size.max(0);
