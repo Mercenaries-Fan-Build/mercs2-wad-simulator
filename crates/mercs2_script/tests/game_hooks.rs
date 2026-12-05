@@ -36,8 +36,8 @@ struct Obj {
 struct HarnessHost {
     /// The player mechanism (`mercs2_player::PlayerWorld`) — the roster, the profile/economy singleton
     /// and the callback registry. A real mechanism, not a stand-in, so these hooks cannot pass against
-    /// a fake that has drifted from the crate under test.
-    player: mercs2_player::PlayerWorld,
+    /// a fake that has drifted from the crate under test. In a cell, as the hooks lend borrows of it.
+    player: RefCell<mercs2_player::PlayerWorld>,
     objs: HashMap<u64, Obj>,
     next_guid: u64,
     named: HashMap<String, u64>,
@@ -69,15 +69,15 @@ impl HarnessHost {
         let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
         let player_key = u64::from(guids.borrow_mut().mint_runtime());
         let mut h = HarnessHost {
-            player: mercs2_player::PlayerWorld::single_player(player_key),
+            player: RefCell::new(mercs2_player::PlayerWorld::single_player(player_key)),
             guids,
             ..Default::default()
         };
-        h.player.profile.set_fuel_capacity(100);
+        h.player.get_mut().profile.set_fuel_capacity(100);
         let g = h.spawn_obj("Mattias");
         // Possess the spawned character from slot 0, so `Player.Get*Character` resolve to it.
         mercs2_player::possession::attach_to_character(
-            &mut h.player.roster,
+            &mut h.player.get_mut().roster,
             0,
             g,
             mercs2_player::CheatFlags::default(),
@@ -94,7 +94,7 @@ impl HarnessHost {
     /// `Object.*(Player.GetAnyCharacter())` call sites misses and reads the "no such object" default.
     fn resolve(&self, guid: u64) -> u64 {
         if guid == mercs2_player::ANY_CHARACTER_SENTINEL {
-            self.player.roster.local().map(|p| p.character).unwrap_or(guid)
+            self.player.borrow().roster.local().map(|p| p.character).unwrap_or(guid)
         } else {
             guid
         }
@@ -190,11 +190,11 @@ impl EngineHost for HarnessHost {
     fn hud_ref(&self) -> Option<&mercs2_ui::WidgetTree> {
         Some(&self.hud)
     }
-    fn player_world(&mut self) -> Option<&mut mercs2_player::PlayerWorld> {
-        Some(&mut self.player)
+    fn player_world(&mut self) -> Option<std::cell::RefMut<'_, mercs2_player::PlayerWorld>> {
+        Some(self.player.borrow_mut())
     }
-    fn player_world_ref(&self) -> Option<&mercs2_player::PlayerWorld> {
-        Some(&self.player)
+    fn player_world_ref(&self) -> Option<std::cell::Ref<'_, mercs2_player::PlayerWorld>> {
+        Some(self.player.borrow())
     }
 
     // object health/life/labels
@@ -453,10 +453,10 @@ fn a_gui_registration_parses_at_create() {
     let (r_made, e_made): (bool, bool) = sh.eval("return _r ~= nil, _e ~= nil").unwrap();
     assert!(r_made && e_made, "a player with a character registers");
     let owner: u64 = sh.eval::<mercs2_script::Guid>("return _p").unwrap().raw();
-    let at_create = h.borrow().player.roster.by_guid(owner).unwrap().character;
+    let at_create = h.borrow().player.borrow().roster.by_guid(owner).unwrap().character;
     assert_ne!(at_create, 0);
     // The player changes character after the registrations were made.
-    h.borrow_mut().player.roster.by_guid_mut(owner).unwrap().character = at_create + 1;
+    h.borrow_mut().player.get_mut().roster.by_guid_mut(owner).unwrap().character = at_create + 1;
     for event in [GuiEvent::ReticleUpdate, GuiEvent::WeaponEquippedUpdate] {
         let mut seen = Vec::new();
         sh.update_gui_event(
@@ -497,7 +497,7 @@ fn a_gui_registration_parses_at_create() {
         )
         .unwrap();
     assert!(no_owner && not_a_player && wrong_kind_arg && no_function);
-    h.borrow_mut().player.roster.by_guid_mut(owner).unwrap().character = 0;
+    h.borrow_mut().player.get_mut().roster.by_guid_mut(owner).unwrap().character = 0;
     let no_character: bool = sh.eval("return Event.CreatePersistent(Event.GuiReticleUpdate, {_p}, function() end, {}) == nil").unwrap();
     assert!(no_character, "a player with no character is no registration");
     assert_eq!(sh.gui_owners(GuiEvent::ReticleUpdate), [owner], "only the first registration exists");
@@ -658,16 +658,16 @@ fn gui_mode_cfunctions_install_the_input_capture_handler() {
     let (sh, h) = setup();
     let ok: bool = sh.eval("return GuiSetDialogBoxMode(Player.GetLocalPlayer(), true)").unwrap();
     assert!(ok);
-    assert_eq!(h.borrow().player.input_capture(), Some(InputCapture { mask: 0x101ffe, flag: false }));
+    assert_eq!(h.borrow().player.borrow().input_capture(), Some(InputCapture { mask: 0x101ffe, flag: false }));
     let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), true)").unwrap();
     assert!(ok);
-    assert_eq!(h.borrow().player.input_capture(), None, "a handler already installed is removed");
+    assert_eq!(h.borrow().player.borrow().input_capture(), None, "a handler already installed is removed");
     let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), true)").unwrap();
     assert!(ok);
-    assert_eq!(h.borrow().player.input_capture(), Some(InputCapture { mask: 0x7ffffe, flag: true }));
+    assert_eq!(h.borrow().player.borrow().input_capture(), Some(InputCapture { mask: 0x7ffffe, flag: true }));
     let ok: bool = sh.eval("return GuiSetSupportMenuMode(Player.GetLocalPlayer(), nil)").unwrap();
     assert!(ok);
-    assert_eq!(h.borrow().player.input_capture(), None);
+    assert_eq!(h.borrow().player.borrow().input_capture(), None);
     for call in [
         "GuiSetDialogBoxMode(Player.GetLocalPlayer())",
         "GuiSetDialogBoxMode(Player.GetLocalPlayer(), 1)",
@@ -677,7 +677,7 @@ fn gui_mode_cfunctions_install_the_input_capture_handler() {
     ] {
         let ok: bool = sh.eval(&format!("return {call}")).unwrap();
         assert!(!ok, "{call}");
-        assert_eq!(h.borrow().player.input_capture(), None, "{call}");
+        assert_eq!(h.borrow().player.borrow().input_capture(), None, "{call}");
     }
 }
 
