@@ -3001,8 +3001,9 @@ impl StreamingWorld {
     /// The `PopulationDensity` deactivate `0x66B3C0` (slot `+0x1C` = `0xBCCAC4`): with a record, the
     /// region remove `0x4D6590` -> `0x2465E50` ([`crate::population::RegionPool::remove`]). A region
     /// that holds its two name references releases them through the population lists
-    /// (`0x4E8510` / `0x4E9330`), which are not ported: that release is a hard stop. No region the
-    /// port has made holds them, since nothing runs the select `0x4D60E0` that acquires them yet.
+    /// (`0x4E8510` / `0x4E9330`, [`crate::population::lists::PopulationLists`]), which nothing applies the
+    /// region ops to yet: that release is a hard stop. No region the port has made holds them, since
+    /// nothing runs the select `0x4D60E0` that acquires them yet.
     fn population_density_deactivate(&mut self, key: u32) {
         let has_record = self.density_records.contains_key(&key);
         if !has_record {
@@ -3010,7 +3011,7 @@ impl StreamingWorld {
         }
         let ops = self.regions.remove(key, has_record);
         if !ops.is_empty() {
-            panic!("0x2465E50: the region of 0x{key:08X} releases {ops:?}; the population-list release 0x4E8510 / 0x4E9330 is not ported");
+            panic!("0x2465E50: the region of 0x{key:08X} releases {ops:?}; nothing applies region ops to the population lists (0x4E8510 / 0x4E9330) yet");
         }
         println!(
             "[regions] remove 0x{key:08X}; free {} pending {} active {}",
