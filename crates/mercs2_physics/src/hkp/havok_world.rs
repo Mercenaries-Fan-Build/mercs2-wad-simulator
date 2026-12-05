@@ -1451,6 +1451,11 @@ impl HavokWorld {
         }
     }
 
+    /// Whether handle `p` names a phantom: false once its last removeReference (`0x8DC750`) deleted it.
+    pub fn phantom_exists(&self, p: usize) -> bool {
+        self.phantoms.get(p).is_some()
+    }
+
     /// `+0xE4`: the phantoms in the world, in array order.
     pub fn world_phantoms(&self) -> &[usize] {
         &self.world_phantoms
