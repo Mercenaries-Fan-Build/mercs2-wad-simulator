@@ -104,7 +104,9 @@ fn every_drivable_cars_and_boats_control_seat_has_a_preset() {
             }
         }
     }
-    assert_eq!(checked, 603);
+    // 557 seats, one per (template, NAME) as the `SeatLink` container keeps them (`template_seats`): 46 records
+    // repeat a seat's NAME and share its row.
+    assert_eq!(checked, 557);
     let driver = pandemic_hash_m2("seat_driver");
     assert_eq!(missing, [(0x8000_85AA, driver), (0x8000_9D61, driver), (0x8000_A2A8, driver), (0x8000_A2AA, driver), (0x8000_A2AD, driver)]);
 }
