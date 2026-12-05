@@ -1299,6 +1299,17 @@ pub trait CarRayLinks<H> {
     fn shape(&self, root: H) -> Result<&RootShape, String>;
 }
 
+/// The runtime's phantom cast: the overlap set of an `hkpAabbPhantom` (`+0xC0`, count `+0xC4`, which the
+/// world's add `0x8D7760` and the broadphase's overlap callbacks keep) is not ported, so its castRay
+/// `0x8DE750` is an error naming it.
+pub struct UnportedPhantomCast;
+
+impl<H> PhantomRayCast<H> for UnportedPhantomCast {
+    fn cast_ray(&mut self, _input: &mercs2_physics::hkp::raycast::WorldRayCastInput, _collector: &mut dyn mercs2_physics::hkp::raycast::WorldRayHitCollector<H>) -> Result<(), String> {
+        Err("the phantom's castRay 0x8DE750 over its overlapping collidables (+0xC0, count +0xC4) is not ported: the world's phantoms keep no overlap set".into())
+    }
+}
+
 /// The world as the wheel casts see it: the car's owner, its phantom's cast `0x8DE750` and the hit roots'
 /// links.
 pub struct CarRays<'a, H> {
@@ -5965,7 +5976,8 @@ mod retail {
     }
 
     /// One addRayHit `0x412D70` of the exe's phantom cast: the root collidable, the cdBody chain's keys
-    /// from the leaf up to the root, and the output's normal, hitFraction and extraInfo words.
+    /// from the leaf up to the root, and the output's normal, hitFraction and extraInfo words, then the
+    /// collector's earlyOut (`+0x4`) as the call found it.
     struct CastAdd {
         root: u32,
         chain: Vec<u32>,
@@ -5974,8 +5986,9 @@ mod retail {
 
     /// The phantom casts `0x8DE750` of one wheel-cast gate row, replayed in order: each request (from, to,
     /// the enable byte, filterInfo) is compared with the exe's, and the addRayHit calls the exe's cast made
-    /// are fed to the port's collector in the exe's order. A request otherwise than the exe's, or a cast the
-    /// exe did not make, is counted in `differ` (the controls count it).
+    /// are fed to the port's collector in the exe's order, the collector's earlyOut before each compared
+    /// with the exe's (what the real cast prunes by). A request or earlyOut otherwise than the exe's, or a
+    /// cast the exe did not make, is counted in `differ` (the controls count it).
     struct CastReplay {
         casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>,
         differ: Vec<String>,
@@ -6003,6 +6016,9 @@ mod retail {
                 self.differ.push(format!("castRay request {got:08X?}, the exe's {want:08X?}"));
             }
             for a in adds {
+                if collector.early_out().to_bits() != a.out[6] {
+                    self.differ.push(format!("earlyOut {:08X} before an addRayHit, the exe's {:08X}", collector.early_out().to_bits(), a.out[6]));
+                }
                 let mut out = mercs2_physics::hkp::raycast::RayOutput::new();
                 out.normal = [0, 1, 2, 3].map(|k| f32::from_bits(a.out[k]));
                 out.hit_fraction = f32::from_bits(a.out[4]);
@@ -6249,6 +6265,63 @@ mod retail {
         println!("[car-cast] rows {}, with a cast {casting}; controls: first flipped {flipped}, ignore key moved {ignored}, body moved {moved}", rows.len());
         assert_eq!(casting, 269, "rows with a cast");
         assert_eq!((flipped, ignored, moved), (145, 19, casting), "rows first flipped changes; the ignore key moved changes (one ignore_ground row a car); the body 0.01 m higher changes");
+    }
+
+    /// The wheel casts' error arms, each run: on the first mid-mission car in its captured state (every
+    /// wheel due) the runtime's phantom cast [`UnportedPhantomCast`] errs naming `0x8DE750`, an owner without
+    /// its phantom errs naming the toggle's create arm `0x43281C`, and a guid of 0 errs naming `0x8DE940`
+    /// (the captured box holds the rays, so the clip passes); the template without wheels (`0x80009D61`)
+    /// casts nothing on its first call (the index then 0) and errs naming `0x44DA9C` on the next one that is
+    /// due (catalog #57).
+    #[test]
+    fn the_wheel_casts_unported_arms_are_errors() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let wheels = car_wheels();
+        let c = captured_cars().into_iter().next().expect("a captured car");
+        let record = cars.get(&c.template).unwrap_or_else(|| panic!("template 0x{:08X} has no record", c.template));
+        let m = unit(&mut w, c.model);
+        let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+        let records = CarRecords { physics: record, wheels: wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]) };
+        let b = car(records, &m, c.guid, &physics, IDENTITY_MATRIX, EnableBits { words: c.enable.clone() }, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+        let base = table_rows(include_str!("../gate_data/car_cast/base_MM.tsv")).into_iter().find(|r| hex(&r["guid"]) == c.guid).expect("the car's base row");
+        let links = CastLinks { roots: HashMap::new() };
+        let dt = f32::from_bits(0x3C88_8889);
+        let run = |s: &mut CastState, phantom: &mut dyn PhantomRayCast<u32>| s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &s.owner, phantom, links: &links }, dt, false).expect_err("an unported arm");
+        let all = |s: &mut CastState| s.actor.cast_index = -1;
+        let mut s = cast_state(&b, c.guid, &base, "-");
+        all(&mut s);
+        let e = run(&mut s, &mut UnportedPhantomCast);
+        assert!(e.contains("0x8DE750"), "{e}");
+        let mut s = cast_state(&b, c.guid, &base, "-");
+        all(&mut s);
+        s.owner.phantom = None;
+        let e = run(&mut s, &mut UnportedPhantomCast);
+        assert!(e.contains("0x43281C"), "{e}");
+        let mut s = cast_state(&b, c.guid, &base, "-");
+        all(&mut s);
+        s.owner.guid = 0;
+        let e = run(&mut s, &mut UnportedPhantomCast);
+        assert!(e.contains("0x8DE940"), "{e}");
+
+        // The template without wheels.
+        let template = 0x8000_9D61;
+        let model = templates.models[&template];
+        let m = crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)).unwrap_or_else(|e| panic!("{e}")).expect("a model");
+        let physics = templates.physics.get(&template).copied().unwrap_or_default();
+        let mut counter = 0;
+        let b = car(CarRecords { physics: &cars[&template], wheels: &[] }, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        let mut actor = b.actor.expect("the actor");
+        assert_eq!((actor.wheels.len(), actor.cast_index), (0, -1), "no wheels, every wheel due");
+        let owner = CarRayOwner { guid: template, phantom: Some(CarPhantom { aabb: [[0.0; 4]; 2] }) };
+        let body = &b.bodies[0].body;
+        actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, false).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(actor.cast_index, 0, "the index after casting no wheel");
+        actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, false).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(actor.cast_index, 0, "no cast due: nothing changes");
+        let e = actor.wheel_casts(body, false, &mut CarRays { owner: &owner, phantom: &mut UnportedPhantomCast, links: &links }, dt, true).expect_err("the unwritten wheel slot");
+        assert!(e.contains("0x44DA9C"), "{e}");
     }
 
     /// applyAction `0x44DB60` from its entry through the frame (part a) and the suspension `0x449DC0`
