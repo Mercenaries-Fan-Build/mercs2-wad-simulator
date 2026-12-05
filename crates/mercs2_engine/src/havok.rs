@@ -3920,38 +3920,41 @@ mod retail {
         assert!(control.bodies[0].body.motion.com_local.iter().all(|v| !v.is_nan()), "car 0x{:08X} with its wheels: {:?}", c.guid, control.bodies[0].body.motion.com_local);
     }
 
-    /// G3a: the P2b hull's points. `gate_data/car_hull/car_hull_MM.tsv` (the notes repo's
-    /// `vehicle_bodies/gate/car_hull.py`) runs the exe's `0x4363A0` in the emulator on the two cars of
-    /// `20261021_chris-jacobs-mid-mission` whose owner holds the hull (`+0x164`), with the slot's own
-    /// arguments, and records at its call of `0x906AD0` the wheel box, the model box `0x41B1E0` left and
-    /// the 16 points; it then runs the rest (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`) and the
-    /// shape it returns equals the captured `+0x164` hull on both (radius, aabb, the 16 vertices' blocks,
-    /// the 10 planes), so the table's hull columns are the exe's own. [`car_hull_points`] with the
-    /// template's records, the model and the captured bitset gives the wheel box, the model box and the
-    /// points bit for bit. Negative controls: with the record's `SuspCmpLength`s (`+0x60`, `+0x88`, the
-    /// actor's field) in place of the `Radius`es, the wheel box differs; with no node enabled, the model
-    /// box differs.
+    /// G3a: the P2b hull's points. `gate_data/car_hull/car_hull_{MM,WI}.tsv` (the notes repo's
+    /// `vehicle_bodies/gate/car_hull.py`) run the exe's `0x4363A0`, which does not read `UseIkarugaShape`,
+    /// in the emulator on every car of `20261021_chris-jacobs-mid-mission` (19, 13 templates) and
+    /// `20261021_chris-jacobs-flying-winch` (3), with the slot's own arguments, and record at its call of
+    /// `0x906AD0` the wheel box, the model box `0x41B1E0` left and the 16 points; then the rest
+    /// (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`). On the two mid-mission cars whose owner holds
+    /// the hull (`+0x164`, the two whose record has `UseIkarugaShape` = 1) the returned shape equals the
+    /// captured one (radius, aabb, the 16 vertices' blocks, the 10 planes), so the hull columns are the
+    /// exe's own. [`car_hull_points`] with the template's records, the model and the captured bitset gives
+    /// every car's wheel box, model box and points bit for bit. Negative controls on every car: with the
+    /// record's `SuspCmpLength`s (`+0x60`, `+0x88`, the actor's field) in place of the `Radius`es, the
+    /// wheel box differs; with no node enabled, the model box differs.
     #[test]
-    fn the_mid_mission_hull_points_are_the_exes() {
+    fn the_captured_cars_hull_points_are_the_exes() {
         let mut w = open_vz_wad();
         let cars = car_records();
         let wheels = car_wheels();
-        let rows = table_rows(include_str!("../gate_data/car_hull/car_hull_MM.tsv"));
-        assert_eq!(rows.len(), 2, "the capture's hull cars");
-        let g1 = captured_cars();
+        let mut rows = table_rows(include_str!("../gate_data/car_hull/car_hull_MM.tsv"));
+        assert_eq!(rows.len(), 19, "the mid-mission capture's cars");
+        rows.extend(table_rows(include_str!("../gate_data/car_hull/car_hull_WI.tsv")));
+        assert_eq!(rows.len(), 22, "the two captures' cars");
+        let mut held = 0;
         for r in &rows {
             let (guid, template, model) = (hex(&r["guid"]), hex(&r["template"]), hex(&r["model"]));
-            assert_eq!(r["hull_vt"], r["cap_vt"], "car 0x{guid:08X}: the emulated hull against the captured one");
-            for k in ["radius", "half", "center", "nverts", "blocks", "planes"] {
-                assert_eq!(r[&format!("hull_{k}")], r[&format!("cap_{k}")], "car 0x{guid:08X}: the emulated hull's {k} against the captured one");
-            }
-            let c = g1.iter().find(|c| c.guid == guid).unwrap_or_else(|| panic!("car 0x{guid:08X} is not in the G1 table"));
-            assert!(c.extra_hull, "car 0x{guid:08X}: the G1 table has no hull for it");
             let record = cars.get(&template).unwrap_or_else(|| panic!("template 0x{template:08X} has no record"));
-            assert_eq!(record.i32(CAR_USE_IKARUGA_SHAPE), 1, "car 0x{guid:08X}: UseIkarugaShape");
+            assert_eq!(record.i32(CAR_USE_IKARUGA_SHAPE) == 1, r["cap_vt"] != "-", "car 0x{guid:08X}: UseIkarugaShape against the owner's +0x164");
+            if r["cap_vt"] != "-" {
+                for k in ["vt", "radius", "half", "center", "nverts", "blocks", "planes"] {
+                    assert_eq!(r[&format!("hull_{k}")], r[&format!("cap_{k}")], "car 0x{guid:08X}: the emulated hull's {k} against the captured one");
+                }
+                held += 1;
+            }
             let m = unit(&mut w, model);
             let records = CarRecords { physics: record, wheels: wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]) };
-            let enable = EnableBits { words: c.enable.clone() };
+            let enable = EnableBits { words: r["enable"].split(',').map(hex).collect() };
             let h = car_hull_points(records, &m, &enable, guid).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("car 0x{guid:08X}: no hull points"));
             let six = |b: [f32; 6]| b.map(f32::to_bits);
             assert_eq!(six(h.wheel_box), words::<6>(&r["wheel_box"]), "car 0x{guid:08X}: the wheel box");
@@ -3963,10 +3966,11 @@ mod retail {
             susp.words[CAR_REAR_RADIUS / 4] = record.words[CAR_REAR_SUSP_CMP_LENGTH / 4];
             let control = car_hull_points(CarRecords { physics: &susp, ..records }, &m, &enable, guid).unwrap_or_else(|e| panic!("{e}")).expect("points");
             assert_ne!(six(control.wheel_box), words::<6>(&r["wheel_box"]), "car 0x{guid:08X}: SuspCmpLength for Radius gives the exe's wheel box");
-            let none = EnableBits { words: vec![0; c.enable.len()] };
+            let none = EnableBits { words: vec![0; enable.words.len()] };
             let control = car_hull_points(records, &m, &none, guid).unwrap_or_else(|e| panic!("{e}")).expect("points");
             assert_ne!(six(control.model_box), words::<6>(&r["model_box"]), "car 0x{guid:08X}: no node enabled gives the exe's model box");
         }
+        assert_eq!(held, 2, "cars whose owner holds the hull");
     }
 
     /// The placed hi-res terrain tiles of `layers_static`.
