@@ -1,0 +1,377 @@
+//! The ambient placer `FUN_00508D90` (the [`AmbientPlacer`] seam `density_update` calls) with its route scan
+//! `0x4DFF10`, the lane bounds `0x4DF3B0` (lane test `0x4DF360`), the lane pickers `0x500090` / `0x500100` and the
+//! integer draw `0x45D910`, ported from the PC v1.0 bytes (gate P7).
+//!
+//! A route list (`0x17965B8 + slot * 0x1218`, [`RouteList`]) holds the roads ahead of a player as distance ranges along
+//! the route. The placer takes the entries whose range holds the key (`xmm4`), turns each into a road and a place along
+//! it ([`route_candidates`]), keeps those heading the way the flags ask, looks the road up ([`RoadLookup`], the
+//! seam for `0x4DF720`), and asks the spawn `0x50AEC0` ([`AmbientSpawner`], the seam) for a person on each
+//! sidewalk lane or a group of vehicles on the first road lane. Neither seam is ported here: the road lookup
+//! reads the `Road` / `LaneData` / `LaneZeroDirection` containers, the runtime road table `0x1794908` and the road's
+//! `path` asset; the spawn `0x50AEC0` builds the entity. The lists' fill (under `FUN_00503020`) is not ported either.
+//!
+//! State: the vehicle cursor `[0x198D90C]` ([`RoutePlacer::cursor`]; only `0x5090D3` / `0x5090EE` address it, scan of
+//! every section of the unpacked exe) and the game LCG `[0xDFCBAC]`; gate P7 checks that a call writes nothing else.
+
+use mercs2_core::random::Lcg;
+use mercs2_physics::hkp::sse;
+
+use crate::density::{above, at_least, AmbientPlacer, PlaceRequest, LIST_SLOTS};
+
+/// Candidates `0x4DFF10` keeps (`cmp eax, 0x80` at `0x4DFF54` / `0x4E002B`), and entries a list holds (`+0x10` to
+/// `+0x810`, 16 bytes each).
+pub const ROUTE_CAP: usize = 0x80;
+
+/// `[0xB977F8]` = 1e-4: the shortest stretch of the route's first road `0x4DFF10` places on.
+const MIN_STRETCH: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xD1E430]` = 45.0 and `[0xB9B714]` = 80.0: the float the people spawn passes, by the flags (`0x508E0E..0x508E32`).
+const NEAR: f32 = 45.0;
+const FAR: f32 = 80.0;
+/// `[0xB977CC]` = 15.0: the request word `+0x38` (`0x508E9C`).
+const REQUEST_15: f32 = 15.0;
+/// `[0xB92874]` = 2.0: the gate float's factor against the path length (`0x508F79`).
+const GATE_FACTOR: f32 = 2.0;
+/// `[0xBBB99C]` = 0.5: half a lane's width (`0x4DF3D5`) and the people spread (`0x50902E`).
+const HALF: f32 = 0.5;
+/// `[0xBEAD10]` = 35.0: the float the vehicle spawn passes (`0x509180`).
+const VEHICLE_FLOAT: f32 = 35.0;
+
+/// One entry of a route list (16 bytes at `+0x10 + 0x10 i`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RouteEntry {
+    /// `+0` / `+4`: the stretch of the route this road covers, in metres from the route's start.
+    pub from: f32,
+    pub to: f32,
+    /// `+8`: the road's key (the lookup's argument).
+    pub road: u32,
+    /// `+0xC`: not read by the placer.
+    pub b12: u8,
+    /// `+0xD`: `0xFF` when the route runs the road backwards (`0x4E00AD`); its sign-extension is the candidate's side.
+    pub dir: u8,
+    /// `+0xE` (i16): 0 for the road the route starts on (read through the list's head), else the heading.
+    pub heading: i16,
+}
+
+/// A route list (`0x17965B8 + slot * 0x1218`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RouteList {
+    /// `+4`: where on its first road the route starts (a fraction of the road).
+    pub start: f32,
+    /// `+8`: that road's length.
+    pub length: f32,
+    /// `+0xC`: non-zero when the route runs the first road forwards.
+    pub forward: u32,
+    /// `+0x10`: the entries (`+0` holds their count).
+    pub entries: Vec<RouteEntry>,
+    /// `+0x810`: the entries in route order (one index per entry); the scan walks them in this order and stops at the
+    /// first that starts past the key.
+    pub order: Vec<u32>,
+}
+
+/// One candidate `0x4DFF10` writes: four parallel arrays on the placer's stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candidate {
+    /// `esp+0xE8`: the side (1 / -1).
+    pub side: i32,
+    /// `esp+0x2E8`: the road.
+    pub road: u32,
+    /// `esp+0x6E8`: the place along the road, a fraction.
+    pub t: f32,
+    /// `esp+0x4E8`: the heading (the entry's i16; 1 / -1 for the first road).
+    pub heading: i32,
+}
+
+/// `FUN_004DFF10`: the candidates of a route list for a key, at most [`ROUTE_CAP`]. Entries in route order: one that
+/// starts past the key ends the scan, one that ends before it is passed. A road with a heading gives one candidate
+/// (`0x4E00A7`): its side the entry's `+0xD` sign-extended, `t` = `(key - from) / (to - from)`, or one minus that when
+/// `+0xD` is `0xFF`. The first road (heading 0) gives up to two, read through the list's head: ahead of the start in
+/// the route's direction (heading 1) and behind it (heading -1), each when the stretch that way is at least 1e-4 and
+/// at least the key, `t` = the start moved by `key / stretch`.
+pub fn route_candidates(list: &RouteList, key: f32) -> Result<Vec<Candidate>, String> {
+    if list.order.len() != list.entries.len() || list.entries.len() > ROUTE_CAP {
+        return Err(format!(
+            "route list: {} entries, {} order indices (the list holds at most {ROUTE_CAP}, one index each)",
+            list.entries.len(),
+            list.order.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for &i in &list.order {
+        if out.len() >= ROUTE_CAP {
+            break;
+        }
+        let e = list.entries.get(i as usize).ok_or_else(|| {
+            format!("0x4DFF6C: route order index {i} past the list's {} entries", list.entries.len())
+        })?;
+        if above(e.from, key) {
+            break;
+        }
+        if above(key, e.to) {
+            continue;
+        }
+        let span = sse::sub(e.to, e.from);
+        let off = sse::sub(key, e.from);
+        if e.heading != 0 {
+            let f = sse::div(off, span);
+            out.push(Candidate {
+                side: e.dir as i8 as i32,
+                road: e.road,
+                t: if e.dir != 0xFF { f } else { sse::sub(1.0, f) },
+                heading: e.heading as i32,
+            });
+            continue;
+        }
+        let fw = list.forward != 0;
+        let (start, length) = (list.start, list.length);
+        let ahead = sse::mul(length, if fw { sse::sub(1.0, start) } else { start });
+        if !(above(MIN_STRETCH, ahead) || above(key, ahead)) {
+            let q = sse::div(key, ahead);
+            let t = if fw { sse::add(start, q) } else { sse::sub(start, q) };
+            out.push(Candidate { side: if fw { 1 } else { -1 }, road: e.road, t, heading: 1 });
+        }
+        if out.len() >= ROUTE_CAP {
+            continue;
+        }
+        let behind = sse::mul(length, if fw { start } else { sse::sub(1.0, start) });
+        if above(MIN_STRETCH, behind) || above(key, behind) {
+            continue;
+        }
+        let q = sse::div(key, behind);
+        let t = if fw { sse::sub(start, q) } else { sse::add(start, q) };
+        out.push(Candidate { side: if fw { -1 } else { 1 }, road: e.road, t, heading: -1 });
+    }
+    Ok(out)
+}
+
+/// What the road lookup `0x4DF720` answers for a road: its 0x28-byte struct (word 2, `+8`, is written by neither the
+/// lookup nor the placer and is carried as 0), the road's `path` asset's `+0x38` and its `LaneData` record (4 lanes ×
+/// {type, offset, width, centre}).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadView {
+    pub words: [u32; 10],
+    pub length: f32,
+    pub lanes: [u32; 16],
+}
+
+/// The road lookup `0x4DF720` (`= [0x2459328]` = `0x247C5E0`): `None` when it returns false.
+pub trait RoadLookup {
+    fn lookup(&mut self, road: u32) -> Result<Option<RoadView>, String>;
+}
+
+/// `FUN_004DF3B0` with the lane test `0x4DF360` (a lane is there when its type is not 3): per lane, whether it is
+/// there and its two bounds across the road. Lane 0 spans its centre ± half its width; each later lane starts at its
+/// `+0xC`, plus the previous present lane's outer bound when its offset word (`+4`) is 0, and ends its width further.
+/// Lane 3 tests lane 2's offset word, not its own (`0x4DF48A`: `cmp [ecx+0x24]`). A missing lane's bounds are 0 and
+/// it does not move the running bound.
+pub fn lane_bounds(lanes: &[u32; 16]) -> ([u8; 4], [f32; 4], [f32; 4]) {
+    let f = |i: usize| f32::from_bits(lanes[i]);
+    let (mut mask, mut lo, mut hi) = ([0u8; 4], [0f32; 4], [0f32; 4]);
+    let mut outer = 0f32;
+    for i in 0..4 {
+        if lanes[4 * i] == 3 {
+            continue;
+        }
+        mask[i] = 1;
+        if i == 0 {
+            lo[0] = sse::sub(f(3), sse::mul(f(2), HALF));
+            hi[0] = sse::add(sse::mul(f(2), HALF), f(3));
+        } else {
+            let offset_word = if i == 3 { lanes[9] } else { lanes[4 * i + 1] };
+            let mut a = f(4 * i + 3);
+            if offset_word == 0 {
+                a = sse::add(a, outer);
+            }
+            lo[i] = a;
+            hi[i] = sse::add(f(4 * i + 2), a);
+        }
+        outer = hi[i];
+    }
+    (mask, lo, hi)
+}
+
+/// `FUN_00500090` (`eax` = the first lane to try): the first lane from there whose type is 0, or -1.
+pub fn sidewalk_lane(lanes: &[u32; 16], from: i32) -> i32 {
+    (from.max(0)..4).find(|&i| lanes[4 * i as usize] == 0).unwrap_or(-1)
+}
+
+/// `FUN_00500100`: the first lane whose type is 1, or -1.
+pub fn road_lane(lanes: &[u32; 16]) -> i32 {
+    (0..4).find(|&i| lanes[4 * i as usize] == 1).unwrap_or(-1)
+}
+
+/// The request `0x508D90` hands the spawn `0x50AEC0` (`eax` = its frame at `esp+0x28`, five stack words). Only the
+/// words the placer and the lookup write are carried; `esp+0x28..0x53` and the road struct's `+8` are not written in
+/// this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbientSpawn {
+    /// Stack word 0: 5 (flag `0x10`), 3 (flag 8), 0 (flag 1), else 1.
+    pub kind: u32,
+    /// Stack words 1..4: people `(0, 1, 45 or 80, 1)`, vehicles `(1, 0, 35, n)` (floats as bits).
+    pub args: [u32; 4],
+    /// `esp+0x54`: the place along the road, clamped into `[gate / length, 1 - gate / length]`.
+    pub t: f32,
+    /// `esp+0x58`: 0.
+    pub w58: u32,
+    /// `esp+0x5C`: people `(0.5 - u) * 0.5`, vehicles `u` (`u` a unit draw).
+    pub spread: f32,
+    /// `esp+0x60`: 15.0.
+    pub w60: f32,
+    /// `esp+0x64`: 0.
+    pub w64: u32,
+    /// `esp+0x68`: the road.
+    pub road: u32,
+    /// `esp+0x6C`: the lane, negated on the side below 0.
+    pub lane: i32,
+    /// `esp+0x70..0x73`: 0, 1, the vehicle cursor's bit 0 (people 0), 0.
+    pub bytes: [u8; 4],
+    /// `esp+0x74`: the lookup's struct.
+    pub road_view: RoadView,
+    /// `esp+0x9C`: the path asset's `+0x38`.
+    pub length: f32,
+    /// `esp+0xA0..0xC3`: [`lane_bounds`].
+    pub mask: [u8; 4],
+    pub lo: [f32; 4],
+    pub hi: [f32; 4],
+    /// `esp+0xC4`: the side (people: the candidate's, negated by flag 2; vehicles: from the cursor's bit 1).
+    pub side: i32,
+    /// `esp+0xC8`: the lane index.
+    pub lane_index: i32,
+}
+
+/// The spawn `0x50AEC0` (ret `0x14`): true when it placed.
+pub trait AmbientSpawner {
+    fn spawn(&mut self, s: &AmbientSpawn) -> Result<bool, String>;
+}
+
+/// The placer over the route lists, with its two seams and the vehicle cursor `[0x198D90C]`.
+pub struct RoutePlacer<'a> {
+    pub lists: &'a [RouteList; LIST_SLOTS],
+    /// `[0x198D90C]`: 0 at load (zero fill past `.data`'s raw size), 4 in the mid-mission capture.
+    pub cursor: &'a mut i32,
+    pub roads: &'a mut dyn RoadLookup,
+    pub spawner: &'a mut dyn AmbientSpawner,
+}
+
+impl AmbientPlacer for RoutePlacer<'_> {
+    fn place(&mut self, req: &PlaceRequest, rng: &mut Lcg) -> Result<i32, String> {
+        let list = self.lists.get(req.slot).ok_or_else(|| format!("placer: list slot {} past {LIST_SLOTS}", req.slot))?;
+        place(list, req, rng, self.cursor, self.roads, self.spawner)
+    }
+}
+
+/// `FUN_00508D90`: place up to `req.count` along `list` and return how many were placed; 0 when the list is empty
+/// (`0x508DA6`), and 0 also when a vehicle candidate's road has no road lane (`0x509162` → `0x508DA6`), whatever was
+/// placed before it in this call (retail defect #62).
+pub fn place(
+    list: &RouteList,
+    req: &PlaceRequest,
+    rng: &mut Lcg,
+    cursor: &mut i32,
+    roads: &mut dyn RoadLookup,
+    spawner: &mut dyn AmbientSpawner,
+) -> Result<i32, String> {
+    if list.entries.is_empty() {
+        return Ok(0);
+    }
+    let fl = req.flags as u8;
+    let (b11, b10, b12) = if fl & 0x10 != 0 {
+        (true, false, false)
+    } else if fl & 8 != 0 {
+        (false, true, false)
+    } else {
+        (false, false, fl & 1 != 0)
+    };
+    let b13 = fl & 2 != 0;
+    let b4 = fl & 4 != 0;
+    let heading = if b4 { -1 } else { 1 };
+    let float = if b11 || (b4 && !b12 && !b10) { NEAR } else { FAR };
+    let kind = if b11 {
+        5
+    } else if b10 {
+        3
+    } else {
+        u32::from(!b12)
+    };
+    let mut placed = 0i32;
+    for c in route_candidates(list, req.reach)? {
+        if placed >= req.count {
+            return Ok(placed);
+        }
+        if c.heading != heading {
+            continue;
+        }
+        let Some(view) = roads.lookup(c.road)? else { continue };
+        let length = view.length;
+        let (mask, lo, hi) = lane_bounds(&view.lanes);
+        let side = if b13 { c.side.wrapping_neg() } else { c.side };
+        if at_least(sse::mul(req.gate, GATE_FACTOR), length) {
+            continue;
+        }
+        let low = sse::div(req.gate, length);
+        let high = sse::sub(1.0, low);
+        let t = if above(low, c.t) {
+            low
+        } else if above(c.t, high) {
+            high
+        } else {
+            c.t
+        };
+        let mut s = AmbientSpawn {
+            kind,
+            args: [0; 4],
+            t,
+            w58: 0,
+            spread: 0.0,
+            w60: REQUEST_15,
+            w64: 0,
+            road: c.road,
+            lane: 0,
+            bytes: [0, 1, 0, 0],
+            road_view: view,
+            length,
+            mask,
+            lo,
+            hi,
+            side,
+            lane_index: 0,
+        };
+        if req.individual {
+            let mut lane = sidewalk_lane(&view.lanes, 0);
+            while lane >= 0 {
+                s.lane_index = lane;
+                s.lane = if side < 0 { lane.wrapping_neg() } else { lane };
+                s.spread = sse::mul(sse::sub(HALF, rng.next_unit()), HALF);
+                s.args = [0, 1, float.to_bits(), 1];
+                if spawner.spawn(&s)? {
+                    placed += 1;
+                    if placed >= req.count {
+                        return Ok(placed);
+                    }
+                }
+                lane = sidewalk_lane(&view.lanes, lane + 1);
+            }
+        } else {
+            let cur = if *cursor >= 4 { 0 } else { *cursor };
+            s.bytes[2] = u8::from(cur & 1 != 0);
+            let vside = if cur & 2 != 0 { 1 } else { -1 };
+            *cursor = cur.wrapping_add(1);
+            s.spread = rng.next_unit();
+            s.side = vside;
+            let lane = road_lane(&view.lanes);
+            if lane < 0 {
+                return Ok(0);
+            }
+            s.lane_index = lane;
+            s.lane = if vside < 0 { -lane } else { lane };
+            let n = (rng.next_draw() % 2) as i32 + 1;
+            s.args = [1, 0, VEHICLE_FLOAT.to_bits(), n as u32];
+            if spawner.spawn(&s)? {
+                placed += n;
+                if placed >= req.count {
+                    return Ok(placed);
+                }
+            }
+        }
+    }
+    Ok(placed)
+}
