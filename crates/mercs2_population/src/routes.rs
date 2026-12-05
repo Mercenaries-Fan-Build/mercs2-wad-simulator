@@ -16,8 +16,8 @@ use mercs2_physics::hkp::sse;
 
 use crate::density::above;
 use crate::placer::{RoadLookup, RouteEntry, RouteList, ROUTE_CAP};
-use crate::regions::{RoadIntersections, NO_KEY};
-use crate::roads::{component_row, x87_copy, KeyTable, RoadContainer, RoadSource};
+use crate::regions::{build_intersection, IntersectionLinks, LineRegions, RegionPool, RoadIntersections, NO_KEY};
+use crate::roads::{x87_copy, KeyTable, RoadSource};
 
 /// `[0xB977F8]` = 1e-4: the shortest stretch an entry takes (`0x4DF849`) and the shortest road the fill starts on
 /// (`0x4DFD7C`).
@@ -42,16 +42,23 @@ pub trait Junctions {
     /// The row of `key`, its roads `+0x4C..+0x60`. The walk reads it through `0x64A090`, the container's fast path
     /// (its flags `[0x17BFE30]` bit 3): the slot of the key or of the first empty slot, then `cmp [keys + 4 slot], -1`.
     fn roads(&self, key: u32) -> Result<Option<[u32; JUNCTION_ROADS]>, String>;
-    /// `FUN_004DE3C0(key, row)` then the container's insert `0x64A600` (with its count `[0x17BFE70]` and, when
-    /// `[0xCFB58A]` is set, `0x665590`): `Ok(false)` when `0x4DE3C0` answers false. The walk reads the row again after
-    /// it (`0x5857E0`).
+    /// `FUN_004DE3C0(out, key)` into a stack element, then the container's insert `0x64A600` (with its count
+    /// `[0x17BFE70]` and, when `[0xCFB58A]` is set, `0x665590`): `Ok(false)` when `0x4DE3C0` answers false. The walk
+    /// reads the row again after it (`0x5857E0`).
     fn build(&mut self, key: u32) -> Result<bool, String>;
 }
 
-/// The engine's [`Junctions`]: the [`RoadIntersections`] container and the rows the build reads.
+/// The engine's [`Junctions`]: the [`RoadIntersections`] container and what the build reads.
 pub struct JunctionRows<'a> {
     pub rows: &'a mut RoadIntersections,
     pub source: &'a dyn RoadSource,
+    pub links: &'a dyn IntersectionLinks,
+    /// The region pool and lineregions the build's `0x4DEC10` reads.
+    pub pool: &'a RegionPool,
+    pub lines: &'a dyn LineRegions,
+    /// The keys a build added to the container, in order: for each the walk calls `0x665590(key, [0x17BFE2C])` (the
+    /// component-change notify) when `[0xCFB58A]` is set (1 in both captures); the caller applies it.
+    pub added: Vec<u32>,
 }
 
 impl Junctions for JunctionRows<'_> {
@@ -72,13 +79,16 @@ impl Junctions for JunctionRows<'_> {
         Ok(self.rows.find(key)?.map(|s| self.rows.arms[s].enabled))
     }
 
-    /// `0x4DE3C0`'s first step: no `RoadIntersection` row (own or the template's, `0x5857E0` at `0x4DE3D7`): false
-    /// (`0x4DE3E6`). With a row it builds the element (`0x4DE3F1..0x4DEC03`), which is not ported: an error.
+    /// [`build_intersection`] (`0x4DE3C0`, false without a `RoadIntersection` row), then
+    /// [`RoadIntersections::insert`] (`0x64A600`); when the insert added the key (`[0x17BFE44]` changed, `0x4DFA70`),
+    /// [`RoadIntersections::built`] + 1 and the key goes on [`JunctionRows::added`].
     fn build(&mut self, key: u32) -> Result<bool, String> {
-        if component_row(self.source, RoadContainer::RoadIntersection, key).is_none() {
-            return Ok(false);
+        let Some(el) = build_intersection(self.source, self.links, self.pool, self.lines, key)? else { return Ok(false) };
+        if self.rows.insert(key, el)? {
+            self.rows.built = self.rows.built.wrapping_add(1);
+            self.added.push(key);
         }
-        Err(format!("0x4DFA4A: RtRoadIntersection 0x{key:08X} has no element; its build 0x4DE3C0 is not ported"))
+        Ok(true)
     }
 }
 
