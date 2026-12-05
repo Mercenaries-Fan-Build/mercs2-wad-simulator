@@ -2,9 +2,12 @@
 //! component names. Its `data` chunk body is `u16 version, u16 1, u32 n, n × vec3` in the entity's local
 //! space (`docs/placement_data_format.md` §2.6).
 //!
-//! The game builds an AI route from it in `FUN_0057D280`, which accepts the asset only when its version
-//! word is 2 or 4 (`+0x14` of the resident asset) and otherwise builds no route. The body's first u16 is
-//! read as that word; the resident asset's header layout around it is not read.
+//! The game builds an AI route from it in `FUN_0057D280`, which accepts the asset only when the resident
+//! asset's `+0x14` is 2 or 4 (the road lookup's `0x441810` tests the same) and otherwise builds no route.
+//! That word is the asset's load state, not the body's first u16: the ctor `0x460BA0` writes 0 and the
+//! loader `0x460C50` writes 2 once it has read the `data` chunk (`0x460D07`). [`points`] refusing a body
+//! whose first u16 is not 2 or 4 is therefore not that test; which word of the body the loader's reader
+//! `0x460EC0` (SecuROM) takes as the version is not read.
 
 /// The version words `FUN_0057D280` accepts.
 pub const ACCEPTED_VERSIONS: [u16; 2] = [2, 4];
