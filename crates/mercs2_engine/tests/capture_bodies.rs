@@ -317,16 +317,16 @@ fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key:
     let (matrix, enable, mut counter) = (havok::placed_entity_matrix(o.pos, o.quat), model.enable_bits(&model.intact), 0u16);
     let groups = havok::groups(None, &mut counter);
     let refusal = match (o.terrain_mesh, havok::placed_owner(&o.physics)) {
-        (Some(_), _) => match havok::fixed_unit(&model, havok::class_record(havok::TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), matrix, enable, groups) {
+        (Some(_), _) => match havok::fixed_unit(&model, havok::class_record(havok::TERRAIN_OWNER).unwrap_or_else(|e| panic!("{e}")), matrix, enable, groups, &[]) {
             Ok(FixedUnit::Interim(why)) => Some(why),
             _ => None,
         },
-        (None, PlacedOwner::Static) => match havok::fixed_unit(&model, &havok::static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("0x{key:08X}: {e}")), matrix, enable, groups) {
+        (None, PlacedOwner::Static) => match havok::fixed_unit(&model, &havok::static_record(o.physics.building.as_ref()).unwrap_or_else(|e| panic!("0x{key:08X}: {e}")), matrix, enable, groups, &[]) {
             Ok(FixedUnit::Interim(why)) => Some(why),
             _ => None,
         },
         (None, PlacedOwner::Out(why)) => Some(why),
-        (None, PlacedOwner::Prop) => match havok::prop_unit(&model, key, &o.physics, matrix, enable, groups) {
+        (None, PlacedOwner::Prop) => match havok::prop_unit(&model, key, &o.physics, matrix, enable, groups, &[]) {
             Ok(PropUnit::Interim(why)) => Some(why),
             _ => None,
         },
