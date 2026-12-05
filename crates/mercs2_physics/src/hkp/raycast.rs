@@ -1349,7 +1349,7 @@ fn same_point(a: &Vec4, b: &Vec4, eps: f32) -> bool {
 ///   the SSE sum (dz² + dy²) + dx², unordered included; `0x414521` returns the zero stored at `0x4143F7`);
 /// - else r = |P − from_user| / f32(|to_user − from_user|) (x87), +0.0 when r is below 0, 1.0 when its
 ///   f32 is above 1.0, else its f32.
-fn record_point_fraction(from: &Vec4, to: &Vec4, hf: f32, from_user: &Vec4, to_user: &Vec4) -> (Vec4, f32) {
+pub(crate) fn record_point_fraction(from: &Vec4, to: &Vec4, hf: f32, from_user: &Vec4, to_user: &Vec4) -> (Vec4, f32) {
     let d = [0, 1, 2, 3].map(|k| sse::mul(sse::sub(to[k], from[k]), hf));
     let p = [sse::add(from[0], d[0]), sse::add(from[1], d[1]), sse::add(d[2], from[2]), sse::add(d[3], from[3])];
     if same_point(from, from_user, SAME_POINT_EPS) && same_point(to, to_user, SAME_POINT_EPS) {
