@@ -7,24 +7,11 @@ NOT yet, needed for parity) belong in the code maps' confirm-live lists, not her
 
 ## Streaming / region cache / prop-LOD
 
-- **Region catalog wiring** `[faithful-blocker: no]` — `streaming::RegionCache` (the CacheIn/CacheOut
-  decision layer) is built + unit-tested and delegated from `StreamingManager`, but no real regions
-  are registered yet. They come from the `SphereRegion`/`CircleRegion`/`LineRegion` +
-  `PopulationDensity` COMPs (descriptors `FUN_00641e10`/`FUN_004d60e0`), whose field-schema parsers
-  live in `mercs2_formats` (out of scope here). When that parser exists, feed the rects +
-  priorities into `mgr.add_region(...)` in `worldutil::register_population_regions`. Not a fidelity gap
-  today: without a population system there is nothing to cache in/out.
-
 - **Full `PopulationSystem`** `[faithful-blocker: no]` — the ambient spawner families
   (Window/NoModel/Hardpoint/Path), the death check/compute pair, density decay, and the spawn-queue
-  drain (`population_spawner_code_map.md` §4/§6). The region cache added here is
-  the streaming-side slice; the spawner half is a distinct, larger system.
+  drain (`population_spawner_code_map.md` §4/§6).
 
 - **Configurable crowd / lump sizes** `[faithful-blocker: no]` — expose the ambient-density budgets
   (DensityUpdate 10/10/2/2, DeathCheck 20/frame) as tunables once the population system exists. Pure
   ergonomics; the exe's values are fixed constants.
 
-- **Kept-ring capacity 8 vs 64** `[faithful-blocker: no]` — `RegionCacheConfig::kept_ring` defaults
-  to the PC build's 8-slot ring (`DAT_00ed55d4`, cursor `& 7`); the Xbox build keeps 64. The
-  discrepancy is an open confirm-live item (population_spawner_code_map §5). Configurable already; the
-  default matches the PC oracle.
