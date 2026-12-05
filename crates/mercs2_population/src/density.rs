@@ -8,8 +8,8 @@
 //! still missing through the trickles `0x509620` / `0x509380` (at most 2 each). The people batch picks one of
 //! `0x509700` (player mode 7 / 8), `0x5098E0` (flag `[0x1175D70]` clear) or `0x509C50` (flag set) per player; each of
 //! those runs its own timers and calls the placer `FUN_00508D90` with a list slot, a count, a flags byte, a float, a
-//! byte and a key in `xmm4`. The placer (list scan `0x4DFF10`, spawn `0x50AEC0`) is NOT ported: it is the
-//! [`AmbientPlacer`] seam, and this module ends at its call.
+//! byte and a key in `xmm4`. The placer is the [`AmbientPlacer`] seam, ported in [`crate::placer`] (its road lookup
+//! `0x4DF720` and spawn `0x50AEC0` are seams there), and this module ends at its call.
 //!
 //! The state the code keeps is the 45 words `0x198D910..0x198D9C3` ([`DensityState`]), the flag `[0x1175D70]` and the
 //! game LCG `[0xDFCBAC]`; gate P1 checks that a frame writes nothing else.
@@ -215,12 +215,12 @@ fn is_special(mode: i32) -> bool {
 }
 
 /// `a > b` as `comiss a, b` / `ja` reads it: false when either is NaN.
-fn above(a: f32, b: f32) -> bool {
+pub(crate) fn above(a: f32, b: f32) -> bool {
     a.partial_cmp(&b) == Some(Ordering::Greater)
 }
 
 /// `a >= b` as `comiss a, b` / `jae` reads it: false when either is NaN.
-fn at_least(a: f32, b: f32) -> bool {
+pub(crate) fn at_least(a: f32, b: f32) -> bool {
     matches!(a.partial_cmp(&b), Some(Ordering::Greater | Ordering::Equal))
 }
 
