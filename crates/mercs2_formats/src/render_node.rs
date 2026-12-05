@@ -158,6 +158,20 @@ pub fn box_sphere(lo: [f32; 3], hi: [f32; 3]) -> Sphere {
     (centre, ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt() * 0.5)
 }
 
+/// The bone hashes of the model's animation skeleton: the HIER nodes with the skeleton flag, a prefix of the node list
+/// (`FUN_004723B0` counts them), in node order. Their table is the skeleton argument the stance nodes' inits read
+/// (`[[0x649F00(guid)]]`, `0x689BCD`; gate A6 of the NPC-actors notes compares it slot for slot). An error when the flags
+/// are not a prefix.
+pub fn skeleton_bones(container: &[u8]) -> Result<Vec<u32>, String> {
+    let hier = orchestrator::parse_hier(container);
+    let flags = skeleton_flags(container, hier.len())?;
+    let n = flags.iter().take_while(|&&f| f).count();
+    if flags[n..].iter().any(|&f| f) {
+        return Err("the skeleton flags are not a prefix of the HIER".into());
+    }
+    Ok(hier[..n].iter().map(|h| h.hash).collect())
+}
+
 /// HIER `+4` per node: the skeleton flag, as the node constructor `FUN_004723B0` counts it
 /// (`0x247F59D..0x247F5D0`). Any value other than 0 or 1 is an error.
 fn skeleton_flags(container: &[u8], n: usize) -> Result<Vec<bool>, String> {
