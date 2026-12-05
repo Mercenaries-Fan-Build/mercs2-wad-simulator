@@ -600,9 +600,10 @@ impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
     }
 }
 
-/// The RuntimeSceneObject create (`0x6696A0`, through `FUN_00649CB0` / `0x649F50`) is not ported, so the port holds
-/// no record's `+0x30` model instance or `+0x34` render object.
-const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, whose create (0x6696A0, FUN_00649CB0 / 0x649F50) is not ported";
+/// The RuntimeSceneObject create (the ModelName complete `0x6696A0`,
+/// [`crate::game_world::StreamingWorld::model_name_complete`]) is not run by the activation yet, so the game holds no
+/// record's `+0x30` model instance or `+0x34` render object.
+const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, whose create (the ModelName complete 0x6696A0) the activation does not run yet";
 
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
