@@ -41,8 +41,9 @@ its index the lists' fill walks (`0x602CD0`; the add is `0x56F060`). Nothing in 
 yet. `routes` fills a route list (`fill_route`, the exe's `FUN_004DFCC0`, gate P10): the road itself,
 then the roads reached through the junctions at each end, breadth first through a 0x80-slot ring, up to
 0x80 entries, ordered by where each starts. It reads the junctions' `RtRoadIntersection` rows through the
-`Junctions` trait (`JunctionRows` over `RoadIntersections`); building a missing row (`0x4DE3C0`) is not
-ported and is an error. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
+`Junctions` trait (`JunctionRows` over `RoadIntersections`); a junction the container lacks is built
+(`regions::build_intersection`, the exe's `0x4DE3C0`) and inserted (`RoadIntersections::insert`,
+`0x64A600` with its grow), gate P11. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
 `PopulationWorld::tick` does not call `density_update` yet.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
@@ -52,7 +53,13 @@ region (`add`, the component activate `0x66B3A0` -> `0x2478250`), going to sleep
 (a region whose widened rect holds a player's anchor becomes active), then per player the
 highest-priority active region whose `LineRegion` polygon holds the anchor, the smaller edge margin
 breaking ties, gives its people / vehicles, or 2 / 2 when none does. Nothing calls it per frame yet,
-and the host does not add regions on activation yet.
+and the host does not add regions on activation yet. It also holds the `RtRoadIntersection` container
+(`RoadIntersections`, `0x17BFE28`) and its element (`RoadArms`, 0xC4 bytes): the build `0x4DE3C0`
+(`build_intersection`: each arm matched by name, its road, heading and point, the turn masks from the
+`RoadIntersectionHint` rows, the link pass `0x4DE270` `link_levels` over the `RuntimePhysicalLink`
+children and their `Health`, then the arm regions `0x4DEC10`), read through `IntersectionLinks`, and the
+insert `0x64A600` with its grow (`RoadIntersections::insert`); gate P11 (`tests/intersection_build_gate.rs`)
+runs them on both captures (the full table through `MERCS2_P11_FULL`).
 
 `lists` is what a region's two references hold: `PopulationLists`, the runtime list table `FUN_004E8510`
 builds on demand (the one `UnitCatalog` draws from), the loaded lists the acquire `0x4E90E0` makes and the
@@ -189,8 +196,8 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 | `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
 | `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `sidewalk_lane` / `road_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
 | `roads` | `RoadTable` / `RoadEntry` / `TableLookup` + `RoadSource` / `RoadContainer` / `component_row`, `PathSpline`, `ROAD_TABLE_SLOTS` / `ROAD_POOL` 0x400 — the road lookup `FUN_004DF720` and the runtime road table `0x1794908`. |
-| `routes` | `fill_route` / `RouteRequest` + the seam `Junctions` (`JunctionRows`), `RING_SLOTS` 0x80, `VISITED_SLOTS` 0x100, `JUNCTION_ROADS` 6 — the route list fill `FUN_004DFCC0`. |
-| `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`. |
+| `routes` | `fill_route` / `RouteRequest` + the seam `Junctions` (`JunctionRows`: the container, the build's sources, and the keys a build added for the caller's `0x665590`), `RING_SLOTS` 0x80, `VISITED_SLOTS` 0x100, `JUNCTION_ROADS` 6 — the route list fill `FUN_004DFCC0`. |
+| `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`; `RoadIntersections` / `RoadArms` / `IntersectionLinks`, `build_intersection` / `link_levels`, `ARM_NAMES` — the `RtRoadIntersection` container, its build `0x4DE3C0` and insert `0x64A600`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
 | `lists` | `PopulationLists` / `ListTable` / `ListRecord` / `UnitRecord` / `KeySet` / `UnitAssets` — the population-list layer: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20`, the unit records. |
 | `units` | `UnitCatalog` / `UnitChoice` — what a fired spawner spawns (`FUN_004E4150`): its `UnitList` drawn by its `UnitListWeighting` over the `PopulationList` data (`mercs2_formats::unit_list`), with the `Exhaustive*` bags and the vehicle set. |
