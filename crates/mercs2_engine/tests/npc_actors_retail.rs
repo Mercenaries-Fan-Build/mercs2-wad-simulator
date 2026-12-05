@@ -483,10 +483,11 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
 /// is attached to: the give (`FUN_00527450`) posts its event, applies the owner, and its physics notify takes the
 /// Carbine's bodies and collision copy out (`0x5274A5`, the stream borrowed inside the binding while the guid map,
 /// the roster and the ECS world are borrowed); the loadout then runs the holster attach `FUN_00527030`, whose dock
-/// pick `FUN_00526C70` walks the Carbine template's four EquipmentDock rows (the first `RemoteHardpoint`
-/// `0x84FDD93A`), finds no RuntimePhysicalLink record under the hero holding it, and stops at the hero's model
-/// hardpoint lookup `0x688770` on the hero's model instance (its RuntimeSceneObject `+0x30`), which is not ported: the
-/// first call not ported.
+/// pick `FUN_00526C70` walks the Carbine template's four EquipmentDock rows, finds no RuntimePhysicalLink record under
+/// the hero holding them, and asks the hero's model hardpoint lookup `0x688770` for each: this script host's hero has
+/// no RuntimeSceneObject record (no model instance), so each answers 0, as the new-game run with the hero's `+0x30`
+/// zeroed did (`run_holster_attach.py`, no_model); the attach then inserts the identity record at hardpoint 0 under
+/// the hero, whose add listener `0x5182C0` reads the link root's SceneObject row, which this hero lacks: the stop.
 #[test]
 fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
@@ -525,7 +526,7 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
     }))
     .expect_err("the loadout stops at the attach");
     let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("0x00526EAB: 0x688770") && msg.contains("0x84FDD93A") && msg.contains("not ported"), "{msg}");
+    assert!(msg.contains("0x005183B7") && msg.contains(&format!("the link root 0x{hero:08X}")) && msg.contains("has no SceneObject row"), "{msg}");
     assert_eq!(unit_ops(&mut sw.borrow_mut(), carbine), "Rc", "the give's notify took the Carbine out");
     let e = guids.borrow().entity_of(carbine).expect("bound");
     let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("32-bit");
