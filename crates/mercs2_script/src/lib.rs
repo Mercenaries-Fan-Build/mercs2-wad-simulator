@@ -59,7 +59,7 @@ pub mod bindings;
 /// uses. Two Lua builds in one binary would export the same unprefixed `lua_*` symbols and run one
 /// implementation's `lua_State` through the other's functions.
 pub use mercs2_luac;
-pub use bindings::event::{GuiArg, GuiEvent, GuiObservation};
+pub use bindings::event::{reticle_payload, GuiArg, GuiEvent, GuiObservation, GuiTick, RETICLE_INITIAL, RETICLE_WORDS};
 pub use bindings::{coverage_json, install_all, totals, NsCoverage, Totals};
 pub mod stubs;
 pub mod docs;
@@ -2566,6 +2566,17 @@ impl ScriptHost {
         observe: &mut dyn FnMut(&[u32]) -> crate::bindings::event::GuiObservation,
     ) -> LuaResult<usize> {
         crate::bindings::event::check_gui_event(&self.lua, event, owner, observe)
+    }
+
+    /// Run GUI `event`'s update for `owner`: each registered handler's record is changed in place by
+    /// `update`, which says whether the handler is posted to (`GuiReticleUpdate`).
+    pub fn update_gui_event(
+        &self,
+        event: crate::bindings::event::GuiEvent,
+        owner: u64,
+        update: &mut dyn FnMut(&mut Vec<u32>) -> Result<crate::bindings::event::GuiTick, String>,
+    ) -> LuaResult<usize> {
+        crate::bindings::event::check_gui_update(&self.lua, event, owner, update)
     }
 
     /// Dispatch every engine-side callback the host has queued this tick — the counterpart to the
