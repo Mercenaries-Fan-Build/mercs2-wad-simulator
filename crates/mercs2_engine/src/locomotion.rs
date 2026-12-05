@@ -401,7 +401,7 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
 /// (`0x432D32`). The physics listener skips that key (`0x434EAF`), so only the row and its grid
 /// re-cell change ([`mercs2_core::GuidMap::set_transform_skipping_physics`]). Here every human on
 /// foot commits its entity's `Transform`, the result of the port's on-foot move (`mercs2_player`'s
-/// controller). A seated human's row is the link solve's ([`crate::riding::seat_riders`]).
+/// controller). A seated human's row is the link solve's ([`crate::link_tree`]).
 ///
 /// A key without a row gets one: SetTransform starts from the default record (`0x6658C0`..`0x6658D4`:
 /// template 0, `+0x18` = `0x0FFF`, so activation state 0 and in no grid block; `+0x1B` = `0x40`), copies
@@ -434,7 +434,7 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
 /// changes (listener `0xDCEBF0`, slot 2 `0x4FD400` → request `0x4FC2B0` → job `0x4FD190`) and
 /// writes each child's SceneObject row in place (`0x4FCA33`..`0x4FCAA4`, no container set, so no
 /// listener hears it) and, when the child has one (`0x4FCA33`), its RuntimeSceneObject record `0xDF9C90`
-/// (`0x4FCAAB`..`0x4FCAF1`: the float position and quaternion; [`crate::riding::seat_riders`]). Then, while
+/// (`0x4FCAAB`..`0x4FCAF1`: the float position and quaternion; [`crate::link_tree::solve`]). Then, while
 /// the child's actor's physics is on (`+0x130`, `0x4FCBA5`;
 /// [`crate::havok::HavokGame::phantom_physics_is_on`]), the actor's SetTransform
 /// ([`crate::havok::HavokGame::transform_human`]) of the solve's own float transform on its stack, not the
@@ -445,7 +445,7 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
 /// its record `0x21176788` bit for bit; the new-game capture's (driver of the boat, `+0x130` = 0)
 /// is 0.32 m from its record.
 ///
-/// Here the rows (the seat writes of [`crate::riding::seat_riders`]) are read once per call, after
+/// Here the rows (the writes of [`crate::link_tree::solve`]) are read once per call, after
 /// the seat writes of the step, and pushed at once: a row's float [`mercs2_core::SceneRow::quat`] and
 /// position are the solve's transform. A seated human without an entity key or a SceneObject row is an
 /// error.
@@ -484,18 +484,23 @@ pub fn seated_humans_follow_rows(
 /// pushes here, at the drain, in write order, so the phantom takes the same sequence of setTransforms
 /// before the next Havok step. `0x432740` answers the ragdoll's actor while the ragdoll's `+0x130` is
 /// set; the port has no ragdoll actor.
+///
+/// Returns the writes drained, for the container's other listener the port has, the link tree's
+/// `0x4FD400` ([`crate::game_world::StreamingWorld::link_tree_hears`]).
 pub fn humans_take_row_writes(
     ecs: &mercs2_core::World,
     guids: &mut mercs2_core::GuidMap,
     game: &mut crate::havok::HavokGame,
     world: &mut mercs2_physics::hkp::HavokWorld,
-) {
+) -> Vec<mercs2_core::TransformWrite> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
-    for w in guids.take_transform_writes() {
+    let writes = guids.take_transform_writes();
+    for w in &writes {
         let Some(e) = guids.entity_of(w.key) else { continue };
         let Ok(actor) = ecs.get::<&HumanPhysicsActor>(e) else { continue };
         game.transform_human(world, &actor, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat));
     }
+    writes
 }
 
 /// The streamed scene, as the character controller needs to see it.
