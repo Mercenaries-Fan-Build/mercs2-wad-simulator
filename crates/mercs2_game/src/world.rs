@@ -1035,6 +1035,17 @@ pub struct Mercs2Game {
     /// The archives the in-game widgets' textures come from, opened at the first widget quad.
     widget_assets: Option<mercs2_engine::asset::AssetSource>,
     widget_fonts: mercs2_engine::widget_pass::FontCache,
+    /// The population's held assets (the units' bundles the lists request) and the bundles, set in `setup`.
+    population_assets: Option<(mercs2_engine::asset::AssetSource, mercs2_engine::unit_assets::UnitBundles)>,
+    /// The gameplay camera's view of the last rendered frame, before the `--offscreen-view` / orbit overrides: what
+    /// `0x503E20` reads as camera owner 0 (it runs before the camera update, so it sees the previous frame's).
+    population_view: Option<Mat4>,
+    /// The `RtRoadIntersection` container (`0x17BFE28`) the region pass's tail walks, and its queue `0xED2360`.
+    /// STAND-IN: the container's runtime (ctor `0x647040`, built by `0x4DE3C0`) is not ported; it stays empty.
+    roads: mercs2_engine::population::RoadIntersections,
+    road_queue: Vec<u32>,
+    /// The last logged (players, desired people, desired vehicles, the hero's link owner).
+    population_logged: Option<(i32, [i32; 3], [i32; 3], u32)>,
     /// The STATIC collision baseline — interior shells + interior furniture (the exterior props + c3
     /// cells that used to live here are streamed now). Inserted ONCE into the persistent broadphase as
     /// one unit ([`STATIC_COLLISION_KEY`]) in `setup`; the streamer then feeds per-unit WAKE/HIBERNATE
@@ -1230,6 +1241,11 @@ impl Mercs2Game {
             clip_assets: None,
             widget_assets: None,
             widget_fonts: Default::default(),
+            population_assets: None,
+            population_view: None,
+            roads: mercs2_engine::population::RoadIntersections::new(),
+            road_queue: Vec::new(),
+            population_logged: None,
             collision_tris: Vec::new(),
             stream: None,
             settling: None,
@@ -1707,6 +1723,12 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // this the spawner pool was empty, so no crowds/traffic ever ran. Base-game content, loaded on
         // every boot branch (the spawners live in the always-present base layer). The load thread already
         // registered these same spawners against the same lists, so a failure here is a broken invariant.
+        let mut population = population;
+        let bundles = std::mem::take(&mut population.bundles);
+        println!("[world] population: {} unit bundles", bundles.len());
+        let pop_assets = mercs2_engine::asset::AssetSource::discover(&self.wadpath, &[]).unwrap_or_else(|e| panic!("[population] {e}"));
+        self.population_assets = Some((pop_assets, bundles));
+        println!("[stand-in] RtRoadIntersection (container 0x17BFE28, ctor 0x647040) is not ported: the region pass's tail 0x2460C77 walks an empty table");
         self.runtime.set_population_data(population);
         let pop_spawners = self
             .runtime
@@ -2901,6 +2923,11 @@ impl Mercs2Game {
             }
             view = mercs2_engine::camera_shake::shaken_view(&mut self.camera_shake, &view, dt, &mut rng);
         }
+        // The population anchors' camera owner 0 is the gameplay camera: kept before the diagnostic overrides below,
+        // and not taken from the free-fly tool (which leaves the last gameplay view in place).
+        if self.mode != CamMode::Free {
+            self.population_view = Some(view);
+        }
         // Interior debug orbit (`--interior-orbit`): replace the view with an auto-orbit each frame.
         if self.interior_orbit {
             const ANCHOR: Vec3 = Vec3::new(3779.8, 454.7, -3879.6);
@@ -2958,6 +2985,71 @@ impl Mercs2Game {
             mercs2_engine::app::CameraProjection::Perspective { near, .. } => (view, *near, None),
         });
         mercs2_engine::app::Camera { view, pos, projection }
+    }
+
+    /// `0x4E9030(dt)` (`0x5025C2`): the population lists' driver; then `0x503E20` (`0x5025CC`): the local player's
+    /// anchors from the gameplay camera ([`mercs2_engine::population::local_anchors`]). `None` on a boot without a
+    /// streaming world (no regions to select from). Also returns the hero's `RuntimePhysicalLink` owner (0: none).
+    fn population_lists_and_anchors(&mut self, dt: f32) -> Option<(mercs2_engine::population::RegionInputs, u32)> {
+        self.stream.as_ref()?;
+        let (source, bundles) = self.population_assets.as_mut().unwrap_or_else(|| panic!("[population] a streaming world and no population assets: setup did not run"));
+        let rng = self.script_host.borrow().game_rng();
+        {
+            let mut view = mercs2_engine::unit_assets::UnitAssetsView { bundles, source };
+            let mut pop = self.runtime.population.borrow_mut();
+            pop.units.tick_lists(dt, &mut view, &mut rng.borrow_mut()).unwrap_or_else(|e| panic!("[population] 0x4E9030: {e}"));
+        }
+        let host = self.script_host.borrow();
+        let hero = host.local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits"));
+        let owner = hero.and_then(|h| host.physical_links().borrow().owner_of(h)).unwrap_or(0);
+        let mut views = Vec::new();
+        if hero.is_some() {
+            // camera owner 0's world matrix in D3D rows: forward = the third row, eye = the fourth
+            let view = self.population_view.unwrap_or_else(|| panic!("[population] 0x503E20: the hero has no gameplay camera yet; the character-position branch 0x504104 is not ported"));
+            let world = view.inverse();
+            views.push(mercs2_engine::population::LocalView { eye: world.w_axis.truncate().to_array(), forward: world.z_axis.truncate().to_array(), link_owner: owner });
+        }
+        let inp = mercs2_engine::population::local_anchors(&views).unwrap_or_else(|e| panic!("[population] {e}"));
+        Some((inp, owner))
+    }
+
+    /// `0x4D60E0` (`0x502624`, run when `dt` > 0 or NaN, `0x5025F6`, and the byte `[0x1175D41]` is 0: both captures
+    /// hold 0, its writer is not read): the deactivates' reference releases, then the select, its tail and its
+    /// reference calls applied to the population lists. Logs the desired counts and the hero's link owner when they
+    /// change.
+    fn population_select(&mut self, inp: &mercs2_engine::population::RegionInputs, hero_owner: u32, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let sw = self.stream.as_ref().expect("anchors are made only with a streaming world");
+        let (mut people, mut vehicles) = ([0i32; 3], [0i32; 3]);
+        let (mut ops, frame) = {
+            let mut sw = sw.borrow_mut();
+            let ops = sw.take_region_ops();
+            let frame = sw
+                .select_regions(inp, &mut self.roads, &mut self.road_queue, &mut people, &mut vehicles)
+                .unwrap_or_else(|e| panic!("[population] 0x4D60E0: {e}"));
+            (ops, frame)
+        };
+        ops.extend(frame.ops.iter().copied());
+        if !ops.is_empty() {
+            let (source, bundles) = self.population_assets.as_mut().expect("set with the streaming world");
+            let mut view = mercs2_engine::unit_assets::UnitAssetsView { bundles, source };
+            self.runtime.population.borrow_mut().units.apply_region_ops(&ops, &mut view).unwrap_or_else(|e| panic!("[population] region ops {ops:?}: {e}"));
+            println!("[population] region references {ops:?}");
+        }
+        let now = (inp.players, people, vehicles, hero_owner);
+        if frame.changed.is_some() && self.population_logged != Some(now) {
+            let n = inp.players.max(0) as usize;
+            println!(
+                "[population] desired people {:?} vehicles {:?} ({} players); owner_of(hero) = 0x{hero_owner:08X} (look-ahead {} m)",
+                &people[..n],
+                &vehicles[..n],
+                inp.players,
+                if hero_owner != 0 { mercs2_engine::population::LOOK_AHEAD_LINKED } else { mercs2_engine::population::LOOK_AHEAD }
+            );
+            self.population_logged = Some(now);
+        }
     }
 
     /// The hero's animation in a seat ([`docs/reverse_engineer/rider_animation`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/rider_animation) of the notes repo).
@@ -3196,6 +3288,10 @@ impl Mercs2Game {
             mercs2_engine::locomotion::seated_humans_follow_rows(&w, &guids, &mut self.runtime.havok_game, &mut self.runtime.havok).unwrap_or_else(|e| panic!("[riding] {e}"));
         }
         self.seated_animation(ctx);
+        // PgSysPopulation::Update `FUN_00502510`: the list driver `0x4E9030` (`0x5025C2`) and the anchors `0x503E20`
+        // (`0x5025CC`) before the spawn worker loop `0x4E4100` (`0x50261C`); the region select `0x4D60E0`
+        // (`0x502624`) after it.
+        let anchors = self.population_lists_and_anchors(ctx.time.fixed_dt);
         // Population draws from the game's one random state (`DAT_00DFCBAC`); a `Health*` spawner reads
         // its owner — the object carrying the spawner, awake in the streamer — through `FUN_004E3DD0`.
         // Each chosen unit goes through the spawn worker (`FUN_006746D0`, `0x4E42EC`), then its
@@ -3221,6 +3317,9 @@ impl Mercs2Game {
                     }
                 }
             }
+        }
+        if let Some((inp, hero_owner)) = anchors {
+            self.population_select(&inp, hero_owner, ctx.time.fixed_dt);
         }
         // The activation window: after the Havok step (`0x4C988F`) and the population update
         // (`0x4C9970`), the activation drain `FUN_004F8460` (`0x4C998F`) runs the queued activations'
