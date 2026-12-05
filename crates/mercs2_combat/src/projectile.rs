@@ -555,22 +555,23 @@ pub fn render<H: SceneHost + ?Sized>(rec: &RuntimeProjectile, guid: u32, host: &
 /// `FUN_005310C0(guid, dt)` (`eax` = the record): one step of a round, submitting its next ray. `scene`
 /// holds `guid`'s SceneObject frame [`pose_fetch`] reads.
 ///
-/// 1. The start pose `p1` from the round's SceneObject ([`pose_fetch`]). The poses' old counters are the
-///    step's own stack, `[esp+0x44]` and `[esp+0x24]`, which it never writes: the port holds 0 there
-///    (retail defect catalog 40). The second pose is moved along its forward by the distance flown and
-///    handed to `FUN_0052FFF0`, which reads it only with a tracer: the port does not build it, and a tracer
-///    round's step is an error (`0x005312C4`, the next part).
-/// 2. `from` = the start position, pulled back along [`forward`] by `+0x6C` when that is above 0
+/// 1. The two poses of [`pose_fetch`]: `p1` (`[esp+0x38]`, `eax`) and `p2` (`[esp+0x18]`, the stack
+///    argument), from the round's SceneObject, or with a tracer `p1` from its RuntimeFakeProjectile row's
+///    frame A. Their old counters are the step's own stack, `[esp+0x44]` and `[esp+0x24]`, which it never
+///    writes: the port holds 0 there (retail defect catalog 40).
+/// 2. `from` = `p1`'s position, pulled back along [`forward`] by `+0x6C` when that is above 0
 ///    (`comiss; jbe`), then `+0x6C = 0` (`0x005310E6`–`0x005311CC`).
-/// 3. [`integrate`] the pose through `dt` (flag 2 when it leaves the world box); the record takes it
-///    (`FUN_0052FFF0` without a tracer, `0x00530097`: positions through the x87 stack, the counter
-///    `max(record's, pose's) + 1`).
-/// 4. `+0x64 += distance`.
-/// 5. The ignore guid: `+0x70` with flag 0 after a pass-through, else `+0x78` with flag 1, `+0x78`
+/// 3. [`integrate`] `p1` through `dt` (flag 2 when it leaves the world box), then `p2` moved along the
+///    [`forward`] of its own rotation by the distance flown (`0x00531202`–`0x005312BE`).
+/// 4. `FUN_0052FFF0` with `eax` = `p1`, the stack `p2` ([`record_write`](crate::round_spawn::record_write),
+///    `0x005312C4`): without a tracer the record's pose takes `p1`; with one, frame B of the row takes `p1`
+///    and the record's pose `p2` (positions through the x87 stack, counters `max(dst, src) + 1`).
+/// 5. `+0x64 += distance`.
+/// 6. The ignore guid: `+0x70` with flag 0 after a pass-through, else `+0x78` with flag 1, `+0x78`
 ///    first set from the round's RuntimeOwnerGuid when that is non-zero, else from `+0x74`
 ///    (`0x005312E7`–`0x00531308`).
-/// 6. A ray request from `from` to the new position with `mask` (`FUN_00409560`, tag 0); `+0x60` = the
-///    handle, `+0x70 = 0`.
+/// 7. A ray request from `from` to `p1`'s new position (`ecx` = `[esp+0x4C]` at `0x0053133D`) with the mask
+///    (`FUN_00409560`, tag 0); `+0x60` = the handle, `+0x70 = 0`.
 pub fn step<H: SceneHost + ?Sized>(
     rec: &mut RuntimeProjectile,
     guid: u32,
@@ -580,13 +581,7 @@ pub fn step<H: SceneHost + ?Sized>(
     jobs: &mut RayJobs,
     scene: &mut H,
 ) -> Result<(), String> {
-    if rec.flags & PF_TRACER != 0 {
-        return Err(
-            "FUN_005310C0 0x005312C4: a tracer round's step (FUN_0052FFF0's tracer branch 0x00530005 takes the step's second pose) is not ported"
-                .to_string(),
-        );
-    }
-    let (mut p1, _) = pose_fetch(&*scene, guid, rec.flags, (0, 0)).map_err(|e| format!("FUN_005310C0 0x005310D1: {e}"))?;
+    let (mut p1, mut p2) = pose_fetch(&*scene, guid, rec.flags, (0, 0)).map_err(|e| format!("FUN_005310C0 0x005310D1: {e}"))?;
     let mut from = p1.pos;
     if rec.pull_back > 0.0 {
         let fwd = forward(p1.quat);
@@ -598,7 +593,9 @@ pub fn step<H: SceneHost + ?Sized>(
     if flown.out_of_world {
         rec.flags |= PF_OUT;
     }
-    crate::round_spawn::copy_frame(&mut rec.pose, &p1);
+    let (fwd, d) = (forward(p2.quat), flown.distance);
+    p2.pos = [p2.pos[0] + fwd[0] * d, p2.pos[1] + fwd[1] * d, p2.pos[2] + fwd[2] * d];
+    crate::round_spawn::record_write(scene, guid, rec.flags, &mut rec.pose, &p1, &p2).map_err(|e| format!("FUN_005310C0 0x005312C4: {e}"))?;
     rec.travelled = rec.travelled + flown.distance;
     let (ignore, ignore_flag) = if rec.penetrated != 0 {
         (rec.penetrated, 0)
@@ -1566,7 +1563,9 @@ mod tests {
     /// and `FUN_00434F10` run from the bytes, `FUN_00434F80` answering the row's SceneObject frame on both
     /// sides, the poses' old counters 0): GravityScale × speed × dt × pull-back × penetrated × ignore ×
     /// counter × (record position, SceneObject frame); the record after and the ray request, bit for bit
-    /// (the flag argument's low byte).
+    /// (the flag argument's low byte). Tracer rounds (flag 8, a RuntimeFakeProjectile row inserted into the
+    /// capture's container from the bytes, two rows): `FUN_0052FE70`'s `0x0052FE8E`, the straight move of the
+    /// second pose and `FUN_0052FFF0`'s `0x00530005` from the bytes; the row after matches too.
     #[test]
     fn step_matches_fun_005310c0() {
         let table = include_str!("../gate_data/weapons/g15_step.tsv");
@@ -1582,10 +1581,13 @@ mod tests {
         let scenes = scene_rows(table);
         assert_eq!(scenes.len(), 5);
         let world = FlightWorld { gravity, mask: BULLET_MASK };
-        let mut rows = 0;
+        let fakes: Vec<Vec<u32>> = table.lines().filter(|l| l.starts_with("#fake\t")).map(|l| words_of(l.split('\t').nth(2).unwrap(), l)).collect();
+        assert_eq!(fakes.len(), 2);
+        let (mut rows, mut tracers) = (0, 0);
         for line in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
             let mut c: Vec<&str> = line.split('\t').collect();
-            assert_eq!(c.len(), 36, "{line}");
+            // a tracer round's row has 3 more columns: its '#fake' row, +0x9C in, the row after
+            assert!(c.len() == 36 || c.len() == 39, "{line}");
             let scene = scenes[c.remove(10).parse::<usize>().unwrap()];
             let mut rec = RuntimeProjectile {
                 pose: WeaponFrame { pos: [hexf(c[6], line), hexf(c[7], line), hexf(c[8], line)], stamp: c[9].parse().unwrap(), quat },
@@ -1608,8 +1610,19 @@ mod tests {
             let own = (owner != 0).then_some(RuntimeOwnerGuid(owner));
             let calls = std::cell::RefCell::new(Vec::new());
             let mut host = G20Host { scene, calls: &calls, fake: Default::default() };
+            if c.len() == 38 {
+                let w = &fakes[c[35].parse::<usize>().unwrap()];
+                host.fake.insert(0x4004_9F9B, FakeProjectileRow { range: f32::from_bits(w[0]), placed: frame_of(&w[1..9]), recorded: frame_of(&w[9..17]) });
+                rec.flags = hex(c[36], line);
+            }
             step(&mut rec, 0x4004_9F9B, own, hexf(c[2], line), &world, &mut jobs, &mut host).unwrap_or_else(|e| panic!("{line}: {e}"));
-            assert_eq!(calls.into_inner(), ["P"], "{line}: one SceneObject frame read");
+            assert_eq!(*calls.borrow(), ["P"], "{line}: one SceneObject frame read");
+            if c.len() == 38 {
+                let r = host.fake[&0x4004_9F9B];
+                let w: Vec<u32> = [r.range.to_bits()].into_iter().chain(frame_words(&r.placed)).chain(frame_words(&r.recorded)).collect();
+                assert_eq!(w, words_of(c[37], line), "{line}: the RuntimeFakeProjectile row");
+                tracers += 1;
+            }
             let got: Vec<u32> = rec.pose.pos.iter().map(|v| v.to_bits()).chain([rec.pose.stamp]).chain(rec.pose.quat.iter().map(|v| v.to_bits())).collect();
             let want: Vec<u32> = (10..18).map(|i| if i == 13 { c[i].parse().unwrap() } else { hex(c[i], line) }).collect();
             assert_eq!(got, want, "{line}: the pose");
@@ -1624,7 +1637,7 @@ mod tests {
             assert_eq!(got, want, "{line}: the request");
             rows += 1;
         }
-        assert_eq!(rows, 1280, "G15 rows");
+        assert_eq!((rows, tracers), (1600, 320), "G15 rows, tracer rows");
     }
 
     /// The step takes the shooter from RuntimeOwnerGuid when it has one (`0x005312FF`), and keeps `+0x78`
