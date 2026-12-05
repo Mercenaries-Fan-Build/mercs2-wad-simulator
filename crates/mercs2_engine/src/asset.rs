@@ -415,6 +415,45 @@ impl AssetSource {
         );
         Ok(Some(wm))
     }
+
+    /// Every `materialparam` (`0xDE982D61`) chunk of the mounted archives, each fed through
+    /// [`MaterialParams::load_materialparam`](crate::combat::MaterialParams::load_materialparam), the
+    /// exe's `FUN_0045F0C0` → `FUN_00631C90` dispatch on its `INFO` table type: type 1 loads the
+    /// ModifierKey matrix, types 2–6 are held as unported tables.
+    ///
+    /// INFERRED: the exe runs that load as each block registers its chunks; here the blocks are the ones
+    /// carrying an ASET row of the class's `type_id`, archives walked last-mounted first, each block's
+    /// chunks in its entry-table order. A name met twice is an error: whether a second registration
+    /// (`FUN_004CC130`, first-wins) loads again is not read.
+    pub fn load_material_params(&mut self) -> Result<crate::combat::MaterialParams, String> {
+        let ty = mercs2_formats::types::TYPE_HASH_MATERIAL_PARAMS;
+        let type_id = mercs2_formats::types::type_id_for_type_hash(ty)
+            .ok_or_else(|| format!("materialparam 0x{ty:08X}: no ASET type_id is known for this type hash"))?;
+        let mut params = crate::combat::MaterialParams::new();
+        let mut seen: std::collections::HashMap<u32, (usize, u16)> = std::collections::HashMap::new();
+        for src in (0..self.wads.len()).rev() {
+            for block in wad::aset_blocks_for_type_id(&self.wads[src], type_id) {
+                if block == 0xFFFF {
+                    continue; // a row naming no block: `FUN_00874E20`'s -2
+                }
+                let dec = wad::decompress_block_index(&mut self.wads[src], block)
+                    .map_err(|e| format!("materialparam: block {block} of {}: {e}", wad::wad_path(&self.wads[src])))?;
+                let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("materialparam: block {block}: {e}"))?;
+                for (e, span) in spans.into_iter().filter(|(e, _)| e.type_hash == ty) {
+                    if let Some((s, b)) = seen.insert(e.name_hash, (src, block)) {
+                        return Err(format!(
+                            "materialparam 0x{:08X} is in block {block} of {} and block {b} of {}: a second registration (FUN_004CC130) is not read",
+                            e.name_hash,
+                            wad::wad_path(&self.wads[src]),
+                            wad::wad_path(&self.wads[s])
+                        ));
+                    }
+                    params.load_materialparam(&dec[span]).map_err(|err| format!("materialparam 0x{:08X}: {err}", e.name_hash))?;
+                }
+            }
+        }
+        Ok(params)
+    }
 }
 
 /// The standard patch-WAD path for a base: `vz-patch.wad` alongside `vz.wad`. Kept separate so the
@@ -892,6 +931,28 @@ mod tests {
         }
 
         /// A patch archive that is present but does not open stops the mount, naming its path, in both
+        /// The shipped `vz.wad` alone: its `materialparam` chunks load the 34 × 37 ModifierKey matrix
+        /// and hold one sibling table of each type 2–6, none of whose loaders is ported.
+        #[test]
+        fn the_shipped_material_params_load_the_matrix_and_hold_the_siblings() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let p = AssetSource::open(&path, &[]).expect("mount vz.wad").load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(p.matrix.cell(0xED05_7225, 0x5DA4_C94E), Some(1000.0), "row 0, the water column");
+            let got: Vec<(u32, &str, u32, u32, usize)> =
+                p.unported().iter().map(|t| (t.table_type, t.loader, t.n_rows, t.n_cols, t.len())).collect();
+            assert_eq!(
+                got,
+                [
+                    (3, "FUN_00632E00", 115, 103, 95632),
+                    (4, "FUN_00633230", 6, 3, 180),
+                    (2, "FUN_006328E0", 30, 16, 4024),
+                    (5, "FUN_00633710 on 0x00DF6B20", 34, 8, 5608),
+                    (6, "FUN_00633710 on 0x00DF6B44", 30, 9, 5556),
+                ],
+                "the sibling tables: (type, loader, rows, columns, DATA bytes) in load order"
+            );
+        }
+
         /// `discover` (the sibling `<level>-patch.wad`) and `open` (a named overlay). The level is a
         /// copy of the install's `Loading.wad` in a scratch folder; the patch beside it is not an FFCS
         /// archive.
