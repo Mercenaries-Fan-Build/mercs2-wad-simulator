@@ -28,7 +28,7 @@ use hecs::World;
 use mercs2_core::d3dx::{look_at, matrix_to_quaternion};
 use mercs2_core::RuntimePhysicalLinks;
 
-use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_LAUNCHED, PF_TRACER};
+use crate::components::{RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, PF_DYING, PF_LAUNCHED, PF_TRACER};
 use crate::projectile::{forward, inside_box, FlightState, ProjectileTable, ONE, UP};
 use crate::stats::{ControllerVelocity, ProjectilePhysics};
 
@@ -1196,6 +1196,166 @@ pub fn destroy_round(
     Ok(())
 }
 
+/// `[0x00B97EEC]` = 0.01 (f32 `0x3C23D70A`): [`kill`] ends with 0 for a RuntimeHealth row whose current health is
+/// below it.
+pub const KILL_HEALTH: f32 = 0.01;
+
+/// The record pass E of `FUN_0051CFF0` (`FUN_005203B0` on `0x01532FD4`, four words) hands the kill handler
+/// `FUN_005234F0` (`0x0051D221`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillRecord {
+    /// `+0x00`: the guid killed.
+    pub guid: u32,
+    /// `+0x04`: copied into the tail's record ([`KillHost::kill_done`]).
+    pub word4: u32,
+    /// `+0x08`: copied into the tail's record; the KilledByPlayer block compares it with a player's `+0x20`
+    /// (`0x0052471B`–`0x005247BD`).
+    pub word8: u32,
+    /// `+0x0C`: 0 asks [`KillHost::kill_ignored`] first (`0x00523501`).
+    pub byte_c: u8,
+    /// `+0x0D`: 0 lets the node loop post its DestroyMsgs and runs the SpawnOnDeath block (`0x0052364A`,
+    /// `0x005237F7`).
+    pub byte_d: u8,
+}
+
+/// What the kill handler `FUN_005234F0` reads and calls outside this crate beyond [`RoundHost`]: each method is
+/// one stretch of the handler's bytes, called in the handler's order by [`kill`]. The handler itself is pass E's;
+/// only the dispatch to [`destroy_round`] and the round's flag are this crate's.
+pub trait KillHost: RoundHost {
+    /// `FUN_006CD910` with `edi` = `guid` (`0x00523512`), asked when the record's `+0x0C` is 0: true ends the
+    /// handler with 1 and nothing else.
+    fn kill_ignored(&mut self, guid: u32) -> Result<bool, String>;
+    /// Whether `guid` has a LightObject (`0x017BEB18`) or else a FlareObject (`0x017BE4D8`) row (`FUN_005857E0`,
+    /// `0x0052352C`, `0x0052353C`).
+    fn light_or_flare_row(&self, guid: u32) -> bool;
+    /// Whether `guid` has a HumanStateMachine record: `FUN_006496B0` on `0x00DF9990` gives an index and the
+    /// record's chunk address is not 0 (`0x0052354F`–`0x00523594`).
+    fn human_state_row(&self, guid: u32) -> bool;
+    /// `0x005235A6`–`0x005235C1`, run for a guid without bit `0x40000000`: `guid`'s RuntimeLayerId row
+    /// (`0x017BF478`), `FUN_0045E3F0` on its word, and that object's `+0x18 |= 8`.
+    fn mark_layer(&mut self, guid: u32) -> Result<(), String>;
+    /// `guid`'s RuntimeHealth row (`0x017BEF78`): `[max +0x00, cur +0x04]`.
+    fn health_row(&self, guid: u32) -> Option<[f32; 2]>;
+    /// Write `+0x04` of `guid`'s RuntimeHealth row, one [`health_row`](Self::health_row) found (`0x00523605`).
+    fn set_health(&mut self, guid: u32, cur: f32) -> Result<(), String>;
+    /// `0x0052360A`–`0x00523697`: `guid`'s RuntimeNodeHealth row (`0x017BEFC8`) and the nodes of its object
+    /// (`+0x588 & 0x7F` of them, stride `0xC`): each whose u16 `+0x06` is above 0.01 gets a DestroyMsg
+    /// (`0x1ED7AD78`, `FUN_004D51E0`) when `destroy_msgs`, then each `FUN_004D5730(0.0)`.
+    fn kill_nodes(&mut self, guid: u32, destroy_msgs: bool) -> Result<(), String>;
+    /// `0x005236F7`–`0x00523701`: the model instance's `+0x10` bit 0. Set: false. Clear: it is set
+    /// (`or word [eax+0x10], 1`) and true.
+    fn instance_claim(&mut self, instance: u32) -> Result<bool, String>;
+    /// `0x00523719`–`0x0052372C`: `0x005E0580` on RtTickDamage (`0x017BFBF8`), then on RuntimeHomingTarget
+    /// (`0x017BF748`): `guid`'s rows go, each container's id reported to `FUN_006656D0`.
+    fn kill_rows(&mut self, guid: u32) -> Result<(), String>;
+    /// `FUN_0050F7E0` with `eax` = `guid` and the word `[0x00ED56F8]` (`0x0052373A`).
+    fn kill_notify(&mut self, guid: u32) -> Result<(), String>;
+    /// `0x00523755`–`0x005237EE`: each RuntimePhysicalLink row of `guid` (`FUN_006499F0` on `0x00DF9110`) whose
+    /// linked object has a RuntimeWeapon row (`0x017BEC08`) goes through `FUN_005219A0` with that object.
+    fn kill_links(&mut self, guid: u32) -> Result<(), String>;
+    /// `0x00523801`–`0x00524496`: the SpawnOnDeath block, `FUN_006499F0` on `0x00DF7888` and what it spawns (its
+    /// body is not read here).
+    fn spawn_on_death(&mut self, record: &KillRecord) -> Result<(), String>;
+    /// `0x0052449A`–`0x0052470B`: `guid`'s row in the container `0x017BDD60` (its own, else its SceneObject
+    /// template's through `FUN_006654B0`); with one, the Lua call at `0x005246E9` (OnDeath).
+    fn on_death_script(&mut self, guid: u32) -> Result<(), String>;
+    /// `0x0052470E`–`0x00524839`: with `[0x00DFBD77]` set and the record's `+0x08` the first live player's
+    /// `+0x20` (`FUN_006CDAF0`), and `guid` not of the `0x4xxxxxxx` class or `FUN_006B2E80` finding it, the Lua call
+    /// `0x8D35CF13` (KilledByPlayer) at `0x00524839`.
+    fn killed_by_player(&mut self, record: &KillRecord) -> Result<(), String>;
+    /// `FUN_00521700` with `esi` = `guid` (`0x0052485A`): the kill of a guid with a HumanStateMachine record.
+    fn kill_human(&mut self, guid: u32) -> Result<(), String>;
+    /// `0x00524864`–`0x005249DD`: neither a round nor a human. With a row in `0x017BD8B0` whose `+0x08` is not 0,
+    /// `FUN_005267A0` with it; else, unless `guid`'s RuntimeModelState (`0x00DF9310`) record is found,
+    /// `FUN_004F30D0` with `{guid, 0}` (the deferred delete queue).
+    fn kill_other(&mut self, guid: u32) -> Result<(), String>;
+    /// `FUN_004D5140` with `esi` = `{guid, +0x04, +0x08}` (`0x005249FB`), the handler's last call.
+    fn kill_done(&mut self, record: &KillRecord) -> Result<(), String>;
+}
+
+/// `FUN_005234F0`, the kill handler pass E calls for each record: returns its byte. In order:
+/// 1. `+0x0C` is 0 and [`KillHost::kill_ignored`]: true.
+/// 2. [`KillHost::mark_layer`] for a guid without bit `0x40000000`.
+/// 3. A RuntimeHealth row: current below [`KILL_HEALTH`] (`comiss`; a NaN goes on) → false; else current
+///    becomes the max when the max is below 0, else 0, and [`KillHost::kill_nodes`] runs.
+/// 4. A round (its RuntimeProjectile row, `FUN_005857E0` on `0x017BED48`) already [`PF_DYING`]: false. Else
+///    the flag is set (`0x005236C0`).
+/// 5. A LightObject or FlareObject row: `guid`'s model instance (`FUN_00649C60`: its RuntimeSceneObject row's
+///    `+0x34`, [`SceneHost::scene_record`]) must exist and [`KillHost::instance_claim`] it, else false. A round
+///    keeps the flag of 4 then without being destroyed here, and the schedule no longer checks or steps it. The
+///    static guard `[0x0198E180] |= 1` before it is not held (1 in both captures).
+/// 6. No health row, not a round and no light or flare row: false.
+/// 7. [`KillHost::kill_rows`], [`KillHost::kill_notify`]; [`KillHost::kill_links`] unless human or a round;
+///    [`KillHost::spawn_on_death`] when `+0x0D` is 0; [`KillHost::on_death_script`];
+///    [`KillHost::killed_by_player`].
+/// 8. A round: [`destroy_round`] (`0x00524847`); else a human: [`KillHost::kill_human`]; else
+///    [`KillHost::kill_other`].
+/// 9. [`KillHost::kill_done`]; true.
+pub fn kill(
+    world: &mut World,
+    table: &mut ProjectileTable,
+    spawn: &mut RoundSpawn,
+    host: &mut impl KillHost,
+    record: &KillRecord,
+) -> Result<bool, String> {
+    let guid = record.guid;
+    if record.byte_c == 0 && host.kill_ignored(guid)? {
+        return Ok(true);
+    }
+    let lit = host.light_or_flare_row(guid);
+    let human = host.human_state_row(guid);
+    if guid & 0x4000_0000 == 0 {
+        host.mark_layer(guid)?;
+    }
+    let health = host.health_row(guid);
+    if let Some([max, cur]) = health {
+        if KILL_HEALTH > cur {
+            return Ok(false);
+        }
+        host.set_health(guid, if 0.0 > max { max } else { 0.0 })?;
+        host.kill_nodes(guid, record.byte_d == 0)?;
+    }
+    let round = match table.entity(guid) {
+        Some(e) => {
+            let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
+            if r.flags & PF_DYING != 0 {
+                return Ok(false);
+            }
+            r.flags |= PF_DYING;
+            true
+        }
+        None => false,
+    };
+    if lit {
+        let instance = host.scene_record(guid)?.map_or(0, |r| r.instance);
+        if instance == 0 || !host.instance_claim(instance)? {
+            return Ok(false);
+        }
+    }
+    if health.is_none() && !round && !lit {
+        return Ok(false);
+    }
+    host.kill_rows(guid)?;
+    host.kill_notify(guid)?;
+    if !human && !round {
+        host.kill_links(guid)?;
+    }
+    if record.byte_d == 0 {
+        host.spawn_on_death(record)?;
+    }
+    host.on_death_script(guid)?;
+    host.killed_by_player(record)?;
+    if round {
+        destroy_round(world, table, spawn, host, guid)?;
+    } else if human {
+        host.kill_human(guid)?;
+    } else {
+        host.kill_other(guid)?;
+    }
+    host.kill_done(record)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -2168,6 +2328,14 @@ mod tests {
         id_rows: BTreeSet<u32>,
         deleting: bool,
         g27: Option<u32>,
+        /// G28 (the kill handler): the letters its hooks log, `D:` when [`destroy_round`] reaches the round
+        /// (its first host call), and the answers its hooks give.
+        kill_log: RefCell<Vec<String>>,
+        ignore: bool,
+        lit: bool,
+        human: bool,
+        health: Option<[f32; 2]>,
+        scene_instance: u32,
     }
 
     impl PoolHost {
@@ -2198,8 +2366,11 @@ mod tests {
         fn write_scene_row(&mut self, _guid: u32, _pos: [f32; 3], _quat: [i16; 4]) -> Result<bool, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
+        /// G28's `FUN_00649C60` answer (logged `A`): the scripted instance, or no RuntimeSceneObject row.
         fn scene_record(&self, _guid: u32) -> Result<Option<SceneRecord>, String> {
-            panic!("G24 runs the pool tick and the destroy only")
+            self.kill_log.borrow_mut().push("A".into());
+            let frame = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+            Ok((self.scene_instance != 0).then_some(SceneRecord { frame, instance: self.scene_instance }))
         }
         fn set_scene_record(&mut self, _guid: u32, _frame: &WeaponFrame) -> Result<(), String> {
             panic!("G24 runs the pool tick and the destroy only")
@@ -2214,8 +2385,10 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         /// MM's RuntimeFakeProjectile container holds no row (`[0x017BEDB4]` = 0, ws-weapons17
-        /// fake_container.log): the destroy's remove finds none.
-        fn remove_fake_row(&mut self, _guid: u32) -> Result<(), String> {
+        /// fake_container.log): the destroy's remove finds none. It is the destroy's first call on a round in
+        /// the table, so G28's `D` is logged here.
+        fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push(format!("D:0x{guid:08X}"));
             Ok(())
         }
     }
@@ -2348,6 +2521,132 @@ mod tests {
             self.calls.push(format!("Q:0x{:08X}:0x{:08X}", record.guid, u32::from_le_bytes(record.bytes)));
             Ok(())
         }
+    }
+
+    /// G28's hooks: each logs its letter and gives the row's answer.
+    impl KillHost for PoolHost {
+        fn kill_ignored(&mut self, _guid: u32) -> Result<bool, String> {
+            self.kill_log.borrow_mut().push("I".into());
+            Ok(self.ignore)
+        }
+        fn light_or_flare_row(&self, _guid: u32) -> bool {
+            self.lit
+        }
+        fn human_state_row(&self, _guid: u32) -> bool {
+            self.human
+        }
+        fn mark_layer(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("Y".into());
+            Ok(())
+        }
+        fn health_row(&self, _guid: u32) -> Option<[f32; 2]> {
+            self.health
+        }
+        fn set_health(&mut self, _guid: u32, cur: f32) -> Result<(), String> {
+            self.health.as_mut().expect("a RuntimeHealth row")[1] = cur;
+            Ok(())
+        }
+        fn kill_nodes(&mut self, _guid: u32, destroy_msgs: bool) -> Result<(), String> {
+            self.kill_log.borrow_mut().push(format!("N{}", u8::from(!destroy_msgs)));
+            Ok(())
+        }
+        fn instance_claim(&mut self, instance: u32) -> Result<bool, String> {
+            let w = self.word(instance);
+            if *w & 1 != 0 {
+                return Ok(false);
+            }
+            *w |= 1;
+            Ok(true)
+        }
+        fn kill_rows(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("R".into());
+            Ok(())
+        }
+        fn kill_notify(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("F".into());
+            Ok(())
+        }
+        fn kill_links(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("L".into());
+            Ok(())
+        }
+        fn spawn_on_death(&mut self, _record: &KillRecord) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("O".into());
+            Ok(())
+        }
+        fn on_death_script(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("S".into());
+            Ok(())
+        }
+        fn killed_by_player(&mut self, _record: &KillRecord) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("K".into());
+            Ok(())
+        }
+        fn kill_human(&mut self, guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push(format!("H:0x{guid:08X}"));
+            Ok(())
+        }
+        fn kill_other(&mut self, _guid: u32) -> Result<(), String> {
+            self.kill_log.borrow_mut().push("T".into());
+            Ok(())
+        }
+        fn kill_done(&mut self, r: &KillRecord) -> Result<(), String> {
+            self.kill_log.borrow_mut().push(format!("E:0x{:08X}:0x{:08X}:0x{:08X}", r.guid, r.word4, r.word8));
+            Ok(())
+        }
+    }
+
+    /// Gate G28 (`gen_g28_kill.py`): [`kill`] against the kill handler `FUN_005234F0` run from the exe's bytes on
+    /// the mid-mission capture, its stretches outside this crate answered or skipped by hooks that log them
+    /// ([`KillHost`]'s methods), the round destroy `0x00532910` hooked (G24 runs it). A round (MM's first pool key,
+    /// its RuntimeProjectile row from the capture) and a guid with no row, across the round's `0x200`, the
+    /// record's `+0x0C` / `+0x0D`, the `FUN_006CD910` answer, no light or flare row / a light row / a flare row
+    /// with no instance or its bit 0 clear or set, the HumanStateMachine byte, and seven RuntimeHealth rows around
+    /// 0.01 (NaN, a max below 0). The byte, the calls in order (`D` = the round reaches [`destroy_round`]), the
+    /// round's flags, the health written and the instance word match.
+    #[test]
+    fn kill_matches_fun_005234f0() {
+        let table = include_str!("../gate_data/weapons/g28_kill.tsv");
+        const INSTANCE: u32 = 0x7004_0400;
+        let (mut rows, mut destroyed) = (0, 0);
+        for line in table.lines().filter(|l| !l.starts_with('#') && !l.starts_with("guid")) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 16, "{line}");
+            let guid = hex(c[0]);
+            let (mut world, mut t) = (World::new(), ProjectileTable::default());
+            let ent = (c[1] != "-").then(|| {
+                let mut r = record(&["0"; 19].join(","));
+                r.flags = hex(c[1]);
+                let e = world.spawn((r,));
+                t.insert(guid, e);
+                e
+            });
+            let mut host = PoolHost {
+                ignore: c[4] == "1",
+                lit: c[5] != "-",
+                human: c[7] == "1",
+                health: (c[8] != "-").then(|| [f32::from_bits(hex(c[8])), f32::from_bits(hex(c[9]))]),
+                scene_instance: if c[6] == "-" { 0 } else { INSTANCE },
+                ..PoolHost::default()
+            };
+            if c[6] != "-" {
+                *host.word(INSTANCE) = 0x5A5A | c[6].parse::<u16>().unwrap();
+            }
+            let rec = KillRecord { guid, word4: 0x1111_1111, word8: 0x2222_2222, byte_c: c[2].parse().unwrap(), byte_d: c[3].parse().unwrap() };
+            let got = kill(&mut world, &mut t, &mut RoundSpawn::default(), &mut host, &rec).unwrap();
+            assert_eq!(u8::from(got).to_string(), c[10], "{line}: the byte");
+            let calls = if host.kill_log.borrow().is_empty() { "-".to_string() } else { host.kill_log.borrow().join("|") };
+            assert_eq!(calls, c[11], "{line}: the calls");
+            let flags = ent.map(|e| format!("0x{:08X}", world.get::<&RuntimeProjectile>(e).unwrap().flags));
+            assert_eq!(flags.as_deref().unwrap_or("-"), c[12], "{line}: the round's flags");
+            let cur = host.health.map(|h| format!("0x{:08X}", h[1].to_bits()));
+            assert_eq!(cur.as_deref().unwrap_or("-"), c[13], "{line}: the health written");
+            let word = (c[6] != "-").then(|| format!("0x{:04X}", host.words[&INSTANCE]));
+            assert_eq!(word.as_deref().unwrap_or("-"), c[14], "{line}: the instance word");
+            rows += 1;
+            destroyed += usize::from(calls.contains("|D:"));
+        }
+        assert_eq!((rows, destroyed), (1764, 120), "G28 rows, rounds destroyed");
     }
 
     fn pool_entry(s: &str) -> PoolEntry {
