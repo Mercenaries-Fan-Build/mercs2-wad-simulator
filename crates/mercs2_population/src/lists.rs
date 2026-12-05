@@ -643,6 +643,10 @@ impl PopulationLists {
         }
         let key = self.rec(id).key;
         let li = self.table.find_or_build(key, entries)?.ok_or_else(|| format!("0x4EA28D: loaded list 0x{key:08X} has no runtime list; retail reads through a null list"))?;
+        // 0x4EA260 reads the units through the entry's +0x20, the head of the script-override chain. With no
+        // override, +0x20 points at the entry's own +8 list, so the walk reads the base list. Only `Ai.SetSpawnList`
+        // (0x005A5180 -> 0x4E82C0) puts a node on the chain; the shipped Lua never calls it (mercs2_script
+        // bindings/ai.rs `corpus_calls: 0`), and the port's binding is an error until the chain is ported.
         let units = self.table.list(li).units.clone();
         let n = self.rec(id).units;
         for i in 0..n {
