@@ -71,18 +71,22 @@ verified payload is 38 (stride 42).  All other COMPs match schm exactly
 
 ### Road payload (40 bytes, stride 44)
 
-Schm-validated layout ([`docs/schm_type_codes.md`](schm_type_codes.md), DLC `dlc01_dlccon004_roads`):
+Schm-validated sizes ([`docs/schm_type_codes.md`](schm_type_codes.md), DLC `dlc01_dlccon004_roads`). The fields, as
+the `Road` container `0x17BD8F8` holds the 40 bytes and the road lookup `0x4DF720` and its table build `0x5062D0`
+read them (`mercs2_population::roads`, gate P8 on the mid-mission capture):
 
-| Offset | Size | Type | Field (tool name) |
-|--------|------|------|-------------------|
-| +0x00 | 4 | u32 | `road_ref_key_0` — likely intersection entity key at segment start |
-| +0x04 | 4 | u32 | `road_ref_key_1` — likely intersection entity key at segment end |
-| +0x08 | 4 | u32 | `road_lane_hash_0` |
-| +0x0C | 4 | u32 | `road_lane_hash_1` |
-| +0x10 | 12 | Vec3 | `road_endpoint_a` (world-space lane endpoint) |
-| +0x1C | 12 | Vec3 | `road_endpoint_b` |
+| Offset | Size | Type | Field |
+|--------|------|------|-------|
+| +0x00 | 4 | u32 | the road's `path` asset name (type `0xBCFE6314`): read at `0x247C698` and resolved through the asset manager `0x8732D0`; in the capture every `Road` row whose key has a transform names a resident path (3623 names) |
+| +0x04 | 4 | u32 | read by neither; meaning not proven |
+| +0x08 | 4 | u32 | read by neither; for road `0x00121E62` in the capture, `0x00121E54`, a `RoadIntersection` row's key (one sample) |
+| +0x0C | 4 | u32 | likewise `0x00121E52`, a `RoadIntersection` row's key (one sample) |
+| +0x10 | 12 | Vec3 | a point in the road's own space: `0x5062D0` moves it into the world through the road's transform (`0x824D90`) for the table entry's box |
+| +0x1C | 12 | Vec3 | the other such point |
 
-Decoded by `tools/ucfx_ecs_codec.decode_road_payload` and graphed by [`tools/road_graph_extractor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/road_graph_extractor.py).
+The earlier tool names (`road_ref_key_*`, `road_lane_hash_*`, world-space endpoints) from
+`tools/ucfx_ecs_codec.decode_road_payload` / [`tools/road_graph_extractor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/road_graph_extractor.py)
+are superseded by the table above.
 
 ### RoadIntersection payload (124 bytes, stride 128)
 
@@ -96,7 +100,9 @@ Decoded by `decode_road_intersection_payload`. Graph **nodes** use placement Tra
 Vec3 fields are exported as `lane_hints` only.
 
 Related COMP types not yet harvested from `layers_static`: `IntersectionToIntersection` (stride 8),
-`LaneData`, `LaneZeroDirection` — see [`docs/gameplay_data_ue5_mapping.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/gameplay_data_ue5_mapping.md) §6.
+`LaneData` (64 bytes: 4 lanes × {type, offset word, width, centre}; the road lookup reads a road's own row or, with
+none, its template's, `0x649C00`), `LaneZeroDirection` (one word, read when lane 0's type is 0 and lanes 1..3's are
+not) — see [`docs/gameplay_data_ue5_mapping.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/gameplay_data_ue5_mapping.md) §6.
 | ModifierKey | 8 (stride 12) | modifier reference | 23 sub-blocks |
 | ScrubObject | 4 (stride 8) | scrub hash | 12 sub-blocks |
 | LineRegion | 4 (stride 8) | region ref | 16 sub-blocks |
