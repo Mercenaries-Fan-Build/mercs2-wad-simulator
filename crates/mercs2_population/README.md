@@ -44,7 +44,11 @@ then the roads reached through the junctions at each end, breadth first through 
 `Junctions` trait (`JunctionRows` over `RoadIntersections`); a junction the container lacks is built
 (`regions::build_intersection`, the exe's `0x4DE3C0`) and inserted (`RoadIntersections::insert`,
 `0x64A600` with its grow), gate P11. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
-`PopulationWorld::tick` does not call `density_update` yet.
+`PopulationWorld::tick` does not call `density_update` yet. The road `FUN_00503020` fills list `p` from is
+the active road nearest player `p`: `RoadTable::nearest` (`0x4DF0C0`, each road's entry box grown by the
+radius, its lookup and lane types) with `PathSpline::nearest` (`0x461540`, the nearest of the path's points
+through the entry's matrix, then the projection on the segment after it), gate P12
+(`tests/nearest_road_gate.rs`) on both captures; nothing calls it yet.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
 region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
