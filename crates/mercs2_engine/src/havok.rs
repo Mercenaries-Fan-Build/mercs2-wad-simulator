@@ -12169,7 +12169,8 @@ mod retail {
     /// forward gear). Its motion is printed every half second. Asserted: no step errs; after the idle
     /// seconds it stands on the ground upright and still, asleep, its link off the walker list and its owner
     /// off the owner list, and the owner update took the AI arm (`+0x15C` set) and moved the phantom over the
-    /// car; the throttle command writes `+0x2C`, zeroes the age and wakes the sleeping body (the slot's head),
+    /// car; with the actor taken out, the throttle command returns Ok and wakes nothing (the slot's no-actor
+    /// return `0x437316`, before its head); with the actor back, the throttle command writes `+0x2C`, zeroes the age and wakes the sleeping body (the slot's head),
     /// and carries it more than 5 m along its third column (the drive's axis) across the ground plane and less
     /// than a quarter of that sideways, on its wheels, its link and owner listed again; the release and the
     /// brake leave only `+0x30` at 1, and the brake slows it below half its top speed; the upright command
@@ -12249,6 +12250,15 @@ mod retail {
         assert!(!r.world.island(r.island_of(body)).is_active(), "the idle car slept");
         assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the sleeping car's link and owner are off the lists: no wheel cast, no owner update");
         let dir = forward(&r);
+        // The slot's first test (`0x437316`): an owner without an actor (`+0x158` null) returns before the head,
+        // so the throttle neither wakes the sleeping body nor errs, and the owner's `+0x40` stays as it was.
+        let actor = r.game.car_mut(GUID).expect("the car").actor.take().expect("the actor");
+        r.game.car_command(&mut r.world, GUID, CAR_COMMAND_THROTTLE, 1.0).unwrap_or_else(|e| panic!("no actor: {e}"));
+        let island = r.world.island(r.island_of(body));
+        assert!(!island.is_active() && !island.is_marked_active(), "no actor: the command did not wake the car");
+        let c = r.game.car_mut(GUID).expect("the car");
+        assert!(c.actor.is_none() && !c.owner_flag_40, "no actor: nothing written");
+        c.actor = Some(actor);
         // The throttle by the command slot `0x437300`: its head wakes the sleeping body and zeroes the age.
         r.game.car_command(&mut r.world, GUID, CAR_COMMAND_THROTTLE, 1.0).unwrap_or_else(|e| panic!("{e}"));
         {
