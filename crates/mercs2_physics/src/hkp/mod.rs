@@ -24,8 +24,8 @@
 //! | [`entities`] | the world's rigid bodies and contact managers by handle, and the manager's addContactPoint, removeContactPoint and processContact |
 //! | [`slab`] | the store of the world's objects by handle |
 //! | [`entity`] | the rigid body's material, uid, process delay, contact listeners, island and constraint lists, setDeactivator `0x8D52D0` and the select-flag stamp `FUN_006AF2D0` |
-//! | [`contact`] | `hkpSimpleConstraintContactMgr` and its contact atom: points, properties, ids, persistence |
-//! | [`solver`] | the query input `FUN_008F4590`, the accumulators, the deferred new-point pass `FUN_008DCF30`, the Jacobian builder `FUN_00A209B0`, the solver `FUN_00A2F840`, the export `FUN_00A3CE20` |
+//! | [`contact`] | `hkpSimpleConstraintContactMgr` and its contact atom: points, properties, ids, persistence; the constraint's modifier chain (`0x8E0EC0`, `0x8E0F20`, `0x8E1630`, `0x8FB190`) |
+//! | [`solver`] | the query input `FUN_008F4590`, the accumulators, the deferred new-point pass `FUN_008DCF30`, the Jacobian dispatch `0x8FD4E0` with the modifier cases of `FUN_00A1C940`, the Jacobian builder `FUN_00A209B0`, the solver `FUN_00A2F840`, the export `FUN_00A3CE20` |
 //! | [`integrate`] | the single-object integrator `FUN_008EC5B0`, the accumulator build `FUN_008EDCF0` and the solver-path integrator `FUN_008EE2D0` |
 //! | [`shape`] | the list, `hkpConvexVerticesShape`, box, sphere, capsule, convex translate and convex transform, MOPP bv-tree, `WpMeshShape16` and `hkpTriangleShape` with their supports, conversions and getAabb, and the transforms |
 //! | [`input`] | the collision input, the collision-quality table and quality info, the process output and the contact manager calls |
@@ -80,6 +80,8 @@ pub mod input;
 pub mod integrate;
 pub mod island;
 pub mod manifold;
+#[cfg(test)]
+mod modifier_gate;
 pub mod motion;
 #[cfg(test)]
 mod n9_islands_gate;
@@ -113,7 +115,7 @@ mod world_cast_gate_n12;
 mod world_scenes;
 pub mod x87;
 
-pub use contact::{ContactAtom, ContactManager, ContactPoint, ContactPointProperties, ProcessEntry};
+pub use contact::{ConstraintAccess, ConstraintModifier, ContactAtom, ContactManager, ContactPoint, ContactPointProperties, ProcessEntry};
 pub use entity::{ContactListener, ContactPointCounter, Deactivator, Material, RigidBody};
 pub use integrate::{build_accumulator, integrate_from_solver, integrate_single_object};
 pub use entities::Entities;
