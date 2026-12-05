@@ -1173,6 +1173,59 @@ pub(crate) fn register_population_regions(
     n
 }
 
+/// One entity's `PopulationDensity` record in a placement block or layer container, with what the population region
+/// add reads beside it (`mercs2_population::regions`): the component's activate `0x66B3A0` hands the record's seven
+/// words to the region init `0x4D6300`, which needs the entity's `LineRegion` (its asset name hash), and the region's
+/// rect is that `lineregion` asset's bounds once the asset is placed at the entity's `Transform` X and Z
+/// (`mercs2_formats::lineregion::LineShape::place`). Proven against the mid-mission capture's nine regions by
+/// `population_regions_come_from_the_layers` (retail tests).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PopulationRegionSource {
+    pub key: u32,
+    /// The record's seven words (`mercs2_population::PopulationDensity::from_words`).
+    pub words: [u32; 7],
+    /// The entity's `LineRegion` asset hash; `None` when it has none (the region init then fails).
+    pub line: Option<u32>,
+    /// The entity's `Transform` position; `None` when the container places it nowhere.
+    pub pos: Option<[f32; 3]>,
+}
+
+/// Every `PopulationDensity` record of `block` (a decompressed world block or a layer container), in record order.
+/// A group without a schema, or whose payload is not the seven words, is an error.
+pub fn population_region_sources(block: &[u8]) -> Result<Vec<PopulationRegionSource>, String> {
+    let mut lines: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for (k, asset) in mercs2_formats::placement::component_words(block, "LineRegion")? {
+        if lines.insert(k, asset).is_some_and(|prev| prev != asset) {
+            return Err(format!("entity 0x{k:08X} has two different LineRegion records"));
+        }
+    }
+    let pos: std::collections::HashMap<u32, [f32; 3]> =
+        mercs2_formats::placement::placed_entities(block)?.into_iter().map(|e| (e.key, e.pos)).collect();
+    let mut out = Vec::new();
+    for g in walk_comp_groups(block) {
+        if g.name.as_deref() != Some("PopulationDensity") {
+            continue;
+        }
+        let schema = g.schema().ok_or("a PopulationDensity group without a schm")?;
+        let Some(data) = g.data.as_ref() else { continue };
+        let stride = schema.record_stride();
+        if stride != 4 + 28 || data.len() % stride != 0 {
+            return Err(format!("PopulationDensity data of {} bytes in {stride}-byte records; the record is 4 + 28", data.len()));
+        }
+        for r in data.chunks_exact(stride) {
+            let w = |i: usize| u32::from_le_bytes([r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3]]);
+            let key = w(0);
+            out.push(PopulationRegionSource {
+                key,
+                words: std::array::from_fn(|i| w(1 + i)),
+                line: lines.get(&key).copied(),
+                pos: pos.get(&key).copied(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 // ---- PopulationSimpleSpawner recovered on-disk schema (offline COMP-probe, retail vz.wad) ----
 //
 // PROBE RESULT (this session): `PopulationSimpleSpawner` IS A PLAIN KEYED COMP, not a bucketed
@@ -1649,6 +1702,64 @@ pub(crate) mod schema_wire_tests {
             let (_, _, draws, _) = m.flatten();
             let drawn: u32 = draws.iter().filter(|d| d.lod_mask & 3 != 0).map(|d| d.index_count / 3).sum();
             assert_eq!(drawn, 72_418);
+        }
+
+        /// The nine population regions of `20261021_chris-jacobs-mid-mission.dmp` (`[0xDCFE50]` five, `[0xDCFC40]`
+        /// four): owner `+0x20`, the record words the init copied (`+0x24`, `+0x28`, `+0x2C`, `+0x30`, `+0x38`, read
+        /// with the record's `+0x14` / `+0x18` from the PopulationDensity pool `0x17BDAD8` in gate P2's table), the
+        /// asset `+0x40`, the rect `+0x10..+0x1C` (min X, min Z, max X, max Z bits). Each comes from a layer's
+        /// `PopulationDensity` record, its entity's `LineRegion`, and that asset's bounds placed at the entity's X / Z.
+        #[test]
+        fn population_regions_come_from_the_layers() {
+            const CAPTURE: [(u32, [u32; 7], u32, [u32; 4]); 9] = [
+                (0x0012_FD15, [2, 1, 0x8000_A48F, 0x8000_8387, 0x32, 0, 0], 0x7538_43A2, [0x453A_E690, 0x441F_C5E6, 0x4541_5162, 0x44C9_1505]),
+                (0x0012_FD65, [8, 1, 0x8000_A48C, 0x8000_8387, 0x32, 0, 0], 0x2F8F_BE40, [0x4381_FB00, 0x4430_C5F1, 0x4511_14A6, 0x445F_A15F]),
+                (0x000F_F6A0, [8, 4, 0x8000_9D01, 0x8000_9D00, 0x32, 0, 0], 0x45F2_4B66, [0x4505_06B9, 0x44FA_E551, 0x4539_064B, 0x450A_523D]),
+                (0x0012_FD3C, [1, 1, 0x8000_8386, 0x8000_8387, 0x64, 0, 0x8000_56C5], 0x1FCD_68AD, [0x4523_34D0, 0x44C9_7FA0, 0x4525_E610, 0x44CD_120A]),
+                (0x0012_FD3F, [1, 1, 0x8000_8386, 0x8000_8387, 0x64, 0, 0x8000_56C5], 0x1DC0_9994, [0x4519_6BF2, 0x44A6_9B06, 0x451B_4052, 0x44AD_7F30]),
+                (0x0012_FF07, [8, 0x14, 0x8000_A48D, 0x8000_9CFD, 0x32, 0, 0], 0x6D6F_E236, [0x450D_18D8, 0x4407_D27D, 0x4533_3D28, 0x44E5_C80A]),
+                (0x0013_C1B8, [6, 0xA, 0x8000_A48D, 0x8000_9CFD, 0x64, 0, 0], 0x68FB_25EA, [0x450D_18D8, 0x4407_D27D, 0x4533_3D28, 0x44E5_C80A]),
+                (0x000F_F690, [1, 1, 0x8000_8386, 0x8000_8387, 0x64, 0, 0x8000_56C5], 0x7859_87AC, [0x4516_B5AC, 0x44B0_1CF4, 0x451F_18B4, 0x44C4_63B0]),
+                (0x000F_F60E, [4, 1, 0x8000_9CFF, 0x8000_8387, 0x32, 0, 0x8000_56C5], 0xF537_B67E, [0x44F3_DB11, 0x44B4_2BF3, 0x450D_A026, 0x44CE_2A8D]),
+            ];
+            let mut w = open_vz_wad();
+            let (archive, _) = crate::wad::archive_and_file(&mut w);
+            let blocks: Vec<(u16, String)> = archive
+                .paths
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let p = p.to_lowercase();
+                    p.contains("layers_static") || p.contains("vz_state")
+                })
+                .map(|(i, p)| (i as u16, p.clone()))
+                .collect();
+            let mut found: std::collections::HashMap<u32, (PopulationRegionSource, String)> = std::collections::HashMap::new();
+            let mut records = 0;
+            for (block, path) in &blocks {
+                let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
+                for s in population_region_sources(&data).unwrap_or_else(|e| panic!("{path}: {e}")) {
+                    records += 1;
+                    if CAPTURE.iter().any(|c| c.0 == s.key) {
+                        found.entry(s.key).or_insert((s, path.clone()));
+                    }
+                }
+            }
+            let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+            for (owner, words, line, rect) in CAPTURE {
+                let (s, path) = found.get(&owner).unwrap_or_else(|| panic!("owner 0x{owner:08X}: no PopulationDensity record in {} layer blocks", blocks.len()));
+                assert_eq!(s.words, words, "0x{owner:08X} ({path}): the record");
+                assert_eq!(s.line, Some(line), "0x{owner:08X} ({path}): the LineRegion asset");
+                let at = s.pos.unwrap_or_else(|| panic!("0x{owner:08X} ({path}): no Transform"));
+                let c = assets.extract_container_typed(line, mercs2_formats::types::TYPE_HASH_LINEREGION).unwrap_or_else(|e| panic!("lineregion 0x{line:08X}: {e}"));
+                let body = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").unwrap_or_else(|| panic!("lineregion 0x{line:08X}: no data chunk"));
+                let local = mercs2_formats::lineregion::points(&body).unwrap_or_else(|e| panic!("lineregion 0x{line:08X}: {e}"));
+                let shape = mercs2_formats::lineregion::LineShape::place(mercs2_formats::lineregion::KIND_POLYGON, &local, at[0], at[2]);
+                let got = [shape.min_x.to_bits(), shape.min_z.to_bits(), shape.max_x.to_bits(), shape.max_z.to_bits()];
+                assert_eq!(got, rect, "0x{owner:08X} ({path}): the rect");
+                println!("0x{owner:08X}: {path}, {} points", local.len());
+            }
+            println!("{records} PopulationDensity records in {} layer blocks; the capture's nine regions all match", blocks.len());
         }
 
         /// Every retail layer block catalogues, and no entity carrying ground cover carries another
