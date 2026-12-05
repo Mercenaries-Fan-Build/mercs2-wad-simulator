@@ -27,8 +27,9 @@ pub const RUNTIME_KEY_BASE: u32 = 0x4000_0000;
 pub struct SceneRow {
     pub pos: [f32; 3],
     /// The float rotation last set. The exe's row holds i16s ([`GuidMap::scene_rotation`],
-    /// [`GuidMap::scene_frame`]); this float stands in for the RuntimeSceneObject record's (`0xDF9C90`
-    /// `+0x10`), which no crate models: the seated-human follow reads it (`0x4FCAAB..0x4FCAF1`).
+    /// [`GuidMap::scene_frame`]). For a seated rider it is the link solve's own float transform, which the
+    /// solve pushes to the rider's actor from its stack (`0x4FCBC2`, `lea eax,[esp+0x1c]` after `push -1`), not
+    /// from the RuntimeSceneObject record ([`RuntimeSceneObject`]).
     pub quat: [f32; 4],
     /// `+0x14`: the template it was placed or spawned from, 0 for none.
     pub template: u32,
@@ -44,6 +45,30 @@ pub struct TransformWrite {
     pub key: u32,
     pub pos: [f32; 3],
     pub quat: [i16; 4],
+}
+
+/// One RuntimeSceneObject record (container `0x00DF9C90`, id 316, stride `0x38`;
+/// [`docs/reverse_engineer/object_entity_core_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/object_entity_core_code_map.md) §2).
+/// The exe creates it at activation (the ModelName listener `0x6696A0`, through the setters `FUN_00649CB0` /
+/// `0x649F50`); that create site is not read or ported, so nothing in the game inserts one
+/// ([`GuidMap::insert_runtime_scene`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimeSceneObject {
+    /// `+0x00`–`+0x08`: the position (GetTransform `FUN_00665AF0` reads it at `0x665B38`–`0x665B4B`; the link
+    /// solve writes it at `0x4FCAAB`–`0x4FCAC9`).
+    pub pos: [f32; 3],
+    /// `+0x0C`: the change counter. A copy into the record makes it `max(record, source) + 1` (`0x665B5F`,
+    /// `0x4FCAE4`–`0x4FCAF1`, `FUN_00824790`).
+    pub stamp: u32,
+    /// `+0x10`–`+0x1C`: the rotation, a float quaternion `(x, y, z, w)` (`movq` at `0x665B4B` / `0x665B55`,
+    /// `0x4FCACE`–`0x4FCADF`).
+    pub quat: [f32; 4],
+    /// `+0x34`: the render object, the host's handle for the exe's pointer, 0 for none (getter `FUN_00649C60`,
+    /// setter `FUN_00649CB0`; read at `0x0052FDC2`, `0x005302AA`).
+    pub render_object: u32,
+    /// The render object's `+0x30` dword, which the round's place counts down (`add dword [eax+0x30], -1` at
+    /// `0x0052FDC5`, `0x005302B1`). Held here: the record's render object is its own.
+    pub render_countdown: i32,
 }
 
 /// A layer record ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §1).
@@ -81,6 +106,8 @@ pub struct GuidMap {
     /// Each live row's rotation as the exe stores it (`+0x0C`–`+0x12`, cvtt(q × 32000) as i16), beside
     /// [`SceneRow::quat`]'s float.
     rot: HashMap<u32, [i16; 4]>,
+    /// The RuntimeSceneObject records `0x00DF9C90`, by key.
+    runtime_scene: HashMap<u32, RuntimeSceneObject>,
     entity: HashMap<u32, Entity>,
     key_of: HashMap<Entity, u32>,
     next_runtime: u32,
@@ -111,6 +138,7 @@ impl GuidMap {
             names_of: HashMap::new(),
             scene: HashMap::new(),
             rot: HashMap::new(),
+            runtime_scene: HashMap::new(),
             entity: HashMap::new(),
             key_of: HashMap::new(),
             next_runtime: RUNTIME_KEY_BASE,
@@ -313,6 +341,30 @@ impl GuidMap {
         true
     }
 
+    /// `key`'s RuntimeSceneObject record, if it has one.
+    pub fn runtime_scene(&self, key: u32) -> Option<&RuntimeSceneObject> {
+        self.runtime_scene.get(&key)
+    }
+
+    /// `key`'s RuntimeSceneObject record to write, if it has one.
+    pub fn runtime_scene_mut(&mut self, key: u32) -> Option<&mut RuntimeSceneObject> {
+        self.runtime_scene.get_mut(&key)
+    }
+
+    /// The record whose render object (`+0x34`) is `render_object` (not 0), to count down.
+    pub fn runtime_scene_of_render_object_mut(&mut self, render_object: u32) -> Option<&mut RuntimeSceneObject> {
+        if render_object == 0 {
+            return None;
+        }
+        self.runtime_scene.values_mut().find(|r| r.render_object == render_object)
+    }
+
+    /// Give `key` a RuntimeSceneObject record. The exe's create site (`0x6696A0` → `FUN_00649CB0` / `0x649F50`) is
+    /// not ported, so no game path calls this; the record's readers and writers are tested through it.
+    pub fn insert_runtime_scene(&mut self, key: u32, record: RuntimeSceneObject) {
+        self.runtime_scene.insert(key, record);
+    }
+
     /// Drain the keys [`set_transform`](Self::set_transform) moved, in first-move order.
     pub fn take_moved(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.moved)
@@ -365,6 +417,7 @@ impl GuidMap {
     pub fn remove(&mut self, key: u32) {
         self.scene.remove(&key);
         self.rot.remove(&key);
+        self.runtime_scene.remove(&key);
         self.moved.retain(|&k| k != key);
         self.runtime_layer.remove(&key);
         self.landing_zones.remove(&key);
@@ -525,6 +578,23 @@ mod tests {
         assert_eq!(rot, [0.0, 0.0, 0.0, 1.0], "s under [0x00B977F8] reads as the identity");
         gm.remove(7);
         assert_eq!((gm.scene_rotation(7), gm.scene_frame(7)), (None, None));
+    }
+
+    /// A RuntimeSceneObject record is found by its key and by its render object (never by 0), and goes with its
+    /// key.
+    #[test]
+    fn runtime_scene_records_by_key_and_render_object() {
+        let mut gm = GuidMap::new();
+        let rec = RuntimeSceneObject { pos: [1.0, 2.0, 3.0], stamp: 4, quat: [0.0, 0.0, 0.0, 1.0], render_object: 0x77, render_countdown: 2 };
+        gm.insert_runtime_scene(9, rec);
+        gm.insert_runtime_scene(10, RuntimeSceneObject { render_object: 0, ..rec });
+        assert_eq!(gm.runtime_scene(9), Some(&rec));
+        gm.runtime_scene_of_render_object_mut(0x77).expect("by its render object").render_countdown -= 1;
+        assert_eq!(gm.runtime_scene(9).unwrap().render_countdown, 1);
+        assert!(gm.runtime_scene_of_render_object_mut(0).is_none(), "0 is no render object");
+        gm.remove(9);
+        assert_eq!(gm.runtime_scene(9), None);
+        assert_eq!(gm.runtime_scene_of_render_object_mut(0x77), None);
     }
 
     /// Runtime keys are in the 0x40000000 class and never repeat; an entity link is per key.
