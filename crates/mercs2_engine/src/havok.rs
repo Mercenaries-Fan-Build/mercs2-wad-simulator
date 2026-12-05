@@ -877,6 +877,19 @@ fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitMo
 const CAR_MASS: usize = 0x000;
 /// `UseIkarugaShape` (a `BoolEnum`).
 const CAR_USE_IKARUGA_SHAPE: usize = 0x174;
+/// The front wheel's `Radius`, which the hull `0x4363A0` takes for a wheel whose `Axle` is 0
+/// (`cmp [esi+0x10], 0` at `0x436475`; `movss xmm0, [ebx+0x50]`).
+const CAR_FRONT_RADIUS: usize = 0x050;
+/// The rear wheel's `Radius`, taken for any other `Axle` (`0x436482`).
+const CAR_REAR_RADIUS: usize = 0x078;
+/// `f32 [0xB92B58]` = 0.1: the hull's step either side of a wheel along x (`0x4365A2`, `0x436616`).
+const CAR_HULL_X_PAD: u32 = 0x3DCC_CCCD;
+/// `f32 [0xDFDDC4]` = 0.95: the share of the model box's z extremes the wheel corners take (`0x436709`).
+const CAR_HULL_Z_SHARE: u32 = 0x3F73_3333;
+/// `f32 [0xBBC7EC]` = 0.25: the share of the model box's x extremes the end corners take (`0x436734`).
+const CAR_HULL_X_SHARE: u32 = 0x3E80_0000;
+/// `f32 [0xBBB99C]` = 0.5: the share of the model box's max y the upper level takes at least (`0x43678C`).
+const CAR_HULL_Y_SHARE: u32 = 0x3F00_0000;
 /// The record words the slot copies to the owner's `+0x1C8`, `+0x1CC`, `+0x1D0` and `+0x1D4`
 /// (`0x437047`–`0x43706B`): the rear wheel's `SuspCmpLength` and `SuspExpLength`, the front wheel's
 /// `SuspCmpLength` and `SuspExpLength`.
@@ -977,7 +990,9 @@ pub struct CarRecords<'a> {
 ///
 /// - `UseIkarugaShape` (`+0x174`) = 1 with the owner's `+0x15` clear (`0x436E6A`–`0x436EA9`, every
 ///   owner the port builds) asks for the extra hull `0x4363A0` (`0x436EF8`), which CreatePhysics
-///   appends to the first body's shape: not ported, an error naming it.
+///   appends to the first body's shape. Its points are ported ([`car_hull_points`]); with none (no wheel
+///   bone) it returns 0 and the car is built without it; else the hull of the points
+///   (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`) is not ported: an error naming them.
 /// - CreatePhysics ([`create_physics`]) with [`CAR_LAYER_RECORD`], quality 3 and the record's `Mass`
 ///   as it is (`fld [eax]` at `0x436F5E`; the boat's slot clamps its mass, the car's does not).
 /// - CreatePhysics builds no link: its return of 0 makes the slot return 0 (`0x436F86`), and what
@@ -1006,7 +1021,7 @@ pub fn car(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::w
 
 /// [`car`] with CreatePhysics' arguments `args` (the car class's, or others for a negative control).
 fn build_car(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
-    let mut b = car_links(records.physics, model, guid, physics, args, groups)?;
+    let mut b = car_links(records, model, guid, physics, args, groups)?;
     if !b.owner.flag_15 {
         let first = b.bodies.first_mut().expect("car_links refuses an owner without links");
         b.actor = Some(car_actor(records, &model.hier, guid, first)?);
@@ -1143,16 +1158,103 @@ fn car_bone_matrix(hier: &[HierNode], node: usize) -> Result<Matrix, String> {
     Ok(m)
 }
 
+/// What the P2b ("Ikaruga") hull `0x4363A0` builds its hull from, up to its call of createConvexGeometry
+/// `0x906AD0` (`0x436B8D`). Boxes are (min x, y, z, max x, y, z).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarHullPoints {
+    /// The box of the wheels' points (`[esp+0x24]`..`[esp+0x38]`).
+    pub wheel_box: [f32; 6],
+    /// The model's shape box, `FUN_0041B1E0` ([`ModelPhysics::shape_box`]).
+    pub model_box: [f32; 6],
+    /// The 16 points, w 0, in the order the function appends them (`0x4367C0`–`0x436B1F`).
+    pub points: Vec<[f32; 4]>,
+}
+
+/// `0x4363A0(mesh, physics, record, instance)` with eax = the guid, up to the hull: `None` when it returns 0
+/// without one, that is when no wheel's bone gave a point (`0x4366B7`; the slot then stores 0 at `+0x164`
+/// and CreatePhysics gets no extra shape).
+///
+/// 1. The wheels: the `_CarWheel` walk (`0x6499F0(guid; 0xDF7488, 1, 1)`, the actor ctor's walk; the
+///    caller's order). Each wheel's `SuspBone` node ([`car_bone`], the same search `0x470B00`, `0x436450`)
+///    and its model matrix ([`car_bone_matrix`], `0x470620`, `0x436499`); the row-3 point p and the axle's
+///    `Radius` r ([`CAR_FRONT_RADIUS`] or [`CAR_REAR_RADIUS`]) give four points in order, (p.x, p.y + r,
+///    p.z), (p.x, p.y − r, p.z), (p.x + 0.1, p.y, p.z), (p.x − 0.1, p.y, p.z) (SSE), each growing the box
+///    from (`FLT_MAX` ×3, −`FLT_MAX` ×3): a max lane takes the point's when it is above, a min lane when
+///    the box's is above the point's (`comiss`/`jbe`, `0x4364BF`–`0x43666C`).
+/// 2. The model box, `0x41B1E0` with a copy of the instance's bitset (`0x4366C1`–`0x436704`).
+/// 3. Two levels, the upper y the wheels' max y unless the model box's max y · 0.5 is not below it
+///    (`comiss`/`ja`, `0x436786`–`0x43679D`), the lower the model box's min y when the wheels' min y is
+///    above it, else the wheels' (`0x4367A7`–`0x4367B0`); on each, eight points: the wheels' min and max
+///    x at z = model max z · 0.95 and min z · 0.95, then the model's min and max x · 0.25 at its max z
+///    and min z (`0x4367C0`–`0x436B1F`).
+fn car_hull_points(records: CarRecords, model: &UnitModel, enable: &EnableBits, guid: u32) -> Result<Option<CarHullPoints>, String> {
+    use mercs2_physics::hkp::sse;
+    let (big, small) = (f32::MAX, -f32::MAX);
+    let mut b = [big, big, big, small, small, small];
+    let mut found = 0;
+    for w in records.wheels {
+        let node = car_bone(&model.hier, w.susp_bone).map_err(|e| format!("car 0x{guid:08X}: the hull's wheels: {e}"))?;
+        let m = car_bone_matrix(&model.hier, node).map_err(|e| format!("car 0x{guid:08X}: the hull's wheels: {e}"))?;
+        let (px, py, pz) = (m[12], m[13], m[14]);
+        let r = records.physics.f32(if w.axle == 0 { CAR_FRONT_RADIUS } else { CAR_REAR_RADIUS });
+        let pad = f32::from_bits(CAR_HULL_X_PAD);
+        for p in [[px, sse::add(py, r), pz], [px, sse::sub(py, r), pz], [sse::add(px, pad), py, pz], [sse::sub(px, pad), py, pz]] {
+            for k in 0..3 {
+                if p[k] > b[3 + k] {
+                    b[3 + k] = p[k];
+                }
+                if b[k] > p[k] {
+                    b[k] = p[k];
+                }
+            }
+        }
+        found += 1;
+    }
+    if found == 0 {
+        return Ok(None);
+    }
+    let mb = model.physics.shape_box(enable).map_err(|e| format!("car 0x{guid:08X}: the hull's model box (0x41B1E0): {e}"))?;
+    let z_share = f32::from_bits(CAR_HULL_Z_SHARE);
+    let x_share = f32::from_bits(CAR_HULL_X_SHARE);
+    let (za, zb) = (sse::mul(mb[2], z_share), sse::mul(mb[5], z_share));
+    let (xa, xb) = (sse::mul(mb[0], x_share), sse::mul(mb[3], x_share));
+    let mut points = Vec::with_capacity(16);
+    for level in 0..2 {
+        let y = if level == 0 {
+            let half = sse::mul(mb[4], f32::from_bits(CAR_HULL_Y_SHARE));
+            if b[4] > half {
+                b[4]
+            } else {
+                half
+            }
+        } else if b[1] > mb[1] {
+            mb[1]
+        } else {
+            b[1]
+        };
+        for (x, z) in [(b[0], zb), (b[3], zb), (b[0], za), (b[3], za), (xa, mb[5]), (xb, mb[5]), (xa, mb[2]), (xb, mb[2])] {
+            points.push([x, y, z, 0.0]);
+        }
+    }
+    Ok(Some(CarHullPoints { wheel_box: b, model_box: mb, points }))
+}
+
 /// The slot's steps up to the buoyancy attach on a fresh owner: CreatePhysics, the links' masses, the
 /// main link's `+0x5A`, the buoyancy actions, and the owner's `+0x160` and `+0x1C8`.. as they would be
 /// without the actor ([`build_car`] adds the actor and takes `+0x160` again after it).
-fn car_links(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
+fn car_links(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
     use mercs2_physics::hkp::motion::MOTION_FIXED;
     use mercs2_physics::hkp::x87::{ld, st};
+    let record = records.physics;
     let class = class_record(CAR_OWNER)?;
     let owner = link_owner(guid, CAR_OWNER)?;
     if !owner.flag_15 && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 {
-        return Err(format!("car 0x{guid:08X}: UseIkarugaShape = 1 (record +0x174, read at 0x436EA2) asks for the extra hull FUN_004363A0 (0x436EF8, the P2b hull), which is not ported"));
+        if let Some(h) = car_hull_points(records, model, &args.enable, guid)? {
+            return Err(format!(
+                "car 0x{guid:08X}: UseIkarugaShape = 1 (record +0x174, read at 0x436EA2): FUN_004363A0 (0x436EF8, the P2b hull) gives {} points, whose hull createConvexGeometry 0x906AD0 and the hkpConvexVerticesShape ctor 0x8BBAF0 build, which are not ported",
+                h.points.len()
+            ));
+        }
     }
     let (mut bodies, slots) = create_physics(&model.physics, args, groups, record.f32(CAR_MASS))?;
     let Some(first) = bodies.first() else {
@@ -3308,7 +3410,8 @@ mod retail {
     /// G0, the census: every `_CarPhysicsV2` template of `vz.wad` through [`car`] with its model's
     /// intact bitset and its `_CarWheel` records, by the path it takes: built (by the number of links
     /// and of wheels), or refused, each refusal
-    /// pinned with its reason. The two `UseIkarugaShape` templates' refusals name the hull. Negative
+    /// pinned with its reason. The `UseIkarugaShape` templates with wheels make their hull's 16 points and
+    /// are refused naming its builder `0x906AD0`; the one without wheels builds without the hull. Negative
     /// control: a built template's record with `UseIkarugaShape` set to 1 is refused.
     #[test]
     fn every_car_template_builds_its_bodies_or_is_refused() {
@@ -3320,6 +3423,7 @@ mod retail {
         let mut by_wheels: std::collections::BTreeMap<usize, usize> = Default::default();
         let mut refused = Vec::new();
         let mut hull = 0;
+        let mut no_wheels = Vec::new();
         let mut first_built = None;
         for (&template, record) in &cars {
             let template_wheels = wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]);
@@ -3343,21 +3447,28 @@ mod retail {
             match car(CarRecords { physics: record, wheels: template_wheels }, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)) {
                 Ok(b) => {
                     *built.entry(b.bodies.len()).or_default() += 1;
-                    *by_wheels.entry(b.actor.as_ref().expect("every built car has its actor").wheels.len()).or_default() += 1;
-                    first_built.get_or_insert((template, *record, model));
+                    let n = b.actor.as_ref().expect("every built car has its actor").wheels.len();
+                    *by_wheels.entry(n).or_default() += 1;
+                    if n == 0 {
+                        no_wheels.push((template, record.i32(CAR_USE_IKARUGA_SHAPE)));
+                    }
+                    if record.i32(CAR_USE_IKARUGA_SHAPE) == 0 {
+                        first_built.get_or_insert((template, *record, model));
+                    }
                 }
-                Err(e) if e.contains("FUN_004363A0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
+                Err(e) if e.contains("FUN_004363A0") && e.contains("gives 16 points") && e.contains("0x906AD0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
                 Err(e) => refused.push(format!("0x{template:08X}: model 0x{model:08X}: {e}")),
             }
         }
         for r in &refused {
             println!("[car-census] {r}");
         }
-        println!("[car-census] {} templates; built by link count {built:?}, by wheel count {by_wheels:?}; {hull} refused for the extra hull; {} others refused", cars.len(), refused.len());
+        println!("[car-census] {} templates; built by link count {built:?}, by wheel count {by_wheels:?}; built without a wheel (template, UseIkarugaShape) {no_wheels:08X?}; {hull} refused for the extra hull's builder; {} others refused", cars.len(), refused.len());
         assert_eq!(cars.len(), 454, "_CarPhysicsV2 templates");
         assert_eq!(built, CAR_CENSUS_BUILT.into_iter().collect(), "built templates by link count");
         assert_eq!(by_wheels, CAR_CENSUS_WHEELS.into_iter().collect(), "built templates by wheel count");
-        assert_eq!(hull, CAR_CENSUS_HULL, "templates refused for the UseIkarugaShape hull");
+        assert_eq!(no_wheels, CAR_CENSUS_NO_WHEELS, "templates built without a wheel, with their UseIkarugaShape");
+        assert_eq!(hull, CAR_CENSUS_HULL, "templates refused for the UseIkarugaShape hull's builder 0x906AD0");
         assert_eq!(refused, CAR_CENSUS_REFUSED, "templates refused for another reason");
         let (template, mut record, model) = first_built.expect("a template that builds");
         record.words[CAR_USE_IKARUGA_SHAPE / 4] = 1;
@@ -3375,14 +3486,20 @@ mod retail {
     /// no capture gates: every dword `0xBA94A0` (the car owner's vtable) in the memory of the five
     /// captures is one of 22 owners (19 in the mid-mission one, 3 in the flying-winch one, none in the
     /// other three), each with one link, and the actor touches no link but the first.
-    const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 341), (2, 18), (3, 6)];
+    const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 342), (2, 18), (3, 6)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by their actor's wheel
-    /// count: none without a wheel (whose centre of mass would be the ctor's NaN) or with more than
-    /// [`CAR_ACTOR_WHEELS`] (its overrun), and every `SuspBone` names one node of its model's `HIER`.
-    const CAR_CENSUS_WHEELS: [(usize, usize); 4] = [(2, 27), (4, 240), (6, 78), (8, 20)];
+    /// count: none with more than [`CAR_ACTOR_WHEELS`] (its overrun), every `SuspBone` names one node of
+    /// its model's `HIER`, and one without a wheel ([`CAR_CENSUS_NO_WHEELS`]).
+    const CAR_CENSUS_WHEELS: [(usize, usize); 5] = [(0, 1), (2, 27), (4, 240), (6, 78), (8, 20)];
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates built without a wheel, with
+    /// their `UseIkarugaShape`: `0x80009D61`, whose `_CarWheel` walk is empty in the exe too (G2's walk
+    /// table, `car_wheel_walk_MM.tsv`), so its hull `0x4363A0` has no point and returns 0 (CreatePhysics
+    /// gets no extra shape) and its actor's centre of mass is the ctor's NaN (catalog #39).
+    const CAR_CENSUS_NO_WHEELS: [(u32, i32); 1] = [(0x8000_9D61, 1)];
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
-    /// `UseIkarugaShape` hull.
-    const CAR_CENSUS_HULL: usize = 74;
+    /// `UseIkarugaShape` hull: its 16 points are made ([`car_hull_points`]); its builder
+    /// createConvexGeometry `0x906AD0` is not ported.
+    const CAR_CENSUS_HULL: usize = 73;
     /// [`every_car_template_builds_its_bodies_or_is_refused`]'s other refusals, pinned: templates without
     /// a model, and models the archive has no ASET row for.
     const CAR_CENSUS_REFUSED: [&str; 15] = [
@@ -3754,7 +3871,7 @@ mod retail {
             }
             let groups_of = SystemGroups::Owner(g1.groups);
             let args = build_args(class_record(CAR_OWNER).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, enable()).unwrap_or_else(|e| panic!("{e}"));
-            let without = car_links(record, &m, guid, &physics, &args, groups_of).unwrap_or_else(|e| panic!("car 0x{guid:08X}, without the actor: {e}"));
+            let without = car_links(records, &m, guid, &physics, &args, groups_of).unwrap_or_else(|e| panic!("car 0x{guid:08X}, without the actor: {e}"));
             assert_ne!(inertia(&without.bodies[0].body.motion), inertia(motion), "car 0x{guid:08X}: the slot without the actor gives the actor's inertia");
             let mut flat = *record;
             flat.words[CAR_FRONT_SUSP_CMP_LENGTH / 4] = 0;
@@ -3801,6 +3918,55 @@ mod retail {
         assert!(motion.object_radius.is_nan(), "the object radius from a NaN centre of mass: {}", motion.object_radius);
         let control = build(wheels.get(&c.template).map(Vec::as_slice).unwrap_or(&[]));
         assert!(control.bodies[0].body.motion.com_local.iter().all(|v| !v.is_nan()), "car 0x{:08X} with its wheels: {:?}", c.guid, control.bodies[0].body.motion.com_local);
+    }
+
+    /// G3a: the P2b hull's points. `gate_data/car_hull/car_hull_MM.tsv` (the notes repo's
+    /// `vehicle_bodies/gate/car_hull.py`) runs the exe's `0x4363A0` in the emulator on the two cars of
+    /// `20261021_chris-jacobs-mid-mission` whose owner holds the hull (`+0x164`), with the slot's own
+    /// arguments, and records at its call of `0x906AD0` the wheel box, the model box `0x41B1E0` left and
+    /// the 16 points; it then runs the rest (createConvexGeometry `0x906AD0`, the ctor `0x8BBAF0`) and the
+    /// shape it returns equals the captured `+0x164` hull on both (radius, aabb, the 16 vertices' blocks,
+    /// the 10 planes), so the table's hull columns are the exe's own. [`car_hull_points`] with the
+    /// template's records, the model and the captured bitset gives the wheel box, the model box and the
+    /// points bit for bit. Negative controls: with the record's `SuspCmpLength`s (`+0x60`, `+0x88`, the
+    /// actor's field) in place of the `Radius`es, the wheel box differs; with no node enabled, the model
+    /// box differs.
+    #[test]
+    fn the_mid_mission_hull_points_are_the_exes() {
+        let mut w = open_vz_wad();
+        let cars = car_records();
+        let wheels = car_wheels();
+        let rows = table_rows(include_str!("../gate_data/car_hull/car_hull_MM.tsv"));
+        assert_eq!(rows.len(), 2, "the capture's hull cars");
+        let g1 = captured_cars();
+        for r in &rows {
+            let (guid, template, model) = (hex(&r["guid"]), hex(&r["template"]), hex(&r["model"]));
+            assert_eq!(r["hull_vt"], r["cap_vt"], "car 0x{guid:08X}: the emulated hull against the captured one");
+            for k in ["radius", "half", "center", "nverts", "blocks", "planes"] {
+                assert_eq!(r[&format!("hull_{k}")], r[&format!("cap_{k}")], "car 0x{guid:08X}: the emulated hull's {k} against the captured one");
+            }
+            let c = g1.iter().find(|c| c.guid == guid).unwrap_or_else(|| panic!("car 0x{guid:08X} is not in the G1 table"));
+            assert!(c.extra_hull, "car 0x{guid:08X}: the G1 table has no hull for it");
+            let record = cars.get(&template).unwrap_or_else(|| panic!("template 0x{template:08X} has no record"));
+            assert_eq!(record.i32(CAR_USE_IKARUGA_SHAPE), 1, "car 0x{guid:08X}: UseIkarugaShape");
+            let m = unit(&mut w, model);
+            let records = CarRecords { physics: record, wheels: wheels.get(&template).map(Vec::as_slice).unwrap_or(&[]) };
+            let enable = EnableBits { words: c.enable.clone() };
+            let h = car_hull_points(records, &m, &enable, guid).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("car 0x{guid:08X}: no hull points"));
+            let six = |b: [f32; 6]| b.map(f32::to_bits);
+            assert_eq!(six(h.wheel_box), words::<6>(&r["wheel_box"]), "car 0x{guid:08X}: the wheel box");
+            assert_eq!(six(h.model_box), words::<6>(&r["model_box"]), "car 0x{guid:08X}: the model box (0x41B1E0)");
+            let want: Vec<[u32; 4]> = r["points"].split(';').map(words).collect();
+            assert_eq!(h.points.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>(), want, "car 0x{guid:08X}: the 16 points");
+            let mut susp = *record;
+            susp.words[CAR_FRONT_RADIUS / 4] = record.words[CAR_FRONT_SUSP_CMP_LENGTH / 4];
+            susp.words[CAR_REAR_RADIUS / 4] = record.words[CAR_REAR_SUSP_CMP_LENGTH / 4];
+            let control = car_hull_points(CarRecords { physics: &susp, ..records }, &m, &enable, guid).unwrap_or_else(|e| panic!("{e}")).expect("points");
+            assert_ne!(six(control.wheel_box), words::<6>(&r["wheel_box"]), "car 0x{guid:08X}: SuspCmpLength for Radius gives the exe's wheel box");
+            let none = EnableBits { words: vec![0; c.enable.len()] };
+            let control = car_hull_points(records, &m, &none, guid).unwrap_or_else(|e| panic!("{e}")).expect("points");
+            assert_ne!(six(control.model_box), words::<6>(&r["model_box"]), "car 0x{guid:08X}: no node enabled gives the exe's model box");
+        }
     }
 
     /// The placed hi-res terrain tiles of `layers_static`.
