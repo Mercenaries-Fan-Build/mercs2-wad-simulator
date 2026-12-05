@@ -330,8 +330,7 @@ impl HomingState {
 /// Offsets the port does not hold as fields: `+0x00` the RuntimeFlightNoise handle (container
 /// `0x017BEDE8`) and `+0x10` the RuntimeFakeProjectile handle (`0x017BED98`, the tracer), which are
 /// records of their own keyed by the round's guid; `+0x20` RuntimeSceneObject and `+0x30` SceneObject
-/// handles (the entity's transform); `+0x7C` the shooter's association (read by the hit consumer
-/// `FUN_00525CE0`); `+0x8C`–`+0x98` four guids present with flag `0x40`. The round's damage
+/// handles (the entity's transform). The round's damage
 /// (ProjectilePhysics `0x017BCB88`), its DamageKey (`0x017BDF38`) and what it spawns on death
 /// (SpawnOnDeath `0x00DF7888` → Explosive) are components of the round's entity, as the exe keeps them
 /// in their own containers.
@@ -354,6 +353,9 @@ pub struct RuntimeProjectile {
     pub weapon: u32,
     /// `+0x78`: the shooter guid the ray ignores, set lazily from RuntimeOwnerGuid (`0x005312ED`).
     pub ignore: u32,
+    /// `+0x7C`: the shooter's association (`FUN_00531CC0`: 0, then the Association value of the weapon's
+    /// RuntimeWeapon `+0x18`, or `0xFFFFFFFF` when its `+0x1C` is set), read by the hit consumer `FUN_00525CE0`.
+    pub association: u32,
     /// `+0x80`: ProjectilePhysics GravityScale.
     pub gravity_scale: f32,
     /// `+0x84`: speed, metres a second.
@@ -361,6 +363,10 @@ pub struct RuntimeProjectile {
     /// `+0x88`: HibernationControl Distance as a float (`FUN_00531BE0`); above 0 adds the viewer test of
     /// `FUN_00530340`.
     pub hibernation: f32,
+    /// `+0x8C`–`+0x98`: with flag `0x40`, the first four keys attached under the round in the
+    /// RuntimePhysicalLink relation, the rest 0 (`FUN_00531CC0` `0x00531D7A`–`0x00531DAA`). Without it nothing
+    /// writes them.
+    pub linked: [u32; 4],
     /// `+0x9C`: the `PF_*` flags.
     pub flags: u32,
 }
@@ -403,6 +409,22 @@ pub const DEFAULT_DAMAGE_KEY: u32 = 0xED05_7225;
 /// (`FUN_00531CC0` writes `params[2]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeOwnerGuid(pub u32);
+
+/// `RuntimeFlightNoise` (container `0x017BEDE8`, stride `0x20`): a round's flight-noise state, keyed by the
+/// round's guid, written by `FUN_00531CC0` (`0x005325DB`–`0x00532776`) and read by the integrator's
+/// FlightNoise branch (`FUN_0052F450` `0x0052F553`–`0x0052F791`, not ported). Bytes `+0x1D`–`+0x1F` are
+/// stack bytes in the exe (retail defect catalog); the port does not hold them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimeFlightNoise {
+    /// `+0x00`: the current offset, radians.
+    pub offset: [f32; 3],
+    /// `+0x0C`: the amplitude, radians.
+    pub amplitude: [f32; 3],
+    /// `+0x18`: the rate.
+    pub rate: f32,
+    /// `+0x1C`: the mode byte (FlightNoise `+0x14` non-zero).
+    pub mode: u8,
+}
 
 /// `RuntimeHomingWeapon` (hash `0xc09adb1b`, exe stride `0x54`; registrar `FUN_00645e30`, launch
 /// `FUN_0052d120`). A guided missile in flight. The guided-flight system integrates it with
