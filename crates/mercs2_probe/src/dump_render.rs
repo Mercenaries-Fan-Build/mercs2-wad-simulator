@@ -654,7 +654,9 @@ mod retail_tests {
     /// `0x1DF59600`, whose nodes chain under nodes outside the skeleton; mid-mission `0x1E4318C0`, `+0x2A4` = 30), for
     /// every node hash its HIER names once and two hashes none holds, against
     /// [`mercs2_engine::game_world::find_transforms`] fed the captured pose records and `+0x2A4`, and the model's
-    /// skeleton table and node array as the port builds them: the answer and all 16 words of the matrix.
+    /// skeleton table and node array as the port builds them: the answer and all 16 words of the matrix. Each
+    /// resource is also run through `FUN_006889F0` with `p` = `p0` = 0 (the link solve's call for a root without an
+    /// instance), against the port with no instance.
     #[test]
     fn g30_the_hardpoint_lookups_are_the_exes() {
         use mercs2_engine::game_world::{find_transforms, model_resource_nodes, HardpointLookup, InstancePose};
@@ -665,15 +667,16 @@ mod retail_tests {
         let table = include_str!("../../mercs2_combat/gate_data/weapons/g30_find_transforms.tsv");
         let mut caps = std::collections::HashMap::new();
         let mut models = std::collections::HashMap::new();
-        let (mut rows, mut found, mut fallback, mut chained) = (0usize, 0usize, 0usize, 0usize);
+        let (mut rows, mut found, mut fallback, mut chained, mut no_instance) = (0usize, 0usize, 0usize, 0usize, 0usize);
         for line in table.lines().filter(|l| !l.starts_with('#')) {
             let f: Vec<&str> = line.split('\t').collect();
             assert_eq!(f.len(), 21, "{line}");
             let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
             let (name, inst, hash, answer) = (f[0], hex(f[1]), hex(f[3]), f[4]);
-            let lookup = match f[2] {
-                "2467440" => HardpointLookup::FindTransforms,
-                "6889F0" => HardpointLookup::LinkSolve,
+            let (lookup, with_instance) = match f[2] {
+                "2467440" => (HardpointLookup::FindTransforms, true),
+                "6889F0" => (HardpointLookup::LinkSolve, true),
+                "6889F0/noinst" => (HardpointLookup::LinkSolve, false),
                 other => panic!("{other}"),
             };
             let cap = caps.entry(name).or_insert_with(|| Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}")));
@@ -696,8 +699,8 @@ mod retail_tests {
                 (BoneTable::of_skeleton(&hashes).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")), model_resource_nodes(c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")))
             });
             let what = format!("{name} instance 0x{inst:08X} model 0x{model:08X} {} 0x{hash:08X}", f[2]);
-            let pose = InstancePose { records: &records, root_node, table: bone_table };
-            let got = find_transforms(lookup, hash, Some(pose), Some(nodes)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let pose = with_instance.then_some(InstancePose { records: &records, root_node, table: bone_table });
+            let got = find_transforms(lookup, hash, pose, Some(nodes)).unwrap_or_else(|e| panic!("{what}: {e}"));
             match answer {
                 "0" => assert_eq!(got, None, "{what}: the exe answers 0"),
                 "1" => {
@@ -706,7 +709,9 @@ mod retail_tests {
                     assert_eq!(m.map(f32::to_bits).to_vec(), want, "{what}: out");
                     found += 1;
                     let i = nodes.iter().position(|n| n.hash == hash).unwrap();
-                    if (bone_table.lookup(hash) as i32) < 0 {
+                    if !with_instance {
+                        no_instance += 1;
+                    } else if (bone_table.lookup(hash) as i32) < 0 {
                         if i32::from(nodes[i].parent) >= bones as i32 {
                             chained += 1;
                         } else {
@@ -718,8 +723,10 @@ mod retail_tests {
             }
             rows += 1;
         }
-        eprintln!("{rows} rows: {found} answered 1 ({fallback} through the fallback, {chained} through the bind chain), the rest 0");
-        assert!(chained > 0 && fallback > 0 && found > fallback + chained, "each path reached");
+        eprintln!(
+            "{rows} rows: {found} answered 1 ({fallback} through the fallback, {chained} through the bind chain, {no_instance} without an instance), the rest 0"
+        );
+        assert!(chained > 0 && fallback > 0 && no_instance > 0 && found > fallback + chained + no_instance, "each path reached");
     }
 
     /// The attach's record frames from the bytes (`weapons_damage/gates/run_holster_attach.py` on the new-game capture,
