@@ -53,6 +53,7 @@ mod audio_census;
 mod block_neuter;
 mod bone_census;
 mod c3_veg_forge;
+mod car_hull_points;
 mod chunk_compare;
 mod lua_convert_check;
 mod dlc_census;
@@ -203,6 +204,7 @@ fn usage() -> ! {
          \x20 model-names [--names <names.json>] [--tsv P]   (each model's catalog name against its own templates and textures)\n\
          \x20 weapon-configs [--dir <dir>] [--names <names.json>]   (every weapon template and every template it reaches, field by field; writes weapon_tuning.tsv, weapon_fields.tsv and worldentity_enums.tsv, by default into docs/data/)\n\
          \x20 vehicle-tuning [--tsv P] [--out <dir>] [--fields A,B,...] [--names <names.json>]   (every vehicle template's physics record; the per-model table defaults to docs/data/vehicle_tuning.tsv)\n\
+         \x20 car-hull-points --out <tsv>                    (the P2b hull's points of every UseIkarugaShape car template, for the notes' car_hull_builder.py)\n\
          \x20 shaderforge <list|static-vs|consts|splice|bundle|disasm|roles> <shader3.bin> [rec|role|out] [out] | asm <in.asm> <out.sho> [--target T] | store-id <stem> [--low]\n\
          (vz.wad auto-discovers from MERCS2_GAME_DIR / VZ_WAD, then the registry; override with --wad <path>)"
     );
@@ -1715,6 +1717,7 @@ fn main() {
             flag_val(&args, "--fields"),
             flag_val(&args, "--names"),
         )),
+        "car-hull-points" => std::process::exit(car_hull_points::run(&wadpath, flag_val(&args, "--out"))),
         "weapon-configs" => {
             std::process::exit(weapon_configs::run(&wadpath, flag_val(&args, "--dir"), flag_val(&args, "--names")))
         }
