@@ -601,9 +601,9 @@ impl mercs2_combat::inventory::OwnerHost for ScriptLoadout<'_> {
 }
 
 /// The RuntimeSceneObject create (the ModelName complete `0x6696A0`,
-/// [`crate::game_world::StreamingWorld::model_name_complete`]) is not run by the activation yet, so the game holds no
-/// record's `+0x30` model instance or `+0x34` render object.
-const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, whose create (the ModelName complete 0x6696A0) the activation does not run yet";
+/// [`crate::game_world::StreamingWorld::model_name_complete`]) runs at the activation complete; a key it did not reach has
+/// no record, which the binding does not take as retail's 0.
+const RSO_NOT_CREATED: &str = "its RuntimeSceneObject 0x00DF9C90 record, which the port makes only at the activation complete's ModelName listener 0x6696A0; a key without one is not taken as retail's 0 here";
 
 impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
@@ -653,12 +653,12 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     }
     fn character_has_hardpoint(&mut self, character: Entity, hardpoint: u32) -> Result<bool, String> {
         let key = self.key_of(character)?;
-        Err(format!("0x00526EAB: 0x688770 (slot 0x0245F684 -> 0x02467440) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (+0x30 of {RSO_NOT_CREATED}), not ported"))
+        Err(format!("0x00526EAB: 0x688770 (slot 0x0245F684 -> 0x02467440) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (its RuntimeSceneObject +0x30), not ported"))
     }
     fn weapon_hardpoint_frame(&mut self, weapon: Entity, hardpoint: u32) -> Result<Option<mercs2_combat::inventory::HardpointFrame>, String> {
         let key = self.key_of(weapon)?;
         Err(format!(
-            "0x005270EA: 0x688720 (slot 0x0245E668 -> 0x004C0E30) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (+0x30 of {RSO_NOT_CREATED}), and 0x4017A0 / 0x8231D0 turn its matrix into the record's transform; not ported"
+            "0x005270EA: 0x688720 (slot 0x0245E668 -> 0x004C0E30) looks 0x{hardpoint:08X} up on 0x{key:08X}'s model instance (its RuntimeSceneObject +0x30), and 0x4017A0 / 0x8231D0 turn its matrix into the record's transform; not ported"
         ))
     }
     /// The streaming world's insert, which runs the add listeners on a new row
@@ -674,14 +674,14 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
         stream.physical_link_insert(owner, child, child, record)
     }
     /// `FUN_00649C60`: the record's `+0x34` ([`mercs2_core::RuntimeSceneObject::render_object`]); a key without a
-    /// record is an error naming the create, which the port does not run (retail's "no record" answers 0).
+    /// record is an error naming the create `0x6696A0`, the port's only maker of records (retail's "no record" answers 0).
     fn render_object(&self, weapon: Entity) -> Result<Option<u32>, String> {
         let key = self.key_of(weapon)?;
         let r = self.guids.runtime_scene(key).ok_or_else(|| format!("0x00527203: FUN_00649C60(0x{key:08X}) reads {RSO_NOT_CREATED}"))?;
         Ok((r.render_object != 0).then_some(r.render_object))
     }
     fn mark_render_object(&mut self, render_object: u32) -> Result<(), String> {
-        Err(format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10 word is not held (the render object of {RSO_NOT_CREATED})"))
+        Err(format!("0x0052721E: the render object 0x{render_object:08X}'s +0x10 word (bit 0 set for a weapon hung at hardpoint 0) is not held on mercs2_core::RenderNode; not ported"))
     }
     fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
         Err(format!("FUN_00526F30({character:?}; {a}, {b}, {c:?}) (VM slot 0x245F860) is not ported"))
@@ -1035,7 +1035,7 @@ impl GameScriptHost {
     }
 
     /// Every seated character, as `(rider, vehicle, seat type)` in rider order: what
-    /// [`crate::riding::seat_riders`] places each step.
+    /// the link solve places ([`crate::link_tree`]).
     pub fn seated(&self) -> Vec<(u64, u64, String)> {
         let mut v: Vec<(u64, u64, String)> = self.seats.iter().map(|(rider, (vehicle, seat))| (*rider, *vehicle, seat.clone())).collect();
         v.sort_unstable();
