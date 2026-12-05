@@ -435,6 +435,117 @@ fn a_kind_the_exe_lacks_registers_nothing() {
     assert!(timer_nil && made_nil && persistent_nil);
 }
 
+/// The reticle's and the equip event's registrations parse at `Event.Create` (`0x5EB480` calls vtable
+/// slot 0 at `0x5EB4EF`): the character they cache is the one the player has then, not at the first
+/// tick; a parse that is false (no owner, no player, a player with no character) registers nothing and
+/// `Event.Create` returns nil (`0x5F69CD`); a callback that is no function does the same (`0x5F67E5`).
+#[test]
+fn a_gui_registration_parses_at_create() {
+    use mercs2_script::{GuiEvent, GuiTick};
+    let (sh, h) = setup();
+    sh.exec(
+        r#"_p = Player.GetPrimaryPlayer()
+           _r = Event.CreatePersistent(Event.GuiReticleUpdate, {_p}, function() end, {})
+           _e = Event.CreatePersistent(Event.GuiWeaponEquippedUpdate, {_p}, function() end, {})"#,
+        "gui_parse",
+    )
+    .unwrap();
+    let (r_made, e_made): (bool, bool) = sh.eval("return _r ~= nil, _e ~= nil").unwrap();
+    assert!(r_made && e_made, "a player with a character registers");
+    let owner: u64 = sh.eval::<mercs2_script::Guid>("return _p").unwrap().raw();
+    let at_create = h.borrow().player.roster.by_guid(owner).unwrap().character;
+    assert_ne!(at_create, 0);
+    // The player changes character after the registrations were made.
+    h.borrow_mut().player.roster.by_guid_mut(owner).unwrap().character = at_create + 1;
+    for event in [GuiEvent::ReticleUpdate, GuiEvent::WeaponEquippedUpdate] {
+        let mut seen = Vec::new();
+        sh.update_gui_event(
+            event,
+            owner,
+            &mut |record| {
+                seen.push((record[0], record[1]));
+                Ok(GuiTick::Idle)
+            },
+            &mut |_| Ok(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(seen, [(owner as u32, at_create as u32)], "{event:?}: the record keeps the Create-time character");
+    }
+    // The registered reticle record is the parse's: the first update sees +0x2C = 1.
+    let mut flags = 0;
+    sh.update_gui_event(
+        GuiEvent::ReticleUpdate,
+        owner,
+        &mut |record| {
+            flags = record[3];
+            Ok(GuiTick::Idle)
+        },
+        &mut |_| Ok(Vec::new()),
+    )
+    .unwrap();
+    assert_eq!(flags, 1);
+
+    // A parse that is false registers nothing and returns nil.
+    let (no_owner, not_a_player, wrong_kind_arg, no_function): (bool, bool, bool, bool) = sh
+        .eval(
+            r#"local function f() end
+               local a = Event.CreatePersistent(Event.GuiReticleUpdate, {}, f, {})
+               local b = Event.CreatePersistent(Event.GuiWeaponEquippedUpdate, {0x77}, f, {})
+               local c = Event.CreatePersistent(Event.GuiReticleUpdate, {"not a guid"}, f, {})
+               local d = Event.CreatePersistent(Event.GuiReticleUpdate, {_p}, "not a function", {})
+               return a == nil, b == nil, c == nil, d == nil"#,
+        )
+        .unwrap();
+    assert!(no_owner && not_a_player && wrong_kind_arg && no_function);
+    h.borrow_mut().player.roster.by_guid_mut(owner).unwrap().character = 0;
+    let no_character: bool = sh.eval("return Event.CreatePersistent(Event.GuiReticleUpdate, {_p}, function() end, {}) == nil").unwrap();
+    assert!(no_character, "a player with no character is no registration");
+    assert_eq!(sh.gui_owners(GuiEvent::ReticleUpdate), [owner], "only the first registration exists");
+}
+
+/// The equip update's post carries the table its push built, every field with the Lua type the exe's
+/// setters give it (an int is a light userdata, 0 included), an empty table when the push sets no field;
+/// an update of a kind with no ported parse is a hard error.
+#[test]
+fn an_update_posts_the_payload_the_exe_builds() {
+    use mercs2_script::{GuiArg, GuiEvent, GuiField, GuiTick};
+    let (sh, _h) = setup();
+    sh.exec(
+        r#"_p = Player.GetPrimaryPlayer()
+           _got = {}
+           Event.CreatePersistent(Event.GuiWeaponEquippedUpdate, {_p}, function(w, t) _got[#_got + 1] = t end, {"widget"})"#,
+        "gui_payload",
+    )
+    .unwrap();
+    let owner: u64 = sh.eval::<mercs2_script::Guid>("return _p").unwrap().raw();
+    let fields = vec![
+        ("uNewCurrentGun", GuiField::Handle(0)),
+        ("sReticleType", GuiField::Str("None")),
+        ("uNewCurrentGunGuid", GuiField::Handle(0x20BA_0458)),
+        ("bReticleCrosshair", GuiField::Bool(true)),
+        ("nMaxLockOnRadius", GuiField::Num(3.0)),
+    ];
+    let n = sh
+        .update_gui_event(GuiEvent::WeaponEquippedUpdate, owner, &mut |_| Ok(GuiTick::Post), &mut |_| Ok(vec![GuiArg::Record(fields.clone())]))
+        .unwrap();
+    assert_eq!(n, 1);
+    let (kind0, zero_is_userdata, kind_guid, name, crosshair, radius): (String, bool, String, String, bool, f64) = sh
+        .eval(
+            r#"local t = _got[1]
+               return type(t.uNewCurrentGun), t.uNewCurrentGun ~= nil, type(t.uNewCurrentGunGuid), t.sReticleType, t.bReticleCrosshair, t.nMaxLockOnRadius"#,
+        )
+        .unwrap();
+    assert_eq!((kind0.as_str(), zero_is_userdata, kind_guid.as_str(), name.as_str(), crosshair, radius), ("userdata", true, "userdata", "None", true, 3.0));
+    // An empty table is still a table: the exe's push always makes one (0x514F10).
+    sh.update_gui_event(GuiEvent::WeaponEquippedUpdate, owner, &mut |_| Ok(GuiTick::Post), &mut |_| Ok(vec![GuiArg::Record(Vec::new())])).unwrap();
+    let empty: bool = sh.eval("return type(_got[2]) == 'table' and next(_got[2]) == nil").unwrap();
+    assert!(empty);
+    assert!(
+        sh.update_gui_event(GuiEvent::HealthUpdate, owner, &mut |_| Ok(GuiTick::Idle), &mut |_| Ok(Vec::new())).is_err(),
+        "no update is modelled for a kind without a ported parse"
+    );
+}
+
 /// The checkers post only on change, per registration: an unchanged observation posts nothing, a
 /// second registration starts from its own initial record, and ammo's raw-vs-stored compare is kept.
 #[test]
