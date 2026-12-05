@@ -108,7 +108,8 @@ pub fn run(name: &str) -> CaptureRun {
         guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, l, !statics.contains(&l));
     }
     // No Havok world: the system-group counter is the one the streamer's builds draw from.
-    let (_, mut world) = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut world) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     let viewer = table.viewer.map(f32::from_bits);
     let mut settled = false;
     for _ in 0..MAX_STEPS {
