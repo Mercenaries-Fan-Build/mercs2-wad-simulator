@@ -529,7 +529,7 @@ mod tests {
             name: 0x1BC8_ADC4,
             node: 0x5E99_F424,
             axis: [1.0, 0.0, 0.0],
-            angle: 0.785_398_2,
+            angle: std::f32::consts::FRAC_PI_4,
             open_time: f32::from_bits(open),
             close_time: f32::from_bits(close),
             t: f32::from_bits(t),
