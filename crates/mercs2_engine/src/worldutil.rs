@@ -389,16 +389,27 @@ pub struct TemplateRecords {
     /// `Anchor` (PC container `0x017BD268`): the template's record the agent constructor reads
     /// (`FUN_822D7310`) when the entity has no record of its own.
     pub anchors: std::collections::BTreeMap<u32, crate::ai::AnchorRecord>,
+    /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
+    /// several).
+    pub labels: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// The AnimationLookup (`animationtable` `0xE00B080C`) the key builder `0x743B20` finds
+    /// (`0x743B55`), which a human's activation queries: read by [`Self::load`], `None` from
+    /// [`Self::from_worldentity`] alone.
+    pub animation_lookup: Option<mercs2_formats::anim_select::AnimSelector>,
 }
 
 impl TemplateRecords {
     /// From the `worldentity` the asset stack resolves.
     pub fn load(assets: &mut crate::asset::AssetSource) -> Result<TemplateRecords, String> {
         use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+        use mercs2_formats::anim_select::{AnimSelector, ANIMLOOKUP, TYPE_ANIMTABLE};
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
-        Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)
+        let mut records = Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
+        let lookup = assets.resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?.ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
+        records.animation_lookup = Some(AnimSelector::from_containers(&lookup, None)?);
+        Ok(records)
     }
 
     /// The `_HumanPhysics` and `ControllerPlayer` records of the template named `name` (case
@@ -435,6 +446,7 @@ impl TemplateRecords {
         let mut factions = BTreeMap::new();
         let mut ai_words = BTreeMap::new();
         let mut anchors = BTreeMap::new();
+        let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
         let mut classes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for c in &we.components {
@@ -469,7 +481,11 @@ impl TemplateRecords {
                             w.copy_from_slice(b);
                             anchors.insert(k, crate::ai::AnchorRecord::from_le(&w)).is_some()
                         }
-                        ("Name" | "NetCategoryInfo" | "Association" | "TerrainFade" | "Ai" | "Anchor", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
+                        ("Label", Payload::Fixed(b)) if b.len() == 4 => {
+                            labels.entry(k).or_default().push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                            false
+                        }
+                        ("Name" | "NetCategoryInfo" | "Association" | "TerrainFade" | "Ai" | "Anchor" | "Label", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
                         _ => false,
                     };
                     if dup {
@@ -544,6 +560,8 @@ impl TemplateRecords {
             animation_sets: mercs2_formats::anim_select::human_animation_sets(we)?,
             ai_words,
             anchors,
+            labels,
+            animation_lookup: None,
         })
     }
 }
