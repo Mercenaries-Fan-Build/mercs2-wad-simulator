@@ -47,6 +47,14 @@ pub struct GameplaySystems {
     /// each with the drive model's subscriber channel. The control mappers post to them; the pump
     /// applies them before the drive step.
     rings: [(crate::vehicle::CommandRing, u8); 3],
+    /// The entity-key world, shared with the script host ([`crate::script_host::GameScriptHost::guids`]): the
+    /// SceneObject rows and RuntimeSceneObject records the rounds' host reads and writes.
+    guids: Rc<RefCell<mercs2_core::GuidMap>>,
+    /// The deferred delete queue `0x016E9778`, which each step's rounds host lends out
+    /// ([`crate::round_host::EngineRoundHost`]).
+    delete_queue: mercs2_core::delete_queue::DeleteQueue,
+    /// The worldentity's weapon and ammo templates ([`Self::set_weapon_templates`]); `None` until the level loads.
+    templates: Option<crate::combat::WeaponTemplates>,
 }
 
 /// Which of [`GameplaySystems`]' control rings a vehicle class's records travel on.
@@ -61,8 +69,9 @@ fn ring_of(class: crate::vehicle::VehicleClass) -> Option<usize> {
 }
 
 impl GameplaySystems {
-    /// Build the bundle sharing `audio` with the script host (so cues + mixing hit one engine).
-    pub fn new(audio: Rc<RefCell<AudioEngine>>) -> Self {
+    /// Build the bundle sharing `audio` with the script host (so cues + mixing hit one engine) and `guids`, the
+    /// script host's entity-key world.
+    pub fn new(audio: Rc<RefCell<AudioEngine>>, guids: Rc<RefCell<mercs2_core::GuidMap>>) -> Self {
         let subscribed = |mut ring: crate::vehicle::CommandRing| {
             let channel = ring.subscribe().expect("a fresh ring has a free channel");
             (ring, channel)
@@ -80,7 +89,16 @@ impl GameplaySystems {
                 subscribed(crate::vehicle::CommandRing::boat_heli()),
                 subscribed(crate::vehicle::CommandRing::helicopter()),
             ],
+            guids,
+            delete_queue: mercs2_core::delete_queue::DeleteQueue::default(),
+            templates: None,
         }
+    }
+
+    /// Install the worldentity's weapon and ammo templates ([`crate::combat::WeaponTemplates::read`]), the rows the
+    /// rounds' host answers ProjectilePhysics, ControllerVelocity and DamageKey from.
+    pub fn set_weapon_templates(&mut self, templates: crate::combat::WeaponTemplates) {
+        self.templates = Some(templates);
     }
 
     /// Post `records` for a vehicle of `class` to its control ring (`FUN_00538C90` / `FUN_00538D20` /
@@ -180,8 +198,22 @@ impl GameplaySystems {
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
-        // Instance tick (not the static `update`) so the impact channel accumulates for draining.
-        self.weapons.tick(world, dt, &mut self.bus, Some(phys), frame, water).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
+        // host is built from the shared GuidMap for this step and lends the delete queue it keeps.
+        {
+            let mut guids = self.guids.try_borrow_mut().unwrap_or_else(|_| panic!("[weapons] the GuidMap is borrowed during the weapon tick"));
+            let mut host = crate::round_host::EngineRoundHost { guids: &mut guids, queue: &mut self.delete_queue, templates: self.templates.as_ref(), deleting: false };
+            let rounds = crate::combat::RoundPass { frame, water, host: &mut host };
+            self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds).unwrap_or_else(|e| panic!("[weapons] {e}"));
+            // The delete queue's consumer FUN_004F2BB0 (0x004C9B7D) runs after the weapon driver (0x004C9A1D) in
+            // FUN_004C9740. PgSound::Update (0x004C9B78) comes between them in the exe; the port runs it after this
+            // tick (`tick_audio`), so here the consumer runs before it: whether PgSound::Update reads anything
+            // the consumer changes is unread. The
+            // destruction pass and the pending-weapon drain below are the port's, their exe position relative to
+            // 0x004C9B7D unread.
+            let flight = &mut self.weapons.flight;
+            crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        }
         // Death ragdolls: the weapon/damage pass above lowers `Health` and (on a lethal blast, in
         // `detonate_explosion`) flags the victim with `combat::Ragdoll` carrying its blast-seed velocity.
         // The faithful **constrained multi-body** ragdoll is snapped onto the victim's posed skeleton and
@@ -371,7 +403,7 @@ mod tests {
         let wreck = vec![1u32, NODE, 2, h("hide"), 3];
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut gp = GameplaySystems::new(audio);
+        let mut gp = GameplaySystems::new(audio, Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         gp.destruction_store_mut().insert(
             MODEL,
             Some(StateMachine {
@@ -419,7 +451,7 @@ mod tests {
         use crate::vehicle::lua_surface::{default_car_seating, spawn_vehicle};
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut gp = GameplaySystems::new(audio);
+        let mut gp = GameplaySystems::new(audio, Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         // Tiled flat ground (1 m tiles) — real world geometry streams as small triangles, and the
         // physics proximity cull is tuned for that (giant quads get culled; see the DEFERRED note).
         let mut tris = Vec::new();
@@ -470,7 +502,7 @@ mod tests {
     #[test]
     fn ticks_empty_world_without_panicking() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut gp = GameplaySystems::new(audio.clone());
+        let mut gp = GameplaySystems::new(audio.clone(), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         gp.set_collision(vec![[Vec3::ZERO, Vec3::X, Vec3::Z]]);
         let mut world = World::new();
         for _ in 0..8 {
