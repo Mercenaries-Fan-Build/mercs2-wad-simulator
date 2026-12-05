@@ -5533,7 +5533,7 @@ mod tests {
             boot_as(&sh, &host, &sw, "chris", &level);
             assert!(host.borrow().world_load_complete, "the new-game boot did not complete");
             let hero = host.borrow().hero_position().expect("the boot spawned the hero");
-            let models = sw.borrow().wanted_models();
+            let models = sw.borrow().wanted_models().unwrap_or_else(|e| panic!("{e}"));
             assert!(models.len() > 20, "{} models awake around the start", models.len());
 
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
