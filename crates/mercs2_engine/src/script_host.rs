@@ -528,6 +528,46 @@ pub fn hero_index(hero: &str) -> Option<u8> {
     }
 }
 
+/// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the port holds none of the containers
+/// these calls need, so each answers an error naming its container, and the binding stops the game with it.
+struct UnportedLoadout;
+
+impl mercs2_combat::inventory::LoadoutHost for UnportedLoadout {
+    fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
+        Err(format!("the mounted weapon {mounted:?} needs its RuntimeWeapon 0x017BEC08 row (+0x26, +0x32) and FUN_0051DFA0, not ported"))
+    }
+    fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
+        Err(format!("the weapon event 0x{hash:08X} of {weapon:?} on {character:?} needs the queue 0x01271990 (FUN_00520DB0), not ported"))
+    }
+    fn set_owner(&mut self, weapon: Entity, character: Entity) -> Result<(), String> {
+        Err(format!("the owner {character:?} of {weapon:?} needs FUN_0051FEE0 (RuntimeWeapon 0x017BEC08 +0x18 / +0x1C), not ported"))
+    }
+    fn physics_notify(&mut self, weapon: Entity) -> Result<(), String> {
+        Err(format!("{weapon:?} needs FUN_00432740's object and its vtable +0x20 (0x5274A5), not ported"))
+    }
+    fn attach(&mut self, character: Entity, weapon: Entity, stow: bool) -> Result<(), String> {
+        Err(format!("the attach of {weapon:?} on {character:?} (stow {stow}) needs FUN_00527030 (RuntimePhysicalLink 0xDF9110, the hardpoints), not ported"))
+    }
+    fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
+        Err(format!("FUN_00526F30({character:?}; {a}, {b}, {c:?}) (VM slot 0x245F860) is not ported"))
+    }
+    fn holster(&mut self, character: Entity, weapon: Entity) -> Result<(), String> {
+        Err(format!("the holster FUN_00527670({character:?}, {weapon:?}) is not ported"))
+    }
+    fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String> {
+        Err(format!("FUN_00527230({weapon:?}; {character:?}) (VM slot 0x245E3E0) is not ported"))
+    }
+    fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
+        Err(format!("the relation 0xDF8108 record (0xCAF30DA8, {weapon:?}) at 0x527D80 is not ported"))
+    }
+    fn clear_weapon_flag(&mut self, weapon: Entity) -> Result<(), String> {
+        Err(format!("the RuntimeWeapon 0x017BEC08 row of {weapon:?} (+0x26, 0x527DEC) is not ported"))
+    }
+    fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
+        Err(format!("the dismount FUN_0051DFA0({mounted:?}, [0xDFDB5C], 0) at 0x5BF374 is not ported"))
+    }
+}
+
 /// The heading of a rotation in degrees, as `0x823BC0` reads it from a quaternion `(x, y, z, w)`:
 /// `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` with `n` the squared length, 0 when both terms are 0.
 fn yaw_degrees(q: [f32; 4]) -> f32 {
@@ -1958,11 +1998,25 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         // STAND-IN: FUN_006F8EF0 spawns each negative (template) key through the spawn worker at the
-        // character's transform (0x6F8F40..0x6F8F54) and hands the instances to FUN_005283F0; neither is
-        // ported, so a template key has no entity here and is dropped (listed in the support inventory).
+        // character's transform (0x6F8F40..0x6F8F54) and hands the instances to FUN_005283F0; the spawn is
+        // not ported, so a template key has no entity here and is dropped (listed in the support inventory).
         let ws: Vec<Entity> = weapons.iter().filter_map(|&g| self.entity_of(g)).collect();
         let mut wd = world.borrow_mut();
-        mercs2_combat::inventory::set_all_weapons(&mut wd, ch, &ws)
+        // The buckets (0x5BF316..0x5BF33C): a weapon without an Equipment row is passed over; type 0 fills
+        // the primary bucket while it has room, everything else the secondary one; both are 4 wide and only
+        // the first two of each reach FUN_006F8EF0 (0x5BF396..0x5BF3A4).
+        let (mut p, mut s) = (Vec::new(), Vec::new());
+        for w in ws {
+            let Some(class) = wd.get::<&mercs2_combat::components::Equipment>(w).ok().map(|e| e.class) else { continue };
+            if class == mercs2_combat::components::EquipmentType::Primary && p.len() < 4 {
+                p.push(w);
+            } else if s.len() < 4 {
+                s.push(w);
+            }
+        }
+        let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
+        mercs2_combat::inventory::set_all_weapons(&mut wd, &mut UnportedLoadout, ch, slots)
+            .unwrap_or_else(|e| panic!("[inventory] SetAllWeapons(0x{character:X}): {e}"))
     }
     fn inventory_weapons(&self, character: u64, exclude_flagged: bool) -> Vec<u64> {
         let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(character)) else {
@@ -2004,7 +2058,8 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        mercs2_combat::inventory::equip(&mut wd, ch, w)
+        mercs2_combat::inventory::equip(&mut wd, &mut UnportedLoadout, ch, w)
+            .unwrap_or_else(|e| panic!("[inventory] EquipWeapon(0x{character:X}, 0x{weapon:X}): {e}"))
     }
     fn inventory_drop(&mut self, character: u64, weapon: u64) -> bool {
         let (Some(world), Some(ch), Some(w)) =
@@ -3953,12 +4008,32 @@ mod tests {
             }
             (ch, rifle, carbine, pistol)
         };
-        let _ = (ch, rifle, carbine, pistol);
         host.borrow_mut().attach_world(world.clone());
 
-        // `SetAllWeapons` returns a BOOLEAN (it pushed nothing before).
-        let ok: bool = sh.eval("return Human.Inventory.SetAllWeapons(__guid(0x1000), {__guid(0x10), __guid(0x20), __guid(0x30)})").unwrap();
+        // `SetAllWeapons` returns a BOOLEAN (it pushed nothing before): FUN_006F8EF0's, which is
+        // FUN_005283F0's — true for an empty loadout, false for a locked character (0x52840F).
+        let ok: bool = sh.eval("return Human.Inventory.SetAllWeapons(__guid(0x1000), {})").unwrap();
         assert!(ok, "SetAllWeapons pushes a boolean");
+        world.borrow().get::<&mut mercs2_combat::components::RuntimeInventory>(ch).unwrap().flags.set_locked(true);
+        let ok: bool = sh.eval("return Human.Inventory.SetAllWeapons(__guid(0x1000), {})").unwrap();
+        assert!(!ok, "a locked character's loadout is refused");
+        world.borrow().get::<&mut mercs2_combat::components::RuntimeInventory>(ch).unwrap().flags.set_locked(false);
+
+        // The loadout `SetAllWeapons(ch, {carbine, rifle, pistol})` leaves (FUN_005283F0 then FUN_00527E70):
+        // the carbine equipped in `+0x00`, the rifle in `+0x0C`, the pistol equipped in `+0x04`. Its give and
+        // attach calls are not ported (`set_all_weapons_with_an_instance_stops_at_the_event_queue`), so the
+        // edges and slots are written here.
+        {
+            use mercs2_combat::components::{CarriedBy, RuntimeInventory};
+            let mut w = world.borrow_mut();
+            for (seq, (e, flags)) in [(carbine, 1), (rifle, 0), (pistol, 1)].into_iter().enumerate() {
+                w.insert_one(e, CarriedBy { holder: ch, flags, seq: seq as u32 }).unwrap();
+            }
+            let mut inv = w.get::<&mut RuntimeInventory>(ch).unwrap();
+            inv.equipped_primary = Some(carbine);
+            inv.last_primary = Some(rifle);
+            inv.equipped_secondary = Some(pistol);
+        }
 
         // `GetAllWeapons` returns ONE array table — primaries (equipped first) then secondaries.
         // Asserted through Lua so the assertion sees exactly what a script sees.
@@ -3999,6 +4074,25 @@ mod tests {
         // An unresolvable handle reads nil and does not raise.
         let none: Option<i64> = sh.eval("return Human.Inventory.GetPrimaryWeapon(__guid(0x9999))").unwrap();
         assert_eq!(none, None);
+    }
+
+    /// A weapon instance handed to `SetAllWeapons` reaches FUN_00527450's weapon event (`0x527496`), whose
+    /// queue `0x01271990` the port does not hold: the game stops naming it.
+    #[test]
+    #[should_panic(expected = "0x01271990")]
+    fn set_all_weapons_with_an_instance_stops_at_the_event_queue() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        {
+            use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory};
+            let mut w = world.borrow_mut();
+            let ch = w.spawn((RuntimeInventory::default(),));
+            let rifle = w.spawn((Equipment { class: EquipmentType::Primary },));
+            host.borrow().bind_entity(0x1000, ch);
+            host.borrow().bind_entity(0x10, rifle);
+        }
+        host.borrow_mut().attach_world(world);
+        host.borrow_mut().inventory_set_weapons(0x1000, vec![0x10]);
     }
 
     /// Weapon ammo, Fire burning state, and Object health/SendDamage are REAL host state driven through
