@@ -58,6 +58,8 @@ use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
 
 /// The boat owner's vtable (`0xBA9200`, written by the owner ctor `0x435460` at `0x435493`).
 pub const BOAT_OWNER: u32 = 0x00BA_9200;
+/// The car owner's vtable (`PgPhysicsActorCar`): its build slot `+0x120` is `0x436CC0` ([`car`]).
+pub const CAR_OWNER: u32 = 0x00BA_94A0;
 /// The static / building owner's vtable.
 pub const STATIC_OWNER: u32 = 0x00BA_9368;
 /// The terrain cell owner's vtable.
@@ -106,6 +108,12 @@ pub struct ClassRecord {
     /// What the owner vtable's slot `+0xE0` answers, read from the image (`mov eax, imm32; ret`, or
     /// the shared `0x6D5640` that returns 0): the owner's type id, which the link's readers compare.
     pub kind: i32,
+    /// The two-pass flag the class's build slot passes CreatePhysics (`[ebp+0x20]`,
+    /// `BuildArgs::two_pass`), read at the slot's push: boat `push ebx` = 1 at `0x4355E9`, car
+    /// `push 0x1` at `0x436F60`, static `push 0` at `0x435EF6`, dynamic prop `push 0` at `0x43CDD7`,
+    /// terrain `push 0` (`FUN_0041B0D0`'s eighth argument) at `0x441FB3`. `None` for a class whose
+    /// slot is not read; construction under it is an error.
+    pub two_pass: Option<bool>,
 }
 
 /// The owner classes' layer records and qualities. They are **reconstructed from the two captures**
@@ -116,23 +124,24 @@ pub struct ClassRecord {
 /// unset: dynamic props' `+0x08` is 18 or 13 by template, unset; the rope's quality 4 comes from a
 /// setter that is not determined, unset.
 ///
-/// The dynamic prop's row, the static owner's and the boat's are not from the captures: their build
-/// slots `0x43CCD0` ([`prop_record`]), `0x435E30` ([`static_record`]) and `0x435530`
-/// ([`BOAT_LAYER_RECORD`]) are read, and the rows here are the dynamic prop's first layer record, the
-/// static owner's record for an entity without a `_BuildingPhysics` row, and the boat's record.
+/// The dynamic prop's row, the static owner's, the boat's and the car's are not from the captures:
+/// their build slots `0x43CCD0` ([`prop_record`]), `0x435E30` ([`static_record`]), `0x435530`
+/// ([`BOAT_LAYER_RECORD`]) and `0x436CC0` ([`CAR_LAYER_RECORD`]) are read, and the rows here are the
+/// dynamic prop's first layer record, the static owner's record for an entity without a
+/// `_BuildingPhysics` row, the boat's record and the car's.
 ///
 /// The kinds are the slot `+0xE0` functions of the image: boat `0x68EAE0` (10), static `0x424260` (6),
 /// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
 /// rope/hook `0x722A30` (9); every captured owner of these classes answers the same (the owner census of
 /// the five captures).
 pub const CLASS_RECORDS: [ClassRecord; 7] = [
-    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: BOAT_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: false, kind: 10 },
-    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6 },
-    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE },
-    ClassRecord { owner_vtable: 0x00BA_94A0, name: "car", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 2 },
-    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4 },
-    ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE },
-    ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9 },
+    ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: BOAT_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: false, kind: 10, two_pass: Some(true) },
+    ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6, two_pass: Some(false) },
+    ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE, two_pass: Some(false) },
+    ClassRecord { owner_vtable: CAR_OWNER, name: "car", layer_record: CAR_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(CAR_QUALITY), attaches_buoyancy: true, kind: 2, two_pass: Some(true) },
+    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: None },
+    ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE, two_pass: Some(false) },
+    ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9, two_pass: None },
 ];
 
 /// The owner record of the placed entity `guid` whose owner class is `owner_vtable`: its guid, its
@@ -159,6 +168,14 @@ pub const STATIC_LAYER_RECORD: [Option<i32>; 8] = OWNER_LAYER_RECORDS[3];
 /// CreatePhysics: the record `FUN_00417A10` writes for index 4 (`mov ecx, 4` at `0x4355A1`;
 /// [`OWNER_LAYER_RECORDS`]): 29, 29, 8, 9, 28, 28, 11, 11. Its quality is 3 (`push 0x3` at `0x4355F2`).
 pub const BOAT_LAYER_RECORD: [Option<i32>; 8] = OWNER_LAYER_RECORDS[4];
+
+/// The layer record the car owner's build slot `0x436CC0` (owner vtable `0xBA94A0` `+0x120`) passes
+/// CreatePhysics: the record `FUN_00417A10` writes for index 0 (`xor ecx, ecx` at `0x436F39`;
+/// [`OWNER_LAYER_RECORDS`]): 8, 9, 8, 9, 8, 9, 11, 11.
+pub const CAR_LAYER_RECORD: [Option<i32>; 8] = OWNER_LAYER_RECORDS[0];
+
+/// The quality the car owner's build slot passes CreatePhysics (`push 0x3` at `0x436F69`).
+const CAR_QUALITY: i32 = 3;
 
 /// The quality the static owner's build slot passes CreatePhysics (`push 0x3` at `0x435F02`). A fixed
 /// body's cinfo takes quality 1 whatever is passed (`0x4186EA`); the mid-mission capture's moving
@@ -288,8 +305,10 @@ pub fn entity_matrix(pos: [f32; 3], quat: [f32; 4]) -> Matrix {
 /// entity's transform. No extra shape (whether any
 /// class passes one is not determined, §7 item 10), subsystem bits 0, no merge (`owner+0x15` and the
 /// owner vtable `+0x104` value are 0 on every captured owner), no quality promotion (`[0x117502A]` is
-/// 0 in both captures) and the stabilized flag 0 (CreatePhysics' `push 0` at `0x430FE1`).
+/// 0 in both captures), the stabilized flag 0 (CreatePhysics' `push 0` at `0x430FE1`) and the class's
+/// two-pass flag ([`ClassRecord::two_pass`]; a class without one is an error naming it).
 fn build_args(record: &ClassRecord, matrix: Matrix, enable: EnableBits) -> Result<BuildArgs, String> {
+    let two_pass = record.two_pass.ok_or_else(|| format!("owner class {} (vtable 0x{:08X}): the two-pass flag its build slot passes CreatePhysics is not read", record.name, record.owner_vtable))?;
     Ok(BuildArgs {
         matrix,
         layer_record: record.layer_record,
@@ -301,6 +320,7 @@ fn build_args(record: &ClassRecord, matrix: Matrix, enable: EnableBits) -> Resul
         quality_promotion: false,
         layer_global: LAYER_GLOBAL,
         stabilized: false,
+        two_pass,
     })
 }
 
@@ -365,7 +385,7 @@ pub const COMPONENT_OWNERS: [(&str, u32); 12] = [
     ("_BuildingPhysics", STATIC_OWNER),
     ("_DebrisPhysics", 0x00BA_95E8),
     ("_BoatPhysics", BOAT_OWNER),
-    ("_CarPhysicsV2", 0x00BA_94A0),
+    ("_CarPhysicsV2", CAR_OWNER),
     ("_TankPhysics", 0x00BA_9F68),
     ("_HelicopterPhysics", 0x00BA_9720),
     ("_JetPhysics", 0x00BA_9880),
@@ -843,6 +863,114 @@ fn build_boat(physics: mercs2_formats::boat_physics::BoatPhysics, model: &UnitMo
     let n = bodies.len();
     let [built]: [_; 1] = bodies.try_into().map_err(|_| format!("the boat's model builds {n} bodies"))?;
     Boat::from_body(physics, built)
+}
+
+/// `_CarPhysicsV2` record offsets the car build slot reads (the version-0x66 schema's field offsets,
+/// `mercs2_formats::car_physics`): `Mass`.
+const CAR_MASS: usize = 0x000;
+/// `UseIkarugaShape` (a `BoolEnum`).
+const CAR_USE_IKARUGA_SHAPE: usize = 0x174;
+/// The record words the slot copies to the owner's `+0x1C8`, `+0x1CC`, `+0x1D0` and `+0x1D4`
+/// (`0x437047`–`0x43706B`): the rear wheel's `SuspCmpLength` and `SuspExpLength`, the front wheel's
+/// `SuspCmpLength` and `SuspExpLength`.
+const CAR_SUSPENSION_COPIES: [usize; 4] = [0x088, 0x084, 0x060, 0x05C];
+/// `f32 [0xBEB694]` = `0x3B5A740E` (1/300 rounded): the factor of the first link's mass that the slot
+/// gives every other link (`fmul` at `0x436FB2`).
+const CAR_LINK_MASS_FACTOR: u32 = 0x3B5A_740E;
+
+/// What the car owner's build slot `0x436CC0` leaves on a car's links and owner, up to the action
+/// it creates through vtable `+0x124` (`0x437080`, the car actor, which is not built here).
+pub struct CarBuild {
+    /// The links' bodies, in link order.
+    pub bodies: Vec<BuiltBody>,
+    /// The instance's system-group slots.
+    pub groups: [u16; GROUP_SLOTS],
+    /// Each body's buoyancy action (`0x431080`), in the bodies' order; empty when the class's slot
+    /// `+0xA4` answers no.
+    pub buoyancy: Vec<BuoyancyAction>,
+    /// The owner the links point at.
+    pub owner: LinkOwner,
+    /// Each link's `+0x5A`: set on the main link (vtable `+0xF4` = `0x42C040`: the first link) at
+    /// `0x43700C`.
+    pub wake_on_add: Vec<bool>,
+    /// Owner `+0x160`: vtable `+0x60` (`0x430C10`) stored at `0x43703D`.
+    pub mass: f32,
+    /// Owner `+0x1C8`..`+0x1D4` ([`CAR_SUSPENSION_COPIES`]).
+    pub suspension: [f32; 4],
+}
+
+/// The car whose `_CarPhysicsV2` record is `record`, entity `guid` (whose physics rows are
+/// `physics`), on `model` at `matrix`, with the node-enable bitset `enable` and the system groups
+/// `groups`: the car owner's build slot `0x436CC0` from its record lookup to the buoyancy attach.
+///
+/// - `UseIkarugaShape` (`+0x174`) = 1 with the owner's `+0x15` clear (`0x436E6A`–`0x436EA9`, every
+///   owner the port builds) asks for the extra hull `0x4363A0` (`0x436EF8`), which CreatePhysics
+///   appends to the first body's shape: not ported, an error naming it.
+/// - CreatePhysics ([`create_physics`]) with [`CAR_LAYER_RECORD`], quality 3 and the record's `Mass`
+///   as it is (`fld [eax]` at `0x436F5E`; the boat's slot clamps its mass, the car's does not).
+/// - CreatePhysics builds no link: its return of 0 makes the slot return 0 (`0x436F86`), and what
+///   the slot's caller does then is not read, an error.
+/// - Every link after the first: setMass(f32(getMass(first link's body) · [`CAR_LINK_MASS_FACTOR`]))
+///   (`0x436FAD`–`0x436FEF`, x87), with no inertia rescale. A fixed body there would run the fixed
+///   motion's setMass, which is not ported: an error.
+/// - The first link's `+0x5A` is set (`0x43700C`).
+/// - `0x431080`: when the class's slot `+0xA4` answers yes, every link's body gets a buoyancy action
+///   initialised with the guid, the body's mass and inertia as the steps above left them and the
+///   entity's `Buoyancy` row ([`BuoyancyAction::init`]; a body without a shape gets n = −1).
+/// - The owner's `+0x160` is `0x430C10`: the sum of the links' getMass in link order (x87, each sum
+///   stored as an `f32`), 0 as soon as one is 0 (`0x430C5A`–`0x430C62`); `+0x1C8`..`+0x1D4` the
+///   record copies. The slot runs both after the action create (`+0x124`, `0x437032`); that the
+///   actor leaves the links' masses as they are is INFERRED from the mid-mission capture, whose 17
+///   built cars hold the values this gives.
+///
+/// What the slot does after `0x431080` and before those two (physics on, `+0x1C` with `+0x130` = 1;
+/// the action create) is not done here. The entity matrix is the caller's, as for [`boat`].
+pub fn car(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups) -> Result<CarBuild, String> {
+    build_car(record, model, guid, physics, &build_args(class_record(CAR_OWNER)?, matrix, enable)?, groups)
+}
+
+/// [`car`] with CreatePhysics' arguments `args` (the car class's, or others for a negative control).
+fn build_car(record: &mercs2_formats::car_physics::CarPhysics, model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, args: &BuildArgs, groups: SystemGroups) -> Result<CarBuild, String> {
+    use mercs2_physics::hkp::motion::MOTION_FIXED;
+    use mercs2_physics::hkp::x87::{ld, st};
+    let class = class_record(CAR_OWNER)?;
+    let owner = link_owner(guid, CAR_OWNER)?;
+    if !owner.flag_15 && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 {
+        return Err(format!("car 0x{guid:08X}: UseIkarugaShape = 1 (record +0x174, read at 0x436EA2) asks for the extra hull FUN_004363A0 (0x436EF8, the P2b hull), which is not ported"));
+    }
+    let (mut bodies, slots) = create_physics(&model.physics, args, groups, record.f32(CAR_MASS))?;
+    let Some(first) = bodies.first() else {
+        return Err(format!("car 0x{guid:08X}: CreatePhysics built no link, so the build slot returns 0 (0x436F86); what its caller does then is not read"));
+    };
+    let link_mass = st(ld(first.body.motion.mass()) * ld(f32::from_bits(CAR_LINK_MASS_FACTOR)));
+    for b in &mut bodies[1..] {
+        if b.body.motion.motion_type == MOTION_FIXED {
+            return Err(format!("car 0x{guid:08X}: node {}: the build slot sets the mass of a fixed body (0x436FEF), whose motion's setMass is not ported", b.node));
+        }
+        b.body.motion.set_mass(link_mass);
+    }
+    let wake_on_add = (0..bodies.len()).map(|k| k == 0).collect();
+    let mut buoyancy = Vec::new();
+    if class.attaches_buoyancy {
+        let component = physics.buoyancy.map(|b| b.floats());
+        for b in &bodies {
+            let aabb = b.shape.as_ref().map(|s| s.get_aabb(&IDENTITY_TRANSFORM, 0.0)).transpose().map_err(|e| format!("car 0x{guid:08X}: node {}: {e}", b.node))?;
+            let mut a = BuoyancyAction::new();
+            a.init(guid, aabb.as_ref(), &b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(owner.type_id));
+            buoyancy.push(a);
+        }
+    }
+    let mut mass = 0.0f32;
+    for b in &bodies {
+        let m = b.body.motion.mass();
+        if m == 0.0 {
+            mass = 0.0;
+            break;
+        }
+        mass = st(ld(m) + ld(mass));
+    }
+    let suspension = CAR_SUSPENSION_COPIES.map(|at| record.f32(at));
+    Ok(CarBuild { bodies, groups: slots, buoyancy, owner, wake_on_add, mass, suspension })
 }
 
 /// The 17 system-group slots of an instance: the ones it took before (the owner's copy, `owner+0x16`)
@@ -2811,8 +2939,9 @@ mod retail {
     /// The boat templates (template, model) whose bodies [`interim_unsupported_boat`] refuses: the
     /// output of `the_boat_colliders_hold_the_opening_boats`, pinned.
     const REFUSED_BOATS: [(u32, u32); 0] = [];
-    /// The small fishing boat's templates (template, model): the one boat model whose body holds a MOPP
-    /// child on layer 8, which meets a fixed MOPP on layer 1 (terrain), 2, 3 or 5 (statics).
+    /// The small fishing boat's templates (template, model): the one boat model with pass-1 shapes, so its
+    /// body holds three hulls on layer 8 and its MOPP on layer 8 is the link's second shape
+    /// ([`BOAT_TWO_PASS_MODELS`]).
     const SMALL_FISHING_BOATS: [(u32, u32); 4] = [(0x8000_75DE, 0x4D72_B2BC), (0x8000_75E0, 0x4D72_B2BC), (0x8000_9FD2, 0x4D72_B2BC), (0x8000_9FD3, 0x4D72_B2BC)];
     /// Body `0x1EBB8000` of `20261103_new-game-first-mission-start`: its motion state's translation
     /// `+0x110` and rot1 `+0x150` ([`havok_contact/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/README.md) §1.1).
@@ -2888,15 +3017,23 @@ mod retail {
         assert!((b.box_min - live.0).abs().max_element() < 1e-5 && (b.box_max - live.1).abs().max_element() < 1e-5, "{:?} .. {:?}", b.box_min, b.box_max);
     }
 
+    /// The boat models whose body, built with the boat slot's two-pass flag (`push ebx` = 1 at
+    /// `0x4355E9`), takes its pass-1 shapes and keeps the pass-0 ones as the link's second shape: the
+    /// output of `every_boat_template_builds_its_body`, pinned: the small fishing boat's model
+    /// ([`SMALL_FISHING_BOATS`]).
+    const BOAT_TWO_PASS_MODELS: [u32; 1] = [0x4D72_B2BC];
+
     /// Every boat template with a model builds its body by CreatePhysics and the hull setup but those
     /// listed, with why: a model that builds several bodies, and one model the archive has no ASET row
-    /// for. Three templates have no model.
+    /// for. Three templates have no model. The models whose body takes pass-1 shapes are pinned
+    /// ([`BOAT_TWO_PASS_MODELS`]).
     #[test]
     fn every_boat_template_builds_its_body() {
         let mut w = open_vz_wad();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
         let mut failures = Vec::new();
         let mut models = std::collections::BTreeSet::new();
+        let mut two_pass_models = std::collections::BTreeSet::new();
         for (&template, physics) in &templates.boats {
             let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else {
                 failures.push(format!("0x{template:08X}: no model"));
@@ -2904,6 +3041,11 @@ mod retail {
             };
             models.insert(model);
             let built = crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)).and_then(|m| m.ok_or_else(|| "no PHY2".to_string())).and_then(|m| {
+                let mut counter = 0;
+                let (bodies, _) = create_physics(&m.physics, &build_args(class_record(BOAT_OWNER)?, IDENTITY_MATRIX, m.enable_bits(&m.intact))?, groups(None, &mut counter), physics.mass)?;
+                if bodies.iter().any(|b| b.link_shape.is_some()) {
+                    two_pass_models.insert(model);
+                }
                 let mut counter = 0;
                 let mut slots = None;
                 boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots).map(|(_, body)| {
@@ -2921,6 +3063,8 @@ mod retail {
             }
         }
         assert_eq!((templates.boats.len(), models.len()), (110, 27), "boat templates and their models");
+        println!("[boat-census] models whose body takes pass-1 shapes (a link second shape): {two_pass_models:08X?}");
+        assert_eq!(two_pass_models.into_iter().collect::<Vec<_>>(), BOAT_TWO_PASS_MODELS, "boat models whose body takes the pass-1 shapes");
         assert_eq!(
             failures,
             [
@@ -2933,6 +3077,321 @@ mod retail {
                 "0x8000A2AD: model 0x80C357EC: the boat's model builds 3 bodies",
             ]
         );
+    }
+
+    /// The retail worldentity's `_CarPhysicsV2` records, by template.
+    fn car_records() -> std::collections::BTreeMap<u32, mercs2_formats::car_physics::CarPhysics> {
+        use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+        let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        let we = assets.ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH).unwrap_or_else(|e| panic!("{e}")).expect("the retail worldentity");
+        mercs2_formats::car_physics::template_car_physics(&WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// G0, the census: every `_CarPhysicsV2` template of `vz.wad` through [`car`] with its model's
+    /// intact bitset, by the path it takes: built (by the number of links), or refused, each refusal
+    /// pinned with its reason. The two `UseIkarugaShape` templates' refusals name the hull. Negative
+    /// control: a built template's record with `UseIkarugaShape` set to 1 is refused.
+    #[test]
+    fn every_car_template_builds_its_bodies_or_is_refused() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let mut built: std::collections::BTreeMap<usize, usize> = Default::default();
+        let mut refused = Vec::new();
+        let mut hull = 0;
+        let mut first_built = None;
+        for (&template, record) in &cars {
+            let Some(&model) = templates.models.get(&template).filter(|m| **m != 0) else {
+                refused.push(format!("0x{template:08X}: no model"));
+                continue;
+            };
+            let m = match crate::wad::extract_container(&mut w, model).and_then(|c| UnitModel::from_container(&c)) {
+                Ok(Some(m)) => m,
+                Ok(None) => {
+                    refused.push(format!("0x{template:08X}: model 0x{model:08X}: no PHY2"));
+                    continue;
+                }
+                Err(e) => {
+                    refused.push(format!("0x{template:08X}: model 0x{model:08X}: {e}"));
+                    continue;
+                }
+            };
+            let physics = templates.physics.get(&template).copied().unwrap_or_default();
+            let mut counter = 0;
+            match car(record, &m, template, &physics, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)) {
+                Ok(b) => {
+                    *built.entry(b.bodies.len()).or_default() += 1;
+                    first_built.get_or_insert((template, *record, model));
+                }
+                Err(e) if e.contains("FUN_004363A0") && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 => hull += 1,
+                Err(e) => refused.push(format!("0x{template:08X}: model 0x{model:08X}: {e}")),
+            }
+        }
+        for r in &refused {
+            println!("[car-census] {r}");
+        }
+        println!("[car-census] {} templates; built by link count {built:?}; {hull} refused for the extra hull; {} others refused", cars.len(), refused.len());
+        assert_eq!(cars.len(), 454, "_CarPhysicsV2 templates");
+        assert_eq!(built, CAR_CENSUS_BUILT.into_iter().collect(), "built templates by link count");
+        assert_eq!(hull, CAR_CENSUS_HULL, "templates refused for the UseIkarugaShape hull");
+        assert_eq!(refused, CAR_CENSUS_REFUSED, "templates refused for another reason");
+        let (template, mut record, model) = first_built.expect("a template that builds");
+        record.words[CAR_USE_IKARUGA_SHAPE / 4] = 1;
+        let m = unit(&mut w, model);
+        let mut counter = 0;
+        let e = car(&record, &m, template, &crate::worldutil::EntityPhysics::default(), IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter)).err().expect("the negative control is refused");
+        assert!(e.contains("FUN_004363A0"), "{e}");
+    }
+
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s built templates, by link count. The 24
+    /// with more than one link take the slot's mass rule for links after the first (`0x436FAD`), which
+    /// no capture gates (every captured car has one link).
+    const CAR_CENSUS_BUILT: [(usize, usize); 3] = [(1, 341), (2, 18), (3, 6)];
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s templates refused for their
+    /// `UseIkarugaShape` hull.
+    const CAR_CENSUS_HULL: usize = 74;
+    /// [`every_car_template_builds_its_bodies_or_is_refused`]'s other refusals, pinned: templates without
+    /// a model, and models the archive has no ASET row for.
+    const CAR_CENSUS_REFUSED: [&str; 15] = [
+        "0x80004742: no model",
+        "0x80005C4E: model 0x225EE70A: no model ASET for 0x225EE70A",
+        "0x80006182: model 0x225EE70A: no model ASET for 0x225EE70A",
+        "0x8000637E: no model",
+        "0x80006875: model 0x225EE70A: no model ASET for 0x225EE70A",
+        "0x80006C9E: model 0x225EE70A: no model ASET for 0x225EE70A",
+        "0x80006C9F: model 0x225EE70A: no model ASET for 0x225EE70A",
+        "0x80006F72: no model",
+        "0x800076A5: no model",
+        "0x800081CF: no model",
+        "0x800085CC: no model",
+        "0x80008F1F: no model",
+        "0x800092CC: no model",
+        "0x8000933C: no model",
+        "0x800099A1: model 0x20197359: no model ASET for 0x20197359",
+    ];
+
+    /// One car of the G1 table (`gate_data/car_bodies/car_bodies_MM.tsv`, made by the notes repo's
+    /// [`vehicle_bodies/gate/car_bodies.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_bodies/gate/car_bodies.py)
+    /// from `20261021_chris-jacobs-mid-mission`).
+    struct CapturedCar {
+        guid: u32,
+        template: u32,
+        model: u32,
+        extra_hull: bool,
+        enable: Vec<u32>,
+        groups: [u16; GROUP_SLOTS],
+        links: usize,
+        mass: u32,
+        suspension: [u32; 4],
+        link_5a: u8,
+        filter: u32,
+        quality: u16,
+        penetration: u32,
+        motion: u8,
+        inertia_mass_inv: [u32; 4],
+        damping: [u32; 2],
+        limits: [u8; 3],
+        /// The body's shape (`+0x10`).
+        shape: CapturedShape,
+        /// The link's second shape (`link + 0x3C`).
+        link_shape: CapturedShape,
+        /// The buoyancy action's bytes `+0x28`..`+0x2D8`.
+        buoyancy: Vec<u8>,
+    }
+
+    /// A captured shape: `None` for no shape; else its vtable and, for the game's list, each child (vtable,
+    /// filter info, and for a hull numVertices, aabbHalfExtents, aabbCenter) and the list's
+    /// aabbHalfExtents and aabbCenter.
+    type CapturedShape = Option<(u32, Option<CapturedList>)>;
+    type CapturedList = (Vec<(u32, u32, Option<(i32, [u32; 4], [u32; 4])>)>, [u32; 4], [u32; 4]);
+
+    /// The vtables of the game's list (`0xBA8C44`), `hkpConvexVerticesShape` (`0xB578FC`) and
+    /// `hkpMoppBvTreeShape` (`0xB6C588`).
+    const LIST_VTABLE: u32 = 0x00BA_8C44;
+    const HULL_VTABLE: u32 = 0x00B5_78FC;
+    const MOPP_VTABLE: u32 = 0x00B6_C588;
+
+    /// The [`CapturedShape`] of the columns `vt`, `children`, `half`, `center`.
+    fn captured_shape(vt: &str, children: &str, half: &str, center: &str) -> CapturedShape {
+        if vt == "-" {
+            return None;
+        }
+        let vt = hex(vt);
+        if vt != LIST_VTABLE {
+            return Some((vt, None));
+        }
+        let children = children
+            .split(';')
+            .map(|c| {
+                let p: Vec<&str> = c.split(':').collect();
+                let hull = (p.len() == 5).then(|| (p[2].parse().expect("numVertices"), words(p[3]), words(p[4])));
+                (hex(p[0]), hex(p[1]), hull)
+            })
+            .collect();
+        Some((vt, Some((children, words(half), words(center)))))
+    }
+
+    /// Where the built shape `got` differs from the captured `want` (`what` names it in each line).
+    fn shape_differences(what: &str, got: Option<&BodyShape>, want: &CapturedShape, out: &mut Vec<String>) {
+        use mercs2_physics::hkp::shape::Convex;
+        let mut eq = |field: &str, g: String, w: String| {
+            if g != w {
+                out.push(format!("{what} {field}: built {g}, captured {w}"));
+            }
+        };
+        match (got, want) {
+            (None, None) => {}
+            (Some(BodyShape::List(l)), Some((LIST_VTABLE, Some((children, half, center))))) => {
+                eq("children", l.children.len().to_string(), children.len().to_string());
+                for (k, (g, w)) in l.children.iter().zip(children).enumerate() {
+                    let (vt, hull) = match &g.shape {
+                        BodyShape::Convex(Convex::Vertices(h)) => (HULL_VTABLE, Some((h.num_vertices, h.aabb_half_extents.map(f32::to_bits), h.aabb_center.map(f32::to_bits)))),
+                        BodyShape::Mopp(_) => (MOPP_VTABLE, None),
+                        other => (u32::from(other.shape_type()), None),
+                    };
+                    eq(&format!("child {k}"), format!("{vt:08X} {:08X} {hull:08X?}", g.collision_filter_info), format!("{:08X} {:08X} {:08X?}", w.0, w.1, w.2));
+                }
+                eq("list half extents", format!("{:08X?}", l.aabb_half_extents.map(f32::to_bits)), format!("{half:08X?}"));
+                eq("list centre", format!("{:08X?}", l.aabb_center.map(f32::to_bits)), format!("{center:08X?}"));
+            }
+            (g, w) => eq("root", format!("shape type {:?}", g.map(|s| s.shape_type())), format!("{w:08X?}")),
+        }
+    }
+
+    fn hex(s: &str) -> u32 {
+        u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s:?}: {e}"))
+    }
+
+    fn words<const N: usize>(s: &str) -> [u32; N] {
+        let v: Vec<u32> = s.split(',').map(hex).collect();
+        v.try_into().unwrap_or_else(|v: Vec<u32>| panic!("{s:?}: {} words, want {N}", v.len()))
+    }
+
+    fn captured_cars() -> Vec<CapturedCar> {
+        let mut lines = include_str!("../gate_data/car_bodies/car_bodies_MM.tsv").lines().filter(|l| !l.starts_with('#'));
+        let head: Vec<&str> = lines.next().expect("the header").split('\t').collect();
+        lines
+            .map(|l| {
+                let f: HashMap<&str, &str> = head.iter().copied().zip(l.split('\t')).collect();
+                let g = |k: &str| *f.get(k).unwrap_or_else(|| panic!("column {k}"));
+                let limits: [u32; 3] = words(g("limits"));
+                let groups: [u32; GROUP_SLOTS] = words(g("groups"));
+                CapturedCar {
+                    guid: hex(g("guid")),
+                    template: hex(g("template")),
+                    model: hex(g("model")),
+                    extra_hull: g("extra_hull") == "1",
+                    enable: g("enable").split(',').map(hex).collect(),
+                    groups: groups.map(|x| x as u16),
+                    links: g("links").parse().expect("links"),
+                    mass: hex(g("mass160")),
+                    suspension: words(g("susp1C8")),
+                    link_5a: g("link5A").parse().expect("link5A"),
+                    filter: hex(g("filter")),
+                    quality: g("quality").parse().expect("quality"),
+                    penetration: hex(g("penetration")),
+                    motion: g("motion").parse().expect("motion"),
+                    inertia_mass_inv: words(g("inertia_mass_inv")),
+                    damping: words(g("damping")),
+                    limits: limits.map(|x| x as u8),
+                    shape: captured_shape(g("root_vt"), g("children"), g("list_half"), g("list_center")),
+                    link_shape: captured_shape(g("link_vt"), g("link_children"), g("link_half"), g("link_center")),
+                    buoyancy: (0..g("buoyancy").len() / 2).map(|k| u8::from_str_radix(&g("buoyancy")[2 * k..2 * k + 2], 16).expect("a hex byte")).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Where `build` differs from the captured car `c` in what the build slot sets: every difference,
+    /// or none. Not compared, being a later setter's: the inverse inertia (`+0x190`..`+0x198`; the
+    /// capture's is the record's `InertiaTensor` times its `Mass`, not the model's), the centre of mass,
+    /// the object radius, the friction (0 on every captured car); nor what the step changes (the
+    /// transform, the buoyancy records' fractions, world points, velocities and flooding, its counter,
+    /// timer and cache).
+    fn car_differences(build: &CarBuild, c: &CapturedCar) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(b) = build.bodies.first() {
+            shape_differences("shape", b.shape.as_ref(), &c.shape, &mut out);
+            shape_differences("link shape", b.link_shape.as_ref(), &c.link_shape, &mut out);
+        }
+        let mut eq = |what: &str, got: String, want: String| {
+            if got != want {
+                out.push(format!("{what}: built {got}, captured {want}"));
+            }
+        };
+        eq("links", build.bodies.len().to_string(), c.links.to_string());
+        let Some(b) = build.bodies.first() else { return out };
+        let m = &b.body.motion;
+        eq("filter", format!("{:08X}", b.collision_filter_info), format!("{:08X}", c.filter));
+        eq("quality", b.quality_type.to_string(), c.quality.to_string());
+        eq("penetration", format!("{:08X}", b.allowed_penetration_depth.to_bits()), format!("{:08X}", c.penetration));
+        eq("motion type", m.motion_type.to_string(), c.motion.to_string());
+        eq("invMass", format!("{:08X}", m.inertia_and_mass_inv[3].to_bits()), format!("{:08X}", c.inertia_mass_inv[3]));
+        eq("damping", format!("{:08X?}", [m.linear_damping.to_bits(), m.angular_damping.to_bits()]), format!("{:08X?}", c.damping));
+        eq("limits", format!("{:?}", [m.max_linear_velocity, m.max_angular_velocity, m.deactivation_class]), format!("{:?}", c.limits));
+        eq("owner +0x160", format!("{:08X}", build.mass.to_bits()), format!("{:08X}", c.mass));
+        eq("owner +0x1C8", format!("{:08X?}", build.suspension.map(f32::to_bits)), format!("{:08X?}", c.suspension));
+        eq("link +0x5A", format!("{:?}", build.wake_on_add.first()), format!("{:?}", Some(c.link_5a == 1)));
+        let Some(a) = build.buoyancy.first() else {
+            eq("buoyancy actions", build.buoyancy.len().to_string(), "1".into());
+            return out;
+        };
+        let cap = |at: usize| u32::from_le_bytes(c.buoyancy[at - 0x28..at - 0x24].try_into().expect("4 bytes"));
+        for (i, r) in a.records.iter().enumerate() {
+            let at = 0x28 + 0x50 * i;
+            let got = [r.local[0], r.local[1], r.local[2], r.max_quarter, r.buoyancy, r.drag, r.quarter[0], r.quarter[1], r.quarter[2], r.area[0], r.area[1], r.area[2]].map(f32::to_bits);
+            let want = [0x00, 0x04, 0x08, 0x0C, 0x14, 0x18, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40].map(|o| cap(at + o));
+            eq(&format!("buoyancy record {i}"), format!("{got:08X?}"), format!("{want:08X?}"));
+        }
+        let got = [a.n as u32, a.drag_scale.to_bits(), a.sink_time.to_bits(), a.flood_rate.to_bits(), a.flood_falloff.to_bits(), u32::from(a.alternate)];
+        let want = [cap(0x2A8), cap(0x2AC), cap(0x2B4), cap(0x2BC), cap(0x2C0), u32::from(c.buoyancy[0x2C8 - 0x28])];
+        eq("buoyancy fields", format!("{got:08X?}"), format!("{want:08X?}"));
+        out
+    }
+
+    /// G1: the 19 cars of `20261021_chris-jacobs-mid-mission` (every owner of vtable `0xBA94A0` among the
+    /// world's bodies), each built by [`car`] from its template's record and its model with the
+    /// captured bitset and groups: the 17 whose record has `UseIkarugaShape` 0 come out as the capture
+    /// holds them, bit for bit ([`car_differences`]); the two whose record has it 1 are the two whose
+    /// owner holds the extra hull (`+0x164`), and [`car`] refuses them naming it. Negative controls:
+    /// built with every layer of the car's record one higher, or with the two-pass flag clear (the pass-0 shapes
+    /// as the body's), every one of the 17 differs.
+    #[test]
+    fn the_mid_mission_cars_are_built_as_the_capture_holds_them() {
+        let mut w = open_vz_wad();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let cars = car_records();
+        let captured = captured_cars();
+        assert_eq!(captured.len(), 19, "the capture's cars");
+        let (mut same, mut hulls, mut differ) = (0, 0, Vec::new());
+        for c in &captured {
+            let record = cars.get(&c.template).unwrap_or_else(|| panic!("car 0x{:08X}: template 0x{:08X} has no _CarPhysicsV2 record", c.guid, c.template));
+            assert_eq!(record.i32(CAR_USE_IKARUGA_SHAPE) == 1, c.extra_hull, "car 0x{:08X}: UseIkarugaShape against the owner's extra hull", c.guid);
+            let m = unit(&mut w, c.model);
+            let physics = templates.physics.get(&c.template).copied().unwrap_or_default();
+            let enable = EnableBits { words: c.enable.clone() };
+            let built = car(record, &m, c.guid, &physics, IDENTITY_MATRIX, enable.clone(), SystemGroups::Owner(c.groups));
+            if c.extra_hull {
+                let e = built.err().unwrap_or_else(|| panic!("car 0x{:08X}: built with UseIkarugaShape = 1", c.guid));
+                assert!(e.contains("FUN_004363A0"), "{e}");
+                hulls += 1;
+                continue;
+            }
+            let b = built.unwrap_or_else(|e| panic!("car 0x{:08X}: {e}", c.guid));
+            let d = car_differences(&b, c);
+            if !d.is_empty() {
+                println!("[car-g1] car 0x{:08X} (template 0x{:08X}, model 0x{:08X}): {d:#?}", c.guid, c.template, c.model);
+                differ.push(c.guid);
+            }
+            let car_args = build_args(class_record(CAR_OWNER).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, enable).unwrap_or_else(|e| panic!("{e}"));
+            for (what, wrong) in [("every layer of the record one higher", BuildArgs { layer_record: CAR_LAYER_RECORD.map(|l| l.map(|v| v + 1)), ..car_args.clone() }), ("the two-pass flag clear", BuildArgs { two_pass: false, ..car_args.clone() })] {
+                let control = build_car(record, &m, c.guid, &physics, &wrong, SystemGroups::Owner(c.groups)).unwrap_or_else(|e| panic!("car 0x{:08X}, {what}: {e}", c.guid));
+                assert!(!car_differences(&control, c).is_empty(), "car 0x{:08X}: {what} builds what the capture holds", c.guid);
+            }
+            same += 1;
+        }
+        assert_eq!(differ, Vec::<u32>::new(), "cars built otherwise than the capture holds them");
+        assert_eq!((same, hulls), (17, 2));
     }
 
     /// The placed hi-res terrain tiles of `layers_static`.
@@ -2951,7 +3410,7 @@ mod retail {
     /// that bring them) and the templates refused, each with every pair the port does not collide. The
     /// opening Speed Boat is not refused, and brings a list root on layer 0, hulls on layers 29 and 28
     /// and its MOPP on 29 (`0x1EB93480`'s children in the capture). The small fishing boat brings a
-    /// list root and a MOPP child on layer 8 and is not refused either. The refused list is this run's
+    /// list root and hull children on layer 8 and is not refused either. The refused list is this run's
     /// output, pinned so a change to it shows: no capture holds a boat against these bodies.
     #[test]
     fn the_boat_colliders_hold_the_opening_boats() {
@@ -2990,10 +3449,10 @@ mod retail {
             assert!(by.get(&c).is_some_and(|m| m.contains(&SPEED_BOAT_MODEL)), "{c:?}");
         }
         assert!(!refused.contains_key(&SPEED_BOAT_TEMPLATE));
-        for c in [("root", SHAPE_LIST, 8), ("child", SHAPE_MOPP, 8)] {
+        for c in [("root", SHAPE_LIST, 8), ("child", SHAPE_CONVEX_VERTICES, 8)] {
             assert!(by.get(&c).is_some_and(|m| SMALL_FISHING_BOATS.iter().all(|(_, model)| m.contains(model))), "{c:?}");
         }
-        assert_eq!(by.get(&("child", SHAPE_MOPP, 8)).map(|m| m.len()), Some(1), "one boat model holds a MOPP child on layer 8");
+        assert_eq!(by.get(&("child", SHAPE_MOPP, 8)), None, "no boat body holds a MOPP child on layer 8 (the small fishing boat's is its link's second shape)");
         let pinned: Vec<(u32, u32)> = refused.iter().map(|(&t, (m, _))| (t, *m)).collect();
         assert_eq!(pinned, REFUSED_BOATS);
     }
@@ -4112,22 +4571,19 @@ mod retail {
         assert!(at.0.y > spot.y && at.0.y < spot.y + 1.5, "on the terrain at {} over the triangle at {}", at.0.y, spot.y);
     }
 
-    /// The small fishing boat (model `0x4D72B2BC`, the four templates of [`SMALL_FISHING_BOATS`]): its
-    /// body's root is a list on layer 8 of one child, a MOPP over a `WpMeshShape16` on layer 8, which
-    /// the filter admits against a terrain cell's MOPP on layer 1. Its pair with the cell is therefore
-    /// #9 with one nested #9 child (MOPP, MOPP), the tree branch of `FUN_00927710`, and
-    /// triangle-vs-triangle #10 entries under it. Built by CreatePhysics and the hull setup ([`boat`])
-    /// and set down 2 m over the dry flat spot of `the_opening_boat_set_on_dry_terrain_rests_on_hull_11`,
-    /// each template's boat steps ten seconds without a hard error and comes to rest on the terrain,
-    /// every one of its contact points a point of its mesh's triangle entries. Prints where it rests
-    /// and the entry and point counts.
+    /// The small fishing boat (model `0x4D72B2BC`, the four templates of [`SMALL_FISHING_BOATS`]): built
+    /// with the boat slot's two-pass flag (`0x4355E9`), its body's root is a list on layer 8 of its three
+    /// pass-1 hulls, each on layer 8, and its pass-0 MOPP over a `WpMeshShape16` is the link's second
+    /// shape, in no body ([`BuiltBody::link_shape`]). Against a terrain cell's MOPP on layer 1 its pair
+    /// is #9 with a convex-vs-MOPP child entry per hull the filter admits. Built by CreatePhysics and
+    /// the hull setup ([`boat`]) and set down 2 m over the dry flat spot of
+    /// `the_opening_boat_set_on_dry_terrain_rests_on_hull_11`, each template's boat steps ten seconds
+    /// without a hard error and comes to rest on the terrain, every one of its contact points on the
+    /// pair's manager. Prints where it rests and the entry and point counts.
     ///
-    /// No retail gate: no capture holds this boat or any nested #9 entry
-    /// ([`bvtree_branch.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/bvtree_branch.md)
-    /// §8, §10 items 1 and 2), so the printed numbers are this port's, not the game's.
+    /// No retail gate: no capture holds this boat, so the printed numbers are this port's, not the game's.
     #[test]
-    fn the_small_fishing_boat_set_on_dry_terrain_rests_on_its_mesh() {
-        use mercs2_physics::hkp::shape::ChildShape;
+    fn the_small_fishing_boat_set_on_dry_terrain_rests_on_its_hulls() {
         let mut w = open_vz_wad();
         let mut water = level_water();
         let start = captured_at().0;
@@ -4152,13 +4608,19 @@ mod retail {
             let m = unit(&mut w, hash);
             let start = (spot + Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY);
             let mut counter = 182;
+            let (two_pass, _) = create_physics(&m.physics, &build_args(class_record(BOAT_OWNER).unwrap_or_else(|e| panic!("{e}")), IDENTITY_MATRIX, m.enable_bits(&m.intact)).unwrap_or_else(|e| panic!("{e}")), groups(None, &mut counter), templates.boats[&template].mass).unwrap_or_else(|e| panic!("{e}"));
+            let link: Vec<(u8, u32)> = match two_pass.first().and_then(|b| b.link_shape.as_ref()) {
+                Some(BodyShape::List(l)) => l.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info & 31)).collect(),
+                other => panic!("template 0x{template:08X}: the link's second shape {other:?}"),
+            };
+            assert_eq!(link, [(SHAPE_MOPP, 8)], "template 0x{template:08X}: the link's second shape");
+            let mut counter = 182;
             let built = boat(templates.boats[&template], &m, entity_matrix(start.0.to_array(), start.1.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None).unwrap_or_else(|e| panic!("template 0x{template:08X}: {e}"));
             let (e, body, _) = r.boat(built, start);
             let c = r.world.narrowphase.body(body);
             let RootShape::List(list) = &c.shape else { panic!("template 0x{template:08X}: the root is not a list") };
             assert_eq!(c.collision_filter_info & 31, 8, "template 0x{template:08X}: the root's layer");
-            assert_eq!(list.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info & 31)).collect::<Vec<_>>(), [(SHAPE_MOPP, 8)], "template 0x{template:08X}");
-            let triangles: Vec<usize> = list.children.iter().map(|k| if let ChildShape::Mopp(mopp) = &k.shape { mopp.mesh.num_triangles() } else { 0 }).collect();
+            assert_eq!(list.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info & 31)).collect::<Vec<_>>(), [(SHAPE_CONVEX_VERTICES, 8); 3], "template 0x{template:08X}");
             let boat_radius = r.world.motion(body).object_radius;
             for n in 0..600 {
                 r.frame(&mut water);
@@ -4171,22 +4633,17 @@ mod retail {
             let (boat_body, fixed) = entries[0];
             assert_eq!(boat_body, body);
             assert_eq!(r.world.entry_kind(boat_body, fixed), (2, AGENT_LIST_LIST));
-            assert_eq!(r.world.child_entries(boat_body, fixed), [(0, 0, 2)], "template 0x{template:08X}: the nested list-vs-list child");
-            let nested = r.world.nested_entries(boat_body, fixed, 0, 0);
-            assert!(nested.iter().all(|e| e.2 == 4), "template 0x{template:08X}: every triangle pair is a #10 TIM entry");
-            let points: usize = nested.iter().map(|e| usize::from(e.3)).sum();
+            let agents: Vec<(u32, u32, u8)> = r.world.child_entries(boat_body, fixed).into_iter().filter(|e| e.2 != 0).collect();
+            assert!(!agents.is_empty() && agents.iter().all(|a| a.2 == 2), "template 0x{template:08X}: hull-vs-MOPP child agents {agents:?}");
+            let points = r.contact_points(e);
             let v = r.world.motion(body).linear_velocity();
             println!(
-                "template 0x{template:08X} model 0x{hash:08X}: mesh of {triangles:?} triangles, objectRadius {boat_radius} against the cell's {cell_radius:?}; rests at {:?} over the spot at {}, speed {}; {} triangle entries, {} with points, {points} points, {} on the manager",
+                "template 0x{template:08X} model 0x{hash:08X}: objectRadius {boat_radius} against the cell's {cell_radius:?}; rests at {:?} over the spot at {}, speed {}; child agents {agents:?}, {points} points",
                 at.0,
                 spot.y,
                 v.length(),
-                nested.len(),
-                nested.iter().filter(|e| e.3 > 0).count(),
-                r.contact_points(e)
             );
             assert!(points > 0 && b.drive.contacts > 0, "template 0x{template:08X}: {points} points");
-            assert_eq!(points as i32, r.contact_points(e), "template 0x{template:08X}: every contact point is a triangle entry's");
             let manager = r.world.entry_manager(boat_body, fixed);
             assert_eq!(r.world.entities.managers[manager].atom.num_contact_points() as i32, r.contact_points(e));
             assert!(v.length() < 0.3, "template 0x{template:08X} at rest: {v:?}");
