@@ -64,8 +64,179 @@ const KIND_CONTEXT_ACTION: i64 = 12;
 /// (`mrxguishell.lua:212`, `HandleGameStateChangeEvent(oWidget, sStateName, sStateAction)`).
 const KIND_GUI_GAME_STATE_CHANGE: i64 = 41;
 
+/// The exe's 16 GUI event kinds: the rows `Gui*` of the event-kind table at `0xD1226C` (44 rows of
+/// `{name, factory, arg count}`, 12 bytes each). Their handlers register through
+/// `Widget:SetEventHandler` (`Event.CreatePersistent(Event[name], {uOwnerGuid}, fn, {widget})`), and
+/// the engine's checkers post to them per owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuiEvent {
+    Update,
+    AmmoUpdate,
+    MinimapUpdate,
+    HealthUpdate,
+    VehicleHealthUpdate,
+    ReticleUpdate,
+    PauseStateChange,
+    AnimateUpdate,
+    WeaponEquippedUpdate,
+    SupportMenuEnter,
+    SeatMenuEnter,
+    GameStateChange,
+    PlayerReceiveDamage,
+    VehicleNameUpdate,
+    VehicleDisguiseUpdate,
+    GameTimer,
+}
+
+impl GuiEvent {
+    /// The table's order (rows `0xD12318..0xD123CC`, then `GuiGameTimer` at `0xD123CC`).
+    pub const ALL: [GuiEvent; 16] = [
+        GuiEvent::Update,
+        GuiEvent::AmmoUpdate,
+        GuiEvent::MinimapUpdate,
+        GuiEvent::HealthUpdate,
+        GuiEvent::VehicleHealthUpdate,
+        GuiEvent::ReticleUpdate,
+        GuiEvent::PauseStateChange,
+        GuiEvent::AnimateUpdate,
+        GuiEvent::WeaponEquippedUpdate,
+        GuiEvent::SupportMenuEnter,
+        GuiEvent::SeatMenuEnter,
+        GuiEvent::GameStateChange,
+        GuiEvent::PlayerReceiveDamage,
+        GuiEvent::VehicleNameUpdate,
+        GuiEvent::VehicleDisguiseUpdate,
+        GuiEvent::GameTimer,
+    ];
+
+    /// The `Event.<name>` constant, the string `SetEventHandler` is called with.
+    pub fn name(self) -> &'static str {
+        match self {
+            GuiEvent::Update => "GuiUpdate",
+            GuiEvent::AmmoUpdate => "GuiAmmoUpdate",
+            GuiEvent::MinimapUpdate => "GuiMinimapUpdate",
+            GuiEvent::HealthUpdate => "GuiHealthUpdate",
+            GuiEvent::VehicleHealthUpdate => "GuiVehicleHealthUpdate",
+            GuiEvent::ReticleUpdate => "GuiReticleUpdate",
+            GuiEvent::PauseStateChange => "GuiPauseStateChange",
+            GuiEvent::AnimateUpdate => "GuiAnimateUpdate",
+            GuiEvent::WeaponEquippedUpdate => "GuiWeaponEquippedUpdate",
+            GuiEvent::SupportMenuEnter => "GuiSupportMenuEnter",
+            GuiEvent::SeatMenuEnter => "GuiSeatMenuEnter",
+            GuiEvent::GameStateChange => "GuiGameStateChange",
+            GuiEvent::PlayerReceiveDamage => "GuiPlayerReceiveDamage",
+            GuiEvent::VehicleNameUpdate => "GuiVehicleNameUpdate",
+            GuiEvent::VehicleDisguiseUpdate => "GuiVehicleDisguiseUpdate",
+            GuiEvent::GameTimer => "GuiGameTimer",
+        }
+    }
+
+    /// This host's id for the kind (the exe's values are not observable from the scripts; only this
+    /// module compares them). `GuiGameTimer`, `GuiUpdate` and `GuiGameStateChange` keep the ids they
+    /// had; the other thirteen follow.
+    pub fn kind(self) -> i64 {
+        match self {
+            GuiEvent::GameTimer => 35,
+            GuiEvent::Update => 36,
+            GuiEvent::GameStateChange => KIND_GUI_GAME_STATE_CHANGE,
+            GuiEvent::AmmoUpdate => 42,
+            GuiEvent::MinimapUpdate => 43,
+            GuiEvent::HealthUpdate => 44,
+            GuiEvent::VehicleHealthUpdate => 45,
+            GuiEvent::ReticleUpdate => 46,
+            GuiEvent::PauseStateChange => 47,
+            GuiEvent::AnimateUpdate => 48,
+            GuiEvent::WeaponEquippedUpdate => 49,
+            GuiEvent::SupportMenuEnter => 50,
+            GuiEvent::SeatMenuEnter => 51,
+            GuiEvent::PlayerReceiveDamage => 52,
+            GuiEvent::VehicleNameUpdate => 53,
+            GuiEvent::VehicleDisguiseUpdate => 54,
+        }
+    }
+
+    fn of_kind(kind: i64) -> Option<GuiEvent> {
+        GuiEvent::ALL.into_iter().find(|e| e.kind() == kind)
+    }
+
+    /// A checker's record before its first check: health (`0x5EEA00`..`0x5EEAC8`) holds
+    /// `{cur 0.0, max 1.0 (0xB9B664), bVehicle 0}`; ammo (`0x5EE1BA`) holds seven zeros. A checker's
+    /// first observation posts only when it differs from these.
+    fn initial_state(self) -> Option<Vec<u32>> {
+        match self {
+            GuiEvent::HealthUpdate => Some(vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0]),
+            GuiEvent::AmmoUpdate => Some(vec![0; 7]),
+            _ => None,
+        }
+    }
+}
+
+/// One argument a GUI event hands its handlers, after the registration's own callback args.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuiArg {
+    /// A Lua number (the exe pushes single floats).
+    Num(f32),
+    Bool(bool),
+    Str(String),
+    /// A table of named fields; a field holding `None` is absent, as the exe's nil-typed pushes are.
+    Table(Vec<(&'static str, Option<f32>)>),
+}
+
+/// What a checker saw this tick. `observed` is compared with the checker's record; when it differs,
+/// `stored` replaces the record and is what the handlers are told. They are separate because the
+/// exe's ammo checker compares raw values against the multiplied ones it stored (`0x5EE6B6`..`0x5EE6EF`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuiObservation {
+    pub observed: Vec<u32>,
+    pub stored: Vec<u32>,
+}
+
+/// The handler arguments a checker's record is posted as. Health (`0x5EEC40`): `(cur, max,
+/// bVehicle)`. Ammo (`0x5EE750`): one table keyed by the strings at `0xBBAD8C..0xBBAE10`, each value
+/// `cvtsi2ss` of the record's int; the two Explosives fields are nil when negative (`0x5EE86D`,
+/// `0x5EE8CC`). Other events have no checker modelled: a loud error.
+fn checker_args(event: GuiEvent, stored: &[u32]) -> LuaResult<Vec<GuiArg>> {
+    let int = |i: usize| stored[i] as i32 as f32;
+    match event {
+        GuiEvent::HealthUpdate => Ok(vec![
+            GuiArg::Num(f32::from_bits(stored[0])),
+            GuiArg::Num(f32::from_bits(stored[1])),
+            GuiArg::Bool(stored[2] != 0),
+        ]),
+        GuiEvent::AmmoUpdate => {
+            let non_negative = |i: usize| if (stored[i] as i32) >= 0 { Some(int(i)) } else { None };
+            Ok(vec![GuiArg::Table(vec![
+                ("PrimaryCurrentAmmo", Some(int(0))),
+                ("PrimaryStoredAmmo", Some(int(1))),
+                ("PrimaryClipSize", Some(int(2))),
+                ("ExplosivesCurrentAmmo", non_negative(5)),
+                ("ExplosivesStoredAmmo", non_negative(6)),
+                ("HolsteredPrimaryCurrentAmmo", Some(int(3))),
+                ("HolsteredPrimaryStoredAmmo", Some(int(4))),
+            ])])
+        }
+        other => Err(mercs2_luac::rt::Error::RuntimeError(format!(
+            "{}: no checker is modelled for this GUI event",
+            other.name()
+        ))),
+    }
+}
+
+/// Whether an observation equals a checker's record: health compares its two floats with `ucomiss`
+/// (so NaN never equals, `0x5EEBEE`), the rest compare words.
+fn same_state(event: GuiEvent, record: &[u32], observed: &[u32]) -> bool {
+    match event {
+        GuiEvent::HealthUpdate => {
+            f32::from_bits(record[0]) == f32::from_bits(observed[0])
+                && f32::from_bits(record[1]) == f32::from_bits(observed[1])
+                && record[2] == observed[2]
+        }
+        _ => record == observed,
+    }
+}
+
 /// The Lua-facing event constants (`Event.ScriptEvent`, …). Kept in one place so `install` and any
-/// engine-side condition feeder agree.
+/// engine-side condition feeder agree. The 16 GUI kinds are installed from [`GuiEvent::ALL`].
 const KINDS: &[(&str, i64)] = &[
     ("ScriptEvent", KIND_SCRIPT_EVENT),
     ("TimerRelative", KIND_TIMER_RELATIVE),
@@ -82,11 +253,10 @@ const KINDS: &[(&str, i64)] = &[
     // Remaining engine condition/event kinds the game registers handlers for. The engine feeds these
     // conditions as the corresponding runtime state comes online; until then the handler is registered
     // (a valid non-nil `Event.X` constant) and simply stays dormant. Distinct stable ids (13+); only our
-    // own Create/pump compares them. Sourced from every `Event.<Kind>` the Lua corpus references.
+    // own Create/pump compares them. Every name but `Timer` is a row of the exe's event-kind table
+    // (`0xD1226C`); `Timer` is kept because `antiair.lua:364` registers on it (the exe has no such row).
     ("Timer", 13),
     ("WeaponEvent", 14),
-    ("ButtonPress", 15),
-    ("ButtonReleased", 16),
     ("HumanStateTransition", 17),
     ("HumanActionComplete", 18),
     ("HumanAnimationNearlyCompleted", 19),
@@ -98,20 +268,8 @@ const KINDS: &[(&str, i64)] = &[
     ("ObjectIsGrounded", 25),
     ("ObjectIsVisible", 26),
     ("ObjectWinched", 27),
-    ("PrimaryClipSize", 28),
-    ("PrimaryCurrentAmmo", 29),
-    ("PrimaryStoredAmmo", 30),
-    ("ExplosivesCurrentAmmo", 31),
-    ("ExplosivesStoredAmmo", 32),
-    ("FactionTexture", 33),
     ("Minigame", 34),
-    ("GuiGameTimer", 35),
-    ("GuiUpdate", 36),
-    ("Cash", 37),
     ("Player", 38),
-    ("PosX", 39),
-    ("PosZ", 40),
-    ("GuiGameStateChange", KIND_GUI_GAME_STATE_CHANGE),
 ];
 
 /// The `Event.ObjectInSeat` filter: `{occupant, vehicle, seat, action}`.
@@ -230,6 +388,8 @@ struct EventReg {
     // GameStateChange: the `(stateName, phase)` this handler waits for (e.g. `("WaitForStreaming",
     // "exit")`), fired by the engine's state machine via `fire_game_state_change`.
     state_match: Option<(String, String)>,
+    // GUI kinds with a checker: the record the checker last posted (the exe's per-registration state).
+    gui_state: Option<Vec<u32>>,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -307,6 +467,10 @@ fn make(
         let st = params.get::<String>(1).ok();
         let ph = params.get::<String>(2).ok();
         (None, None, None, None, None, st.map(|s| (s, ph.unwrap_or_default())))
+    } else if GuiEvent::of_kind(kind).is_some() {
+        // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
+        let owner = params.get::<Guid>(1).unwrap_or(Guid::NONE);
+        (None, None, None, None, owner.opt(), None)
     } else {
         (None, None, None, None, None, None)
     };
@@ -315,7 +479,21 @@ fn make(
     let h = m.next;
     m.regs.insert(
         h,
-        EventReg { kind, persistent, callback, cbargs, script_name, filter, timer_remaining, timer_period, subject, hibernation, in_seat, state_match },
+        EventReg {
+            kind,
+            persistent,
+            callback,
+            cbargs,
+            script_name,
+            filter,
+            timer_remaining,
+            timer_period,
+            subject,
+            hibernation,
+            in_seat,
+            state_match,
+            gui_state: None,
+        },
     );
     Ok(Some(h))
 }
@@ -416,6 +594,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Event-kind enum values (constants, not coverage-tracked cfuncs).
     for (name, val) in KINDS {
         b.value(name, *val)?;
+    }
+    for e in GuiEvent::ALL {
+        b.value(e.name(), e.kind())?;
     }
 
     let mgr: Mgr = Rc::new(RefCell::new(EventManager::default()));
@@ -531,27 +712,116 @@ pub fn fire_game_state_change(lua: &Lua, state: &str, phase: &str) -> LuaResult<
 /// Fire `GuiGameStateChange` for `(state, action)` at every widget registered for it. `action` is the
 /// spelling the handlers compare, `"Enter"` or `"Exit"`.
 pub fn fire_gui_game_state_change(lua: &Lua, state: &str, action: &str) -> LuaResult<()> {
-    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
-        Some(m) => (*m).clone(),
-        None => return Ok(()),
-    };
-    let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
-        let m = mgr.borrow();
-        m.regs
-            .iter()
-            .filter(|(_, r)| r.kind == KIND_GUI_GAME_STATE_CHANGE)
-            .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
-            .collect()
-    };
-    for (h, callback, mut args, persistent) in fired {
-        args.push(Value::String(lua.create_string(state)?));
-        args.push(Value::String(lua.create_string(action)?));
-        callback.call_attr::<()>(Variadic::from_iter(args), "Event.GuiGameStateChange")?;
-        if !persistent {
-            mgr.borrow_mut().regs.remove(&h);
+    fire_gui_event(lua, GuiEvent::GameStateChange, None, &[GuiArg::Str(state.into()), GuiArg::Str(action.into())])?;
+    Ok(())
+}
+
+fn gui_arg_value(lua: &Lua, arg: &GuiArg) -> LuaResult<Value> {
+    Ok(match arg {
+        GuiArg::Num(n) => Value::Number(*n),
+        GuiArg::Bool(b) => Value::Boolean(*b),
+        GuiArg::Str(s) => Value::String(lua.create_string(s)?),
+        GuiArg::Table(fields) => {
+            let t = lua.create_table()?;
+            for (key, value) in fields {
+                if let Some(v) = value {
+                    t.set(*key, Value::Number(*v))?;
+                }
+            }
+            Value::Table(t)
         }
+    })
+}
+
+/// The registrations of `event` for `owner` (`None` = every owner), as `(handle, callback, cbargs,
+/// persistent)`.
+fn gui_handlers(mgr: &Mgr, event: GuiEvent, owner: Option<u64>) -> Vec<(i64, Function, Vec<Value>, bool)> {
+    let m = mgr.borrow();
+    m.regs
+        .iter()
+        .filter(|(_, r)| r.kind == event.kind() && owner.is_none_or(|o| r.subject == Some(o)))
+        .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
+        .collect()
+}
+
+fn call_gui_handler(
+    lua: &Lua,
+    mgr: &Mgr,
+    (h, callback, mut cbargs, persistent): (i64, Function, Vec<Value>, bool),
+    args: &[GuiArg],
+) -> LuaResult<()> {
+    for a in args {
+        cbargs.push(gui_arg_value(lua, a)?);
+    }
+    callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.Gui")?;
+    if !persistent {
+        mgr.borrow_mut().regs.remove(&h);
     }
     Ok(())
+}
+
+/// Fire every handler registered for GUI `event` whose owner is `owner` (`None` = every handler). The
+/// handler is called with its registration's callback args followed by `args`; a one-shot handler is
+/// removed. Returns how many handlers ran. No-op (0) if the event system isn't installed.
+pub fn fire_gui_event(lua: &Lua, event: GuiEvent, owner: Option<u64>, args: &[GuiArg]) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let fired = gui_handlers(&mgr, event, owner);
+    let n = fired.len();
+    for h in fired {
+        call_gui_handler(lua, &mgr, h, args)?;
+    }
+    Ok(n)
+}
+
+/// The owners (`params[1]` guids) with a handler registered for GUI `event`: the characters its
+/// checkers watch.
+pub fn gui_owners(lua: &Lua, event: GuiEvent) -> Vec<u64> {
+    let Some(m) = lua.app_data_ref::<Mgr>() else { return Vec::new() };
+    let m = m.borrow();
+    let mut owners: Vec<u64> = m.regs.values().filter(|r| r.kind == event.kind()).filter_map(|r| r.subject).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    owners
+}
+
+/// Run the checker of GUI `event` for every handler registered for `owner`, as the exe's script-event
+/// update does: each registration keeps its own record, `observe` is given that record and returns
+/// what the checker saw, and the handler is posted to only when that differs from the record
+/// (`FUN_005EE1E0` for ammo, `FUN_005EEAE0` for health). Returns how many handlers were posted to.
+pub fn check_gui_event(
+    lua: &Lua,
+    event: GuiEvent,
+    owner: u64,
+    observe: &mut dyn FnMut(&[u32]) -> GuiObservation,
+) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let Some(initial) = event.initial_state() else {
+        return Err(mercs2_luac::rt::Error::RuntimeError(format!(
+            "{}: no checker is modelled for this GUI event",
+            event.name()
+        )));
+    };
+    let mut posted = 0;
+    for h in gui_handlers(&mgr, event, Some(owner)) {
+        let record = mgr.borrow().regs.get(&h.0).and_then(|r| r.gui_state.clone()).unwrap_or_else(|| initial.clone());
+        let seen = observe(&record);
+        if same_state(event, &record, &seen.observed) {
+            continue;
+        }
+        let args = checker_args(event, &seen.stored)?;
+        if let Some(r) = mgr.borrow_mut().regs.get_mut(&h.0) {
+            r.gui_state = Some(seen.stored);
+        }
+        call_gui_handler(lua, &mgr, h, &args)?;
+        posted += 1;
+    }
+    Ok(posted)
 }
 
 pub fn fire_object_death(lua: &Lua, guid: u64) -> LuaResult<()> {
