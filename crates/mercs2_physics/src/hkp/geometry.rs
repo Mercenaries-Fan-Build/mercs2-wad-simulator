@@ -2708,7 +2708,8 @@ fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
 /// x, y and z are copied, `0x8CFC8B`–`0x8CFC9B`) are stack the function never writes, read in retail
 /// (uninitialised); they meet only each other (`0x8CFCF0`–`0x8CFD03`, `0x8CFD46`–`0x8CFD53`) and the min's
 /// and max's w slots, and the output's w lanes are both the `fldz` of `0x8CFD76` (`0x8CFD78`, `0x8CFD90`).
-/// So no output depends on them; the port does not model those compares, and both w lanes are 0.
+/// So no output depends on them; the port does not model those compares, and both w lanes are 0 (retail
+/// defect catalog #47).
 fn aabb(v: &[[f32; 4]]) -> Result<([f32; 4], [f32; 4]), String> {
     if v.len() <= 1 {
         return Err(path(0x8CFC77));
