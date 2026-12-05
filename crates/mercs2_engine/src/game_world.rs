@@ -3427,6 +3427,44 @@ impl StreamingWorld {
         Ok(())
     }
 
+    /// `Object.Detach`'s erase (`0x005D1280` → `thunk_FUN_024E3100`; Xbox 360 `0x82287B30`): the first row under
+    /// `owner` whose attached key is `child` ([`mercs2_core::RuntimePhysicalLinks::remove`]), then the erase's
+    /// notify (`FUN_00649530` calls the container's `+0x60` = `0x643F60`, each listener's `+0xC`): `0x8C1FA0`
+    /// (`ret`), then the remove listener `0x5181E0` ([`Self::physical_link_removed`]). `false` when there is no
+    /// such row.
+    pub(crate) fn physical_link_remove(&mut self, owner: u32, child: u32) -> Result<bool, String> {
+        let links = self
+            .links
+            .clone()
+            .ok_or_else(|| format!("Object.Detach (0x{owner:08X}, 0x{child:08X}): no RuntimePhysicalLink relation is attached"))?;
+        let removed = links
+            .try_borrow_mut()
+            .map_err(|_| format!("Object.Detach (0x{owner:08X}, 0x{child:08X}): the RuntimePhysicalLink relation is borrowed"))?
+            .remove(owner, child)?;
+        if removed {
+            self.physical_link_removed(owner, child);
+        }
+        Ok(removed)
+    }
+
+    /// The remove listener `0x5181E0`: nothing for a negative owner or child (`0x5181EB`, `0x5181F8`), a child
+    /// without a SceneObject row (`0x51820F`) or one in the grid (`0x518221`); otherwise the child goes back into
+    /// the grid (`0x516C00` at `0x518290`). STAND-IN (inventory row 26): it is registered as its catalog entry
+    /// registers ([`crate::worldutil::PlacedObject::registration`]) at its SceneObject row's position, with no
+    /// viewer mask; the exe's own inputs (its HibernationControl bytes `+2..+4`, `FUN_00515F60`'s position and
+    /// base, the row's `+0x18` bit 15) and the radius writes `0x5176A0` / `0x518510` are not modelled. A key the
+    /// port never catalogued has no registration and stays out of the grid, as the port never put it there.
+    fn physical_link_removed(&mut self, owner: u32, child: u32) {
+        if (owner as i32) < 0 || (child as i32) < 0 || self.grid.contains(child) {
+            return;
+        }
+        let Some(row) = self.guids.borrow().scene(child).copied() else { return };
+        let Some(o) = self.catalog.get(child).copied() else { return };
+        let mut r = o.registration();
+        r.position = row.pos;
+        self.grid.insert(&r, false);
+    }
+
     /// STAND-IN (inventory row 26): a RuntimePhysicalLink child's visual is drawn at its own SceneObject
     /// row, where its spawn or `Object.Attach` put it, and does not follow its owner. Retail places the link
     /// tree through the transform table `FUN_004FC2B0` fills (from the add / update listener `0x4FD540`), whose
@@ -5103,7 +5141,8 @@ mod stream_collision_tests {
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
         /// keeps its visual: its ring tier follows its link root's ([`StreamingWorld::ringed`], the stand-in for
-        /// the listener's ring record `0x5170C0`), not its own missing grid entry.
+        /// the listener's ring record `0x5170C0`), not its own missing grid entry. Detached, the remove listener
+        /// `0x5181E0` puts it back into the grid and it keeps its visual on its own ring.
         #[test]
         fn a_placed_entity_attached_under_a_spawn_keeps_its_visual() {
             use std::{cell::RefCell, rc::Rc};
@@ -5138,6 +5177,13 @@ mod stream_collision_tests {
             sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.ringed(parent).unwrap_or_else(|e| panic!("{e}")), "the root is ringed after a grid pass");
             assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual under its awake root");
+
+            // `Object.Detach`: the remove listener `0x5181E0` puts it back into the grid, where its own ring decides.
+            assert!(sw.physical_link_remove(parent, placed).unwrap_or_else(|e| panic!("{e}")));
+            assert!(sw.in_grid(placed), "0x5181E0 put it back into the grid");
+            sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual once detached");
+            assert!(!sw.physical_link_remove(parent, placed).unwrap_or_else(|e| panic!("{e}")), "no row left");
         }
 
         /// Live: authored PHY2 convex collision loads for a real streamed prop, triangulates to a SANE,
