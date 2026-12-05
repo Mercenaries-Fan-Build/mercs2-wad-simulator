@@ -2217,6 +2217,9 @@ pub struct StreamingWorld {
     players: Option<std::rc::Rc<std::cell::RefCell<mercs2_player::PlayerWorld>>>,
     /// The link-child templates whose `[stand-in]` line was printed ([`Self::link_child_stand_in`]).
     link_stand_ins: std::collections::HashSet<u32>,
+    /// The models whose state-machine `[stand-in]` line the ModelName complete / deactivate printed
+    /// ([`Self::model_name_complete`], [`Self::model_name_deactivate`]), by site.
+    machine_stand_ins: std::collections::HashSet<(u32, &'static str)>,
     /// Destroyed entities' record entities (their key gone, no visual), despawned at the next presented step.
     destroyed_records: Vec<mercs2_core::Entity>,
     /// The point and spot lights each loaded layer's `LightObject`s make.
@@ -2399,6 +2402,7 @@ impl StreamingWorld {
             links: None,
             players: None,
             link_stand_ins: std::collections::HashSet::new(),
+            machine_stand_ins: std::collections::HashSet::new(),
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
@@ -2654,6 +2658,16 @@ impl StreamingWorld {
     /// spawn, R.
     fn gate_visual(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
         self.gate_fade(scene, key, e, model)?;
+        self.read_model_machine(model)?;
+        if let Some(state) = self.model_states[&model].clone() {
+            scene.set_entity_render_state(self.scope, e, state);
+        }
+        Ok(())
+    }
+
+    /// Read `model`'s state machine and its activation render state once ([`Self::model_machines`],
+    /// [`Self::model_states`]); whether it has a state machine.
+    fn read_model_machine(&mut self, model: u32) -> Result<bool, String> {
         if !self.model_states.contains_key(&model) {
             let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             let hier = mercs2_formats::orchestrator::parse_hier(&container);
@@ -2662,10 +2676,7 @@ impl StreamingWorld {
             self.model_states.insert(model, state);
             self.model_machines.insert(model, machine);
         }
-        if let Some(state) = self.model_states[&model].clone() {
-            scene.set_entity_render_state(self.scope, e, state);
-        }
-        Ok(())
+        Ok(self.model_machines.get(&model).is_some_and(|m| m.is_some()))
     }
 
     /// The fade range an entity of a LOD model gets at realisation ([`Self::gate_visual`]), when
@@ -3748,6 +3759,139 @@ impl StreamingWorld {
         let node = self.node_spheres.sphere(&mut self.wad, o.node).map_err(|e| format!("0x{key:08X}: {e}"))?;
         self.grid.moved(&o.activated_registration(rot, node));
         Ok(())
+    }
+
+    /// The ModelName listener's complete `0x6696A0` (listener 4 of the activation array), its RuntimeSceneObject part,
+    /// from the bytes (`handoff/parity/ws-weapons34/d_6696a0.asm`):
+    /// 1. `0x6696A7`–`0x6696E5`: an entity whose ProjectilePhysics row has `+0x24` 0 and `+0x20` (`FiredFromWeapon`)
+    ///    set goes on only with a RuntimeProjectile row (`0x017BED48`) whose `+0x9C` lacks `0x400`. NOT PORTED: no
+    ///    round activates through the stream (the round spawn is the round host's named error), so such an entity
+    ///    here is an error. The rows read are the template's (`o.parent`); a placed entity's own row is not read.
+    /// 2. `0x6696EB`–`0x66974C`: its ModelName (own, else its template's, [`PlacedObject::model`]): none or 0, nothing.
+    /// 3. `0x669752`–`0x669761`: a record whose `+0x34` is set already, nothing.
+    /// 4. `0x669767`–`0x6697BD`: with a `TinyGeometryObject` row, a tiny node becomes `+0x34` (`FUN_00649CB0`) and the
+    ///    complete ends; its registration `0x50FAC0` is the TINY registry's (`step_tiny`).
+    /// 5. `0x6697C0`–`0x669836`: else a full node becomes `+0x34`; the instance is the record's `+0x30`
+    ///    (`FUN_00649F00`) when set, else a new instance of the model, which the node holds at `+0x1E4`
+    ///    (`0x66982A`); either way `+0x30` is set to it (`FUN_00649F50`, `0x669836`).
+    /// 6. `0x66983B`–`0x66984A`: with a state machine (the resource's `+0xC4`, the CHDR/NODE/STAT tree, vtable
+    ///    `0xBB12B4`), `FUN_004CFED0(key)`. A STAND-IN: the port runs the machine from `InitState` at the visual
+    ///    build (`read_model_machine`); `FUN_004CFED0`'s Health-driven start is not ported. One
+    ///    `[stand-in]` line per model.
+    ///
+    /// The setters make the record with `+0x22` = `FUN_00517590(key)` (`record_radius`). The rest of the
+    /// complete runs where the port builds the visual: the bones `FUN_004737F0` ([`mercs2_formats::render_node`]),
+    /// the fade range `0x669854`–`0x66989A` (`gate_fade`), the fade-in `FUN_00500730` and RuntimeHealth
+    /// (`FUN_006654B0`, [`crate::spawn::spawn_character`]). NOT PORTED (inventory): the BlobShadow node
+    /// `FUN_004769F0`, the Health bits `FUN_005262D0`, the RuntimeHealth insert `FUN_004D5A60` / `FUN_00532DE0` and the
+    /// SeatParameters bit with `FUN_005349D0`.
+    ///
+    /// The activation's complete (`Activator::complete`) does not call it yet: a seated rider with a record needs the link
+    /// solve's write of it (`0x4FCAAB`..`0x4FCAF1`, [`crate::riding::seat_riders`]), whose counter is not ported, so
+    /// every boot with a seated hero would stop there (inventory row 26).
+    pub fn model_name_complete(&mut self, key: u32) -> Result<(), String> {
+        let o = *self.catalog.get(key).ok_or_else(|| format!("0x006696A0(0x{key:08X}): not a catalogued entity"))?;
+        if self.templates.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
+            return Err(format!(
+                "0x006696C1: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row with FiredFromWeapon set: the ModelName complete's RuntimeProjectile test (0x017BED48 +0x9C & 0x400) is not ported",
+                o.parent
+            ));
+        }
+        let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(()) };
+        if self.guids.borrow().runtime_scene(key).is_some_and(|r| r.render_object != 0) {
+            return Ok(());
+        }
+        let tiny = matches!(o.node, crate::worldutil::NodeSource::Model { tiny_geometry: true, .. });
+        let wake = self.record_radius(key)?;
+        if tiny {
+            let mut guids = self.guids.borrow_mut();
+            let node = guids.new_render_node(mercs2_core::RenderNode { class: mercs2_core::RenderNodeClass::Tiny, model, instance: 0 });
+            return guids.set_render_object(key, node, || Ok(wake));
+        }
+        {
+            let mut guids = self.guids.borrow_mut();
+            let node = guids.new_render_node(mercs2_core::RenderNode { class: mercs2_core::RenderNodeClass::Full, model, instance: 0 });
+            guids.set_render_object(key, node, || Ok(wake))?;
+            let held = guids.runtime_scene(key).map_or(0, |r| r.model_instance);
+            let instance = if held != 0 {
+                held
+            } else {
+                let i = guids.new_model_instance(mercs2_core::ModelInstance { model });
+                guids.render_node_mut(node).expect("the node just made").instance = i;
+                i
+            };
+            guids.set_model_instance(key, instance, || Ok(wake))?;
+        }
+        if self.read_model_machine(model)? && self.machine_stand_ins.insert((model, "FUN_004CFED0")) {
+            println!(
+                "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0, the ModelName complete's state-machine start (0x669845), is not ported; the machine runs from InitState at the visual build"
+            );
+        }
+        Ok(())
+    }
+
+    /// The ModelName listener's deactivate `0x6693B0`, its RuntimeSceneObject part (`0x669452`–`0x669573`):
+    /// 1. a RuntimeProjectile row with `+0x9C` bit `0x80` skips it all (`0x669462`): NOT PORTED, as for the
+    ///    complete, an entity of a round template here is an error;
+    /// 2. with a `+0x30` instance: a model with a state machine runs `FUN_004D07B0` (STAND-IN, one `[stand-in]` line
+    ///    per model), the instance is destroyed (`FUN_0061A9C0`) and `+0x30` cleared (`FUN_00649FF0`);
+    /// 3. with a `+0x34` node: the node goes on the render free list (`0x6694ED`–`0x669512`; the port drops it), the
+    ///    RuntimeHealth bit write `0x66951B`–`0x66955C` (NOT PORTED, as in `step_tiny`) and `+0x34` cleared
+    ///    (`FUN_00649DE0`), which leaves no record.
+    ///
+    /// Not called by the activation's deactivate yet, as [`Self::model_name_complete`].
+    pub fn model_name_deactivate(&mut self, key: u32) -> Result<(), String> {
+        if let Some(o) = self.catalog.get(key) {
+            if self.templates.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
+                return Err(format!(
+                    "0x00669462: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row: the ModelName deactivate's RuntimeProjectile test (0x017BED48 +0x9C & 0x80) is not ported",
+                    o.parent
+                ));
+            }
+        }
+        let Some(r) = self.guids.borrow().runtime_scene(key).copied() else { return Ok(()) };
+        if r.model_instance != 0 {
+            let model = self.guids.borrow().model_instance(r.model_instance).map(|i| i.model);
+            if let Some(model) = model {
+                if self.read_model_machine(model)? && self.machine_stand_ins.insert((model, "FUN_004D07B0")) {
+                    println!("[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004D07B0, the ModelName deactivate's state-machine save (0x6694A1), is not ported");
+                }
+            }
+            let mut guids = self.guids.borrow_mut();
+            guids.destroy_model_instance(r.model_instance);
+            guids.clear_model_instance(key)?;
+        }
+        if r.render_object != 0 {
+            let mut guids = self.guids.borrow_mut();
+            guids.destroy_render_node(r.render_object);
+            guids.clear_render_object(key)?;
+        }
+        Ok(())
+    }
+
+    /// `FUN_00517590(key)`: up the RuntimePhysicalLink owners (index 2, `0xDF9160`) to the root, then the root's
+    /// radius ([`mercs2_core::hibernation::HibernationScale::record_radius`]) from its `HibernationControl`
+    /// `Distance` (own, else its template's) and its SceneObject `+0x1A` bit 2 (Transform flag bit 9, or the spawn
+    /// worker's argument). The exe has no bound on a cycle; the port stops with an error past the relation's row
+    /// count. A terrain root is an error: its catalog entry folds the bit into [`PlacedObject::is_static`].
+    fn record_radius(&self, key: u32) -> Result<u16, String> {
+        let mut root = key;
+        if let Some(links) = &self.links {
+            let links = links.borrow();
+            let mut steps = 0;
+            while let Some(o) = links.owner_of(root).filter(|&o| o != 0) {
+                steps += 1;
+                if steps > links.len() {
+                    return Err(format!("0x00517590: the RuntimePhysicalLink owners of 0x{key:08X} form a cycle"));
+                }
+                root = o;
+            }
+        }
+        let o = self.catalog.get(root).ok_or_else(|| format!("0x00517590(0x{key:08X}): its link root 0x{root:08X} is not catalogued"))?;
+        if o.terrain {
+            return Err(format!("0x00517590(0x{key:08X}): the link root 0x{root:08X} is terrain, whose SceneObject +0x1A bit 2 the catalog does not hold"));
+        }
+        Ok(self.grid.scale().record_radius(o.hibernation.map(|h| h.distance), !o.is_static))
     }
 
     /// Whether the archive carries the entity's model (or terrainmesh) — the asset its activation
