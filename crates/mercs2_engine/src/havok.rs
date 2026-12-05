@@ -38,7 +38,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use mercs2_core::glam::{Quat, Vec3};
-use mercs2_core::{BoxOwner, BoxPenetrations, Entity, World, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_core::{BoxOwner, BoxPenetrations, CastShape, Entity, ShapeCastHit, World, WorldBox, WorldBoxQuery, WorldRay, WorldRayHit, WorldRayQuery, WorldShapeCast, WorldShapeCastQuery};
+use mercs2_physics::hkp::input::AgentConfig;
+use mercs2_physics::hkp::shape::{Convex, SphereShape};
+use mercs2_physics::hkp::shape_cast::{CastOwner, GameCastCollector, WorldShapeCast as HkpShapeCast};
 use mercs2_physics::hkp::penetrations::BoxQuery;
 use mercs2_physics::hkp::raycast::{phantom_game_ray, GameRay, GameRayHit, PhantomRayCast};
 use mercs2_physics::hkp::body::{
@@ -4662,6 +4665,43 @@ impl WorldBoxQuery for WorldBoxes<'_> {
         let a = self.world.box_query(&query, &owner_of)?;
         let pairs = u32::try_from(a.pairs.len()).map_err(|_| format!("0x403EC0: {} pairs past the u32 it returns", a.pairs.len()))?;
         Ok(BoxPenetrations { owners: a.owners, pairs })
+    }
+}
+
+/// The game's world shape cast over the runtime's Havok world and its game side, as the consumers ask it through
+/// [`WorldShapeCastQuery`] (`0x414CD0` as `0x44CE10` calls it; `mercs2_physics::hkp::shape_cast` through
+/// [`HavokWorld::shape_cast`], gated by its G10b): the sphere cast with the game cast collector `0x416E70`, each
+/// struck object's `0x2001` link and owner from [`HavokGame::links`] (a handle without a link is the error
+/// `0x412F1C`; no port object holds property `0x2005`, which the captures' census shows on none), and the
+/// captured agent config. The box (`0x414E80`) and capsule (`0x6373E0`) casts are not ported.
+pub struct WorldShapeCasts<'a> {
+    pub world: &'a HavokWorld,
+    pub game: &'a HavokGame,
+}
+
+impl WorldShapeCastQuery for WorldShapeCasts<'_> {
+    fn shape_cast(&self, c: &WorldShapeCast) -> Result<Option<ShapeCastHit>, String> {
+        let radius = match c.shape {
+            CastShape::Sphere { radius } => radius,
+            CastShape::Box { .. } => return Err("the box shape cast 0x414E80 is not ported (no gate holds its agents)".into()),
+            CastShape::Capsule { .. } => return Err("the capsule shape cast of 0x6373E0 is not ported (no gate holds its agents)".into()),
+        };
+        let sphere = Convex::Sphere(SphereShape { radius });
+        let cast = HkpShapeCast { shape: &sphere, position: c.position.to_array(), rotation: c.rotation, end: c.end.to_array(), layer_mask: c.layer_mask };
+        let owner = |h: BroadphaseHandle| self.game.links.get_handle(h).map_or(CastOwner::NoLink, |l| CastOwner::Link(Some(l.owner.guid)));
+        let mut collector = GameCastCollector::new(c.ignore, c.any_hit, &owner, false);
+        let Some(hit) = self.world.shape_cast(&cast, &AgentConfig::opening_level(), &mut collector)? else { return Ok(None) };
+        let link = self.game.links.get_handle(hit.root).ok_or_else(|| format!("0x414663: the hit's root {:?} has no game link", hit.root))?;
+        Ok(Some(ShapeCastHit {
+            normal: Vec3::from(hit.normal),
+            point: Vec3::from(hit.point),
+            fraction: hit.fraction,
+            owner_guid: link.owner.guid,
+            body: match hit.root {
+                BroadphaseHandle::Entity(e) => Some(e),
+                _ => None,
+            },
+        }))
     }
 }
 
