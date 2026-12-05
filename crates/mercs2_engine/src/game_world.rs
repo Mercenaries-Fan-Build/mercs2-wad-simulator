@@ -916,6 +916,77 @@ pub fn load_named_clips(w: &mut wad::Wad, hier: &[u32], wants: &[u32]) -> Result
         .collect()
 }
 
+/// `FUN_0067A7F0`: the clip asset the animation loader builds from the `animation` container of `name_hash`, as
+/// [`mercs2_anim::graph::AnimAsset`]. A keyframe container (`MANM`, `0x67A844`) builds another asset class (vtable
+/// `0xBCDB70`), not ported: an error. For a Havok clip (`info,data,trnm[,evnt]`):
+///
+/// - the animation (`+0x1C`) is the `data` packfile; its duration (`+0xC`) is the clip's;
+/// - `trnm` (`0x67AA39..0x67AABB`): the track count, the signed root track
+///   ([`mercs2_formats::anim_container::trnm_root_track`]), a skipped word, then one bone hash per track (`+0x18`);
+/// - `evnt` (`0x67AAF2..0x67AC31`): per event the time, then two strings read by `0x825DC0` into a `0x100`-byte
+///   buffer, the first one's `pandemic_hash_m2` stored at `+8`, the second's at `+4` (an empty string stores 0,
+///   `0x67ABB8`); `+4` / `+8` are [`ClipEvent`](mercs2_anim::graph::ClipEvent)`.a` / `.b`;
+/// - the root speed `+0x4C` (`0x67AC37..0x67AE3C`): with a root track `r`, sampleTracks of `r + 1` tracks at time 0
+///   and at the duration; the root delta is `T(duration) * T(0)⁻¹` (`0x824A00`, `0x824FF0`:
+///   [`mercs2_anim::pose::rigid_inverse`], [`mercs2_anim::pose::rigid_mul`]) and the speed is its translation's length
+///   (an SSE sum of squares, the x87 square root `0x401740` at 53 bits) divided by the duration before the one
+///   rounding to a float (`fst; fdiv; fstp`). Without a root track the speed is 0 (`0x67AE41`). The root delta's
+///   counter word (`+0x38`) starts from uninitialised stack (`[ebp-0xAC]`, `0x67AC69`; retail-defect catalog #32): the
+///   asset here holds neither it nor the delta, only the speed, which does not depend on it;
+/// - the type word `+0x14` is 2 (`0x67AE8C`).
+///
+/// Errors: a clip in no animgroup, a container that does not read, a clip whose animation does not decode (the
+/// port's sampleTracks has no answer for it), a root track past the animation's tracks, and an event string of
+/// `0x100` bytes or more (it would overrun `0x825DC0`'s buffer).
+pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::graph::AnimAsset, String> {
+    use mercs2_anim::graph::{AnimAsset, ClipEvent, SamplerClip};
+    use mercs2_formats::anim_container::{classify, parse_container, parse_evnt, trnm_bone_hashes, trnm_root_track, AnimContainerKind};
+    use mercs2_formats::hash::pandemic_hash_m2;
+    let ix = clip_index(w);
+    let entry = ix.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: in no animgroup of {}", wad::wad_path(w)))?;
+    let data = wad::decompress_block_index(w, entry.block).map_err(|e| format!("clip 0x{name_hash:08X}: block {}: {e}", entry.block))?;
+    let ag = mercs2_formats::animgroup::parse_animgroup(&data).map_err(|e| format!("clip 0x{name_hash:08X}: animgroup: {e}"))?;
+    let c = ag.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
+    let chunks = parse_container(c.container(&data).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    let has_events = match classify(&chunks).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))? {
+        AnimContainerKind::Keyframe => return Err(format!("clip 0x{name_hash:08X}: a MANM keyframe animation (0x67A844 builds asset class 0xBCDB70, not ported)")),
+        AnimContainerKind::HavokClip { has_events } => has_events,
+    };
+    let anim = mercs2_formats::anim::parse_anim(&chunks[1].body).map_err(|e| format!("clip 0x{name_hash:08X}: animation: {e}"))?;
+    if !anim.decoded {
+        return Err(format!("clip 0x{name_hash:08X}: its {:?} animation does not decode, so sampleTracks has no port", anim.anim_type));
+    }
+    let track_bones = trnm_bone_hashes(&chunks[2].body).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    let root = trnm_root_track(&chunks[2].body).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    let mut events = Vec::new();
+    if has_events {
+        for (i, e) in parse_evnt(&chunks[3].body).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?.iter().enumerate() {
+            for s in [&e.name, &e.category] {
+                if s.len() >= 0x100 {
+                    return Err(format!("clip 0x{name_hash:08X}: event {i} string of {} bytes overruns 0x825DC0's 0x100-byte buffer", s.len()));
+                }
+            }
+            events.push(ClipEvent { time: e.time, a: pandemic_hash_m2(&e.category), b: pandemic_hash_m2(&e.name) });
+        }
+    }
+    let root_speed = match root {
+        None => 0.0,
+        Some(r) => {
+            let r = usize::from(r);
+            if r >= anim.num_tracks {
+                return Err(format!("clip 0x{name_hash:08X}: root track {r} of an animation with {} tracks", anim.num_tracks));
+            }
+            let t0 = anim.sample_local(0.0)[r];
+            let t1 = anim.sample_local(anim.duration)[r];
+            let (it, iq) = mercs2_anim::pose::rigid_inverse(t0.translation, t0.rotation);
+            let (d, _) = mercs2_anim::pose::rigid_mul(t1.translation, t1.rotation, it, iq);
+            let sq = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+            (f64::from(sq).sqrt() / f64::from(anim.duration)) as f32
+        }
+    };
+    Ok(AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } })
+}
+
 type ClipIndexCache = std::sync::Mutex<std::collections::HashMap<String, &'static AnimClipIndex>>;
 static CLIP_INDEX: std::sync::OnceLock<ClipIndexCache> = std::sync::OnceLock::new();
 
