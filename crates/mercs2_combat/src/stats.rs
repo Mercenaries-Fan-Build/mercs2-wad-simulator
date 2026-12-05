@@ -226,14 +226,13 @@ pub struct EquipmentRecord {
 }
 
 impl EquipmentRecord {
-    /// `TYPE` as the slot class: `EquipmentTypeEnum` has exactly the members 0 Primary and 1 Secondary
-    /// (registered in `FUN_0064AC50`, `0x0064C44A` / `0x0064C470`, count 2 at `0x0064C454`). Any other value
-    /// is an error naming it: the port has no third class to give it.
-    pub fn slot_class(&self) -> Result<crate::components::EquipmentType, String> {
+    /// `TYPE` as the slot class: `EquipmentTypeEnum` has the members 0 Primary and 1 Secondary (registered in
+    /// `FUN_0064AC50`, `0x0064C44A` / `0x0064C470`, count 2 at `0x0064C454`), and the exe tests only `== 0`
+    /// (SetAllWeapons' bucket test `cmp [eax],0` at `0x005BF324`): 0 is Primary, any other value Secondary.
+    pub fn slot_class(&self) -> crate::components::EquipmentType {
         match self.equipment_type {
-            0 => Ok(crate::components::EquipmentType::Primary),
-            1 => Ok(crate::components::EquipmentType::Secondary),
-            t => Err(format!("Equipment TYPE {t} is not an EquipmentTypeEnum member (0 Primary, 1 Secondary; FUN_0064AC50)")),
+            0 => crate::components::EquipmentType::Primary,
+            _ => crate::components::EquipmentType::Secondary,
         }
     }
 }
@@ -586,6 +585,25 @@ mod tests {
         let mut z = WeaponStats::default();
         z.rate_of_fire = 0.0;
         assert_eq!(z.fire_interval(), 1.0); // guard, no div-by-zero
+    }
+
+    /// SetAllWeapons' bucket test (`cmp [eax],0`, `0x005BF324`): TYPE 0 is Primary, every other value
+    /// (1, and a modded 2 or `u32::MAX`) Secondary.
+    #[test]
+    fn the_slot_class_is_the_exe_zero_test() {
+        use crate::components::EquipmentType;
+        let row = |equipment_type| EquipmentRecord {
+            equipment_type,
+            equipment_class: 0,
+            equipment_name: 0,
+            equip_local_hardpoint: 0,
+            equip_remote_hardpoint: 0,
+            offhand_equip_local_hardpoint: 0,
+            offhand_equip_remote_hardpoint: 0,
+            dual_wield: false,
+        };
+        let classes: Vec<EquipmentType> = [0, 1, 2, u32::MAX].into_iter().map(|t| row(t).slot_class()).collect();
+        assert_eq!(classes, [EquipmentType::Primary, EquipmentType::Secondary, EquipmentType::Secondary, EquipmentType::Secondary]);
     }
 
     #[test]
