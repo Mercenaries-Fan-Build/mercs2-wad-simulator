@@ -986,6 +986,82 @@ impl GameScriptHost {
         self.seats.get(&hero).map(|(vehicle, seat)| (*vehicle, seat.as_str()))
     }
 
+    /// What the `GuiHealthUpdate` checker (`FUN_005EEAE0`) sees for `owner`, given its last record
+    /// `[cur, max, bVehicle]` as bits. The vehicle the owner sits in (relation `0xDF9160`, here
+    /// `seats`) is read instead of the owner, with `bVehicle` set even if it has no health record
+    /// (`0x5EEB9B`); a source with no health record leaves the record's cur and max as they were
+    /// (`0x5EEAE9`). The `RuntimeHealth` container `0x017BEF78` (`+0` max, `+4` cur) is the live
+    /// `Health` component, then the shadow `(cur, max)` the `Object.*Health` calls keep for an object
+    /// with no entity.
+    ///
+    /// Not modelled: the flag test that forces the owner's own health while a vehicle is linked
+    /// (relation `0xDF8458`, container `0x017BD808`, bit `0x2000`, `0x5EEB2D..0x5EEB6C`) reads as clear.
+    pub fn gui_health_observation(&self, owner: u64, record: &[u32]) -> mercs2_script::GuiObservation {
+        let vehicle = self.seats.get(&owner).map(|(v, _)| *v).filter(|&v| v != 0);
+        let source = vehicle.unwrap_or(owner);
+        let (cur, max) = self
+            .health_of(source)
+            .map(|h| (h.cur, h.max))
+            .or_else(|| self.health.get(&source).copied())
+            .unwrap_or((f32::from_bits(record[0]), f32::from_bits(record[1])));
+        let seen = vec![cur.to_bits(), max.to_bits(), u32::from(vehicle.is_some())];
+        mercs2_script::GuiObservation { observed: seen.clone(), stored: seen }
+    }
+
+    /// What the `GuiAmmoUpdate` checker (`FUN_005EE1E0`, on-foot path `0x5EE43E..0x5EE6FD`) sees for
+    /// `owner`; `None` while the owner sits in a vehicle (the vehicle-weapon branch
+    /// `0x5EE255..0x5EE43D` is not ported).
+    ///
+    /// Values start at -1 and are set only where the exe sets them: the primary's clip, reserve and
+    /// third value from `RuntimeInventory +0x00` (the Lua `GetPrimaryWeapon` fallback to `+0x0C` stands
+    /// for the unread `FUN_00526F30`), the secondary's two from `+0x04`, the holstered pair from
+    /// `+0x0C`. The record's `[clip, reserve, third]` hold the multiplier times the value, the other
+    /// four the raw value; the exe compares the raw values to the record, and `observed` is that.
+    ///
+    /// Stand-ins, from the port's `RuntimeWeapon` (a stats stand-in with no exe layout): `clip` and
+    /// `reserve` are its rounds (the exe's `rw+0x30` and `rw+0x24`); the third value is `clip_size`
+    /// when `max_ammo_reserve > 0`, else `max_ammo_reserve` (the exe adds the `MaxAmmoReserveModifier`
+    /// byte, which the stand-in lacks); the weapon type bits (`rw+0x26 & 3`: gun, thrown, other) read
+    /// as gun; the multiplier is 1, which is the exe's value for a weapon with no
+    /// `WeaponProjectileBase` row. `[0x00ED3B14] != 0` (the HUD owner) is assumed.
+    pub fn gui_ammo_observation(&self, owner: u64) -> Option<mercs2_script::GuiObservation> {
+        if self.seats.contains_key(&owner) {
+            return None;
+        }
+        let none = -1i32;
+        let (mut clip, mut reserve, mut third) = (none, none, none);
+        let (mut holstered_clip, mut holstered_reserve) = (none, none);
+        let (mut secondary_clip, mut secondary_reserve) = (none, none);
+        if let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(owner)) {
+            let world = world.borrow();
+            let weapon = |e: Option<Entity>| e.and_then(|e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).ok().map(|w| (*w).clone()));
+            if let Some(w) = weapon(mercs2_combat::inventory::primary_weapon(&world, ch)) {
+                clip = w.clip_ammo;
+                reserve = w.reserve_ammo;
+                third = if w.stats.max_ammo_reserve > 0 { w.stats.clip_size } else { w.stats.max_ammo_reserve };
+            }
+            if let Some(w) = weapon(mercs2_combat::inventory::secondary_weapon(&world, ch)) {
+                secondary_clip = w.clip_ammo;
+                secondary_reserve = w.reserve_ammo;
+            }
+            let last_primary = world.get::<&mercs2_combat::components::RuntimeInventory>(ch).ok().and_then(|i| i.last_primary);
+            if let Some(w) = weapon(last_primary) {
+                holstered_clip = w.clip_ammo;
+                holstered_reserve = w.reserve_ammo;
+            }
+        }
+        let multiplier = 1;
+        let raw = [clip, reserve, third, holstered_clip, holstered_reserve, secondary_clip, secondary_reserve];
+        let mut stored = raw;
+        for v in &mut stored[..3] {
+            *v *= multiplier;
+        }
+        Some(mercs2_script::GuiObservation {
+            observed: raw.map(|v| v as u32).to_vec(),
+            stored: stored.map(|v| v as u32).to_vec(),
+        })
+    }
+
     /// The character the local player controls: the construction-time hero until
     /// `CreatePlayerCharacter` attaches the player to the spawned one.
     pub fn local_character(&self) -> Option<u64> {
@@ -2812,6 +2888,37 @@ fn lua_fatal(context: std::fmt::Arguments<'_>) -> ! {
     panic!("lua script error: {context}");
 }
 
+/// The script-event update's GUI checkers, run once per script update after the event pump: for each
+/// owner with a `GuiHealthUpdate` or `GuiAmmoUpdate` handler, observe the port's data and post to a
+/// handler only when its own record differs (`FUN_005EEAE0`, `FUN_005EE1E0`).
+///
+/// Script errors raised in here are FATAL — see [`lua_fatal`].
+pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+    use mercs2_script::GuiEvent;
+    static VEHICLE_AMMO_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    for owner in sh.gui_owners(GuiEvent::HealthUpdate) {
+        let host = host.clone();
+        let result = sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |record| host.borrow().gui_health_observation(owner, record));
+        if let Err(e) = result {
+            lua_fatal(format_args!("GuiHealthUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
+    for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
+        let Some(seen) = host.borrow().gui_ammo_observation(owner) else {
+            if !VEHICLE_AMMO_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "[gui] GuiAmmoUpdate: owner {owner:#x} is in a vehicle; the vehicle-weapon branch of \
+                     FUN_005EE1E0 (0x5EE255..0x5EE43D) is not ported, so no ammo is posted for it"
+                );
+            }
+            continue;
+        };
+        if let Err(e) = sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| seen.clone()) {
+            lua_fatal(format_args!("GuiAmmoUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
+}
+
 /// Advance the resident script host one fixed step: pump the Lua event/timer system (`Event.__pump(dt)`)
 /// so `TimerRelative` fires and posted events dispatch. A no-op if `Event`/`__pump` aren't present.
 ///
@@ -2866,6 +2973,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     if let Err(e) = sh.pump_events(dt) {
         lua_fatal(format_args!("event pump: {e:?}"));
     }
+    pump_gui_checkers(sh, host);
 
     // The sound banks the scripts asked for, read from the level's WAD stack, so their completion
     // callbacks fire in the pump below.
@@ -4932,29 +5040,42 @@ mod tests {
                 }
                 println!("[widget pass] {} quads: {rect_compared} rects and {compared} colours compared with the capture's", quads.len());
                 assert!(rect_compared >= 10 && compared >= 1, "the capture has quads to compare");
-                // Text widget 90 (`MrxGuiHudAmmoCountersNew`, "200" in `english_20`, right-justified in
-                // `[1271.875, 93.75, 1328.125, 129.375]`): the layout of `0x00625780`, from the font's own
-                // advances. The expected values are the exe's formula (`0x00625882`) written out here from the
-                // font's glyph table, not read back from `text_quads`.
+                // The GUI checkers' posts have reached the HUD (`pump_gui_checkers`): the health
+                // counter (slot 102, `MrxGuiHudHealthCounter.HandleHealthChangedEventNew`) shows the hero's
+                // `Health` (100 of 100) as `100 * cur / max`, and the gun's ammo counters (slots 70,
+                // 90..92, `MrxGuiHudAmmoCountersNew`) are blank because the hero carries no
+                // `RuntimeWeapon` (the player's gun is a stand-in): the checker posts -1 for every
+                // primary value, as the exe does for a character with no weapon. The layout's own
+                // texts ("200", "5000") are gone.
+                for (slot, text) in [(102, "100"), (70, " "), (90, " "), (91, " "), (92, " ")] {
+                    assert_eq!(tree.get(slot).unwrap().text.as_ref().unwrap().text, text, "slot {slot}'s text after the checkers' posts");
+                }
+                // Text widget 102 (`english_20`): the layout of `0x00625780`, from the font's own advances.
+                // The expected values are the exe's formula (`0x00625882`) written out here from the font's
+                // glyph table, not read back from `text_quads`.
                 {
-                    let item = tree.draw_items(1).into_iter().chain(tree.draw_items(0)).find(|i| i.handle == 90).expect("widget 90 is in the pass");
-                    let t = tree.get(90).unwrap().text.as_ref().unwrap();
-                    assert_eq!((t.text.as_str(), t.font.as_str(), t.justification), ("200", "english_20", 1));
+                    let item = tree.draw_items(1).into_iter().chain(tree.draw_items(0)).find(|i| i.handle == 102).expect("widget 102 is in the pass");
+                    let t = tree.get(102).unwrap().text.as_ref().unwrap();
+                    assert_eq!((t.text.as_str(), t.font.as_str()), ("100", "english_20"));
                     let container = assets.extract_container_typed(mercs2_formats::hash::pandemic_hash_m2("english_20"), mercs2_formats::types::TYPE_HASH_FONT).unwrap();
                     let font = mercs2_formats::font::parse_font(&container).unwrap();
                     let adv = |c: char| font.glyphs.iter().find(|g| g.code == c as u16).unwrap().advance as f32;
                     let aspect = tree.viewports().unwrap().aspect;
                     let xs = aspect * 1.0 * f32::from_bits(0x3F2A_AAAB);
-                    let run = (adv('2') + adv('0') + adv('0')) * xs;
-                    let x0 = (item.rect[2] - item.rect[0] - run) + item.rect[0];
+                    let run = (adv('1') + adv('0') + adv('0')) * xs;
+                    let x0 = match t.justification {
+                        1 => (item.rect[2] - item.rect[0] - run) + item.rect[0],
+                        2 => (item.rect[2] - item.rect[0] - run) * 0.5 + item.rect[0],
+                        other => panic!("slot 102's justification {other}: the formula for it is not in the gate"),
+                    };
                     let mut fonts = crate::widget_pass::AssetFonts(&mut assets, &mut cache);
                     let mut out = Vec::new();
                     crate::widget_pass::text_quads(&item, t, aspect, &mut fonts, &mut out).unwrap();
                     assert_eq!(out.len(), 3);
                     assert_eq!(out[0].rect[0].to_bits(), x0.to_bits(), "the first glyph's x");
-                    assert_eq!(out[1].rect[0].to_bits(), (x0 + adv('2') * xs).to_bits(), "the second glyph's x");
-                    assert_eq!(out[2].rect[0].to_bits(), (x0 + adv('2') * xs + adv('0') * xs).to_bits(), "the third glyph's x");
-                    println!("[text layout] slot 90 \"200\": run {run}, first glyph x {x0}, rect {:?}", item.rect);
+                    assert_eq!(out[1].rect[0].to_bits(), (x0 + adv('1') * xs).to_bits(), "the second glyph's x");
+                    assert_eq!(out[2].rect[0].to_bits(), (x0 + adv('1') * xs + adv('0') * xs).to_bits(), "the third glyph's x");
+                    println!("[text layout] slot 102 \"100\": run {run}, first glyph x {x0}, rect {:?}", item.rect);
                 }
             }
 
