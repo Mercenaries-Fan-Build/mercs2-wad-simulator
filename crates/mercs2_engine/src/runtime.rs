@@ -85,14 +85,16 @@ impl GameRuntime {
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
     /// and ticked) and `ai` (shared with the Lua `Ai.*` forwarding so one AI state is both ordered and
     /// ticked) and `population` (shared with the Lua `Ai.TweakAttachedSpawners*` forwarding so one
-    /// population is both tweaked and ticked).
+    /// population is both tweaked and ticked) and `guids` (the script host's entity-key world, which the rounds'
+    /// host reads and writes each step).
     pub fn new(
         audio: Rc<RefCell<AudioEngine>>,
         ai: Rc<RefCell<crate::ai::AiWorld>>,
         population: Rc<RefCell<crate::population::PopulationWorld>>,
+        guids: Rc<RefCell<mercs2_core::GuidMap>>,
     ) -> Self {
         GameRuntime {
-            gameplay: GameplaySystems::new(audio),
+            gameplay: GameplaySystems::new(audio, guids),
             ai,
             water: crate::water_sim::WaterWorld::new(),
             decal: crate::decal::DecalWorld::new(),
@@ -316,7 +318,7 @@ mod tests {
     #[test]
     fn player_shot_pushes_a_render_impact() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         let hit = Vec3::new(2.0, 1.0, 5.0);
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
         let drained = rt.take_render_impacts();
@@ -335,7 +337,7 @@ mod tests {
         use crate::ai::{AiFaction, Perception, PerceptionRecord, Stimulus, Target};
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         rt.ai.borrow_mut().set_relation(1, 2, -100); // faction 1 hostile to 2
 
         let mut world = World::new();
@@ -362,7 +364,7 @@ mod tests {
     #[test]
     fn tick_ages_the_decal_pool() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         rt.decal.spawn(crate::decal::DecalType::BulletHole, Vec3::new(1.0, 0.0, 0.0), Vec3::Y, Vec3::X);
         assert_eq!(rt.decal.pool.live_count(), 1);
 
@@ -383,7 +385,7 @@ mod tests {
         use crate::game_world::PopulationData;
         use mercs2_formats::unit_list::UnitListEntry;
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())));
+        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         let list = entries.iter().map(|&(unit, weight)| UnitListEntry { unit, weight }).collect();
         rt.set_population_data(PopulationData {
             catalog: crate::population::UnitCatalog::new(
