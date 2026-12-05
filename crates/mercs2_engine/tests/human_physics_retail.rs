@@ -103,7 +103,8 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     let guids = host.borrow().guids();
-    let sw = data.into_streaming_world(guids.clone(), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let streamed = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(streamed), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let at = [100.0f32, 0.0, 100.0];
