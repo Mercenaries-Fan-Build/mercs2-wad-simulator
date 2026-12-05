@@ -75,8 +75,8 @@ pub struct PoolEntry {
     pub age: u16,
 }
 
-/// The pool: the table `0x00ED9718`, its count `[0x01175DEC]` and `[0x01175DF0]`, one past the highest
-/// key added. The table is fixed and its slots keep what they last held, as the exe's static array does:
+/// The pool: the table `0x00ED9718`, its count `[0x01175DEC]` and `[0x01175DF0]`, which an added key above
+/// it raises to that key + 1. The table is fixed and its slots keep what they last held, as the exe's static array does:
 /// the add rewrites only some of an entry's bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoundPool {
@@ -262,7 +262,8 @@ fn physical_link(host: &impl RoundHost, guid: u32) -> bool {
 }
 
 /// `FUN_00824790`: copy a frame. The position goes through the x87 stack (`fld`/`fstp`), which quiets a
-/// signalling NaN; the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
+/// signalling NaN (the x87 load's defined behaviour with the invalid exception masked; G22 feeds no NaN, so
+/// this is INFERRED); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
 fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
     fn x87(v: f32) -> f32 {
         let b = v.to_bits();
