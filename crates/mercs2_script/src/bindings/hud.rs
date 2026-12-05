@@ -50,25 +50,27 @@ pub fn pump_hud_callbacks(lua: &Lua, host: &SharedHost, dt: f32) -> LuaResult<()
     // queued since the last tick are taken. The host has one clock, so the frame clock and the simulation
     // clock are the same `dt` and the game is never paused.
     let has_tree = host.borrow_mut().hud().map(|t| t.update_pass_begin(mercs2_ui::Clock { frame_dt: dt, sim_dt: dt, paused: false })).is_some();
-    while has_tree {
-        let calls = match host.borrow_mut().hud() {
-            Some(tree) => tree.update_pass_next().map_err(widget_error)?,
-            None => None,
-        };
-        let Some(calls) = calls else { break };
-        for call in calls {
-            match call {
-                mercs2_ui::WidgetCall::Complete(id) => {
-                    let entry = cbs.borrow_mut().fns.remove(&id);
-                    if let Some((f, ctx)) = entry {
-                        f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.AnimationComplete")?;
+    if has_tree {
+        loop {
+            let calls = match host.borrow_mut().hud() {
+                Some(tree) => tree.update_pass_next().map_err(widget_error)?,
+                None => None,
+            };
+            let Some(calls) = calls else { break };
+            for call in calls {
+                match call {
+                    mercs2_ui::WidgetCall::Complete(id) => {
+                        let entry = cbs.borrow_mut().fns.remove(&id);
+                        if let Some((f, ctx)) = entry {
+                            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.AnimationComplete")?;
+                        }
                     }
-                }
-                mercs2_ui::WidgetCall::Update(id, dt) => {
-                    let entry = cbs.borrow().fns.get(&id).cloned();
-                    if let Some((f, mut args)) = entry {
-                        args.push(Value::Number(dt));
-                        f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate")?;
+                    mercs2_ui::WidgetCall::Update(id, dt) => {
+                        let entry = cbs.borrow().fns.get(&id).cloned();
+                        if let Some((f, mut args)) = entry {
+                            args.push(Value::Number(dt));
+                            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate")?;
+                        }
                     }
                 }
             }
