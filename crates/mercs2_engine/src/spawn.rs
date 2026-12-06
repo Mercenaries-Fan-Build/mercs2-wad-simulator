@@ -906,7 +906,8 @@ pub fn build_soldier_node(
 ///   ([`mercs2_core::RtHuman::at_creation`]); the Carryable lookup (`0x667D83`) finds nothing for a human here (no template
 ///   carries the class, [`spawn_character`]), so it is not carried;
 /// - the stance is the one the HumanStateMachine is created in (`0x667E26`: Upright; a rider's own RiderLink makes it
-///   InVehicle, `0x667E03..`), and a human without a HumanStateMachine gets one in that stance, action Idle; the stance
+///   InVehicle, `0x667E03..`), and a human without a HumanStateMachine gets one in that stance, action Idle; the setter
+///   then runs with its own pair (`0x667F25` / `0x667E03`, [`hsm_set_state`]), posting to `queue`; the stance
 ///   dispatch first clears the RTHuman `+0x3C` bits 8 and 15 (`and word [eax+0x3C],
 ///   0x7EFF` at `0x689BAF`); `controller` (the `0x689620` object, spawned with what its build reads of the world) is built
 ///   ([`HumanAnimationControllerNEW::activate`]), an Upright soldier's node by `agents`' soldier builder
@@ -918,6 +919,7 @@ pub fn build_soldier_node(
 /// Upright soldier with no soldier builder attached.
 pub fn human_animation_complete(
     ecs: &mut World,
+    queue: &mut crate::subscriber_queue::TransitionQueueGame,
     entity: Entity,
     mut controller: HumanAnimationControllerNEW,
     physics: &mercs2_formats::human_physics::HumanPhysics,
@@ -946,7 +948,7 @@ pub fn human_animation_complete(
         let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
         (h.stance, h.action)
     };
-    hsm_set_state(ecs, entity, guid, s, a).map_err(|e| format!("idx42 (0x667F25): {e}"))?;
+    hsm_set_state(ecs, queue, entity, guid, s, a).map_err(|e| format!("idx42 (0x667F25): {e}"))?;
     let mut flags = ecs.get::<&mercs2_core::RtHuman>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s RTHuman: {e}"))?.flags_3c;
     {
         let world: &World = ecs;
@@ -988,24 +990,13 @@ pub fn human_animation_complete(
 /// The setter's unported parts, each announced once a process ([`hsm_set_state`]).
 static SETTER_ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The transition queue `0x122ECE8` the ECS holds ([`crate::subscriber_queue::TransitionQueueGame`], on an entity of its
-/// own): its entity, made with every retail subscriber registered when `make` is set and there is none.
-fn transition_queue(ecs: &mut World, make: bool) -> Option<Entity> {
-    use crate::subscriber_queue::TransitionQueueGame;
-    let found = ecs.query::<(Entity, &TransitionQueueGame)>().iter().map(|(e, _)| e).next();
-    match found {
-        Some(e) => Some(e),
-        None if make => Some(ecs.spawn((TransitionQueueGame::default(),))),
-        None => None,
-    }
-}
-
 /// The HumanStateMachine setter `0x68CC00` (`jmp [0x245E1D8]` → `0x31C0000`; `edi` the HumanStateMachine,
 /// `ret 8`; code map §2.2) on the human `entity` keyed `guid` (the HumanStateMachine's `+0x00`), with `stance` and
 /// `action`: the record `{guid, stance, action, old stance, old action, 0}` staged from the HumanStateMachine's `+0x04` /
-/// `+0x08` (`0x31C0089..0x31C00B1`) and posted to the transition queue ([`crate::subscriber_queue::TransitionQueueGame::post`],
-/// `0x68CF20` at `0x31C00B9`), then `+0x04` / `+0x08` = `stance` / `action` (`0x31C00D9`, `0x31C00DC`). Answers true
-/// (`0x31C00FF`).
+/// `+0x08` (`0x31C0089..0x31C00B1`) and posted to the transition queue `queue`
+/// ([`crate::subscriber_queue::TransitionQueueGame::post`], `0x68CF20` at `0x31C00B9`; the game's is
+/// [`crate::havok::HavokGame::transition_queue`]), then `+0x04` / `+0x08` = `stance` / `action` (`0x31C00D9`,
+/// `0x31C00DC`). Answers true (`0x31C00FF`).
 ///
 /// **STAND-IN** (inventory row 20): the HumanStateTable walk before the post (`+0x0C` the table, the two-level Find
 /// `0x68D270`, a SecuROM VM call; a null table or a miss at either level answers false with nothing posted or written,
@@ -1013,7 +1004,14 @@ fn transition_queue(ecs: &mut World, make: bool) -> Option<Entity> {
 /// `+0x1C` (`0x31C00D3`, `0x31C00D6`; the record table is the weapons stream's port), the notify call `0x01A53D80`
 /// (`0x31C00E2`, unread) and the stamp `+0x10` ← `[0xDCBAD4]` (`0x31C00F7`). The first call of a process LOGs one line
 /// naming them. An entity with no HumanStateMachine is an error (the exe's callers hold one in `edi`).
-pub fn hsm_set_state(ecs: &mut World, entity: Entity, guid: u32, stance: u32, action: u32) -> Result<bool, String> {
+pub fn hsm_set_state(
+    ecs: &mut World,
+    queue: &mut crate::subscriber_queue::TransitionQueueGame,
+    entity: Entity,
+    guid: u32,
+    stance: u32,
+    action: u32,
+) -> Result<bool, String> {
     let (old_stance, old_action) = {
         let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x68CC00: human 0x{guid:08X} has no HumanStateMachine ({e})"))?;
         (h.stance, h.action)
@@ -1024,8 +1022,7 @@ pub fn hsm_set_state(ecs: &mut World, entity: Entity, guid: u32, stance: u32, ac
         );
     }
     let record = crate::subscriber_queue::StateTransition { guid, stance, action, old_stance, old_action, word_14: 0 };
-    let q = transition_queue(ecs, true).expect("made when missing");
-    ecs.get::<&mut crate::subscriber_queue::TransitionQueueGame>(q).map_err(|e| format!("0x68CF20: the transition queue: {e}"))?.post(&record);
+    queue.post(&record);
     let mut h = ecs.get::<&mut mercs2_core::HumanState>(entity).map_err(|e| format!("0x31C00D9: human 0x{guid:08X}: {e}"))?;
     h.stance = stance;
     h.action = action;
@@ -1045,13 +1042,9 @@ pub fn hsm_set_state(ecs: &mut World, entity: Entity, guid: u32, stance: u32, ac
 /// so the record is the human whose controller's guid is the record's, and its list is the controller alone
 /// ([`HumanAnimationControllerNEW::transition`]); the list's other objects, whose `+0x34` is not a no-op, are answered as
 /// `0x691CE0`. DEPARTURE: the logging readers drain here, not at their own places in the frame (they only log).
-pub fn drain_transitions(ecs: &World) -> Result<std::collections::HashMap<u32, Vec<u32>>, String> {
-    use crate::subscriber_queue::{TransitionQueueGame, TRANSITION_ANIM, TRANSITION_SUBSCRIBERS};
+pub fn drain_transitions(ecs: &World, q: &mut crate::subscriber_queue::TransitionQueueGame) -> Result<std::collections::HashMap<u32, Vec<u32>>, String> {
+    use crate::subscriber_queue::{TRANSITION_ANIM, TRANSITION_SUBSCRIBERS};
     let mut out: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    let Some(qe) = ecs.query::<(Entity, &TransitionQueueGame)>().iter().map(|(e, _)| e).next() else {
-        return Ok(out);
-    };
-    let mut q = ecs.get::<&mut TransitionQueueGame>(qe).map_err(|e| format!("0x24636F2: the transition queue: {e}"))?;
     loop {
         let records = q.pop(TRANSITION_ANIM, TRANSITION_SUBSCRIBERS[TRANSITION_ANIM].per_pop)?;
         let Some(r) = records.first() else { break };
@@ -1086,8 +1079,8 @@ pub trait ControllerWorld {
     fn release(&mut self, node: mercs2_anim::soldier::PooledNode) -> Result<(), String>;
 }
 
-/// The transition records waiting for the animation system first ([`drain_transitions`], as `0x694D80` runs `0x694070`
-/// before its jobs), then one run of the controller Update `0x689980` ([`HumanAnimationControllerNEW::update`]) for every
+/// The transition records waiting in `queue` for the animation system first ([`drain_transitions`], as `0x694D80` runs
+/// `0x694070` before its jobs), then one run of the controller Update `0x689980` ([`HumanAnimationControllerNEW::update`]) for every
 /// human holding a controller, in entity order, with `dt`, drawing from the game LCG `rng`: each human's [`ControllerFrame`] read from `ecs`
 /// when its Update runs (RuntimeInventory `+0x00`, RuntimeHealth cur as [`mercs2_core::Health`], the HumanStateMachine's
 /// stance as [`mercs2_core::HumanState`]); the RTHuman record, which the Update reads unconditionally (`0x689A65`), an
@@ -1100,11 +1093,12 @@ pub trait ControllerWorld {
 /// every frame with the frame's `dt`.
 pub fn update_human_controllers(
     ecs: &World,
+    queue: &mut crate::subscriber_queue::TransitionQueueGame,
     dt: f32,
     rng: &mut mercs2_core::random::Lcg,
     world: &mut dyn ControllerWorld,
 ) -> Result<Vec<ControllerPass>, String> {
-    let mut delivered = drain_transitions(ecs)?;
+    let mut delivered = drain_transitions(ecs, queue)?;
     let entities: Vec<Entity> = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().map(|(e, _)| e).collect();
     let mut out = Vec::with_capacity(entities.len());
     for entity in entities {
@@ -1419,38 +1413,38 @@ mod tests {
         }
         let guid = c.guid;
         let mut w = World::new();
+        let mut q = TransitionQueueGame::default();
         let e = w.spawn((mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() }, c));
-        assert!(hsm_set_state(&mut w, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
+        assert!(hsm_set_state(&mut w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
         let st = *w.get::<&mercs2_core::HumanState>(e).unwrap();
         assert_eq!((st.stance, st.action), (STANCE_IN_VEHICLE, DEFAULT_ACTION));
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, 0, "not before the drain");
-        {
-            let q = w.query::<&TransitionQueueGame>().iter().next().map(|g| g.queue.slots[0]).unwrap();
-            assert_eq!(q, crate::subscriber_queue::StateTransition { guid, stance: STANCE_IN_VEHICLE, action: DEFAULT_ACTION, old_stance: DEFAULT_STANCE, old_action: DEFAULT_ACTION, word_14: 0 });
-        }
-        let delivered = drain_transitions(&w).unwrap();
+        assert_eq!(q.queue.count, 1, "one record waiting");
+        assert_eq!(
+            q.queue.slots[0],
+            crate::subscriber_queue::StateTransition { guid, stance: STANCE_IN_VEHICLE, action: DEFAULT_ACTION, old_stance: DEFAULT_STANCE, old_action: DEFAULT_ACTION, word_14: 0 }
+        );
+        let delivered = drain_transitions(&w, &mut q).unwrap();
         assert_eq!(delivered[&guid], vec![0x0069_1CE0], "Idle: no action arm; the list's other objects logged");
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, STANCE_IN_VEHICLE);
-        {
-            let mut q = w.query::<&TransitionQueueGame>();
-            let g = q.iter().next().unwrap();
-            assert_eq!((g.queue.count, g.taken[TRANSITION_ANIM], g.taken[0]), (0, 1, 1), "every subscriber took it");
-        }
+        assert_eq!((q.queue.count, q.taken[TRANSITION_ANIM], q.taken[0]), (0, 1, 1), "every subscriber took it");
         // The same pair on a node that bound every clip: nothing.
         w.get::<&mut HumanAnimationControllerNEW>(e).unwrap().pending_stance = 0;
-        assert!(hsm_set_state(&mut w, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
-        drain_transitions(&w).unwrap();
+        assert!(hsm_set_state(&mut w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
+        drain_transitions(&w, &mut q).unwrap();
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, 0);
         // Knockdown's arm; a guid with no controller.
-        assert!(hsm_set_state(&mut w, e, guid, DEFAULT_STANCE, 0x9C9F_3F13).unwrap());
+        assert!(hsm_set_state(&mut w, &mut q, e, guid, DEFAULT_STANCE, 0x9C9F_3F13).unwrap());
         let other = w.spawn((mercs2_core::HumanState::default(),));
-        assert!(hsm_set_state(&mut w, other, 0x4000_0099, DEFAULT_STANCE, DEFAULT_ACTION).unwrap());
-        let delivered = drain_transitions(&w).unwrap();
+        assert!(hsm_set_state(&mut w, &mut q, other, 0x4000_0099, DEFAULT_STANCE, DEFAULT_ACTION).unwrap());
+        let delivered = drain_transitions(&w, &mut q).unwrap();
         assert_eq!(delivered[&guid], vec![0x0068_A1DE, 0x0069_1CE0]);
         assert!(!delivered.contains_key(&0x4000_0099));
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, DEFAULT_STANCE, "InVehicle -> Upright sets +0xB0");
         let bare = w.spawn(());
-        assert!(hsm_set_state(&mut w, bare, 1, DEFAULT_STANCE, DEFAULT_ACTION).expect_err("no HumanStateMachine").contains("0x68CC00"));
+        assert!(hsm_set_state(&mut w, &mut q, bare, 1, DEFAULT_STANCE, DEFAULT_ACTION).expect_err("no HumanStateMachine").contains("0x68CC00"));
+        assert_eq!(q.queue.count, 0, "the refused call posts nothing");
+        assert_eq!(w.query::<&TransitionQueueGame>().iter().count(), 0, "no queue entity in the ECS");
         for (a, ..) in UNPORTED_IN_UPDATE {
             assert_eq!(UNPORTED_IN_UPDATE.iter().filter(|u| u.0 == a).count(), 1, "0x{a:08X} once");
         }
