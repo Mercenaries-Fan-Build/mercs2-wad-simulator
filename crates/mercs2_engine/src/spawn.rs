@@ -302,18 +302,19 @@ impl HumanAnimationControllerNEW {
 }
 
 /// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its controller part, for the human `entity`
-/// whose `_HumanPhysics` record is `physics`, riding as `riding`: the stance is the one the HumanStateMachine is created in
-/// (`0x667E26`: Upright; a rider's own RiderLink makes it InVehicle, `0x667E03..`), the controller is built
-/// ([`HumanAnimationControllerNEW::activate`]) from the entity's `Transform` rotation, and the RTHuman record's `+0x3C` loses
-/// bits 8 and 15 (`and word [eax+0x3C], 0x7EFF` at `0x689BAF`). Called right after the Ai complete (idx21) in the
-/// activation window ([`crate::locomotion::apply_human_ops`]).
-///
-/// Every human carries its controller into the activation (the streaming world's runtime-Character arm and the boot's hero,
-/// [`crate::game_world::StreamingWorld::human_controller`]); a human without one is an error naming idx42.
+/// whose `_HumanPhysics` record is `physics`, riding as `riding`, whose transform's rotation when its complete ran
+/// (`0x665AF0`) is `orientation`: the stance is the one the HumanStateMachine is created in (`0x667E26`: Upright; a rider's
+/// own RiderLink makes it InVehicle, `0x667E03..`), `controller` (the `0x689620` object, spawned with what its build reads
+/// of the world) is built ([`HumanAnimationControllerNEW::activate`]) and goes on the entity, and the RTHuman record's
+/// `+0x3C` loses bits 8 and 15 (`and word [eax+0x3C], 0x7EFF` at `0x689BAF`). Run in the human's listener order by the
+/// human-op drain ([`crate::locomotion::apply_human_ops`]), after `_HumanPhysics`' and Ai's and before EquipmentLink's.
+/// An entity not in `ecs` is an error naming idx42.
 pub fn human_animation_complete(
     ecs: &mut World,
     entity: Entity,
+    mut controller: HumanAnimationControllerNEW,
     physics: &mercs2_formats::human_physics::HumanPhysics,
+    orientation: [f32; 4],
     riding: crate::locomotion::Riding,
     rng: &mut mercs2_core::random::Lcg,
 ) -> Result<(), String> {
@@ -321,17 +322,15 @@ pub fn human_animation_complete(
         crate::locomotion::Riding::OnFoot => DEFAULT_STANCE,
         crate::locomotion::Riding::Seated(_) => mercs2_formats::anim_select::STANCE_IN_VEHICLE,
     };
-    let mut c = ecs
-        .get::<&mut HumanAnimationControllerNEW>(entity)
-        .map_err(|e| format!("idx42 (0x667CB0): human {entity:?} reached its activation without a HumanAnimationControllerNEW: {e}"))?;
-    let orientation = ecs.get::<&Transform>(entity).map_err(|e| format!("0x665AF0: human 0x{:08X} has no transform: {e}", c.guid))?.rotation.to_array();
     let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
-    c.activate(stance, speeds, orientation, rng)?;
-    if let Some(StanceNode::Civ(n)) = &c.node {
+    controller.activate(stance, speeds, orientation, rng)?;
+    if let Some(StanceNode::Civ(n)) = &controller.node {
         let clips: Vec<String> = n.samplers.iter().map(|s| s.clip.as_ref().map_or("none".to_string(), |k| format!("0x{:08X}", k.hash))).collect();
-        println!("[npc] idx42 0x{:08X}: CivLandMovement built, S0..S3 {}, bound {}, lcg 0x{:08X}", c.guid, clips.join(" "), n.bound, rng.state);
+        println!("[npc] idx42 0x{:08X}: CivLandMovement built, S0..S3 {}, bound {}, lcg 0x{:08X}", controller.guid, clips.join(" "), n.bound, rng.state);
     }
-    drop(c);
+    let guid = controller.guid;
+    ecs.insert_one(entity, controller)
+        .map_err(|e| format!("idx42 (0x667CB0): human 0x{guid:08X}'s entity {entity:?}: {e}"))?;
     if let Ok(mut rt) = ecs.get::<&mut mercs2_core::RtHuman>(entity) {
         rt.flags_3c &= 0x7EFF;
     }
