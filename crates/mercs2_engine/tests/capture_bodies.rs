@@ -87,6 +87,8 @@ pub struct CaptureRun {
     pub guids: Rc<RefCell<mercs2_core::GuidMap>>,
     /// The retail `vz.wad` the run read.
     pub wad_path: String,
+    /// The run's RuntimePhysicalLink relation (the level load's link rows).
+    pub links: Rc<RefCell<mercs2_core::RuntimePhysicalLinks>>,
 }
 
 /// The most headless steps a run takes to settle.
@@ -110,6 +112,9 @@ pub fn run(name: &str) -> CaptureRun {
     // No Havok world: the system-group counter is the one the streamer's builds draw from.
     let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
     let (_, mut world) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    // The level load's link loops (`0x655789` → `FUN_00673070`) write the RuntimePhysicalLink relation.
+    let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+    world.attach_links(links.clone());
     let viewer = table.viewer.map(f32::from_bits);
     let mut settled = false;
     for _ in 0..MAX_STEPS {
@@ -122,7 +127,7 @@ pub fn run(name: &str) -> CaptureRun {
     assert!(settled, "{name}: the streaming world did not settle in {MAX_STEPS} steps");
     world.physics_headless().unwrap_or_else(|e| panic!("{name}: {e}"));
     let ops = world.take_havok_ops();
-    CaptureRun { table, world, ops, guids, wad_path: path }
+    CaptureRun { table, world, ops, guids, wad_path: path, links }
 }
 
 /// A fixed body: its owner's guid (`+0x10`), kind (vtable `+0xE0`) and merge flag (`+0x15`), and the
@@ -262,6 +267,13 @@ enum Cause {
     /// A runtime key (`0x4xxxxxxx`) the port's catalog does not hold: a script or population spawn, and
     /// the harness runs no Lua.
     RuntimeSpawn,
+    /// A runtime key the port's level load minted for a RuntimePhysicalLink child (`0x655789` → `FUN_00673070`;
+    /// the harness runs no Lua, so it is the port's only runtime key): the capture's key of that number is
+    /// another entity, retail's minting also counting the RiderLink, EquipmentLink and SeatLink loops the port
+    /// does not run. MM's `0x00122502`: its PhysicalLink child (template `0x8000844A`) is `0x40049385` in the
+    /// capture, beside the SeatLink loop's seat `0x40049387` and row `0x40049388`, and `0x40001FD3` in the port
+    /// (`handoff/parity/ws-vehicles35/rows_122502.txt`, `near_*.txt`).
+    LinkChild,
     /// RuntimeHealth cur 0 in the capture.
     Dead,
     /// Awake in the port, whose build of the key's model refuses it: the reason.
@@ -296,6 +308,9 @@ fn cause(r: &CaptureRun, rows: &KeyRows, wad: &mut mercs2_engine::wad::Wad, key:
     let Some(o) = r.world.placed(key) else {
         return (key & 0xF000_0000 == mercs2_core::RUNTIME_KEY_BASE).then_some(Cause::RuntimeSpawn);
     };
+    if o.runtime && r.links.borrow().owner_of(key).is_some() {
+        return Some(Cause::LinkChild);
+    }
     match r.guids.borrow().state(key) {
         Some(0) => {
             let row = rows.grid.get(&key)?;
@@ -378,7 +393,7 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
         let listed = MOVED.iter().any(|&(n, k, _)| n == name && k == key);
         let moved = || (listed && c == p && unmatched_port.get(&key).is_some_and(|b| b.iter().all(|k| moving.contains(k)))).then_some(Cause::Moved);
         match cause(&r, &rows, &mut wad, key).or_else(moved) {
-            Some(cause) if p == 0 || cause == Cause::Dead || cause == Cause::Moved => {
+            Some(cause) if p == 0 || cause == Cause::Dead || cause == Cause::Moved || (cause == Cause::LinkChild && c == 0) => {
                 let e = out.entry(cause).or_default();
                 (e.0, e.1, e.2) = (e.0 + 1, e.1 + c, e.2 + p);
             }
@@ -392,7 +407,8 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
     out
 }
 
-/// The mid-mission capture: 38 runtime spawns (152 bodies), 7 dead keys (2 capture bodies, 14 port
+/// The mid-mission capture: 38 runtime spawns (152 bodies), 4 link children the port's level load minted under
+/// keys the capture gives other entities (4 port bodies, [`Cause::LinkChild`]), 7 dead keys (2 capture bodies, 14 port
 /// bodies; among them the fences 0x000FEDBE and 0x000FEDC2, built on the static record's slot `+0x0C`
 /// like the 13 live ones), the two gates 0x000F9A63 and 0x000F9A64 whose doors the capture has driven
 /// (one body each) and 13 rows the capture's history keeps awake.
@@ -400,6 +416,7 @@ fn differences_by_cause(name: &str) -> BTreeMap<Cause, (usize, usize, usize)> {
 fn the_mid_mission_differences_have_named_causes() {
     let want: BTreeMap<Cause, (usize, usize, usize)> = [
         (Cause::RuntimeSpawn, (38, 152, 0)),
+        (Cause::LinkChild, (4, 0, 4)),
         (Cause::Dead, (7, 2, 14)),
         (Cause::Moved, (2, 2, 2)),
         (Cause::Hysteresis, (13, 13, 0)),
