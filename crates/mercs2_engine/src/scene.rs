@@ -297,6 +297,21 @@ struct DrawCall {
     blend: Option<BlendKey>,
 }
 
+/// The index ranges an entity's model casts in the shadow pass: with a render state, each draw call whose segment its
+/// state shows (the draw gate the colour pass applies, [`crate::render_state::RenderState::segment_visible`]: the LOD
+/// rung and the node-enable table, so a kit's hidden parts and a destroyed node cast nothing); without one, or for a
+/// model with no draw calls, the whole index buffer.
+fn shadow_index_ranges(draw_calls: &[DrawCall], nindices: u32, state: Option<&crate::render_state::RenderState>) -> Vec<std::ops::Range<u32>> {
+    match state {
+        Some(rs) if !draw_calls.is_empty() => draw_calls
+            .iter()
+            .filter(|dc| rs.segment_visible(dc.lod_mask, dc.node))
+            .map(|dc| dc.index_start..dc.index_start + dc.index_count)
+            .collect(),
+        _ => std::iter::once(0..nindices).collect(),
+    }
+}
+
 /// What a blended draw's pipeline is built from: the material's D3D blend state and its cull mode
 /// (`render::material_cull`).
 type BlendKey = (mercs2_formats::texture::MaterialBlend, Option<wgpu::Face>);
@@ -3540,8 +3555,10 @@ impl Scene {
                 spass.set_vertex_buffer(0, mg.vbuf.slice(..));
                 if let Some(ib) = &mg.ibuf {
                     spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..mg.nindices, 0, 0..1);
-                    self.count_shadow(mg.nindices / 3, 0);
+                    for range in shadow_index_ranges(&mg.draw_calls, mg.nindices, self.entity_state.get(&(scope, *e))) {
+                        self.count_shadow((range.end - range.start) / 3, 0);
+                        spass.draw_indexed(range, 0, 0..1);
+                    }
                 } else {
                     spass.draw(0..mg.nverts, 0..1);
                     self.count_shadow(mg.nverts / 3, 0);
@@ -4585,6 +4602,20 @@ mod tests {
         assert_eq!(a.spawn((1u32,)), b.spawn((2u32,)), "a fresh world's first entity is every world's first entity");
         let scopes: HashSet<WorldScope> = (0..64).map(|_| WorldScope::new()).collect();
         assert_eq!(scopes.len(), 64);
+    }
+
+    /// The shadow pass casts what the colour pass's draw gate shows: a segment under a disabled node (a kit's
+    /// hidden part) or at another rung casts nothing; without a render state the whole model casts.
+    #[test]
+    fn the_shadow_pass_casts_only_the_segments_the_draw_gate_shows() {
+        let dc = |index_start: u32, lod_mask: u8, node: i16| DrawCall { index_start, index_count: 3, bind: 0, lod_mask, node, blend: None };
+        let calls = [dc(0, 0x1, 0), dc(3, 0x1, 1), dc(6, 0x2, 0), dc(9, 0x1, -1)];
+        let rs = crate::render_state::RenderState { lod: 0, view_state: 0x1, node_enable: vec![true, false] };
+        assert_eq!(shadow_index_ranges(&calls, 12, Some(&rs)), vec![0..3, 9..12], "node 1 hidden, rung 1 absent");
+        assert_eq!(shadow_index_ranges(&calls, 12, None), std::iter::once(0..12).collect::<Vec<_>>(), "no state: the whole model");
+        let hidden = crate::render_state::RenderState { lod: 0, view_state: 0x1, node_enable: vec![false, false] };
+        assert_eq!(shadow_index_ranges(&calls[..2], 6, Some(&hidden)), Vec::<std::ops::Range<u32>>::new(), "every part hidden: no shadow");
+        assert_eq!(shadow_index_ranges(&[], 6, Some(&rs)), std::iter::once(0..6).collect::<Vec<_>>(), "no draw calls: the whole buffer");
     }
 
     /// A sphere is in view when any of it is: in front of the camera it passes, behind or wholly off to
