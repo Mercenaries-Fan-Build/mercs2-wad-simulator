@@ -1373,10 +1373,13 @@ fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
     assert_ne!(s.physics.map(f32::to_bits).to_vec(), words("phys"), "OC Soldier's _HumanPhysics words are not the hero's");
 }
 
-/// The controller pass's reads of a streaming world for [`aim_bit_through_the_per_frame_pass`] (as `mercs2_game`'s world does).
+/// The controller pass's reads of a streaming world for [`aim_bit_through_the_per_frame_pass`] and
+/// [`a_walk_leaves_the_stationary_mode_through_the_per_frame_pass`] (as `mercs2_game`'s world does), with the player's key and
+/// its on-foot move's writes when a test drives one.
 struct PassReads<'a> {
     sw: &'a mut mercs2_engine::game_world::StreamingWorld,
     guids: &'a std::cell::RefCell<mercs2_core::GuidMap>,
+    player: Option<(u32, mercs2_engine::spawn::PlayerMotion)>,
 }
 
 impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
@@ -1395,6 +1398,9 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     }
     fn release(&mut self, node: mercs2_engine::anim::soldier::PooledNode) -> Result<(), String> {
         self.sw.release_soldier_node(node)
+    }
+    fn player_motion(&self, guid: u32) -> Option<mercs2_engine::spawn::PlayerMotion> {
+        self.player.filter(|(key, _)| *key == guid).map(|(_, m)| m)
     }
 }
 
@@ -1440,7 +1446,7 @@ fn aim_bit_through_the_per_frame_pass() {
             let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).expect("idx42's RTHuman record");
             rt.flags_3c = (rt.flags_3c & 0xFFFC) | s;
         }
-        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, rng, &mut PassReads { sw, guids: &guids })
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, rng, &mut PassReads { sw, guids: &guids, player: None })
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(passes.len(), 1);
         passes.into_iter().next().unwrap()
@@ -1473,24 +1479,126 @@ fn aim_bit_through_the_per_frame_pass() {
         assert_eq!(n.node.hand_fixup.b_e0, 0x24, "Init took the rifle's class (Hand Fixup byte 0x24)");
     }
     // the new top track fades in over 0.2 s: aiming during it, 0x689B0C clears the bit each frame the track is under 1.0
-    let settle = run(&mut game, &mut sw, &mut rng,&[0; 10]);
+    let settle = run(&mut game, &mut sw, &mut rng, &[0; 10]);
     assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
-    let aim = run(&mut game, &mut sw, &mut rng,&[2; 9]);
+    let aim = run(&mut game, &mut sw, &mut rng, &[2; 9]);
     assert_eq!(aim, [false, false, false, false, false, false, true, true, true], "stance 2: set in the seventh frame and kept");
-    let drop = run(&mut game, &mut sw, &mut rng,&[0; 3]);
+    let drop = run(&mut game, &mut sw, &mut rng, &[0; 3]);
     assert_eq!(drop, [false, false, false], "stance 0: cleared in the frame it drops (0x740560)");
-    let again = run(&mut game, &mut sw, &mut rng,&[2; 12]);
+    let again = run(&mut game, &mut sw, &mut rng, &[2; 12]);
     assert!(again[again.len() - 1], "stance 2 again sets it");
-    let to1 = run(&mut game, &mut sw, &mut rng,&[1; 4]);
+    let to1 = run(&mut game, &mut sw, &mut rng, &[1; 4]);
     assert_eq!(to1, [true, true, true, true], "stance 2 to 1 keeps it (0x740560 clears, 0x740130 sets again)");
     // stance 1 to 0: the aim leave of state 1 is 0x7406F0, which does not touch the bit, and 0x740130 no longer sets it
     // (+0x15EC is 0): the bit stays, as the exe's bytes leave it (no other writer clears it in the node)
-    let drop = run(&mut game, &mut sw, &mut rng,&[0; 2]);
+    let drop = run(&mut game, &mut sw, &mut rng, &[0; 2]);
     assert_eq!(drop, [true, true], "stance 1 to 0 leaves the bit set (0x7406F0)");
-    let fresh = run(&mut game, &mut sw, &mut rng,&[2; 1]);
+    let fresh = run(&mut game, &mut sw, &mut rng, &[2; 1]);
     assert_eq!(fresh, [true], "stance 2 from 0: 0x740750 / 0x7400B0, the bit was never cleared");
-    let clear = run(&mut game, &mut sw, &mut rng,&[0; 1]);
+    let clear = run(&mut game, &mut sw, &mut rng, &[0; 1]);
     assert_eq!(clear, [false], "stance 2 to 0: 0x740560 clears it");
-    let only1 = run(&mut game, &mut sw, &mut rng,&[1; 12]);
+    let only1 = run(&mut game, &mut sw, &mut rng, &[1; 12]);
     assert!(only1.iter().all(|&b| !b), "negative control: stance 1 alone never sets it: {only1:?}");
+}
+
+/// A flat floor at `y` and no water: the ground the on-foot move stands on in
+/// [`a_walk_leaves_the_stationary_mode_through_the_per_frame_pass`].
+struct FlatFloor(f32);
+
+impl mercs2_core::physics_query::PhysicsQuery for FlatFloor {
+    fn raycast(&self, _: mercs2_core::glam::Vec3, _: mercs2_core::glam::Vec3, _: f32) -> Option<mercs2_core::physics_query::RayHit> {
+        None
+    }
+    fn closest_point(&self, _: mercs2_core::glam::Vec3, _: f32) -> Option<mercs2_core::physics_query::ClosestPoint> {
+        None
+    }
+    fn move_character(&self, pos: mercs2_core::glam::Vec3, delta: mercs2_core::glam::Vec3, _: f32, _: f32, _: f32) -> mercs2_core::glam::Vec3 {
+        pos + mercs2_core::glam::Vec3::new(delta.x, 0.0, delta.z)
+    }
+}
+
+impl mercs2_core::LocomotionQuery for FlatFloor {
+    fn ground_height(&self, _: mercs2_core::glam::Vec3, _: f32, _: f32) -> Option<f32> {
+        Some(self.0)
+    }
+    fn water_column(&self, _: f32, _: f32) -> Option<mercs2_core::WaterColumn> {
+        None
+    }
+}
+
+/// The player's motion reaches its soldier node through the per-frame pass: the hero a save load spawns (`mattias`) with its
+/// soldier node built at idx42, driven by the port's on-foot move (mercs2_player's `PlayerController`, the move `0x428C70`,
+/// on a flat floor, dt 1/30), then [`mercs2_engine::spawn::update_human_controllers`] with the move's proxy velocity and start
+/// state `+0x184` ([`mercs2_engine::spawn::ControllerWorld::player_motion`]). The node's mode (`+0x30`): stationary (2) with
+/// no move; a full walk input holds it stationary while the start ramp starts (`+0x184` = 1, `0x73D13E`: the first two
+/// frames, though the second already moves faster than the node's threshold), then the moving mode (0, not aiming) from the
+/// third; let go, the velocity decays and the node is stationary again. Negative controls: no input keeps it stationary;
+/// the same walk with the motion not routed (the pass before this part: the actor's activation zeros) never leaves it.
+#[test]
+fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
+    use mercs2_core::glam::Vec3;
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    const THRESHOLD_SQ: f32 = f32::from_bits(0x3C23_D70B);
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
+
+    // The port's on-foot move, on its own (no entity: it moves its own position over the floor).
+    let mut player = mercs2_engine::player::PlayerController::new(Vec3::from_array(pos));
+    player.activate(sw.human_physics(hero).unwrap_or_else(|e| panic!("{e}")));
+    let floor = FlatFloor(pos[1]);
+    let mut scratch = mercs2_core::World::new();
+    let mut rng = mercs2_core::random::Lcg::game();
+    // One frame: the move with `walk`, then the pass with its motion routed (`routed`) or not; answers the node's mode, the
+    // start state and the squared horizontal speed the node read.
+    let mut frame = |sw: &mut mercs2_engine::game_world::StreamingWorld, player: &mut mercs2_engine::player::PlayerController, walk: bool, routed: bool| {
+        let input = mercs2_engine::player::LocomotionInput { move_dir: if walk { Vec3::Z } else { Vec3::ZERO }, ..Default::default() };
+        player.update(&mut scratch, input, &floor, 1.0 / 30.0);
+        let motion = mercs2_engine::spawn::PlayerMotion { velocity: player.velocity.to_array(), start_state: player.start_state() };
+        let reads_player = routed.then_some((hero, motion));
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, &mut rng, &mut PassReads { sw, guids: &guids, player: reads_player })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(passes.len(), 1);
+        let p = &passes[0];
+        assert!(p.dispatched.is_empty() && p.released_wrappers.is_empty(), "no rebuild: {p:?}");
+        assert_eq!(p.unported.contains(&0x0042_44A0), !routed, "the proxy velocity is logged unported only when not routed: {:08X?}", p.unported);
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let Some(mercs2_engine::spawn::StanceNode::Soldier(n)) = &c.node else { panic!("the hero's soldier node") };
+        let v = player.velocity;
+        (n.node.mode, motion.start_state, v.x * v.x + v.z * v.z)
+    };
+
+    let idle: Vec<_> = (0..10).map(|_| frame(&mut sw, &mut player, false, true)).collect();
+    assert!(idle.iter().all(|f| f.0 == 2 && f.1 == 0), "negative control: no input stays stationary: {idle:?}");
+    let walk: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, true)).collect();
+    assert_eq!(walk[0].1, 1, "the start ramp starts (0x427DD0)");
+    assert_eq!(walk[1].1, 1, "still starting at 0.067 s");
+    assert!(walk[1].2 > THRESHOLD_SQ, "the second frame already moves past the node's threshold: {:?}", walk[1]);
+    assert_eq!((walk[0].0, walk[1].0), (2, 2), "+0x184 = 1 holds the node stationary (0x73D13E)");
+    assert!(walk[2..].iter().all(|f| f.1 == 2 && f.0 == 0), "moving: the node's moving mode from the third frame: {walk:?}");
+    let stop: Vec<_> = (0..20).map(|_| frame(&mut sw, &mut player, false, true)).collect();
+    assert_eq!(stop.last().map(|f| f.0), Some(2), "let go: stationary again: {stop:?}");
+
+    // Negative control: the same walk, the motion not routed (the actor's activation zeros): never leaves the stationary mode.
+    let unrouted: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, false)).collect();
+    assert!(unrouted.iter().any(|f| f.2 > THRESHOLD_SQ), "the move itself moves: {unrouted:?}");
+    assert!(unrouted.iter().all(|f| f.0 == 2), "unrouted: stationary throughout: {unrouted:?}");
 }
