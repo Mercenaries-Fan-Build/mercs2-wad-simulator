@@ -84,8 +84,6 @@ pub struct Ambient {
     /// `[0x1175D7C]` = `0x14B7EA0`: the spawned keys `0x4E8EB0` keeps (list B) with list A, the key set and the
     /// despawn walk's cursor `[0x198D8E8]`.
     pub spawned: SpawnedUnits,
-    /// The keys the despawn walk has sent to the delete queue (for its line, printed once per key).
-    pub queued: BTreeSet<u32>,
     /// `0xED55B0` / `0xED55C8`: the desired people / vehicles per player the region select `0x4D60E0` writes.
     pub desired_people: [i32; MAX_PLAYERS],
     pub desired_vehicles: [i32; MAX_PLAYERS],
@@ -115,12 +113,35 @@ impl Ambient {
             density: DensityState::default(),
             spawn: SpawnState::default(),
             spawned: SpawnedUnits::default(),
-            queued: BTreeSet::new(),
             desired_people: [0; MAX_PLAYERS],
             desired_vehicles: [0; MAX_PLAYERS],
             grid,
             clock: TenHz::default(),
         }
+    }
+
+    /// The delete listener `FUN_00501ED0` (the table `0x00DCEB80`'s fourth entry, which the delete queue's consumer
+    /// `0x4F2A90` calls with each record's key before the deactivation, `0x004F2B44`): the key leaves the despawn set,
+    /// its `RtPopMembership` row and lists B / A ([`mercs2_engine::population::unit_deleted`], the membership's
+    /// notifies handed on as the tick's are). Its two calls outside the population are reported once each and do
+    /// nothing: the disposer's `0x4E5630` (`[0x245F948]` = `0x6BC3F0`, the table `0x16D686C`; the disposer
+    /// `0x4E6110` / `0x4E6270` is not ported) and the AI's `0x58F0F0([0x1175E54], key)` (`[0x245F7D4]`, AI stream).
+    pub fn unit_deleted(&mut self, key: u32, sw: &mut StreamingWorld, is_client: bool, reports: &Reports) -> Result<(), String> {
+        reports.once(0x004E_5630, || {
+            format!("0x501ED0 -> 0x4E5630 (0x6BC3F0, the disposer's table 0x16D686C; population stream, with the disposer 0x4E6110) is not ported (first: 0x{key:08X})")
+        });
+        let mut roads = sw.take_ambient_roads();
+        let mut out = Vec::new();
+        let done = {
+            let (table, _, src) = roads.split();
+            let mut env = MembershipEnv { roads: table, src: &src, is_client, notify: NOTIFY };
+            mercs2_engine::population::unit_deleted(&mut self.spawned, &mut self.members, &mut env, key, &mut out)
+        };
+        sw.restore_ambient_roads(roads);
+        done?;
+        report_membership(reports, &out);
+        reports.once(0x0058_F0F0, || format!("0x501ED0 -> 0x58F0F0([0x1175E54], key) ([0x245F7D4], AI stream) is not ported (first: 0x{key:08X})"));
+        Ok(())
     }
 
     /// The population tick's head after `0x502531`: the 10 Hz counter `0x4DF000` (`0x502542`, the tick's `dt`) and the
@@ -294,10 +315,8 @@ struct GameDespawn<'a, 'b> {
     anchors: &'a Anchors,
     src: &'a StreamRoads<'b>,
     sw: &'a StreamingWorld,
-    reports: &'a Reports,
-    /// The keys already sent to the delete queue: the line is printed once per key (the consumer is unported, so a
-    /// queued unit stays and the walk queues it again).
-    queued: &'a mut BTreeSet<u32>,
+    /// The deferred delete queue `0x016E9778`.
+    queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
 }
 
 impl DespawnSource for GameDespawn<'_, '_> {
@@ -310,15 +329,12 @@ impl DespawnSource for GameDespawn<'_, '_> {
     fn out_of_view(&mut self, sphere: [f32; 4]) -> Result<bool, String> {
         Ok(self.anchors.out_of_view(sphere))
     }
+    /// `0x4F30D0` with `{key, 0, 0, 0, 0}` (`0x50219F`): the step's consumer `0x4F2BB0` → `0x4F2A90` destroys the unit and
+    /// its listener `0x501ED0` takes it out of the population ([`Ambient::unit_deleted`]).
     fn delete(&mut self, key: u32) -> Result<(), String> {
-        // the producer 0x4F30D0 is mercs2_core's DeleteQueue; its consumer 0x4F2BB0 -> 0x4F2A90 is ported for rounds
-        // only (the engine's EngineRoundHost answers a named error for any other guid)
-        self.reports.once(0x004F_2A90, || {
-            format!("the delete queue's consumer 0x4F2BB0 -> 0x4F2A90 for a streamed unit (engine) is not ported (first: 0x{key:08X} from the despawn walk 0x5020E0): it stays")
-        });
-        if self.queued.insert(key) {
-            println!("[population] despawn 0x{key:08X} queued (0x4F30D0; the unit stays)");
-        }
+        let mut q = self.queue.try_borrow_mut().map_err(|_| format!("0x4F30D0 (0x{key:08X}): the delete queue 0x016E9778 is borrowed"))?;
+        q.push(mercs2_core::delete_queue::DeleteRecord { guid: key, bytes: [0; 4] });
+        println!("[population] despawn 0x{key:08X} queued (0x4F30D0)");
         Ok(())
     }
 }
@@ -465,6 +481,9 @@ pub struct AmbientFrame<'a> {
     pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
     /// The road members' chassis velocities (`ChassisBody::linvel`), for the vehicle-ahead query `0x551C60`.
     pub member_velocities: &'a std::collections::BTreeMap<u32, [f32; 3]>,
+    /// The deferred delete queue `0x016E9778` the despawn walk's `0x4F30D0` pushes into (the engine's one queue, whose
+    /// consumer `0x4F2BB0` runs later in the step).
+    pub delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
     pub rng: &'a mut Lcg,
     /// `[0xDFBD77]` and `[0xDFBD74]`.
     pub is_client: bool,
@@ -540,7 +559,7 @@ impl Ambient {
         reports.once(0x0050_21A3, || {
             "the despawn object's key set +0x1028 and list A +0x10 ([0x1175D7C]; their writers, code indexing off [0x1175D7C] at 0x5436xx..0x550Exx, are not read; population stream): empty, so every key reads the miss value 0 (no mode 3)".into()
         });
-        let mut gone = GameDespawn { anchors, src: &src, sw: &*f.sw, reports, queued: &mut self.queued };
+        let mut gone = GameDespawn { anchors, src: &src, sw: &*f.sw, queue: f.delete_queue };
         despawn_tick(&mut self.spawned, &dinp, &mut gone).map_err(|e| format!("0x502280: {e}"))?;
         // 0x5051A0
         let dinp = DensityInputs {
