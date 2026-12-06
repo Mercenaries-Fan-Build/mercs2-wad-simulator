@@ -492,7 +492,8 @@ fn the_ambient_driver_matches_the_exe() {
         &mut caps,
     );
 
-    let (mut runs, mut players, mut events, mut fills, mut turned, mut removals) = (0, 0, 0, 0, 0, 0);
+    let (mut runs, mut players, mut events, mut fills, mut ring_fills, mut turned, mut removals) = (0, 0, 0, 0, 0, 0, 0);
+    let (mut disposer_adds, mut disposer_removes, mut iv, mut ground_misses, mut wet) = (0, 0, 0, 0, 0);
     let mut per_capture = Vec::new();
     for (cap, cases) in &caps {
         for c in cases {
@@ -555,15 +556,38 @@ fn the_ambient_driver_matches_the_exe() {
             events += frame.events.len();
             for e in &frame.events {
                 match e {
-                    DriverEvent::Fill(..) => fills += 1,
+                    DriverEvent::Fill(l, _) if *l < 2 => fills += 1,
+                    DriverEvent::Fill(..) => ring_fills += 1,
                     DriverEvent::Turned { .. } => turned += 1,
                     DriverEvent::Membership(MembershipEvent::Removed { .. }) => removals += 1,
+                    DriverEvent::DisposerAdd { .. } => disposer_adds += 1,
+                    DriverEvent::DisposerRemove { .. } => disposer_removes += 1,
+                    DriverEvent::InitialVelocityRemove { .. } => iv += 1,
                     _ => {}
                 }
             }
+            ground_misses += src.ground.values().filter(|g| !g.al).count();
+            wet += src.water.values().filter(|w| w.0).count();
         }
         per_capture.push((cap.name.clone(), cases.len()));
     }
-    println!("P17: {runs} runs ({per_capture:?}), {players} players, {events} events ({fills} fills, {turned} turns, {removals} removals) equal the exe's");
-    assert!(runs >= 2 && fills > 0, "P17: a kind of case is missing");
+    println!(
+        "P17: {runs} runs ({per_capture:?}), {players} players, {events} events ({fills} fills of lists 0 / 1, {ring_fills} of lists 2 / 3, \
+         {turned} turns, {removals} removals, {disposer_adds} / {disposer_removes} disposer calls, {iv} InitialVelocity removals; \
+         {ground_misses} ground misses, {wet} wet points) equal the exe's"
+    );
+    assert!(
+        runs >= 100
+            && per_capture.iter().all(|(_, n)| *n >= 40)
+            && fills > 0
+            && ring_fills > 0
+            && turned > 0
+            && removals > 0
+            && disposer_adds > 0
+            && disposer_removes > 0
+            && iv > 0
+            && ground_misses > 0
+            && wet > 0,
+        "P17: a kind of case is missing"
+    );
 }
