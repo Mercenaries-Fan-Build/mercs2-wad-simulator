@@ -11490,6 +11490,19 @@ mod retail {
             .collect()
     }
 
+    /// The `PhysicsPropertyUncrushable` rows the owner's `+0xB4` asks for are read from `vz.wad`'s worldentity by
+    /// their class name, whose hash `pandemic_hash_m2("PhysicsPropertyUncrushable")` = `0xA61BD97B` is the container
+    /// `0x17BC098`'s `+0x10` in both captures (`ws-vehicles30/capwords.txt`); the templates that carry one, counted
+    /// (pinned).
+    #[test]
+    fn the_uncrushable_templates_are_read() {
+        assert_eq!(mercs2_formats::hash::pandemic_hash_m2(mercs2_formats::physics_components::UNCRUSHABLE), 0xA61B_D97B);
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let uncrushable: Vec<u32> = templates.physics.iter().filter(|(_, p)| p.uncrushable).map(|(&k, _)| k).collect();
+        println!("[uncrushable] {} templates: {uncrushable:08X?}", uncrushable.len());
+        assert_eq!(uncrushable, [0x8000_5FD3, 0x8000_5FD4], "the templates with a PhysicsPropertyUncrushable row");
+    }
+
     /// The struck link's owner calls and their delivery against the exe on the mid-mission capture's world objects
     /// (notes `vehicle_bodies/gate/car_owner_strike.py`, table `gate_data/car_owner_strike/rows_MM.tsv`: the exe's
     /// `0x433770`, `0x433820` and `0x433530` with its queues `0x1235E80` / `0x1194470` on every body link of the
