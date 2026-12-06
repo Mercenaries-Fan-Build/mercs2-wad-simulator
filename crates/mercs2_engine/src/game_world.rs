@@ -2960,9 +2960,11 @@ impl StreamingWorld {
     /// Put the fixed bodies of unit `unit`, an instance of model `hash` (`model`, `None` without a
     /// `PHY2`: no bodies) of the placed entity `guid` whose owner's build slot passes the class record
     /// `record` at `pos`, `quat`, into the Havok world: an [`HavokOp::Insert`] whose links point at
-    /// that owner, or nothing when the interim check refuses the model (reported once).
+    /// that owner (with the entity's `PhysicsPropertyUncrushable` answer from its catalogue entry), or nothing
+    /// when the interim check refuses the model (reported once).
     fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, record: crate::havok::ClassRecord, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
-        let link = crate::havok::link_owner(guid, record.owner_vtable)?;
+        let uncrushable = self.catalog.get(guid).ok_or_else(|| format!("0x{guid:08X}: its owner is built, but it is not catalogued"))?.physics.uncrushable;
+        let link = crate::havok::link_owner(guid, record.owner_vtable, uncrushable)?;
         let Some(model) = model else { return Ok(()) };
         let enable = model.enable_bits(&model.intact);
         let held = self.unit_groups.get(&unit).copied();
@@ -4730,7 +4732,7 @@ impl StreamingWorld {
                     let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
                     match self.boat(key, o.parent, model, o.pos, o.quat, destructible) {
                         Ok((boat, body)) => {
-                            let _ = world.insert(e, (boat, body));
+                            let _ = world.insert(e, (boat, body, crate::havok::BoatUncrushable(o.physics.uncrushable)));
                         }
                         Err(e) if runtime => return Err(format!("spawned boat 0x{key:08X}: {e}")),
                         Err(e) => {
