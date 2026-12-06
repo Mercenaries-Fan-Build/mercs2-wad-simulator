@@ -1772,3 +1772,230 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     assert!(unrouted.iter().any(|f| f.2 > THRESHOLD_SQ), "the move itself moves: {unrouted:?}");
     assert!(unrouted.iter().all(|f| f.0 == 2), "unrouted: stationary throughout: {unrouted:?}");
 }
+
+/// What one frame of [`the_gun_fires_through_the_per_frame_pass`] left: the trigger held (`+0x26 & 0x10`), the RTHuman aim bit
+/// (`+0x3C & 0x20`) the fire tick read, the rounds the spawn was asked for, and the gun's (delay bits, clip, flags, state & 0x3F,
+/// rounds this hold).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FireFrame {
+    trigger: bool,
+    aim_bit: bool,
+    rounds: u32,
+    gun: (u32, u16, u8, u8, u8),
+}
+
+/// The player's gun through the real per-frame pieces, the hero and its Carbine as [`aim_bit_through_the_per_frame_pass`] makes
+/// them (save-load hero `mattias`, the startup Carbine `0x80007212` as its primary item, the RuntimeWeapon / RuntimeWeaponProjectile
+/// rows its listeners' completes built, owner the hero, player `0x40000014`): each frame (dt 1/30) the on-foot mapper
+/// ([`mercs2_engine::onfoot::OnFootMapper`] with [`mercs2_engine::onfoot::EcsMapperWeapons`] over the engine's fire host), its
+/// stance post written as `0x426D90` kind 3 does, the controller Update `0x689980` (LandMovement, the aim bit), then the
+/// weapon driver's fire pass ([`mercs2_engine::combat::firing::fire_pass`]). The aim point `player+0x124` is 50 m along the
+/// muzzle's forward (the hardpoint lookup through FindTransforms on the Carbine's model instance), handed to the gun by the
+/// mapper (`0x51FE70`). PrimaryAttack is pressed on frame 0 and held:
+/// - the press frame posts stance 2 and presses no trigger (`0x69D94B`); the second held frame presses it;
+/// - no round is asked for before the aim bit is set (`0x51ADA2`), then the gun's records frame by frame equal G3's Carbine rows
+///   (dt 1/30, RTHuman `+0x3C` 0x22, aim in the cone, hold; `gate_data/weapons/g3_fire_schedule.tsv`, the exe's bytes) from the
+///   first round on: the delay's bits, the clip, `+0x26`, `+0x32 & 0x3F` (the capture's stale bit 6 aside) and the hold count.
+///
+/// Negatives: a one-frame tap asks for no round; the stance held at 0 asks for none; a mapper pressing the trigger on the press
+/// frame differs from the bytes.
+#[test]
+fn the_gun_fires_through_the_per_frame_pass() {
+    use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame};
+    use mercs2_engine::combat::firing;
+    use mercs2_engine::onfoot::{EcsMapperWeapons, OnFootContext, OnFootMapper, ON_FOOT_MASK};
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    const CARBINE: u32 = 0x8000_7212;
+    const PLAYER: u32 = 0x4000_0014;
+    const DT: f32 = 1.0 / 30.0;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let weapon_templates = assets.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
+
+    // One world per run: `press_frame_trigger` is the negative mapper (TriggerPress on the press frame), `hold` the frames
+    // PrimaryAttack is held from frame 0, `stance0` the stance forced to 0 after the mapper.
+    let mut run = |hold: usize, stance0: bool, press_frame_trigger: bool, frames: usize| -> Vec<FireFrame> {
+        let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+        let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+        let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+        let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+        sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+        let pos = [2305.8, -33.7, 1516.1];
+        sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        let ops = sw.take_human_ops();
+        let mut game = mercs2_engine::havok::HavokGame::default();
+        drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+        let e = guids.borrow().entity_of(hero).expect("bound");
+        let carbine = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
+        {
+            let w = ecs.borrow();
+            w.get::<&mut RuntimeInventory>(e).expect("EquipmentLink's record").equipped_primary = Some(item);
+            let mut rw = w.get::<&mut RuntimeWeapon>(item).expect("the Carbine's RuntimeWeapon (its listener's complete)");
+            (rw.owner, rw.player) = (hero, PLAYER);
+            assert!(w.get::<&RuntimeWeaponProjectile>(item).is_ok(), "the Carbine's RWP (the WPB complete)");
+        }
+        let sw = RefCell::new(sw);
+        let mut rng = mercs2_core::random::Lcg::game();
+        let mut controllers = |rng: &mut mercs2_core::random::Lcg| {
+            let mut s = sw.borrow_mut();
+            mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, rng, &mut PassReads { sw: &mut s, guids: &guids, player: None }).unwrap_or_else(|e| panic!("{e}"));
+        };
+        // the rebuild with the rifle's class, then its top track's fade
+        for _ in 0..12 {
+            controllers(&mut rng);
+        }
+        let reported = RefCell::new(std::collections::BTreeSet::new());
+        let (mut events, mut camera) = (Vec::new(), Vec::new());
+        let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
+            let (actors, infinite, linked) = mercs2_engine::round_host::fire_snapshots(&ecs.borrow(), &guids.borrow());
+            let mut h = mercs2_engine::round_host::EngineFireHost {
+                guids: &guids,
+                stream: Some(&sw),
+                templates: Some(&weapon_templates),
+                actors: &actors,
+                infinite: &infinite,
+                linked: &linked,
+                players: 1,
+                events,
+                camera,
+                reported,
+            };
+            f(&mut h);
+        };
+        // the aim point: 50 m along the muzzle's forward
+        let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+        let rwp = *ecs.borrow().get::<&RuntimeWeaponProjectile>(item).unwrap();
+        host_of(&mut events, &mut camera, &reported, &mut |h| firing::muzzle_frame(&rwp, carbine, 0, &mut muzzle, h).unwrap_or_else(|e| panic!("{e}")));
+        let f = mercs2_engine::combat::projectile::forward(muzzle.quat);
+        let aim_point: [f32; 3] = std::array::from_fn(|k| muzzle.pos[k] + 50.0 * f[k]);
+
+        let player = mercs2_engine::player::PlayerController::new(mercs2_core::glam::Vec3::ZERO);
+        let mut mapper = OnFootMapper::default();
+        let mut held = 0u32;
+        let mut out = Vec::new();
+        for fr in 0..frames {
+            let mut keys = [false; 25];
+            keys[4] = fr < hold;
+            let rec = mercs2_engine::vehicle::controls::InputRecord::new([0; mercs2_engine::vehicle::controls::PAD_LEN], keys, [0.0, 0.0], 0.18, ON_FOOT_MASK, held);
+            held = rec.held;
+            let (stance, state_record, inventory) = {
+                let w = ecs.borrow();
+                let bits = w.get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 3;
+                let hsm = w.get::<&mercs2_engine::player::state_table::HsmRecords>(e).expect("idx42's HsmRecords");
+                let a = hsm.current_action().expect("a current state record");
+                let inv = w.get::<&RuntimeInventory>(e).unwrap();
+                let g = guids.borrow();
+                let k = |x: Option<mercs2_core::Entity>| x.map_or(0, |x| g.key_of(x).unwrap());
+                (
+                    mercs2_engine::player::Stance::of_bits(bits).unwrap(),
+                    (a.byte(0x1D).unwrap(), a.byte(0x1E).unwrap()),
+                    [k(inv.equipped_primary), k(inv.equipped_secondary), k(inv.weapon_in_use)],
+                )
+            };
+            let ctx = OnFootContext {
+                player: &player,
+                stance: Some(stance),
+                look: mercs2_core::glam::Vec3::Z,
+                aim_mode: false,
+                time_for_aim_state: 2.0,
+                character: hero,
+                inventory: Some(inventory),
+                state_record: Some(state_record),
+                grappling: false,
+                player_1a4_1a8: false,
+                local: true,
+                remote: false,
+                in_game: true,
+                aim_point,
+            };
+            let mut posted = None;
+            host_of(&mut events, &mut camera, &reported, &mut |h| {
+                let w = ecs.borrow();
+                let mut weapons = EcsMapperWeapons { world: &w, guids: &guids, host: h, reported: &mut std::collections::BTreeSet::new() };
+                posted = Some(mapper.map(&rec, ctx, DT, &mut weapons).unwrap_or_else(|e| panic!("frame {fr}: {e}")).locomotion.stance);
+                if press_frame_trigger && fr == 0 {
+                    use mercs2_engine::onfoot::MapperWeapons;
+                    let (mut rw, mut rwp) = weapons.rows(carbine).unwrap().unwrap();
+                    let mut inv = weapons.inventory(hero).unwrap();
+                    let records = firing::FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inv.as_mut(), rt_human: None };
+                    assert!(firing::trigger_press(records, carbine, false, weapons.host()).unwrap());
+                    weapons.store(carbine, &rw, rwp.as_ref(), inv.as_ref()).unwrap();
+                }
+            });
+            // `0x426D90` kind 3: the posted stance into RTHuman +0x3C bits 0-1
+            {
+                let w = ecs.borrow();
+                let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).unwrap();
+                if let Some(Some(s)) = posted {
+                    rt.flags_3c = (rt.flags_3c & 0xFFFC) | s.bits();
+                }
+                if stance0 {
+                    rt.flags_3c &= 0xFFFC;
+                }
+            }
+            controllers(&mut rng);
+            let aim_bit = ecs.borrow().get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 0x20 != 0;
+            let mut rounds = 0u32;
+            host_of(&mut events, &mut camera, &reported, &mut |h| {
+                let g = guids.clone();
+                let entity_of = move |k: u32| g.borrow().entity_of(k);
+                let g2 = guids.clone();
+                let key_of = move |x: mercs2_core::Entity| g2.borrow().key_of(x);
+                let mut pass = firing::FirePass { weapons: &[(item, carbine)], entity_of: &entity_of, key_of: &key_of, host: h, rng: &mut rng };
+                let mut spawn = |_: &mut mercs2_core::World, _: u32, _: &WeaponFrame, _: &mut mercs2_engine::combat::round_spawn::RoundParams| {
+                    rounds += 1;
+                    Ok(0)
+                };
+                let mut ticked = Vec::new();
+                firing::fire_pass(&mut ecs.borrow_mut(), DT, &mut pass, &mut spawn, &mut ticked).unwrap_or_else(|e| panic!("frame {fr}: {e}"));
+                assert_eq!(ticked.iter().filter_map(|t| t.unported).count(), 0, "frame {fr}: the hero's gun reaches no unported hand-off");
+            });
+            let rw = *ecs.borrow().get::<&RuntimeWeapon>(item).unwrap();
+            let rwp = *ecs.borrow().get::<&RuntimeWeaponProjectile>(item).unwrap();
+            out.push(FireFrame { trigger: rw.flags & 0x10 != 0, aim_bit, rounds, gun: (rw.fire_delay.to_bits(), rw.clip, rw.flags, rw.state & 0x3F, rwp.rounds_this_hold) });
+        }
+        out
+    };
+
+    // G3's Carbine rows at dt 1/30, stance bits 0x22, aim in the cone, hold
+    let g3: Vec<(u32, u16, u8, u8, u8)> = include_str!("../../mercs2_combat/gate_data/weapons/g3_fire_schedule.tsv")
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| c[0] == "f" && c[1..6] == ["Carbine", "0x3D088889", "0x22", "in", "hold"])
+        .map(|c| {
+            let h = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+            (h(c[8]), c[9].parse().unwrap(), h(c[11]) as u8, (h(c[12]) & 0x3F) as u8, c[14].parse().unwrap())
+        })
+        .collect();
+    assert_eq!(g3.len(), 104, "G3's Carbine 1/30 hold group");
+
+    let hold = run(40, false, false, 40);
+    assert!(!hold[0].trigger, "no trigger on the press frame (0x69D94B): {:?}", hold[0]);
+    assert!(hold[1].trigger, "the trigger goes down on the second held frame (0x69D95B): {:?}", hold[1]);
+    for (fr, f) in hold.iter().enumerate() {
+        assert!(f.rounds == 0 || f.aim_bit, "frame {fr}: a round before the aim bit 0x20 (0x51ADA2): {f:?}");
+    }
+    let first = hold.iter().position(|f| f.rounds > 0).expect("the held gun fires");
+    let n = hold.len() - first;
+    let got: Vec<_> = hold[first..].iter().map(|f| f.gun).collect();
+    assert_eq!(got, g3[..n].to_vec(), "from the first round (frame {first}) the gun's records equal G3's Carbine rows");
+    // the Carbine shoots one bullet a round: the spawns asked for are the hold count G3 reaches
+    assert_eq!(hold.iter().map(|f| f.rounds).sum::<u32>(), u32::from(g3[n - 1].4), "the rounds asked for");
+    println!("[fire] first round on frame {first} (the aim bit from frame {}); {n} frames equal G3's Carbine rows", hold.iter().position(|f| f.aim_bit).unwrap());
+
+    // negatives
+    let tap = run(1, false, false, 30);
+    assert!(tap.iter().all(|f| f.rounds == 0 && !f.trigger), "a one-frame tap fires nothing: {tap:?}");
+    let still = run(40, true, false, 30);
+    assert!(still.iter().all(|f| f.rounds == 0), "stance 0 held: no aim bit, no round");
+    let early = run(40, false, true, 40);
+    assert!(early[0].trigger, "the negative mapper presses on the press frame");
+    assert_ne!(early.iter().map(|f| f.trigger).collect::<Vec<_>>(), hold.iter().map(|f| f.trigger).collect::<Vec<_>>(), "pressing on the press frame differs from the bytes");
+}
