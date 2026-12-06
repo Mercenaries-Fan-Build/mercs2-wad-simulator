@@ -172,7 +172,7 @@ pub struct CivInit<'a> {
 
 /// `0x739030..0x7390FE` and `0x7390B1..0x739105`: the two vectors the orientation quaternion `q` gives,
 /// `(y*(w*s) + x*(z*s), y*(z*s) - x*(w*s), (w*(w*s) + z*(z*s)) - 1)` with `s = 2 / |q|^2`, in the exe's order.
-fn orientation_axis(q: [f32; 4]) -> [f32; 3] {
+pub(crate) fn orientation_axis(q: [f32; 4]) -> [f32; 3] {
     let [x, y, z, w] = q;
     let n = ((x * x + y * y) + z * z) + w * w;
     let s = 2.0f32 / n;
@@ -183,7 +183,7 @@ fn orientation_axis(q: [f32; 4]) -> [f32; 3] {
 
 /// `0x823BC0`: the heading of the orientation, `atan2(x*(z*s) + y*(w*s), (z*(z*s) + w*(w*s)) - 1)`, 0 when both are zero
 /// (`[0x1176710]` and `[0x1176714]` hold zero in the exe's data).
-fn orientation_heading(q: [f32; 4]) -> f32 {
+pub(crate) fn orientation_heading(q: [f32; 4]) -> f32 {
     let [x, y, z, w] = q;
     let n = ((x * x + y * y) + z * z) + w * w;
     let s = 2.0f32 / n;
@@ -248,7 +248,7 @@ impl CivLandMovement {
             let ok = self.samplers[i].bind(input.guid, input.handles[i], &input.lookups[i], &mut find);
             self.bound &= ok;
         }
-        self.global_srt = GlobalSrt::init(input.bones);
+        self.global_srt.init(input.bones);
         self.foot.init(input.bones, input.guid);
         for slot in 0..3 {
             let t = &mut self.blend.slots_mut()[slot];
