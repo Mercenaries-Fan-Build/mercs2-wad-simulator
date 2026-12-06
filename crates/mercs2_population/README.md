@@ -48,7 +48,16 @@ then the roads reached through the junctions at each end, breadth first through 
 the active road nearest player `p`: `RoadTable::nearest` (`0x4DF0C0`, each road's entry box grown by the
 radius, its lookup and lane types) with `PathSpline::nearest` (`0x461540`, the nearest of the path's points
 through the entry's matrix, then the projection on the segment after it), gate P12
-(`tests/nearest_road_gate.rs`) on both captures; nothing calls it yet.
+(`tests/nearest_road_gate.rs`) on both captures. Where the player stands on that road is the road's frame
+at the nearest `t`: `PathSpline::frame` (`0x4DC990`: the segment `0x461470`, the Hermite point and
+derivative `0x41BED0`, the direction and the flat across vector through the entry's matrix) and the lane
+`placer::lane_select` (`0x502650`), gate P13 (`tests/path_frame_gate.rs`) on both captures. `driver`
+ports `FUN_00503020`'s per-player section `0x503603..0x503CA7` (`player_roads`, gate P14,
+`tests/player_roads_gate.rs`, run from the head's own frame on the mid-mission capture): the words
+`0xED557C` / `0xED558C` / `0xED562C` / `0xED563C`, the frame's carried forward vector and `+0x4C`, the
+`RtPopMembership` call it makes (`Membership`, whose consumer `0x504680` / `0x504720` / the 7 / 8 inline
+removal is not ported) and the fill request of list `p`. The head and the tail of `0x503020` are not
+ported; nothing calls `player_roads` yet.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
 region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
@@ -104,8 +113,7 @@ Provenance as the source itself states it:
 | Enums | Recovered from exe `.rdata`: `TrafficControlEnum` @`0xbc75fc` (6), `DynamicRoadTypeEnum` @`0xbc675c` (2), `FlowControlTypeEnum` @`0xbc6734` (2), `NeedTypeEnum` @`0xbc6118` (5). |
 | `SPAWN_EVENT_HASH` | `0x7962caf5` — the `Event.Post` hash the spawn pipeline fires, PC `FUN_004b7ab0(0x7962caf5, …)` (code map §9). |
 
-**Deliberately not built** (per the code map's §11 reimpl disposition): the main ambient driver body
-`FUN_00503020` (unread), the terminal spawn worker `0x24F3200` (SecuROM-VM dispatched — the seam that turns a
+**Deliberately not built** (per the code map's §11 reimpl disposition): the terminal spawn worker `0x24F3200` (SecuROM-VM dispatched — the seam that turns a
 `SpawnRequest` into an entity), the 9 binding-table-only cfunc bodies (§7), and the CacheIn/CacheOut
 kept-ring (streaming-coupled). These are represented as inputs and seams, never as invented bodies.
 
