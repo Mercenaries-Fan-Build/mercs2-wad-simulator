@@ -4325,7 +4325,7 @@ mod tests {
             let mut w = world.borrow_mut();
             use mercs2_combat::components::{Equipment, EquipmentType, RuntimeInventory};
             let ch = w.spawn((RuntimeInventory::default(), mercs2_core::HumanState::default()));
-            let row = |class| Equipment { class, local_hardpoint: 0, remote_hardpoint: 0 };
+            let row = |class| Equipment { class, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: 0 };
             let rifle = w.spawn((row(EquipmentType::Primary),));
             let carbine = w.spawn((row(EquipmentType::Primary),));
             let pistol = w.spawn((row(EquipmentType::Secondary),));
@@ -4421,7 +4421,7 @@ mod tests {
             let rifle = {
                 let mut w = world.borrow_mut();
                 let ch = w.spawn((RuntimeInventory::default(),));
-                let rifle = w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: 0 },));
+                let rifle = w.spawn((Equipment { class: EquipmentType::Primary, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: 0 },));
                 if row {
                     w.insert_one(rifle, mercs2_combat::inventory::WeaponListener::Thrown.record()).unwrap();
                 }
