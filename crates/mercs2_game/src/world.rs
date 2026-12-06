@@ -195,12 +195,6 @@ pub(crate) const LOAD_STAGES: u32 = LOAD_PHASES.len() as u32;
 /// which states its machine reaches.
 const DEFAULT_PROP_HEALTH: f32 = 250.0;
 
-/// Player weapon: eye/muzzle height above the feet, the raycast range, and the full-auto fire interval
-/// (≈600 rpm) that gates PrimaryAttack.
-const PLAYER_EYE_HEIGHT: f32 = 1.6;
-const PLAYER_WEAPON_RANGE: f32 = 300.0;
-const PLAYER_FIRE_INTERVAL: f32 = 0.1;
-
 pub(crate) fn load_world_data(
     wadpath: &str,
     load_cells: bool,
@@ -1156,9 +1150,8 @@ pub struct Mercs2Game {
     watermap: Option<mercs2_engine::water_sim::Watermap>,
     /// The water time the water node draws with, set each frame from the sim's water clock.
     water_clock: mercs2_engine::water::WaterClock,
-    fire_cooldown: f32,
-    /// Whether the raycast fire stand-in has printed its `[stand-in]` line.
-    fire_stand_in_said: bool,
+    /// The on-foot mapper's weapon-section hand-offs already reported, by address.
+    mapper_reported: std::collections::BTreeSet<u32>,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The live-bridge server (see [`crate::bridge_host`]), if the REPL port was free at boot. `update` drains
@@ -1331,8 +1324,7 @@ impl Mercs2Game {
             hmap: None,
             watermap: None,
             water_clock: mercs2_engine::water::WaterClock::default(),
-            fire_cooldown: 0.0,
-            fire_stand_in_said: false,
+            mapper_reported: std::collections::BTreeSet::new(),
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             // Start the live-bridge server (see `bridge_host`). `None` if the port is busy (the retail
@@ -2440,6 +2432,9 @@ impl Mercs2Game {
         }
         self.runtime.gameplay.set_material_params(data.material_params);
         self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
+        // The fire path's hardpoints (the streaming world's model instances) and shot cones (the game's random state).
+        let rng = self.script_host.borrow().game_rng();
+        self.runtime.gameplay.set_fire_reads(self.stream.clone(), rng);
 
 
         // The water surface (render-graph node).
@@ -2899,23 +2894,67 @@ impl Mercs2Game {
                     let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::new(yaw, -pitch));
                     // The on-foot mapper (`FUN_0069C100`): the move on the camera's flattened look, the
                     // sprint, jump, crouch and aim-stance records, and the camera's look records.
-                    let aim_mode = self.script_host.borrow().player().roster.local().is_some_and(|p| p.aim_mode != 0);
-                    // The weapon the hero holds: its `RuntimeInventory`'s primary (`FUN_00527500`), the
-                    // Carbine `SetAllWeapons` gave it, placed in its hand by the link solve.
-                    let holding = self.player.entity.is_some_and(|pe| mercs2_engine::combat::inventory::primary_weapon(&ctx.world.borrow(), pe).is_some());
+                    let (aim_mode, viewport, remote, aim_point) = {
+                        let host = self.script_host.borrow();
+                        let players = host.player();
+                        let p = players.roster.local();
+                        (p.is_some_and(|p| p.aim_mode != 0), p.map_or(-1, |p| p.viewport), p.is_some_and(|p| p.remote), p.map_or([0.0; 3], |p| p.reticle.aim))
+                    };
+                    let character = self.script_host.borrow().local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).expect("the hero on foot has a character");
                     let stance = self.player.stance(&ctx.world.borrow()).unwrap_or_else(|e| panic!("[player] {e}"));
-                    let frame = self.onfoot.map(
-                        &record,
-                        mercs2_engine::onfoot::OnFootContext {
-                            player: &self.player,
-                            stance,
-                            look: camera.forward(),
-                            armed: holding && !self.player.swim.is_swimming(),
-                            aim_mode,
-                            time_for_aim_state: self.time_for_aim_state,
-                        },
-                        dt,
-                    );
+                    // The mapper's weapon section reads the raw RuntimeInventory `+0x00` / `+0x04` / `+0x20` (`0x69C2CC`) and the
+                    // HSM human's current state record (`+0x1D`, `+0x1E`).
+                    let (inventory, state_record) = {
+                        let w = ctx.world.borrow();
+                        let guids = self.guids.borrow();
+                        let key = |e: Option<mercs2_core::Entity>| e.map_or(0, |e| guids.key_of(e).unwrap_or_else(|| panic!("[weapons] the hero's inventory slot {e:?} has no key")));
+                        let inventory = self.player.entity.and_then(|pe| {
+                            w.get::<&mercs2_engine::combat::components::RuntimeInventory>(pe).ok().map(|i| [key(i.equipped_primary), key(i.equipped_secondary), key(i.weapon_in_use)])
+                        });
+                        // STAND-IN (inventory row 20): nothing in the port sets the HSM stance to Swim (its setter's Swim
+                        // path is the anim stream's), so a swimming hero takes Swim/Idle's bytes (+0x1D 0, +0x1E 0, gate G32).
+                        let state_record = if self.player.swim.is_swimming() {
+                            Some((0, 0))
+                        } else {
+                            self.player.entity.and_then(|pe| w.get::<&mercs2_engine::player::state_table::HsmRecords>(pe).ok().and_then(|h| {
+                                h.current_action().map(|a| (a.byte(0x1D).unwrap_or_else(|e| panic!("[weapons] {e}")), a.byte(0x1E).unwrap_or_else(|e| panic!("[weapons] {e}"))))
+                            }))
+                        };
+                        (inventory, state_record)
+                    };
+                    let context = mercs2_engine::onfoot::OnFootContext {
+                        player: &self.player,
+                        stance,
+                        look: camera.forward(),
+                        aim_mode,
+                        time_for_aim_state: self.time_for_aim_state,
+                        character,
+                        inventory,
+                        state_record,
+                        // STAND-INS (inventory row 26): the grapple byte (PhysicsActor +0x2F4) is written only by the
+                        // grapple, which no stream has ported; player +0x1A4 / +0x1A8 are 0 in both captures and their
+                        // writers are not read; the port has no game-state machine, and the on-foot mapper runs only in
+                        // the game the boot enters as "ingame" (0x57B5E35A, all three captures).
+                        grappling: false,
+                        player_1a4_1a8: false,
+                        local: viewport != -1 && !remote,
+                        remote: viewport != -1 && remote,
+                        in_game: true,
+                        aim_point,
+                    };
+                    let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+                    let guids = self.guids.clone();
+                    let onfoot = &mut self.onfoot;
+                    let frame = {
+                        let w = ctx.world.borrow();
+                        let mut reported = std::mem::take(&mut self.mapper_reported);
+                        let frame = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+                            let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+                            onfoot.map(&record, context, dt, &mut weapons)
+                        });
+                        self.mapper_reported = reported;
+                        frame.unwrap_or_else(|e| panic!("[weapons] {e}"))
+                    };
                     // The controller reads the world through `LocomotionQuery` rather than taking the collider,
                     // heightmap and watermap as separate parameters — it lives in `mercs2_player` now, and a
                     // leaf crate cannot name `mercs2_water` or the engine's heightmap. `SceneLocomotion`
@@ -2965,26 +3004,6 @@ impl Mercs2Game {
                     camera_water = Some((camera.collision.under_water, camera.collision.above_water));
                     // A vehicle's stand-in camera starts from where this one looks.
                     (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
-                    // Player weapon fire — STAND-IN (raycast + invented range/interval; the real path is the
-                    // equipped weapon's `Weapon.*` fire through its `wpn_*` stats). Gated on actually holding a
-                    // weapon, so with no equipped gun (e.g. the unarmed PMC) there is no fire.
-                    self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
-                    let can_fire = holding && !self.player.swim.is_swimming();
-                    if can_fire && input_on && inp.held(Action::PrimaryAttack) && self.fire_cooldown <= 0.0 {
-                        if !self.fire_stand_in_said {
-                            self.fire_stand_in_said = true;
-                            println!(
-                                "[stand-in] player fire: a raycast of {PLAYER_WEAPON_RANGE} m every {PLAYER_FIRE_INTERVAL} s from the eye, not the held weapon's Weapon.* fire (the round spawn through the fire command is not wired)"
-                            );
-                        }
-                        self.fire_cooldown = PLAYER_FIRE_INTERVAL;
-                        let aim = human_view.forward;
-                        let eye = self.player.pos + Vec3::Y * PLAYER_EYE_HEIGHT;
-                        if let Some(t) = mercs2_engine::physics::broadphase::raycast(self.runtime.gameplay.physics().tris(), eye, aim, PLAYER_WEAPON_RANGE) {
-                            let point = eye + aim * t;
-                            self.runtime.push_impact(mercs2_engine::combat::Impact::from_hit(point, Vec3::ZERO, aim, false));
-                        }
-                    }
                     human_view.matrix()
                 }
             }
@@ -3444,6 +3463,21 @@ impl Mercs2Game {
                 let mut frame = self.runtime.frame(viewers, &links);
                 frame.actors = &actors;
                 self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
+            }
+            // The fire path's posts this step (the mapper's and the weapon driver's): the weapon event queue `0x01271990`
+            // and the camera message ring `0x011C2B68` are the script host's.
+            let (events, camera) = self.runtime.gameplay.take_fire_posts();
+            for e in events {
+                host.post_weapon_event(e);
+            }
+            for c in camera {
+                let f = f32::from_bits;
+                host.post_camera(mercs2_engine::camera_shake::CameraPost {
+                    record: mercs2_engine::vehicle::controls::CameraRecord { h0: c[0], h1: c[1], id: c[2], value: f(c[3]) },
+                    f2: f(c[4]),
+                    pos: [f(c[5]), f(c[6]), f(c[7])],
+                    key: c[8],
+                });
             }
             // The delete queue's consumer (`0x004C9B7D`) after the weapon driver, its frame's relation borrow gone.
             self.runtime
