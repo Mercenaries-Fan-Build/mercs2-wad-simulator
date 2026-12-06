@@ -539,52 +539,59 @@ impl RoadArms {
     }
 }
 
-/// The `RtRoadIntersection` container `0x17BFE28` (ctor `0x647040`; its map at `0x17BFE40`): an open-addressed key
-/// table whose slot index also places the element (`0x2460CF1`: block `[0x17BFE60 + 4(i >> shift)]` +
-/// (i & (page - 1)) × 0xC4).
+/// A component container's key map: the `RtRoadIntersection` map `0x17BFE40` (container `0x17BFE28`) and the
+/// `RtPopMembership` map `0x17BFA80` (container `0x17BFA68`) share the layout and the code (probe `0x64A090`, insert
+/// `0x64A600`, grow `0x64A1D0`, remove `0x64A0D0`): an open-addressed key table whose slot index also places the row
+/// (`0x2460CF1`: block `[pages + 4(i >> shift)]` + (i & (page - 1)) × stride).
 #[derive(Clone, Debug, PartialEq)]
-pub struct RoadIntersections {
-    /// `[0x17BFE5C]`, `[0x17BFE48]` slots, [`NO_KEY`] when empty.
+pub struct ComponentMap<V> {
+    /// `[+0x1C]`, `[+0x8]` slots, [`NO_KEY`] when empty.
     pub keys: Vec<u32>,
-    /// `[0x17BFE54]`: the probe's multiplier.
+    /// `[+0x14]`: the probe's multiplier.
     pub multiplier: u32,
-    /// `[0x17BFE30]`: bit 3 = look a key up only in this table.
+    /// The container's flags `[map - 0x10]` (`[0x17BFE30]`, `[0x17BFA70]`): bit 3 = look a key up only in this table.
     pub flags: u32,
-    /// The element of each key slot (same length as `keys`).
-    pub arms: Vec<RoadArms>,
-    /// `[0x17BFE44]`: the keys held.
+    /// The row of each key slot (same length as `keys`).
+    pub rows: Vec<V>,
+    /// `[+0x4]`: the keys held.
     pub count: usize,
-    /// `[0x17BFE58]`: incremented by every insert of a key the table lacks (`0x64A667`).
+    /// `[+0x18]`: incremented by every insert of a key the table lacks (`0x64A667`).
     pub changes: u32,
-    /// `[0x17BFE50]`: the elements per page; a grow adds this many slots. The ctor writes 0x100; `cdbsizes.ini`
-    /// `[presize]` `RtRoadIntersection 320 64` makes it 0x40 (both captures).
+    /// `[+0x10]`: the rows per page; a grow adds this many slots. The `RtRoadIntersection` ctor writes 0x100;
+    /// `cdbsizes.ini` `[presize]` `RtRoadIntersection 320 64` makes it 0x40 (both captures).
     pub page: usize,
-    /// `[0x17BFE68]`: the slots of the first grow of an empty table (ctor 0x100; 0x140 in both captures).
+    /// `[+0x28]`: the slots of the first grow of an empty table (`RtRoadIntersection`: ctor 0x100; 0x140 in both
+    /// captures).
     pub initial: usize,
-    /// `[0x17BFE70]`: the junction walk counts each build that added a key (`0x4DFA78`).
-    pub built: u32,
+    /// `[+0x30]`: the change counter its owners bump: the junction walk after a build that added a key (`[0x17BFE70]`,
+    /// `0x4DFA78`); the membership make after an add (`[0x17BFAB0]`, `0x5047D7`) and every removal (`0x5E0580` adds 1
+    /// to `[container + 0x48]`).
+    pub revision: u32,
 }
 
-impl Default for RoadIntersections {
+/// The `RtRoadIntersection` container's map (ctor `0x647040`), rows of [`RoadArms`] (0xC4 bytes).
+pub type RoadIntersections = ComponentMap<RoadArms>;
+
+impl<V: Copy + Default> Default for ComponentMap<V> {
     fn default() -> Self {
-        RoadIntersections::new()
+        ComponentMap::new()
     }
 }
 
-impl RoadIntersections {
-    /// The ctor `0x647040`'s state: no slots, multiplier `0x9E3779B9`, flags `0x18`, pages of 0x100, a first grow to
-    /// 0x100 slots.
-    pub fn new() -> RoadIntersections {
-        RoadIntersections {
+impl<V: Copy + Default> ComponentMap<V> {
+    /// The `RtRoadIntersection` ctor `0x647040`'s state: no slots, multiplier `0x9E3779B9`, flags `0x18`, pages of
+    /// 0x100, a first grow to 0x100 slots.
+    pub fn new() -> ComponentMap<V> {
+        ComponentMap {
             keys: Vec::new(),
             multiplier: 0x9E37_79B9,
             flags: 0x18,
-            arms: Vec::new(),
+            rows: Vec::new(),
             count: 0,
             changes: 0,
             page: 0x100,
             initial: 0x100,
-            built: 0,
+            revision: 0,
         }
     }
 
@@ -604,7 +611,7 @@ impl RoadIntersections {
             }
             i = if i + 1 < n { i + 1 } else { 0 };
         }
-        Err(format!("{at}: the RtRoadIntersection table is full and lacks key 0x{key:08X}; retail loops forever"))
+        Err(format!("{at}: the component map is full and lacks key 0x{key:08X}; retail loops forever"))
     }
 
     /// The probe at `0x2460DC3` (`0x2460E48` is its twin; `0x64A090` with the walk's `cmp [keys + 4 slot], -1`): the
@@ -613,15 +620,14 @@ impl RoadIntersections {
         Ok(self.probe(key, "0x2460DD9")?.filter(|&s| self.keys[s] == key))
     }
 
-    /// `FUN_0064A600` (`edi` = the map `0x17BFE40`; key, element; ret 8): a held key's element is overwritten
-    /// (`0x64A645`); else `changes` + 1, the table grows when the count equals `trunc(f32(slots) × 0.8)`
-    /// (`cvtsi2ss`, `mulsd [0xBEB510]`, `cvttsd2si`, `0x64A69C`) to slots + `page`, or to `initial` when it has none
-    /// (`0x64A6AD`), then the key and element go in the slot the probe finds and the count + 1. `Ok(true)` when the key
-    /// was added.
-    pub fn insert(&mut self, key: u32, arms: RoadArms) -> Result<bool, String> {
+    /// `FUN_0064A600` (`edi` = the map; key, row; ret 8): a held key's row is overwritten (`0x64A645`); else one more
+    /// `changes`, the table grows when the count equals `trunc(f32(slots) × 0.8)` (`cvtsi2ss`, `mulsd [0xBEB510]`,
+    /// `cvttsd2si`, `0x64A69C`) to slots + `page`, or to `initial` when it has none (`0x64A6AD`), then the key and row
+    /// go in the slot the probe finds and the count + 1. `Ok(true)` when the key was added.
+    pub fn insert(&mut self, key: u32, row: V) -> Result<bool, String> {
         if let Some(s) = self.probe(key, "0x64A60D")? {
             if self.keys[s] != NO_KEY {
-                self.arms[s] = arms;
+                self.rows[s] = row;
                 return Ok(false);
             }
         }
@@ -633,35 +639,61 @@ impl RoadIntersections {
         }
         let s = self.probe(key, "0x64A6BD")?.ok_or_else(|| format!("0x64A6BD: no slot for 0x{key:08X} after the grow"))?;
         self.keys[s] = key;
-        self.arms[s] = arms;
+        self.rows[s] = row;
         self.count += 1;
         Ok(true)
     }
 
-    /// The grow `0x64A1D0` = `[0x245DC3C]` (`0x2E90000` in both captures): the elements copied out, the key slots
-    /// set to `slots` empty ones, then each held key of the old slots, in slot order, re-inserted with its element by
-    /// `0x64A160` = `[0x2459728]` = `0x2481420` (the first empty slot from `(multiplier × key) mod slots`, no key
-    /// compare). The count and `changes` stay.
+    /// `0x64A160` = `[0x2459728]` = `0x2481420`: key and row into the first empty slot from
+    /// `(multiplier × key) mod slots`, no key compare, the count untouched.
+    fn place(&mut self, key: u32, row: V) -> Result<(), String> {
+        let slots = self.keys.len();
+        let mut i = (self.multiplier.wrapping_mul(key) % slots as u32) as usize;
+        let mut left = slots;
+        while self.keys[i] != NO_KEY {
+            left -= 1;
+            if left == 0 {
+                return Err(format!("0x2481441: no empty slot for 0x{key:08X} in {slots}; retail loops forever"));
+            }
+            i = if i + 1 < slots { i + 1 } else { 0 };
+        }
+        self.keys[i] = key;
+        self.rows[i] = row;
+        Ok(())
+    }
+
+    /// The grow `0x64A1D0` = `[0x245DC3C]` (`0x2E90000` in both captures): the rows copied out, the key slots set to
+    /// `slots` empty ones, then each held key of the old slots, in slot order, placed again with its row
+    /// (`0x64A160`). The count and `changes` stay.
     fn grow(&mut self, slots: usize) -> Result<(), String> {
         let keys = std::mem::replace(&mut self.keys, vec![NO_KEY; slots]);
-        let arms = std::mem::replace(&mut self.arms, vec![RoadArms::default(); slots]);
-        for (k, a) in keys.into_iter().zip(arms) {
-            if k == NO_KEY {
-                continue;
+        let rows = std::mem::replace(&mut self.rows, vec![V::default(); slots]);
+        for (k, r) in keys.into_iter().zip(rows) {
+            if k != NO_KEY {
+                self.place(k, r)?;
             }
-            let mut i = (self.multiplier.wrapping_mul(k) % slots as u32) as usize;
-            let mut left = slots;
-            while self.keys[i] != NO_KEY {
-                left -= 1;
-                if left == 0 {
-                    return Err(format!("0x2481441: no empty slot for 0x{k:08X} in {slots}; retail loops forever"));
-                }
-                i = if i + 1 < slots { i + 1 } else { 0 };
-            }
-            self.keys[i] = k;
-            self.arms[i] = a;
         }
         Ok(())
+    }
+
+    /// The removal its callers make (`0x5E0580`, `0x503202..0x50321B`, `0x503B77..0x503B9E`): with slots, the probe
+    /// `0x64A090` and, when it stops at the key, `0x64A0D0` = `[0x2458570]` = `0x621C40` (both captures; `ecx` = map,
+    /// `eax` = slot): the slot emptied and the count - 1, then each key of the run after it (from slot + 1, wrapping,
+    /// to the next empty slot) emptied and placed again with its row (`0x64A160`). `Ok(true)` when the key was held.
+    /// The callers' change counter is theirs ([`ComponentMap::revision`]).
+    pub fn remove(&mut self, key: u32) -> Result<bool, String> {
+        let Some(s) = self.probe(key, "0x64A090")?.filter(|&s| self.keys[s] == key) else { return Ok(false) };
+        let n = self.keys.len();
+        self.keys[s] = NO_KEY;
+        self.count -= 1;
+        let mut j = if s + 1 < n { s + 1 } else { 0 };
+        while self.keys[j] != NO_KEY {
+            let (k, r) = (self.keys[j], self.rows[j]);
+            self.keys[j] = NO_KEY;
+            self.place(k, r)?;
+            j = if j + 1 < n { j + 1 } else { 0 };
+        }
+        Ok(true)
     }
 }
 
@@ -879,8 +911,8 @@ pub fn road_region_tail(
     pool: &RegionPool,
     lines: &dyn LineRegions,
 ) -> Result<Vec<usize>, String> {
-    if roads.arms.len() != roads.keys.len() {
-        return Err(format!("RtRoadIntersection: {} elements for {} key slots", roads.arms.len(), roads.keys.len()));
+    if roads.rows.len() != roads.keys.len() {
+        return Err(format!("RtRoadIntersection: {} elements for {} key slots", roads.rows.len(), roads.keys.len()));
     }
     let mut done = Vec::new();
     if changed {
@@ -893,7 +925,7 @@ pub fn road_region_tail(
             if queue.len() < ROAD_QUEUE {
                 queue.push(k);
             } else {
-                arm_regions(pool, lines, &mut roads.arms[s])?;
+                arm_regions(pool, lines, &mut roads.rows[s])?;
                 done.push(s);
             }
         }
@@ -909,7 +941,7 @@ pub fn road_region_tail(
             ));
         }
         if let Some(s) = found {
-            arm_regions(pool, lines, &mut roads.arms[s])?;
+            arm_regions(pool, lines, &mut roads.rows[s])?;
             done.push(s);
             budget -= 1;
         }
