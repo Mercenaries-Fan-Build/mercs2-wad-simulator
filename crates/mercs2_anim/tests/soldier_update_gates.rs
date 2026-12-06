@@ -1,8 +1,8 @@
 //! Gate A12: `mercs2_anim::soldier::LandMovement::update` (Update `0x73CC40` and every handler it reaches) against the exe's
 //! bytes run frame after frame in the notes emulator on the on-foot hero's soldier node of the clean-load and Mattias captures
 //! ([`a12_soldier_update_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/a12_soldier_update_emu.py),
-//! sha256 `1aa706c5…6d65ab`). Tables `gate_data/a12/a12_clean.tsv` (sha256 `6a3383d4…386613a`) and `a12_mattias.tsv`
-//! (`45a59326…49360f8e`).
+//! sha256 `22981653…fd975f000`). Tables `gate_data/a12/a12_clean.tsv` (sha256 `81f559a2…7bf68163`) and `a12_mattias.tsv`
+//! (`b641b3b6…fa1e74ff`).
 //!
 //! Each case starts from the captured node, applies the generator's edits (stance bits, crouch, the actor's velocity and
 //! heading, turned facings, the player byte, the fidget delay, a heavy aim track) and runs the port with the frame's reads as
@@ -336,7 +336,7 @@ fn run_case(g: &Gate, case: &str, errors: &mut Vec<String>) -> Run {
 fn gate(name: &'static str) {
     let g = Gate::load(name);
     let cases = g.cases();
-    assert_eq!(cases.len(), 16, "{name}: cases {cases:?}");
+    assert_eq!(cases.len(), 17, "{name}: cases {cases:?}");
     let mut errors = Vec::new();
     let mut runs = std::collections::HashMap::new();
     for case in &cases {
@@ -362,6 +362,10 @@ fn gate(name: &'static str) {
     assert!(to1[6..].iter().all(|&b| b), "{name} aim2_to_1: the bit set in stance 2 stays through stance 1 ({to1:?})");
     let t = &runs["aim2_to_1"].t11a8;
     assert!(t[9] == (1.0, 1.0) && t[10].1 < 1.0, "{name} aim2_to_1: full before frame 11, fading out from it ({t:?})");
+    // Stance 1 then 0 (frame 14): the aim leave of state 1 is 0x7406F0, which does not touch the bit, and the setter no
+    // longer runs (+0x15EC 0): the bit stays set with no aim.
+    let to0 = bit("aim2_to_1_to_0");
+    assert!(to0[6..].iter().all(|&b| b) && !runs["aim2_to_1_to_0"].aiming[13], "{name} aim2_to_1_to_0: the bit outlives the aim ({to0:?})");
 
     // Negative control 1 (`>=` for `==` at 0x74053C): the heavy track's weight · eased passes 1.0 while aiming in some frame
     // the exe leaves the bit clear, so a `>=` test would set it.
