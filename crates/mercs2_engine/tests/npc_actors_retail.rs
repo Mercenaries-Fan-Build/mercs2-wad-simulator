@@ -2015,7 +2015,8 @@ fn the_gun_fires_through_the_per_frame_pass() {
 ///   the round spawn's worker `0x00531986` makes no round in the engine (reported), and `FUN_0051E550` posts them only after a
 ///   round with a key (`0x0051EA0E`..).
 ///
-/// Negative: the stance held at 0 asks for no round and the clip stays full.
+/// Negative: the stance held at 0 asks for no round and the clip stays full. An empty gun (clip and reserve 0) held in the
+/// same way asks for no round and drains exactly the dry fire `{carbine, 0x12EBCA98, 0, 0}` (`firing::dry_fire`).
 #[test]
 fn the_gun_fires_through_the_runtime_tick() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame};
@@ -2033,7 +2034,8 @@ fn the_gun_fires_through_the_runtime_tick() {
 
     // (the gun's records each frame, the clip at the start, the weapon events drained, the camera posts drained, the
     // Carbine's and the hero's keys)
-    let mut run = |stance0: bool, frames: usize| -> (Vec<FireFrame>, u16, Vec<[u32; 4]>, usize, (u32, u32)) {
+    type RunOut = (Vec<FireFrame>, u16, Vec<[u32; 4]>, usize, (u32, u32));
+    let mut run = |stance0: bool, frames: usize, empty: bool| -> RunOut {
         let weapon_templates = assets.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
         let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
         let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
@@ -2081,6 +2083,11 @@ fn the_gun_fires_through_the_runtime_tick() {
         // the rebuild with the rifle's class, then its top track's fade
         for _ in 0..12 {
             controllers();
+        }
+        if empty {
+            let w = ecs.borrow();
+            let mut rw = w.get::<&mut RuntimeWeapon>(item).expect("the Carbine's RuntimeWeapon");
+            (rw.clip, rw.reserve) = (0, 0);
         }
         let clip0 = ecs.borrow().get::<&RuntimeWeapon>(item).unwrap().clip;
         // the aim point: 50 m along the muzzle's forward, through the runtime's fire host
@@ -2190,7 +2197,7 @@ fn the_gun_fires_through_the_runtime_tick() {
         .collect();
     assert_eq!(g3.len(), 104, "G3's Carbine 1/30 hold group");
 
-    let (hold, clip0, posts, camera_posts, keys) = run(false, 40);
+    let (hold, clip0, posts, camera_posts, keys) = run(false, 40, false);
     assert!(!hold[0].trigger && hold[1].trigger, "the trigger goes down on the second held frame: {:?}", &hold[..2]);
     for (fr, f) in hold.iter().enumerate() {
         assert!(f.rounds == 0 || f.aim_bit, "frame {fr}: a round before the aim bit 0x20 (0x51ADA2): {f:?}");
@@ -2208,7 +2215,15 @@ fn the_gun_fires_through_the_runtime_tick() {
     println!("[fire] runtime tick: first round on frame {first}; {n} frames equal G3's Carbine rows; {asked} rounds asked; posts {posts:08X?}");
 
     // negative: the stance held at 0
-    let (still, clip_still, _, _, _) = run(true, 30);
+    let (still, clip_still, _, _, _) = run(true, 30, false);
     assert!(still.iter().all(|f| f.rounds == 0), "stance 0 held: no round");
     assert_eq!(still[still.len() - 1].gun.1, clip_still, "stance 0 held: the clip stays full");
+
+    // an empty gun (clip and reserve 0) held: no round, and the press's dry fire is the one post drained through the tick
+    let (dry, _, dry_posts, dry_camera, dry_keys) = run(false, 30, true);
+    assert!(dry.iter().all(|f| f.rounds == 0), "an empty gun fires no round");
+    assert_eq!(dry_keys, keys, "the same Carbine and hero");
+    assert_eq!(dry_posts, [[keys.0, firing::EVENT_DRY_FIRE, 0, 0]], "the dry fire on the press is the one post drained");
+    assert_eq!(dry_camera, 0, "no camera shot");
+    println!("[fire] runtime tick, empty gun: posts {dry_posts:08X?}");
 }
