@@ -5022,6 +5022,12 @@ impl StreamingWorld {
     /// `Transform` the port draws it at) is moved in the ECS world attached to the streaming world; with none
     /// attached, or that world borrowed by the caller, such a child is an error.
     fn link_flush(&mut self) -> Result<(), String> {
+        // Inside a presented step's layer requests the caller's world is the lent one ([`Self::lend`]).
+        if let Some(mut w) = self.lent.take() {
+            let result = self.link_solve(Some(&mut w), true);
+            self.lent = Some(w);
+            return result;
+        }
         let ecs = self.world.clone();
         let mut guard = ecs.as_ref().and_then(|w| w.try_borrow_mut().ok());
         self.link_solve(guard.as_deref_mut(), true)
