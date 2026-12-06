@@ -1607,6 +1607,11 @@ fn aim_bit_through_the_per_frame_pass() {
         bits
     };
     let mut rng = mercs2_core::random::Lcg::game();
+    // The drain's EquipmentLink complete gave the hero its template's weapons, the first one its equipped primary: the first
+    // Update rebuilds the bare node Upright for it (0x6899DE) and releases the bare one.
+    let first = pass(&mut game, &mut sw, &mut rng, 0);
+    assert_eq!(first.dispatched, [mercs2_engine::spawn::DEFAULT_STANCE], "the hero's own primary item rebuilds Upright (0x6899DE)");
+    assert_eq!(first.released_wrappers.len(), 1, "the bare node goes back to the pool in the same Update");
     let settle = run(&mut game, &mut sw, &mut rng, &[0; 10]);
     assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
     let anim = mercs2_engine::subscriber_queue::TRANSITION_ANIM;
@@ -1713,6 +1718,15 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     let floor = FlatFloor(pos[1]);
     let mut scratch = mercs2_core::World::new();
     let mut rng = mercs2_core::random::Lcg::game();
+    // The drain's EquipmentLink complete gave the hero its template's weapons, the first one its equipped primary: the first
+    // Update rebuilds the bare node Upright for it (0x6899DE) and releases the bare one; the frames below start from there.
+    {
+        let first = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, &mut rng, &mut PassReads { sw: &mut sw, guids: &guids, player: None })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].dispatched, [mercs2_engine::spawn::DEFAULT_STANCE], "the hero's own primary item rebuilds Upright (0x6899DE)");
+        assert_eq!(first[0].released_wrappers.len(), 1, "the bare node goes back to the pool in the same Update");
+    }
     // One frame: the move with `walk`, then the pass with its motion routed (`routed`) or not, its start state replaced by
     // `start` when given; answers the node's mode, the start state the node read and the squared horizontal speed.
     let mut frame = |sw: &mut mercs2_engine::game_world::StreamingWorld, player: &mut mercs2_engine::player::PlayerController, walk: bool, routed: bool, start: Option<u32>| {
