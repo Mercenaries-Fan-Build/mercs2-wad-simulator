@@ -1665,13 +1665,15 @@ type Presentation<'a> = Option<(&'a mut crate::scene::Scene, &'a mut mercs2_core
 
 /// One seat change of the immediate seat or the immediate exit ([`StreamingWorld::immediate_seat`],
 /// [`StreamingWorld::immediate_exit`]): the rider, the seat it left and the seat it took (each `None` for on foot),
-/// and the link events the change posts through `0x4239F0`, in order. The drain ([`crate::riding::drain_seat_changes`])
-/// posts them and moves the rider's physics actor.
+/// and the link events the change posts through `0x4239F0`, in order, and the AI ring messages it posts before them
+/// (the instant seat's `0x423D10` at `0x53A262`). The drain ([`crate::riding::drain_seat_changes`]) posts them and moves
+/// the rider's physics actor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeatChange {
     pub rider: u32,
     pub from: Option<u32>,
     pub to: Option<u32>,
+    pub ring: Vec<[u32; 3]>,
     pub posts: Vec<crate::subscriber_queue::LinkEvent>,
 }
 
@@ -5519,20 +5521,51 @@ impl StreamingWorld {
             self.exit_seat(rider, old)?;
         }
         self.seat_link(rider, seat)?;
+        let mut ring = Vec::new();
         if self.has_state_machine(rider)? {
             println!(
                 "[riding] LOG: 0x0053A21A FUN_00535CC0 the seat's entrance (VM slot [0x245E500], vehicles stream, not ported) for rider 0x{rider:08X} seat 0x{seat:08X}: taken as 0"
             );
-            println!(
-                "[riding] LOG: 0x0053A262 FUN_00423D10 the AI message ring post {{0x{rider:08X}, 0xD7DFD0BE, 0}} (ai stream, not ported)"
-            );
+            ring.push([rider, self.instant_seat_event(vehicle, seat), 0]);
         }
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         let mut posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 2, object: rider, target: 0, seat, ..Default::default() }];
         self.seat_complete(rider)?;
         posts.push(crate::subscriber_queue::LinkEvent { position, kind: 3, object: rider, seat, ..Default::default() });
-        self.seat_changes.push(SeatChange { rider, from: None, to: Some(seat), posts });
+        self.seat_changes.push(SeatChange { rider, from: None, to: Some(seat), ring, posts });
         Ok(true)
+    }
+
+    /// The instant seat `0x539FF0`'s message event for a rider with a HumanStateMachine record, after its seat change
+    /// `0x534A50` (`0x53A14D`): `{rider, event, 0}` goes to the AI message ring (`0x423D10` at `0x53A262`,
+    /// [`crate::havok::HavokGame::ai_ring`]), whose HumanStateMachine reader takes it after the seat pump
+    /// ([`crate::spawn::hsm_ring_reader`]). The event is [`crate::riding::EVENT_MOUNT_LADDER_IMMEDIATE`] when the entrance's
+    /// EntranceParameters record (`0x5857E0` on `0x17BD858`) has `+0x18` bit 2 (`bLadder`, `0x53A23E`), else
+    /// [`crate::riding::EVENT_ENTER_VEHICLE_IMMEDIATE`] (also for no record, `0x53A23C`). Only a change that takes a seat
+    /// posts; the hijack arm (`0x53A15A`, which returns before the message) is not a seat change the port makes.
+    ///
+    /// The entrance: the record of the call's entrance argument (`[esp+0x1C]`, `0x53A063`), else that of the entrance
+    /// `0x535CC0(rider, seat, 0)` picks when the argument is 0 (`0x53A20F..0x53A235`). The port's seat path passes no
+    /// entrance (its seat link writes the entrance 0, `0x534A79`), and EntranceParameters holds no record of key 0, so the
+    /// entrance is `0x535CC0`'s. **STAND-IN** (inventory row 20): `0x535CC0` is not ported; the vehicle's entrances (its
+    /// RuntimeEntranceLink rows, [`Self::entrance_links`]) are read, and when they agree on `bLadder` that is the answer
+    /// whichever one it picks; a vehicle with none is taken as `0x535CC0` answering 0 (no record: EnterVehicleImmediate;
+    /// INFERRED). Entrances that disagree (57 shipped vehicle templates mix ladder and other entrances: guntrucks, boats,
+    /// destroyers) **LOG** one line naming `0x535CC0` (unported, stream vehicles) and post as `0x535CC0` answering 0
+    /// would: EnterVehicleImmediate.
+    fn instant_seat_event(&self, vehicle: u32, seat: u32) -> u32 {
+        let ladders: std::collections::BTreeSet<bool> =
+            self.entrance_links().attached_under(vehicle).into_iter().map(|k| self.entrance_parameters(k).is_some_and(|p| p.flags & 4 != 0)).collect();
+        if ladders.len() > 1 {
+            eprintln!(
+                "[unported] 0x535CC0: into seat 0x{seat:08X} of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance pick (stream vehicles) is not ported; the instant seat goes on as with no entrance (EnterVehicleImmediate)"
+            );
+            crate::riding::EVENT_ENTER_VEHICLE_IMMEDIATE
+        } else if ladders.contains(&true) {
+            crate::riding::EVENT_MOUNT_LADDER_IMMEDIATE
+        } else {
+            crate::riding::EVENT_ENTER_VEHICLE_IMMEDIATE
+        }
     }
 
     /// Whether `rider` has a HumanStateMachine record (`0x520EF0` on `0xDF9990`): the port's
@@ -5562,7 +5595,7 @@ impl StreamingWorld {
         self.unlink(rider, seat)?;
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         let posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
-        self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, posts });
+        self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, ring: Vec::new(), posts });
         Ok(())
     }
 
