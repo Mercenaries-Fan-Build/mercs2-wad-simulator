@@ -187,13 +187,15 @@ pub fn drain_seat_changes(
 }
 
 /// What the seat pump's switch `0x53F110` did with one link event ([`seat_link_event`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SeatArm {
     /// A kind no arm takes (the table `0x53F288`'s index 5, or above 0x10: `0x53F26A`), or kind 0 with no RTHuman
     /// record for the object (`0x53F140`) or one whose `+0x3C` holds bit `0x1000` or `0x40` (`0x53F16C`, `0x53F174`).
     Nothing,
-    /// An arm whose callee is not ported: it LOGGED one line and did nothing else.
-    Logged(u32),
+    /// An arm whose callee is not ported: it LOGGED one line and did nothing else. The callee's address and the
+    /// arguments the switch passes it, in order (`0x53A9F0`'s third, a pointer to a copy of the event's `+0x00`..
+    /// `+0x08`, as those three words).
+    Logged(u32, Vec<u32>),
 }
 
 /// The seat pump `0x532F80`'s first loop (called from the master tick at `0x4C990C`): its link events from the
@@ -204,8 +206,7 @@ pub enum SeatArm {
 /// RTHuman lookups. Answers the events it took.
 ///
 /// The master tick runs it after the owner updates (`0x4C98AA`) and before the physics pump's second call
-/// (`0x4C9C5B`); the port runs it after the whole Havok step (DEPARTURE, listed in the support inventory: no
-/// ported reader of the queue sees the other's work, as each takes its own copy of an event).
+/// (`0x4C9C5B`); so does the port ([`crate::havok::step`]'s `seat_pump`, from [`crate::runtime::GameRuntime::tick`]).
 pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &GuidMap) -> Result<usize, String> {
     use crate::subscriber_queue::{LINK_SEAT_PUMP, LINK_SUBSCRIBERS};
     let mut taken = 0;
@@ -239,29 +240,36 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
 /// **LOG** (each callee unported, or a record the port does not hold): `0x540690` (unassigned), `0x538FE0` (this
 /// stream's: the entrance enter, its animated route), `0x53A9F0`, `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
 /// record (the [`crate::havok::ScriptSeats`] stand-in holds no RiderLink records): one stderr line each, naming the
-/// address, the stream and the event; nothing else follows.
+/// address, the stream and the event; nothing else follows. For kind 0xC that is the arm as if `0x5358F0` answered
+/// true (no kind-0xD post; **STAND-IN**: no port code posts kind 0xC).
+///
+/// Gated on the exe's bytes (test `the_seat_switch_is_the_exes`, `gate_data/seat_switch/rows_MM.tsv`; notes
+/// `vehicle_bodies/gate/seat_switch.py` on the mid-mission capture).
 pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::subscriber_queue::LinkEvent) -> SeatArm {
-    let log = |address: u32, what: &str, stream: &str| {
+    let log = |address: u32, args: Vec<u32>, what: &str, stream: &str| {
         eprintln!(
             "[link-queue] LOG: the seat pump 0x53F110 kind 0x{:X} reaches 0x{address:06X} ({what}, {stream} stream, not ported): object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
             e.kind, e.object, e.target, e.seat
         );
-        SeatArm::Logged(address)
+        SeatArm::Logged(address, args)
     };
     match e.kind {
         0 => {
             let flags = guids.entity_of(e.object).and_then(|entity| world.get::<&mercs2_core::RtHuman>(entity).ok().map(|r| r.flags_3c));
             match flags {
                 None => SeatArm::Nothing,
-                Some(f) if f & 0x800 != 0 => log(0x54_0690, "the RTHuman +0x3C bit 0x800 arm", "unassigned"),
+                Some(f) if f & 0x800 != 0 => log(0x54_0690, vec![e.object, e.target], "the RTHuman +0x3C bit 0x800 arm", "unassigned"),
                 Some(f) if f & 0x1000 != 0 || f & 0x40 != 0 => SeatArm::Nothing,
-                Some(_) => log(0x53_8FE0, "the entrance enter", "vehicles"),
+                Some(_) => log(0x53_8FE0, vec![e.object, e.target], "the entrance enter", "vehicles"),
             }
         }
-        4 => log(0x53_A9F0, "kind 4's callee", "unassigned"),
-        8 => log(0x54_0990, "the transfer to a seat", "vehicles"),
-        0xC => log(0x53_58F0, "kind 0xC's test and its kind-0xD post", "unassigned"),
-        0x10 => log(0x53_8E00, "the RiderLink record's +4 0xA -> 0xF (no RiderLink records: the ScriptSeats stand-in)", "vehicles"),
+        4 => {
+            let side = e.bytes_20[1] as i8 as i32 as u32;
+            log(0x53_A9F0, vec![e.object, side, e.position[0], e.position[1], e.position[2]], "kind 4's callee", "unassigned")
+        }
+        8 => log(0x54_0990, vec![e.object, e.seat, 0], "the transfer to a seat", "vehicles"),
+        0xC => log(0x53_58F0, vec![e.object, e.seat], "kind 0xC's test and its kind-0xD post", "unassigned"),
+        0x10 => log(0x53_8E00, vec![e.object], "the RiderLink record's +4 0xA -> 0xF (no RiderLink records: the ScriptSeats stand-in)", "vehicles"),
         _ => SeatArm::Nothing,
     }
 }
@@ -488,33 +496,149 @@ mod tests {
         assert_eq!(guids.scene(7).unwrap().pos, [5.0, 0.0, 0.0]);
     }
 
-    /// The seat pump `0x532F80` over the link-event queue and its switch `0x53F110`: kind 0 by the object's RTHuman
-    /// `+0x3C` (none → nothing; `0x800` → `0x540690`; `0x1000` / `0x40` → nothing; else the entrance enter
-    /// `0x538FE0`); kinds 4 / 8 / 0xC / 0x10 to their callees; kinds 3 / 7 and 0x11 to nothing. The pump takes its
-    /// own copy of each event, sixteen a pop, and leaves the others' copies.
+    /// One row of the switch gate (`gate_data/seat_switch/rows_MM.tsv`, notes `vehicle_bodies/gate/seat_switch.py`).
+    struct SwitchRow {
+        case: String,
+        kind: u32,
+        b21: u8,
+        rec: Option<u32>,
+        /// The exe's calls, without the RTHuman lookup `0x5857E0` (the port's is the entity lookup).
+        calls: Vec<String>,
+    }
+
+    fn switch_rows() -> Vec<SwitchRow> {
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+        include_str!("../gate_data/seat_switch/rows_MM.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("case\t"))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                assert_eq!(c.len(), 7, "{l}");
+                let calls = if c[5] == "-" { Vec::new() } else { c[5].split(';').filter(|s| !s.starts_with("5857E0(")).map(str::to_string).collect() };
+                SwitchRow { case: c[0].to_string(), kind: hex(c[1]), b21: hex(c[2]) as u8, rec: (c[3] != "-").then(|| hex(c[3])), calls }
+            })
+            .collect()
+    }
+
+    /// The gate's event: the floats 1.5, -2.0, 1000.25, the object, target and seat, `+0x1C` 0x11111111, `+0x20`
+    /// 0x5A and the row's `+0x21`.
+    fn switch_event(r: &SwitchRow) -> crate::subscriber_queue::LinkEvent {
+        crate::subscriber_queue::LinkEvent {
+            position: [0x3FC0_0000, 0xC000_0000, 0x447A_1000],
+            kind: r.kind,
+            object: 0x4000_5398,
+            target: 0x4004_9FBE,
+            seat: 0x4000_52A4,
+            word_1c: 0x1111_1111,
+            bytes_20: [0x5A, r.b21, 0xEE, 0xEE],
+            stand_in_seat: None,
+        }
+    }
+
+    /// An arm as the gate writes the call: `<callee>(<args>)`, `0x53A9F0`'s copy in brackets.
+    fn arm_text(arm: &SeatArm) -> Option<String> {
+        match arm {
+            SeatArm::Nothing => None,
+            SeatArm::Logged(a, args) if *a == 0x53_A9F0 => Some(format!("53A9F0({:08X},{:08X},[{:08X},{:08X},{:08X}])", args[0], args[1], args[2], args[3], args[4])),
+            SeatArm::Logged(a, args) => Some(format!("{a:06X}({})", args.iter().map(|w| format!("{w:08X}")).collect::<Vec<_>>().join(","))),
+        }
+    }
+
+    /// The switch with one deliberate error each, to show the rows tell each apart from the exe's.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SwitchControl {
+        /// Bit 0x1000 tested before 0x800.
+        ThousandFirst,
+        /// `+0x3C` read as a byte.
+        ByteFlags,
+        /// `+0x21` zero-extended.
+        UnsignedSide,
+        /// The kind's low byte switched on.
+        KindLowByte,
+    }
+
+    /// [`seat_link_event`]'s decision with `c`'s error, as the gate's call text.
+    fn controlled(c: SwitchControl, r: &SwitchRow) -> Option<String> {
+        let e = switch_event(r);
+        let kind = if c == SwitchControl::KindLowByte { e.kind & 0xFF } else { e.kind };
+        let call = |a: u32, args: &[u32]| arm_text(&SeatArm::Logged(a, args.to_vec()));
+        match kind {
+            0 => {
+                let f = r.rec.map(|w| if c == SwitchControl::ByteFlags { w & 0xFF } else { w & 0xFFFF })?;
+                let enter = call(0x53_8FE0, &[e.object, e.target]);
+                let bit800 = call(0x54_0690, &[e.object, e.target]);
+                if c == SwitchControl::ThousandFirst {
+                    if f & 0x1000 != 0 {
+                        return None;
+                    }
+                    if f & 0x800 != 0 {
+                        return bit800;
+                    }
+                } else if f & 0x800 != 0 {
+                    return bit800;
+                }
+                if f & 0x1000 != 0 || f & 0x40 != 0 {
+                    return None;
+                }
+                enter
+            }
+            4 => {
+                let side = if c == SwitchControl::UnsignedSide { u32::from(r.b21) } else { r.b21 as i8 as i32 as u32 };
+                call(0x53_A9F0, &[e.object, side, e.position[0], e.position[1], e.position[2]])
+            }
+            8 => call(0x54_0990, &[e.object, e.seat, 0]),
+            0xC => call(0x53_58F0, &[e.object, e.seat]),
+            0x10 => call(0x53_8E00, &[e.object]),
+            _ => None,
+        }
+    }
+
+    /// The switch `0x53F110` against the exe's bytes (`gate_data/seat_switch/rows_MM.tsv`, sha256 420c8163…; notes
+    /// `vehicle_bodies/gate/seat_switch.py` on the mid-mission capture, every callee hooked): for each of the 51
+    /// events (kinds 0..0x11 and five above, kind 0's `+0x3C` dword over 15 values and no record, kind 0xC's answer,
+    /// kind 0x10's RiderLink record, kind 4's `+0x21`), the port's arm is the exe's first call after the RTHuman
+    /// lookup, with the same arguments, or none when the exe calls none. Beyond it the exe goes on only where the
+    /// port LOGS the callee it stands for: kind 0xC's kind-0xD post when `0x5358F0`'s `al` is 0 (3 rows) and kind
+    /// 0x10's write of the record's `+4`. Negative controls, each pinned to the first row it breaks: 0x1000 tested
+    /// first `flags_1800`, `+0x3C` as a byte `flags_800`, `+0x21` zero-extended `b21_85`, the kind's low byte
+    /// `kind_104`.
     #[test]
-    fn the_seat_pump_switches_on_the_events_kind() {
-        use crate::subscriber_queue::{LinkEvent, LINK_PHYSICS_PUMP, LINK_SEAT_PUMP};
+    fn the_seat_switch_is_the_exes() {
+        let rows = switch_rows();
+        assert_eq!(rows.len(), 51);
         const HERO: u32 = 0x4000_5398;
-        let mut world = World::new();
-        let mut guids = GuidMap::new();
-        let hero = world.spawn((mercs2_core::RtHuman::at_creation(None, false),));
-        guids.bind(HERO, hero);
-        let use_of = |object: u32| LinkEvent { kind: 0, object, target: 0x4004_9FBE, ..LinkEvent::default() };
-        let flags = |f: u16| {
-            world.get::<&mut mercs2_core::RtHuman>(hero).unwrap().flags_3c = f;
-            seat_link_event(&world, &guids, &use_of(HERO))
-        };
-        assert_eq!(flags(0), SeatArm::Logged(0x53_8FE0), "the entrance enter");
-        assert_eq!(flags(0x80), SeatArm::Logged(0x53_8FE0), "the carried bit 7 is no test of the arm");
-        assert_eq!(flags(0x800), SeatArm::Logged(0x54_0690));
-        assert_eq!(flags(0x1000), SeatArm::Nothing);
-        assert_eq!(flags(0x40), SeatArm::Nothing);
-        assert_eq!(flags(0x840), SeatArm::Logged(0x54_0690), "0x800 is tested first");
-        assert_eq!(seat_link_event(&world, &guids, &use_of(0x4000_0001)), SeatArm::Nothing, "no RTHuman record");
-        let kind = |k: u32| seat_link_event(&world, &guids, &LinkEvent { kind: k, object: HERO, ..LinkEvent::default() });
-        assert_eq!([4, 8, 0xC, 0x10].map(kind), [0x53_A9F0, 0x54_0990, 0x53_58F0, 0x53_8E00].map(SeatArm::Logged));
-        assert_eq!([1, 2, 3, 5, 7, 0xB, 0xF, 0x11, 0xFFFF_FFFF].map(kind), [SeatArm::Nothing; 9]);
+        for r in &rows {
+            let mut world = World::new();
+            let mut guids = GuidMap::new();
+            if let Some(w) = r.rec {
+                let mut h = mercs2_core::RtHuman::at_creation(None, false);
+                h.flags_3c = w as u16;
+                guids.bind(HERO, world.spawn((h,)));
+            }
+            let port = arm_text(&seat_link_event(&world, &guids, &switch_event(r)));
+            assert_eq!(port, r.calls.first().cloned(), "{}", r.case);
+            let beyond = r.calls.len().saturating_sub(1);
+            assert!(beyond == 0 || (r.kind == 0xC && r.calls[1].starts_with("4239F0(")), "{}: the exe goes on past the port's arm", r.case);
+        }
+        assert_eq!(rows.iter().filter(|r| r.calls.len() > 1).count(), 3, "kind 0xC's posts: kind_C, test_100, test_80000000");
+        for (c, first) in [
+            (SwitchControl::ThousandFirst, "flags_1800"),
+            (SwitchControl::ByteFlags, "flags_800"),
+            (SwitchControl::UnsignedSide, "b21_85"),
+            (SwitchControl::KindLowByte, "kind_104"),
+        ] {
+            let broken = rows.iter().find(|r| controlled(c, r) != r.calls.first().cloned()).map(|r| r.case.as_str());
+            assert_eq!(broken, Some(first), "{c:?}");
+        }
+    }
+
+    /// The seat pump `0x532F80` over the link-event queue: it takes its own copy of each event, sixteen a pop, and
+    /// leaves the others' copies.
+    #[test]
+    fn the_seat_pump_takes_its_own_copies() {
+        use crate::subscriber_queue::{LinkEvent, LINK_PHYSICS_PUMP, LINK_SEAT_PUMP};
+        let world = World::new();
+        let guids = GuidMap::new();
         let mut game = crate::havok::HavokGame::default();
         for k in 0..20 {
             assert!(game.post_link_event(&LinkEvent { kind: 3, object: k, ..LinkEvent::default() }));
