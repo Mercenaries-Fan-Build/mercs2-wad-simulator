@@ -59,9 +59,10 @@ pub mod guidmap;
 pub use guidmap::{GuidMap, LayerOp, LayerRecord, ModelInstance, PoseRecord, RenderNode, RenderNodeClass, RuntimeSceneObject, SceneRow, TransformWrite, RUNTIME_KEY_BASE};
 
 /// The `RuntimePhysicalLink` relation `0x00DF9110` (see `physical_link.rs`): owner → attached rows in the
-/// exe's bucket order, written by `Object.Attach`, read by the attachment bindings and the ray expander.
+/// exe's bucket order, written by `Object.Attach`, read by the attachment bindings and the ray expander; and
+/// the `RuntimeEntranceLink` relation `0x00DF9210`, the same container class.
 pub mod physical_link;
-pub use physical_link::{LinkRecord, RuntimePhysicalLinks};
+pub use physical_link::{EntranceLinkRecord, LinkContainerRecord, LinkRecord, LinkRelation, RuntimeEntranceLinks, RuntimePhysicalLinks};
 
 pub mod activation;
 pub mod d3dx;
