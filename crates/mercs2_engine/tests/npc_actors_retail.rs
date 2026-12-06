@@ -93,22 +93,23 @@ fn population_humans_spawn_their_template_records() {
 
 /// A runtime spawn of a template with an `EquipmentLink` record (the OC Soldier's, `mercs2_probe
 /// we-template --class EquipmentLink`) completes inside the call, and the EquipmentLink listener's complete
-/// The human-op drain of one queued complete ([`mercs2_engine::locomotion::apply_human_ops`]) on a Havok world, AI
-/// manager and seat map of its own: every human on foot, no agent inputs, the soldier nodes built by `soldier`.
+/// The human-op drain of one queued complete ([`mercs2_engine::locomotion::apply_human_ops`]) on `game` (whose transition
+/// queue takes idx42's setter records) and a Havok world, AI manager and seat map of its own: every human on foot, no
+/// agent inputs, the soldier nodes built by `soldier`.
 fn drain(
     ecs: &std::cell::RefCell<mercs2_core::World>,
+    game: &mut mercs2_engine::havok::HavokGame,
     ops: Vec<mercs2_engine::game_world::HavokOp>,
     soldier: &mut mercs2_engine::spawn::SoldierBuilder<'_>,
 ) -> mercs2_engine::locomotion::HumanOpCounts {
     use mercs2_engine::locomotion::{apply_human_ops, AgentWorld, Riding};
-    let mut game = mercs2_engine::havok::HavokGame::default();
     let mut world = mercs2_engine::physics::hkp::HavokWorld::default();
     let mut ai = mercs2_engine::ai::AiWorld::new();
     let mut rng = mercs2_core::random::Lcg::game();
     let no_world = |_: &mercs2_core::World, _: u32| Ok(mercs2_engine::ai::AgentInputs { transform: None, anchor: None, seat: None });
     apply_human_ops(
         &mut ecs.borrow_mut(),
-        &mut game,
+        game,
         &mut world,
         &mut ai,
         ops,
@@ -204,10 +205,10 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     };
     // (the copy's guid has no SceneObject row, so its soldier node comes from a pool of its own, no Init: the order is the check)
     let mut pool = mercs2_engine::anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
-    let n = drain(&ecs, vec![old_order], &mut |_, _, _, _| pool.fetch());
+    let n = drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), vec![old_order], &mut |_, _, _, _| pool.fetch());
     assert_eq!(n.idx42_inventory.len(), 1);
     assert_eq!(n.idx42_inventory[0].1, Some(None), "negative control: idx42 after EquipmentLink finds the record");
-    let n = drain(&ecs, std::mem::take(&mut ops), &mut wired(&mut sw));
+    let n = drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), std::mem::take(&mut ops), &mut wired(&mut sw));
     assert_eq!(n.idx42_inventory, [(soldier, None)], "idx42 finds no RuntimeInventory: EquipmentLink's complete comes after");
     assert!(holds_a_soldier_node(&ecs, e), "the soldier's idx42 built its LandMovement node through the streaming world");
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
@@ -253,7 +254,7 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(hero), Some(2), "activated inside the call");
     let ops = sw.take_human_ops();
-    let n = drain(&ecs, ops, &mut wired(&mut sw));
+    let n = drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), ops, &mut wired(&mut sw));
     assert_eq!(n.idx42_inventory, [(hero, None)], "idx42 finds no RuntimeInventory");
     let e = guids.borrow().entity_of(hero).expect("bound");
     assert!(holds_a_soldier_node(&ecs, e), "the hero's idx42 built its LandMovement node through the streaming world");
@@ -1425,38 +1426,44 @@ fn aim_bit_through_the_per_frame_pass() {
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
-    drain(&ecs, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    // One game for the drain and every pass: idx42's setter record waits in its transition queue for the first pass.
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
     let e = guids.borrow().entity_of(hero).expect("bound");
     assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
     assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "the hero's physics actor (0x17BF888)");
+    assert_eq!(game.transition_queue.queue.count, 1, "idx42's setter (0x667F25) posted its record");
 
-    let pass = |sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, s: u16| {
+    let pass = |game: &mut mercs2_engine::havok::HavokGame, sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, s: u16| {
         {
             let w = ecs.borrow();
             let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).expect("idx42's RTHuman record");
             rt.flags_3c = (rt.flags_3c & 0xFFFC) | s;
         }
-        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), 1.0 / 30.0, rng, &mut PassReads { sw, guids: &guids }).unwrap_or_else(|e| panic!("{e}"));
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, rng, &mut PassReads { sw, guids: &guids })
+            .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(passes.len(), 1);
         passes.into_iter().next().unwrap()
     };
-    let run = |sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, stances: &[u16]| -> Vec<bool> {
+    let run = |game: &mut mercs2_engine::havok::HavokGame, sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, stances: &[u16]| -> Vec<bool> {
         let mut bits = Vec::new();
         for &s in stances {
-            let p = pass(sw, rng, s);
+            let p = pass(game, sw, rng, s);
             assert!(p.dispatched.is_empty() && p.released_wrappers.is_empty(), "no rebuild: {p:?}");
             bits.push(ecs.borrow().get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 0x20 != 0);
         }
         bits
     };
     let mut rng = mercs2_core::random::Lcg::game();
-    let settle = run(&mut sw, &mut rng, &[0; 10]);
+    let settle = run(&mut game, &mut sw, &mut rng, &[0; 10]);
     assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
+    let anim = mercs2_engine::subscriber_queue::TRANSITION_ANIM;
+    assert_eq!((game.transition_queue.queue.count, game.transition_queue.taken[anim]), (0, 1), "the first pass delivered idx42's record (0x696D00)");
     // the startup Carbine becomes the primary item: the next Update rebuilds the node with the rifle's class
     let carbine = sw.spawn_unit(0x8000_7212, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
     ecs.borrow().get::<&mut mercs2_engine::combat::components::RuntimeInventory>(e).expect("EquipmentLink's record").equipped_primary = Some(item);
-    let p = pass(&mut sw, &mut rng, 0);
+    let p = pass(&mut game, &mut sw, &mut rng, 0);
     assert_eq!(p.dispatched, [mercs2_engine::spawn::DEFAULT_STANCE], "the primary item's arrival rebuilds Upright (0x6899DE)");
     assert_eq!(p.released_wrappers.len(), 1, "the bare node goes back to the pool in the same Update");
     {
@@ -1466,24 +1473,24 @@ fn aim_bit_through_the_per_frame_pass() {
         assert_eq!(n.node.hand_fixup.b_e0, 0x24, "Init took the rifle's class (Hand Fixup byte 0x24)");
     }
     // the new top track fades in over 0.2 s: aiming during it, 0x689B0C clears the bit each frame the track is under 1.0
-    let settle = run(&mut sw, &mut rng, &[0; 10]);
+    let settle = run(&mut game, &mut sw, &mut rng,&[0; 10]);
     assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
-    let aim = run(&mut sw, &mut rng, &[2; 9]);
+    let aim = run(&mut game, &mut sw, &mut rng,&[2; 9]);
     assert_eq!(aim, [false, false, false, false, false, false, true, true, true], "stance 2: set in the seventh frame and kept");
-    let drop = run(&mut sw, &mut rng, &[0; 3]);
+    let drop = run(&mut game, &mut sw, &mut rng,&[0; 3]);
     assert_eq!(drop, [false, false, false], "stance 0: cleared in the frame it drops (0x740560)");
-    let again = run(&mut sw, &mut rng, &[2; 12]);
+    let again = run(&mut game, &mut sw, &mut rng,&[2; 12]);
     assert!(again[again.len() - 1], "stance 2 again sets it");
-    let to1 = run(&mut sw, &mut rng, &[1; 4]);
+    let to1 = run(&mut game, &mut sw, &mut rng,&[1; 4]);
     assert_eq!(to1, [true, true, true, true], "stance 2 to 1 keeps it (0x740560 clears, 0x740130 sets again)");
     // stance 1 to 0: the aim leave of state 1 is 0x7406F0, which does not touch the bit, and 0x740130 no longer sets it
     // (+0x15EC is 0): the bit stays, as the exe's bytes leave it (no other writer clears it in the node)
-    let drop = run(&mut sw, &mut rng, &[0; 2]);
+    let drop = run(&mut game, &mut sw, &mut rng,&[0; 2]);
     assert_eq!(drop, [true, true], "stance 1 to 0 leaves the bit set (0x7406F0)");
-    let fresh = run(&mut sw, &mut rng, &[2; 1]);
+    let fresh = run(&mut game, &mut sw, &mut rng,&[2; 1]);
     assert_eq!(fresh, [true], "stance 2 from 0: 0x740750 / 0x7400B0, the bit was never cleared");
-    let clear = run(&mut sw, &mut rng, &[0; 1]);
+    let clear = run(&mut game, &mut sw, &mut rng,&[0; 1]);
     assert_eq!(clear, [false], "stance 2 to 0: 0x740560 clears it");
-    let only1 = run(&mut sw, &mut rng, &[1; 12]);
+    let only1 = run(&mut game, &mut sw, &mut rng,&[1; 12]);
     assert!(only1.iter().all(|&b| !b), "negative control: stance 1 alone never sets it: {only1:?}");
 }
