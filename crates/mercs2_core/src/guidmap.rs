@@ -173,7 +173,8 @@ pub struct LayerRecord {
 
 /// `[0xCFE0F2]`: a reload of a layer that is not dirty is not re-read (`0x5A2779`). The image holds 1 and so do all
 /// five captures; its one writer `0x4C39C1` sets it from the config key of hash `0x9075F719` when that key is given
-/// (`0x826820` / `0x826990`), whose name is not cracked, so the port reads no key for it and holds the image's 1.
+/// (`0x826820` / `0x826990`), whose name is not cracked, so the port reads no key for it and holds the image's 1:
+/// **STAND-IN** for that config read (listed in the support inventory).
 pub const RELOAD_SKIPS_CLEAN_LAYERS: bool = true;
 
 /// A layer operation the streaming executor performs (`Pg.LoadLayer` / `UnloadLayer` / `ReloadLayer`).
@@ -263,6 +264,7 @@ impl GuidMap {
             LayerOp::Load => {
                 let r = self.layers.entry(layer).or_default();
                 r.refs += 1;
+                r.reload_skipped = false;
                 if dynamic {
                     r.dynamic = true;
                 } else {
@@ -287,6 +289,7 @@ impl GuidMap {
                 if !r.dynamic {
                     return false;
                 }
+                r.reload_skipped = false;
                 if r.refs == 0 {
                     return self.request_layer(LayerOp::Load, layer, true);
                 }
@@ -780,6 +783,20 @@ mod tests {
         assert!(gm.request_layer(LayerOp::Reload, 5, false));
         assert_eq!(gm.take_layer_ops(), vec![(LayerOp::Reload, 5)], "dirty: re-read");
         assert_eq!(gm.layer_request_status(LayerOp::Reload, 5), None, "waits for OnLoad");
+
+        // A clean reload, then the layer unloaded: the next reload is a load (`0x5A2590`), polled as one, not
+        // answered by the earlier skip.
+        let r = gm.layer_mut(5);
+        (r.status, r.reloading, r.dirty) = (2, false, false);
+        assert!(gm.request_layer(LayerOp::Reload, 5, false));
+        assert!(gm.request_layer(LayerOp::Unload, 5, false));
+        gm.layer_mut(5).status = 0;
+        gm.take_layer_ops();
+        assert!(gm.request_layer(LayerOp::Reload, 5, false));
+        assert_eq!(gm.take_layer_ops(), vec![(LayerOp::Load, 5)]);
+        assert_eq!(gm.layer_request_status(LayerOp::Reload, 5), None, "not answered by the earlier skip");
+        gm.layer_mut(5).status = 2;
+        assert_eq!(gm.layer_request_status(LayerOp::Load, 5), Some(true));
     }
 
     /// SetTransform writes a live row and queues its re-cell once per key; a key without a row, or one
