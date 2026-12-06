@@ -2290,6 +2290,10 @@ pub enum HavokOp {
     /// ([`crate::locomotion::remove_human`]), then the entity despawned unless it carries records
     /// ([`release_human`]).
     RemoveHuman { entity: mercs2_core::Entity },
+    /// An event for the link-event queue `0x11CA560`, posted by the streaming world (the destroy's kind 7 for a player
+    /// rider, [`StreamingWorld`]'s `post_kind_7`): into the queue through the poster
+    /// ([`crate::havok::HavokGame::post_link_event`]) at the drain.
+    LinkEvent(crate::subscriber_queue::LinkEvent),
 }
 
 /// A mesh's **local-space** collision triangles (raw vertex positions, per index triple). Degenerate
@@ -2633,6 +2637,10 @@ pub struct StreamingWorld {
     /// `None` for a caller that only ever presents its steps (the workshop's mirror): a headless complete
     /// that needs it is then an error.
     world: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::World>>>,
+    /// The ECS world a presented step's caller handed in, held here while the step runs the work that spawns and
+    /// destroys keys (its layer requests and its trees, [`Self::lend`]): their record writes (the carry edges, the
+    /// `Equipment` rows) reach it through [`Self::with_ecs`] while the caller's borrow of [`Self::world`] is held.
+    lent: Option<mercs2_core::World>,
     /// The RuntimePhysicalLink relation `0xDF9110`, the script host's ([`Self::attach_links`]): the spawn
     /// worker's link loop adds to it and activation walks its children. `None` until attached: a spawn whose
     /// template has PhysicalLink rows is then an error.
@@ -2944,6 +2952,7 @@ impl StreamingWorld {
             grid: mercs2_core::hibernation::HibernationGrid::new(mercs2_core::hibernation::HibernationScale::single_player()),
             guids,
             world,
+            lent: None,
             links: None,
             entrance_links: mercs2_core::RuntimeEntranceLinks::new(),
             rider_links,
@@ -3780,24 +3789,28 @@ impl StreamingWorld {
     ///   `0x674C53`: [`Self::remove_entity_rows`]) and every RuntimeEntranceLink row naming it as attached
     ///   (`0x677310(0xDF9210, entrance)` at `0x674C56`), before its RuntimePhysicalLink row goes; any other child is
     ///   listed (`0x674C66`);
-    /// - the SeatLink / RiderLink walk (`0x674CD3..0x674FCA`, which lists the seats' riders and destroys the seats, and
-    ///   posts link-event kind 7 for each player rider, `0x6751E0..0x67523E`): not ported (the vehicles stream's next
-    ///   part), one LOG line for a key that owns SeatLink rows, whose seats and riders stay; the RuntimeEquipmentLink
-    ///   walk (`0x674FF4..0x6750BD`): not ported, the port holding no such rows (LOG); the RuntimeConstraintLink walk
-    ///   (`0x6750E5..0x6751AC`) has no rows (no worldentity class `ConstraintLink`, count 0 in both captures);
-    /// - each listed child destroyed the same way, `FUN_006748C0(child, 0, b4, b6, b5)` (`0x675276`): no
-    ///   deactivation and no `0x4F2980` gate of its own (the gate is not ported);
+    /// - the SeatLink walk (`0x674CD3..0x674FCA`; [`Self::destroy_seats`]): each SeatLink row the key owns, its seat's
+    ///   riders listed and their RiderLink rows erased, the seat's own rows gone, the SeatLink row erased;
+    /// - the RuntimeEquipmentLink walk (`0x674FF4..0x6750BD`; [`Self::take_carried`]): every weapon the key carries
+    ///   listed, its edge erased;
+    /// - the RuntimeConstraintLink walk (`0x6750E5..0x6751AC`) has no rows (no worldentity class `ConstraintLink`,
+    ///   count 0 in both captures);
+    /// - link-event kind 7 for each player rider the SeatLink walk kept (`0x6751E0..0x67523E`; [`Self::post_kind_7`]);
+    /// - each listed child destroyed the same way, `FUN_006748C0(child, 0, b4, b6, b5)` (`0x675276`), in list order: no
+    ///   deactivation and no `0x4F2980` gate of its own (the gate is not ported). A weapon the spawn worker gave its
+    ///   holder is listed twice (its RuntimePhysicalLink row and its edge; the equipment walk does not look for it in
+    ///   the list, `0x67508B`), so its second destroy finds none of its rows;
     /// - the key's own rows ([`Self::remove_entity_rows`]; the SceneObject erase is `0x67580F`);
     /// - every RuntimePhysicalLink row naming the key as attached (`0x677310(0xDF9110, key)`, `0x675D2F`), every
-    ///   RiderLink row naming it (`0x675D3A`), and, with `b5`, every SeatLink row (`0x675D65`) and RuntimeEntranceLink
-    ///   row (`0x675D6B`) naming it, each erase with its container's remove listener `0x5181E0`; the
-    ///   RuntimeEquipmentLink and RuntimeConstraintLink erases between them (`0x675D45`, `0x675D5A`) find no rows in
-    ///   the port.
+    ///   RiderLink row naming it (`0x675D3A`), its own carry edge (RuntimeEquipmentLink, `0x675D45`), and, with `b5`,
+    ///   every SeatLink row (`0x675D65`) and RuntimeEntranceLink row (`0x675D6B`) naming it, each erase of a container
+    ///   with a listener running its remove listener `0x5181E0`; the RuntimeConstraintLink erase (`0x675D5A`) finds no
+    ///   rows.
     ///
-    /// So a destroyed vehicle leaves no RuntimePhysicalLink or RuntimeEntranceLink row naming it or its entrances. Until
-    /// the SeatLink / RiderLink walk is ported, its SeatLink rows, its seats and their RiderLink rows and riders stay
-    /// (and [`Self::link_root`] of such a seat answers the destroyed vehicle's key through its SeatLink row).
+    /// So a destroyed vehicle takes its seats and their riders with it, and a destroyed holder its weapons, and no link
+    /// row names any of them after.
     fn destroy_entity(&mut self, key: u32, erase_as_attached: bool) -> Result<(), String> {
+        let bound = self.guids.borrow().entity_of(key);
         let mut doomed = Vec::new();
         if let Some(links) = self.links.clone() {
             let mut at = None;
@@ -3823,15 +3836,10 @@ impl StreamingWorld {
                 at = Some(b);
             }
         }
-        let seats = self.seat_links.attached_under(key);
-        if !seats.is_empty() {
-            eprintln!(
-                "[destroy] LOG: 0x674CD3 the SeatLink / RiderLink walk (seats and their riders destroyed, kind-7 posts 0x6751E0; vehicles stream, not ported) for 0x{key:08X}: its {} SeatLink rows, seats {seats:08X?}, stay",
-                seats.len()
-            );
-        }
-        if self.has_equipment_link(key) {
-            eprintln!("[destroy] LOG: 0x674FF4 the RuntimeEquipmentLink 0xDF9510 walk (vehicles stream, not ported: no rows) for 0x{key:08X}");
+        let players = self.destroy_seats(key, &mut doomed)?;
+        doomed.extend(self.take_carried(key, bound)?);
+        for &rider in &players {
+            self.post_kind_7(rider);
         }
         for child in doomed {
             self.destroy_entity(child, erase_as_attached)?;
@@ -3843,6 +3851,17 @@ impl StreamingWorld {
         while let Some(owner) = self.rider_links.erase_first_attached(key)? {
             self.physical_link_removed(owner, key);
         }
+        // `0x677310(0xDF9510, key)` (`0x675D45`): the key's own carry edge (no listener).
+        if let Some(e) = bound {
+            self.with_ecs(&format!("0x00675D45 (0xDF9510, 0x{key:08X})"), |_, world| {
+                if world.get::<&crate::combat::components::CarriedBy>(e).is_ok() {
+                    world
+                        .remove_one::<crate::combat::components::CarriedBy>(e)
+                        .map_err(|err| format!("0x00675D45 (0xDF9510, 0x{key:08X}): {err}"))?;
+                }
+                Ok(())
+            })?;
+        }
         if erase_as_attached {
             // `0x677310(0xDF8188, key)` (`0x675D65`), then RuntimeEntranceLink's (`0x675D6B`).
             while let Some(owner) = self.seat_links.erase_first_attached(key)? {
@@ -3851,6 +3870,116 @@ impl StreamingWorld {
             self.erase_entrance_rows_naming(key)?;
         }
         Ok(())
+    }
+
+    /// The destroy's SeatLink walk (`0x674CD3..0x674FCA`): an inline cursor on `0xDF8188` keyed by `key` (climb byte 0,
+    /// index 1 `0xDF81BC`: its own rows), each row erased in place as it goes (`0x674F99..0x674FAD`, the cursor's step
+    /// set to 0 at `0x674FB7`, [`mercs2_core::LinkRelation::row_under_from`]) with the container's remove listener
+    /// `0x5181E0` ([`Self::physical_link_removed`]). Before its erase, a seat above 0 (`0x674D65`):
+    /// - its RiderLink rows (an inline cursor on `0xDF8408` keyed by the seat, climb byte 0, index 1 `0xDF843C`), each:
+    ///   - a rider with a Players relation row (`0xDF9BE0`, index 2 of the Players container: the roster player
+    ///     possessing it, [`crate::script_host`]'s `players_relation_owner`; the lookup runs while the relation holds rows,
+    ///     `0x674DF0`) whose owner is not 0 (`0x674E5F`) is kept for a kind-7 post, at most 16 (`0x674E69`);
+    ///   - the rider joins `doomed` unless it is there already (`0x674E79..0x674E9D`; no test of the key itself, so a
+    ///     rider 0 would be listed: an error here, `0x6748C0(0)` not read);
+    ///   - its row is erased in place (`0x674EAD`, step 0 at `0x674EBD`) with the remove listener;
+    /// - the seat's SceneObject row (`0x677260`, `0x674EDD`) and `Flags` row (`0xDF6D08` slot `+0x64`, `0x674EF1`)
+    ///   ([`Self::remove_entity_rows`]);
+    /// - its `AiUnUsable` row (container `0x17C0558`, the erase `0x64A0D0` at `0x674F3E`): the port holds no such
+    ///   container (its rows are 2 in the mid-mission capture; no ported code writes one), so there is none; its
+    ///   counter `[0x17C05A0]`, which `0x674F43` steps whether a row went or not, is not held;
+    /// - with `[0xCFB58A]`, `FUN_006656D0(seat, [0x17C055C])` (`0x674F5B`, the container's id word `0x00F9` = 249 in the
+    ///   image's class and both captures, `handoff/parity/ws-vehicles38/hdr_17c0558_*.txt`;
+    ///   [`mercs2_core::GuidMap::signature_remove`]): the seat's own `Flags` row is gone and so is its SceneObject row, so
+    ///   the lookup answers nothing and the call changes nothing.
+    ///
+    /// The seat itself is not destroyed through `0x6748C0`. Answers the player riders, in walk order.
+    fn destroy_seats(&mut self, key: u32, doomed: &mut Vec<u32>) -> Result<Vec<u32>, String> {
+        /// `movsx eax, word [0x17C055C]` (`0x674F53`): `AiUnUsable`'s container id.
+        const AI_UNUSABLE_ID: i16 = 0x00F9;
+        let mut players = Vec::new();
+        let mut at = None;
+        while let Some((b, seat)) = self.seat_links.row_under_from(key, at) {
+            if (seat as i32) > 0 {
+                let mut rat = None;
+                while let Some((rb, rider)) = self.rider_links.row_under_from(seat, rat) {
+                    if players.len() < 16 && self.is_player_character(rider)? {
+                        players.push(rider);
+                    }
+                    if !doomed.contains(&rider) {
+                        if rider == 0 {
+                            return Err(format!("0x00674E93: seat 0x{seat:08X} of 0x{key:08X} has a RiderLink row naming key 0, which the destroy lists; 0x6748C0(0) is not read"));
+                        }
+                        doomed.push(rider);
+                    }
+                    let (owner, attached) = self.rider_links.erase_row(rb)?;
+                    self.physical_link_removed(owner, attached);
+                    rat = Some(rb);
+                }
+                self.remove_entity_rows(seat);
+                if mercs2_core::SIGNATURE_ON_INSERT {
+                    self.guids.borrow_mut().signature_remove(seat, AI_UNUSABLE_ID)?;
+                }
+            }
+            let (owner, attached) = self.seat_links.erase_row(b)?;
+            self.physical_link_removed(owner, attached);
+            at = Some(b);
+        }
+        Ok(players)
+    }
+
+    /// Whether `character` has a row in the Players relation `0xDF9BE0` whose owner is not 0: the roster player
+    /// possessing it ([`crate::script_host`]'s `players_relation_owner`, the one lookup the loadout hosts share). Needs
+    /// the roster attached ([`Self::attach_players`]); without it, an error.
+    fn is_player_character(&self, character: u32) -> Result<bool, String> {
+        let players = self
+            .players
+            .as_ref()
+            .ok_or_else(|| format!("0x00674DF0: the rider 0x{character:08X}'s Players relation row (0x00DF9BE0) needs the roster attached to the streaming world"))?;
+        let players = players.try_borrow().map_err(|_| format!("0x00674DF0: the rider 0x{character:08X}: the roster is mutably borrowed"))?;
+        Ok(crate::script_host::players_relation_owner(&players, character)? != 0)
+    }
+
+    /// The destroy's RuntimeEquipmentLink walk (`0x674FF4..0x6750BD`): an inline cursor on `0xDF9510` keyed by `key`
+    /// (climb byte 0, index 1 `0xDF9544`); every row's attached key is listed (`0x67508B`: no test of the key and no look
+    /// for it in the list) and the row erased in place (`0x675098..0x67509E`, step 0 at `0x6750A8`; the container has no
+    /// listener). The rows are the carry edges naming `key`'s entity `bound` ([`crate::combat::inventory::carried`]); a
+    /// key with no entity carries nothing. Order: the edges' carry order, where the exe's cursor takes index 1's
+    /// buckets: the two agree on every owner of the new-game capture (1022 with more than one row) and differ on 156 of
+    /// 1274 in the mid-mission capture, whose erases moved rows (`handoff/parity/ws-vehicles38/rel_walk_order.txt`); the
+    /// order decides only the order of the listed weapons' destroys (INFERRED: no row the port holds depends on it). An
+    /// edge on an entity with no key is an error.
+    fn take_carried(&mut self, key: u32, bound: Option<mercs2_core::Entity>) -> Result<Vec<u32>, String> {
+        let Some(holder) = bound else { return Ok(Vec::new()) };
+        self.with_ecs(&format!("0x00674FF4 (0xDF9510, 0x{key:08X})"), |sw, world| {
+            let mut listed = Vec::new();
+            for (weapon, _) in crate::combat::inventory::carried(world, holder) {
+                let w = sw
+                    .guids
+                    .borrow()
+                    .key_of(weapon)
+                    .ok_or_else(|| format!("0x0067508B: 0x{key:08X} carries the entity {weapon:?}, which no key names"))?;
+                world
+                    .remove_one::<crate::combat::components::CarriedBy>(weapon)
+                    .map_err(|err| format!("0x0067509E (0xDF9510, 0x{key:08X}, 0x{w:08X}): {err}"))?;
+                listed.push(w);
+            }
+            Ok(listed)
+        })
+    }
+
+    /// The destroy's post for a player rider (`0x6751E0..0x67523E`): through the poster `0x4239F0` (`0x675234`), the
+    /// event `{[0x11766F0..F8], kind 7, rider, 0, 0, 0, bytes 0, 0}` (`+0x22` / `+0x23` the stack's, which no move of the
+    /// queue copies). The position is the vector `0x11766F0`: zero in the image's `.data` and in all five captures, and no
+    /// instruction stores to it by address (790 references in the listing, none a store,
+    /// `handoff/parity/ws-vehicles38/refs_11766f0.txt`); that nothing writes it through one of the 31 places that take
+    /// its address is INFERRED. The link-event queue is the Havok game's ([`crate::havok::HavokGame::post_link_event`]):
+    /// the post goes out as [`HavokOp::LinkEvent`] with this step's other Havok deltas. Departure: retail posts inside
+    /// the destroy; the port's event enters the queue at the drain that follows the step (no reader pops between them,
+    /// INFERRED: the readers run in the frame's master tick after the world's update).
+    fn post_kind_7(&mut self, rider: u32) {
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        self.havok_ops.push(HavokOp::LinkEvent(crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, ..Default::default() }));
     }
 
     /// Whether `key` answers an EntranceParameters record (`0x5857E0` on `0x17BD858`; its flags word `[0x17BD860]`
@@ -3908,9 +4037,12 @@ impl StreamingWorld {
         if let Some(e) = bound.filter(|e| self.prop_ents.get(&key) != Some(e) && !self.external.contains(&key)) {
             self.destroyed_records.push(e);
         }
-        // A visual's despawn reads the entity's catalog record, so the record goes with the visual.
+        // A visual's despawn reads the entity's catalog record, so the record goes with the visual. A key destroyed
+        // twice in one step (a weapon the destroy lists twice, `FUN_006748C0`) queues its visual once.
         if self.prop_ents.contains_key(&key) {
-            self.destroyed_visuals.push(key);
+            if !self.destroyed_visuals.contains(&key) {
+                self.destroyed_visuals.push(key);
+            }
         } else {
             self.catalog.remove(&[key]);
         }
@@ -3931,7 +4063,50 @@ impl StreamingWorld {
         self.step_requests(scene, world, exempt)?;
         self.step_grid(Some((scene, world)), viewer)?;
         self.step_tiny(scene, world)?;
-        self.step_trees(scene, viewer)
+        self.lend(world, |sw| sw.step_trees(scene, viewer))
+    }
+
+    /// Run `f` with `world` held as [`Self::lent`]: the caller of a presented step holds its borrow of [`Self::world`],
+    /// so the spawns and destroys inside `f` write their ECS records through [`Self::with_ecs`] into the world it handed
+    /// in. The world goes back to the caller whatever `f` answers.
+    fn lend<R>(&mut self, world: &mut mercs2_core::World, f: impl FnOnce(&mut Self) -> Result<R, String>) -> Result<R, String> {
+        if self.lent.is_some() {
+            return Err("the streaming world holds a lent ECS world already".to_string());
+        }
+        self.lent = Some(std::mem::replace(world, mercs2_core::World::new()));
+        let result = f(self);
+        match self.lent.take() {
+            Some(w) => *world = w,
+            None => return Err("the lent ECS world went missing during the step".to_string()),
+        }
+        result
+    }
+
+    /// `f` on the ECS world the entities live in: the one a presented step lent ([`Self::lend`]), else the attached one
+    /// ([`Self::world`]). No world, or the attached one borrowed elsewhere: an error naming `at`.
+    fn with_ecs<R>(&mut self, at: &str, f: impl FnOnce(&mut Self, &mut mercs2_core::World) -> Result<R, String>) -> Result<R, String> {
+        if let Some(mut w) = self.lent.take() {
+            let result = f(self, &mut w);
+            self.lent = Some(w);
+            return result;
+        }
+        let world = self.world.clone().ok_or_else(|| format!("{at}: no ECS world is attached to the streaming world"))?;
+        let mut w = world.try_borrow_mut().map_err(|_| format!("{at}: the ECS world is borrowed"))?;
+        f(self, &mut w)
+    }
+
+    /// The entity `key` is bound to in `world`, or a new one bound to it here (the records a listener's complete or a
+    /// spawn loop writes live on it; the visual joins it when built, [`Self::onto_bound`]).
+    fn bound_entity(&self, world: &mut mercs2_core::World, key: u32) -> mercs2_core::Entity {
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        }
     }
 
     /// The part of a step that answers requests and does not advance the grid: the queued layer
@@ -3940,7 +4115,7 @@ impl StreamingWorld {
     /// for each round and [`step`](Self::step) once: the activation queue's stall breaker counts grid
     /// passes (`0x4F8CF8` / `0x4F8D2E`), which retail makes once a frame.
     pub fn step_requests(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
-        self.apply_layer_ops(exempt)?;
+        self.lend(world, |sw| sw.apply_layer_ops(exempt))?;
         self.apply_moved()?;
         self.sync_layer_scene(scene, world);
         self.receive_assets(scene)?;
@@ -4140,7 +4315,8 @@ impl StreamingWorld {
     ///   removed again and the spawn returns `None`;
     /// - otherwise `FUN_00673070`'s link gate (`0x67316F..0x6731B4`) lets its loops run: the PhysicalLink
     ///   children are spawned and linked ([`Self::spawn_links`]), then the entrances ([`Self::spawn_entrances`]), the
-    ///   riders ([`Self::spawn_riders`]) and the seats with their `Rider` rows' riders ([`Self::spawn_seats`])
+    ///   riders ([`Self::spawn_riders`]), the carried weapons ([`Self::spawn_equipment`]) and the seats with their
+    ///   `Rider` rows' riders ([`Self::spawn_seats`])
     ///   ([`Self::link_loops`]);
     /// - a kept key answers its template's `Equipment` row from here on ([`Self::bind_equipment`]);
     /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`),
@@ -4315,25 +4491,10 @@ impl StreamingWorld {
     /// record's row ([`crate::worldutil::PlacedObject::equipment`]). A template without a row binds nothing.
     fn bind_equipment(&mut self, key: u32, template: u32) -> Result<(), String> {
         let Some(row) = self.catalog.get(key).and_then(|o| o.equipment) else { return Ok(()) };
-        let world = self
-            .world
-            .clone()
-            .ok_or_else(|| format!("spawn 0x{key:08X} of 0x{template:08X}: its Equipment row needs an ECS world attached"))?;
-        let mut world = world
-            .try_borrow_mut()
-            .map_err(|_| format!("spawn 0x{key:08X} of 0x{template:08X}: its Equipment row while the ECS world is borrowed"))?;
-        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
-        let e = match bound {
-            Some(e) => e,
-            None => {
-                let e = world.spawn(());
-                self.guids.borrow_mut().bind(key, e);
-                e
-            }
-        };
-        world
-            .insert_one(e, row.component())
-            .map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
+        self.with_ecs(&format!("spawn 0x{key:08X} of 0x{template:08X}: its Equipment row"), |sw, world| {
+            let e = sw.bound_entity(world, key);
+            world.insert_one(e, row.component()).map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
+        })
     }
 
     /// `FUN_005857E0(eax = template, ecx = 0x017BCDB8)` on a template key: the template's own `Equipment` row (the
@@ -4449,14 +4610,70 @@ impl StreamingWorld {
     /// `FUN_00673070`'s loops past its link gate (`0x6731B4..0x674592`) for `owner` of `template` at the transform
     /// `pos` / `quat`, in its order: PhysicalLink ([`Self::spawn_links`], `own` its own rows and `serial` its serial's
     /// start), ConstraintLink (`0x6733D6..0x673753`, no rows: no worldentity class `ConstraintLink`), EntranceLink
-    /// ([`Self::spawn_entrances`]), RiderLink ([`Self::spawn_riders`]), EquipmentLink (`0xDF7A08` → `0xDF9510` + RPL,
-    /// `0x673DF7..0x674146`: not ported, the vehicles stream's next part, onto `CarriedBy`), SeatLink
+    /// ([`Self::spawn_entrances`]), RiderLink ([`Self::spawn_riders`]), EquipmentLink ([`Self::spawn_equipment`], whose
+    /// RuntimePhysicalLink serials run on from the EntranceLink loop's: both keep it in the frame's `[esp+0x84]`), SeatLink
     /// ([`Self::spawn_seats`]).
     fn link_loops(&mut self, owner: u32, template: u32, own: &[mercs2_formats::physical_link::PhysicalLink], pos: [f32; 3], quat: [f32; 4], serial: u32) -> Result<(), String> {
         self.spawn_links(owner, template, own, pos, quat, serial)?;
-        self.spawn_entrances(owner, template, pos, quat)?;
+        let serial = self.spawn_entrances(owner, template, pos, quat)?;
         self.spawn_riders(owner, template, pos, quat)?;
+        self.spawn_equipment(owner, template, pos, quat, serial)?;
         self.spawn_seats(owner, pos, quat)
+    }
+
+    /// `FUN_00673070`'s EquipmentLink loop (`0x673DF7..0x674146`) for `owner` of `template`, after its RiderLink loop: an
+    /// inline cursor on `0xDF7A08` keyed by the TEMPLATE (`0x673DF7`: `[ebp+0xC]` into `+8` / `+0xC`; climb byte 1, index 1
+    /// `0xDF7A3C`), which a template key never climbs out of: the template's rows in dense order
+    /// ([`crate::worldutil::TemplateRecords::equipment_link_rows`]). Per row (the attached key read at the cursor's bucket,
+    /// `0x673E80..0x673E91`):
+    /// - a key that is not negative skips the row (`jge 0x674130`);
+    /// - else the next key (`[mgr+0x10]++`, `0x673EA3`) is spawned from the weapon template at the owner's transform,
+    ///   `FUN_00673070(new, weapon, &xf, 0)` (`0x673EB1`; [`Self::spawn_link_child`]);
+    /// - the new key's SceneObject row loses `+0x1B` bits 6/7 (`0x674020`) and `FUN_006745A0` runs (`0x674024`): NOT
+    ///   PORTED, as on the other spawn paths;
+    /// - the row's record is read at the cursor's bucket again (`0x674029..0x67405C`) and the RuntimeEquipmentLink row
+    ///   goes in, `FUN_00649180(&0xDF9510, owner, new, new, &{new, DockHardpoint, (bIsEquipped & 1) | (stack & 0xE0)})`
+    ///   (`0x674062..0x674092`): the record's `+0` is the new key (`0x67408E`, over the `NAME` read into the same slot at
+    ///   `0x67406C`), `+4` the row's `DockHardpoint`, and of the byte `+8` the row's bit 0 and bits 5..7 of the stack byte
+    ///   `[esp+0x6C]`, which nothing in the frame writes before, as nothing writes `+9..+B` (`[esp+0x6D..0x6F]`): the
+    ///   port takes 0 for both (retail defect catalog 96; the captures hold the callers' stack bytes there). The carry
+    ///   edge [`crate::combat::components::CarriedBy`] is that row ([`Self::equipment_link_insert`]); the container has
+    ///   no listener;
+    /// - `FUN_00649180(&0xDF9110, owner, new, new, &{0, new, 0, 0, 0, serial, 0, 0, 0, 1.0})` (`0x674097..0x67412B`,
+    ///   [`Self::physical_link_insert`]) with `serial = max_u(s, s + 1) + 1` and `s` in `[esp+0x84]`: the previous
+    ///   weapon's serial, else the EntranceLink loop's last (`0x673ADA`, the slot's only other writer), else the
+    ///   uninitialised slot taken as 0 (catalog 92). `0x649180` is `ret 0x14` (`0x649409`), so the `[esp+0x84]` the two
+    ///   loops read and write is the same word of the frame.
+    ///
+    /// Gated on the captures' rows (`a_spawned_soldier_carries_its_equipment_as_the_exe_does`).
+    fn spawn_equipment(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4], mut serial: u32) -> Result<(), String> {
+        for row in self.templates.equipment_link_rows(template) {
+            if (row.attached as i32) >= 0 {
+                continue;
+            }
+            let [_, hardpoint, equipped] = row.record[..] else {
+                return Err(format!("0x674029: the EquipmentLink row 0x{:08X} of 0x{template:08X} has {} record words, not 3", row.sub_key, row.record.len()));
+            };
+            let weapon = self.spawn_link_child(row.attached, pos, quat)?;
+            self.equipment_link_insert(owner, weapon, hardpoint, equipped & 1)?;
+            serial = serial.max(serial.wrapping_add(1)).wrapping_add(1);
+            let record = mercs2_core::LinkRecord { hardpoint: 0, child: weapon, position: [0.0; 3], serial, rotation: [0.0, 0.0, 0.0, 1.0] };
+            self.physical_link_insert(owner, weapon, weapon, record)?;
+        }
+        Ok(())
+    }
+
+    /// `FUN_00649180(&0xDF9510, owner, weapon, weapon, &{weapon, hardpoint, flags})`: the carry edge on `weapon`'s entity
+    /// naming `owner`'s ([`crate::combat::inventory::equipment_link_insert`]; each key's entity bound here when none is,
+    /// [`Self::bound_entity`]). The container's `+4` id is `0xFFFF` (no `FUN_00665590` call) and its listener slot
+    /// `+0x74` is 0 in the mid-mission and new-game captures (`handoff/parity/ws-vehicles38/listeners_df9510.txt`): no
+    /// listener runs.
+    fn equipment_link_insert(&mut self, owner: u32, weapon: u32, hardpoint: u32, flags: u32) -> Result<(), String> {
+        self.with_ecs(&format!("FUN_00649180 (0xDF9510, 0x{owner:08X}, 0x{weapon:08X})"), |sw, world| {
+            let holder = sw.bound_entity(world, owner);
+            let carried = sw.bound_entity(world, weapon);
+            crate::combat::inventory::equipment_link_insert(world, holder, carried, hardpoint, flags).map_err(|e| format!("0x{owner:08X} / 0x{weapon:08X}: {e}"))
+        })
     }
 
     /// The SceneObject row's template (`FUN_005857E0` on `0x17C02D8`, `+0x14`), as a link cursor's climb reads it
@@ -4685,9 +4902,10 @@ impl StreamingWorld {
     /// under the mid-mission car `0x40049FBC`, `0xBF70DB5C` under the new-game boat `0x000B378F`), taken as 0
     /// (retail defect catalog #92): the entrances' serials are 2, 4, 6, ...
     ///
-    /// Gated on the captures' rows (test `a_spawned_car_spawns_its_entrances_as_the_exe_does`).
-    fn spawn_entrances(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
-        let Some(rows) = self.templates.entrance_links.get(&template).cloned() else { return Ok(()) };
+    /// Gated on the captures' rows (test `a_spawned_car_spawns_its_entrances_as_the_exe_does`). Answers the serial it
+    /// leaves in `[esp+0x84]`, where the EquipmentLink loop takes it up ([`Self::spawn_equipment`]).
+    fn spawn_entrances(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<u32, String> {
+        let Some(rows) = self.templates.entrance_links.get(&template).cloned() else { return Ok(0) };
         if self.links.is_none() {
             return Err(format!("spawn 0x{owner:08X} of 0x{template:08X}: its EntranceLink rows need the RuntimePhysicalLink relation attached"));
         }
@@ -4706,7 +4924,7 @@ impl StreamingWorld {
             let record = mercs2_core::LinkRecord { hardpoint: row.hard_point, child, position: [0.0; 3], serial, rotation: [0.0, 0.0, 0.0, 1.0] };
             self.physical_link_insert(owner, child, child, record)?;
         }
-        Ok(())
+        Ok(serial)
     }
 
     /// `FUN_00649180(&0xDF9110, owner, child, sub_key, &record)` and the notify it ends with, over the
@@ -7930,6 +8148,201 @@ mod stream_collision_tests {
             let boat = 0x000B_378F;
             assert_eq!(port_rows(&sw, boat, first_child(boat)), seat_rows(&sl_ng, boat, 0x4000_529D));
             assert_eq!(seat_rows(&sl_ng, boat, 0x4000_529D).iter().map(|r| r.0).collect::<Vec<_>>(), vec![11, 12, 13, 14]);
+        }
+
+        /// The archive's EquipmentLink template adds folded per template ([`crate::worldutil::TemplateRecords::
+        /// equipment_link_rows`]) are the captured container `0xDF7A08` row for row (`gate_data/equipment_links/el_MM.tsv`,
+        /// `vehicle_bodies/gate/rider_seat_links.py MM 0xDF7A08`; the new-game capture's table is the same past its header):
+        /// owner, attached weapon template, sub-key `NAME` and record `NAME, DockHardpoint, bIsEquipped`, the 585 rows in
+        /// dense order, and each template's rows in the order the exe's cursor walks them (the table's `w` lines, run from
+        /// the bytes on the capture). Negative control: each template's rows reversed part from the walk on the 205 owners
+        /// with more than one row.
+        #[test]
+        fn the_equipment_link_seeds_are_the_captures_template_rows() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let t = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let table = include_str!("../gate_data/equipment_links/el_MM.tsv");
+            let captured = captured_link_rows(table);
+            let folded = fold_seeds(t.equipment_link_seeds.iter().map(|x| (x.owner, x.attached, x.sub_key, x.record.clone())));
+            assert_eq!(captured.len(), 585);
+            assert_eq!(folded, captured, "the folded adds are the captured rows in dense order");
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            let (mut walks, mut reversed_differs) = (0, 0);
+            for l in table.lines().filter(|l| l.starts_with("w\t")) {
+                let c: Vec<&str> = l.split('\t').collect();
+                let owner = hex(c[1]);
+                let walk: Vec<(u32, u32, u32, Vec<u32>)> = c[2].split(',').map(|i| captured[i.parse::<usize>().unwrap_or_else(|e| panic!("{e}"))].clone()).collect();
+                let rows: Vec<(u32, u32, u32, Vec<u32>)> = t.equipment_link_rows(owner).into_iter().map(|s| (s.owner, s.attached, s.sub_key, s.record)).collect();
+                assert_eq!(rows, walk, "template 0x{owner:08X}: its rows in the cursor's order");
+                let mut rev = rows.clone();
+                rev.reverse();
+                reversed_differs += usize::from(rev != walk);
+                walks += 1;
+            }
+            assert_eq!((walks, reversed_differs), (247, 205), "control: reversed rows part from the walk");
+        }
+
+        /// The spawn worker's EquipmentLink loop against the mid-mission capture (`mercs2_probe dump-entity`,
+        /// `handoff/parity/ws-vehicles38/ent_equip_MM.txt`):
+        /// - the runtime `0x400005E9` (template `0x80004381`, Guerilla Soldier): its weapons are its keys plus 1 (template
+        ///   `0x8000436F`, edge record `{key, 0, 0x00}` past the stack bits) and plus 3 (`0x80008A0B`, `{key, 0, 0x01}`),
+        ///   plus 2 the first weapon's own PhysicalLink child (`0x8000844E`); their RuntimePhysicalLink rows under the
+        ///   soldier `{0, key, 0, 0, 0, s + 2, 0, 0, 0, 1.0}` and `{.., s + 4, ..}` (`s` the frame's stack word: captured
+        ///   `0x03C0F380`, the port's 0, catalog 92);
+        /// - the placed `0x00133BE2` (template `0x8000687B`, OC Elite), spawned here: weapons at plus 1 (`0x80007212`), 3
+        ///   and 4 (`0x80008A0B` twice, two `NAME`s), each edge's bit 0 set, serials `s + 2`, `+ 4`, `+ 6` (captured `s` =
+        ///   `0x3F26D70D`).
+        ///
+        /// And, from the bytes alone (no shipped vehicle template has an EquipmentLink row): the RuntimePhysicalLink serials
+        /// run on from the EntranceLink loop's, which a car template given one row shows (its five entrances' 2..10, then
+        /// 12). Negative controls: the rows in reverse (the capture's weapon at plus 1 would be at plus 2 or 3), a serial
+        /// restarting at each weapon (2, 2), a serial restarting after the entrances (2).
+        #[test]
+        fn a_spawned_soldier_carries_its_equipment_as_the_exe_does() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            // Each weapon `owner` carries as (offset from owner, its template, edge hardpoint, edge flags, RPL serial).
+            let carried = |owner: u32| -> Vec<(u32, u32, u32, u32, u32)> {
+                let holder = guids.borrow().entity_of(owner).expect("the holder's entity");
+                crate::combat::inventory::carried(&ecs.borrow(), holder)
+                    .into_iter()
+                    .map(|(w, e)| {
+                        let k = guids.borrow().key_of(w).expect("the weapon's key");
+                        let rec = *links.borrow().record(owner, k).expect("the weapon's RuntimePhysicalLink row");
+                        assert_eq!(rec, mercs2_core::LinkRecord { hardpoint: 0, child: k, position: [0.0; 3], serial: rec.serial, rotation: [0.0, 0.0, 0.0, 1.0] });
+                        (k - owner, guids.borrow().scene(k).expect("a SceneObject row").template, e.hardpoint, e.flags, rec.serial)
+                    })
+                    .collect()
+            };
+            let soldier = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let got = carried(soldier);
+            assert_eq!(got, vec![(1, 0x8000_436F, 0, 0, 2), (3, 0x8000_8A0B, 0, 1, 4)], "0x400005E9's weapons");
+            assert_eq!(guids.borrow().scene(soldier + 2).map(|r| r.template), Some(0x8000_844E), "+2: the first weapon's child");
+            assert_eq!(links.borrow().attached_under(soldier).len(), 2, "two RuntimePhysicalLink rows, as captured");
+            let rows = sw.templates.equipment_link_rows(0x8000_4381);
+            assert_eq!(rows.iter().rev().map(|r| r.attached).next(), Some(0x8000_8A0B), "control: reversed, 0x80008A0B would come first");
+            assert_ne!(got.iter().map(|r| r.4).collect::<Vec<_>>(), vec![2, 2], "control: a serial restarting per weapon");
+
+            let elite = sw.spawn_unit(0x8000_687B, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            assert_eq!(
+                carried(elite),
+                vec![(1, 0x8000_7212, 0, 1, 2), (3, 0x8000_8A0B, 0, 1, 4), (4, 0x8000_8A0B, 0, 1, 6)],
+                "0x00133BE2's weapons (0x400000BF, C1, C2)"
+            );
+
+            // The serial runs on from the entrances': the car 0x800063D8 given one EquipmentLink row.
+            sw.templates.equipment_link_seeds.push(mercs2_formats::seat_link::LinkSeed {
+                owner: 0x8000_63D8,
+                attached: 0x8000_436F,
+                sub_key: 0xD963_9B14,
+                record: vec![0xD963_9B14, 0, 1],
+            });
+            let car = sw.spawn_unit(0x8000_63D8, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let entrances: Vec<u32> = sw.entrance_links().attached_under(car).iter().map(|&k| links.borrow().record(car, k).expect("an entrance's row").serial).collect();
+            assert_eq!(entrances.iter().max(), Some(&10), "the five entrances' serials end at 10");
+            let car_weapons = carried(car);
+            assert_eq!(car_weapons.iter().map(|r| (r.1, r.4)).collect::<Vec<_>>(), vec![(0x8000_436F, 12)], "the weapon's serial follows the entrances'");
+            assert_ne!(car_weapons[0].4, 2, "control: a serial restarting after the entrances");
+        }
+
+        /// The destroy `FUN_006748C0` takes a vehicle's seats and riders and a holder's weapons with it:
+        /// - the placed `0x00122502` (layer `0x50B3FC92`): its seat (its first runtime child + 2) and the seat's rider
+        ///   (+ 3) lose every row, the SeatLink and RiderLink rows go, the rider is destroyed through the child list
+        ///   (`0x675276`); a rider the Players relation names gets one link event, kind 7, at the zero vector;
+        /// - a spawned soldier (`0x80004381`): its three keys (two weapons and the first one's child) go with it, and no
+        ///   edge names it; a weapon destroyed alone loses its own edge (`0x675D45`) and leaves its holder's other one.
+        ///
+        /// Negative controls: a rider no Players row names posts nothing; the soldier's other weapon and the holder stay
+        /// after one weapon's destroy.
+        #[test]
+        fn a_destroyed_vehicle_takes_its_seats_riders_and_weapons() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
+            sw.attach_players(players.clone());
+            let posts = |sw: &mut StreamingWorld| -> Vec<crate::subscriber_queue::LinkEvent> {
+                sw.take_havok_ops()
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        HavokOp::LinkEvent(e) => Some(e),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let gone = |sw: &StreamingWorld, k: u32| {
+                guids.borrow().scene(k).is_none()
+                    && guids.borrow().signature(k).is_none()
+                    && sw.seat_links().owner_of(k).is_none()
+                    && sw.rider_links().owner_of(k).is_none()
+                    && sw.rider_links().attached_under(k).is_empty()
+                    && links.borrow().owner_of(k).is_none()
+            };
+
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let placed = 0x0012_2502u32;
+            let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let (seat, rider) = (first + 2, first + 3);
+            assert_eq!(sw.seat_links().attached_under(placed), vec![seat]);
+            assert_eq!(sw.rider_links().attached_under(seat), vec![rider]);
+            let _ = posts(&mut sw);
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(rider);
+            sw.destroy(placed).unwrap_or_else(|e| panic!("{e}"));
+            for k in [placed, first, seat, rider] {
+                assert!(gone(&sw, k), "0x{k:08X} keeps a row");
+            }
+            assert!(sw.seat_links().attached_under(placed).is_empty());
+            let want = crate::subscriber_queue::LinkEvent { kind: 7, object: rider, ..Default::default() };
+            assert_eq!(posts(&mut sw), vec![want], "the player rider's kind 7");
+
+            // Control: the same vehicle again, its rider no player's: no post.
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = 0;
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let car = sw.spawn_unit(0x8000_83E8, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let car_seats = sw.seat_links().attached_under(car);
+            let car_riders: Vec<u32> = car_seats.iter().flat_map(|&s| sw.rider_links().attached_under(s)).collect();
+            assert!(!car_seats.is_empty() && !car_riders.is_empty(), "the spawned 0x800083E8 has a seat and a rider");
+            let _ = posts(&mut sw);
+            sw.destroy(car).unwrap_or_else(|e| panic!("{e}"));
+            for &k in car_seats.iter().chain(&car_riders) {
+                assert!(gone(&sw, k), "0x{k:08X} keeps a row");
+            }
+            assert_eq!(posts(&mut sw), vec![], "control: no player rider, no post");
+
+            // A soldier and its weapons.
+            let soldier = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let holder = guids.borrow().entity_of(soldier).expect("the soldier's entity");
+            let weapons = |h| crate::combat::inventory::carried(&ecs.borrow(), h).into_iter().map(|(w, _)| w).collect::<Vec<_>>();
+            let (first_weapon, second_weapon) = (guids.borrow().entity_of(soldier + 1).expect("+1"), guids.borrow().entity_of(soldier + 3).expect("+3"));
+            assert_eq!(weapons(holder), vec![first_weapon, second_weapon]);
+            sw.destroy(soldier + 3).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(weapons(holder), vec![first_weapon], "0x675D45: the weapon's own edge goes, the other stays");
+            assert!(guids.borrow().scene(soldier).is_some(), "control: the holder stays");
+            sw.destroy(soldier).unwrap_or_else(|e| panic!("{e}"));
+            for k in [soldier, soldier + 1, soldier + 2] {
+                assert!(guids.borrow().scene(k).is_none() && links.borrow().owner_of(k).is_none(), "0x{k:08X} keeps a row");
+            }
+            assert!(ecs.borrow().get::<&crate::combat::components::CarriedBy>(first_weapon).is_err(), "no edge names the soldier");
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
