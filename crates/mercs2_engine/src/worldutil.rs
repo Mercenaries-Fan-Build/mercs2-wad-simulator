@@ -417,6 +417,9 @@ pub struct TemplateRecords {
     pub state_tables: std::collections::BTreeMap<u32, Option<std::sync::Arc<mercs2_player::state_table::HumanStateTable>>>,
     /// The weapon and ammo templates' records ([`crate::combat::WeaponTemplates::read`]) the WeaponProjectileBase
     /// complete builds a RuntimeWeaponProjectile from ([`crate::combat::components::RuntimeWeaponProjectile::build`]).
+    /// The one store of `Equipment` (container `0x017BCDB8`, the carry record a runtime spawn answers,
+    /// [`crate::game_world::StreamingWorld::spawn_unit`]) and `ProjectilePhysics` (container `0x017BCB88`, whose `+0x20`
+    /// the ModelName complete tests at `0x6696C1`).
     pub weapons: crate::combat::WeaponTemplates,
     /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
     /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
@@ -424,9 +427,6 @@ pub struct TemplateRecords {
     /// ([`crate::combat::inventory::WeaponListener`]). WeaponProjectileBase's carries its row's
     /// `SpecialCaseType` and `iClipSize`.
     pub weapon_listeners: std::collections::BTreeMap<u32, Vec<crate::combat::inventory::WeaponListener>>,
-    /// `Equipment` (container `0x017BCDB8`): a template's carry record, which a runtime spawn of it answers
-    /// ([`crate::game_world::StreamingWorld::spawn_unit`]).
-    pub equipment: std::collections::BTreeMap<u32, crate::combat::stats::EquipmentRecord>,
     /// `EquipmentDock` (container `0x00DF7988`): a template's dock rows in walk order, which the holster attach's
     /// dock pick `FUN_00526C70` reads for a runtime spawn of it ([`crate::game_world::StreamingWorld::equipment_docks`]).
     pub equipment_docks: std::collections::BTreeMap<u32, Vec<crate::combat::stats::EquipmentDock>>,
@@ -435,9 +435,6 @@ pub struct TemplateRecords {
     pub weapon_ui: std::collections::BTreeMap<u32, crate::combat::stats::WeaponUi>,
     /// `HomingWeapon` (container `0x17BE618`): a template's `TYPE`, which the same push tests (`0x5F0358`).
     pub homing_weapon: std::collections::BTreeMap<u32, u32>,
-    /// `ProjectilePhysics` (container `0x017BCB88`): a round template's record, whose `+0x20` the ModelName
-    /// complete tests (`0x6696C1`, [`crate::game_world::StreamingWorld`]'s `model_name_complete`).
-    pub projectile_physics: std::collections::BTreeMap<u32, crate::combat::ProjectilePhysics>,
     /// `PhysicalLink` (container `0xDF6D88`): a template's link rows as the container holds them, in the
     /// order the spawn worker's cursor walks one owner's rows
     /// ([`mercs2_formats::physical_link::template_physical_links`]).
@@ -685,11 +682,9 @@ impl TemplateRecords {
             state_tables: std::collections::BTreeMap::new(),
             weapons: crate::combat::WeaponTemplates::read(we)?,
             weapon_listeners,
-            equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
             weapon_ui: crate::combat::stats::read_weapon_ui(we)?,
             homing_weapon: crate::combat::stats::read_homing_weapon_types(we)?,
-            projectile_physics: crate::combat::stats::read_projectile_physics(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
             entrance_links: mercs2_formats::entrance_link::template_entrance_links(we)?,
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
@@ -1036,7 +1031,7 @@ impl PlacedCatalog {
                 fade_in: false,
                 physics: own_physics.over(templates.physics.get(&e.parent)),
                 health: own_health.get(&e.key).or_else(|| templates.health.get(&e.parent)).copied(),
-                equipment: own_equipment.get(&e.key).or_else(|| templates.equipment.get(&e.parent)).copied(),
+                equipment: own_equipment.get(&e.key).or_else(|| templates.weapons.equipment.get(&e.parent)).copied(),
             });
             if replaced.is_none() {
                 self.order.push(e.key);
@@ -1075,7 +1070,7 @@ impl PlacedCatalog {
             fade_in,
             physics: templates.physics.get(&template).copied().unwrap_or_default(),
             health: templates.health.get(&template).copied(),
-            equipment: templates.equipment.get(&template).copied(),
+            equipment: templates.weapons.equipment.get(&template).copied(),
         };
         if self.objects.insert(key, o).is_some() {
             return Err(format!("spawn key 0x{key:08X} is already catalogued"));
