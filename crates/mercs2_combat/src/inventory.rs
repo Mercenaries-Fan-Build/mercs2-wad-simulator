@@ -19,7 +19,7 @@
 //! |--:|---|---|
 //! | 2 | `FUN_0051C140` | [`weapon_visibility_tick`] |
 //! | **3** | **`FUN_0051CFF0`** — the weapon-system tick; the lookup is **INLINED**, so a `mov ecx,imm` scan misses it | **`crate::WeaponSystem::tick`** ← a locked human's weapon system must not tick |
-//! | 4 | `FUN_0051DFA0` | [`detach`] |
+//! | 4 | `FUN_0051DFA0` | [`crate::firing::trigger_release`] |
 //! | 5,6,7 | `FUN_00527540` / `670` / `730` | [`holster_primary`] / [`draw_primary`] |
 //! | 9 | `FUN_00527950` | [`equip`] |
 //! | 10 | `FUN_00527A90` | [`select_primary`] |
@@ -417,21 +417,6 @@ pub fn attach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: 
         Some(_) => {}
     }
     Ok(())
-}
-
-/// `FUN_0051DFA0` — drop the carry edge. Gated.
-pub fn detach(world: &mut World, holder: Entity, weapon: Entity) -> bool {
-    let Ok(inv) = world.get::<&RuntimeInventory>(holder) else { return false };
-    if !gate(&inv) {
-        return false;
-    }
-    drop(inv);
-    if find_edge(world, weapon, holder).is_none() {
-        return false;
-    }
-    let _ = world.remove_one::<CarriedBy>(weapon);
-    clear_slots_referencing(world, holder, weapon);
-    true
 }
 
 /// Clear every slot on `holder`'s record that still points at `weapon` — so a detached weapon cannot
@@ -1746,7 +1731,6 @@ mod tests {
         assert!(ok(give(&mut w, &mut host, h, g)));
         set_weapons_enabled(&mut w, h, false);
 
-        assert!(!detach(&mut w, h, g));
         assert!(!draw_primary(&mut w, h, g));
         assert!(!holster_primary(&mut w, h));
         assert!(!ok(cycle_secondary(&mut w, &mut host, h, None)));
