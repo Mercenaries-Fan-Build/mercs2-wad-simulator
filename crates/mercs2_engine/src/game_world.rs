@@ -4625,7 +4625,7 @@ impl StreamingWorld {
     /// COMP loaders write the templates' rows; the new-game Carbine template `0x80007212` has TYPE 0), `None` for a
     /// template without one.
     pub(crate) fn template_equipment(&self, template: u32) -> Option<crate::combat::stats::EquipmentRecord> {
-        self.templates.equipment.get(&template).copied()
+        self.templates.weapons.equipment.get(&template).copied()
     }
 
     /// `FUN_005857E0` on `WeaponUI` `0x17BCA48` and `HomingWeapon` `0x17BE618` for the weapon `key`, as the
@@ -5605,7 +5605,7 @@ impl StreamingWorld {
     /// child's record is then the link solve's to write ([`crate::link_tree::solve`], `0x4FCAAB`..`0x4FCAF1`).
     pub fn model_name_complete(&mut self, key: u32) -> Result<(), String> {
         let o = *self.catalog.get(key).ok_or_else(|| format!("0x006696A0(0x{key:08X}): not a catalogued entity"))?;
-        if self.templates.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
+        if self.templates.weapons.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
             return Err(format!(
                 "0x006696C1: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row with FiredFromWeapon set: the ModelName complete's RuntimeProjectile test (0x017BED48 +0x9C & 0x400) is not ported",
                 o.parent
@@ -5693,7 +5693,7 @@ impl StreamingWorld {
         if o.model.is_none_or(|m| m == 0) {
             return Ok(());
         }
-        if self.templates.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
+        if self.templates.weapons.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
             return Err(format!(
                 "0x00669462: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row: the ModelName deactivate's RuntimeProjectile test (0x017BED48 +0x9C & 0x80) is not ported",
                 o.parent
@@ -7661,9 +7661,9 @@ mod stream_collision_tests {
             let own = crate::combat::stats::read_placed_equipment(&ls).unwrap_or_else(|e| panic!("{e}"));
             let mut catalog = PlacedCatalog::default();
             catalog.add_block(&ls, &templates).unwrap_or_else(|e| panic!("{e}"));
-            let by_template: Vec<_> = catalog.iter().filter(|o| !own.contains_key(&o.key) && templates.equipment.contains_key(&o.parent)).copied().collect();
+            let by_template: Vec<_> = catalog.iter().filter(|o| !own.contains_key(&o.key) && templates.weapons.equipment.contains_key(&o.parent)).copied().collect();
             let o = *by_template.first().expect("layers_static places an entity whose template has an Equipment row");
-            let row = templates.equipment[&o.parent];
+            let row = templates.weapons.equipment[&o.parent];
             assert_eq!(o.equipment, Some(row), "0x{:08X}: the catalog holds its template 0x{:08X}'s row", o.key, o.parent);
 
             let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
