@@ -206,9 +206,11 @@ fn civ_lookup(row: Option<&mercs2_formats::anim_select::LookupRow>, rng: &mut me
 pub enum StanceNode {
     /// `CivLandMovement` (`0x738A60`, vtable `0xBD2ED0`): an Upright human with the Civ label.
     Civ(Box<mercs2_anim::civ::CivLandMovement>),
-    /// STAND-IN: an Upright human without the Civ label gets the soldier node `0x68BFB0` (`[[0x1176114]+0x48]`, the
-    /// handle table `0xCFFE58`, `0x689CB3..0x689CDC`; also held at `+0x98`), which is not ported. Nothing reads a node yet;
-    /// its Update and Evaluate must refuse this one.
+    /// STAND-IN: an Upright human without the Civ label, the hero on foot among them, gets the soldier node `LandMovement`
+    /// (vtable `0xBD2FE0`, `0x1610` bytes; Init `0x73B550` with the handle table `0xCFFE58`, `0x689CB3..0x689CDC`; also held
+    /// at `+0x98`), which is not ported. `0x68BFB0` jumps through `[0x245A0D8]` = `0x248B8C0` (every capture): the soldier
+    /// pool `[[0x1176114]+0x48]` hands out a free node as its last owner left it, or builds one with `0x73A130`, which
+    /// writes that vtable (`0x73A14E`). Nothing reads a node yet; its Update and Evaluate must refuse this one.
     SoldierUnported,
 }
 
