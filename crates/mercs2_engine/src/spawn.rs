@@ -182,13 +182,57 @@ const STANCES_1610: [(u32, u32, u32); 4] = [
     (0xC888_6020, 0x0068_9D47, 0x00BD_30A0),
 ];
 
+/// A model's skeleton as a civilian's pose reads it: the bone name hashes in skeleton order (the sampler's reference
+/// hashes), the parent indices and the reference pose ([`crate::game_world::model_skeleton_reference`]), the rig the palette
+/// is built from ([`crate::mesh::BoneRig`], `ModelAnim.rig`), each rig bone's skeleton index, and the instance records the
+/// model's init `0x690190` builds ([`crate::game_world::model_instance_init`]).
+#[derive(Clone, Debug)]
+pub struct CivSkeleton {
+    pub bone_hashes: Vec<u32>,
+    pub parents: Vec<i16>,
+    pub reference: Vec<mercs2_anim::graph::BonePose>,
+    pub rig: Vec<crate::mesh::BoneRig>,
+    /// Per rig bone, its skeleton bone index (the bone table's value for the rig bone's name hash), `None` for a rig bone the
+    /// skeleton does not carry: the skin's bones beyond the skeleton-flag prefix, which no clip track drives and which keep
+    /// their bind local ([`crate::pose::layered_locals`]).
+    pub rig_bones: Vec<Option<usize>>,
+    pub init_records: Vec<mercs2_core::PoseRecord>,
+}
+
+impl CivSkeleton {
+    /// The skeleton of one model. Errors when the bone hashes, parents and reference records differ in length.
+    pub fn new(
+        bone_hashes: Vec<u32>,
+        parents: Vec<i16>,
+        reference: Vec<mercs2_anim::graph::BonePose>,
+        rig: Vec<crate::mesh::BoneRig>,
+        bones: &mercs2_anim::graph::BoneTable,
+    ) -> Result<CivSkeleton, String> {
+        let n = bone_hashes.len();
+        if parents.len() != n || reference.len() != n {
+            return Err(format!("civ skeleton: {n} bone hashes, {} parents, {} reference records", parents.len(), reference.len()));
+        }
+        let rig_bones = rig
+            .iter()
+            .map(|r| {
+                let index = bones.lookup(r.name_hash);
+                (index != mercs2_anim::graph::BoneTable::SKELETON_MISSING).then_some(index as usize)
+            })
+            .collect();
+        let init_records = crate::game_world::model_instance_init(parents.clone(), &reference)?;
+        Ok(CivSkeleton { bone_hashes, parents, reference, rig, rig_bones, init_records })
+    }
+}
+
 /// What the civilian node's Init (`0x738E00`) reads of the world, read when the human is spawned: its skeleton's bone
-/// table, the AnimationLookup row each handle's query keeps, and the clip assets those rows can bind.
+/// table and skeleton, the AnimationLookup row each handle's query keeps, and the clip assets those rows can bind.
 #[derive(Clone, Debug)]
 pub struct CivInputs {
     /// The skeleton argument `[[0x649F00(guid)]]` (`0x689BCD`): the bone table of the model's skeleton
     /// ([`mercs2_formats::render_node::skeleton_bones`], [`mercs2_anim::graph::BoneTable::of_skeleton`]).
     pub bones: std::sync::Arc<mercs2_anim::graph::BoneTable>,
+    /// The model's skeleton and rig ([`CivSkeleton`]) the civilian's pose is evaluated and skinned on.
+    pub skeleton: std::sync::Arc<CivSkeleton>,
     /// The handles Init binds S0..S3 to ([`CIV_HANDLES`]).
     pub handles: [u32; 4],
     /// Per handle, the row `0x743CD0`'s query keeps ([`mercs2_formats::anim_select::AnimSelector::query`]), `None` when
@@ -196,8 +240,10 @@ pub struct CivInputs {
     pub rows: [Option<mercs2_formats::anim_select::LookupRow>; 4],
     /// Every clip those rows list and the "no clip" placeholder (`0x9D886544`, which `0x743D80` finds for a handle without a
     /// row), as the resource find `0x874150` answers them: the clip assets
-    /// [`crate::game_world::load_clip_asset`] builds.
+    /// [`crate::game_world::load_clip`] builds.
     pub assets: std::collections::HashMap<u32, mercs2_anim::graph::AnimAsset>,
+    /// The decoded animation of each clip in [`Self::assets`], which the sampler's `sampleTracks` reads.
+    pub anims: std::collections::HashMap<u32, std::sync::Arc<mercs2_formats::anim::AnimClip>>,
 }
 
 impl CivInputs {
@@ -208,17 +254,21 @@ impl CivInputs {
         key: &mercs2_formats::anim_select::LookupKey,
         handles: [u32; 4],
         bones: std::sync::Arc<mercs2_anim::graph::BoneTable>,
-        mut load: impl FnMut(u32) -> Result<mercs2_anim::graph::AnimAsset, String>,
+        skeleton: std::sync::Arc<CivSkeleton>,
+        mut load: impl FnMut(u32) -> Result<(mercs2_anim::graph::AnimAsset, std::sync::Arc<mercs2_formats::anim::AnimClip>), String>,
     ) -> Result<CivInputs, String> {
         let rows = handles.map(|h| selector.query(h, key));
         let mut assets = std::collections::HashMap::new();
+        let mut anims = std::collections::HashMap::new();
         let clips = rows.iter().flatten().flat_map(|r| r.clips.iter().copied()).chain([mercs2_anim::graph::NO_CLIP]);
         for clip in clips {
             if let std::collections::hash_map::Entry::Vacant(v) = assets.entry(clip) {
-                v.insert(load(clip)?);
+                let (asset, anim) = load(clip)?;
+                v.insert(asset);
+                anims.insert(clip, anim);
             }
         }
-        Ok(CivInputs { bones, handles, rows, assets })
+        Ok(CivInputs { bones, skeleton, handles, rows, assets, anims })
     }
 }
 
@@ -271,6 +321,9 @@ pub struct HumanAnimationControllerNEW {
     pub built: bool,
     /// The civilian node's reads; `None` for a human without the Civ label.
     pub civ_inputs: Option<CivInputs>,
+    /// The instance records of a civilian's model ([`mercs2_anim::pose::pose_record_update`] runs on them each frame, from
+    /// [`CivInputs::skeleton`]'s init records on the first frame). Empty until the first civilian pose.
+    pub civ_records: Vec<mercs2_core::PoseRecord>,
 }
 
 /// The pose snapshot a stance change builds at controller `+0x9C` (`0x68B720`: `0x30` bytes, vtable `0xBD2CD8`, kind `0x12`):
@@ -347,10 +400,13 @@ pub struct ControllerUpdate {
     pub released: Vec<mercs2_anim::soldier::PooledNode>,
     /// Code the Update reached that is not run here, by address ([`UNPORTED_IN_UPDATE`] names each).
     pub unported: Vec<u32>,
+    /// The current stance node is a civilian node: its Update and pose run in [`update_human_controllers`], which reads
+    /// the [`mercs2_anim::civ::CivFrame`] inputs the Update takes.
+    pub civ_update: bool,
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 15] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 16] = [
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (0x0068_A11C, "the transition record's actions 0x03CAA640 / 0x3EB62604 / 0x9DFC6A70: the physics actor's vtable +0x8C call with the controller's +0xBC (+0xBC not modelled)", "physics / anim"),
@@ -360,7 +416,8 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 15] = [
         "anim",
     ),
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
-    (0x0073_9630, "CivLandMovement Update: its per-frame reads (CivFrame) are not wired", "anim"),
+    (0x0073_9630, "CivLandMovement Update of a civilian node a stance change let go: not run (only the current civilian node's Update runs, with its CivFrame reads)", "anim"),
+    (0x0073_8980, "STAND-IN: the Result root's Evaluate 0x738980 (-> 0x736880, not ported): a civilian's pose is its node's own Evaluate; a civilian in a pose-snapshot fade keeps its palette", "anim"),
     (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
     (0x0042_3D10, "the human state machine's event post: the soldier node's posts (0xAADA50DB) reach no state machine", "anim (HSM part)"),
     (0x0074_3E60, "the fidget sampler's new clip draw (0x7440C0 -> 0x743E60, 0x745860, SetRate): the sampler keeps its clip", "anim"),
@@ -406,6 +463,7 @@ impl HumanAnimationControllerNEW {
             primary_item: None,
             built: false,
             civ_inputs,
+            civ_records: Vec::new(),
         }
     }
 
@@ -601,8 +659,9 @@ impl HumanAnimationControllerNEW {
     /// 5. the RTHuman `+0x30` / `+0x34` spring (`0x689A47..0x689AC8`, SSE single precision): `w = 2 / 0.1`, `k = w·dt`,
     ///    `d = ((k·0.235 + 0.48)·k + 1)·k + 1`, `t = (x·w + v)·dt`, `v = (v − t·w) / d`, `x = (t + x) / d`;
     /// 6. the graph update (`0x736B30`, `0x736A80` on the Result `+0x90`): each top-track source in active order (a soldier
-    ///    node's Update `0x73CC40` through `node_update`, the current node and the ones a stance change let go alike; a civilian
-    ///    node's Update is listed in `unported`; the snapshot's does nothing), then the top Blend's Update `0x7386A0`, whose
+    ///    node's Update `0x73CC40` through `node_update`, the current node and the ones a stance change let go alike; the current
+    ///    civilian node's Update is handed to the caller ([`ControllerUpdate::civ_update`]), a civilian node a stance change let go
+    ///    is listed in `unported`; the snapshot's does nothing), then the top Blend's Update `0x7386A0`, whose
     ///    released tracks let go of their sources ([`Self::detach`]); the Result's Update `0x848E30` does nothing;
     /// 7. with a track at `+0x88` whose `w·e` is below 1.0, RTHuman `+0x3C` loses bit `0x20` (`0x689AEB..0x689B0C`);
     /// 8. `0x68B250` = `[0x245F160]` = `0x417660` (every capture read): true when the action row `+0xA4`'s `+0x2C` is
@@ -655,8 +714,13 @@ impl HumanAnimationControllerNEW {
         for &slot in self.top.active() {
             sources.push(self.top.slots()[slot].source.ok_or_else(|| format!("0x736A80: human 0x{:08X}'s top track {slot} has no source", self.guid))?);
         }
+        let civ_node = matches!(self.node, Some(StanceNode::Civ(_)));
         for source in sources {
             if source == SNAPSHOT_SOURCE {
+                continue;
+            }
+            if civ_node && source == self.node_source {
+                out.civ_update = true;
                 continue;
             }
             let node = match &mut self.node {
@@ -1395,8 +1459,24 @@ pub fn update_human_controllers(
             let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
             c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
-        let ControllerUpdate { dispatched, released, mut unported } = update;
-        for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported) {
+        let ControllerUpdate { dispatched, released, mut unported, civ_update } = update;
+        let mut civ_unported = Vec::new();
+        if civ_update {
+            let physics = ecs
+                .get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity)
+                .map_err(|e| format!("0x739630: civilian 0x{guid:08X} has no HumanPhysicsActor ({e})"))?;
+            let orientation = orientation.ok_or_else(|| format!("0x739630: civilian 0x{guid:08X}: 0x665AF0 answers no transform"))?;
+            let (v, s, h) = (physics.linear_velocity(), physics.surface_velocity(), physics.heading());
+            let actor = CivActorReads { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z] };
+            let palette = civ_step(&mut c, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut civ_unported)
+                .map_err(|e| format!("0x739630 (human 0x{guid:08X}): {e}"))?;
+            if let Some(mats) = palette {
+                ecs.get::<&mut mercs2_core::SkinPalette>(entity)
+                    .map_err(|e| format!("0x739630: civilian 0x{guid:08X} has no SkinPalette ({e})"))?
+                    .mats = mats;
+            }
+        }
+        for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported).chain(civ_unported) {
             if !unported.contains(&a) {
                 unported.push(a);
             }
@@ -1409,6 +1489,114 @@ pub fn update_human_controllers(
         out.push(ControllerPass { guid, dispatched, released_wrappers, unported });
     }
     Ok(out)
+}
+
+/// The civilian's share of one controller Update: its node's Update `0x739630` on the [`mercs2_anim::civ::CivFrame`] reads
+/// (`facing` is the RTHuman record's `+0` and `+8`, the physics actor and `orientation` the caller's), then the pose the
+/// Result root hands on, then the slot-5 sequence of `0x68A4B0` (`ws-anim13`): the pose's records copied into the local
+/// records with every flag 2 ([`mercs2_anim::pose::HkaPose::from_local`]), the model-space sync `0x878AE0`, the instance
+/// records' update `0x68FC30` ([`mercs2_anim::pose::pose_record_update`]), and the skin palette `InvBind · model` on the rig.
+///
+/// STAND-IN: the Result root `0x738980` (→ `0x736880`, not ported) is replaced by its node's own Evaluate `0x738A10`. That
+/// is the same pose only while the top Blend has the node's track alone at weight 1: the guard below. A pose-snapshot fade, or
+/// a track that is not the node's alone, lists `0x738980` as unported, and then the records and the palette keep their
+/// previous values. Returns the palette, or `None` for that case.
+pub fn civ_step(
+    c: &mut HumanAnimationControllerNEW,
+    dt: f32,
+    facing: [f32; 2],
+    actor: &CivActorReads,
+    orientation: [f32; 4],
+    unported: &mut Vec<u32>,
+) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
+    let guid = c.guid;
+    let HumanAnimationControllerNEW { node, civ_inputs, civ_records, snapshot, top, track, node_source, .. } = c;
+    let Some(StanceNode::Civ(civ)) = node.as_mut() else {
+        return Err(format!("civilian 0x{guid:08X}: its stance node is not a civilian node"));
+    };
+    let inputs = civ_inputs.as_ref().ok_or_else(|| format!("civilian 0x{guid:08X} was spawned without its civilian reads"))?;
+    let sk = &inputs.skeleton;
+
+    let frame = mercs2_anim::civ::CivFrame {
+        facing,
+        actor_velocity: actor.velocity,
+        surface_velocity: actor.surface,
+        heading: actor.heading,
+        foot_selected: false,
+        transform: mercs2_anim::foot_placement::EntityTransform { position: [0.0; 3], stamp: 0, orientation },
+    };
+    let mut queue = mercs2_anim::graph::ClipEventQueue::new();
+    let mut events = Vec::new();
+    civ.update(dt, &frame, &mut queue, &mut events)?;
+    if !events.is_empty() {
+        unported.push(0x0042_3D10);
+    }
+    if !queue.entries().is_empty() {
+        unported.push(0x0067_BE70);
+    }
+
+    let track = track.ok_or_else(|| format!("civilian 0x{guid:08X}: its stance node holds no top track"))?;
+    let slot = &top.slots()[track];
+    let alone = top.active() == [track] && slot.weight * slot.eased == 1.0 && slot.source == Some(*node_source);
+    if snapshot.is_some() || !alone {
+        unported.push(0x0073_8980);
+        return Ok(None);
+    }
+
+    // the Result root's output, the STAND-IN: the node's own Evaluate, its samplers' clips read through the decoded animations
+    let clip_hashes: Vec<Option<u32>> = civ.samplers.iter().map(|s| s.clip.as_ref().map(|k| k.hash)).collect();
+    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
+    let pose = civ.evaluate(&reference, |i, t| {
+        let hash = clip_hashes.get(i).copied().flatten().ok_or_else(|| format!("civilian 0x{guid:08X}: sampler {i} has no clip to sample"))?;
+        let anim = inputs.anims.get(&hash).ok_or_else(|| format!("civilian 0x{guid:08X}: clip 0x{hash:08X} has no decoded animation"))?;
+        Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
+    })?;
+
+    Ok(Some(civ_palette_of(sk, civ_records, pose.as_slice())?))
+}
+
+/// The slot-5 sequence of `0x68A4B0` for one civilian pose (`ws-anim13`): the pose copied into the local records with every
+/// flag 2 ([`mercs2_anim::pose::HkaPose::from_local`]), the model-space sync `0x878AE0`, and the instance records' update
+/// `0x68FC30` on `records` (the model's init records on the first call, [`CivSkeleton::init_records`]). The skin palette is
+/// the controller's layer over the rig ([`crate::pose::layered_locals`] at [`crate::pose::CLIP_PRIORITY`], the civilian's
+/// Result in place of a clip): each rig bone the skeleton carries takes its skeleton bone's local record, the others keep
+/// their bind local, then `InvBind · model` ([`crate::pose::skin_palette`]).
+pub fn civ_palette_of(sk: &CivSkeleton, records: &mut Vec<mercs2_core::PoseRecord>, local: &[mercs2_anim::graph::BonePose]) -> Result<Vec<[[f32; 4]; 4]>, String> {
+    let mut skel = mercs2_anim::pose::HkaPose::from_local(sk.parents.clone(), local)?;
+    let model = skel.sync_model_space();
+    if records.is_empty() {
+        *records = sk.init_records.clone();
+    }
+    mercs2_anim::pose::pose_record_update(records, model)?;
+    let layer = crate::pose::PoseLayer {
+        priority: crate::pose::CLIP_PRIORITY,
+        locals: sk.rig_bones.iter().enumerate().filter_map(|(b, s)| s.map(|s| (b, qs_of_bone(&skel.local[s])))).collect(),
+    };
+    let locals = crate::pose::layered_locals(&sk.rig, &[layer]);
+    Ok(crate::pose::skin_palette(&sk.rig, &crate::pose::model_poses(&sk.rig, &locals)))
+}
+
+/// The physics actor's reads of a civilian's frame ([`mercs2_anim::civ::CivFrame`]): the linear velocity (`+0x4C`), the surface
+/// velocity (`+0x3EC`) and the heading (`+0x160`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CivActorReads {
+    pub velocity: [f32; 3],
+    pub surface: [f32; 3],
+    pub heading: [f32; 3],
+}
+
+/// A sampled clip track as the pose records hold it: translation, rotation and scale, the fourth lanes as the rest record has them.
+fn bone_pose_of_qs(q: &mercs2_formats::anim::QsTransform) -> mercs2_anim::graph::BonePose {
+    mercs2_anim::graph::BonePose {
+        translation: [q.translation[0], q.translation[1], q.translation[2], 0.0],
+        rotation: q.rotation,
+        scale: [q.scale[0], q.scale[1], q.scale[2], 1.0],
+    }
+}
+
+/// A pose record's transform as the palette's `hkQsTransform` (the first three lanes of each vector).
+fn qs_of_bone(b: &mercs2_anim::graph::BonePose) -> mercs2_formats::anim::QsTransform {
+    mercs2_formats::anim::QsTransform { translation: [b.translation[0], b.translation[1], b.translation[2]], rotation: b.rotation, scale: [b.scale[0], b.scale[1], b.scale[2]] }
 }
 
 /// What [`update_human_controllers`] did for one human: its guid, the stance of each dispatch, the pool wrappers its
