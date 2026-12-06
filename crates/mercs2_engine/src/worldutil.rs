@@ -352,6 +352,9 @@ pub struct TemplateRecords {
     pub archetypes: std::collections::BTreeMap<u32, crate::spawn::Archetype>,
     /// `Association`: the faction template.
     pub factions: std::collections::BTreeMap<u32, u32>,
+    /// `ModelMixerProfile` (container `0x017BE708`): word 0, the profile hash a kit model's selector takes
+    /// (`FUN_004CFED0` `0x4D039C..0x4D03B2`).
+    pub mixer_profiles: std::collections::BTreeMap<u32, u32>,
     /// Templates with a `TerrainObject` or `LowResTerrainObject` record.
     pub terrain: std::collections::BTreeSet<u32>,
     /// `TerrainFade`: the fade distances of a template's terrain patches.
@@ -530,6 +533,7 @@ impl TemplateRecords {
         let mut names = Vec::new();
         let mut net_category = BTreeMap::new();
         let mut factions = BTreeMap::new();
+        let mut mixer_profiles = BTreeMap::new();
         let mut ai_words = BTreeMap::new();
         let mut anchors = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -550,6 +554,7 @@ impl TemplateRecords {
                         }
                         ("NetCategoryInfo", Payload::PackedU16(v)) => net_category.insert(k, *v).is_some(),
                         ("Association", Payload::Fixed(b)) if b.len() == 4 => factions.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
+                        ("ModelMixerProfile", Payload::Fixed(b)) if b.len() == 4 => mixer_profiles.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
                         ("TerrainFade", Payload::Fixed(b)) if b.len() == 20 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                             let fade = mercs2_formats::terrainmesh::TerrainFade {
@@ -571,7 +576,7 @@ impl TemplateRecords {
                             labels.entry(k).or_default().push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                             false
                         }
-                        ("Name" | "NetCategoryInfo" | "Association" | "TerrainFade" | "Ai" | "Anchor" | "Label", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
+                        ("Name" | "NetCategoryInfo" | "Association" | "ModelMixerProfile" | "TerrainFade" | "Ai" | "Anchor" | "Label", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
                         _ => false,
                     };
                     if dup {
@@ -641,6 +646,7 @@ impl TemplateRecords {
             net_category,
             archetypes,
             factions,
+            mixer_profiles,
             terrain,
             terrain_fade,
             seats: mercs2_formats::seat_link::template_seats(we)?,
