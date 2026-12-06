@@ -67,6 +67,25 @@ pub struct GameRuntime {
     car_frame: Option<(SeatRows, Option<u64>)>,
 }
 
+/// The PhysicsActor (`0x017BF888`) rows as the port models them ([`crate::game_world::StreamingWorld::physics_actor_given`]):
+/// a key holds one, with its object, exactly while it is awake (its SceneObject row's state 2 in the entity-key
+/// world). INFERRED, the same model as the give's; in both captures the hero's carried weapons, attached under it,
+/// each hold a row (`handoff/parity/ws-weapons47/hero_links.txt`). A key the world is being changed under is an error.
+pub struct AwakeActorRows(pub Rc<RefCell<mercs2_core::GuidMap>>);
+
+impl std::fmt::Debug for AwakeActorRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwakeActorRows")
+    }
+}
+
+impl crate::combat::PhysicsActorRows for AwakeActorRows {
+    fn holds_actor(&self, key: u32) -> Result<bool, String> {
+        let guids = self.0.try_borrow().map_err(|_| format!("0x0062E540: the PhysicsActor row of 0x{key:08X} is asked while the entity-key world is being changed"))?;
+        Ok(guids.state(key) == Some(2))
+    }
+}
+
 /// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
 /// combat-produced `decaltable` categories.
 fn impact_decal_type(kind: crate::combat::ImpactKind) -> crate::decal::DecalType {
@@ -229,14 +248,15 @@ impl GameRuntime {
     }
 
     /// The frame [`Self::tick`] takes: this runtime's Havok gravity, the hibernation grid's `viewers` (the
-    /// table `0x0179C800`) and the RuntimePhysicalLink relation `links`.
+    /// table `0x0179C800`) and the RuntimePhysicalLink relation `links`. Its PhysicsActor rows are
+    /// [`crate::combat::NoPhysicsActorRows`] until the caller sets [`AwakeActorRows`] on it.
     pub fn frame<'a>(
         &self,
         viewers: [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS],
         links: &'a mercs2_core::RuntimePhysicalLinks,
     ) -> crate::combat::GameplayFrame<'a> {
         let g = self.havok.world.gravity;
-        crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers, links }
+        crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers, links, actors: &crate::combat::NoPhysicsActorRows }
     }
 
     /// The game's world ray over [`Self::havok`] ([`crate::havok::WorldRays`], `0x4157C0`).
