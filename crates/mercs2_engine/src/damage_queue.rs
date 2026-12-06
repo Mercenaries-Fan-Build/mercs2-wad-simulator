@@ -183,11 +183,17 @@ impl DamageQueue {
     /// leaves the mask (`0x5A0997`); when its count is not 0 (`0x5A09A5`), every slot's flag byte loses the bit
     /// (`0x5A09B4`), its count becomes 0, and the compactor runs when a flag byte was left 0 (the SecuROM call at
     /// `0x5A09EF`: `[0x245A820] − [0x4DC6B1] − 1` = `0x520F30`). The handle's word becomes 0 (`0x5A0A0F`).
-    pub fn unsubscribe(&mut self, handle: &mut u32) {
+    ///
+    /// A handle no subscribe answers (its complement 8 or more) would read a count past `0x1194450[7]`: an error.
+    pub fn unsubscribe(&mut self, handle: &mut u32) -> Result<(), String> {
         if *handle == 0 {
-            return;
+            return Ok(());
         }
-        let k = (!*handle) as usize & 7;
+        let k = !*handle;
+        if k >= 8 {
+            return Err(format!("the damage queue's unsubscribe 0x5A0980 with handle 0x{:08X}, no subscriber's (its count would be read at 0x{:08X})", *handle, 0x0119_4450u32.wrapping_add(k.wrapping_mul(4))));
+        }
+        let k = k as usize;
         let bit = 1u8 << k;
         self.mask &= !bit;
         if self.pending[k] != 0 {
@@ -204,6 +210,7 @@ impl DamageQueue {
             }
         }
         *handle = 0;
+        Ok(())
     }
 }
 
@@ -433,7 +440,7 @@ mod tests {
                 }
                 "unsub" => {
                     let mut h = if f[2] == "0" { 0 } else { handles[&hex_arg(f[2])] };
-                    q.unsubscribe(&mut h);
+                    q.unsubscribe(&mut h).unwrap_or_else(|e| panic!("{e}"));
                     assert_eq!(h, 0, "step {step}: the handle's word after the unsubscribe");
                 }
                 "gate" => q.gate = f[2] == "1",
@@ -492,5 +499,13 @@ mod tests {
         assert_eq!(g.queue.pending[3], CAPACITY as i32, "the 0x401st post was dropped");
         assert_eq!(g.drain_unported().unwrap_or_else(|e| panic!("{e}")), [CAPACITY; 5]);
         assert_eq!(g.queue.count, 0);
+        // A handle no subscribe answers is an error at the pop and the unsubscribe; the null handle's unsubscribe
+        // does nothing.
+        let mut bad = !8u32;
+        assert!(g.queue.pop(bad, &mut [[0; 64]]).expect_err("no subscriber's handle").contains("0x2469560"));
+        assert!(g.queue.unsubscribe(&mut bad).expect_err("no subscriber's handle").contains("0x5A0980"));
+        let mut null = 0;
+        g.queue.unsubscribe(&mut null).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.queue.mask, 0x1F);
     }
 }
