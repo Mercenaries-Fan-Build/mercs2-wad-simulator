@@ -1031,6 +1031,34 @@ pub fn component_words(block: &[u8], class: &str) -> Result<Vec<(u32, u32)>, Str
     Ok(out)
 }
 
+/// Each record of component `class`: its key and its whole payload as little-endian words (the record the class's
+/// container holds at run time when the payload is plain words, as the road classes' are: `Road`, `LaneData`,
+/// `LaneZeroDirection`, `PopulationDynamicRoad`). A chunk that does not divide into records, or a payload that is not
+/// whole words, is an error.
+pub fn component_rows(block: &[u8], class: &str) -> Result<Vec<(u32, Vec<u32>)>, String> {
+    let ucfx_positions = find_all(block, b"UCFX");
+    let mut out = Vec::new();
+    for (si, &ucfx_pos) in ucfx_positions.iter().enumerate() {
+        let block_end = ucfx_positions.get(si + 1).copied().unwrap_or(block.len());
+        for c in walk_sub_block_comps_full(block, ucfx_pos, block_end) {
+            if c.info_name.as_deref() != Some(class) {
+                continue;
+            }
+            let Some((off, size)) = c.data else { continue };
+            let payload = c.payload_stride.ok_or_else(|| format!("sub-block {si}: {class} has no schm"))? as usize;
+            let stride = 4 + payload;
+            if payload == 0 || !payload.is_multiple_of(4) || !size.is_multiple_of(stride) || off + size > block.len() {
+                return Err(format!("sub-block {si}: {class} data of {size} bytes is not whole {stride}-byte records of words"));
+            }
+            for i in 0..size / stride {
+                let at = off + i * stride;
+                out.push((read_u32_le(block, at), (0..payload / 4).map(|j| read_u32_le(block, at + 4 + 4 * j)).collect()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The component classes of every entity key a placement block's records name. `Transform` and `Name`
 /// have their own readers ([`placed_entities`], [`placed_names`]) and are left out.
 pub fn entity_classes(block: &[u8]) -> Result<std::collections::HashMap<u32, std::collections::BTreeSet<String>>, String> {
