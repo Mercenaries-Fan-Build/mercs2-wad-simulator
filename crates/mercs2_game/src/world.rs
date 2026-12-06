@@ -888,6 +888,44 @@ fn drain_human_ops(
     }
 }
 
+/// The controller pass's world ([`mercs2_engine::spawn::ControllerWorld`]): the streaming world's reads, soldier pool and
+/// builder, the GUID map for the items' keys, and the script host's roster for the Players test (as [`drain_human_ops`]).
+struct ControllerReads<'a> {
+    stream: &'a RefCell<StreamingWorld>,
+    guids: &'a RefCell<mercs2_core::GuidMap>,
+    host: &'a mercs2_engine::script_host::GameScriptHost,
+}
+
+impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
+    fn orientation(&self, guid: u32) -> Option<[f32; 4]> {
+        self.stream.borrow().get_transform_orientation(guid)
+    }
+
+    fn speeds(&self, guid: u32) -> Result<[f32; 3], String> {
+        self.stream.borrow().human_speeds(guid)
+    }
+
+    fn thrown(&self, _ecs: &mercs2_core::World, item: mercs2_core::Entity) -> Result<bool, String> {
+        let key = self.guids.borrow().key_of(item).ok_or_else(|| format!("0x6899AA: the primary item {item:?} has no key"))?;
+        Ok(self.stream.borrow().has_weapon_thrown(key))
+    }
+
+    fn soldier(
+        &mut self,
+        ecs: &mercs2_core::World,
+        at: mercs2_engine::spawn::SoldierAt,
+        rng: &mut mercs2_core::random::Lcg,
+        rt_flags: &mut u16,
+    ) -> Result<mercs2_engine::anim::soldier::PooledNode, String> {
+        let is_player = self.host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
+        self.stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
+    }
+
+    fn release(&mut self, node: mercs2_engine::anim::soldier::PooledNode) -> Result<(), String> {
+        self.stream.borrow_mut().release_soldier_node(node)
+    }
+}
+
 /// The engine `mesh::BoneRig` and the anim seam's `anim::pose::BoneRig` are field-identical but distinct
 /// types; the ragdoll seed/read-back speak the anim one, so copy the fields across.
 fn to_anim_rig(rig: &[mesh::BoneRig]) -> Vec<mercs2_engine::anim::pose::BoneRig> {
@@ -953,6 +991,8 @@ pub struct Mercs2Game {
     death_ragdolls: HashMap<Entity, ActiveRagdoll>,
     /// The unported listener completes the human-op drains logged ([`drain_human_ops`]), each once.
     unported_listeners: std::collections::BTreeSet<u32>,
+    /// The unported code the controller pass reached ([`Mercs2Game::update_controllers`]), each logged once.
+    unported_in_controllers: std::collections::BTreeSet<u32>,
     // Boot config (all `true` for the retail boot; `--interior-orbit` sets `interior_orbit`).
     wadpath: String,
     /// The level the session plays: `wadpath` is its WAD (`pick_level`).
@@ -1194,6 +1234,7 @@ impl Mercs2Game {
             debris_unresident: 0,
             death_ragdolls: HashMap::new(),
             unported_listeners: std::collections::BTreeSet::new(),
+            unported_in_controllers: std::collections::BTreeSet::new(),
             wadpath,
             level: DEFAULT_LEVEL.to_string(),
             start_tps,
@@ -3383,6 +3424,9 @@ impl Mercs2Game {
             let ops = sw.borrow_mut().take_human_ops();
             self.apply_human_ops(ctx.world, &sw, ops);
             self.retry_pending_agents(ctx.world);
+            // The animation controllers' Update (`0x689980`), after the activation window: where retail's update job
+            // `0x695B00` runs in the frame is not read (INFERRED placement).
+            self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
         }
         // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
         // lowered `Health` and, on a lethal blast, flagged victims with `combat::Ragdoll` carrying their
@@ -3502,6 +3546,35 @@ impl Mercs2Game {
     /// runtime, the human ops `stream` queued.
     fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, ops: Vec<mercs2_engine::game_world::HavokOp>) {
         drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, world, stream, ops, &mut self.unported_listeners);
+    }
+
+    /// One controller pass ([`mercs2_engine::spawn::update_human_controllers`]) over `world` with `dt`, the streaming world
+    /// `stream` building and releasing soldier nodes: a line per dispatch and per node the release walk hands back (with the
+    /// pool's free list after it), and each unported part the pass reached logged once
+    /// ([`mercs2_engine::spawn::UNPORTED_IN_UPDATE`]).
+    fn update_controllers(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, dt: f32) {
+        let passes = {
+            let host = self.script_host.borrow();
+            let rng = host.game_rng();
+            let mut rng = rng.borrow_mut();
+            let mut reads = ControllerReads { stream, guids: &self.guids, host: &host };
+            mercs2_engine::spawn::update_human_controllers(&world.borrow(), dt, &mut rng, &mut reads).unwrap_or_else(|e| panic!("[anim] {e}"))
+        };
+        for p in &passes {
+            for &stance in &p.dispatched {
+                println!("[anim] human 0x{:08X}: controller Update 0x689980 dispatched stance 0x{stance:08X} (0x689B90)", p.guid);
+            }
+            for &w in &p.released_wrappers {
+                let (free, used) = stream.borrow().soldier_pool_lists().unwrap_or_default();
+                println!("[anim] human 0x{:08X}: release walk 0x6320B0 handed soldier node wrapper {w} back to the pool (0x68C070); free list {free:?}, used {used:?}", p.guid);
+            }
+            for &a in &p.unported {
+                if self.unported_in_controllers.insert(a) {
+                    let (_, what, owner) = mercs2_engine::spawn::UNPORTED_IN_UPDATE.iter().find(|u| u.0 == a).unwrap_or_else(|| panic!("[anim] unported 0x{a:08X} has no entry"));
+                    println!("[unported] human 0x{:08X}: controller Update reached 0x{a:08X}, {what}; stream {owner}; the Update goes on", p.guid);
+                }
+            }
+        }
     }
 
     /// `FUN_822FAB50`'s retry of the pending full-agent requests
