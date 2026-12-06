@@ -658,13 +658,32 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
 
     // --- image widget ---
-    // Texture name is nil-able: `ImageWidget:SetTexture(TextureName)` (MrxGuiBase) forwards whatever
-    // the layout data held, and a layout widget with no texture passes nil. Typing this as a bare
-    // `String` made a legitimate "no texture" a hard Lua error and killed the GUI bootstrap that
-    // every `MrxUtil` importer drags in — i.e. the whole task framework.
-    wset!("SetImageTexture", Option<String>, |w, v| {
-        if let Some(i) = w.image.as_mut() { i.texture = v.unwrap_or_default(); }
-    });
+    // `0x005B7110`: arg 2 is read by `0x0059FB00` first: a string, or a number as its `%.14g` text
+    // (`0x00634470`, `luaV_tostring` `0x00865B30`), hashed by `Hash_String` `0x00824270`; a hash of 0 (an
+    // empty string) fails that read. Then by `0x005AE130` (`[0x0245DB14]` = `0x028BA000` -> `0x005A0000`):
+    // a light userdata's own value (the HUD posts a `WeaponUI` TEXTURE this way). Anything else, nil
+    // included, is 0. `0x006B8800` stores the value at the widget's `+0x130`; its texture request
+    // (`0x00618760`) is the widget pass's fetch by that hash.
+    let hh = host.clone();
+    b.real("SetImageTexture", lua.create_function(move |lua, (wid, texture): (i64, Value)| {
+        let named = match lua.coerce_string(texture.clone())? {
+            Some(s) => mercs2_formats::hash::pandemic_hash_m2_bytes(&s.as_bytes()),
+            None => 0,
+        };
+        let hash = match texture {
+            _ if named != 0 => named,
+            Value::LightUserData(ud) => u32::try_from(ud.0 as usize).map_err(|_| {
+                mercs2_luac::rt::Error::RuntimeError(format!("SetImageTexture: the light userdata {:p} does not fit 0x005A0000's 32-bit read", ud.0))
+            })?,
+            _ => 0,
+        };
+        if let Some(tree) = hh.borrow_mut().hud() {
+            if let Some(i) = tree.get_mut(wid as u64).and_then(|w| w.image.as_mut()) {
+                i.texture = hash;
+            }
+        }
+        Ok(())
+    })?)?;
     // `0x005B7210`: an image or sprite widget and a number (degrees, stored as radians at `+0x150`); anything
     // else raises. An unknown id answers nothing.
     let hh = host.clone();
