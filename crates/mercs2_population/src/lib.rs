@@ -97,7 +97,7 @@ pub use density::{
     KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
 };
 pub use despawn::{
-    despawn_tick, despawn_walk, may_despawn, DespawnInputs, DespawnSource, SpawnedList, SpawnedUnits, LABEL_KEEP, SPAWNED_SLOTS, WALK_DESPAWNS,
+    despawn_tick, despawn_walk, may_despawn, unit_deleted, DespawnInputs, DespawnSource, SpawnedList, SpawnedUnits, LABEL_KEEP, SPAWNED_SLOTS, WALK_DESPAWNS,
     WALK_GONE, WALK_STEP,
 };
 pub use driver::{
