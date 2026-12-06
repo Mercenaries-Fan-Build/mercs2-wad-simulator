@@ -446,6 +446,18 @@ impl<R: LinkContainerRecord> LinkRelation<R> {
         }
     }
 
+    /// The containers' vtable `+0x70` erase `0x006445C0(owner, sub_key)` (`ret 8`; the release `FUN_00527380` calls it on
+    /// `0xDF9510` and `0xDF9110`, `0x00527412` / `0x00527424`): the cursor `FUN_006499F0(c, owner, 0, 1)` walks index 1
+    /// for `owner` until a row's sub-key (`+0x6C`) is `sub_key` (`0x00644601`), which `0x648DE0` + `0x649530` erase
+    /// (`0x00644653..0x00644659`). Answers the erased row's attached key, `None` when there is no such row.
+    pub fn erase_sub_key(&mut self, owner: u32, sub_key: u32) -> Result<Option<u32>, String> {
+        let hit = self.owner_buckets(owner).into_iter().find(|&b| self.sub_keys[self.owners.slots[b] as usize] == sub_key);
+        match hit {
+            Some(b) => self.erase_row(b).map(|(_, attached)| Some(attached)),
+            None => Ok(None),
+        }
+    }
+
     /// The owner walk the destroy `FUN_006748C0` erases as it goes (`0x674BE6..0x674CA1` on `0xDF9110`): the
     /// cursor `FUN_006499F0(c, owner, 0, 1)` probes index 1 for `owner` from the home bucket (`from` = `None`); after
     /// each erase the destroy sets the cursor's step `+0x10` to 0 (`0x674C8E`), so `FUN_00649A80` probes again from
@@ -911,5 +923,21 @@ mod tests {
         assert_eq!(l.attached_under(12), vec![502]);
         assert!(!l.remove(10, 500).unwrap());
         assert!(!l.remove(12, 501).unwrap());
+    }
+
+    /// `0x006445C0(owner, sub_key)` erases the row under `owner` whose sub-key matches, not the one whose attached key
+    /// does: a row attached 501 under sub-key 900 goes by 900; 501 as the sub-key, another owner's sub-key, and a
+    /// second erase find nothing.
+    #[test]
+    fn the_vtable_erase_finds_its_row_by_sub_key() {
+        let mut l = RuntimePhysicalLinks::new();
+        l.insert(10, 500, 500, rec(500));
+        l.insert(10, 501, 900, rec(501));
+        l.insert(11, 502, 900, rec(502));
+        assert_eq!(l.erase_sub_key(10, 501).unwrap(), None, "501 is an attached key, not a sub-key");
+        assert_eq!(l.erase_sub_key(10, 900).unwrap(), Some(501));
+        assert_eq!(l.attached_under(10), vec![500]);
+        assert_eq!(l.attached_under(11), vec![502], "another owner's row with the sub-key stays");
+        assert_eq!(l.erase_sub_key(10, 900).unwrap(), None);
     }
 }
