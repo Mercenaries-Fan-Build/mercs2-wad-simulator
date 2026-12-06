@@ -13,10 +13,10 @@ use mercs2_core::random::Lcg;
 use mercs2_engine::game_world::{AmbientRoads, StreamRoads, StreamingWorld};
 use mercs2_engine::population::density::{LIST_SLOTS, MAX_PLAYERS};
 use mercs2_engine::population::{
-    ambient_driver, density_update, fill_route, sparse_flag, spawn, AmbientSpawn, AmbientSpawner, Anchors, ComponentMap, DensityInputs,
-    DensityState, DriverEvent, DriverInputs, DriverSource, DriverState, DriverWorld, IntersectionLinks, JunctionRows, MemberAt,
-    MembershipEnv, MembershipEvent, PopMembership, RoadIntersections, RoadLookup, RoadTable, RoadView, RouteList, RoutePlacer, SpawnArgs,
-    SpawnInputs, SpawnSource, SpawnState, TableLookup, UnitCatalog, PEOPLE_KIND, VEHICLE_KIND,
+    ambient_driver, density_update, despawn_tick, fill_route, sparse_flag, spawn, AmbientSpawn, AmbientSpawner, Anchors, ComponentMap,
+    DensityInputs, DensityState, DespawnInputs, DespawnSource, DriverEvent, DriverInputs, DriverSource, DriverState, DriverWorld, IntersectionLinks, JunctionRows, MemberAt,
+    MembershipEnv, MembershipEvent, PopMembership, RoadIntersections, RoadLookup, RoadSource, RoadTable, RoadView, RouteList, RoutePlacer, SpawnArgs,
+    SpawnInputs, SpawnSource, SpawnState, SpawnedUnits, TableLookup, UnitCatalog, LABEL_KEEP, PEOPLE_KIND, VEHICLE_KIND,
 };
 use mercs2_engine::physics::hkp::ground::GroundAnswer;
 
@@ -27,8 +27,6 @@ const MEMBERSHIP_TYPE: i16 = 0xF0;
 /// them (flags 0x28, pages of 0x20); the container's constructor is not read (INFERRED).
 const MEMBERSHIP_FLAGS: u32 = 0x28;
 const MEMBERSHIP_PAGE: usize = 0x20;
-/// `[0x14B8EC4]`: the spawned list's cap (`0x500E14` writes 0x200; the image's value too).
-const SPAWNED_CAP: usize = 0x200;
 /// The creator's flags to the spawn worker (`0x50AC9F`: `push 5`).
 const CREATE_FLAGS: u32 = 5;
 /// `[0xCFB58A]`: the ECS notifies run (1 in the image and both captures; only `0x674761` clears it, around a call).
@@ -79,8 +77,9 @@ pub struct Ambient {
     pub density: DensityState,
     /// `[0x198D9C4]`.
     pub spawn: SpawnState,
-    /// `[0x1175D7C]` = `0x14B7EA0`: the spawned keys `0x4E8EB0` keeps (`+0x81C`, count `+0x1020`, cap `+0x1024`).
-    pub spawned: Vec<u32>,
+    /// `[0x1175D7C]` = `0x14B7EA0`: the spawned keys `0x4E8EB0` keeps (list B) with list A, the key set and the
+    /// despawn walk's cursor `[0x198D8E8]`.
+    pub spawned: SpawnedUnits,
     /// `0xED55B0` / `0xED55C8`: the desired people / vehicles per player the region select `0x4D60E0` writes.
     pub desired_people: [i32; MAX_PLAYERS],
     pub desired_vehicles: [i32; MAX_PLAYERS],
@@ -100,7 +99,7 @@ impl Ambient {
             cursor: 0,
             density: DensityState::default(),
             spawn: SpawnState::default(),
-            spawned: Vec::new(),
+            spawned: SpawnedUnits::default(),
             desired_people: [0; MAX_PLAYERS],
             desired_vehicles: [0; MAX_PLAYERS],
         }
@@ -251,10 +250,39 @@ struct GameSpawnSource<'a, 'b> {
     src: &'a StreamRoads<'a>,
     sw: &'a mut StreamingWorld,
     catalog: &'a mut UnitCatalog,
-    spawned: &'a mut Vec<u32>,
+    spawned: &'a mut SpawnedUnits,
     reports: &'a Reports,
     is_client: bool,
     net_enabled: bool,
+}
+
+/// The despawn walk's seams answered from the game.
+struct GameDespawn<'a, 'b> {
+    anchors: &'a Anchors,
+    src: &'a StreamRoads<'b>,
+    sw: &'a StreamingWorld,
+    reports: &'a Reports,
+}
+
+impl DespawnSource for GameDespawn<'_, '_> {
+    fn transform(&mut self, key: u32) -> Result<Option<[f32; 3]>, String> {
+        Ok(self.src.transform(key).map(|(pos, _)| pos))
+    }
+    fn labelled(&mut self, key: u32) -> Result<bool, String> {
+        Ok(self.sw.has_label(key, LABEL_KEEP))
+    }
+    fn out_of_view(&mut self, sphere: [f32; 4]) -> Result<bool, String> {
+        Ok(self.anchors.out_of_view(sphere))
+    }
+    fn delete(&mut self, key: u32) -> Result<(), String> {
+        // the producer 0x4F30D0 is mercs2_core's DeleteQueue; its consumer 0x4F2BB0 -> 0x4F2A90 is ported for rounds
+        // only (the engine's EngineRoundHost answers a named error for any other guid)
+        self.reports.once(0x004F_2A90, || {
+            format!("the delete queue's consumer 0x4F2BB0 -> 0x4F2A90 for a streamed unit (engine) is not ported (first: 0x{key:08X} from the despawn walk 0x5020E0): it stays")
+        });
+        println!("[population] despawn 0x{key:08X} (0x4F30D0)");
+        Ok(())
+    }
 }
 
 impl SpawnSource for GameSpawnSource<'_, '_> {
@@ -324,9 +352,7 @@ fn create(c: &mut GameSpawnSource, s: &AmbientSpawn) -> Result<u32, String> {
     if c.net_enabled {
         c.reports.once(0x006B_2E60, || format!("the net registration 0x6B2E60 (online stream) is not ported (first: 0x{key:08X})"));
     }
-    if c.spawned.len() < SPAWNED_CAP {
-        c.spawned.push(key);
-    }
+    c.spawned.push(key);
     println!(
         "[population] spawn {} template 0x{:08X} key 0x{key:08X} at ({:.2}, {:.2}, {:.2}) road 0x{:08X} lane {}",
         if s.bytes[3] != 0 { "person" } else { "vehicle" },
@@ -389,7 +415,7 @@ pub struct AmbientFrame<'a> {
 
 impl Ambient {
     /// The population tick's block after the region select (`0x502629..0x50263D`): the driver `0x503020` (its route
-    /// fills, look-aheads, membership calls and hand-offs in order), `0x502280` (reported), the density `0x5051A0`
+    /// fills, look-aheads, membership calls and hand-offs in order), the despawn walk `0x502280`, the density `0x5051A0`
     /// through the placer and the spawn, `0x50AC20` → `0x4F2990` (reported).
     pub fn tick(&mut self, mut f: AmbientFrame) -> Result<(), String> {
         let mut roads = f.sw.take_ambient_roads();
@@ -449,9 +475,11 @@ impl Ambient {
                 }
             }
         }
-        // 0x502280
-        let spawned = self.spawned.len();
-        reports.once(0x0050_2280, || format!("the spawned list's walk 0x502280 -> 0x5020E0 (population stream, next part) is not ported ({spawned} spawned): nothing despawns"));
+        // 0x502280: the flags and look-ahead points as the driver left them; [0x1175D70] as the last frame's density
+        // update wrote it (0x5051A0 runs after this)
+        let dinp = DespawnInputs { views, eyes: anchors.region.eye, look_ahead, turned, sparse: self.density.sparse };
+        let mut gone = GameDespawn { anchors, src: &src, sw: &*f.sw, reports };
+        despawn_tick(&mut self.spawned, &dinp, &mut gone).map_err(|e| format!("0x502280: {e}"))?;
         // 0x5051A0
         let dinp = DensityInputs {
             players: anchors.players as i32,
