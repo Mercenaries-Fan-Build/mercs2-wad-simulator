@@ -178,17 +178,20 @@ impl GameRuntime {
         self.havok_game.car_inputs = self.car_inputs(player).unwrap_or_else(|e| panic!("[havok] {e}"));
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
-        crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
-        // The seat pump `0x532F80`'s link events (`0x4C990C`; DEPARTURE: retail runs it before the physics pump's
-        // second call, the port after the whole step).
+        // The seat pump `0x532F80` (`0x4C990C`), which the step runs where the master tick does: after the owner
+        // updates (`0x4C98AA`) and before the physics pump's second call (`0x4C9C5B`). Its first loop takes the
+        // link events; its later loops take the rings' records, the cars' commands of this frame going to their
+        // owners' slot `0x437300`, so a command reaches the next frame's step.
         let guids = self.gameplay.guids().clone();
-        crate::riding::seat_pump(&mut self.havok_game, world, &guids.borrow()).unwrap_or_else(|e| panic!("[riding] {e}"));
-        // The cars' commands of this frame's pump, to their owners' slot `0x437300`: the master tick `0x4C9740`
-        // runs the pump `0x532F80` (`0x4C990C`) after the physics stepper (`0x4C988F`) and the owner updates
-        // (`0x4C98AA`), so a command reaches the next frame's step.
-        for rec in self.gameplay.take_car_commands() {
-            self.havok_game.car_command(&mut self.havok, rec.target, rec.id, rec.payload).unwrap_or_else(|e| panic!("[havok] {e}"));
-        }
+        let gameplay = &mut self.gameplay;
+        let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
+            crate::riding::seat_pump(game, world, &guids.borrow()).map_err(|e| format!("[riding] {e}"))?;
+            for rec in gameplay.take_car_commands() {
+                game.car_command(havok, rec.target, rec.id, rec.payload)?;
+            }
+            Ok(())
+        };
+        crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt, &mut seat_pump).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The session's clock advances after the snapshot published it (`0x6CECF0`).
         self.session_clock += dt * SESSION_TICKS_PER_SECOND;
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
