@@ -3148,6 +3148,17 @@ impl StreamingWorld {
                 .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
             return self.havok_insert(prop_key(key), key, tm, m, *crate::havok::class_record(crate::havok::TERRAIN_OWNER)?, o.pos, o.quat);
         }
+        // A runtime key's physics components are its template's (only the COMP loaders write own rows), and an
+        // owner is built only by a physics component's activation listener: the static owner `0xBA9368` by
+        // `_BuildingPhysics`'s complete `0x66A430` (→ `0x435DA0`; the image's other builder is the cfunc call
+        // `0x5D3885`), the dynamic prop's by `_PropPhysics`'s. So a runtime spawn whose template has none gets no
+        // PhysicsActor row and no body: the mid-mission capture's link-child weapons `0x400491E5`, `0x400491EB`
+        // (`Mounted Heavy MG (VZ)` `0x80006EB4`), `0x40049385`, `0x400493D3` (`Mounted Recoiless Rifle`
+        // `0x8000844A`) are awake with no PhysicsActor row and no captured body. The placed entities' rule for no
+        // component ([`crate::havok::placed_owner`], INFERRED from the captures) is not this one.
+        if o.runtime && o.physics.owner_classes().is_empty() {
+            return Ok(());
+        }
         match (o.model, o.archetype) {
             (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat),
             _ => Ok(()),
@@ -7085,6 +7096,48 @@ mod stream_collision_tests {
             // `0xDF8408`, 38 template-owned, 36 naming a rider template (`handoff/parity/ws-vehicles35/rl_census.txt`).
             let riders: Vec<u32> = sw.templates.rider_links.values().flatten().copied().collect();
             assert_eq!((riders.len(), riders.iter().filter(|&&r| (r as i32) < 0).count()), (38, 36));
+        }
+
+        /// A runtime spawn gets an owner only from its template's physics components (the static owner only from
+        /// `_BuildingPhysics`'s complete `0x66A430`): the `Mounted Heavy MG (VZ)` `0x80006EB4` and `Mounted Recoiless
+        /// Rifle` `0x8000844A`, with none, get no body awake (the mid-mission capture's link-child weapons of those
+        /// templates hold no PhysicsActor row); control: the Carbine `0x80007212`, whose template carries
+        /// `_PropPhysics` (the new-game capture's Carbine holds a dynamic prop's PhysicsActor, vtable `0xBA9C28`), gets its
+        /// prop owner.
+        #[test]
+        fn a_runtime_spawn_without_a_physics_component_gets_no_body() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let mut spawned = Vec::new();
+            for t in [0x8000_6EB4u32, 0x8000_844A, 0x8000_7212] {
+                let key = sw.spawn_unit(t, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+                assert_eq!(guids.borrow().state(key), Some(2), "0x{t:08X} awake");
+                spawned.push((t, key));
+            }
+            for _ in 0..8 {
+                sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            }
+            sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
+            let ops = sw.take_havok_ops();
+            let built = |key: u32| {
+                ops.iter().any(|op| match op {
+                    HavokOp::Insert(u, ..) | HavokOp::InsertOwner(u, ..) => *u == prop_key(key),
+                    _ => false,
+                })
+            };
+            for (t, key) in spawned {
+                assert!(sw.wants_visual(key).unwrap_or_else(|e| panic!("{e}")), "0x{t:08X}: its visual is wanted");
+                assert_eq!(built(key), t == 0x8000_7212, "0x{t:08X} (0x{key:08X}): bodies built");
+            }
         }
 
         /// The destroy `FUN_006748C0` on a spawned car (`0x800063D8`: one PhysicalLink child, five entrances), hung
