@@ -13,7 +13,7 @@ use mercs2_core::random::Lcg;
 use mercs2_engine::game_world::{AmbientRoads, StreamRoads, StreamingWorld};
 use mercs2_engine::population::density::{LIST_SLOTS, MAX_PLAYERS};
 use mercs2_engine::population::{
-    ambient_driver, density_update, despawn_tick, fill_route, sparse_flag, spawn, AmbientSpawn, AmbientSpawner, Anchors, ComponentMap,
+    ambient_driver, density_update, despawn_tick, fill_route, sparse_flag, spawn, AheadQuery, AmbientSpawn, AmbientSpawner, Anchors, CellGrid, ComponentMap, GridTunables, TenHz,
     DensityInputs, DensityState, DespawnInputs, DespawnSource, DriverEvent, DriverInputs, DriverSource, DriverState, DriverWorld, IntersectionLinks, JunctionRows, MemberAt,
     MembershipEnv, MembershipEvent, PopMembership, RoadIntersections, RoadLookup, RoadSource, RoadTable, RoadView, RouteList, RoutePlacer, SpawnArgs,
     SpawnInputs, SpawnSource, SpawnState, SpawnedUnits, TableLookup, UnitCatalog, LABEL_KEEP, PEOPLE_KIND, VEHICLE_KIND,
@@ -31,6 +31,10 @@ const MEMBERSHIP_PAGE: usize = 0x20;
 const CREATE_FLAGS: u32 = 5;
 /// `[0xCFB58A]`: the ECS notifies run (1 in the image and both captures; only `0x674761` clears it, around a call).
 const NOTIFY: bool = true;
+/// `[0xDFDDC8]`: the grid start's offset factor (1000.0 in the image and every capture).
+const GRID_THOUSAND: f32 = 1000.0;
+/// `[0xDFDDCC]`: the 10 Hz counter's lag word (−10.0 in the image and the mid-mission capture).
+const TEN_HZ_LAG: f32 = -10.0;
 /// The on-foot hero's `PhysicsActor` kind: its vtable `0xBA8D90` (both captures' humans) `+0xE0` = `0x63EF20`, `mov
 /// eax, 1; ret`.
 const HUMAN_ACTOR_KIND: u32 = 1;
@@ -85,11 +89,20 @@ pub struct Ambient {
     /// `0xED55B0` / `0xED55C8`: the desired people / vehicles per player the region select `0x4D60E0` writes.
     pub desired_people: [i32; MAX_PLAYERS],
     pub desired_vehicles: [i32; MAX_PLAYERS],
+    /// The cell grid `[0xDCEC30]` the spawn tests (`0x50B021`) and the tick decays (`0x502547`).
+    pub grid: CellGrid,
+    /// The 10 Hz counter `0x4DF000` (`[0x11766E4]`..).
+    pub clock: TenHz,
 }
 
 impl Ambient {
-    /// The load image's state: every word zero (past `.data`'s raw size), the membership container empty.
+    /// The load image's state: every word zero (past `.data`'s raw size), the membership container empty; then the
+    /// level start's grid step `0x5013CF..0x501445` with the image's tunables ([`GridTunables::IMAGE`], the values all
+    /// five captures hold; their loader `0x4C3EC9`'s source is not read). The level start `FUN_00501280` has no direct
+    /// caller in the image (INFERRED a slot call): the port runs it as the world is built.
     pub fn new() -> Ambient {
+        let mut grid = CellGrid::default();
+        grid.start(&GridTunables::IMAGE, GRID_THOUSAND);
         let mut map = ComponentMap::new();
         map.flags = MEMBERSHIP_FLAGS;
         map.page = MEMBERSHIP_PAGE;
@@ -105,7 +118,22 @@ impl Ambient {
             queued: BTreeSet::new(),
             desired_people: [0; MAX_PLAYERS],
             desired_vehicles: [0; MAX_PLAYERS],
+            grid,
+            clock: TenHz::default(),
         }
+    }
+
+    /// The population tick's head after `0x502531`: the 10 Hz counter `0x4DF000` (`0x502542`, the tick's `dt`) and the
+    /// grid's step `0x502547..0x50256F`. The grid's only writer `0x028D2000` is called from the AI agents' update
+    /// `FUN_0058E9C0` (`0x58EE8A`: the agents in state 0x15, at most 32), which nobody has ported: reported once, and no
+    /// agent raises a cell.
+    pub fn tick_head(&mut self, dt: f32, reports: &Reports) -> Result<(), String> {
+        let before = self.clock.ticks;
+        self.clock.step(dt, TEN_HZ_LAG);
+        reports.once(0x0058_EE8A, || {
+            "the AI agents' update 0x58E9C0 (AI stream) is not ported: no agent in state 0x15 hands its position to the cell grid's writer 0x028D2000".into()
+        });
+        self.grid.tick(before, self.clock.ticks).map_err(|e| format!("0x502547: {e}"))
     }
 }
 
@@ -252,6 +280,10 @@ struct GameSpawnSource<'a, 'b> {
     sw: &'a mut StreamingWorld,
     catalog: &'a mut UnitCatalog,
     spawned: &'a mut SpawnedUnits,
+    /// The cell grid `0x4E0650` reads.
+    grid: &'a CellGrid,
+    /// The road members' chassis velocities `0x551C60` reads.
+    member_velocities: &'a std::collections::BTreeMap<u32, [f32; 3]>,
     reports: &'a Reports,
     is_client: bool,
     net_enabled: bool,
@@ -300,14 +332,28 @@ impl SpawnSource for GameSpawnSource<'_, '_> {
         Ok(self.anchors.out_of_view(sphere))
     }
     fn vehicle_ahead(&mut self, point: [f32; 3], lane: i32, direction: i32, t: f32, road: u32) -> Result<Option<(f32, f32)>, String> {
-        self.reports.once(0x0055_1C60, || {
-            format!("the vehicle ahead (population stream, next part) is not ported (first: road 0x{road:08X} lane {lane} direction {direction} t {t} at {point:?}): none")
-        });
-        Ok(None)
+        // 0x508D1A: 0x551C60(point, 0, lane, direction, t, road, &, &gap, &speed, &, 0)
+        let q = AheadQuery { point, skip: 0, lane, direction, t, road, mode: 0 };
+        let (velocities, reports) = (self.member_velocities, self.reports);
+        let mut velocity = |key: u32| -> Result<Option<[f32; 3]>, String> {
+            // 0x432740: every member the captures' runs reached has an actor (P26); the engine models a body only for a
+            // car's chassis, so another member answers 0x430400's no-body velocity (0, 0, 0)
+            Ok(Some(velocities.get(&key).copied().unwrap_or_else(|| {
+                reports.once(0x0043_2740, || {
+                    format!("the actor of road member 0x{key:08X} has no body the engine models (vehicles stream): 0x430400 answers the no-body velocity (0, 0, 0)")
+                });
+                [0.0; 3]
+            })))
+        };
+        let a = self.members.vehicle_ahead(self.src, &mut velocity, &q).map_err(|e| format!("0x551C60: {e}"))?;
+        Ok(match (a.key, a.distance) {
+            (0, _) => None,
+            (_, Some(gap)) => Some((a.speed, gap)),
+            (key, None) => return Err(format!("0x551C60: 0x{key:08X} answered without its distance")),
+        })
     }
     fn cell_blocked(&mut self, point: [f32; 3]) -> Result<bool, String> {
-        self.reports.once(0x004E_0650, || format!("the cell grid [0xDCEC30] (population stream, next part) is not ported (first: {point:?}): not taken"));
-        Ok(false)
+        Ok(self.grid.blocked(point))
     }
     fn box_blocked(&mut self, min: [f32; 3], max: [f32; 3]) -> Result<bool, String> {
         self.reports.once(0x0040_42B0, || format!("the world AABB query (physics) is not ported (first: {min:?}..{max:?}): no hit"));
@@ -417,6 +463,8 @@ pub struct AmbientFrame<'a> {
     pub catalog: &'a mut UnitCatalog,
     pub driver: &'a GameDriver<'a>,
     pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    /// The road members' chassis velocities (`ChassisBody::linvel`), for the vehicle-ahead query `0x551C60`.
+    pub member_velocities: &'a std::collections::BTreeMap<u32, [f32; 3]>,
     pub rng: &'a mut Lcg,
     /// `[0xDFBD77]` and `[0xDFBD74]`.
     pub is_client: bool,
@@ -519,7 +567,7 @@ impl Ambient {
             flag: u32::from(sparse_flag(&dinp)),
             camera_test: false,
             camera: [0.0; 3],
-            grid: true,
+            grid: self.grid.enabled != 0,
             alternate_create: false,
         };
         let table = RefCell::new(table);
@@ -532,6 +580,8 @@ impl Ambient {
             sw: &mut *f.sw,
             catalog: &mut *f.catalog,
             spawned: &mut self.spawned,
+            grid: &self.grid,
+            member_velocities: f.member_velocities,
             reports,
             is_client: f.is_client,
             net_enabled: f.net_enabled,
