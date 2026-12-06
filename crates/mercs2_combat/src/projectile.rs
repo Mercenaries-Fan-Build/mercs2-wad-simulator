@@ -2087,6 +2087,145 @@ pub(crate) mod tests {
         assert!(rec.is_some(), "the stopped round is not removed");
     }
 
+    /// G36's rule: how the callees answer a round that stops. `clear_handle`: the resolve zeroes the cast handle
+    /// (`0x00530640`); `stop_every_resolve`: every resolve is a stop (else only the first); `destroy_on_stop`: a stop
+    /// destroys the round (a rule the exe does not have; a negative control).
+    #[derive(Clone, Copy)]
+    struct StopRule {
+        clear_handle: bool,
+        stop_every_resolve: bool,
+        destroy_on_stop: bool,
+    }
+
+    const FAITHFUL: StopRule = StopRule { clear_handle: true, stop_every_resolve: false, destroy_on_stop: false };
+    const KEEP: StopRule = StopRule { clear_handle: false, stop_every_resolve: true, destroy_on_stop: false };
+    const DESTROY_ON_STOP: StopRule = StopRule { clear_handle: true, stop_every_resolve: false, destroy_on_stop: true };
+    const KEEP_ONCE: StopRule = StopRule { clear_handle: false, stop_every_resolve: false, destroy_on_stop: false };
+    /// The cast the step submits (`0x0053134B`), as the G36 generator's hook writes it.
+    const G36_NEXT_CAST: u32 = 0x0009_0001;
+    /// The cast a G36 round starts with.
+    const G36_FIRST_CAST: u32 = 0x0007_0001;
+
+    /// The callees of [`schedule`] as G36's rule answers them: `check` is the resolve (empty handle: no resolve, false),
+    /// then the bounds and the render of a stop (`B`, `W`), the step `S` submitting [`G36_NEXT_CAST`].
+    struct StopReplay {
+        rule: StopRule,
+        resolves: u32,
+        calls: Vec<String>,
+    }
+
+    impl FlightCalls for StopReplay {
+        fn check(&mut self, world: &mut World, e: Entity, _guid: u32) -> Result<bool, String> {
+            if world.get::<&RuntimeProjectile>(e).map_err(|_| "no RuntimeProjectile row".to_string())?.ray == 0 {
+                return Ok(false);
+            }
+            self.calls.push("H".into());
+            let stop = self.rule.stop_every_resolve || self.resolves == 0;
+            self.resolves += 1;
+            if self.rule.clear_handle {
+                world.get::<&mut RuntimeProjectile>(e).map_err(|_| "no RuntimeProjectile row".to_string())?.ray = 0;
+            }
+            if !stop {
+                return Ok(false);
+            }
+            self.calls.push("B".into());
+            self.calls.push("W".into());
+            if self.rule.destroy_on_stop {
+                self.calls.push("D".into());
+            }
+            Ok(true)
+        }
+        fn bounds(&mut self, _world: &mut World, _e: Entity, _guid: u32) -> Result<(), String> {
+            self.calls.push("B".into());
+            Ok(())
+        }
+        fn step(&mut self, world: &mut World, e: Entity, _guid: u32, _dt: f32) -> Result<(), String> {
+            self.calls.push("S".into());
+            world.get::<&mut RuntimeProjectile>(e).map_err(|_| "no RuntimeProjectile row".to_string())?.ray = G36_NEXT_CAST;
+            Ok(())
+        }
+        fn destroy(&mut self, _world: &mut World, _table: &mut ProjectileTable, _e: Entity, _guid: u32) -> Result<(), String> {
+            self.calls.push("D".into());
+            Ok(())
+        }
+    }
+
+    /// One round of G36's seed (flags `flags`, cast handle pending) through `frames` schedule frames of `dt` = 1/60 under
+    /// `rule`: per frame the calls (`-` for none), the count, the cast handle, the flags, `+0x68` as bits and the parity before.
+    fn g36_replay(rule: StopRule, flags: u32, frames: usize) -> Vec<(String, u32, u32, u32, u32, u32)> {
+        let mut world = World::new();
+        let mut t = ProjectileTable::default();
+        let rec = RuntimeProjectile {
+            pose: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] },
+            ray: G36_FIRST_CAST,
+            travelled: 0.0,
+            dt_acc: 0.0,
+            pull_back: 0.0,
+            penetrated: 0,
+            weapon: 0,
+            ignore: 0,
+            association: 0,
+            gravity_scale: 0.0,
+            speed: 0.0,
+            hibernation: 0.0,
+            linked: [0; 4],
+            flags,
+        };
+        let e = world.spawn((rec,));
+        t.insert(0x40AB_C123, e);
+        let mut parity = 0u8;
+        let mut replay = StopReplay { rule, resolves: 0, calls: Vec::new() };
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            replay.calls.clear();
+            let before = u32::from(parity);
+            let count = schedule(&mut world, &mut t, &mut parity, 1.0 / 60.0, &mut replay).unwrap();
+            let r = *world.get::<&RuntimeProjectile>(e).unwrap();
+            let calls = if replay.calls.is_empty() { "-".to_string() } else { replay.calls.join(",") };
+            out.push((calls, count, r.ray, r.flags, r.dt_acc.to_bits(), before));
+        }
+        out
+    }
+
+    /// G36 (`gate_data/weapons/g36_stop_persist.tsv`, the exe's schedule and check run from its bytes by
+    /// `docs/reverse_engineer/weapons_damage/gates/gen_g36_stop_persist.py`): a round that stops is finished and kept,
+    /// the next frame's check finds its cast handle 0 and the step runs, and the handle is cleared by the stop's resolve.
+    /// The two negative controls are rules the exe does not have; each must disagree with the rows.
+    #[test]
+    fn a_stopped_round_is_kept_and_stepped_the_next_frame_as_the_exe_does() {
+        let table = include_str!("../gate_data/weapons/g36_stop_persist.tsv");
+        let rows: Vec<Vec<&str>> = table.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 24, "the generator writes 2 variants x 2 flag sets x 6 frames");
+        let mut faithful_d00 = Vec::new();
+        for group in rows.chunks_exact(6) {
+            let (variant, flags) = (group[0][0], hex(group[0][1], "g36"));
+            let rule = match variant {
+                "faithful" => FAITHFUL,
+                "keep" => KEEP,
+                other => panic!("g36: unknown variant {other}"),
+            };
+            let got = g36_replay(rule, flags, 6);
+            for (f, row) in group.iter().enumerate() {
+                assert_eq!(row[2].parse::<usize>().unwrap(), f, "g36 frame order");
+                let want = (
+                    row[4].to_string(),
+                    row[5].parse::<u32>().unwrap(),
+                    hex(row[6], "g36"),
+                    hex(row[7], "g36"),
+                    hex(row[8], "g36"),
+                    row[3].parse::<u32>().unwrap(),
+                );
+                assert_eq!(got[f], want, "g36 {variant} flags 0x{flags:08X} frame {f}");
+            }
+            if variant == "faithful" && flags == 0xD00 {
+                faithful_d00 = got;
+            }
+        }
+        assert_eq!(faithful_d00.len(), 6);
+        assert_ne!(g36_replay(DESTROY_ON_STOP, 0xD00, 6), faithful_d00, "a destroy on stop disagrees with the exe's rows");
+        assert_ne!(g36_replay(KEEP_ONCE, 0xD00, 6), faithful_d00, "a cast handle kept after the stop disagrees with the exe's rows");
+    }
+
     /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
     /// `max(old, max(word, 1) + 1) + 1`, the second `max(old, first) + 1`, a signalling NaN position quieted
     /// by the x87 copies; with a tracer the first is the row's frame A (`max(old, its counter) + 1`) and
