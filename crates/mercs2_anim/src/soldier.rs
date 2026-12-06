@@ -375,6 +375,111 @@ impl LookupCache {
     }
 }
 
+/// A node the soldier pool hands out, with the pool wrapper (`0x30` bytes) that holds it: the wrapper's `+0x00` is the node,
+/// its `+0x24 {next, prev, wrapper}` the list link. `wrapper` names the wrapper (its build order in [`SoldierPool::new`], the
+/// capture's address in [`SoldierPool::with_lists`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PooledNode {
+    pub wrapper: u32,
+    pub node: Box<LandMovement>,
+}
+
+/// The soldier node pool `[[0x1176114]+0x48]` (`0x38` bytes, built by `0x693A20` → `0x6968C0` = `[0x245E854]` = `0x34A0000`
+/// in every capture read): a free list (sentinel `+0x00`, count `+0x0C`) and a used list (sentinel `+0x10`, count `+0x1C`) of
+/// wrappers. Gated by `tests/soldier_pool_gates.rs` (gate A10: `0x68C070` and `0x248B8C0` run on the mid-mission capture's
+/// pool).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoldierPool {
+    /// Head to tail.
+    free: std::collections::VecDeque<PooledNode>,
+    /// Head to tail: each handed-out wrapper and its `+0x20` byte (set when [`Self::fetch`] built the node, clear for a
+    /// warm-up node).
+    used: Vec<(u32, bool)>,
+    /// The name the next wrapper built takes.
+    next_wrapper: u32,
+}
+
+impl SoldierPool {
+    /// The nodes the pool is built with (`mov [esp+0x14], 0x1E` at `0x34A0049`).
+    pub const WARM_UP: usize = 30;
+
+    /// The pool's constructor `0x34A0000(pool)`: [`Self::WARM_UP`] times a wrapper (`0x84AC20(0x30)`) and a node
+    /// (`0x84AC20(0x1610)`, the constructor `0x73A130` with the wrapper's `+0x10` as owner, `0x34A01E5`), the node's word
+    /// `+0x08 |= 4` (no delete when its count drops to 0) and `+0x1600` = 1, the wrapper's `+0x20` = 0, the wrapper to the
+    /// free list's tail (`0x34A020C..0x34A0230`). The owner address is passed as 0 (nothing the port runs reads it).
+    pub fn new() -> Result<SoldierPool, String> {
+        let mut free = std::collections::VecDeque::with_capacity(Self::WARM_UP);
+        for wrapper in 0..Self::WARM_UP as u32 {
+            let mut node = LandMovement::new(0)?;
+            node.pooled = true;
+            free.push_back(PooledNode { wrapper, node: Box::new(node) });
+        }
+        Ok(SoldierPool { free, used: Vec::new(), next_wrapper: Self::WARM_UP as u32 })
+    }
+
+    /// A pool as a capture holds it: the free list head to tail and the used list head to tail with each wrapper's `+0x20`
+    /// byte; wrappers built on demand later are named from `next_wrapper` on.
+    pub fn with_lists(free: Vec<PooledNode>, used: Vec<(u32, bool)>, next_wrapper: u32) -> SoldierPool {
+        SoldierPool { free: free.into(), used, next_wrapper }
+    }
+
+    /// The free list's wrappers, head to tail (`+0x0C` is their count).
+    pub fn free_wrappers(&self) -> Vec<u32> {
+        self.free.iter().map(|p| p.wrapper).collect()
+    }
+
+    /// The free list's nodes, head to tail.
+    pub fn free_nodes(&self) -> impl Iterator<Item = &LandMovement> {
+        self.free.iter().map(|p| &*p.node)
+    }
+
+    /// The used list's wrappers, head to tail (`+0x1C` is their count).
+    pub fn used_wrappers(&self) -> Vec<u32> {
+        self.used.iter().map(|u| u.0).collect()
+    }
+
+    /// `0x68BFB0` = `[0x245A0D8]` = `0x248B8C0` (every capture; edi = the pool): the free list's head, unlinked, as its last
+    /// owner left it (no constructor, no Init: the caller's Init runs on that state); with the free list empty, a node built
+    /// with `0x73A130`, `+0x1600` = 1, word `+0x08 |= 4`, its wrapper's `+0x20` = 1 (`0x248B8C0..0x248B9A0`). Either way the
+    /// wrapper goes to the used list's tail.
+    pub fn fetch(&mut self) -> Result<PooledNode, String> {
+        let got = match self.free.pop_front() {
+            Some(p) => {
+                self.used.push((p.wrapper, false));
+                p
+            }
+            None => {
+                let mut node = LandMovement::new(0)?;
+                node.pooled = true;
+                let wrapper = self.next_wrapper;
+                self.next_wrapper = wrapper.wrapping_add(1);
+                self.used.push((wrapper, true));
+                PooledNode { wrapper, node: Box::new(node) }
+            }
+        };
+        Ok(got)
+    }
+
+    /// `0x68C070(node)` (eax = the pool): the node's reference count (word `+0x08` bits 3–15) dropped to 0 — bit 2, set by
+    /// every pool build, keeps it from being deleted (`0x68C07A..0x68C0C3`; the port holds no word `+0x08`); the used list
+    /// walked for its wrapper (`0x68C0CF..0x68C0EF`), the used count down one, the wrapper unlinked. A wrapper whose `+0x20`
+    /// is set (built on demand) is destroyed with its node (vtable `+4` with 1, `0x84ACD0`; `0x68C0F6..0x68C137`); a warm-up
+    /// one goes to the free list's tail, the node keeping every word (`0x68C14A..0x68C17A`).
+    ///
+    /// A node no used wrapper holds is an error: the walk ends with no wrapper and `0x68C0F1` reads `[0+0x20]`, an access
+    /// violation in retail (retail-defect catalog #91).
+    pub fn release(&mut self, p: PooledNode) -> Result<(), String> {
+        let i = self.used.iter().position(|u| u.0 == p.wrapper).ok_or_else(|| {
+            format!("0x68C0F1: the soldier pool releases wrapper {} that its used list does not hold; the exe reads [0x20]", p.wrapper)
+        })?;
+        let (_, built_on_demand) = self.used.remove(i);
+        if !built_on_demand {
+            self.free.push_back(p);
+        }
+        Ok(())
+    }
+}
+
 /// What Init `0x73B550` reads of the world.
 #[derive(Clone, Debug)]
 pub struct SoldierInit<'a> {
