@@ -13,6 +13,12 @@ use mercs2_core::{Entity, World};
 
 use crate::gameplay::GameplaySystems;
 
+/// `f32 [0x1751874]` = 60.0 in all five captures: the session clock's ticks a second (`divss` at `0x6CEE47`).
+const SESSION_TICKS_PER_SECOND: f32 = 60.0;
+
+/// The script host's seat rows (rider, vehicle, seat code; `GameScriptHost::seated`).
+type SeatRows = Vec<(u64, u64, String)>;
+
 /// The per-frame game update. Owns no GPU state.
 pub struct GameRuntime {
     /// Fleet gameplay systems (physics / vehicle / combat / audio), ticked each fixed step.
@@ -49,6 +55,16 @@ pub struct GameRuntime {
     /// matching particle burst (muzzle/impact/explosion FX live on the `Scene`, outside this bundle).
     /// Drained by [`take_render_impacts`](Self::take_render_impacts).
     render_impacts: Vec<crate::combat::Impact>,
+    /// The session's clock word `[session + 0x20]` (a single-player game's session is mode 2), in 1/60 s: the
+    /// snapshot `0x6CECF0` publishes it divided by 60.0 as `[0xDFBD84]` before it advances by `f32(dt · 60)`
+    /// (PROVEN bit for bit on all five captures, `handoff/parity/ws-vehicles27/clock3.txt`). STAND-IN for its
+    /// origin: it starts at 0 with this runtime; where retail's session starts it (the session ctor
+    /// `0x6CD000` zeroes it; the advance `0x6D06A1` is gated on the session's peers) is not read. Only the
+    /// player's car drive reads the clock (`0x44A970`'s sine-table term).
+    session_clock: f32,
+    /// What [`Self::car_frame`] gave for the coming [`Self::tick`]: the script host's seat rows and the object the
+    /// camera follows.
+    car_frame: Option<(SeatRows, Option<u64>)>,
 }
 
 /// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
@@ -103,7 +119,20 @@ impl GameRuntime {
             population,
             pop_spawned_total: 0,
             render_impacts: Vec::new(),
+            session_clock: 0.0,
+            car_frame: None,
         }
+    }
+
+    /// What the cars' step reads of the coming [`Self::tick`] from the script host: its seat rows `seated` (rider,
+    /// vehicle, seat code; `GameScriptHost::seated`), which the seat-map stand-in [`crate::havok::ScriptSeats`]
+    /// answers the driver lookup `0x5362E0` and the link event slot `0x433430` from, and `followed`, the object
+    /// the gameplay camera follows (the hero's vehicle when seated, else the local character), which stands as
+    /// the player table's entry 0 (`[0x11761B0] + 0x200`: camera owner 0's record `+0x1E0`, whose `+0x20` the
+    /// captures hold as the followed object; INFERRED, its writer is not read); entries 1–4 null (all five
+    /// captures).
+    pub fn car_frame(&mut self, seated: Vec<(u64, u64, String)>, followed: Option<u64>) {
+        self.car_frame = Some((seated, followed));
     }
 
     /// Hand the population its unit lists ([`crate::game_world::PopulationData`]). Call before
@@ -144,9 +173,20 @@ impl GameRuntime {
         self.water.advance_waterline_clock(dt);
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
         self.gameplay.tick(world, player, frame, &self.water.waterline(), dt);
+        // What the cars' step reads: the published clock, the player table and the seats ([`Self::car_frame`],
+        // the players' characters from the roster).
+        self.havok_game.car_inputs = self.car_inputs(player).unwrap_or_else(|e| panic!("[havok] {e}"));
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
+        // The cars' commands of this frame's pump, to their owners' slot `0x437300`: the master tick `0x4C9740`
+        // runs the pump `0x532F80` (`0x4C990C`) after the physics stepper (`0x4C988F`) and the owner updates
+        // (`0x4C98AA`), so a command reaches the next frame's step.
+        for rec in self.gameplay.take_car_commands() {
+            self.havok_game.car_command(&mut self.havok, rec.target, rec.id, rec.payload).unwrap_or_else(|e| panic!("[havok] {e}"));
+        }
+        // The session's clock advances after the snapshot published it (`0x6CECF0`).
+        self.session_clock += dt * SESSION_TICKS_PER_SECOND;
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
         self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }, frame).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
@@ -159,6 +199,25 @@ impl GameRuntime {
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
+    }
+
+    /// The cars' frame inputs ([`crate::havok::CarFrameInputs`]): the clock `[0xDFBD84]` the snapshot `0x6CECF0`
+    /// publishes, `f32([session + 0x20] / [0x1751874])` (`0x6CEE42`–`0x6CEE47`); with [`Self::car_frame`]'s rows
+    /// (taken: one frame's), the player table (entry 0 the followed object) and the seats over the seat rows with
+    /// the players' characters (each `Players` record's `+0x20`, the roster's). Without them only the clock. A
+    /// followed object or character past 32 bits, or the stand-in's refusals ([`crate::havok::ScriptSeats::new`]),
+    /// are errors.
+    fn car_inputs(&mut self, player: &mercs2_player::PlayerWorld) -> Result<crate::havok::CarFrameInputs, String> {
+        let clock = Some(self.session_clock / SESSION_TICKS_PER_SECOND);
+        let Some((seated, followed)) = self.car_frame.take() else {
+            return Ok(crate::havok::CarFrameInputs { clock, players: None, seats: None });
+        };
+        let mut players = [None; crate::havok::CAR_PLAYER_SLOTS];
+        if let Some(f) = followed {
+            players[0] = Some(u32::try_from(f).map_err(|_| format!("the camera follows 0x{f:X}, which is no 32-bit guid"))?);
+        }
+        let seats = crate::havok::ScriptSeats::new(&seated, &player.roster.all_characters())?;
+        Ok(crate::havok::CarFrameInputs { clock, players: Some(players), seats: Some(seats) })
     }
 
     /// The frame [`Self::tick`] takes: this runtime's Havok gravity, the hibernation grid's `viewers` (the
