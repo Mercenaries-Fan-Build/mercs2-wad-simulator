@@ -86,7 +86,8 @@ A leaf library crate. It owns everything a drivable vehicle is in the reimplemen
   `Camera.*` Lua namespaces (`lua_surface.rs`).
 - **The ECS glue** (`system.rs`) — `pump_car_ring` / `pump_boat_heli_ring` / `pump_helicopter_ring`
   then `drive_step_system`
-  (cars, bikes, tanks), and the boats' parts of the Havok world's step, which the engine runs in
+  (tanks; a car's and a bike's actor is the Havok world's in `mercs2_engine::havok`, and
+  `pump_car_ring` hands back their records for the car owner's slot `0x437300`), and the boats' parts of the Havok world's step, which the engine runs in
   order: `boat_wake_system`, `boat_place_system`, `boat_pre_step_system` (one boat at a time, as the
   engine's walk of its walker list reaches it), `boat_action_system` (the
   world's action callback) and `boat_transform_system`.
@@ -154,11 +155,11 @@ use mercs2_vehicle::lua_surface;
 
 let mut world = World::new();
 
-// Spawn a car with the full drive + seating component set.
-let car = lua_surface::spawn_vehicle(
+// Spawn a tank with the full drive + seating component set (a car's drive is the Havok world's).
+let tank = lua_surface::spawn_vehicle(
     &mut world,
     Transform::from_translation(Vec3::new(0.0, 0.85, 0.0)),
-    Vehicle::new(VehicleClass::Car, 0x1000),   // gameplay handle (uGuid)
+    Vehicle::new(VehicleClass::Tank, 0x1000),  // gameplay handle (uGuid)
     ChassisBody::new(1200.0),                  // mass, kg
     VehicleControls::default(),
     WheelSet(vec![
@@ -179,10 +180,10 @@ ring.enqueue(CommandRecord::new(0x1000, cmd::TURN, 0.25));
 
 let lut = DonutLut::new();
 // `phys` is any &dyn mercs2_core::PhysicsQuery — the wheel rays land on it.
-pump_car_ring(&mut world, &mut ring, channel)?;
+let car_records = pump_car_ring(&mut world, &mut ring, channel)?; // a car's, for its owner's slot
 drive_step_system(&mut world, phys, &lut, 1.0 / 60.0);
 
-let speed = world.get::<&VehicleRuntime>(car).unwrap().fwd_speed;
+let speed = world.get::<&VehicleRuntime>(tank).unwrap().fwd_speed;
 ```
 
 Seat / camera surface (the Lua bodies), same `World`:
