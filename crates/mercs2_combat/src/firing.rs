@@ -310,6 +310,19 @@ pub fn dry_fire_test<H: FireHost + ?Sized>(guid: u32, rw: Option<&RuntimeWeapon>
     Ok(!(0.0 < rw.fire_delay || rw.fire_delay.is_nan()) && rw.state & 1 == 0)
 }
 
+/// The dry-fire event's name hash, the second word of the record the body `0x00499680` posts (the hash is stored at
+/// `0x0049968E`, the post is pushed and returned from at `0x0049969E`–`0x004996A8`). Not cracked:
+/// `docs/data/hash_candidates_by_consumer.tsv` lists it among the uncracked values.
+pub const EVENT_DRY_FIRE: u32 = 0x12EB_CA98;
+
+/// `0x0051F4F0(eax = guid)`, the dry fire the on-foot mapper makes on the press (`0x0069D9EC`, result ignored there). It
+/// is `jmp [0x0245F5B4]`, which the mid-mission capture resolves to the body `0x00499680`. The body keeps the guid, then
+/// posts `{weapon, 0x12EBCA98, 0, 0}` through `0x00520DB0` ([`FireHost::post_weapon_event`]) and returns 1. The body
+/// reads no other record: the RuntimeWeapon row is not asked for. Gate G34.
+pub fn dry_fire<H: FireHost + ?Sized>(guid: u32, host: &mut H) -> Result<(), String> {
+    host.post_weapon_event([guid, EVENT_DRY_FIRE, 0, 0])
+}
+
 /// TriggerPress's post when the owner's fire lock is on (`0x006940EF`): `{weapon, 0x1958AD94, 0, owner}`.
 pub const EVENT_FIRE_LOCKED: u32 = 0x1958_AD94;
 /// TriggerPress's post when the trigger goes down (`0x0069425E`): `{weapon, 0x3A0AB2EF, 0, owner}`.
@@ -1983,5 +1996,26 @@ mod tests {
         }
         assert_eq!(weapons.len(), 2, "two weapons");
         assert_eq!((np, nc, na), (4608, 10800, 216), "G31 rows");
+    }
+
+    /// Gate G34: [`dry_fire`] (`0x0051F4F0` → the body `0x00499680`, as the mid-mission capture resolves its slot) posts
+    /// `{guid, 0x12EBCA98, 0, 0}` through `0x00520DB0` and returns on every row. The body reads no record, so the weapon's
+    /// state, the guid 0 and the guid with no RuntimeWeapon row make no difference. The rows and their generator are
+    /// `weapons_damage/gates/gen_g34_dry_fire.py` (the notes repo); its `--ng-slot` control must stop.
+    #[test]
+    fn the_dry_fire_matches_the_exes_body() {
+        let table = include_str!("../gate_data/weapons/g34_dry_fire.tsv");
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+        let mut rows = 0;
+        for line in table.lines().filter(|l| l.starts_with("d\t")) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(c.len(), 7, "{line}");
+            assert_eq!((c[4], c[6]), ("1", "0"), "{line}: returns 1, writes nothing outside the stack");
+            let mut host = G31Host::default();
+            dry_fire(hex(c[2]), &mut host).unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert_eq!(host.posts.join(";"), c[5], "{line}");
+            rows += 1;
+        }
+        assert_eq!(rows, 13, "G34 rows");
     }
 }
