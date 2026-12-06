@@ -1154,6 +1154,10 @@ pub struct Mercs2Game {
     mapper_reported: std::collections::BTreeSet<u32>,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
+    /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
+    play_frame: u32,
+    /// The `[world] hero armed:` line is printed, once the hero's primary weapon is first `Some`.
+    hero_armed_reported: bool,
     /// The live-bridge server (see [`crate::bridge_host`]), if the REPL port was free at boot. `update` drains
     /// its queued chunks each frame and evaluates them on this (the main) thread's Lua VM.
     bridge: Option<crate::bridge_host::BridgeHost>,
@@ -1327,6 +1331,8 @@ impl Mercs2Game {
             mapper_reported: std::collections::BTreeSet::new(),
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
+            play_frame: 0,
+            hero_armed_reported: false,
             // Start the live-bridge server (see `bridge_host`). `None` if the port is busy (the retail
             // ASI is running, or another instance) — the game boots regardless.
             bridge: {
@@ -2542,6 +2548,18 @@ impl Mercs2Game {
     fn frame_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
         use mercs2_engine::input::Action;
         self.world_shot(ctx);
+        self.play_frame += 1;
+        // The setup line's held weapon can be `None` on a boot whose scripts arm the hero a little later
+        // (their timers run on the frame interval), so the armed frame is reported here, once.
+        if !self.hero_armed_reported {
+            if let Some(pe) = self.player.entity {
+                let w = ctx.world.borrow();
+                if let Some(weapon) = mercs2_engine::combat::inventory::primary_weapon(&w, pe) {
+                    println!("[world] hero armed: {weapon:?} (frame {})", self.play_frame);
+                    self.hero_armed_reported = true;
+                }
+            }
+        }
         // ── Live bridge (see `bridge_host`): answer any REPL chunks the worker thread queued since the
         // last frame, HERE on the main thread — the only one that may touch the Lua VM. Collect first
         // so the immutable borrow of `self.bridge` is released before we reach for `self.script`. ──
