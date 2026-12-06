@@ -89,7 +89,7 @@ pub use components::{
 };
 pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE_SQ_TABLE};
 pub use density::{
-    decay_spawn_history, density_update, kind_list_count, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
+    decay_spawn_history, density_update, kind_list_count, sparse_flag, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
     KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
 };
 pub use driver::{
