@@ -3684,6 +3684,7 @@ mod tests {
             gm.bind(0x4000_0000, holder);
         }
         let roster = players.borrow();
+        let queue = sh.delete_queue.clone();
         let mut host = ScriptLoadout {
             guids: &guids,
             events: &mut sh.weapon_events,
@@ -3692,6 +3693,7 @@ mod tests {
             players: &roster,
             links: &links,
             stream: None,
+            delete_queue: &queue,
         };
         for _ in 0..2 {
             assert_eq!(mercs2_combat::inventory::select_primary(&mut ecs, &mut host, holder, Some(other)), Ok(()));
