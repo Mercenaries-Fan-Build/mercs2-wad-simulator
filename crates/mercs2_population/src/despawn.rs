@@ -11,6 +11,7 @@ use mercs2_physics::hkp::sse;
 
 use crate::density::MAX_PLAYERS;
 use crate::lists::KeySet;
+use crate::membership::{MembershipEnv, MembershipEvent, PopMembership};
 
 /// The lists' and the key set's slots (`0x500E14`: the cap 0x200; `0x5021A3`: `push 0x200`).
 pub const SPAWNED_SLOTS: usize = 0x200;
@@ -221,6 +222,36 @@ pub fn despawn_walk(
     Ok(deleted)
 }
 
+/// The fourth delete listener of the table `0x00DCEB80` (`[0x00DCEBC4]` = 4 in both captures: `0x006B7720`,
+/// `0x006C4EB0`, `0x00540460`, `0x00501ED0`), `FUN_00501ED0(key)` (cdecl, `esi` = key throughout), which the delete
+/// queue's consumer `FUN_004F2A90` calls for a record whose `+7` low nibble is 0 (`0x004F2B44`), before the
+/// deactivation: a deleted key leaves the population. In order:
+/// - `0x4E5630(eax = key)` (`[0x245F948]` = `0x6BC3F0` in both captures, the disposer's table `0x16D686C`): not ported,
+///   the caller reports it (the disposer `0x4E6110` / `0x4E6270` is not ported either);
+/// - `0x50B4B0(edi = [0x1175D7C] + 0x1028, ecx = key)` (`[0x245E1A0]` = `0x4DC880` in both captures): key 0 or a key the
+///   set lacks, nothing; else its slot cleared, the count down by one, and each key of the run after it taken out and
+///   put back from `key & [0x245D850]` (`0x1FF`) on (`0x50B250`, wrapping `& 0x1FF`) — [`KeySet::remove`];
+/// - its `RtPopMembership` row (`0x5857E0` on `0x17BFA68`): with one, the leave `0x504720` (esi = key,
+///   [`PopMembership::leave`]);
+/// - `0x508760(eax = [0x1175D7C], esi = key)`: lists B and A ([`SpawnedUnits::remove`]);
+/// - `0x58F0F0([0x1175E54], key)` (`[0x245F7D4]`, the AI's): not ported, the caller reports it.
+pub fn unit_deleted(
+    units: &mut SpawnedUnits,
+    members: &mut PopMembership,
+    env: &mut MembershipEnv,
+    key: u32,
+    out: &mut Vec<MembershipEvent>,
+) -> Result<(), String> {
+    if key != 0 {
+        units.set.remove(key, "0x4DC880")?;
+    }
+    if members.row(key)?.is_some() {
+        members.leave(env, key, out)?;
+    }
+    units.remove(key);
+    Ok(())
+}
+
 /// `FUN_00502280`: the cursor `[0x198D8E8]` + 20, 0 at or past list B's count; list A walked whole from 0, then 20
 /// keys of list B from the cursor. The keys sent to the delete queue, in order.
 pub fn despawn_tick(units: &mut SpawnedUnits, inp: &DespawnInputs, src: &mut dyn DespawnSource) -> Result<Vec<u32>, String> {
@@ -233,4 +264,78 @@ pub fn despawn_tick(units: &mut SpawnedUnits, inp: &DespawnInputs, src: &mut dyn
     let start = units.cursor;
     out.extend(despawn_walk(units, SpawnedList::B, WALK_STEP, start, inp, src)?);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::membership::MemberAt;
+    use crate::regions::ComponentMap;
+    use crate::roads::{PathSpline, RoadContainer, RoadSource, RoadTable};
+
+    struct NoRoads;
+
+    impl RoadSource for NoRoads {
+        fn own_row(&self, _: RoadContainer, _: u32) -> Option<&[u32]> {
+            None
+        }
+        fn template_of(&self, _: u32) -> u32 {
+            0
+        }
+        fn transform(&self, _: u32) -> Option<([f32; 3], [f32; 4])> {
+            None
+        }
+        fn path(&self, _: u32) -> Option<&PathSpline> {
+            None
+        }
+    }
+
+    /// `0x501ED0` takes a deleted key out of the despawn set (the run after its slot moved back), its `RtPopMembership`
+    /// row and kind list, and lists B / A; a key the population never held changes nothing. Controls: the other keys
+    /// keep their slots, rows and list places.
+    #[test]
+    fn a_deleted_unit_leaves_the_set_its_row_and_both_lists() {
+        let (a, b, c) = (0x4000_0200u32, 0x4000_0400u32, 0x4000_0201u32);
+        let mut units = SpawnedUnits::default();
+        units.b = vec![a, b, c];
+        units.a = vec![b];
+        // a and b share the start slot 0 (key & 0x1FF): b sits in slot 1, c (start 1) in slot 2.
+        for (k, v) in [(a, 7), (b, 8), (c, 9)] {
+            units.set.insert(k, v, "test").unwrap();
+        }
+        assert_eq!((units.set.find(b), units.set.find(c)), (Some(1), Some(2)));
+        let mut map = ComponentMap::new();
+        map.flags = 0x28;
+        let mut members = PopMembership::new(map, 0xF0);
+        let (mut table, src) = (RoadTable::new(), NoRoads);
+        let mut env = MembershipEnv { roads: &mut table, src: &src, is_client: false, notify: true };
+        let mut out = Vec::new();
+        for (k, kind) in [(a, 1u8), (b, 0u8)] {
+            let at = MemberAt { road: 0, lane: 1, lane2: 1, t: 0.5, side: 0.0, kind, last: 0, direction: 1 };
+            members.make(&mut env, k, &at, &mut out).unwrap();
+        }
+        out.clear();
+
+        unit_deleted(&mut units, &mut members, &mut env, a, &mut out).unwrap();
+        assert_eq!(units.set.find(a), None);
+        assert_eq!((units.set.find(b), units.set.find(c)), (Some(0), Some(1)), "the run after a's slot moved back");
+        assert_eq!((units.set.get(b), units.set.get(c), units.set.count), (Some(8), Some(9), 2));
+        assert_eq!(members.row(a).unwrap(), None, "a's row left");
+        assert!(members.row(b).unwrap().is_some(), "control: b keeps its row");
+        assert_eq!(members.lists[1].count, 0, "a left its kind list");
+        assert_eq!(out, vec![MembershipEvent::Removed { member: a, type_word: 0xF0 }]);
+        assert_eq!((units.b.clone(), units.a.clone()), (vec![c, b], vec![b]), "the last key takes a's place");
+
+        out.clear();
+        unit_deleted(&mut units, &mut members, &mut env, b, &mut out).unwrap();
+        assert_eq!((units.b.clone(), units.a.clone()), (vec![c], vec![]), "b left both lists");
+        assert_eq!(members.row(b).unwrap(), None);
+
+        let before = (units.clone(), members.map.count);
+        out.clear();
+        unit_deleted(&mut units, &mut members, &mut env, 0x4000_0999, &mut out).unwrap();
+        unit_deleted(&mut units, &mut members, &mut env, 0, &mut out).unwrap();
+        assert_eq!((units, members.map.count), before, "a key the population never held: nothing");
+        assert!(out.is_empty());
+    }
 }
