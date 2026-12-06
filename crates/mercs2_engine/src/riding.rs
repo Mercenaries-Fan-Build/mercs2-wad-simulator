@@ -161,7 +161,8 @@ pub fn apply_seat_changes(
 
 /// One drain of the seat changes `host`'s bindings made since the last drain, in their order: each
 /// change's seat link `RuntimePhysicalLink` row first
-/// ([`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change), `FUN_00534A50`), then the
+/// ([`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change), `FUN_00534A50`) with the
+/// link events its leave and its seat complete post ([`crate::havok::HavokGame::post_seat_events`]), then the
 /// riders' physics actors ([`apply_seat_changes`]) with the seats of the streaming world attached to `host`.
 /// Answers how many changes it applied; changes with no streaming world attached are an error.
 pub fn drain_seat_changes(
@@ -178,6 +179,7 @@ pub fn drain_seat_changes(
     let stream = host.borrow().stream().ok_or_else(|| format!("{} seat changes and no streaming world attached", changes.len()))?;
     for c in &changes {
         stream.borrow_mut().seat_change(c)?;
+        game.post_seat_events(c)?;
     }
     let templates = stream.borrow();
     apply_seat_changes(&mut world.borrow_mut(), &guids.borrow(), templates.template_seats(), game, havok, &changes)?;
