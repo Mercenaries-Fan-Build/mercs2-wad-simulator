@@ -35,6 +35,18 @@
 //!     destination's `+0x22` / `+0x23`.
 //!
 //!   Its subscribers: [`LINK_SUBSCRIBERS`].
+//! - the human-state transition queue `0x122ECE8` ([`Transition`]): 0x400 slots of 0x18 bytes (count `[0x122ECC0]`),
+//!   flag bytes `0x1234CE8[n]`, an eight-bit mask `[0x122ECC4]`, counts `0x122ECC8[k]`, gate byte `[0x12350E8]`. Its
+//!   code, ported and gated (`gate_data/transition_queue/rows_MM.tsv`, notes `npc_actors/gates/a14_transition_queue_emu.py`):
+//!   - subscribe `0x4068D0` (the same loop over 8 bits);
+//!   - post `0x68CF20` (`esi` the record; the HumanStateMachine setter's, `0x68CC00` → `0x31C00B9`);
+//!   - pop `0x406780` (`eax` the handle, `ecx` the most slots, the buffer the argument, `ret 4`);
+//!   - unsubscribe `0x57DDD0` (`edi` the handle's word; its body `0x57DDF3`..);
+//!   - the compactor `0x407310`;
+//!   - every move is three `movq` (`0x68CF55`–`0x68CF7B`, `0x406823`–`0x40683A`, `0x407332`–`0x407349`): the 0x18
+//!     bytes bit for bit.
+//!
+//!   Its subscribers: [`TRANSITION_SUBSCRIBERS`].
 
 /// How one instance of the queue differs from another.
 pub trait Layout {
@@ -600,6 +612,171 @@ impl LinkQueueGame {
     }
 }
 
+/// The human-state transition queue `0x122ECE8`'s instance ([`TransitionQueue`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Transition;
+
+/// The transition queue's capacity (`cmp eax, 0x400` at `0x68CF4E`): a post to a full queue is dropped (`jge 0x68CFB5`).
+pub const TRANSITION_CAPACITY: usize = 0x400;
+
+/// One 0x18-byte record of the transition queue, as the HumanStateMachine setter `0x68CC00` stages it on its stack
+/// (`0x31C0089`..`0x31C00B1`, code map §2.2) and its readers read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateTransition {
+    /// `+0x00`: the human's guid (the HumanStateMachine's `+0x00`; `0x696D00` looks the BoneControllerRuntime up by it).
+    pub guid: u32,
+    /// `+0x04` / `+0x08`: the stance and action set.
+    pub stance: u32,
+    pub action: u32,
+    /// `+0x0C` / `+0x10`: the stance and action before (the HumanStateMachine's `+0x04` / `+0x08` when it ran).
+    pub old_stance: u32,
+    pub old_action: u32,
+    /// `+0x14`: 0 from the setter.
+    pub word_14: u32,
+}
+
+impl StateTransition {
+    /// The record of `bytes` (the gate's 0x18-byte form).
+    pub fn from_bytes(bytes: &[u8; 0x18]) -> StateTransition {
+        let w = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        StateTransition { guid: w(0), stance: w(4), action: w(8), old_stance: w(0xC), old_action: w(0x10), word_14: w(0x14) }
+    }
+
+    /// The record's 0x18 bytes.
+    pub fn to_bytes(&self) -> [u8; 0x18] {
+        let mut b = [0u8; 0x18];
+        for (k, v) in [self.guid, self.stance, self.action, self.old_stance, self.old_action, self.word_14].iter().enumerate() {
+            b[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+}
+
+impl Layout for Transition {
+    type Slot = StateTransition;
+    const NAME: &'static str = "the human-state transition queue 0x122ECE8";
+    const CAPACITY: usize = TRANSITION_CAPACITY;
+    /// The subscribe `0x4068D0` walks eight bits (`cmp eax, 8` at `0x4068E9`); the mask `[0x122ECC4]` and the flags
+    /// `0x1234CE8[n]` are bytes.
+    const WIDTH: usize = 8;
+    const COUNTS: u32 = 0x0122_ECC8;
+    const POP: u32 = 0x0040_6780;
+    const UNSUBSCRIBE: u32 = 0x0057_DDD0;
+    fn blank() -> StateTransition {
+        StateTransition::default()
+    }
+    /// Every move of the queue's is three `movq` of the slot's qwords: all 0x18 bytes, bit for bit.
+    fn copy(dst: &mut StateTransition, src: &StateTransition) {
+        *dst = *src;
+    }
+}
+
+/// The human-state transition queue `0x122ECE8`.
+pub type TransitionQueue = SubscriberQueue<Transition>;
+
+/// Retail's subscribers of the transition queue, in bit order (PROVEN: the mask `[0x122ECC4]` = `0xFF` and the
+/// count 0 in all five `updated-chris-exports` captures; the handle words in the mid-mission and new-game captures,
+/// `handoff/parity/ws-anim9/dr_queue_state.txt`, `dr_handles1.txt` .. `dr_handles3.txt`). Each takes the lowest free
+/// bit when it subscribes, so this is also their order of registration:
+/// - bit 0: the physics pump `0x404930` (handle `[[0x117504C]+0x23D4]`, subscribed at `0x4048CC`; pops one at
+///   `0x404A13` / `0x404ABB`);
+/// - bit 1: the event system's listeners `0x5EB560` (handle `[[0x14A5DBC]+0xC8]`, subscribed inline in `0x5EAD50`
+///   (`0x5EB0A6`..`0x5EB1F9`); pops at most 0x55 at `0x5ECBE1`);
+/// - bit 2: the seat pump `0x532F80` (handle `[0xD6CB84]`, the object `0xD6CB60`'s `+0x24`, subscribed at `0x532E75`;
+///   0x10 a pop at `0x53313F`, each record to `0x53F2A0`);
+/// - bit 3: the object `0xD6CBD4` (vtable `0xBB1288`, its slot `+0xC` `0x4CCCD0` subscribes at `0x4CCCDB`; handle `+0x14`
+///   `[0xD6CBE8]`); its reader `0x677320` pops one;
+/// - bit 4: handle `[0x1176008]` (subscribed at `0x4C0586`); its reader `0x62E990` pops one (`0x62EE44`);
+/// - bit 5: the animation system `0x14B7E20` (handle `+0x24` `[0x14B7E44]`, subscribed by its slot `+0x14` `0x693A20` at
+///   `0x693AB0`); its reader is moved code (`0x24636F2`, one a pop) handing each record to `0x696D00`, which walks the
+///   guid's BoneControllerRuntime `+0x14` list calling each object's vtable `+0x34`: ported,
+///   [`crate::spawn::drain_transitions`];
+/// - bit 6: the object `0x1532FB0` (the damage applier's; handle `+0x30` `[0x1532FE0]`, subscribed at `0x51CE7B`); its
+///   reader `0x51CFF0` pops 0x80 (`0x51D290`);
+/// - bit 7: the AI's handle block `[0x15386D0]` `+0x18` (`0x2005F518` in both captures); its reader `0x5FDA10` pops one
+///   (`0x5FDBF1`).
+pub const TRANSITION_SUBSCRIBERS: [Subscriber; 8] = [
+    Subscriber { bit: 0, reader: 0x40_4930, name: "the physics pump's transition arm", stream: "vehicles", per_pop: 1 },
+    Subscriber { bit: 1, reader: 0x5E_B560, name: "the event system's listeners", stream: "vehicles", per_pop: 0x55 },
+    Subscriber { bit: 2, reader: 0x53_F2A0, name: "the seat pump's transition loop", stream: "vehicles", per_pop: 0x10 },
+    Subscriber { bit: 3, reader: 0x67_7320, name: "the object 0xD6CBD4's reader", stream: "unassigned", per_pop: 1 },
+    Subscriber { bit: 4, reader: 0x62_E990, name: "[0x1176008]'s reader", stream: "unassigned", per_pop: 1 },
+    Subscriber { bit: 5, reader: 0x69_6D00, name: "the bone controllers' +0x34", stream: "anim", per_pop: 1 },
+    Subscriber { bit: 6, reader: 0x51_CFF0, name: "the object 0x1532FB0's reader", stream: "vehicles", per_pop: 0x80 },
+    Subscriber { bit: 7, reader: 0x5F_DA10, name: "the AI's transition reader", stream: "ai", per_pop: 1 },
+];
+
+/// [`TRANSITION_SUBSCRIBERS`]' index of the animation system's reader (bit 5).
+pub const TRANSITION_ANIM: usize = 5;
+
+/// The transition queue with retail's subscribers, registered in their order ([`TRANSITION_SUBSCRIBERS`]), their
+/// handles, and how many records each logging subscriber has taken since the game began. The ECS holds one, on an
+/// entity of its own, made by the first post ([`crate::spawn::hsm_set_state`]).
+pub struct TransitionQueueGame {
+    pub queue: TransitionQueue,
+    pub handles: [u32; 8],
+    pub taken: [usize; 8],
+}
+
+impl Default for TransitionQueueGame {
+    fn default() -> Self {
+        let mut queue = TransitionQueue::default();
+        let handles = TRANSITION_SUBSCRIBERS.map(|_| queue.subscribe());
+        TransitionQueueGame { queue, handles, taken: [0; 8] }
+    }
+}
+
+impl TransitionQueueGame {
+    /// The post `0x68CF20` ([`SubscriberQueue::post`]): whether the record went in.
+    pub fn post(&mut self, record: &StateTransition) -> bool {
+        self.queue.post(record)
+    }
+
+    /// One pop `0x406780` of at most `most` records for subscriber `sub` (an index of [`TRANSITION_SUBSCRIBERS`]).
+    pub fn pop(&mut self, sub: usize, most: usize) -> Result<Vec<StateTransition>, String> {
+        let mut buffer = vec![StateTransition::default(); most];
+        let n = self.queue.pop(self.handles[sub], &mut buffer)?;
+        buffer.truncate(n);
+        Ok(buffer)
+    }
+
+    /// Subscriber `sub`'s reader (an index of [`TRANSITION_SUBSCRIBERS`], one of the seven unported ones: not
+    /// [`TRANSITION_ANIM`], an error), popping its records until a pop answers 0, as the readers loop. **LOG**: each
+    /// record is reported on one stderr line naming the subscriber, its retail bit, its reader, the stream that owns it
+    /// and the record's words, and nothing else follows from it. The reader's own conditions on running are not modelled
+    /// (they are its unported code). Answers the records it popped.
+    pub fn drain_reader(&mut self, sub: usize) -> Result<usize, String> {
+        let s = TRANSITION_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the transition queue 0x122ECE8 has no subscriber {sub}"))?;
+        if sub == TRANSITION_ANIM {
+            return Err(format!("the transition queue's subscriber bit {} ({}) is ported: its reader is not a logging drain", s.bit, s.name));
+        }
+        let mut taken = 0;
+        loop {
+            let records = self.pop(sub, s.per_pop)?;
+            if records.is_empty() {
+                break;
+            }
+            for r in &records {
+                eprintln!(
+                    "[transition-queue] LOG: subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes guid 0x{:08X} stance 0x{:08X} action 0x{:08X} from 0x{:08X} / 0x{:08X}",
+                    s.bit, s.name, s.reader, s.stream, r.guid, r.stance, r.action, r.old_stance, r.old_action
+                );
+            }
+            taken += records.len();
+        }
+        self.taken[sub] += taken;
+        Ok(taken)
+    }
+
+    /// The seven logging readers ([`Self::drain_reader`]) in bit order.
+    pub fn drain_logging_readers(&mut self) -> Result<(), String> {
+        for sub in (0..TRANSITION_SUBSCRIBERS.len()).filter(|&s| s != TRANSITION_ANIM) {
+            self.drain_reader(sub)?;
+        }
+        Ok(())
+    }
+}
+
 /// The queue a logging reader pops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue {
@@ -1108,5 +1285,209 @@ mod tests {
         }
         assert_eq!((g.queue.count, g.waiting(LINK_PHYSICS_PUMP)), (LINK_CAPACITY as i32, LINK_CAPACITY as i32), "the 0x65th post was dropped");
         assert!(g.queue.pop(!16u32, &mut [LinkEvent::default()]).expect_err("no subscriber's handle").contains("0x406540"));
+    }
+
+    /// The transition gate's slots' starting bytes: slot `i`, byte `j` = `(0x40 + 7·i + 13·j) & 0xFF`.
+    fn transition_patterned() -> TransitionQueue {
+        let mut q = TransitionQueue::default();
+        for (i, s) in q.slots.iter_mut().enumerate() {
+            let b: [u8; 0x18] = std::array::from_fn(|j| ((0x40 + 7 * i + 13 * j) & 0xFF) as u8);
+            *s = StateTransition::from_bytes(&b);
+        }
+        q
+    }
+
+    /// The gate's records (`a14_transition_queue_emu.py`'s `RECORDS`).
+    fn transition_record(name: &str) -> StateTransition {
+        let w: [u32; 6] = match name {
+            "A" => [0x40004E98, 0x5E2CD838, 0xB4DA003B, 0x12C07B18, 0xB4DA003B, 0],
+            "B" => [0x4004B097, 0x12C07B18, 0x9C9F3F13, 0x12C07B18, 0xB4DA003B, 0],
+            "C" => [0x7F800001, 0xFF812345, 0x7FBFFFFF, 0x00000001, 0x807FFFFF, 0xFFFFFFFF],
+            "D" => [0xDEADBEEF, 0x7FA00000, 0x80000000, 0x5E2CD838, 0x12C07B18, 0x12345678],
+            "E" => [0x0BADF00D, 0xC8886020, 0xB4DA003B, 0xFC8D859D, 0x0C0A7FA6, 0],
+            "F" => [0x12345678; 6],
+            "G" => [0x40005398, 0x35365D24, 0xB4DA003B, 0x12C07B18, 0x9C9F3F13, 0],
+            "H" => [0xFF800001, 0x7F7FFFFF, 0x7FC00001, 0x22948D2A, 0x67EAAA1B, 0xAA55AA55],
+            other => panic!("no record {other}"),
+        };
+        StateTransition { guid: w[0], stance: w[1], action: w[2], old_stance: w[3], old_action: w[4], word_14: w[5] }
+    }
+
+    const TRANSITION_RECORDED: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x3FE, 0x3FF];
+
+    /// What the transition gate records after a step.
+    fn transition_state(q: &TransitionQueue) -> [String; 6] {
+        [
+            format!("{:08X}", q.count as u32),
+            format!("{:02X}", q.mask),
+            format!("{:02X}", u8::from(q.gate)),
+            q.pending.iter().map(|p| format!("{:08X}", *p as u32)).collect::<Vec<_>>().join(","),
+            TRANSITION_RECORDED.iter().map(|&i| format!("{:02X}", q.flags[i])).collect::<Vec<_>>().join(","),
+            TRANSITION_RECORDED.iter().map(|&i| hex(&q.slots[i].to_bytes())).collect::<Vec<_>>().join(","),
+        ]
+    }
+
+    /// How a transition-queue port under test differs from [`TransitionQueue`] (the negative controls).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TransitionVariant {
+        Port,
+        /// Moves through the x87 (the link queue's float words): every word a signalling NaN comes out quieted.
+        X87Copy,
+        /// The link queue's sixteen-bit mask: the ninth subscribe answers `~8`, not 0.
+        Width16,
+        /// A full queue overwrites its oldest slot (a ring).
+        Ring,
+        /// The pop leaves the subscriber's count alone when it copies nothing.
+        KeepCount,
+        /// The pop does not compact.
+        NoCompact,
+    }
+
+    fn quiet(r: &StateTransition) -> StateTransition {
+        let q = x87_f32_copy;
+        StateTransition { guid: q(r.guid), stance: q(r.stance), action: q(r.action), old_stance: q(r.old_stance), old_action: q(r.old_action), word_14: q(r.word_14) }
+    }
+
+    /// Runs the transition gate's sequence on `variant`, answering the rows it disagrees with the table on.
+    fn transition_run(variant: TransitionVariant) -> Vec<usize> {
+        let table = include_str!("../gate_data/transition_queue/rows_MM.tsv");
+        let mut q = transition_patterned();
+        let mut handles = std::collections::HashMap::new();
+        let mut bad = Vec::new();
+        let mut rows = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#') && !l.starts_with("step\t")) {
+            rows += 1;
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 12, "a row of 12 columns: {line}");
+            let step: usize = f[0].parse().expect("the step");
+            let hex_arg = |s: &str| usize::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            let (mut ret, mut buf) = ("-".to_string(), "-".to_string());
+            match f[1] {
+                "sub" => {
+                    let full = q.mask == 0xFF;
+                    let h = if variant == TransitionVariant::Width16 && full { !8u32 } else { q.subscribe() };
+                    handles.insert(step, h);
+                    ret = format!("{h:08X}");
+                }
+                "post" => {
+                    let m = transition_record(f[2]);
+                    if variant == TransitionVariant::Ring && !q.gate && q.count >= TRANSITION_CAPACITY as i32 {
+                        q.slots.rotate_left(1);
+                        q.flags.rotate_left(1);
+                        q.count -= 1;
+                    }
+                    if variant == TransitionVariant::X87Copy && !q.gate && q.count < TRANSITION_CAPACITY as i32 {
+                        let n = q.count as usize;
+                        q.post(&m);
+                        q.slots[n] = quiet(&m);
+                    } else {
+                        q.post(&m);
+                    }
+                }
+                "pop" => {
+                    let h = handles[&hex_arg(f[2])];
+                    let max = hex_arg(f[3]);
+                    let mut b = vec![StateTransition::from_bytes(&[0xCC; 0x18]); max + 1];
+                    let before = q.clone();
+                    let n = match q.pop(h, &mut b[..max]) {
+                        Ok(n) => n,
+                        // A control whose subscribe answered a bit past the width pops with a bad handle: a difference.
+                        Err(_) if variant != TransitionVariant::Port => {
+                            bad.push(step);
+                            continue;
+                        }
+                        Err(e) => panic!("{e}"),
+                    };
+                    match variant {
+                        TransitionVariant::KeepCount if n == 0 && !before.gate => q.pending = before.pending,
+                        TransitionVariant::NoCompact if n > 0 => {
+                            q.slots = before.slots.clone();
+                            q.flags = before.flags.clone();
+                            q.count = before.count;
+                            let bit = 1u16 << (!h & 7);
+                            let mut taken = 0;
+                            for f in q.flags.iter_mut().take(q.count as usize) {
+                                if taken < n && *f & bit != 0 {
+                                    *f &= !bit;
+                                    taken += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    ret = format!("{n:08X}");
+                    buf = b.iter().map(|s| hex(&s.to_bytes())).collect();
+                }
+                "unsub" => {
+                    let mut h = if f[2] == "0" { 0 } else { handles[&hex_arg(f[2])] };
+                    q.unsubscribe(&mut h).unwrap_or_else(|e| panic!("{e}"));
+                    assert_eq!(h, 0, "step {step}: the handle's word after the unsubscribe");
+                }
+                "gate" => q.gate = f[2] == "1",
+                "setcount" => q.count = hex_arg(f[2]) as i32,
+                op => panic!("op {op}"),
+            }
+            let s = transition_state(&q);
+            let got = [ret.as_str(), &s[0], &s[1], &s[2], &s[3], &s[4], &s[5], buf.as_str()];
+            if got.iter().zip(&f[4..]).any(|(a, b)| a != b) {
+                if variant == TransitionVariant::Port {
+                    for (k, (a, b)) in got.iter().zip(&f[4..]).enumerate() {
+                        if a != b {
+                            eprintln!("step {step} column {}: port {a}\n  exe {b}", k + 4);
+                        }
+                    }
+                }
+                bad.push(step);
+            }
+        }
+        assert_eq!(rows, 39, "the table's rows");
+        bad
+    }
+
+    /// The transition queue's code against the exe's bytes (`gate_data/transition_queue/rows_MM.tsv`, sha256
+    /// `a646523a…89c4b638`; notes `npc_actors/gates/a14_transition_queue_emu.py` on the mid-mission capture: subscribe
+    /// `0x4068D0`, post `0x68CF20`, pop `0x406780`, the unsubscribe's body `0x57DDF3`, the compactor `0x407310`): every
+    /// step's answer, count, mask, gate, subscriber counts, flag bytes, slot bytes and pop buffer bit for bit, through
+    /// nine subscribes, the drop at 0x400 and counts the forced count drives below 0. Negative controls, each pinned to
+    /// the first step it breaks: x87 moves (the first post: record A holds no NaN, so record C's quieted words at step
+    /// 6), the link queue's sixteen-bit width (the ninth subscribe), a ring (the drop), a pop that keeps the count when
+    /// it copies nothing, a pop without the compactor.
+    #[test]
+    fn the_transition_queue_is_the_exes() {
+        assert_eq!(transition_run(TransitionVariant::Port), Vec::<usize>::new(), "the port differs from the exe at these steps");
+        assert_eq!(transition_run(TransitionVariant::X87Copy).first(), Some(&6));
+        assert_eq!(transition_run(TransitionVariant::Width16).first(), Some(&29));
+        assert_eq!(transition_run(TransitionVariant::Ring).first(), Some(&33));
+        assert_eq!(transition_run(TransitionVariant::KeepCount).first(), Some(&39));
+        assert_eq!(transition_run(TransitionVariant::NoCompact).first(), Some(&11));
+    }
+
+    /// The eight transition subscribers take bits 0..7, each its retail bit (the captures' mask `0xFF`, the animation
+    /// system's handle `[0x14B7E44]` = `~5`); a record reaches all eight; the logging drains take it for the seven
+    /// unported ones and it stays for the animation system until its pop. Without the logging drains the records pile
+    /// up until the queue drops the 0x401st post: the negative control of why they drain.
+    #[test]
+    fn a_transition_record_waits_for_the_animation_system() {
+        let mut g = TransitionQueueGame::default();
+        assert_eq!(g.queue.mask, 0xFF);
+        for (i, s) in TRANSITION_SUBSCRIBERS.iter().enumerate() {
+            assert_eq!(!g.handles[i], u32::from(s.bit), "{} holds its retail bit", s.name);
+        }
+        assert_eq!(g.handles[TRANSITION_ANIM], 0xFFFF_FFFA, "[0x14B7E44] in every capture");
+        let r = transition_record("A");
+        assert!(g.post(&r));
+        g.drain_logging_readers().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.taken, [1, 1, 1, 1, 1, 0, 1, 1]);
+        assert!(g.drain_reader(TRANSITION_ANIM).expect_err("the ported reader").contains("is ported"));
+        assert_eq!(g.queue.count, 1, "it waits for bit 5");
+        assert_eq!(g.pop(TRANSITION_ANIM, 1).unwrap_or_else(|e| panic!("{e}")), vec![r]);
+        assert_eq!(g.queue.count, 0);
+        for _ in 0..TRANSITION_CAPACITY {
+            assert!(g.post(&r));
+            assert_eq!(g.pop(TRANSITION_ANIM, 1).unwrap_or_else(|e| panic!("{e}")).len(), 1, "the animation system takes each");
+        }
+        assert_eq!(g.queue.count, TRANSITION_CAPACITY as i32, "the other seven's bits keep every slot");
+        assert!(!g.post(&r), "full: the post is dropped and the animation system would never see it");
+        assert!(g.queue.pop(!8u32, &mut [StateTransition::default()]).expect_err("no subscriber's handle").contains("0x406780"));
     }
 }
