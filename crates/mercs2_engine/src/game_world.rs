@@ -2342,6 +2342,8 @@ pub struct StreamingWorld {
     havok_props: usize,
     /// Boats placed whose body could not be built, with the reason: boarding one is refused.
     unbuilt_boats: std::collections::HashMap<u32, String>,
+    /// Cars placed whose car could not be built, with the reason: boarding one is refused.
+    unbuilt_cars: std::collections::HashMap<u32, String>,
     // --- the population regions (`mercs2_population::regions`) ---
     /// The loaded entities' `PopulationDensity` records (the pool `0x17BDAD8` the activate `0x66B3A0`
     /// looks the entity up in), set or overwritten by each layer load, dropped when the entity is
@@ -2458,6 +2460,7 @@ impl StreamingWorld {
             havok_interim: 0,
             havok_props: 0,
             unbuilt_boats: std::collections::HashMap::new(),
+            unbuilt_cars: std::collections::HashMap::new(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
@@ -4382,8 +4385,8 @@ impl StreamingWorld {
     /// static owner's fixed bodies, or a dynamic prop's with their buoyancy actions. A placed entity
     /// of a character template draws as a prop and is no
     /// Havok owner: the construction path of characters is not determined (`body_construction.md` §5b).
-    /// A placed vehicle stands dormant with static collision; a boat's body is the Havok world's once
-    /// it is woken, and a car, a tank and a helicopter keep their own drive models.
+    /// A placed vehicle stands dormant with static collision; a boat's body and a car's links and actor
+    /// are the Havok world's once it is woken, and a tank and a helicopter keep their own drive models.
     fn spawn_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
@@ -4453,6 +4456,22 @@ impl StreamingWorld {
                         Err(e) if runtime => return Err(format!("spawned boat 0x{key:08X}: {e}")),
                         Err(e) => {
                             self.unbuilt_boats.insert(key, e);
+                        }
+                    }
+                }
+                // A car's links and actor by the car owner's build slot `0x436CC0` from its model and its
+                // template's records, which the Havok step puts in the world (`HavokGame::sync_cars`). A placed
+                // one whose car cannot be built stands until it is woken, which is then refused.
+                if class == crate::vehicle::VehicleClass::Car {
+                    let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+                    match self.car(key, model, destructible) {
+                        Ok(built) => {
+                            let _ = world.insert_one(e, built);
+                        }
+                        Err(e) if runtime => return Err(format!("spawned car 0x{key:08X}: {e}")),
+                        Err(e) => {
+                            eprintln!("[havok] placed car 0x{key:08X} has no car, so boarding it is refused: {e}");
+                            self.unbuilt_cars.insert(key, e);
                         }
                     }
                 }
@@ -4686,6 +4705,32 @@ impl StreamingWorld {
         built.map_err(|e| format!("model 0x{model:08X}: {e}"))
     }
 
+    /// The car entity `key` on `model`, of the template, physics rows and place its catalog entry holds: the car
+    /// owner's build slot `0x436CC0` ([`crate::havok::car`]) with the template's `_CarPhysicsV2` and `_CarWheel`
+    /// records, the node-enable bitset of `table` (the entity's `Destructible::node_enable`, `None` for the
+    /// model's intact table) and the entity's system groups from the world's counter; then the common owner
+    /// setup's crash properties (`0x432060`, [`crate::havok::built_crash_properties`]) from the entity's
+    /// `PhysicsPropertyCrashable` rows.
+    fn car(&mut self, key: u32, model: u32, table: Option<Vec<bool>>) -> Result<crate::havok::CarBuilt, String> {
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("car 0x{key:08X} is not catalogued"))?;
+        let template = o.parent;
+        let records = self.templates.cars.get(&template).ok_or_else(|| format!("template 0x{template:08X} has no _CarPhysicsV2 record"))?.clone();
+        let m = self.havok_model(model)?.ok_or_else(|| format!("model 0x{model:08X} has no PHY2 to build a car from"))?;
+        let enable = m.enable_bits(table.as_deref().unwrap_or(&m.intact));
+        let unit = prop_key(key);
+        let held = self.unit_groups.get(&unit).copied();
+        let crashable = self.catalog.crashable(key, &self.templates)?;
+        let mut build = {
+            let counter = self.group_counter.clone();
+            let mut counter = counter.borrow_mut();
+            crate::havok::car(records.records(), &m, key, &o.physics, crate::havok::placed_entity_matrix(o.pos, o.quat), enable, crate::havok::groups(held, &mut counter))
+        }
+        .map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        self.unit_groups.insert(unit, build.groups);
+        crate::havok::built_crash_properties(&m.physics, &mut build.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        Ok(crate::havok::CarBuilt { build, template: records.physics })
+    }
+
     /// Give `e` the seats `template`'s `SeatLink` records name, each at its node of `model`, and the
     /// car-camera presets its `CameraCarPresetLink` records name by seat. Nothing for a template
     /// without seats.
@@ -4700,7 +4745,7 @@ impl StreamingWorld {
 
     /// A rider is seated in `key`: a vehicle that stood dormant starts to move, and gives up the
     /// static collision it stood with. Nothing for an entity that is not built or not dormant. An
-    /// error for a boat that has nothing to float on.
+    /// error for a boat that has nothing to float on, and for a car whose car could not be built.
     pub fn wake_vehicle(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
         use crate::vehicle::{boat::Boat, Dormant, Vehicle, VehicleClass};
         let Some(&e) = self.prop_ents.get(&key) else { return Ok(()) };
@@ -4710,6 +4755,9 @@ impl StreamingWorld {
         if world.get::<&Vehicle>(e).is_ok_and(|v| v.class == VehicleClass::Boat) && world.get::<&Boat>(e).is_err() {
             let why = self.unbuilt_boats.get(&key).ok_or_else(|| format!("boat 0x{key:08X} has no body and no reason recorded"))?;
             return Err(format!("boat 0x{key:08X} cannot be boarded: {why}"));
+        }
+        if let Some(why) = self.unbuilt_cars.get(&key) {
+            return Err(format!("car 0x{key:08X} cannot be boarded: {why}"));
         }
         let _ = world.remove_one::<Dormant>(e);
         self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
