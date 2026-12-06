@@ -264,6 +264,7 @@ impl GameplaySystems {
             requests: &mut self.round_requests,
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
+            listener: None,
         };
         let rounds = crate::combat::RoundPass { frame, water, host: &mut rounds_host };
         let ticked = self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds, fire)?;
@@ -285,6 +286,7 @@ impl GameplaySystems {
             requests: &mut self.round_requests,
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
+            listener: None,
         };
         let finish = crate::combat::RoundPass { frame, water, host: &mut finish_host };
         self.weapons.finish_rounds(world, finish)?;
@@ -514,9 +516,16 @@ impl GameplaySystems {
     /// the streamed keys the records name through the streaming world (the weapons `SetAllWeapons` /
     /// `DestroyAllWeapons` queued, `FUN_00528170`). Called by the frame loop once the tick's frame (its borrow of the
     /// RuntimePhysicalLink relation) is gone, since the destroy `FUN_006748C0` erases rows there; `player` is the step's
-    /// player world, the roster the check `FUN_004F2980` reads. The destruction pass and the event dispatch at the end
-    /// of [`Self::tick`] are the port's, their exe positions relative to `0x004C9B7D` unread.
-    pub fn consume_deletes(&mut self, world: &mut World, player: &mercs2_player::PlayerWorld) -> Result<(), String> {
+    /// player world, the roster the check `FUN_004F2980` reads; `listener` is the delete listener table's population entry
+    /// `FUN_00501ED0` ([`crate::round_host::EngineRoundHost::listener`]), called for each record's key the listeners run
+    /// for. The destruction pass and the event dispatch at the end of [`Self::tick`] are the port's, their exe positions
+    /// relative to `0x004C9B7D` unread.
+    pub fn consume_deletes(
+        &mut self,
+        world: &mut World,
+        player: &mercs2_player::PlayerWorld,
+        listener: &mut dyn FnMut(u32) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut queue = self.delete_queue.try_borrow_mut().map_err(|_| "the delete queue 0x016E9778 is borrowed at its consumer".to_string())?;
         let weapon_owners = weapon_owner_rows(world, &self.guids.borrow());
         let mut host = crate::round_host::EngineRoundHost {
@@ -530,6 +539,7 @@ impl GameplaySystems {
             requests: &mut self.round_requests,
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
+            listener: Some(listener),
         };
         let flight = &mut self.weapons.flight;
         crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
