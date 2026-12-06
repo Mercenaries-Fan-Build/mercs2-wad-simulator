@@ -68,6 +68,7 @@ pub mod fx_sim;
 pub mod gameplay;
 pub mod gui_equipped;
 pub mod gui_reticle;
+pub mod player_reticle;
 pub mod havok;
 pub mod riding;
 pub mod link_tree;
