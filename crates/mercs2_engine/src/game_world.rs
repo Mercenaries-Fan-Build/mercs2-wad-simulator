@@ -2564,8 +2564,6 @@ pub struct StreamingWorld {
     havok_props: usize,
     /// Boats placed whose body could not be built, with the reason: boarding one is refused.
     unbuilt_boats: std::collections::HashMap<u32, String>,
-    /// Cars placed whose car could not be built, with the reason: boarding one is refused.
-    unbuilt_cars: std::collections::HashMap<u32, String>,
     // --- the population regions (`mercs2_population::regions`) ---
     /// The loaded entities' `PopulationDensity` records (the pool `0x17BDAD8` the activate `0x66B3A0`
     /// looks the entity up in), set or overwritten by each layer load, dropped when the entity is
@@ -2684,7 +2682,6 @@ impl StreamingWorld {
             havok_interim: 0,
             havok_props: 0,
             unbuilt_boats: std::collections::HashMap::new(),
-            unbuilt_cars: std::collections::HashMap::new(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
@@ -4751,9 +4748,9 @@ impl StreamingWorld {
                             let _ = world.insert_one(e, built);
                         }
                         Err(e) if runtime => return Err(format!("spawned car 0x{key:08X}: {e}")),
-                        Err(e) => {
-                            eprintln!("[havok] placed car 0x{key:08X} has no car, so boarding it is refused: {e}");
-                            self.unbuilt_cars.insert(key, e);
+                        Err(why) => {
+                            eprintln!("[havok] placed car 0x{key:08X} has no car, so boarding it is refused: {why}");
+                            world.insert_one(e, crate::havok::CarUnbuilt { guid: key, why }).map_err(|err| format!("placed car 0x{key:08X}: {err}"))?;
                         }
                     }
                 }
@@ -5076,8 +5073,8 @@ impl StreamingWorld {
             let why = self.unbuilt_boats.get(&key).ok_or_else(|| format!("boat 0x{key:08X} has no body and no reason recorded"))?;
             return Err(format!("boat 0x{key:08X} cannot be boarded: {why}"));
         }
-        if let Some(why) = self.unbuilt_cars.get(&key) {
-            return Err(format!("car 0x{key:08X} cannot be boarded: {why}"));
+        if let Ok(u) = world.get::<&crate::havok::CarUnbuilt>(e) {
+            return Err(format!("car 0x{key:08X} cannot be boarded: {}", u.why));
         }
         let _ = world.remove_one::<Dormant>(e);
         self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
