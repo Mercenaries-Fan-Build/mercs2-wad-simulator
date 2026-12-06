@@ -710,8 +710,8 @@ pub trait IntersectionLinks {
 }
 
 /// `atan2` as the build calls MSVCR80's `__libm_sse2_atan2` (`0xA74B6C`): y in `xmm0` (`cvtps2pd`), x in `xmm1`
-/// (`cvtss2sd`), the answer stored as a float (`cvtsd2ss`).
-fn atan2(y: f32, x: f32) -> f32 {
+/// (`cvtss2sd`), the answer stored as a float (`cvtsd2ss`). The ambient driver's `0x504A7C` / `0x504D74` call it too.
+pub(crate) fn atan2(y: f32, x: f32) -> f32 {
     f64::from(y).atan2(f64::from(x)) as f32
 }
 
