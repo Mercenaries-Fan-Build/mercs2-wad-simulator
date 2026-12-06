@@ -1,12 +1,12 @@
 //! Riders in their seats, and vehicles in the scene.
 //!
-//! The script host's seat map says who sits in what and in which seat type
-//! ([`GameScriptHost::seated`](crate::script_host::GameScriptHost::seated)). Each fixed step
+//! The streaming world's RiderLink and SeatLink relations say who sits in which seat of what
+//! ([`StreamingWorld::seat_of_rider`](crate::game_world::StreamingWorld::seat_of_rider)). Each fixed step
 //! [`scene_follows_vehicles`] writes each moved vehicle's transform to its SceneObject row, which
 //! re-cells it in the hibernation grid.
 //!
 //! A seated rider is a `RuntimePhysicalLink` child of its vehicle, hung at its seat's hardpoint
-//! ([`StreamingWorld::seat_link`](crate::game_world::StreamingWorld::seat_link)), and the link solve
+//! ([`StreamingWorld::immediate_seat`](crate::game_world::StreamingWorld::immediate_seat)), and the link solve
 //! places it ([`crate::link_tree`]): in the capture `20261103_new-game-first-mission-start` the
 //! boat carries a row from its node `0xD6EBE292`, the `HardPoint` of its driver `SeatLink`, to the
 //! hero, and the hero's row and record are the solve's (`handoff/parity/ws-weapons35/explore_0x0.txt`).
@@ -60,59 +60,21 @@ impl mercs2_physics::hkp::buoyancy::BuoyancyWater for Waters<'_> {
     }
 }
 
-/// Where a rider is, as its physics actor needs it ([`crate::locomotion::Riding`]): on foot for
-/// `None`, else the `SeatParameters` flags of the seat of type `kind` of `vehicle`, read from the
-/// vehicle's template, so a vehicle with no entity yet (a `Pg.Spawn` of this pump, a placed one
-/// asleep) answers as a built one. The exe reads the seat object's own `SeatParameters` through
-/// its SceneObject `+0x14` template (`0x53A55C`–`0x53A592`: `0x648D80` on `0xDF8458`, then
-/// `0x5857E0` on `0x17BD808`); here the seat's template is its vehicle template's `SeatLink`
-/// record's, the records [`Seats`](crate::vehicle::components::Seats) are built from for the template the vehicle's SceneObject row
-/// names (`game_world.rs` `attach_seats` with the row's `o.parent`, the `Pg.Spawn` row's template).
-/// `templates` is [`StreamingWorld::template_seats`](crate::game_world::StreamingWorld::template_seats).
-/// A vehicle without a SceneObject row, whose template has no `SeatLink` or no seat of the type,
-/// is an error.
-pub fn riding_of(
-    guids: &GuidMap,
-    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
-    seat: Option<(u64, &str)>,
-) -> Result<crate::locomotion::Riding, String> {
-    let Some((vehicle, kind)) = seat else { return Ok(crate::locomotion::Riding::OnFoot) };
-    Ok(crate::locomotion::Riding::Seated(seat_in(guids, templates, vehicle, kind)?.1.flags))
-}
-
-/// The vehicle's entity key and the seat of type `kind` of its template ([`riding_of`]'s lookup).
-fn seat_in<'a>(
-    guids: &GuidMap,
-    templates: &'a std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
-    vehicle: u64,
-    kind: &str,
-) -> Result<(u32, &'a mercs2_formats::seat_link::Seat), String> {
-    let key = u32::try_from(vehicle).map_err(|_| format!("seat in 0x{vehicle:X}: not an entity key"))?;
-    let template = guids.scene(key).ok_or_else(|| format!("a rider's seat is in 0x{key:08X}, which has no SceneObject row"))?.template;
-    let seats = templates
-        .get(&template)
-        .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no SeatLink"))?;
-    let seat = mercs2_formats::seat_link::seat_of_type(seats, kind)
-        .ok_or_else(|| format!("a rider is seated in 0x{key:08X}, whose template 0x{template:08X} has no seat of type {kind:?}"))?;
-    Ok((key, seat))
-}
-
 /// What the agent constructor's `FUN_822BB608` reads of a rider's seat: the vehicle (`inner + 0x39C`) and the
 /// controller its seat carries, tested in the exe's order `ControllerCar`, `ControllerTank`,
-/// `ControllerHelicopter`, `ControllerBoat` on the seat object (here the seat template's
-/// [`mercs2_formats::seat_link::Seat::controller`]). `None` on foot.
+/// `ControllerHelicopter`, `ControllerBoat` on the seat object (its template's
+/// [`mercs2_formats::seat_link::Seat::controller`]). The seat is the rider's RiderLink owner, the vehicle the seat's
+/// SeatLink owner ([`StreamingWorld::seat_of_rider`](crate::game_world::StreamingWorld::seat_of_rider)). `None` on
+/// foot; a seat whose template the port does not hold is an error.
 ///
 /// STAND-IN: a seat with none of the four is kind 7 in the exe when a `ControllerWeapon` record of the seat
 /// has word 1 equal to word 0 of a `Turret` record of the vehicle, else kind 6; the port holds neither
 /// record, and gives [`SeatController::Other`](crate::ai::SeatController::Other) (kind 6) for both.
-pub fn seat_controller(
-    guids: &GuidMap,
-    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
-    seat: Option<(u64, &str)>,
-) -> Result<Option<(u32, crate::ai::SeatController)>, String> {
+pub fn seat_controller(stream: &crate::game_world::StreamingWorld, rider: u32) -> Result<Option<(u32, crate::ai::SeatController)>, String> {
     use crate::ai::SeatController;
-    let Some((vehicle, kind)) = seat else { return Ok(None) };
-    let (key, seat) = seat_in(guids, templates, vehicle, kind)?;
+    let Some(seat_key) = stream.seat_of_rider(rider) else { return Ok(None) };
+    let key = stream.seat_vehicle(seat_key);
+    let seat = stream.seat_template(seat_key).ok_or_else(|| format!("0x{rider:08X} sits in seat 0x{seat_key:08X}, whose template no vehicle template's SeatLink names"))?;
     let controller = match seat.controller {
         Some("ControllerCar") => SeatController::Car,
         Some("ControllerTank") => SeatController::Tank,
@@ -124,47 +86,43 @@ pub fn seat_controller(
 }
 
 /// What the readiness check `FUN_822FACE8` reads of `rider`'s seat
-/// ([`crate::locomotion::ai_agent_readiness`]): `None` on foot, else the vehicle its seat is in (the
-/// port's seat map holds the vehicle where the exe's RiderLink holds a seat object whose SeatLink names
-/// the vehicle) and whether the rider carries the label [`crate::locomotion::VEHICLE_LABEL`]. A seat
-/// in an object that is not an entity key is an error.
+/// ([`crate::locomotion::ai_agent_readiness`]): `None` on foot, else the vehicle its seat is in (the seat
+/// relations' answer, [`crate::script_host::GameScriptHost::seat_of`]) and whether the rider carries the label
+/// [`crate::locomotion::VEHICLE_LABEL`]. A seat in an object that is not an entity key is an error.
 pub fn seated_in(host: &crate::script_host::GameScriptHost, rider: u32) -> Result<Option<crate::locomotion::SeatedIn>, String> {
     let Some((vehicle, _)) = host.seat_of(u64::from(rider)) else { return Ok(None) };
     let vehicle = u32::try_from(vehicle).map_err(|_| format!("0x{rider:08X} is seated in 0x{vehicle:X}, which is not an entity key"))?;
     Ok(Some(crate::locomotion::SeatedIn { vehicle, vehicle_label: host.has_label_hash(u64::from(rider), crate::locomotion::VEHICLE_LABEL) }))
 }
 
-/// The seat changes the script host's bindings made (`GameScriptHost::take_seat_changes`), applied
-/// in their order to the riders' physics actors ([`crate::locomotion::change_seat`]), each side's
-/// seat read by [`riding_of`] from `templates`. A rider without a physics actor is left as the exe
-/// leaves it (each seat path finds no PhysicsActor of kind 1).
+/// The seat changes the immediate seat and exit made ([`StreamingWorld::take_seat_changes`](crate::game_world::StreamingWorld::take_seat_changes)),
+/// applied in their order to the riders' physics actors ([`crate::locomotion::change_seat`]): the seat left, then the
+/// seat taken, each read as its `SeatParameters` record ([`StreamingWorld::seat_flags`](crate::game_world::StreamingWorld::seat_flags)).
+/// A rider without a physics actor is left as the exe leaves it (each seat path finds no PhysicsActor of kind 1).
 pub fn apply_seat_changes(
     world: &mut World,
     guids: &GuidMap,
-    templates: &std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    stream: &crate::game_world::StreamingWorld,
     game: &mut crate::havok::HavokGame,
     havok: &mut mercs2_physics::hkp::HavokWorld,
-    changes: &[crate::script_host::SeatChange],
+    changes: &[crate::game_world::SeatChange],
 ) -> Result<(), String> {
+    use crate::locomotion::Riding;
     for c in changes {
-        let Ok(key) = u32::try_from(c.rider) else { continue };
-        let Some(e) = guids.entity_of(key) else { continue };
+        let Some(e) = guids.entity_of(c.rider) else { continue };
         if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_err() {
             continue;
         }
-        let side = |s: &Option<(u64, String)>| riding_of(guids, templates, s.as_ref().map(|(v, k)| (*v, k.as_str())));
-        let left = if c.from != c.to { side(&c.from)? } else { crate::locomotion::Riding::OnFoot };
-        crate::locomotion::change_seat(world, game, havok, e, left, side(&c.to)?)?;
+        let side = |s: Option<u32>| s.map_or(Riding::OnFoot, |seat| Riding::Seated(stream.seat_flags(seat)));
+        crate::locomotion::change_seat(world, game, havok, e, side(c.from), side(c.to))?;
     }
     Ok(())
 }
 
-/// One drain of the seat changes `host`'s bindings made since the last drain, in their order: each
-/// change's seat link `RuntimePhysicalLink` row first
-/// ([`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change), `FUN_00534A50`) with the
-/// link events its leave and its seat complete post ([`crate::havok::HavokGame::post_seat_events`]), then the
-/// riders' physics actors ([`apply_seat_changes`]) with the seats of the streaming world attached to `host`.
-/// Answers how many changes it applied; changes with no streaming world attached are an error.
+/// One drain of the seat changes made since the last drain ([`apply_seat_changes`]'s), in their order: each change's
+/// link events through the poster `0x4239F0` ([`crate::havok::HavokGame::post_link_event`]), then the riders' physics
+/// actors. The relations were written when the change was made (the immediate seat's seat link and seat complete, the
+/// unlink). Answers how many changes it applied; a host with no streaming world attached has none.
 pub fn drain_seat_changes(
     host: &std::cell::RefCell<crate::script_host::GameScriptHost>,
     world: &std::cell::RefCell<World>,
@@ -172,18 +130,17 @@ pub fn drain_seat_changes(
     game: &mut crate::havok::HavokGame,
     havok: &mut mercs2_physics::hkp::HavokWorld,
 ) -> Result<usize, String> {
-    let changes = host.borrow_mut().take_seat_changes();
+    let Some(stream) = host.borrow().stream() else { return Ok(0) };
+    let changes = stream.borrow_mut().take_seat_changes();
     if changes.is_empty() {
         return Ok(0);
     }
-    let stream = host.borrow().stream().ok_or_else(|| format!("{} seat changes and no streaming world attached", changes.len()))?;
     for c in &changes {
-        stream.borrow_mut().seat_change(c)?;
-        instant_seat_message(c, &stream.borrow(), &world.borrow(), &guids.borrow(), game)?;
-        game.post_seat_events(c)?;
+        for e in &c.posts {
+            game.post_link_event(e);
+        }
     }
-    let templates = stream.borrow();
-    apply_seat_changes(&mut world.borrow_mut(), &guids.borrow(), templates.template_seats(), game, havok, &changes)?;
+    apply_seat_changes(&mut world.borrow_mut(), &guids.borrow(), &stream.borrow(), game, havok, &changes)?;
     Ok(changes.len())
 }
 
@@ -293,7 +250,8 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
 ///
 /// **LOG** (each callee unported, or a record the port does not hold): `0x540690` (unassigned), `0x538FE0` (this
 /// stream's: the entrance enter, its animated route), `0x53A9F0`, `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
-/// record (the [`crate::havok::ScriptSeats`] stand-in holds no RiderLink records): one stderr line each, naming the
+/// record write (the RiderLink relation is the streaming world's, which the seat pump inside the Havok step does not
+/// reach; no port code posts kind 0x10 or writes a record's `+4` 0xA): one stderr line each, naming the
 /// address, the stream and the event; nothing else follows. For kind 0xC that is the arm as if `0x5358F0` answered
 /// true (no kind-0xD post; **STAND-IN**: no port code posts kind 0xC).
 ///
@@ -323,7 +281,7 @@ pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::subscriber_que
         }
         8 => log(0x54_0990, vec![e.object, e.seat, 0], "the transfer to a seat", "vehicles"),
         0xC => log(0x53_58F0, vec![e.object, e.seat], "kind 0xC's test and its kind-0xD post", "unassigned"),
-        0x10 => log(0x53_8E00, vec![e.object], "the RiderLink record's +4 0xA -> 0xF (no RiderLink records: the ScriptSeats stand-in)", "vehicles"),
+        0x10 => log(0x53_8E00, vec![e.object], "the RiderLink record's +4 0xA -> 0xF (the RiderLink relation is the streaming world's, not reached from the seat pump)", "vehicles"),
         _ => SeatArm::Nothing,
     }
 }
@@ -442,15 +400,8 @@ pub fn scene_follows_vehicles(world: &World, guids: &mut GuidMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vehicle::components::SeatNode;
-    use mercs2_core::glam::{Quat, Vec3};
+    use mercs2_core::glam::Vec3;
     use mercs2_core::SceneRow;
-    use mercs2_formats::seat_link::{Seat, SeatFlags};
-
-    fn seat(driver: bool, local: Option<(Vec3, Quat)>) -> SeatNode {
-        let flags = SeatFlags { driver, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false };
-        SeatNode { seat: Seat { template: 0x8000_0001, hard_point: 0xD6EB_E292, name: 0, flags: Some(flags), controller: None }, local }
-    }
 
     fn row(pos: [f32; 3]) -> SceneRow {
         SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 }
@@ -516,25 +467,6 @@ mod tests {
         assert!(!steers_by_sweep(id("Jetski", "anything"), VehicleClass::Helicopter));
     }
 
-    /// A rider's seat is read from its vehicle's template through the vehicle's SceneObject row, with
-    /// or without an entity; a vehicle with no row, a template with no seats and a seat type the
-    /// template lacks are errors.
-    #[test]
-    fn a_riders_seat_is_its_vehicle_templates() {
-        use crate::locomotion::Riding;
-        let mut guids = GuidMap::new();
-        let driver = seat(true, None).seat;
-        let templates = std::collections::BTreeMap::from([(0x8000_6A22, vec![driver.clone()])]);
-        guids.set_scene(0x4000_0002, SceneRow { template: 0x8000_6A22, ..row([0.0; 3]) });
-        guids.set_scene(0x4000_0003, SceneRow { template: 0x8000_0009, ..row([0.0; 3]) });
-        assert_eq!(riding_of(&guids, &templates, None).unwrap(), Riding::OnFoot);
-        assert_eq!(riding_of(&guids, &templates, Some((0x4000_0002, "D"))).unwrap(), Riding::Seated(driver.flags));
-        let err = |v: u64, kind: &str| riding_of(&guids, &templates, Some((v, kind))).unwrap_err();
-        assert!(err(0x4000_0002, "g").contains("no seat of type \"g\""));
-        assert!(err(0x4000_0003, "d").contains("0x80000009 has no SeatLink"));
-        assert!(err(0x4000_0004, "d").contains("no SceneObject row"));
-    }
-
     #[test]
     fn a_moved_vehicles_row_follows_it() {
         let mut world = World::new();
@@ -585,7 +517,6 @@ mod tests {
             seat: 0x4000_52A4,
             word_1c: 0x1111_1111,
             bytes_20: [0x5A, r.b21, 0xEE, 0xEE],
-            stand_in_seat: None,
         }
     }
 
