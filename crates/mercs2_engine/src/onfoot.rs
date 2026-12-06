@@ -14,9 +14,16 @@
 //!   Crouch pressed or held posts the sprint request and the neutral stance.
 //! * **Jump** (`0x69D458`–`0x69D596`): Jump pressed within the physics actor's jump grace
 //!   ([`PlayerController::may_jump`]) gives `JumpMoving` or `JumpStationary` and the jump.
-//! * **Aim stance**: PrimaryAttack pressed with a weapon stamps the aim time and posts the aim stance
-//!   (`0x69D8B9`, `0x69D93E`); the stance falls back to neutral once the stamp is older than
-//!   `ControllerPlayer.TimeForAimState` (`0x69C95C`–`0x69C9AE`).
+//! * **The weapon section** (`0x69D6B4`–`0x69DA8D`, [`MapperWeapons`]): the RuntimeInventory `+0x00` weapon read at
+//!   `0x69C2CC`, run only with byte `+0x1E` of the HSM human's current state record (`[esp+0x1F]`, `0x69C245`). A gun
+//!   in stance 2 takes the aim point `player+0x124` (`0x51FE70`, `0x69D968`). PrimaryAttack held: with the press gate
+//!   (`[esp+0x17]`, `0x69C262`–`0x69C2B0`) the gun's aim time is stamped every held frame (`0x69D8B9`), then CanFire:
+//!   the stance-2 post after it (`0x69D93E`) and TriggerPress (`0x69D95B`) except on the press frame (`0x69D94B`); else
+//!   CanReload → Reload, else the dry-fire test → its stance-2 post (`0x69DA20`). Released: TriggerRelease
+//!   (`0x69DA88`). Every frame in stance 2 whose state record is absent or has `+0x1D` 0 posts stance 0 (`0x69CBDC`),
+//!   and a weapon in use that is not the secondary is released when the press gate is shut (`0x69C2E6`–`0x69C2FE`).
+//!   The aim stance falls back to neutral once the stamp is older than `ControllerPlayer.TimeForAimState`
+//!   (`0x69C95C`–`0x69C9AE`).
 //! * **Crouch** (`0x69DF4F`, `0x69E092`, `0x69E1C1`–`0x69E2DD`): hold to crouch. Upright and not
 //!   firing, Crouch pressed or held crouches, locks the move for 0.25 s and, with `Player.SetAimMode`
 //!   on (`player+0x464`), posts the aim stance, as it does each frame Crouch stays held while moving;
@@ -31,6 +38,8 @@
 
 use mercs2_core::glam::Vec3;
 
+use crate::combat::components::{RuntimeWeapon, RuntimeWeaponProjectile};
+use crate::combat::firing::{self, FireHost, FireRecords, InventoryWords};
 use crate::human_camera::message;
 use crate::player::{Gait, JumpCommand, LocomotionInput, PlayerController, Stance};
 use crate::vehicle::controls::{look, pad, CameraRecord, InputRecord};
@@ -65,12 +74,99 @@ pub struct OnFootContext<'a> {
     pub stance: Option<Stance>,
     /// The rendered camera's look direction: the move's basis, and the aim.
     pub look: Vec3,
-    /// The hero holds a weapon that fires.
-    pub armed: bool,
     /// `player+0x464`, `Player.SetAimMode`.
     pub aim_mode: bool,
     /// The hero template's `ControllerPlayer.TimeForAimState`.
     pub time_for_aim_state: f32,
+    /// The character's key (`ebx`, the posts' first word).
+    pub character: u32,
+    /// The character's RuntimeInventory `+0x00`, `+0x04` and `+0x20` (`0x69C2CC`..`0x69C2D8`; 0 without a row).
+    pub inventory: Option<[u32; 3]>,
+    /// Bytes `+0x1D` and `+0x1E` of the HSM human's current state record (`[+0x64]+0x1C`); `None` without one.
+    pub state_record: Option<(u8, u8)>,
+    /// The PhysicsActor object's `+0x2F4`, the grapple byte (`Human.IsGrappling`).
+    pub grappling: bool,
+    /// `player+0x1A4` and `player+0x1A8` not 0 (`0x69C27A`, `0x69C283`).
+    pub player_1a4_1a8: bool,
+    /// `0x41FB40(player)`: a joined local player (`+0x30` not -1, `+0x58` 0).
+    pub local: bool,
+    /// `0x4BDFF0(player)`: a joined remote player (`+0x30` not -1, `+0x58` not 0).
+    pub remote: bool,
+    /// `[[0x1175C7C]+4]` is `0x57B5E35A`, `pandemic_hash_m2("ingame")`: the current game state.
+    pub in_game: bool,
+    /// `player+0x124`: the aim point PlayerReticleUpdate left.
+    pub aim_point: [f32; 3],
+}
+
+/// What the mapper's weapon section reads and writes outside the mapper: the records of the fire path
+/// ([`crate::combat::firing`]), copied out and written back, its host, and the reports of the hand-offs it reaches.
+pub trait MapperWeapons {
+    /// `FUN_005857E0` on RuntimeWeapon `0x017BEC08` (and the RuntimeWeaponProjectile `0x017BEC58` row) of `weapon`; `None`
+    /// without a RuntimeWeapon row.
+    fn rows(&self, weapon: u32) -> Result<Option<(RuntimeWeapon, Option<RuntimeWeaponProjectile>)>, String>;
+    /// The RuntimeInventory (`0x017BF3D8`) of `owner` as words; `None` without a row.
+    fn inventory(&self, owner: u32) -> Result<Option<InventoryWords>, String>;
+    /// Write back `weapon`'s rows and its owner's weapon in use.
+    fn store(&mut self, weapon: u32, rw: &RuntimeWeapon, rwp: Option<&RuntimeWeaponProjectile>, inventory: Option<&InventoryWords>) -> Result<(), String>;
+    /// The fire path's host.
+    fn host(&mut self) -> &mut dyn FireHost;
+    /// One line for a hand-off to code no stream has ported (user rule 2026-12-05).
+    fn report(&mut self, address: u32, what: &str);
+}
+
+/// The post `0x423D10` makes for a reloading gun's held trigger (`0x69D8F9`): `{character, 0xFA39962E, 0}`.
+pub const EVENT_RELOAD_HELD: u32 = 0xFA39_962E;
+
+/// [`MapperWeapons`] over the ECS world: the rows are the weapon entity's [`RuntimeWeapon`] and
+/// [`RuntimeWeaponProjectile`] and the owner entity's RuntimeInventory, found by key through the GuidMap; the reports are
+/// printed once per address.
+pub struct EcsMapperWeapons<'a> {
+    pub world: &'a mercs2_core::World,
+    pub guids: &'a std::cell::RefCell<mercs2_core::GuidMap>,
+    pub host: &'a mut dyn FireHost,
+    pub reported: &'a mut std::collections::BTreeSet<u32>,
+}
+
+impl EcsMapperWeapons<'_> {
+    fn entity(&self, key: u32) -> Result<Option<mercs2_core::Entity>, String> {
+        Ok(self.guids.try_borrow().map_err(|_| "the on-foot mapper: the GuidMap is borrowed mutably".to_string())?.entity_of(key))
+    }
+}
+
+impl MapperWeapons for EcsMapperWeapons<'_> {
+    fn rows(&self, weapon: u32) -> Result<Option<(RuntimeWeapon, Option<RuntimeWeaponProjectile>)>, String> {
+        let Some(e) = self.entity(weapon)? else { return Ok(None) };
+        let Ok(rw) = self.world.get::<&RuntimeWeapon>(e).map(|r| *r) else { return Ok(None) };
+        Ok(Some((rw, self.world.get::<&RuntimeWeaponProjectile>(e).ok().map(|r| *r))))
+    }
+    fn inventory(&self, owner: u32) -> Result<Option<InventoryWords>, String> {
+        let Some(e) = self.entity(owner)? else { return Ok(None) };
+        let Ok(inv) = self.world.get::<&crate::combat::components::RuntimeInventory>(e).map(|i| (*i).clone()) else { return Ok(None) };
+        let guids = self.guids.try_borrow().map_err(|_| "the on-foot mapper: the GuidMap is borrowed mutably".to_string())?;
+        firing::inventory_words(&inv, &|e| guids.key_of(e)).map(Some)
+    }
+    fn store(&mut self, weapon: u32, rw: &RuntimeWeapon, rwp: Option<&RuntimeWeaponProjectile>, inventory: Option<&InventoryWords>) -> Result<(), String> {
+        let e = self.entity(weapon)?.ok_or_else(|| format!("weapon 0x{weapon:08X}: its entity went in the mapper"))?;
+        *self.world.get::<&mut RuntimeWeapon>(e).map_err(|_| format!("weapon 0x{weapon:08X}: its RuntimeWeapon went in the mapper"))? = *rw;
+        if let Some(p) = rwp {
+            *self.world.get::<&mut RuntimeWeaponProjectile>(e).map_err(|_| format!("weapon 0x{weapon:08X}: its RWP went in the mapper"))? = *p;
+        }
+        if let Some(words) = inventory {
+            let owner = self.entity(rw.owner)?.ok_or_else(|| format!("weapon 0x{weapon:08X}: its owner 0x{:08X} has no entity", rw.owner))?;
+            let mut inv = self.world.get::<&mut crate::combat::components::RuntimeInventory>(owner).map_err(|_| format!("0x{:08X}: its RuntimeInventory went in the mapper", rw.owner))?;
+            let guids = self.guids.try_borrow().map_err(|_| "the on-foot mapper: the GuidMap is borrowed mutably".to_string())?;
+            firing::store_in_use(&mut inv, words, &|k| guids.entity_of(k))?;
+        }
+        Ok(())
+    }
+    fn host(&mut self) -> &mut dyn FireHost {
+        &mut *self.host
+    }
+    fn report(&mut self, address: u32, what: &str) {
+        if self.reported.insert(address) {
+            println!("[unported] on-foot mapper 0x{address:08X}: {what}");
+        }
+    }
 }
 
 /// One frame of the mapper's output.
@@ -95,11 +191,22 @@ pub struct OnFootMapper {
     /// The posture the mapper has asked the state graph for: crouched (`Crouch`, `0xE861BC73`) or
     /// upright (`Stand`, `0xAB3B572B`).
     pub crouched: bool,
+    /// `mapper+0x25`: set when CanFire answers true (`0x69D8E1`), cleared by the dry fire (`0x69D9E8`).
+    dry_fire_latch: bool,
+}
+
+/// Run `f` on `weapon`'s records, copied out of `w` and written back after; `None` without a RuntimeWeapon row.
+fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(FireRecords<'_>, &mut dyn FireHost) -> Result<T, String>) -> Result<Option<T>, String> {
+    let Some((mut rw, mut rwp)) = w.rows(weapon)? else { return Ok(None) };
+    let mut inventory = w.inventory(rw.owner)?;
+    let out = f(FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inventory.as_mut(), rt_human: None }, w.host())?;
+    w.store(weapon, &rw, rwp.as_ref(), inventory.as_ref())?;
+    Ok(Some(out))
 }
 
 impl OnFootMapper {
-    /// Map a frame of `dt` seconds.
-    pub fn map(&mut self, rec: &InputRecord, ctx: OnFootContext, dt: f32) -> OnFootFrame {
+    /// Map a frame of `dt` seconds; the weapon section calls the fire path through `weapons`.
+    pub fn map(&mut self, rec: &InputRecord, ctx: OnFootContext, dt: f32, weapons: &mut dyn MapperWeapons) -> Result<OnFootFrame, String> {
         use onfoot_pad::{PRIMARY_ATTACK, SPRINT, WALK};
         self.clock += dt as f64;
         let mut camera = vec![
@@ -110,9 +217,23 @@ impl OnFootMapper {
         ];
         let either = |i: u8| rec.pressed(i) || rec.held(i);
 
+        // The press gate `[esp+0x17]` (`0x69C262`..`0x69C2B0`).
+        let section = ctx.state_record.map_or(0, |r| r.1) != 0;
+        let gate = section && !ctx.grappling && !ctx.player_1a4_1a8 && (!ctx.local || ctx.in_game);
+        // A weapon in use that is not the secondary is released while the gate is shut (`0x69C2E6`..`0x69C2FE`).
+        if let Some([_, secondary, in_use]) = ctx.inventory {
+            if in_use != 0 && in_use != secondary && !gate {
+                on_records(weapons, in_use, |r, h| firing::trigger_release(r, in_use, firing::RELEASE_AIM, false, h))?;
+            }
+        }
+
         // The aim stance's end.
         let mut stance = None;
         if ctx.stance == Some(Stance::Aim) && self.aim_stamp.is_none_or(|at| self.clock - at > ctx.time_for_aim_state as f64) {
+            stance = Some(Stance::Neutral);
+        }
+        // `0x69CB8D`..`0x69CBDC`: in stance 2 with no state record, or one whose `+0x1D` is 0, the stance-0 post.
+        if ctx.stance == Some(Stance::Aim) && ctx.state_record.is_none_or(|r| r.0 == 0) {
             stance = Some(Stance::Neutral);
         }
 
@@ -144,10 +265,12 @@ impl OnFootMapper {
         // Jump.
         let jump = (rec.pressed(pad::JUMP) && ctx.player.may_jump()).then(|| JumpCommand::of_move(mv));
 
-        // The aim stance on a shot.
-        if rec.pressed(PRIMARY_ATTACK) && ctx.armed {
-            self.aim_stamp = Some(self.clock);
-            stance = Some(Stance::Aim);
+        // The weapon section `0x69D6B4`..`0x69DA8D`.
+        let weapon = ctx.inventory.map_or(0, |i| i[0]);
+        if weapon != 0 && section {
+            if let Some(s) = self.weapon_section(rec, &ctx, weapon, gate, weapons)? {
+                stance = Some(s);
+            }
         }
 
         // Crouch.
@@ -167,11 +290,77 @@ impl OnFootMapper {
         let crouch = if rec.held(pad::CROUCH) { message::CROUCH_HELD } else { message::CROUCH_RELEASED };
         camera.push(CameraRecord { h0: 0, h1: 0, id: crouch, value: 0.0 });
 
-        OnFootFrame {
+        Ok(OnFootFrame {
             locomotion: LocomotionInput { move_dir: mv, sprint, jump: jump.is_some(), crouch: self.crouched, stance, aim: ctx.look },
             jump,
             camera,
+        })
+    }
+
+    /// `0x69D6C7`..`0x69DA8D` for `weapon` (the RuntimeInventory `+0x00` key, not 0) with the section's byte set: the
+    /// stance it posts, if any. `gate` is `[esp+0x17]`.
+    fn weapon_section(&mut self, rec: &InputRecord, ctx: &OnFootContext, weapon: u32, gate: bool, w: &mut dyn MapperWeapons) -> Result<Option<Stance>, String> {
+        use onfoot_pad::PRIMARY_ATTACK;
+        let rows = w.rows(weapon)?;
+        let gun = rows.as_ref().is_some_and(|(r, _)| r.flags & 3 == 0);
+        if !gun {
+            // `0x69D97E`: `0x69B9A0` then `0x51FE20`, which with no RuntimeWeapon row answers false and writes nothing
+            // (`0x51FE33`); `0x69B9A0` stores nothing outside its outputs (ws-weapons47 `d_69b9a0_marks.txt`).
+            if rows.is_some() {
+                return Err(format!("weapon 0x{weapon:08X}: the on-foot mapper 0x0069D97E: the thrown / trigger weapon's aim (0x0069B9A0, 0x0051FE20) is not ported"));
+            }
+        } else if ctx.stance == Some(Stance::Aim) {
+            if ctx.grappling {
+                return Err(format!("weapon 0x{weapon:08X}: the on-foot mapper 0x0069D713..0x0069D852: the grappling hero's aim (0x00532DE0) is not ported"));
+            }
+            on_records(w, weapon, |r, _| Ok(firing::set_aim_target(weapon, Some(r.weapon), ctx.aim_point)))?;
         }
+        // `0x69D859`: no RuntimeWeapon row goes to the release, whose TriggerRelease finds no row (`0x0051DFC1`).
+        if rows.is_none() {
+            return Ok(None);
+        }
+        let mut stance = None;
+        if rec.held(PRIMARY_ATTACK) {
+            if ctx.remote {
+                return Err(format!("weapon 0x{weapon:08X}: the on-foot mapper 0x0069D88A: a remote player's container 0x017BE348 is not held"));
+            }
+            if !gate {
+                return Ok(None);
+            }
+            if gun {
+                // `0x69D8B9`: mapper `+0x14` = the clock `0xDCBAD4`, `+0x10` its value, every held frame.
+                self.aim_stamp = Some(self.clock);
+            }
+            let (rw, _) = w.rows(weapon)?.ok_or_else(|| format!("weapon 0x{weapon:08X}: its RuntimeWeapon row went in the mapper"))?;
+            let inventory = w.inventory(rw.owner)?;
+            if firing::can_fire(weapon, Some(&rw), inventory.as_ref(), w.host())? {
+                self.dry_fire_latch = true;
+                if gun {
+                    if rw.state & 1 != 0 {
+                        w.host().post_owner([ctx.character, EVENT_RELOAD_HELD, 0])?;
+                    }
+                    stance = Some(Stance::Aim);
+                    if rec.pressed(PRIMARY_ATTACK) {
+                        return Ok(stance);
+                    }
+                }
+                on_records(w, weapon, |r, h| firing::trigger_press(r, weapon, false, h))?;
+            } else if firing::can_reload(weapon, Some(&rw), inventory.as_ref(), w.host())? {
+                w.report(0x0051_F830, "Reload FUN_0051F830(weapon, 0) (a SecuROM VM entry; weapons stream): no reload starts");
+            } else if firing::dry_fire_test(weapon, Some(&rw), w.host())? {
+                if rec.pressed(PRIMARY_ATTACK) || self.dry_fire_latch {
+                    self.dry_fire_latch = false;
+                    w.report(0x0051_F4F0, "the dry fire FUN_0051F4F0 (a SecuROM VM slot; weapons stream)");
+                }
+                stance = Some(Stance::Aim);
+                w.report(0x0069_DA44, "the dry-fire event 0x4997B44A (0x004B7AB0, 0x004F10D0; no stream assigned)");
+            }
+        } else if rec.released(PRIMARY_ATTACK) {
+            // `0x69DA72`: the release's aim distance `0x0069B9A0` is read by TriggerRelease's thrown branch only
+            // (`0x0051E040`); a gun's release does not read it, and it is not run here (DEPARTURE, listed).
+            on_records(w, weapon, |r, h| firing::trigger_release(r, weapon, firing::RELEASE_AIM, false, h))?;
+        }
+        Ok(stance)
     }
 }
 
@@ -229,10 +418,224 @@ mod tests {
     }
 
     fn ctx(player: &PlayerController) -> OnFootContext<'_> {
-        OnFootContext { player, stance: Some(Stance::Neutral), look: Vec3::Z, armed: true, aim_mode: true, time_for_aim_state: 2.0 }
+        OnFootContext {
+            player,
+            stance: Some(Stance::Neutral),
+            look: Vec3::Z,
+            aim_mode: true,
+            time_for_aim_state: 2.0,
+            character: HERO,
+            inventory: None,
+            state_record: Some((1, 1)),
+            grappling: false,
+            player_1a4_1a8: false,
+            local: true,
+            remote: false,
+            in_game: true,
+            aim_point: [1.0, 2.0, 3.0],
+        }
     }
 
     const DT: f32 = 1.0 / 60.0;
+    const HERO: u32 = 0x4000_4E98;
+    const GUN: u32 = 0x4000_5256;
+
+    /// No weapon: the tests of the move ask the weapon section nothing.
+    struct Unarmed;
+
+    impl MapperWeapons for Unarmed {
+        fn rows(&self, weapon: u32) -> Result<Option<(RuntimeWeapon, Option<RuntimeWeaponProjectile>)>, String> {
+            Err(format!("0x{weapon:08X}: unarmed"))
+        }
+        fn inventory(&self, owner: u32) -> Result<Option<InventoryWords>, String> {
+            Err(format!("0x{owner:08X}: unarmed"))
+        }
+        fn store(&mut self, weapon: u32, _: &RuntimeWeapon, _: Option<&RuntimeWeaponProjectile>, _: Option<&InventoryWords>) -> Result<(), String> {
+            Err(format!("0x{weapon:08X}: unarmed"))
+        }
+        fn host(&mut self) -> &mut dyn FireHost {
+            panic!("unarmed")
+        }
+        fn report(&mut self, address: u32, _what: &str) {
+            panic!("0x{address:08X}: unarmed")
+        }
+    }
+
+    /// One gun's records and the posts the fire path makes, for the weapon section's tests.
+    #[derive(Default)]
+    struct Armed {
+        rw: RuntimeWeapon,
+        inv: InventoryWords,
+        posts: Vec<[u32; 4]>,
+        owner_posts: Vec<[u32; 3]>,
+        reports: Vec<u32>,
+    }
+
+    impl MapperWeapons for Armed {
+        fn rows(&self, weapon: u32) -> Result<Option<(RuntimeWeapon, Option<RuntimeWeaponProjectile>)>, String> {
+            Ok((weapon == GUN).then_some((self.rw, Some(RuntimeWeaponProjectile { flags: 0x4BF8, ..RuntimeWeaponProjectile::default() }))))
+        }
+        fn inventory(&self, owner: u32) -> Result<Option<InventoryWords>, String> {
+            Ok((owner == HERO).then_some(self.inv))
+        }
+        fn store(&mut self, weapon: u32, rw: &RuntimeWeapon, _: Option<&RuntimeWeaponProjectile>, inv: Option<&InventoryWords>) -> Result<(), String> {
+            assert_eq!(weapon, GUN);
+            self.rw = *rw;
+            if let Some(i) = inv {
+                self.inv = *i;
+            }
+            Ok(())
+        }
+        fn host(&mut self) -> &mut dyn FireHost {
+            self
+        }
+        fn report(&mut self, address: u32, _what: &str) {
+            self.reports.push(address);
+        }
+    }
+
+    impl FireHost for Armed {
+        fn weapon_record(&self, w: u32) -> Result<Option<firing::WeaponRecord>, String> {
+            Err(format!("0x{w:08X}: the mapper does not ask"))
+        }
+        fn weapon_node(&mut self, w: u32, _h: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("0x{w:08X}: the mapper does not ask"))
+        }
+        fn owner_actor(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("0x{o:08X}: the mapper does not ask"))
+        }
+        fn owner_node(&mut self, o: u32, _h: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("0x{o:08X}: the mapper does not ask"))
+        }
+        fn ordnance_guard(&self) -> u32 {
+            panic!("the mapper does not ask")
+        }
+        fn current_players(&self) -> Result<u32, String> {
+            Err("the mapper does not ask".to_string())
+        }
+        fn damage_key(&self, t: u32) -> Result<Option<u32>, String> {
+            Err(format!("0x{t:08X}: the mapper does not ask"))
+        }
+        fn post_weapon_event(&mut self, r: [u32; 4]) -> Result<(), String> {
+            self.posts.push(r);
+            Ok(())
+        }
+        fn post_owner(&mut self, r: [u32; 3]) -> Result<(), String> {
+            self.owner_posts.push(r);
+            Ok(())
+        }
+        fn post_fire_stance(&mut self, _r: [u32; 4], _b: u8) -> Result<(), String> {
+            Err("the mapper does not post the fire stance".to_string())
+        }
+        fn post_aim_wait(&mut self, _r: [u32; 7]) -> Result<(), String> {
+            Err("the mapper does not post the aim wait".to_string())
+        }
+        fn post_camera(&mut self, _r: [u32; 9]) -> Result<(), String> {
+            Err("the mapper does not post to the camera".to_string())
+        }
+        fn fire_animation(&mut self, _c: u32, _o: u32) -> Result<(), String> {
+            Err("the mapper does not select a fire animation".to_string())
+        }
+        fn homing_launched(&mut self, _o: u32, _w: u32, _r: u32) -> Result<(), String> {
+            Err("the mapper does not launch".to_string())
+        }
+        fn alternating_fire(&self, _w: u32) -> Result<Option<[u32; 2]>, String> {
+            Ok(None)
+        }
+        fn infinite_ammo(&self, _o: u32) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn projectile_base(&self, _w: u32) -> Result<Option<(u16, u16)>, String> {
+            Ok(Some((30, 5)))
+        }
+    }
+
+    fn armed() -> Armed {
+        Armed { rw: RuntimeWeapon { owner: HERO, player: 0x4000_0014, clip: 30, reserve: 5, ..RuntimeWeapon::default() }, inv: InventoryWords { primary: GUN, ..InventoryWords::default() }, ..Armed::default() }
+    }
+
+    fn holding<'a>(player: &'a PlayerController, stance: Stance, inv: &InventoryWords) -> OnFootContext<'a> {
+        OnFootContext { stance: Some(stance), inventory: Some([inv.primary, 0, inv.in_use]), ..ctx(player) }
+    }
+
+    const FIRE: usize = 4;
+
+    /// The weapon section as the bytes order it: the press frame stamps the aim time and posts stance 2 after CanFire
+    /// but presses no trigger (`0x69D94B`); the next held frame presses it (`0x69D95B`: `+0x26 |= 0x10`, the inventory's
+    /// weapon in use, the event `0x3A0AB2EF`); the release lets it go (`0x69DA88`, `0x603E7B14`).
+    #[test]
+    fn the_trigger_goes_down_on_the_second_held_frame() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let mut w = armed();
+        let press = record(&[FIRE], 0);
+        let out = m.map(&press, holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(out.locomotion.stance, Some(Stance::Aim), "stance 2 after CanFire (0x69D93E)");
+        assert_eq!((w.rw.flags & 0x10, w.inv.in_use, w.posts.len()), (0, 0, 0), "no trigger on the press frame");
+        assert!(m.aim_stamp.is_some() && m.dry_fire_latch);
+        let held = record(&[FIRE], press.held);
+        let out = m.map(&held, holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(out.locomotion.stance, Some(Stance::Aim));
+        assert_eq!((w.rw.flags & 0x10, w.inv.in_use), (0x10, GUN), "TriggerPress on the second held frame");
+        assert_eq!(w.posts, [[GUN, firing::EVENT_TRIGGER_PRESSED, 0, HERO]]);
+        let up = record(&[], held.held);
+        m.map(&up, holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        // no fire tick ran between (it clears pressed-this-frame +0x32 & 4), so the release latches fire-single (& 8) and
+        // keeps the weapon in use, as TriggerRelease does for a trigger pressed this frame
+        assert_eq!((w.rw.flags & 0x10, w.rw.state & 0x0C, w.inv.in_use), (0, 0x0C, GUN), "TriggerRelease on the release");
+        assert_eq!(w.posts.last(), Some(&[GUN, firing::EVENT_TRIGGER_RELEASED, 0, HERO]));
+    }
+
+    /// In stance 2 the gun takes the aim point `player+0x124` (`0x51FE70`, `+0x26 |= 0x20`); a reloading gun's held trigger
+    /// posts `{character, 0xFA39962E, 0}` (`0x69D8F9`).
+    #[test]
+    fn stance_two_takes_the_aim_point() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let mut w = armed();
+        w.rw.state = 1;
+        m.map(&record(&[FIRE], 0), holding(&p, Stance::Aim, &w.inv), DT, &mut w).unwrap();
+        assert_eq!((w.rw.aim_target, w.rw.flags & 0x20), ([1.0, 2.0, 3.0], 0x20));
+        assert_eq!(w.owner_posts, [[HERO, EVENT_RELOAD_HELD, 0]]);
+    }
+
+    /// No state record (or one whose `+0x1E` is 0): no weapon section, and a weapon in use that is not the secondary is
+    /// released (`0x69C2E6`); stance 2 with no record, or one whose `+0x1D` is 0, posts stance 0 (`0x69CBDC`).
+    #[test]
+    fn a_shut_gate_releases_and_stance_two_falls_to_zero() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let mut w = armed();
+        w.rw.flags = 0x10;
+        w.inv.in_use = GUN;
+        let c = OnFootContext { state_record: Some((1, 0)), ..holding(&p, Stance::Neutral, &w.inv) };
+        let out = m.map(&record(&[FIRE], 1 << FIRE), c, DT, &mut w).unwrap();
+        assert_eq!((w.rw.flags & 0x10, w.inv.in_use), (0, 0), "released");
+        assert_eq!(out.locomotion.stance, None, "no section: no stance-2 post");
+        m.aim_stamp = Some(0.0);
+        let c = OnFootContext { state_record: Some((0, 1)), ..holding(&p, Stance::Aim, &w.inv) };
+        assert_eq!(m.map(&record(&[], 0), c, DT, &mut w).unwrap().locomotion.stance, Some(Stance::Neutral));
+        let c = OnFootContext { state_record: Some((1, 1)), ..holding(&p, Stance::Aim, &w.inv) };
+        assert_eq!(m.map(&record(&[], 0), c, DT, &mut w).unwrap().locomotion.stance, None, "+0x1D 1: no post");
+    }
+
+    /// An empty gun with no reserve dry-fires: the stance-2 post (`0x69DA20`), the dry fire on the press (reported, a VM
+    /// slot) and the event (reported); a gun that can reload asks Reload (reported, a VM entry).
+    #[test]
+    fn an_empty_gun_dry_fires_and_a_short_clip_reloads() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let mut w = armed();
+        w.rw.clip = 0;
+        w.rw.reserve = 0;
+        let out = m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(out.locomotion.stance, Some(Stance::Aim));
+        assert_eq!(w.reports, [0x0051_F4F0, 0x0069_DA44]);
+        let mut w = armed();
+        w.rw.clip = 0;
+        m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(w.reports, [0x0051_F830]);
+    }
 
     /// W runs along the camera's look; the Walk key makes it 0.4; A goes to the camera's left (+X when
     /// looking along +Z, the render mirroring X) at full length, Walk or not.
@@ -240,10 +643,10 @@ mod tests {
     fn the_move_is_camera_relative_with_walk_on_forward_only() {
         let p = hero();
         let mut m = OnFootMapper::default();
-        assert_eq!(m.map(&record(&[action::FORWARD], 0), ctx(&p), DT).locomotion.move_dir, Vec3::Z);
+        assert_eq!(m.map(&record(&[action::FORWARD], 0), ctx(&p), DT, &mut Unarmed).unwrap().locomotion.move_dir, Vec3::Z);
         let walk = 22;
-        assert!((m.map(&record(&[action::FORWARD, walk], 0), ctx(&p), DT).locomotion.move_dir - Vec3::Z * 0.4).length() < 1e-6);
-        assert_eq!(m.map(&record(&[action::MOVE_LEFT, walk], 0), ctx(&p), DT).locomotion.move_dir, Vec3::X);
+        assert!((m.map(&record(&[action::FORWARD, walk], 0), ctx(&p), DT, &mut Unarmed).unwrap().locomotion.move_dir - Vec3::Z * 0.4).length() < 1e-6);
+        assert_eq!(m.map(&record(&[action::MOVE_LEFT, walk], 0), ctx(&p), DT, &mut Unarmed).unwrap().locomotion.move_dir, Vec3::X);
     }
 
     /// A stick move under 0.25 is lengthened to 0.25.
@@ -254,7 +657,7 @@ mod tests {
         let mut device = [0u8; PAD_LEN];
         device[pad::FORWARD as usize] = 20;
         let rec = InputRecord::new(device, [false; 25], [0.0, 0.0], 0.18, ON_FOOT_MASK, 0);
-        assert!((m.map(&rec, ctx(&p), DT).locomotion.move_dir.length() - 0.25).abs() < 1e-6);
+        assert!((m.map(&rec, ctx(&p), DT, &mut Unarmed).unwrap().locomotion.move_dir.length() - 0.25).abs() < 1e-6);
     }
 
     /// Jump on its press only; the command splits at |move|² = 0.5625.
@@ -263,10 +666,10 @@ mod tests {
         let p = hero();
         let mut m = OnFootMapper::default();
         let first = record(&[action::JUMP, action::FORWARD], 0);
-        assert_eq!(m.map(&first, ctx(&p), DT).jump, Some(JumpCommand::Moving));
+        assert_eq!(m.map(&first, ctx(&p), DT, &mut Unarmed).unwrap().jump, Some(JumpCommand::Moving));
         let held = record(&[action::JUMP, action::FORWARD], first.held);
-        assert_eq!(m.map(&held, ctx(&p), DT).jump, None);
-        assert_eq!(m.map(&record(&[action::JUMP], 0), ctx(&p), DT).jump, Some(JumpCommand::Stationary));
+        assert_eq!(m.map(&held, ctx(&p), DT, &mut Unarmed).unwrap().jump, None);
+        assert_eq!(m.map(&record(&[action::JUMP], 0), ctx(&p), DT, &mut Unarmed).unwrap().jump, Some(JumpCommand::Stationary));
     }
 
     /// Crouch held crouches, locks the move for a quarter second, posts the aim stance and tells the
@@ -275,18 +678,18 @@ mod tests {
     fn hold_to_crouch() {
         let p = hero();
         let mut m = OnFootMapper::default();
-        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 0), ctx(&p), DT);
+        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 0), ctx(&p), DT, &mut Unarmed).unwrap();
         assert!(out.locomotion.crouch);
         assert_eq!(out.locomotion.stance, Some(Stance::Aim));
         assert_eq!(out.camera.last().map(|r| r.id), Some(message::CROUCH_HELD));
-        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT);
+        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
         assert_eq!(out.locomotion.move_dir, Vec3::ZERO, "the move lock");
         let mut out = out;
         for _ in 0..16 {
-            out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT);
+            out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
         }
         assert_eq!(out.locomotion.move_dir, Vec3::Z, "the lock is over");
-        let out = m.map(&record(&[action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT);
+        let out = m.map(&record(&[action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
         assert!(!out.locomotion.crouch);
         assert_eq!(out.camera.last().map(|r| r.id), Some(message::CROUCH_RELEASED));
     }
@@ -297,10 +700,10 @@ mod tests {
         let p = hero();
         let mut m = OnFootMapper::default();
         let sprint = 23;
-        let out = m.map(&record(&[sprint, action::FORWARD], 0), ctx(&p), DT);
+        let out = m.map(&record(&[sprint, action::FORWARD], 0), ctx(&p), DT, &mut Unarmed).unwrap();
         assert!(out.locomotion.sprint && out.locomotion.stance == Some(Stance::Neutral));
         let primary = 4;
-        assert!(!m.map(&record(&[sprint, primary, action::FORWARD], 0), ctx(&p), DT).locomotion.sprint);
+        assert!(!m.map(&record(&[sprint, primary, action::FORWARD], 0), ctx(&p), DT, &mut Unarmed).unwrap().locomotion.sprint);
     }
 
     /// Masked (`Player.SetInputEnabled(false)`), nothing moves but the mouse still looks.
@@ -311,7 +714,7 @@ mod tests {
         let mut keys = [false; 25];
         keys[action::FORWARD] = true;
         let rec = InputRecord::new([0; PAD_LEN], keys, [12.0, 0.0], 0.18, 0, 0);
-        let out = m.map(&rec, ctx(&p), DT);
+        let out = m.map(&rec, ctx(&p), DT, &mut Unarmed).unwrap();
         assert_eq!(out.locomotion.move_dir, Vec3::ZERO);
         assert!((out.camera[2].value - 12.0 * 0.18).abs() < 1e-6);
     }
