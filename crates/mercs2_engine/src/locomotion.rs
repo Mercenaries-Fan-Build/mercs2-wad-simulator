@@ -125,7 +125,9 @@ pub struct AgentWorld<'a> {
 }
 
 /// The world's answers for the agent constructor of `guid` ([`crate::ai::AgentInputs`]): the transform
-/// `FUN_823F8370` reads (the entity's `Transform`, `None` for a GUID with no entity or none), its
+/// `FUN_823F8370` reads (the entity's `Transform`; for a key whose entity has none, a human whose complete the
+/// drain runs before its visual is built, GetTransform `FUN_00665AF0`'s answer, its RuntimeSceneObject record else
+/// its SceneObject row, [`crate::link_tree::LinkFrame::get_transform`]; `None` with neither), its
 /// `Anchor` record ([`crate::game_world::StreamingWorld::anchor_record`]) and, for a rider, its seat
 /// ([`crate::riding::seat_controller`]) with the vehicle's record and transform.
 pub fn agent_inputs(
@@ -136,9 +138,12 @@ pub fn agent_inputs(
     guid: u32,
 ) -> Result<crate::ai::AgentInputs, String> {
     let transform_of = |g: u32| {
-        let e = guids.entity_of(g)?;
-        let t = ecs.get::<&mercs2_core::Transform>(e).ok()?;
-        Some(crate::ai::nav::EntityTransform { pos: t.translation, quat: [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w] })
+        if let Some(t) = guids.entity_of(g).and_then(|e| ecs.get::<&mercs2_core::Transform>(e).ok().map(|t| *t)) {
+            return Some(crate::ai::nav::EntityTransform { pos: t.translation, quat: [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w] });
+        }
+        let row = guids.scene(g).map(|r| r.pos).zip(guids.scene_rotation(g));
+        let f = crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(g), row)?;
+        Some(crate::ai::nav::EntityTransform { pos: Vec3::from(f.pos), quat: f.quat })
     };
     let seat = crate::riding::seat_controller(guids, stream.template_seats(), host.seat_of(u64::from(guid)))?.map(|(vehicle, controller)| crate::ai::RiderSeat {
         vehicle,
