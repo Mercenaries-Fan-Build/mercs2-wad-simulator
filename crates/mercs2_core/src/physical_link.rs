@@ -17,11 +17,14 @@
 //!
 //! The container's listener chain (`+0x74`: `0x4FD4C0` wake-on-attach through `0x4F8DA0`, `0x5182C0` /
 //! `0x5181E0` hibernation-grid block handling) is not part of this type.
+//!
+//! The `RuntimeEntranceLink` container `0x00DF9210` is the same class (descriptor flags `0x0B`, the same
+//! multiplier and page, stride 8, its first grow `0x100`), so both are [`LinkRelation`]s, each with its own
+//! record ([`LinkContainerRecord`]).
 
-/// `[desc+0x28]` = `[index+0xC]` = `0x9E3779B9`: the bucket hash multiplier.
+/// `[desc+0x28]` = `[index+0xC]` = `0x9E3779B9`: the bucket hash multiplier (the same in `0xDF9110` and
+/// `0xDF9210`, both captures).
 const MULT: u32 = 0x9E37_79B9;
-/// `[desc+0x0C]` = `0x5900`: the capacity of the first grow.
-const FIRST_CAPACITY: usize = 0x5900;
 /// `[0x00B9267C]` = 1.3333334f: buckets per row of capacity (`FUN_00648E70`).
 const BUCKETS_PER_ROW: f32 = f32::from_bits(0x3FAA_AAAB);
 /// `[0x00D09AB4]` = 1.15f and `[0x00BEADE4]` = 64.0f: the grow of a full container (`0x0064925A`).
@@ -168,9 +171,33 @@ impl KeyIndex {
     }
 }
 
-/// The `RuntimePhysicalLink` relation (see the module doc).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RuntimePhysicalLinks {
+/// The record of one two-key link container and the container's first grow (`[desc+0x0C]`).
+pub trait LinkContainerRecord: Clone {
+    const FIRST_CAPACITY: usize;
+}
+
+/// `0xDF9110`'s `[desc+0x0C]` = `0x5900`.
+impl LinkContainerRecord for LinkRecord {
+    const FIRST_CAPACITY: usize = 0x5900;
+}
+
+/// One 8-byte `RuntimeEntranceLink` row (`0xDF9210`, stride 8): the template's `EntranceLink` row, `HardPoint`
+/// then `NAME`, as the spawn worker's EntranceLink loop copies it (`0x6739FE`–`0x673A0B`, the `0x649180` at
+/// `0x673A5B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntranceLinkRecord {
+    pub hardpoint: u32,
+    pub name: u32,
+}
+
+/// `0xDF9210`'s `[desc+0x0C]` = `0x100` (mid-mission and new-game captures).
+impl LinkContainerRecord for EntranceLinkRecord {
+    const FIRST_CAPACITY: usize = 0x100;
+}
+
+/// One of the engine's two-key link containers (see the module doc), with its record `R`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkRelation<R> {
     /// `+0x1C`: rows the dense arrays hold before the next grow.
     capacity: usize,
     /// Index 1 (`+0x34`): the owner keys (`+0x44`).
@@ -179,14 +206,27 @@ pub struct RuntimePhysicalLinks {
     attached: KeyIndex,
     /// `+0x6C`: each row's sub-key.
     sub_keys: Vec<u32>,
-    records: Vec<LinkRecord>,
+    records: Vec<R>,
 }
 
-impl RuntimePhysicalLinks {
+/// The `RuntimePhysicalLink` relation `0xDF9110`.
+pub type RuntimePhysicalLinks = LinkRelation<LinkRecord>;
+
+/// The `RuntimeEntranceLink` relation `0xDF9210` (descriptor flags `0x0B`, the same class): vehicle → entrance
+/// object rows, sub-key the entrance's `NAME`, which the spawn worker's EntranceLink loop writes.
+pub type RuntimeEntranceLinks = LinkRelation<EntranceLinkRecord>;
+
+impl<R: LinkContainerRecord> Default for LinkRelation<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R: LinkContainerRecord> LinkRelation<R> {
     /// The empty relation, before its first grow (`+0x1C` = 0).
-    pub const fn new() -> RuntimePhysicalLinks {
+    pub const fn new() -> LinkRelation<R> {
         const NO_INDEX: KeyIndex = KeyIndex { keys: Vec::new(), slots: Vec::new() };
-        RuntimePhysicalLinks { capacity: 0, owners: NO_INDEX, attached: NO_INDEX, sub_keys: Vec::new(), records: Vec::new() }
+        LinkRelation { capacity: 0, owners: NO_INDEX, attached: NO_INDEX, sub_keys: Vec::new(), records: Vec::new() }
     }
 
     /// `+0x18`: the row count.
@@ -228,7 +268,7 @@ impl RuntimePhysicalLinks {
     }
 
     /// `FUN_00649180(&0xDF9110, owner, attached, sub_key, record)`.
-    pub fn insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: LinkRecord) {
+    pub fn insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: R) {
         let found = self.owner_buckets(owner).into_iter().find(|&b| self.sub_keys[self.owners.slots[b] as usize] == sub_key);
         if let Some(b) = found {
             let dense = self.owners.slots[b] as usize;
@@ -237,7 +277,7 @@ impl RuntimePhysicalLinks {
             return;
         }
         if self.capacity == 0 {
-            self.grow(FIRST_CAPACITY);
+            self.grow(R::FIRST_CAPACITY);
         }
         if self.records.len() == self.capacity {
             let cap = self.capacity as i32;
@@ -283,7 +323,7 @@ impl RuntimePhysicalLinks {
 
     /// The records under `owner` in the exe cursor's order (`FUN_006499F0(&0xDF9110, 0, 1)` + `FUN_00649A80`, as
     /// the dock pick `FUN_00526C70` walks them at `0x526D4A..0x526DAD`).
-    pub fn records_under(&self, owner: u32) -> Vec<&LinkRecord> {
+    pub fn records_under(&self, owner: u32) -> Vec<&R> {
         self.owner_buckets(owner).into_iter().map(|b| &self.records[self.owners.slots[b] as usize]).collect()
     }
 
@@ -297,12 +337,12 @@ impl RuntimePhysicalLinks {
     /// (`FUN_00648D80` on `+0x50`, then the record at `[0xDF9180 + (s >> [0xDF9136])·4] + (s & ([0xDF9130] − 1))
     /// · [0xDF9134]` with `s = [0xDF9174 + b·4]`, as the seat complete `FUN_0053A460` reads it at
     /// `0x53A5F1..0x53A632`).
-    pub fn record_of(&self, attached: u32) -> Option<&LinkRecord> {
+    pub fn record_of(&self, attached: u32) -> Option<&R> {
         self.attached.probe(attached, None).map(|b| &self.records[self.attached.slots[b] as usize])
     }
 
     /// The record of the (owner, sub-key) row.
-    pub fn record(&self, owner: u32, sub_key: u32) -> Option<&LinkRecord> {
+    pub fn record(&self, owner: u32, sub_key: u32) -> Option<&R> {
         self.owner_buckets(owner)
             .into_iter()
             .map(|b| self.owners.slots[b] as usize)
