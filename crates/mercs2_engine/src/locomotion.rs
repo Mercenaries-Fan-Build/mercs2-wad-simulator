@@ -397,7 +397,7 @@ pub fn apply_human_ops(
                         let c = controller.take().ok_or_else(|| format!("idx42 (0x667CB0): human 0x{guid:08X}'s complete queued no HumanAnimationControllerNEW"))?;
                         let held = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().map(|inv| inv.equipped_primary);
                         idx42.push((guid, held));
-                        crate::spawn::human_animation_complete(ecs, entity, *c, &physics, rotation.to_array(), r, agents)?;
+                        crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, &physics, rotation.to_array(), r, agents)?;
                         // The complete's table install (0x667DF7..0x667E14): +0x0C the acquired table, +0x18 / +0x1C its
                         // records for the HumanStateMachine's own pair. DEPARTURE: retail installs before the controller's
                         // build (0x667F4C..); the port after it (INFERRED: nothing the port's build runs reads +0x0C / +0x18 /
