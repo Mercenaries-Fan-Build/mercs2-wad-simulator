@@ -441,6 +441,9 @@ pub struct TemplateRecords {
     /// `EntranceParameters` (container `0x17BD858`): an entrance template's record
     /// ([`mercs2_formats::entrance_link::template_entrance_parameters`]).
     pub entrance_parameters: std::collections::BTreeMap<u32, mercs2_formats::entrance_link::EntranceParameters>,
+    /// `RiderLink` (container `0xDF8408`): a template's rows' rider units, in the order the spawn worker's RiderLink
+    /// cursor walks one owner's rows ([`mercs2_formats::seat_link::template_rider_links`]).
+    pub rider_links: std::collections::BTreeMap<u32, Vec<u32>>,
     /// `PhysicsPropertyCrashable` (container `0xDF7408`): a template's rows in the records' order, which the
     /// property writer `0x432060` looks up by row name ([`crate::havok::crash_properties`]).
     pub crashable: std::collections::BTreeMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
@@ -655,6 +658,7 @@ impl TemplateRecords {
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
             entrance_links: mercs2_formats::entrance_link::template_entrance_links(we)?,
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
+            rider_links: mercs2_formats::seat_link::template_rider_links(we)?,
             crashable: mercs2_formats::physics_components::template_crashable(we)?,
         })
     }
