@@ -1230,8 +1230,11 @@ pub fn finish_round<H: RoundHost + ?Sized>(
 }
 
 /// [`finish_round`] (new rounds, `reused` false) for every round the fire pass left in [`FlightState::pending`], in the
-/// order they were asked; the spawn workers have run by now. A round without its SceneObject row is an error: the fire
-/// pass already answered its key, so its worker's answer (0) cannot be taken back.
+/// order they were asked; the spawn workers have run by now. A round without its SceneObject row was removed by its
+/// worker (the hibernation test, `FUN_006746D0`), whose answer is 0. The exe answers the fire pass with that 0 and skips
+/// the round's owner link, its fired event and its camera shot (`0x0051E9F7`–`0x0051EA52`). Here the fire pass answered
+/// its minted key before the worker ran (the timing departure, inventory row 26), so the event and shot already went out
+/// and cannot be taken back: the round is dropped with one `[departure]` line and the game goes on.
 pub fn finish_pending_rounds<H: RoundHost + ?Sized>(
     world: &mut World,
     state: &mut FlightState,
@@ -1242,7 +1245,11 @@ pub fn finish_pending_rounds<H: RoundHost + ?Sized>(
     for p in std::mem::take(&mut state.pending) {
         let key = finish_round(world, state, host, BegunRound { key: p.key, reused: false }, &p.xf, &p.params, |w, s, h, k, pr| init(w, s, h, k, pr))?;
         if key == 0 {
-            return Err(format!("round 0x{:08X}: no SceneObject row after its spawn worker, though the fire pass answered its key", p.key));
+            println!(
+                "[departure] round 0x{:08X}: removed by its spawn worker (FUN_006746D0 hibernation test) after the fire pass answered its key; retail answers 0 and posts no fired event or camera shot (0x0051E9F7-0x0051EA52); here the round is dropped",
+                p.key
+            );
+            continue;
         }
         keys.push(key);
     }
@@ -1748,6 +1755,25 @@ mod tests {
             *counts.entry(c[5]).or_insert(0) += 1;
         }
         assert_eq!(counts, BTreeMap::from([("0", 52), ("own", 21), ("template", 111)]), "G22 resolve rows");
+    }
+
+    /// A new round whose worker removed it after the fire pass answered its key (no SceneObject row once the worker has
+    /// run): the round is dropped with its `[departure]` line, leaves no table entry or pending record behind, and the
+    /// finish does not fail (retail answers 0 and the game goes on; the fire pass's answer stays a departure).
+    #[test]
+    fn a_round_its_worker_removed_is_dropped_not_fatal() {
+        let mut host = Host { worker: 0x4000_0007, ..Host::default() };
+        let mut state = FlightState::default();
+        let mut params = RoundParams::default();
+        let xf = frame(&XF);
+        let begun = begin_round(&mut state, &mut host, 0x8000_0001, &xf, &mut params).unwrap();
+        assert_eq!(begun, BegunRound { key: 0x4000_0007, reused: false }, "the fire pass answers the minted key");
+        state.pending.push(PendingRound { key: begun.key, xf, params });
+        let mut world = World::new();
+        let keys = finish_pending_rounds(&mut world, &mut state, &mut host, |_, _, _, _, _| Ok(())).unwrap();
+        assert!(keys.is_empty(), "the removed round is not registered");
+        assert!(state.pending.is_empty() && state.table.entity(begun.key).is_none(), "nothing is left behind");
+        assert_eq!(world.len(), 0, "no row is built for the removed round");
     }
 
     /// Gate G22 's' rows: [`spawn_round`] against `FUN_00531850` run from the exe's bytes from its entry to
