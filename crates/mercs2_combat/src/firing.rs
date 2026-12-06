@@ -357,7 +357,9 @@ pub fn set_aim_target(guid: u32, rw: Option<&mut RuntimeWeapon>, point: [f32; 3]
     let Some(rw) = rw else { return false };
     let changed = rw.flags & 0x20 != 0 || (0..3).any(|k| rw.aim_target[k] != point[k]);
     rw.flags = (rw.flags & !0x20) | (u8::from(changed) << 5);
-    rw.aim_target = point.map(|v| (f64::from(v)) as f32);
+    // x87 `fld` of a signalling NaN sets its quiet bit and keeps the payload. Done on the bits: an f32 -> f64 -> f32
+    // round trip is folded away by the optimiser (release builds kept the sNaN).
+    rw.aim_target = point.map(|v| if v.is_nan() { f32::from_bits(v.to_bits() | 0x0040_0000) } else { v });
     true
 }
 
