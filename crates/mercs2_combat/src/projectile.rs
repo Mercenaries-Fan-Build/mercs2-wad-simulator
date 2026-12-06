@@ -1350,7 +1350,7 @@ pub(crate) mod tests {
         fn set_deleting(&mut self, _: bool) {
             panic!("{NO_ROUND_CALL}")
         }
-        fn delete_notify(&mut self, _: u32, _: u8, _: u8, _: u8, _: u8) -> Result<Vec<i16>, String> {
+        fn delete_notify(&mut self, _: &mut hecs::World, _: u32, _: u8, _: u8, _: u8, _: u8) -> Result<Vec<i16>, String> {
             panic!("{NO_ROUND_CALL}")
         }
         fn queue_freed(&mut self, _: &DeleteRecord) -> Result<(), String> {
