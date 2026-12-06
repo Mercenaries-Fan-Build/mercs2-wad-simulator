@@ -34,11 +34,14 @@ gate P8; `TableLookup` is the placer's `RoadLookup`): the runtime road table `0x
 `0x506220` builds (the road's matrix and its box on the ground), the `Road` / `LaneData` /
 `LaneZeroDirection` rows through `0x649C00`'s template fallback, and the `path` asset's arc lengths
 (`PathSpline`, the loader `0x460F50` with its Hermite segment length `0x463896`), over the `RoadSource`
-trait the engine has yet to implement. It also ports the `Road` handler's deactivate `0x67BB40`
+trait (the engine's `StreamRoads`). It also ports the `Road` handler's deactivate `0x67BB40`
 (`RoadTable::deactivate`, gate P9): an idle road's entry goes back to the free list (`0x633100`, the
 table's remove reinserting the run after it) and the road leaves `ActiveRoads`, the list `0xDCF030` and
-its index the lists' fill walks (`0x602CD0`; the add is `0x56F060`). Nothing in the engine calls it
-yet. `routes` fills a route list (`fill_route`, the exe's `FUN_004DFCC0`, gate P10): the road itself,
+its index the lists' fill walks (`0x602CD0`; the add is `0x56F060`); and its begin's activation `0x506620`
+(`RoadTable::activate`, gate P19, `tests/road_activate_gate.rs`, every road of the mid-mission capture): a
+road with a `Road` row, an end key or a `PopulationDynamicRoad` row, and a `LaneData` row with a lane of a
+type other than 2 / 3 joins the active roads and gets its entry. The engine's activation runs both as the
+`Road` listener (57). `routes` fills a route list (`fill_route`, the exe's `FUN_004DFCC0`, gate P10): the road itself,
 then the roads reached through the junctions at each end, breadth first through a 0x80-slot ring, up to
 0x80 entries, ordered by where each starts. It reads the junctions' `RtRoadIntersection` rows through the
 `Junctions` trait (`JunctionRows` over `RoadIntersections`); a junction the container lacks is built
@@ -74,7 +77,8 @@ per route candidate, carried from one lane to the next and between candidates), 
 initial velocity `0x50A9F0` / `0x508CE0`, the anchors `0x501F20`, the eyes `0x505D20`, the box `0x50A4A0`, the
 unit choice `0x24858B0` (the region's people or vehicle list, the draw) and the group of people around the
 point (`[0x198D9C4]`, `0x40DF10` / `0x40DE80`). Its callees outside this port come through `SpawnSource` (the
-lane spacing `0x5518C0`, the view test `0x4B3C10`, the vehicle ahead `0x551C60`, the cell grid `0x4E0650`, the
+lane spacing `0x5518C0`, ported as `PopMembership::members_near`, gate P20, `tests/members_near_gate.rs`: how many
+`RtPathMember` members of the road on the lane lie within the distance; the view test `0x4B3C10`, the vehicle ahead `0x551C60`, the cell grid `0x4E0650`, the
 world box `0x4042B0`, the region `0x4D5FB0`, the draw `0x4E86E0`, the creator `0x50AC70`). Nothing calls
 `spawn` yet.
 
@@ -237,7 +241,7 @@ assert!(state.sparse); // 2 vehicles < 10 and 2 people < 5 set [0x1175D70]
 | `death` | `DeathQueue` / `PendingDeath` + `DEATH_BUDGET_PER_FRAME` (20) and `DEATH_DISTANCE_SQ_TABLE` (9 squared radii) — the round-robin, distance-gated retirement of aged-out bodies. |
 | `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`; the kind lists `KIND_LISTS` / `KIND_LIST_STRIDE` / `PEOPLE_KIND` 0 / `VEHICLE_KIND` 1 / `kind_list_count`, pinned to the mid-mission capture's members by `tests/kind_lists_capture.rs`. |
 | `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `vehicle_lane` / `people_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
-| `roads` | `RoadTable` / `RoadEntry` / `TableLookup` + `RoadSource` / `RoadContainer` / `component_row`, `PathSpline`, `ROAD_TABLE_SLOTS` / `ROAD_POOL` 0x400 — the road lookup `FUN_004DF720` and the runtime road table `0x1794908`. |
+| `roads` | `RoadTable` / `RoadEntry` / `TableLookup` + `RoadSource` / `RoadContainer` / `component_row`, `PathSpline`, `ROAD_TABLE_SLOTS` / `ROAD_POOL` 0x400 — the road lookup `FUN_004DF720` and the runtime road table `0x1794908`; the `Road` handler's activation `0x506620` (`RoadTable::activate`) and deactivate `0x67BB40`. |
 | `routes` | `fill_route` / `RouteRequest` + the seam `Junctions` (`JunctionRows`: the container, the build's sources, and the keys a build added for the caller's `0x665590`), `RING_SLOTS` 0x80, `VISITED_SLOTS` 0x100, `JUNCTION_ROADS` 6 — the route list fill `FUN_004DFCC0`. |
 | `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`; `RoadIntersections` / `RoadArms` / `IntersectionLinks`, `build_intersection` / `link_levels`, `ARM_NAMES` — the `RtRoadIntersection` container, its build `0x4DE3C0` and insert `0x64A600`. |
 | `spawner` | `SimpleSpawnerManager` / `SimpleSpawner` / `SpawnQueue` / `SpawnRequest` / `SpawnerAdjust` / `SpawnerFamily` + `SIMPLE_SPAWNER_POOL` 768, `SPAWN_QUEUE_CAP`, `SPAWNER_GROUP_COUNT` 8, `SPAWNER_STATE_TERMINAL` 5, `WINDOW_RADIUS_SQ` 160². |
