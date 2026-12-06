@@ -2,20 +2,26 @@
 //! `0x502633`) and the dispatchers it drives, ported from the PC v1.0 bytes, plus the spawn-history decay op and the
 //! traffic-control gate.
 //!
-//! Each frame `0x5051A0` takes the largest desired people / vehicle count over the players (`[0xED55C8 + 4i]` /
+//! Each frame `0x5051A0` takes the largest desired vehicle / people count over the players (`[0xED55C8 + 4i]` /
 //! `[0xED55B0 + 4i]`, `i < [0x1175D8C]`), subtracts the live counts (`[0x17610C4]` / `[0x175D8B0]`) and asks for the
-//! deficit: people through the batch `0x509680` (at most 10), vehicles through `0x5091E0` (at most 10), then what is
-//! still missing through the trickles `0x509620` / `0x509380` (at most 2 each). The people batch picks one of
+//! deficit: vehicles through the batch `0x509680` (at most 10), people through `0x5091E0` (at most 10), then what is
+//! still missing through the trickles `0x509620` / `0x509380` (at most 2 each). The vehicle batch picks one of
 //! `0x509700` (player mode 7 / 8), `0x5098E0` (flag `[0x1175D70]` clear) or `0x509C50` (flag set) per player; each of
 //! those runs its own timers and calls the placer `FUN_00508D90` with a list slot, a count, a flags byte, a float, a
 //! byte and a key in `xmm4`. The placer is the [`AmbientPlacer`] seam, ported in [`crate::placer`] (its road lookup
 //! `0x4DF720` and spawn `0x50AEC0` are seams there), and this module ends at its call.
 //!
+//! Which count is which is read from what the live counts count ([`KIND_LISTS`]): `[0x17610C4]` is the count of kind
+//! list 1, whose twelve members in the mid-mission capture are all vehicles, and `[0x175D8B0]` that of kind list 0,
+//! whose five members are all humans (test `kind_lists_capture`). The code subtracts `[0x17610C4]` from the
+//! `[0xED55C8]` maximum (`0x50523F`), so `0xED55C8` and the dispatchers it feeds are the vehicles', and their placer
+//! calls take the lanes of type 0 ([`crate::placer::vehicle_lane`]), where the capture's ambient vehicles sit.
+//!
 //! The state the code keeps is the 45 words `0x198D910..0x198D9C3` ([`DensityState`]), the flag `[0x1175D70]` and the
 //! game LCG `[0xDFCBAC]`; gate P1 checks that a frame writes nothing else.
 //!
-//! The `10` / `5` of `0x5051FF` / `0x505204` are the thresholds of the flag `[0x1175D70]`, not per-tick budgets; vehicles
-//! batch 10 and trickle 2 exactly like people (`0x505263`, `0x50528F`).
+//! The `10` / `5` of `0x5051FF` / `0x505204` are the thresholds of the flag `[0x1175D70]`, not per-tick budgets; people
+//! batch 10 and trickle 2 exactly like vehicles (`0x505263`, `0x50528F`).
 
 use std::cmp::Ordering;
 
@@ -31,6 +37,25 @@ pub const MAX_PLAYERS: usize = 3;
 /// batches (`p <= 1`), slot `p + 2` for the trickles (`0x17989E8 + p * 0x1218`).
 pub const LIST_SLOTS: usize = 5;
 
+/// The four `RtPopMembership` kind lists `0x175D8B0 + 0x3814·k` (`k` = a membership row's `+0xF` byte, the kind index
+/// `0x504760` hands `0x5001E0`). A list's first word is its live count: `[0x175D8B0]` / `[0x17610C4]` are the counts
+/// `0x5051A0` subtracts.
+pub const KIND_LISTS: u32 = 0x175_D8B0;
+/// The stride between two kind lists.
+pub const KIND_LIST_STRIDE: u32 = 0x3814;
+/// The kind list of ambient people: in the mid-mission capture all five members are humans (`RTHuman` records),
+/// each on a lane of type 1. Its count `[0x175D8B0]` is [`DensityInputs::live_people`].
+pub const PEOPLE_KIND: usize = 0;
+/// The kind list of ambient vehicles: in the mid-mission capture all twelve members are vehicles
+/// (`RuntimeVehicleInventory` records, no `RTHuman`), the player's vehicle among them. Its count `[0x17610C4]` is
+/// [`DensityInputs::live_vehicles`].
+pub const VEHICLE_KIND: usize = 1;
+
+/// The address of kind list `k`'s live count.
+pub const fn kind_list_count(k: usize) -> u32 {
+    KIND_LISTS + KIND_LIST_STRIDE * k as u32
+}
+
 /// What `0x5051A0` and its dispatchers read besides their own state, per frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DensityInputs {
@@ -38,26 +63,26 @@ pub struct DensityInputs {
     pub players: i32,
     /// `[0x1175D80]`: the players the dispatchers walk.
     pub focus: i32,
-    /// `[0xED55C8 + 4i]`: desired people per player (written by the region select `0x4D60E0`, not ported).
-    pub desired_people: [i32; MAX_PLAYERS],
-    /// `[0xED55B0 + 4i]`: desired vehicles per player (same writer).
+    /// `[0xED55C8 + 4i]`: desired vehicles per player (written by the region select `0x4D60E0`).
     pub desired_vehicles: [i32; MAX_PLAYERS],
-    /// `[0x17610C4]`: live ambient people.
-    pub live_people: i32,
-    /// `[0x175D8B0]`: live ambient vehicles.
+    /// `[0xED55B0 + 4i]`: desired people per player (same writer).
+    pub desired_people: [i32; MAX_PLAYERS],
+    /// `[0x17610C4]` ([`kind_list_count`]`(`[`VEHICLE_KIND`]`)`): live ambient vehicles.
     pub live_vehicles: i32,
+    /// `[0x175D8B0]` ([`kind_list_count`]`(`[`PEOPLE_KIND`]`)`): live ambient people.
+    pub live_people: i32,
     /// `[0xED558C + 4p]`: the per-player mode the dispatch branches on (7 and 8 take `0x509700`; 0 takes `0x5098E0`'s
-    /// first arm; `mode[0]` also sets the flag and doubles the people count).
+    /// first arm; `mode[0]` also sets the flag and doubles the vehicle count).
     pub mode: [i32; MAX_PLAYERS],
-    /// `[0xED5620 + 4p]`: the people batch skips a player above 250 (`0x5096AD`); for modes 7 / 8 the vehicle
+    /// `[0xED5620 + 4p]`: the vehicle batch skips a player above 250 (`0x5096AD`); for modes 7 / 8 the people
     /// dispatch needs it below 15 (`0x509212`, `0x5093B2`).
     pub range: [f32; MAX_PLAYERS],
     /// `[0xED562C + 4p]`: selects `0x509C50`'s arm: below 6, above 15, or between (NaN included, `0x509D6B`).
     pub band: [f32; MAX_PLAYERS],
     /// `[0x1175D88]`: the flag is set unless `10.0 > crowd` (`0x505211`; NaN sets it).
     pub crowd: f32,
-    /// `[0xED27B4]`: non-zero drops the vehicle demand to 0 (`0x505223`).
-    pub vehicles_off: u32,
+    /// `[0xED27B4]`: non-zero drops the people demand to 0 (`0x505223`, `0x505231`).
+    pub people_off: u32,
     /// `[0x14BAEE0]`: the frame time every timer adds.
     pub dt: f32,
 }
@@ -70,16 +95,16 @@ pub struct DensityInputs {
 /// loader zero-fills, and no code outside the dispatchers `0x509269..0x509C94` addresses the range (no reset).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DensityState {
-    /// `[0x1175D70]`: set when player 0's mode is 7 / 8, when desired people < 10 and vehicles < 5, or when
+    /// `[0x1175D70]`: set when player 0's mode is 7 / 8, when desired vehicles < 10 and people < 5, or when
     /// `!(10.0 > crowd)` (`0x5051EF..0x50522A`). Picks `0x509C50` over `0x5098E0` and the trickles' longer waits.
     pub sparse: bool,
-    /// `0x198D910 + 4p`: the vehicle batch timer (`0x509240`, fires above 0.1).
-    pub vehicle_batch: [f32; MAX_PLAYERS],
-    /// `0x198D91C + 4p`: the vehicle trickle timer (`0x5093E0`, fires above 0.5).
-    pub vehicle_trickle: [f32; MAX_PLAYERS],
-    /// `0x198D928 + 4p`: the people trickle timer (`0x509490`, fires above 0.5).
+    /// `0x198D910 + 4p`: the people batch timer (`0x509240`, fires above 0.1).
+    pub people_batch: [f32; MAX_PLAYERS],
+    /// `0x198D91C + 4p`: the people trickle timer (`0x5093E0`, fires above 0.5).
     pub people_trickle: [f32; MAX_PLAYERS],
-    /// `0x198D934 + 4p`: the people trickle's rotating start into its flags table (`0x509524`).
+    /// `0x198D928 + 4p`: the vehicle trickle timer (`0x509490`, fires above 0.5).
+    pub vehicle_trickle: [f32; MAX_PLAYERS],
+    /// `0x198D934 + 4p`: the vehicle trickle's rotating start into its flags table (`0x509524`).
     pub trickle_cursor: [i32; MAX_PLAYERS],
     /// `0x198D940 + 0xC*k + 4p`: `0x509700`'s four timers (fire above 0.25, 0.15, 0.39, 0.29 as a double).
     pub special: [[f32; MAX_PLAYERS]; 4],
@@ -97,9 +122,9 @@ impl DensityState {
         let row = |base: usize| [f(base), f(base + 1), f(base + 2)];
         DensityState {
             sparse,
-            vehicle_batch: row(0),
-            vehicle_trickle: row(3),
-            people_trickle: row(6),
+            people_batch: row(0),
+            people_trickle: row(3),
+            vehicle_trickle: row(6),
             trickle_cursor: [words[9] as i32, words[10] as i32, words[11] as i32],
             special: [row(12), row(15), row(18), row(21)],
             crowded: [row(24), row(27), row(30), row(33)],
@@ -115,9 +140,9 @@ impl DensityState {
                 w[base + i] = v.to_bits();
             }
         };
-        put(0, &self.vehicle_batch);
-        put(3, &self.vehicle_trickle);
-        put(6, &self.people_trickle);
+        put(0, &self.people_batch);
+        put(3, &self.people_trickle);
+        put(6, &self.vehicle_trickle);
         for (k, row) in self.special.iter().enumerate() {
             put(12 + 3 * k, row);
         }
@@ -146,12 +171,12 @@ pub struct PlaceRequest {
     /// Second: the flags byte `0x508D90` decodes (bits `0x10`, `8`, `4`, `2`, `1`; `0x508DA7..0x508DE0`).
     pub flags: u32,
     /// Third: the float `0x508D90` scales by `[0xB92874]` and compares with each candidate's `+0x38`
-    /// (`[0xDFDB60]` = 6.0 from the people batch, 0.0 from the trickles and the vehicle batch).
+    /// (`[0xDFDB60]` = 6.0 from the vehicle batch, 0.0 from the trickles and the people batch).
     pub gate: f32,
     /// `xmm4`: the key the list scan `0x4DFF10` tests each entry's range against.
     pub reach: f32,
-    /// Fourth argument (a byte): 1 from every people call, 0 from every vehicle call; `0x508D90` takes its group path
-    /// when it is 0.
+    /// Fourth argument (a byte): 1 from every vehicle call (one spawn per lane of type 0), 0 from every people call;
+    /// `0x508D90` takes its group path (one spawn of 1 or 2 on the first lane of type 1) when it is 0.
     pub individual: bool,
 }
 
@@ -161,7 +186,8 @@ pub trait AmbientPlacer {
     fn place(&mut self, req: &PlaceRequest, rng: &mut Lcg) -> Result<i32, String>;
 }
 
-/// `[0xDFDB60]`: the float every people batch call passes (no store to it in `.text`; 6.0 in the exe and both captures).
+/// `[0xDFDB60]`: the float every vehicle batch call passes (no store to it in `.text`; 6.0 in the exe and both
+/// captures).
 const BATCH_GATE: f32 = 6.0;
 
 /// A call's stack arguments and key: count, flags, gate, reach, individual.
@@ -180,32 +206,32 @@ pub fn density_update(
     if inp.focus > MAX_PLAYERS as i32 {
         return Err(format!("0x50969C: {} players index past the three-wide timers at 0x198D940", inp.focus));
     }
-    let mut people = inp.desired_people[0];
     let mut vehicles = inp.desired_vehicles[0];
+    let mut people = inp.desired_people[0];
     for i in 1..inp.players.max(1) as usize {
-        people = people.max(inp.desired_people[i]);
         vehicles = vehicles.max(inp.desired_vehicles[i]);
+        people = people.max(inp.desired_people[i]);
     }
     let mode0 = inp.mode[0];
-    st.sparse = is_special(mode0) || (people < 10 && vehicles < 5) || !above(10.0, inp.crowd);
-    if inp.vehicles_off != 0 {
-        vehicles = 0;
+    st.sparse = is_special(mode0) || (vehicles < 10 && people < 5) || !above(10.0, inp.crowd);
+    if inp.people_off != 0 {
+        people = 0;
     } else if !st.sparse && mode0 != 0 {
-        people = people.wrapping_add(people);
+        vehicles = vehicles.wrapping_add(vehicles);
     }
-    let mut people = people.wrapping_sub(inp.live_people);
     let mut vehicles = vehicles.wrapping_sub(inp.live_vehicles);
-    if people > 0 {
-        people -= people_batch(inp, st, rng, placer, people.min(10))?;
-    }
+    let mut people = people.wrapping_sub(inp.live_people);
     if vehicles > 0 {
-        vehicles -= vehicle_walk(inp, st, rng, placer, vehicles.min(10), vehicle_batch)?;
+        vehicles -= vehicle_batch(inp, st, rng, placer, vehicles.min(10))?;
     }
     if people > 0 {
-        people_trickle_walk(inp, st, rng, placer, people.min(2))?;
+        people -= people_walk(inp, st, rng, placer, people.min(10), people_batch)?;
     }
     if vehicles > 0 {
-        vehicle_walk(inp, st, rng, placer, vehicles.min(2), vehicle_trickle)?;
+        vehicle_trickle_walk(inp, st, rng, placer, vehicles.min(2))?;
+    }
+    if people > 0 {
+        people_walk(inp, st, rng, placer, people.min(2), people_trickle)?;
     }
     Ok(())
 }
@@ -239,13 +265,13 @@ fn call(placer: &mut dyn AmbientPlacer, rng: &mut Lcg, site: u32, slot: Option<u
     }
 }
 
-/// The people batch's arguments (`gate` = [`BATCH_GATE`], `individual` = 1).
-fn person(count: i32, flags: u32, reach: f32) -> Args {
+/// The vehicle batch's arguments (`gate` = [`BATCH_GATE`], `individual` = 1).
+fn vehicle(count: i32, flags: u32, reach: f32) -> Args {
     (count, flags, BATCH_GATE, reach, true)
 }
 
-/// `FUN_00509680`: the people batch. Each player in turn (while fewer than `n` are placed) gets at most `min(n, 2)`.
-fn people_batch(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32) -> Result<i32, String> {
+/// `FUN_00509680`: the vehicle batch. Each player in turn (while fewer than `n` are placed) gets at most `min(n, 2)`.
+fn vehicle_batch(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32) -> Result<i32, String> {
     let per = if n > 2 { 2 } else { n };
     if n <= 0 {
         return Ok(0);
@@ -281,19 +307,19 @@ fn special(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &m
     let slot = batch_slot(p);
     let mut placed = 0;
     if fired[0] && n > 0 {
-        placed = call(placer, rng, 0x5097F9, slot, person(1, 0xA, 20.0))?;
+        placed = call(placer, rng, 0x5097F9, slot, vehicle(1, 0xA, 20.0))?;
         st.special[0][p] = 0.0;
     }
     if fired[1] && placed < n {
-        placed += call(placer, rng, 0x509836, slot, person(1, 8, 15.0))?;
+        placed += call(placer, rng, 0x509836, slot, vehicle(1, 8, 15.0))?;
         st.special[1][p] = 0.0;
     }
     if fired[2] && placed < n {
-        placed += call(placer, rng, 0x509874, slot, person(1, 0xE, 20.0))?;
+        placed += call(placer, rng, 0x509874, slot, vehicle(1, 0xE, 20.0))?;
         st.special[2][p] = 0.0;
     }
     if fired[3] && placed < n {
-        placed += call(placer, rng, 0x5098B5, slot, person(1, 0xC, 15.0))?;
+        placed += call(placer, rng, 0x5098B5, slot, vehicle(1, 0xC, 15.0))?;
         st.special[3][p] = 0.0;
     }
     Ok(placed)
@@ -310,45 +336,45 @@ fn crowded(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &m
     let up_to_2 = |placed: i32| (n - placed).min(2);
     let mut placed = 0;
     if inp.mode[p] == 0 {
-        if fired[3] && n > 0 && slot.is_some() && call(placer, rng, 0x5099F2, slot, person(1, 6, 50.0))? != 0 {
+        if fired[3] && n > 0 && slot.is_some() && call(placer, rng, 0x5099F2, slot, vehicle(1, 6, 50.0))? != 0 {
             // 0x509A06: one counted, whatever the placer returned
             placed = 1;
             st.crowded[3][p] = 0.0;
         }
         if fired[0] {
             if placed < n {
-                placed += call(placer, rng, 0x509A35, slot, person(2, 2, 110.0))?;
+                placed += call(placer, rng, 0x509A35, slot, vehicle(2, 2, 110.0))?;
             }
             st.crowded[0][p] = 0.0;
         }
         if fired[1] && placed < n {
-            placed += call(placer, rng, 0x509A82, slot, person(up_to_2(placed), 0xA, 110.0))?;
+            placed += call(placer, rng, 0x509A82, slot, vehicle(up_to_2(placed), 0xA, 110.0))?;
             st.crowded[1][p] = 0.0;
         }
         if fired[2] && placed < n {
-            placed += call(placer, rng, 0x509ADA, slot, person(up_to_2(placed), 2, 120.0))?;
+            placed += call(placer, rng, 0x509ADA, slot, vehicle(up_to_2(placed), 2, 120.0))?;
             st.crowded[2][p] = 0.0;
         }
     } else {
         if fired[0] {
             if n > 0 {
-                placed = call(placer, rng, 0x509B21, slot, person(2, 0, 110.0))?;
+                placed = call(placer, rng, 0x509B21, slot, vehicle(2, 0, 110.0))?;
                 if placed < n {
-                    placed += call(placer, rng, 0x509B4E, slot, person(2, 2, 110.0))?;
+                    placed += call(placer, rng, 0x509B4E, slot, vehicle(2, 2, 110.0))?;
                 }
             }
             st.crowded[0][p] = 0.0;
         }
         if fired[1] && placed < n {
-            placed += call(placer, rng, 0x509B97, slot, person(up_to_2(placed), 0xA, 110.0))?;
+            placed += call(placer, rng, 0x509B97, slot, vehicle(up_to_2(placed), 0xA, 110.0))?;
             st.crowded[1][p] = 0.0;
         }
         if fired[2] && placed < n {
-            placed += call(placer, rng, 0x509BE3, slot, person(up_to_2(placed), 8, 115.0))?;
+            placed += call(placer, rng, 0x509BE3, slot, vehicle(up_to_2(placed), 8, 115.0))?;
             st.crowded[2][p] = 0.0;
         }
         if fired[3] && placed < n {
-            placed += call(placer, rng, 0x509C22, slot, person(1, 0x16, 110.0))?;
+            placed += call(placer, rng, 0x509C22, slot, vehicle(1, 0x16, 110.0))?;
             st.crowded[3][p] = 0.0;
         }
     }
@@ -374,9 +400,9 @@ fn thin(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut 
     let mut placed = 0;
     if 6.0 > band {
         if f1 && n > 0 && has_list {
-            let mut got = call(placer, rng, 0x509DA1, slot, person(1, 6, 60.0))?;
+            let mut got = call(placer, rng, 0x509DA1, slot, vehicle(1, 6, 60.0))?;
             if got == 0 {
-                got = call(placer, rng, 0x509DC4, slot, person(1, 6, 70.0))?;
+                got = call(placer, rng, 0x509DC4, slot, vehicle(1, 6, 70.0))?;
             }
             if got != 0 {
                 st.thin[1][p] = 0.0;
@@ -384,21 +410,21 @@ fn thin(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut 
             }
         }
         if f0 && placed < n && has_list {
-            let got = call(placer, rng, 0x509E14, slot, person(up_to_2(placed), 2, 100.0))?;
+            let got = call(placer, rng, 0x509E14, slot, vehicle(up_to_2(placed), 2, 100.0))?;
             if got != 0 {
                 st.thin[0][p] = 0.0;
                 placed += got;
             }
         }
         if f2 && placed < n && has_list {
-            let got = call(placer, rng, 0x509E61, slot, person(up_to_2(placed), 7, 110.0))?;
+            let got = call(placer, rng, 0x509E61, slot, vehicle(up_to_2(placed), 7, 110.0))?;
             if got != 0 {
                 st.thin[0][p] = 0.0;
                 placed += got;
             }
         }
         if f_draw && placed < n && has_list {
-            let got = call(placer, rng, 0x509EBA, slot, person(up_to_2(placed), 3, 120.0))?;
+            let got = call(placer, rng, 0x509EBA, slot, vehicle(up_to_2(placed), 3, 120.0))?;
             if got != 0 {
                 st.thin[2][p] = 0.0;
                 placed += got;
@@ -406,40 +432,40 @@ fn thin(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut 
         }
     } else if band > 15.0 {
         if f0 && n > 0 && has_list {
-            let got = call(placer, rng, 0x509F17, slot, person(1, 8, 138.0))?;
+            let got = call(placer, rng, 0x509F17, slot, vehicle(1, 8, 138.0))?;
             if got != 0 {
                 placed = got;
                 st.thin[0][p] = 0.0;
             }
         }
         if f_draw && placed < n && has_list {
-            placed += call(placer, rng, 0x509F53, slot, person(2, 8, 120.0))?;
+            placed += call(placer, rng, 0x509F53, slot, vehicle(2, 8, 120.0))?;
         }
         if f1 && placed < n && has_list {
-            let got = call(placer, rng, 0x509F87, slot, person(1, 0xA, 140.0))?;
+            let got = call(placer, rng, 0x509F87, slot, vehicle(1, 0xA, 140.0))?;
             if got != 0 {
                 placed += got;
                 st.thin[1][p] = 0.0;
             }
         }
         if f2 && placed < n {
-            placed += call(placer, rng, 0x509FCE, slot, person(1, 2, 130.0))?;
+            placed += call(placer, rng, 0x509FCE, slot, vehicle(1, 2, 130.0))?;
         }
     } else {
         if f0 && n > 0 {
-            placed = call(placer, rng, 0x50A019, slot, person(1, 0, 120.0))?;
+            placed = call(placer, rng, 0x50A019, slot, vehicle(1, 0, 120.0))?;
             st.thin[0][p] = 0.0;
         }
         if f1 && placed < n {
-            placed += call(placer, rng, 0x50A057, slot, person(1, 2, 130.0))?;
+            placed += call(placer, rng, 0x50A057, slot, vehicle(1, 2, 130.0))?;
             st.thin[1][p] = 0.0;
         }
     }
     Ok(placed)
 }
 
-/// `FUN_00509620`: the people trickle. Each player not in mode 7 / 8 gets at most `min(n, 2)` from `0x509490`.
-fn people_trickle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32) -> Result<i32, String> {
+/// `FUN_00509620`: the vehicle trickle. Each player not in mode 7 / 8 gets at most `min(n, 2)` from `0x509490`.
+fn vehicle_trickle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32) -> Result<i32, String> {
     let per = if n > 2 { 2 } else { n };
     if n <= 0 {
         return Ok(0);
@@ -448,7 +474,7 @@ fn people_trickle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg
     let mut p = 0usize;
     while (p as i32) < inp.focus {
         if !is_special(inp.mode[p]) {
-            placed += people_trickle(inp, st, rng, placer, p, per)?;
+            placed += vehicle_trickle(inp, st, rng, placer, p, per)?;
         }
         p += 1;
         if placed >= n {
@@ -458,15 +484,15 @@ fn people_trickle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg
     Ok(placed)
 }
 
-/// `FUN_00509490` (`eax` = the player): one person from the trickle list, trying the flags `10, 14, 16, 20` from a start
-/// that advances every firing. Only a placement resets the timer (to a negative draw).
-fn people_trickle(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
+/// `FUN_00509490` (`eax` = the player): one vehicle from the trickle list, trying the flags `10, 14, 16, 20` from a
+/// start that advances every firing. Only a placement resets the timer (to a negative draw).
+fn vehicle_trickle(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
     const FLAGS: [u32; 4] = [10, 14, 16, 20];
     if p > 2 {
         return Ok(0);
     }
-    st.people_trickle[p] += inp.dt;
-    if !above(st.people_trickle[p], 0.5) || n <= 0 {
+    st.vehicle_trickle[p] += inp.dt;
+    if !above(st.vehicle_trickle[p], 0.5) || n <= 0 {
         return Ok(0);
     }
     let reach = if st.sparse { 50.0 } else { 30.0 };
@@ -481,19 +507,19 @@ fn people_trickle(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, pla
         let got = call(placer, rng, 0x509576, Some(p + 2), (1, flags, 0.0, reach, true))?;
         if got != 0 {
             let u = rng.next_unit();
-            st.people_trickle[p] = u * if st.sparse { -2.0 } else { -0.25 };
+            st.vehicle_trickle[p] = u * if st.sparse { -2.0 } else { -0.25 };
             return Ok(got);
         }
     }
     Ok(0)
 }
 
-/// A per-player vehicle dispatcher (`0x509240` / `0x5093E0`).
-type VehicleEach = fn(&DensityInputs, &mut DensityState, &mut Lcg, &mut dyn AmbientPlacer, usize, i32) -> Result<i32, String>;
+/// A per-player people dispatcher (`0x509240` / `0x5093E0`).
+type PeopleEach = fn(&DensityInputs, &mut DensityState, &mut Lcg, &mut dyn AmbientPlacer, usize, i32) -> Result<i32, String>;
 
-/// `FUN_005091E0` / `FUN_00509380`: the vehicle batch / trickle walk. Each player not in mode 7 / 8 (or in it with
+/// `FUN_005091E0` / `FUN_00509380`: the people batch / trickle walk. Each player not in mode 7 / 8 (or in it with
 /// `range < 15`) gets `min(n, 2)` (`0x40B160`) from the per-player dispatcher.
-fn vehicle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32, each: VehicleEach) -> Result<i32, String> {
+fn people_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, n: i32, each: PeopleEach) -> Result<i32, String> {
     if n <= 0 {
         return Ok(0);
     }
@@ -511,35 +537,35 @@ fn vehicle_walk(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, place
     Ok(placed)
 }
 
-/// `FUN_00509240` (`edi` = the player): a vehicle batch firing draws a key `62 + 8u` and a count `min(draw & 3, 1)`,
+/// `FUN_00509240` (`edi` = the player): a people batch firing draws a key `62 + 8u` and a count `min(draw & 3, 1)`,
 /// calls the placer and always resets the timer to a negative draw.
-fn vehicle_batch(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
+fn people_batch(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
     if p > 2 {
         return Ok(0);
     }
-    st.vehicle_batch[p] += inp.dt;
-    if !above(st.vehicle_batch[p], 0.1) || n <= 0 {
+    st.people_batch[p] += inp.dt;
+    if !above(st.people_batch[p], 0.1) || n <= 0 {
         return Ok(0);
     }
     let reach = rng.next_unit() * 8.0 + 62.0;
     let count = (rng.next_draw() & 3).min(1) as i32;
     let got = call(placer, rng, 0x509326, batch_slot(p), (count, 0xA, 0.0, reach, false))?;
-    st.vehicle_batch[p] = rng.next_unit() * if st.sparse { -2.0 } else { -0.25 };
+    st.people_batch[p] = rng.next_unit() * if st.sparse { -2.0 } else { -0.25 };
     Ok(got)
 }
 
-/// `FUN_005093E0` (`esi` = the player): one vehicle from the trickle list (key 8); always resets the timer to a negative
+/// `FUN_005093E0` (`esi` = the player): people from the trickle list (key 8); always resets the timer to a negative
 /// draw (`[0xDFDB5C]` = -1.0 when the flag is set).
-fn vehicle_trickle(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
+fn people_trickle(inp: &DensityInputs, st: &mut DensityState, rng: &mut Lcg, placer: &mut dyn AmbientPlacer, p: usize, n: i32) -> Result<i32, String> {
     if p > 2 {
         return Ok(0);
     }
-    st.vehicle_trickle[p] += inp.dt;
-    if !above(st.vehicle_trickle[p], 0.5) || n <= 0 {
+    st.people_trickle[p] += inp.dt;
+    if !above(st.people_trickle[p], 0.5) || n <= 0 {
         return Ok(0);
     }
     let got = call(placer, rng, 0x50943B, Some(p + 2), (1, 0xA, 0.0, 8.0, false))?;
-    st.vehicle_trickle[p] = rng.next_unit() * if st.sparse { -1.0 } else { -0.25 };
+    st.people_trickle[p] = rng.next_unit() * if st.sparse { -1.0 } else { -0.25 };
     Ok(got)
 }
 
@@ -641,15 +667,15 @@ mod tests {
         DensityInputs {
             players: 1,
             focus: 1,
-            desired_people: [2, 0, 0],
             desired_vehicles: [2, 0, 0],
-            live_people: 0,
+            desired_people: [2, 0, 0],
             live_vehicles: 0,
+            live_people: 0,
             mode: [6, 0, 0],
             range: [0.0; 3],
             band: [0.0; 3],
             crowd: 0.0,
-            vehicles_off: 0,
+            people_off: 0,
             dt: 1.0 / 60.0,
         }
     }
@@ -657,7 +683,7 @@ mod tests {
     /// A placer error ends the frame as an error (the seam is loud when nothing answers it).
     #[test]
     fn a_placer_error_is_the_frames_error() {
-        let mut st = DensityState { vehicle_batch: [1.0; 3], ..DensityState::default() };
+        let mut st = DensityState { people_batch: [1.0; 3], ..DensityState::default() };
         let err = density_update(&inputs(), &mut st, &mut Lcg::new(1), &mut Refuse).unwrap_err();
         assert!(err.contains("0x00509326"), "{err}");
     }
@@ -675,10 +701,10 @@ mod tests {
     fn a_nan_crowd_sets_the_flag() {
         let mut st = DensityState::default();
         let inp = DensityInputs {
-            desired_people: [12, 0, 0],
-            desired_vehicles: [6, 0, 0],
-            live_people: 24,
-            live_vehicles: 6,
+            desired_vehicles: [12, 0, 0],
+            desired_people: [6, 0, 0],
+            live_vehicles: 24,
+            live_people: 6,
             crowd: f32::NAN,
             ..inputs()
         };
