@@ -46,8 +46,8 @@ then the roads reached through the junctions at each end, breadth first through 
 `0x64A600` with its grow), gate P11. `RoadIntersections` is `ComponentMap<RoadArms>`: the component map
 that the `RtPopMembership` map `0x17BFA80` shares, with its remove (`ComponentMap::remove`, `0x64A0D0` =
 `0x621C40`: the slot emptied, then the run after it placed again), gate P15
-(`tests/component_map_gate.rs`) on both captures' maps. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
-`PopulationWorld::tick` does not call `density_update` yet. The road `FUN_00503020` fills list `p` from is
+(`tests/component_map_gate.rs`) on both captures' maps. Its callers `FUN_00503020`, `FUN_005049B0` and `FUN_00504C10`
+are ported (below) but not wired, so `PopulationWorld::tick` does not call `density_update` yet. The road `FUN_00503020` fills list `p` from is
 the active road nearest player `p`: `RoadTable::nearest` (`0x4DF0C0`, each road's entry box grown by the
 radius, its lookup and lane types) with `PathSpline::nearest` (`0x461540`, the nearest of the path's points
 through the entry's matrix, then the projection on the segment after it), gate P12
@@ -58,8 +58,14 @@ derivative `0x41BED0`, the direction and the flat across vector through the entr
 ports `FUN_00503020`'s per-player section `0x503603..0x503CA7` (`player_roads`, gate P14,
 `tests/player_roads_gate.rs`, run from the head's own frame on the mid-mission capture): the words
 `0xED557C` / `0xED558C` / `0xED562C` / `0xED563C`, the frame's carried forward vector and `+0x4C`, the
-`RtPopMembership` call it makes (`Membership`) and the fill request of list `p`. The head and the tail of
-`0x503020` are not ported; nothing calls `player_roads` yet.
+`RtPopMembership` call it makes (`Membership`) and the fill request of list `p`. `ambient_driver` is the
+whole function (gate P17, `tests/ambient_driver_gate.rs`, `0x503020` run whole on both captures, as captured
+and rewritten): the head (`player_head`: the vehicle the player drives or left, the `RtPopMembership`
+removals, the left vehicle's kind list 2, the physics object's velocity), the section, and the tail: the
+level word `0x503D90`, the heights over the surface `0x503CF0` / `0x504880` (ground and waterline queries),
+the turning players' look-ahead and fill `0x504C10` and the ring point `0x5049B0`. What it reads from other
+systems comes through `DriverSource`; what it hands them comes back as `DriverEvent`s. Nothing calls
+`ambient_driver` yet.
 
 `membership` is that call's consumer, the `RtPopMembership` container `0x17BFA68` (`PopMembership`, gate P16,
 `tests/membership_gate.rs`, run on the mid-mission capture): the make `0x504680`, the add `0x504760`, the
