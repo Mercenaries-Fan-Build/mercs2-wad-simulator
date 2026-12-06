@@ -2418,6 +2418,7 @@ impl EngineHost for GameScriptHost {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
+            mounted_reported: &mut self.loadout_mounted_reported,
             players: &players,
             links: &links,
             stream: stream.as_deref(),
