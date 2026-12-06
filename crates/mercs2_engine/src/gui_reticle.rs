@@ -97,13 +97,23 @@ pub enum Weapon {
     },
 }
 
-/// Code the exe runs that the port has no data for, or retail faults on.
+/// What one tick of [`step`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tick {
+    /// Whether the handlers are posted to.
+    pub posts: bool,
+    /// A seated reticle whose vehicle weapon has a `RuntimeWeaponProjectile` reached `0x5EF519..0x5EF6A6`: the
+    /// muzzle transform, a 500 m cast through `0x4159B0` and the screen projection (`0x6A38A0`, `0x46A5D0`), all
+    /// SecuROM VM thunks or unread, which no stream has ported. UNPORTED (reported by the caller, user rule
+    /// 2026-12-05): the block does nothing here, so the record's screen position (`+0x34`, `+0x38`), its
+    /// screen byte (`[esp+0x13]`, `0x5EF697`) and the changed flag that block sets (`0x5EF6A1`) are left as they
+    /// were, and the tick goes on at `0x5EF6A8` (the scatter) as the exe's does after the block.
+    pub vehicle_cast: bool,
+}
+
+/// Code the exe runs that retail faults on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unported {
-    /// A seated reticle whose vehicle weapon has a `RuntimeWeaponProjectile` takes `0x5EF519..0x5EF6A6`:
-    /// the muzzle transform, a 500 m cast through `0x4159B0` and the screen projection
-    /// (`0x6A38A0`, `0x46A5D0`), all SecuROM VM thunks or unread.
-    VehicleCast,
     /// `FUN_0051DD80` reads the cached `WeaponScatter` row of a held weapon that has none
     /// (`0x51DDD8`: `movss xmm0,[edi+0x14]` with `edi == 0`), which faults in retail.
     NoScatterRow,
@@ -129,7 +139,7 @@ fn f(words: &[u32], i: usize) -> f32 {
 
 /// One tick of `FUN_005EF140` on `record`. `player` is `None` when the owner's player lookup found no
 /// record (the table's default entry, whose first word is 0, `0x5EF19C`..`0x5EF1A4`); `tier` is
-/// `FUN_006C0A40(target)`. Returns whether the handlers are posted to.
+/// `FUN_006C0A40(target)`.
 pub fn step(
     record: &mut [u32],
     player: Option<&Player>,
@@ -137,11 +147,12 @@ pub fn step(
     tier: i32,
     health: &TargetHealth,
     weapon: &Weapon,
-) -> Result<bool, Unported> {
+) -> Result<Tick, Unported> {
     assert_eq!(record.len(), mercs2_script::RETICLE_WORDS, "a reticle record is {} words", mercs2_script::RETICLE_WORDS);
-    let Some(player) = player else { return Ok(false) };
+    let idle = Tick { posts: false, vehicle_cast: false };
+    let Some(player) = player else { return Ok(idle) };
     if player.viewport == -1 || player.remote || player.target < 0 {
-        return Ok(false);
+        return Ok(idle);
     }
     let target = player.target as u32;
     let mut changed = false;
@@ -213,9 +224,10 @@ pub fn step(
 
     // The weapon (`0x5EF4AF..0x5EF718`).
     let mut spread_posted = false;
+    let mut vehicle_cast = false;
     if let Weapon::Held { scatter, projectile } = weapon {
         if player.seated && projectile.is_some() {
-            return Err(Unported::VehicleCast);
+            vehicle_cast = true;
         }
         if let Some((min, _)) = scatter {
             let from_min = min * SCATTER_MIN_TO_RADIANS;
@@ -229,7 +241,7 @@ pub fn step(
             }
         }
     }
-    // The screen position byte (`+0x2D`) is set only by the vehicle cast, which is not reached here.
+    // The screen position byte (`+0x2D`) is set only by the vehicle cast, which does nothing here ([`Tick::vehicle_cast`]).
     let mut posts = changed;
     if (record[W_FLAGS] >> 8) & 0xFF != 0 {
         record[W_FLAGS] &= !0xFF00;
@@ -239,7 +251,7 @@ pub fn step(
         record[W_FLAGS] = (record[W_FLAGS] & !0xFF_0000) | (u32::from(spread_posted) << 16);
         posts = true;
     }
-    Ok(posts)
+    Ok(Tick { posts, vehicle_cast })
 }
 
 #[cfg(test)]
@@ -344,9 +356,11 @@ mod gate {
             let dt = f32::from_bits(hex(c[3]));
             let result = step(&mut record, player(c[2]).as_ref(), dt, c[4].parse().unwrap(), &health(c[5]), &weapon(c[6]));
             let label = format!("{} tick {}", c[0], c[1]);
+            // The emulator stops a case at the vehicle cast (the generator's "cast" rows end their case): the port
+            // must reach it on exactly those rows; the record after it is not compared.
             match (c[7], result) {
-                ("cast", Err(Unported::VehicleCast)) => continue,
-                ("ok", Ok(ret)) => {
+                ("cast", Ok(Tick { vehicle_cast: true, .. })) => continue,
+                ("ok", Ok(Tick { posts: ret, vehicle_cast: false })) => {
                     let want_record: Vec<u32> = c[9].split(' ').map(hex).collect();
                     if u8::from(ret) != c[8].parse::<u8>().unwrap() {
                         bad.push(format!("{label}: returns {ret}, the exe {}", c[8]));
