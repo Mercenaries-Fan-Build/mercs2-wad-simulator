@@ -78,6 +78,11 @@ impl UnitCatalog {
         Ok(())
     }
 
+    /// The ambient spawn's draw `0x4E86E0` from `list` ([`PopulationLists::draw`]): the unit, 0 for none.
+    pub fn draw(&mut self, list: u32, rng: &mut Lcg) -> Result<u32, String> {
+        self.lists.draw(list, &self.entries, rng)
+    }
+
     /// Whether `list` is a `PopulationList` key.
     pub fn has_list(&self, list: u32) -> bool {
         self.entries.contains_key(&list)
