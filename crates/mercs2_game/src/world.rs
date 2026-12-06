@@ -2888,10 +2888,12 @@ impl Mercs2Game {
                     // The weapon the hero holds: its `RuntimeInventory`'s primary (`FUN_00527500`), the
                     // Carbine `SetAllWeapons` gave it, placed in its hand by the link solve.
                     let holding = self.player.entity.is_some_and(|pe| mercs2_engine::combat::inventory::primary_weapon(&ctx.world.borrow(), pe).is_some());
+                    let stance = self.player.stance(&ctx.world.borrow()).unwrap_or_else(|e| panic!("[player] {e}"));
                     let frame = self.onfoot.map(
                         &record,
                         mercs2_engine::onfoot::OnFootContext {
                             player: &self.player,
+                            stance,
                             look: camera.forward(),
                             armed: holding && !self.player.swim.is_swimming(),
                             aim_mode,
