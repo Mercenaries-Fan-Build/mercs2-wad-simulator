@@ -266,6 +266,115 @@ impl PathSpline {
         let off = [0, 1, 2].map(|c| sse::sub(sse::add(sse::mul(u[c], along), from[c]), p[c]));
         Ok(PathNearest { segment: j, t: Some(sse::add(sse::mul(self.fractions[j], f), t)), distance_sq: square(off) })
     }
+
+    /// `FUN_00461470` (`edx` = the path, `edi` = &segment, stack &u, `xmm0` = t; ret 4): the segment `t` falls in and
+    /// where in it. `t` is clamped with `comiss` (above 1.0: 1.0; below 0.0: 0.0; a NaN passes). The shares (`+0x34`)
+    /// are summed in order; the first segment whose running sum is at least the clamped `t` (`comiss; jae`, so not for
+    /// a NaN) is taken, with `u` = (t - the sum before it) / its share, or 0.0 when its share equals 0
+    /// (`ucomiss` / `lahf` / `jnp`, -0.0 too). None taken (or fewer than two points): segment `max(n - 2, 0)`, `u` 1.0
+    /// (`0x4614C6`).
+    pub fn locate(&self, t: f32) -> (i32, f32) {
+        // f32::clamp tests `t < min` then `t > max`: a NaN and -0.0 pass unchanged, as the two `comiss`.
+        let tc = t.clamp(0.0, ONE);
+        let last = self.points.len() as i32 - 1;
+        let mut sum = 0.0f32;
+        for i in 0..last.max(0) as usize {
+            let before = sum;
+            sum = sse::add(sum, self.fractions[i]);
+            if sum >= tc {
+                let share = self.fractions[i];
+                let u = if share == 0.0 { 0.0 } else { sse::div(sse::sub(tc, before), share) };
+                return (i as i32, u);
+            }
+        }
+        (if last - 1 > 0 { last - 1 } else { 0 }, ONE)
+    }
+
+    /// `FUN_0041BED0` (`eax` = segment, `edx` = the path, `esi` = &point, `edi` = &tangent, stack u; ret 4): the cubic
+    /// Hermite point and its derivative on segment `segment` at `u`, the two unit tangents (`+0x30`) scaled by the
+    /// segment's chord (`+0x28`). Basis h11 = u²·u - u², h01 = (u² - h11) - h11, h10 = (h11 + u) - u², h00 = 1 - h01;
+    /// derivative d11 = (u²·3.0 - u) - u, d01 = (u - u²) × `[0xDFDB60]` (6.0), d10 = ((d11 + 1) - u) - u,
+    /// d00 = -0.0 - d01; each coordinate summed `((p0·b00 + t0·b10) + p1·b01) + t1·b11`.
+    /// A segment below 0 or at least `n - 1` writes the point 0 and not the tangent (`0x41C175`): `None`.
+    pub fn evaluate(&self, segment: i32, u: f32) -> Option<([f32; 3], [f32; 3])> {
+        if segment < 0 || segment >= self.points.len() as i32 - 1 {
+            return None;
+        }
+        let s = segment as usize;
+        let c = self.chords[s];
+        let (p0, p1) = (self.points[s], self.points[s + 1]);
+        let (a, b) = (self.tangents[s], self.tangents[s + 1]);
+        let t0 = [sse::mul(a[0], c), sse::mul(a[1], c), sse::mul(a[2], c)];
+        let t1 = [sse::mul(b[0], c), sse::mul(b[1], c), sse::mul(b[2], c)];
+        let u2 = sse::mul(u, u);
+        let h11 = sse::sub(sse::mul(u2, u), u2);
+        let h01 = sse::sub(sse::sub(u2, h11), h11);
+        let h10 = sse::sub(sse::add(h11, u), u2);
+        let h00 = sse::sub(ONE, h01);
+        let point = [
+            sse::add(sse::add(sse::add(sse::mul(p0[0], h00), sse::mul(h10, t0[0])), sse::mul(p1[0], h01)), sse::mul(h11, t1[0])),
+            sse::add(sse::add(sse::add(sse::mul(p0[1], h00), sse::mul(h10, t0[1])), sse::mul(p1[1], h01)), sse::mul(h11, t1[1])),
+            sse::add(sse::add(sse::add(sse::mul(p0[2], h00), sse::mul(h10, t0[2])), sse::mul(p1[2], h01)), sse::mul(t1[2], h11)),
+        ];
+        let d11 = sse::sub(sse::sub(sse::mul(u2, HERMITE_THREE), u), u);
+        let d01 = sse::mul(sse::sub(u, u2), HERMITE_SIX);
+        let d10 = sse::sub(sse::sub(sse::add(d11, ONE), u), u);
+        let d00 = sse::sub(NEG_ZERO, d01);
+        let tangent = [
+            sse::add(sse::add(sse::add(sse::mul(d00, p0[0]), sse::mul(d10, t0[0])), sse::mul(p1[0], d01)), sse::mul(d11, t1[0])),
+            sse::add(sse::add(sse::add(sse::mul(p0[1], d00), sse::mul(d10, t0[1])), sse::mul(p1[1], d01)), sse::mul(d11, t1[1])),
+            sse::add(sse::add(sse::add(sse::mul(p0[2], d00), sse::mul(d10, t0[2])), sse::mul(p1[2], d01)), sse::mul(d11, t1[2])),
+        ];
+        Some((point, tangent))
+    }
+
+    /// `FUN_004DC990` (stdcall path, entry matrix, &point, &direction, &across, `xmm0` = t; ret 0x14): the road's frame
+    /// at `t` in the world. [`PathSpline::locate`], then [`PathSpline::evaluate`] at `u` (through `fld` / `fstp`); the
+    /// tangent normalised (`(z² + y²) + x²`, the root `0x401740` stored by `fst`; a root equal to 0 on the x87 stack
+    /// gives 0, else `(inv·x, inv·y, z·inv)`); the point through `D3DXVec3TransformCoord` (`0x96BC70`) and the unit
+    /// tangent through `D3DXVec3TransformNormal` (`0x96BC76`) with the matrix; then `across` = the direction turned
+    /// flat, `(-0.0 - dir.z, 0, dir.x)` over the root of `dir.x² + (-0.0 - dir.z)²` (0 when that root is 0), as
+    /// `(inv·a, inv·0.0, dir.x·inv)`.
+    ///
+    /// When `evaluate` writes no tangent (a path of fewer than two points), retail normalises the stack slot it left
+    /// (`[esp+0x10..]` of `0x4DC990`'s frame, never written): the port reads 0 there (catalog #87).
+    pub fn frame(&self, matrix: &[f32; 16], t: f32) -> Result<PathFrame, String> {
+        let (segment, u) = self.locate(t);
+        let (point, tangent) = self.evaluate(segment, x87_copy(u)).unwrap_or(([0.0; 3], [0.0; 3]));
+        let root = x87::fsqrt(square(tangent));
+        let unit = if root == 0.0 {
+            [0.0; 3]
+        } else {
+            let inv = sse::div(ONE, x87::st(root));
+            [sse::mul(inv, tangent[0]), sse::mul(inv, tangent[1]), sse::mul(tangent[2], inv)]
+        };
+        let point = d3dx::vec3_transform_coord(point, matrix, d3dx::RCPPS_ONE_CAPTURE_CPU).map_err(|e| format!("0x4DCA7B: {e}"))?;
+        let direction = d3dx::vec3_transform_normal(unit, matrix);
+        let a = sse::sub(NEG_ZERO, direction[2]);
+        let root = x87::fsqrt(sse::add(sse::mul(direction[0], direction[0]), sse::mul(a, a)));
+        let across = if root == 0.0 {
+            [0.0; 3]
+        } else {
+            let inv = sse::div(ONE, x87::st(root));
+            [sse::mul(inv, a), sse::mul(inv, 0.0), sse::mul(direction[0], inv)]
+        };
+        Ok(PathFrame { point, direction, across })
+    }
+}
+
+/// `-0.0` (`[0xBEAA2C]`).
+const NEG_ZERO: f32 = -0.0;
+/// `[0xBA8990]` = 3.0: `0x41BED0`'s derivative.
+const HERMITE_THREE: f32 = 3.0;
+/// `[0xDFDB60]` = 6.0 (`.data`; read as a constant, no writer found: density_update.md): `0x41BED0`'s derivative.
+const HERMITE_SIX: f32 = 6.0;
+
+/// What `0x4DC990` writes: the point on the road, its unit direction and the flat direction across it, in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathFrame {
+    pub point: [f32; 3],
+    pub direction: [f32; 3],
+    pub across: [f32; 3],
 }
 
 /// `[0xB9B700]` = 5.0: `0x461540` answers the nearest point itself below this squared distance.
