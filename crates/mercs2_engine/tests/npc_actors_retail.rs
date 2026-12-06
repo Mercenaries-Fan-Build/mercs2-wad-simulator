@@ -139,8 +139,9 @@ fn holds_a_soldier_node(ecs: &std::cell::RefCell<mercs2_core::World>, e: mercs2_
 /// Stimulus 29, HibernationControl's second 41, HumanAnimationSystem 42, EquipmentLink 81, SoundEffect 85, ObjectScript
 /// 89 (the capture's soldier set, `npc_actors/activation.md` §1.2), on the entity bound to the key; nothing of the
 /// queued ones has run (no `RuntimeInventory`). The drain runs them: HumanAnimationSystem's complete finds no
-/// `RuntimeInventory` (EquipmentLink's `FUN_00667210`, vtable `0xBCC4D4`, makes it after), and the soldier then holds a
-/// zeroed one; the unported ones it went past are 29, 85 and 89. Negative control: the same complete with
+/// `RuntimeInventory` (EquipmentLink's `FUN_00667210`, vtable `0xBCC4D4`, makes it after), and the soldier then holds one
+/// whose only slot is the equipped primary its spawn-loop weapon fills (`FUN_00527E70`); the unported ones it went past
+/// are 29, 85 and 89. Negative control: the same complete with
 /// EquipmentLink's run before HumanAnimationSystem's (the port's old order) has idx42 find the record. A template
 /// without an EquipmentLink or a `_HumanPhysics` record (the hero's starting boat) makes no entity and queues nothing.
 #[test]
@@ -211,7 +212,15 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     let n = drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), std::mem::take(&mut ops), &mut wired(&mut sw));
     assert_eq!(n.idx42_inventory, [(soldier, None)], "idx42 finds no RuntimeInventory: EquipmentLink's complete comes after");
     assert!(holds_a_soldier_node(&ecs, e), "the soldier's idx42 built its LandMovement node through the streaming world");
-    assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
+    // The spawn worker's EquipmentLink loop gave the soldier its template's one weapon (`0x80007212`, `bIsEquipped`):
+    // the complete's children walk is logged and `FUN_00527E70` makes it the equipped primary.
+    let carried: Vec<_> = mercs2_engine::combat::inventory::carried(&ecs.borrow(), e).into_iter().map(|(w, c)| (w, c.flags)).collect();
+    assert_eq!(carried.len(), 1);
+    assert_eq!(guids.borrow().key_of(carried[0].0).and_then(|k| guids.borrow().scene(k).map(|r| r.template)), Some(0x8000_7212));
+    assert_eq!(
+        (*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record")).clone(),
+        RuntimeInventory { equipped_primary: Some(carried[0].0), ..RuntimeInventory::default() }
+    );
     assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85), (soldier, OC_SOLDIER, 89)]);
     {
         let w = ecs.borrow();
@@ -258,7 +267,22 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
     assert_eq!(n.idx42_inventory, [(hero, None)], "idx42 finds no RuntimeInventory");
     let e = guids.borrow().entity_of(hero).expect("bound");
     assert!(holds_a_soldier_node(&ecs, e), "the hero's idx42 built its LandMovement node through the streaming world");
-    assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("EquipmentLink's record"), RuntimeInventory::default());
+    // The spawn worker's EquipmentLink loop gave the hero its template's four weapons, in its rows' order (`0x8000436F`
+    // and `0x80002331` with `bIsEquipped`, `0x80005FD3`, `0x8000437B`): the complete's children walk is logged and
+    // `FUN_00527E70` fills the slots from the edges.
+    let carried: Vec<_> = mercs2_engine::combat::inventory::carried(&ecs.borrow(), e).into_iter().map(|(w, _)| w).collect();
+    let templates: Vec<u32> = carried.iter().map(|&w| guids.borrow().key_of(w).and_then(|k| guids.borrow().scene(k).map(|r| r.template)).expect("a weapon key")).collect();
+    assert_eq!(templates, [0x8000_436F, 0x8000_2331, 0x8000_5FD3, 0x8000_437B]);
+    assert_eq!(
+        (*ecs.borrow().get::<&RuntimeInventory>(e).expect("EquipmentLink's record")).clone(),
+        RuntimeInventory {
+            equipped_primary: Some(carried[0]),
+            equipped_secondary: Some(carried[1]),
+            last_primary: Some(carried[3]),
+            last_secondary: Some(carried[2]),
+            ..RuntimeInventory::default()
+        }
+    );
     let listeners: Vec<u8> = n.unported.iter().map(|&(_, _, i)| i).collect();
     assert_eq!(listeners, [29, 48, 49, 85, 89]);
     // idx42's table install (0x667DF7..): the on-foot hero's current record is Upright / Idle, whose +0x1D and +0x1E
