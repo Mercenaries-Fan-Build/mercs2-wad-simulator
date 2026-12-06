@@ -14755,23 +14755,27 @@ mod retail {
         // and +0xB4 (one damage message each); the step's pump hands the messages to the owner's +0xE4, which takes
         // 0x2003 off the block; from the next step the cast reads 0x2003 as 0 and returns at 0x44D16D. The car
         // drives on for the rest of the frames.
+        // Each frame's posts went into the slots 0.. of the emptied queue, which keep their bytes once drained: the
+        // frame's new messages are the slots 0..(its increase of the subscribers' takings).
+        let link = rt.havok_game.links.link_index(BroadphaseHandle::Entity(b)).unwrap_or_else(|e| panic!("{e}"));
         let mut strikes = Vec::new();
         for k in 0..30 {
+            let before = rt.havok_game.damage_queue.taken[3];
             drive(&mut rt, &mut ecs, &mut player, 1, "ram");
             let q = &rt.havok_game.damage_queue;
             strikes.push(q.taken[3]);
             assert!(rt.havok_game.owner_messages().is_empty(), "frame {k}: the step's pump took every owner message");
             assert_eq!((q.queue.count, q.queue.pending), (0, [0; 8]), "frame {k}: the subscribers drained the damage queue");
             assert!(q.taken.iter().all(|&n| n == q.taken[3]), "frame {k}: each of the five subscribers took every message: {:?}", q.taken);
+            for slot in &q.queue.slots[..q.taken[3] - before] {
+                let d = DamageMessage::from_slot(slot);
+                assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "frame {k}: the damage message 0x433820 posts");
+            }
         }
         println!("[car-runtime] the ram: damage messages after each frame {strikes:?}");
         let first = strikes.iter().position(|&n| n > 0).expect("the forward cast strikes the crashable block");
         assert!(strikes[first..].iter().all(|&n| n == strikes[first]), "the strikes stop once the pump took 0x2003 off: {strikes:?}");
         assert!(!rt.havok.entities.bodies[b].has_property(PROPERTY_CRASH_ENERGY), "the owner's +0xE4 took 0x2003 off the block");
-        // The last message the subscribers took is the struck block's (the queue keeps a drained slot's bytes).
-        let link = rt.havok_game.links.link_index(BroadphaseHandle::Entity(b)).unwrap_or_else(|e| panic!("{e}"));
-        let d = DamageMessage::from_slot(&rt.havok_game.damage_queue.queue.slots[0]);
-        assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "the damage message 0x433820 posts");
         // Control: no seats or player table for the frame.
         let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
