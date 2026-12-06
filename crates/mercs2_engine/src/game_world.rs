@@ -8774,6 +8774,7 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
             let pos = [2349.77, -33.96, 1492.03];
             sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
             // Each weapon `owner` carries as (offset from owner, its template, edge hardpoint, edge flags, RPL serial).
@@ -8841,6 +8842,7 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
             sw.attach_players(players.clone());
             let posts = |sw: &mut StreamingWorld| -> Vec<crate::subscriber_queue::LinkEvent> {
@@ -8934,6 +8936,7 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
             // The player's own key kept apart from the spawned keys (a Players container row refuses its key too).
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
             sw.attach_players(players.clone());
