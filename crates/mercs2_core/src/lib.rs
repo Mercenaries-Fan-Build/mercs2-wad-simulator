@@ -56,13 +56,18 @@ pub use components::{RtHuman, RT_HUMAN_FLAGS_3E_LIVE};
 /// addresses — the `Name` index `Pg.GetGuidByName` reads, the SceneObject rows with their activation
 /// state, the key ↔ ECS-entity link and the runtime key counter.
 pub mod guidmap;
-pub use guidmap::{GuidMap, LayerOp, LayerRecord, ModelInstance, PoseRecord, RenderNode, RenderNodeClass, RuntimeSceneObject, SceneRow, TransformWrite, RUNTIME_KEY_BASE};
+pub use guidmap::{
+    GuidMap, LayerOp, LayerRecord, ModelInstance, PoseRecord, RenderNode, RenderNodeClass, RuntimeSceneObject, SceneRow, Signature, TransformWrite, RUNTIME_KEY_BASE,
+    SIGNATURE_ON_INSERT,
+};
 
 /// The `RuntimePhysicalLink` relation `0x00DF9110` (see `physical_link.rs`): owner → attached rows in the
 /// exe's bucket order, written by `Object.Attach`, read by the attachment bindings and the ray expander; and
 /// the `RuntimeEntranceLink` relation `0x00DF9210`, the same container class.
 pub mod physical_link;
-pub use physical_link::{EntranceLinkRecord, LinkContainerRecord, LinkRecord, LinkRelation, RuntimeEntranceLinks, RuntimePhysicalLinks};
+pub use physical_link::{
+    EntranceLinkRecord, LinkContainerRecord, LinkCursor, LinkRecord, LinkRelation, RiderLinkRecord, RiderLinks, RuntimeEntranceLinks, RuntimePhysicalLinks, SeatLinkRecord, SeatLinks,
+};
 
 pub mod activation;
 pub mod d3dx;
