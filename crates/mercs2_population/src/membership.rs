@@ -157,6 +157,30 @@ pub struct MemberAt {
     pub direction: i32,
 }
 
+/// The arguments of `0x551C60` ([`PopMembership::vehicle_ahead`]) its answer depends on: `&point`, `skip`, `lane`,
+/// `direction`, `t`, `road` and `mode` (the last).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AheadQuery {
+    pub point: [f32; 3],
+    pub skip: u32,
+    pub lane: i32,
+    pub direction: i32,
+    pub t: f32,
+    pub road: u32,
+    pub mode: i32,
+}
+
+/// What `0x551C60` answers ([`PopMembership::vehicle_ahead`]): the key (0 for none) and what it wrote through its
+/// pointers — `&t_found` and `&speed` always, `&position` and `&distance` once the member's transform was read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AheadAnswer {
+    pub key: u32,
+    pub t_found: f32,
+    pub position: Option<[f32; 3]>,
+    pub distance: Option<f32>,
+    pub speed: f32,
+}
+
 /// The `RtPopMembership` container `0x17BFA68` with the state its consumer keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopMembership {
@@ -340,6 +364,75 @@ impl PopMembership {
             }
         }
         Ok(n as u32)
+    }
+
+    /// `FUN_00551C60` (cdecl &point, skip, lane, direction, t, road, &position, &distance, &speed, &t_found, mode; plain
+    /// `ret` at `0x551E6D` / `0x552020` / `0x552036`), gate P26. The `RtPathMember` rows of `road` in the cursor's order
+    /// (`0x6499F0` / `0x649A80` on `0xDF9810`); each member other than `skip` (`0x551D04`) with a [`PopMembership::row`]
+    /// on `road`: a kind-2 row (`+0xF`) with `+0x10` bit 0 is passed over and with bit 1 skips the lane tests; else its
+    /// lane (`+0xC`, `movsx`) must be `lane` and, unless `mode` is 2, its direction (`+0xE`) `direction`, negated for
+    /// mode 1. Of those the one behind (`t` above its `+4`, the largest from 0.0 up) and the one ahead (above `t`, the
+    /// smallest up to 1.0), the later one on a tie (`comiss; jb`). With `direction` > 0 the one ahead, else the one
+    /// behind: `t_found` its t, `speed` 0.0; none answers key 0. Its transform ([`RoadSource::transform`]; none: key 0):
+    /// the position, the distance (the x87 root `0x401740` of `(dz² + dy²) + dx²`, member less point, stored f32); its
+    /// actor and velocity (`velocity`: `0x432740`, `None` for no actor, which answers the key with speed 0.0; else the
+    /// vcall `+0x4C`), and the speed, the root of `(vy² + vz²) + vx²`, negated (`fchs`) unless the velocity's dot with
+    /// the member's forward — the z axis of its quaternion scaled by `2 / |q|²` (`[0xB92874]`) — is above 0.0
+    /// (`[0xB9B690]`, `comiss; jbe`).
+    pub fn vehicle_ahead(&self, src: &dyn RoadSource, velocity: &mut dyn FnMut(u32) -> Result<Option<[f32; 3]>, String>, q: &AheadQuery) -> Result<AheadAnswer, String> {
+        use mercs2_physics::hkp::{sse, x87};
+        let any_direction = q.mode == 2;
+        let want_direction = if q.mode == 1 { q.direction.wrapping_neg() } else { q.direction };
+        let (mut behind, mut behind_t) = (0u32, 0.0f32);
+        let (mut ahead, mut ahead_t) = (0u32, 1.0f32);
+        for &(r, member) in &self.path_members.rows {
+            if r != q.road || member == q.skip {
+                continue;
+            }
+            let Some(row) = self.row(member)? else { continue };
+            if row.road != q.road {
+                continue;
+            }
+            let lane_free = row.kind == 2 && {
+                if row.last & 1 != 0 {
+                    continue;
+                }
+                row.last & 2 != 0
+            };
+            if !lane_free && (i32::from(row.lane) != q.lane || (!any_direction && i32::from(row.direction) != want_direction)) {
+                continue;
+            }
+            if q.t > row.t && row.t >= behind_t {
+                (behind, behind_t) = (member, row.t);
+            }
+            if row.t > q.t && ahead_t >= row.t {
+                (ahead, ahead_t) = (member, row.t);
+            }
+        }
+        let (key, t_found) = if q.direction > 0 { (ahead, ahead_t) } else { (behind, behind_t) };
+        let mut out = AheadAnswer { key: 0, t_found, position: None, distance: None, speed: 0.0 };
+        if key == 0 {
+            return Ok(out);
+        }
+        let Some((at, quat)) = src.transform(key) else { return Ok(out) };
+        out.position = Some(at);
+        let [qx, qy, qz, qw] = quat;
+        let n = sse::div(2.0, sse::add(sse::add(sse::add(sse::mul(qx, qx), sse::mul(qy, qy)), sse::mul(qz, qz)), sse::mul(qw, qw)));
+        let (a, b) = (sse::mul(qz, n), sse::mul(qw, n));
+        let forward = [
+            sse::add(sse::mul(qy, b), sse::mul(qx, a)),
+            sse::sub(sse::mul(qy, a), sse::mul(qx, b)),
+            sse::sub(sse::add(sse::mul(qw, b), sse::mul(qz, a)), 1.0),
+        ];
+        let d = [sse::sub(at[0], q.point[0]), sse::sub(at[1], q.point[1]), sse::sub(at[2], q.point[2])];
+        let sum = sse::add(sse::add(sse::mul(d[2], d[2]), sse::mul(d[1], d[1])), sse::mul(d[0], d[0]));
+        out.distance = Some(x87::st(x87::fsqrt(sum)));
+        out.key = key;
+        let Some(v) = velocity(key)? else { return Ok(out) };
+        let dot = sse::add(sse::add(sse::mul(v[2], forward[2]), sse::mul(v[1], forward[1])), sse::mul(forward[0], v[0]));
+        let root = x87::fsqrt(sse::add(sse::add(sse::mul(v[1], v[1]), sse::mul(v[2], v[2])), sse::mul(v[0], v[0])));
+        out.speed = x87::st(if dot > 0.0 { root } else { -root });
+        Ok(out)
     }
 
     /// `FUN_005006A0` = `[0x245F3C8]` = `0x56AFE0` (cdecl member): [`KindList::remove`] on each of the four lists.
