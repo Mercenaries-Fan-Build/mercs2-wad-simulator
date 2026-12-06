@@ -777,6 +777,105 @@ impl TransitionQueueGame {
     }
 }
 
+/// One 12-byte message of the AI message ring `0x12476F0`: `{guid, event, arg}` (the posters' `esi` record, e.g. the
+/// instant seat's at `0x53A24E`..`0x53A25A`; the HumanStateMachine reader takes `+0x00` as the guid and `+0x04` as the
+/// event, `0x2475197`).
+pub type AiMessage = [u32; 3];
+
+/// The AI message ring's subscribers, in bit order (PROVEN: the mask `[0x12476AC]` = `0x3F` in the mid-mission and
+/// new-game captures, and the handle words, each `~bit`, in both: `[[0x14A5DBC]+0xC4]` = `~0`, `[0xD6CB74]` = `~1`,
+/// `[0xD6CBF0]` = `~2`, `[0xD6CC04]` = `~3`, `[0x14B7E48]` = `~4`, `[[0x15386D0]+0x04]` = `~5`;
+/// `handoff/parity/ws-anim11/`). The subscribe is `0x45DF90` (the lowest clear bit of the sixteen-bit mask, `~bit`, 0
+/// when all sixteen are taken), so this is also their order of registration:
+/// - bit 0: the event system's listeners (pop at `0x5ECAF4`, at most 0xAA);
+/// - bit 1: the seat pump `0x532F80`'s ring loop (pops at `0x532FEA` / `0x53301E`, 0x10, each to `0x53F400`);
+/// - bit 2: the object `0x4CD2E0`'s reader (pops at `0x4CD2FF` / `0x4CD7CF`, one);
+/// - bit 3: the HumanStateMachine's event reader, moved code `0x2474FD0` (`0x4F90C0`, `jmp [0x2458CE0]`, called by the
+///   master tick at `0x4C9916`; 0x10 a pop): ported, [`crate::spawn::hsm_ring_reader`];
+/// - bit 4: the animation system (moved `0x2463780`, one a pop, each to `0x696D70`);
+/// - bit 5: the AI's handle block `[0x15386D0]` `+0x04` (pop at `0x5FDA7E`, one).
+pub const AI_RING_SUBSCRIBERS: [Subscriber; 6] = [
+    Subscriber { bit: 0, reader: 0x5E_CAF4, name: "the event system's listeners", stream: "vehicles", per_pop: 0xAA },
+    Subscriber { bit: 1, reader: 0x53_F400, name: "the seat pump's ring loop", stream: "vehicles", per_pop: 0x10 },
+    Subscriber { bit: 2, reader: 0x4C_D2E0, name: "the object 0x4CD2E0's reader", stream: "unassigned", per_pop: 1 },
+    Subscriber { bit: 3, reader: 0x0247_4FD0, name: "the HumanStateMachine's event reader", stream: "anim", per_pop: 0x10 },
+    Subscriber { bit: 4, reader: 0x69_6D70, name: "the bone controllers' +0x30", stream: "anim", per_pop: 1 },
+    Subscriber { bit: 5, reader: 0x5F_DA10, name: "the AI's message reader", stream: "ai", per_pop: 1 },
+];
+
+/// [`AI_RING_SUBSCRIBERS`]' index of the HumanStateMachine's event reader (bit 3).
+pub const AI_RING_HSM: usize = 3;
+
+/// The AI message ring (post `0x423D10`, pop `0x4CEBA0`; [`mercs2_core::broadcast`], gated against the exe there)
+/// with retail's subscribers registered in their order ([`AI_RING_SUBSCRIBERS`]), their channels, and how many
+/// messages each logging subscriber has taken since the game began. The game holds one, beside the transition queue
+/// ([`crate::havok::HavokGame::ai_ring`]).
+pub struct AiRingGame {
+    pub ring: mercs2_core::broadcast::BroadcastQueue<AiMessage, u16>,
+    pub channels: [mercs2_core::broadcast::Channel; 6],
+    pub taken: [usize; 6],
+}
+
+impl Default for AiRingGame {
+    fn default() -> Self {
+        let mut ring = mercs2_core::broadcast::BroadcastQueue::new();
+        let channels = AI_RING_SUBSCRIBERS.map(|_| ring.subscribe().expect("a fresh ring has sixteen free bits"));
+        AiRingGame { ring, channels, taken: [0; 6] }
+    }
+}
+
+impl AiRingGame {
+    /// The post `0x423D10`: whether the message went in (a full ring or a set gate byte drops it).
+    pub fn post(&mut self, message: AiMessage) -> bool {
+        self.ring.post(message) == mercs2_core::broadcast::Posted::Queued
+    }
+
+    /// One pop `0x4CEBA0` of at most `most` messages for subscriber `sub` (an index of [`AI_RING_SUBSCRIBERS`]).
+    pub fn pop(&mut self, sub: usize, most: usize) -> Result<Vec<AiMessage>, String> {
+        let channel = *self.channels.get(sub).ok_or_else(|| format!("the AI message ring has no subscriber {sub}"))?;
+        let mut buffer = vec![[0u32; 3]; most];
+        let n = self.ring.consume(channel, &mut buffer);
+        buffer.truncate(n);
+        Ok(buffer)
+    }
+
+    /// Subscriber `sub`'s reader (an index of [`AI_RING_SUBSCRIBERS`], one of the five unported ones: not
+    /// [`AI_RING_HSM`], an error), popping its messages until a pop answers 0. **LOG**: each message is reported on one
+    /// stderr line naming the subscriber, its retail bit, its reader, the stream that owns it and the message's words,
+    /// and nothing else follows from it. The reader's own conditions on running are not modelled. Answers the messages
+    /// it popped.
+    pub fn drain_reader(&mut self, sub: usize) -> Result<usize, String> {
+        let s = AI_RING_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the AI message ring has no subscriber {sub}"))?;
+        if sub == AI_RING_HSM {
+            return Err(format!("the AI message ring's subscriber bit {} ({}) is ported: its reader is not a logging drain", s.bit, s.name));
+        }
+        let mut taken = 0;
+        loop {
+            let messages = self.pop(sub, s.per_pop)?;
+            if messages.is_empty() {
+                break;
+            }
+            for m in &messages {
+                eprintln!(
+                    "[ai-ring] LOG: subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes guid 0x{:08X} event 0x{:08X} arg 0x{:08X}",
+                    s.bit, s.name, s.reader, s.stream, m[0], m[1], m[2]
+                );
+            }
+            taken += messages.len();
+        }
+        self.taken[sub] += taken;
+        Ok(taken)
+    }
+
+    /// The five logging readers ([`Self::drain_reader`]) in bit order.
+    pub fn drain_logging_readers(&mut self) -> Result<(), String> {
+        for sub in (0..AI_RING_SUBSCRIBERS.len()).filter(|&s| s != AI_RING_HSM) {
+            self.drain_reader(sub)?;
+        }
+        Ok(())
+    }
+}
+
 /// The queue a logging reader pops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue {
