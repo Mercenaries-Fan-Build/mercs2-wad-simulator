@@ -402,7 +402,7 @@ impl EngineFireHost<'_> {
 }
 
 impl FireHost for EngineFireHost<'_> {
-    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]), its `+0x20` the captures' ([`RECORD_BYTE_20`]).
+    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]), its `+0x20` the captures' `0x04` (`RECORD_BYTE_20`).
     fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String> {
         let guids = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?;
         Ok(guids.runtime_scene(weapon).map(|_| WeaponRecord { byte_20: RECORD_BYTE_20 }))
@@ -623,5 +623,28 @@ mod tests {
         assert_eq!((h.physical_link_row(1), h.prop_physics_row(1), h.model_name_row(1)), (Ok(false), Ok(false), Ok(None)));
         assert_eq!(h.spawn(0x8000_0001, &WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] }), Ok(0));
         assert!(h.reported.contains(&0x0053_1986));
+    }
+
+    /// A player's round through the crate's round spawn `FUN_00531850` on the engine host, as the fire pass's closure calls
+    /// it: the template's PhysicalLink / `_PropPhysics` / ModelName reads answer no row, the poolable round finds the pool
+    /// empty, the spawn worker is reported and makes none, so the spawn answers 0 and leaves the pool and counters as
+    /// they were, with no RuntimeProjectile registered.
+    #[test]
+    fn a_players_round_through_the_engine_host_is_reported_and_none() {
+        use crate::combat::projectile::FlightState;
+        use crate::combat::round_spawn::{init_round, spawn_round, RoundParams};
+        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
+        let t = WeaponTemplates::default();
+        let mut h = host(&gm, &mut q, &mut rep);
+        h.templates = Some(&t);
+        let (mut world, mut state) = (mercs2_core::World::new(), FlightState::default());
+        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let mut params = RoundParams { shooter: 0x4000_4E98, owner: 0x4000_4E98, weapon: 0x4000_5256, player: 0x4000_0014, flags: 2, ..RoundParams::default() };
+        let frame = WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0] };
+        let got = spawn_round(&mut world, &mut state, &mut h, 0x8000_569F, &frame, &mut params, |w, s, h, k, p| init_round(w, s, h, &links, &mut |_, _| (false, None), k, p));
+        assert_eq!(got, Ok(0));
+        assert!(h.reported.contains(&0x0053_1986), "the spawn worker reported");
+        assert_eq!((state.spawn.pooled, state.spawn.unpooled), (0, 0));
+        assert_eq!(world.query::<&crate::combat::components::RuntimeProjectile>().iter().count(), 0, "no round registered");
     }
 }
