@@ -201,12 +201,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
         Err(unheld(guid, "the deactivation FUN_004F6AB0"))
     }
-    /// `FUN_006656D0`: a negative id returns at once (`0x006656E0`); any other clears its bit in `0x00DF6D08`.
+    /// `FUN_006656D0`: a negative id returns at once (`0x006656E0`); any other clears its bit in `guid`'s `Flags` row
+    /// `0x00DF6D08` ([`GuidMap::signature_remove`]).
     fn row_removed(&mut self, guid: u32, id: i16) -> Result<(), String> {
-        if id < 0 {
-            return Ok(());
-        }
-        Err(unheld(guid, &format!("the id bitset 0x00DF6D08 (id {id})")))
+        self.guids.signature_remove(guid, id)
     }
     fn unmark_sound(&mut self, guid: u32) -> Result<(), String> {
         Err(unheld(guid, "the RuntimeSoundEffect container 0x017BF068"))
@@ -386,8 +384,8 @@ mod tests {
     }
 
     /// The queue the host lends is the one the producer and drain use; a negative id sets nothing, any other id sets
-    /// its bit in the guid's `Flags` row (`FUN_00665590`); every unheld container is a named error; template rows wait
-    /// for the templates.
+    /// its bit in the guid's `Flags` row (`FUN_00665590`) and `FUN_006656D0` clears it again; every unheld container is a
+    /// named error; template rows wait for the templates.
     #[test]
     fn the_host_queues_and_names_what_it_does_not_hold() {
         let (mut gm, mut q) = (GuidMap::new(), DeleteQueue::default());
@@ -398,6 +396,10 @@ mod tests {
         assert_eq!(h.guids.signature(1), None, "a negative id makes no row");
         assert_eq!(h.row_added(1, 236), Ok(()));
         assert_eq!(h.guids.signature_bits(1), vec![236]);
+        assert_eq!(h.row_removed(1, 237), Ok(()));
+        assert_eq!(h.guids.signature_bits(1), vec![236], "a clear bit: nothing (FUN_006656D0, 0x665756)");
+        assert_eq!(h.row_removed(1, 236), Ok(()));
+        assert_eq!(h.guids.signature_bits(1), Vec::<u16>::new(), "FUN_006656D0 clears the bit");
         assert!(h.fake_row(1).unwrap_err().contains("0x017BED98"));
         assert!(h.kill_human(1).unwrap_err().contains("FUN_00521700"));
         assert!(h.kill_other(1).unwrap_err().contains("0x00524864"));
