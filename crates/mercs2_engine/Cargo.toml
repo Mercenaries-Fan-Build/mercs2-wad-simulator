@@ -168,5 +168,9 @@ name = "civ_build_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "vehicle_mode_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "mercs2_ini_retail"
 required-features = ["retail"]
