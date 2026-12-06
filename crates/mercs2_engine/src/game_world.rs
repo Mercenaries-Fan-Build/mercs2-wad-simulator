@@ -3048,13 +3048,20 @@ impl StreamingWorld {
                 e
             }
         };
+        // GetTransform `0x665AF0` as the listeners read it: the RuntimeSceneObject record ModelName's complete made, else
+        // the SceneObject row.
+        let frame = {
+            let guids = self.guids.borrow();
+            let row = guids.scene_rotation(key).map(|rot| (row.pos, rot));
+            crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).ok_or_else(|| format!("human 0x{key:08X}: 0x665AF0 answers no transform"))?
+        };
         Ok(HavokOp::ActivateHuman {
             entity,
             guid: key,
             template,
             physics,
-            position: Vec3::from(row.pos),
-            rotation: Quat::from_array(row.quat),
+            position: Vec3::from(frame.pos),
+            rotation: Quat::from_array(frame.quat),
             ai_record: self.templates.ai_words.get(&template).copied(),
             listeners: from_physics,
             controller,
