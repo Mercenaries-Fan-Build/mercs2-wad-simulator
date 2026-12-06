@@ -2638,6 +2638,15 @@ pub struct StreamingWorld {
     /// The RuntimeEntranceLink relation `0xDF9210`: vehicle → entrance object rows, which the spawn worker's
     /// EntranceLink loop adds ([`Self::spawn_entrances`]).
     entrance_links: mercs2_core::RuntimeEntranceLinks,
+    /// The RiderLink relation `0xDF8408` (seat → rider), the templates' rows first ([`Self::new`]); the spawn worker's
+    /// RiderLink loop and its SeatLink loop's `Rider` arm add to it ([`Self::spawn_riders`], [`Self::spawn_seats`]).
+    rider_links: mercs2_core::RiderLinks,
+    /// The SeatLink relation `0xDF8188` (vehicle → seat), the templates' rows first; the spawn worker's SeatLink loop
+    /// adds to it ([`Self::spawn_seats`]).
+    seat_links: mercs2_core::SeatLinks,
+    /// The `Rider` container `0xDF8388`'s rows of placed keys, from their layers' records
+    /// ([`mercs2_formats::seat_link::placed_riders`]); the templates' rows are [`TemplateRecords::riders`].
+    placed_riders: std::collections::HashMap<u32, Vec<mercs2_formats::seat_link::Rider>>,
     /// The script host's player concern ([`Self::attach_players`]): its roster is the Players relation
     /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
     /// attached: a pending owner other than 0 is then an error.
@@ -2888,7 +2897,15 @@ impl StreamingWorld {
     /// terrain model hash (for the tile LOD swap). The world starts with no layer loaded: placed
     /// entities arrive through the layer requests queued on `guids` ([`step`](Self::step)). The
     /// templates' `Name` records enter the name index first, so a layer's later registration of a
-    /// template's name does not displace it.
+    /// template's name does not displace it, and their `flgs` records are their `Flags` rows
+    /// ([`mercs2_core::GuidMap::set_signature`]).
+    ///
+    /// The RiderLink and SeatLink relations start with the templates' rows, added in the archive's order
+    /// ([`TemplateRecords::rider_link_seeds`], [`TemplateRecords::seat_link_seeds`]), as the world load leaves them
+    /// (the captures' containers hold them first, in their buckets: core `the_template_*_links_sit_where_the_world_load_put_them`).
+    /// The load's adds go through `FUN_00649180`, whose `FUN_00665590` call would give a template owner the container's
+    /// bit: every seeding owner's `flgs` record holds it already (`every_link_seed_owner_holds_its_containers_bit`), so
+    /// the port adds the rows alone; the add listener `0x5182C0` does nothing for a template (negative) owner.
     pub fn new(
         wad: wad::Wad,
         templates: TemplateRecords,
@@ -2904,6 +2921,17 @@ impl StreamingWorld {
             for (k, name) in &templates.names {
                 gm.register_name(mercs2_formats::hash::pandemic_hash_m2(name), *k);
             }
+            for (k, bits) in &templates.signatures {
+                gm.set_signature(*k, bits);
+            }
+        }
+        let mut rider_links = mercs2_core::RiderLinks::new();
+        for s in &templates.rider_link_seeds {
+            rider_links.insert(s.owner, s.attached, s.sub_key, mercs2_core::RiderLinkRecord { words: [s.record[0], s.record[1], s.record[2]] });
+        }
+        let mut seat_links = mercs2_core::SeatLinks::new();
+        for s in &templates.seat_link_seeds {
+            seat_links.insert(s.owner, s.attached, s.sub_key, mercs2_core::SeatLinkRecord { hardpoint: s.record[0], name: s.record[1] });
         }
         StreamingWorld {
             scope,
@@ -2916,6 +2944,9 @@ impl StreamingWorld {
             world,
             links: None,
             entrance_links: mercs2_core::RuntimeEntranceLinks::new(),
+            rider_links,
+            seat_links,
+            placed_riders: std::collections::HashMap::new(),
             players: None,
             resource_nodes: std::collections::HashMap::new(),
             machine_stand_ins: std::collections::HashSet::new(),
@@ -2993,6 +3024,16 @@ impl StreamingWorld {
     /// The RuntimeEntranceLink relation `0xDF9210` ([`Self::spawn_entrances`] writes it).
     pub fn entrance_links(&self) -> &mercs2_core::RuntimeEntranceLinks {
         &self.entrance_links
+    }
+
+    /// The RiderLink relation `0xDF8408` ([`Self::spawn_riders`] and [`Self::spawn_seats`] write it).
+    pub fn rider_links(&self) -> &mercs2_core::RiderLinks {
+        &self.rider_links
+    }
+
+    /// The SeatLink relation `0xDF8188` ([`Self::spawn_seats`] writes it).
+    pub fn seat_links(&self) -> &mercs2_core::SeatLinks {
+        &self.seat_links
     }
 
     /// Share the script host's player concern: its roster is the Players relation (`0x00DF9BE0`, index 2 of
@@ -3633,6 +3674,17 @@ impl StreamingWorld {
         self.layer_lights.insert(layer, (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory)));
         self.lights_dirty = true;
         let own_links = mercs2_formats::physical_link::placed_physical_links(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
+        // The layer's own `Rider` rows enter the container `0xDF8388` set-or-overwrite by (key, seat), before the
+        // post-pass's SeatLink loops look them up.
+        for (k, rows) in mercs2_formats::seat_link::placed_riders(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            let held = self.placed_riders.entry(k).or_default();
+            for r in rows {
+                match held.iter_mut().find(|o| o.seat == r.seat) {
+                    Some(o) => *o = r,
+                    None => held.push(r),
+                }
+            }
+        }
 
         {
             let gm = &mut *self.guids.borrow_mut();
@@ -3694,6 +3746,13 @@ impl StreamingWorld {
     /// row (INFERRED: `0x6496B0`'s fallback to the template's row goes through the SceneObject row, so a key an
     /// earlier destroy took, a link child, answers none).
     fn destroy(&mut self, key: u32) -> Result<(), String> {
+        self.destroy_request(key, true)
+    }
+
+    /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
+    /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
+    /// b5)` ([`Self::destroy_entity`]).
+    fn destroy_request(&mut self, key: u32, b5: bool) -> Result<(), String> {
         if self.guids.borrow().scene(key).is_none() {
             return Ok(());
         }
@@ -3702,7 +3761,7 @@ impl StreamingWorld {
             self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             self.population_density_deactivate(key);
         }
-        self.destroy_entity(key, true)
+        self.destroy_entity(key, b5)
     }
 
     /// `FUN_006748C0(key, 0, b4, b6, b5)`'s link side, the request's `+7` low nibble 0 (`0x674BBC`), with `b5` =
@@ -3715,17 +3774,19 @@ impl StreamingWorld {
     ///   `0x674C53`: [`Self::remove_entity_rows`]) and every RuntimeEntranceLink row naming it as attached
     ///   (`0x677310(0xDF9210, entrance)` at `0x674C56`), before its RuntimePhysicalLink row goes; any other child is
     ///   listed (`0x674C66`);
-    /// - the SeatLink / RiderLink walk (`0x674CD3..0x674FCA`, which also lists the riders and posts link-event kind 7
-    ///   for each player rider, `0x6751E0..0x67523E`) and the RuntimeEquipmentLink walk (`0x674FF4..0x6750BD`): not
-    ///   ported, the port holding no such rows (LOG); the RuntimeConstraintLink walk (`0x6750E5..0x6751AC`) has no
-    ///   rows (no worldentity class `ConstraintLink`, count 0 in both captures);
+    /// - the SeatLink / RiderLink walk (`0x674CD3..0x674FCA`, which lists the seats' riders and destroys the seats, and
+    ///   posts link-event kind 7 for each player rider, `0x6751E0..0x67523E`): not ported (the vehicles stream's next
+    ///   part), one LOG line for a key that owns SeatLink rows, whose seats and riders stay; the RuntimeEquipmentLink
+    ///   walk (`0x674FF4..0x6750BD`): not ported, the port holding no such rows (LOG); the RuntimeConstraintLink walk
+    ///   (`0x6750E5..0x6751AC`) has no rows (no worldentity class `ConstraintLink`, count 0 in both captures);
     /// - each listed child destroyed the same way, `FUN_006748C0(child, 0, b4, b6, b5)` (`0x675276`): no
     ///   deactivation and no `0x4F2980` gate of its own (the gate is not ported);
     /// - the key's own rows ([`Self::remove_entity_rows`]; the SceneObject erase is `0x67580F`);
-    /// - every RuntimePhysicalLink row naming the key as attached (`0x677310(0xDF9110, key)`, `0x675D2F`), and, with
-    ///   `b5`, every RuntimeEntranceLink row naming it (`0x675D6B`); the RiderLink, RuntimeEquipmentLink,
-    ///   RuntimeConstraintLink and SeatLink erases between them (`0x675D3A`, `0x675D45`, `0x675D5A`, `0x675D65`) find
-    ///   no rows in the port.
+    /// - every RuntimePhysicalLink row naming the key as attached (`0x677310(0xDF9110, key)`, `0x675D2F`), every
+    ///   RiderLink row naming it (`0x675D3A`), and, with `b5`, every SeatLink row (`0x675D65`) and RuntimeEntranceLink
+    ///   row (`0x675D6B`) naming it, each erase with its container's remove listener `0x5181E0`; the
+    ///   RuntimeEquipmentLink and RuntimeConstraintLink erases between them (`0x675D45`, `0x675D5A`) find no rows in
+    ///   the port.
     ///
     /// So a destroyed vehicle leaves no link row naming it or its entrances.
     fn destroy_entity(&mut self, key: u32, erase_as_attached: bool) -> Result<(), String> {
@@ -3754,11 +3815,10 @@ impl StreamingWorld {
                 at = Some(b);
             }
         }
-        let template = self.guids.borrow().scene(key).map(|r| r.template);
-        if let Some(seats) = template.and_then(|t| self.templates.seats.get(&t)).filter(|s| !s.is_empty()) {
+        let seats = self.seat_links.attached_under(key);
+        if !seats.is_empty() {
             eprintln!(
-                "[destroy] LOG: 0x674CD3 the SeatLink / RiderLink walk (riders destroyed, kind-7 posts 0x6751E0; vehicles stream, not ported: no SeatLink rows) for 0x{key:08X} of 0x{:08X}, {} template seats",
-                template.unwrap_or(0),
+                "[destroy] LOG: 0x674CD3 the SeatLink / RiderLink walk (seats and their riders destroyed, kind-7 posts 0x6751E0; vehicles stream, not ported) for 0x{key:08X}: its {} SeatLink rows, seats {seats:08X?}, stay",
                 seats.len()
             );
         }
@@ -3770,7 +3830,16 @@ impl StreamingWorld {
         }
         self.remove_entity_rows(key);
         self.erase_physical_rows_naming(key)?;
+        // `0x677310(0xDF8408, key)` (`0x675D3A`): every RiderLink row naming the key as attached, each with the
+        // container's remove listener `0x5181E0`.
+        while let Some(owner) = self.rider_links.erase_first_attached(key)? {
+            self.physical_link_removed(owner, key);
+        }
         if erase_as_attached {
+            // `0x677310(0xDF8188, key)` (`0x675D65`), then RuntimeEntranceLink's (`0x675D6B`).
+            while let Some(owner) = self.seat_links.erase_first_attached(key)? {
+                self.physical_link_removed(owner, key);
+            }
             self.erase_entrance_rows_naming(key)?;
         }
         Ok(())
@@ -4062,8 +4131,9 @@ impl StreamingWorld {
     /// - out of every viewer's range with the template's `HibernationControl` Flags set, the entity is
     ///   removed again and the spawn returns `None`;
     /// - otherwise `FUN_00673070`'s link gate (`0x67316F..0x6731B4`) lets its loops run: the PhysicalLink
-    ///   children are spawned and linked ([`Self::spawn_links`]), then the entrances ([`Self::spawn_entrances`]);
-    ///   its RiderLink loop (`0x673B3D`, riders spawned on `0xDF8408`) is not ported;
+    ///   children are spawned and linked ([`Self::spawn_links`]), then the entrances ([`Self::spawn_entrances`]), the
+    ///   riders ([`Self::spawn_riders`]) and the seats with their `Rider` rows' riders ([`Self::spawn_seats`])
+    ///   ([`Self::link_loops`]);
     /// - a kept key answers its template's `Equipment` row from here on ([`Self::bind_equipment`]);
     /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`),
     ///   its link children with it ([`Activator`]); its visual follows at the next presented step.
@@ -4323,32 +4393,165 @@ impl StreamingWorld {
     /// `FUN_00673070`'s loops past its link gate (`0x6731B4..0x674592`) for `owner` of `template` at the transform
     /// `pos` / `quat`, in its order: PhysicalLink ([`Self::spawn_links`], `own` its own rows and `serial` its serial's
     /// start), ConstraintLink (`0x6733D6..0x673753`, no rows: no worldentity class `ConstraintLink`), EntranceLink
-    /// ([`Self::spawn_entrances`]), RiderLink (`0x673B3D..0x673DC7`, [`Self::report_rider_links`]). The
-    /// EquipmentLink loop (`0xDF7A08` → `0xDF9510` + RPL, `0x673DF7..0x674146`) and the SeatLink loop (`0xDF8188`,
-    /// `0x674173..0x67458A`) that follow are not ported (the vehicles stream's next part, with the RiderLink and
-    /// SeatLink relations).
+    /// ([`Self::spawn_entrances`]), RiderLink ([`Self::spawn_riders`]), EquipmentLink (`0xDF7A08` → `0xDF9510` + RPL,
+    /// `0x673DF7..0x674146`: not ported, the vehicles stream's next part, onto `CarriedBy`), SeatLink
+    /// ([`Self::spawn_seats`]).
     fn link_loops(&mut self, owner: u32, template: u32, own: &[mercs2_formats::physical_link::PhysicalLink], pos: [f32; 3], quat: [f32; 4], serial: u32) -> Result<(), String> {
         self.spawn_links(owner, template, own, pos, quat, serial)?;
         self.spawn_entrances(owner, template, pos, quat)?;
-        self.report_rider_links(owner, template);
+        self.spawn_riders(owner, template, pos, quat)?;
+        self.spawn_seats(owner, pos, quat)
+    }
+
+    /// The SceneObject row's template (`FUN_005857E0` on `0x17C02D8`, `+0x14`), as a link cursor's climb reads it
+    /// (`0x649AFC..0x649B12`).
+    fn template_reader(&self) -> impl Fn(u32) -> Option<u32> {
+        let guids = self.guids.clone();
+        move |k| guids.borrow().scene(k).map(|r| r.template)
+    }
+
+    /// `FUN_00673070`'s RiderLink loop (`0x673B3D..0x673DC7`) for the new key `owner` of `template`: an inline cursor
+    /// on `0xDF8408` keyed by the TEMPLATE (`0x673B35`: `[ebp+0xC]` into `+8` / `+0xC`; climb byte 1, index 1
+    /// `0xDF843C`), which a template key never climbs out of. Per row (the attached key read at the cursor's bucket,
+    /// `0x673BB1..0x673BC6`):
+    /// - a key that is not negative skips the row (`jge 0x673DB8`);
+    /// - else the next key (`[mgr+0x10]++`, `0x673BD5`) is spawned from the rider template at the owner's transform,
+    ///   `FUN_00673070(new, rider, &xf, 0)` (`0x673BE6`; [`Self::spawn_link_child`], which takes the key and makes the
+    ///   same call);
+    /// - the new key's SceneObject row loses `+0x1B` bits 6/7 (`0x673D54`) and `FUN_006745A0` copies a template
+    ///   record's bits into its `+0x1A` / `+0x1B` (`0x673D58`): NOT PORTED, as on the other spawn paths (the port's
+    ///   SceneObject row holds no `+0x1A` / `+0x1B`);
+    /// - the row's record is read at the cursor's bucket again (`0x673D5D..0x673D8E`, after the spawn) and
+    ///   `FUN_00649180(&0xDF8408, owner, new, new, &record)` (`0x673DB3`; `[0xDF8410]` bit 1 set, so the sub-key is
+    ///   the new key) adds the row ([`Self::rider_link_insert`]).
+    ///
+    /// The seat templates own the 38 template rows (36 naming a rider): a seat the SeatLink loop spawns runs this loop
+    /// in its own `FUN_00673070` and gets its default rider, key seat + 1 when the seat spawns no child before it.
+    fn spawn_riders(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let template_of = self.template_reader();
+        let mut c = self.rider_links.open(template, true, &template_of);
+        while let Some(b) = c.bucket() {
+            let (attached, _, _) = self.rider_links.row_at(b).ok_or_else(|| format!("0x673BB1: the RiderLink cursor of 0x{template:08X} stands on the empty bucket {b}"))?;
+            if (attached as i32) < 0 {
+                let new = self.spawn_link_child(attached, pos, quat)?;
+                let (_, _, record) =
+                    self.rider_links.row_at(b).ok_or_else(|| format!("0x673D68: the RiderLink row under the cursor of 0x{template:08X} went in its rider's spawn (bucket {b})"))?;
+                let record = *record;
+                self.rider_link_insert(owner, new, new, record)?;
+            }
+            self.rider_links.advance(&mut c, &template_of);
+        }
         Ok(())
     }
 
-    /// `FUN_00673070`'s RiderLink loop (`0x673B3D..0x673DC7`): the cursor `0x6499F0(&0xDF8408, template, 1, 1)` walks
-    /// the template's RiderLink rows (keyed by `arg2`, the template, at `0x673B45`); for each whose attached key is
-    /// negative it takes the next key (`[mgr+0x10]++`, `0x673BD8`), spawns the rider `FUN_00673070(new, rider, &xf,
-    /// 0)` (`0x673BE6`), clears the new row's `+0x1B` bits 6/7, calls `0x6745A0` and inserts the RiderLink row
-    /// `0x649180(&0xDF8408, owner, new, new, record)` (`0x673DB3`; sub-key 0 when the container has no second key).
-    /// NOT PORTED (main's ruling, 2026-12-06: the RiderLink / SeatLink relations are the next part): one report line
-    /// per row it would spawn, and no key is taken.
-    fn report_rider_links(&self, owner: u32, template: u32) {
-        for &rider in self.templates.rider_links.get(&template).map(Vec::as_slice).unwrap_or(&[]) {
-            if (rider as i32) < 0 {
-                eprintln!(
-                    "[spawn] LOG: 0x673BE6 the RiderLink loop (vehicles stream, not ported) would spawn rider 0x{rider:08X} for 0x{owner:08X} of 0x{template:08X}"
-                );
+    /// `FUN_00673070`'s SeatLink loop (`0x674173..0x67458A`) for `owner`: an inline cursor on `0xDF8188` keyed by the
+    /// OWNER (`0x674170`: `[ebp+8]`; climb byte 1, index 1 `0xDF81BC`), so its own rows first, then (a key above 0)
+    /// its SceneObject template's, each `NAME` once: a seat a row of its own already names is not spawned again from
+    /// the template's row. Per row:
+    /// - an attached key that is not negative skips the row (`jge 0x674549`): the owner's own seats;
+    /// - else the next key is spawned from the seat template at the owner's transform (`0x67420C..0x674221`,
+    ///   [`Self::spawn_link_child`]; its own loops run, the seat's RiderLink loop among them), its SceneObject row's
+    ///   `+0x1B` bits 6/7 and `FUN_006745A0` NOT PORTED as above (`0x674395`, `0x674399`);
+    /// - the row's record, read at the cursor's bucket again (`0x67439E..0x6743D5`), names the seat (`+4`, the
+    ///   `NAME`): the `Rider` row the owner answers for it (`FUN_00649440(&0xDF8388, NAME, owner)`, `0x6743E3`;
+    ///   [`Self::rider_row`]). With one:
+    ///   - the seat's rider, its first RiderLink row's attached key (`FUN_00648D80` on index 1 from its home,
+    ///     `0x6743F2..0x674418`), when not 0, is destroyed: `FUN_004F2A90({rider, 0, 0, 0, 0})` (`0x674436`;
+    ///     [`Self::destroy_request`] with `+5` clear);
+    ///   - the row's rider unit, when not 0 and `[0xDFBD77]` (`Net.IsClient`) is 0, is spawned by `FUN_00674660`
+    ///     (`0x67445E`, [`Self::spawn_link_child`]); with `[0xDFBD74]` (`Net.IsEnabled`, 1 in the image and in both
+    ///     captures, in single player too) `FUN_006B2F70({rider, SceneObject +0x1A bit 2})` (`0x67449A`) queues it for
+    ///     the network (VM slot `0x245E900` = `0x551650`: a record into the 0x400-entry queue counted at
+    ///     `[0x17C11B8]`): not ported, one LOG line; then `FUN_00649180(&0xDF8408, seat, rider, rider, &{0, 0, 0})`
+    ///     (`0x6744D0`, [`Self::rider_link_insert`]);
+    /// - `FUN_00649180(&0xDF8188, owner, seat, NAME, &record)` (`0x674544`, the record read again at the bucket;
+    ///   [`Self::seat_link_insert`]).
+    fn spawn_seats(&mut self, owner: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        /// `[0xDFBD74]` `Net.IsEnabled`, `[0xDFBD77]` `Net.IsClient`: 1 and 0 in the image (`.data` `0xDFBD70`) and in
+        /// both captures; their writer `0x6CEEBA` publishes the net session's role. The port is the host.
+        const NET_IS_ENABLED: bool = true;
+        const NET_IS_CLIENT: bool = false;
+        let template_of = self.template_reader();
+        let mut c = self.seat_links.open(owner, true, &template_of);
+        while let Some(b) = c.bucket() {
+            let (attached, _, _) = self.seat_links.row_at(b).ok_or_else(|| format!("0x6741F0: the SeatLink cursor of 0x{owner:08X} stands on the empty bucket {b}"))?;
+            if (attached as i32) < 0 {
+                let seat = self.spawn_link_child(attached, pos, quat)?;
+                let record = |sw: &Self, at: &str| {
+                    sw.seat_links
+                        .row_at(b)
+                        .map(|(_, _, r)| *r)
+                        .ok_or_else(|| format!("{at}: the SeatLink row under the cursor of 0x{owner:08X} went in its seat's spawn (bucket {b})"))
+                };
+                let name = record(self, "0x6743A9")?.name;
+                if let Some(row) = self.rider_row(owner, name) {
+                    if let Some(rider) = self.rider_links.first_attached_under(seat).filter(|&r| r != 0) {
+                        self.destroy_request(rider, false)?;
+                    }
+                    if row.rider != 0 && !NET_IS_CLIENT {
+                        let rider = self.spawn_link_child(row.rider, pos, quat)?;
+                        if NET_IS_ENABLED {
+                            eprintln!(
+                                "[spawn] LOG: 0x67449A FUN_006B2F70 the network spawn queue 0x17C11B8 (net, not ported, no stream) for rider 0x{rider:08X} (0x{:08X}) of seat 0x{seat:08X}",
+                                row.rider
+                            );
+                        }
+                        self.rider_link_insert(seat, rider, rider, mercs2_core::RiderLinkRecord::default())?;
+                    }
+                }
+                let record = record(self, "0x6744E7")?;
+                self.seat_link_insert(owner, seat, record.name, record)?;
             }
+            self.seat_links.advance(&mut c, &template_of);
         }
+        Ok(())
+    }
+
+    /// `FUN_00649440(&0xDF8388, seat, owner)`: the `Rider` container's cursor on `owner` (climb byte `!(flags >> 3) &
+    /// 1` = 1, `[0xDF8390]` = 1, the split `0x50026C` masking it with `[0x245D7FC]` = `0xFFFFFF01`), its own rows then
+    /// its SceneObject template's, the first whose sub-key is `seat`. The port holds the templates' rows and the placed
+    /// keys' ([`Self::load_layer`]); no other writer of the container is ported (its 961 / 940 captured rows are 914
+    /// template rows and placed keys' own).
+    fn rider_row(&self, owner: u32, seat: u32) -> Option<mercs2_formats::seat_link::Rider> {
+        let find = |rows: Option<&Vec<mercs2_formats::seat_link::Rider>>| rows.and_then(|r| r.iter().find(|x| x.seat == seat).copied());
+        let own = self.placed_riders.get(&owner).or_else(|| self.templates.riders.get(&owner));
+        if let Some(r) = find(own) {
+            return Some(r);
+        }
+        if (owner as i32) <= 0 {
+            return None;
+        }
+        let template = self.guids.borrow().scene(owner).map(|r| r.template).filter(|&t| t != 0)?;
+        find(self.templates.riders.get(&template))
+    }
+
+    /// `FUN_00649180(&0xDF8408, owner, attached, sub_key, &record)` with what it runs for a new row: `FUN_00665590(owner,
+    /// 0x92)` under `[0xCFB58A]` (`0x649344..0x649363`, [`mercs2_core::GuidMap::signature_add`]), then the container's
+    /// one listener (`+0x78` the object `0x198E1C0`, vtable `0xBB3854`: `+4` `0x5182C0`, `+8` `0x8C1FA0` (`ret 0x10`),
+    /// `+0xC` `0x5181E0`) on the add ([`Self::grid_link_added`]). A row the owner already had under `sub_key` takes
+    /// the record and calls `+8`: nothing.
+    fn rider_link_insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: mercs2_core::RiderLinkRecord) -> Result<(), String> {
+        use mercs2_core::LinkContainerRecord;
+        if !self.rider_links.insert(owner, attached, sub_key, record) {
+            return Ok(());
+        }
+        if mercs2_core::SIGNATURE_ON_INSERT {
+            self.guids.borrow_mut().signature_add(owner, mercs2_core::RiderLinkRecord::ID)?;
+        }
+        self.grid_link_added(owner, attached)
+    }
+
+    /// `FUN_00649180(&0xDF8188, owner, attached, sub_key, &record)`, as [`Self::rider_link_insert`]: `FUN_00665590(owner,
+    /// 0x98)` for a new row, then the container's listener (`0x198E1B8`, vtable `0xBB3844`, `+4` `0x5182C0`).
+    fn seat_link_insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: mercs2_core::SeatLinkRecord) -> Result<(), String> {
+        use mercs2_core::LinkContainerRecord;
+        if !self.seat_links.insert(owner, attached, sub_key, record) {
+            return Ok(());
+        }
+        if mercs2_core::SIGNATURE_ON_INSERT {
+            self.guids.borrow_mut().signature_add(owner, mercs2_core::SeatLinkRecord::ID)?;
+        }
+        self.grid_link_added(owner, attached)
     }
 
     /// `FUN_00673070`'s PhysicalLink loop (`0x6731B4..0x6733A3`) for `owner` of `template`: the cursor
@@ -4745,21 +4948,34 @@ impl StreamingWorld {
         Ok(key)
     }
 
-    /// The root of `key`'s link tree (`0x516390`): its RuntimePhysicalLink owner (index 2, `0xDF9160`), that
-    /// one's, and so on. The exe walks RuntimeEntranceLink `0xDF9210`, SeatLink `0xDF8188` and the other link
-    /// containers after RPL at each step; the port holds only RPL here. The exe has no bound on a cycle; the
-    /// port stops with an error past the relation's row count.
+    /// The root of `key`'s link tree (`0x516390`): from the key, the owner the first container answers among, in
+    /// this order, RuntimePhysicalLink (index 2 `0xDF9160`), RuntimeEntranceLink (`0xDF9260`; `ebx` = `[0xDF9274]` set
+    /// by the split `[0x2455A50]` = `0x46A1E5` before it returns to `0x51639F`), SeatLink (`0xDF81D8`) and RiderLink
+    /// (`0xDF8458`), each owner not 0 restarting the walk at RPL (`0x51640B`, `0x516464`, `0x5164C9`, `0x516538`); an
+    /// owner of 0 falls to the next container. The fifth, `0xDF7A08` (`0xDF7A58`, `0x51653E..0x5165AD`), is the
+    /// EquipmentLink container of template rows, whose attached keys are templates: no runtime or placed key is
+    /// attached there, and the port holds none of its rows. The exe has no bound on a cycle; the port stops with an
+    /// error past the relations' row count.
     fn link_root(&self, key: u32) -> Result<u32, String> {
-        let Some(links) = &self.links else { return Ok(key) };
-        let links = links.borrow();
+        let links = self.links.as_ref().map(|l| l.borrow());
+        let bound = links.as_ref().map_or(0, |l| l.len()) + self.entrance_links.len() + self.seat_links.len() + self.rider_links.len();
         let mut k = key;
-        for _ in 0..=links.len() {
-            match links.owner_of(k) {
-                Some(o) if o != 0 => k = o,
-                _ => return Ok(k),
+        for _ in 0..=bound {
+            let owner = [
+                links.as_ref().and_then(|l| l.owner_of(k)),
+                self.entrance_links.owner_of(k),
+                self.seat_links.owner_of(k),
+                self.rider_links.owner_of(k),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|&o| o != 0);
+            match owner {
+                Some(o) => k = o,
+                None => return Ok(k),
             }
         }
-        Err(format!("0x00516390: the RuntimePhysicalLink owners of 0x{key:08X} form a cycle"))
+        Err(format!("0x00516390: the link owners of 0x{key:08X} form a cycle"))
     }
 
     /// The RuntimePhysicalLink container's add listeners on a new (`owner`, `child`) row, in chain order:
@@ -7400,9 +7616,9 @@ mod stream_collision_tests {
             assert_eq!(check(PlacedControl::NewRowSerial), Some(0));
             assert_eq!(check(PlacedControl::OwnAfterTemplate), Some(30));
             assert_eq!(check(PlacedControl::EntrancesFirst), Some(0));
-            // The RiderLink loop's input (reported, not ported): the templates' rows as both captures hold them in
-            // `0xDF8408`, 38 template-owned, 36 naming a rider template (`handoff/parity/ws-vehicles35/rl_census.txt`).
-            let riders: Vec<u32> = sw.templates.rider_links.values().flatten().copied().collect();
+            // The RiderLink loop's input: the templates' rows as both captures hold them in `0xDF8408`, 38
+            // template-owned, 36 naming a rider template (`handoff/parity/ws-vehicles35/rl_census.txt`).
+            let riders: Vec<u32> = sw.templates.rider_link_seeds.iter().map(|s| s.attached).collect();
             assert_eq!((riders.len(), riders.iter().filter(|&&r| (r as i32) < 0).count()), (38, 36));
         }
 
@@ -7503,6 +7719,161 @@ mod stream_collision_tests {
             }
             assert!(links.borrow().attached_under(carbine).is_empty(), "the Carbine's row to the car went (0x677310(0xDF9110, car))");
             assert!(guids.borrow().scene(carbine).is_some(), "the Carbine stays");
+        }
+
+        /// The captures' RiderLink / SeatLink rows (core `gate_data/rider_seat_link/*.tsv`, `vehicle_bodies/gate/
+        /// rider_seat_links.py`): `(owner, attached, sub-key, record words)` in dense order.
+        fn captured_link_rows(table: &str) -> Vec<(u32, u32, u32, Vec<u32>)> {
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            table
+                .lines()
+                .filter(|l| l.starts_with("r\t"))
+                .map(|l| {
+                    let c: Vec<&str> = l.split('\t').collect();
+                    let a = hex(c[2]);
+                    (hex(c[1]), a, if c[3] == "=" { a } else { hex(c[3]) }, c[4].split(',').map(hex).collect())
+                })
+                .collect()
+        }
+
+        /// `seeds` folded as the container's add does: one row per (owner, sub-key), a later add rewriting the record
+        /// and keeping the first attached key.
+        fn fold_seeds(seeds: impl Iterator<Item = (u32, u32, u32, Vec<u32>)>) -> Vec<(u32, u32, u32, Vec<u32>)> {
+            let mut rows: Vec<(u32, u32, u32, Vec<u32>)> = Vec::new();
+            for (o, a, s, r) in seeds {
+                match rows.iter_mut().find(|x| x.0 == o && x.2 == s) {
+                    Some(x) => x.3 = r,
+                    None => rows.push((o, a, s, r)),
+                }
+            }
+            rows
+        }
+
+        /// The archive's RiderLink / SeatLink template adds (`TemplateRecords::{rider,seat}_link_seeds`, the readers'
+        /// order) are the captures' template rows: folded as the add folds them they are, row for row with attached
+        /// key, sub-key and record, the first 38 / 3422 rows both captures hold (core
+        /// `the_template_*_links_sit_where_the_world_load_put_them` gates their buckets). Every seeding owner's `flgs`
+        /// record holds the container's id (146 / 152), so the load's `FUN_00665590` call changes no template's row.
+        /// Negative control: the seats in `template_seats`' order (by template key) part from the captured rows at
+        /// row 1.
+        #[test]
+        fn the_link_seeds_are_the_captures_template_rows() {
+            use mercs2_core::LinkContainerRecord;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let t = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let seeds = |s: &[mercs2_formats::seat_link::LinkSeed]| fold_seeds(s.iter().map(|x| (x.owner, x.attached, x.sub_key, x.record.clone())));
+            let (riders, seats) = (seeds(&t.rider_link_seeds), seeds(&t.seat_link_seeds));
+            assert_eq!((riders.len(), seats.len()), (38, 3422));
+            for (rl, sl) in [
+                (include_str!("../../mercs2_core/gate_data/rider_seat_link/rl_MM.tsv"), include_str!("../../mercs2_core/gate_data/rider_seat_link/sl_MM.tsv")),
+                (include_str!("../../mercs2_core/gate_data/rider_seat_link/rl_NG.tsv"), include_str!("../../mercs2_core/gate_data/rider_seat_link/sl_NG.tsv")),
+            ] {
+                assert_eq!(captured_link_rows(rl)[..38], riders[..], "RiderLink template rows");
+                assert_eq!(captured_link_rows(sl)[..3422], seats[..], "SeatLink template rows");
+            }
+            for (rows, id) in [(&riders, mercs2_core::RiderLinkRecord::ID), (&seats, mercs2_core::SeatLinkRecord::ID)] {
+                for r in rows.iter() {
+                    assert!(t.signatures.get(&r.0).is_some_and(|b| b.contains(&(id as u16))), "template 0x{:08X} lacks id {id}", r.0);
+                }
+            }
+            let by_key: Vec<(u32, u32, u32, Vec<u32>)> =
+                t.seats.iter().flat_map(|(&k, v)| v.iter().map(move |s| (k, s.template, s.name, vec![s.hard_point, s.name]))).collect();
+            let first_off = by_key.iter().zip(captured_link_rows(include_str!("../../mercs2_core/gate_data/rider_seat_link/sl_MM.tsv"))).position(|(a, b)| *a != b);
+            assert_eq!(first_off, Some(1), "control: template_seats' order");
+        }
+
+        /// The spawn worker's RiderLink and SeatLink loops against the captures (core `gate_data/rider_seat_link/`):
+        /// - the mid-mission car `0x40049FBC` (template `0x800063D8`, spawned here): its seats are its keys plus 7 to
+        ///   plus 11, after its PhysicalLink child and five entrances (no EquipmentLink key between: no negative
+        ///   EquipmentLink row), each its captured `NAME` and record in the captured key order, which is its template's
+        ///   rows' walk order; no seat gets a rider (the hero's row on `0x40049FC6` is `Vehicle.Enter`'s); the car's
+        ///   `Flags` row stays its template's (152 held already);
+        /// - the placed `0x00122502` (template `0x800083E8`, layer `0x50B3FC92`; mid-mission keys `0x40049385..88`): its
+        ///   seat (template `0x8000A3E8`, no RiderLink row of its own) is its first runtime child + 2 and gets, through
+        ///   the template's `Rider` row for its `NAME`, the rider `0x80006879` at + 3 with a zeroed record; the seat's
+        ///   `Flags` row is its template's with RiderLink's 146 added, as captured;
+        /// - the placed new-game boat `0x000B378F` (layer `0x43DC30EE`): its four seats are its first runtime child
+        ///   plus 11 to plus 14 (`0x400052A8..AB`), records as captured.
+        ///
+        /// Negative controls: the car's seats in `NAME` order (a store keyed by name; part at the second seat), and the
+        /// rider spawned before the seat (the key order the capture refutes).
+        #[test]
+        fn the_spawn_loops_seat_and_ride_as_the_exe_does() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let sl_mm = captured_link_rows(include_str!("../../mercs2_core/gate_data/rider_seat_link/sl_MM.tsv"));
+            let rl_mm = captured_link_rows(include_str!("../../mercs2_core/gate_data/rider_seat_link/rl_MM.tsv"));
+            let sl_ng = captured_link_rows(include_str!("../../mercs2_core/gate_data/rider_seat_link/sl_NG.tsv"));
+            // Each captured seat row of `owner` as (offset of the seat from `first`, sub-key, record), by seat key.
+            let seat_rows = |rows: &[(u32, u32, u32, Vec<u32>)], owner: u32, first: u32| {
+                let mut v: Vec<(u32, u32, Vec<u32>)> = rows.iter().filter(|r| r.0 == owner).map(|r| (r.1 - first, r.2, r.3.clone())).collect();
+                v.sort_by_key(|r| r.0);
+                v
+            };
+            let port_rows = |sw: &StreamingWorld, owner: u32, first: u32| {
+                let mut v: Vec<(u32, u32, Vec<u32>)> = sw
+                    .seat_links()
+                    .attached_under(owner)
+                    .into_iter()
+                    .zip(sw.seat_links().records_under(owner))
+                    .map(|(a, r)| (a - first, r.name, vec![r.hardpoint, r.name]))
+                    .collect();
+                v.sort_by_key(|r| r.0);
+                v
+            };
+
+            // The mid-mission car, spawned.
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let car = sw.spawn_unit(0x8000_63D8, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let want = seat_rows(&sl_mm, 0x4004_9FBC, 0x4004_9FBC);
+            assert_eq!(want.iter().map(|r| r.0).collect::<Vec<_>>(), vec![7, 8, 9, 10, 11]);
+            assert_eq!(port_rows(&sw, car, car), want, "the car's seats");
+            for (off, ..) in &want {
+                assert!(sw.rider_links().attached_under(car + off).is_empty(), "seat +{off}: no rider");
+            }
+            assert_eq!(guids.borrow().signature(car), guids.borrow().signature(0x8000_63D8), "the car's Flags row stays its template's");
+            let captured: Vec<u32> = want.iter().map(|r| r.1).collect();
+            let mut by_name = captured.clone();
+            by_name.sort_unstable();
+            assert_eq!(by_name.iter().zip(&captured).position(|(a, b)| a != b), Some(1), "control: seats in NAME order");
+
+            // The placed 0x00122502 and the new-game boat, with their layers.
+            for layer in [0x50B3_FC92u32, 0x43DC_30EE] {
+                guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
+                sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(guids.borrow().layer(layer).map(|r| r.status), Some(2), "layer 0x{layer:08X} loaded");
+            }
+            let first_child = |o: u32| links.borrow().attached_under(o).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let (placed, first) = (0x0012_2502u32, first_child(0x0012_2502));
+            assert_eq!(port_rows(&sw, placed, first), seat_rows(&sl_mm, placed, 0x4004_9385));
+            let seat = first + 2;
+            let rider = sw.rider_links().first_attached_under(seat).expect("the seat's rider");
+            let captured_rider = rl_mm.iter().find(|r| r.0 == 0x4004_9387).expect("the captured rider row");
+            assert_eq!((rider - first, captured_rider.1 - 0x4004_9385), (3, 3), "the rider is the seat's next key");
+            assert_eq!(sw.rider_links().record(seat, rider).map(|r| r.words.to_vec()), Some(captured_rider.3.clone()));
+            assert_eq!(guids.borrow().scene(rider).map(|r| r.template), Some(0x8000_6879));
+            assert_eq!(guids.borrow().scene(seat).map(|r| r.template), Some(0x8000_A3E8));
+            assert!(!sw.templates.rider_link_seeds.iter().any(|s| s.owner == 0x8000_A3E8), "the seat template has no default rider");
+            let mut with_146 = guids.borrow().signature_bits(0x8000_A3E8);
+            assert!(!with_146.contains(&146));
+            with_146.push(146);
+            with_146.sort_unstable();
+            assert_eq!(guids.borrow().signature_bits(seat), with_146, "the seat's Flags row: its template's and 146");
+            assert_ne!(rider - first, 2, "control: a rider spawned before its seat would take + 2");
+
+            let boat = 0x000B_378F;
+            assert_eq!(port_rows(&sw, boat, first_child(boat)), seat_rows(&sl_ng, boat, 0x4000_529D));
+            assert_eq!(seat_rows(&sl_ng, boat, 0x4000_529D).iter().map(|r| r.0).collect::<Vec<_>>(), vec![11, 12, 13, 14]);
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
