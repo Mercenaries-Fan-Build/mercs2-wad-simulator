@@ -1295,9 +1295,8 @@ impl GameScriptHost {
     /// - the weapon is the character's vehicle weapon when seated, else its held one. `FUN_00527500` is
     ///   `jmp [0x24590D0]`, whose slot holds `0x00518F40` in both captures: `RuntimeInventory +0x00`
     ///   (primary), else `FUN_00526F30` (unread), which the port takes as `primary_weapon`'s fallback.
-    ///   The port's guns are the `WeaponStatsStandIn` stats stand-in, so the `WeaponScatter` row is the
-    ///   stats' `(scatter_min, scatter_max)` and a `RuntimeWeaponProjectile` is read only when the
-    ///   entity has one.
+    ///   Its `WeaponScatter` row is its template's (`0x5EF6AA`, [`crate::game_world::StreamingWorld::weapon_scatter_row`])
+    ///   and its `RuntimeWeaponProjectile` the one its WeaponProjectileBase complete built, when it has one.
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
         use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
         use mercs2_script::GuiTick;
@@ -1327,10 +1326,9 @@ impl GameScriptHost {
                 match held {
                     None => Weapon::None,
                     Some(w) => {
-                        let scatter = world
-                            .get::<&mercs2_combat::components::WeaponStatsStandIn>(w)
-                            .ok()
-                            .map(|rw| (rw.stats.scatter_min, rw.stats.scatter_max));
+                        let key = self.guids.borrow().key_of(w).ok_or_else(|| format!("GuiReticleUpdate: the held weapon {w:?} has no key"))?;
+                        let stream = self.stream().ok_or("GuiReticleUpdate: 0x5EF6AA reads the weapon's WeaponScatter row, and no streaming world is attached")?;
+                        let scatter = stream.borrow().weapon_scatter_row(key)?.map(|s| (s.min, s.max));
                         let projectile = world
                             .get::<&mercs2_combat::components::RuntimeWeaponProjectile>(w)
                             .ok()
