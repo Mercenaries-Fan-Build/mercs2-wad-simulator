@@ -2531,6 +2531,8 @@ enum AssetReady {
         sphere: Option<mercs2_formats::render_node::Sphere>,
         /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]).
         havok: Result<Option<crate::havok::UnitModel>, String>,
+        /// Its container's `MIXR` part mixer, when it is a kit ([`mercs2_formats::mixr::Mixr::find`]).
+        mixr: Result<Option<mercs2_formats::mixr::Mixr>, String>,
     },
     Terrain {
         model: Box<LoadedModel>,
@@ -2540,6 +2542,13 @@ enum AssetReady {
         havok: Result<Option<crate::havok::UnitModel>, String>,
     },
     Scrub { hash: u32, geometry: mesh::ScrubGeometry, textures: TexMap },
+}
+
+/// A loaded kit model's mixer (resource `+0xC8`, [`StreamingWorld::mixer_loaded`]).
+struct Mixer {
+    mixr: mercs2_formats::mixr::Mixr,
+    selector: mercs2_formats::mixr::OutfitSelector,
+    hier: Vec<mercs2_formats::orchestrator::HierNode>,
 }
 
 /// Streaming's reader: its own [`wad::Wad`] handle on a thread, so decompressing a block and assembling a
@@ -2612,8 +2621,10 @@ fn read_asset(
         AssetJob::Model { hash, node } => {
             let (model, lod, tiny) = load_model_with_lod(w, hash)?;
             let sphere = spheres.sphere(w, node)?;
-            let havok = wad::extract_container(w, hash).and_then(|c| crate::havok::UnitModel::from_container(&c));
-            Ok(AssetReady::Model { model: Box::new(model), lod, tiny, collision: load_authored_collision(w, hash), node, sphere, havok })
+            let container = wad::extract_container(w, hash);
+            let mixr = container.as_ref().map_err(|e| e.clone()).and_then(|c| mercs2_formats::mixr::Mixr::find(c)).map_err(|e| format!("model 0x{hash:08X}: MIXR: {e}"));
+            let havok = container.and_then(|c| crate::havok::UnitModel::from_container(&c));
+            Ok(AssetReady::Model { model: Box::new(model), lod, tiny, collision: load_authored_collision(w, hash), node, sphere, havok, mixr })
         }
         AssetJob::Scrub { hash } => {
             let (geometry, textures) = load_scrub(w, hash, &|h| uploaded.contains(&h))?;
@@ -2749,6 +2760,16 @@ pub struct StreamingWorld {
     tiny_init: bool,
     /// Each model's state machine, read with [`Self::model_states`] (what `GetState` answers a door).
     model_machines: std::collections::HashMap<u32, Option<mercs2_formats::orchestrator::StateMachine>>,
+    /// Each loaded kit model's mixer (resource `+0xC8`): its `MIXR`, its selector as the loader's post-step
+    /// `0x02F90000` stored it with the game LCG at the model's load, and the model's HIER ([`Self::mixer_loaded`]).
+    mixers: std::collections::HashMap<u32, Mixer>,
+    /// Each awake key of a kit model whose machine the outfit stretch of `FUN_004CFED0` (`0x4D0383..0x4D0466`) has
+    /// dressed: its node table, which its visual draws with instead of its model's [`Self::model_states`] until the
+    /// ModelName deactivate ([`Self::outfit_state`]).
+    outfits: std::collections::HashMap<u32, crate::render_state::RenderState>,
+    /// The game's global random state `DAT_00DFCBAC` the script host owns ([`Self::attach_rng`]), which the MIXR
+    /// post-step draws from at a kit model's load.
+    game_rng: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::random::Lcg>>>,
     /// Each model's skeleton table ([`Self::skeleton_table`]: a human's animation controller, the hardpoint lookups),
     /// read once per model hash.
     skeletons: std::collections::HashMap<u32, std::sync::Arc<mercs2_anim::graph::BoneTable>>,
@@ -3018,6 +3039,9 @@ impl StreamingWorld {
             tiny_seen: std::collections::HashMap::new(),
             tiny_init: false,
             model_machines: std::collections::HashMap::new(),
+            mixers: std::collections::HashMap::new(),
+            outfits: std::collections::HashMap::new(),
+            game_rng: None,
             skeletons: std::collections::HashMap::new(),
             skeleton_references: std::collections::HashMap::new(),
             soldier_nodes: None,
@@ -3381,7 +3405,13 @@ impl StreamingWorld {
     fn gate_visual(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
         self.gate_fade(scene, key, e, model)?;
         self.read_model_machine(model)?;
-        if let Some(state) = self.model_states[&model].clone() {
+        // A kit's key draws with the node table its machine was dressed with ([`Self::outfit_state`]); any other
+        // model's entity with its model's InitState table.
+        let state = match self.outfit_state(key, model)? {
+            Some(dressed) => Some(dressed),
+            None => self.model_states[&model].clone(),
+        };
+        if let Some(state) = state {
             scene.set_entity_render_state(self.scope, e, state);
         }
         Ok(())
@@ -3397,6 +3427,12 @@ impl StreamingWorld {
             let state = activation_render_state(machine.as_ref(), &hier).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             self.model_states.insert(model, state);
             self.model_machines.insert(model, machine);
+            // The first read of a kit model's resource in this load builds its mixer ([`Self::mixer_loaded`]).
+            if !self.mixers.contains_key(&model) {
+                if let Some(mixr) = mercs2_formats::mixr::Mixr::find(&container).map_err(|e| format!("model 0x{model:08X}: MIXR: {e}"))? {
+                    self.mixer_loaded(model, mixr, hier)?;
+                }
+            }
         }
         Ok(self.model_machines.get(&model).is_some_and(|m| m.is_some()))
     }
@@ -5915,8 +5951,9 @@ impl StreamingWorld {
     ///    `0x669754`, whose `+0x18` is the model's `INFO` `+0x1C`; [`mercs2_core::RenderNode::constructed`]).
     /// 6. `0x66983B`–`0x66984A`: with a state machine (the resource's `+0xC4`, the CHDR/NODE/STAT tree, vtable
     ///    `0xBB12B4`), `FUN_004CFED0(key)`. A STAND-IN: the port runs the machine from `InitState` at the visual
-    ///    build (`read_model_machine`); `FUN_004CFED0`'s Health-driven start is not ported. One
-    ///    `[stand-in]` line per model.
+    ///    build (`read_model_machine`); `FUN_004CFED0`'s Health-driven start (the RuntimeHealth rows, InitDestroyedState
+    ///    for a dead key) is not ported; its kit outfit `0x4D0383..0x4D0466` is, at the visual build
+    ///    ([`Self::outfit_state`]). One `[stand-in]` line per model.
     ///
     /// The setters make the record with `+0x22` = `FUN_00517590(key)` (`record_radius`). The rest of the
     /// complete runs where the port builds the visual: the bones `FUN_004737F0` ([`mercs2_formats::render_node`]),
@@ -5990,7 +6027,7 @@ impl StreamingWorld {
         }
         if self.read_model_machine(model)? && self.machine_stand_ins.insert((model, "FUN_004CFED0")) {
             println!(
-                "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0, the ModelName complete's state-machine start (0x669845), is not ported; the machine runs from InitState at the visual build"
+                "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0, the ModelName complete's state-machine start (0x669845), is not ported but for its kit outfit (0x4D0383..0x4D0466): the machine runs from InitState at the visual build"
             );
         }
         Ok(())
@@ -6027,8 +6064,14 @@ impl StreamingWorld {
         if r.model_instance != 0 {
             let model = self.guids.borrow().model_instance(r.model_instance).map(|i| i.model);
             if let Some(model) = model {
-                if self.read_model_machine(model)? && self.machine_stand_ins.insert((model, "FUN_004D07B0")) {
-                    println!("[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004D07B0, the ModelName deactivate's state-machine save (0x6694A1), is not ported");
+                if self.read_model_machine(model)? {
+                    // `FUN_004D07B0` ends with the machine pool `0xDF9310`'s vcall `+0x64` on the key (`0x4D08D1..
+                    // 0x4D08DF`, INFERRED the row's erase): the key's dressed machine goes, so its next activation
+                    // dresses it anew ([`Self::outfit_state`]).
+                    self.outfits.remove(&key);
+                    if self.machine_stand_ins.insert((model, "FUN_004D07B0")) {
+                        println!("[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004D07B0, the ModelName deactivate's state-machine save (0x6694A1), is not ported (its machine erase 0x4D08DF is)");
+                    }
                 }
             }
             let mut guids = self.guids.borrow_mut();
@@ -6218,6 +6261,56 @@ impl StreamingWorld {
     /// Share the script host's `Net` state ([`crate::script_host::GameScriptHost::attach_stream`]).
     pub fn attach_net(&mut self, net: std::rc::Rc<std::cell::RefCell<crate::script_host::NetState>>) {
         self.net = Some(net);
+    }
+
+    /// Share the game's global random state `DAT_00DFCBAC` the script host owns
+    /// ([`crate::script_host::GameScriptHost::attach_stream`]): a kit model's load draws its mixer's lists from it.
+    pub fn attach_rng(&mut self, rng: std::rc::Rc<std::cell::RefCell<mercs2_core::random::Lcg>>) {
+        self.game_rng = Some(rng);
+    }
+
+    /// A kit model's resource loaded with its `MIXR`: the loader's post-step `0x02F90000` stores the mixer's lists with
+    /// the game LCG ([`mercs2_formats::mixr::Mixr::selector`]; gate G3c), every load anew, as each load builds the
+    /// resource's mixer. An error when no script host attached the game LCG.
+    fn mixer_loaded(&mut self, model: u32, mixr: mercs2_formats::mixr::Mixr, hier: Vec<mercs2_formats::orchestrator::HierNode>) -> Result<(), String> {
+        let rng = self
+            .game_rng
+            .as_ref()
+            .ok_or_else(|| format!("0x02F90000: kit model 0x{model:08X} loads, and its MIXR post-step draws from the game LCG DAT_00DFCBAC, which no script host attached to the streaming world"))?;
+        let mut lcg = rng.borrow_mut();
+        let selector = mixr.selector(&mut || lcg.next_draw()).map_err(|e| format!("kit model 0x{model:08X}: {e}"))?;
+        drop(lcg);
+        self.mixers.insert(model, Mixer { mixr, selector, hier });
+        Ok(())
+    }
+
+    /// The node table `key` (an entity of `model`) draws with when `model` is a kit: the outfit stretch of `FUN_004CFED0`
+    /// (`0x4D0383..0x4D0466`), which runs on a machine it just created (`0x4D0336`: an existing machine skips it), so
+    /// the first time per activation. With a state machine (resource `+0xC4`, `0x4D02D8`) and a mixer (`+0xC8`,
+    /// `0x4D0387`): the key's `ModelMixerProfile` word (`0x17BE708` through `0x5857E0`, 0 without a row, `0x4D039C..
+    /// 0x4D03B2`), the selector `FUN_004609A0` (`0x4D03E1`, [`mercs2_formats::mixr::OutfitSelector::select`]), and each
+    /// chosen part's switch node set to `visible` (`0x4D03F3..0x4D0464`, [`mercs2_formats::mixr::Mixr::outfit_node_states`])
+    /// over the machine's InitState, as the node table the machine leaves
+    /// ([`mercs2_formats::orchestrator::machine_node_enable`]). `None` for a model that is not a kit.
+    ///
+    /// DEPARTURE: retail runs it in the ModelName complete; the port runs its machines at the visual build
+    /// ([`Self::gate_visual`]), so the stretch runs at the key's first visual after its complete, and a model loads
+    /// before its first visual here. STAND-IN: a placed key answers its template's `ModelMixerProfile` (the layers' own
+    /// rows are not loaded), as for `flgs`.
+    fn outfit_state(&mut self, key: u32, model: u32) -> Result<Option<crate::render_state::RenderState>, String> {
+        if let Some(s) = self.outfits.get(&key) {
+            return Ok(Some(s.clone()));
+        }
+        let Some(Some(sm)) = self.model_machines.get(&model) else { return Ok(None) };
+        let Some(mixer) = self.mixers.get_mut(&model) else { return Ok(None) };
+        let template = self.catalog.get(key).map(|o| o.parent).ok_or_else(|| format!("0x004D039C: 0x{key:08X} is dressed, but not catalogued"))?;
+        let profile = self.templates.mixer_profiles.get(&template).copied().unwrap_or(0);
+        let mask = mixer.selector.select(&mixer.mixr, profile);
+        let chosen = mixer.mixr.outfit_node_states(sm, &mixer.hier, mask).map_err(|e| format!("0x004D043B: 0x{key:08X} (kit 0x{model:08X}): {e}"))?;
+        let node_enable = mercs2_formats::orchestrator::machine_node_enable(sm, &mixer.hier, &chosen).map_err(|e| format!("0x{key:08X} (kit 0x{model:08X}): {e}"))?;
+        let state = crate::render_state::RenderState { lod: 0, view_state: LOADED_VIEW_STATE, node_enable };
+        self.outfits.insert(key, state.clone());
+        Ok(Some(state))
     }
 
     /// `[0xDFBD77]`: the script host's `Net` state is a client. An error before a script host attached its state.
@@ -6422,7 +6515,7 @@ impl StreamingWorld {
                     thread.pending.remove(&hash);
                     scene.load_scrub(self.scope, hash, geometry, &textures);
                 }
-                AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok } => {
+                AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok, mixr } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
                     scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
@@ -6444,6 +6537,13 @@ impl StreamingWorld {
                         let state = activation_render_state(m.machine.as_ref(), &m.hier).map_err(|e| format!("model 0x{:08X}: {e}", m.hash))?;
                         self.model_states.insert(m.hash, state);
                         self.model_machines.insert(m.hash, m.machine.clone());
+                    }
+                    // A kit model's resource is loaded: its mixer, unless an earlier read of this load built it
+                    // ([`Self::read_model_machine`]).
+                    if let Some(mixr) = mixr? {
+                        if !self.mixers.contains_key(&m.hash) {
+                            self.mixer_loaded(m.hash, mixr, m.hier.clone())?;
+                        }
                     }
                     self.node_spheres.remember(node, sphere);
                     // Every model registers its rig; the clips an entity plays are loaded for it when the
@@ -7014,6 +7114,10 @@ impl StreamingWorld {
         let Some(e) = self.prop_ents.remove(&key) else { return };
         if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
+            // A kit model's mixer goes with its resource; its next load builds it anew ([`Self::mixer_loaded`]).
+            if !scene.has_model(self.scope, mr) {
+                self.mixers.remove(&mr);
+            }
         }
         // A human's physics actor leaves the Havok world in the drain ([`release_human`]). A human
         // whose activation has not been drained yet leaves the queue unactivated (departure:
