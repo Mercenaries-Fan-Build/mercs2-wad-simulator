@@ -409,6 +409,40 @@ pub fn read_equipment(we: &WorldEntity) -> Result<BTreeMap<u32, EquipmentRecord>
     read_class(we, "Equipment", equipment_record)
 }
 
+/// A weapon's `WeaponUI` row (container `0x17BCA48`, 24 bytes), as the HUD push `0x5F01F0` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeaponUi {
+    /// `+0x00` (`TEXTURE`): the id pushed as `uNewCurrentGun` / `uNewCurrentExplosive`.
+    pub id: u32,
+    /// `+0x04` (`ReticleTexture`): `uReticleTexture`.
+    pub texture: u32,
+    /// `+0x08` (`ReticleHealthType`): 1 = "straight (bottom)", any other value "curved".
+    pub health_type: u32,
+    /// `+0x0C` (`ReticleType`): 1 = "Homing", 3 = "Laser", 4 = "None", any other value "Normal".
+    pub reticle_type: u32,
+    /// `+0x14 != 0` (`bReticleCrosshair`, a byte: `cmp byte [esi+0x14], 0` at `0x5F02D3`).
+    pub crosshair: bool,
+}
+
+/// Every `WeaponUI` record of `we` by template key.
+pub fn read_weapon_ui(we: &WorldEntity) -> Result<BTreeMap<u32, WeaponUi>, String> {
+    read_class(we, "WeaponUI", |f| {
+        Ok(WeaponUi {
+            id: f.word("TEXTURE")?,
+            texture: f.word("ReticleTexture")?,
+            health_type: f.word("ReticleHealthType")?,
+            reticle_type: f.word("ReticleType")?,
+            crosshair: f.byte("bReticleCrosshair")? != 0,
+        })
+    })
+}
+
+/// Every `HomingWeapon` record's `TYPE` (`+0x00`, container `0x17BE618`, which the HUD push `0x5F01F0` reads at
+/// `0x5F0358`) by template key.
+pub fn read_homing_weapon_types(we: &WorldEntity) -> Result<BTreeMap<u32, u32>, String> {
+    read_class(we, "HomingWeapon", |f| f.word("TYPE"))
+}
+
 /// Every `ProjectilePhysics` record of `we` by template key (the one reader of the class, for [`WeaponTemplates`]
 /// and the streaming world's ModelName complete, which tests `+0x20`).
 pub fn read_projectile_physics(we: &WorldEntity) -> Result<BTreeMap<u32, ProjectilePhysics>, String> {
