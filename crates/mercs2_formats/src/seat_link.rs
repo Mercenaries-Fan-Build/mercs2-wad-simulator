@@ -164,3 +164,11 @@ pub fn template_seats(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Seat>>, Stri
     }
     Ok(out)
 }
+
+/// Every template's `RiderLink` rows, by template key: each row's second key (the rider unit), one row per second
+/// key as the container `0xDF8408` keeps them (the reader `0x63B6B0` adds each record under its second key,
+/// [`WorldEntity::link_rows`]), in the order the rows were added. The spawn worker's RiderLink loop (`0x673B3D`)
+/// spawns a rider for each negative one.
+pub fn template_rider_links(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<u32>>, String> {
+    Ok(we.link_rows("RiderLink", SubKey::Secondary)?.into_iter().map(|(k, rows)| (k, rows.into_iter().map(|r| r.secondary).collect())).collect())
+}
