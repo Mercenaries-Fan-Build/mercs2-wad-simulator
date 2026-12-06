@@ -159,9 +159,10 @@ pub const CLASS_RECORDS: [ClassRecord; 7] = [
 /// class's kind ([`ClassRecord::kind`]) and `u8 [owner + 0x15]`, the merge byte CreatePhysics reads
 /// ([`build_args`]' `owner_merges`), 0 as the port builds every owner. The captures hold owners with
 /// it set (two static owners in mid-mission, five dynamic props in flying-winch); its writer is not
-/// read. A class the table does not cover is an error naming it.
-pub fn link_owner(guid: u32, owner_vtable: u32) -> Result<LinkOwner, String> {
-    Ok(LinkOwner { guid, type_id: class_record(owner_vtable)?.kind, flag_15: false })
+/// read. `uncrushable`: the entity's `PhysicsPropertyUncrushable` answer
+/// ([`crate::worldutil::PlacedCatalog::uncrushable`]). A class the table does not cover is an error naming it.
+pub fn link_owner(guid: u32, owner_vtable: u32, uncrushable: bool) -> Result<LinkOwner, String> {
+    Ok(LinkOwner { guid, type_id: class_record(owner_vtable)?.kind, flag_15: false, uncrushable: Some(uncrushable) })
 }
 
 /// Why a slot of a layer record `FUN_00417A10` writes ([`PROP_LAYER_RECORDS`], [`STATIC_LAYER_RECORD`])
@@ -619,7 +620,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         })
         .collect();
     let gravity = bodies.iter().map(|b| physics.gravity_scale.filter(|_| gravity_scaler::attaches_to(b.body.motion.motion_type)).map(GravityScalerAction::new)).collect();
-    let owner = link_owner(guid, DYNAMIC_PROP_OWNER)?;
+    let owner = link_owner(guid, DYNAMIC_PROP_OWNER, physics.uncrushable)?;
     Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
 }
 
@@ -1985,15 +1986,138 @@ pub enum CarForwardHitLink {
     None,
     /// The link's owner is 0 (`0x44D1F4`).
     Ownerless,
-    /// The link's owner, by its guid.
-    Owner(u32),
+    /// The link, with its owner, as the owner's calls read it.
+    Owner(CarStruckLink),
+}
+
+/// A struck `0x2001` link as the owner's vtable `+0xB0` / `+0xB4` (`0x433770` / `0x433820`) read it: `[link +
+/// 0x40]` the owner, `link + 0x54` its index in its owner's list, `link + 0x60` its serial ([`Links::serial`]), and
+/// whether `link + 0x38` (the struck body) holds an entry of [`PROPERTY_CRASH_ENERGY`] / [`PROPERTY_CRASH_MASS`]
+/// (`0x407660` → SecuROM slot `[0x245DBC8]` → `0x40E910`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarStruckLink {
+    pub owner: LinkOwner,
+    pub index: u32,
+    pub serial: u32,
+    pub has_2003: bool,
+    pub has_2007: bool,
+}
+
+/// The capacity of the owner message queue `0x1235E80` (`cmp eax, 0x80` at `0x42BF1E`): the post `0x42BEF0`
+/// drops a message that finds it full (`jge 0x42BF74`).
+pub const OWNER_MESSAGE_CAPACITY: usize = 0x80;
+
+/// A 16-byte message of the owner message queue `0x1235E80` (count `[0x1235E58]`), which the post `0x42BEF0`
+/// copies in (`0x42BF25`–`0x42BF3A`) and the pump's arm `0x405538` reads out (`0x406AD0`) for the owner's vtable
+/// `+0xE4` ([`HavokGame::owner_message`]). Its subscriber mask `[0x1235E5C]` is 1 in both captures: one reader,
+/// the pump's (`0x406BE0`, called once, at `0x404919`; no data word holds its address), so the queue is read in
+/// post order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnerMessage {
+    /// `+0x00`: what `0x433530` does with it (0: take a property off the link's body).
+    pub kind: u32,
+    /// `+0x04`: the owner's guid (owner `+0x10`).
+    pub guid: u32,
+    /// `+0x08`: the link's serial (`link + 0x60`).
+    pub serial: u32,
+    /// `+0x0C`: the property key.
+    pub key: u32,
+}
+
+/// The owner's vtable `+0xB0`, `0x433770(ecx = owner; dt, link, rec24, rec28, 0, {0xEEEEFFFF, 0})` (`ret 0x1C`;
+/// all 15 owner vtables hold it, `ws-vehicles30/vt_e4.txt`), as the car's forward cast calls it on the struck
+/// link: nothing for a null link or a link without an object (`+0x38`, `0x433787` / `0x433792`; neither reaches
+/// here: every port link has its body); else, for [`PROPERTY_CRASH_ENERGY`] then [`PROPERTY_CRASH_MASS`], when the
+/// object holds an entry of the key, the message {0, the owner's guid, the link's serial, the key} through
+/// `0x42BEF0` (`0x4337AA`–`0x4337CC`, `0x4337EB`–`0x43380D`: the two posts build the same four words; Ghidra's
+/// decompile of the second is wrong). Gated: `gate/car_owner_strike.py` on the mid-mission capture.
+pub fn owner_crash_messages(link: &CarStruckLink) -> Vec<OwnerMessage> {
+    [(PROPERTY_CRASH_ENERGY, link.has_2003), (PROPERTY_CRASH_MASS, link.has_2007)]
+        .into_iter()
+        .filter(|&(_, has)| has)
+        .map(|(key, _)| OwnerMessage { kind: 0, guid: link.owner.guid, serial: link.serial, key })
+        .collect()
+}
+
+/// `f32 [0xBEAF40]` = 1000000.0: the amount the owner's `+0xB4` puts in its damage message (`0x43384D`).
+const CRUSH_DAMAGE: u32 = 0x4974_2400;
+/// The shape cast record's `+0x24` (`0x414610`: the words 0xFFFF, 0xEEEE at `0x414634`–`0x41463B`), which the
+/// forward cast passes the owner's calls (`0x44D1FA`) and `+0xB4` copies to its message's `+0x10`.
+const CAST_RECORD_24: u32 = 0xEEEE_FFFF;
+/// The capacity of the damage queue `0x1194470` (`cmp eax, 0x400` at `0x40619A`).
+pub const DAMAGE_MESSAGE_CAPACITY: usize = 0x400;
+
+/// The 0x40-byte message the owner's `+0xB4` builds with `0x407B20` (`ret 0x24`; its nine words, last pushed
+/// first: the guid, the link's index, the record's `+0x24` and `+0x28`, 0, 1, 0, 0, `0x11766F0`; `cl` 0, `edi`
+/// `0x11766F0`) and posts through `0x406170` into the damage queue `0x1194470`, as far as `0x4070C0` copies it
+/// there: every word but `+0x16`/`+0x17` (a word is copied at `+0x14`) and the bits 6..31 of `+0x3C` (bits 0..5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageMessage {
+    /// `+0x00`: the struck owner's guid.
+    pub guid: u32,
+    /// `+0x04`: 0 (`0x407B5E`).
+    pub word_04: u32,
+    /// `+0x08`: [`CRUSH_DAMAGE`] (`xmm0`, `0x407B59`).
+    pub amount: f32,
+    /// `+0x0C`: the struck link's index in its owner's list (`link + 0x54`).
+    pub link_index: u32,
+    /// `+0x10`: the cast record's `+0x24` ([`CAST_RECORD_24`]).
+    pub record_24: u32,
+    /// `+0x14`: the low byte of the cast record's `+0x28` word, 0 (`0x414646`). The high byte is an uninitialised
+    /// stack byte of `0x414610` (`mov cx, [esp+0x14]` after writing only `[esp+0x14]`, `0x41464B`), copied to the
+    /// queue at `+0x15`: an undefined read (retail-defect catalog #89), which the port leaves 0.
+    pub record_28: u8,
+    /// `+0x18`, `+0x1C`, `+0x20`: 0 (the pushed zeros, `0x407B4F` / `0x407B56`, and `0x407B65`).
+    pub words_18: [u32; 3],
+    /// `+0x24`..`+0x2C` and `+0x30`..`+0x38`: the vector at `0x11766F0` twice (x87 `fld`/`fstp`, `0x407B6C`–
+    /// `0x407BA3`), 0 in every capture read (`car_owner_strike.py`'s run).
+    pub vector_24: [f32; 3],
+    pub vector_30: [f32; 3],
+    /// `+0x3C` bits 0..5: bit 0 the pushed 1, bit 2 `cl` 0, bits 3..5 the pushed 0 (`0x407B7C`–`0x407BB0`).
+    pub bits: u8,
+}
+
+/// The vector `[0x11766F0]`..`[0x11766F8]` the owner's `+0xB4` hands `0x407B20` twice (0 in both captures).
+const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
+
+/// The owner's vtable `+0xB4`, `0x433820(ecx = owner; the same words as +0xB0)` (`ret 0x1C`; all 15 owner vtables):
+/// nothing when `0x5857E0(0x17BC098, owner + 0x10)` answers a `PhysicsPropertyUncrushable` row (`0x43383C`) or
+/// owner `+0x15` is set (`0x433843`); else the [`DamageMessage`] for the struck link. An owner whose Uncrushable
+/// answer the port does not hold (a human's phantom link) is an error. Gated: `gate/car_owner_strike.py`.
+pub fn owner_damage_message(link: &CarStruckLink) -> Result<Option<DamageMessage>, String> {
+    let uncrushable = link.owner.uncrushable.ok_or_else(|| format!("the owner's +0xB4 (0x433820) asks owner 0x{:08X}'s PhysicsPropertyUncrushable row, which the port does not hold for its class", link.owner.guid))?;
+    if uncrushable || link.owner.flag_15 {
+        return Ok(None);
+    }
+    Ok(Some(DamageMessage {
+        guid: link.owner.guid,
+        word_04: 0,
+        amount: f32::from_bits(CRUSH_DAMAGE),
+        link_index: link.index,
+        record_24: CAST_RECORD_24,
+        record_28: 0,
+        words_18: [0; 3],
+        vector_24: ZERO_VECTOR_11766F0,
+        vector_30: ZERO_VECTOR_11766F0,
+        bits: 1,
+    }))
+}
+
+/// The kind-0 arm of the owner's vtable `+0xE4`, `0x433530(ecx = owner; message)` (`ret 4`; all 15 owner
+/// vtables), on the body of the link the message's serial names (`0x43365C`–`0x43367F`): with an entry of the
+/// message's key there (`0x407660`), removeProperty `0x8DC800` takes it out.
+pub fn owner_message_take_property(message: &OwnerMessage, body: &mut mercs2_physics::hkp::RigidBody) {
+    if body.has_property(message.key) {
+        body.remove_property(message.key);
+    }
 }
 
 /// A hit of the game shape cast as the forward cast reads its record (`0x414610`'s: `+0x18` the link,
 /// `+0x20` the object, `+0x24` the dword `0xEEEEFFFF`, `+0x28` a word): the low dwords of the hit object's
 /// properties `0x2003` and `0x2007` as `0x407BC0` answers them (the first entry of the key in the object's
-/// array `+0x74` (count `+0x78`), else 0), as floats, and the link's owner. The record's `+0x24` / `+0x28`
-/// go only to the owner's calls, which are not ported.
+/// array `+0x74` (count `+0x78`), else 0), as floats, and the link with its owner. The record's `+0x24` / `+0x28`
+/// go only to the owner's calls, which take them as constants ([`DamageMessage::record_24`],
+/// [`DamageMessage::record_28`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CarForwardHit {
     pub property_2003: f32,
@@ -2013,6 +2137,8 @@ pub enum CarForwardExit {
     Mass,
     NoLink,
     NoOwner,
+    /// The struck link, whose owner's `+0xB0` / `+0xB4` the cast calls (`0x44D201`–`0x44D279`).
+    Struck(CarStruckLink),
 }
 
 /// The game shape cast `0x414CD0` as the forward cast calls it: `Ok(None)` for a miss (record `+0x20` 0),
@@ -2056,11 +2182,20 @@ impl CarForwardCast for WorldForwardCast<'_> {
         })?;
         let b = &self.world.entities.bodies[body];
         let property = |key: u32| f32::from_bits(b.property(key) as u32);
-        Ok(Some(CarForwardHit {
-            property_2003: property(PROPERTY_CRASH_ENERGY),
-            property_2007: property(PROPERTY_CRASH_MASS),
-            link: if hit.owner_guid == 0 { CarForwardHitLink::Ownerless } else { CarForwardHitLink::Owner(hit.owner_guid) },
-        }))
+        let link = if hit.owner_guid == 0 {
+            CarForwardHitLink::Ownerless
+        } else {
+            let handle = BroadphaseHandle::Entity(body);
+            let owner = self.links.get(body).ok_or_else(|| format!("the car's forward cast 0x44CE10 hit entity {body}, which has no game link"))?.owner;
+            CarForwardHitLink::Owner(CarStruckLink {
+                owner,
+                index: self.links.link_index(handle)?,
+                serial: self.links.serial(handle)?,
+                has_2003: b.has_property(PROPERTY_CRASH_ENERGY),
+                has_2007: b.has_property(PROPERTY_CRASH_MASS),
+            })
+        };
+        Ok(Some(CarForwardHit { property_2003: property(PROPERTY_CRASH_ENERGY), property_2007: property(PROPERTY_CRASH_MASS), link }))
     }
 }
 
@@ -3197,12 +3332,16 @@ impl CarActor {
     /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`), after [`Self::wheel_casts`]: with the owner's `+0x40` set, the
     /// forward cast `0x44CE10(actor, dt)` ([`CarActor::forward_cast`]) on the body and the main link's shape (the
     /// actor's body `+0x260` is link 0's, the main link's: [`HavokGame::insert_car`]).
-    fn after_casts(body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, main_link: Option<CarMainLink>, forward: &mut dyn CarForwardCast, dt: f32) -> Result<(), String> {
+    /// The answer: the link the cast struck, whose owner's calls the caller makes ([`HavokGame::owner_strike`]).
+    fn after_casts(body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, main_link: Option<CarMainLink>, forward: &mut dyn CarForwardCast, dt: f32) -> Result<Option<CarStruckLink>, String> {
         if !owner_flag_40 {
-            return Ok(());
+            return Ok(None);
         }
         let link = main_link.ok_or("the forward cast 0x44CE10 reads the actor's body shape: the port's main link is missing")?;
-        Self::forward_cast(body, link.shape, dt, forward).map(|_| ())
+        Ok(match Self::forward_cast(body, link.shape, dt, forward)? {
+            CarForwardExit::Struck(l) => Some(l),
+            _ => None,
+        })
     }
 
     /// The forward cast `0x44CE10(actor, dt)` (`ret 8`) on the actor's body `body` (`+0x260`) and its shape
@@ -3223,9 +3362,9 @@ impl CarActor {
     /// 5. A hit: unless its `0x2003` property is above 0 (`comiss`/`jbe`, a NaN returns) it returns; then with
     ///    getMass m, ((m·f32(s))·f32(s))·0.5 (x87) below the property (`jb`, a NaN returns) returns; then m at
     ///    or below the `0x2007` property (`jbe`, a NaN returns) returns; then no link or an ownerless link returns.
-    /// 6. Else the link owner's vtable `+0xB0` and `+0xB4` (dt, the link, the record's `+0x24` and `+0x28`; the
-    ///    car and hero owner classes' are `0x433770` / `0x433820`, which send and post game messages): not
-    ///    ported, an error.
+    /// 6. Else the link owner's vtable `+0xB0` and `+0xB4` (dt, the link, the record's `+0x24` and `+0x28`, 0,
+    ///    {0xEEEEFFFF, 0}; `0x44D201`–`0x44D279`; all 15 owner vtables hold `0x433770` / `0x433820`): the answer
+    ///    [`CarForwardExit::Struck`] with the link, whose calls the caller makes ([`HavokGame::owner_strike`]).
     ///
     /// The function writes nothing but its stack (gated): it changes no actor or body word. The answer names the
     /// return it took ([`CarForwardExit`]).
@@ -3279,9 +3418,7 @@ impl CarActor {
         match hit.link {
             CarForwardHitLink::None => Ok(CarForwardExit::NoLink),
             CarForwardHitLink::Ownerless => Ok(CarForwardExit::NoOwner),
-            CarForwardHitLink::Owner(guid) => Err(format!(
-                "the car's forward cast 0x44CE10 hit owner 0x{guid:08X} with enough energy: its vtable +0xB0 / +0xB4 (0x433770 / 0x433820 for the car and hero owners: game messages 0x42BEF0 / 0x406170) are not ported"
-            )),
+            CarForwardHitLink::Owner(link) => Ok(CarForwardExit::Struck(link)),
         }
     }
 
@@ -4686,7 +4823,7 @@ fn car_links(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate:
     use mercs2_physics::hkp::x87::{ld, st};
     let record = records.physics;
     let class = class_record(CAR_OWNER)?;
-    let owner = link_owner(guid, CAR_OWNER)?;
+    let owner = link_owner(guid, CAR_OWNER, physics.uncrushable)?;
     let mut hull_args = None;
     if !owner.flag_15 && record.i32(CAR_USE_IKARUGA_SHAPE) == 1 {
         if let Some(h) = car_hull_points(records, model, &args.enable, guid)? {
@@ -4860,6 +4997,10 @@ pub struct Links {
     /// The owner list `[0x117504C] + 0x38AC`: the owners the activation put on it, by guid, in the list's
     /// order.
     owners: Vec<u32>,
+    /// Each link's `+0x60`, its serial, by the handle it is on ([`Self::serial`]).
+    serials: HashMap<BroadphaseHandle, u32>,
+    /// The serial counter `[0x1179764]` the link ctor `0x41C530` draws from.
+    serial_counter: u32,
 }
 
 impl Links {
@@ -4937,10 +5078,25 @@ impl Links {
     }
 
     /// `handle` at the end of the list of owner `guid`; an owner's first link makes its record, whose
-    /// `+0x40` the base ctor zeroed (`0x42F063`).
+    /// `+0x40` the base ctor zeroed (`0x42F063`). The link takes its serial ([`Self::serial`]).
     fn join_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
         self.by_owner.entry(guid).or_default().push(handle);
         self.flags_40.entry(guid).or_insert(false);
+        self.serial_counter = match self.serial_counter.wrapping_add(1) {
+            0 => 1,
+            n => n,
+        };
+        self.serials.insert(handle, self.serial_counter);
+    }
+
+    /// Link `+0x60` of the link on `handle`, its serial: the link ctor `0x41C530` adds 1 to the counter
+    /// `[0x1179764]` and stores the sum, or 1 when the sum is 0 (`0x41C56B`–`0x41C58C`). The counter is
+    /// incremented by every link the game constructs, so the port's numbers (one per link it puts on a body or
+    /// a phantom, from 1 at the start of the session) are not retail's (the new-game capture's counter is
+    /// `0x68`, the mid-mission one's `0x14D55`): a serial is read only as the link's name within its owner's
+    /// list (`0x56A350`, [`HavokGame::owner_message`]). An object without a link is an error.
+    pub fn serial(&self, handle: BroadphaseHandle) -> Result<u32, String> {
+        self.serials.get(&handle).copied().ok_or_else(|| format!("{handle:?} has no game link, so no serial (link +0x60)"))
     }
 
     /// Put `link` on `body`, at the end of its owner's list.
@@ -4966,6 +5122,7 @@ impl Links {
         let list = self.by_owner.get_mut(&guid).unwrap_or_else(|| panic!("owner 0x{guid:08X} has no link list to take {handle:?} out of"));
         let k = list.iter().position(|&h| h == handle).unwrap_or_else(|| panic!("owner 0x{guid:08X}'s link list does not hold {handle:?}"));
         list.swap_remove(k);
+        self.serials.remove(&handle);
         if list.is_empty() {
             self.by_owner.remove(&guid);
             self.flags_40.remove(&guid);
@@ -5279,6 +5436,11 @@ pub struct CarBuilt {
     pub template: mercs2_formats::car_physics::CarPhysics,
 }
 
+/// What a built boat's entity carries for its owner record ([`HavokGame::sync_boats`], which makes the owner from
+/// the entity): the entity's `PhysicsPropertyUncrushable` answer ([`crate::worldutil::EntityPhysics::uncrushable`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoatUncrushable(pub bool);
+
 /// A placed car entity whose car could not be built (`game_world.rs`'s car arm: one of the templates with no model
 /// or no model ASET, or any other build error), with the reason: boarding it is refused (`wake_vehicle`), and a
 /// command to it is an error naming the reason ([`HavokGame::car_command`], from what [`HavokGame::sync_cars`]
@@ -5482,6 +5644,14 @@ pub struct HavokGame {
     /// Part of the [`ScriptSeats`] **STAND-IN**: the seats (vehicle, seat code) a rider left, which keep a row of
     /// rider 0 ([`ScriptSeats::with_vacated`]) until a rider takes them again.
     pub vacated_seats: Vec<(u32, String)>,
+    /// The owner message queue `0x1235E80` ([`OwnerMessage`]), in post order, waiting for the pump's arm
+    /// `0x405538` ([`Self::pump_owner_messages`]).
+    owner_messages: Vec<OwnerMessage>,
+    /// **STAND-IN** for the damage queue `0x1194470`'s readers: the [`DamageMessage`]s the owners' `+0xB4` posts,
+    /// held. Its five subscribers (mask `[0x119444C]` = `0x1F` in both captures; registered at `0x501103`,
+    /// `0x520270`, `0x5EAEC1`, …, read through the queue's readers around `0x59DFE6` / `0x5A0997`) are not ported,
+    /// so nothing takes a message out ([`Self::damage_messages`]).
+    damage_messages: Vec<DamageMessage>,
 }
 
 /// At most this many events wait in the queue `0x11CA560`: its poster `0x4239F0` drops an event posted to a full
@@ -5518,7 +5688,7 @@ impl HavokGame {
     /// world's and the link's). A phantom that has a link already is an error.
     pub fn insert_human(&mut self, world: &mut HavokWorld, guid: u32, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, physics: bool) -> Result<(), String> {
         let p = actor.phantom();
-        self.links.insert_phantom(p, Link { owner: LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: false })?;
+        self.links.insert_phantom(p, Link { owner: LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false, uncrushable: None }, actions: Vec::new(), wake_on_add: false, physics_on: false })?;
         world.reference_phantom(p);
         if physics {
             self.phantom_physics_on(world, p)?;
@@ -5903,10 +6073,12 @@ impl HavokGame {
     /// boat whose entity is gone, or no longer carries its [`BoatHavok`], has its physics off and its
     /// body, action and link released. In the order of the bodies' handles.
     pub fn sync_boats(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
-        let built: Vec<(Entity, Option<u32>)> = ecs.query::<(Entity, &Boat, &WorldBody, Option<&mercs2_vehicle::components::Vehicle>)>().iter().map(|(e, _, _, v)| (e, v.map(|v| v.handle))).collect();
-        for (e, guid) in built {
+        let built: Vec<(Entity, Option<u32>, Option<bool>)> =
+            ecs.query::<(Entity, &Boat, &WorldBody, Option<&mercs2_vehicle::components::Vehicle>, Option<&BoatUncrushable>)>().iter().map(|(e, _, _, v, u)| (e, v.map(|v| v.handle), u.map(|u| u.0))).collect();
+        for (e, guid, uncrushable) in built {
             let guid = guid.ok_or_else(|| format!("boat entity {e:?} carries no Vehicle: its owner's guid (owner + 0x10) is not known"))?;
-            let owner = link_owner(guid, BOAT_OWNER)?;
+            let uncrushable = uncrushable.ok_or_else(|| format!("boat entity {e:?} (0x{guid:08X}) carries no BoatUncrushable: its owner's PhysicsPropertyUncrushable answer is not known"))?;
+            let owner = link_owner(guid, BOAT_OWNER, uncrushable)?;
             let body = ecs.remove_one::<WorldBody>(e).expect("the query found the entity's body");
             let havok = BoatHavok::new(world, body);
             self.links.insert_body(havok.body, Link { owner, actions: vec![havok.action], wake_on_add: LINK_WAKES_ON_ADD, physics_on: false });
@@ -6227,6 +6399,117 @@ impl HavokGame {
         Ok(())
     }
 
+    /// The struck link's owner's calls the car's forward cast `0x44CE10` makes (`0x44D201`–`0x44D279`): its vtable
+    /// `+0xB0` ([`owner_crash_messages`]), each message through the post `0x42BEF0`
+    /// ([`Self::post_owner_message`]), then its `+0xB4` ([`owner_damage_message`]) through the post `0x406170`
+    /// ([`Self::post_damage_message`]).
+    pub fn owner_strike(&mut self, link: &CarStruckLink) -> Result<(), String> {
+        for m in owner_crash_messages(link) {
+            self.post_owner_message(m);
+        }
+        match owner_damage_message(link)? {
+            Some(d) => self.post_damage_message(d),
+            None => Ok(()),
+        }
+    }
+
+    /// The post `0x42BEF0` (esi = the message, under the lock `0x1236708`): nothing while the byte `[0x1236700]` is
+    /// set (0 in both captures; its one writer, `0x459E6F`, is not read, and the port posts as with 0); a message
+    /// that finds the queue full ([`OWNER_MESSAGE_CAPACITY`]) is dropped (`0x42BF23`); else it goes at the end. The
+    /// queue holds only the port's posts: the post's other callers (`0x4253B0`, `0x42C50A`, `0x59A566`,
+    /// `0x59ADD5`) are not ported, so the capacity counts these alone.
+    fn post_owner_message(&mut self, m: OwnerMessage) {
+        if self.owner_messages.len() < OWNER_MESSAGE_CAPACITY {
+            self.owner_messages.push(m);
+        }
+    }
+
+    /// The post `0x406170` (SecuROM slot `[0x244FEA8]` → `0x4B6C01` in the mid-mission capture: `cmp byte
+    /// [0x11A4870], 0`, then `0x406177`): nothing while `[0x11A4870]` is set (0 in the capture), the message dropped
+    /// with the queue full ([`DAMAGE_MESSAGE_CAPACITY`], `0x40619F`), else copied in (`0x4070C0`) for the
+    /// subscribers of the mask `[0x119444C]`. **STAND-IN**: the message is held ([`Self::damage_messages`]) and
+    /// reported, since the readers are not ported; a full queue is an error, because retail's readers would have
+    /// drained it.
+    fn post_damage_message(&mut self, d: DamageMessage) -> Result<(), String> {
+        if self.damage_messages.len() >= DAMAGE_MESSAGE_CAPACITY {
+            return Err(format!(
+                "the damage queue 0x1194470 holds {DAMAGE_MESSAGE_CAPACITY} messages: its readers (the subscribers of [0x119444C]) are not ported, so the port's stand-in never empties it (owner 0x{:08X})",
+                d.guid
+            ));
+        }
+        eprintln!(
+            "[havok] STAND-IN: damage message {} for owner 0x{:08X} (link {}, amount {}) posted to the queue 0x1194470, whose readers are not ported",
+            self.damage_messages.len(),
+            d.guid,
+            d.link_index,
+            d.amount
+        );
+        self.damage_messages.push(d);
+        Ok(())
+    }
+
+    /// The [`DamageMessage`]s the owners' `+0xB4` posted, in post order (the stand-in's queue).
+    pub fn damage_messages(&self) -> &[DamageMessage] {
+        &self.damage_messages
+    }
+
+    /// The owner messages waiting for the pump's arm, in post order.
+    pub fn owner_messages(&self) -> &[OwnerMessage] {
+        &self.owner_messages
+    }
+
+    /// The pump `0x404930`'s owner-message arm (`0x405538`–`0x405732`, after the link-event arm; [`step`] runs it
+    /// at both pump points): each message of the queue in post order (`0x406AD0` copies out one a call, and the
+    /// arm calls it until it answers 0), to the owner the owner map `0x17BF888` gives the message's guid, through
+    /// its vtable `+0xE4` ([`Self::owner_message`]).
+    ///
+    /// Errors, where the port cannot answer as retail would (as [`Self::pump_link_events`]):
+    /// - a guid the port holds no owner of: retail's map miss goes to `0x6654B0` and the map again, then the next
+    ///   message (`0x405678`–`0x4056CF`);
+    /// - an owner of class 1 (the human): the arm swaps it for its PhysicsActorRagdoll record
+    ///   (`0x5857E0(0x17BF928, guid)`, byte `+0x130`, `0x4056E5`–`0x405709`), which the port does not hold.
+    pub fn pump_owner_messages(&mut self, world: &mut HavokWorld) -> Result<(), String> {
+        for m in std::mem::take(&mut self.owner_messages) {
+            let first = *self.links.owner_links(m.guid).first().ok_or_else(|| {
+                format!(
+                    "the pump 0x404930: an owner message (kind {}, key 0x{:04X}) for owner 0x{:08X}, which has no owner record in the port (the owner map 0x17BF888 misses; its fallback 0x6654B0 is not answered for an owner the port does not build)",
+                    m.kind, m.key, m.guid
+                )
+            })?;
+            let owner = self.links.get_handle(first).expect("an owner's list holds only linked objects").owner;
+            if owner.type_id == HUMAN_TYPE {
+                return Err(format!("the pump 0x404930: owner message for 0x{:08X}, a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port", m.guid));
+            }
+            self.owner_message(world, &m)?;
+        }
+        Ok(())
+    }
+
+    /// The owner's vtable `+0xE4`, `0x433530(ecx = owner; message)` (`ret 4`; all 15 owner vtables): the owner's
+    /// link whose serial is the message's (`0x433690` → SecuROM slot `[0x24597E0]` → `0x56A350` in the mid-mission
+    /// capture: the owner's list from its head, the first link whose `+0x60` is the serial; its prologue's countdown
+    /// `[0x24F3AC3]` is SecuROM's), and none → nothing (`0x433550`); then by the message's kind:
+    /// - 0: [`owner_message_take_property`] on the link's body (`0x43365C`);
+    /// - 1 (`0x4335A7`: an action of vtable `0xBAA400` on the link's body) and 2 (`0x41EE70`): not ported, an error
+    ///   (only the port's own posts reach the queue, and they are all kind 0);
+    /// - any other: nothing (`0x433568`).
+    ///
+    /// A phantom's link is an error: its `+0x38` is not its phantom, and the port does not hold it.
+    fn owner_message(&mut self, world: &mut HavokWorld, m: &OwnerMessage) -> Result<(), String> {
+        let Some(handle) = self.links.owner_links(m.guid).iter().copied().find(|h| self.links.serials.get(h) == Some(&m.serial)) else {
+            return Ok(());
+        };
+        match (m.kind, handle) {
+            (0, BroadphaseHandle::Entity(body)) => {
+                owner_message_take_property(m, &mut world.entities.bodies[body]);
+                Ok(())
+            }
+            (0, BroadphaseHandle::Phantom(p)) => Err(format!("the owner's +0xE4 (0x433530): owner 0x{:08X}'s message names the link on phantom {p}, whose +0x38 the port does not hold", m.guid)),
+            (1 | 2, _) => Err(format!("the owner's +0xE4 (0x433530): a kind-{} message for owner 0x{:08X} (its arm 0x4335A7 / 0x41EE70 is not ported)", m.kind, m.guid)),
+            _ => Ok(()),
+        }
+    }
+
     /// The partners' owners the cars' contact listeners read in the coming world step ([`CarContactShared`]): every
     /// body's link owner, a car's with its `+0x40` and its actor's `+0x214`. Only a listener whose `+0x14` is set
     /// reads them, so the table is made only when one is or may be after the step's applyAction (which stores the
@@ -6314,7 +6597,8 @@ impl HavokGame {
     /// The car actor's slot 9, the wheel casts `0x44D9B0` ([`CarActor::wheel_casts`]), of car `guid` as the
     /// substep walker calls it: on link 0's body as the world holds it, its owner's `+0x40`, the game's world
     /// and links ([`CarRayHavok`]) with the main link (`0x42C040`: link 0's body's shape and transform); then its
-    /// tail, the forward cast through the game's world shape cast ([`WorldForwardCast`]).
+    /// tail, the forward cast through the game's world shape cast ([`WorldForwardCast`]), and the calls of a struck
+    /// link's owner ([`Self::owner_strike`]).
     fn car_wheel_casts(&mut self, world: &mut HavokWorld, guid: u32, dt: f32, first: bool) -> Result<(), String> {
         let HavokGame { cars, links, .. } = self;
         let car = cars.get_mut(&guid).unwrap_or_else(|| panic!("the walker reaches car 0x{guid:08X}'s actor, which is not in the world"));
@@ -6328,7 +6612,11 @@ impl HavokGame {
         let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
         let flag_40 = links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"))?;
         actor.wheel_casts(&body, flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world: &mut *world, links: &mut *links } }, dt, first).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
-        CarActor::after_casts(&body, flag_40, main_link, &mut WorldForwardCast { world, links }, dt).map_err(|e| format!("car 0x{guid:08X}: {e}"))
+        let struck = CarActor::after_casts(&body, flag_40, main_link, &mut WorldForwardCast { world, links }, dt).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+        match struck {
+            Some(link) => self.owner_strike(&link).map_err(|e| format!("car 0x{guid:08X}: {e}")),
+            None => Ok(()),
+        }
     }
 
     /// The substep walker `0x416AD0(dt, first)` (from the substep `0x413F90` at `0x41405E`, before the world's
@@ -6458,7 +6746,8 @@ pub fn substeps(t: f32) -> u32 {
 /// 1. the boats against the world ([`HavokGame::sync_boats`]), then the cars ([`HavokGame::sync_cars`]): the
 ///    port's owners come into being here, where retail's exist from their build, so this goes before the pump
 ///    `0x404930` (`0x403675`, before the flush `0x403694`): its pit arm ([`HavokGame::pump_pits`]), then its
-///    link-event arm ([`HavokGame::pump_link_events`]);
+///    link-event arm ([`HavokGame::pump_link_events`]), then its owner-message arm
+///    ([`HavokGame::pump_owner_messages`]);
 /// 2. the wake the boat's command handler asks for (`mercs2_vehicle::boat_wake_system`: the handler
 ///    runs in the game layer's pump, before this step);
 /// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
@@ -6490,10 +6779,19 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
             r.guid
         ));
     }
+    // The same for the owner messages the substeps' forward casts post (their owner might be torn down by the syncs).
+    if let Some(m) = game.owner_messages.first() {
+        return Err(format!(
+            "havok::step: {} owner message(s) of queue 0x1235E80 wait at the step's start (the first for owner 0x{:08X}): the syncs run before the pump 0x404930 only because none can",
+            game.owner_messages.len(),
+            m.guid
+        ));
+    }
     game.sync_boats(ecs, world)?;
     game.sync_cars(ecs, world)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
+    game.pump_owner_messages(world)?;
     mercs2_vehicle::boat_wake_system(ecs, world);
     mercs2_vehicle::boat_place_system(ecs, world);
     game.flush(world);
@@ -6505,6 +6803,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     game.owner_updates(world, dt)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
+    game.pump_owner_messages(world)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
     Ok(())
@@ -6662,10 +6961,10 @@ mod rig {
     }
 
     /// The owner record the rig gives unit `unit`: the owner class `owner_vtable`'s, with the unit as
-    /// its entity's guid.
+    /// its entity's guid and no `PhysicsPropertyUncrushable` row.
     pub fn rig_owner(unit: u64, owner_vtable: u32) -> LinkOwner {
         let guid = u32::try_from(unit).unwrap_or_else(|_| panic!("rig unit 0x{unit:X} is no 32-bit entity guid"));
-        link_owner(guid, owner_vtable).unwrap_or_else(|e| panic!("{e}"))
+        link_owner(guid, owner_vtable, false).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// The guid of the opening boat's entity (`[owner + 0x10]` of its boat owner in
@@ -6715,12 +7014,13 @@ mod rig {
         }
 
         /// A boat entity at `at` with idle controls and the opening boat's guid
-        /// ([`OPENING_BOAT_GUID`]), as the streamer spawns it, and its body and action in the world.
+        /// ([`OPENING_BOAT_GUID`]), as the streamer spawns it, and its body and action in the world. Its owner
+        /// answers no `PhysicsPropertyUncrushable` row (the rig's boats are struck by no car).
         pub fn boat(&mut self, boat: (Boat, WorldBody), at: (Vec3, Quat)) -> (Entity, usize, usize) {
             let mut t = mercs2_core::Transform::from_translation(at.0);
             t.rotation = at.1;
             let vehicle = mercs2_vehicle::components::Vehicle::new(mercs2_vehicle::components::VehicleClass::Boat, OPENING_BOAT_GUID);
-            let e = self.ecs.spawn((t, vehicle, mercs2_vehicle::components::VehicleControls::default(), boat.0, boat.1));
+            let e = self.ecs.spawn((t, vehicle, mercs2_vehicle::components::VehicleControls::default(), boat.0, boat.1, BoatUncrushable(false)));
             self.game.sync_boats(&mut self.ecs, &mut self.world).unwrap_or_else(|e| panic!("{e}"));
             let (body, action) = self.game.boat(e).expect("the boat was registered");
             (e, body, action)
@@ -6901,13 +7201,13 @@ mod tests {
         r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![fixed_block(Vec3::new(10.0, -1.0, 10.0), Vec3::new(20.0, 0.0, 20.0))], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         let t = r.game.unit_bodies(0x0007_46D6).expect("the unit was inserted")[0];
         let owner = |h| r.game.links.get_handle(h).map(|l| l.owner);
-        assert_eq!(owner(BroadphaseHandle::Entity(s)), Some(LinkOwner { guid: 0x0012_FBCF, type_id: 6, flag_15: false }));
-        assert_eq!(owner(BroadphaseHandle::Entity(t)), Some(LinkOwner { guid: 0x0007_46D6, type_id: TERRAIN_TYPE, flag_15: false }));
+        assert_eq!(owner(BroadphaseHandle::Entity(s)), Some(LinkOwner { guid: 0x0012_FBCF, type_id: 6, flag_15: false, uncrushable: Some(false) }));
+        assert_eq!(owner(BroadphaseHandle::Entity(t)), Some(LinkOwner { guid: 0x0007_46D6, type_id: TERRAIN_TYPE, flag_15: false, uncrushable: Some(false) }));
         assert_eq!(owner(BroadphaseHandle::Entity(t + 1)), None);
         assert_eq!(owner(BroadphaseHandle::Phantom(s)), None, "a phantom handle never reads a body's link");
         // The clean-load hero's phantom link: its owner is the human actor (vtable 0xBA8D90, kind 1),
         // key the character GUID.
-        let hero = Link { owner: LinkOwner { guid: 0x4000_5398, type_id: 1, flag_15: false }, actions: Vec::new(), wake_on_add: false, physics_on: false };
+        let hero = Link { owner: LinkOwner { guid: 0x4000_5398, type_id: 1, flag_15: false, uncrushable: None }, actions: Vec::new(), wake_on_add: false, physics_on: false };
         r.game.links.insert_phantom(0, hero.clone()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.game.links.get_handle(BroadphaseHandle::Phantom(0)), Some(&hero));
         assert!(r.game.links.insert_phantom(0, hero.clone()).unwrap_err().contains("second game link"));
@@ -7063,7 +7363,7 @@ mod tests {
         assert_eq!((ph.collision_filter_info, ph.references()), (0x0063_0015, 4));
         assert_eq!(ph.collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>(), [BroadphaseHandle::Entity(floor)]);
         let link = r.game.links.get_handle(BroadphaseHandle::Phantom(p)).expect("the phantom's link");
-        assert_eq!((link.owner, link.physics_on), (LinkOwner { guid: 0x4000_5398, type_id: HUMAN_TYPE, flag_15: false }, true));
+        assert_eq!((link.owner, link.physics_on), (LinkOwner { guid: 0x4000_5398, type_id: HUMAN_TYPE, flag_15: false, uncrushable: None }, true));
         let twice = crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, crate::locomotion::Riding::OnFoot).unwrap_err();
         assert!(twice.contains("twice"), "{twice}");
         let gone = r.ecs.spawn(());
@@ -7753,7 +8053,7 @@ mod tests {
         let body = cube(Vec3::new(5.0, 50.0, 0.0), falling);
         let mut action = BuoyancyAction::new();
         action.init(7, Some(&body.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
-        let owner = LinkOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false };
+        let owner = LinkOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false, uncrushable: Some(false) };
         let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], owner, wake_on_add: false };
         r.game.insert_owner(&mut r.world, 2, build, ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         let scaled = r.game.unit_bodies(2).expect("the unit is in")[0];
@@ -8316,6 +8616,92 @@ mod tests {
             r.game.post_seat_events(&enter).unwrap_or_else(|e| panic!("{e}"));
         }
         assert_eq!(r.game.link_events().len(), LINK_EVENT_QUEUE_SLOTS, "the poster drops an event posted to a full queue");
+    }
+
+    /// A struck link's owner calls and the pump's owner-message arm through the game's links
+    /// ([`HavokGame::owner_strike`], [`HavokGame::pump_owner_messages`]): a static owner's two-body unit whose second
+    /// body holds `0x2003` and `0x2007` (and a third key after them) is struck on that body: `+0xB0` posts the two
+    /// keys' messages with the link's serial, `+0xB4` one damage message naming the link's index; the pump finds the
+    /// link by its serial and takes both keys off its body, keeping the third, and leaves the first body alone.
+    /// Controls: a message whose serial names no link of the owner changes nothing; one for a guid without an owner
+    /// is the owner map's named error; one for a human owner is the ragdoll swap's; kinds 1 and 2 are errors, kind 5
+    /// does nothing; the 0x81st owner message is dropped; an Uncrushable owner or one with `+0x15` posts no damage
+    /// message; an owner without its Uncrushable answer is an error; the stand-in's full damage queue is an error.
+    #[test]
+    fn the_pump_hands_owner_messages_to_the_struck_link() {
+        const SHED: u64 = 0x000E_0001;
+        const HUMAN: u32 = 0x4000_5398;
+        let mut r = Rig::default();
+        let at = (Vec3::ZERO, Quat::IDENTITY);
+        let blocks = vec![block(Vec3::new(0.0, 10.0, 0.0), Quat::IDENTITY, Vec3::splat(1.0), 100.0, Vec3::ZERO, Vec3::ZERO), block(Vec3::new(5.0, 10.0, 0.0), Quat::IDENTITY, Vec3::splat(1.0), 100.0, Vec3::ZERO, Vec3::ZERO)];
+        r.game.insert_unit(&mut r.world, SHED, rig_owner(SHED, STATIC_OWNER), blocks, at).unwrap_or_else(|e| panic!("{e}"));
+        let bodies = r.game.unit_bodies(SHED).expect("the unit").to_vec();
+        let (b0, b1) = (bodies[0], bodies[1]);
+        for b in [b0, b1] {
+            r.world.entities.bodies[b].add_property(PROPERTY_CRASH_ENERGY, u64::from(1000.0f32.to_bits()));
+        }
+        r.world.entities.bodies[b1].add_property(PROPERTY_CRASH_MASS, u64::from(5.0f32.to_bits()));
+        r.world.entities.bodies[b1].add_property(0x200A, 7);
+        let struck = |r: &Rig, b: usize| {
+            let h = BroadphaseHandle::Entity(b);
+            let body = &r.world.entities.bodies[b];
+            CarStruckLink {
+                owner: r.game.links.get(b).expect("a link").owner,
+                index: r.game.links.link_index(h).unwrap_or_else(|e| panic!("{e}")),
+                serial: r.game.links.serial(h).unwrap_or_else(|e| panic!("{e}")),
+                has_2003: body.has_property(PROPERTY_CRASH_ENERGY),
+                has_2007: body.has_property(PROPERTY_CRASH_MASS),
+            }
+        };
+        let link = struck(&r, b1);
+        assert_ne!(link.serial, struck(&r, b0).serial, "each link has its own serial");
+        r.game.owner_strike(&link).unwrap_or_else(|e| panic!("{e}"));
+        let guid = SHED as u32;
+        assert_eq!(
+            r.game.owner_messages(),
+            &[OwnerMessage { kind: 0, guid, serial: link.serial, key: PROPERTY_CRASH_ENERGY }, OwnerMessage { kind: 0, guid, serial: link.serial, key: PROPERTY_CRASH_MASS }],
+            "+0xB0: 0x2003 then 0x2007"
+        );
+        assert_eq!(r.game.damage_messages().len(), 1, "+0xB4: one damage message");
+        let d = r.game.damage_messages()[0];
+        assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.bits), (guid, 1, 1_000_000.0, 0xEEEE_FFFF, 1));
+        r.game.pump_owner_messages(&mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.owner_messages().is_empty(), "the arm takes every message");
+        assert_eq!(r.world.entities.bodies[b1].properties, vec![mercs2_physics::hkp::entity::EntityProperty { key: 0x200A, value: 7 }], "both keys off the struck link's body");
+        assert!(r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "the owner's other link is left alone");
+        // Controls.
+        let post = |r: &mut Rig, m: OwnerMessage| {
+            r.game.post_owner_message(m);
+            r.game.pump_owner_messages(&mut r.world)
+        };
+        let base = OwnerMessage { kind: 0, guid, serial: struck(&r, b0).serial, key: PROPERTY_CRASH_ENERGY };
+        post(&mut r, OwnerMessage { serial: base.serial ^ 0x8000_0000, ..base }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "a serial no link of the owner has");
+        post(&mut r, OwnerMessage { kind: 5, ..base }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "kind 5 does nothing");
+        for kind in [1, 2] {
+            let e = post(&mut r, OwnerMessage { kind, ..base }).expect_err("kinds 1 and 2 are not ported");
+            assert!(e.contains("0x433530"), "{e}");
+        }
+        let e = post(&mut r, OwnerMessage { guid: 0x000F_0002, ..base }).expect_err("no owner");
+        assert!(e.contains("0x17BF888") && e.contains("0x000F0002"), "{e}");
+        r.game.links.insert_phantom(0, Link { owner: LinkOwner { guid: HUMAN, type_id: HUMAN_TYPE, flag_15: false, uncrushable: None }, actions: Vec::new(), wake_on_add: false, physics_on: false }).unwrap_or_else(|e| panic!("{e}"));
+        let e = post(&mut r, OwnerMessage { guid: HUMAN, ..base }).expect_err("a human owner");
+        assert!(e.contains("0x17BF928"), "{e}");
+        post(&mut r, base).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "the first link's key off");
+        for _ in 0..=OWNER_MESSAGE_CAPACITY {
+            r.game.post_owner_message(base);
+        }
+        assert_eq!(r.game.owner_messages().len(), OWNER_MESSAGE_CAPACITY, "the post drops a message to a full queue");
+        r.game.owner_messages.clear();
+        let quiet = |owner: LinkOwner| owner_damage_message(&CarStruckLink { owner, ..link });
+        assert_eq!(quiet(LinkOwner { uncrushable: Some(true), ..link.owner }), Ok(None), "an Uncrushable owner");
+        assert_eq!(quiet(LinkOwner { flag_15: true, ..link.owner }), Ok(None), "an owner with +0x15 set");
+        assert!(quiet(LinkOwner { uncrushable: None, ..link.owner }).expect_err("no Uncrushable answer").contains("0x433820"));
+        r.game.damage_messages = vec![d; DAMAGE_MESSAGE_CAPACITY];
+        let e = r.game.owner_strike(&link).expect_err("the stand-in's queue is full");
+        assert!(e.contains("0x1194470"), "{e}");
     }
 }
 
@@ -10323,7 +10709,7 @@ mod retail {
     fn cast_world(units: &[CastPartUnit], boxes: &[(u32, FloatAabb, u32)]) -> CastWorld {
         let mut cw = CastWorld { world: HavokWorld::default(), game: HavokGame::default(), member: HashMap::new(), roots: HashMap::new(), phantoms: HashMap::new() };
         for u in units {
-            let owner = link_owner(u.guid, u.owner_vtable).unwrap_or_else(|e| panic!("{e}"));
+            let owner = link_owner(u.guid, u.owner_vtable, false).unwrap_or_else(|e| panic!("{e}"));
             let bodies: Vec<WorldBody> = u.bodies.iter().map(CastPartBody::world_body).collect();
             let r = if u.owner_vtable == TERRAIN_OWNER { cw.game.insert_terrain_unit(&mut cw.world, u64::from(u.guid), owner, bodies, u.at) } else { cw.game.insert_unit(&mut cw.world, u64::from(u.guid), owner, bodies, u.at) };
             r.unwrap_or_else(|e| panic!("owner 0x{:08X}: {e}", u.guid));
@@ -10988,7 +11374,7 @@ mod retail {
         let link = match (f[3], f[4]) {
             ("0", _) => CarForwardHitLink::None,
             ("1", "0") => CarForwardHitLink::Ownerless,
-            ("1", "1") => CarForwardHitLink::Owner(0x7000_1300),
+            ("1", "1") => CarForwardHitLink::Owner(CarStruckLink { owner: LinkOwner { guid: 0x7000_1300, type_id: 6, flag_15: false, uncrushable: Some(false) }, index: 0, serial: 1, has_2003: true, has_2007: false }),
             l => panic!("script link {l:?}"),
         };
         Some(CarForwardHit { property_2003: prop(f[1]), property_2007: prop(f[2]), link })
@@ -11006,7 +11392,7 @@ mod retail {
             Ok(CarForwardExit::Mass) => "mass",
             Ok(CarForwardExit::NoLink) => "nolink",
             Ok(CarForwardExit::NoOwner) => "noowner",
-            Err(e) if e.contains("+0xB0") => "owner",
+            Ok(CarForwardExit::Struck(_)) => "owner",
             Err(e) => panic!("{e}"),
         };
         let cast = f.query.map_or("-".to_string(), |q| {
@@ -11019,7 +11405,7 @@ mod retail {
     /// The forward cast `0x44CE10` on the mid-mission cars (notes `vehicle_bodies/gate/car_forward_cast.py`, table
     /// `gate_data/car_forward_cast/rows_MM.tsv`): each car built by [`car`] in its captured state (the wheel-cast
     /// base table's body words), each row's body overrides written over it, the game shape cast answering as the
-    /// row scripts it. Every row's return (or the owner's call, an error naming `+0xB0`) and the cast's radius,
+    /// row scripts it. Every row's return (or the owner's call, [`CarForwardExit::Struck`]) and the cast's radius,
     /// start and end are the exe's bit for bit; the exe passes the owner's call the row's dt. Controls (pinned):
     /// dt doubled, the rotation's first column for its second, the two properties swapped.
     #[test]
@@ -11086,6 +11472,119 @@ mod retail {
         assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
         println!("[car-forward] rows {}, casting {casting}; controls: dt doubled {doubled}, first column {first_column}, properties swapped {swapped}", rows.len());
         assert_eq!((casting, doubled, first_column, swapped), (419, 381, 438, 152), "rows that cast; rows the controls change");
+    }
+
+    /// The property entries of a `car_owner_strike.py` column (`key=lo:hi`, `;` joined, `-` for none) as the port's
+    /// body holds them: without the `0x2001` link entry, which the port keeps by body ([`Links`]).
+    fn strike_entries(text: &str) -> Vec<mercs2_physics::hkp::entity::EntityProperty> {
+        if text == "-" {
+            return Vec::new();
+        }
+        text.split(';')
+            .map(|e| {
+                let (k, v) = e.split_once('=').expect("key=lo:hi");
+                let (lo, hi) = v.split_once(':').expect("lo:hi");
+                mercs2_physics::hkp::entity::EntityProperty { key: hex(k), value: u64::from(hex(lo)) | (u64::from(hex(hi)) << 32) }
+            })
+            .filter(|p| p.key != 0x2001)
+            .collect()
+    }
+
+    /// The struck link's owner calls and their delivery against the exe on the mid-mission capture's world objects
+    /// (notes `vehicle_bodies/gate/car_owner_strike.py`, table `gate_data/car_owner_strike/rows_MM.tsv`: the exe's
+    /// `0x433770`, `0x433820` and `0x433530` with its queues `0x1235E80` / `0x1194470` on every body link of the
+    /// capture, 999 links, and five variants on the 378 whose object holds `0x2003` or `0x2007`). Each row's link
+    /// ([`CarStruckLink`]: the row's guid, index and serial, the object's entries, the owner's `+0x15` and
+    /// Uncrushable answer) through [`HavokGame::owner_strike`] and each posted message through
+    /// [`owner_message_take_property`] when its serial is the link's: the owner messages, the damage message's
+    /// words (`+0x14`'s low byte: its high byte is the cast record's uninitialised byte, the exe run's marker 0x5A,
+    /// retail-defect catalog #89) and the object's entries after, bit for bit. Variants: `full80` (the owner queue
+    /// holds [`OWNER_MESSAGE_CAPACITY`]: the messages are dropped), `full400` (retail drops the damage message; the
+    /// port's stand-in errs, its DEPARTURE), `uncrush` (Uncrushable answers a row), `flag15` (owner `+0x15` set),
+    /// `serial_miss` (each message's serial with bit 31 flipped, no link's). Controls (pinned): the Uncrushable
+    /// answer ignored, `+0x15` ignored, the two keys posted in the other order.
+    #[test]
+    fn the_owner_strike_calls_are_the_exes() {
+        let rows = table_rows(include_str!("../gate_data/car_owner_strike/rows_MM.tsv"));
+        assert_eq!(rows.len(), 2889, "the owner strike rows");
+        let damage_words = |d: &DamageMessage| -> Vec<u32> {
+            let mut w = vec![d.guid, d.word_04, d.amount.to_bits(), d.link_index, d.record_24, u32::from(d.record_28)];
+            w.extend(d.words_18);
+            w.extend(d.vector_24.map(f32::to_bits));
+            w.extend(d.vector_30.map(f32::to_bits));
+            w.push(u32::from(d.bits));
+            w
+        };
+        let (mut differ, mut variants) = (Vec::new(), std::collections::BTreeMap::<String, usize>::new());
+        let (mut no_uncrushable, mut no_flag_15, mut keys_swapped) = (0, 0, 0);
+        for r in &rows {
+            let variant = r["variant"].as_str();
+            *variants.entry(variant.to_string()).or_default() += 1;
+            let guid = hex(&r["guid"]);
+            let material = mercs2_physics::hkp::Material { response_type: mercs2_physics::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+            let mut body = mercs2_physics::hkp::RigidBody::new(mercs2_physics::hkp::Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2), material, 1, 0);
+            body.properties = strike_entries(&r["before"]);
+            let owner = LinkOwner { guid, type_id: 6, flag_15: r["flag15"] == "1" || variant == "flag15", uncrushable: Some(r["uncr"] == "1" || variant == "uncrush") };
+            let link = CarStruckLink { owner, index: hex(&r["index"]), serial: hex(&r["serial"]), has_2003: body.has_property(PROPERTY_CRASH_ENERGY), has_2007: body.has_property(PROPERTY_CRASH_MASS) };
+            let mut game = HavokGame::default();
+            if variant == "full80" {
+                game.owner_messages = vec![OwnerMessage { kind: 0, guid: 0, serial: 0, key: 0 }; OWNER_MESSAGE_CAPACITY];
+            }
+            if variant == "full400" {
+                game.damage_messages = vec![owner_damage_message(&CarStruckLink { owner: LinkOwner { uncrushable: Some(false), flag_15: false, ..owner }, ..link }).expect("a damage message").expect("posted"); DAMAGE_MESSAGE_CAPACITY];
+            }
+            let (held, damaged) = (game.owner_messages.len(), game.damage_messages.len());
+            let want_err = variant == "full400" && owner_damage_message(&link).expect("an answer").is_some();
+            match (game.owner_strike(&link), want_err) {
+                (Err(e), true) if e.contains("0x1194470") => {}
+                (Ok(()), false) => {}
+                (s, _) => differ.push(format!("0x{guid:08X} {variant}: the strike answered {s:?}")),
+            }
+            let posts: Vec<OwnerMessage> = game.owner_messages[held..].to_vec();
+            let got = posts.iter().map(|m| format!("{:08X}:{:08X}:{:08X}:{:08X}", m.kind, m.guid, m.serial, m.key)).collect::<Vec<_>>().join(";");
+            let want_posts = if r["posts"] == "-" { String::new() } else { r["posts"].clone() };
+            if got != want_posts {
+                differ.push(format!("0x{guid:08X} {variant}: posts {got:?}, the exe's {want_posts:?}"));
+            }
+            let damage = game.damage_messages[damaged..].first().map(damage_words);
+            let want_damage = (r["damage"] != "-").then(|| r["damage"].split(',').map(hex).collect::<Vec<u32>>());
+            match (&damage, &want_damage) {
+                (Some(g), Some(w)) => {
+                    let low = |v: &[u32]| v.iter().enumerate().map(|(i, &x)| if i == 5 { x & 0xFF } else { x }).collect::<Vec<u32>>();
+                    if low(g) != low(w) || w[5] >> 8 != 0x5A {
+                        differ.push(format!("0x{guid:08X} {variant}: damage {g:08X?}, the exe's {w:08X?}"));
+                    }
+                }
+                (None, None) => {}
+                (g, w) => differ.push(format!("0x{guid:08X} {variant}: damage {g:08X?}, the exe's {w:08X?}")),
+            }
+            for m in &posts {
+                let m = if variant == "serial_miss" { OwnerMessage { serial: m.serial ^ 0x8000_0000, ..*m } } else { *m };
+                if m.serial == link.serial {
+                    owner_message_take_property(&m, &mut body);
+                }
+            }
+            if body.properties != strike_entries(&r["after"]) {
+                differ.push(format!("0x{guid:08X} {variant}: after {:?}, the exe's {}", body.properties, r["after"]));
+            }
+            // Controls.
+            if variant == "uncrush" && owner_damage_message(&CarStruckLink { owner: LinkOwner { uncrushable: Some(false), ..owner }, ..link }).expect("an answer").is_some() != want_damage.is_some() {
+                no_uncrushable += 1;
+            }
+            if owner.flag_15 && owner_damage_message(&CarStruckLink { owner: LinkOwner { flag_15: false, ..owner }, ..link }).expect("an answer").is_some() != want_damage.is_some() {
+                no_flag_15 += 1;
+            }
+            let swapped: Vec<u32> = owner_crash_messages(&link).iter().rev().map(|m| m.key).collect();
+            if variant == "base" && swapped != owner_crash_messages(&link).iter().map(|m| m.key).collect::<Vec<u32>>() {
+                keys_swapped += 1;
+            }
+        }
+        for d in differ.iter().take(20) {
+            println!("[owner-strike] {d}");
+        }
+        assert!(differ.is_empty(), "{} of {} rows differ from the exe", differ.len(), rows.len());
+        println!("[owner-strike] rows {} {variants:?}; controls: Uncrushable ignored {no_uncrushable}, +0x15 ignored {no_flag_15}, keys swapped {keys_swapped}", rows.len());
+        assert_eq!((no_uncrushable, no_flag_15, keys_swapped), (378, 380, 89), "rows the controls change");
     }
 
     /// The contact listener's car arms with `+0x14` set (notes `vehicle_bodies/gate/car_listener_arms.py`, table
@@ -12389,7 +12888,7 @@ mod retail {
             },
             (None, other) => return Err(format!("entity 0x{:08X} is a {other:?}, whose owner the streamer does not build", o.key)),
         };
-        link_owner(o.key, vtable)
+        link_owner(o.key, vtable, o.physics.uncrushable)
     }
 
     /// Every body's owner in the new-game and clean-load captures is an entity the port catalogues
@@ -12563,9 +13062,10 @@ mod retail {
                 catalog.add_block(&held, &templates).unwrap_or_else(|e| panic!("layer 0x{layer:08X}: {e}"));
             }
             for &(guid, kind, flag_15) in rows {
-                let want = LinkOwner { guid, type_id: kind, flag_15 };
+                // The rows hold no Uncrushable answer: compared without it.
+                let want = LinkOwner { guid, type_id: kind, flag_15, uncrushable: None };
                 match catalog.get(guid).ok_or_else(|| "no catalogued entity has the key".to_string()).and_then(streamed_owner) {
-                    Ok(got) if got == want => {}
+                    Ok(got) if LinkOwner { uncrushable: None, ..got } == want => {}
                     Ok(got) => failures.push(format!("{capture}: owner 0x{guid:08X}: the port's {got:?}, the capture's {want:?}")),
                     Err(e) => failures.push(format!("{capture}: owner 0x{guid:08X}: {e}")),
                 }
@@ -13632,7 +14132,7 @@ mod retail {
         let (e, body, action) = r.boat(boat, captured_at());
         assert_eq!(r.game.queued().last(), Some(&body));
         // The boat owner of the capture: kind 10, key the boat entity's guid.
-        assert_eq!(r.game.links.get(body).map(|l| l.owner), Some(LinkOwner { guid: super::rig::OPENING_BOAT_GUID, type_id: 10, flag_15: false }));
+        assert_eq!(r.game.links.get(body).map(|l| l.owner), Some(LinkOwner { guid: super::rig::OPENING_BOAT_GUID, type_id: 10, flag_15: false, uncrushable: Some(false) }));
         r.frame(&mut water);
         let present = |r: &Rig| (r.world.entities.bodies[body].in_world(), r.world.broadphase().contains(mercs2_physics::hkp::broadphase::BroadphaseHandle::Entity(body)), r.world.action(action).in_world(), r.game.links.get(body).is_some_and(|l| l.physics_on));
         assert_eq!(present(&r), (true, true, true, true));
@@ -13960,7 +14460,7 @@ mod retail {
     /// The step's sync-before-pump order holds because no pit record waits at a step's start: a step with nothing
     /// queued runs, and leaves the queue empty; a record left in the queue `0x12359B0` before a step (which only the
     /// substeps' listeners push, and the step's second pump drains) stops the step at its start, before any sync,
-    /// naming the owner.
+    /// naming the owner; so does an owner message of the queue `0x1235E80` (the substeps' forward casts post them).
     #[test]
     fn no_pit_record_waits_at_the_steps_start() {
         struct Dry;
@@ -13980,6 +14480,12 @@ mod retail {
         let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).expect_err("a record waits at the start");
         assert!(err.contains("0x12359B0") && err.contains("0x40007002"), "{err}");
         assert_eq!(r.game.pit_records().len(), 1, "the step stopped before its pump");
+        // The same for an owner message of the queue 0x1235E80 (the substeps' forward casts post them).
+        CarContactShared::lock(&r.game.car_contacts).pits.records.clear();
+        r.game.post_owner_message(OwnerMessage { kind: 0, guid: 0x0007_0001, serial: 1, key: PROPERTY_CRASH_ENERGY });
+        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).expect_err("a message waits at the start");
+        assert!(err.contains("0x1235E80") && err.contains("0x00070001"), "{err}");
+        assert_eq!(r.game.owner_messages().len(), 1, "the step stopped before its pump");
     }
 
     /// A runtime ([`crate::runtime::GameRuntime`]) with the terrain cell of the dry flat spot
@@ -14054,8 +14560,9 @@ mod retail {
     /// ([`WorldForwardCast`]): a second above 10 m/s on its wheels, and the cast on open ground answers a miss.
     /// `Vehicle.Exit`'s seat change (the leave's kind 7) then clears `+0x40` through the pump, and a second enter sets
     /// it again.
-    /// Controls: a crashable fixed block put on the car's path is struck by the forward cast, which stops the frame
-    /// at the owner's unported `+0xB0` (`0x433770`) naming the block's owner; a frame without
+    /// Then a crashable fixed block put on the car's path is struck by the forward cast: its owner's `+0xB0` /
+    /// `+0xB4` post their messages, the pump's owner-message arm takes `0x2003` off the block, the strikes stop and
+    /// the car drives on. Controls: a frame without
     /// [`crate::runtime::GameRuntime::car_frame`] stops at the owner update's seats; with the camera following nothing
     /// the owner update takes the AI's arm (`+0x15C` set).
     #[test]
@@ -14190,9 +14697,9 @@ mod retail {
         sit(&mut rt);
         runtime_frame(&mut rt, &mut ecs, &mut player);
         assert_eq!(rt.havok_game.links.owner_flag_40(GUID), Some(true), "seated again");
-        // Control: a fixed block on the car's path 1 m past its front, owned by a static owner and carrying the
-        // crash energy 1000.0 (`0x2003`) and no crash mass (`0x2007`): the sphere strikes it before the car does,
-        // ½·m·s² is far above 1000 and the mass above 0, so the cast calls the owner's `+0xB0`, which is not ported.
+        // A fixed block on the car's path 1 m past its front, owned by a static owner and carrying the crash energy
+        // 1000.0 (`0x2003`) and no crash mass (`0x2007`): the sphere strikes it before the car does, ½·m·s² is far
+        // above 1000 and the mass above 0, so the cast calls the owner's `+0xB0` / `+0xB4`.
         use super::rig::{fixed_block, rig_owner};
         const BLOCK: u32 = 0x0007_0001;
         let m = rt.havok.motion(body);
@@ -14212,10 +14719,24 @@ mod retail {
         rt.havok_game.insert_unit(&mut rt.havok, u64::from(BLOCK), rig_owner(u64::from(BLOCK), STATIC_OWNER), vec![block], (Vec3::ZERO, Quat::IDENTITY)).unwrap_or_else(|e| panic!("{e}"));
         let b = rt.havok_game.unit_bodies(u64::from(BLOCK)).expect("the block")[0];
         rt.havok.entities.bodies[b].add_property(PROPERTY_CRASH_ENERGY, u64::from(1000.0f32.to_bits()));
-        let rammed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&mut rt, &mut ecs, &mut player, 30, "ram")));
-        let msg = rammed.expect_err("the forward cast strikes the crashable block").downcast::<String>().map(|s| *s).unwrap_or_default();
-        println!("[car-runtime] the ram: {msg}");
-        assert!(msg.contains("hit owner 0x00070001") && msg.contains("0x433770"), "{msg}");
+        // The ram: the substeps' forward casts strike the block and call its owner's +0xB0 (one 0x2003 message each)
+        // and +0xB4 (one damage message each); the step's pump hands the messages to the owner's +0xE4, which takes
+        // 0x2003 off the block; from the next step the cast reads 0x2003 as 0 and returns at 0x44D16D. The car
+        // drives on for the rest of the frames.
+        let mut strikes = Vec::new();
+        for k in 0..30 {
+            drive(&mut rt, &mut ecs, &mut player, 1, "ram");
+            strikes.push(rt.havok_game.damage_messages().len());
+            assert!(rt.havok_game.owner_messages().is_empty(), "frame {k}: the step's pump took every owner message");
+        }
+        println!("[car-runtime] the ram: damage messages after each frame {strikes:?}");
+        let first = strikes.iter().position(|&n| n > 0).expect("the forward cast strikes the crashable block");
+        assert!(strikes[first..].iter().all(|&n| n == strikes[first]), "the strikes stop once the pump took 0x2003 off: {strikes:?}");
+        assert!(!rt.havok.entities.bodies[b].has_property(PROPERTY_CRASH_ENERGY), "the owner's +0xE4 took 0x2003 off the block");
+        let link = rt.havok_game.links.link_index(BroadphaseHandle::Entity(b)).unwrap_or_else(|e| panic!("{e}"));
+        for d in rt.havok_game.damage_messages() {
+            assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "the damage message 0x433820 posts");
+        }
         // Control: no seats or player table for the frame.
         let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
