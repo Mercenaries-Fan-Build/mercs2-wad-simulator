@@ -177,7 +177,10 @@ impl Mirror {
         // The mirror has no Havok world (it drops the streamer's Havok deltas): the system-group
         // counter is the one the streamer's builds draw from.
         // Every step of the mirror is presented with its own world: the streamer holds none.
-        let (terrain, stream) = data.into_streaming_world(guids.clone(), None, Rc::new(RefCell::new(0)), self.scope);
+        let (terrain, mut stream) = data.into_streaming_world(guids.clone(), None, Rc::new(RefCell::new(0)), self.scope);
+        // The mirror has no script host: a kit model's load draws its mixer's lists (`0x02F90000`) from a game LCG
+        // of its own.
+        stream.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
         self.terrain = Some(terrain.hash);
         scene.load_model(self.scope, terrain.hash, &terrain.verts, &terrain.indices, &terrain.draws, &terrain.textures, &terrain.skin);
         self.world.spawn((
