@@ -1,7 +1,7 @@
 //! The population regions: the pool of 128 region slots a `PopulationDensity` component fills when its entity goes
 //! live, the per-frame list pass that moves them between the pending and active lists, and the region select
-//! `FUN_004D60E0` that writes each player's desired people / vehicles (`[0xED55C8 + 4p]` / `[0xED55B0 + 4p]`, read by
-//! [`crate::density_update`]). Ported from the PC v1.0 bytes, gated by gate P2 (`tests/region_select_gate.rs`).
+//! `FUN_004D60E0` that writes each player's desired vehicles / people (`[0xED55C8 + 4p]` / `[0xED55B0 + 4p]`, read by
+//! [`crate::density_update`]; which is which: [`crate::density::KIND_LISTS`]). Ported from the PC v1.0 bytes, gated by gate P2 (`tests/region_select_gate.rs`).
 //!
 //! Where regions come from: the `PopulationDensity` component's activate `0x66B3A0` (vtable entry `0xBCCAB4`) resolves
 //! the entity's record (pool `0x17BDAD8`) and adds a region (`0x4D6730` -> `0x2478250`: a slot from the free list
@@ -37,7 +37,7 @@ use crate::roads::{component_row, rotation, transform_point, x87_copy, RoadConta
 /// Region slots, and the capacity of each of the three lists (`[0xDD0058]`, `[0xDCFE48]`, `[0xDD0268]` = 0x80; the
 /// lists are 0x200-byte arrays).
 pub const REGION_POOL: usize = 128;
-/// The desired people and vehicles of a player no active region holds (`0x4D62CD` / `0x4D62E2`).
+/// The desired vehicles and people of a player no active region holds (`0x4D62CD` / `0x4D62E2`).
 pub const DEFAULT_DESIRED: i32 = 2;
 /// The margin around an unnamed region's rect (`[0xB984A8]`).
 const PAD_UNNAMED: f32 = 200.0;
@@ -60,9 +60,9 @@ pub struct Region {
     pub rect: [f32; 4],
     /// `+0x20`: the owning entity.
     pub owner: u32,
-    /// `+0x24` / `+0x28`: the record's desired people / vehicles.
-    pub people: i32,
+    /// `+0x24` / `+0x28`: the record's desired vehicles / people.
     pub vehicles: i32,
+    pub people: i32,
     /// `+0x2C` / `+0x30`: the record's two name references.
     pub refs: [u32; 2],
     /// `+0x34`: [`STATE_INIT`], [`STATE_RESOLVED`] or [`STATE_ACTIVE`] (0 after a failed init).
@@ -91,8 +91,8 @@ impl Region {
             pad: [f(0), f(1), f(2), f(3)],
             rect: [f(4), f(5), f(6), f(7)],
             owner: w[8],
-            people: w[9] as i32,
-            vehicles: w[10] as i32,
+            vehicles: w[9] as i32,
+            people: w[10] as i32,
             refs: [w[11], w[12]],
             state: w[13],
             priority: w[14] as i32,
@@ -117,8 +117,8 @@ impl Region {
             f(self.rect[2]),
             f(self.rect[3]),
             Some(self.owner),
-            Some(self.people as u32),
             Some(self.vehicles as u32),
+            Some(self.people as u32),
             Some(self.refs[0]),
             Some(self.refs[1]),
             Some(self.state),
@@ -254,8 +254,8 @@ impl RegionPool {
     }
 
     /// `FUN_004D60E0`: nothing when there are no players; else the list pass `0x2460960` and the select, writing
-    /// `desired_people[p]` / `desired_vehicles[p]` for each player. More than three players is an error (the exe's
-    /// per-player stack arrays are three wide).
+    /// `desired_people[p]` (`[0xED55B0 + 4p]`) / `desired_vehicles[p]` (`[0xED55C8 + 4p]`) for each player. More than
+    /// three players is an error (the exe's per-player stack arrays are three wide).
     pub fn region_select(
         &mut self,
         inp: &RegionInputs,
@@ -279,12 +279,12 @@ impl RegionPool {
         // per player the same pick as 0x4D5FB0 (the exe inlines it with the players inner; each player's best is its own)
         for p in 0..players {
             let [x, _, z] = if inp.use_look_ahead[p] != 0 { inp.look_ahead[p] } else { inp.eye[p] };
-            let (dp, dv) = match self.region_at(x, z, lines) {
-                Some(s) => (self.slots[s].people, self.slots[s].vehicles),
+            let (dv, dp) = match self.region_at(x, z, lines) {
+                Some(s) => (self.slots[s].vehicles, self.slots[s].people),
                 None => (DEFAULT_DESIRED, DEFAULT_DESIRED),
             };
-            desired_people[p] = dp;
             desired_vehicles[p] = dv;
+            desired_people[p] = dp;
         }
         Ok(frame)
     }
@@ -387,8 +387,8 @@ fn init(r: &mut Region, rec: &PopulationDensity, owner: u32, lines: &dyn LineReg
     }
     r.owner = owner;
     r.priority = rec.priority;
-    r.people = rec.people;
     r.vehicles = rec.vehicles;
+    r.people = rec.people;
     r.refs = rec.refs;
     // 0x4D6385..0x4D63DF: -1, then by the control 1 -> 0, 2 -> -5, 3 -> -3, 4 -> xor the faction hash; then, with a
     // faction and another control, xor the faction hash ^ 0x1FF8. The hash is 0x4DEE00 (a SecuROM thunk, unported).
