@@ -328,7 +328,8 @@ impl SpawnSource for GameSpawnSource<'_, '_> {
 
 /// The creator `FUN_0050AC70` (stack &frame, `ret 4`): a client creates nothing; the unit `+0x3C` must be a template
 /// key (negative); the spawn worker `0x674660` = `0x2485F30` with flags 5 ([`StreamingWorld::spawn_ambient`]); the
-/// `SceneObject` bits, the "disposable" label and the `InitialVelocity` row (reported, unported); the membership make
+/// `SceneObject` bits ([`StreamingWorld::or_scene_bits`]); the "disposable" label and the `InitialVelocity` row
+/// (reported, unported); the membership make
 /// `0x504680`; `0x501580` and the people rows (reported); with `[0xDFBD74]` the net registration `0x6B2E60` (reported);
 /// the spawned list `0x4E8EB0`. The key.
 fn create(c: &mut GameSpawnSource, s: &AmbientSpawn) -> Result<u32, String> {
@@ -339,7 +340,11 @@ fn create(c: &mut GameSpawnSource, s: &AmbientSpawn) -> Result<u32, String> {
         return Ok(0);
     }
     let key = c.sw.spawn_ambient(s.w64, s.pos, s.quat, CREATE_FLAGS).map_err(|e| format!("0x50ACA3: {e}"))?;
-    c.reports.once(0x0050_ACBC, || "SceneObject +0x1A |= 2, +0x18 |= 0x4000: mercs2_core::SceneRow does not hold those bits (core seam, main)".into());
+    // 0x50ACAE..0x50ACC6: the row (no row: 0, `je 0x50AC84`), `+0x1A |= 2`, `+0x18 |= 0x4000`
+    let row = c.sw.or_scene_bits(key, mercs2_core::SCENE_1A_SPAWNED, mercs2_core::SCENE_18_PRIORITY).map_err(|e| format!("0x50ACBC: {e}"))?;
+    if !row {
+        return Ok(0);
+    }
     c.reports.once(0x0050_ACE0, || format!("the Label container 0xDF8108 (\"disposable\" 0xF956736B) is not ported (first: 0x{key:08X}): no label"));
     if s.bytes[0] != 0 {
         c.reports.once(0x0050_AD4F, || format!("the InitialVelocity component 0x17BBFF8 (population stream) is not ported (first: 0x{key:08X} velocity {:?}): no row", s.velocity));
