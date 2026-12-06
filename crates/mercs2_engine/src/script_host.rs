@@ -212,8 +212,9 @@ pub struct GameScriptHost {
     airstrikes: Vec<(String, [f32; 3])>,
     /// Per-human runtime flags (`Human.*` action verbs).
     human_flags: HashMap<u64, HumanFlags>,
-    /// Network session state (`Net.*`).
-    net: NetState,
+    /// Network session state (`Net.*`), shared with the streaming world ([`Self::attach_stream`]): one source for
+    /// every reader of `[0xDFBD77]` / `[0xDFBD74]`.
+    net: Rc<RefCell<NetState>>,
     /// Per-object state-machine state (`ObjectState.SetState`).
     object_states_sm: HashMap<u64, String>,
     /// Active node FX emitters per object (`ObjectState.StartEmitter`/`StopEmitter`).
@@ -795,7 +796,7 @@ impl GameScriptHost {
             designators: HashMap::new(),
             airstrikes: Vec::new(),
             human_flags: HashMap::new(),
-            net: NetState::default(),
+            net: Rc::new(RefCell::new(NetState::default())),
             object_states_sm: HashMap::new(),
             emitters: HashMap::new(),
             faces: HashMap::new(),
@@ -858,10 +859,25 @@ impl GameScriptHost {
     /// The executor shares this host's RuntimePhysicalLink relation (`0xDF9110`): its spawn worker adds the
     /// template links there, as `Object.Attach` adds its own. It shares this host's player concern too: its
     /// roster is the Players relation a weapon's pending owner resolves through at the weapon's activation.
+    /// It shares this host's `Net` state, which its readers of `[0xDFBD77]` (the Road deactivate, the population) read.
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
         stream.borrow_mut().attach_links(self.links.clone());
         stream.borrow_mut().attach_players(self.player.clone());
+        stream.borrow_mut().attach_net(self.net.clone());
         self.stream = Some(stream);
+    }
+
+    /// The `Net` session state (`[0xDFBD77]` a client, `[0xDFBD74]` enabled), shared with the streaming world.
+    pub fn net(&self) -> Rc<RefCell<NetState>> {
+        self.net.clone()
+    }
+
+    /// The byte `[0x1175D41]` the population tick reads (`0x5025FD`): the `waitforstreaming` enter `0x4B9EB0` sets it
+    /// (`0x4B9FDC`, `bl` = 1 from `0x4B9EB5`) and its exit `0x4BA0E0` clears it (`0x4BA10E`, `bl` = 0 from `0x4BA0F3`);
+    /// no other instruction of the image stores to it. So it is set while `waitforstreaming` is the current play
+    /// state ([`service_play_states`]).
+    pub fn streaming_wait(&self) -> bool {
+        self.play_state.as_ref().is_some_and(|(state, _, _)| state.eq_ignore_ascii_case("waitforstreaming"))
     }
 
     /// The streaming executor [`attach_stream`](Self::attach_stream) attached, if any.
@@ -1689,7 +1705,7 @@ impl EngineHost for GameScriptHost {
         let key = stream
             .try_borrow_mut()
             .map_err(|_| "Pg.Spawn while the streaming world is borrowed (called from inside its step)".to_string())?
-            .spawn(template, spawn.pos, spawn.yaw, spawn.net, self.net.enabled)?;
+            .spawn(template, spawn.pos, spawn.yaw, spawn.net, self.net.borrow().enabled)?;
         let Some(key) = key else { return Ok(0) };
         let guid = u64::from(key);
         if let SpawnTemplate::Name(n) = &spawn.template {
@@ -2487,7 +2503,7 @@ impl EngineHost for GameScriptHost {
             let key = stream
                 .try_borrow_mut()
                 .map_err(|_| "Object.Attach while the streaming world is borrowed".to_string())?
-                .spawn(attached, pos, yaw, false, self.net.enabled)?;
+                .spawn(attached, pos, yaw, false, self.net.borrow().enabled)?;
             match key {
                 Some(k) if (k as i32) >= 1 => attached = k,
                 _ => return Ok(None),
@@ -2674,37 +2690,39 @@ impl EngineHost for GameScriptHost {
 
     // ===== Net session mode. =====
     fn net_session_start(&mut self, mode: &str, host: Option<&str>) {
-        self.net.mode = match mode {
+        let mut net = self.net.borrow_mut();
+        net.mode = match mode {
             "client" => NetMode::Client,
             "lobby" => NetMode::Lobby,
             _ => NetMode::Server,
         };
-        self.net.active = true;
-        self.net.multiplayer = true;
+        net.active = true;
+        net.multiplayer = true;
         if let Some(h) = host {
-            self.net.host_name = h.to_string();
+            net.host_name = h.to_string();
         }
     }
     fn net_stop(&mut self) {
-        self.net = NetState::default();
+        // reset in place: the streaming world holds the same state
+        *self.net.borrow_mut() = NetState::default();
     }
     fn net_is_server(&self) -> bool {
-        self.net.mode == NetMode::Server
+        self.net.borrow().mode == NetMode::Server
     }
     fn net_is_client(&self) -> bool {
-        self.net.mode == NetMode::Client
+        self.net.borrow().mode == NetMode::Client
     }
     fn net_is_active(&self) -> bool {
-        self.net.active
+        self.net.borrow().active
     }
     fn net_is_multiplayer(&self) -> bool {
-        self.net.multiplayer
+        self.net.borrow().multiplayer
     }
     fn net_is_lobby(&self) -> bool {
-        self.net.mode == NetMode::Lobby
+        self.net.borrow().mode == NetMode::Lobby
     }
     fn net_host_name(&self) -> String {
-        self.net.host_name.clone()
+        self.net.borrow().host_name.clone()
     }
     /// PS3 `0x005370B8` returns the installed DLC's folder, `<root>/DLC/<dir>` (`PgSysNetDownloadableContent
     /// +0xFA3D0`, read by `0x000BD630`); PC's is the level's folder under the game folder.
