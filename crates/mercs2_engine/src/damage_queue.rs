@@ -1,47 +1,119 @@
-//! The damage queue `0x1194470`: 0x400 slots of 64 bytes (count `[0x1194448]`), a flag byte a slot
-//! (`0x11A4470[n]`) holding the subscribers still to read it, the subscriber mask `[0x119444C]` (eight bits), each
-//! subscriber's count of slots waiting for it (`0x1194450[k]`) and the gate byte `[0x11A4870]`.
+//! The game's subscriber queues: one mechanism the exe instantiates per message type, of which the port meets two.
+//! Each holds its slots, a flag word a slot holding the subscribers still to read it, the subscriber mask, each
+//! subscriber's count of slots waiting for it and a gate byte; a subscriber's handle is the complement of its bit.
+//! The two instances, read from their bytes step for step, differ only in the slot, its copy, the capacity and the
+//! mask's width ([`Layout`]):
 //!
-//! Its own code, ported and gated (`gate_data/damage_queue/rows_MM.tsv`, notes `vehicle_bodies/gate/damage_queue.py`:
-//! the exe's bytes on the mid-mission capture):
-//! - subscribe `0x520270`: the lowest clear bit of the mask, set; the handle is its complement, 0 for a full mask;
-//! - post `0x406170` (SecuROM slot `[0x244FEA8]` → `0x4B6C01`, then `0x406179`);
-//! - pop `0x526680` (slot `[0x245F870]` → `0x2469560`);
-//! - unsubscribe `0x5202A0` (slot `[0x245F3BC]` → `0x5A0980`);
-//! - the compactor `0x520F30` (slot `[0x245F880]` → `0x59DFE0`), which the pop and the unsubscribe call;
-//! - the copy `0x4070C0` every move goes through: it leaves the destination's bytes `+0x16` / `+0x17` and bits
-//!   6..31 of `+0x3C`, and copies the floats `+0x08`, `+0x24`..`+0x38` through the x87 (`fld` / `fstp` m32: a
-//!   signalling NaN is quieted).
+//! - the damage queue `0x1194470` ([`Damage`]): 0x400 slots of 64 bytes (count `[0x1194448]`), flag bytes
+//!   `0x11A4470[n]`, an eight-bit mask `[0x119444C]`, counts `0x1194450[k]`, gate byte `[0x11A4870]`. Its code, ported
+//!   and gated (`gate_data/damage_queue/rows_MM.tsv`, notes `vehicle_bodies/gate/damage_queue.py`: the exe's bytes
+//!   on the mid-mission capture):
+//!   - subscribe `0x520270`: the lowest clear bit of the mask, set; the handle is its complement, 0 for a full mask;
+//!   - post `0x406170` (SecuROM slot `[0x244FEA8]` → `0x4B6C01`, then `0x406179`);
+//!   - pop `0x526680` (slot `[0x245F870]` → `0x2469560`);
+//!   - unsubscribe `0x5202A0` (slot `[0x245F3BC]` → `0x5A0980`);
+//!   - the compactor `0x520F30` (slot `[0x245F880]` → `0x59DFE0`), which the pop and the unsubscribe call;
+//!   - the copy `0x4070C0` every move goes through: it leaves the destination's bytes `+0x16` / `+0x17` and bits
+//!     6..31 of `+0x3C`, and copies the floats `+0x08`, `+0x24`..`+0x38` through the x87 (`fld` / `fstp` m32: a
+//!     signalling NaN is quieted).
 //!
-//! The five subscribers retail registers (PROVEN by the handle words in the mid-mission and new-game captures, mask
-//! `0x1F` in both): [`RETAIL_SUBSCRIBERS`].
+//!   The five subscribers retail registers (PROVEN by the handle words in the mid-mission and new-game captures,
+//!   mask `0x1F` in both): [`RETAIL_SUBSCRIBERS`].
+//! - the link-event queue `0x11CA560` ([`Link`]): 0x64 slots of 0x24 bytes at `0x11CA5A8` (count `[0x11CA560]`), flag
+//!   words `0x11CB3B8[n]`, a sixteen-bit mask `[0x11CA564]`, counts `0x11CA568[k]`, gate byte `[0x11CB480]`. Its
+//!   code, ported and gated (`gate_data/link_queue/rows_MM.tsv`, notes `vehicle_bodies/gate/link_queue.py`):
+//!   - subscribe `0x4066C0` (`jmp [0x2459684]` → `0x520AE0`, the same loop over 16 bits; it also counts down two
+//!     SecuROM words, `[0x24F3743]` / `[0x24F3749]`, whose zero arms `0x606104` / `0x655DEA` reload them and come
+//!     back: no queue state);
+//!   - post `0x4239F0` (`push ecx; jmp [0x244F684]` → `0x4E908E`: the gate byte, then `0x4239F8`);
+//!   - pop `0x406540` (`ecx` the most slots, args the buffer and the handle, `ret 8`);
+//!   - unsubscribe `0x406700` (`jmp 0x506833`: the bit's 1 is `[0x245D81C]`, 1 in all five captures; back at
+//!     `0x406715`);
+//!   - the compactor `0x407270`;
+//!   - each move copies the floats `+0x00`..`+0x08` through the x87, the words `+0x0C`..`+0x1C` and the bytes
+//!     `+0x20` / `+0x21` (`0x423A28`–`0x423A6E`, `0x4065F9`–`0x406639`, `0x40729A`–`0x4072D3`), leaving the
+//!     destination's `+0x22` / `+0x23`.
+//!
+//!   Its subscribers: [`LINK_SUBSCRIBERS`].
 
-/// The queue's capacity (`cmp eax, 0x400` at `0x40619A`): a post to a full queue is dropped (`jge 0x4061E7`).
+/// How one instance of the queue differs from another.
+pub trait Layout {
+    /// One slot.
+    type Slot: Clone;
+    /// The queue's name and address, for errors and the log.
+    const NAME: &'static str;
+    /// The most slots; a post to a full queue is dropped.
+    const CAPACITY: usize;
+    /// The mask's bits: the most subscribers.
+    const WIDTH: usize;
+    /// The address of the subscribers' counts (`counts[k]` at `COUNTS + 4·k`), for the error of a bad handle.
+    const COUNTS: u32;
+    /// The pop's and the unsubscribe's addresses, for their errors.
+    const POP: u32;
+    const UNSUBSCRIBE: u32;
+    /// A slot of the data section at load (zero).
+    fn blank() -> Self::Slot;
+    /// The copy every move of a slot goes through.
+    fn copy(dst: &mut Self::Slot, src: &Self::Slot);
+}
+
+/// The damage queue `0x1194470`'s instance ([`DamageQueue`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Damage;
+
+impl Layout for Damage {
+    type Slot = Slot;
+    const NAME: &'static str = "the damage queue 0x1194470";
+    /// `cmp eax, 0x400` at `0x40619A`: a post to a full queue is dropped (`jge 0x4061E7`).
+    const CAPACITY: usize = CAPACITY;
+    /// The subscribe `0x520270` walks eight bits; the mask `[0x119444C]` is a byte.
+    const WIDTH: usize = 8;
+    const COUNTS: u32 = 0x0119_4450;
+    const POP: u32 = 0x0246_9560;
+    const UNSUBSCRIBE: u32 = 0x005A_0980;
+    fn blank() -> Slot {
+        [0; 64]
+    }
+    fn copy(dst: &mut Slot, src: &Slot) {
+        copy_4070c0(dst, src)
+    }
+}
+
+/// The damage queue's capacity (`cmp eax, 0x400` at `0x40619A`): a post to a full queue is dropped (`jge 0x4061E7`).
 pub const CAPACITY: usize = 0x400;
 
-/// One slot's bytes.
+/// One damage queue slot's bytes.
 pub type Slot = [u8; 64];
 
-/// The queue's state, as the exe keeps it in its data section (zero at load).
-#[derive(Clone)]
-pub struct DamageQueue {
-    /// `0x1194470`: every slot's bytes, those past the count included (a move leaves part of its destination).
-    pub slots: Vec<Slot>,
-    /// `0x11A4470`: each slot's subscribers still to read it.
-    pub flags: Vec<u8>,
-    /// `[0x1194448]`, compared signed (`jge` at `0x40619F`, `jle` at `0x59DFEC`).
+/// The damage queue `0x1194470`.
+pub type DamageQueue = SubscriberQueue<Damage>;
+
+/// One instance's state, as the exe keeps it in its data section (zero at load).
+pub struct SubscriberQueue<L: Layout> {
+    /// Every slot, those past the count included (a move leaves part of its destination).
+    pub slots: Vec<L::Slot>,
+    /// Each slot's subscribers still to read it (a byte in the damage queue, a word in the link-event queue).
+    pub flags: Vec<u16>,
+    /// The count, compared signed (`jge` at `0x40619F` / `0x423A22`, `jle` at `0x59DFEC` / `0x40727B`).
     pub count: i32,
-    /// `[0x119444C]`.
-    pub mask: u8,
-    /// `0x1194450[k]`: the slots waiting for subscriber `k`, compared signed (`jle` at `0x24695B7`).
-    pub pending: [i32; 8],
-    /// `[0x11A4870]`: set, a post and a pop do nothing (0 in every capture read).
+    /// The subscriber mask, [`Layout::WIDTH`] bits.
+    pub mask: u16,
+    /// The slots waiting for each subscriber, [`Layout::WIDTH`] of them, compared signed (`jle` at `0x24695B7` /
+    /// `0x40658F`).
+    pub pending: Vec<i32>,
+    /// The gate byte: set, a post and a pop do nothing (0 in every capture read).
     pub gate: bool,
 }
 
-impl Default for DamageQueue {
+impl<L: Layout> Clone for SubscriberQueue<L> {
+    fn clone(&self) -> Self {
+        SubscriberQueue { slots: self.slots.clone(), flags: self.flags.clone(), count: self.count, mask: self.mask, pending: self.pending.clone(), gate: self.gate }
+    }
+}
+
+impl<L: Layout> Default for SubscriberQueue<L> {
     fn default() -> Self {
-        DamageQueue { slots: vec![[0; 64]; CAPACITY], flags: vec![0; CAPACITY], count: 0, mask: 0, pending: [0; 8], gate: false }
+        SubscriberQueue { slots: vec![L::blank(); L::CAPACITY], flags: vec![0; L::CAPACITY], count: 0, mask: 0, pending: vec![0; L::WIDTH], gate: false }
     }
 }
 
@@ -79,12 +151,12 @@ pub fn copy_4070c0(dst: &mut Slot, src: &Slot) {
     put(dst, 0x3C, (word(dst, 0x3C) & !0x3F) | bits);
 }
 
-impl DamageQueue {
-    /// Subscribe `0x520270`: the lowest bit clear in the mask is set and its complement answered; 0 when all eight are
-    /// taken (`0x52028E`).
+impl<L: Layout> SubscriberQueue<L> {
+    /// Subscribe (`0x520270`; `0x520AE0`): the lowest bit clear in the mask is set and its complement answered; 0 when
+    /// all [`Layout::WIDTH`] are taken (`0x52028E`; `0x520B1B`).
     pub fn subscribe(&mut self) -> u32 {
-        for k in 0..8u32 {
-            let bit = 1u8 << k;
+        for k in 0..L::WIDTH as u32 {
+            let bit = 1u16 << k;
             if self.mask & bit == 0 {
                 self.mask |= bit;
                 return !k;
@@ -93,19 +165,20 @@ impl DamageQueue {
         0
     }
 
-    /// Post `0x406170`: nothing while the gate byte is set (`0x4B6C01`); with fewer than [`CAPACITY`] slots used, the
-    /// message copied ([`copy_4070c0`]) into the slot at the count (`0x4061A1`–`0x4061AD`), its flag byte the mask
-    /// (`0x4061BD`), the count + 1, and each subscriber of the mask's count + 1 (`0x4061D3`–`0x4061E5`); a full queue
-    /// drops the message (`0x40619F`). Answers whether it went in.
-    pub fn post(&mut self, message: &Slot) -> bool {
-        if self.gate || self.count >= CAPACITY as i32 {
+    /// Post (`0x406170`; `0x4239F0`): nothing while the gate byte is set (`0x4B6C01`; `0x4E908E`); with fewer than
+    /// [`Layout::CAPACITY`] slots used, the message copied ([`Layout::copy`]) into the slot at the count
+    /// (`0x4061A1`–`0x4061AD`; `0x423A28`–`0x423A6E`), its flag the mask (`0x4061BD`; `0x423A7D`), the count + 1, and
+    /// each subscriber of the mask's count + 1 (`0x4061D3`–`0x4061E5`; `0x423AA5`–`0x423AB1`); a full queue drops the
+    /// message (`0x40619F`; `0x423A22`). Answers whether it went in.
+    pub fn post(&mut self, message: &L::Slot) -> bool {
+        if self.gate || self.count >= L::CAPACITY as i32 {
             return false;
         }
         let n = self.count as usize;
-        copy_4070c0(&mut self.slots[n], message);
+        L::copy(&mut self.slots[n], message);
         self.flags[n] = self.mask;
         self.count += 1;
-        for k in 0..8 {
+        for k in 0..L::WIDTH {
             if self.mask >> k & 1 != 0 {
                 self.pending[k] += 1;
             }
@@ -113,16 +186,16 @@ impl DamageQueue {
         true
     }
 
-    /// The compactor `0x59DFE0`: the slots whose flag byte is not 0 moved down in order (each through
-    /// [`copy_4070c0`] with its flag byte, `0x59E005`–`0x59E029`; a slot already in place is not copied), and the
-    /// count the slots kept.
+    /// The compactor (`0x59DFE0`; `0x407270`): the slots whose flag is not 0 moved down in order (each through
+    /// [`Layout::copy`] with its flag, `0x59E005`–`0x59E029`; `0x40729A`–`0x4072D9`; a slot already in place is not
+    /// copied), and the count the slots kept.
     pub fn compact(&mut self) {
         let mut j = 0usize;
         for i in 0..self.count.max(0) as usize {
             if self.flags[i] != 0 {
                 if j != i {
-                    let src = self.slots[i];
-                    copy_4070c0(&mut self.slots[j], &src);
+                    let src = self.slots[i].clone();
+                    L::copy(&mut self.slots[j], &src);
                     self.flags[j] = self.flags[i];
                 }
                 j += 1;
@@ -131,29 +204,32 @@ impl DamageQueue {
         self.count = j as i32;
     }
 
-    /// Pop `0x2469560` (args the buffer and the handle, `eax` the most slots, `ret 8`): 0 while the gate byte is set;
-    /// 0 when the subscriber's count is not above 0 (`0x24695B7`). Else, in slot order while the buffer has room, each
-    /// slot holding the subscriber's bit loses it and is copied ([`copy_4070c0`]) into the buffer's next slot; a slot
-    /// whose flag byte that left 0 makes the compactor run after the walk (`0x2469650`). Then the subscriber's count
-    /// less the slots copied, or 0 when none was (`0x2469672`–`0x246969D`). Answers the slots copied.
+    /// Pop (`0x2469560`: args the buffer and the handle, `eax` the most slots, `ret 8`; `0x406540`: the same with `ecx`
+    /// the most): 0 while the gate byte is set; 0 when the subscriber's count is not above 0 (`0x24695B7`;
+    /// `0x40658F`). Else, in slot order while the buffer has room, each slot holding the subscriber's bit loses it and
+    /// is copied ([`Layout::copy`]) into the buffer's next slot; a slot whose flag that left 0 makes the compactor run
+    /// after the walk (`0x2469650`; `0x406654`). Then the subscriber's count less the slots copied, or 0 when none was
+    /// (`0x2469672`–`0x246969D`; `0x406659`–`0x40668F`). Answers the slots copied.
     ///
-    /// A handle of 0 (no subscriber) would read the count at `0x1194450 − 4`, the mask's word: an error here.
-    /// The walk's base (`esi`) is the answer of a SecuROM VM call (`0x24695E5`–`0x24695FE`); that it is the first
-    /// slot, `0x1194470`, is INFERRED from the walk's indexing (the gate hooks the call with the compactor's base word
-    /// `[0x2460138]`, `0x1194470` in the capture).
-    pub fn pop(&mut self, handle: u32, buffer: &mut [Slot]) -> Result<usize, String> {
+    /// A handle no subscribe answers (its complement [`Layout::WIDTH`] or more; 0 among them) would read a count past
+    /// the counts: an error here.
+    /// The damage queue's walk base (`esi`) is the answer of a SecuROM VM call (`0x24695E5`–`0x24695FE`); that it is
+    /// the first slot, `0x1194470`, is INFERRED from the walk's indexing (the gate hooks the call with the compactor's
+    /// base word `[0x2460138]`, `0x1194470` in the capture). The link-event queue's is the immediate `0x11CA5B0`
+    /// (`0x4065CA`, the slots' `+0x08`).
+    pub fn pop(&mut self, handle: u32, buffer: &mut [L::Slot]) -> Result<usize, String> {
         if self.gate {
             return Ok(0);
         }
         let k = !handle;
-        if k >= 8 {
-            return Err(format!("the damage queue's pop 0x2469560 with handle 0x{handle:08X}, no subscriber's (its count would be read at 0x{:08X})", 0x0119_4450u32.wrapping_add(k.wrapping_mul(4))));
+        if k as usize >= L::WIDTH {
+            return Err(format!("{}'s pop 0x{:X} with handle 0x{handle:08X}, no subscriber's (its count would be read at 0x{:08X})", L::NAME, L::POP, L::COUNTS.wrapping_add(k.wrapping_mul(4))));
         }
         let k = k as usize;
         if self.pending[k] <= 0 {
             return Ok(0);
         }
-        let bit = 1u8 << k;
+        let bit = 1u16 << k;
         let (mut out, mut emptied) = (0usize, false);
         for i in 0..self.count.max(0) as usize {
             if out >= buffer.len() {
@@ -164,7 +240,7 @@ impl DamageQueue {
                 if self.flags[i] == 0 {
                     emptied = true;
                 }
-                copy_4070c0(&mut buffer[out], &self.slots[i]);
+                L::copy(&mut buffer[out], &self.slots[i]);
                 out += 1;
             }
         }
@@ -179,22 +255,24 @@ impl DamageQueue {
         Ok(out)
     }
 
-    /// Unsubscribe `0x5A0980` (`edi` = the handle's word): a handle of 0 does nothing (`0x5A0984`). Else its bit
-    /// leaves the mask (`0x5A0997`); when its count is not 0 (`0x5A09A5`), every slot's flag byte loses the bit
-    /// (`0x5A09B4`), its count becomes 0, and the compactor runs when a flag byte was left 0 (the SecuROM call at
-    /// `0x5A09EF`: `[0x245A820] − [0x4DC6B1] − 1` = `0x520F30`). The handle's word becomes 0 (`0x5A0A0F`).
+    /// Unsubscribe (`0x5A0980`, `edi` = the handle's word; `0x406700`, its address the argument): a handle of 0 does
+    /// nothing (`0x5A0984`; `0x40670A`). Else its bit leaves the mask (`0x5A0997`; `0x40671D`); when its count is not 0
+    /// (`0x5A09A5`; `0x40672C`), every slot's flag loses the bit (`0x5A09B4`; `0x406741`), its count becomes 0, and the
+    /// compactor runs when a flag was left 0 (the damage queue's SecuROM call at `0x5A09EF`: `[0x245A820] − [0x4DC6B1]
+    /// − 1` = `0x520F30`; `0x40676D`). The handle's word becomes 0 (`0x5A0A0F`; `0x406772`).
     ///
-    /// A handle no subscribe answers (its complement 8 or more) would read a count past `0x1194450[7]`: an error.
+    /// A handle no subscribe answers (its complement [`Layout::WIDTH`] or more) would read a count past the counts: an
+    /// error.
     pub fn unsubscribe(&mut self, handle: &mut u32) -> Result<(), String> {
         if *handle == 0 {
             return Ok(());
         }
         let k = !*handle;
-        if k >= 8 {
-            return Err(format!("the damage queue's unsubscribe 0x5A0980 with handle 0x{:08X}, no subscriber's (its count would be read at 0x{:08X})", *handle, 0x0119_4450u32.wrapping_add(k.wrapping_mul(4))));
+        if k as usize >= L::WIDTH {
+            return Err(format!("{}'s unsubscribe 0x{:X} with handle 0x{:08X}, no subscriber's (its count would be read at 0x{:08X})", L::NAME, L::UNSUBSCRIBE, *handle, L::COUNTS.wrapping_add(k.wrapping_mul(4))));
         }
         let k = k as usize;
-        let bit = 1u8 << k;
+        let bit = 1u16 << k;
         self.mask &= !bit;
         if self.pending[k] != 0 {
             let mut emptied = false;
@@ -224,7 +302,7 @@ pub struct Subscriber {
     pub name: &'static str,
     /// The stream whose port the reader waits for.
     pub stream: &'static str,
-    /// The slots one pop of the reader asks for (`eax` before its `0x526680`).
+    /// The slots one pop of the reader asks for (`eax` before its `0x526680`; `ecx` before its `0x406540`).
     pub per_pop: usize,
 }
 
@@ -298,6 +376,219 @@ impl DamageQueueGame {
                     );
                 }
                 taken[i] += n;
+            }
+            self.taken[i] += taken[i];
+        }
+        Ok(taken)
+    }
+}
+
+/// The link-event queue `0x11CA560`'s instance ([`LinkQueue`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Link;
+
+/// The link-event queue's capacity (`cmp eax, 0x64` at `0x423A1F`): a post to a full queue is dropped (`jge 0x423AB3`).
+pub const LINK_CAPACITY: usize = 0x64;
+
+impl Layout for Link {
+    type Slot = LinkEvent;
+    const NAME: &'static str = "the link-event queue 0x11CA560";
+    const CAPACITY: usize = LINK_CAPACITY;
+    /// The subscribe `0x520AE0` walks sixteen bits (`cmp eax, 0x10` at `0x520B16`); the mask `[0x11CA564]` and the
+    /// flags `0x11CB3B8[n]` are words.
+    const WIDTH: usize = 16;
+    const COUNTS: u32 = 0x011C_A568;
+    const POP: u32 = 0x0040_6540;
+    const UNSUBSCRIBE: u32 = 0x0040_6700;
+    fn blank() -> LinkEvent {
+        LinkEvent::default()
+    }
+    /// Every move of the queue's (the post `0x423A28`–`0x423A6E`, the pop `0x4065F9`–`0x406639`, the compactor
+    /// `0x40729A`–`0x4072D3`): `+0x00`, `+0x04`, `+0x08` through the x87 ([`x87_f32_copy`]); `+0x0C`..`+0x1C` moved;
+    /// the bytes `+0x20`, `+0x21`; `+0x22` / `+0x23` keep the destination's. The [`LinkEvent::stand_in_seat`] the
+    /// port's seat path names its seat by travels with the slot.
+    fn copy(dst: &mut LinkEvent, src: &LinkEvent) {
+        for (d, s) in dst.position.iter_mut().zip(src.position) {
+            *d = x87_f32_copy(s);
+        }
+        dst.kind = src.kind;
+        dst.object = src.object;
+        dst.target = src.target;
+        dst.seat = src.seat;
+        dst.word_1c = src.word_1c;
+        dst.bytes_20[0] = src.bytes_20[0];
+        dst.bytes_20[1] = src.bytes_20[1];
+        dst.stand_in_seat.clone_from(&src.stand_in_seat);
+    }
+}
+
+/// The link-event queue `0x11CA560`.
+pub type LinkQueue = SubscriberQueue<Link>;
+
+/// One 0x24-byte event of the link-event queue `0x11CA560`, as its posters write it (`0x4239F0`'s argument `esi`)
+/// and its readers read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkEvent {
+    /// `+0x00`..`+0x08`: a position's three floats, as bits (the posters read so far write `[0x11766F0..F8]` there,
+    /// 0 in every capture).
+    pub position: [u32; 3],
+    /// `+0x0C`: the kind (the seat pump's table `0x53F288`, the slot `0x433430`'s 3 / 7 / 0xB).
+    pub kind: u32,
+    /// `+0x10`: the object (the rider, the hero).
+    pub object: u32,
+    /// `+0x14`: the use's target (kind 0: the entrance, `0x69D24D`).
+    pub target: u32,
+    /// `+0x18`: the seat (kinds 3 / 7 / 0xB; 0 on kind 0).
+    pub seat: u32,
+    /// `+0x1C` (kind 7: the seat again; kind 0xB: the old seat).
+    pub word_1c: u32,
+    /// `+0x20`..`+0x23`: the bytes `+0x20` and `+0x21` (read by kind 4's arm, `0x53F193`); the queue's moves never
+    /// write `+0x22` / `+0x23`.
+    pub bytes_20: [u8; 4],
+    /// Part of the [`crate::havok::ScriptSeats`] **STAND-IN**: the (vehicle, seat code) the port's seat path names the
+    /// seat by, where retail's `+0x18` holds the seat object's guid (the port has no seat objects). `None` on events
+    /// that carry their seat in `+0x18`.
+    pub stand_in_seat: Option<(u32, String)>,
+}
+
+impl LinkEvent {
+    /// The event of `bytes` (the gate's 0x24-byte form), with no stand-in seat.
+    pub fn from_bytes(bytes: &[u8; 0x24]) -> LinkEvent {
+        let w = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        LinkEvent {
+            position: [w(0), w(4), w(8)],
+            kind: w(0x0C),
+            object: w(0x10),
+            target: w(0x14),
+            seat: w(0x18),
+            word_1c: w(0x1C),
+            bytes_20: [bytes[0x20], bytes[0x21], bytes[0x22], bytes[0x23]],
+            stand_in_seat: None,
+        }
+    }
+
+    /// The event's 0x24 bytes (its stand-in seat left out).
+    pub fn to_bytes(&self) -> [u8; 0x24] {
+        let mut b = [0u8; 0x24];
+        for (k, v) in [self.position[0], self.position[1], self.position[2], self.kind, self.object, self.target, self.seat, self.word_1c].iter().enumerate() {
+            b[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[0x20..0x24].copy_from_slice(&self.bytes_20);
+        b
+    }
+}
+
+/// The link-event queue's subscribers the port registers, in its order of registration ([`LinkQueueGame`]); `bit`
+/// is the bit each holds in retail. PROVEN by the handle words in the mid-mission and new-game captures (mask
+/// `0x07FF` in all five; `handoff/parity/ws-vehicles33/handles_scan.txt`, `ai_h.txt`, `bit4.txt`):
+/// - bit 0: the physics pump `0x404930`'s link-event arm (`0x4052BA`; handle `[[0x117504C]+0x23F0]`, subscribed at
+///   `0x40490E`), ported: [`crate::havok::HavokGame::pump_link_events`];
+/// - bit 1: the event system (handle `[[0x14A5DBC]+0xA4]`, subscribed inline in `0x5EAD50` at `0x5EAF4A`; its
+///   reader `0x5EB560` pops at most 0x38, `0x5EBAAD`);
+/// - bit 2: the seat pump `0x532F80` (handle `[0xD6CB70]`, the object `0xD6CB60`'s `+0x10`, vtable `0xBB3A74`,
+///   subscribed by its slot `+0xC` `0x532E20`; 0x10 a pop), ported for its first loop:
+///   [`crate::riding::seat_pump`];
+/// - bit 3: the object `0x14B7E20` (vtable `0xBCDBE4`, the damage queue's bit 2; handle `+0x34` `[0x14B7E54]`,
+///   subscribed at `0x693AD0`); its reader is moved code (`0x2463480`, one a pop);
+/// - bit 4: the object `0x1453884` (`[0x117614C]`, vtable `0xBCF180`; handle `+0x28` `[0x14538AC]`, subscribed by its
+///   slot `+0x28` `0x6C0F60`); its reader `0x6C0B30` pops 0x100;
+/// - bit 5: handle `[0x1175D74]` (stored at `0x2487B74` in moved code); its readers `0x5017B0` / `0x501ADA` pop one;
+/// - bit 6: the object `0x1532FB0` (the damage queue's bit 3, the damage applier's; handle `+0x38` `[0x1532FE8]`,
+///   subscribed at `0x51CE8B`); its reader `0x51D2EF` pops 0x80;
+/// - bit 7: the AI's handle block `[0x15386D0]` (`0x2005F500` in both captures) `+0x1C`; its reader `0x5FDA10`
+///   (called at `0x5FAADC`) pops one;
+/// - bit 8: the object `0xD8A430` (vtable `0xBB3724`; handle `+0x18` `[0xD8A448]`, subscribed by its slot `+0x14`
+///   `0x513880` at `0x5138A8`); its reader is moved code (`0x2479FA8`, 0x100 a pop) handing each event to `0x514470`;
+/// - bit 10: handle `[0xED9C70]` (subscribed at `0x58B595` when 0; the damage queue's bit 4's object block); its
+///   reader `0x58AACA` pops one.
+///
+/// Retail's bit 9 is the player's current state: in both captures the vehicle state (vtable `0xBCE838`, `+0xC`,
+/// subscribed by its slot `+0x10` `0x6AABC0`, unsubscribed by `+0x14` `0x6AAC10`, read by `+0xC` `0x6AAD10`); the
+/// on-foot state (vtable `0xBCE788`) holds its handle at `+0x1C` (`0x6AA5B0` / `0x6AA690`, reader `0x6AA7C0`). The
+/// port has no player states yet, so it does not register one: its mask is `0x03FF` and the reader of retail's bit 10
+/// holds bit 9.
+pub const LINK_SUBSCRIBERS: [Subscriber; 10] = [
+    Subscriber { bit: 0, reader: 0x40_4930, name: "the physics pump's link-event arm", stream: "vehicles", per_pop: 1 },
+    Subscriber { bit: 1, reader: 0x5E_B560, name: "the event system's listeners", stream: "vehicles", per_pop: 0x38 },
+    Subscriber { bit: 2, reader: 0x53_2F80, name: "the seat pump", stream: "vehicles", per_pop: 0x10 },
+    Subscriber { bit: 3, reader: 0x246_3480, name: "the object 0x14B7E20's reader", stream: "anim", per_pop: 1 },
+    Subscriber { bit: 4, reader: 0x6C_0B30, name: "the object 0x1453884's reader", stream: "unassigned", per_pop: 0x100 },
+    Subscriber { bit: 5, reader: 0x50_17B0, name: "[0x1175D74]'s reader", stream: "unassigned", per_pop: 1 },
+    Subscriber { bit: 6, reader: 0x51_D2EF, name: "the object 0x1532FB0's reader", stream: "vehicles", per_pop: 0x80 },
+    Subscriber { bit: 7, reader: 0x5F_DA10, name: "the AI's event reader", stream: "ai", per_pop: 1 },
+    Subscriber { bit: 8, reader: 0x51_4470, name: "the object 0xD8A430's reader", stream: "unassigned", per_pop: 0x100 },
+    Subscriber { bit: 10, reader: 0x58_AACA, name: "[0xED9C70]'s reader", stream: "vehicles", per_pop: 1 },
+];
+
+/// [`LINK_SUBSCRIBERS`]' index of the physics pump's link-event arm.
+pub const LINK_PHYSICS_PUMP: usize = 0;
+/// [`LINK_SUBSCRIBERS`]' index of the seat pump.
+pub const LINK_SEAT_PUMP: usize = 2;
+
+/// The link-event queue with the subscribers the port registers ([`LINK_SUBSCRIBERS`], in that order), their
+/// handles, and how many events each logging subscriber has taken since the game began.
+pub struct LinkQueueGame {
+    pub queue: LinkQueue,
+    pub handles: [u32; 10],
+    pub taken: [usize; 10],
+}
+
+impl Default for LinkQueueGame {
+    fn default() -> Self {
+        let mut queue = LinkQueue::default();
+        let handles = LINK_SUBSCRIBERS.map(|_| queue.subscribe());
+        LinkQueueGame { queue, handles, taken: [0; 10] }
+    }
+}
+
+impl LinkQueueGame {
+    /// The post `0x4239F0` ([`SubscriberQueue::post`]): whether the event went in.
+    pub fn post(&mut self, event: &LinkEvent) -> bool {
+        self.queue.post(event)
+    }
+
+    /// One pop `0x406540` of at most `most` events for subscriber `sub` (an index of [`LINK_SUBSCRIBERS`]).
+    pub fn pop(&mut self, sub: usize, most: usize) -> Result<Vec<LinkEvent>, String> {
+        let mut buffer = vec![LinkEvent::default(); most];
+        let n = self.queue.pop(self.handles[sub], &mut buffer)?;
+        buffer.truncate(n);
+        Ok(buffer)
+    }
+
+    /// The events waiting for subscriber `sub` (its count `0x11CA568[k]`).
+    pub fn waiting(&self, sub: usize) -> i32 {
+        self.queue.pending[!self.handles[sub] as usize]
+    }
+
+    /// The events in the queue, in order.
+    pub fn events(&self) -> &[LinkEvent] {
+        &self.queue.slots[..self.queue.count.max(0) as usize]
+    }
+
+    /// The readers of every subscriber but the two ported ones ([`LINK_PHYSICS_PUMP`], [`LINK_SEAT_PUMP`]), in
+    /// registration order, each popping its events until a pop answers 0, as the readers loop. **LOG**: each event
+    /// is reported on one stderr line naming the subscriber, its retail bit, its reader, the stream that owns it and
+    /// the event's kind, object, `+0x14` and `+0x18` words, and nothing else follows from it. The readers' places in
+    /// the frame are not read; the port runs them after the Havok step's second pump (DEPARTURE, listed in the
+    /// support inventory). Answers the events each subscriber popped.
+    pub fn drain_unported(&mut self) -> Result<[usize; 10], String> {
+        let mut taken = [0usize; 10];
+        for (i, s) in LINK_SUBSCRIBERS.iter().enumerate() {
+            if i == LINK_PHYSICS_PUMP || i == LINK_SEAT_PUMP {
+                continue;
+            }
+            loop {
+                let events = self.pop(i, s.per_pop)?;
+                if events.is_empty() {
+                    break;
+                }
+                for e in &events {
+                    eprintln!(
+                        "[link-queue] LOG: subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes kind 0x{:X} object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
+                        s.bit, s.name, s.reader, s.stream, e.kind, e.object, e.target, e.seat
+                    );
+                }
+                taken[i] += events.len();
             }
             self.taken[i] += taken[i];
         }
@@ -424,7 +715,7 @@ mod tests {
                             q.slots = before.slots.clone();
                             q.flags = before.flags.clone();
                             q.count = before.count;
-                            let bit = 1u8 << (!h & 7);
+                            let bit = 1u16 << (!h & 7);
                             let mut taken = 0;
                             for f in q.flags.iter_mut().take(q.count as usize) {
                                 if taken < n && *f & bit != 0 {
@@ -490,7 +781,7 @@ mod tests {
         }
         assert_eq!(g.queue.pending, [3, 3, 3, 3, 3, 0, 0, 0]);
         assert_eq!(g.drain_unported().unwrap_or_else(|e| panic!("{e}")), [3; 5]);
-        assert_eq!((g.queue.count, g.queue.pending), (0, [0; 8]));
+        assert_eq!((g.queue.count, g.queue.pending.clone()), (0, vec![0; 8]));
         // A full queue drops the newest, and draining empties it again.
         for _ in 0..CAPACITY + 1 {
             g.queue.post(&message("B"));
@@ -507,5 +798,217 @@ mod tests {
         let mut null = 0;
         g.queue.unsubscribe(&mut null).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(g.queue.mask, 0x1F);
+    }
+
+    /// The link-event queue's slots' starting bytes the gate writes: slot `i`, byte `j` = `(0x40 + 7·i + 13·j) & 0xFF`.
+    fn link_patterned() -> LinkQueue {
+        let mut q = LinkQueue::default();
+        for (i, s) in q.slots.iter_mut().enumerate() {
+            let b: [u8; 0x24] = std::array::from_fn(|j| ((0x40 + 7 * i + 13 * j) & 0xFF) as u8);
+            *s = LinkEvent::from_bytes(&b);
+        }
+        q
+    }
+
+    /// The gate's events (`link_queue.py`'s `EVENTS`): nine words, the last `+0x20`..`+0x23`.
+    fn link_event(name: &str) -> LinkEvent {
+        let w: [u32; 9] = match name {
+            "A" => [0x7F800001, 0x3F800000, 0xFF812345, 0, 0x40005398, 0x40049FBE, 0, 0, 0xA5A50102],
+            "B" => [0, 0, 0, 3, 0x40005398, 0, 0x40049FC6, 0, 0x00000000],
+            "C" => [0xC2C80000, 0x7FBFFFFF, 0x00000001, 7, 0x40004E98, 0x11111111, 0x400052AB, 0x400052AB, 0x5A5A0001],
+            "D" => [0x447A0000, 0x7FA00000, 0x80000000, 0xB, 0xDEADBEEF, 0x22222222, 0x33333333, 0x44444444, 0xFFFFFFFF],
+            "E" => [0x7FC00001, 0xFFBFFFFF, 0x807FFFFF, 0x10, 0x0BADF00D, 1, 2, 3, 0x12345678],
+            "F" => [0x12345678; 9],
+            "G" => [0x3F000000, 0x3E800000, 0x7F800001, 2, 0x0BADBEEF, 4, 5, 6, 0x00FF00FF],
+            "H" => [0xFF800001, 0, 0x7F7FFFFF, 0xC, 0x01020304, 7, 8, 9, 0x0000AA55],
+            other => panic!("no event {other}"),
+        };
+        let mut b = [0u8; 0x24];
+        for (k, v) in w.iter().enumerate() {
+            b[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        LinkEvent::from_bytes(&b)
+    }
+
+    const LINK_RECORDED: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x62, 0x63];
+
+    /// What the link gate records after a step.
+    fn link_state(q: &LinkQueue) -> [String; 6] {
+        [
+            format!("{:08X}", q.count as u32),
+            format!("{:04X}", q.mask),
+            format!("{:02X}", u8::from(q.gate)),
+            q.pending.iter().map(|p| format!("{:08X}", *p as u32)).collect::<Vec<_>>().join(","),
+            LINK_RECORDED.iter().map(|&i| format!("{:04X}", q.flags[i])).collect::<Vec<_>>().join(","),
+            LINK_RECORDED.iter().map(|&i| hex(&q.slots[i].to_bytes())).collect::<Vec<_>>().join(","),
+        ]
+    }
+
+    /// How a link-queue port under test differs from [`LinkQueue`] (the negative controls).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LinkVariant {
+        Port,
+        /// The damage queue's eight-bit mask: a subscribe past bit 7 answers 0.
+        Width8,
+        /// Moves copy all 0x24 bytes and the floats as bits.
+        WholeCopy,
+        /// A full queue overwrites its oldest slot (a ring).
+        Ring,
+        /// The pop leaves the subscriber's count alone when it copies nothing.
+        KeepCount,
+        /// The pop does not compact.
+        NoCompact,
+    }
+
+    /// Runs the link gate's sequence on `variant`, answering the rows it disagrees with the table on.
+    fn link_run(variant: LinkVariant) -> Vec<usize> {
+        let table = include_str!("../gate_data/link_queue/rows_MM.tsv");
+        let mut q = link_patterned();
+        let mut handles = std::collections::HashMap::new();
+        let mut bad = Vec::new();
+        let mut rows = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#') && !l.starts_with("step\t")) {
+            rows += 1;
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 12, "a row of 12 columns: {line}");
+            let step: usize = f[0].parse().expect("the step");
+            let hex_arg = |s: &str| usize::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            let (mut ret, mut buf) = ("-".to_string(), "-".to_string());
+            match f[1] {
+                "sub" => {
+                    let before = q.mask;
+                    let mut h = q.subscribe();
+                    if variant == LinkVariant::Width8 && h != 0 && !h >= 8 {
+                        q.mask = before;
+                        h = 0;
+                    }
+                    handles.insert(step, h);
+                    ret = format!("{h:08X}");
+                }
+                "post" => {
+                    let m = link_event(f[2]);
+                    if variant == LinkVariant::Ring && !q.gate && q.count >= LINK_CAPACITY as i32 {
+                        q.slots.rotate_left(1);
+                        q.flags.rotate_left(1);
+                        q.count -= 1;
+                    }
+                    if variant == LinkVariant::WholeCopy && !q.gate && q.count < LINK_CAPACITY as i32 {
+                        let n = q.count as usize;
+                        q.slots[n] = m;
+                        q.flags[n] = q.mask;
+                        q.count += 1;
+                        for k in 0..16 {
+                            if q.mask >> k & 1 != 0 {
+                                q.pending[k] += 1;
+                            }
+                        }
+                    } else {
+                        q.post(&m);
+                    }
+                }
+                "pop" => {
+                    let h = handles[&hex_arg(f[2])];
+                    let max = hex_arg(f[3]);
+                    let mut b = vec![LinkEvent::from_bytes(&[0xCC; 0x24]); max + 1];
+                    let before = q.clone();
+                    let n = match q.pop(h, &mut b[..max]) {
+                        Ok(n) => n,
+                        // A control that refused a subscribe pops with the null handle: a difference.
+                        Err(_) if variant != LinkVariant::Port => {
+                            bad.push(step);
+                            continue;
+                        }
+                        Err(e) => panic!("{e}"),
+                    };
+                    match variant {
+                        LinkVariant::KeepCount if n == 0 && !before.gate => q.pending = before.pending,
+                        LinkVariant::NoCompact if n > 0 => {
+                            q.slots = before.slots.clone();
+                            q.flags = before.flags.clone();
+                            q.count = before.count;
+                            let bit = 1u16 << (!h & 15);
+                            let mut taken = 0;
+                            for f in q.flags.iter_mut().take(q.count as usize) {
+                                if taken < n && *f & bit != 0 {
+                                    *f &= !bit;
+                                    taken += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    ret = format!("{n:08X}");
+                    buf = b.iter().map(|s| hex(&s.to_bytes())).collect();
+                }
+                "unsub" => {
+                    let mut h = if f[2] == "0" { 0 } else { handles[&hex_arg(f[2])] };
+                    q.unsubscribe(&mut h).unwrap_or_else(|e| panic!("{e}"));
+                    assert_eq!(h, 0, "step {step}: the handle's word after the unsubscribe");
+                }
+                "gate" => q.gate = f[2] == "1",
+                "setcount" => q.count = hex_arg(f[2]) as i32,
+                op => panic!("op {op}"),
+            }
+            let s = link_state(&q);
+            let got = [ret.as_str(), &s[0], &s[1], &s[2], &s[3], &s[4], &s[5], buf.as_str()];
+            if got.iter().zip(&f[4..]).any(|(a, b)| a != b) {
+                if variant == LinkVariant::Port {
+                    for (k, (a, b)) in got.iter().zip(&f[4..]).enumerate() {
+                        if a != b {
+                            eprintln!("step {step} column {}: port {a}\n  exe {b}", k + 4);
+                        }
+                    }
+                }
+                bad.push(step);
+            }
+        }
+        assert_eq!(rows, 46, "the table's rows");
+        bad
+    }
+
+    /// The link-event queue's code against the exe's bytes (`gate_data/link_queue/rows_MM.tsv`; notes
+    /// `vehicle_bodies/gate/link_queue.py` on the mid-mission capture: subscribe `0x4066C0`, post `0x4239F0`, pop
+    /// `0x406540`, unsubscribe `0x406700`, the compactor `0x407270`): every step's answer, count, mask, gate,
+    /// subscriber counts, flag words, slot bytes and pop buffer bit for bit, through 16 subscribes, the drop at 0x64
+    /// and counts the forced count drives below 0. Negative controls, each pinned to the first step it breaks: the
+    /// damage queue's eight-bit width, whole-slot moves (the first post: `+0x22`/`+0x23` and the quieted NaNs), a
+    /// ring (the drop), a pop that keeps the count when it copies nothing, a pop without the compactor.
+    #[test]
+    fn the_link_event_queue_is_the_exes() {
+        assert_eq!(link_run(LinkVariant::Port), Vec::<usize>::new(), "the port differs from the exe at these steps");
+        assert_eq!(link_run(LinkVariant::Width8).first(), Some(&29));
+        assert_eq!(link_run(LinkVariant::WholeCopy).first(), Some(&4));
+        assert_eq!(link_run(LinkVariant::Ring).first(), Some(&40));
+        assert_eq!(link_run(LinkVariant::KeepCount).first(), Some(&46));
+        assert_eq!(link_run(LinkVariant::NoCompact).first(), Some(&11));
+    }
+
+    /// The port's ten link subscribers take bits 0..9 (mask `0x03FF`: retail's `0x07FF` less the player's state); an
+    /// event reaches all ten; the logging drain takes it for the eight unported ones, and it stays for the two ported
+    /// pumps until each pops it. The stand-in seat travels with the slot through a compaction. A full queue drops the
+    /// newest event.
+    #[test]
+    fn the_link_queue_holds_an_event_until_every_subscriber_takes_it() {
+        let mut g = LinkQueueGame::default();
+        assert_eq!(g.queue.mask, 0x03FF);
+        assert_eq!(g.handles, std::array::from_fn(|k| !(k as u32)));
+        let first = LinkEvent { kind: 7, object: 1, stand_in_seat: Some((0x000B_378F, "d".to_string())), ..LinkEvent::default() };
+        let second = LinkEvent { kind: 3, object: 2, stand_in_seat: Some((0x000B_378F, "p1".to_string())), ..LinkEvent::default() };
+        assert!(g.post(&first) && g.post(&second));
+        assert_eq!(g.drain_unported().unwrap_or_else(|e| panic!("{e}")), [0, 2, 0, 2, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(g.queue.count, 2, "both still wait for the two pumps");
+        assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first.clone()]);
+        assert_eq!(g.pop(LINK_SEAT_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first]);
+        assert_eq!(g.queue.count, 1, "the first slot emptied and the compactor moved the second down");
+        assert_eq!(g.events(), std::slice::from_ref(&second), "its stand-in seat moved with it");
+        assert_eq!(g.pop(LINK_SEAT_PUMP, 0x10).unwrap_or_else(|e| panic!("{e}")), vec![second.clone()]);
+        assert_eq!((g.waiting(LINK_PHYSICS_PUMP), g.waiting(LINK_SEAT_PUMP)), (1, 0));
+        assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![second.clone()]);
+        assert_eq!(g.queue.count, 0);
+        for _ in 0..=LINK_CAPACITY {
+            g.post(&second);
+        }
+        assert_eq!((g.queue.count, g.waiting(LINK_PHYSICS_PUMP)), (LINK_CAPACITY as i32, LINK_CAPACITY as i32), "the 0x65th post was dropped");
+        assert!(g.queue.pop(!16u32, &mut [LinkEvent::default()]).expect_err("no subscriber's handle").contains("0x406540"));
     }
 }
