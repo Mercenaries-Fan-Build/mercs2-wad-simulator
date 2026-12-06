@@ -123,10 +123,9 @@ pub struct HeroVehicle {
 pub struct GameDriver<'a> {
     /// The RuntimePhysicalLink relation, borrowed per read: the creator's spawn worker writes it inside the frame.
     pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
-    /// The script host's seat rows (rider, vehicle, code) and the players' characters, for the driver lookup
-    /// `0x5362E0` (the vehicles stream's `ScriptSeats`).
-    pub seated: &'a [(u64, u64, String)],
-    pub characters: &'a [u64],
+    /// The frame's view of the seat relations with the players' characters, for the driver lookup `0x5362E0` (the
+    /// vehicles stream's `ScriptSeats`).
+    pub seats: &'a mercs2_engine::havok::ScriptSeats,
     /// The hero, its velocity (`PlayerController::velocity`) and, while its death ragdoll runs (the
     /// `PhysicsActorRagdoll` object whose byte `+0x130` is set), that ragdoll's [`ragdoll_velocity`].
     pub hero: u32,
@@ -148,8 +147,7 @@ impl DriverSource for GameDriver<'_> {
         Ok(self.links.borrow().owner_of(key).unwrap_or(0))
     }
     fn driver(&self, vehicle: u32) -> Result<u32, String> {
-        let mut seats = mercs2_engine::havok::ScriptSeats::new(self.seated, self.characters)?;
-        Ok(mercs2_engine::havok::car_driver(vehicle, &mut seats))
+        Ok(mercs2_engine::havok::car_driver(vehicle, &mut self.seats.clone()))
     }
     fn vehicle_mode(&self, vehicle: u32) -> Result<i32, String> {
         match &self.hero_vehicle {
@@ -602,18 +600,18 @@ mod tests {
         havok: mercs2_engine::physics::hkp::HavokWorld,
         water: mercs2_engine::water_sim::WaterWorld,
         reports: Reports,
-        seated: Vec<(u64, u64, String)>,
-        characters: Vec<u64>,
+        seats: mercs2_engine::havok::ScriptSeats,
     }
 
     impl World {
         /// With `driving`, the hero sits in [`CAR`]'s driver seat (its `RuntimePhysicalLink` owner).
         fn new(driving: bool) -> World {
+            const SEAT: u32 = 0x4000_0052;
             let mut links = mercs2_core::RuntimePhysicalLinks::new();
-            let mut seated = Vec::new();
+            let mut rows = Vec::new();
             if driving {
                 links.insert(CAR, HERO, 0, mercs2_core::LinkRecord::attached_at(0, HERO));
-                seated.push((u64::from(HERO), u64::from(CAR), "d".to_string()));
+                rows.push((CAR, SEAT, Some(mercs2_engine::havok::SEAT_IS_DRIVER), vec![(HERO, 0)]));
             }
             World {
                 links: RefCell::new(links),
@@ -621,16 +619,14 @@ mod tests {
                 havok: Default::default(),
                 water: Default::default(),
                 reports: Reports::default(),
-                seated,
-                characters: vec![u64::from(HERO)],
+                seats: mercs2_engine::havok::ScriptSeats::of_rows(&rows, &[HERO]),
             }
         }
 
         fn driver(&self, hero_ragdoll: Option<[f32; 3]>, hero_vehicle: Option<HeroVehicle>) -> GameDriver<'_> {
             GameDriver {
                 links: &self.links,
-                seated: &self.seated,
-                characters: &self.characters,
+                seats: &self.seats,
                 hero: HERO,
                 hero_velocity: [0.5, 0.0, -0.5],
                 hero_ragdoll,
