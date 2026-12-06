@@ -93,11 +93,42 @@ fn population_humans_spawn_their_template_records() {
 
 /// A runtime spawn of a template with an `EquipmentLink` record (the OC Soldier's, `mercs2_probe
 /// we-template --class EquipmentLink`) completes inside the call, and the EquipmentLink listener's complete
-/// `FUN_00667210` (vtable `0xBCC4D4`) gives the entity bound to its key a zeroed `RuntimeInventory` there,
-/// before any visual is built; a template without one (the hero's starting boat) gets none.
+/// The human-op drain of one queued complete ([`mercs2_engine::locomotion::apply_human_ops`]) on a Havok world, AI
+/// manager and seat map of its own: every human on foot, no agent inputs.
+fn drain(ecs: &std::cell::RefCell<mercs2_core::World>, ops: Vec<mercs2_engine::game_world::HavokOp>) -> mercs2_engine::locomotion::HumanOpCounts {
+    use mercs2_engine::locomotion::{apply_human_ops, AgentWorld, Riding};
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    let mut world = mercs2_engine::physics::hkp::HavokWorld::default();
+    let mut ai = mercs2_engine::ai::AiWorld::new();
+    let mut rng = mercs2_core::random::Lcg::game();
+    let no_world = |_: &mercs2_core::World, _: u32| Ok(mercs2_engine::ai::AgentInputs { transform: None, anchor: None, seat: None });
+    apply_human_ops(
+        &mut ecs.borrow_mut(),
+        &mut game,
+        &mut world,
+        &mut ai,
+        ops,
+        &mut |_| Ok(Riding::OnFoot),
+        &|_| Ok(None),
+        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A spawned soldier's complete runs its listeners in the activation array's order (`0x4F8114..0x4F815D`), across the
+/// streaming world's complete and the human-op drain: the streaming world runs HibernationControl's and ModelName's (the
+/// key at state 2 inside the call, the RuntimeSceneObject record) and queues the rest, `_HumanPhysics` 16, Ai 21,
+/// Stimulus 29, HibernationControl's second 41, HumanAnimationSystem 42, EquipmentLink 81, SoundEffect 85, ObjectScript
+/// 89 (the capture's soldier set, `npc_actors/activation.md` §1.2), on the entity bound to the key; nothing of the
+/// queued ones has run (no `RuntimeInventory`). The drain runs them: HumanAnimationSystem's complete finds no
+/// `RuntimeInventory` (EquipmentLink's `FUN_00667210`, vtable `0xBCC4D4`, makes it after), and the soldier then holds a
+/// zeroed one; the unported ones it went past are 29, 85 and 89. Negative control: the same complete with
+/// EquipmentLink's run before HumanAnimationSystem's (the port's old order) has idx42 find the record. A template
+/// without an EquipmentLink or a `_HumanPhysics` record (the hero's starting boat) makes no entity and queues nothing.
 #[test]
-fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
+fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     use mercs2_engine::combat::components::RuntimeInventory;
+    use mercs2_engine::game_world::HavokOp;
     use std::{cell::RefCell, rc::Rc};
     const BOAT: u32 = 0x8000_6A22;
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -106,6 +137,7 @@ fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
     let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     assert!(templates.equipment_links.contains(&OC_SOLDIER) && !templates.equipment_links.contains(&BOAT));
+    assert_eq!(templates.human_listeners.get(&OC_SOLDIER).map(Vec::as_slice), Some(&[3u8, 4, 16, 21, 29, 41, 42, 81, 85, 89][..]));
     let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
         .unwrap_or_else(|e| panic!("{e}"));
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
@@ -117,10 +149,81 @@ fn a_spawn_with_an_equipment_link_has_its_inventory_record() {
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(soldier), Some(2), "activated inside the call");
+    assert!(guids.borrow().runtime_scene(soldier).is_some(), "the ModelName complete made its record");
     let e = guids.borrow().entity_of(soldier).expect("the complete bound an entity to the soldier");
+    let mut ops = sw.take_human_ops();
+    assert_eq!(ops.len(), 1);
+    match &ops[0] {
+        HavokOp::ActivateHuman { entity, guid, template, listeners, controller, .. } => {
+            assert_eq!((*entity, *guid, *template), (e, soldier, OC_SOLDIER));
+            assert_eq!(listeners.as_slice(), [16, 21, 29, 41, 42, 81, 85, 89]);
+            assert!(controller.is_some(), "the controller HumanAnimationSystem's complete builds");
+        }
+        _ => panic!("not the soldier's complete"),
+    }
+    assert!(ecs.borrow().get::<&RuntimeInventory>(e).is_err(), "no queued listener has run");
+    // the negative control first, on a copy of the queued complete with EquipmentLink's moved before idx42
+    let old_order = match &ops[0] {
+        HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, controller, .. } => HavokOp::ActivateHuman {
+            entity: ecs.borrow_mut().spawn(()),
+            guid: *guid ^ 0x0F00_0000,
+            template: *template,
+            physics: *physics,
+            position: *position,
+            rotation: *rotation,
+            ai_record: *ai_record,
+            listeners: vec![81, 16, 21, 42],
+            controller: controller.clone(),
+        },
+        _ => unreachable!("matched above"),
+    };
+    let n = drain(&ecs, vec![old_order]);
+    assert_eq!(n.idx42_inventory.len(), 1);
+    assert_eq!(n.idx42_inventory[0].1, Some(None), "negative control: idx42 after EquipmentLink finds the record");
+    let n = drain(&ecs, std::mem::take(&mut ops));
+    assert_eq!(n.idx42_inventory, [(soldier, None)], "idx42 finds no RuntimeInventory: EquipmentLink's complete comes after");
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
+    assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85), (soldier, OC_SOLDIER, 89)]);
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
+    assert!(sw.take_human_ops().is_empty(), "the boat queued no human complete");
+}
+
+/// The hero a save load spawns (`MrxPlayer.CreatePlayerCharacter` → `Pg.Spawn("mattias", …)`, template `0x80000003`) holds
+/// at its HumanAnimationSystem complete what the on-foot captures' heroes hold for the soldier node's Init: its complete runs
+/// `_HumanPhysics` 16, Stimulus 29, HibernationControl's second 41, HumanAnimationSystem 42, the bone controllers 48 and 49,
+/// EquipmentLink 81, SoundEffect 85, ObjectScript 89 (no Ai record), and idx42 finds no `RuntimeInventory`, which Init's
+/// read takes as it takes a record whose `+0` is 0 (`0x73BBD7` / `0x73BBDD`, both the default class `0xD20EC345`): the
+/// clean-load and Mattias captures hold `+0` = 0 (`mercs2_probe` `the_on_foot_heroes_hold_no_equipped_primary`). The
+/// loadout a load gives (`Human.Inventory.SetAllWeapons` → `FUN_005283F0`, which gives nothing to a human without the
+/// record, `0x528409`) comes after the complete, so it finds the record EquipmentLink's complete made.
+#[test]
+fn the_heros_complete_finds_no_inventory_at_idx42() {
+    use mercs2_engine::combat::components::RuntimeInventory;
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(templates.human_listeners.get(&MATTIAS).map(Vec::as_slice), Some(&[3u8, 4, 16, 29, 41, 42, 48, 49, 81, 85, 89][..]));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().state(hero), Some(2), "activated inside the call");
+    let n = drain(&ecs, sw.take_human_ops());
+    assert_eq!(n.idx42_inventory, [(hero, None)], "idx42 finds no RuntimeInventory");
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("EquipmentLink's record"), RuntimeInventory::default());
+    let listeners: Vec<u8> = n.unported.iter().map(|&(_, _, i)| i).collect();
+    assert_eq!(listeners, [29, 48, 49, 85, 89]);
 }
 
 /// A runtime spawn answers its template's `Equipment` row (`FUN_005857E0` slow path `FUN_00649C00` through
