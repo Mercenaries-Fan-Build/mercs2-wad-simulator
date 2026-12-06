@@ -5670,6 +5670,38 @@ impl StreamingWorld {
         }
     }
 
+    /// The soldier pool's release `0x68C070` of `node` ([`mercs2_anim::soldier::SoldierPool::release`]); a world that has
+    /// built no soldier node holds no pool, and a release there is an error.
+    pub fn release_soldier_node(&mut self, node: mercs2_anim::soldier::PooledNode) -> Result<(), String> {
+        let nodes = self.soldier_nodes.as_mut().ok_or_else(|| format!("0x68C070: wrapper {} released into a world that built no soldier pool", node.wrapper))?;
+        nodes.pool.release(node)
+    }
+
+    /// The soldier pool's free and used wrappers, head to tail (`None` before the first soldier node).
+    pub fn soldier_pool_lists(&self) -> Option<(Vec<u32>, Vec<u32>)> {
+        self.soldier_nodes.as_ref().map(|n| (n.pool.free_wrappers(), n.pool.used_wrappers()))
+    }
+
+    /// The key `key` has a WeaponThrown record, its own template's else its catalog parent's (the slow path `0x649C00` of
+    /// `0x5857E0` on `0x17BC9A8`; [`Self::weapon_listeners`]' reading of the same records).
+    pub fn has_weapon_thrown(&self, key: u32) -> bool {
+        self.weapon_listeners(key).contains(&crate::combat::inventory::WeaponListener::Thrown)
+    }
+
+    /// The `_HumanPhysics` upright walk, jog and run speeds of the human `guid`'s template (its SceneObject row's).
+    pub fn human_speeds(&self, guid: u32) -> Result<[f32; 3], String> {
+        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
+        let p = self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        Ok([p.upright_walk_speed, p.upright_jog_speed, p.upright_run_speed])
+    }
+
+    /// GetTransform `0x665AF0`'s orientation for `key`: its RuntimeSceneObject record's, else its SceneObject row's.
+    pub fn get_transform_orientation(&self, key: u32) -> Option<[f32; 4]> {
+        let guids = self.guids.borrow();
+        let row = guids.scene(key).map(|r| r.pos).zip(guids.scene_rotation(key));
+        crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).map(|f| f.quat)
+    }
+
     /// `model`'s resource node array ([`model_resource_nodes`]), read from the archive once per model.
     fn resource_node_array(&mut self, model: u32) -> Result<std::sync::Arc<Vec<ResourceNode>>, String> {
         if let Some(n) = self.resource_nodes.get(&model) {
