@@ -209,6 +209,8 @@ pub struct FireRecords<'a> {
 /// frame and the parameter record; the round's key back (0: none). The engine passes
 /// [`crate::round_spawn::spawn_round`].
 pub type SpawnRound<'s> = dyn FnMut(u32, &WeaponFrame, &mut RoundParams) -> Result<u32, String> + 's;
+/// [`SpawnRound`] given the world it spawns into ([`fire_pass`]).
+pub type WorldSpawnRound<'s> = dyn FnMut(&mut World, u32, &WeaponFrame, &mut RoundParams) -> Result<u32, String> + 's;
 
 /// What the fire path calls outside this crate: lookups of other records and the posts it makes, each the exe's
 /// call named on its method.
@@ -247,6 +249,65 @@ pub trait FireHost {
     /// The weapon's RuntimeAlternatingFire row (`[0x0245D748]` = `0x017BECA8` in both captures, CanFire `0x0051E1A7`):
     /// its words `+0x04` and `+0x08`, none without a row.
     fn alternating_fire(&self, weapon: u32) -> Result<Option<[u32; 2]>, String>;
+    /// `FUN_00520EF0` on CheatInfiniteAmmo `0x00DF9B10` (`0x0051AF0F`, `0x0051DD4F`, `0x0051F584`): whether `owner` has a row.
+    fn infinite_ammo(&self, owner: u32) -> Result<bool, String>;
+    /// The weapon's WeaponProjectileBase row (`0x017BC778`, own else its template; `[0x0245D774]` = `0x017BC778` in both
+    /// captures at `0x004E5C06`): `(iClipSize +0x1C, MaxAmmoReserve +0x1E)`, none without a row.
+    fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String>;
+}
+
+/// A hand-off of the fire path to code no stream has ported (user rule 2026-12-05: an unported system reached at run
+/// time is reported, not halted on): the call ends there, as its caller would see that code doing nothing. The caller
+/// prints one line for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FireUnported {
+    /// The exe address the unported code starts at.
+    pub address: u32,
+    /// What it is and its owning stream.
+    pub what: &'static str,
+}
+
+/// `[0x00B9B690]` = 0.0: the most fire delay CanReload accepts (`0x0051F54D`).
+const RELOAD_DELAY_MAX: f32 = 0.0;
+/// MaxAmmoReserve `0xFFFF`: an infinite reserve (`0x0051DD40`, `0x0051F575`).
+const RESERVE_INFINITE: u16 = 0xFFFF;
+
+/// CanReload `0x0051F520(eax = guid)`: guid 0, no RuntimeWeapon row, a weapon that is not a gun, one reloading (`+0x32 & 1`)
+/// or one whose fire delay is above 0.0 (`comiss; jbe`: a NaN passes) answers false. Then the WeaponProjectileBase row
+/// ([`FireHost::projectile_base`]; none: false): with no reserve (`+0x24` 0), a reserve that is not infinite and an owner
+/// without CheatInfiniteAmmo answers false; a clip not below iClipSize or a held trigger (`+0x26 & 0x10`) answers false;
+/// an owner inventory with `+0x2C & 0x0C` answers false. True.
+pub fn can_reload<H: FireHost + ?Sized>(guid: u32, rw: Option<&RuntimeWeapon>, inventory: Option<&InventoryWords>, host: &H) -> Result<bool, String> {
+    if guid == 0 {
+        return Ok(false);
+    }
+    let Some(rw) = rw else { return Ok(false) };
+    if rw.flags & 3 != 0 || rw.state & 1 != 0 || rw.fire_delay > RELOAD_DELAY_MAX {
+        return Ok(false);
+    }
+    let Some((clip_size, max_reserve)) = host.projectile_base(guid)? else { return Ok(false) };
+    if rw.reserve == 0 && max_reserve != RESERVE_INFINITE && !host.infinite_ammo(rw.owner)? {
+        return Ok(false);
+    }
+    if rw.clip >= clip_size || rw.flags & 0x10 != 0 {
+        return Ok(false);
+    }
+    Ok(!inventory.is_some_and(|i| i.flags & 0x0C != 0))
+}
+
+/// `0x0051DD00(eax = guid)`, the on-foot mapper's dry-fire test (`0x0069D9C3`): no WeaponProjectileBase row
+/// ([`FireHost::projectile_base`]) or no RuntimeWeapon row answers false; true for an empty clip and reserve, a reserve
+/// that is not infinite, an owner without CheatInfiniteAmmo, a fire delay not above 0 (`comiss 0, delay; jb`: a NaN
+/// answers false) and no reload in progress (`+0x32 & 1`).
+pub fn dry_fire_test<H: FireHost + ?Sized>(guid: u32, rw: Option<&RuntimeWeapon>, host: &H) -> Result<bool, String> {
+    if host.projectile_base(guid)?.is_none_or(|(_, r)| r == RESERVE_INFINITE) {
+        return Ok(false);
+    }
+    let Some(rw) = rw else { return Ok(false) };
+    if rw.clip > 0 || rw.reserve > 0 || host.infinite_ammo(rw.owner)? {
+        return Ok(false);
+    }
+    Ok(!(0.0 < rw.fire_delay || rw.fire_delay.is_nan()) && rw.state & 1 == 0)
 }
 
 /// TriggerPress's post when the owner's fire lock is on (`0x006940EF`): `{weapon, 0x1958AD94, 0, owner}`.
@@ -417,16 +478,17 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
 /// 7. Not wanting to fire: done. A player's shot needs the aim direction within the cone of the muzzle's forward and
 ///    RTHuman `+0x3C & 0x20`; else wait-for-aim takes `(+0x3C & 3) == 2`, a negative delay goes to 0 and the tick ends.
 /// 8. CanFireNow ([`can_fire_now`]), then [`fire`] with the muzzle of step 6 when it was taken. A fire-single latch
-///    is cleared and the trigger released ([`trigger_release`] with -1.0). An empty clip with reserve sets
-///    needs-reload; a clip above 0 clears it.
+///    is cleared and the trigger released ([`trigger_release`] with -1.0). An empty clip with reserve, or with none and
+///    an owner with CheatInfiniteAmmo ([`FireHost::infinite_ammo`], `0x0051AF07`), sets needs-reload; else it is cleared.
 ///
 /// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run, step 7 reads the frame from
 /// the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no forward of passes the
-/// cone (retail defect catalog 83). Not ported (G3 runs only a player's human-held gun), each an error by name: a
-/// weapon not human-held (`0x0051A8B6`) or off the human path (`0x0051A906`), a weapon with no player
-/// (`FUN_004E0BD0`, `0x0051AA20`, `0x0051AD8B`), the laser special case (type bits `0x0C`), the flare (`0x08`) aim,
-/// the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`), RWP flag `0x400` (`0x0051AE59`) and the needs-reload test
-/// of an empty weapon with no reserve (CheatInfiniteAmmo, `0x0051AF07`).
+/// cone (retail defect catalog 83). Hand-offs to unported code, answered as [`FireUnported`] (the tick of the weapon
+/// ends there): a weapon not human-held (`0x0051A8B6`, vehicle and mounted guns) or off the human path (`0x0051A906`),
+/// and a weapon with no player, whose aim and shot test are the AI's (`FUN_004E0BD0`, `0x0051AA20`, `0x0051AD8B`; NPC
+/// stream). Not ported (G3 runs only a player's human-held gun), each an error by name: the laser special case (type
+/// bits `0x0C`), the flare (`0x08`) aim, the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`) and RWP flag `0x400`
+/// (`0x0051AE59`).
 pub fn fire_tick<H: FireHost + ?Sized>(
     rec: FireRecords<'_>,
     guid: u32,
@@ -434,10 +496,10 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     rng: &mut Lcg,
     host: &mut H,
     spawn: &mut SpawnRound<'_>,
-) -> Result<(), String> {
+) -> Result<Option<FireUnported>, String> {
     let FireRecords { weapon: rw, rwp, inventory, rt_human } = rec;
     if rw.flags & 3 != 0 || rw.owner == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let wants = rw.flags & 0x10 != 0 || rw.state & 0x0A != 0;
     rw.state &= 0xFB;
@@ -447,7 +509,7 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     }
     if let Some(inv) = inventory.as_deref() {
         if inv.equip_action != 0 || inv.flags & 6 != 0 {
-            return Ok(());
+            return Ok(None);
         }
         let slot = if inv.in_use != 0 {
             inv.in_use
@@ -456,29 +518,29 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         } else if inv.primary != 0 && inv.primary == guid {
             inv.primary
         } else {
-            return Ok(());
+            return Ok(None);
         };
         if guid != slot && (rw.parent == 0 || rw.parent != slot) {
-            return Ok(());
+            return Ok(None);
         }
     }
-    let Some(rwp) = rwp else { return Ok(()) };
+    let Some(rwp) = rwp else { return Ok(None) };
     let cone = if rw.player != 0 { rwp.cone_player } else { rwp.cone_ai };
     if rw.parent != 0 {
         if cone > 0.0 {
             return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A850: the linked weapon 0x{:08X}'s aim copy is not ported", rw.parent));
         }
-        return Ok(());
+        return Ok(None);
     }
     if rwp.flags & RWP_HUMAN_HELD == 0 {
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A8B6: the tick of a weapon not human-held is not ported"));
+        return Ok(Some(FireUnported { address: 0x0051_A8B6, what: "the tick of a weapon not human-held (vehicle / mounted guns; vehicles stream)" }));
     }
     let actor = host.owner_actor(rw.owner)?;
     if rt_human.is_none() || !actor {
-        return Err(format!(
-            "weapon 0x{guid:08X}: FUN_0051A740 0x0051A906: the tick of a human-held weapon whose owner 0x{:08X} has no RTHuman record or no PhysicsActor answering 1 is not ported",
-            rw.owner
-        ));
+        return Ok(Some(FireUnported {
+            address: 0x0051_A906,
+            what: "the tick of a human-held weapon whose owner has no RTHuman record or no PhysicsActor answering 1",
+        }));
     }
     if rw.flags & 0x0C == 0x0C && rw.flags & 0x10 == 0 {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A92C: the laser special case is not ported"));
@@ -493,7 +555,7 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     let rth3c = rt_human.as_deref().map_or(0, |r| r.flags_3c as u8);
     let allowed = rth3c & 3 == 2;
     if !allowed && rw.player == 0 {
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AA20: the aim of a weapon with no player (FUN_004E0BD0) is not ported"));
+        return Ok(Some(FireUnported { address: 0x0051_AA20, what: "the aim of a weapon with no player, FUN_004E0BD0 (NPC stream)" }));
     }
     let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
     let mut have_muzzle = false;
@@ -521,7 +583,7 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         }
     }
     if !wants {
-        return Ok(());
+        return Ok(None);
     }
     if rw.flags & 0x0C == 0x0C {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051ACD8: the laser special case is not ported"));
@@ -530,7 +592,7 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     let dot = (rw.aim_dir[2] * f[2] + rw.aim_dir[1] * f[1]) + rw.aim_dir[0] * f[0];
     let in_cone = dot > cone;
     if rw.player == 0 {
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AD8B: the shot test of a weapon with no player (FUN_004E0BD0) is not ported"));
+        return Ok(Some(FireUnported { address: 0x0051_AD8B, what: "the shot test of a weapon with no player, FUN_004E0BD0 (NPC stream)" }));
     }
     // A player's weapon: in the cone and RTHuman `+0x3C & 0x20` (`0x0051AD97`..`0x0051ADA6`).
     if !(in_cone && rth3c & 0x20 != 0) {
@@ -538,10 +600,10 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         if 0.0 > rw.fire_delay {
             rw.fire_delay = 0.0;
         }
-        return Ok(());
+        return Ok(None);
     }
     if !can_fire_now(rw, host.ordnance_guard()) {
-        return Ok(());
+        return Ok(None);
     }
     if rwp.flags & 0x0400 != 0 {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AE59: RWP flag 0x400 (the 0x772B0B2F lookup) is not ported"));
@@ -552,16 +614,92 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         let records = FireRecords { weapon: &mut *rw, rwp: Some(&mut *rwp), inventory, rt_human: None };
         trigger_release(records, guid, RELEASE_AIM, false, host)?;
     }
-    let need = if rw.clip > 0 {
-        false
-    } else if rw.reserve > 0 {
-        true
-    } else {
-        return Err(format!(
-            "weapon 0x{guid:08X}: FUN_0051A740 0x0051AF07: the needs-reload test of an empty weapon with no reserve (CheatInfiniteAmmo 0x00DF9B10) is not ported"
-        ));
-    };
+    // `0x0051AEF9`..`0x0051AF38`.
+    let need = if rw.clip > 0 { false } else { rw.reserve > 0 || host.infinite_ammo(rw.owner)? };
     rw.state = (rw.state & 0xEF) | if need { 0x10 } else { 0 };
+    Ok(None)
+}
+
+/// What the weapon driver's head `FUN_0051CF40` (`0x0051D009`, at the head of `FUN_0051CFF0`) reads from the rest of the
+/// game for its fire ticks.
+pub struct FirePass<'a> {
+    /// The RuntimeWeapon rows (`0x017BEC08`) the head walks, as (entity, key), in the order the caller holds them.
+    pub weapons: &'a [(Entity, u32)],
+    /// The entity of a key: the weapon owner's (`+0x18`) records.
+    pub entity_of: &'a dyn Fn(u32) -> Option<Entity>,
+    /// The key of an entity: the owner's RuntimeInventory slots as the exe's words.
+    pub key_of: &'a dyn Fn(Entity) -> Option<u32>,
+    /// Everything else the fire path calls.
+    pub host: &'a mut dyn FireHost,
+    /// The game's random state `DAT_00DFCBAC`.
+    pub rng: &'a mut Lcg,
+}
+
+/// One weapon the fire pass ticked: its key, its owner's key, the owner's RTHuman `+0x3C` stance bits (none without
+/// the record) and the hand-off it reached, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FireTicked {
+    pub weapon: u32,
+    pub owner: u32,
+    pub stance: Option<u16>,
+    pub unported: Option<FireUnported>,
+}
+
+/// The owner's RuntimeInventory (`0x017BF3D8`) as [`InventoryWords`], its slots as keys.
+pub fn inventory_words(inv: &crate::components::RuntimeInventory, key_of: &dyn Fn(Entity) -> Option<u32>) -> Result<InventoryWords, String> {
+    let word = |e: Option<Entity>| -> Result<u32, String> { e.map_or(Ok(0), |e| key_of(e).ok_or_else(|| format!("the RuntimeInventory slot {e:?} has no key"))) };
+    Ok(InventoryWords {
+        primary: word(inv.equipped_primary)?,
+        vehicle: word(inv.equipped_vehicle)?,
+        in_use: word(inv.weapon_in_use)?,
+        equip_action: inv.current_equip_action,
+        flags: inv.flags.0,
+    })
+}
+
+/// Write back what the fire path writes of [`InventoryWords`]: the weapon in use `+0x20` (TriggerPress, TriggerRelease).
+pub fn store_in_use(inv: &mut crate::components::RuntimeInventory, words: &InventoryWords, entity_of: &dyn Fn(u32) -> Option<Entity>) -> Result<(), String> {
+    inv.weapon_in_use = match words.in_use {
+        0 => None,
+        k => Some(entity_of(k).ok_or_else(|| format!("the weapon in use 0x{k:08X} has no entity"))?),
+    };
+    Ok(())
+}
+
+/// `FUN_0051CF40`'s fire ticks: [`fire_tick`] for each weapon of `pass.weapons` with `dt`, on copies of its RuntimeWeapon
+/// and RuntimeWeaponProjectile rows and of its owner's RuntimeInventory and RTHuman records, written back after it; a
+/// row gone from the weapon's entity is skipped as the walk would not find it. Every weapon ticked is appended to
+/// `ticked`. `spawn` is the round spawn as [`SpawnRound`], given the world.
+pub fn fire_pass(world: &mut World, dt: f32, pass: &mut FirePass<'_>, spawn: &mut WorldSpawnRound<'_>, ticked: &mut Vec<FireTicked>) -> Result<(), String> {
+    use crate::components::RuntimeInventory;
+    for &(e, key) in pass.weapons {
+        let Some(mut rw) = world.get::<&RuntimeWeapon>(e).ok().map(|r| *r) else { continue };
+        let mut rwp = world.get::<&RuntimeWeaponProjectile>(e).ok().map(|r| *r);
+        let owner = (rw.owner != 0).then(|| (pass.entity_of)(rw.owner)).flatten();
+        let mut inv = match owner.and_then(|o| world.get::<&RuntimeInventory>(o).ok().map(|i| (*i).clone())) {
+            Some(i) => Some(inventory_words(&i, pass.key_of)?),
+            None => None,
+        };
+        let mut rth = owner.and_then(|o| world.get::<&RtHuman>(o).ok().map(|r| *r));
+        let recs = FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inv.as_mut(), rt_human: rth.as_mut() };
+        let unported = {
+            let mut round = |t: u32, xf: &WeaponFrame, p: &mut RoundParams| spawn(&mut *world, t, xf, p);
+            fire_tick(recs, key, dt, pass.rng, pass.host, &mut round)?
+        };
+        ticked.push(FireTicked { weapon: key, owner: rw.owner, stance: rth.map(|r| r.flags_3c & 3), unported });
+        *world.get::<&mut RuntimeWeapon>(e).map_err(|_| format!("weapon 0x{key:08X}: its RuntimeWeapon went during its fire tick"))? = rw;
+        if let Some(p) = rwp {
+            *world.get::<&mut RuntimeWeaponProjectile>(e).map_err(|_| format!("weapon 0x{key:08X}: its RWP went during its fire tick"))? = p;
+        }
+        if let Some(o) = owner {
+            if let (Some(words), Ok(mut i)) = (inv, world.get::<&mut RuntimeInventory>(o)) {
+                store_in_use(&mut i, &words, pass.entity_of)?;
+            }
+            if let (Some(r), Ok(mut h)) = (rth, world.get::<&mut RtHuman>(o)) {
+                *h = r;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1473,6 +1611,12 @@ mod tests {
         fn alternating_fire(&self, weapon: u32) -> Result<Option<[u32; 2]>, String> {
             Err(format!("0x{weapon:08X}: the fire tick does not read RuntimeAlternatingFire"))
         }
+        fn infinite_ammo(&self, owner: u32) -> Result<bool, String> {
+            Err(format!("0x{owner:08X}: no G3 row empties a weapon with no reserve"))
+        }
+        fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String> {
+            Err(format!("0x{weapon:08X}: the fire tick does not read WeaponProjectileBase"))
+        }
     }
 
     /// One frame of a G3 run: its `f` row's input and values, and its `s` / `c` rows in call order.
@@ -1594,7 +1738,8 @@ mod tests {
                     Ok(0x7E00_0000 + nround)
                 };
                 let recs = FireRecords { weapon: &mut rw, rwp: Some(&mut rwp), inventory: Some(&mut inv), rt_human: Some(&mut rth) };
-                fire_tick(recs, w.guid, dt, &mut rng, &mut host, &mut spawn).unwrap_or_else(|e| panic!("{at}: {e}"));
+                let unported = fire_tick(recs, w.guid, dt, &mut rng, &mut host, &mut spawn).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(unported, None, "{at}: G3 runs a player's human-held gun, which reaches no unported hand-off");
                 let got = std::mem::take(&mut *log.borrow_mut());
                 let mut want = f.calls.clone();
                 want.sort_by_key(|(k, _)| *k);
@@ -1630,6 +1775,9 @@ mod tests {
     #[derive(Default)]
     struct G31Host {
         posts: Vec<String>,
+        /// The WeaponProjectileBase and CheatInfiniteAmmo answers of the reload tests (`None`: not asked).
+        base: Option<Option<(u16, u16)>>,
+        infinite: Option<bool>,
     }
 
     impl FireHost for G31Host {
@@ -1680,6 +1828,53 @@ mod tests {
         fn alternating_fire(&self, _weapon: u32) -> Result<Option<[u32; 2]>, String> {
             Ok(None)
         }
+        fn infinite_ammo(&self, o: u32) -> Result<bool, String> {
+            self.infinite.ok_or_else(|| format!("G31 does not answer 0x{o:08X}'s CheatInfiniteAmmo"))
+        }
+        fn projectile_base(&self, w: u32) -> Result<Option<(u16, u16)>, String> {
+            self.base.ok_or_else(|| format!("G31 does not answer 0x{w:08X}'s WeaponProjectileBase"))
+        }
+    }
+
+    /// CanReload `0x0051F520` and the dry-fire test `0x0051DD00` as their listings read (`ws-weapons48/d_51f520.asm`,
+    /// `ws-weapons45/d_helpers.asm`): each condition flips the answer alone; a NaN delay passes CanReload (`jbe`) and
+    /// fails the dry fire (`jb`).
+    #[test]
+    fn can_reload_and_the_dry_fire_test_read_as_listed() {
+        let gun = RuntimeWeapon { owner: 0x4000_0001, clip: 10, reserve: 2, ..RuntimeWeapon::default() };
+        let host = |base: Option<(u16, u16)>, infinite: bool| G31Host { base: Some(base), infinite: Some(infinite), ..G31Host::default() };
+        let base = Some((30, 5));
+        let reload = |rw: RuntimeWeapon, inv: Option<InventoryWords>, h: &G31Host| can_reload(7, Some(&rw), inv.as_ref(), h).unwrap();
+        assert!(reload(gun, None, &host(base, false)));
+        assert!(!can_reload(0, Some(&gun), None, &host(base, false)).unwrap(), "guid 0");
+        assert!(!can_reload(7, None, None, &host(base, false)).unwrap(), "no RuntimeWeapon row");
+        assert!(!reload(gun, None, &host(None, false)), "no WeaponProjectileBase row");
+        assert!(!reload(RuntimeWeapon { flags: 0x10, ..gun }, None, &host(base, false)), "the trigger held");
+        assert!(!reload(RuntimeWeapon { flags: 1, ..gun }, None, &host(base, false)), "thrown");
+        assert!(!reload(RuntimeWeapon { state: 1, ..gun }, None, &host(base, false)), "reloading");
+        assert!(!reload(RuntimeWeapon { clip: 30, ..gun }, None, &host(base, false)), "a full clip");
+        assert!(!reload(RuntimeWeapon { fire_delay: 0.1, ..gun }, None, &host(base, false)), "a delay above 0");
+        assert!(reload(RuntimeWeapon { fire_delay: f32::NAN, ..gun }, None, &host(base, false)), "a NaN delay passes");
+        let dry = RuntimeWeapon { reserve: 0, ..gun };
+        assert!(!reload(dry, None, &host(base, false)), "no reserve");
+        assert!(reload(dry, None, &host(base, true)), "no reserve, CheatInfiniteAmmo");
+        assert!(reload(dry, None, &host(Some((30, 0xFFFF)), false)), "no reserve, an infinite one");
+        assert!(!reload(gun, Some(InventoryWords { flags: 4, ..InventoryWords::default() }), &host(base, false)), "a draw");
+        assert!(reload(gun, Some(InventoryWords { flags: 0x10, ..InventoryWords::default() }), &host(base, false)), "the fire lock");
+
+        let empty = RuntimeWeapon { clip: 0, reserve: 0, ..gun };
+        let dry_fire = |rw: RuntimeWeapon, h: &G31Host| dry_fire_test(7, Some(&rw), h).unwrap();
+        assert!(dry_fire(empty, &host(base, false)));
+        assert!(dry_fire(RuntimeWeapon { fire_delay: -1.0, ..empty }, &host(base, false)));
+        assert!(!dry_fire(RuntimeWeapon { fire_delay: f32::NAN, ..empty }, &host(base, false)), "a NaN delay");
+        assert!(!dry_fire(RuntimeWeapon { fire_delay: 0.1, ..empty }, &host(base, false)));
+        assert!(!dry_fire(RuntimeWeapon { clip: 1, ..empty }, &host(base, false)));
+        assert!(!dry_fire(RuntimeWeapon { reserve: 1, ..empty }, &host(base, false)));
+        assert!(!dry_fire(RuntimeWeapon { state: 1, ..empty }, &host(base, false)), "reloading");
+        assert!(!dry_fire(empty, &host(base, true)), "CheatInfiniteAmmo");
+        assert!(!dry_fire(empty, &host(Some((30, 0xFFFF)), false)), "an infinite reserve");
+        assert!(!dry_fire(empty, &host(None, false)), "no WeaponProjectileBase row");
+        assert!(!dry_fire_test(7, None, &host(base, false)).unwrap(), "no RuntimeWeapon row");
     }
 
     /// The key G31 moves a weapon's owner to for its rows without an inventory, and its weapon key with no
