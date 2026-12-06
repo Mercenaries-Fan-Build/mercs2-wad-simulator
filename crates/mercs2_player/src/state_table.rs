@@ -14,8 +14,16 @@
 //! (`0x00825DC0` reads each, up to `0x100` bytes; `0x0068C840`.. hash them as `FUN_00824270` does, an empty string
 //! hashing to 0): `+0x1C` flag 1 is `TRUE` (`0x1E5208DD`), `+0x1D` / `+0x1E` / `+0x1F` / `+0x20` flags 2..5 are `TRUE`,
 //! `+0x21` flag 1 is `TRUE` or `MOVEONLY` (`0xD955094C`), `+0x24` flag 6's hash (the ragdoll mode). Any other string
-//! (`FALSE`, the shipped typo `FASLE`) is 0. The TRNS records (`+0x14`, `0x0068CB80` through a SecuROM slot) are not
-//! read here: [`ActionRecord::transitions`] is their count.
+//! (`FALSE`, the shipped typo `FASLE`) is 0.
+//!
+//! **A TRNS record** (`0x10` bytes, one per TRNS chunk after the AINF, built through `0x0068CB80`, a SecuROM slot, into
+//! the action record's `+0x14` array in the chunks' order, with `+0x00` the pointer array sorted ascending by event; gate
+//! G32): `+0x00` the hash of the chunk's first string (the event), `+0x04` its second (the stance), `+0x08` its third
+//! (the action), `+0x0C` 0 in every record of both captures. Each shipped TRNS chunk holds seven strings, the last four
+//! empty; a chunk whose last four are not empty is refused, their reading in the moved builder not being read. The
+//! event lookup `0x0068D1E0` (`jmp [0x02458AD0]`, `ecx` the action record, the event the argument, `ret 4`) answers the
+//! record whose event is the argument's ([`ActionRecord::transition`]); a table where one action names an event twice
+//! would make the moved search's order matter, and is refused.
 //!
 //! **A stance record** (`0x1C` bytes): `+0x08` its action count, `+0x10` its action records in the chunks' order,
 //! `+0x18` the name's hash. The table holds its stance records in the chunks' order (`+0x28`, count `+0x20`), and
@@ -42,6 +50,17 @@ pub const TYPE_HUMAN_STATE_TABLE: u32 = 0xECE7_0371;
 /// `0x00825DC0`'s buffer (`push 0x100` at each call).
 const STRING_BUFFER: usize = 0x100;
 
+/// One TRNS record (`0x10` bytes): where an event takes a human in this action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transition {
+    /// `+0x00`: the event's name hash.
+    pub event: u32,
+    /// `+0x04`: the stance it goes to.
+    pub stance: u32,
+    /// `+0x08`: the action it goes to.
+    pub action: u32,
+}
+
 /// One action record (`0x28` bytes) as `0x0068C770` builds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionRecord {
@@ -49,6 +68,8 @@ pub struct ActionRecord {
     pub name: u32,
     /// `+0x08`: the number of TRNS records.
     pub transitions: u16,
+    /// `+0x14`: the TRNS records, in the chunks' order.
+    pub trns: Vec<Transition>,
     /// `+0x1C`..`+0x20`: flags 1..5 equal `TRUE`.
     pub flags: [bool; 5],
     /// `+0x21`: flag 1 equals `TRUE` or `MOVEONLY`.
@@ -65,6 +86,11 @@ impl ActionRecord {
             0x21 => Ok(u8::from(self.flag_21)),
             o => Err(format!("action record +0x{o:X} is not a flag byte")),
         }
+    }
+
+    /// The event lookup `0x0068D1E0` on this record: the TRNS record whose event is `event`, `None` when there is none.
+    pub fn transition(&self, event: u32) -> Option<&Transition> {
+        self.trns.iter().find(|t| t.event == event)
     }
 }
 
@@ -172,10 +198,27 @@ fn action(body: &[u8]) -> Result<ActionRecord, String> {
     Ok(ActionRecord {
         name,
         transitions,
+        trns: Vec::new(),
         flags: [h[0] == FLAG_TRUE, h[1] == FLAG_TRUE, h[2] == FLAG_TRUE, h[3] == FLAG_TRUE, h[4] == FLAG_TRUE],
         flag_21: h[0] == FLAG_TRUE || h[0] == FLAG_MOVEONLY,
         ragdoll: h[5],
     })
+}
+
+/// One TRNS body: seven strings, the event, the stance and the action, then four that must be empty.
+fn transition(body: &[u8]) -> Result<Transition, String> {
+    let mut h = [0u32; 7];
+    let mut p = 0;
+    for v in &mut h {
+        (*v, p) = string(body, p)?;
+    }
+    if p != body.len() {
+        return Err(format!("HumanStateTable: TRNS 0x{:08X} has {} bytes past its seven strings", h[0], body.len() - p));
+    }
+    if h[3..].iter().any(|&w| w != 0) {
+        return Err(format!("HumanStateTable: TRNS 0x{:08X}'s strings 4..7 are not empty; the builder's reading of them (0x0068CB80, moved code) is not read", h[0]));
+    }
+    Ok(Transition { event: h[0], stance: h[1], action: h[2] })
 }
 
 impl HumanStateTable {
@@ -221,9 +264,16 @@ impl HumanStateTable {
                 let Some((&f, trns)) = kids.split_first().filter(|(&f, _)| &rows[f].tag == b"AINF") else {
                     return Err(format!("HumanStateTable: actn row {a} does not open with an AINF"));
                 };
-                let rec = action(rows[f].body)?;
+                let mut rec = action(rows[f].body)?;
                 if trns.len() != usize::from(rec.transitions) || trns.iter().any(|&t| &rows[t].tag != b"TRNS") {
                     return Err(format!("HumanStateTable: action 0x{:08X} declares {} TRNS and its actn has {} more rows", rec.name, rec.transitions, trns.len()));
+                }
+                for &t in trns {
+                    let t = transition(rows[t].body)?;
+                    if rec.trns.iter().any(|x| x.event == t.event) {
+                        return Err(format!("HumanStateTable: action 0x{:08X} names event 0x{:08X} twice", rec.name, t.event));
+                    }
+                    rec.trns.push(t);
                 }
                 if actions.iter().any(|x: &ActionRecord| x.name == rec.name) {
                     return Err(format!("HumanStateTable: stance 0x{name:08X} names action 0x{:08X} twice", rec.name));
@@ -261,7 +311,8 @@ impl HumanStateTable {
 /// and action records (null: `None`). Its stance and action hashes (`+0x04` / `+0x08`) are [`mercs2_core::HumanState`]'s.
 ///
 /// Shared seam with the animation stream: the setter `0x0068CC00` writes `+0x18` / `+0x1C` on its success path
-/// (`0x031C00D3` / `0x031C00D6`) through [`HsmRecords::set_records`]; nothing else here moves them.
+/// (`0x031C00D3` / `0x031C00D6`) through [`HsmRecords::set_records`], and the event handler `0x02475180` from a TRNS
+/// record (`mercs2_engine::spawn::hsm_event`).
 #[derive(Clone, Debug, Default)]
 pub struct HsmRecords {
     /// `+0x0C`: the table the HumanAnimationSystem complete installed (`0x00667DF7`); `None`: the acquire answered 0.
@@ -271,10 +322,10 @@ pub struct HsmRecords {
 }
 
 impl HsmRecords {
-    /// The HumanAnimationSystem complete's install (`0x00667DE6`..`0x00667E14`): `+0x0C` = `table`; with a table the
-    /// setter runs again with the human's own `(stance, action)` ([`Self::set_records`]: a pair the table lacks leaves the
-    /// records as they were, taken here as null for the record the complete just made, INFERRED: the find-or-create
-    /// `0x006496B0`'s fill of a new row is not read); without one both records are null (`0x00667E0D`).
+    /// The records the HumanAnimationSystem complete leaves (`0x00667DE6`..`0x00667E14`): `+0x0C` = `table`; with a table
+    /// the setter's record part for the human's own `(stance, action)` ([`Self::set_records`]: a pair the table lacks
+    /// leaves the records as they were, taken here as null); without one both records are null (`0x00667E0D`). The game
+    /// installs through the engine's idx42 complete, which also runs the setter's post (`mercs2_engine::spawn`).
     pub fn install(table: Option<Arc<HumanStateTable>>, stance: u32, action: u32) -> HsmRecords {
         let mut h = HsmRecords { table, current: None };
         if h.table.is_some() {
@@ -391,6 +442,37 @@ mod tests {
         assert_eq!((v.flags, v.flag_21, v.ragdoll), ([false; 5], false, 0), "an empty string hashes to 0");
         assert_eq!([0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21].map(|o| idle.byte(o).unwrap()), [1, 1, 1, 1, 0, 1]);
         assert!(t.find(h(b"InVehicle"), h(b"Idle")).is_none());
+        // Idle's one TRNS: Complete -> Upright / Idle; the lookup 0x0068D1E0 answers it, and nothing for another event.
+        let complete = Transition { event: h(b"Complete"), stance: h(b"Upright"), action: h(b"Idle") };
+        assert_eq!(idle.trns, vec![complete]);
+        assert_eq!(idle.transition(h(b"Complete")), Some(&complete));
+        assert_eq!(idle.transition(h(b"Crouch")), None);
+        assert!(g.trns.is_empty() && g.transition(h(b"Complete")).is_none());
+    }
+
+    /// A TRNS chunk: seven strings, the last four empty, and one event once per action.
+    #[test]
+    fn a_trns_chunk_is_read_or_refused() {
+        let one = |trns: Vec<&[u8]>| {
+            let mut rows: Vec<(&[u8; 4], Vec<u8>, u32, u32)> = vec![(b"INFO", vec![5, 0, 1, 0], 1, 0), (b"stns", vec![], 0, 3 + trns.len() as u32)];
+            rows.push((b"SINF", sinf("Upright", 1), 1, 0));
+            rows.push((b"actn", vec![], 0, 1 + trns.len() as u32));
+            rows.push((b"AINF", ainf("Idle", trns.len() as u16, ["TRUE"; 6]), u32::from(!trns.is_empty()), 0));
+            let n = trns.len();
+            for (k, b) in trns.into_iter().enumerate() {
+                rows.push((b"TRNS", b.to_vec(), u32::from(k + 1 < n), 0));
+            }
+            HumanStateTable::parse(&container(&rows))
+        };
+        let h = pandemic_hash_m2_bytes;
+        let t = one(vec![b"Crouch\0Crouched\0Idle\0\0\0\0\0", b"Die\0Upright\0Die\0\0\0\0\0"]).unwrap_or_else(|e| panic!("{e}"));
+        let idle = &t.stances[0].actions[0];
+        assert_eq!(idle.transition(h(b"Die")), Some(&Transition { event: h(b"Die"), stance: h(b"Upright"), action: h(b"Die") }));
+        assert_eq!(idle.transition(h(b"Crouch")).map(|x| x.stance), Some(h(b"Crouched")));
+        assert!(one(vec![b"Die\0Upright\0Die\0\0\0\0\0", b"die\0Upright\0Idle\0\0\0\0\0"]).unwrap_err().contains("twice"));
+        assert!(one(vec![b"Die\0Upright\0Die\0x\0\0\0\0"]).unwrap_err().contains("strings 4..7"));
+        assert!(one(vec![b"Die\0Upright\0Die\0\0\0\0"]).unwrap_err().contains("runs past its chunk"));
+        assert!(one(vec![b"Die\0Upright\0Die\0\0\0\0\0\0"]).unwrap_err().contains("past its seven strings"));
     }
 
     #[test]
